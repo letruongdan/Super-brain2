@@ -88,7 +88,7 @@ def _plan_interrupted_entry(
                     or phys.stat_physical_identity(bak_path) is not None
                 ):
                     raise _conflict()
-                return "noop_restored", None
+                return "noop_untouched", None
             if verify_backup_file(
                 bak_path, os_, expected_digest=entry.original_digest, expected_physical_id=entry.original_physical_id
             ):
@@ -293,6 +293,8 @@ def execute_interrupted_rollback(
         elif action == "noop_restored":
             os_.permissions.restore_file_mode(tgt, entry.original_mode)  # a crash after the restore, before this
             os_.permissions.restore_file_acl(tgt, entry.original_acl)
+            mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.RESTORED)
+        elif action == "noop_untouched":
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.RESTORED)
         else:
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.DELETED)

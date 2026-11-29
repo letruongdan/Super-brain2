@@ -375,10 +375,6 @@ if sys.platform == "win32":
                     flags = (
                         win32security.DACL_SECURITY_INFORMATION | win32security.UNPROTECTED_DACL_SECURITY_INFORMATION
                     )
-                    if dacl is not None:
-                        for index in range(dacl.GetAceCount() - 1, -1, -1):
-                            if dacl.GetAce(index)[0][1] & win32security.INHERITED_ACE:
-                                dacl.DeleteAce(index)
                 win32security.SetNamedSecurityInfo(
                     os.fspath(path), win32security.SE_FILE_OBJECT, flags, None, None, dacl, None
                 )

@@ -525,3 +525,164 @@ def test_windows_inherited_dacl_noop_restored_recovery_restores_dacl(
     assert inh_after_id is not None and inh_after_id.token() == inh_id
     assert _dacl_snapshot(inh) == inh_dacl
     assert _data_root_problems(e2e) == []
+
+
+def _dacl_sddl(path: Path) -> str:
+    import win32security
+
+    sd = win32security.GetNamedSecurityInfo(
+        str(path), win32security.SE_FILE_OBJECT, win32security.DACL_SECURITY_INFORMATION
+    )
+    return str(
+        win32security.ConvertSecurityDescriptorToStringSecurityDescriptor(
+            sd, win32security.SDDL_REVISION_1, win32security.DACL_SECURITY_INFORMATION
+        )
+    )
+
+
+def _set_conditional_dacl(path: Path) -> str:
+    import win32security
+
+    sd0 = win32security.GetNamedSecurityInfo(
+        str(path), win32security.SE_FILE_OBJECT, win32security.OWNER_SECURITY_INFORMATION
+    )
+    owner_sid = win32security.ConvertSidToStringSid(sd0.GetSecurityDescriptorOwner())
+    sddl = f'D:P(A;;FA;;;{owner_sid})(XA;;FR;;;WD;(@User.department == "fixture"))'
+    sd = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(sddl, win32security.SDDL_REVISION_1)
+    win32security.SetNamedSecurityInfo(
+        str(path),
+        win32security.SE_FILE_OBJECT,
+        win32security.DACL_SECURITY_INFORMATION | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
+        None,
+        None,
+        sd.GetSecurityDescriptorDacl(),
+        None,
+    )
+    return _dacl_sddl(path)
+
+
+@_WINDOWS_ONLY
+def test_windows_interrupted_apply_rollback_preserves_conditional_ace(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cond = e2e.checkout / "CONDITIONAL.md"
+    cond.write_bytes(b"U0 conditional\n")
+    orig_dacl_sddl = _set_conditional_dacl(cond)
+    orig_full_sddl = security_sddl(cond)
+    assert '(XA;;FR;;;WD;(@USER.department == "fixture"))' in orig_full_sddl
+
+    phys = e2e.os_.physical
+    assert phys is not None
+    cond_id_obj = phys.stat_physical_identity(cond)
+    assert cond_id_obj is not None
+    cond_id = cond_id_obj.token()
+
+    prop = e2e.svc.create_proposal(
+        owner_id=OWNER,
+        kind="bootstrap",
+        reason="windows conditional ace interrupted rollback",
+        resources=(RiskResource("c2"),),
+        targets=(
+            TargetWriteInput(e2e.checkout, "CONDITIONAL.md", b"U1 conditional\n", ManagedFormat.RAW, "r1"),
+            TargetWriteInput(e2e.checkout, "FAIL.md", b"U1 fail\n", ManagedFormat.RAW, "r2"),
+        ),
+    )
+    publisher = cast(NoReplacePublisher, e2e.os_.publisher)
+    real_publish = publisher.publish_no_replace
+    calls = [0]
+
+    def _interrupt_on_second(staging: Path, final: Path) -> None:
+        calls[0] += 1
+        if calls[0] == 2:
+            raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "simulated turn timeout")
+        real_publish(staging, final)
+
+    monkeypatch.setattr(publisher, "publish_no_replace", _interrupt_on_second)
+    msg = _sign(e2e, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK)
+    with pytest.raises(BrainError):
+        e2e.svc.apply_proposal(
+            prop.proposal_id, approval=msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY
+        )
+    monkeypatch.undo()
+
+    assert cond.read_bytes() == b"U1 conditional\n"
+    assert e2e.os_.permissions.object_problems(cond) == []
+    backups = _staging_files(e2e, "bak-")
+    assert len(backups) == 1
+    assert _data_root_problems(e2e) == []
+
+    journal_id = e2e.svc.get_proposal(prop.proposal_id).active_journal_id
+    assert journal_id is not None
+    rolled = e2e.svc.rollback_interrupted_journal(journal_id)
+    assert rolled.status is ProposalStatus.ROLLED_BACK
+    assert not (e2e.checkout / "FAIL.md").exists()
+
+    assert cond.read_bytes() == b"U0 conditional\n"
+    cond_after_id = phys.stat_physical_identity(cond)
+    assert cond_after_id is not None and cond_after_id.token() == cond_id
+    assert _dacl_sddl(cond) == orig_dacl_sddl
+    assert security_sddl(cond) == orig_full_sddl
+    assert '(XA;;FR;;;WD;(@USER.department == "fixture"))' in security_sddl(cond)
+    assert _data_root_problems(e2e) == []
+
+
+@_WINDOWS_ONLY
+def test_windows_interrupted_apply_rollback_keeps_untouched_planned_entry_newer_acl(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    file1 = e2e.checkout / "FILE1.md"
+    file2 = e2e.checkout / "FILE2.md"
+    file1.write_bytes(b"U0 file1\n")
+    file2.write_bytes(b"U0 file2\n")
+    e2e.os_.permissions.secure_file(file2)
+
+    phys = e2e.os_.physical
+    assert phys is not None
+    file2_id_obj = phys.stat_physical_identity(file2)
+    assert file2_id_obj is not None
+    file2_id = file2_id_obj.token()
+
+    prop = e2e.svc.create_proposal(
+        owner_id=OWNER,
+        kind="bootstrap",
+        reason="windows untouched planned entry newer acl",
+        resources=(RiskResource("c2"),),
+        targets=(
+            TargetWriteInput(e2e.checkout, "FILE1.md", b"U1 file1\n", ManagedFormat.RAW, "r1"),
+            TargetWriteInput(e2e.checkout, "FILE2.md", b"U1 file2\n", ManagedFormat.RAW, "r2"),
+        ),
+    )
+    publisher = cast(NoReplacePublisher, e2e.os_.publisher)
+
+    def _interrupt_on_first(staging: Path, final: Path) -> None:
+        raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "simulated crash before first replacement")
+
+    monkeypatch.setattr(publisher, "publish_no_replace", _interrupt_on_first)
+    msg = _sign(e2e, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK)
+    with pytest.raises(BrainError):
+        e2e.svc.apply_proposal(
+            prop.proposal_id, approval=msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY
+        )
+    monkeypatch.undo()
+
+    journal_id = e2e.svc.get_proposal(prop.proposal_id).active_journal_id
+    assert journal_id is not None
+    journal = e2e.svc.get_journal(journal_id)
+    assert journal.files[0].phase is FileJournalPhase.ORIGINAL_MOVED
+    assert journal.files[1].phase is FileJournalPhase.PLANNED
+    assert file2.read_bytes() == b"U0 file2\n"
+
+    grant(file2, _USERS_SID, _FILE_GENERIC_READ)
+    newer_dacl = _dacl_snapshot(file2)
+    assert any(sid == _USERS_SID and mask == _FILE_GENERIC_READ for _, _, mask, sid in newer_dacl[2])
+
+    rolled = e2e.svc.rollback_interrupted_journal(journal_id)
+    assert rolled.status is ProposalStatus.ROLLED_BACK
+    assert file1.read_bytes() == b"U0 file1\n"
+    assert file2.read_bytes() == b"U0 file2\n"
+    file2_after_id = phys.stat_physical_identity(file2)
+    assert file2_after_id is not None and file2_after_id.token() == file2_id
+    assert _dacl_snapshot(file2) == newer_dacl
+    assert _data_root_problems(e2e) == []
