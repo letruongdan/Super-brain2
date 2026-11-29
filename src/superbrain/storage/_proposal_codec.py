@@ -123,6 +123,21 @@ def decode_proposal(
     )
 
 
+def _encode_acl_chunks(acl: str | None) -> JsonValue:
+    if acl is None:
+        return None
+    parts: list[JsonValue] = [acl[i : i + 7] for i in range(0, len(acl), 7)]
+    return parts
+
+
+def _decode_acl_chunks(raw: object) -> str | None:
+    if raw is None or isinstance(raw, str):
+        return raw
+    if isinstance(raw, list) and all(isinstance(part, str) for part in raw):
+        return "".join(raw)
+    raise ValueError("invalid journal original_acl")
+
+
 def encode_journal(journal: ApplyJournal) -> bytes:
     payload: dict[str, JsonValue] = {
         "journal_id": journal.journal_id,
@@ -147,7 +162,7 @@ def encode_journal(journal: ApplyJournal) -> bytes:
                 "replacement_physical_id": f.replacement_physical_id,
                 "parent_physical_id": f.parent_physical_id,
                 "original_mode": f.original_mode,
-                "original_acl": f.original_acl,
+                "original_acl": _encode_acl_chunks(f.original_acl),
             }
             for f in journal.files
         ],
@@ -175,7 +190,7 @@ def decode_journal(raw_bytes: bytes) -> ApplyJournal:
             replacement_physical_id=f.get("replacement_physical_id"),
             parent_physical_id=f.get("parent_physical_id"),
             original_mode=f.get("original_mode"),
-            original_acl=f.get("original_acl"),
+            original_acl=_decode_acl_chunks(f.get("original_acl")),
         )
         for f in data["files"]
     )
