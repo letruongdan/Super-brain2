@@ -9,8 +9,12 @@ from pathlib import Path
 from superbrain.application._review_apply_acl import (
     applied_entries_map,
     entry_bak_path,
+    finish_interrupted_hardened_bak_revert,
     is_legacy_full_revert,
     plan_applied_rb_entry,
+    stat_bak_kept,
+    verify_applied_rb_executor_entry,
+    verify_mark_published_executor_target,
 )
 from superbrain.application._review_apply_ops import (
     file_digest,
@@ -27,8 +31,6 @@ from superbrain.application._review_apply_ops import (
     verify_active_grant,
     verify_applied_rollback_base_acls,
     verify_applied_rollback_plan,
-    verify_backup_file,
-    verify_entry_base_acl,
     verify_legacy_acls_present,
     verify_planned_applied_rb_bak,
     verify_target,
@@ -321,6 +323,10 @@ def run_applied_rollback_entries(
         for idx, entry in enumerate(mut_entries):
             bak_hint = entry_bak_path(entry, idx, journal.staging_dir)
             try:
+                fixed, changed = finish_interrupted_hardened_bak_revert(os_, entry, phys)
+                if changed:
+                    mut_entries[idx] = fixed
+                    raise _conflict("target ACL changed since rollback plan")
                 actions.append(
                     plan_applied_rb_entry(
                         entry,
@@ -332,12 +338,15 @@ def run_applied_rollback_entries(
                     )
                 )
             except BrainError:
+                current_entry = mut_entries[idx]
                 bak_kept = (
-                    str(bak_hint)
-                    if entry.backup_path is None and phys.stat_physical_identity(bak_hint) is not None
-                    else entry.backup_path
+                    current_entry.backup_path
+                    if current_entry is not entry or entry.backup_path is not None
+                    else stat_bak_kept(phys, bak_hint)
                 )
-                mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_kept)
+                mut_entries[idx] = with_journal_entry(
+                    current_entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_kept
+                )
                 mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
                 raise
     else:
@@ -377,52 +386,30 @@ def run_applied_rollback_entries(
             p_id, curr_id, p_existed = verify_target(root, entry.normalized_rel_path, os_)
             if entry.parent_physical_id is not None and (not p_existed or p_id.token() != entry.parent_physical_id):
                 raise BrainError(ErrorCode.UNSAFE_PATH, "rollback parent identity changed")
-            if action == "move_and_publish":
-                verify_entry_base_acl(os_, entry, tgt, allow_legacy_missing_base_acl=allow_legacy_full)
-            elif action == "publish_only" and entry.phase is FileJournalPhase.ORIGINAL_MOVED:
-                if (
-                    entry.legacy_missing_base_acl
-                    and entry.base_acl is None
-                    and entry.replacement_staging_path
-                    and not allow_legacy_full
-                    and platform_uses_acl(os_, root)
-                ):
-                    raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "missing base_acl on Windows rollback")
-            elif action == "mark_published":
-                if (
-                    not entry.replacement_staging_path
-                    or curr_id is None
-                    or curr_id.is_link
-                    or curr_id.is_dir
-                    or entry.replacement_physical_id is None
-                    or curr_id.token() != entry.replacement_physical_id
-                    or file_digest(tgt) != entry.replacement_digest
-                    or not verify_backup_file(
-                        bak,
-                        os_,
-                        expected_digest=entry.original_digest,
-                        expected_physical_id=entry.original_physical_id,
-                    )
-                ):
-                    raise _conflict("published rollback target changed after planning")
-                if (
-                    entry.legacy_missing_base_acl
-                    and entry.base_acl is None
-                    and not allow_legacy_full
-                    and platform_uses_acl(os_, root)
-                ):
-                    raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "missing base_acl on Windows rollback")
+            verify_applied_rb_executor_entry(
+                os_,
+                entry,
+                action=action,
+                root=root,
+                tgt=tgt,
+                bak=bak,
+                curr_id=curr_id,
+                allow_legacy_full=allow_legacy_full,
+            )
+            if action == "mark_published":
+                os_.permissions.secure_file(bak)
+                _, curr_id_after, _ = verify_target(root, entry.normalized_rel_path, os_)
+                verify_mark_published_executor_target(os_, entry, tgt, bak, curr_id=curr_id_after)
         except BrainError:
             bak_on_disk = (
-                str(bak)
-                if action in ("publish_only", "mark_published") and phys.stat_physical_identity(bak) is not None
+                stat_bak_kept(phys, bak)
+                if action in ("publish_only", "mark_published") and entry.backup_path is None
                 else entry.backup_path
             )
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_on_disk)
             mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
             raise
         if action == "mark_published":
-            os_.permissions.secure_file(bak)
             _restore_target_permissions(os_, tgt, entry)
             mut_entries[idx] = with_journal_entry(
                 entry, phase=FileJournalPhase.REPLACEMENT_PUBLISHED, backup_path=str(bak)
@@ -456,18 +443,34 @@ def run_applied_rollback_entries(
             os_.permissions.secure_file(bak)
         elif action == "publish_only":
             if entry.phase is FileJournalPhase.PLANNED:
+
+                def _persist_hardened_revert_intent(
+                    idx_i: int = idx, ent: FileJournalEntry = entry, b_path: Path = bak
+                ) -> None:
+                    nonlocal journal
+                    mut_entries[idx_i] = with_journal_entry(ent, backup_path=str(b_path))
+                    journal = _save_rolling_back(proposals, journal, mut_entries, done_utc_fn())
+
                 ok, bak_kept, err_code = verify_planned_applied_rb_bak(
-                    os_, entry, bak, tgt, phys=phys, allow_legacy_missing_base_acl=allow_legacy_full
+                    os_,
+                    entry,
+                    bak,
+                    tgt,
+                    phys=phys,
+                    allow_legacy_missing_base_acl=allow_legacy_full,
+                    before_hardened_revert_fn=_persist_hardened_revert_intent,
                 )
                 if not ok:
                     mut_entries[idx] = with_journal_entry(
-                        entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_kept
+                        mut_entries[idx], phase=FileJournalPhase.CONFLICT, backup_path=bak_kept
                     )
                     mark_recovery_required_state(
                         proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_
                     )
-                    if err_code is ErrorCode.INSECURE_PERMISSIONS:
+                    if err_code is ErrorCode.INSECURE_PERMISSIONS and entry.legacy_missing_base_acl:
                         raise BrainError(err_code, "missing base_acl on Windows rollback")
+                    if err_code is not ErrorCode.REVISION_CONFLICT:
+                        raise BrainError(err_code, "rollback backup recovery failed")
                     raise _conflict("target ACL changed since rollback plan")
                 mut_entries[idx] = with_journal_entry(
                     entry, phase=FileJournalPhase.ORIGINAL_MOVED, backup_path=str(bak)

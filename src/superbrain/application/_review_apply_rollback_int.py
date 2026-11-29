@@ -263,6 +263,8 @@ def execute_interrupted_rollback(
             if entry.replacement_staging_path
             else Path(journal.staging_dir)
         )
+        chk_bak = Path(entry.backup_path) if entry.backup_path is not None else (entry_staging / f"bak-{idx}")
+        hold_path = entry_staging / f"rb-hold-{idx}"
         try:
             verify_active_grant(authority, grant.grant_id)
             if check_q25_fn is not None:
@@ -277,10 +279,40 @@ def execute_interrupted_rollback(
                 or entry.original_physical_id is None
                 or curr_id.token() != entry.original_physical_id
                 or file_digest(tgt) != entry.original_digest
+                or phys.stat_physical_identity(chk_bak) is not None
             ):
                 raise _conflict("restored target changed after planning")
             if action == "noop_deleted" and curr_id is not None:
                 raise _conflict("deleted target reappeared after planning")
+            if action in ("noop_restored", "noop_deleted", "restore_bak") and (
+                entry.phase is FileJournalPhase.REPLACEMENT_PUBLISHED
+                and not verify_backup_file(
+                    hold_path,
+                    os_,
+                    expected_digest=entry.replacement_digest,
+                    expected_physical_id=entry.replacement_physical_id,
+                )
+            ):
+                raise _conflict("rollback hold file changed after planning")
+            if action in ("restore_bak", "hold_then_restore"):
+                if bak_path is None or not verify_backup_file(
+                    bak_path,
+                    os_,
+                    expected_digest=entry.original_digest,
+                    expected_physical_id=entry.original_physical_id,
+                ):
+                    raise _conflict("rollback backup changed after planning")
+                if action == "restore_bak" and curr_id is not None:
+                    raise _conflict("target reappeared after planning")
+            if action in ("hold_then_restore", "hold_only") and (
+                curr_id is None
+                or curr_id.is_link
+                or curr_id.is_dir
+                or entry.replacement_physical_id is None
+                or curr_id.token() != entry.replacement_physical_id
+                or file_digest(tgt) != entry.replacement_digest
+            ):
+                raise _conflict("replacement target changed after planning")
         except BrainError:
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
             mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
