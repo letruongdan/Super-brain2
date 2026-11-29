@@ -57,6 +57,8 @@ __all__ = [
     "PolicyRestoreStageHook",
     "RestoreReport",
     "RestoreStageHook",
+    "check_policy_restore_fences",
+    "check_store_restore_fences",
     "drain_published_restore_effects",
     "preview_policy_restore",
     "read_restore_epoch",
@@ -108,17 +110,24 @@ def _check_journal_v2_fence(db: sqlite3.Connection, *, source_label: str, req_de
         raise BrainError(ErrorCode.UNSUPPORTED_VERSION, f"{source_label} records journal v{hv}, {req_desc}")
 
 
-def _check_store_restore_fences(root: DataRoot, backup: Path, policy: PolicyStore, *, target: int) -> None:
-    """Refuse store restore when ``migrations`` is older than the open policy store, backup history or live store."""
-    if target < 3 and policy.schema_version > target:
+def check_store_restore_fences(
+    root: DataRoot,
+    backup: Path,
+    *,
+    store_id: str,
+    policy_schema: int | None,
+    target: int,
+) -> None:
+    """Refuse store restore when ``migrations`` is older than the policy store, backup history, or live store."""
+    if policy_schema is not None and target < 3 and policy_schema > target:
         raise BrainError(
             ErrorCode.UNSUPPORTED_VERSION,
-            f"the open policy store has schema {policy.schema_version}, which exceeds store code version {target}",
+            f"the open policy store has schema {policy_schema}, which exceeds store code version {target}",
         )
-    if target < 9 and policy.schema_version >= 6:
+    if policy_schema is not None and target < 9 and policy_schema >= 6:
         raise BrainError(
             ErrorCode.UNSUPPORTED_VERSION,
-            f"the open policy store has schema {policy.schema_version}, requiring store schema >= 9",
+            f"the open policy store has schema {policy_schema}, requiring store schema >= 9",
         )
     if target < 9:
         snapshot = backup / "brain.db"
@@ -171,10 +180,10 @@ def _check_store_restore_fences(root: DataRoot, backup: Path, policy: PolicyStor
         return
     except sqlite3.Error as exc:
         raise sqlite_error("cannot read the live data store before restoring it", exc) from exc
-    if store_info.store_id != policy.store_id:
+    if store_info.store_id != store_id:
         raise BrainError(
             ErrorCode.INTEGRITY_FAILURE,
-            f"the live data store belongs to store {store_info.store_id!r}, expected {policy.store_id!r}",
+            f"the live data store belongs to store {store_info.store_id!r}, expected {store_id!r}",
         )
     if store_info.schema_version > target or store_info.min_reader_version > target:
         raise BrainError(
@@ -233,7 +242,9 @@ def restore_store(
         )
     if "store" in lease.open_handles():
         raise BrainError(ErrorCode.STORE_BUSY, "the store is open; close it before restoring it")
-    _check_store_restore_fences(root, backup, policy, target=target)
+    check_store_restore_fences(
+        root, backup, store_id=policy.store_id, policy_schema=policy.schema_version, target=target
+    )
     pending = [m for m in migrations if m.to_version > manifest.schema_version]
     new_restore_epoch = lease.epoch + 1
 
@@ -389,6 +400,28 @@ def _check_live_store_fence(root: DataRoot, *, store_id: str, target: int) -> No
         )
 
 
+def check_policy_restore_fences(
+    root: DataRoot,
+    *,
+    store_id: str,
+    target: int,
+    allow_corrupt_live: bool = False,
+) -> tuple[int, bool]:
+    """Validate live policy and cross-store fences before approval consumption or policy staging."""
+    try:
+        live_generation, live_history = _live_policy(root, store_id=store_id, target=target)
+    except BrainError as err:
+        if not allow_corrupt_live or err.code is not ErrorCode.INTEGRITY_FAILURE:
+            raise
+        live_generation, live_history = 0, os.path.lexists(root.store_db)
+    try:
+        _check_live_store_fence(root, store_id=store_id, target=target)
+    except BrainError as err:
+        if not allow_corrupt_live or err.code is not ErrorCode.INTEGRITY_FAILURE:
+            raise
+    return live_generation, live_history
+
+
 def restore_policy(
     root: DataRoot,
     lease: WriterLease,
@@ -425,17 +458,9 @@ def restore_policy(
         )
     if manifest.trust_generation is None:  # verify_backup requires it for a policy backup
         raise AssertionError("a verified policy backup has a trust generation")
-    try:
-        live_generation, live_history = _live_policy(root, store_id=store_id, target=target)
-    except BrainError as err:
-        if not allow_corrupt_live or err.code is not ErrorCode.INTEGRITY_FAILURE:
-            raise
-        live_generation, live_history = 0, os.path.lexists(root.store_db)
-    try:
-        _check_live_store_fence(root, store_id=store_id, target=target)
-    except BrainError as err:
-        if not allow_corrupt_live or err.code is not ErrorCode.INTEGRITY_FAILURE:
-            raise
+    live_generation, live_history = check_policy_restore_fences(
+        root, store_id=store_id, target=target, allow_corrupt_live=allow_corrupt_live
+    )
     generation = max(lease.state().trust_generation_hwm, manifest.trust_generation, live_generation) + 1
     # C02: never roll a store-history signal back. The backup's own marker is copied with it; the live policy's marker
     # or intents, or a published brain.db, set it in the stage, so it is atomic with the swap.

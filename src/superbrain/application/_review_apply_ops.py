@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import os
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import cast
@@ -60,11 +59,28 @@ def platform_uses_acl(os_: OsAdapters, root: Path) -> bool:
     return os_.permissions.file_acl(root) is not None
 
 
-def rollback_resource_digest(content_digest: str, rep_acl: str | None) -> str:
-    """Bind target rollback ACL into approval resource digests when platform ACLs apply."""
-    if rep_acl is None:
-        return content_digest
-    return digest_bytes(canonical_json({"content": content_digest, "acl": rep_acl}))
+def rollback_resource_digest(
+    target_root: str,
+    normalized_rel_path: str,
+    *,
+    delete_target: bool,
+    content_digest: str,
+    rep_acl: str | None,
+    base_acl: str | None = None,
+) -> str:
+    """Bind target path, rollback operation, content digest, replacement ACL, and base ACL into ResourceDigest."""
+    return digest_bytes(
+        canonical_json(
+            {
+                "target_root": target_root,
+                "path": normalized_rel_path,
+                "action": "delete" if delete_target else "replace",
+                "content": content_digest,
+                "acl": rep_acl,
+                "base_acl": base_acl,
+            }
+        )
+    )
 
 
 def verify_applied_rollback_plan(
@@ -94,16 +110,28 @@ def verify_applied_rollback_plan(
         if plan.target_files[idx] != expected_tf:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "rollback plan target mismatch")
         if pt.replacement_bytes is None:
-            if pt.replacement_digest is not None or pt.replacement_acl is not None:
+            if pt.replacement_digest is not None or pt.replacement_acl is not None or pt.base_acl is not None:
                 raise BrainError(ErrorCode.REVISION_CONFLICT, "rollback delete target cannot specify replacement data")
         elif digest_bytes(pt.replacement_bytes) != pt.replacement_digest:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "rollback plan replacement digest mismatch")
         content_digest = pt.replacement_digest or pt.base_digest
         if content_digest is None:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "missing rollback content digest")
-        expected_rd = ResourceDigest(f"rollback:{idx}", rollback_resource_digest(content_digest, pt.replacement_acl))
+        expected_rd = ResourceDigest(
+            f"rollback:{idx}",
+            rollback_resource_digest(
+                pt.target_root,
+                pt.normalized_rel_path,
+                delete_target=(pt.replacement_bytes is None),
+                content_digest=content_digest,
+                rep_acl=pt.replacement_acl,
+                base_acl=pt.base_acl,
+            ),
+        )
         if plan.resource_digests[idx] != expected_rd:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "rollback plan resource digest mismatch")
+        if pt.replacement_bytes is not None and platform_uses_acl(os_, root) and pt.replacement_acl is None:
+            raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "missing replacement_acl on Windows rollback plan")
 
 
 def verify_legacy_acls_present(
@@ -119,13 +147,12 @@ def verify_legacy_acls_present(
     for idx, needs_original_acl in indices_and_modes:
         entry = mut_entries[idx]
         root = Path(entry.target_root)
-        if not os.path.lexists(root):
-            continue
-        uses_acl = False
         try:
             uses_acl = platform_uses_acl(os_, root)
         except BrainError:
-            uses_acl = False
+            mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
+            mark_recovery_required_state(proposals, authority, journal, mut_entries, now)
+            raise
         if not uses_acl:
             continue
         missing = (

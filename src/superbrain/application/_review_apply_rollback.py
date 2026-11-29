@@ -192,7 +192,17 @@ def plan_rollback_targets_impl(
             )
         )
         res_digests.append(
-            ResourceDigest(f"rollback:{idx}", rollback_resource_digest(rep_digest or curr_digest, rep_acl))
+            ResourceDigest(
+                f"rollback:{idx}",
+                rollback_resource_digest(
+                    entry.target_root,
+                    entry.normalized_rel_path,
+                    delete_target=(rep_bytes is None),
+                    content_digest=(rep_digest or curr_digest),
+                    rep_acl=rep_acl,
+                    base_acl=base_acl,
+                ),
+            )
         )
 
     return RollbackPlan(

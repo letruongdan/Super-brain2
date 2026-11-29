@@ -351,7 +351,7 @@ if sys.platform == "win32":
                         sd, win32security.SDDL_REVISION_1, win32security.DACL_SECURITY_INFORMATION
                     )
                 )
-            except pywintypes.error as err:
+            except (OSError, pywintypes.error) as err:
                 raise _inspect_error(path, err) from err
 
         def restore_file_acl(self, path: Path, acl: str | None) -> None:
