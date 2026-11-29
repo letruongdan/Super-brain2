@@ -64,9 +64,17 @@ def _plan_interrupted_entry(
             or entry.original_physical_id is None
             or curr_id.token() != entry.original_physical_id
             or file_digest(tgt) != entry.original_digest
+            or (entry.untouched and entry.backup_path is not None)
         ):
             raise _conflict()
-        os_.permissions.file_acl(tgt)
+        actual_acl = os_.permissions.file_acl(tgt)
+        if entry.untouched:
+            return "done", None
+        if entry.legacy_missing_original_acl:
+            if actual_acl is not None and entry.backup_path is not None:
+                raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "missing original_acl on Windows rollback")
+        elif (entry.original_acl is not None or entry.backup_path is not None) and actual_acl != entry.original_acl:
+            raise _conflict("restored target ACL changed")
         return "done", None
     if entry.phase is FileJournalPhase.DELETED:
         if entry.original is not FileOriginalState.ABSENT or curr_id is not None:
@@ -90,6 +98,7 @@ def _plan_interrupted_entry(
                     or phys.stat_physical_identity(bak_path) is not None
                 ):
                     raise _conflict()
+                os_.permissions.file_acl(tgt)
                 return "noop_untouched", None
             if verify_backup_file(
                 bak_path, os_, expected_digest=entry.original_digest, expected_physical_id=entry.original_physical_id
@@ -233,7 +242,7 @@ def execute_interrupted_rollback(
             (idx, True)
             for idx, entry in enumerate(mut_entries)
             if planned_actions[idx][0] in ("restore_bak", "hold_then_restore", "noop_restored")
-            or entry.phase is FileJournalPhase.RESTORED
+            or (entry.phase is FileJournalPhase.RESTORED and not entry.untouched and entry.backup_path is not None)
         ],
     )
     authority.open_turn_intent(
@@ -317,7 +326,13 @@ def execute_interrupted_rollback(
             os_.permissions.restore_file_acl(tgt, entry.original_acl)
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.RESTORED)
         elif action == "noop_untouched":
-            mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.RESTORED)
+            try:
+                os_.permissions.file_acl(tgt)
+            except BrainError:
+                mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
+                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
+                raise
+            mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.RESTORED, untouched=True)
         else:
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.DELETED)
         journal = _save_rolling_back(proposals, journal, mut_entries, done_utc_fn())

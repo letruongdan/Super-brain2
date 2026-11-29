@@ -355,6 +355,10 @@ class FileJournalEntry:
     """True when decoded from a pre-Option-1 CAS journal blob whose JSON omitted ``replacement_acl``."""
     base_acl: str | None = None
     """Expected live SDDL DACL pinned at slice rollback planning time (Windows), verified before move."""
+    legacy_missing_base_acl: bool = False
+    """True when decoded from a pre-v3 journal JSON whose file entry omitted ``base_acl``."""
+    untouched: bool = False
+    """True when interrupted-apply rollback settled a ``PLANNED`` target without writing or changing it."""
 
     def __post_init__(self) -> None:
         mode = self.original_mode
@@ -363,8 +367,11 @@ class FileJournalEntry:
         for acl in (self.original_acl, self.replacement_acl, self.base_acl):
             if acl is not None and (not isinstance(acl, str) or not acl or "\x00" in acl):
                 raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
-        if not isinstance(self.legacy_missing_original_acl, bool) or not isinstance(
-            self.legacy_missing_replacement_acl, bool
+        if (
+            not isinstance(self.legacy_missing_original_acl, bool)
+            or not isinstance(self.legacy_missing_replacement_acl, bool)
+            or not isinstance(self.legacy_missing_base_acl, bool)
+            or not isinstance(self.untouched, bool)
         ):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
 

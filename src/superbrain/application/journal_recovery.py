@@ -100,13 +100,11 @@ def _verify_rolled_back_on_disk(journal: ApplyJournal, os_: OsAdapters) -> bool:
             p_id, curr_id, p_existed = verify_target(root, entry.normalized_rel_path, os_, allow_missing_parent=True)
         except BrainError:
             return False
-        if entry.parent_physical_id is not None and p_existed and p_id.token() != entry.parent_physical_id:
+        if entry.parent_physical_id is not None and (not p_existed or p_id.token() != entry.parent_physical_id):
             return False
         tgt = target_path(root, entry.normalized_rel_path)
         if applied_rb:
             if entry.replacement_staging_path:
-                if entry.parent_physical_id is not None and (not p_existed or p_id.token() != entry.parent_physical_id):
-                    return False
                 if curr_id is None or curr_id.is_link or curr_id.is_dir:
                     return False
                 if entry.replacement_physical_id is not None and curr_id.token() != entry.replacement_physical_id:
@@ -114,15 +112,15 @@ def _verify_rolled_back_on_disk(journal: ApplyJournal, os_: OsAdapters) -> bool:
                 try:
                     if file_digest(tgt) != entry.replacement_digest:
                         return False
-                    uses_acl = os_.permissions.file_acl(tgt) is not None
+                    actual_acl = os_.permissions.file_acl(tgt)
                 except BrainError:
                     return False
-                if uses_acl and entry.replacement_acl is None and entry.legacy_missing_replacement_acl:
+                if actual_acl != entry.replacement_acl:
                     return False
             elif curr_id is not None:
                 return False
         elif entry.original is FileOriginalState.PRESENT:
-            if entry.parent_physical_id is not None and (not p_existed or p_id.token() != entry.parent_physical_id):
+            if entry.untouched and entry.backup_path is not None:
                 return False
             if curr_id is None or curr_id.is_link or curr_id.is_dir:
                 return False
@@ -131,10 +129,17 @@ def _verify_rolled_back_on_disk(journal: ApplyJournal, os_: OsAdapters) -> bool:
             try:
                 if file_digest(tgt) != entry.original_digest:
                     return False
-                uses_acl = os_.permissions.file_acl(tgt) is not None
+                actual_acl = os_.permissions.file_acl(tgt)
             except BrainError:
                 return False
-            if uses_acl and entry.original_acl is None and entry.legacy_missing_original_acl:
+            if entry.untouched:
+                continue
+            if entry.legacy_missing_original_acl:
+                if actual_acl is not None and entry.backup_path is not None:
+                    return False
+            elif (
+                entry.original_acl is not None or entry.backup_path is not None
+            ) and actual_acl != entry.original_acl:
                 return False
         elif curr_id is not None:
             return False

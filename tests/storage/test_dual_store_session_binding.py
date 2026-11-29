@@ -88,7 +88,7 @@ def test_policy_v5_migration_tables_and_hmac_key_uniqueness(trusted_tmp: Path) -
     from superbrain.storage.kernel_schema import POLICY_V5_MIGRATION, POLICY_V5_TABLES
 
     assert (POLICY_V5_MIGRATION.to_version, POLICY_V5_MIGRATION.min_reader_version) == (5, 5)
-    assert code_version(KERNEL_POLICY_MIGRATIONS) == 6
+    assert code_version(KERNEL_POLICY_MIGRATIONS) == 7
     assert "session_ref_bindings" in POLICY_V5_TABLES
 
     clock = FakeClock(_START)
@@ -97,8 +97,8 @@ def test_policy_v5_migration_tables_and_hmac_key_uniqueness(trusted_tmp: Path) -
     rt_a = _open_v5_runtime(trusted_tmp / "store-a", os_, role="sp23-v5-a", use_template=False)
     try:
         sid_a = rt_a.policy.store_id
-        assert rt_a.policy.schema_version == 6
-        assert read_schema_info(DataRoot.at(trusted_tmp / "store-a").policy_db) == SchemaInfo(6, 6, sid_a)
+        assert rt_a.policy.schema_version == 7
+        assert read_schema_info(DataRoot.at(trusted_tmp / "store-a").policy_db) == SchemaInfo(7, 7, sid_a)
         with rt_a.policy._immediate() as db:
             tables = {str(r[0]) for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
         for tbl in POLICY_V5_TABLES:
@@ -143,7 +143,7 @@ def test_policy_v5_migration_tables_and_hmac_key_uniqueness(trusted_tmp: Path) -
         os_,
     )
     assert mig.policy_report.status == "migrated"
-    assert (mig.policy_report.from_version, mig.policy_report.to_version) == (4, 6)
+    assert (mig.policy_report.from_version, mig.policy_report.to_version) == (4, 7)
     rt_v5 = _reopen_v5_runtime(v4_root, v4_sid, os_)
     try:
         assert rt_v5.policy.resolve_credential(cred.token).principal_id == cred.principal.principal_id
@@ -504,7 +504,7 @@ def test_all_four_independent_restore_combinations_preserve_hmac_key_and_binding
         DaemonConfig(1, base_root, store_id, trusted_tmp / "rc.pem", trusted_tmp / "rc.key"),
         os_,
     )
-    assert mig.policy_report.to_version == 6
+    assert mig.policy_report.to_version == 7
 
     raw_s1 = "RESTORE_CANARY_SESSION_ONE"
     raw_s2 = "RESTORE_CANARY_SESSION_TWO"
@@ -611,7 +611,7 @@ def test_all_four_independent_restore_combinations_preserve_hmac_key_and_binding
             now=clock.now(),
             migrations=KERNEL_POLICY_MIGRATIONS,
         )
-    assert read_schema_info(DataRoot.at(c3).policy_db) == SchemaInfo(6, 6, store_id)
+    assert read_schema_info(DataRoot.at(c3).policy_db) == SchemaInfo(7, 7, store_id)
     _assert_post_restore(c3)
 
     # 4a. Both orders: store -> policy.

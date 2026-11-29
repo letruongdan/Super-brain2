@@ -104,9 +104,11 @@ def _max_ledger_hv(db: sqlite3.Connection, kinds: tuple[str, ...]) -> int | None
     return max_hv
 
 
-def _check_journal_v2_fence(db: sqlite3.Connection, *, source_label: str, req_desc: str) -> None:
+def _check_journal_hv_fence(
+    db: sqlite3.Connection, *, source_label: str, min_hv: int, req_desc: str
+) -> None:
     hv = _max_ledger_hv(db, ("journal.recorded", "journal.updated"))
-    if hv is not None and hv >= 2:
+    if hv is not None and hv >= min_hv:
         raise BrainError(ErrorCode.UNSUPPORTED_VERSION, f"{source_label} records journal v{hv}, {req_desc}")
 
 
@@ -124,12 +126,13 @@ def check_store_restore_fences(
             ErrorCode.UNSUPPORTED_VERSION,
             f"the open policy store has schema {policy_schema}, which exceeds store code version {target}",
         )
-    if policy_schema is not None and target < 9 and policy_schema >= 6:
+    if policy_schema is not None and ((target < 9 and policy_schema >= 6) or (target < 10 and policy_schema >= 7)):
+        req_s = 10 if policy_schema >= 7 else 9
         raise BrainError(
             ErrorCode.UNSUPPORTED_VERSION,
-            f"the open policy store has schema {policy_schema}, requiring store schema >= 9",
+            f"the open policy store has schema {policy_schema}, requiring store schema >= {req_s}",
         )
-    if target < 9:
+    if target < 10:
         snapshot = backup / "brain.db"
         try:
             snap_db = open_immutable(snapshot)
@@ -142,8 +145,18 @@ def check_store_restore_fences(
                             f"the backup {backup.name} records policy.workspace_register v{snap_hv}, "
                             "requiring store schema >= 3",
                         )
-                _check_journal_v2_fence(
-                    snap_db, source_label=f"the backup {backup.name}", req_desc="requiring store schema >= 9"
+                if target < 9:
+                    _check_journal_hv_fence(
+                        snap_db,
+                        source_label=f"the backup {backup.name}",
+                        min_hv=2,
+                        req_desc="requiring store schema >= 9",
+                    )
+                _check_journal_hv_fence(
+                    snap_db,
+                    source_label=f"the backup {backup.name}",
+                    min_hv=3,
+                    req_desc="requiring store schema >= 10",
                 )
             finally:
                 snap_db.close()
@@ -162,7 +175,7 @@ def check_store_restore_fences(
             store_info: SchemaInfo = _meta(db, path)
             if target < 3:
                 live_ws_hv = _max_ledger_hv(db, ("policy.workspace_register",))
-            if target < 9:
+            if target < 10:
                 live_j_hv = _max_ledger_hv(db, ("journal.recorded", "journal.updated"))
         finally:
             db.close()
@@ -197,10 +210,11 @@ def check_store_restore_fences(
             f"the live data store records policy.workspace_register v{live_ws_hv}, "
             "requiring store schema >= 3",
         )
-    if target < 9 and live_j_hv is not None and live_j_hv >= 2:
+    if live_j_hv is not None and ((target < 9 and live_j_hv >= 2) or (target < 10 and live_j_hv >= 3)):
+        req_s = 10 if live_j_hv >= 3 else 9
         raise BrainError(
             ErrorCode.UNSUPPORTED_VERSION,
-            f"the live data store records journal v{live_j_hv}, requiring store schema >= 9",
+            f"the live data store records journal v{live_j_hv}, requiring store schema >= {req_s}",
         )
 
 
@@ -355,8 +369,8 @@ def _live_policy(root: DataRoot, *, store_id: str, target: int) -> tuple[int, bo
 
 
 def _check_live_store_fence(root: DataRoot, *, store_id: str, target: int) -> None:
-    """Refuse policy restore below v3/v6 when the live ``store.db`` requires the v3 or v6 policy fence."""
-    if target >= 6 or not os.path.lexists(root.store_db):
+    """Refuse policy restore below v3/v6/v7 when the live ``store.db`` requires that policy fence."""
+    if target >= 7 or not os.path.lexists(root.store_db):
         return
     path = root.store_db
     try:
@@ -374,11 +388,14 @@ def _check_live_store_fence(root: DataRoot, *, store_id: str, target: int) -> No
                     f"the live data store has schema {store_info.schema_version} "
                     f"(min_reader {store_info.min_reader_version}), requiring policy schema >= 3",
                 )
-            if store_info.schema_version >= 9 or store_info.min_reader_version >= 9:
+            if (target < 6 and (store_info.schema_version >= 9 or store_info.min_reader_version >= 9)) or (
+                target < 7 and (store_info.schema_version >= 10 or store_info.min_reader_version >= 10)
+            ):
+                req_p = 7 if max(store_info.schema_version, store_info.min_reader_version) >= 10 else 6
                 raise BrainError(
                     ErrorCode.UNSUPPORTED_VERSION,
                     f"the live data store has schema {store_info.schema_version} "
-                    f"(min_reader {store_info.min_reader_version}), requiring policy schema >= 6",
+                    f"(min_reader {store_info.min_reader_version}), requiring policy schema >= {req_p}",
                 )
             ws_hv = _max_ledger_hv(db, ("policy.workspace_register",)) if target < 3 else None
             j_hv = _max_ledger_hv(db, ("journal.recorded", "journal.updated"))
@@ -393,10 +410,11 @@ def _check_live_store_fence(root: DataRoot, *, store_id: str, target: int) -> No
             ErrorCode.UNSUPPORTED_VERSION,
             f"the live data store records policy.workspace_register v{ws_hv}, requiring policy schema >= 3",
         )
-    if j_hv is not None and j_hv >= 2:
+    if j_hv is not None and ((target < 6 and j_hv >= 2) or (target < 7 and j_hv >= 3)):
+        req_p = 7 if j_hv >= 3 else 6
         raise BrainError(
             ErrorCode.UNSUPPORTED_VERSION,
-            f"the live data store records journal v{j_hv}, requiring policy schema >= 6",
+            f"the live data store records journal v{j_hv}, requiring policy schema >= {req_p}",
         )
 
 

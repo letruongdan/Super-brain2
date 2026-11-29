@@ -53,7 +53,7 @@ def test_store_v8_migration_upgrades_v7_and_blocks_pre_v8_binary(trusted_tmp: Pa
     )
     store_id = rt7.store.store_id
     rt7.close()
-    assert code_version(KERNEL_STORE_MIGRATIONS) == 9
+    assert code_version(KERNEL_STORE_MIGRATIONS) == 10
 
     # Older v7 binary cannot admit after upgrading to v8.
     with maintenance_lease(root_path, adapters) as (root, lease):
@@ -65,7 +65,7 @@ def test_store_v8_migration_upgrades_v7_and_blocks_pre_v8_binary(trusted_tmp: Pa
             migrations=KERNEL_STORE_MIGRATIONS,
             now=clock.now(),
         )
-        assert rep.from_version == 7 and rep.to_version == 9
+        assert rep.from_version == 7 and rep.to_version == 10
 
     with pytest.raises(BrainError) as exc_old:
         adm = admit_existing_pair(
@@ -611,7 +611,7 @@ def test_handoff_store_v8_migration_and_restore_reject_malformed_ddl_shapes(trus
         mrep = migrate_database(
             r_live, lease, adapters, target="store", migrations=KERNEL_STORE_MIGRATIONS, now=clock.now()
         )
-        assert mrep.from_version == 7 and mrep.to_version == 9
+        assert mrep.from_version == 7 and mrep.to_version == 10
 
     live_tid = "task-live-control-1"
     rt8 = open_kernel_job_runtime(live_root, adapters, role="sp24-live-ctrl")
@@ -640,7 +640,7 @@ def test_handoff_store_v8_migration_and_restore_reject_malformed_ddl_shapes(trus
             delivery_id="deliv-live-ctrl",
             now=clock.now(),
         )
-        epoch_before = read_restore_epoch(DataRoot.at(live_root), schema_version=9, os_=adapters)
+        epoch_before = read_restore_epoch(DataRoot.at(live_root), schema_version=10, os_=adapters)
     finally:
         rt8.close()
 
@@ -664,8 +664,8 @@ def test_handoff_store_v8_migration_and_restore_reject_malformed_ddl_shapes(trus
 
     rt_after = open_kernel_job_runtime(live_root, adapters, role="sp24-live-after")
     try:
-        assert rt_after.store.schema_version == 9
-        assert read_restore_epoch(DataRoot.at(live_root), schema_version=9, os_=adapters) == epoch_before
+        assert rt_after.store.schema_version == 10
+        assert read_restore_epoch(DataRoot.at(live_root), schema_version=10, os_=adapters) == epoch_before
         hs_after = HandoffStore(rt_after.store, rt_after.policy)
         hdr = hs_after.read_header(live_tid, principal_id=prin.principal_id, scope=Scope(ws.repo_id, ws.checkout_id))
         assert hdr is not None and hdr.task_id == live_tid

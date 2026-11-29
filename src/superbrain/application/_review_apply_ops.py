@@ -24,6 +24,7 @@ from superbrain.ports.os import NoReplacePublisher, OsAdapters, PhysicalFsPort, 
 from superbrain.ports.proposals import ApplyAuthorityPort, ProposalStorePort, RollbackPlan
 
 __all__ = [
+    "acl_matches_moved_backup",
     "ensure_parent_dirs",
     "file_digest",
     "mark_recovery_required_state",
@@ -40,7 +41,10 @@ __all__ = [
     "verify_applied_rollback_base_acls",
     "verify_applied_rollback_plan",
     "verify_backup_file",
+    "verify_entry_base_acl",
     "verify_legacy_acls_present",
+    "verify_planned_applied_rb_bak",
+    "verify_published_rollback_entry",
     "verify_target",
     "with_journal_entry",
 ]
@@ -328,6 +332,7 @@ def with_journal_entry(
     backup_path: str | None | object = _UNSET,
     replacement_physical_id: str | None | object = _UNSET,
     parent_physical_id: str | None | object = _UNSET,
+    untouched: bool | None = None,
 ) -> FileJournalEntry:
     new_bak = entry.backup_path if backup_path is _UNSET else backup_path
     new_rep_id = (
@@ -358,7 +363,79 @@ def with_journal_entry(
         legacy_missing_original_acl=entry.legacy_missing_original_acl,
         legacy_missing_replacement_acl=entry.legacy_missing_replacement_acl,
         base_acl=entry.base_acl,
+        legacy_missing_base_acl=entry.legacy_missing_base_acl,
+        untouched=entry.untouched if untouched is None else untouched,
     )
+
+
+def acl_matches_moved_backup(actual: str | None, expected: str | None) -> bool:
+    """Compare live ``bak`` ACL right after atomic rename (allowing NTFS inherited-to-protected materialization)."""
+    if actual == expected:
+        return True
+    if actual is None or expected is None:
+        return False
+    if (
+        not expected.startswith(("D:P", "D:AI", "D:PAI"))
+        and ";ID;" in expected
+        and actual.startswith("D:P")
+    ):
+        return expected.replace("D:", "D:P", 1).replace(";ID;", ";;") == actual
+    return False
+
+
+def verify_entry_base_acl(os_: OsAdapters, entry: FileJournalEntry, tgt: Path) -> None:
+    """Verify live target DACL against ``entry.base_acl`` and reject legacy ``PLANNED`` entries missing ``base_acl``."""
+    if not entry.replacement_staging_path:
+        return
+    if entry.base_acl is not None:
+        if os_.permissions.file_acl(tgt) != entry.base_acl:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "target ACL changed since rollback plan")
+        return
+    if entry.legacy_missing_base_acl and platform_uses_acl(os_, Path(entry.target_root)):
+        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "missing base_acl on Windows rollback")
+
+
+def verify_published_rollback_entry(
+    os_: OsAdapters,
+    entry: FileJournalEntry,
+    tgt: Path,
+    curr_id: PhysicalObjectId | None,
+) -> None:
+    """Verify ``REPLACEMENT_PUBLISHED`` applied-rollback identity, digest, and live DACL match."""
+    if (
+        not entry.replacement_staging_path
+        or curr_id is None
+        or curr_id.token() != entry.replacement_physical_id
+        or file_digest(tgt) != entry.replacement_digest
+    ):
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "revision conflict")
+    actual_acl = os_.permissions.file_acl(tgt)
+    if actual_acl is not None and entry.replacement_acl is None and entry.legacy_missing_replacement_acl:
+        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "missing replacement_acl on Windows rollback")
+    if actual_acl != entry.replacement_acl:
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "rollback target ACL changed")
+
+
+def verify_planned_applied_rb_bak(os_: OsAdapters, entry: FileJournalEntry, bak: Path, tgt: Path) -> bool:
+    """Verify unsecured ``PLANNED`` backup DACL before ``secure_file(bak)``; restore ``tgt`` on drift."""
+    if entry.base_acl is not None:
+        try:
+            ok = acl_matches_moved_backup(os_.permissions.file_acl(bak), entry.base_acl)
+        except BrainError:
+            ok = False
+    elif entry.legacy_missing_base_acl and entry.replacement_staging_path and platform_uses_acl(
+        os_, Path(entry.target_root)
+    ):
+        ok = False
+    else:
+        return True
+    if ok:
+        return True
+    try:
+        publish_no_replace(os_, bak, tgt)
+    except FileExistsError:
+        pass
+    return False
 
 
 def save_rolling_back_journal(
@@ -390,12 +467,11 @@ def verify_applied_rollback_base_acls(
 ) -> None:
     """Verify live target DACLs still match pinned ``base_acl`` before any rollback move."""
     for idx, entry in enumerate(mut_entries):
-        if entry.base_acl is None or entry.phase is not FileJournalPhase.PLANNED:
+        if entry.phase is not FileJournalPhase.PLANNED:
             continue
         tgt = target_path(Path(entry.target_root), entry.normalized_rel_path)
         try:
-            if os_.permissions.file_acl(tgt) != entry.base_acl:
-                raise BrainError(ErrorCode.REVISION_CONFLICT, "target ACL changed since rollback plan")
+            verify_entry_base_acl(os_, entry, tgt)
         except BrainError:
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
             mark_recovery_required_state(proposals, authority, journal, mut_entries, now)
@@ -472,14 +548,21 @@ def verified_move_to_backup(
     bak: Path,
     expected_digest: str | None,
     expected_physical_id: str | None,
+    expected_acl: str | None = None,
 ) -> tuple[bool, str | None]:
-    """Move ``tgt -> bak`` and verify `(no-link, PhysicalObjectId, digest)`.
+    """Move ``tgt -> bak`` and verify `(no-link, PhysicalObjectId, digest[, expected_acl])`.
 
     On mismatch, attempts ``publish_no_replace(bak, tgt)``; if target is occupied, preserves ``bak`` and returns
     ``(False, str(bak))``.
     """
     os_.publisher.publish(tgt, bak)
-    if verify_backup_file(
+    acl_ok = True
+    if expected_acl is not None:
+        try:
+            acl_ok = acl_matches_moved_backup(os_.permissions.file_acl(bak), expected_acl)
+        except BrainError:
+            acl_ok = False
+    if acl_ok and verify_backup_file(
         bak, os_, expected_digest=expected_digest, expected_physical_id=expected_physical_id
     ):
         os_.permissions.secure_file(bak)  # inside the data root the user's bytes are owner-only

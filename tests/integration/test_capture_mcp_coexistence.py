@@ -372,8 +372,8 @@ def test_capture_and_mcp_coexistence_across_claude_and_codex_live_daemon(trusted
         assert health.get("ok") is True, health
         health_data = cast(dict[str, Any], health["data"])
         assert health_data["ready"] is True
-        assert health_data["schema_version"] == 9
-        assert health_data["policy_schema_version"] == 6
+        assert health_data["schema_version"] == 10
+        assert health_data["policy_schema_version"] == 7
 
         # 5. Second capture batch for cap_x commits verified_host + tool_observed.
         ev_x = CaptureEventRecord(
