@@ -191,7 +191,7 @@
     "tests/mcp/test_stdio.py": "sha256:be3c900afdd03e8f3ad45876d965f672075dad1f2417e55a26a1f4b2d062953e",
     "tests/storage/conftest.py": "sha256:86168d5daaf9145ed96fb3701990f0902ae05e827148cf436c47dbbaa05639ae",
     "tests/storage/test_backup.py": "sha256:7357a0e5720fdf3e923f97ccf462df50aac003f9887a75be6aacf6f7714a3e74",
-    "tests/storage/test_capture_legacy_gap_replay.py": "sha256:0bcbc14a5c8f10ce6c45455f198d88699fc39b5a54b5f5026182ef5a951d0bea",
+    "tests/storage/test_capture_legacy_gap_replay.py": "sha256:49bbe0aae754abf73412e3b6b48c640b91953d656dfca20567a63dcfac3fbad4",
     "tests/storage/test_cas.py": "sha256:ac087253c98dba3cef4a50d7423c47c7e5b2f3bf6901dc854c1722a456d852d1",
     "tests/storage/test_cas_gc.py": "sha256:3ac1253625ec3a4d722aa91ea8b5d87d2ba57457bcfc303988e4c938bc8930d5",
     "tests/storage/test_crash_matrix.py": "sha256:2fd21313aed888604ac3c904b9ba5c0b4a2c13c257db78368c9224103e7e5a8e",
