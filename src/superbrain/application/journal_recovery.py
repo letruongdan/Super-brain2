@@ -385,7 +385,7 @@ def _settle_case93_ended_grant(
             )
             return "rolled_back", journal.journal_id
 
-    mark_recovery_required_state(proposals, authority, journal, list(journal.files), now_utc)
+    mark_recovery_required_state(proposals, authority, journal, list(journal.files), now_utc, os_=os_)
     return "recovery_required", journal.journal_id
 
 
@@ -429,7 +429,9 @@ def reconcile_and_classify_journals(
         direction = turn.direction if turn is not None else journal.direction
 
         if grant is None:
-            mark_recovery_required_state(proposals, authority, journal, list(journal.files), clock_now())
+            mark_recovery_required_state(
+                proposals, authority, journal, list(journal.files), clock_now(), os_=os_
+            )
             recovery_required += 1
             touched.append(jid)
             continue
@@ -446,7 +448,9 @@ def reconcile_and_classify_journals(
             touched.append(tid)
             continue
         if grant.trust_generation != authority.trust_generation():
-            mark_recovery_required_state(proposals, authority, journal, list(journal.files), clock_now())
+            mark_recovery_required_state(
+                proposals, authority, journal, list(journal.files), clock_now(), os_=os_
+            )
             recovery_required += 1
             touched.append(jid)
             continue
@@ -486,7 +490,9 @@ def reconcile_and_classify_journals(
             continue
 
         if grant.recovery_scope not in (RecoveryScope.ROLLBACK, RecoveryScope.CONTINUE_OR_ROLLBACK):
-            mark_recovery_required_state(proposals, authority, journal, list(journal.files), clock_now())
+            mark_recovery_required_state(
+                proposals, authority, journal, list(journal.files), clock_now(), os_=os_
+            )
             recovery_required += 1
             touched.append(jid)
             continue

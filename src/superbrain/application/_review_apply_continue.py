@@ -209,7 +209,7 @@ def execute_apply_entries(
                 raise BrainError(ErrorCode.UNSAFE_PATH, "target parent identity changed")
         except BrainError:
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
-            mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn())
+            mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
             raise
 
         tgt = target_path(root, entry.normalized_rel_path)
@@ -228,7 +228,7 @@ def execute_apply_entries(
                     or file_digest(tgt) != entry.replacement_digest
                 ):
                     mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
-                    mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn())
+                    mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
                     raise _conflict()
                 os_.permissions.restore_file_mode(tgt, entry.original_mode)
                 continue
@@ -246,7 +246,7 @@ def execute_apply_entries(
                         bak, os_, expected_digest=entry.original_digest, expected_physical_id=entry.original_physical_id
                     ):
                         mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
-                        mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn())
+                        mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
                         raise _conflict()
                     os_.permissions.secure_file(bak)
                     bak_str = str(bak)
@@ -277,7 +277,7 @@ def execute_apply_entries(
                     or file_digest(tgt) != entry.original_digest
                 ):
                     mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
-                    mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn())
+                    mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
                     raise _conflict()
                 ok, bak_kept = verified_move_to_backup(
                     os_,
@@ -290,7 +290,7 @@ def execute_apply_entries(
                     mut_entries[idx] = with_journal_entry(
                         entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_kept
                     )
-                    mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn())
+                    mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
                     if bak_kept is not None:
                         raise _conflict("backup verification failed")
                     raise BrainError(ErrorCode.INTEGRITY_FAILURE, "backup verification failed")
@@ -304,19 +304,19 @@ def execute_apply_entries(
         elif entry.phase is FileJournalPhase.PLANNED:
             if curr_id is not None:
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
-                mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn())
+                mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
                 raise _conflict()
         elif entry.phase is FileJournalPhase.ORIGINAL_MOVED:
             if curr_id is not None or not verify_backup_file(
                 bak, os_, expected_digest=entry.original_digest, expected_physical_id=entry.original_physical_id
             ):
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
-                mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn())
+                mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
                 raise _conflict()
             os_.permissions.secure_file(bak)
         else:
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
-            mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn())
+            mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
             raise _conflict()
 
         ensure_parent_dirs(tgt.parent, root, os_)
@@ -331,7 +331,7 @@ def execute_apply_entries(
             publish_no_replace(os_, Path(entry.replacement_staging_path), tgt)
         except FileExistsError as err:
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
-            mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn())
+            mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
             raise _conflict() from err
 
         pub_id = phys.stat_physical_identity(tgt)
@@ -343,7 +343,7 @@ def execute_apply_entries(
             or file_digest(tgt) != entry.replacement_digest
         ):
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
-            mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn())
+            mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
             raise BrainError(ErrorCode.INTEGRITY_FAILURE, "published target verification failed")
         os_.permissions.restore_file_mode(tgt, entry.original_mode)  # the user's file keeps the user's mode
         if emit_crashpoints:
@@ -402,7 +402,7 @@ def continue_apply_journal_impl(
     try:
         grant = verify_active_grant(authority, journal.grant_id)
     except BrainError:
-        mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn())
+        mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
         raise
     if grant.recovery_scope not in (RecoveryScope.CONTINUE, RecoveryScope.CONTINUE_OR_ROLLBACK):
         raise _invalid("recovery_grant scope does not allow continue")

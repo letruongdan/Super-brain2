@@ -27,6 +27,7 @@ from superbrain.application._review_apply_ops import (
     verify_active_grant,
     verify_applied_rollback_base_acls,
     verify_applied_rollback_plan,
+    verify_backup_file,
     verify_entry_base_acl,
     verify_legacy_acls_present,
     verify_planned_applied_rb_bak,
@@ -337,7 +338,7 @@ def run_applied_rollback_entries(
                     else entry.backup_path
                 )
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_kept)
-                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
+                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
                 raise
     else:
         for idx, entry in enumerate(mut_entries):
@@ -373,19 +374,52 @@ def run_applied_rollback_entries(
             verify_active_grant(authority, grant.grant_id)
             if check_q25_fn is not None:
                 check_q25_fn(root, entry.normalized_rel_path)
-            p_id, _, p_existed = verify_target(root, entry.normalized_rel_path, os_)
+            p_id, curr_id, p_existed = verify_target(root, entry.normalized_rel_path, os_)
             if entry.parent_physical_id is not None and (not p_existed or p_id.token() != entry.parent_physical_id):
                 raise BrainError(ErrorCode.UNSAFE_PATH, "rollback parent identity changed")
             if action == "move_and_publish":
                 verify_entry_base_acl(os_, entry, tgt, allow_legacy_missing_base_acl=allow_legacy_full)
+            elif action == "publish_only" and entry.phase is FileJournalPhase.ORIGINAL_MOVED:
+                if (
+                    entry.legacy_missing_base_acl
+                    and entry.base_acl is None
+                    and entry.replacement_staging_path
+                    and not allow_legacy_full
+                    and platform_uses_acl(os_, root)
+                ):
+                    raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "missing base_acl on Windows rollback")
+            elif action == "mark_published":
+                if (
+                    not entry.replacement_staging_path
+                    or curr_id is None
+                    or curr_id.is_link
+                    or curr_id.is_dir
+                    or entry.replacement_physical_id is None
+                    or curr_id.token() != entry.replacement_physical_id
+                    or file_digest(tgt) != entry.replacement_digest
+                    or not verify_backup_file(
+                        bak,
+                        os_,
+                        expected_digest=entry.original_digest,
+                        expected_physical_id=entry.original_physical_id,
+                    )
+                ):
+                    raise _conflict("published rollback target changed after planning")
+                if (
+                    entry.legacy_missing_base_acl
+                    and entry.base_acl is None
+                    and not allow_legacy_full
+                    and platform_uses_acl(os_, root)
+                ):
+                    raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "missing base_acl on Windows rollback")
         except BrainError:
             bak_on_disk = (
                 str(bak)
-                if action == "publish_only" and phys.stat_physical_identity(bak) is not None
+                if action in ("publish_only", "mark_published") and phys.stat_physical_identity(bak) is not None
                 else entry.backup_path
             )
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_on_disk)
-            mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
+            mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
             raise
         if action == "mark_published":
             os_.permissions.secure_file(bak)
@@ -408,7 +442,7 @@ def run_applied_rollback_entries(
             )
             if not ok:
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_kept)
-                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
+                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
                 if bak_kept is not None:
                     raise _conflict("rollback backup verification failed")
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, "rollback backup verification failed")
@@ -429,7 +463,9 @@ def run_applied_rollback_entries(
                     mut_entries[idx] = with_journal_entry(
                         entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_kept
                     )
-                    mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
+                    mark_recovery_required_state(
+                        proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_
+                    )
                     if err_code is ErrorCode.INSECURE_PERMISSIONS:
                         raise BrainError(err_code, "missing base_acl on Windows rollback")
                     raise _conflict("target ACL changed since rollback plan")
@@ -445,7 +481,7 @@ def run_applied_rollback_entries(
                 publish_no_replace(os_, Path(entry.replacement_staging_path), tgt)
             except FileExistsError as err:
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
-                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
+                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
                 raise _conflict() from err
             pub_id = phys.stat_physical_identity(tgt)
             if (
@@ -456,7 +492,7 @@ def run_applied_rollback_entries(
                 or file_digest(tgt) != entry.replacement_digest
             ):
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
-                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
+                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, "published rollback verification failed")
             _restore_target_permissions(os_, tgt, entry)
             phase = FileJournalPhase.REPLACEMENT_PUBLISHED

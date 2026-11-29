@@ -214,7 +214,7 @@ def execute_interrupted_rollback(
     try:
         grant = verify_active_grant(authority, journal.grant_id)
     except BrainError:
-        mark_recovery_required_state(proposals, authority, journal, mut_entries, now_utc)
+        mark_recovery_required_state(proposals, authority, journal, mut_entries, now_utc, os_=os_)
         raise
     if grant.recovery_scope not in (RecoveryScope.ROLLBACK, RecoveryScope.CONTINUE_OR_ROLLBACK):
         raise _invalid("recovery_grant scope does not allow rollback")
@@ -228,7 +228,7 @@ def execute_interrupted_rollback(
             planned_actions.append(_plan_interrupted_entry(entry, idx, journal.staging_dir, os_, phys))
         except BrainError:
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
-            mark_recovery_required_state(proposals, authority, journal, mut_entries, now_utc)
+            mark_recovery_required_state(proposals, authority, journal, mut_entries, now_utc, os_=os_)
             raise
 
     verify_legacy_acls_present(
@@ -267,12 +267,23 @@ def execute_interrupted_rollback(
             verify_active_grant(authority, grant.grant_id)
             if check_q25_fn is not None:
                 check_q25_fn(root, entry.normalized_rel_path)
-            p_id, _, p_existed = verify_target(root, entry.normalized_rel_path, os_, allow_missing_parent=True)
+            p_id, curr_id, p_existed = verify_target(root, entry.normalized_rel_path, os_, allow_missing_parent=True)
             if entry.parent_physical_id is not None and (not p_existed or p_id.token() != entry.parent_physical_id):
                 raise _conflict("target parent identity changed")
+            if action in ("noop_restored", "noop_untouched") and (
+                curr_id is None
+                or curr_id.is_link
+                or curr_id.is_dir
+                or entry.original_physical_id is None
+                or curr_id.token() != entry.original_physical_id
+                or file_digest(tgt) != entry.original_digest
+            ):
+                raise _conflict("restored target changed after planning")
+            if action == "noop_deleted" and curr_id is not None:
+                raise _conflict("deleted target reappeared after planning")
         except BrainError:
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
-            mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
+            mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
             raise
 
         if action in ("hold_then_restore", "hold_only"):
@@ -286,7 +297,7 @@ def execute_interrupted_rollback(
             )
             if not ok:
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
-                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
+                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
                 raise _conflict()
             if emit_crashpoints:
                 crashpoint("rollback.after_move_replacement")
@@ -305,7 +316,7 @@ def execute_interrupted_rollback(
                 mut_entries[idx] = with_journal_entry(
                     entry, phase=FileJournalPhase.CONFLICT, backup_path=str(bak_path)
                 )
-                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
+                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
                 raise _conflict() from err
             restored_id = phys.stat_physical_identity(tgt)
             if (
@@ -316,7 +327,7 @@ def execute_interrupted_rollback(
                 or file_digest(tgt) != entry.original_digest
             ):
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
-                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
+                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, "restored target verification failed")
             os_.permissions.restore_file_mode(tgt, entry.original_mode)  # the backup was owner-only
             os_.permissions.restore_file_acl(tgt, entry.original_acl)
@@ -330,7 +341,7 @@ def execute_interrupted_rollback(
                 os_.permissions.file_acl(tgt)
             except BrainError:
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
-                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
+                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
                 raise
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.RESTORED, untouched=True)
         else:

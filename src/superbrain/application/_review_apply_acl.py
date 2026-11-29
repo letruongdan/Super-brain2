@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.proposals import (
+    ApplyJournal,
     FileJournalEntry,
     FileJournalPhase,
     FileOriginalState,
+    JournalDirection,
     ManagedFormat,
 )
 from superbrain.ports.os import OsAdapters, PhysicalFsPort, PhysicalObjectId
@@ -21,6 +23,7 @@ __all__ = [
     "entry_bak_path",
     "is_legacy_full_revert",
     "plan_applied_rb_entry",
+    "reconcile_unrecorded_backups",
     "verify_entry_base_acl",
     "verify_planned_applied_rb_bak",
     "verify_published_rollback_entry",
@@ -163,11 +166,65 @@ def verify_planned_applied_rb_bak(
     if ok:
         return True, str(bak), err_code
     try:
+        bak_was_hardened = not os_.permissions.object_problems(bak)
+    except BrainError:
+        bak_was_hardened = False
+    try:
         publish_no_replace(os_, bak, tgt)
     except (FileExistsError, OSError, BrainError):
         pass
+    else:
+        if bak_was_hardened:
+            restore_acl = entry.base_acl if entry.base_acl is not None else entry.original_acl
+            try:
+                os_.permissions.restore_file_mode(tgt, entry.original_mode)
+                os_.permissions.restore_file_acl(tgt, restore_acl)
+            except BrainError:
+                pass
     kept = str(bak) if phys.stat_physical_identity(bak) is not None else None
     return False, kept, err_code
+
+
+def reconcile_unrecorded_backups(
+    journal: ApplyJournal,
+    entries: Sequence[FileJournalEntry],
+    os_: OsAdapters,
+) -> list[FileJournalEntry]:
+    """Record verified backups present on disk onto ``entries`` before transitioning to ``RECOVERY_REQUIRED``."""
+    from superbrain.application._review_apply_ops import (
+        require_physical_fs,
+        verify_backup_file,
+        with_journal_entry,
+    )
+
+    phys = require_physical_fs(os_)
+    out = list(entries)
+    prefix = "rb-bak-" if journal.direction is JournalDirection.ROLLBACK else "bak-"
+    for idx, entry in enumerate(out):
+        if entry.backup_path is not None or entry.phase is not FileJournalPhase.PLANNED:
+            continue
+        if journal.direction is JournalDirection.APPLY and entry.original is not FileOriginalState.PRESENT:
+            continue
+        staging = (
+            Path(entry.replacement_staging_path).parent
+            if entry.replacement_staging_path
+            else Path(journal.staging_dir)
+        )
+        candidate = staging / f"{prefix}{idx}"
+        bak_id = phys.stat_physical_identity(candidate)
+        if (
+            bak_id is not None
+            and not bak_id.is_link
+            and not bak_id.is_dir
+            and verify_backup_file(
+                candidate,
+                os_,
+                expected_digest=entry.original_digest,
+                expected_physical_id=entry.original_physical_id,
+            )
+        ):
+            out[idx] = with_journal_entry(entry, backup_path=str(candidate))
+    return out
 
 
 def entry_bak_path(entry: FileJournalEntry, idx: int, journal_staging_dir: str) -> Path:

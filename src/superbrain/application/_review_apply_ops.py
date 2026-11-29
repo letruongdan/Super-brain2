@@ -11,6 +11,7 @@ from superbrain.application._review_apply_acl import (
     acl_matches_moved_backup,
     applied_entries_map,
     is_legacy_full_revert,
+    reconcile_unrecorded_backups,
     verify_entry_base_acl,
     verify_planned_applied_rb_bak,
     verify_published_rollback_entry,
@@ -167,7 +168,7 @@ def verify_legacy_acls_present(
             uses_acl = platform_uses_acl(os_, root)
         except BrainError:
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
-            mark_recovery_required_state(proposals, authority, journal, mut_entries, now)
+            mark_recovery_required_state(proposals, authority, journal, mut_entries, now, os_=os_)
             raise
         if not uses_acl:
             continue
@@ -186,7 +187,7 @@ def verify_legacy_acls_present(
         )
         if missing:
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
-            mark_recovery_required_state(proposals, authority, journal, mut_entries, now)
+            mark_recovery_required_state(proposals, authority, journal, mut_entries, now, os_=os_)
             what = "original_acl" if needs_original_acl else "replacement_acl"
             raise BrainError(ErrorCode.INSECURE_PERMISSIONS, f"missing {what} on Windows rollback")
 
@@ -417,7 +418,7 @@ def verify_applied_rollback_base_acls(
             )
         except BrainError:
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
-            mark_recovery_required_state(proposals, authority, journal, mut_entries, now)
+            mark_recovery_required_state(proposals, authority, journal, mut_entries, now, os_=os_)
             raise
 
 
@@ -427,6 +428,8 @@ def mark_recovery_required_state(
     journal: ApplyJournal,
     entries: list[FileJournalEntry],
     now: str,
+    *,
+    os_: OsAdapters | None = None,
 ) -> None:
     if authority is not None:
         try:
@@ -437,6 +440,7 @@ def mark_recovery_required_state(
                 )
         except BrainError:
             pass
+    saved_entries = reconcile_unrecorded_backups(journal, entries, os_) if os_ is not None else entries
     updated = ApplyJournal(
         journal_id=journal.journal_id,
         proposal_id=journal.proposal_id,
@@ -444,7 +448,7 @@ def mark_recovery_required_state(
         status=ProposalStatus.RECOVERY_REQUIRED,
         grant_id=journal.grant_id,
         staging_dir=journal.staging_dir,
-        files=tuple(entries),
+        files=tuple(saved_entries),
         created_at=journal.created_at,
         updated_at=now,
     )
