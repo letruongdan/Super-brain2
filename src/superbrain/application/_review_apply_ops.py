@@ -224,6 +224,7 @@ def with_journal_entry(
         ),
         original_mode=entry.original_mode,
         original_acl=entry.original_acl,
+        replacement_acl=entry.replacement_acl,
     )
 
 

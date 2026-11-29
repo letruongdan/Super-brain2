@@ -168,6 +168,7 @@ def encode_journal(journal: ApplyJournal) -> bytes:
                 "parent_physical_id": f.parent_physical_id,
                 "original_mode": f.original_mode,
                 "original_acl": _encode_acl_chunks(f.original_acl),
+                "replacement_acl": _encode_acl_chunks(f.replacement_acl),
             }
             for f in journal.files
         ],
@@ -196,6 +197,7 @@ def decode_journal(raw_bytes: bytes) -> ApplyJournal:
             parent_physical_id=f.get("parent_physical_id"),
             original_mode=f.get("original_mode"),
             original_acl=_decode_acl_chunks(f.get("original_acl")),
+            replacement_acl=_decode_acl_chunks(f.get("replacement_acl")),
         )
         for f in data["files"]
     )

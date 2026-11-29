@@ -88,6 +88,12 @@ def _save_rolling_back(
     )
 
 
+def _restore_target_permissions(os_: OsAdapters, tgt: Path, entry: FileJournalEntry) -> None:
+    """Restore POSIX mode and Windows DACL (when specified) after publishing rollback bytes."""
+    os_.permissions.restore_file_mode(tgt, entry.original_mode)
+    os_.permissions.restore_file_acl(tgt, entry.replacement_acl)
+
+
 def plan_rollback_targets_impl(
     proposals: ProposalStorePort,
     os_: OsAdapters,
@@ -126,9 +132,11 @@ def plan_rollback_targets_impl(
                 assert entry.original_digest is not None
                 rep_bytes: bytes | None = proposals.read_payload_bytes(entry.original_digest)
                 rep_digest: str | None = entry.original_digest
+                rep_acl: str | None = entry.original_acl
             else:
                 rep_bytes = None
                 rep_digest = None
+                rep_acl = None
         else:
             if entry.managed_format is ManagedFormat.RAW or config_merger is None:
                 raise _conflict()
@@ -146,6 +154,7 @@ def plan_rollback_targets_impl(
             )
             rep_bytes = removed.updated_text.encode("utf-8")
             rep_digest = digest_bytes(rep_bytes)
+            rep_acl = os_.permissions.file_acl(tgt)
 
         plan_targets.append(
             RollbackPlanTarget(
@@ -158,6 +167,7 @@ def plan_rollback_targets_impl(
                 base_physical_id=curr_id.token(),
                 replacement_bytes=rep_bytes,
                 replacement_digest=rep_digest,
+                replacement_acl=rep_acl,
             )
         )
         target_files.append(
@@ -249,6 +259,7 @@ def stage_applied_rollback_journal(
                 parent_physical_id=p_id.token(),
                 original_mode=os_.permissions.file_mode(target_path(Path(pt.target_root), pt.normalized_rel_path)),
                 original_acl=os_.permissions.file_acl(target_path(Path(pt.target_root), pt.normalized_rel_path)),
+                replacement_acl=pt.replacement_acl if pt.replacement_bytes is not None else None,
             )
         )
     journal = ApplyJournal(
@@ -400,7 +411,7 @@ def run_applied_rollback_entries(
             mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
             raise
         if action == "mark_published":
-            os_.permissions.restore_file_mode(tgt, entry.original_mode)
+            _restore_target_permissions(os_, tgt, entry)
             mut_entries[idx] = with_journal_entry(
                 entry, phase=FileJournalPhase.REPLACEMENT_PUBLISHED, backup_path=str(bak)
             )
@@ -453,7 +464,7 @@ def run_applied_rollback_entries(
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
                 mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, "published rollback verification failed")
-            os_.permissions.restore_file_mode(tgt, entry.original_mode)
+            _restore_target_permissions(os_, tgt, entry)
             phase = FileJournalPhase.REPLACEMENT_PUBLISHED
         else:
             phase = FileJournalPhase.DELETED
