@@ -32,10 +32,12 @@ __all__ = [
     "read_utf8_text",
     "require_physical_fs",
     "rollback_resource_digest",
+    "save_rolling_back_journal",
     "select_staging_dir",
     "target_path",
     "verified_move_to_backup",
     "verify_active_grant",
+    "verify_applied_rollback_base_acls",
     "verify_applied_rollback_plan",
     "verify_backup_file",
     "verify_legacy_acls_present",
@@ -355,7 +357,49 @@ def with_journal_entry(
         replacement_acl=entry.replacement_acl,
         legacy_missing_original_acl=entry.legacy_missing_original_acl,
         legacy_missing_replacement_acl=entry.legacy_missing_replacement_acl,
+        base_acl=entry.base_acl,
     )
+
+
+def save_rolling_back_journal(
+    proposals: ProposalStorePort, journal: ApplyJournal, entries: Sequence[FileJournalEntry], now: str
+) -> ApplyJournal:
+    """Persist an updated ``ROLLING_BACK`` journal state."""
+    return proposals.update_journal(
+        ApplyJournal(
+            journal_id=journal.journal_id,
+            proposal_id=journal.proposal_id,
+            direction=journal.direction,
+            status=ProposalStatus.ROLLING_BACK,
+            grant_id=journal.grant_id,
+            staging_dir=journal.staging_dir,
+            files=tuple(entries),
+            created_at=journal.created_at,
+            updated_at=now,
+        )
+    )
+
+
+def verify_applied_rollback_base_acls(
+    proposals: ProposalStorePort,
+    authority: ApplyAuthorityPort | None,
+    os_: OsAdapters,
+    journal: ApplyJournal,
+    mut_entries: list[FileJournalEntry],
+    now: str,
+) -> None:
+    """Verify live target DACLs still match pinned ``base_acl`` before any rollback move."""
+    for idx, entry in enumerate(mut_entries):
+        if entry.base_acl is None or entry.phase is not FileJournalPhase.PLANNED:
+            continue
+        tgt = target_path(Path(entry.target_root), entry.normalized_rel_path)
+        try:
+            if os_.permissions.file_acl(tgt) != entry.base_acl:
+                raise BrainError(ErrorCode.REVISION_CONFLICT, "target ACL changed since rollback plan")
+        except BrainError:
+            mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
+            mark_recovery_required_state(proposals, authority, journal, mut_entries, now)
+            raise
 
 
 def mark_recovery_required_state(

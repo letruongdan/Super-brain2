@@ -166,6 +166,8 @@ def _encode_journal_file(f: FileJournalEntry) -> dict[str, JsonValue]:
         out["legacy_missing_original_acl"] = True
     if f.legacy_missing_replacement_acl:
         out["legacy_missing_replacement_acl"] = True
+    if f.base_acl is not None:
+        out["base_acl"] = _encode_acl_chunks(f.base_acl)
     return out
 
 
@@ -207,6 +209,7 @@ def decode_journal(raw_bytes: bytes) -> ApplyJournal:
             legacy_missing_original_acl=bool(f.get("legacy_missing_original_acl")) or ("original_acl" not in f),
             legacy_missing_replacement_acl=bool(f.get("legacy_missing_replacement_acl"))
             or ("replacement_acl" not in f),
+            base_acl=_decode_acl_chunks(f.get("base_acl")),
         )
         for f in data["files"]
     )

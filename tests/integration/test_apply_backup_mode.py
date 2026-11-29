@@ -18,20 +18,21 @@ import sys
 import tarfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal, cast
 
 import pytest
 
+import superbrain.composition._daemon_restore as _daemon_restore
+import superbrain.storage._maintenance_adapter as _maintenance_adapter
 from superbrain.adapters.harness_config.json_keys import merge_json_keys
 from superbrain.adapters.harness_config.merger import SharedConfigMergerAdapter
 from superbrain.adapters.os import os_adapters
 from superbrain.application._privacy_canary import KernelPrivacyScanner
 from superbrain.application.journal_recovery import reconcile_and_classify_journals
-from superbrain.application.maintenance import (
-    restore_offline,
-    validate_restore_approval_target,
-)
+from superbrain.application.maintenance import restore_offline
 from superbrain.application.review_apply import ReviewApplyService, TargetWriteInput
+from superbrain.composition._daemon_restore import DaemonRestoreHandler
 from superbrain.composition._maintenance_wiring import ensure_maintenance_backend
 from superbrain.composition.kernel_projections import kernel_store_extensions
 from superbrain.composition.operator_entry import make_lazy_ssh_verifier
@@ -68,15 +69,16 @@ from superbrain.storage.layout import DataRoot
 from superbrain.storage.migrate import migrate_database
 from superbrain.storage.policy_store import PolicyStore
 from superbrain.storage.proposals import PolicyApplyAuthority, StoreProposalAdapter
-from superbrain.storage.restore import preview_policy_restore, restore_policy, restore_store
+from superbrain.storage.restore import preview_policy_restore, read_restore_epoch, restore_policy, restore_store
 from superbrain.storage.runtime import open_runtime
 from superbrain.storage.schema import Migration, SchemaInfo, code_version, read_schema_info
 from superbrain.storage.writer import acquire_writer_unbumped
 from tests.integration.test_apply_journal_e2e import OWNER, E2ECtx, _sign, _ssh_enrollment, e2e  # noqa: F401
 from tests.integration.test_doctor_jobs import _ssh_sig_b64, _ssh_signer_key
+from tests.storage.test_outbox_r10_ack_durability import _repo_root_with_36bf08d9
 from tests.support.clock import FakeClock
 from tests.support.fs import digest_tree
-from tests.support.inc2_fixture import reopen_kernel_job_runtime
+from tests.support.inc2_fixture import open_kernel_job_runtime, reopen_kernel_job_runtime
 from tests.support.winacl import grant, security_sddl
 
 _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes; Windows keeps its ACL behaviour")
@@ -2987,6 +2989,46 @@ def test_windows_missing_root_and_acl_probe_error_fail_closed_across_direct_and_
     e2e.proposals.update_journal(decode_journal(json.dumps(payload_a2).encode("utf-8")))
     shutil.rmtree(root_a2)
 
+    # (a.3) Root still exists & accessible, RESTORED entry 0 deleted (direct) or tampered bytes (reconcile)
+    # while sibling entry 1 is still ORIGINAL_MOVED -> fail closed RECOVERY_REQUIRED without touching sibling.
+    root_a3d, _, a3d, b3d, jid_a3d = _make_interrupted_two_root_apply(e2e.svc, "a3_del", crash_on_apply_publish_idx=2)
+    j_a3d = e2e.svc.get_journal(jid_a3d)
+    assert j_a3d.files[0].backup_path is not None
+    a3d.unlink()
+    real_publish(Path(j_a3d.files[0].backup_path), a3d)
+    payload_a3d = json.loads(encode_journal(j_a3d).decode("utf-8"))
+    payload_a3d["status"] = ProposalStatus.ROLLING_BACK.value
+    payload_a3d["files"][0]["phase"] = FileJournalPhase.RESTORED.value
+    e2e.proposals.update_journal(decode_journal(json.dumps(payload_a3d).encode("utf-8")))
+    a3d.unlink()  # Delete RESTORED target while root_a3d stays accessible and original_acl stays present.
+    assert root_a3d.is_dir()
+
+    with pytest.raises(BrainError) as a3d_exc:
+        e2e.svc.rollback_interrupted_journal(jid_a3d)
+    assert a3d_exc.value.code is ErrorCode.REVISION_CONFLICT
+    j_a3d_after = e2e.svc.get_journal(jid_a3d)
+    assert j_a3d_after.status is ProposalStatus.RECOVERY_REQUIRED
+    assert j_a3d_after.files[0].phase is FileJournalPhase.CONFLICT
+    assert not b3d.exists()
+    assert j_a3d.files[1].backup_path is not None and Path(j_a3d.files[1].backup_path).exists()
+
+    root_a3t, _, a3t, b3t, jid_a3t = _make_interrupted_two_root_apply(
+        e2e.svc, "a3_tamper", crash_on_apply_publish_idx=2
+    )
+    j_a3t = e2e.svc.get_journal(jid_a3t)
+    assert j_a3t.files[0].backup_path is not None
+    a3t.unlink()
+    real_publish(Path(j_a3t.files[0].backup_path), a3t)
+    payload_a3t = json.loads(encode_journal(j_a3t).decode("utf-8"))
+    payload_a3t["status"] = ProposalStatus.ROLLING_BACK.value
+    payload_a3t["files"][0]["phase"] = FileJournalPhase.RESTORED.value
+    e2e.proposals.update_journal(decode_journal(json.dumps(payload_a3t).encode("utf-8")))
+    grant_a3t = e2e.rt.policy.recovery_grant(j_a3t.grant_id)
+    e2e.authority.open_turn_intent(
+        journal_id=jid_a3t, approval_id=grant_a3t.approval_id, direction=JournalDirection.ROLLBACK
+    )
+    a3t.write_bytes(b"TAMPERED RESTORED BYTES\n")  # Tamper RESTORED target bytes while root & ACL stay intact.
+
     # (b.1) Active grant path when file_acl raises BrainError(IO_ERROR) -> marks RECOVERY_REQUIRED.
     exp_act = e2e.checkout / "PROBE_ACTIVE.md"
     exp_act.write_bytes(b"U0 probe active\n")
@@ -3113,7 +3155,7 @@ def test_windows_missing_root_and_acl_probe_error_fail_closed_across_direct_and_
     assert turn_int_end is not None and turn_int_end.state == "rolled_back"
 
     # Reopen and run reconcile_and_classify_journals while file_acl raises IO_ERROR:
-    # covers jid_a2 (missing root RESTORED), jid_act (active), jid_end (applied ended), jid_int_end (interrupted ended).
+    # covers jid_a2, jid_a3t (tampered RESTORED), jid_act (active), jid_end (applied ended), jid_int_end.
     e2e.rt.close()
     rt_probe = reopen_kernel_job_runtime(e2e.root, store_id, e2e.os_)
     try:
@@ -3135,15 +3177,288 @@ def test_windows_missing_root_and_acl_probe_error_fail_closed_across_direct_and_
         monkeypatch.undo()
 
         assert rep_probe.rolled_back_journals == 0
-        assert rep_probe.recovery_required_journals >= 4
+        assert rep_probe.recovery_required_journals >= 5
+        assert not b3t.exists()
         for jid_bad, pid_bad in (
             (jid_a2, prop_a2.proposal_id),
+            (jid_a3t, a3t_prop_id := proposals_p.get_journal(jid_a3t).proposal_id),
             (jid_act, prop_act.proposal_id),
             (jid_end, prop_end.proposal_id),
             (jid_int_end, prop_int_end.proposal_id),
         ):
             assert proposals_p.get_journal(jid_bad).status is ProposalStatus.RECOVERY_REQUIRED
             assert proposals_p.get_proposal(pid_bad).status is ProposalStatus.RECOVERY_REQUIRED
+        _ = a3t_prop_id
+
+        # (b.3) Root file_acl(root) SUCCEEDS while ONLY target file_acl(tgt) raises BrainError(IO_ERROR):
+        # covers active-grant RESTORED+sibling, active-grant run_applied_rollback_entries resume on
+        # REPLACEMENT_PUBLISHED, AND both ended-grant branches (applied_rb=True and applied_rb=False).
+        svc_b3 = ReviewApplyService(
+            proposals_p,
+            authority_p,
+            e2e.os_,
+            data_root=e2e.root,
+            home_dir=e2e.home,
+            config_merger=SharedConfigMergerAdapter(),
+        )
+        real_file_acl = e2e.os_.permissions.file_acl
+
+        def _issue_apply_msg(p: Any) -> ApprovalMessage:
+            issued_m = rt_probe.policy.issue_nonce(
+                action=ApprovalAction.APPLY, subject_id=p.proposal_id, risk_level=p.risk_level
+            )
+            return ApprovalMessage(
+                store_id=store_id,
+                owner_id=OWNER,
+                trust_generation=issued_m.trust_generation,
+                action=ApprovalAction.APPLY,
+                subject_id=p.proposal_id,
+                subject_revision=p.subject_revision,
+                resource_digests=p.resource_digests,
+                target_files=p.to_target_files(),
+                risk_level=issued_m.risk_level,
+                risk_policy_version=RISK_POLICY_VERSION,
+                recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK,
+                nonce=issued_m.nonce,
+                expires_at=issued_m.expires_at,
+            )
+
+        # b.3.1) Active-grant direct rollback_interrupted_journal on RESTORED + sibling
+        int_b3_sib = e2e.checkout / "B3_INT_SIB.md"
+        int_b3_tgt = e2e.checkout / "B3_INT_TGT.md"
+        for f_b3 in (int_b3_sib, int_b3_tgt):
+            f_b3.write_bytes(b"U0 b3 int\n")
+            e2e.os_.permissions.secure_file(f_b3)
+            grant(f_b3, _USERS_SID, _FILE_GENERIC_READ)
+        prop_b3_int = svc_b3.create_proposal(
+            owner_id=OWNER,
+            kind="bootstrap",
+            reason="b3 target-only probe error interrupted",
+            resources=(RiskResource("c2"),),
+            targets=(
+                TargetWriteInput(e2e.checkout, "B3_INT_SIB.md", b"U1 b3 sib\n", ManagedFormat.RAW, "r1"),
+                TargetWriteInput(e2e.checkout, "B3_INT_TGT.md", b"U1 b3 tgt\n", ManagedFormat.RAW, "r2"),
+                TargetWriteInput(e2e.checkout, "B3_INT_FAIL.md", b"U1 b3 fail\n", ManagedFormat.RAW, "r3"),
+            ),
+        )
+        pub_calls[0] = 0
+        monkeypatch.setattr(publisher, "publish_no_replace", _interrupt_third)
+        with pytest.raises(BrainError):
+            svc_b3.apply_proposal(
+                prop_b3_int.proposal_id,
+                approval=_issue_apply_msg(prop_b3_int),
+                signer_id=e2e.signer.signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+            )
+        monkeypatch.undo()
+        jid_b3_int = svc_b3.get_proposal(prop_b3_int.proposal_id).active_journal_id
+        assert jid_b3_int is not None
+        orig_update_b3 = proposals_p.update_journal
+
+        def _crash_after_tgt_restored(journal: ApplyJournal) -> ApplyJournal:
+            saved = orig_update_b3(journal)
+            if saved.files[1].phase is FileJournalPhase.RESTORED:
+                raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "simulated crash right after entry 1 RESTORED")
+            return saved
+
+        monkeypatch.setattr(proposals_p, "update_journal", _crash_after_tgt_restored)
+        with pytest.raises(BrainError):
+            svc_b3.rollback_interrupted_journal(jid_b3_int)
+        monkeypatch.undo()
+        assert svc_b3.get_journal(jid_b3_int).files[1].phase is FileJournalPhase.RESTORED
+        assert int_b3_sib.read_bytes() == b"U1 b3 sib\n"
+
+        def _only_target_acl_error(fail_paths: set[Path]) -> Any:
+            def _probe(path: Path) -> str | None:
+                if path in fail_paths:
+                    raise BrainError(ErrorCode.IO_ERROR, "target acl probe failed")
+                return real_file_acl(path)
+
+            return _probe
+
+        assert real_file_acl(e2e.checkout) is not None
+        monkeypatch.setattr(e2e.os_.permissions, "file_acl", _only_target_acl_error({int_b3_tgt}))
+        with pytest.raises(BrainError) as b3_int_exc:
+            svc_b3.rollback_interrupted_journal(jid_b3_int)
+        monkeypatch.undo()
+        assert b3_int_exc.value.code is ErrorCode.IO_ERROR
+        assert svc_b3.get_journal(jid_b3_int).status is ProposalStatus.RECOVERY_REQUIRED
+        assert svc_b3.get_journal(jid_b3_int).files[1].phase is FileJournalPhase.CONFLICT
+        assert int_b3_sib.read_bytes() == b"U1 b3 sib\n"
+
+        # b.3.2) Active-grant run_applied_rollback_entries resume on REPLACEMENT_PUBLISHED
+        ap_b3_tgt = e2e.checkout / "B3_AP_TGT.md"
+        ap_b3_sib = e2e.checkout / "B3_AP_SIB.md"
+        for f_ap in (ap_b3_tgt, ap_b3_sib):
+            f_ap.write_bytes(b"U0 b3 ap\n")
+            e2e.os_.permissions.secure_file(f_ap)
+            grant(f_ap, _USERS_SID, _FILE_GENERIC_READ)
+        prop_b3_ap = svc_b3.create_proposal(
+            owner_id=OWNER,
+            kind="bootstrap",
+            reason="b3 target-only probe error applied resume",
+            resources=(RiskResource("c2"),),
+            targets=(
+                TargetWriteInput(e2e.checkout, "B3_AP_TGT.md", b"U1 b3 ap tgt\n", ManagedFormat.RAW, "r1"),
+                TargetWriteInput(e2e.checkout, "B3_AP_SIB.md", b"U1 b3 ap sib\n", ManagedFormat.RAW, "r2"),
+            ),
+        )
+        svc_b3.apply_proposal(
+            prop_b3_ap.proposal_id,
+            approval=_issue_apply_msg(prop_b3_ap),
+            signer_id=e2e.signer.signer_id,
+            channel=ApprovalChannel.SSH_KEY,
+        )
+        plan_b3_ap = svc_b3.plan_rollback_targets(prop_b3_ap.proposal_id)
+        issued_rb_ap = rt_probe.policy.issue_nonce(
+            action=ApprovalAction.ROLLBACK,
+            subject_id=prop_b3_ap.proposal_id,
+            risk_level=prop_b3_ap.risk_level,
+        )
+        rb_msg_b3_ap = ApprovalMessage(
+            store_id=store_id,
+            owner_id=OWNER,
+            trust_generation=issued_rb_ap.trust_generation,
+            action=ApprovalAction.ROLLBACK,
+            subject_id=prop_b3_ap.proposal_id,
+            subject_revision=prop_b3_ap.subject_revision,
+            resource_digests=plan_b3_ap.resource_digests,
+            target_files=plan_b3_ap.target_files,
+            risk_level=issued_rb_ap.risk_level,
+            risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.ROLLBACK,
+            nonce=issued_rb_ap.nonce,
+            expires_at=issued_rb_ap.expires_at,
+        )
+        rb_calls[0] = 0
+        monkeypatch.setattr(e2e.os_.permissions, "restore_file_mode", _crash_on_second_mode)
+        with pytest.raises(BrainError):
+            svc_b3.rollback_applied_proposal(
+                prop_b3_ap.proposal_id,
+                approval=rb_msg_b3_ap,
+                signer_id=e2e.signer.signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+                plan=plan_b3_ap,
+            )
+        monkeypatch.undo()
+        jid_b3_ap = svc_b3.get_proposal(prop_b3_ap.proposal_id).active_journal_id
+        assert jid_b3_ap is not None
+        assert svc_b3.get_journal(jid_b3_ap).files[0].phase is FileJournalPhase.REPLACEMENT_PUBLISHED
+        assert rt_probe.policy.recovery_grant(svc_b3.get_journal(jid_b3_ap).grant_id).state == "active"
+
+        # b.3.3) Ended-grant applied_rb=True and applied_rb=False with target-only file_acl probe failure
+        end_b3_ap = e2e.checkout / "B3_END_AP.md"
+        end_b3_ap.write_bytes(b"U0 b3 end ap\n")
+        e2e.os_.permissions.secure_file(end_b3_ap)
+        grant(end_b3_ap, _USERS_SID, _FILE_GENERIC_READ)
+        prop_b3_end_ap = svc_b3.create_proposal(
+            owner_id=OWNER,
+            kind="bootstrap",
+            reason="b3 ended applied target probe",
+            resources=(RiskResource("c2"),),
+            targets=(TargetWriteInput(e2e.checkout, "B3_END_AP.md", b"U1 b3 end ap\n", ManagedFormat.RAW, "r1"),),
+        )
+        svc_b3.apply_proposal(
+            prop_b3_end_ap.proposal_id,
+            approval=_issue_apply_msg(prop_b3_end_ap),
+            signer_id=e2e.signer.signer_id,
+            channel=ApprovalChannel.SSH_KEY,
+        )
+        plan_b3_end_ap = svc_b3.plan_rollback_targets(prop_b3_end_ap.proposal_id)
+        issued_rb_ea = rt_probe.policy.issue_nonce(
+            action=ApprovalAction.ROLLBACK,
+            subject_id=prop_b3_end_ap.proposal_id,
+            risk_level=prop_b3_end_ap.risk_level,
+        )
+        rb_msg_b3_ea = ApprovalMessage(
+            store_id=store_id,
+            owner_id=OWNER,
+            trust_generation=issued_rb_ea.trust_generation,
+            action=ApprovalAction.ROLLBACK,
+            subject_id=prop_b3_end_ap.proposal_id,
+            subject_revision=prop_b3_end_ap.subject_revision,
+            resource_digests=plan_b3_end_ap.resource_digests,
+            target_files=plan_b3_end_ap.target_files,
+            risk_level=issued_rb_ea.risk_level,
+            risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.ROLLBACK,
+            nonce=issued_rb_ea.nonce,
+            expires_at=issued_rb_ea.expires_at,
+        )
+        orig_update_p = proposals_p.update_journal
+
+        def _crash_on_rb_p(journal: ApplyJournal) -> ApplyJournal:
+            if journal.status is ProposalStatus.ROLLED_BACK:
+                raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "simulated crash after end_recovery_grant")
+            return orig_update_p(journal)
+
+        monkeypatch.setattr(proposals_p, "update_journal", _crash_on_rb_p)
+        with pytest.raises(BrainError):
+            svc_b3.rollback_applied_proposal(
+                prop_b3_end_ap.proposal_id,
+                approval=rb_msg_b3_ea,
+                signer_id=e2e.signer.signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+                plan=plan_b3_end_ap,
+            )
+        monkeypatch.undo()
+        jid_b3_end_ap = svc_b3.get_proposal(prop_b3_end_ap.proposal_id).active_journal_id
+        assert jid_b3_end_ap is not None
+
+        end_b3_int = e2e.checkout / "B3_END_INT.md"
+        end_b3_int.write_bytes(b"U0 b3 end int\n")
+        e2e.os_.permissions.secure_file(end_b3_int)
+        grant(end_b3_int, _USERS_SID, _FILE_GENERIC_READ)
+        prop_b3_end_int = svc_b3.create_proposal(
+            owner_id=OWNER,
+            kind="bootstrap",
+            reason="b3 ended interrupted target probe",
+            resources=(RiskResource("c2"),),
+            targets=(
+                TargetWriteInput(e2e.checkout, "B3_END_INT.md", b"U1 b3 end int\n", ManagedFormat.RAW, "r1"),
+                TargetWriteInput(e2e.checkout, "B3_END_FAIL.md", b"U1 fail\n", ManagedFormat.RAW, "r2"),
+            ),
+        )
+        pub_calls[0] = 0
+        monkeypatch.setattr(publisher, "publish_no_replace", _interrupt_second)
+        with pytest.raises(BrainError):
+            svc_b3.apply_proposal(
+                prop_b3_end_int.proposal_id,
+                approval=_issue_apply_msg(prop_b3_end_int),
+                signer_id=e2e.signer.signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+            )
+        monkeypatch.undo()
+        jid_b3_end_int = svc_b3.get_proposal(prop_b3_end_int.proposal_id).active_journal_id
+        assert jid_b3_end_int is not None
+        monkeypatch.setattr(proposals_p, "update_journal", _crash_on_rb_p)
+        with pytest.raises(BrainError):
+            svc_b3.rollback_interrupted_journal(jid_b3_end_int)
+        monkeypatch.undo()
+
+        monkeypatch.setattr(
+            e2e.os_.permissions,
+            "file_acl",
+            _only_target_acl_error({ap_b3_tgt, end_b3_ap, end_b3_int}),
+        )
+        rep_b3 = reconcile_and_classify_journals(
+            proposals_p,
+            authority_p,
+            e2e.os_,
+            data_root=e2e.root,
+            home_dir=e2e.home,
+            config_merger=SharedConfigMergerAdapter(),
+        )
+        monkeypatch.undo()
+        assert rep_b3.rolled_back_journals == 0
+        assert rep_b3.recovery_required_journals == 3
+        for jid_b3, pid_b3 in (
+            (jid_b3_ap, prop_b3_ap.proposal_id),
+            (jid_b3_end_ap, prop_b3_end_ap.proposal_id),
+            (jid_b3_end_int, prop_b3_end_int.proposal_id),
+        ):
+            assert proposals_p.get_journal(jid_b3).status is ProposalStatus.RECOVERY_REQUIRED
+            assert proposals_p.get_proposal(pid_b3).status is ProposalStatus.RECOVERY_REQUIRED
 
         # (c) Control cases: ABSENT-original (DELETED / noop_deleted) + noop_untouched + POSIX file_acl -> None.
         svc_ctrl = ReviewApplyService(
@@ -3268,9 +3583,287 @@ def test_windows_missing_root_and_acl_probe_error_fail_closed_across_direct_and_
         rt_probe.close()
 
 
+def _sign_restore_payloads(
+    root_path: Path,
+    store_id: str,
+    signer_id: str,
+    priv: Any,
+    clock: FakeClock,
+    os_: Any,
+    targets: tuple[tuple[Literal["store", "policy"], Path], ...],
+    s_migs: tuple[Migration, ...],
+    p_migs: tuple[Migration, ...],
+) -> list[tuple[ApprovalMessage, dict[str, Any]]]:
+    manifests = [
+        (
+            tgt_kind,
+            bak_path,
+            verify_backup(
+                bak_path,
+                expected_kind=cast(Any, frozenset({"store", "store_full"}) if tgt_kind == "store" else "policy"),
+                expected_store_id=store_id,
+                migrations=s_migs if tgt_kind == "store" else p_migs,
+                os_=os_,
+            ),
+        )
+        for tgt_kind, bak_path in targets
+    ]
+    dr_sign = DataRoot.at(root_path)
+    results: list[tuple[ApprovalMessage, dict[str, Any]]] = []
+    with acquire_writer_unbumped(dr_sign, os_) as lease:
+        hwm = lease.state().trust_generation_hwm
+        writer_epoch = lease.state().writer_epoch
+        pol = PolicyStore.open(dr_sign, lease, os_, migrations=p_migs)
+        try:
+            for tgt_kind, bak_path, manifest in manifests:
+                if tgt_kind == "policy":
+                    diff = preview_policy_restore(
+                        dr_sign,
+                        bak_path,
+                        store_id=store_id,
+                        os_=os_,
+                        now=clock.now(),
+                        migrations=p_migs,
+                        hwm=hwm,
+                    )
+                    target_epoch_or_gen = diff.next_trust_generation
+                else:
+                    target_epoch_or_gen = writer_epoch + 1
+                subj = restore_subject_id(
+                    target_kind=tgt_kind,
+                    backup_id=bak_path.name,
+                    backup_db_digest=manifest.db_digest,
+                    target_epoch_or_gen=target_epoch_or_gen,
+                )
+                issued = pol.issue_nonce(action=ApprovalAction.RESTORE, subject_id=subj, risk_level=RiskLevel.HIGH)
+                msg = ApprovalMessage(
+                    store_id=store_id,
+                    owner_id=OWNER,
+                    trust_generation=issued.trust_generation,
+                    action=ApprovalAction.RESTORE,
+                    subject_id=subj,
+                    subject_revision=1,
+                    resource_digests=(ResourceDigest("backup", manifest.db_digest),),
+                    target_files=(),
+                    risk_level=RiskLevel.HIGH,
+                    risk_policy_version=RISK_POLICY_VERSION,
+                    recovery_scope=RecoveryScope.NONE,
+                    nonce=issued.nonce,
+                    expires_at=issued.expires_at,
+                )
+                payload: dict[str, Any] = {
+                    "message": msg.to_dict(),
+                    "channel": ApprovalChannel.SSH_KEY.value,
+                    "signer_id": signer_id,
+                    "signature": _ssh_sig_b64(priv, msg.canonical_bytes()),
+                }
+                results.append((msg, payload))
+        finally:
+            pol.close()
+    return results
+
+
+def _sign_restore_payload(
+    root_path: Path,
+    store_id: str,
+    signer_id: str,
+    priv: Any,
+    clock: FakeClock,
+    os_: Any,
+    target_kind: Literal["store", "policy"],
+    backup_path: Path,
+    s_migs: tuple[Migration, ...],
+    p_migs: tuple[Migration, ...],
+) -> tuple[ApprovalMessage, dict[str, Any]]:
+    return _sign_restore_payloads(
+        root_path, store_id, signer_id, priv, clock, os_, ((target_kind, backup_path),), s_migs, p_migs
+    )[0]
+
+
+@_WINDOWS_ONLY
+def test_windows_real_93fe5ee_subprocess_rejects_migrated_v9_v6_pair_without_side_effects(
+    trusted_tmp: Path,
+) -> None:
+    repo_root = _repo_root_with_36bf08d9()
+    if repo_root is None:
+        pytest.skip("git repo with commit history unavailable")
+    rev_check = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "--verify", "93fe5ee"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if rev_check.returncode != 0:
+        pytest.skip("historical commit 93fe5ee not reachable in git history")
+
+    clock = FakeClock(datetime(2026, 11, 29, 12, 0, tzinfo=UTC))
+    os_ = os_adapters(clock=clock)
+    priv, signer_enr = _ssh_signer_key(OWNER)
+
+    checkout = trusted_tmp / "checkout_93"
+    home = trusted_tmp / "home_93"
+    checkout.mkdir()
+    home.mkdir()
+    os_.permissions.secure_directory(checkout)
+    os_.permissions.secure_directory(home)
+
+    exp = checkout / "V96_TARGET.md"
+    exp.write_bytes(b"U0 96\n")
+    os_.permissions.secure_file(exp)
+    grant(exp, _USERS_SID, _FILE_GENERIC_READ)
+
+    root_dir = trusted_tmp / "root_96"
+    rt_96 = open_kernel_job_runtime(root_dir, os_, role="real-93fe5ee-v96")
+    try:
+        signer = rt_96.policy.enroll_first_signer(signer_enr)
+        store_id = rt_96.store.store_id
+        svc_96 = ReviewApplyService(
+            StoreProposalAdapter(rt_96.store, os_),
+            PolicyApplyAuthority(rt_96.policy),
+            os_,
+            data_root=root_dir,
+            home_dir=home,
+            config_merger=SharedConfigMergerAdapter(),
+        )
+        prop_96 = svc_96.create_proposal(
+            owner_id=OWNER,
+            kind="bootstrap",
+            reason="v9/v6 93fe5ee subprocess check",
+            resources=(RiskResource("c2"),),
+            targets=(TargetWriteInput(checkout, "V96_TARGET.md", b"U1 96\n", ManagedFormat.RAW, "r1"),),
+        )
+        issued_app = rt_96.policy.issue_nonce(
+            action=ApprovalAction.APPLY, subject_id=prop_96.proposal_id, risk_level=prop_96.risk_level
+        )
+        app_msg = ApprovalMessage(
+            store_id=store_id,
+            owner_id=OWNER,
+            trust_generation=issued_app.trust_generation,
+            action=ApprovalAction.APPLY,
+            subject_id=prop_96.proposal_id,
+            subject_revision=prop_96.subject_revision,
+            resource_digests=prop_96.resource_digests,
+            target_files=prop_96.to_target_files(),
+            risk_level=issued_app.risk_level,
+            risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK,
+            nonce=issued_app.nonce,
+            expires_at=issued_app.expires_at,
+        )
+        svc_96.apply_proposal(
+            prop_96.proposal_id, approval=app_msg, signer_id=signer.signer_id, channel=ApprovalChannel.SSH_KEY
+        )
+        v9_bak = create_store_backup(rt_96.store, os_, clock.now())
+        v6_bak = create_policy_backup(rt_96.policy, os_, clock.now())
+    finally:
+        rt_96.close()
+
+    dr = DataRoot.at(root_dir)
+    archive_tar = trusted_tmp / "93fe5ee_src.tar"
+    hist_extract = trusted_tmp / "93fe5ee_extract"
+    hist_extract.mkdir()
+    subprocess.run(
+        ["git", "-C", str(repo_root), "archive", "--format=tar", "-o", str(archive_tar), "93fe5ee", "src"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    with tarfile.open(archive_tar, "r:") as tf:
+        tf.extractall(hist_extract, filter="data")
+    hist_src = hist_extract / "src"
+    assert (hist_src / "superbrain" / "application" / "maintenance.py").is_file()
+
+    sub_script = "\n".join(
+        [
+            "import datetime, json, pathlib, sys",
+            "hist_src = pathlib.Path(sys.argv[1]).resolve()",
+            "sys.path.insert(0, str(hist_src))",
+            "import superbrain",
+            "assert pathlib.Path(superbrain.__file__).resolve().is_relative_to(hist_src), superbrain.__file__",
+            "from superbrain.adapters.os import os_adapters",
+            "from superbrain.application.maintenance import restore_offline",
+            "from superbrain.composition._maintenance_wiring import ensure_maintenance_backend",
+            "from superbrain.composition.operator_entry import make_lazy_ssh_verifier",
+            "from superbrain.core.errors import BrainError",
+            "cfgs = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding='utf-8'))",
+            "os_ = os_adapters()",
+            "backend = ensure_maintenance_backend()",
+            "out = []",
+            "for cfg in cfgs:",
+            "    try:",
+            "        restore_offline(",
+            "            pathlib.Path(cfg['root']),",
+            "            cfg['store_id'],",
+            "            os_,",
+            "            target=cfg['target'],",
+            "            backup=pathlib.Path(cfg['backup']),",
+            "            approval_payload=cfg['approval'],",
+            "            ssh_verifier=make_lazy_ssh_verifier(os_),",
+            "            now=datetime.datetime.fromisoformat(cfg['now']),",
+            "            backend=backend,",
+            "        )",
+            "        out.append({'ok': True})",
+            "    except BrainError as err:",
+            "        out.append({'ok': False, 'code': err.code.value})",
+            "print(json.dumps(out))",
+        ]
+    )
+    signed_both = _sign_restore_payloads(
+        root_dir,
+        store_id,
+        signer.signer_id,
+        priv,
+        clock,
+        os_,
+        (("store", v9_bak), ("policy", v6_bak)),
+        KERNEL_STORE_MIGRATIONS,
+        KERNEL_POLICY_MIGRATIONS,
+    )
+    gen_b_before = _policy_trust_generation(dr.policy_db)
+    store_b_before = digest_tree(dr.store_dir)
+    policy_b_before = digest_tree(dr.policy_dir)
+    cfg_file = trusted_tmp / "cfg_93fe5ee_both.json"
+    cfg_file.write_text(
+        json.dumps(
+            [
+                {
+                    "root": str(root_dir),
+                    "store_id": store_id,
+                    "target": tgt_kind_b,
+                    "backup": str(bak_b),
+                    "approval": payload_b,
+                    "now": clock.now().isoformat(),
+                }
+                for (tgt_kind_b, bak_b), (_, payload_b) in zip(
+                    (("store", v9_bak), ("policy", v6_bak)), signed_both, strict=True
+                )
+            ]
+        ),
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [sys.executable, "-I", "-c", sub_script, str(hist_src), str(cfg_file)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stderr={proc.stderr!r} stdout={proc.stdout!r}"
+    results = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert results == [
+        {"ok": False, "code": ErrorCode.UNSUPPORTED_VERSION.value},
+        {"ok": False, "code": ErrorCode.UNSUPPORTED_VERSION.value},
+    ]
+    for msg_b, _ in signed_both:
+        assert _pending_nonce_count(dr.policy_db, msg_b.nonce) == 1
+    assert _policy_trust_generation(dr.policy_db) == gen_b_before
+    assert digest_tree(dr.store_dir) == store_b_before
+    assert digest_tree(dr.policy_dir) == policy_b_before
+
+
 @_WINDOWS_ONLY
 def test_windows_real_93fe5ee_and_v8_v5_journal_v2_pre_approval_fences_offline_and_online(
     trusted_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clock = FakeClock(datetime(2026, 11, 29, 12, 0, tzinfo=UTC))
     os_ = os_adapters(clock=clock)
@@ -3287,10 +3880,10 @@ def test_windows_real_93fe5ee_and_v8_v5_journal_v2_pre_approval_fences_offline_a
     os_.permissions.secure_directory(checkout)
     os_.permissions.secure_directory(home)
 
-    # 1. Seed a genuine (8, 5) pair and take clean v8/v5 backups (journal.* v1-only control).
-    root_85 = trusted_tmp / "root_85"
+    # 1. Seed a genuine (8, 5) pair with a REAL journal.recorded (handler_version=1) row for control & race bases.
+    root_85_v1 = trusted_tmp / "root_85_v1"
     rt_85_init = open_runtime(
-        root_85,
+        root_85_v1,
         os_,
         handlers=handlers,
         kinds=kinds,
@@ -3300,27 +3893,100 @@ def test_windows_real_93fe5ee_and_v8_v5_journal_v2_pre_approval_fences_offline_a
     try:
         signer = rt_85_init.policy.enroll_first_signer(signer_enr)
         store_id = rt_85_init.store.store_id
-        v8_clean_bak = create_store_backup(rt_85_init.store, os_, clock.now())
-        v5_clean_bak = create_policy_backup(rt_85_init.policy, os_, clock.now())
     finally:
         rt_85_init.close()
 
-    dr_85 = DataRoot.at(root_85)
-    assert read_schema_info(dr_85.store_db) == SchemaInfo(8, 8, store_id)
-    assert read_schema_info(dr_85.policy_db) == SchemaInfo(5, 5, store_id)
+    v1_target = checkout / "V85_V1_CTRL.md"
+    v1_target.write_bytes(b"U0 v1\n")
+    os_.permissions.secure_file(v1_target)
+    grant(v1_target, _USERS_SID, _FILE_GENERIC_READ)
 
+    v1_kinds = tuple(
+        EntryKind(k.kind, 1, k.fields, k.enums, nullable=k.nullable, reserved=k.reserved)
+        for k in _proposal_schema.KERNEL_PROPOSAL_KINDS
+    )
+    monkeypatch.setattr(_proposal_schema, "KERNEL_PROPOSAL_KINDS", v1_kinds)
+    monkeypatch.setattr(_proposal_schema.ProposalProjectionHandler, "handler_version", 1)
+    v1_handlers, v1_all_kinds = kernel_store_extensions()
+    rt_v1 = open_runtime(
+        root_85_v1,
+        os_,
+        handlers=v1_handlers,
+        kinds=v1_all_kinds,
+        store_migrations=old_store_migs,
+        policy_migrations=old_policy_migs,
+    )
+    try:
+        svc_v1 = ReviewApplyService(
+            StoreProposalAdapter(rt_v1.store, os_),
+            PolicyApplyAuthority(rt_v1.policy),
+            os_,
+            data_root=root_85_v1,
+            home_dir=home,
+            config_merger=SharedConfigMergerAdapter(),
+        )
+        prop_v1 = svc_v1.create_proposal(
+            owner_id=OWNER,
+            kind="bootstrap",
+            reason="v8/v5 journal v1 control",
+            resources=(RiskResource("c2"),),
+            targets=(TargetWriteInput(checkout, "V85_V1_CTRL.md", b"U1 v1\n", ManagedFormat.RAW, "r1"),),
+        )
+        issued_v1 = rt_v1.policy.issue_nonce(
+            action=ApprovalAction.APPLY, subject_id=prop_v1.proposal_id, risk_level=prop_v1.risk_level
+        )
+        app_msg_v1 = ApprovalMessage(
+            store_id=store_id,
+            owner_id=OWNER,
+            trust_generation=issued_v1.trust_generation,
+            action=ApprovalAction.APPLY,
+            subject_id=prop_v1.proposal_id,
+            subject_revision=prop_v1.subject_revision,
+            resource_digests=prop_v1.resource_digests,
+            target_files=prop_v1.to_target_files(),
+            risk_level=issued_v1.risk_level,
+            risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK,
+            nonce=issued_v1.nonce,
+            expires_at=issued_v1.expires_at,
+        )
+        svc_v1.apply_proposal(
+            prop_v1.proposal_id, approval=app_msg_v1, signer_id=signer.signer_id, channel=ApprovalChannel.SSH_KEY
+        )
+        v8_v1_store_bak = create_store_backup(rt_v1.store, os_, clock.now())
+        v5_v1_policy_bak = create_policy_backup(rt_v1.policy, os_, clock.now())
+    finally:
+        rt_v1.close()
+    monkeypatch.undo()
+
+    dr_85_v1 = DataRoot.at(root_85_v1)
+    assert read_schema_info(dr_85_v1.store_db) == SchemaInfo(8, 8, store_id)
+    assert read_schema_info(dr_85_v1.policy_db) == SchemaInfo(5, 5, store_id)
+    con_v1 = sqlite3.connect(dr_85_v1.store_db)
+    try:
+        v1_vers = [
+            int(r[0])
+            for r in con_v1.execute("SELECT handler_version FROM ledger WHERE kind = 'journal.recorded'").fetchall()
+        ]
+    finally:
+        con_v1.close()
+    assert v1_vers == [1]
+
+    # Clone (8, 5) + journal v1 pair for: (a) snapshot-only v2 target, (b) live+bak v2, and (c) WAL races.
     root_85_clean = trusted_tmp / "root_85_clean"
-    shutil.copytree(root_85, root_85_clean)
-    os_.permissions.secure_directory(root_85_clean)
+    root_85_j2 = trusted_tmp / "root_85_j2"
+    for clone_dst in (root_85_clean, root_85_j2):
+        shutil.copytree(root_85_v1, clone_dst)
+        os_.permissions.secure_directory(clone_dst)
 
-    # 2. Record real journal.recorded (handler_version=2) on the (8, 5) pair (exact 64fd7be state) and back up.
+    # 2. Record real journal.recorded (handler_version=2) on root_85_j2 (exact 64fd7be state) and back up.
     exp = checkout / "V85_TARGET.md"
     exp.write_bytes(b"U0 85\n")
     os_.permissions.secure_file(exp)
     grant(exp, _USERS_SID, _FILE_GENERIC_READ)
 
     rt_85 = open_runtime(
-        root_85,
+        root_85_j2,
         os_,
         handlers=handlers,
         kinds=kinds,
@@ -3332,7 +3998,7 @@ def test_windows_real_93fe5ee_and_v8_v5_journal_v2_pre_approval_fences_offline_a
             StoreProposalAdapter(rt_85.store, os_),
             PolicyApplyAuthority(rt_85.policy),
             os_,
-            data_root=root_85,
+            data_root=root_85_j2,
             home_dir=home,
             config_merger=SharedConfigMergerAdapter(),
         )
@@ -3364,98 +4030,70 @@ def test_windows_real_93fe5ee_and_v8_v5_journal_v2_pre_approval_fences_offline_a
         svc_85.apply_proposal(
             prop_85.proposal_id, approval=app_msg, signer_id=signer.signer_id, channel=ApprovalChannel.SSH_KEY
         )
-        con_j2 = sqlite3.connect(dr_85.store_db)
-        try:
-            j_vers = [
-                int(r[0])
-                for r in con_j2.execute("SELECT handler_version FROM ledger WHERE kind = 'journal.recorded'").fetchall()
-            ]
-        finally:
-            con_j2.close()
-        assert j_vers and all(v >= 2 for v in j_vers)
         v8_j2_store_bak = create_store_backup(rt_85.store, os_, clock.now())
         v5_j2_policy_bak = create_policy_backup(rt_85.policy, os_, clock.now())
     finally:
         rt_85.close()
 
-    def _sign_restore_payload(
-        root_path: Path,
-        target_kind: Literal["store", "policy"],
-        backup_path: Path,
-        s_migs: tuple[Migration, ...],
-        p_migs: tuple[Migration, ...],
-    ) -> tuple[ApprovalMessage, dict[str, Any]]:
-        migs = s_migs if target_kind == "store" else p_migs
-        expected_kind: Any = frozenset({"store", "store_full"}) if target_kind == "store" else "policy"
-        manifest = verify_backup(
-            backup_path, expected_kind=expected_kind, expected_store_id=store_id, migrations=migs, os_=os_
-        )
-        dr_sign = DataRoot.at(root_path)
-        with acquire_writer_unbumped(dr_sign, os_) as lease:
-            hwm = lease.state().trust_generation_hwm
-            if target_kind == "policy":
-                diff = preview_policy_restore(
-                    dr_sign,
-                    backup_path,
-                    store_id=store_id,
-                    os_=os_,
-                    now=clock.now(),
-                    migrations=p_migs,
-                    hwm=hwm,
-                )
-                target_epoch_or_gen = diff.next_trust_generation
-            else:
-                target_epoch_or_gen = lease.state().writer_epoch + 1
-            subj = restore_subject_id(
-                target_kind=target_kind,
-                backup_id=backup_path.name,
-                backup_db_digest=manifest.db_digest,
-                target_epoch_or_gen=target_epoch_or_gen,
-            )
-            pol = PolicyStore.open(dr_sign, lease, os_, migrations=p_migs)
-            try:
-                issued = pol.issue_nonce(action=ApprovalAction.RESTORE, subject_id=subj, risk_level=RiskLevel.HIGH)
-            finally:
-                pol.close()
-        msg = ApprovalMessage(
-            store_id=store_id,
-            owner_id=OWNER,
-            trust_generation=issued.trust_generation,
-            action=ApprovalAction.RESTORE,
-            subject_id=subj,
-            subject_revision=1,
-            resource_digests=(ResourceDigest("backup", manifest.db_digest),),
-            target_files=(),
-            risk_level=RiskLevel.HIGH,
-            risk_policy_version=RISK_POLICY_VERSION,
-            recovery_scope=RecoveryScope.NONE,
-            nonce=issued.nonce,
-            expires_at=issued.expires_at,
-        )
-        payload: dict[str, Any] = {
-            "message": msg.to_dict(),
-            "channel": ApprovalChannel.SSH_KEY.value,
-            "signer_id": signer.signer_id,
-            "signature": _ssh_sig_b64(priv, msg.canonical_bytes()),
-        }
-        return msg, payload
+    dr_85_j2 = DataRoot.at(root_85_j2)
+    con_j2 = sqlite3.connect(dr_85_j2.store_db)
+    try:
+        j_vers = [
+            int(r[0])
+            for r in con_j2.execute("SELECT handler_version FROM ledger WHERE kind = 'journal.recorded'").fetchall()
+        ]
+    finally:
+        con_j2.close()
+    assert 2 in j_vers
 
     # (a) Genuine (8, 5) with journal.* v2 under old_store_migs/old_policy_migs:
-    # BOTH store & policy fail UNSUPPORTED_VERSION BEFORE consume_approval on offline, direct adapter, AND online.
+    # covers snapshot-only v2, live-only v2 + clean v1 backup, and both-v2 across offline, adapter,
+    # AND real DaemonRestoreHandler.execute for BOTH store and policy!
     cases_85: list[tuple[str, Path, Literal["store", "policy"], Path]] = [
-        ("store_onto_clean_85", root_85_clean, "store", v8_j2_store_bak),
-        ("store_onto_j2_85", root_85, "store", v8_j2_store_bak),
-        ("policy_onto_j2_85", root_85, "policy", v5_j2_policy_bak),
+        ("store_snapshot_only_v2", root_85_clean, "store", v8_j2_store_bak),
+        ("store_live_only_v2_clean_bak", root_85_j2, "store", v8_v1_store_bak),
+        ("store_both_v2", root_85_j2, "store", v8_j2_store_bak),
+        ("policy_live_only_v2_clean_bak", root_85_j2, "policy", v5_v1_policy_bak),
+        ("policy_both_v2", root_85_j2, "policy", v5_j2_policy_bak),
     ]
+    # Sign once per distinct target_root (saving 3 duplicate acquire/open cycles on root_85_j2).
+    signed_by_case: dict[str, tuple[ApprovalMessage, dict[str, Any]]] = {}
+    clean_signed = _sign_restore_payloads(
+        root_85_clean,
+        store_id,
+        signer.signer_id,
+        priv,
+        clock,
+        os_,
+        (("store", v8_j2_store_bak),),
+        old_store_migs,
+        old_policy_migs,
+    )
+    signed_by_case["store_snapshot_only_v2"] = clean_signed[0]
+    j2_cases = cases_85[1:]
+    j2_signed = _sign_restore_payloads(
+        root_85_j2,
+        store_id,
+        signer.signer_id,
+        priv,
+        clock,
+        os_,
+        tuple((tgt_kind, bak_path) for _, _, tgt_kind, bak_path in j2_cases),
+        old_store_migs,
+        old_policy_migs,
+    )
+    for (label, _, _, _), pair in zip(j2_cases, j2_signed, strict=True):
+        signed_by_case[label] = pair
+
+    # a.1 + a.2) offline restore_offline + direct StorageMaintenanceAdapter.execute_offline_restore
     for label, target_root, tgt_kind, bak_path in cases_85:
         dr_tgt = DataRoot.at(target_root)
-        msg, payload = _sign_restore_payload(target_root, tgt_kind, bak_path, old_store_migs, old_policy_migs)
+        msg, payload = signed_by_case[label]
         assert _pending_nonce_count(dr_tgt.policy_db, msg.nonce) == 1
         gen_before = _policy_trust_generation(dr_tgt.policy_db)
         store_before = digest_tree(dr_tgt.store_dir)
         policy_before = digest_tree(dr_tgt.policy_dir)
 
-        # a.1) offline restore_offline
         with pytest.raises(BrainError, match=".") as off_exc:
             restore_offline(
                 target_root,
@@ -3476,7 +4114,6 @@ def test_windows_real_93fe5ee_and_v8_v5_journal_v2_pre_approval_fences_offline_a
         assert digest_tree(dr_tgt.store_dir) == store_before
         assert digest_tree(dr_tgt.policy_dir) == policy_before
 
-        # a.2) direct StorageMaintenanceAdapter.execute_offline_restore
         ver_info = verify_backup(
             bak_path,
             expected_kind=cast(Any, frozenset({"store", "store_full"}) if tgt_kind == "store" else "policy"),
@@ -3516,7 +4153,10 @@ def test_windows_real_93fe5ee_and_v8_v5_journal_v2_pre_approval_fences_offline_a
         assert digest_tree(dr_tgt.store_dir) == store_before
         assert digest_tree(dr_tgt.policy_dir) == policy_before
 
-        # a.3) online validate_restore_approval_target (DaemonRestoreService.execute pre-consume gate)
+    # a.3) real online DaemonRestoreHandler.execute (opened once per distinct target_root)
+    for target_root, root_cases in ((root_85_clean, cases_85[:1]), (root_85_j2, cases_85[1:])):
+        dr_tgt = DataRoot.at(target_root)
+        gen_before = _policy_trust_generation(dr_tgt.policy_db)
         rt_onl = open_runtime(
             target_root,
             os_,
@@ -3526,152 +4166,252 @@ def test_windows_real_93fe5ee_and_v8_v5_journal_v2_pre_approval_fences_offline_a
             policy_migrations=old_policy_migs,
         )
         try:
-            onl_store_before = {
-                k: v for k, v in digest_tree(dr_tgt.store_dir).items() if not k.endswith("-shm")
-            }
-            onl_policy_before = {
-                k: v for k, v in digest_tree(dr_tgt.policy_dir).items() if not k.endswith("-shm")
-            }
-            with pytest.raises(BrainError) as onl_exc:
-                validate_restore_approval_target(
-                    rt_onl.root,
-                    rt_onl.lease,
-                    os_,
-                    target=tgt_kind,
-                    backup=bak_path,
-                    store_id=store_id,
-                    message=msg,
-                    now=clock.now(),
-                    store_migrations=old_store_migs,
-                    policy_migrations=old_policy_migs,
-                    backend=backend,
-                )
-            assert onl_exc.value.code is ErrorCode.UNSUPPORTED_VERSION, label
-            assert {
-                k: v for k, v in digest_tree(dr_tgt.store_dir).items() if not k.endswith("-shm")
-            } == onl_store_before
-            assert {
-                k: v for k, v in digest_tree(dr_tgt.policy_dir).items() if not k.endswith("-shm")
-            } == onl_policy_before
+            daemon_handler = DaemonRestoreHandler(
+                session=cast(Any, SimpleNamespace(rt=rt_onl)),
+                adapters=os_,
+                clock=clock,
+                executor=None,
+                composite_domain=cast(Any, None),
+                instance_id="test-daemon-restore",
+                operator=cast(Any, None),
+            )
+            monkeypatch.setattr(_daemon_restore, "KERNEL_STORE_MIGRATIONS", old_store_migs)
+            monkeypatch.setattr(_daemon_restore, "KERNEL_POLICY_MIGRATIONS", old_policy_migs)
+            for label, _, tgt_kind, bak_path in root_cases:
+                msg, _ = signed_by_case[label]
+                onl_store_before = {
+                    k: v for k, v in digest_tree(dr_tgt.store_dir).items() if not k.endswith("-shm")
+                }
+                onl_policy_before = {
+                    k: v for k, v in digest_tree(dr_tgt.policy_dir).items() if not k.endswith("-shm")
+                }
+                with pytest.raises(BrainError) as onl_exc:
+                    daemon_handler.execute(
+                        tgt_kind,
+                        bak_path,
+                        msg,
+                        signer_id=signer.signer_id,
+                        channel=ApprovalChannel.SSH_KEY,
+                        new_sign_count=None,
+                    )
+                assert onl_exc.value.code is ErrorCode.UNSUPPORTED_VERSION, label
+                assert {
+                    k: v for k, v in digest_tree(dr_tgt.store_dir).items() if not k.endswith("-shm")
+                } == onl_store_before
+                assert {
+                    k: v for k, v in digest_tree(dr_tgt.policy_dir).items() if not k.endswith("-shm")
+                } == onl_policy_before
+            monkeypatch.undo()
         finally:
             rt_onl.close()
-        assert _pending_nonce_count(dr_tgt.policy_db, msg.nonce) == 1
+        for label, _, _, _ in root_cases:
+            msg, _ = signed_by_case[label]
+            assert _pending_nonce_count(dr_tgt.policy_db, msg.nonce) == 1
         assert _policy_trust_generation(dr_tgt.policy_db) == gen_before
 
-    # (b) Real 93fe5ee source via git archive against migrated (9, 6) root & (9, 6) backups (both store and policy).
-    repo_root = Path(__file__).resolve().parents[2]
-    rev_check = subprocess.run(
-        ["git", "-C", str(repo_root), "rev-parse", "--verify", "93fe5ee"],
-        capture_output=True,
-        text=True,
-        check=False,
+    # (b) Two-holder race subcase (store & policy, tested with WAL+SHM AND WAL-without-SHM):
+    # preflight passes on clean (8, 5) with journal v1 only; prior holder commits journal.recorded v2 into WAL
+    # before acquire_writer_unbumped returns -> offline restore MUST raise UNSUPPORTED_VERSION BEFORE consume_approval.
+    orig_acquire = acquire_writer_unbumped
+    race_cases: tuple[tuple[Literal["wal_with_shm", "wal_without_shm"], Literal["store", "policy"], Path], ...] = (
+        ("wal_with_shm", "store", v8_v1_store_bak),
+        ("wal_with_shm", "policy", v5_v1_policy_bak),
+        ("wal_without_shm", "store", v8_v1_store_bak),
+        ("wal_without_shm", "policy", v5_v1_policy_bak),
     )
-    if rev_check.returncode == 0:
-        with acquire_writer_unbumped(dr_85, os_) as lease:
-            migrate_database(dr_85, lease, os_, target="policy", migrations=KERNEL_POLICY_MIGRATIONS, now=clock.now())
-            migrate_database(dr_85, lease, os_, target="store", migrations=KERNEL_STORE_MIGRATIONS, now=clock.now())
-        rt_96 = reopen_kernel_job_runtime(root_85, store_id, os_)
-        try:
-            v9_bak = create_store_backup(rt_96.store, os_, clock.now())
-            v6_bak = create_policy_backup(rt_96.policy, os_, clock.now())
-        finally:
-            rt_96.close()
+    for race_idx, (wal_mode, race_kind, race_bak) in enumerate(race_cases):
+        race_root = trusted_tmp / f"race_{wal_mode}_{race_kind}_{race_idx}"
+        shutil.copytree(root_85_v1, race_root)
+        os_.permissions.secure_directory(race_root)
+        dr_race = DataRoot.at(race_root)
 
-        archive_tar = trusted_tmp / "93fe5ee_src.tar"
-        hist_extract = trusted_tmp / "93fe5ee_extract"
-        hist_extract.mkdir()
-        arc = subprocess.run(
-            ["git", "-C", str(repo_root), "archive", "--format=tar", "-o", str(archive_tar), "93fe5ee", "src"],
-            capture_output=True,
-            text=True,
-            check=True,
+        backend.verify_offline_backup_and_ceilings(
+            race_root,
+            os_,
+            target=race_kind,
+            backup=race_bak,
+            store_id=store_id,
+            store_migrations=old_store_migs,
+            policy_migrations=old_policy_migs,
         )
-        assert arc.returncode == 0
-        with tarfile.open(archive_tar, "r:") as tf:
-            tf.extractall(hist_extract, filter="data")
-        hist_src = hist_extract / "src"
-        assert (hist_src / "superbrain" / "application" / "maintenance.py").is_file()
+        msg_r, payload_r = _sign_restore_payload(
+            race_root,
+            store_id,
+            signer.signer_id,
+            priv,
+            clock,
+            os_,
+            race_kind,
+            race_bak,
+            old_store_migs,
+            old_policy_migs,
+        )
+        gen_r_before = _policy_trust_generation(dr_race.policy_db)
+        re_epoch_before = read_restore_epoch(dr_race, schema_version=8, os_=os_)
 
-        sub_script = "\n".join(
-            [
-                "import datetime, json, pathlib, sys",
-                "hist_src = pathlib.Path(sys.argv[1]).resolve()",
-                "sys.path.insert(0, str(hist_src))",
-                "import superbrain",
-                "assert pathlib.Path(superbrain.__file__).resolve().is_relative_to(hist_src), superbrain.__file__",
-                "from superbrain.adapters.os import os_adapters",
-                "from superbrain.application.maintenance import restore_offline",
-                "from superbrain.composition._maintenance_wiring import ensure_maintenance_backend",
-                "from superbrain.composition.operator_entry import make_lazy_ssh_verifier",
-                "from superbrain.core.errors import BrainError",
-                "cfg = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding='utf-8'))",
-                "os_ = os_adapters()",
-                "backend = ensure_maintenance_backend()",
-                "try:",
-                "    restore_offline(",
-                "        pathlib.Path(cfg['root']),",
-                "        cfg['store_id'],",
-                "        os_,",
-                "        target=cfg['target'],",
-                "        backup=pathlib.Path(cfg['backup']),",
-                "        approval_payload=cfg['approval'],",
-                "        ssh_verifier=make_lazy_ssh_verifier(os_),",
-                "        now=datetime.datetime.fromisoformat(cfg['now']),",
-                "        backend=backend,",
-                "    )",
-                "    print(json.dumps({'ok': True}))",
-                "except BrainError as err:",
-                "    print(json.dumps({'ok': False, 'code': err.code.value}))",
-            ]
-        )
-        b_cases: tuple[tuple[Literal["store", "policy"], Path], ...] = (("store", v9_bak), ("policy", v6_bak))
-        for tgt_kind_b, bak_b in b_cases:
-            msg_b, payload_b = _sign_restore_payload(
-                root_85, tgt_kind_b, bak_b, KERNEL_STORE_MIGRATIONS, KERNEL_POLICY_MIGRATIONS
-            )
-            gen_b_before = _policy_trust_generation(dr_85.policy_db)
-            store_b_before = digest_tree(dr_85.store_dir)
-            policy_b_before = digest_tree(dr_85.policy_dir)
-            cfg_file = trusted_tmp / f"cfg_93fe5ee_{tgt_kind_b}.json"
-            cfg_file.write_text(
-                json.dumps(
-                    {
-                        "root": str(root_85),
-                        "store_id": store_id,
-                        "target": tgt_kind_b,
-                        "backup": str(bak_b),
-                        "approval": payload_b,
-                        "now": clock.now().isoformat(),
+        race_fired = [False]
+        post_race_snaps: dict[str, dict[str, str]] = {}
+        post_race_epoch = [0]
+
+        def _make_race_acquire(
+            r_root: Path,
+            r_dr: DataRoot,
+            r_idx: int,
+            r_mode: Literal["wal_with_shm", "wal_without_shm"],
+            r_fired: list[bool],
+            r_snaps: dict[str, dict[str, str]],
+            r_epoch: list[int],
+        ) -> Any:
+            def _race_acquire(root_obj: DataRoot, adapters_obj: Any, **kw: Any) -> Any:
+                if not r_fired[0] and root_obj.root == r_root:
+                    r_fired[0] = True
+                    # Hold a read-only snapshot so prior writer leaves committed journal.recorded v2 in -wal.
+                    con_hold = sqlite3.connect(f"{r_dr.store_db.absolute().as_uri()}?mode=ro", uri=True)
+                    con_hold.execute("BEGIN DEFERRED")
+                    con_hold.execute("SELECT COUNT(*) FROM ledger").fetchone()
+                    try:
+                        rt_prior = open_runtime(
+                            r_root,
+                            os_,
+                            handlers=handlers,
+                            kinds=kinds,
+                            store_migrations=old_store_migs,
+                            policy_migrations=old_policy_migs,
+                        )
+                        try:
+                            race_file = checkout / f"RACE_{r_idx}.md"
+                            race_file.write_bytes(b"U0 race\n")
+                            os_.permissions.secure_file(race_file)
+                            grant(race_file, _USERS_SID, _FILE_GENERIC_READ)
+                            svc_prior = ReviewApplyService(
+                                StoreProposalAdapter(rt_prior.store, os_),
+                                PolicyApplyAuthority(rt_prior.policy),
+                                os_,
+                                data_root=r_root,
+                                home_dir=home,
+                                config_merger=SharedConfigMergerAdapter(),
+                            )
+                            prop_prior = svc_prior.create_proposal(
+                                owner_id=OWNER,
+                                kind="bootstrap",
+                                reason="race commit journal v2",
+                                resources=(RiskResource("c2"),),
+                                targets=(
+                                    TargetWriteInput(
+                                        checkout, f"RACE_{r_idx}.md", b"U1 race\n", ManagedFormat.RAW, "r1"
+                                    ),
+                                ),
+                            )
+                            issued_pr = rt_prior.policy.issue_nonce(
+                                action=ApprovalAction.APPLY,
+                                subject_id=prop_prior.proposal_id,
+                                risk_level=prop_prior.risk_level,
+                            )
+                            msg_pr = ApprovalMessage(
+                                store_id=store_id,
+                                owner_id=OWNER,
+                                trust_generation=issued_pr.trust_generation,
+                                action=ApprovalAction.APPLY,
+                                subject_id=prop_prior.proposal_id,
+                                subject_revision=prop_prior.subject_revision,
+                                resource_digests=prop_prior.resource_digests,
+                                target_files=prop_prior.to_target_files(),
+                                risk_level=issued_pr.risk_level,
+                                risk_policy_version=RISK_POLICY_VERSION,
+                                recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK,
+                                nonce=issued_pr.nonce,
+                                expires_at=issued_pr.expires_at,
+                            )
+                            svc_prior.apply_proposal(
+                                prop_prior.proposal_id,
+                                approval=msg_pr,
+                                signer_id=signer.signer_id,
+                                channel=ApprovalChannel.SSH_KEY,
+                            )
+                        finally:
+                            rt_prior.close()
+                    finally:
+                        con_hold.close()
+                    wal_file = r_dr.store_db.with_name("brain.db-wal")
+                    shm_file = r_dr.store_db.with_name("brain.db-shm")
+                    assert wal_file.exists() and wal_file.stat().st_size > 32
+                    if r_mode == "wal_without_shm" and shm_file.exists():
+                        shm_file.unlink()
+                    r_snaps["store"] = {
+                        k: v for k, v in digest_tree(r_dr.store_dir).items() if not k.endswith("-shm")
                     }
-                ),
-                encoding="utf-8",
-            )
-            proc = subprocess.run(
-                [sys.executable, "-I", "-c", sub_script, str(hist_src), str(cfg_file)],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            assert proc.returncode == 0, f"stderr={proc.stderr!r} stdout={proc.stdout!r}"
-            res = json.loads(proc.stdout.strip().splitlines()[-1])
-            assert res == {"ok": False, "code": ErrorCode.UNSUPPORTED_VERSION.value}
-            assert _pending_nonce_count(dr_85.policy_db, msg_b.nonce) == 1
-            assert _policy_trust_generation(dr_85.policy_db) == gen_b_before
-            assert digest_tree(dr_85.store_dir) == store_b_before
-            assert digest_tree(dr_85.policy_dir) == policy_b_before
+                    r_snaps["policy"] = {
+                        k: v for k, v in digest_tree(r_dr.policy_dir).items() if not k.endswith("-shm")
+                    }
+                    lease_now = orig_acquire(root_obj, adapters_obj, **kw)
+                    r_epoch[0] = lease_now.state().writer_epoch
+                    return lease_now
+                return orig_acquire(root_obj, adapters_obj, **kw)
 
-    # (c) Control case: clean (8, 5) with journal v1 only restores cleanly under (old_store_migs, old_policy_migs).
+            return _race_acquire
+
+        monkeypatch.setattr(
+            _maintenance_adapter,
+            "acquire_writer_unbumped",
+            _make_race_acquire(
+                race_root, dr_race, race_idx, wal_mode, race_fired, post_race_snaps, post_race_epoch
+            ),
+        )
+        with pytest.raises(BrainError) as race_exc:
+            restore_offline(
+                race_root,
+                store_id,
+                os_,
+                target=race_kind,
+                backup=race_bak,
+                approval_payload=cast(Any, payload_r),
+                ssh_verifier=make_lazy_ssh_verifier(os_),
+                now=clock.now(),
+                store_migrations=old_store_migs,
+                policy_migrations=old_policy_migs,
+                backend=backend,
+            )
+        monkeypatch.undo()
+        assert race_fired[0] is True
+        assert race_exc.value.code is ErrorCode.UNSUPPORTED_VERSION, (wal_mode, race_kind)
+        if wal_mode == "wal_without_shm":
+            assert not dr_race.store_db.with_name("brain.db-shm").exists()
+        assert _pending_nonce_count(dr_race.policy_db, msg_r.nonce) == 1
+        assert _policy_trust_generation(dr_race.policy_db) == gen_r_before
+        lease_after = acquire_writer_unbumped(dr_race, os_)
+        try:
+            assert lease_after.state().writer_epoch == post_race_epoch[0]
+        finally:
+            lease_after.release()
+        assert read_restore_epoch(dr_race, schema_version=8, os_=os_) == re_epoch_before
+        assert {
+            k: v for k, v in digest_tree(dr_race.store_dir).items() if not k.endswith("-shm")
+        } == post_race_snaps["store"]
+        assert {
+            k: v for k, v in digest_tree(dr_race.policy_dir).items() if not k.endswith("-shm")
+        } == post_race_snaps["policy"]
+
+    # (c) Control case: genuine journal.recorded v1 in both (8, 5) DB and backups restores cleanly.
     ctrl_cases: tuple[tuple[Literal["store", "policy"], Path], ...] = (
-        ("store", v8_clean_bak),
-        ("policy", v5_clean_bak),
+        ("store", v8_v1_store_bak),
+        ("policy", v5_v1_policy_bak),
     )
     for ctrl_kind, ctrl_bak in ctrl_cases:
         clock.advance(timedelta(seconds=5))
         _, ctrl_payload = _sign_restore_payload(
-            root_85_clean, ctrl_kind, ctrl_bak, old_store_migs, old_policy_migs
+            root_85_v1,
+            store_id,
+            signer.signer_id,
+            priv,
+            clock,
+            os_,
+            ctrl_kind,
+            ctrl_bak,
+            old_store_migs,
+            old_policy_migs,
         )
         outcome = restore_offline(
-            root_85_clean,
+            root_85_v1,
             store_id,
             os_,
             target=ctrl_kind,
@@ -3982,3 +4722,243 @@ def test_windows_rollback_plan_rejects_delete_replace_collision_target_swap_base
         assert _dacl_snapshot(mcp_cr) == mutated_cr_dacl
     finally:
         rt_rec.close()
+
+    # (e) Post-save_journal PLANNED base_acl preservation across continuous execution AND startup resume:
+    # multi-target rollback plan (slice JSON target + sibling RAW target); mutate ONLY slice target's live DACL
+    # right after save_journal persists PLANNED before move 0.
+    rt_e1 = reopen_kernel_job_runtime(e2e.root, store_id, e2e.os_)
+    try:
+        proposals_e1 = StoreProposalAdapter(rt_e1.store, e2e.os_)
+        authority_e1 = PolicyApplyAuthority(rt_e1.policy)
+        svc_e1 = ReviewApplyService(
+            proposals_e1,
+            authority_e1,
+            e2e.os_,
+            data_root=e2e.root,
+            home_dir=e2e.home,
+            config_merger=SharedConfigMergerAdapter(),
+        )
+
+        def _setup_multi_slice_and_sibling(
+            svc_x: ReviewApplyService, rt_x: Any, tag: str
+        ) -> tuple[
+            str,
+            Path,
+            Path,
+            bytes,
+            tuple[str, bool, list[tuple[int, int, int, str]]],
+            tuple[str, bool, list[tuple[int, int, int, str]]],
+        ]:
+            sl = e2e.checkout / f"SLICE_{tag}.json"
+            sb = e2e.checkout / f"SIBLING_{tag}.md"
+            sl_u0 = json.dumps({"theme": "dark", "mcpServers": {"userMcp": {"command": "npx"}}}, indent=2) + "\n"
+            sl.write_text(sl_u0, encoding="utf-8", newline="\n")
+            sb.write_bytes(f"U0 sib {tag}\n".encode())
+            e2e.os_.permissions.secure_file(sl)
+            e2e.os_.permissions.secure_file(sb)
+            grant(sl, _USERS_SID, _FILE_GENERIC_READ)
+            grant(sb, _USERS_SID, _FILE_GENERIC_READ)
+            sib_pre_dacl = _dacl_snapshot(sb)
+            js_x = merge_json_keys(
+                sl_u0,
+                key_path=("mcpServers", "super-brain"),
+                value={"command": "brain-mcp"},
+                expected_slice_digest=None,
+            )
+            p_x = svc_x.create_proposal(
+                owner_id=OWNER,
+                kind="bootstrap",
+                reason=f"post save_journal base_acl {tag}",
+                resources=(RiskResource("c2"),),
+                targets=(
+                    TargetWriteInput(
+                        e2e.checkout, f"SIBLING_{tag}.md", f"U1 sib {tag}\n".encode(), ManagedFormat.RAW, "r1"
+                    ),
+                    TargetWriteInput(
+                        e2e.checkout,
+                        f"SLICE_{tag}.json",
+                        js_x.updated_text.encode("utf-8"),
+                        ManagedFormat.JSON,
+                        "mcpServers.super-brain",
+                        js_x.slice_digest,
+                    ),
+                ),
+            )
+            iss_app = rt_x.policy.issue_nonce(
+                action=ApprovalAction.APPLY, subject_id=p_x.proposal_id, risk_level=p_x.risk_level
+            )
+            msg_app = ApprovalMessage(
+                store_id=store_id,
+                owner_id=OWNER,
+                trust_generation=iss_app.trust_generation,
+                action=ApprovalAction.APPLY,
+                subject_id=p_x.proposal_id,
+                subject_revision=p_x.subject_revision,
+                resource_digests=p_x.resource_digests,
+                target_files=p_x.to_target_files(),
+                risk_level=iss_app.risk_level,
+                risk_policy_version=RISK_POLICY_VERSION,
+                recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK,
+                nonce=iss_app.nonce,
+                expires_at=iss_app.expires_at,
+            )
+            svc_x.apply_proposal(
+                p_x.proposal_id, approval=msg_app, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY
+            )
+            obj_x = json.loads(sl.read_text(encoding="utf-8"))
+            obj_x["u1Setting"] = {"preserve": True}
+            sl.write_text(json.dumps(obj_x, indent=2) + "\n", encoding="utf-8", newline="\n")
+            grant(sl, _AUTH_USERS_SID, _FILE_GENERIC_READ)
+            sib_post_dacl = _dacl_snapshot(sb)
+            return p_x.proposal_id, sl, sb, sl.read_bytes(), sib_pre_dacl, sib_post_dacl
+
+        def _sign_rb_msg(svc_x: ReviewApplyService, rt_x: Any, pid_x: str, plan_x: Any) -> ApprovalMessage:
+            p_x = svc_x.get_proposal(pid_x)
+            iss = rt_x.policy.issue_nonce(
+                action=ApprovalAction.ROLLBACK, subject_id=pid_x, risk_level=p_x.risk_level
+            )
+            return ApprovalMessage(
+                store_id=store_id,
+                owner_id=OWNER,
+                trust_generation=iss.trust_generation,
+                action=ApprovalAction.ROLLBACK,
+                subject_id=pid_x,
+                subject_revision=p_x.subject_revision,
+                resource_digests=plan_x.resource_digests,
+                target_files=plan_x.target_files,
+                risk_level=iss.risk_level,
+                risk_policy_version=RISK_POLICY_VERSION,
+                recovery_scope=RecoveryScope.ROLLBACK,
+                nonce=iss.nonce,
+                expires_at=iss.expires_at,
+            )
+
+        # (e.1) Continuous execution: mutate ONLY slice target's live DACL right after save_journal persists PLANNED.
+        pid_e1, sl_e1, sb_e1, sl_e1_bytes, _, sb_e1_dacl = _setup_multi_slice_and_sibling(svc_e1, rt_e1, "E1")
+        plan_e1 = svc_e1.plan_rollback_targets(pid_e1)
+        assert plan_e1.targets[0].base_acl is None and plan_e1.targets[1].base_acl is not None
+        rb_msg_e1 = _sign_rb_msg(svc_e1, rt_e1, pid_e1, plan_e1)
+
+        orig_save_e1 = proposals_e1.save_journal
+        mutated_e1_dacl: list[tuple[str, bool, list[tuple[int, int, int, str]]]] = []
+
+        def _save_then_mutate_acl_e1(journal: ApplyJournal) -> ApplyJournal:
+            saved = orig_save_e1(journal)
+            e2e.os_.permissions.secure_file(sl_e1)
+            grant(sl_e1, _USERS_SID, _FILE_GENERIC_READ)
+            mutated_e1_dacl.append(_dacl_snapshot(sl_e1))
+            return saved
+
+        monkeypatch.setattr(proposals_e1, "save_journal", _save_then_mutate_acl_e1)
+        with pytest.raises(BrainError) as e1_exc:
+            svc_e1.rollback_applied_proposal(
+                pid_e1,
+                approval=rb_msg_e1,
+                signer_id=e2e.signer.signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+                plan=plan_e1,
+            )
+        monkeypatch.undo()
+        assert e1_exc.value.code is ErrorCode.REVISION_CONFLICT
+        jid_e1 = svc_e1.get_proposal(pid_e1).active_journal_id
+        assert jid_e1 is not None
+        assert svc_e1.get_journal(jid_e1).status is ProposalStatus.RECOVERY_REQUIRED
+        assert svc_e1.get_journal(jid_e1).files[1].phase is FileJournalPhase.CONFLICT
+        assert sl_e1.read_bytes() == sl_e1_bytes
+        assert _dacl_snapshot(sl_e1) == mutated_e1_dacl[0]
+        assert sb_e1.read_bytes() == b"U1 sib E1\n"
+        assert _dacl_snapshot(sb_e1) == sb_e1_dacl
+
+        # (e.2) Startup resume: crash right after save_journal persists ROLLING_BACK/PLANNED, mutate slice DACL,
+        # then reconcile_and_classify_journals must fail closed into RECOVERY_REQUIRED without moving sibling.
+        pid_e2, sl_e2, sb_e2, sl_e2_bytes, _, sb_e2_dacl = _setup_multi_slice_and_sibling(svc_e1, rt_e1, "E2")
+        plan_e2 = svc_e1.plan_rollback_targets(pid_e2)
+        rb_msg_e2 = _sign_rb_msg(svc_e1, rt_e1, pid_e2, plan_e2)
+        orig_update_status_e2 = proposals_e1.update_proposal_status
+
+        def _stage_then_crash_e2(
+            proposal_id: str,
+            status: ProposalStatus,
+            *,
+            active_journal_id: str | None = None,
+            updated_at: str,
+        ) -> Any:
+            orig_update_status_e2(
+                proposal_id, status, active_journal_id=active_journal_id, updated_at=updated_at
+            )
+            raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "simulated crash after save_journal PLANNED")
+
+        monkeypatch.setattr(proposals_e1, "update_proposal_status", _stage_then_crash_e2)
+        with pytest.raises(BrainError):
+            svc_e1.rollback_applied_proposal(
+                pid_e2,
+                approval=rb_msg_e2,
+                signer_id=e2e.signer.signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+                plan=plan_e2,
+            )
+        monkeypatch.undo()
+        jid_e2 = svc_e1.get_proposal(pid_e2).active_journal_id
+        assert jid_e2 is not None
+        j_e2_persisted = svc_e1.get_journal(jid_e2)
+        assert j_e2_persisted.status is ProposalStatus.ROLLING_BACK
+        assert j_e2_persisted.files[1].phase is FileJournalPhase.PLANNED
+        assert j_e2_persisted.files[1].base_acl is not None
+
+        e2e.os_.permissions.secure_file(sl_e2)
+        grant(sl_e2, _USERS_SID, _FILE_GENERIC_READ)
+        mutated_e2_dacl = _dacl_snapshot(sl_e2)
+
+        # Post-publish resume control (REPLACEMENT_PUBLISHED + crash after end_recovery_grant -> ROLLED_BACK).
+        pid_ce, sl_ce, sb_ce, _, sb_ce_pre_dacl, _ = _setup_multi_slice_and_sibling(svc_e1, rt_e1, "CTRL")
+        sl_ce_live_dacl = _dacl_snapshot(sl_ce)
+        plan_ce = svc_e1.plan_rollback_targets(pid_ce)
+        rb_msg_ce = _sign_rb_msg(svc_e1, rt_e1, pid_ce, plan_ce)
+        orig_update_ce = proposals_e1.update_journal
+
+        def _crash_after_publish_ce(journal: ApplyJournal) -> ApplyJournal:
+            if journal.status is ProposalStatus.ROLLED_BACK:
+                raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "simulated crash after publish before final save")
+            return orig_update_ce(journal)
+
+        monkeypatch.setattr(proposals_e1, "update_journal", _crash_after_publish_ce)
+        with pytest.raises(BrainError):
+            svc_e1.rollback_applied_proposal(
+                pid_ce,
+                approval=rb_msg_ce,
+                signer_id=e2e.signer.signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+                plan=plan_ce,
+            )
+        monkeypatch.undo()
+    finally:
+        rt_e1.close()
+
+    rt_e2_rec = reopen_kernel_job_runtime(e2e.root, store_id, e2e.os_)
+    try:
+        proposals_e2 = StoreProposalAdapter(rt_e2_rec.store, e2e.os_)
+        authority_e2 = PolicyApplyAuthority(rt_e2_rec.policy)
+        rep_e2 = reconcile_and_classify_journals(
+            proposals_e2,
+            authority_e2,
+            e2e.os_,
+            data_root=e2e.root,
+            home_dir=e2e.home,
+            config_merger=SharedConfigMergerAdapter(),
+        )
+        assert rep_e2.rolled_back_journals == 1
+        assert rep_e2.recovery_required_journals == 1
+        assert proposals_e2.get_journal(jid_e2).status is ProposalStatus.RECOVERY_REQUIRED
+        assert proposals_e2.get_proposal(pid_e2).status is ProposalStatus.RECOVERY_REQUIRED
+        assert sl_e2.read_bytes() == sl_e2_bytes
+        assert _dacl_snapshot(sl_e2) == mutated_e2_dacl
+        assert sb_e2.read_bytes() == b"U1 sib E2\n"
+        assert _dacl_snapshot(sb_e2) == sb_e2_dacl
+
+        assert proposals_e2.get_proposal(pid_ce).status is ProposalStatus.ROLLED_BACK
+        assert "super-brain" not in json.loads(sl_ce.read_text(encoding="utf-8"))["mcpServers"]
+        assert _dacl_snapshot(sl_ce) == sl_ce_live_dacl
+        assert sb_ce.read_bytes() == b"U0 sib CTRL\n"
+        assert _dacl_snapshot(sb_ce) == sb_ce_pre_dacl
+    finally:
+        rt_e2_rec.close()

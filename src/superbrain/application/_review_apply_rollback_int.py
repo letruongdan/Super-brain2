@@ -10,6 +10,7 @@ from superbrain.application._review_apply_ops import (
     mark_recovery_required_state,
     publish_no_replace,
     require_physical_fs,
+    save_rolling_back_journal,
     target_path,
     verified_move_to_backup,
     verify_active_grant,
@@ -43,34 +44,34 @@ def _conflict(message: str = "revision conflict") -> BrainError:
     return BrainError(ErrorCode.REVISION_CONFLICT, message)
 
 
-def _save_rolling_back(
-    proposals: ProposalStorePort, journal: ApplyJournal, entries: list[FileJournalEntry], now: str
-) -> ApplyJournal:
-    return proposals.update_journal(
-        ApplyJournal(
-            journal_id=journal.journal_id,
-            proposal_id=journal.proposal_id,
-            direction=journal.direction,
-            status=ProposalStatus.ROLLING_BACK,
-            grant_id=journal.grant_id,
-            staging_dir=journal.staging_dir,
-            files=tuple(entries),
-            created_at=journal.created_at,
-            updated_at=now,
-        )
-    )
+_save_rolling_back = save_rolling_back_journal
 
 
 def _plan_interrupted_entry(
     entry: FileJournalEntry, idx: int, journal_staging_dir: str, os_: OsAdapters, phys: PhysicalFsPort
 ) -> tuple[str, Path | None]:
-    if entry.phase in (FileJournalPhase.RESTORED, FileJournalPhase.DELETED):
-        return "done", None
     root = Path(entry.target_root)
     tgt = target_path(root, entry.normalized_rel_path)
     p_id, curr_id, p_existed = verify_target(root, entry.normalized_rel_path, os_, allow_missing_parent=True)
     if entry.parent_physical_id is not None and (not p_existed or p_id.token() != entry.parent_physical_id):
         raise _conflict("target parent identity changed")
+    if entry.phase is FileJournalPhase.RESTORED:
+        if (
+            entry.original is not FileOriginalState.PRESENT
+            or curr_id is None
+            or curr_id.is_link
+            or curr_id.is_dir
+            or entry.original_physical_id is None
+            or curr_id.token() != entry.original_physical_id
+            or file_digest(tgt) != entry.original_digest
+        ):
+            raise _conflict()
+        os_.permissions.file_acl(tgt)
+        return "done", None
+    if entry.phase is FileJournalPhase.DELETED:
+        if entry.original is not FileOriginalState.ABSENT or curr_id is not None:
+            raise _conflict()
+        return "done", None
 
     entry_staging = (
         Path(entry.replacement_staging_path).parent

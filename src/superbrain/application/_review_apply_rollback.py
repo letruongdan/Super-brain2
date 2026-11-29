@@ -14,10 +14,12 @@ from superbrain.application._review_apply_ops import (
     read_utf8_text,
     require_physical_fs,
     rollback_resource_digest,
+    save_rolling_back_journal,
     select_staging_dir,
     target_path,
     verified_move_to_backup,
     verify_active_grant,
+    verify_applied_rollback_base_acls,
     verify_applied_rollback_plan,
     verify_backup_file,
     verify_legacy_acls_present,
@@ -74,22 +76,7 @@ def _conflict(message: str = "revision conflict") -> BrainError:
     return BrainError(ErrorCode.REVISION_CONFLICT, message)
 
 
-def _save_rolling_back(
-    proposals: ProposalStorePort, journal: ApplyJournal, entries: list[FileJournalEntry], now: str
-) -> ApplyJournal:
-    return proposals.update_journal(
-        ApplyJournal(
-            journal_id=journal.journal_id,
-            proposal_id=journal.proposal_id,
-            direction=journal.direction,
-            status=ProposalStatus.ROLLING_BACK,
-            grant_id=journal.grant_id,
-            staging_dir=journal.staging_dir,
-            files=tuple(entries),
-            created_at=journal.created_at,
-            updated_at=now,
-        )
-    )
+_save_rolling_back = save_rolling_back_journal
 
 
 def _restore_target_permissions(os_: OsAdapters, tgt: Path, entry: FileJournalEntry) -> None:
@@ -283,6 +270,7 @@ def stage_applied_rollback_journal(
                 original_mode=os_.permissions.file_mode(target_path(Path(pt.target_root), pt.normalized_rel_path)),
                 original_acl=os_.permissions.file_acl(target_path(Path(pt.target_root), pt.normalized_rel_path)),
                 replacement_acl=pt.replacement_acl if pt.replacement_bytes is not None else None,
+                base_acl=pt.base_acl,
             )
         )
     journal = ApplyJournal(
@@ -327,6 +315,7 @@ def _plan_applied_rb_entry(
             or file_digest(tgt) != entry.replacement_digest
         ):
             raise _conflict()
+        os_.permissions.file_acl(tgt)
         return "done", bak
     if entry.phase is FileJournalPhase.DELETED:
         if entry.replacement_staging_path or curr_id is not None:
@@ -360,7 +349,11 @@ def _plan_applied_rb_entry(
 
     if entry.phase is FileJournalPhase.PLANNED:
         if curr_id is not None:
-            if curr_id.token() != entry.original_physical_id or file_digest(tgt) != entry.original_digest:
+            if (
+                curr_id.token() != entry.original_physical_id
+                or file_digest(tgt) != entry.original_digest
+                or (entry.base_acl is not None and os_.permissions.file_acl(tgt) != entry.base_acl)
+            ):
                 raise _conflict()
             return "move_and_publish", bak
         if verify_backup_file(
@@ -412,6 +405,7 @@ def run_applied_rollback_entries(
                 else Path(journal.staging_dir)
             )
             actions.append(("move_and_publish", entry_staging / f"rb-bak-{idx}"))
+        verify_applied_rollback_base_acls(proposals, authority, os_, journal, mut_entries, done_utc_fn())
 
     verify_legacy_acls_present(
         proposals,
@@ -453,6 +447,10 @@ def run_applied_rollback_entries(
             continue
 
         if action == "move_and_publish":
+            if entry.base_acl is not None and os_.permissions.file_acl(tgt) != entry.base_acl:
+                mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
+                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
+                raise _conflict("target ACL changed since rollback plan")
             ok, bak_kept = verified_move_to_backup(
                 os_,
                 tgt=tgt,

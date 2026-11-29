@@ -452,18 +452,18 @@ class StorageMaintenanceAdapter(MaintenanceStoragePort):
         s_hooks = cast(Sequence[RestoreStageHook], store_hooks)
         p_hooks = cast(Sequence[PolicyRestoreStageHook], policy_hooks)
         root = verify_existing_data_root(root_path, os_)
-        policy_ver, store_ver = _check_live_schema_ceilings(root, store_migrations=s_migs, policy_migrations=p_migs)
-        _check_restore_fences(
-            root,
-            target=target,
-            backup=backup,
-            store_id=store_id,
-            store_migrations=s_migs,
-            policy_migrations=p_migs,
-            policy_ver=policy_ver,
-        )
         lease = acquire_writer_unbumped(root, os_)
         try:
+            policy_ver, store_ver = _check_live_schema_ceilings(root, store_migrations=s_migs, policy_migrations=p_migs)
+            _check_restore_fences(
+                root,
+                target=target,
+                backup=backup,
+                store_id=store_id,
+                store_migrations=s_migs,
+                policy_migrations=p_migs,
+                policy_ver=policy_ver,
+            )
             prev = _build_preview(
                 root,
                 lease,
