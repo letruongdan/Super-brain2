@@ -1516,8 +1516,8 @@ def test_p2_finding3_mcp_get_health_deep_and_shallow_contracts(trusted_tmp: Path
         _validate_get_health_schema(deep_data)
         assert deep_data["store_id"] == h.store_id
         assert deep_data["writer_epoch"] == h.ready.identity.writer_epoch
-        assert deep_data["schema_version"] == 8
-        assert deep_data["policy_schema_version"] == 5
+        assert deep_data["schema_version"] == 9
+        assert deep_data["policy_schema_version"] == 6
         assert "capture_gap_present" in deep_data["degraded_codes"]
         assert any(
             "layer2" in str(code) or "terminal" in str(code) or "unverified" in str(code)

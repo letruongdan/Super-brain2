@@ -93,6 +93,21 @@ def _copy_snapshot(backup: Path, name: str, manifest: BackupManifest, dest: Path
     write_new_file(dest, data, os_)
 
 
+def _max_ledger_hv(db: sqlite3.Connection, kinds: tuple[str, ...]) -> int | None:
+    placeholders = ", ".join("?" for _ in kinds)
+    row = db.execute(f"SELECT MAX(handler_version) FROM ledger WHERE kind IN ({placeholders})", kinds).fetchone()
+    max_hv = row[0] if row is not None else None
+    if max_hv is not None and (type(max_hv) is not int or max_hv < 1):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "corrupt ledger handler_version")
+    return max_hv
+
+
+def _check_journal_v2_fence(db: sqlite3.Connection, *, source_label: str, req_desc: str) -> None:
+    hv = _max_ledger_hv(db, ("journal.recorded", "journal.updated"))
+    if hv is not None and hv >= 2:
+        raise BrainError(ErrorCode.UNSUPPORTED_VERSION, f"{source_label} records journal v{hv}, {req_desc}")
+
+
 def _check_store_restore_fences(root: DataRoot, backup: Path, policy: PolicyStore, *, target: int) -> None:
     """Refuse store restore when ``migrations`` is older than the open policy store, backup history or live store."""
     if target < 3 and policy.schema_version > target:
@@ -100,42 +115,46 @@ def _check_store_restore_fences(root: DataRoot, backup: Path, policy: PolicyStor
             ErrorCode.UNSUPPORTED_VERSION,
             f"the open policy store has schema {policy.schema_version}, which exceeds store code version {target}",
         )
-    if target < 3:
+    if target < 9 and policy.schema_version >= 6:
+        raise BrainError(
+            ErrorCode.UNSUPPORTED_VERSION,
+            f"the open policy store has schema {policy.schema_version}, requiring store schema >= 9",
+        )
+    if target < 9:
         snapshot = backup / "brain.db"
         try:
             snap_db = open_immutable(snapshot)
             try:
-                snap_row = snap_db.execute(
-                    "SELECT MAX(handler_version) FROM ledger WHERE kind = 'policy.workspace_register'"
-                ).fetchone()
+                if target < 3:
+                    snap_hv = _max_ledger_hv(snap_db, ("policy.workspace_register",))
+                    if snap_hv is not None and snap_hv >= 2:
+                        raise BrainError(
+                            ErrorCode.UNSUPPORTED_VERSION,
+                            f"the backup {backup.name} records policy.workspace_register v{snap_hv}, "
+                            "requiring store schema >= 3",
+                        )
+                _check_journal_v2_fence(
+                    snap_db, source_label=f"the backup {backup.name}", req_desc="requiring store schema >= 9"
+                )
             finally:
                 snap_db.close()
         except sqlite3.Error as exc:
             raise BrainError(
                 ErrorCode.INTEGRITY_FAILURE, f"cannot read the backup snapshot {snapshot}: {exc}"
             ) from exc
-        snap_hv = snap_row[0] if snap_row is not None else None
-        if snap_hv is not None:
-            if type(snap_hv) is not int or snap_hv < 1:
-                raise BrainError(ErrorCode.INTEGRITY_FAILURE, "the backup snapshot has a corrupt handler_version")
-            if snap_hv >= 2:
-                raise BrainError(
-                    ErrorCode.UNSUPPORTED_VERSION,
-                    f"the backup {backup.name} records policy.workspace_register v{snap_hv}, "
-                    "requiring store schema >= 3",
-                )
     path = root.store_db
     if not os.path.lexists(path):
         return
-    live_row: tuple[object, ...] | None = None
+    live_ws_hv: int | None = None
+    live_j_hv: int | None = None
     try:
         db = open_readonly(path)
         try:
             store_info: SchemaInfo = _meta(db, path)
             if target < 3:
-                live_row = db.execute(
-                    "SELECT MAX(handler_version) FROM ledger WHERE kind = 'policy.workspace_register'"
-                ).fetchone()
+                live_ws_hv = _max_ledger_hv(db, ("policy.workspace_register",))
+            if target < 9:
+                live_j_hv = _max_ledger_hv(db, ("journal.recorded", "journal.updated"))
         finally:
             db.close()
     except BrainError as err:
@@ -163,17 +182,17 @@ def _check_store_restore_fences(root: DataRoot, backup: Path, policy: PolicyStor
             f"the live data store has schema {store_info.schema_version} "
             f"(min_reader {store_info.min_reader_version}), which exceeds code version {target}",
         )
-    if target < 3:
-        max_hv = live_row[0] if live_row is not None else None
-        if max_hv is not None:
-            if type(max_hv) is not int or max_hv < 1:
-                raise BrainError(ErrorCode.INTEGRITY_FAILURE, "the live data store has a corrupt handler_version")
-            if max_hv >= 2:
-                raise BrainError(
-                    ErrorCode.UNSUPPORTED_VERSION,
-                    f"the live data store records policy.workspace_register v{max_hv}, "
-                    "requiring store schema >= 3",
-                )
+    if target < 3 and live_ws_hv is not None and live_ws_hv >= 2:
+        raise BrainError(
+            ErrorCode.UNSUPPORTED_VERSION,
+            f"the live data store records policy.workspace_register v{live_ws_hv}, "
+            "requiring store schema >= 3",
+        )
+    if target < 9 and live_j_hv is not None and live_j_hv >= 2:
+        raise BrainError(
+            ErrorCode.UNSUPPORTED_VERSION,
+            f"the live data store records journal v{live_j_hv}, requiring store schema >= 9",
+        )
 
 
 def restore_store(
@@ -325,8 +344,8 @@ def _live_policy(root: DataRoot, *, store_id: str, target: int) -> tuple[int, bo
 
 
 def _check_live_store_fence(root: DataRoot, *, store_id: str, target: int) -> None:
-    """Refuse policy restore below v3 when the live ``store.db`` already requires the v3 policy fence."""
-    if target >= 3 or not os.path.lexists(root.store_db):
+    """Refuse policy restore below v3/v6 when the live ``store.db`` requires the v3 or v6 policy fence."""
+    if target >= 6 or not os.path.lexists(root.store_db):
         return
     path = root.store_db
     try:
@@ -338,30 +357,36 @@ def _check_live_store_fence(root: DataRoot, *, store_id: str, target: int) -> No
                     ErrorCode.INTEGRITY_FAILURE,
                     f"the live data store belongs to store {store_info.store_id!r}, expected {store_id!r}",
                 )
-            if store_info.schema_version >= 3 or store_info.min_reader_version >= 3:
+            if target < 3 and (store_info.schema_version >= 3 or store_info.min_reader_version >= 3):
                 raise BrainError(
                     ErrorCode.UNSUPPORTED_VERSION,
                     f"the live data store has schema {store_info.schema_version} "
                     f"(min_reader {store_info.min_reader_version}), requiring policy schema >= 3",
                 )
-            row = db.execute(
-                "SELECT MAX(handler_version) FROM ledger WHERE kind = 'policy.workspace_register'"
-            ).fetchone()
+            if store_info.schema_version >= 9 or store_info.min_reader_version >= 9:
+                raise BrainError(
+                    ErrorCode.UNSUPPORTED_VERSION,
+                    f"the live data store has schema {store_info.schema_version} "
+                    f"(min_reader {store_info.min_reader_version}), requiring policy schema >= 6",
+                )
+            ws_hv = _max_ledger_hv(db, ("policy.workspace_register",)) if target < 3 else None
+            j_hv = _max_ledger_hv(db, ("journal.recorded", "journal.updated"))
         finally:
             db.close()
     except sqlite3.Error as exc:
         raise BrainError(
             ErrorCode.INTEGRITY_FAILURE, f"cannot read the live data store before restoring policy: {exc}"
         ) from exc
-    max_hv = row[0] if row is not None else None
-    if max_hv is not None:
-        if type(max_hv) is not int or max_hv < 1:
-            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "the live data store has a corrupt handler_version")
-        if max_hv >= 2:
-            raise BrainError(
-                ErrorCode.UNSUPPORTED_VERSION,
-                f"the live data store records policy.workspace_register v{max_hv}, requiring policy schema >= 3",
-            )
+    if target < 3 and ws_hv is not None and ws_hv >= 2:
+        raise BrainError(
+            ErrorCode.UNSUPPORTED_VERSION,
+            f"the live data store records policy.workspace_register v{ws_hv}, requiring policy schema >= 3",
+        )
+    if j_hv is not None and j_hv >= 2:
+        raise BrainError(
+            ErrorCode.UNSUPPORTED_VERSION,
+            f"the live data store records journal v{j_hv}, requiring policy schema >= 6",
+        )
 
 
 def restore_policy(

@@ -447,10 +447,21 @@ def _store_v8(db: sqlite3.Connection) -> None:
     apply_handoff_store_v8(db)
 
 
+def _policy_v6(db: sqlite3.Connection) -> None:
+    """Policy store v6 capability fence paired with store v9 for cross-store restore protection."""
+    _ = db
+
+
+def _store_v9(db: sqlite3.Connection) -> None:
+    """Main store v9 capability fence for DACL-bound rollback journals (``journal.*`` v2)."""
+    _ = db
+
+
 POLICY_V2_MIGRATION = Migration(to_version=2, min_reader_version=2, apply=_policy_v2)
 POLICY_V3_MIGRATION = Migration(to_version=3, min_reader_version=3, apply=_policy_v3)
 POLICY_V4_MIGRATION = Migration(to_version=4, min_reader_version=4, apply=_policy_v4)
 POLICY_V5_MIGRATION = Migration(to_version=5, min_reader_version=5, apply=_policy_v5)
+POLICY_V6_MIGRATION = Migration(to_version=6, min_reader_version=6, apply=_policy_v6)
 STORE_V2_MIGRATION = Migration(to_version=2, min_reader_version=2, apply=_store_v2)
 STORE_V3_MIGRATION = Migration(to_version=3, min_reader_version=3, apply=_store_v3)
 STORE_V4_MIGRATION = Migration(to_version=4, min_reader_version=4, apply=_store_v4)
@@ -460,6 +471,8 @@ STORE_V6_MIGRATION = Migration(to_version=6, min_reader_version=6, apply=_store_
 STORE_V7_MIGRATION = Migration(to_version=7, min_reader_version=7, apply=apply_continuity_store_v7)
 # Store v8: SP2-4 handoff revision headers, C5 extended columns, deliveries & episodes (_handoff_schema).
 STORE_V8_MIGRATION = Migration(to_version=8, min_reader_version=8, apply=_store_v8)
+# Store v9: Option-1 Windows DACL-bound rollback journal contract (journal.* handler_version=2).
+STORE_V9_MIGRATION = Migration(to_version=9, min_reader_version=9, apply=_store_v9)
 
 KERNEL_POLICY_MIGRATIONS: tuple[Migration, ...] = (
     *POLICY_MIGRATIONS,
@@ -467,6 +480,7 @@ KERNEL_POLICY_MIGRATIONS: tuple[Migration, ...] = (
     POLICY_V3_MIGRATION,
     POLICY_V4_MIGRATION,
     POLICY_V5_MIGRATION,
+    POLICY_V6_MIGRATION,
 )
 KERNEL_STORE_MIGRATIONS: tuple[Migration, ...] = (
     *STORE_MIGRATIONS,
@@ -477,4 +491,5 @@ KERNEL_STORE_MIGRATIONS: tuple[Migration, ...] = (
     STORE_V6_MIGRATION,
     STORE_V7_MIGRATION,
     STORE_V8_MIGRATION,
+    STORE_V9_MIGRATION,
 )

@@ -20,10 +20,12 @@ import pytest
 from superbrain.adapters.os import os_adapters
 from superbrain.application.capture_ingest import CaptureIngestService
 from superbrain.application.privacy import PrivacyFilter
+from superbrain.composition.kernel_projections import kernel_store_extensions
+from superbrain.composition.migrate_entry import migrate_offline
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.core.kernel import CaptureBatchCommand, Principal, RepoPolicy
+from superbrain.core.kernel import CaptureBatchCommand, DaemonConfig, Principal, RepoPolicy
 from superbrain.domain.capture.outbox_rules import partition_pending_for_batch
 from superbrain.ports.capture import (
     CaptureBatchAck,
@@ -33,8 +35,9 @@ from superbrain.ports.capture import (
 )
 from superbrain.ports.capture_slots import fallback_gap_id
 from superbrain.storage.capture_events import KernelCaptureStore
+from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS
 from superbrain.storage.outbox import OutboxSpool
-from superbrain.storage.runtime import Runtime
+from superbrain.storage.runtime import Runtime, open_runtime
 from tests.storage.test_outbox_r10_ack_durability import _repo_root_with_36bf08d9
 from tests.support.clock import FakeClock
 from tests.support.inc2_fixture import open_kernel_job_runtime, reopen_kernel_job_runtime
@@ -132,12 +135,30 @@ _LEGACY_SHAPE = re.compile(r"gap-[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9
 def _legacy_store(tmp: Path) -> tuple[Path, str, str]:
     os_ = os_adapters()
     root = tmp / "store"
-    rt = open_kernel_job_runtime(root, os_)
+    handlers, kinds = kernel_store_extensions()
+    rt = open_runtime(
+        root,
+        os_,
+        handlers=handlers,
+        kinds=kinds,
+        store_migrations=KERNEL_STORE_MIGRATIONS[:8],
+        policy_migrations=KERNEL_POLICY_MIGRATIONS[:5],
+    )
     store_id = rt.store.store_id
     rt.close()
     acked, legacy_id = _legacy_commit_gap(tmp, root, store_id)
     assert acked == [1]
     assert _LEGACY_SHAPE.fullmatch(legacy_id), legacy_id
+    migrate_offline(
+        DaemonConfig(
+            version=1,
+            data_root=root,
+            expected_store_id=store_id,
+            cert_path=tmp / "unused.pem",
+            key_path=tmp / "unused.key",
+        ),
+        os_,
+    )
     return root, store_id, legacy_id
 
 

@@ -13,11 +13,14 @@ from superbrain.application._review_apply_ops import (
     publish_no_replace,
     read_utf8_text,
     require_physical_fs,
+    rollback_resource_digest,
     select_staging_dir,
     target_path,
     verified_move_to_backup,
     verify_active_grant,
+    verify_applied_rollback_plan,
     verify_backup_file,
+    verify_legacy_acls_present,
     verify_target,
     with_journal_entry,
 )
@@ -31,7 +34,7 @@ from superbrain.core._kernel_approval import (
     TargetFile,
 )
 from superbrain.core._kernel_base import ResourceDigest
-from superbrain.core.canonical import canonical_json, digest_bytes
+from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.faults import crashpoint
 from superbrain.core.ids import new_id
@@ -93,13 +96,6 @@ def _restore_target_permissions(os_: OsAdapters, tgt: Path, entry: FileJournalEn
     """Restore POSIX mode and Windows DACL (when specified) after publishing rollback bytes."""
     os_.permissions.restore_file_mode(tgt, entry.original_mode)
     os_.permissions.restore_file_acl(tgt, entry.replacement_acl)
-
-
-def _rollback_resource_digest(content_digest: str, rep_acl: str | None) -> str:
-    """Bind target rollback ACL into approval resource digests when platform ACLs apply."""
-    if rep_acl is None:
-        return content_digest
-    return digest_bytes(canonical_json({"content": content_digest, "acl": rep_acl}))
 
 
 def plan_rollback_targets_impl(
@@ -196,7 +192,7 @@ def plan_rollback_targets_impl(
             )
         )
         res_digests.append(
-            ResourceDigest(f"rollback:{idx}", _rollback_resource_digest(rep_digest or curr_digest, rep_acl))
+            ResourceDigest(f"rollback:{idx}", rollback_resource_digest(rep_digest or curr_digest, rep_acl))
         )
 
     return RollbackPlan(
@@ -407,6 +403,16 @@ def run_applied_rollback_entries(
             )
             actions.append(("move_and_publish", entry_staging / f"rb-bak-{idx}"))
 
+    verify_legacy_acls_present(
+        proposals,
+        authority,
+        os_,
+        journal,
+        mut_entries,
+        done_utc_fn(),
+        [(idx, False) for idx in range(len(mut_entries))],
+    )
+
     if emit_crashpoints:
         crashpoint("rollback.before_first_move")
 
@@ -423,13 +429,6 @@ def run_applied_rollback_entries(
             p_id, _, p_existed = verify_target(root, entry.normalized_rel_path, os_)
             if entry.parent_physical_id is not None and (not p_existed or p_id.token() != entry.parent_physical_id):
                 raise BrainError(ErrorCode.UNSAFE_PATH, "rollback parent identity changed")
-            if (
-                entry.replacement_staging_path
-                and platform_uses_acl(os_, root)
-                and entry.replacement_acl is None
-                and entry.legacy_missing_replacement_acl
-            ):
-                raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "missing replacement_acl on Windows rollback")
         except BrainError:
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
             mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
@@ -551,16 +550,7 @@ def execute_applied_rollback(
     if approval.recovery_scope is not RecoveryScope.ROLLBACK:
         raise _invalid()
 
-    for pt in plan.targets:
-        root = Path(pt.target_root)
-        if check_q25_fn is not None:
-            check_q25_fn(root, pt.normalized_rel_path)
-        _, curr_id, _ = verify_target(root, pt.normalized_rel_path, os_)
-        tgt = target_path(root, pt.normalized_rel_path)
-        if curr_id is None or curr_id.token() != pt.base_physical_id or file_digest(tgt) != pt.base_digest:
-            raise _conflict()
-        if pt.base_acl is not None and os_.permissions.file_acl(tgt) != pt.base_acl:
-            raise _conflict("target ACL changed since rollback plan")
+    verify_applied_rollback_plan(plan, os_, check_q25_fn=check_q25_fn)
 
     journal_id = new_id()
     receipt = authority.consume_approval(

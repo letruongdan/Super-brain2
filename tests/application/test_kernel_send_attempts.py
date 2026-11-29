@@ -146,7 +146,9 @@ def _open_fixture_runtime(
 
 def _open_store4_runtime(root: Path, os_: OsAdapters) -> Runtime:
     """Open a pre-v8 fixture runtime whose ``artifact_send_attempt``/``artifact_read_ack`` keep store4 columns."""
-    return _open_fixture_runtime(root, os_, store_migrations=KERNEL_STORE_MIGRATIONS[:-1])
+    return _open_fixture_runtime(
+        root, os_, store_migrations=tuple(m for m in KERNEL_STORE_MIGRATIONS if m.to_version < 8)
+    )
 
 
 def _register_ws(

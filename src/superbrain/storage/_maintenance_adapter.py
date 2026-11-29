@@ -395,6 +395,12 @@ class StorageMaintenanceAdapter(MaintenanceStoragePort):
         policy_hooks: Sequence[object],
     ) -> RestoreOutcome:
         s_migs, p_migs = _store_migs(store_migrations), _policy_migs(policy_migrations)
+        target_ver = code_version(s_migs if target == "store" else p_migs)
+        if not manifest.logical_verified or manifest.schema_version > target_ver:
+            raise BrainError(
+                ErrorCode.UNSUPPORTED_VERSION,
+                f"backup {backup.name} schema {manifest.schema_version} exceeds code version {target_ver}",
+            )
         s_hooks = cast(Sequence[RestoreStageHook], store_hooks)
         p_hooks = cast(Sequence[PolicyRestoreStageHook], policy_hooks)
         root = verify_existing_data_root(root_path, os_)

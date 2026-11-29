@@ -3,22 +3,26 @@
 from __future__ import annotations
 
 import hashlib
+import os
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import cast
 
-from superbrain.core._kernel_approval import RecoveryGrant
-from superbrain.core.canonical import digest_bytes
+from superbrain.core._kernel_approval import RecoveryGrant, TargetFile
+from superbrain.core._kernel_base import ResourceDigest
+from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.proposals import (
     ApplyJournal,
     FileJournalEntry,
     FileJournalPhase,
+    FileOriginalState,
     ProposalStatus,
     normalize_proposal_rel_path,
     validate_journal_id,
 )
 from superbrain.ports.os import NoReplacePublisher, OsAdapters, PhysicalFsPort, PhysicalObjectId
-from superbrain.ports.proposals import ApplyAuthorityPort, ProposalStorePort
+from superbrain.ports.proposals import ApplyAuthorityPort, ProposalStorePort, RollbackPlan
 
 __all__ = [
     "ensure_parent_dirs",
@@ -28,11 +32,14 @@ __all__ = [
     "publish_no_replace",
     "read_utf8_text",
     "require_physical_fs",
+    "rollback_resource_digest",
     "select_staging_dir",
     "target_path",
     "verified_move_to_backup",
     "verify_active_grant",
+    "verify_applied_rollback_plan",
     "verify_backup_file",
+    "verify_legacy_acls_present",
     "verify_target",
     "with_journal_entry",
 ]
@@ -51,6 +58,94 @@ def require_physical_fs(os_: OsAdapters) -> PhysicalFsPort:
 def platform_uses_acl(os_: OsAdapters, root: Path) -> bool:
     """Return True when ``os_.permissions`` manages platform DACLs for ``root`` (Windows), False on POSIX."""
     return os_.permissions.file_acl(root) is not None
+
+
+def rollback_resource_digest(content_digest: str, rep_acl: str | None) -> str:
+    """Bind target rollback ACL into approval resource digests when platform ACLs apply."""
+    if rep_acl is None:
+        return content_digest
+    return digest_bytes(canonical_json({"content": content_digest, "acl": rep_acl}))
+
+
+def verify_applied_rollback_plan(
+    plan: RollbackPlan, os_: OsAdapters, *, check_q25_fn: Callable[[Path, str], str] | None = None
+) -> None:
+    """Verify ``plan.targets`` match live target state, ``target_files``, and ``resource_digests`` before consume."""
+    if len(plan.targets) != len(plan.resource_digests) or len(plan.targets) != len(plan.target_files):
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "rollback plan target count mismatch")
+    for idx, pt in enumerate(plan.targets):
+        root = Path(pt.target_root)
+        if check_q25_fn is not None:
+            check_q25_fn(root, pt.normalized_rel_path)
+        p_id, curr_id, _ = verify_target(root, pt.normalized_rel_path, os_)
+        tgt = target_path(root, pt.normalized_rel_path)
+        if curr_id is None or curr_id.token() != pt.base_physical_id or file_digest(tgt) != pt.base_digest:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "revision conflict")
+        if pt.base_acl is not None and os_.permissions.file_acl(tgt) != pt.base_acl:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "target ACL changed since rollback plan")
+        expected_tf = TargetFile(
+            root_path=pt.target_root,
+            normalized_rel_path=pt.normalized_rel_path,
+            parent_physical_id=p_id.token(),
+            target_physical_id=pt.base_physical_id,
+            original_digest=pt.base_digest,
+            original_present=pt.base_present,
+        )
+        if plan.target_files[idx] != expected_tf:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "rollback plan target mismatch")
+        if pt.replacement_bytes is None:
+            if pt.replacement_digest is not None or pt.replacement_acl is not None:
+                raise BrainError(ErrorCode.REVISION_CONFLICT, "rollback delete target cannot specify replacement data")
+        elif digest_bytes(pt.replacement_bytes) != pt.replacement_digest:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "rollback plan replacement digest mismatch")
+        content_digest = pt.replacement_digest or pt.base_digest
+        if content_digest is None:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "missing rollback content digest")
+        expected_rd = ResourceDigest(f"rollback:{idx}", rollback_resource_digest(content_digest, pt.replacement_acl))
+        if plan.resource_digests[idx] != expected_rd:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "rollback plan resource digest mismatch")
+
+
+def verify_legacy_acls_present(
+    proposals: ProposalStorePort,
+    authority: ApplyAuthorityPort | None,
+    os_: OsAdapters,
+    journal: ApplyJournal,
+    mut_entries: list[FileJournalEntry],
+    now: str,
+    indices_and_modes: Sequence[tuple[int, bool]],
+) -> None:
+    """Fail closed before disk mutation when Windows recovery hits legacy entries lacking required ACLs."""
+    for idx, needs_original_acl in indices_and_modes:
+        entry = mut_entries[idx]
+        root = Path(entry.target_root)
+        if not os.path.lexists(root):
+            continue
+        uses_acl = False
+        try:
+            uses_acl = platform_uses_acl(os_, root)
+        except BrainError:
+            uses_acl = False
+        if not uses_acl:
+            continue
+        missing = (
+            (
+                entry.original is FileOriginalState.PRESENT
+                and entry.original_acl is None
+                and entry.legacy_missing_original_acl
+            )
+            if needs_original_acl
+            else (
+                bool(entry.replacement_staging_path)
+                and entry.replacement_acl is None
+                and entry.legacy_missing_replacement_acl
+            )
+        )
+        if missing:
+            mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
+            mark_recovery_required_state(proposals, authority, journal, mut_entries, now)
+            what = "original_acl" if needs_original_acl else "replacement_acl"
+            raise BrainError(ErrorCode.INSECURE_PERMISSIONS, f"missing {what} on Windows rollback")
 
 
 def reject_path_spelling(raw: str, os_: OsAdapters) -> None:

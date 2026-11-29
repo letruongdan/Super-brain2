@@ -8,13 +8,13 @@ from pathlib import Path
 from superbrain.application._review_apply_ops import (
     file_digest,
     mark_recovery_required_state,
-    platform_uses_acl,
     publish_no_replace,
     require_physical_fs,
     target_path,
     verified_move_to_backup,
     verify_active_grant,
     verify_backup_file,
+    verify_legacy_acls_present,
     verify_target,
     with_journal_entry,
 )
@@ -221,6 +221,20 @@ def execute_interrupted_rollback(
             mark_recovery_required_state(proposals, authority, journal, mut_entries, now_utc)
             raise
 
+    verify_legacy_acls_present(
+        proposals,
+        authority,
+        os_,
+        journal,
+        mut_entries,
+        now_utc,
+        [
+            (idx, True)
+            for idx, entry in enumerate(mut_entries)
+            if planned_actions[idx][0] in ("restore_bak", "hold_then_restore", "noop_restored")
+            or entry.phase is FileJournalPhase.RESTORED
+        ],
+    )
     authority.open_turn_intent(
         journal_id=journal.journal_id, approval_id=grant.approval_id, direction=JournalDirection.ROLLBACK
     )
@@ -246,14 +260,6 @@ def execute_interrupted_rollback(
             p_id, _, p_existed = verify_target(root, entry.normalized_rel_path, os_, allow_missing_parent=True)
             if entry.parent_physical_id is not None and (not p_existed or p_id.token() != entry.parent_physical_id):
                 raise _conflict("target parent identity changed")
-            if (
-                action in ("restore_bak", "hold_then_restore", "noop_restored")
-                and entry.original is FileOriginalState.PRESENT
-                and platform_uses_acl(os_, root)
-                and entry.original_acl is None
-                and entry.legacy_missing_original_acl
-            ):
-                raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "missing original_acl on Windows rollback")
         except BrainError:
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
             mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
