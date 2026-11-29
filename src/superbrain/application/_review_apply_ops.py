@@ -223,6 +223,7 @@ def with_journal_entry(
             new_par_id if isinstance(new_par_id, str) or new_par_id is None else entry.parent_physical_id
         ),
         original_mode=entry.original_mode,
+        original_acl=entry.original_acl,
     )
 
 

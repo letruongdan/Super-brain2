@@ -218,6 +218,12 @@ class _PermissionSpy:
     def restore_file_mode(self, path: Path, mode: int | None) -> None:
         self._real.restore_file_mode(path, mode)
 
+    def file_acl(self, path: Path) -> str | None:
+        return self._real.file_acl(path)
+
+    def restore_file_acl(self, path: Path, acl: str | None) -> None:
+        self._real.restore_file_acl(path, acl)
+
 
 def _build_uncheckpointed_wal_root(
     root_path: Path, os_: OsAdapters

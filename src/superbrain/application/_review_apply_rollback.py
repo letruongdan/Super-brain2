@@ -248,6 +248,7 @@ def stage_applied_rollback_journal(
                 replacement_physical_id=rep_phys_id,
                 parent_physical_id=p_id.token(),
                 original_mode=os_.permissions.file_mode(target_path(Path(pt.target_root), pt.normalized_rel_path)),
+                original_acl=os_.permissions.file_acl(target_path(Path(pt.target_root), pt.normalized_rel_path)),
             )
         )
     journal = ApplyJournal(

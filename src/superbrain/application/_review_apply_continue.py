@@ -129,6 +129,11 @@ def stage_apply_journal(
                     if t.base_present
                     else None
                 ),
+                original_acl=(
+                    os_.permissions.file_acl(target_path(Path(t.target_root), t.normalized_rel_path))
+                    if t.base_present
+                    else None
+                ),
             )
         )
     journal = ApplyJournal(

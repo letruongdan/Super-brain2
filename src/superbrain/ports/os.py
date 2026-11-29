@@ -54,6 +54,14 @@ class PermissionGuard(Protocol):
         """Give the file ``path`` back the bits ``file_mode`` reported; ``None`` changes nothing."""
         ...
 
+    def file_acl(self, path: Path) -> str | None:
+        """Platform ACL string the user gave ``path`` (Windows SDDL DACL); ``None`` on POSIX."""
+        ...
+
+    def restore_file_acl(self, path: Path, acl: str | None) -> None:
+        """Restore the platform ACL string ``file_acl`` reported; ``None`` changes nothing."""
+        ...
+
 
 class DurabilityTier(StrEnum):
     POWER_LOSS = "power_loss_durable"

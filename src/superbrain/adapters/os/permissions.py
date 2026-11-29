@@ -183,6 +183,12 @@ if sys.platform != "win32":
             if mode is not None:
                 self._chmod(path, mode)
 
+        def file_acl(self, path: Path) -> str | None:
+            return None
+
+        def restore_file_acl(self, path: Path, acl: str | None) -> None:
+            return None
+
         @staticmethod
         def _chmod(path: Path, mode: int) -> None:
             try:
@@ -336,6 +342,48 @@ if sys.platform == "win32":
 
         def restore_file_mode(self, path: Path, mode: int | None) -> None:
             return None
+
+        def file_acl(self, path: Path) -> str | None:
+            try:
+                sd = _security_descriptor(path, win32security.DACL_SECURITY_INFORMATION)
+                return str(
+                    win32security.ConvertSecurityDescriptorToStringSecurityDescriptor(
+                        sd, win32security.SDDL_REVISION_1, win32security.DACL_SECURITY_INFORMATION
+                    )
+                )
+            except pywintypes.error as err:
+                raise _inspect_error(path, err) from err
+
+        def restore_file_acl(self, path: Path, acl: str | None) -> None:
+            if acl is None:
+                return None
+            if (Path.is_symlink is not _ORIG_PATH_IS_SYMLINK and path.is_symlink()) or _is_reparse_or_link(
+                os.lstat(path)
+            ):
+                raise BrainError(ErrorCode.UNSAFE_PATH, f"unsafe link: {path}")
+            try:
+                sd = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+                    acl, win32security.SDDL_REVISION_1
+                )
+                dacl = sd.GetSecurityDescriptorDacl()
+                control, _ = sd.GetSecurityDescriptorControl()
+                if control & win32security.SE_DACL_PROTECTED:
+                    flags = (
+                        win32security.DACL_SECURITY_INFORMATION | win32security.PROTECTED_DACL_SECURITY_INFORMATION
+                    )
+                else:
+                    flags = (
+                        win32security.DACL_SECURITY_INFORMATION | win32security.UNPROTECTED_DACL_SECURITY_INFORMATION
+                    )
+                    if dacl is not None:
+                        for index in range(dacl.GetAceCount() - 1, -1, -1):
+                            if dacl.GetAce(index)[0][1] & win32security.INHERITED_ACE:
+                                dacl.DeleteAce(index)
+                win32security.SetNamedSecurityInfo(
+                    os.fspath(path), win32security.SE_FILE_OBJECT, flags, None, None, dacl, None
+                )
+            except pywintypes.error as err:
+                raise BrainError(ErrorCode.INSECURE_PERMISSIONS, f"cannot restore {path}: {err}") from err
 
         @staticmethod
         def _secure(path: Path, inherit_flags: int) -> None:

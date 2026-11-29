@@ -345,10 +345,15 @@ class FileJournalEntry:
     parent_physical_id: str | None = None
     original_mode: int | None = None
     """Mode bits of the user's file before the change (POSIX), restored whenever the user's bytes go back."""
+    original_acl: str | None = None
+    """SDDL DACL of the user's file before backup (Windows), restored when the backup returns to target."""
 
     def __post_init__(self) -> None:
         mode = self.original_mode
         if mode is not None and (type(mode) is not int or not 0 <= mode <= 0o7777):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+        acl = self.original_acl
+        if acl is not None and (not isinstance(acl, str) or not acl or "\x00" in acl):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
 
 

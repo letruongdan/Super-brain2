@@ -62,6 +62,12 @@ class SpyGuard:
     def restore_file_mode(self, path: Path, mode: int | None) -> None:
         self.real.restore_file_mode(path, mode)
 
+    def file_acl(self, path: Path) -> str | None:
+        return self.real.file_acl(path)
+
+    def restore_file_acl(self, path: Path, acl: str | None) -> None:
+        self.real.restore_file_acl(path, acl)
+
 
 def with_guard(guard: SpyGuard) -> OsAdapters:
     return dataclasses.replace(os_adapters(), permissions=guard)

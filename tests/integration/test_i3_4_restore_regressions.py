@@ -236,6 +236,12 @@ def test_r04_offline_restore_approval_file_link_acl_missing_and_online_unsafe_ba
         def restore_file_mode(self, path: Path, mode: int | None) -> None:
             self._inner.restore_file_mode(path, mode)
 
+        def file_acl(self, path: Path) -> str | None:
+            return self._inner.file_acl(path)
+
+        def restore_file_acl(self, path: Path, acl: str | None) -> None:
+            self._inner.restore_file_acl(path, acl)
+
     with monkeypatch.context() as mp:
         mp.setattr(
             owner_entry,

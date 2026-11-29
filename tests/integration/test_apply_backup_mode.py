@@ -15,16 +15,26 @@ from typing import cast
 
 import pytest
 
-from superbrain.application.review_apply import TargetWriteInput
+from superbrain.adapters.harness_config.merger import SharedConfigMergerAdapter
+from superbrain.application.journal_recovery import reconcile_and_classify_journals
+from superbrain.application.review_apply import ReviewApplyService, TargetWriteInput
 from superbrain.core._kernel_approval import ApprovalAction, ApprovalChannel, RecoveryScope, RiskResource
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.core.proposals import ManagedFormat, ProposalStatus
+from superbrain.core.proposals import FileJournalPhase, JournalDirection, ManagedFormat, ProposalStatus
 from superbrain.ports.os import NoReplacePublisher
+from superbrain.storage.proposals import PolicyApplyAuthority, StoreProposalAdapter
 from tests.integration.test_apply_journal_e2e import OWNER, E2ECtx, _sign, e2e  # noqa: F401
+from tests.support.inc2_fixture import reopen_kernel_job_runtime
+from tests.support.winacl import grant, security_sddl
 
 _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes; Windows keeps its ACL behaviour")
+_WINDOWS_ONLY = pytest.mark.skipif(sys.platform != "win32", reason="Windows ACLs; POSIX keeps its mode behaviour")
 
 _USER_MODE = 0o640  # not what any umask default would produce, so a restored mode is really the recorded one
+_USERS_SID = "S-1-5-32-545"  # BUILTIN\Users
+_FILE_GENERIC_READ = 0x120089
+_INHERITABLE_ACE_FLAGS = 0x3  # OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+_INHERITED_ACE_FLAG = 0x10  # INHERITED_ACE
 
 
 def _mode(path: Path) -> int:
@@ -136,3 +146,382 @@ def test_doctor_snapshot_leaves_the_data_root_owner_only_under_a_permissive_umas
     found = os_.permissions.problems(trusted_tmp / "data")
     problems = [f"{p.path.relative_to(trusted_tmp)}: {p.reason}" for p in found]
     assert problems == []
+
+
+def _dacl_snapshot(path: Path) -> tuple[str, bool, list[tuple[int, int, int, str]]]:
+    """Return ``(owner_sid, dacl_protected, sorted_aces)`` where each ACE is ``(type, flags, mask, sid)``."""
+    import win32security
+
+    info = win32security.OWNER_SECURITY_INFORMATION | win32security.DACL_SECURITY_INFORMATION
+    sd = win32security.GetNamedSecurityInfo(str(path), win32security.SE_FILE_OBJECT, info)
+    owner_sid = str(win32security.ConvertSidToStringSid(sd.GetSecurityDescriptorOwner()))
+    control, _ = sd.GetSecurityDescriptorControl()
+    dacl_protected = bool(control & win32security.SE_DACL_PROTECTED)
+    dacl = sd.GetSecurityDescriptorDacl()
+    assert dacl is not None
+    aces: list[tuple[int, int, int, str]] = []
+    for idx in range(dacl.GetAceCount()):
+        (ace_type, ace_flags), mask, sid = dacl.GetAce(idx)[:3]
+        aces.append((int(ace_type), int(ace_flags), int(mask), str(win32security.ConvertSidToStringSid(sid))))
+    return owner_sid, dacl_protected, sorted(aces)
+
+
+def _setup_non_owner_targets(c: E2ECtx) -> tuple[Path, Path]:
+    """Create one file with an unprotected inherited ``S-1-5-32-545`` ACE and one with protected ``D:P``."""
+    shared_dir = c.checkout / "shared"
+    shared_dir.mkdir()
+    grant(shared_dir, _USERS_SID, _FILE_GENERIC_READ, _INHERITABLE_ACE_FLAGS)
+
+    inh = shared_dir / "INHERITED.md"
+    inh.write_bytes(b"U0 inherited\n")
+    inh_dacl = _dacl_snapshot(inh)
+    assert inh_dacl[1] is False
+    assert any(
+        sid == _USERS_SID and (flags & _INHERITED_ACE_FLAG) and mask == _FILE_GENERIC_READ
+        for _, flags, mask, sid in inh_dacl[2]
+    )
+    assert c.os_.permissions.object_problems(inh)
+
+    exp = c.checkout / "EXPLICIT.md"
+    exp.write_bytes(b"U0 explicit\n")
+    c.os_.permissions.secure_file(exp)
+    grant(exp, _USERS_SID, _FILE_GENERIC_READ)
+    exp_dacl = _dacl_snapshot(exp)
+    assert exp_dacl[1] is True
+    assert "D:P" in security_sddl(exp)
+    assert any(
+        sid == _USERS_SID and (flags & _INHERITED_ACE_FLAG) == 0 and mask == _FILE_GENERIC_READ
+        for _, flags, mask, sid in exp_dacl[2]
+    )
+    assert c.os_.permissions.object_problems(exp)
+    return inh, exp
+
+
+def _staging_files(c: E2ECtx, prefix: str = "") -> list[Path]:
+    return sorted(
+        p for p in (c.root / "apply_staging").rglob("*") if p.is_file() and p.name.startswith(prefix)
+    )
+
+
+@_WINDOWS_ONLY
+def test_windows_clean_apply_and_applied_rollback_keep_data_root_and_staged_acl(e2e: E2ECtx) -> None:  # noqa: F811
+    inh, exp = _setup_non_owner_targets(e2e)
+    prop = e2e.svc.create_proposal(
+        owner_id=OWNER,
+        kind="bootstrap",
+        reason="windows clean apply and rollback",
+        resources=(RiskResource("c2"),),
+        targets=(
+            TargetWriteInput(e2e.checkout, "shared/INHERITED.md", b"U1 inherited\n", ManagedFormat.RAW, "r1"),
+            TargetWriteInput(e2e.checkout, "EXPLICIT.md", b"U1 explicit\n", ManagedFormat.RAW, "r2"),
+        ),
+    )
+    apply_msg = _sign(e2e, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK)
+    applied = e2e.svc.apply_proposal(
+        prop.proposal_id, approval=apply_msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY
+    )
+    assert applied.status is ProposalStatus.APPLIED
+
+    backups = _staging_files(e2e, "bak-")
+    assert len(backups) == 2
+    assert all(e2e.os_.permissions.object_problems(b) == [] for b in backups)
+    assert _data_root_problems(e2e) == []
+    assert e2e.os_.permissions.object_problems(inh) == []
+    assert e2e.os_.permissions.object_problems(exp) == []
+
+    plan = e2e.svc.plan_rollback_targets(prop.proposal_id)
+    rb_msg = _sign(
+        e2e,
+        e2e.svc.get_proposal(prop.proposal_id),
+        action=ApprovalAction.ROLLBACK,
+        recovery_scope=RecoveryScope.ROLLBACK,
+        target_files=plan.target_files,
+        resource_digests=plan.resource_digests,
+    )
+    rb = e2e.svc.rollback_applied_proposal(
+        prop.proposal_id, approval=rb_msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY, plan=plan
+    )
+    assert rb.status is ProposalStatus.ROLLED_BACK
+    assert inh.read_bytes() == b"U0 inherited\n"
+    assert exp.read_bytes() == b"U0 explicit\n"
+    rb_backups = _staging_files(e2e, "rb-bak-")
+    assert len(rb_backups) == 2
+    assert all(e2e.os_.permissions.object_problems(b) == [] for b in rb_backups)
+    assert _data_root_problems(e2e) == []
+    assert e2e.os_.permissions.object_problems(inh) == []
+    assert e2e.os_.permissions.object_problems(exp) == []
+
+
+@_WINDOWS_ONLY
+def test_windows_interrupted_apply_rollback_restores_inherited_and_explicit_dacl(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inh, exp = _setup_non_owner_targets(e2e)
+    phys = e2e.os_.physical
+    assert phys is not None
+    inh_id_obj = phys.stat_physical_identity(inh)
+    exp_id_obj = phys.stat_physical_identity(exp)
+    assert inh_id_obj is not None and exp_id_obj is not None
+    inh_id, exp_id = inh_id_obj.token(), exp_id_obj.token()
+    inh_dacl = _dacl_snapshot(inh)
+    exp_dacl = _dacl_snapshot(exp)
+
+    prop = e2e.svc.create_proposal(
+        owner_id=OWNER,
+        kind="bootstrap",
+        reason="windows interrupted apply rollback",
+        resources=(RiskResource("c2"),),
+        targets=(
+            TargetWriteInput(e2e.checkout, "shared/INHERITED.md", b"U1 inherited\n", ManagedFormat.RAW, "r1"),
+            TargetWriteInput(e2e.checkout, "EXPLICIT.md", b"U1 explicit\n", ManagedFormat.RAW, "r2"),
+            TargetWriteInput(e2e.checkout, "FAIL.md", b"U1 fail\n", ManagedFormat.RAW, "r3"),
+        ),
+    )
+    publisher = cast(NoReplacePublisher, e2e.os_.publisher)
+    real_publish = publisher.publish_no_replace
+    calls = [0]
+
+    def _interrupt_on_third(staging: Path, final: Path) -> None:
+        calls[0] += 1
+        if calls[0] == 3:
+            raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "simulated turn timeout")
+        real_publish(staging, final)
+
+    monkeypatch.setattr(publisher, "publish_no_replace", _interrupt_on_third)
+    msg = _sign(e2e, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK)
+    with pytest.raises(BrainError):
+        e2e.svc.apply_proposal(
+            prop.proposal_id, approval=msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY
+        )
+    monkeypatch.undo()
+
+    assert inh.read_bytes() == b"U1 inherited\n"
+    assert exp.read_bytes() == b"U1 explicit\n"
+    assert e2e.os_.permissions.object_problems(inh) == []
+    assert e2e.os_.permissions.object_problems(exp) == []
+    backups = _staging_files(e2e, "bak-")
+    assert len(backups) == 2
+    assert all(e2e.os_.permissions.object_problems(b) == [] for b in backups)
+    assert _data_root_problems(e2e) == []
+
+    journal_id = e2e.svc.get_proposal(prop.proposal_id).active_journal_id
+    assert journal_id is not None
+    rolled = e2e.svc.rollback_interrupted_journal(journal_id)
+    assert rolled.status is ProposalStatus.ROLLED_BACK
+    assert not (e2e.checkout / "FAIL.md").exists()
+
+    assert inh.read_bytes() == b"U0 inherited\n"
+    assert exp.read_bytes() == b"U0 explicit\n"
+    inh_after_id = phys.stat_physical_identity(inh)
+    exp_after_id = phys.stat_physical_identity(exp)
+    assert inh_after_id is not None and inh_after_id.token() == inh_id
+    assert exp_after_id is not None and exp_after_id.token() == exp_id
+    assert _dacl_snapshot(inh) == inh_dacl
+    assert _dacl_snapshot(exp) == exp_dacl
+    assert _data_root_problems(e2e) == []
+
+
+@_WINDOWS_ONLY
+def test_windows_original_moved_continue_failure_and_noop_restored_recovery_preserve_dacl(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inh, exp = _setup_non_owner_targets(e2e)
+    phys = e2e.os_.physical
+    assert phys is not None
+    inh_id_obj = phys.stat_physical_identity(inh)
+    exp_id_obj = phys.stat_physical_identity(exp)
+    assert inh_id_obj is not None and exp_id_obj is not None
+    inh_id, exp_id = inh_id_obj.token(), exp_id_obj.token()
+    inh_dacl = _dacl_snapshot(inh)
+    exp_dacl = _dacl_snapshot(exp)
+    store_id = e2e.rt.store.store_id
+
+    prop = e2e.svc.create_proposal(
+        owner_id=OWNER,
+        kind="bootstrap",
+        reason="windows recovery durability",
+        resources=(RiskResource("c2"),),
+        targets=(
+            TargetWriteInput(e2e.checkout, "shared/INHERITED.md", b"U1 inherited\n", ManagedFormat.RAW, "r1"),
+            TargetWriteInput(e2e.checkout, "EXPLICIT.md", b"U1 explicit\n", ManagedFormat.RAW, "r2"),
+        ),
+    )
+    publisher = cast(NoReplacePublisher, e2e.os_.publisher)
+    real_publish = publisher.publish_no_replace
+    calls = [0]
+
+    def _interrupt_on_second(staging: Path, final: Path) -> None:
+        calls[0] += 1
+        if calls[0] == 2:
+            raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "simulated crash before second replacement")
+        real_publish(staging, final)
+
+    monkeypatch.setattr(publisher, "publish_no_replace", _interrupt_on_second)
+    msg = _sign(e2e, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK)
+    with pytest.raises(BrainError):
+        e2e.svc.apply_proposal(
+            prop.proposal_id, approval=msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY
+        )
+    monkeypatch.undo()
+
+    journal_id = e2e.svc.get_proposal(prop.proposal_id).active_journal_id
+    assert journal_id is not None
+    assert not exp.exists()
+    assert _data_root_problems(e2e) == []
+
+    # Reopen across restart: entry 1 is ORIGINAL_MOVED; resumed continue fails -> rollback must restore ACL.
+    e2e.rt.close()
+    rt2 = reopen_kernel_job_runtime(e2e.root, store_id, e2e.os_)
+    try:
+        proposals2 = StoreProposalAdapter(rt2.store, e2e.os_)
+        authority2 = PolicyApplyAuthority(rt2.policy)
+        svc2 = ReviewApplyService(
+            proposals2,
+            authority2,
+            e2e.os_,
+            data_root=e2e.root,
+            home_dir=e2e.home,
+            config_merger=SharedConfigMergerAdapter(),
+        )
+        j2 = svc2.get_journal(journal_id)
+        assert j2.files[0].phase is FileJournalPhase.REPLACEMENT_PUBLISHED
+        assert j2.files[1].phase is FileJournalPhase.ORIGINAL_MOVED
+
+        def _fail_resumed_publish(staging: Path, final: Path) -> None:
+            raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "simulated crash on resumed continue")
+
+        monkeypatch.setattr(publisher, "publish_no_replace", _fail_resumed_publish)
+        with pytest.raises(BrainError):
+            svc2.continue_interrupted_journal(journal_id)
+        monkeypatch.undo()
+        assert not exp.exists()
+        assert svc2.get_journal(journal_id).files[1].phase is FileJournalPhase.ORIGINAL_MOVED
+        assert _data_root_problems(e2e) == []
+
+        # Simulate crash during rollback right after bak-1 -> exp is moved back, before ACL restore or phase save.
+        def _crash_before_restore_acl(path: Path, mode: int | None) -> None:
+            raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "simulated crash after move-back before acl restore")
+
+        monkeypatch.setattr(e2e.os_.permissions, "restore_file_mode", _crash_before_restore_acl)
+        with pytest.raises(BrainError):
+            svc2.rollback_interrupted_journal(journal_id)
+        monkeypatch.undo()
+
+        assert exp.exists() and exp.read_bytes() == b"U0 explicit\n"
+        assert e2e.os_.permissions.object_problems(exp) == []
+        assert svc2.get_journal(journal_id).files[1].phase is FileJournalPhase.ORIGINAL_MOVED
+        turn = authority2.turn_intent_for_journal(journal_id)
+        assert turn is not None and turn.direction is JournalDirection.ROLLBACK
+    finally:
+        rt2.close()
+
+    # Reopen and run reconcile_and_classify_journals (noop_restored on EXPLICIT.md; hold_then_restore on INHERITED.md).
+    rt3 = reopen_kernel_job_runtime(e2e.root, store_id, e2e.os_)
+    try:
+        proposals3 = StoreProposalAdapter(rt3.store, e2e.os_)
+        authority3 = PolicyApplyAuthority(rt3.policy)
+        report = reconcile_and_classify_journals(
+            proposals3,
+            authority3,
+            e2e.os_,
+            data_root=e2e.root,
+            home_dir=e2e.home,
+            config_merger=SharedConfigMergerAdapter(),
+        )
+        assert report.rolled_back_journals == 1
+        assert report.recovery_required_journals == 0
+        settled = proposals3.get_journal(journal_id)
+        assert settled.status is ProposalStatus.ROLLED_BACK
+        assert all(f.phase is FileJournalPhase.RESTORED for f in settled.files)
+    finally:
+        rt3.close()
+
+    assert inh.read_bytes() == b"U0 inherited\n"
+    assert exp.read_bytes() == b"U0 explicit\n"
+    inh_after_id = phys.stat_physical_identity(inh)
+    exp_after_id = phys.stat_physical_identity(exp)
+    assert inh_after_id is not None and inh_after_id.token() == inh_id
+    assert exp_after_id is not None and exp_after_id.token() == exp_id
+    assert _dacl_snapshot(inh) == inh_dacl
+    assert _dacl_snapshot(exp) == exp_dacl
+    assert _data_root_problems(e2e) == []
+
+
+@_WINDOWS_ONLY
+def test_windows_inherited_dacl_noop_restored_recovery_restores_dacl(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inh, _ = _setup_non_owner_targets(e2e)
+    phys = e2e.os_.physical
+    assert phys is not None
+    inh_id_obj = phys.stat_physical_identity(inh)
+    assert inh_id_obj is not None
+    inh_id = inh_id_obj.token()
+    inh_dacl = _dacl_snapshot(inh)
+    store_id = e2e.rt.store.store_id
+
+    prop = e2e.svc.create_proposal(
+        owner_id=OWNER,
+        kind="bootstrap",
+        reason="windows inherited noop_restored recovery",
+        resources=(RiskResource("c2"),),
+        targets=(TargetWriteInput(e2e.checkout, "shared/INHERITED.md", b"U1 inherited\n", ManagedFormat.RAW, "r1"),),
+    )
+    publisher = cast(NoReplacePublisher, e2e.os_.publisher)
+
+    def _fail_first_publish(staging: Path, final: Path) -> None:
+        raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "simulated crash before replacement")
+
+    monkeypatch.setattr(publisher, "publish_no_replace", _fail_first_publish)
+    msg = _sign(e2e, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK)
+    with pytest.raises(BrainError):
+        e2e.svc.apply_proposal(
+            prop.proposal_id, approval=msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY
+        )
+    monkeypatch.undo()
+
+    journal_id = e2e.svc.get_proposal(prop.proposal_id).active_journal_id
+    assert journal_id is not None
+    assert not inh.exists()
+    assert _data_root_problems(e2e) == []
+
+    def _crash_before_restore_acl(path: Path, mode: int | None) -> None:
+        raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "simulated crash after move-back before acl restore")
+
+    monkeypatch.setattr(e2e.os_.permissions, "restore_file_mode", _crash_before_restore_acl)
+    with pytest.raises(BrainError):
+        e2e.svc.rollback_interrupted_journal(journal_id)
+    monkeypatch.undo()
+
+    assert inh.exists() and inh.read_bytes() == b"U0 inherited\n"
+    assert e2e.os_.permissions.object_problems(inh) == []
+    assert e2e.svc.get_journal(journal_id).files[0].phase is FileJournalPhase.ORIGINAL_MOVED
+
+    e2e.rt.close()
+    rt2 = reopen_kernel_job_runtime(e2e.root, store_id, e2e.os_)
+    try:
+        proposals2 = StoreProposalAdapter(rt2.store, e2e.os_)
+        authority2 = PolicyApplyAuthority(rt2.policy)
+        report = reconcile_and_classify_journals(
+            proposals2,
+            authority2,
+            e2e.os_,
+            data_root=e2e.root,
+            home_dir=e2e.home,
+            config_merger=SharedConfigMergerAdapter(),
+        )
+        assert report.rolled_back_journals == 1
+        assert report.recovery_required_journals == 0
+        settled = proposals2.get_journal(journal_id)
+        assert settled.status is ProposalStatus.ROLLED_BACK
+        assert settled.files[0].phase is FileJournalPhase.RESTORED
+    finally:
+        rt2.close()
+
+    inh_after_id = phys.stat_physical_identity(inh)
+    assert inh_after_id is not None and inh_after_id.token() == inh_id
+    assert _dacl_snapshot(inh) == inh_dacl
+    assert _data_root_problems(e2e) == []
