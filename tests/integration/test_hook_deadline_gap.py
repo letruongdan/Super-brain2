@@ -21,7 +21,11 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.capture import OUTBOX_RECORD_GAP, CaptureEventRecord
 from superbrain.storage.outbox import OutboxSpool
 
-_CAP_NS = 1_200_000_000  # room for a real (macOS F_FULLFSYNC) gap write after the simulated slow one
+# Owner decision 2026-11-29: spec 7.1 allows losing the gap when I/O stalls past the reserve, so these tests check the
+# order (gap before log, gap before the watchdog), not the runner's disk tail. Measured on hosted macOS: one real gap
+# write takes 6-35 ms, up to 208 ms cold; the simulated window leaves 0.8 s for it after the slow one.
+_CAP_NS = 2_400_000_000
+_TEST_GAP_RESERVE_NS = 1_000_000_000
 _SLOW_GAP_WRITE_S = 0.2
 
 
@@ -64,7 +68,7 @@ def _run_main(
 
     monkeypatch.setattr(hook_entry, "HOOK_HARD_CAP_NS", _CAP_NS)
     # the simulated slow gap write spends 0.2 s of the reserve; the real one (macOS F_FULLFSYNC) still needs room
-    monkeypatch.setattr(hook_entry, "_GAP_RESERVE_NS", 500_000_000)
+    monkeypatch.setattr(hook_entry, "_GAP_RESERVE_NS", _TEST_GAP_RESERVE_NS)
     monkeypatch.setattr(hook_entry, "_hard_exit", _fake_exit)
     monkeypatch.setattr(hook_entry, "_make_spool", lambda d, _f: _StallingSpool(d, permissions=perms))
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(_event_stdin())))
@@ -113,7 +117,8 @@ def test_the_hard_cap_counts_from_process_entry(trusted_tmp: Path, monkeypatch: 
 def test_a_slow_diagnostic_log_cannot_spend_the_capture_gap_reserve(
     trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    seen = _run_main(monkeypatch, trusted_tmp / "outbox", slow_log_s=0.35)
+    # slower than the whole reserve: a log written before the gap would push the gap past the watchdog
+    seen = _run_main(monkeypatch, trusted_tmp / "outbox", slow_log_s=_TEST_GAP_RESERVE_NS / 1e9 - 0.1)
     assert seen["rc"] == 0
     gaps = seen["gap_at_exit"] if seen["exit_called"] else seen["gaps_after"]
     assert gaps is not None and len(gaps) == 1, seen  # the gap is written before the log, not after it
