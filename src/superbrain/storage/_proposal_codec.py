@@ -214,7 +214,14 @@ def decode_journal(raw_bytes: bytes) -> ApplyJournal:
             or ("replacement_acl" not in f),
             base_acl=_decode_acl_chunks(f.get("base_acl")),
             legacy_missing_base_acl=bool(f.get("legacy_missing_base_acl")) or ("base_acl" not in f),
-            untouched=bool(f.get("untouched")),
+            untouched=bool(f.get("untouched"))
+            or (
+                "base_acl" not in f
+                and "untouched" not in f
+                and f.get("phase") == FileJournalPhase.RESTORED.value
+                and f.get("original") == FileOriginalState.PRESENT.value
+                and f.get("backup_path") is None
+            ),
         )
         for f in data["files"]
     )

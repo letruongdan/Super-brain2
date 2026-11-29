@@ -32,6 +32,7 @@ from superbrain.adapters.harness_config.json_keys import merge_json_keys
 from superbrain.adapters.harness_config.merger import SharedConfigMergerAdapter
 from superbrain.adapters.os import os_adapters
 from superbrain.application._privacy_canary import KernelPrivacyScanner
+from superbrain.application._review_apply_rollback import run_applied_rollback_entries
 from superbrain.application.journal_recovery import reconcile_and_classify_journals
 from superbrain.application.maintenance import restore_offline
 from superbrain.application.review_apply import ReviewApplyService, TargetWriteInput
@@ -62,6 +63,7 @@ from superbrain.core.proposals import (
 )
 from superbrain.ports.maintenance import VerifiedBackupInfo
 from superbrain.ports.os import NoReplacePublisher
+from superbrain.ports.proposals import RollbackPlan
 from superbrain.storage import _proposal_schema
 from superbrain.storage._maintenance_adapter import StorageMaintenanceAdapter
 from superbrain.storage._proposal_codec import decode_journal, encode_journal
@@ -4905,7 +4907,9 @@ def test_windows_recovery_rejects_wrong_readable_dacl_on_settled_and_ended_grant
         e2e.svc.rollback_interrupted_journal(a_int_jid)
     monkeypatch.undo()
     assert e2e.svc.get_journal(a_int_jid).files[1].phase is FileJournalPhase.RESTORED
-    assert e2e.svc.get_journal(a_int_jid).files[1].untouched is False
+    assert e2e.svc.get_journal(a_int_jid).files[1].backup_path is not None and not getattr(
+        e2e.svc.get_journal(a_int_jid).files[1], "untouched", False
+    )
     grant(a_int_tgt, _AUTH_USERS_SID, _FILE_GENERIC_READ)  # wrong readable DACL, same bytes & PhysicalObjectId
 
     # 1.a.2: Active-grant settled REPLACEMENT_PUBLISHED full revert with wrong readable DACL + pending sibling.
@@ -5451,6 +5455,8 @@ def test_windows_real_fa5571d_upgrade_and_downgrade_base_acl_and_journal_v3(
     up_roots = {
         "slice_drift": trusted_tmp / "up_slice_drift",
         "slice_untampered": trusted_tmp / "up_slice_untampered",
+        "full_raw": trusted_tmp / "up_full_raw",
+        "full_json": trusted_tmp / "up_full_json",
         "delete": trusted_tmp / "up_delete",
         "posix": trusted_tmp / "up_posix",
         "orig_moved": trusted_tmp / "up_orig_moved",
@@ -5720,6 +5726,58 @@ def test_windows_real_fa5571d_upgrade_and_downgrade_base_acl_and_journal_v3(
             "    out['cases']['after_move_planned'] = {'pid': prop.proposal_id, 'jid': jid, 'sl': str(sl_am)}",
             "finally:",
             "    rt.close()",
+            "def seed_full_planned(key, tag, as_json):",
+            "    r = pathlib.Path(cfg['roots'][key])",
+            "    rt = open_96(r)",
+            "    try:",
+            "        props, svc = make_svc(r, rt)",
+            "        if as_json:",
+            "            fp = checkout / f'{tag}_FULL.json'",
+            "            u0_obj = {'theme': 'dark', 'mcpServers': {'userMcp': {'command': 'npx'}}}",
+            "            u0 = json.dumps(u0_obj, indent=2) + '\\n'",
+            "            fp.write_text(u0, encoding='utf-8', newline='\\n')",
+            "            os_.permissions.secure_file(fp)",
+            "            grant_sid(fp, 'S-1-5-32-545')",
+            "            js_f = merge_json_keys(u0, key_path=('mcpServers', 'super-brain'),",
+            "                                   value={'command': 'brain-mcp'}, expected_slice_digest=None)",
+            "            t_f = TargetWriteInput(checkout, f'{tag}_FULL.json', js_f.updated_text.encode('utf-8'),",
+            "                                   ManagedFormat.JSON, 'mcpServers.super-brain', js_f.slice_digest)",
+            "        else:",
+            "            fp = checkout / f'{tag}_FULL.md'",
+            "            fp.write_bytes(b'U0 full raw\\n')",
+            "            os_.permissions.secure_file(fp)",
+            "            grant_sid(fp, 'S-1-5-32-545')",
+            "            t_f = TargetWriteInput(",
+            "                checkout, f'{tag}_FULL.md', b'U1 full raw\\n', ManagedFormat.RAW, 'r1'",
+            "            )",
+            "        prop = svc.create_proposal(owner_id=owner, kind='bootstrap', reason=tag,",
+            "                                   resources=(RiskResource('c2'),), targets=(t_f,))",
+            "        app = sign(rt, prop, ApprovalAction.APPLY, RecoveryScope.CONTINUE_OR_ROLLBACK)",
+            "        svc.apply_proposal(prop.proposal_id, approval=app, signer_id=signer.signer_id,",
+            "                           channel=ApprovalChannel.SSH_KEY)",
+            "        grant_sid(fp, 'S-1-5-11') if as_json else None",
+            "        plan = svc.plan_rollback_targets(prop.proposal_id)",
+            "        rb = sign(rt, svc.get_proposal(prop.proposal_id), ApprovalAction.ROLLBACK,",
+            "                  RecoveryScope.ROLLBACK, plan.target_files, plan.resource_digests)",
+            "        orig_u = props.update_proposal_status",
+            "        def crash_u(pid, st, *, active_journal_id=None, updated_at):",
+            "            orig_u(pid, st, active_journal_id=active_journal_id, updated_at=updated_at)",
+            "            raise BrainError(ErrorCode.DEADLINE_EXCEEDED, 'crash full planned')",
+            "        props.update_proposal_status = crash_u",
+            "        try:",
+            "            svc.rollback_applied_proposal(prop.proposal_id, approval=rb, signer_id=signer.signer_id,",
+            "                                        channel=ApprovalChannel.SSH_KEY, plan=plan)",
+            "        except BrainError:",
+            "            pass",
+            "        props.update_proposal_status = orig_u",
+            "        jid = svc.get_proposal(prop.proposal_id).active_journal_id",
+            "        blob = read_journal_json(rt, jid)",
+            "        assert 'base_acl' not in blob['files'][0]",
+            "        out['cases'][key] = {'pid': prop.proposal_id, 'jid': jid, 'tgt': str(fp)}",
+            "    finally:",
+            "        rt.close()",
+            "seed_full_planned('full_raw', 'FA_FRAW', False)",
+            "seed_full_planned('full_json', 'FA_FJS', True)",
             "print(json.dumps(out))",
         ]
     )
@@ -5745,16 +5803,20 @@ def test_windows_real_fa5571d_upgrade_and_downgrade_base_acl_and_journal_v3(
     unt_dacl_before = _dacl_snapshot(sl_unt_path)
     sl_unt_bytes = sl_unt_path.read_bytes()
 
-    # Upgrade all 6 (9, 6) roots to HEAD (10, 7) and run reconcile_and_classify_journals.
+    # Upgrade all (9, 6) roots to latest (HEAD (10, 7); on 0a7e2f9 stays (9, 6) to trigger RED on behavior oracle).
     for key, rpath in up_roots.items():
         dr_k = DataRoot.at(rpath)
         assert read_schema_info(dr_k.store_db) == SchemaInfo(9, 9, store_id)
         assert read_schema_info(dr_k.policy_db) == SchemaInfo(6, 6, store_id)
         with acquire_writer_unbumped(dr_k, os_) as lease:
-            migrate_database(dr_k, lease, os_, target="policy", migrations=KERNEL_POLICY_MIGRATIONS, now=clock.now())
-            migrate_database(dr_k, lease, os_, target="store", migrations=KERNEL_STORE_MIGRATIONS, now=clock.now())
-        assert read_schema_info(dr_k.store_db) == SchemaInfo(10, 10, store_id)
-        assert read_schema_info(dr_k.policy_db) == SchemaInfo(7, 7, store_id)
+            if KERNEL_POLICY_MIGRATIONS[-1].to_version > 6:
+                migrate_database(
+                    dr_k, lease, os_, target="policy", migrations=KERNEL_POLICY_MIGRATIONS, now=clock.now()
+                )
+            if KERNEL_STORE_MIGRATIONS[-1].to_version > 9:
+                migrate_database(
+                    dr_k, lease, os_, target="store", migrations=KERNEL_STORE_MIGRATIONS, now=clock.now()
+                )
 
         rt_k = reopen_kernel_job_runtime(rpath, store_id, os_)
         try:
@@ -5778,6 +5840,8 @@ def test_windows_real_fa5571d_upgrade_and_downgrade_base_acl_and_journal_v3(
                 assert props_k.get_proposal(pid_k).status is ProposalStatus.ROLLED_BACK
         finally:
             rt_k.close()
+        assert read_schema_info(dr_k.store_db) == SchemaInfo(10, 10, store_id)
+        assert read_schema_info(dr_k.policy_db) == SchemaInfo(7, 7, store_id)
 
     assert sl_drift_path.read_bytes() == sl_drift_bytes
     assert _dacl_snapshot(sl_drift_path) == drifted_dacl
@@ -5791,17 +5855,226 @@ def test_windows_real_fa5571d_upgrade_and_downgrade_base_acl_and_journal_v3(
     assert os_.permissions.file_acl(om_sl) == up_info["cases"]["orig_moved"]["expected_acl"]
     am_sl = Path(up_info["cases"]["after_move_planned"]["sl"])
     assert am_sl.exists()
+    fraw_p = Path(up_info["cases"]["full_raw"]["tgt"])
+    assert fraw_p.read_bytes() == b"U0 full raw\n"
+    fjs_p = Path(up_info["cases"]["full_json"]["tgt"])
+    assert "super-brain" not in json.loads(fjs_p.read_text(encoding="utf-8"))["mcpServers"]
 
-    # Compare explicit "base_acl": null vs missing "base_acl" on HEAD (10, 7) (full revert, delete, POSIX).
+    # Upgrade real v2 interrupted RESTORED journals from 0a7e2f9 (noop_untouched & restore_bak, active & ended).
+    rev_0a7 = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "--verify", "0a7e2f9"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if rev_0a7.returncode == 0:
+        tar_0a7 = trusted_tmp / "0a7_src.tar"
+        ext_0a7 = trusted_tmp / "0a7_ext"
+        ext_0a7.mkdir()
+        subprocess.run(
+            ["git", "-C", str(repo_root), "archive", "--format=tar", "-o", str(tar_0a7), "0a7e2f9", "src"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        with tarfile.open(tar_0a7, "r:") as tf0:
+            tf0.extractall(ext_0a7, filter="data")
+        src_0a7 = ext_0a7 / "src"
+        roots_0a7 = {
+            "noop_active": trusted_tmp / "v2_noop_act",
+            "noop_ended": trusted_tmp / "v2_noop_end",
+            "bak_active": trusted_tmp / "v2_bak_act",
+            "bak_ended": trusted_tmp / "v2_bak_end",
+        }
+        for r0 in roots_0a7.values():
+            shutil.copytree(up_seed_root, r0)
+            os_.permissions.secure_directory(r0)
+        cfg_0a7 = trusted_tmp / "v2_0a7_cfg.json"
+        cfg_0a7.write_text(
+            json.dumps(
+                {
+                    "roots": {k: str(v) for k, v in roots_0a7.items()},
+                    "checkout": str(checkout),
+                    "home": str(home),
+                    "owner": OWNER,
+                    "store_id": store_id,
+                    "signer_id": signer_id,
+                }
+            ),
+            encoding="utf-8",
+        )
+        script_0a7 = "\n".join(
+            [
+                "import datetime, json, pathlib, subprocess, sys",
+                "sys.path.insert(0, str(pathlib.Path(sys.argv[1]).resolve()))",
+                "from superbrain.adapters.harness_config.merger import SharedConfigMergerAdapter",
+                "from superbrain.adapters.os import os_adapters",
+                "from superbrain.application.review_apply import ReviewApplyService, TargetWriteInput",
+                "from superbrain.composition.kernel_projections import kernel_store_extensions",
+                "from superbrain.core._kernel_approval import (",
+                "    RISK_POLICY_VERSION, ApprovalAction, ApprovalChannel, ApprovalMessage,",
+                "    RecoveryScope, RiskResource,",
+                ")",
+                "from superbrain.core.errors import BrainError, ErrorCode",
+                "from superbrain.core.proposals import FileJournalPhase, ManagedFormat",
+                "from superbrain.storage.proposals import PolicyApplyAuthority, StoreProposalAdapter",
+                "from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS",
+                "from superbrain.storage.runtime import open_runtime",
+                "cfg = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding='utf-8'))",
+                "checkout = pathlib.Path(cfg['checkout'])",
+                "home = pathlib.Path(cfg['home'])",
+                "owner = cfg['owner']",
+                "store_id = cfg['store_id']",
+                "signer_id = cfg['signer_id']",
+                "def grant_sid(p, sid):",
+                "    subprocess.run(['icacls', str(p), '/grant', f'*{sid}:(R)'], check=True, capture_output=True)",
+                "class FixedClock:",
+                "    def __init__(self):",
+                "        self._dt = datetime.datetime(2026, 11, 29, 13, 0, tzinfo=datetime.timezone.utc)",
+                "    def now(self):",
+                "        self._dt += datetime.timedelta(seconds=1)",
+                "        return self._dt",
+                "os_ = os_adapters(clock=FixedClock())",
+                "handlers, kinds = kernel_store_extensions()",
+                "out = {}",
+                "def sign(rt, prop, action, scope):",
+                "    iss = rt.policy.issue_nonce(",
+                "        action=action, subject_id=prop.proposal_id, risk_level=prop.risk_level",
+                "    )",
+                "    return ApprovalMessage(",
+                "        store_id=store_id, owner_id=owner, trust_generation=iss.trust_generation,",
+                "        action=action, subject_id=prop.proposal_id, subject_revision=prop.subject_revision,",
+                "        resource_digests=prop.resource_digests, target_files=prop.to_target_files(),",
+                "        risk_level=iss.risk_level, risk_policy_version=RISK_POLICY_VERSION,",
+                "        recovery_scope=scope, nonce=iss.nonce, expires_at=iss.expires_at,",
+                "    )",
+                "for key, root_str in cfg['roots'].items():",
+                "    r = pathlib.Path(root_str)",
+                "    rt = open_runtime(",
+                "        r, os_, handlers=handlers, kinds=kinds,",
+                "        store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS,",
+                "    )",
+                "    try:",
+                "        props = StoreProposalAdapter(rt.store, os_)",
+                "        auth = PolicyApplyAuthority(rt.policy)",
+                "        svc = ReviewApplyService(props, auth, os_, data_root=r, home_dir=home,",
+                "                                 config_merger=SharedConfigMergerAdapter())",
+                "        t0 = checkout / f'V2_{key}_0.md'",
+                "        t0.write_bytes(b'U0 v2 file\\n')",
+                "        os_.permissions.secure_file(t0)",
+                "        grant_sid(t0, 'S-1-5-32-545')",
+                "        t1 = checkout / f'V2_{key}_1.md'",
+                "        t1.write_bytes(b'U0 v2 sib\\n')",
+                "        os_.permissions.secure_file(t1)",
+                "        grant_sid(t1, 'S-1-5-32-545')",
+                "        targets = (",
+                "            TargetWriteInput(checkout, f'V2_{key}_0.md', b'U1 v2 0\\n', ManagedFormat.RAW, 'r1'),",
+                "            TargetWriteInput(checkout, f'V2_{key}_1.md', b'U1 v2 1\\n', ManagedFormat.RAW, 'r2'),",
+                "        )",
+                "        prop = svc.create_proposal(owner_id=owner, kind='bootstrap', reason=key,",
+                "                                   resources=(RiskResource('c2'),), targets=targets)",
+                "        real_pub = os_.publisher.publish_no_replace",
+                "        calls = [0]",
+                "        fail_idx = 1 if 'noop' in key else 2",
+                "        def fail_pub(st, fin, fn=real_pub, fi=fail_idx):",
+                "            calls[0] += 1",
+                "            if calls[0] == fi:",
+                "                raise BrainError(ErrorCode.DEADLINE_EXCEEDED, 'interrupt')",
+                "            fn(st, fin)",
+                "        os_.publisher.publish_no_replace = fail_pub",
+                "        try:",
+                "            svc.apply_proposal(prop.proposal_id, approval=sign(rt, prop, ApprovalAction.APPLY,",
+                "                               RecoveryScope.CONTINUE_OR_ROLLBACK),",
+                "                               signer_id=signer_id, channel=ApprovalChannel.SSH_KEY)",
+                "        except BrainError:",
+                "            pass",
+                "        os_.publisher.publish_no_replace = real_pub",
+                "        jid = svc.get_proposal(prop.proposal_id).active_journal_id",
+                "        if 'active' in key:",
+                "            orig_u = props.update_journal",
+                "            def crash_after_1(j, fn=orig_u):",
+                "                saved = fn(j)",
+                "                if saved.files[1].phase is FileJournalPhase.RESTORED:",
+                "                    raise BrainError(ErrorCode.DEADLINE_EXCEEDED, 'crash idx1 restored')",
+                "                return saved",
+                "            props.update_journal = crash_after_1",
+                "            try:",
+                "                svc.rollback_interrupted_journal(jid)",
+                "            except BrainError:",
+                "                pass",
+                "            props.update_journal = orig_u",
+                "        else:",
+                "            import superbrain.application._review_apply_rollback_int as rbi_mod",
+                "            orig_cp = rbi_mod.crashpoint",
+                "            def crash_last(name, fn=orig_cp):",
+                "                if name == 'rollback.after_restore_last_original':",
+                "                    raise BrainError(ErrorCode.DEADLINE_EXCEEDED, 'crash ended')",
+                "                fn(name)",
+                "            rbi_mod.crashpoint = crash_last",
+                "            try:",
+                "                svc.rollback_interrupted_journal(jid)",
+                "            except BrainError:",
+                "                pass",
+                "            rbi_mod.crashpoint = orig_cp",
+                "        grant_sid(t1, 'S-1-5-11')",
+                "        q = 'SELECT journal_digest FROM p_proposals_journals WHERE journal_id = ?'",
+                "        d_dig = str(props._query(q, (jid,))[0][0])",
+                "        blob = json.loads(rt.store.cas.read(d_dig).decode('utf-8'))",
+                "        assert 'base_acl' not in blob['files'][1] and 'untouched' not in blob['files'][1]",
+                "        out[key] = {'pid': prop.proposal_id, 't1': str(t1), 'exp_bak_none': ('noop' in key)}",
+                "    finally:",
+                "        rt.close()",
+                "print(json.dumps(out))",
+            ]
+        )
+        proc_0a7 = subprocess.run(
+            [sys.executable, "-I", "-c", script_0a7, str(src_0a7), str(cfg_0a7)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_0a7.returncode == 0, f"stderr={proc_0a7.stderr!r} stdout={proc_0a7.stdout!r}"
+        info_0a7 = json.loads(proc_0a7.stdout.strip().splitlines()[-1])
+        for k0, r0 in roots_0a7.items():
+            dr_0 = DataRoot.at(r0)
+            with acquire_writer_unbumped(dr_0, os_) as l0:
+                if KERNEL_POLICY_MIGRATIONS[-1].to_version > 6:
+                    migrate_database(
+                        dr_0, l0, os_, target="policy", migrations=KERNEL_POLICY_MIGRATIONS, now=clock.now()
+                    )
+                if KERNEL_STORE_MIGRATIONS[-1].to_version > 9:
+                    migrate_database(
+                        dr_0, l0, os_, target="store", migrations=KERNEL_STORE_MIGRATIONS, now=clock.now()
+                    )
+            rt_0 = reopen_kernel_job_runtime(r0, store_id, os_)
+            try:
+                props_0 = StoreProposalAdapter(rt_0.store, os_)
+                auth_0 = PolicyApplyAuthority(rt_0.policy)
+                rep_0 = reconcile_and_classify_journals(
+                    props_0, auth_0, os_, data_root=r0, home_dir=home, config_merger=SharedConfigMergerAdapter()
+                )
+                pid_0 = info_0a7[k0]["pid"]
+                if "noop" in k0:
+                    assert rep_0.rolled_back_journals == 1, k0
+                    assert props_0.get_proposal(pid_0).status is ProposalStatus.ROLLED_BACK, k0
+                else:
+                    assert rep_0.recovery_required_journals == 1, k0
+                    assert props_0.get_proposal(pid_0).status is ProposalStatus.RECOVERY_REQUIRED, k0
+            finally:
+                rt_0.close()
+
+    # Compare explicit "base_acl": null vs missing "base_acl" on HEAD (10, 7) (full revert, slice, delete, POSIX).
     for head_tag, pop_base_acl, use_posix, exp_ok, tgt_kind in (
         ("head_full_null", False, False, True, "full"),
-        ("head_full_missing", True, False, False, "full"),
+        ("head_full_missing", True, False, True, "full"),
+        ("head_slice_missing", True, False, False, "slice"),
         ("head_del_null", False, False, True, "delete"),
         ("head_posix_null", False, True, True, "full"),
+        ("head_slice_posix_null", False, True, True, "slice"),
     ):
         h_root = trusted_tmp / head_tag
         rt_h = open_kernel_job_runtime(h_root, os_, role=f"f14-{head_tag}")
-        h_tgt = checkout / f"{head_tag}.md"
+        h_tgt = checkout / (f"{head_tag}.json" if tgt_kind == "slice" else f"{head_tag}.md")
         orig_dacl_h: tuple[str, bool, list[tuple[int, int, int, str]]] | None = None
         try:
             signer_h = rt_h.policy.enroll_first_signer(signer_enr)
@@ -5815,12 +6088,34 @@ def test_windows_real_fa5571d_upgrade_and_downgrade_base_acl_and_journal_v3(
                 os_.permissions.secure_file(h_tgt)
                 grant(h_tgt, _USERS_SID, _FILE_GENERIC_READ)
                 orig_dacl_h = _dacl_snapshot(h_tgt)
+                target_h = TargetWriteInput(checkout, h_tgt.name, b"U1 head\n", ManagedFormat.RAW, "r1")
+            elif tgt_kind == "slice":
+                u0_h = json.dumps({"theme": "dark", "mcpServers": {"userMcp": {"command": "npx"}}}, indent=2) + "\n"
+                h_tgt.write_text(u0_h, encoding="utf-8", newline="\n")
+                os_.permissions.secure_file(h_tgt)
+                grant(h_tgt, _USERS_SID, _FILE_GENERIC_READ)
+                js_h = merge_json_keys(
+                    u0_h,
+                    key_path=("mcpServers", "super-brain"),
+                    value={"command": "brain-mcp"},
+                    expected_slice_digest=None,
+                )
+                target_h = TargetWriteInput(
+                    checkout,
+                    h_tgt.name,
+                    js_h.updated_text.encode("utf-8"),
+                    ManagedFormat.JSON,
+                    "mcpServers.super-brain",
+                    js_h.slice_digest,
+                )
+            else:
+                target_h = TargetWriteInput(checkout, h_tgt.name, b"U1 head\n", ManagedFormat.RAW, "r1")
             prop_h = svc_h.create_proposal(
                 owner_id=OWNER,
                 kind="bootstrap",
                 reason=head_tag,
                 resources=(RiskResource("c2"),),
-                targets=(TargetWriteInput(checkout, f"{head_tag}.md", b"U1 head\n", ManagedFormat.RAW, "r1"),),
+                targets=(target_h,),
             )
             svc_h.apply_proposal(
                 prop_h.proposal_id,
@@ -5834,6 +6129,13 @@ def test_windows_real_fa5571d_upgrade_and_downgrade_base_acl_and_journal_v3(
                 signer_id=signer_h.signer_id,
                 channel=ApprovalChannel.SSH_KEY,
             )
+            if tgt_kind == "slice":
+                obj_h = json.loads(h_tgt.read_text(encoding="utf-8"))
+                obj_h["u1Keep"] = True
+                h_tgt.write_text(json.dumps(obj_h, indent=2) + "\n", encoding="utf-8", newline="\n")
+            if use_posix:
+                monkeypatch.setattr(os_.permissions, "file_acl", lambda _p: None)
+                monkeypatch.setattr(os_.permissions, "restore_file_acl", lambda _p, _a: None)
             plan_h = svc_h.plan_rollback_targets(prop_h.proposal_id)
             rb_h = _sign_proposal_msg(
                 rt_h,
@@ -5870,7 +6172,9 @@ def test_windows_real_fa5571d_upgrade_and_downgrade_base_acl_and_journal_v3(
             jid_h = svc_h.get_proposal(prop_h.proposal_id).active_journal_id
             assert jid_h is not None
             raw_j_h = json.loads(encode_journal(svc_h.get_journal(jid_h)).decode("utf-8"))
-            assert "base_acl" in raw_j_h["files"][0] and raw_j_h["files"][0]["base_acl"] is None
+            assert "base_acl" in raw_j_h["files"][0]
+            if tgt_kind != "slice" or use_posix:
+                assert raw_j_h["files"][0]["base_acl"] is None
             if pop_base_acl:
                 raw_j_h["files"][0].pop("base_acl")
                 dec = decode_journal(json.dumps(raw_j_h).encode("utf-8"))
@@ -6469,6 +6773,324 @@ def test_windows_move_time_base_acl_pinning_crash_before_secure_and_probe_io_err
             assert sl_p.read_bytes() == sl_b and sib_p.read_bytes() == sib_b
     finally:
         rt_rec.close()
+
+
+@_WINDOWS_ONLY
+def test_windows_r15_hardening_order_and_resume_planner_guards(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R15 F1 & F3: hardening runs only after ORIGINAL_MOVED, and resume planner never writes checkout."""
+    store_id = e2e.rt.store.store_id
+    real_publish = e2e.os_.publisher.publish
+    real_pub_nr = cast(NoReplacePublisher, e2e.os_.publisher).publish_no_replace
+    real_secure = e2e.os_.permissions.secure_file
+
+    def _setup_slice(
+        rel: str, parent_inherit_users: bool = False
+    ) -> tuple[str, Path, RollbackPlan, ApprovalMessage]:
+        p = e2e.checkout / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        e2e.os_.permissions.secure_directory(p.parent)
+        if parent_inherit_users:
+            subprocess.run(
+                ["icacls", str(p.parent), "/inheritance:e", "/grant", f"*{_USERS_SID}:(OI)(CI)(R)"],
+                check=True,
+                capture_output=True,
+            )
+        u0 = json.dumps({"theme": "dark", "mcpServers": {"userMcp": {"command": "npx"}}}, indent=2) + "\n"
+        p.write_text(u0, encoding="utf-8", newline="\n")
+        if not parent_inherit_users:
+            real_secure(p)
+            grant(p, _USERS_SID, _FILE_GENERIC_READ)
+        js = merge_json_keys(
+            u0, key_path=("mcpServers", "super-brain"), value={"command": "brain-mcp"}, expected_slice_digest=None
+        )
+        prop = e2e.svc.create_proposal(
+            owner_id=OWNER,
+            kind="bootstrap",
+            reason=f"r15-{rel}",
+            resources=(RiskResource("c2"),),
+            targets=(
+                TargetWriteInput(
+                    e2e.checkout,
+                    rel,
+                    js.updated_text.encode("utf-8"),
+                    ManagedFormat.JSON,
+                    "mcpServers.super-brain",
+                    js.slice_digest,
+                ),
+            ),
+        )
+        e2e.svc.apply_proposal(
+            prop.proposal_id,
+            approval=_sign_proposal_msg(
+                e2e.rt,
+                store_id,
+                prop,
+                action=ApprovalAction.APPLY,
+                recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK,
+            ),
+            signer_id=e2e.signer.signer_id,
+            channel=ApprovalChannel.SSH_KEY,
+        )
+        obj = json.loads(p.read_text(encoding="utf-8"))
+        obj["u1Keep"] = True
+        p.write_text(json.dumps(obj, indent=2) + "\n", encoding="utf-8", newline="\n")
+        if parent_inherit_users:
+            subprocess.run(["icacls", str(p), "/inheritance:e"], check=True, capture_output=True)
+        else:
+            grant(p, _AUTH_USERS_SID, _FILE_GENERIC_READ)
+        plan = e2e.svc.plan_rollback_targets(prop.proposal_id)
+        rb = _sign_proposal_msg(
+            e2e.rt,
+            store_id,
+            e2e.svc.get_proposal(prop.proposal_id),
+            action=ApprovalAction.ROLLBACK,
+            recovery_scope=RecoveryScope.ROLLBACK,
+            target_files=plan.target_files,
+            resource_digests=plan.resource_digests,
+        )
+        return prop.proposal_id, p, plan, rb
+
+    # 1. Fresh + crash AFTER secure_file(bak) (during replacement publish) -> resumes ROLLED_BACK cleanly.
+    pid_as, sl_as, plan_as, rb_as = _setup_slice("R15_AFTER_SEC.json")
+    expected_dacl_as = _dacl_snapshot(sl_as)
+    secured_as: list[Path] = []
+
+    def _spy_sec_as(p: Path) -> None:
+        if p.name.startswith("rb-bak-"):
+            secured_as.append(p)
+        real_secure(p)
+
+    def _crash_rep_as(src: Path, dst: Path) -> None:
+        if dst == sl_as and src.name.startswith("rb-rep-"):
+            raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "crash after secure_file(bak)")
+        real_pub_nr(src, dst)
+
+    monkeypatch.setattr(e2e.os_.permissions, "secure_file", _spy_sec_as)
+    monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _crash_rep_as)
+    with pytest.raises(BrainError):
+        e2e.svc.rollback_applied_proposal(
+            pid_as, approval=rb_as, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY, plan=plan_as
+        )
+    monkeypatch.undo()
+    assert secured_as and not sl_as.exists()
+    jid_as = e2e.svc.get_proposal(pid_as).active_journal_id
+    assert jid_as is not None
+    assert e2e.svc.get_journal(jid_as).files[0].phase is FileJournalPhase.ORIGINAL_MOVED
+    assert _dacl_snapshot(secured_as[0]) != expected_dacl_as  # bak is owner-only
+
+    # 2. Resume PLANNED (rollback.after_move_replacement -> unhardened bak) -> crash AFTER secure_file -> second resume.
+    pid_rs, sl_rs, plan_rs, rb_rs = _setup_slice("R15_RESUME_SEC.json")
+    expected_dacl_rs = _dacl_snapshot(sl_rs)
+    from superbrain.core.faults import crashpoint as orig_cp
+
+    def _crash_after_mv(name: str) -> None:
+        if name == "rollback.after_move_replacement":
+            raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "crash before ORIGINAL_MOVED")
+        orig_cp(name)
+
+    monkeypatch.setattr("superbrain.application._review_apply_rollback.crashpoint", _crash_after_mv)
+    with pytest.raises(BrainError):
+        e2e.svc.rollback_applied_proposal(
+            pid_rs, approval=rb_rs, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY, plan=plan_rs
+        )
+    monkeypatch.undo()
+    jid_rs = e2e.svc.get_proposal(pid_rs).active_journal_id
+    assert jid_rs is not None
+    j_rs = e2e.svc.get_journal(jid_rs)
+    assert j_rs.files[0].phase is FileJournalPhase.PLANNED and j_rs.files[0].backup_path is None
+    bak_rs = Path(j_rs.files[0].replacement_staging_path).parent / "rb-bak-0"
+    assert bak_rs.exists() and not sl_rs.exists()
+
+    # Second crash right AFTER secure_file(bak) during resume:
+    def _crash_post_secure_resume(_s: Path, _d: Path) -> None:
+        raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "crash post-secure on resume")
+
+    def _done_utc() -> str:
+        return e2e.clock.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+    monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _crash_post_secure_resume)
+    with pytest.raises(BrainError) as exc_rs:
+        run_applied_rollback_entries(
+            e2e.proposals,
+            e2e.authority,
+            e2e.os_,
+            prop=e2e.svc.get_proposal(pid_rs),
+            journal=j_rs,
+            grant=e2e.authority.recovery_grant(j_rs.grant_id),
+            done_utc_fn=_done_utc,
+            emit_crashpoints=False,
+            resume=True,
+        )
+    monkeypatch.undo()
+    assert exc_rs.value.code is ErrorCode.DEADLINE_EXCEEDED, repr(exc_rs.value)
+    assert e2e.svc.get_journal(jid_rs).files[0].phase is FileJournalPhase.ORIGINAL_MOVED
+
+    # 3. Inherited ;ID; DACL across move -> resume verifies materialization and converges ROLLED_BACK.
+    pid_inh, sl_inh, plan_inh, rb_inh = _setup_slice("inh_dir/R15_INH.json", parent_inherit_users=True)
+    inh_sddl = e2e.os_.permissions.file_acl(sl_inh)
+    assert inh_sddl is not None and ";ID;" in inh_sddl and not inh_sddl.startswith(("D:P", "D:PAI"))
+    inh_dacl = _dacl_snapshot(sl_inh)
+    monkeypatch.setattr("superbrain.application._review_apply_rollback.crashpoint", _crash_after_mv)
+    with pytest.raises(BrainError):
+        e2e.svc.rollback_applied_proposal(
+            pid_inh, approval=rb_inh, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY, plan=plan_inh
+        )
+    monkeypatch.undo()
+    jid_inh = e2e.svc.get_proposal(pid_inh).active_journal_id
+    assert jid_inh is not None
+    assert e2e.svc.get_journal(jid_inh).files[0].phase is FileJournalPhase.PLANNED
+
+    # Helper to seed a drifted PLANNED post-move bak on disk (not yet hardened).
+    def _seed_drifted_planned_bak(name: str) -> tuple[str, Path, Path, bytes]:
+        pid_x, sl_x, plan_x, rb_x = _setup_slice(name)
+        b_bytes = sl_x.read_bytes()
+        bak_paths: list[Path] = []
+
+        def _drift_crash(src: Path, dst: Path) -> None:
+            if src == sl_x and dst.name.startswith("rb-bak-"):
+                bak_paths.append(dst)
+                real_secure(src)
+                grant(src, _USERS_SID, _FILE_GENERIC_READ)
+                real_publish(src, dst)
+                raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "crash drifted PLANNED")
+            real_publish(src, dst)
+
+        monkeypatch.setattr(e2e.os_.publisher, "publish", _drift_crash)
+        with pytest.raises(BrainError):
+            e2e.svc.rollback_applied_proposal(
+                pid_x, approval=rb_x, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY, plan=plan_x
+            )
+        monkeypatch.undo()
+        assert bak_paths and bak_paths[0].exists() and not sl_x.exists()
+        return pid_x, sl_x, bak_paths[0], b_bytes
+
+    pid_q25, sl_q25, bak_q25, _ = _seed_drifted_planned_bak("R15_Q25.json")
+    pid_occ, sl_occ, bak_occ, _ = _seed_drifted_planned_bak("R15_OCC.json")
+    pid_io, sl_io, bak_io, _ = _seed_drifted_planned_bak("R15_IO.json")
+    pid_rev, sl_rev, bak_rev, _ = _seed_drifted_planned_bak("R15_REV.json")
+    grant_rev = e2e.svc.get_journal(e2e.svc.get_proposal(pid_rev).active_journal_id or "").grant_id
+
+    # Run per-case resume/reconcile on separate reopened handles so planner never writes checkout prematurely:
+    e2e.rt.close()
+
+    # Exercise resume/reconcile on a fresh handle so the planner stays read-only before loop checks.
+    rt_2 = reopen_kernel_job_runtime(e2e.root, store_id, e2e.os_)
+    try:
+        props_2 = StoreProposalAdapter(rt_2.store, e2e.os_)
+        auth_2 = PolicyApplyAuthority(rt_2.policy)
+
+        # (a) Q25 refusal stops BEFORE planner/executor moves bak_q25 -> sl_q25:
+        with pytest.raises(BrainError) as exc_q25:
+            j_q25 = props_2.get_journal(props_2.get_proposal(pid_q25).active_journal_id or "")
+            g_q25 = auth_2.recovery_grant(j_q25.grant_id)
+            run_applied_rollback_entries(
+                props_2,
+                auth_2,
+                e2e.os_,
+                prop=props_2.get_proposal(pid_q25),
+                journal=j_q25,
+                grant=g_q25,
+                done_utc_fn=_done_utc,
+                check_q25_fn=lambda _r, rel: (_ for _ in ()).throw(BrainError(ErrorCode.UNSAFE_PATH, "q25"))
+                if rel == "R15_Q25.json"
+                else "",
+                emit_crashpoints=False,
+                resume=True,
+            )
+        assert exc_q25.value.code is ErrorCode.UNSAFE_PATH
+        assert bak_q25.exists() and not sl_q25.exists(), "planner must not revert bak before Q25 check"
+        j_q25_after = props_2.get_journal(props_2.get_proposal(pid_q25).active_journal_id or "")
+        assert j_q25_after.status is ProposalStatus.RECOVERY_REQUIRED
+        assert j_q25_after.files[0].phase is FileJournalPhase.CONFLICT
+        assert j_q25_after.files[0].backup_path == str(bak_q25)
+
+        # (b) Ended/revoked grant fails verify_active_grant BEFORE revert -> bak_rev stays on disk:
+        auth_2.end_recovery_grant(grant_id=grant_rev, reason="trust_reset", final_status="recovery_required")
+        j_rev = props_2.get_journal(props_2.get_proposal(pid_rev).active_journal_id or "")
+        with pytest.raises(BrainError) as exc_rev:
+            run_applied_rollback_entries(
+                props_2,
+                auth_2,
+                e2e.os_,
+                prop=props_2.get_proposal(pid_rev),
+                journal=j_rev,
+                grant=auth_2.recovery_grant(grant_rev),
+                done_utc_fn=_done_utc,
+                emit_crashpoints=False,
+                resume=True,
+            )
+        assert exc_rev.value.code is ErrorCode.UNAUTHENTICATED
+        assert bak_rev.exists() and not sl_rev.exists(), "ended grant must abort before touching checkout"
+        assert props_2.get_journal(j_rev.journal_id).files[0].backup_path == str(bak_rev)
+
+        # (c) Target re-occupied during drifted revert -> FileExistsError caught, bak kept & backup_path saved:
+        sl_occ.write_bytes(b"occupied by user\n")
+        j_occ = props_2.get_journal(props_2.get_proposal(pid_occ).active_journal_id or "")
+        with pytest.raises(BrainError) as exc_occ:
+            run_applied_rollback_entries(
+                props_2,
+                auth_2,
+                e2e.os_,
+                prop=props_2.get_proposal(pid_occ),
+                journal=j_occ,
+                grant=auth_2.recovery_grant(j_occ.grant_id),
+                done_utc_fn=_done_utc,
+                emit_crashpoints=False,
+                resume=True,
+            )
+        assert exc_occ.value.code is ErrorCode.REVISION_CONFLICT
+        assert bak_occ.exists() and sl_occ.read_bytes() == b"occupied by user\n"
+        j_occ_after = props_2.get_journal(j_occ.journal_id)
+        assert j_occ_after.files[0].phase is FileJournalPhase.CONFLICT
+        assert j_occ_after.files[0].backup_path == str(bak_occ)
+
+        # (d) I/O error returning bak -> tgt keeps bak on disk & saves backup_path=str(bak_io):
+        def _io_on_revert(src: Path, dst: Path) -> None:
+            if src == bak_io and dst == sl_io:
+                raise BrainError(ErrorCode.IO_ERROR, "io error returning backup")
+            real_pub_nr(src, dst)
+
+        monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _io_on_revert)
+        j_io = props_2.get_journal(props_2.get_proposal(pid_io).active_journal_id or "")
+        with pytest.raises(BrainError) as exc_io:
+            run_applied_rollback_entries(
+                props_2,
+                auth_2,
+                e2e.os_,
+                prop=props_2.get_proposal(pid_io),
+                journal=j_io,
+                grant=auth_2.recovery_grant(j_io.grant_id),
+                done_utc_fn=_done_utc,
+                emit_crashpoints=False,
+                resume=True,
+            )
+        monkeypatch.undo()
+        assert exc_io.value.code is ErrorCode.REVISION_CONFLICT
+        assert bak_io.exists() and not sl_io.exists()
+        j_io_after = props_2.get_journal(j_io.journal_id)
+        assert j_io_after.files[0].phase is FileJournalPhase.CONFLICT
+        assert j_io_after.files[0].backup_path == str(bak_io)
+
+        # (e) Reconcile remaining active journals (after_sec, resume_sec, inherited_id) -> all 3 ROLLED_BACK:
+        rep_2 = reconcile_and_classify_journals(
+            props_2, auth_2, e2e.os_, data_root=e2e.root, home_dir=e2e.home, config_merger=SharedConfigMergerAdapter()
+        )
+        assert rep_2.rolled_back_journals == 3
+        for pid_ok, sl_ok, dacl_ok in (
+            (pid_as, sl_as, expected_dacl_as),
+            (pid_rs, sl_rs, expected_dacl_rs),
+            (pid_inh, sl_inh, inh_dacl),
+        ):
+            assert props_2.get_proposal(pid_ok).status is ProposalStatus.ROLLED_BACK
+            assert "super-brain" not in json.loads(sl_ok.read_text(encoding="utf-8"))["mcpServers"]
+            assert _dacl_snapshot(sl_ok) == dacl_ok
+        assert _dacl_snapshot(secured_as[0]) != expected_dacl_as
+        assert _dacl_snapshot(bak_rs) != expected_dacl_rs
+    finally:
+        rt_2.close()
 
 
 @pytest.fixture(scope="module")

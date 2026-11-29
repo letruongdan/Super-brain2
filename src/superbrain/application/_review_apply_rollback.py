@@ -6,6 +6,12 @@ import os
 from collections.abc import Callable
 from pathlib import Path
 
+from superbrain.application._review_apply_acl import (
+    applied_entries_map,
+    entry_bak_path,
+    is_legacy_full_revert,
+    plan_applied_rb_entry,
+)
 from superbrain.application._review_apply_ops import (
     file_digest,
     mark_recovery_required_state,
@@ -21,11 +27,9 @@ from superbrain.application._review_apply_ops import (
     verify_active_grant,
     verify_applied_rollback_base_acls,
     verify_applied_rollback_plan,
-    verify_backup_file,
     verify_entry_base_acl,
     verify_legacy_acls_present,
     verify_planned_applied_rb_bak,
-    verify_published_rollback_entry,
     verify_target,
     with_journal_entry,
 )
@@ -53,7 +57,7 @@ from superbrain.core.proposals import (
     ManagedFormat,
     ProposalStatus,
 )
-from superbrain.ports.os import OsAdapters, PhysicalFsPort
+from superbrain.ports.os import OsAdapters
 from superbrain.ports.proposals import (
     ApplyAuthorityPort,
     ConfigMergerPort,
@@ -294,79 +298,6 @@ def stage_applied_rollback_journal(
     return saved
 
 
-def _plan_applied_rb_entry(
-    entry: FileJournalEntry, idx: int, journal_staging_dir: str, os_: OsAdapters, phys: PhysicalFsPort
-) -> tuple[str, Path]:
-    root = Path(entry.target_root)
-    tgt = target_path(root, entry.normalized_rel_path)
-    p_id, curr_id, p_existed = verify_target(root, entry.normalized_rel_path, os_)
-    if entry.parent_physical_id is not None and (not p_existed or p_id.token() != entry.parent_physical_id):
-        raise BrainError(ErrorCode.UNSAFE_PATH, "rollback parent identity changed")
-
-    entry_staging = (
-        Path(entry.replacement_staging_path).parent
-        if entry.replacement_staging_path
-        else Path(journal_staging_dir)
-    )
-    bak = Path(entry.backup_path) if entry.backup_path is not None else (entry_staging / f"rb-bak-{idx}")
-
-    if entry.phase is FileJournalPhase.REPLACEMENT_PUBLISHED:
-        verify_published_rollback_entry(os_, entry, tgt, curr_id)
-        return "done", bak
-    if entry.phase is FileJournalPhase.DELETED:
-        if entry.replacement_staging_path or curr_id is not None:
-            raise _conflict()
-        return "done", bak
-
-    if (
-        entry.phase in (FileJournalPhase.PLANNED, FileJournalPhase.ORIGINAL_MOVED)
-        and entry.replacement_staging_path
-        and curr_id is not None
-        and not curr_id.is_link
-        and not curr_id.is_dir
-        and entry.replacement_physical_id is not None
-        and curr_id.token() == entry.replacement_physical_id
-        and file_digest(tgt) == entry.replacement_digest
-        and verify_backup_file(
-            bak, os_, expected_digest=entry.original_digest, expected_physical_id=entry.original_physical_id
-        )
-    ):
-        return "mark_published", bak
-
-    if entry.replacement_staging_path:
-        staged = Path(entry.replacement_staging_path)
-        if not verify_backup_file(
-            staged,
-            os_,
-            expected_digest=entry.replacement_digest,
-            expected_physical_id=entry.replacement_physical_id,
-        ):
-            raise _conflict()
-
-    if entry.phase is FileJournalPhase.PLANNED:
-        if curr_id is not None:
-            if curr_id.token() != entry.original_physical_id or file_digest(tgt) != entry.original_digest:
-                raise _conflict()
-            verify_entry_base_acl(os_, entry, tgt)
-            return "move_and_publish", bak
-        if verify_backup_file(
-            bak, os_, expected_digest=entry.original_digest, expected_physical_id=entry.original_physical_id
-        ):
-            if not verify_planned_applied_rb_bak(os_, entry, bak, tgt):
-                raise _conflict("target ACL changed since rollback plan")
-            return "publish_only", bak
-        raise _conflict()
-
-    if entry.phase is FileJournalPhase.ORIGINAL_MOVED:
-        if curr_id is not None or not verify_backup_file(
-            bak, os_, expected_digest=entry.original_digest, expected_physical_id=entry.original_physical_id
-        ):
-            raise _conflict()
-        return "publish_only", bak
-
-    raise _conflict()
-
-
 def run_applied_rollback_entries(
     proposals: ProposalStorePort,
     authority: ApplyAuthorityPort,
@@ -383,13 +314,29 @@ def run_applied_rollback_entries(
     """Verify and execute ``ROLLING_BACK`` entries through policy-before-store closure."""
     phys = require_physical_fs(os_)
     mut_entries = list(journal.files)
+    applied_map = applied_entries_map(proposals, journal.proposal_id)
     actions: list[tuple[str, Path]] = []
     if resume:
         for idx, entry in enumerate(mut_entries):
+            bak_hint = entry_bak_path(entry, idx, journal.staging_dir)
             try:
-                actions.append(_plan_applied_rb_entry(entry, idx, journal.staging_dir, os_, phys))
+                actions.append(
+                    plan_applied_rb_entry(
+                        entry,
+                        idx,
+                        journal.staging_dir,
+                        os_,
+                        phys,
+                        allow_legacy_missing_base_acl=is_legacy_full_revert(entry, applied_map),
+                    )
+                )
             except BrainError:
-                mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
+                bak_kept = (
+                    str(bak_hint)
+                    if entry.backup_path is None and phys.stat_physical_identity(bak_hint) is not None
+                    else entry.backup_path
+                )
+                mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_kept)
                 mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
                 raise
     else:
@@ -421,6 +368,7 @@ def run_applied_rollback_entries(
             continue
         root = Path(entry.target_root)
         tgt = target_path(root, entry.normalized_rel_path)
+        allow_legacy_full = is_legacy_full_revert(entry, applied_map)
         try:
             verify_active_grant(authority, grant.grant_id)
             if check_q25_fn is not None:
@@ -429,9 +377,14 @@ def run_applied_rollback_entries(
             if entry.parent_physical_id is not None and (not p_existed or p_id.token() != entry.parent_physical_id):
                 raise BrainError(ErrorCode.UNSAFE_PATH, "rollback parent identity changed")
             if action == "move_and_publish":
-                verify_entry_base_acl(os_, entry, tgt)
+                verify_entry_base_acl(os_, entry, tgt, allow_legacy_missing_base_acl=allow_legacy_full)
         except BrainError:
-            mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
+            bak_on_disk = (
+                str(bak)
+                if action == "publish_only" and phys.stat_physical_identity(bak) is not None
+                else entry.backup_path
+            )
+            mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_on_disk)
             mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
             raise
         if action == "mark_published":
@@ -451,6 +404,7 @@ def run_applied_rollback_entries(
                 expected_digest=entry.original_digest,
                 expected_physical_id=entry.original_physical_id,
                 expected_acl=entry.base_acl,
+                secure=False,
             )
             if not ok:
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_kept)
@@ -465,20 +419,26 @@ def run_applied_rollback_entries(
             )
             entry = mut_entries[idx]
             journal = _save_rolling_back(proposals, journal, mut_entries, done_utc_fn())
-        elif action == "publish_only":
-            if entry.phase is FileJournalPhase.PLANNED and not verify_planned_applied_rb_bak(os_, entry, bak, tgt):
-                mut_entries[idx] = with_journal_entry(
-                    entry, phase=FileJournalPhase.CONFLICT, backup_path=str(bak) if bak.exists() else None
-                )
-                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
-                raise _conflict("target ACL changed since rollback plan")
             os_.permissions.secure_file(bak)
+        elif action == "publish_only":
             if entry.phase is FileJournalPhase.PLANNED:
+                ok, bak_kept, err_code = verify_planned_applied_rb_bak(
+                    os_, entry, bak, tgt, phys=phys, allow_legacy_missing_base_acl=allow_legacy_full
+                )
+                if not ok:
+                    mut_entries[idx] = with_journal_entry(
+                        entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_kept
+                    )
+                    mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
+                    if err_code is ErrorCode.INSECURE_PERMISSIONS:
+                        raise BrainError(err_code, "missing base_acl on Windows rollback")
+                    raise _conflict("target ACL changed since rollback plan")
                 mut_entries[idx] = with_journal_entry(
                     entry, phase=FileJournalPhase.ORIGINAL_MOVED, backup_path=str(bak)
                 )
                 entry = mut_entries[idx]
                 journal = _save_rolling_back(proposals, journal, mut_entries, done_utc_fn())
+            os_.permissions.secure_file(bak)
 
         if entry.replacement_staging_path:
             try:
