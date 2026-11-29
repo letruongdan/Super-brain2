@@ -273,10 +273,14 @@ def build_worker_db_snapshot(root: DataRoot, tag: str, adapters: OsAdapters) -> 
     snap_dir = root.scratch_dir / f"doctor-snap-{tag}"
     snap = DataRoot.at(snap_dir)
     try:
-        snap_dir.mkdir(parents=True, exist_ok=False)
+        # owner-only by mode, not by the umask: only prepare_data_root sets 077, a doctor process keeps the user's
+        root.scratch_dir.mkdir(mode=0o700, exist_ok=True)
+        adapters.permissions.secure_directory(root.scratch_dir)
+        snap_dir.mkdir(mode=0o700, exist_ok=False)
         adapters.permissions.secure_directory(snap_dir)
         for dest_db in (snap.store_db, snap.policy_db):
-            dest_db.parent.mkdir()
+            dest_db.parent.mkdir(mode=0o700)
+            adapters.permissions.secure_directory(dest_db.parent)  # Windows: mode=0o700 sets its own DACL
         for _ in range(DOCTOR_SNAPSHOT_PAIR_ATTEMPTS):
             if snapshot_live_db_pair(root.store_db, root.policy_db, snap.store_db, snap.policy_db, adapters):
                 break
@@ -289,6 +293,8 @@ def build_worker_db_snapshot(root: DataRoot, tag: str, adapters: OsAdapters) -> 
             if os.path.lexists(marker):
                 # follow_symlinks=False: a link stays a link, so the reader rejects it as it would on the live root.
                 shutil.copyfile(marker, dest, follow_symlinks=False)
+                if not dest.is_symlink():  # chmod would follow a link to its target
+                    adapters.permissions.secure_file(dest)
     except BaseException:
         shutil.rmtree(snap_dir, ignore_errors=True)
         raise

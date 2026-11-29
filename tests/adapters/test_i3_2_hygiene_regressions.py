@@ -59,6 +59,12 @@ class _NonOwnerParentPermissions:
     def check_ancestors(self, path: Path) -> list[PermissionProblem]:
         return self._inner.check_ancestors(path)
 
+    def file_mode(self, path: Path) -> int | None:
+        return self._inner.file_mode(path)
+
+    def restore_file_mode(self, path: Path, mode: int | None) -> None:
+        self._inner.restore_file_mode(path, mode)
+
 
 def test_r02_q25_ntfs_trailing_dot_space_reserved_devices_and_relative_root(trusted_tmp: Path) -> None:
     """I3-2-R02: NTFS trailing dot/space, reserved Win32 devices, and relative roots MUST be rejected."""

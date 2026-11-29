@@ -124,6 +124,11 @@ def stage_apply_journal(
                 backup_path=None,
                 replacement_physical_id=staged_id.token(),
                 parent_physical_id=p_id.token() if p_existed else None,
+                original_mode=(
+                    os_.permissions.file_mode(target_path(Path(t.target_root), t.normalized_rel_path))
+                    if t.base_present
+                    else None
+                ),
             )
         )
     journal = ApplyJournal(
@@ -220,6 +225,7 @@ def execute_apply_entries(
                     mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
                     mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn())
                     raise _conflict()
+                os_.permissions.restore_file_mode(tgt, entry.original_mode)
                 continue
             if (
                 curr_id is not None
@@ -237,6 +243,7 @@ def execute_apply_entries(
                         mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
                         mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn())
                         raise _conflict()
+                    os_.permissions.secure_file(bak)
                     bak_str = str(bak)
                 mut_entries[idx] = with_journal_entry(
                     entry, phase=FileJournalPhase.REPLACEMENT_PUBLISHED, backup_path=bak_str
@@ -300,6 +307,7 @@ def execute_apply_entries(
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
                 mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn())
                 raise _conflict()
+            os_.permissions.secure_file(bak)
         else:
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
             mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn())
@@ -331,6 +339,7 @@ def execute_apply_entries(
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
             mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn())
             raise BrainError(ErrorCode.INTEGRITY_FAILURE, "published target verification failed")
+        os_.permissions.restore_file_mode(tgt, entry.original_mode)  # the user's file keeps the user's mode
         if emit_crashpoints:
             crashpoint("apply.after_publish_before_phase")
         mut_entries[idx] = with_journal_entry(

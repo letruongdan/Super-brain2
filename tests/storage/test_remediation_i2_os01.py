@@ -212,6 +212,12 @@ class _PermissionSpy:
     def check_ancestors(self, path: Path) -> list[PermissionProblem]:
         return self._real.check_ancestors(path)
 
+    def file_mode(self, path: Path) -> int | None:
+        return self._real.file_mode(path)
+
+    def restore_file_mode(self, path: Path, mode: int | None) -> None:
+        self._real.restore_file_mode(path, mode)
+
 
 def _build_uncheckpointed_wal_root(
     root_path: Path, os_: OsAdapters

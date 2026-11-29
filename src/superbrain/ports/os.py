@@ -46,6 +46,14 @@ class PermissionGuard(Protocol):
         """Report ancestors of ``path`` where another account could rename, delete or replace entries."""
         ...
 
+    def file_mode(self, path: Path) -> int | None:
+        """Permission bits the user gave the file ``path``; ``None`` where access is an ACL (Windows)."""
+        ...
+
+    def restore_file_mode(self, path: Path, mode: int | None) -> None:
+        """Give the file ``path`` back the bits ``file_mode`` reported; ``None`` changes nothing."""
+        ...
+
 
 class DurabilityTier(StrEnum):
     POWER_LOSS = "power_loss_durable"

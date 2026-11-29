@@ -173,6 +173,16 @@ if sys.platform != "win32":
         def secure_file(self, path: Path) -> None:
             self._chmod(path, 0o600)
 
+        def file_mode(self, path: Path) -> int | None:
+            try:
+                return stat.S_IMODE(os.lstat(path).st_mode)
+            except OSError as err:
+                raise _inspect_error(path, err) from err
+
+        def restore_file_mode(self, path: Path, mode: int | None) -> None:
+            if mode is not None:
+                self._chmod(path, mode)
+
         @staticmethod
         def _chmod(path: Path, mode: int) -> None:
             try:
@@ -320,6 +330,12 @@ if sys.platform == "win32":
 
         def secure_file(self, path: Path) -> None:
             self._secure(path, 0)
+
+        def file_mode(self, path: Path) -> int | None:
+            return None  # access is the file's ACL; Windows keeps its earlier behaviour (spec 5.9)
+
+        def restore_file_mode(self, path: Path, mode: int | None) -> None:
+            return None
 
         @staticmethod
         def _secure(path: Path, inherit_flags: int) -> None:

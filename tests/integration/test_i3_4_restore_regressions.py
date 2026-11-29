@@ -230,6 +230,12 @@ def test_r04_offline_restore_approval_file_link_acl_missing_and_online_unsafe_ba
         def check_ancestors(self, path: Path) -> list[PermissionProblem]:
             return self._inner.check_ancestors(path)
 
+        def file_mode(self, path: Path) -> int | None:
+            return self._inner.file_mode(path)
+
+        def restore_file_mode(self, path: Path, mode: int | None) -> None:
+            self._inner.restore_file_mode(path, mode)
+
     with monkeypatch.context() as mp:
         mp.setattr(
             owner_entry,

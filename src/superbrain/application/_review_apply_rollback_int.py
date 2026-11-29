@@ -287,8 +287,10 @@ def execute_interrupted_rollback(
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
                 mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, "restored target verification failed")
+            os_.permissions.restore_file_mode(tgt, entry.original_mode)  # the backup was owner-only
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.RESTORED)
         elif action == "noop_restored":
+            os_.permissions.restore_file_mode(tgt, entry.original_mode)  # a crash after the restore, before this
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.RESTORED)
         else:
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.DELETED)

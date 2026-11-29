@@ -146,6 +146,7 @@ def encode_journal(journal: ApplyJournal) -> bytes:
                 "backup_path": f.backup_path,
                 "replacement_physical_id": f.replacement_physical_id,
                 "parent_physical_id": f.parent_physical_id,
+                "original_mode": f.original_mode,
             }
             for f in journal.files
         ],
@@ -172,6 +173,7 @@ def decode_journal(raw_bytes: bytes) -> ApplyJournal:
             backup_path=f["backup_path"],
             replacement_physical_id=f.get("replacement_physical_id"),
             parent_physical_id=f.get("parent_physical_id"),
+            original_mode=f.get("original_mode"),
         )
         for f in data["files"]
     )

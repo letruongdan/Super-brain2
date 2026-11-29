@@ -147,6 +147,7 @@ def _snapshot_db(source: sqlite3.Connection, dest: Path, os_: OsAdapters) -> Non
     leftovers = [p.name for p in (*db_files(dest)[1:], dest.with_name(dest.name + "-journal")) if p.exists()]
     if leftovers:
         raise BrainError(ErrorCode.IO_ERROR, f"the snapshot {dest} kept companions {leftovers}")
+    os_.permissions.secure_file(dest)  # SQLite creates it under the process umask; a copy of the data is owner-only
     os_.publisher.flush_file(dest)
 
 

@@ -367,6 +367,8 @@ Mọi bản ghi mang `owner_id`, `actor` (principal hoặc tác nhân hệ thố
 - **Toàn bộ data root** (policy store, DB, WAL/SHM, CAS, staging, outbox, log, backup) chỉ tài khoản owner truy cập được:
   - **Windows:** ACL chỉ cho user hiện tại (cộng SYSTEM khi OS bắt buộc).
   - **Unix:** thư mục `0700`, file `0600`; daemon đặt `umask 077`.
+  - Mỗi thư mục và file brain tạo trong data root được đặt owner-only tường minh, không dựa vào umask của tiến trình (chỉ bước chuẩn bị data root đặt `umask 077`; tiến trình `doctor` hay operator giữ umask của người dùng). Bản sao lưu file của người dùng mà apply chuyển vào `apply_staging` được đặt `0600`.
+  - File của người dùng nằm ngoài data root giữ quyền người dùng đã đặt: apply ghi nội dung mới mà không đổi mode, và cả hai kiểu rollback trả lại đúng mode gốc đã ghi trong journal (`original_mode`). Quy tắc giữ mode này áp dụng cho POSIX. Trên Windows quyền là ACL và hành vi giữ như trước: file thay thế mang ACL owner-only của file staged; bản gốc được khôi phục từ bản sao lưu giữ ACL cũ của nó. Chủ dự án quyết định ngày 2026-11-29.
 - Khi data root bị ghi đè đường dẫn, hoặc khi xuất backup ra chỗ khác, brain kiểm tra cả thư mục cha. Thư mục cha cho người khác ghi thì từ chối.
   - Mối đe dọa cần chặn là tài khoản OS khác **đổi tên hoặc thay** cây thư mục của brain.
   - **POSIX:** thư mục cha cho người khác ghi nhưng có sticky bit (ví dụ `/tmp`) được chấp nhận, vì sticky bit ngăn người khác đổi tên hay xóa entry không thuộc họ. Chủ dự án xác nhận ngày 2026-10-30.

@@ -222,6 +222,7 @@ def with_journal_entry(
         parent_physical_id=(
             new_par_id if isinstance(new_par_id, str) or new_par_id is None else entry.parent_physical_id
         ),
+        original_mode=entry.original_mode,
     )
 
 
@@ -305,6 +306,7 @@ def verified_move_to_backup(
     if verify_backup_file(
         bak, os_, expected_digest=expected_digest, expected_physical_id=expected_physical_id
     ):
+        os_.permissions.secure_file(bak)  # inside the data root the user's bytes are owner-only
         return True, str(bak)
     try:
         publish_no_replace(os_, bak, tgt)

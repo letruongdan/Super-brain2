@@ -343,6 +343,13 @@ class FileJournalEntry:
     backup_path: str | None
     replacement_physical_id: str | None = None
     parent_physical_id: str | None = None
+    original_mode: int | None = None
+    """Mode bits of the user's file before the change (POSIX), restored whenever the user's bytes go back."""
+
+    def __post_init__(self) -> None:
+        mode = self.original_mode
+        if mode is not None and (type(mode) is not int or not 0 <= mode <= 0o7777):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
 
 
 _TURN_STATES: frozenset[str] = frozenset({"active", "applied", "rolled_back", "recovery_required", "ended"})

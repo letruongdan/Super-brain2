@@ -247,6 +247,7 @@ def stage_applied_rollback_journal(
                 backup_path=None,
                 replacement_physical_id=rep_phys_id,
                 parent_physical_id=p_id.token(),
+                original_mode=os_.permissions.file_mode(target_path(Path(pt.target_root), pt.normalized_rel_path)),
             )
         )
     journal = ApplyJournal(
@@ -398,6 +399,7 @@ def run_applied_rollback_entries(
             mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
             raise
         if action == "mark_published":
+            os_.permissions.restore_file_mode(tgt, entry.original_mode)
             mut_entries[idx] = with_journal_entry(
                 entry, phase=FileJournalPhase.REPLACEMENT_PUBLISHED, backup_path=str(bak)
             )
@@ -450,6 +452,7 @@ def run_applied_rollback_entries(
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
                 mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, "published rollback verification failed")
+            os_.permissions.restore_file_mode(tgt, entry.original_mode)
             phase = FileJournalPhase.REPLACEMENT_PUBLISHED
         else:
             phase = FileJournalPhase.DELETED
