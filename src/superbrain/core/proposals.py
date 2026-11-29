@@ -349,6 +349,10 @@ class FileJournalEntry:
     """SDDL DACL of the user's file before backup (Windows), restored when the backup returns to target."""
     replacement_acl: str | None = None
     """SDDL DACL to restore onto a published rollback replacement (Windows), or ``None`` for staged owner-only ACL."""
+    legacy_missing_original_acl: bool = False
+    """True when decoded from a pre-R5 CAS journal blob whose JSON omitted ``original_acl``."""
+    legacy_missing_replacement_acl: bool = False
+    """True when decoded from a pre-Option-1 CAS journal blob whose JSON omitted ``replacement_acl``."""
 
     def __post_init__(self) -> None:
         mode = self.original_mode
@@ -357,6 +361,10 @@ class FileJournalEntry:
         for acl in (self.original_acl, self.replacement_acl):
             if acl is not None and (not isinstance(acl, str) or not acl or "\x00" in acl):
                 raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+        if not isinstance(self.legacy_missing_original_acl, bool) or not isinstance(
+            self.legacy_missing_replacement_acl, bool
+        ):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
 
 
 _TURN_STATES: frozenset[str] = frozenset({"active", "applied", "rolled_back", "recovery_required", "ended"})

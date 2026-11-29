@@ -14,6 +14,7 @@ from superbrain.application._review_apply_continue import (
 from superbrain.application._review_apply_ops import (
     file_digest,
     mark_recovery_required_state,
+    platform_uses_acl,
     require_physical_fs,
     target_path,
     verify_target,
@@ -116,6 +117,12 @@ def _verify_rolled_back_on_disk(journal: ApplyJournal, os_: OsAdapters) -> bool:
                         return False
                 except BrainError:
                     return False
+                if (
+                    platform_uses_acl(os_, root)
+                    and entry.replacement_acl is None
+                    and entry.legacy_missing_replacement_acl
+                ):
+                    return False
             elif curr_id is not None:
                 return False
         elif entry.original is FileOriginalState.PRESENT:
@@ -129,6 +136,8 @@ def _verify_rolled_back_on_disk(journal: ApplyJournal, os_: OsAdapters) -> bool:
                 if file_digest(tgt) != entry.original_digest:
                     return False
             except BrainError:
+                return False
+            if platform_uses_acl(os_, root) and entry.original_acl is None and entry.legacy_missing_original_acl:
                 return False
         elif curr_id is not None:
             return False

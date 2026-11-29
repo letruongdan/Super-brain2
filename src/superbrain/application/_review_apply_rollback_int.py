@@ -8,6 +8,7 @@ from pathlib import Path
 from superbrain.application._review_apply_ops import (
     file_digest,
     mark_recovery_required_state,
+    platform_uses_acl,
     publish_no_replace,
     require_physical_fs,
     target_path,
@@ -245,6 +246,14 @@ def execute_interrupted_rollback(
             p_id, _, p_existed = verify_target(root, entry.normalized_rel_path, os_, allow_missing_parent=True)
             if entry.parent_physical_id is not None and (not p_existed or p_id.token() != entry.parent_physical_id):
                 raise _conflict("target parent identity changed")
+            if (
+                action in ("restore_bak", "hold_then_restore", "noop_restored")
+                and entry.original is FileOriginalState.PRESENT
+                and platform_uses_acl(os_, root)
+                and entry.original_acl is None
+                and entry.legacy_missing_original_acl
+            ):
+                raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "missing original_acl on Windows rollback")
         except BrainError:
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
             mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())

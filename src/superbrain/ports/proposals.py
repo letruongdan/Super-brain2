@@ -54,6 +54,8 @@ class RollbackPlanTarget:
     replacement_digest: str | None
     replacement_acl: str | None = None
     """Windows DACL SDDL to restore on the target after publishing ``replacement_bytes`` (``None`` on POSIX/delete)."""
+    base_acl: str | None = None
+    """Live Windows DACL SDDL captured for slice-revert drift verification (``None`` on full revert/POSIX/delete)."""
 
 
 @dataclass(frozen=True)

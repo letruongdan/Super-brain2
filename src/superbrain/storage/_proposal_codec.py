@@ -143,6 +143,32 @@ def _decode_acl_chunks(raw: object) -> str | None:
     raise ValueError("invalid journal original_acl")
 
 
+def _encode_journal_file(f: FileJournalEntry) -> dict[str, JsonValue]:
+    out: dict[str, JsonValue] = {
+        "normalized_rel_path": f.normalized_rel_path,
+        "target_root": f.target_root,
+        "managed_format": f.managed_format.value,
+        "slice_id": f.slice_id,
+        "original": f.original.value,
+        "phase": f.phase.value,
+        "original_digest": f.original_digest,
+        "original_physical_id": f.original_physical_id,
+        "replacement_digest": f.replacement_digest,
+        "replacement_staging_path": f.replacement_staging_path,
+        "backup_path": f.backup_path,
+        "replacement_physical_id": f.replacement_physical_id,
+        "parent_physical_id": f.parent_physical_id,
+        "original_mode": f.original_mode,
+        "original_acl": _encode_acl_chunks(f.original_acl),
+        "replacement_acl": _encode_acl_chunks(f.replacement_acl),
+    }
+    if f.legacy_missing_original_acl:
+        out["legacy_missing_original_acl"] = True
+    if f.legacy_missing_replacement_acl:
+        out["legacy_missing_replacement_acl"] = True
+    return out
+
+
 def encode_journal(journal: ApplyJournal) -> bytes:
     payload: dict[str, JsonValue] = {
         "journal_id": journal.journal_id,
@@ -151,27 +177,7 @@ def encode_journal(journal: ApplyJournal) -> bytes:
         "status": journal.status.value,
         "grant_id": journal.grant_id,
         "staging_dir": journal.staging_dir,
-        "files": [
-            {
-                "normalized_rel_path": f.normalized_rel_path,
-                "target_root": f.target_root,
-                "managed_format": f.managed_format.value,
-                "slice_id": f.slice_id,
-                "original": f.original.value,
-                "phase": f.phase.value,
-                "original_digest": f.original_digest,
-                "original_physical_id": f.original_physical_id,
-                "replacement_digest": f.replacement_digest,
-                "replacement_staging_path": f.replacement_staging_path,
-                "backup_path": f.backup_path,
-                "replacement_physical_id": f.replacement_physical_id,
-                "parent_physical_id": f.parent_physical_id,
-                "original_mode": f.original_mode,
-                "original_acl": _encode_acl_chunks(f.original_acl),
-                "replacement_acl": _encode_acl_chunks(f.replacement_acl),
-            }
-            for f in journal.files
-        ],
+        "files": [_encode_journal_file(f) for f in journal.files],
         "created_at": journal.created_at,
         "updated_at": journal.updated_at,
     }
@@ -198,6 +204,9 @@ def decode_journal(raw_bytes: bytes) -> ApplyJournal:
             original_mode=f.get("original_mode"),
             original_acl=_decode_acl_chunks(f.get("original_acl")),
             replacement_acl=_decode_acl_chunks(f.get("replacement_acl")),
+            legacy_missing_original_acl=bool(f.get("legacy_missing_original_acl")) or ("original_acl" not in f),
+            legacy_missing_replacement_acl=bool(f.get("legacy_missing_replacement_acl"))
+            or ("replacement_acl" not in f),
         )
         for f in data["files"]
     )

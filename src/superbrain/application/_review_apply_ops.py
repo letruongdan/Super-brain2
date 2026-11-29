@@ -24,6 +24,7 @@ __all__ = [
     "ensure_parent_dirs",
     "file_digest",
     "mark_recovery_required_state",
+    "platform_uses_acl",
     "publish_no_replace",
     "read_utf8_text",
     "require_physical_fs",
@@ -45,6 +46,11 @@ def require_physical_fs(os_: OsAdapters) -> PhysicalFsPort:
     if os_.physical is None:
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "physical fs adapter unavailable")
     return os_.physical
+
+
+def platform_uses_acl(os_: OsAdapters, root: Path) -> bool:
+    """Return True when ``os_.permissions`` manages platform DACLs for ``root`` (Windows), False on POSIX."""
+    return os_.permissions.file_acl(root) is not None
 
 
 def reject_path_spelling(raw: str, os_: OsAdapters) -> None:
@@ -225,6 +231,8 @@ def with_journal_entry(
         original_mode=entry.original_mode,
         original_acl=entry.original_acl,
         replacement_acl=entry.replacement_acl,
+        legacy_missing_original_acl=entry.legacy_missing_original_acl,
+        legacy_missing_replacement_acl=entry.legacy_missing_replacement_acl,
     )
 
 

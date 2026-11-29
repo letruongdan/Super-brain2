@@ -9,6 +9,7 @@ from pathlib import Path
 from superbrain.application._review_apply_ops import (
     file_digest,
     mark_recovery_required_state,
+    platform_uses_acl,
     publish_no_replace,
     read_utf8_text,
     require_physical_fs,
@@ -30,7 +31,7 @@ from superbrain.core._kernel_approval import (
     TargetFile,
 )
 from superbrain.core._kernel_base import ResourceDigest
-from superbrain.core.canonical import digest_bytes
+from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.faults import crashpoint
 from superbrain.core.ids import new_id
@@ -94,6 +95,13 @@ def _restore_target_permissions(os_: OsAdapters, tgt: Path, entry: FileJournalEn
     os_.permissions.restore_file_acl(tgt, entry.replacement_acl)
 
 
+def _rollback_resource_digest(content_digest: str, rep_acl: str | None) -> str:
+    """Bind target rollback ACL into approval resource digests when platform ACLs apply."""
+    if rep_acl is None:
+        return content_digest
+    return digest_bytes(canonical_json({"content": content_digest, "acl": rep_acl}))
+
+
 def plan_rollback_targets_impl(
     proposals: ProposalStorePort,
     os_: OsAdapters,
@@ -130,13 +138,17 @@ def plan_rollback_targets_impl(
         if curr_digest == entry.replacement_digest and curr_id.token() == entry.replacement_physical_id:
             if entry.original is FileOriginalState.PRESENT:
                 assert entry.original_digest is not None
+                if platform_uses_acl(os_, root) and entry.original_acl is None and entry.legacy_missing_original_acl:
+                    raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "missing original_acl on Windows apply journal")
                 rep_bytes: bytes | None = proposals.read_payload_bytes(entry.original_digest)
                 rep_digest: str | None = entry.original_digest
                 rep_acl: str | None = entry.original_acl
+                base_acl: str | None = None
             else:
                 rep_bytes = None
                 rep_digest = None
                 rep_acl = None
+                base_acl = None
         else:
             if entry.managed_format is ManagedFormat.RAW or config_merger is None:
                 raise _conflict()
@@ -154,7 +166,9 @@ def plan_rollback_targets_impl(
             )
             rep_bytes = removed.updated_text.encode("utf-8")
             rep_digest = digest_bytes(rep_bytes)
-            rep_acl = os_.permissions.file_acl(tgt)
+            live_acl = os_.permissions.file_acl(tgt)
+            rep_acl = live_acl
+            base_acl = live_acl
 
         plan_targets.append(
             RollbackPlanTarget(
@@ -168,6 +182,7 @@ def plan_rollback_targets_impl(
                 replacement_bytes=rep_bytes,
                 replacement_digest=rep_digest,
                 replacement_acl=rep_acl,
+                base_acl=base_acl,
             )
         )
         target_files.append(
@@ -180,7 +195,9 @@ def plan_rollback_targets_impl(
                 original_present=True,
             )
         )
-        res_digests.append(ResourceDigest(f"rollback:{idx}", rep_digest or curr_digest))
+        res_digests.append(
+            ResourceDigest(f"rollback:{idx}", _rollback_resource_digest(rep_digest or curr_digest, rep_acl))
+        )
 
     return RollbackPlan(
         proposal_id=prop.proposal_id,
@@ -406,11 +423,19 @@ def run_applied_rollback_entries(
             p_id, _, p_existed = verify_target(root, entry.normalized_rel_path, os_)
             if entry.parent_physical_id is not None and (not p_existed or p_id.token() != entry.parent_physical_id):
                 raise BrainError(ErrorCode.UNSAFE_PATH, "rollback parent identity changed")
+            if (
+                entry.replacement_staging_path
+                and platform_uses_acl(os_, root)
+                and entry.replacement_acl is None
+                and entry.legacy_missing_replacement_acl
+            ):
+                raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "missing replacement_acl on Windows rollback")
         except BrainError:
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
             mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn())
             raise
         if action == "mark_published":
+            os_.permissions.secure_file(bak)
             _restore_target_permissions(os_, tgt, entry)
             mut_entries[idx] = with_journal_entry(
                 entry, phase=FileJournalPhase.REPLACEMENT_PUBLISHED, backup_path=str(bak)
@@ -439,12 +464,14 @@ def run_applied_rollback_entries(
             )
             entry = mut_entries[idx]
             journal = _save_rolling_back(proposals, journal, mut_entries, done_utc_fn())
-        elif entry.phase is FileJournalPhase.PLANNED:
-            mut_entries[idx] = with_journal_entry(
-                entry, phase=FileJournalPhase.ORIGINAL_MOVED, backup_path=str(bak)
-            )
-            entry = mut_entries[idx]
-            journal = _save_rolling_back(proposals, journal, mut_entries, done_utc_fn())
+        elif action == "publish_only":
+            os_.permissions.secure_file(bak)
+            if entry.phase is FileJournalPhase.PLANNED:
+                mut_entries[idx] = with_journal_entry(
+                    entry, phase=FileJournalPhase.ORIGINAL_MOVED, backup_path=str(bak)
+                )
+                entry = mut_entries[idx]
+                journal = _save_rolling_back(proposals, journal, mut_entries, done_utc_fn())
 
         if entry.replacement_staging_path:
             try:
@@ -532,6 +559,8 @@ def execute_applied_rollback(
         tgt = target_path(root, pt.normalized_rel_path)
         if curr_id is None or curr_id.token() != pt.base_physical_id or file_digest(tgt) != pt.base_digest:
             raise _conflict()
+        if pt.base_acl is not None and os_.permissions.file_acl(tgt) != pt.base_acl:
+            raise _conflict("target ACL changed since rollback plan")
 
     journal_id = new_id()
     receipt = authority.consume_approval(
