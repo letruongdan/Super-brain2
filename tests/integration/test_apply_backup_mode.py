@@ -16,12 +16,22 @@ from typing import cast
 import pytest
 
 from superbrain.adapters.harness_config.merger import SharedConfigMergerAdapter
+from superbrain.application._privacy_canary import KernelPrivacyScanner
 from superbrain.application.journal_recovery import reconcile_and_classify_journals
 from superbrain.application.review_apply import ReviewApplyService, TargetWriteInput
 from superbrain.core._kernel_approval import ApprovalAction, ApprovalChannel, RecoveryScope, RiskResource
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.core.proposals import FileJournalPhase, JournalDirection, ManagedFormat, ProposalStatus
+from superbrain.core.proposals import (
+    ApplyJournal,
+    FileJournalEntry,
+    FileJournalPhase,
+    FileOriginalState,
+    JournalDirection,
+    ManagedFormat,
+    ProposalStatus,
+)
 from superbrain.ports.os import NoReplacePublisher
+from superbrain.storage._proposal_codec import decode_journal, encode_journal
 from superbrain.storage.proposals import PolicyApplyAuthority, StoreProposalAdapter
 from tests.integration.test_apply_journal_e2e import OWNER, E2ECtx, _sign, e2e  # noqa: F401
 from tests.support.inc2_fixture import reopen_kernel_job_runtime
@@ -686,3 +696,194 @@ def test_windows_interrupted_apply_rollback_keeps_untouched_planned_entry_newer_
     assert file2_after_id is not None and file2_after_id.token() == file2_id
     assert _dacl_snapshot(file2) == newer_dacl
     assert _data_root_problems(e2e) == []
+
+
+@_WINDOWS_ONLY
+def test_windows_planned_with_bak_crash_before_acl_restore_recovers_dacl(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, exp = _setup_non_owner_targets(e2e)
+    phys = e2e.os_.physical
+    assert phys is not None
+    exp_id_obj = phys.stat_physical_identity(exp)
+    assert exp_id_obj is not None
+    exp_id = exp_id_obj.token()
+    exp_dacl = _dacl_snapshot(exp)
+    store_id = e2e.rt.store.store_id
+
+    prop = e2e.svc.create_proposal(
+        owner_id=OWNER,
+        kind="bootstrap",
+        reason="windows planned with bak crash before acl restore",
+        resources=(RiskResource("c2"),),
+        targets=(TargetWriteInput(e2e.checkout, "EXPLICIT.md", b"U1 explicit\n", ManagedFormat.RAW, "r1"),),
+    )
+
+    orig_update_journal = e2e.proposals.update_journal
+
+    def _crash_after_move_before_phase(journal: ApplyJournal) -> ApplyJournal:
+        if journal.status is ProposalStatus.PARTIALLY_APPLIED:
+            raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "simulated crash at apply.after_move_before_phase")
+        return orig_update_journal(journal)
+
+    monkeypatch.setattr(e2e.proposals, "update_journal", _crash_after_move_before_phase)
+    msg = _sign(e2e, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK)
+    with pytest.raises(BrainError):
+        e2e.svc.apply_proposal(
+            prop.proposal_id, approval=msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY
+        )
+    monkeypatch.undo()
+
+    journal_id = e2e.svc.get_proposal(prop.proposal_id).active_journal_id
+    assert journal_id is not None
+    interrupted = e2e.svc.get_journal(journal_id)
+    assert interrupted.files[0].phase is FileJournalPhase.PLANNED
+    assert interrupted.files[0].backup_path is None
+    assert not exp.exists()
+    assert len(_staging_files(e2e, "bak-")) == 1
+    assert _data_root_problems(e2e) == []
+
+    def _crash_before_restore_acl(path: Path, mode: int | None) -> None:
+        raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "simulated crash after move-back before acl restore")
+
+    monkeypatch.setattr(e2e.os_.permissions, "restore_file_mode", _crash_before_restore_acl)
+    with pytest.raises(BrainError):
+        e2e.svc.rollback_interrupted_journal(journal_id)
+    monkeypatch.undo()
+
+    assert exp.exists() and exp.read_bytes() == b"U0 explicit\n"
+    assert e2e.os_.permissions.object_problems(exp) == []
+    assert e2e.svc.get_journal(journal_id).files[0].phase in {
+        FileJournalPhase.PLANNED,
+        FileJournalPhase.ORIGINAL_MOVED,
+    }
+    turn = e2e.authority.turn_intent_for_journal(journal_id)
+    assert turn is not None and turn.direction is JournalDirection.ROLLBACK
+
+    e2e.rt.close()
+    rt2 = reopen_kernel_job_runtime(e2e.root, store_id, e2e.os_)
+    try:
+        proposals2 = StoreProposalAdapter(rt2.store, e2e.os_)
+        authority2 = PolicyApplyAuthority(rt2.policy)
+        report = reconcile_and_classify_journals(
+            proposals2,
+            authority2,
+            e2e.os_,
+            data_root=e2e.root,
+            home_dir=e2e.home,
+            config_merger=SharedConfigMergerAdapter(),
+        )
+        assert report.rolled_back_journals == 1
+        assert report.recovery_required_journals == 0
+        settled = proposals2.get_journal(journal_id)
+        assert settled.status is ProposalStatus.ROLLED_BACK
+        assert settled.files[0].phase is FileJournalPhase.RESTORED
+    finally:
+        rt2.close()
+
+    exp_after_id = phys.stat_physical_identity(exp)
+    assert exp_after_id is not None and exp_after_id.token() == exp_id
+    assert _dacl_snapshot(exp) == exp_dacl
+    assert _data_root_problems(e2e) == []
+
+
+@_WINDOWS_ONLY
+def test_windows_planned_continue_secures_unsecured_backup_before_apply_and_rollback(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, exp = _setup_non_owner_targets(e2e)
+    prop = e2e.svc.create_proposal(
+        owner_id=OWNER,
+        kind="bootstrap",
+        reason="windows planned continue secures backup",
+        resources=(RiskResource("c2"),),
+        targets=(TargetWriteInput(e2e.checkout, "EXPLICIT.md", b"U1 explicit\n", ManagedFormat.RAW, "r1"),),
+    )
+
+    orig_secure_file = e2e.os_.permissions.secure_file
+
+    def _crash_on_backup_secure(path: Path) -> None:
+        if path.name.startswith("bak-"):
+            raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "simulated crash before secure_file(bak)")
+        orig_secure_file(path)
+
+    monkeypatch.setattr(e2e.os_.permissions, "secure_file", _crash_on_backup_secure)
+    msg = _sign(e2e, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK)
+    with pytest.raises(BrainError):
+        e2e.svc.apply_proposal(
+            prop.proposal_id, approval=msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY
+        )
+    monkeypatch.undo()
+
+    journal_id = e2e.svc.get_proposal(prop.proposal_id).active_journal_id
+    assert journal_id is not None
+    assert e2e.svc.get_journal(journal_id).files[0].phase is FileJournalPhase.PLANNED
+    assert not exp.exists()
+    assert _data_root_problems(e2e) != []
+
+    applied = e2e.svc.continue_interrupted_journal(journal_id)
+    assert applied.status is ProposalStatus.APPLIED
+    assert exp.read_bytes() == b"U1 explicit\n"
+    assert e2e.os_.permissions.object_problems(exp) == []
+    assert _data_root_problems(e2e) == []
+
+    plan = e2e.svc.plan_rollback_targets(prop.proposal_id)
+    rb_msg = _sign(
+        e2e,
+        e2e.svc.get_proposal(prop.proposal_id),
+        action=ApprovalAction.ROLLBACK,
+        recovery_scope=RecoveryScope.ROLLBACK,
+        target_files=plan.target_files,
+        resource_digests=plan.resource_digests,
+    )
+    rb = e2e.svc.rollback_applied_proposal(
+        prop.proposal_id, approval=rb_msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY, plan=plan
+    )
+    assert rb.status is ProposalStatus.ROLLED_BACK
+    assert exp.read_bytes() == b"U0 explicit\n"
+    assert e2e.os_.permissions.object_problems(exp) == []
+    assert _data_root_problems(e2e) == []
+
+
+@_WINDOWS_ONLY
+def test_windows_restore_file_acl_missing_target_raises_brain_error(e2e: E2ECtx) -> None:  # noqa: F811
+    with pytest.raises(BrainError) as exc_info:
+        e2e.os_.permissions.restore_file_acl(e2e.checkout / "missing.md", "D:P(A;;FA;;;OW)")
+    assert exc_info.value.code is ErrorCode.INSECURE_PERMISSIONS
+
+
+def test_journal_codec_and_privacy_scanner_handle_long_sddl_acl() -> None:
+    long_sddl = "D:P" + "(A;;FR;;;S-1-5-21-1000-2000-3000-1001)" * 200
+    assert len(long_sddl) > 7168
+    entry = FileJournalEntry(
+        normalized_rel_path="CLAUDE.md",
+        target_root="C:/checkout",
+        managed_format=ManagedFormat.RAW,
+        slice_id="r1",
+        original=FileOriginalState.PRESENT,
+        phase=FileJournalPhase.ORIGINAL_MOVED,
+        original_digest="sha256:" + "a" * 64,
+        original_physical_id="1:2:3",
+        replacement_digest="sha256:" + "b" * 64,
+        replacement_staging_path="C:/data/apply_staging/j1/rep-0",
+        backup_path="C:/data/apply_staging/j1/bak-0",
+        original_acl=long_sddl,
+    )
+    journal = ApplyJournal(
+        journal_id="j1",
+        proposal_id="p1",
+        direction=JournalDirection.APPLY,
+        status=ProposalStatus.PARTIALLY_APPLIED,
+        grant_id="g1",
+        staging_dir="C:/data/apply_staging/j1",
+        files=(entry,),
+        created_at="2026-11-29T00:00:00Z",
+        updated_at="2026-11-29T00:00:00Z",
+    )
+    encoded = encode_journal(journal)
+    assert KernelPrivacyScanner().scan_bytes(encoded) == ()
+    decoded = decode_journal(encoded)
+    assert decoded == journal
+    assert decoded.files[0].original_acl == long_sddl

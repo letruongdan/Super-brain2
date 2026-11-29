@@ -264,6 +264,7 @@ def execute_apply_entries(
                     bak, os_, expected_digest=entry.original_digest, expected_physical_id=entry.original_physical_id
                 )
             ):
+                os_.permissions.secure_file(bak)
                 mut_entries[idx] = with_journal_entry(
                     entry, phase=FileJournalPhase.ORIGINAL_MOVED, backup_path=str(bak)
                 )

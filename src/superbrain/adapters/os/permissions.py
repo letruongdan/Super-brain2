@@ -357,28 +357,25 @@ if sys.platform == "win32":
         def restore_file_acl(self, path: Path, acl: str | None) -> None:
             if acl is None:
                 return None
-            if (Path.is_symlink is not _ORIG_PATH_IS_SYMLINK and path.is_symlink()) or _is_reparse_or_link(
-                os.lstat(path)
-            ):
-                raise BrainError(ErrorCode.UNSAFE_PATH, f"unsafe link: {path}")
             try:
+                if (Path.is_symlink is not _ORIG_PATH_IS_SYMLINK and path.is_symlink()) or _is_reparse_or_link(
+                    os.lstat(path)
+                ):
+                    raise BrainError(ErrorCode.UNSAFE_PATH, f"unsafe link: {path}")
                 sd = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
                     acl, win32security.SDDL_REVISION_1
                 )
                 dacl = sd.GetSecurityDescriptorDacl()
                 control, _ = sd.GetSecurityDescriptorControl()
-                if control & win32security.SE_DACL_PROTECTED:
-                    flags = (
-                        win32security.DACL_SECURITY_INFORMATION | win32security.PROTECTED_DACL_SECURITY_INFORMATION
-                    )
-                else:
-                    flags = (
-                        win32security.DACL_SECURITY_INFORMATION | win32security.UNPROTECTED_DACL_SECURITY_INFORMATION
-                    )
+                flags = win32security.DACL_SECURITY_INFORMATION | (
+                    win32security.PROTECTED_DACL_SECURITY_INFORMATION
+                    if (control & win32security.SE_DACL_PROTECTED)
+                    else win32security.UNPROTECTED_DACL_SECURITY_INFORMATION
+                )
                 win32security.SetNamedSecurityInfo(
                     os.fspath(path), win32security.SE_FILE_OBJECT, flags, None, None, dacl, None
                 )
-            except pywintypes.error as err:
+            except (pywintypes.error, OSError) as err:
                 raise BrainError(ErrorCode.INSECURE_PERMISSIONS, f"cannot restore {path}: {err}") from err
 
         @staticmethod

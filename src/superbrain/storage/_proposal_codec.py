@@ -127,14 +127,19 @@ def _encode_acl_chunks(acl: str | None) -> JsonValue:
     if acl is None:
         return None
     parts: list[JsonValue] = [acl[i : i + 7] for i in range(0, len(acl), 7)]
-    return parts
+    if len(parts) <= 1024:
+        return parts
+    return [parts[i : i + 1024] for i in range(0, len(parts), 1024)]
 
 
 def _decode_acl_chunks(raw: object) -> str | None:
     if raw is None or isinstance(raw, str):
         return raw
-    if isinstance(raw, list) and all(isinstance(part, str) for part in raw):
-        return "".join(raw)
+    if isinstance(raw, list):
+        if all(isinstance(part, str) for part in raw):
+            return "".join(raw)
+        if all(isinstance(sub, list) and all(isinstance(p, str) for p in sub) for sub in raw):
+            return "".join("".join(sub) for sub in raw)
     raise ValueError("invalid journal original_acl")
 
 

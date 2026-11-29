@@ -268,6 +268,12 @@ def execute_interrupted_rollback(
 
         if action in ("restore_bak", "hold_then_restore"):
             assert bak_path is not None
+            if action == "restore_bak" and entry.phase is FileJournalPhase.PLANNED:
+                mut_entries[idx] = with_journal_entry(
+                    entry, phase=FileJournalPhase.ORIGINAL_MOVED, backup_path=str(bak_path)
+                )
+                entry = mut_entries[idx]
+                journal = _save_rolling_back(proposals, journal, mut_entries, done_utc_fn())
             try:
                 publish_no_replace(os_, bak_path, tgt)
             except FileExistsError as err:
