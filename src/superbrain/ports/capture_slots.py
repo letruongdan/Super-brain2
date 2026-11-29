@@ -2,12 +2,25 @@
 
 from __future__ import annotations
 
+import re
+
 from superbrain.core.canonical import digest_bytes
 
-__all__ = ["fallback_gap_id"]
+__all__ = ["fallback_gap_id", "is_legacy_fallback_gap"]
 
 
 def fallback_gap_id(producer_stream: str, sequence: int) -> str:
     """Gap id derived from the slot, so every fallback for one slot names the same gap (hook/daemon contract)."""
     slot = (producer_stream + "\n" + str(sequence)).encode()
     return "gap-" + digest_bytes(slot)[7:39]
+
+
+# What binaries before the slot-derived id (up to 4e33772) commit for a hook fallback: ``f"gap-{new_id()}"`` (UUIDv7)
+# with the hook's own fallback reasons. Data in any other shape is a producer gap the upgrade rule must not touch.
+_LEGACY_FALLBACK_ID = re.compile(r"gap-[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+_LEGACY_FALLBACK_REASONS = frozenset({"hook_timeout", "outbox_full"})
+
+
+def is_legacy_fallback_gap(gap_id: str, reason: str) -> bool:
+    """True when a stored producer gap has the shape an earlier binary's hook fallback committed."""
+    return reason in _LEGACY_FALLBACK_REASONS and _LEGACY_FALLBACK_ID.fullmatch(gap_id) is not None

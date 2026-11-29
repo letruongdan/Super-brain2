@@ -22,7 +22,7 @@ from superbrain.ports.capture import (
     StagedCaptureEvent,
     require_capture_sequence,
 )
-from superbrain.ports.capture_slots import fallback_gap_id
+from superbrain.ports.capture_slots import fallback_gap_id, is_legacy_fallback_gap
 from superbrain.storage.errors import sqlite_error
 from superbrain.storage.kinds import RetentionClass
 from superbrain.storage.store import Store
@@ -114,16 +114,16 @@ def _query_existing_prod_gaps(
 def _gap_replay_is_dedup(
     stored: tuple[tuple[str, str, str], str, str], gap: ProducerCaptureGap, *, repo_id: str, checkout_id: str,
 ) -> bool:
-    """Same identity, or (owner-approved upgrade rule) a slot-derived fallback gap replayed onto a gap an earlier
-    binary committed with a random id at the same slot and scope: the hook cannot recover that id once the old frame
-    was ACKed and deleted, so the stored gap stays and the replay is a dedup. Anything else stays a conflict."""
+    """Same identity, or (owner-approved upgrade rule) a slot-derived fallback gap replayed onto the timeout gap an
+    earlier binary's hook committed (random UUIDv7 id, fallback reason) at the same slot and scope: the hook cannot
+    recover that id once the old frame was ACKed and deleted, so the stored gap stays and the replay is a dedup.
+    Anything else, including a producer's explicit gap with its own id, stays a conflict."""
     identity, stored_repo, stored_checkout = stored
     if identity == _gap_identity(gap):
         return True
-    slot_id = fallback_gap_id(gap.producer_stream, gap.sequence)
     return (
-        gap.gap_id == slot_id
-        and identity[0] != slot_id  # the stored gap is an earlier binary's random id, never one of ours
+        gap.gap_id == fallback_gap_id(gap.producer_stream, gap.sequence)
+        and is_legacy_fallback_gap(identity[0], identity[1])
         and (stored_repo, stored_checkout) == (repo_id, checkout_id)
     )
 
