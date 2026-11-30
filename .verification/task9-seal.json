@@ -126,7 +126,7 @@
     "tests/integration/test_doctor_fix.py": "sha256:0297d5a4d6200b3522ae551ec15e0bc1adbefbd3d91488cb3b6bfdf6b307822f",
     "tests/integration/test_doctor_jobs.py": "sha256:a2735cf265859556addbfcc51bf2acc9ef2f0ecd526a5a48b148314183d33557",
     "tests/integration/test_doctor_sp2_probes.py": "sha256:03b6452944e268e4bd97122385e998038a9d7f20770c035abc0bd0ce2908ba9c",
-    "tests/integration/test_handoff_lifecycle_and_takeover.py": "sha256:ac100d225e6505cc77a852801f1fbecefa2f923816d471988b806c63d5e7dfc7",
+    "tests/integration/test_handoff_lifecycle_and_takeover.py": "sha256:331f574065ab06ac1daa3d0f4ede823b4a34321ff634ba8bf1536de0cb30ba60",
     "tests/integration/test_hook_deadline_gap.py": "sha256:00437dc92e52da7297fd3709b71dee93446b34a150d95ce091b866a272693cf8",
     "tests/integration/test_i2_close_01_canonical_compat.py": "sha256:51a743ae072ef9984c4afa674d448df914a08aa0f3f69d33758fef67dab54c18",
     "tests/integration/test_i2_close_01_transport_stdio.py": "sha256:da623722a98a882c7f63339a733f546cda8cda7514213e373e3d898d85bd31e0",
