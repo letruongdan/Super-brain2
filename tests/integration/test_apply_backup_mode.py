@@ -8365,14 +8365,13 @@ def _wal_race_template() -> Iterator[dict[str, Any] | None]:
     if sys.platform != "win32":
         yield None
         return
-    from superbrain.adapters.os.permissions import WindowsPermissionGuard
 
+    clock = FakeClock(datetime(2026, 11, 29, 12, 0, tzinfo=UTC))
+    os_ = os_adapters(clock=clock)
     root_tmp = Path(os.environ["LOCALAPPDATA"]) / "superbrain-tests" / f"wal-tpl-{uuid.uuid4()}"
     root_tmp.mkdir(parents=True)
-    WindowsPermissionGuard().secure_directory(root_tmp)
+    os_.permissions.secure_directory(root_tmp)
     try:
-        clock = FakeClock(datetime(2026, 11, 29, 12, 0, tzinfo=UTC))
-        os_ = os_adapters(clock=clock)
         old_store_migs = KERNEL_STORE_MIGRATIONS[:8]
         old_policy_migs = KERNEL_POLICY_MIGRATIONS[:5]
         handlers, kinds = kernel_store_extensions()
