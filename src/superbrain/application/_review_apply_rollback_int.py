@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
+from superbrain.application._review_apply_acl import verified_bak_kept
+from superbrain.application._review_apply_exec_checks import reverify_interrupted_rb_after_mutation
 from superbrain.application._review_apply_ops import (
     file_digest,
     mark_recovery_required_state,
@@ -333,6 +335,24 @@ def execute_interrupted_rollback(
                 raise _conflict()
             if emit_crashpoints:
                 crashpoint("rollback.after_move_replacement")
+            try:
+                reverify_interrupted_rb_after_mutation(
+                    os_,
+                    entry,
+                    root=root,
+                    bak_path=bak_path if action == "hold_then_restore" else None,
+                    hold_path=holding,
+                    require_hold=True,
+                )
+            except BrainError:
+                kept = (
+                    verified_bak_kept(os_, phys, entry, chk_bak)
+                    if entry.original is FileOriginalState.PRESENT
+                    else None
+                )
+                mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=kept)
+                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
+                raise
 
         if action in ("restore_bak", "hold_then_restore"):
             assert bak_path is not None
@@ -342,11 +362,32 @@ def execute_interrupted_rollback(
                 )
                 entry = mut_entries[idx]
                 journal = _save_rolling_back(proposals, journal, mut_entries, done_utc_fn())
+                try:
+                    reverify_interrupted_rb_after_mutation(
+                        os_,
+                        entry,
+                        root=root,
+                        bak_path=bak_path,
+                        hold_path=None,
+                        require_hold=False,
+                    )
+                except BrainError:
+                    mut_entries[idx] = with_journal_entry(
+                        entry,
+                        phase=FileJournalPhase.CONFLICT,
+                        backup_path=verified_bak_kept(os_, phys, entry, bak_path),
+                    )
+                    mark_recovery_required_state(
+                        proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_
+                    )
+                    raise
             try:
                 publish_no_replace(os_, bak_path, tgt)
             except FileExistsError as err:
                 mut_entries[idx] = with_journal_entry(
-                    entry, phase=FileJournalPhase.CONFLICT, backup_path=str(bak_path)
+                    entry,
+                    phase=FileJournalPhase.CONFLICT,
+                    backup_path=verified_bak_kept(os_, phys, entry, bak_path),
                 )
                 mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
                 raise _conflict() from err

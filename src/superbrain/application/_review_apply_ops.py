@@ -503,7 +503,7 @@ def verified_move_to_backup(
     On mismatch, attempts ``publish_no_replace(bak, tgt)``; if target is occupied or revert fails, preserves
     ``bak`` when present and returns ``(False, str(bak))``.
     """
-    phys = require_physical_fs(os_)
+    _ = require_physical_fs(os_)
     os_.publisher.publish(tgt, bak)
     acl_ok = True
     if expected_acl is not None:
@@ -521,4 +521,19 @@ def verified_move_to_backup(
         publish_no_replace(os_, bak, tgt)
         return False, None
     except (FileExistsError, OSError, BrainError):
-        return False, str(bak) if phys.stat_physical_identity(bak) is not None else None
+        phys = require_physical_fs(os_)
+        try:
+            os_.paths.reject_links(bak)
+            bak_id = phys.stat_physical_identity(bak)
+            kept = (
+                str(bak)
+                if bak_id is not None
+                and not bak_id.is_link
+                and not bak_id.is_dir
+                and expected_physical_id is not None
+                and bak_id.token() == expected_physical_id
+                else None
+            )
+        except (BrainError, OSError):
+            kept = None
+        return False, kept

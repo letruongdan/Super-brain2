@@ -6,6 +6,11 @@ import os
 from collections.abc import Callable
 from pathlib import Path
 
+from superbrain.application._review_apply_acl import verified_bak_kept
+from superbrain.application._review_apply_exec_checks import (
+    reverify_after_harden_for_publish,
+    reverify_continue_published_after_harden,
+)
 from superbrain.application._review_apply_ops import (
     ensure_parent_dirs,
     file_digest,
@@ -249,6 +254,16 @@ def execute_apply_entries(
                         mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
                         raise _conflict()
                     os_.permissions.secure_file(bak)
+                    try:
+                        reverify_continue_published_after_harden(os_, entry, root=root, tgt=tgt, bak=bak)
+                    except BrainError:
+                        mut_entries[idx] = with_journal_entry(
+                            entry,
+                            phase=FileJournalPhase.CONFLICT,
+                            backup_path=verified_bak_kept(os_, phys, entry, bak),
+                        )
+                        mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
+                        raise
                     bak_str = str(bak)
                 mut_entries[idx] = with_journal_entry(
                     entry, phase=FileJournalPhase.REPLACEMENT_PUBLISHED, backup_path=bak_str
@@ -265,6 +280,23 @@ def execute_apply_entries(
                 )
             ):
                 os_.permissions.secure_file(bak)
+                try:
+                    reverify_after_harden_for_publish(
+                        os_,
+                        entry,
+                        root=root,
+                        bak=bak,
+                        require_bak=True,
+                        allow_missing_parent=True,
+                    )
+                except BrainError:
+                    mut_entries[idx] = with_journal_entry(
+                        entry,
+                        phase=FileJournalPhase.CONFLICT,
+                        backup_path=verified_bak_kept(os_, phys, entry, bak),
+                    )
+                    mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
+                    raise
                 mut_entries[idx] = with_journal_entry(
                     entry, phase=FileJournalPhase.ORIGINAL_MOVED, backup_path=str(bak)
                 )
@@ -325,6 +357,26 @@ def execute_apply_entries(
             if created_parent is not None:
                 entry = with_journal_entry(entry, parent_physical_id=created_parent.token())
                 mut_entries[idx] = entry
+        try:
+            reverify_after_harden_for_publish(
+                os_,
+                entry,
+                root=root,
+                bak=bak,
+                require_bak=(entry.original is FileOriginalState.PRESENT),
+            )
+        except BrainError:
+            mut_entries[idx] = with_journal_entry(
+                entry,
+                phase=FileJournalPhase.CONFLICT,
+                backup_path=(
+                    verified_bak_kept(os_, phys, entry, bak)
+                    if entry.original is FileOriginalState.PRESENT
+                    else None
+                ),
+            )
+            mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
+            raise
         if emit_crashpoints:
             crashpoint("apply.before_publish_replacement")
         try:
