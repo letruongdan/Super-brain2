@@ -18,7 +18,7 @@
     "scripts/rehearse_m1.py": "sha256:e6725d31144e8766b1e1ebeb32ad7347011bfc6d1e969b712594bf074d679eb2",
     "tests/__init__.py": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "tests/adapters/test_approval_verifiers.py": "sha256:d9b4052dbd9513dd9983cb83820b3e38ae209b16c3fdb815e22c86b626195571",
-    "tests/adapters/test_claude_and_codex_capture_adapters.py": "sha256:51f4e51e8051da8b3a2ea6e0256cdda947d6fbb7bbd8bc5c1c0e2df03f102eca",
+    "tests/adapters/test_claude_and_codex_capture_adapters.py": "sha256:b9573776e52d69dadad04129d3cb88341785b7509ce5d465ab6db55f901484e4",
     "tests/adapters/test_client_profile.py": "sha256:63d76c451439264c5742c50a0cc64f7a8c31b16a19abe679cce55170df63d24f",
     "tests/adapters/test_durable.py": "sha256:c3275c31d87b50a33d5827abb8bd1c85df5364eeef0ff912e2aa93eeb1dbcfd8",
     "tests/adapters/test_i3_2_hygiene_regressions.py": "sha256:e0efe1555ddb7d7c2d39dbbd5de0509c99a8283ca519bc17e57e4b3e47e75859",

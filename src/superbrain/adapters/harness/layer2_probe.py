@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from superbrain.adapters.harness._common import compute_checkout_config_digest
+from superbrain.adapters.harness._checkout_config import compute_checkout_config_digest
 from superbrain.adapters.harness_config.bootstrap_templates import AUTHORITY_ASK_COMMANDS
 from superbrain.core._kernel_approval import Layer2State
 from superbrain.core._kernel_base import OPAQUE_ID_RE, require_opaque_id, require_sha256_digest

@@ -5,13 +5,13 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from superbrain.adapters.harness._checkout_config import compute_checkout_config_digest
 from superbrain.adapters.harness._common import (
     AdaptedCaptureEvent,
     HarnessCaptureContext,
     HarnessConfigInspection,
     TranscriptReadResult,
     adapt_harness_event,
-    compute_checkout_config_digest,
     read_scoped_transcript_file,
 )
 from superbrain.ports.os import OsAdapters

@@ -151,7 +151,7 @@ def codex_layer2_rules_text() -> str:
     lines = ["# Managed by Super-brain. Use an approved bootstrap proposal to update."]
     for command in AUTHORITY_ASK_COMMANDS:
         pattern = json.dumps([["brain", "brain.exe"], *command.split()[1:]])
-        lines.append(f'prefix_rule(pattern={pattern}, decision="prompt")')
+        lines.append(f'prefix_rule(pattern = {pattern}, decision="prompt")')
     return "\n".join(lines) + "\n"
 
 

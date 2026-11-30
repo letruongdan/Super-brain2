@@ -38,7 +38,7 @@ def _apply_plan_targets(checkout: Path, targets: tuple[Any, ...]) -> None:
     for tgt in targets:
         dest = checkout / Path(*tgt.rel_path.split("/"))
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(tgt.preview_text, encoding="utf-8")
+        dest.write_bytes(tgt.preview_text.encode("utf-8"))
 
 
 def _make_checkouts(trusted_tmp: Path) -> tuple[Path, Path, Path]:
@@ -73,7 +73,7 @@ def test_claude_and_codex_adapters_extract_verified_events_enforce_checkout_scop
     assert insp.harness_id == harness_id
     assert insp.hooks_configured is True
     assert insp.config_digest is not None and insp.config_digest.startswith("sha256:")
-    assert insp.ask_commands_covered is (harness_id == "claude-code")
+    assert insp.ask_commands_covered is True
 
     sref = digest_bytes(b"hmac-session-sp25-adapter-1")
     stream = f"stream-{harness_id}-a"
@@ -261,6 +261,19 @@ def test_claude_and_codex_adapters_extract_verified_events_enforce_checkout_scop
     assert res_gap.status is AdapterCaptureStatus.OK
     assert isinstance(res_gap.record, ProducerCaptureGap)
     assert RecipientProfile("unknown", "unknown", "unknown", "unknown").is_complete is False
+
+    if harness_id == "codex":
+        rule_path = ".codex/rules/super-brain-layer2.rules"
+        assert rule_path in insp.present_files
+        rule = chk_a / rule_path
+        original = rule.read_bytes()
+        changed = original.replace(b'decision="prompt"', b'decision="forbidden"', 1)
+        assert changed != original
+        rule.write_bytes(changed)
+        drifted = adapter.inspect_checkout_config(chk_a)
+        assert drifted.hooks_configured is True
+        assert drifted.config_digest is not None and drifted.config_digest != insp.config_digest
+        assert drifted.ask_commands_covered is False
 
 
 @pytest.mark.parametrize("harness_id", ["claude-code", "codex"])
