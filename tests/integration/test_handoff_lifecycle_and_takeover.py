@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from superbrain.adapters.os import os_adapters
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import ErrorCode
@@ -40,7 +42,7 @@ def _dispatch_call(
     args: dict[str, JsonValue],
     *,
     cred: SeededCredential,
-    scope: Scope,
+    scope: Scope | None,
     now_ns: int = 10_000_000_000,
 ) -> dict[str, Any]:
     call = normalize_call(
@@ -83,7 +85,7 @@ def _call_err(
     args: dict[str, JsonValue],
     *,
     cred: SeededCredential,
-    scope: Scope,
+    scope: Scope | None,
 ) -> str:
     env = _dispatch_call(bridge, rt, tool, args, cred=cred, scope=scope)
     assert env.get("ok") is False, env
@@ -481,6 +483,105 @@ def test_takeover_fence_idempotency_not_holder_not_stored_policy_and_checkout_is
         assert blocked["handoff_status"] == "not_stored_policy"
         assert blocked["handoff_revision"] is None
         assert blocked["evidence_ids"] == []
+    finally:
+        rt.close()
+
+
+@pytest.mark.parametrize(
+    ("scope_kind", "include_workspace_id", "reuse_key"),
+    [
+        pytest.param("checkout", True, True, id="checkout-scope"),
+        pytest.param("repo", True, True, id="repo-scope"),
+        pytest.param("none", True, True, id="no-scope"),
+        pytest.param("none", False, True, id="checkout-only"),
+        pytest.param("none", False, False, id="checkout-only-fresh-key"),
+    ],
+)
+def test_submit_episode_replay_checks_task_checkout_before_digest_conflict(
+    trusted_tmp: Path, scope_kind: str, include_workspace_id: bool, reuse_key: bool
+) -> None:
+    """§7.4 requires not_found when a submit addresses a task outside the requested checkout."""
+    from superbrain.composition._daemon_session import build_default_handoff_domain
+    from superbrain.composition.kernel_bridge import KernelBridge
+
+    clock = FakeClock(dt.datetime(2026, 11, 26, 5, 30, tzinfo=dt.UTC))
+    root = trusted_tmp / "submit-replay-scope"
+    rt = open_kernel_job_runtime(root / "data", os_adapters(clock=clock), role="sp24-replay-scope")
+    try:
+        cred = seed_principal_and_credential(rt.policy, owner_id="dan", harness_id="codex", machine_id="m1")
+        remote = "https://github.example/dan/repo.git"
+        ws_a = register_workspace_direct(
+            rt, clock, cred.principal, alias="ws-a", checkout_dir=root / "chk-a", remote=remote
+        )
+        ws_b = register_workspace_direct(
+            rt, clock, cred.principal, alias="ws-b", checkout_dir=root / "chk-b", remote=remote
+        )
+        rt.store.reconcile_policy()
+
+        domain = build_default_handoff_domain(rt=rt, clock=clock, writer_epoch=rt.lease.epoch)
+        assert domain is not None
+        bridge = KernelBridge(store=rt.store, policy=rt.policy, clock=clock, writer_epoch=rt.lease.epoch, domain=domain)
+        assert ws_a.repo_id == ws_b.repo_id
+        assert ws_a.checkout_id != ws_b.checkout_id
+        scope_a = Scope(ws_a.repo_id, ws_a.checkout_id)
+        scope_b = Scope(ws_b.repo_id, ws_b.checkout_id)
+        repo_scope = Scope(ws_a.repo_id)
+        requested_scope_a = {"checkout": scope_a, "repo": repo_scope, "none": None}[scope_kind]
+        requested_scope_b = {"checkout": scope_b, "repo": repo_scope, "none": None}[scope_kind]
+
+        _call_ok(
+            bridge,
+            rt,
+            "prepare_task",
+            {"mode": "discover", "workspace_id": ws_b.repo_id, "checkout_id": ws_b.checkout_id},
+            cred=cred,
+            scope=scope_b,
+        )
+        work = _call_ok(
+            bridge,
+            rt,
+            "prepare_task",
+            {
+                "mode": "work",
+                "workspace_id": ws_a.repo_id,
+                "checkout_id": ws_a.checkout_id,
+                "description": "Verify the task checkout on episode replay",
+                "idempotency_key": "idem-replay-scope-work",
+            },
+            cred=cred,
+            scope=scope_a,
+        )
+        episode_args: dict[str, JsonValue] = {
+            "task_id": work["task_id"],
+            "session_id": "sess-replay-scope",
+            "workspace_id": ws_a.repo_id,
+            "checkout_id": ws_a.checkout_id,
+            "evidence": [],
+            "base_revision": 0,
+            "fence": work["handoff_live"]["fence"],
+            "handoff": {"working_goal": "Commit the handoff on checkout A"},
+            "idempotency_key": "idem-replay-scope-episode",
+        }
+        if not include_workspace_id:
+            del episode_args["workspace_id"]
+        committed = _dispatch_call(bridge, rt, "submit_episode", episode_args, cred=cred, scope=requested_scope_a)
+        assert committed["ok"] is True
+        assert committed["data"]["handoff_revision"] == 1
+        replay = _dispatch_call(bridge, rt, "submit_episode", episode_args, cred=cred, scope=requested_scope_a)
+        assert replay["ok"] is True
+        assert replay["data"]["episode_id"] == committed["data"]["episode_id"]
+
+        changed_args: dict[str, JsonValue] = {**episode_args, "handoff": {"working_goal": "Change the handoff content"}}
+        same_scope_error = _call_err(bridge, rt, "submit_episode", changed_args, cred=cred, scope=requested_scope_a)
+        assert same_scope_error == ErrorCode.IDEMPOTENCY_CONFLICT.value
+
+        cross_checkout_args = {**episode_args, "checkout_id": ws_b.checkout_id}
+        if not reuse_key:
+            cross_checkout_args["idempotency_key"] = "idem-replay-scope-fresh-episode"
+        cross_checkout_error = _call_err(
+            bridge, rt, "submit_episode", cross_checkout_args, cred=cred, scope=requested_scope_b
+        )
+        assert cross_checkout_error == ErrorCode.NOT_FOUND.value
     finally:
         rt.close()
 

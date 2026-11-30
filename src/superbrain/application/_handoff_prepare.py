@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from datetime import datetime
 
 from superbrain.application import handoff_service as _m
-from superbrain.application.dispatch import PreparedEffect
+from superbrain.application.dispatch import PreparedEffect, submit_episode_scope
 from superbrain.application.lineage import admit_source_snapshot, resolve_binding
 from superbrain.application.privacy import filter_policy_for
 from superbrain.application.send_attempts import extract_projected_read_acks, record_projected_read_acks
@@ -38,23 +38,10 @@ def _prepare_submit_episode(
     if not isinstance(raw_session_id, str) or not raw_session_id:
         raise BrainError(ErrorCode.INVALID_INPUT, "session_id required")
 
-    ws_id = args.get("workspace_id")
-    chk_id = args.get("checkout_id")
-    scope_hint: Scope | None
-    if isinstance(ws_id, str):
-        sel_chk = (
-            str(chk_id)
-            if isinstance(chk_id, str)
-            else (call.selected_scope.checkout_id if call.selected_scope is not None else None)
-        )
-        scope_hint = Scope(ws_id, sel_chk)
-    else:
-        scope_hint = call.selected_scope
-
     hdr = self._handoffs.read_task_header_scoped(
         task_id,
         owner_id=ctx.principal.owner_id,
-        selected_scope=scope_hint,
+        selected_scope=submit_episode_scope(call, self._policy.snapshot),
     )
     scope = Scope(hdr.repo_id, hdr.checkout_id)
     if not self._policy.allows(ctx.principal, scope, action="submit_episode"):

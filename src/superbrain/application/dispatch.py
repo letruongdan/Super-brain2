@@ -47,6 +47,22 @@ from superbrain.ports.kernel import (
 
 _PLACEHOLDER_RECEIPT_ID = "00000000-0000-7000-8000-000000000000"
 
+def submit_episode_scope(call: Call, snapshot: Callable[[], AuthSnapshot]) -> Scope | None:
+    """Resolve the episode selector consistently for fresh requests and replays."""
+    repo_id = call.arguments.get("workspace_id")
+    checkout_id = call.arguments.get("checkout_id")
+    if isinstance(repo_id, str):
+        if not isinstance(checkout_id, str):
+            checkout_id = call.selected_scope.checkout_id if call.selected_scope is not None else None
+        return Scope(repo_id, checkout_id)
+    if isinstance(checkout_id, str):
+        checkout = snapshot().checkouts.get(checkout_id)
+        if checkout is None:
+            raise BrainError(ErrorCode.NOT_FOUND, "not found")
+        return Scope(checkout.repo_id, checkout_id)
+    return call.selected_scope
+
+
 _STORED_KIND_ACTIONS: dict[str, str] = {
     "delivery_result": "prepare_task",
     "artifact_result": "get_artifact",
@@ -295,7 +311,13 @@ class KernelDispatcher:
                 raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "deadline exceeded")
 
     def _verify_retained_row(
-        self, row: IdempotencyRow, call: Call, *, now: datetime, canonical_payload: bytes | None = None
+        self,
+        row: IdempotencyRow,
+        call: Call,
+        principal: Principal,
+        *,
+        now: datetime,
+        canonical_payload: bytes | None = None,
     ) -> bool:
         """Validate ``row.request_digest_key_id`` (even when expired); return True iff ``row`` is live and matches."""
         stored_key = self._policy.request_digest_key_by_id(row.request_digest_key_id)
@@ -311,6 +333,13 @@ class KernelDispatcher:
                 principal_id=row.principal_id,
                 resolve_send_attempt=resolver,
             ):
+                # Keep inaccessible episodes indistinguishable from missing ones (§7.4).
+                if row.refs and row.refs[0].kind == "episode_result":
+                    self.render_current(
+                        StoredResult(result_id=row.result_id, assignment_id=row.assignment_id, refs=row.refs),
+                        principal,
+                        selected_scope=submit_episode_scope(call, self._current_snapshot),
+                    )
                 raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "idempotency conflict")
             return True
         return False
@@ -368,14 +397,18 @@ class KernelDispatcher:
             now=now,
         )
         if existing is not None and self._verify_retained_row(
-            existing, call, now=now, canonical_payload=ctx.canonical_payload
+            existing, call, live_principal, now=now, canonical_payload=ctx.canonical_payload
         ):
             replay_result = StoredResult(
                 result_id=existing.result_id,
                 assignment_id=existing.assignment_id,
                 refs=existing.refs,
             )
-            rendered_replay = self._render_dict(replay_result, live_principal, selected_scope=call.selected_scope)
+            scope = (
+                submit_episode_scope(call, self._current_snapshot)
+                if call.tool == "submit_episode" else call.selected_scope
+            )
+            rendered_replay = self._render_dict(replay_result, live_principal, selected_scope=scope)
             self._gate_enter_commit(ctx, reservation)
             self._idempotency.record_replay(row=existing, now=now)
             return self._attach_pending_send_attempt(
@@ -404,7 +437,7 @@ class KernelDispatcher:
             active_key_id=active_key_id,
             request_digest=request_digest,
             now=commit_now,
-            verify_raced_row=lambda r: self._check_raced_row(r, call, now=commit_now),
+            verify_raced_row=lambda r: self._verify_retained_row(r, call, live_principal, now=commit_now),
             apply=prepared.apply,
         )
         if not was_raced_replay:
@@ -429,10 +462,6 @@ class KernelDispatcher:
             selected_scope=call.selected_scope,
             reservation=reservation,
         )
-
-    def _check_raced_row(self, row: IdempotencyRow, call: Call, *, now: datetime) -> bool:
-        return self._verify_retained_row(row, call, now=now)
-
 
 def verify_effective_mcp_auth(
     *,
