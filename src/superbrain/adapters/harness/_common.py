@@ -28,6 +28,7 @@ from superbrain.ports.os import OsAdapters
 _REPARSE_POINT = 0x400
 _MAX_TEXT_FILE_BYTES = 1_048_576
 _MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024
+_MAX_RULE_DIRECTORY_ENTRIES = 256
 
 
 class AdapterCaptureStatus(StrEnum):
@@ -260,6 +261,42 @@ def strip_forbidden_client_keys(value: object) -> JsonValue:
     raise BrainError(ErrorCode.INVALID_INPUT, "unsupported JSON payload type")
 
 
+def _codex_rule_file_digests(directory: Path, os_: OsAdapters) -> dict[str, str] | None:
+    """Fingerprint the whole eligible project rules set or fail closed on an incomplete read."""
+    if _has_unsafe_segment(directory):
+        return None
+    try:
+        before = directory.lstat()
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        return None
+    if not stat.S_ISDIR(before.st_mode):
+        return None
+
+    entries: dict[str, str] = {}
+    bytes_left = _MAX_TEXT_FILE_BYTES
+    try:
+        with os.scandir(directory) as scan:
+            for index, entry in enumerate(scan):
+                if index >= _MAX_RULE_DIRECTORY_ENTRIES:
+                    return None
+                if Path(entry.name).suffix != ".rules":
+                    continue
+                text = read_safe_text_file(directory / entry.name, os_, max_bytes=bytes_left)
+                if text is None:
+                    return None
+                payload = text.encode("utf-8")
+                bytes_left -= len(payload)
+                entries[entry.name] = digest_bytes(payload)
+        after = directory.lstat()
+    except OSError:
+        return None
+    if not os.path.samestat(before, after) or before.st_mtime_ns != after.st_mtime_ns:
+        return None
+    return entries
+
+
 def compute_checkout_config_digest(
     *,
     harness_id: str,
@@ -267,7 +304,11 @@ def compute_checkout_config_digest(
     os_: OsAdapters,
 ) -> tuple[str | None, tuple[str, ...], bool, bool]:
     """Read harness checkout files safely and return ``(digest, files, hooks_ok, ask_covered)``."""
-    from superbrain.adapters.harness_config.bootstrap_templates import AUTHORITY_ASK_COMMANDS
+    from superbrain.adapters.harness_config.bootstrap_templates import (
+        AUTHORITY_ASK_COMMANDS,
+        CODEX_LAYER2_RULES_FILENAME,
+        codex_layer2_rules_text,
+    )
 
     present: list[str] = []
     if harness_id == "claude-code":
@@ -298,8 +339,11 @@ def compute_checkout_config_digest(
         return cfg_dig, tuple(present), hooks_ok, ask_covered
 
     if harness_id == "codex":
-        hooks_text = read_safe_text_file(checkout_root / ".codex" / "hooks.json", os_)
-        toml_text = read_safe_text_file(checkout_root / ".codex" / "config.toml", os_)
+        config_dir = checkout_root / ".codex"
+        hooks_path = config_dir / "hooks.json"
+        toml_path = config_dir / "config.toml"
+        hooks_text = read_safe_text_file(hooks_path, os_)
+        toml_text = read_safe_text_file(toml_path, os_)
         if read_safe_text_file(checkout_root / "AGENTS.md", os_) is not None:
             present.append("AGENTS.md")
         if toml_text is not None:
@@ -308,9 +352,22 @@ def compute_checkout_config_digest(
             present.append(".codex/hooks.json")
         if hooks_text is None and toml_text is None:
             return None, tuple(present), False, False
+        for config_path, config_text in ((hooks_path, hooks_text), (toml_path, toml_text)):
+            if config_text is None:
+                try:
+                    config_path.lstat()
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    pass
+                return None, tuple(present), False, False
+        rules = _codex_rule_file_digests(config_dir / "rules", os_)
+        if rules is None:
+            return None, tuple(present), False, False
+        present.extend(f".codex/rules/{name}" for name in sorted(rules))
         hooks_obj: JsonValue | None = None
         hooks_ok = False
-        ask_covered = False
+        ask_covered = rules.get(CODEX_LAYER2_RULES_FILENAME) == digest_bytes(codex_layer2_rules_text().encode("utf-8"))
         if hooks_text is not None:
             try:
                 parsed_hooks = json_loads_mapping(hooks_text)
@@ -319,7 +376,7 @@ def compute_checkout_config_digest(
             hooks_obj = parsed_hooks
             h_sec = parsed_hooks.get("hooks")
             hooks_ok = isinstance(h_sec, Mapping) and bool(h_sec)
-        payload_obj: dict[str, JsonValue] = {}
+        payload_obj: dict[str, JsonValue] = {"rules": dict(rules)}
         if hooks_obj is not None:
             payload_obj["hooks"] = hooks_obj
         if toml_text is not None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shlex
 import stat
@@ -13,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from superbrain.core._kernel_approval import RiskResource
+from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.proposals import ManagedFormat
@@ -23,11 +25,13 @@ __all__ = [
     "AdapterBootstrapPlanner",
     "BootstrapPlan",
     "BootstrapTargetPlan",
+    "CODEX_LAYER2_RULES_FILENAME",
     "HANDOFF_RULE_TEXT",
     "HANDOFF_UPDATE_MOMENTS",
     "HandoffTakeoverEditDecision",
     "LAYER1_RULE_TEXT",
     "build_capture_hook_command",
+    "codex_layer2_rules_text",
     "evaluate_takeover_edit_gate",
     "plan_claude_bootstrap",
     "plan_codex_bootstrap",
@@ -137,6 +141,19 @@ AUTHORITY_ASK_COMMANDS: tuple[str, ...] = (
     "brain restore",
     "brain workspace link",
 )
+
+CODEX_LAYER2_RULES_FILENAME = "super-brain-layer2.rules"
+_CODEX_LAYER2_SLICE_ID = "super-brain-layer2"
+
+
+def codex_layer2_rules_text() -> str:
+    """Render checkout-local authority prompts for both CLI command spellings."""
+    lines = ["# Managed by Super-brain. Use an approved bootstrap proposal to update."]
+    for command in AUTHORITY_ASK_COMMANDS:
+        pattern = json.dumps([["brain", "brain.exe"], *command.split()[1:]])
+        lines.append(f'prefix_rule(pattern={pattern}, decision="prompt")')
+    return "\n".join(lines) + "\n"
+
 
 _HIGH_RISK_RESOURCES: tuple[RiskResource, ...] = (
     RiskResource("c2", executable=True, command_reference=True),
@@ -395,7 +412,7 @@ def plan_codex_bootstrap(
     profile_path: Path,
     expected_slice_digests: Mapping[tuple[str, str], str] | None = None,
 ) -> BootstrapPlan:
-    """Build checkout-scoped D3 bootstrap plan for Codex (`AGENTS.md`, `.codex/config.toml`, `.codex/hooks.json`)."""
+    """Build checkout-scoped Codex guidance, MCP, hooks, and authority prompt rules."""
     from superbrain.adapters.harness_config.json_hook_groups import HOOK_GROUPS_SLICE, merge_json_slices
     from superbrain.adapters.harness_config.markdown_blocks import merge_markdown_block
     from superbrain.adapters.harness_config.toml_tables import merge_toml_table
@@ -425,6 +442,14 @@ def plan_codex_bootstrap(
                                                           checkout_root=checkout_root))],
         expected_slice_digest=hooks_expected,
     )
+    rules_parts = (".codex", "rules", CODEX_LAYER2_RULES_FILENAME)
+    rules_path = "/".join(rules_parts)
+    current_rules = _read_existing(checkout_root, *rules_parts)
+    current_rules_digest = digest_bytes(current_rules.encode("utf-8")) if current_rules is not None else None
+    if current_rules_digest != _expected_digest(expected_slice_digests, rules_path, _CODEX_LAYER2_SLICE_ID):
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "unmanaged or modified Codex authority rules")
+    rules_text = codex_layer2_rules_text()
+
     return BootstrapPlan(
         harness_id="codex",
         checkout_root=checkout_root,
@@ -451,6 +476,13 @@ def plan_codex_bootstrap(
                 slice_id=HOOK_GROUPS_SLICE,
                 slice_digest=hooks_merge.slice_digest,
                 preview_text=hooks_merge.updated_text,
+            ),
+            BootstrapTargetPlan(
+                rel_path=rules_path,
+                managed_format=ManagedFormat.RAW,
+                slice_id=_CODEX_LAYER2_SLICE_ID,
+                slice_digest=digest_bytes(rules_text.encode("utf-8")),
+                preview_text=rules_text,
             ),
         ),
     )

@@ -348,7 +348,14 @@ def test_bootstrap_service_and_cli_create_high_risk_proposal_without_writing_che
             assert prop.status is ProposalStatus.PENDING
             assert prop.risk_level is RiskLevel.HIGH
             assert prop.kind == "bootstrap"
-            assert len(prop.targets) == 3
+            if harness == "codex":
+                assert {t.rel_path for t in prop.targets} == {
+                    "AGENTS.md", ".codex/config.toml", ".codex/hooks.json", ".codex/rules/super-brain-layer2.rules",
+                }
+            else:
+                assert {t.rel_path for t in prop.targets} == {
+                    ".mcp.json", "CLAUDE.md", ".claude/settings.local.json",
+                }
             rendered = "\n".join(
                 store_adapter.read_payload_bytes(str(t.replacement_digest)).decode("utf-8")
                 for t in prop.targets

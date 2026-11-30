@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -54,6 +54,7 @@ from superbrain.core.proposals import (
     ProposalStatus,
     ProposalTarget,
 )
+from superbrain.ports.bootstrap import BootstrapPlanSpec
 from superbrain.ports.os import OsAdapters
 from superbrain.storage.proposals import PolicyApplyAuthority, StoreProposalAdapter
 from tests.support import rereview_1d666f5 as rr
@@ -318,6 +319,7 @@ def test_f2_handoff_rule_and_sp2_takeover_edit_gate_oracle(trusted_tmp: Path) ->
         _, _, _, p_b = ctx.setup("codex", co_b, "ws-f2-b", "b")
         ctx.apply(ctx.propose("claude-code", co_a, p_a).proposal_id)
         ctx.apply(ctx.propose("codex", co_b, p_b).proposal_id)
+        assert (co_b / ".codex" / "rules" / "super-brain-layer2.rules").is_file()
 
     for md_path in (co_a / "CLAUDE.md", co_b / "AGENTS.md"):
         txt = md_path.read_text(encoding="utf-8")
@@ -386,17 +388,64 @@ def _hook_strings(hooks: dict[str, Any]) -> list[str]:
                            if isinstance(x, str))
     return out
 
+@pytest.mark.parametrize("managed_base", (False, True), ids=("late-create", "late-edit"))
+def test_codex_bootstrap_rejects_rules_ownership_change_between_plan_and_proposal(
+    trusted_tmp: Path, managed_base: bool,
+) -> None:
+    """§11.2-11.3: a proposal may not adopt a different base than the planner inspected."""
+    checkout = trusted_tmp / "checkout"
+    rules = checkout / ".codex" / "rules" / "super-brain-layer2.rules"
+    user_edit = b'# User-owned change\nprefix_rule(pattern=["echo"], decision="forbidden")\n'
+    with _open_ctx(trusted_tmp / "runtime", "rules-cas") as ctx:
+        ctx.mk(checkout)
+        _, _, _, profile = ctx.setup("codex", checkout, "ws-rules-cas", "x")
+        if managed_base:
+            ctx.apply(ctx.propose("codex", checkout, profile).proposal_id)
+            assert rules.is_file()
+        else:
+            assert not rules.exists()
+
+        class PlannerWithOwnerEdit(AdapterBootstrapPlanner):
+            def plan_bootstrap(
+                self,
+                *,
+                harness_id: str,
+                checkout_root: Path,
+                profile_path: Path,
+                expected_slice_digests: Mapping[tuple[str, str], str] | None = None,
+            ) -> BootstrapPlanSpec:
+                plan = super().plan_bootstrap(
+                    harness_id=harness_id,
+                    checkout_root=checkout_root,
+                    profile_path=profile_path,
+                    expected_slice_digests=expected_slice_digests,
+                )
+                assert any(target.rel_path == rules.relative_to(checkout).as_posix() for target in plan.targets)
+                rules.parent.mkdir(parents=True, exist_ok=True)
+                rules.write_bytes(user_edit)
+                return plan
+
+        ctx.planner = PlannerWithOwnerEdit()
+        with pytest.raises(BrainError) as exc:
+            ctx.propose("codex", checkout, profile)
+        assert exc.value.code is ErrorCode.REVISION_CONFLICT
+        assert rules.read_bytes() == user_edit
+
+
 def test_f4_manifest_driven_rebootstrap_preserves_u1_and_blocks_in_slice_tamper(trusted_tmp: Path) -> None:
     """F4: manifest-driven re-bootstrap updates across MD/JSON/TOML preserving U1, & blocks in-slice tamper."""
     with _open_ctx(trusted_tmp / "f4", "f4") as ctx:
         co_c, co_x = trusted_tmp / "co-c", trusted_tmp / "co-x"
-        ctx.mk(co_c, co_x, co_x / ".codex", co_c / ".claude")
+        ctx.mk(co_c, co_x, co_x / ".codex", co_x / ".codex" / "rules", co_c / ".claude")
         (co_c / "CLAUDE.md").write_text("# Claude Base\n", encoding="utf-8")
         (co_c / ".mcp.json").write_text('{"mcpServers": {"user-keep": {"command": "echo"}}}\n', encoding="utf-8")
         (co_c / ".claude" / "settings.local.json").write_text('{"theme": "dark"}\n', encoding="utf-8")
         (co_x / "AGENTS.md").write_text("# Codex Base\n", encoding="utf-8")
         (co_x / ".codex" / "config.toml").write_text("# Top user comment\n[profiles.dev]\nkeep = true\n", "utf-8")
         (co_x / ".codex" / "hooks.json").write_text('{"userTop": 1}\n', encoding="utf-8")
+        operator_rules = co_x / ".codex" / "rules" / "operator.rules"
+        operator_text = 'prefix_rule(pattern=["echo"], decision="forbidden")\n'
+        operator_rules.write_text(operator_text, encoding="utf-8")
 
         cli_p = seed_principal_and_credential(ctx.rt.policy, owner_id=OWNER, harness_id="cli", machine_id=MACHINE)
         _, ws_c, c_cred, c_prof1 = ctx.setup("claude-code", co_c, "ws-f4-c", "c1")
@@ -415,7 +464,10 @@ def test_f4_manifest_driven_rebootstrap_preserves_u1_and_blocks_in_slice_tamper(
         assert {(t.rel_path, t.slice_id) for t in p1_x.targets} == {
             ("AGENTS.md", "super-brain-layer1"), (".codex/config.toml", "mcp_servers.super-brain"),
             (".codex/hooks.json", "hooks#super-brain"),
+            (".codex/rules/super-brain-layer2.rules", "super-brain-layer2"),
         }
+        rules_target = next(t for t in p1_x.targets if t.slice_id == "super-brain-layer2")
+        assert rules_target.managed_format is ManagedFormat.RAW
 
         ctx.apply(ctx.propose("claude-code", co_c, c_prof1).proposal_id)
         ctx.apply(_prop_id(op.handle(
@@ -473,6 +525,8 @@ def test_f4_manifest_driven_rebootstrap_preserves_u1_and_blocks_in_slice_tamper(
         assert xhook2["userTop"] == 1
         assert [g for g in xhook2["hooks"]["PostToolUse"] if not is_managed_group(g)] == [{"type": "codex-post"}]
         assert any(str(x_prof2) in s for s in _hook_strings(xhook2["hooks"]))
+        assert operator_rules.read_text("utf-8") == operator_text
+        assert (co_x / rules_target.rel_path).read_text("utf-8") == rules_target.preview_text
 
         def _mut_json(key1: str, key2: str, val: Any) -> Callable[[str], str]:
             def _fn(txt: str) -> str:
@@ -512,6 +566,7 @@ def test_f4_manifest_driven_rebootstrap_preserves_u1_and_blocks_in_slice_tamper(
             (co_x / "AGENTS.md", lambda t: t.replace("Session Handoff Protocol", "Tampered Agents Handoff")),
             (co_x / ".codex" / "config.toml", lambda t: t.replace(x_prof2.name, x_prof1.name)),
             (co_x / ".codex" / "hooks.json", lambda t: t.replace('"timeout": 10', '"timeout": 99', 1)),
+            (co_x / rules_target.rel_path, lambda t: t + "\n# user change to the managed file\n"),
         ):
             _check_tamper(
                 path, mut_fn, co_x,

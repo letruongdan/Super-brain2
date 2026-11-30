@@ -8,6 +8,7 @@ Requirement sources:
 
 from __future__ import annotations
 
+import ast
 import base64
 import datetime as dt
 import json
@@ -155,6 +156,138 @@ def _low_risk_terminal_approval(rt: Any, store_id: str, clock: Clock, subj: str)
         expires_at=issued.expires_at,
     )
     rt.policy.consume_approval(msg, signer_id=None, channel=ApprovalChannel.TERMINAL)
+
+
+def test_codex_bootstrap_proposes_checkout_scoped_authority_prompt_rules(trusted_tmp: Path) -> None:
+    """§11.3 and capture matrix §3.1 require independently enumerated native ask prefixes."""
+    checkout = trusted_tmp / "checkout"
+    rule_dir = checkout / ".codex" / "rules"
+    rule_dir.mkdir(parents=True)
+    user_rules = rule_dir / "operator.rules"
+    original = 'prefix_rule(pattern=["echo"], decision="forbidden")\n'
+    user_rules.write_text(original, encoding="utf-8")
+    plan = plan_codex_bootstrap(checkout_root=checkout, profile_path=trusted_tmp / "profile.json")
+    rules = [
+        target
+        for target in plan.targets
+        if Path(target.rel_path).parent.parts == (".codex", "rules")
+        and Path(target.rel_path).suffix == ".rules"
+    ]
+    assert rules, "Codex bootstrap must propose a native checkout-local .rules target"
+    assert all(Path(target.rel_path).name != user_rules.name for target in rules)
+    assert user_rules.read_text(encoding="utf-8") == original
+
+    expected = {
+        ("brain", "init"),
+        ("brain", "review", "approve"),
+        ("brain", "review", "reject"),
+        ("brain", "apply"),
+        ("brain", "rollback"),
+        ("brain", "lesson", "confirm"),
+        ("brain", "signer"),
+        ("brain", "policy"),
+        ("brain", "credential"),
+        ("brain", "restore"),
+        ("brain", "workspace", "link"),
+    }
+    covered: set[tuple[str, ...]] = set()
+    for target in rules:
+        for statement in ast.parse(target.preview_text).body:
+            assert isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call)
+            call = statement.value
+            assert isinstance(call.func, ast.Name) and call.func.id == "prefix_rule"
+            fields = {kw.arg: kw.value for kw in call.keywords}
+            assert ast.literal_eval(fields["decision"]) == "prompt"
+            pattern = ast.literal_eval(fields["pattern"])
+            for prefix in expected:
+                if len(pattern) == len(prefix) and all(
+                    token in part if isinstance(part, list) else token == part
+                    for token, part in zip(prefix, pattern, strict=True)
+                ):
+                    covered.add(prefix)
+    assert covered == expected
+
+
+def test_codex_bootstrap_refuses_unmanaged_reserved_rules_file(trusted_tmp: Path) -> None:
+    checkout = trusted_tmp / "checkout"
+    managed = checkout / ".codex" / "rules" / "super-brain-layer2.rules"
+    managed.parent.mkdir(parents=True)
+    original = 'prefix_rule(pattern=["echo"], decision="forbidden")\n'
+    managed.write_text(original, encoding="utf-8")
+
+    with pytest.raises(BrainError) as exc:
+        plan_codex_bootstrap(checkout_root=checkout, profile_path=trusted_tmp / "profile.json")
+    assert exc.value.code is ErrorCode.REVISION_CONFLICT
+    assert managed.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize("change", ("add", "edit", "rename", "remove", "unsafe_entry"))
+def test_codex_rule_drift_invalidates_policy_and_readonly_doctor(trusted_tmp: Path, change: str) -> None:
+    """A modeled receipt drives real policy and doctor; no host observation is asserted."""
+    host_version = "0.172.0"
+    clock = FakeClock(dt.datetime(2026, 11, 26, 17, 0, tzinfo=dt.UTC))
+    os_ = os_adapters(clock=clock)
+    checkout = trusted_tmp / "checkout"
+    checkout.mkdir()
+    os_.permissions.secure_directory(checkout)
+    _write_plan(
+        checkout,
+        plan_codex_bootstrap(checkout_root=checkout, profile_path=trusted_tmp / "profile.json").targets,
+    )
+    rules = checkout / ".codex" / "rules"
+    rules.mkdir(exist_ok=True)
+    os_.permissions.secure_directory(rules)
+    authority_override = rules / "operator.rules"
+    original = 'prefix_rule(pattern=["echo", "safe-probe"], decision="forbidden")\n'
+    authority_override.write_text(original, encoding="utf-8")
+    os_.permissions.secure_file(authority_override)
+    before = compute_harness_config_digest("codex", checkout, os_)
+    assert before is not None
+
+    data_root = trusted_tmp / "data"
+    rt = open_kernel_job_runtime(data_root, os_, role="sp25-codex-rules")
+    try:
+        credential = seed_principal_and_credential(
+            rt.policy, owner_id="dan", harness_id="codex", machine_id="m-sp25"
+        )
+        register_workspace_direct(rt, clock, credential.principal, alias="ws-sp25", checkout_dir=checkout)
+        receipt = _build_receipt(harness_id="codex", host_version=host_version, config_digest=before)
+        assert reconcile_harness_layer2_in_policy(
+            rt.policy, harness_id="codex", checkout_root=checkout,
+            observed_host_version=host_version, os_=os_, receipt=receipt,
+        ) == (Layer2State.VERIFIED, "verified")
+        assert rt.policy.terminal_channel_eligible(machine_id="m-sp25")
+
+        (rules / "operator-notes.md").write_text("Codex does not load this file.\n", encoding="utf-8")
+        assert compute_harness_config_digest("codex", checkout, os_) == before
+        if change == "add":
+            added = rules / "additional.rules"
+            added.write_text(original, encoding="utf-8")
+            os_.permissions.secure_file(added)
+        elif change == "edit":
+            authority_override.write_text(original.replace("safe-probe", "other-safe-probe"), encoding="utf-8")
+        elif change == "rename":
+            authority_override.rename(rules / "renamed.rules")
+        elif change == "remove":
+            authority_override.unlink()
+        else:
+            authority_override.unlink()
+            authority_override.mkdir()
+
+        doc = run_sp2_doctor_probes(
+            data_root, outbox_dir=trusted_tmp / "outbox", checkout_root=checkout,
+            observed_host_versions={"codex": host_version}, os_=os_, now=clock.now(),
+        )
+        codex = next(item for item in doc.layer2_harnesses if item.harness_id == "codex")
+        assert codex.effective_state is Layer2State.UNKNOWN, f"Codex rules {change} left stale verification"
+        assert not doc.terminal_channel_eligible_effective
+        assert reconcile_harness_layer2_in_policy(
+            rt.policy, harness_id="codex", checkout_root=checkout,
+            observed_host_version=host_version, os_=os_,
+        )[0] is Layer2State.UNKNOWN
+        assert not rt.policy.terminal_channel_eligible(machine_id="m-sp25")
+    finally:
+        rt.close()
 
 
 def test_native_host_receipt_verification_and_invalidation_on_host_version_and_config_digest_change(

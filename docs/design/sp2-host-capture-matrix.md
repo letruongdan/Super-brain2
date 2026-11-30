@@ -92,6 +92,10 @@ Theo đặc tả §11.3 (mục "2. Quyền harness") và chi tiết hóa trong [
 *(Ghi chú đồng bộ I3: đặc tả §11.3 nêu 9 lệnh bắt đầu từ `brain review approve/reject` tới `brain workspace link`; Plan I3 tách `approve` / `reject` và bổ sung `brain init*`, gom thành 11 mẫu lệnh `ask` cụ thể ở bảng trên — adapter SP2-5 phải kiểm đủ cả 11 mẫu lệnh này.)*
 
 ### 3.2 Neo `NativeHostReceipt` & Quy tắc vô hiệu hóa kép
+
+Bootstrap Codex đưa `.codex/rules/super-brain-layer2.rules` vào cùng proposal rủi ro cao với cấu hình MCP và hook. Proposal dành riêng file này cho 11 quy tắc `prompt`. Các file rule khác do người dùng quản lý. Khi lập proposal mới, file dành riêng phải vắng hoặc còn đúng digest của bản đã apply.
+
+Digest cấu hình checkout của Codex bao gồm tên và SHA-256 nội dung của mọi file có đuôi `.rules` trong `.codex/rules/`, cùng cấu hình MCP và hook. Tập file được kiểm tối đa 256 entry và tổng nội dung rule tối đa 1 MiB. Khi không đọc đủ cấu hình, kết quả xác minh là `unknown`. Biên nhận native vẫn cần xác định project trust, profile, các lớp cấu hình quyền có hiệu lực, chế độ phê duyệt và hành vi hỏi rồi chặn quan sát được trên host thật.
 - Trạng thái lớp 2 trong `policy.db` (`harness_layer2_state`) khóa chính xác theo bộ ba:
   **`(harness_id, host_version, config_digest)`**.
 - **Hai tác động bắt buộc khi thiếu hoặc lệch bất kỳ phần nào của `(harness_id, host_version, config_digest)`:**

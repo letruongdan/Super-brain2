@@ -255,7 +255,9 @@ def test_bootstrap_templates_follow_d3_checkout_scoping_and_10_authority_groups(
 
     codex_plan = plan_codex_bootstrap(checkout_root=checkout_a, profile_path=profile_a)
     codex_rels = {t.rel_path for t in codex_plan.targets}
-    assert codex_rels == {"AGENTS.md", ".codex/config.toml", ".codex/hooks.json"}
+    assert codex_rels == {
+        "AGENTS.md", ".codex/config.toml", ".codex/hooks.json", ".codex/rules/super-brain-layer2.rules",
+    }
     assert classify_proposal_risk(codex_plan.resources, client_hint="low") is RiskLevel.HIGH
     codex_rendered = "\n".join(t.preview_text for t in codex_plan.targets)
     assert str(profile_a) in codex_rendered
