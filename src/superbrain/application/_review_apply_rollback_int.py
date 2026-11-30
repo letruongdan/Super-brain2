@@ -6,7 +6,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 from superbrain.application._review_apply_acl import verified_bak_kept
-from superbrain.application._review_apply_exec_checks import reverify_interrupted_rb_after_mutation
+from superbrain.application._review_apply_exec_checks import (
+    reverify_interrupted_rb_after_mutation,
+    reverify_interrupted_rb_replacement_before_hold,
+)
 from superbrain.application._review_apply_ops import (
     file_digest,
     mark_recovery_required_state,
@@ -321,6 +324,22 @@ def execute_interrupted_rollback(
             raise
 
         if action in ("hold_then_restore", "hold_only"):
+            if entry.phase is not FileJournalPhase.REPLACEMENT_PUBLISHED:
+                mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.REPLACEMENT_PUBLISHED)
+                entry = mut_entries[idx]
+                journal = _save_rolling_back(proposals, journal, mut_entries, done_utc_fn())
+                try:
+                    reverify_interrupted_rb_replacement_before_hold(
+                        os_,
+                        entry,
+                        root=root,
+                        tgt=tgt,
+                        bak_path=bak_path if action == "hold_then_restore" else None,
+                    )
+                except BrainError:
+                    mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
+                    mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
+                    raise
             holding = entry_staging / f"rb-hold-{idx}"
             ok, _ = verified_move_to_backup(
                 os_,

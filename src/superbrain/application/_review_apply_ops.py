@@ -430,6 +430,7 @@ def mark_recovery_required_state(
     now: str,
     *,
     os_: OsAdapters | None = None,
+    data_root: Path | None = None,
 ) -> None:
     if authority is not None:
         try:
@@ -440,7 +441,17 @@ def mark_recovery_required_state(
                 )
         except BrainError:
             pass
-    saved_entries = reconcile_unrecorded_backups(journal, entries, os_) if os_ is not None else entries
+    owner_id: str | None = None
+    if os_ is not None:
+        try:
+            owner_id = proposals.get_proposal(journal.proposal_id).owner_id
+        except BrainError:
+            owner_id = None
+    saved_entries = (
+        reconcile_unrecorded_backups(journal, entries, os_, owner_id=owner_id, data_root=data_root)
+        if os_ is not None
+        else entries
+    )
     updated = ApplyJournal(
         journal_id=journal.journal_id,
         proposal_id=journal.proposal_id,

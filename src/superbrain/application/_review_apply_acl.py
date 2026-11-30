@@ -163,28 +163,6 @@ def verified_bak_kept(
     return None
 
 
-def _verified_target_after_revert(
-    os_: OsAdapters,
-    phys: PhysicalFsPort,
-    entry: FileJournalEntry,
-    tgt: Path,
-) -> bool:
-    """Return ``True`` if ``tgt`` now holds the reverted original regular file."""
-    from superbrain.application._review_apply_ops import file_digest
-
-    os_.paths.reject_links(tgt)
-    tgt_id = phys.stat_physical_identity(tgt)
-    if tgt_id is None:
-        return False
-    return (
-        not tgt_id.is_link
-        and not tgt_id.is_dir
-        and entry.original_physical_id is not None
-        and tgt_id.token() == entry.original_physical_id
-        and file_digest(tgt) == entry.original_digest
-    )
-
-
 def verify_planned_applied_rb_bak(
     os_: OsAdapters,
     entry: FileJournalEntry,
@@ -194,9 +172,11 @@ def verify_planned_applied_rb_bak(
     phys: PhysicalFsPort,
     allow_legacy_missing_base_acl: bool = False,
     before_hardened_revert_fn: Callable[[], None] | None = None,
+    reverify_before_revert_fn: Callable[[], None] | None = None,
+    reverify_before_compensate_fn: Callable[[], None] | None = None,
 ) -> tuple[bool, str | None, ErrorCode, bool]:
     """Verify unhardened ``PLANNED`` backup DACL before ``secure_file(bak)``; revert ``bak -> tgt`` on failure."""
-    from superbrain.application._review_apply_ops import file_digest, publish_no_replace, verify_target
+    from superbrain.application._review_apply_exec_checks import revert_planned_applied_rb_bak
 
     err_code = ErrorCode.REVISION_CONFLICT
     if entry.base_acl is not None:
@@ -221,66 +201,29 @@ def verify_planned_applied_rb_bak(
 
     if ok:
         return True, str(bak), err_code, True
-    try:
-        bak_was_hardened = not os_.permissions.object_problems(bak)
-    except BrainError as exc:
-        return False, verified_bak_kept(os_, phys, entry, bak), exc.code, True
-    if bak_was_hardened and before_hardened_revert_fn is not None:
-        before_hardened_revert_fn()
-    try:
-        publish_no_replace(os_, bak, tgt)
-    except (FileExistsError, OSError, BrainError) as pub_exc:
-        if bak_was_hardened:
-            code = pub_exc.code if isinstance(pub_exc, BrainError) else ErrorCode.IO_ERROR
-            try:
-                tgt_reverted = _verified_target_after_revert(os_, phys, entry, tgt)
-            except (BrainError, OSError):
-                return False, str(bak), code, False
-            if tgt_reverted:
-                return False, str(bak), code, False
-        return False, verified_bak_kept(os_, phys, entry, bak), err_code, True
-    if bak_was_hardened:
-        restore_acl = entry.base_acl if entry.base_acl is not None else entry.original_acl
-        try:
-            os_.permissions.restore_file_mode(tgt, entry.original_mode)
-            os_.permissions.restore_file_acl(tgt, restore_acl)
-        except BrainError as exc:
-            root = Path(entry.target_root)
-            can_compensate = False
-            try:
-                p_id, curr_id, p_existed = verify_target(root, entry.normalized_rel_path, os_)
-                can_compensate = (
-                    curr_id is not None
-                    and not curr_id.is_link
-                    and not curr_id.is_dir
-                    and (entry.parent_physical_id is None or (p_existed and p_id.token() == entry.parent_physical_id))
-                    and entry.original_physical_id is not None
-                    and curr_id.token() == entry.original_physical_id
-                    and file_digest(tgt) == entry.original_digest
-                )
-            except (BrainError, OSError):
-                can_compensate = False
-            if can_compensate:
-                try:
-                    publish_no_replace(os_, tgt, bak)
-                except (FileExistsError, OSError, BrainError):
-                    pass
-            try:
-                tgt_gone = phys.stat_physical_identity(tgt) is None
-            except (BrainError, OSError):
-                tgt_gone = False
-            if verified_bak_kept(os_, phys, entry, bak) == str(bak) and tgt_gone:
-                return False, str(bak), exc.code, True
-            return False, str(bak), exc.code, False
-    return False, verified_bak_kept(os_, phys, entry, bak), err_code, True
+    return revert_planned_applied_rb_bak(
+        os_,
+        entry,
+        bak,
+        tgt,
+        phys=phys,
+        err_code=err_code,
+        before_hardened_revert_fn=before_hardened_revert_fn,
+        reverify_before_revert_fn=reverify_before_revert_fn,
+        reverify_before_compensate_fn=reverify_before_compensate_fn,
+    )
 
 
 def reconcile_unrecorded_backups(
     journal: ApplyJournal,
     entries: Sequence[FileJournalEntry],
     os_: OsAdapters,
+    *,
+    owner_id: str | None = None,
+    data_root: Path | None = None,
 ) -> list[FileJournalEntry]:
     """Record verified backups present on disk onto ``entries`` before transitioning to ``RECOVERY_REQUIRED``."""
+    from superbrain.application._review_apply_exec_checks import resolve_entry_staging_dir
     from superbrain.application._review_apply_ops import (
         require_physical_fs,
         verify_backup_file,
@@ -292,16 +235,25 @@ def reconcile_unrecorded_backups(
     prefix = "rb-bak-" if journal.direction is JournalDirection.ROLLBACK else "bak-"
     allowed_phases = (FileJournalPhase.PLANNED, FileJournalPhase.ORIGINAL_MOVED, FileJournalPhase.CONFLICT)
     for idx, entry in enumerate(out):
+        if entry.phase is FileJournalPhase.PLANNED and entry.backup_path is not None:
+            valid_bak = verified_bak_kept(os_, phys, entry, Path(entry.backup_path))
+            if valid_bak != entry.backup_path:
+                out[idx] = with_journal_entry(entry, backup_path=valid_bak)
+            continue
         if entry.backup_path is not None or entry.phase not in allowed_phases:
             continue
         if journal.direction is JournalDirection.APPLY and entry.original is not FileOriginalState.PRESENT:
             continue
         if entry.original_physical_id is None or entry.original_digest is None:
             continue
-        staging = (
-            Path(entry.replacement_staging_path).parent
-            if entry.replacement_staging_path
-            else Path(journal.staging_dir)
+        staging = resolve_entry_staging_dir(
+            entry,
+            entries=out,
+            journal_staging_dir=journal.staging_dir,
+            journal_id=journal.journal_id,
+            os_=os_,
+            owner_id=owner_id,
+            data_root=data_root,
         )
         candidate = staging / f"{prefix}{idx}"
         try:
@@ -324,14 +276,39 @@ def reconcile_unrecorded_backups(
     return out
 
 
-def entry_bak_path(entry: FileJournalEntry, idx: int, journal_staging_dir: str) -> Path:
+def entry_bak_path(
+    entry: FileJournalEntry,
+    idx: int,
+    journal_staging_dir: str,
+    *,
+    entries: Sequence[FileJournalEntry] | None = None,
+    journal_id: str = "",
+    os_: OsAdapters | None = None,
+    owner_id: str | None = None,
+    data_root: Path | None = None,
+) -> Path:
     """Resolve the deterministic backup path ``rb-bak-{idx}`` for an applied-rollback journal entry."""
-    entry_staging = (
-        Path(entry.replacement_staging_path).parent
-        if entry.replacement_staging_path
-        else Path(journal_staging_dir)
-    )
-    return Path(entry.backup_path) if entry.backup_path is not None else (entry_staging / f"rb-bak-{idx}")
+    if entry.backup_path is not None:
+        return Path(entry.backup_path)
+    if os_ is not None and entries is not None:
+        from superbrain.application._review_apply_exec_checks import resolve_entry_staging_dir
+
+        entry_staging = resolve_entry_staging_dir(
+            entry,
+            entries=entries,
+            journal_staging_dir=journal_staging_dir,
+            journal_id=journal_id,
+            os_=os_,
+            owner_id=owner_id,
+            data_root=data_root,
+        )
+    else:
+        entry_staging = (
+            Path(entry.replacement_staging_path).parent
+            if entry.replacement_staging_path
+            else Path(journal_staging_dir)
+        )
+    return entry_staging / f"rb-bak-{idx}"
 
 
 def plan_applied_rb_entry(
@@ -342,8 +319,13 @@ def plan_applied_rb_entry(
     phys: PhysicalFsPort,
     *,
     allow_legacy_missing_base_acl: bool = False,
+    entries: Sequence[FileJournalEntry] | None = None,
+    journal_id: str = "",
+    owner_id: str | None = None,
+    data_root: Path | None = None,
 ) -> tuple[str, Path]:
     """Read-only resume planner for a single ``ROLLING_BACK`` entry (never mutates target or backup)."""
+    from superbrain.application._review_apply_exec_checks import target_matches_restored_perms
     from superbrain.application._review_apply_ops import (
         file_digest,
         target_path,
@@ -357,7 +339,16 @@ def plan_applied_rb_entry(
     if entry.parent_physical_id is not None and (not p_existed or p_id.token() != entry.parent_physical_id):
         raise BrainError(ErrorCode.UNSAFE_PATH, "rollback parent identity changed")
 
-    bak = entry_bak_path(entry, idx, journal_staging_dir)
+    bak = entry_bak_path(
+        entry,
+        idx,
+        journal_staging_dir,
+        entries=entries,
+        journal_id=journal_id,
+        os_=os_,
+        owner_id=owner_id,
+        data_root=data_root,
+    )
 
     if entry.phase is FileJournalPhase.REPLACEMENT_PUBLISHED:
         verify_published_rollback_entry(os_, entry, tgt, curr_id)
@@ -413,7 +404,7 @@ def plan_applied_rb_entry(
             and entry.original_physical_id is not None
             and curr_id.token() == entry.original_physical_id
             and file_digest(tgt) == entry.original_digest
-            and not os_.permissions.object_problems(tgt)
+            and (not os_.permissions.object_problems(tgt) or target_matches_restored_perms(os_, tgt, entry))
             and bak_ok
         ):
             return "finish_hardened_revert", bak
@@ -500,6 +491,7 @@ def verify_applied_rb_executor_entry(
     allow_legacy_full: bool,
 ) -> None:
     """Re-verify every planned asset immediately before executor mutates target or backup."""
+    from superbrain.application._review_apply_exec_checks import target_matches_restored_perms
     from superbrain.application._review_apply_ops import file_digest, require_physical_fs, verify_backup_file
 
     phys = require_physical_fs(os_)
@@ -558,7 +550,7 @@ def verify_applied_rb_executor_entry(
             or entry.original_physical_id is None
             or curr_id.token() != entry.original_physical_id
             or file_digest(tgt) != entry.original_digest
-            or os_.permissions.object_problems(tgt)
+            or (bool(os_.permissions.object_problems(tgt)) and not target_matches_restored_perms(os_, tgt, entry))
         ):
             raise BrainError(ErrorCode.REVISION_CONFLICT, "rollback target changed after planning")
         os_.paths.reject_links(bak)

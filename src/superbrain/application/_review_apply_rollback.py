@@ -17,6 +17,8 @@ from superbrain.application._review_apply_acl import (
 from superbrain.application._review_apply_exec_checks import (
     execute_finish_hardened_revert,
     publish_and_verify_rb_target,
+    resolve_entry_staging_dir,
+    reverify_before_rb_bak_revert,
     reverify_mark_published_after_harden,
 )
 from superbrain.application._review_apply_ops import (
@@ -315,6 +317,7 @@ def run_applied_rollback_entries(
     check_q25_fn: Callable[[Path, str], str] | None = None,
     emit_crashpoints: bool,
     resume: bool,
+    data_root: Path | None = None,
 ) -> ApplyJournal:
     """Verify and execute ``ROLLING_BACK`` entries through policy-before-store closure."""
     phys = require_physical_fs(os_)
@@ -323,7 +326,11 @@ def run_applied_rollback_entries(
     actions: list[tuple[str, Path]] = []
     if resume:
         for idx, entry in enumerate(mut_entries):
-            bak_hint = entry_bak_path(entry, idx, journal.staging_dir)
+            bak_hint = entry_bak_path(
+                entry, idx, journal.staging_dir,
+                entries=mut_entries, journal_id=journal.journal_id,
+                os_=os_, owner_id=prop.owner_id, data_root=data_root,
+            )
             try:
                 actions.append(
                     plan_applied_rb_entry(
@@ -333,6 +340,10 @@ def run_applied_rollback_entries(
                         os_,
                         phys,
                         allow_legacy_missing_base_acl=is_legacy_full_revert(entry, applied_map),
+                        entries=mut_entries,
+                        journal_id=journal.journal_id,
+                        owner_id=prop.owner_id,
+                        data_root=data_root,
                     )
                 )
             except BrainError:
@@ -342,14 +353,15 @@ def run_applied_rollback_entries(
                     else verified_bak_kept(os_, phys, entry, bak_hint)
                 )
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_kept)
-                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
+                mark_recovery_required_state(
+                    proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_, data_root=data_root
+                )
                 raise
     else:
         for idx, entry in enumerate(mut_entries):
-            entry_staging = (
-                Path(entry.replacement_staging_path).parent
-                if entry.replacement_staging_path
-                else Path(journal.staging_dir)
+            entry_staging = resolve_entry_staging_dir(
+                entry, entries=mut_entries, journal_staging_dir=journal.staging_dir,
+                journal_id=journal.journal_id, os_=os_, owner_id=prop.owner_id, data_root=data_root,
             )
             actions.append(("move_and_publish", entry_staging / f"rb-bak-{idx}"))
         verify_applied_rollback_base_acls(proposals, authority, os_, journal, mut_entries, done_utc_fn())
@@ -382,14 +394,8 @@ def run_applied_rollback_entries(
             if entry.parent_physical_id is not None and (not p_existed or p_id.token() != entry.parent_physical_id):
                 raise BrainError(ErrorCode.UNSAFE_PATH, "rollback parent identity changed")
             verify_applied_rb_executor_entry(
-                os_,
-                entry,
-                action=action,
-                root=root,
-                tgt=tgt,
-                bak=bak,
-                curr_id=curr_id,
-                allow_legacy_full=allow_legacy_full,
+                os_, entry, action=action, root=root, tgt=tgt, bak=bak,
+                curr_id=curr_id, allow_legacy_full=allow_legacy_full,
             )
             if action == "mark_published":
                 os_.permissions.secure_file(bak)
@@ -401,23 +407,16 @@ def run_applied_rollback_entries(
                 else entry.backup_path
             )
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_on_disk)
-            mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
+            mark_recovery_required_state(
+                proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_, data_root=data_root
+            )
             raise
         if action == "finish_hardened_revert":
             execute_finish_hardened_revert(
-                proposals,
-                authority,
-                os_,
-                phys,
-                journal=journal,
-                mut_entries=mut_entries,
-                idx=idx,
-                entry=entry,
-                root=root,
-                tgt=tgt,
-                bak=bak,
-                done_utc=done_utc_fn(),
-                allow_legacy_full=allow_legacy_full,
+                proposals, authority, os_, phys,
+                journal=journal, mut_entries=mut_entries, idx=idx, entry=entry,
+                root=root, tgt=tgt, bak=bak, done_utc=done_utc_fn(),
+                allow_legacy_full=allow_legacy_full, data_root=data_root,
             )
         if action == "mark_published":
             _restore_target_permissions(os_, tgt, entry)
@@ -439,7 +438,9 @@ def run_applied_rollback_entries(
             )
             if not ok:
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_kept)
-                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
+                mark_recovery_required_state(
+                    proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_, data_root=data_root
+                )
                 if bak_kept is not None:
                     raise _conflict("rollback backup verification failed")
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, "rollback backup verification failed")
@@ -461,14 +462,28 @@ def run_applied_rollback_entries(
                     mut_entries[idx_i] = with_journal_entry(ent, backup_path=str(b_path))
                     journal = _save_rolling_back(proposals, journal, mut_entries, done_utc_fn())
 
+                def _reverify_before_revert(
+                    ent: FileJournalEntry = entry, r: Path = root, t: Path = tgt, b: Path = bak
+                ) -> None:
+                    reverify_before_rb_bak_revert(
+                        os_, authority, grant_id=grant.grant_id, check_q25_fn=check_q25_fn,
+                        entry=ent, root=r, tgt=t, bak=b, expect_empty_target=True,
+                    )
+
+                def _reverify_before_compensate(
+                    ent: FileJournalEntry = entry, r: Path = root, t: Path = tgt, b: Path = bak
+                ) -> None:
+                    reverify_before_rb_bak_revert(
+                        os_, authority, grant_id=grant.grant_id, check_q25_fn=check_q25_fn,
+                        entry=ent, root=r, tgt=t, bak=b, expect_empty_target=False,
+                    )
+
                 ok, bak_kept, err_code, close_to_recovery = verify_planned_applied_rb_bak(
-                    os_,
-                    entry,
-                    bak,
-                    tgt,
-                    phys=phys,
+                    os_, entry, bak, tgt, phys=phys,
                     allow_legacy_missing_base_acl=allow_legacy_full,
                     before_hardened_revert_fn=_persist_hardened_revert_intent,
+                    reverify_before_revert_fn=_reverify_before_revert,
+                    reverify_before_compensate_fn=_reverify_before_compensate,
                 )
                 if not ok:
                     if not close_to_recovery:
@@ -477,7 +492,7 @@ def run_applied_rollback_entries(
                         mut_entries[idx], phase=FileJournalPhase.CONFLICT, backup_path=bak_kept
                     )
                     mark_recovery_required_state(
-                        proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_
+                        proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_, data_root=data_root
                     )
                     if err_code is ErrorCode.INSECURE_PERMISSIONS and entry.legacy_missing_base_acl:
                         raise BrainError(err_code, "missing base_acl on Windows rollback")
@@ -492,18 +507,9 @@ def run_applied_rollback_entries(
             os_.permissions.secure_file(bak)
 
         phase = publish_and_verify_rb_target(
-            proposals,
-            authority,
-            os_,
-            phys,
-            journal=journal,
-            mut_entries=mut_entries,
-            idx=idx,
-            entry=entry,
-            root=root,
-            tgt=tgt,
-            bak=bak,
-            done_utc=done_utc_fn(),
+            proposals, authority, os_, phys,
+            journal=journal, mut_entries=mut_entries, idx=idx, entry=entry,
+            root=root, tgt=tgt, bak=bak, done_utc=done_utc_fn(), data_root=data_root,
         )
         mut_entries[idx] = with_journal_entry(entry, phase=phase)
         journal = _save_rolling_back(proposals, journal, mut_entries, done_utc_fn())
@@ -585,14 +591,7 @@ def execute_applied_rollback(
         check_q25_fn=check_q25_fn,
     )
     return run_applied_rollback_entries(
-        proposals,
-        authority,
-        os_,
-        prop=prop,
-        journal=journal,
-        grant=grant,
-        done_utc_fn=done_utc_fn,
-        check_q25_fn=check_q25_fn,
-        emit_crashpoints=emit_crashpoints,
-        resume=False,
+        proposals, authority, os_, prop=prop, journal=journal, grant=grant,
+        done_utc_fn=done_utc_fn, check_q25_fn=check_q25_fn,
+        emit_crashpoints=emit_crashpoints, resume=False, data_root=data_root,
     )

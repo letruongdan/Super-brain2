@@ -8975,6 +8975,792 @@ def test_windows_r18_f4_executor_post_harden_and_post_move_rechecks(
     assert e2e.svc.get_proposal(prop.proposal_id).status is ProposalStatus.RECOVERY_REQUIRED
 
 
+@_WINDOWS_ONLY
+@pytest.mark.parametrize(
+    "case",
+    [
+        "revert_post_intent_grant_ended",
+        "revert_post_intent_parent_changed",
+        "revert_post_intent_bak_swapped",
+        "revert_post_publish_target_swapped",
+        "revert_compensate_grant_ended",
+        "hardlink_resume_after_checkout_acl_restored",
+        "hardlink_crash_after_unlink_before_save",
+        "hardlink_bak_replaced_before_unlink",
+        "hardlink_unlink_oserror_keeps_rolling_back",
+        "startup_ended_grant_clears_missing_planned_intent_backup_path",
+    ],
+)
+def test_windows_r19_f1_post_intent_and_hardlink_cleanup_gates(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """R19-01 / R19-02 / R19-03: post-intent re-checks, hardlink resume cleanup, and stale intent clearing."""
+    from collections.abc import Callable
+
+    real_pub_nr = cast(NoReplacePublisher, e2e.os_.publisher).publish_no_replace
+    real_restore_acl = e2e.os_.permissions.restore_file_acl
+    real_restore_mode = e2e.os_.permissions.restore_file_mode
+    real_sync_dir = e2e.os_.publisher.sync_directory
+
+    def _done_utc() -> str:
+        return e2e.clock.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+    rel_name = "sub19/R19_PAR.json" if case == "revert_post_intent_parent_changed" else f"R19_F1_{case}.json"
+    pid, p_tgt, bak, pre_acl = _r18_seed_hardened_planned(e2e, monkeypatch, f"R19_F1_{case}", rel_name=rel_name)
+    jid = e2e.svc.get_proposal(pid).active_journal_id or ""
+    j_in = e2e.proposals.get_journal(jid)
+
+    if case in (
+        "revert_post_intent_grant_ended",
+        "revert_post_intent_parent_changed",
+        "revert_post_intent_bak_swapped",
+    ):
+        orig_u: Callable[[ApplyJournal], ApplyJournal] = e2e.proposals.update_journal
+        pub_calls: list[tuple[Path, Path]] = []
+
+        def _mutate_on_intent_save(j: ApplyJournal) -> ApplyJournal:
+            saved = orig_u(j)
+            if saved.files[0].phase is FileJournalPhase.PLANNED and saved.files[0].backup_path == str(bak):
+                if case == "revert_post_intent_grant_ended":
+                    e2e.authority.end_recovery_grant(
+                        grant_id=saved.grant_id, reason="trust_reset", final_status="recovery_required"
+                    )
+                elif case == "revert_post_intent_parent_changed":
+                    old_d = p_tgt.parent.with_name("sub19_old")
+                    p_tgt.parent.rename(old_d)
+                    p_tgt.parent.mkdir()
+                    e2e.os_.permissions.secure_directory(p_tgt.parent)
+                else:
+                    _r18_swap_same_bytes(bak, bak.read_text(encoding="utf-8"))
+            return saved
+
+        def _spy_pub_nr(src: Path, dst: Path) -> None:
+            if src == bak and dst == p_tgt:
+                pub_calls.append((src, dst))
+            real_pub_nr(src, dst)
+
+        monkeypatch.setattr(e2e.proposals, "update_journal", _mutate_on_intent_save)
+        monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _spy_pub_nr)
+        with pytest.raises(BrainError):
+            run_applied_rollback_entries(
+                e2e.proposals,
+                e2e.authority,
+                e2e.os_,
+                prop=e2e.proposals.get_proposal(pid),
+                journal=j_in,
+                grant=e2e.authority.recovery_grant(j_in.grant_id),
+                done_utc_fn=_done_utc,
+                check_q25_fn=None,
+                emit_crashpoints=False,
+                resume=True,
+            )
+        monkeypatch.undo()
+        assert not pub_calls
+        assert not p_tgt.exists()
+        j_after = e2e.svc.get_journal(jid)
+        assert j_after.status is ProposalStatus.RECOVERY_REQUIRED
+        if case == "revert_post_intent_bak_swapped":
+            assert j_after.files[0].backup_path is None
+        else:
+            assert j_after.files[0].backup_path == str(bak)
+        return
+
+    if case == "revert_post_publish_target_swapped":
+        perm_writes: list[Path] = []
+        swapped_txt = bak.read_text(encoding="utf-8")
+
+        def _swap_after_pub(src: Path, dst: Path) -> None:
+            real_pub_nr(src, dst)
+            if src == bak and dst == p_tgt:
+                _r18_swap_same_bytes(p_tgt, swapped_txt)
+
+        def _spy_mode(path: Path, mode: int | None) -> None:
+            if path == p_tgt:
+                perm_writes.append(path)
+            real_restore_mode(path, mode)
+
+        def _spy_acl(path: Path, acl: str | None) -> None:
+            if path == p_tgt:
+                perm_writes.append(path)
+            real_restore_acl(path, acl)
+
+        monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _swap_after_pub)
+        monkeypatch.setattr(e2e.os_.permissions, "restore_file_mode", _spy_mode)
+        monkeypatch.setattr(e2e.os_.permissions, "restore_file_acl", _spy_acl)
+        with pytest.raises(BrainError):
+            run_applied_rollback_entries(
+                e2e.proposals,
+                e2e.authority,
+                e2e.os_,
+                prop=e2e.proposals.get_proposal(pid),
+                journal=j_in,
+                grant=e2e.authority.recovery_grant(j_in.grant_id),
+                done_utc_fn=_done_utc,
+                check_q25_fn=None,
+                emit_crashpoints=False,
+                resume=True,
+            )
+        monkeypatch.undo()
+        assert p_tgt not in perm_writes
+        return
+
+    if case == "revert_compensate_grant_ended":
+        comp_calls: list[tuple[Path, Path]] = []
+
+        def _end_grant_and_fail_acl(path: Path, acl: str | None) -> None:
+            if path == p_tgt:
+                e2e.authority.end_recovery_grant(
+                    grant_id=j_in.grant_id, reason="trust_reset", final_status="recovery_required"
+                )
+                raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "acl denied after grant ended")
+            real_restore_acl(path, acl)
+
+        def _spy_comp_nr(src: Path, dst: Path) -> None:
+            if src == p_tgt and dst == bak:
+                comp_calls.append((src, dst))
+            real_pub_nr(src, dst)
+
+        monkeypatch.setattr(e2e.os_.permissions, "restore_file_acl", _end_grant_and_fail_acl)
+        monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _spy_comp_nr)
+        with pytest.raises(BrainError):
+            run_applied_rollback_entries(
+                e2e.proposals,
+                e2e.authority,
+                e2e.os_,
+                prop=e2e.proposals.get_proposal(pid),
+                journal=j_in,
+                grant=e2e.authority.recovery_grant(j_in.grant_id),
+                done_utc_fn=_done_utc,
+                check_q25_fn=None,
+                emit_crashpoints=False,
+                resume=True,
+            )
+        monkeypatch.undo()
+        assert not comp_calls
+        assert p_tgt.exists() and not bak.exists()
+        return
+
+    if case in (
+        "hardlink_resume_after_checkout_acl_restored",
+        "hardlink_crash_after_unlink_before_save",
+        "hardlink_bak_replaced_before_unlink",
+        "hardlink_unlink_oserror_keeps_rolling_back",
+    ):
+        class _HardKill19(BaseException):
+            pass
+
+        if case in ("hardlink_resume_after_checkout_acl_restored", "hardlink_crash_after_unlink_before_save"):
+            def _link_partial(src: Path, dst: Path) -> None:
+                if src == bak and dst == p_tgt:
+                    os.link(src, dst)
+                    raise OSError("unlink failed after hardlink")
+                real_pub_nr(src, dst)
+
+            monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _link_partial)
+            with pytest.raises(BrainError):
+                run_applied_rollback_entries(
+                    e2e.proposals,
+                    e2e.authority,
+                    e2e.os_,
+                    prop=e2e.proposals.get_proposal(pid),
+                    journal=j_in,
+                    grant=e2e.authority.recovery_grant(j_in.grant_id),
+                    done_utc_fn=_done_utc,
+                    check_q25_fn=None,
+                    emit_crashpoints=False,
+                    resume=True,
+                )
+            monkeypatch.undo()
+            assert p_tgt.exists() and bak.exists()
+
+            if case == "hardlink_resume_after_checkout_acl_restored":
+                real_restore_acl(p_tgt, pre_acl)
+                assert e2e.os_.permissions.object_problems(p_tgt)
+                acl_rewrites: list[Path] = []
+
+                def _spy_rewrite(path: Path, acl: str | None) -> None:
+                    acl_rewrites.append(path)
+                    real_restore_acl(path, acl)
+
+                monkeypatch.setattr(e2e.os_.permissions, "restore_file_acl", _spy_rewrite)
+                rep = reconcile_and_classify_journals(
+                    e2e.proposals,
+                    e2e.authority,
+                    e2e.os_,
+                    data_root=e2e.root,
+                    home_dir=e2e.home,
+                    config_merger=SharedConfigMergerAdapter(),
+                )
+                monkeypatch.undo()
+                assert rep.recovery_required_journals == 1
+                assert not bak.exists() and p_tgt.exists()
+                assert p_tgt not in acl_rewrites
+                assert e2e.os_.permissions.file_acl(p_tgt) == pre_acl
+                j_end = e2e.svc.get_journal(jid)
+                assert j_end.status is ProposalStatus.RECOVERY_REQUIRED
+                assert j_end.files[0].backup_path is None
+                return
+
+            def _crash_in_sync(directory: Path) -> None:
+                if directory == bak.parent and not bak.exists():
+                    raise _HardKill19("crash right after unlink before save")
+                real_sync_dir(directory)
+
+            monkeypatch.setattr(e2e.os_.publisher, "sync_directory", _crash_in_sync)
+            with pytest.raises(_HardKill19):
+                run_applied_rollback_entries(
+                    e2e.proposals,
+                    e2e.authority,
+                    e2e.os_,
+                    prop=e2e.proposals.get_proposal(pid),
+                    journal=e2e.proposals.get_journal(jid),
+                    grant=e2e.authority.recovery_grant(j_in.grant_id),
+                    done_utc_fn=_done_utc,
+                    check_q25_fn=None,
+                    emit_crashpoints=False,
+                    resume=True,
+                )
+            monkeypatch.undo()
+            assert not bak.exists() and e2e.os_.permissions.file_acl(p_tgt) == pre_acl
+            rep_after = reconcile_and_classify_journals(
+                e2e.proposals,
+                e2e.authority,
+                e2e.os_,
+                data_root=e2e.root,
+                home_dir=e2e.home,
+                config_merger=SharedConfigMergerAdapter(),
+            )
+            assert rep_after.recovery_required_journals == 1
+            j_end = e2e.svc.get_journal(jid)
+            assert j_end.status is ProposalStatus.RECOVERY_REQUIRED
+            assert j_end.files[0].backup_path is None
+            assert e2e.os_.permissions.file_acl(p_tgt) == pre_acl
+            return
+
+        # hardlink_bak_replaced_before_unlink or hardlink_unlink_oserror_keeps_rolling_back
+        def _link_partial_2(src: Path, dst: Path) -> None:
+            if src == bak and dst == p_tgt:
+                os.link(src, dst)
+                raise OSError("unlink failed after hardlink")
+            real_pub_nr(src, dst)
+
+        monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _link_partial_2)
+        with pytest.raises(BrainError):
+            run_applied_rollback_entries(
+                e2e.proposals,
+                e2e.authority,
+                e2e.os_,
+                prop=e2e.proposals.get_proposal(pid),
+                journal=j_in,
+                grant=e2e.authority.recovery_grant(j_in.grant_id),
+                done_utc_fn=_done_utc,
+                check_q25_fn=None,
+                emit_crashpoints=False,
+                resume=True,
+            )
+        monkeypatch.undo()
+
+        if case == "hardlink_bak_replaced_before_unlink":
+            def _swap_bak_during_acl(path: Path, acl: str | None) -> None:
+                real_restore_acl(path, acl)
+                if path == p_tgt:
+                    _r18_swap_same_bytes(bak, bak.read_text(encoding="utf-8"))
+
+            monkeypatch.setattr(e2e.os_.permissions, "restore_file_acl", _swap_bak_during_acl)
+            with pytest.raises(BrainError) as exc_rep:
+                run_applied_rollback_entries(
+                    e2e.proposals,
+                    e2e.authority,
+                    e2e.os_,
+                    prop=e2e.proposals.get_proposal(pid),
+                    journal=e2e.proposals.get_journal(jid),
+                    grant=e2e.authority.recovery_grant(j_in.grant_id),
+                    done_utc_fn=_done_utc,
+                    check_q25_fn=None,
+                    emit_crashpoints=False,
+                    resume=True,
+                )
+            monkeypatch.undo()
+            assert exc_rep.value.code is ErrorCode.REVISION_CONFLICT
+            assert bak.exists(), "replaced foreign bak must NOT be unlinked"
+            j_end = e2e.svc.get_journal(jid)
+            assert j_end.status is ProposalStatus.RECOVERY_REQUIRED
+            assert j_end.files[0].phase is FileJournalPhase.CONFLICT
+            assert j_end.files[0].backup_path is None
+            return
+
+        orig_unlink = os.unlink
+
+        def _unlink_err(path: Any, *args: Any, **kwargs: Any) -> None:
+            if Path(path) == bak:
+                raise OSError("transient unlink denial")
+            orig_unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "unlink", _unlink_err)
+        with pytest.raises(BrainError) as exc_un:
+            run_applied_rollback_entries(
+                e2e.proposals,
+                e2e.authority,
+                e2e.os_,
+                prop=e2e.proposals.get_proposal(pid),
+                journal=e2e.proposals.get_journal(jid),
+                grant=e2e.authority.recovery_grant(j_in.grant_id),
+                done_utc_fn=_done_utc,
+                check_q25_fn=None,
+                emit_crashpoints=False,
+                resume=True,
+            )
+        monkeypatch.undo()
+        assert exc_un.value.code is ErrorCode.IO_ERROR
+        j_mid = e2e.svc.get_journal(jid)
+        assert j_mid.status is ProposalStatus.ROLLING_BACK
+        assert j_mid.files[0].phase is FileJournalPhase.PLANNED
+        assert j_mid.files[0].backup_path == str(bak)
+        assert e2e.authority.recovery_grant(j_mid.grant_id).state == "active"
+        return
+
+    # startup_ended_grant_clears_missing_planned_intent_backup_path
+    class _HardKillR3(BaseException):
+        pass
+
+    def _crash_in_acl(path: Path, acl: str | None) -> None:
+        if path == p_tgt:
+            raise _HardKillR3("crash after publish before acl restore")
+        real_restore_acl(path, acl)
+
+    monkeypatch.setattr(e2e.os_.permissions, "restore_file_acl", _crash_in_acl)
+    with pytest.raises(_HardKillR3):
+        run_applied_rollback_entries(
+            e2e.proposals,
+            e2e.authority,
+            e2e.os_,
+            prop=e2e.proposals.get_proposal(pid),
+            journal=j_in,
+            grant=e2e.authority.recovery_grant(j_in.grant_id),
+            done_utc_fn=_done_utc,
+            check_q25_fn=None,
+            emit_crashpoints=False,
+            resume=True,
+        )
+    monkeypatch.undo()
+    assert not bak.exists() and e2e.svc.get_journal(jid).files[0].backup_path == str(bak)
+    e2e.authority.end_recovery_grant(
+        grant_id=j_in.grant_id, reason="trust_reset", final_status="recovery_required"
+    )
+    rep_r3 = reconcile_and_classify_journals(
+        e2e.proposals,
+        e2e.authority,
+        e2e.os_,
+        data_root=e2e.root,
+        home_dir=e2e.home,
+        config_merger=SharedConfigMergerAdapter(),
+    )
+    assert rep_r3.recovery_required_journals == 1
+    j_r3 = e2e.svc.get_journal(jid)
+    assert j_r3.status is ProposalStatus.RECOVERY_REQUIRED
+    assert j_r3.files[0].backup_path is None
+
+
+@_WINDOWS_ONLY
+@pytest.mark.parametrize(
+    "case",
+    [
+        "int_orig_moved_hold_then_restore_crash_after_hold_requires_valid_hold",
+        "int_orig_moved_hold_then_restore_crash_after_hold_valid_control",
+        "int_orig_moved_without_published_replacement_still_restores",
+        "delete_only_cross_volume_order_a_then_b",
+        "delete_only_cross_volume_order_b_then_a_and_resume",
+        "post_harden_target_reappeared_before_publish",
+        "post_harden_parent_swapped_before_publish",
+        "int_rb_post_move_target_reappeared",
+        "int_rb_post_move_parent_swapped",
+    ],
+)
+def test_windows_r19_f4_int_rb_hold_and_f5_delete_only_cross_volume(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """R19-04 / R19-05 / R19-06: interrupted hold durability, cross-volume delete-only, and single-guard oracles."""
+    import errno
+    from collections.abc import Callable
+
+    store_id = e2e.rt.store.store_id
+    real_publish = e2e.os_.publisher.publish
+    real_pub_nr = cast(NoReplacePublisher, e2e.os_.publisher).publish_no_replace
+    real_secure = e2e.os_.permissions.secure_file
+    assert e2e.os_.physical is not None
+    real_same_vol = e2e.os_.physical.same_volume
+
+    def _done_utc() -> str:
+        return e2e.clock.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+    if case in (
+        "int_orig_moved_hold_then_restore_crash_after_hold_requires_valid_hold",
+        "int_orig_moved_hold_then_restore_crash_after_hold_valid_control",
+        "int_orig_moved_without_published_replacement_still_restores",
+    ):
+        fp = e2e.checkout / f"R19_4_{case}.md"
+        fp.write_bytes(b"U0 r19_4\n")
+        real_secure(fp)
+        grant(fp, _USERS_SID, _FILE_GENERIC_READ)
+        pre_acl = e2e.os_.permissions.file_acl(fp) or ""
+        prop = e2e.svc.create_proposal(
+            owner_id=OWNER,
+            kind="bootstrap",
+            reason=case,
+            resources=(RiskResource("c2"),),
+            targets=(TargetWriteInput(e2e.checkout, fp.name, b"U1 r19_4\n", ManagedFormat.RAW, "r1"),),
+        )
+        orig_u: Callable[[ApplyJournal], ApplyJournal] = e2e.proposals.update_journal
+
+        def _crash_apply(j: ApplyJournal) -> ApplyJournal:
+            if case == "int_orig_moved_without_published_replacement_still_restores":
+                saved = orig_u(j)
+                if (
+                    saved.direction is JournalDirection.APPLY
+                    and saved.files[0].phase is FileJournalPhase.ORIGINAL_MOVED
+                ):
+                    raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "stop at ORIGINAL_MOVED before publish")
+                return saved
+            if j.direction is JournalDirection.APPLY and j.files[0].phase is FileJournalPhase.REPLACEMENT_PUBLISHED:
+                raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "stop after publish before save REPLACEMENT_PUBLISHED")
+            return orig_u(j)
+
+        monkeypatch.setattr(e2e.proposals, "update_journal", _crash_apply)
+        with pytest.raises(BrainError):
+            e2e.svc.apply_proposal(
+                prop.proposal_id,
+                approval=_sign_proposal_msg(
+                    e2e.rt,
+                    store_id,
+                    prop,
+                    action=ApprovalAction.APPLY,
+                    recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK,
+                ),
+                signer_id=e2e.signer.signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+            )
+        monkeypatch.undo()
+        jid = e2e.svc.get_proposal(prop.proposal_id).active_journal_id or ""
+        j_mid = e2e.proposals.get_journal(jid)
+        assert j_mid.files[0].phase is FileJournalPhase.ORIGINAL_MOVED
+
+        if case == "int_orig_moved_without_published_replacement_still_restores":
+            res = execute_interrupted_rollback(
+                e2e.proposals, e2e.authority, e2e.os_, now_utc=_done_utc(), done_utc_fn=_done_utc, journal_id=jid
+            )
+            assert res.status is ProposalStatus.ROLLED_BACK
+            assert fp.read_bytes() == b"U0 r19_4\n"
+            assert e2e.os_.permissions.file_acl(fp) == pre_acl
+            return
+
+        hold_p = Path(j_mid.files[0].replacement_staging_path or j_mid.staging_dir).parent / "rb-hold-0"
+
+        def _crash_after_hold(src: Path, dst: Path) -> None:
+            if dst == fp and src.name.startswith("bak-"):
+                raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "crash after hold before restoring bak")
+            real_pub_nr(src, dst)
+
+        monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _crash_after_hold)
+        with pytest.raises(BrainError):
+            execute_interrupted_rollback(
+                e2e.proposals, e2e.authority, e2e.os_, now_utc=_done_utc(), done_utc_fn=_done_utc, journal_id=jid
+            )
+        monkeypatch.undo()
+        assert hold_p.exists() and not fp.exists()
+
+        if case == "int_orig_moved_hold_then_restore_crash_after_hold_valid_control":
+            res_ok = execute_interrupted_rollback(
+                e2e.proposals, e2e.authority, e2e.os_, now_utc=_done_utc(), done_utc_fn=_done_utc, journal_id=jid
+            )
+            assert res_ok.status is ProposalStatus.ROLLED_BACK
+            assert fp.read_bytes() == b"U0 r19_4\n"
+            assert e2e.os_.permissions.file_acl(fp) == pre_acl
+            return
+
+        _r18_swap_same_bytes(hold_p, "U1 r19_4\n")
+        with pytest.raises(BrainError):
+            execute_interrupted_rollback(
+                e2e.proposals, e2e.authority, e2e.os_, now_utc=_done_utc(), done_utc_fn=_done_utc, journal_id=jid
+            )
+        assert not fp.exists()
+        assert e2e.svc.get_proposal(prop.proposal_id).status is ProposalStatus.RECOVERY_REQUIRED
+        return
+
+    if case in ("delete_only_cross_volume_order_a_then_b", "delete_only_cross_volume_order_b_then_a_and_resume"):
+        vol_a = e2e.checkout
+        vol_b_parent = e2e.root.parent / f"vol_b_{case}"
+        vol_b = vol_b_parent / "checkout_b"
+        vol_b.mkdir(parents=True)
+        e2e.os_.permissions.secure_directory(vol_b_parent)
+        e2e.os_.permissions.secure_directory(vol_b)
+
+        def _is_vol_b(p: Path) -> bool:
+            try:
+                p.resolve().relative_to(vol_b_parent.resolve())
+                return True
+            except ValueError:
+                return False
+
+        def _fake_same_vol(first: Path, second: Path) -> bool:
+            if _is_vol_b(first) != _is_vol_b(second):
+                return False
+            return real_same_vol(first, second)
+
+        def _exdev_publish(src: Path, dst: Path) -> None:
+            if _is_vol_b(src) != _is_vol_b(dst):
+                raise OSError(errno.EXDEV, f"cross-volume publish blocked: {src} -> {dst}")
+            real_publish(src, dst)
+
+        def _exdev_pub_nr(src: Path, dst: Path) -> None:
+            if _is_vol_b(src) != _is_vol_b(dst):
+                raise OSError(errno.EXDEV, f"cross-volume publish_no_replace blocked: {src} -> {dst}")
+            real_pub_nr(src, dst)
+
+        monkeypatch.setattr(e2e.os_.physical, "same_volume", _fake_same_vol)
+        monkeypatch.setattr(e2e.os_.publisher, "publish", _exdev_publish)
+        monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _exdev_pub_nr)
+
+        if case == "delete_only_cross_volume_order_a_then_b":
+            fa = vol_a / "XV_A.md"
+            fa.write_bytes(b"U0 xva\n")
+            fb = vol_b / "XV_B_DEL.md"
+            prop_xv = e2e.svc.create_proposal(
+                owner_id=OWNER,
+                kind="bootstrap",
+                reason=case,
+                resources=(RiskResource("c2"),),
+                targets=(
+                    TargetWriteInput(vol_a, fa.name, b"U1 xva\n", ManagedFormat.RAW, "r1"),
+                    TargetWriteInput(vol_b, fb.name, b"U1 xvb\n", ManagedFormat.RAW, "r2"),
+                ),
+            )
+        else:
+            fb = vol_b / "XV_B.md"
+            fb.write_bytes(b"U0 xvb\n")
+            fa = vol_a / "XV_A_DEL.md"
+            prop_xv = e2e.svc.create_proposal(
+                owner_id=OWNER,
+                kind="bootstrap",
+                reason=case,
+                resources=(RiskResource("c2"),),
+                targets=(
+                    TargetWriteInput(vol_b, fb.name, b"U1 xvb\n", ManagedFormat.RAW, "r1"),
+                    TargetWriteInput(vol_a, fa.name, b"U1 xva\n", ManagedFormat.RAW, "r2"),
+                ),
+            )
+
+        e2e.svc.apply_proposal(
+            prop_xv.proposal_id,
+            approval=_sign_proposal_msg(
+                e2e.rt,
+                store_id,
+                prop_xv,
+                action=ApprovalAction.APPLY,
+                recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK,
+            ),
+            signer_id=e2e.signer.signer_id,
+            channel=ApprovalChannel.SSH_KEY,
+        )
+        plan_xv = e2e.svc.plan_rollback_targets(prop_xv.proposal_id)
+        rb_xv = _sign_proposal_msg(
+            e2e.rt,
+            store_id,
+            e2e.svc.get_proposal(prop_xv.proposal_id),
+            action=ApprovalAction.ROLLBACK,
+            recovery_scope=RecoveryScope.ROLLBACK,
+            target_files=plan_xv.target_files,
+            resource_digests=plan_xv.resource_digests,
+        )
+
+        if case == "delete_only_cross_volume_order_a_then_b":
+            rb_j = e2e.svc.rollback_applied_proposal(
+                prop_xv.proposal_id,
+                approval=rb_xv,
+                signer_id=e2e.signer.signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+                plan=plan_xv,
+            )
+            monkeypatch.undo()
+            assert rb_j.status is ProposalStatus.ROLLED_BACK
+            assert fa.read_bytes() == b"U0 xva\n"
+            assert not fb.exists()
+            return
+
+        orig_u_xv: Callable[[ApplyJournal], ApplyJournal] = e2e.proposals.update_journal
+
+        def _crash_after_entry0_done(j_rb: ApplyJournal) -> ApplyJournal:
+            saved = orig_u_xv(j_rb)
+            if (
+                saved.direction is JournalDirection.ROLLBACK
+                and saved.files[0].phase is FileJournalPhase.REPLACEMENT_PUBLISHED
+                and saved.files[1].phase is FileJournalPhase.PLANNED
+            ):
+                raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "stop after root 0 done before root 1 delete-only")
+            return saved
+
+        monkeypatch.setattr(e2e.proposals, "update_journal", _crash_after_entry0_done)
+        with pytest.raises(BrainError):
+            e2e.svc.rollback_applied_proposal(
+                prop_xv.proposal_id,
+                approval=rb_xv,
+                signer_id=e2e.signer.signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+                plan=plan_xv,
+            )
+        monkeypatch.setattr(e2e.proposals, "update_journal", orig_u_xv)
+        rep_xv = reconcile_and_classify_journals(
+            e2e.proposals,
+            e2e.authority,
+            e2e.os_,
+            data_root=e2e.root,
+            home_dir=e2e.home,
+            config_merger=SharedConfigMergerAdapter(),
+        )
+        monkeypatch.undo()
+        assert rep_xv.rolled_back_journals == 1
+        assert fb.read_bytes() == b"U0 xvb\n"
+        assert not fa.exists()
+        return
+
+    # R19-06 dedicated single-condition post-harden/post-move node oracles
+    if case in ("post_harden_target_reappeared_before_publish", "post_harden_parent_swapped_before_publish"):
+        rel_p = "sub19_p/R19_6.md" if case == "post_harden_parent_swapped_before_publish" else "R19_6_T.md"
+        fp_6 = e2e.checkout / rel_p
+        fp_6.parent.mkdir(parents=True, exist_ok=True)
+        e2e.os_.permissions.secure_directory(fp_6.parent)
+        fp_6.write_bytes(b"U0 r19_6\n")
+        prop_6 = e2e.svc.create_proposal(
+            owner_id=OWNER,
+            kind="bootstrap",
+            reason=case,
+            resources=(RiskResource("c2"),),
+            targets=(TargetWriteInput(e2e.checkout, rel_p, b"U1 r19_6\n", ManagedFormat.RAW, "r1"),),
+        )
+        e2e.svc.apply_proposal(
+            prop_6.proposal_id,
+            approval=_sign_proposal_msg(
+                e2e.rt,
+                store_id,
+                prop_6,
+                action=ApprovalAction.APPLY,
+                recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK,
+            ),
+            signer_id=e2e.signer.signer_id,
+            channel=ApprovalChannel.SSH_KEY,
+        )
+        plan_6 = e2e.svc.plan_rollback_targets(prop_6.proposal_id)
+        rb_6 = _sign_proposal_msg(
+            e2e.rt,
+            store_id,
+            e2e.svc.get_proposal(prop_6.proposal_id),
+            action=ApprovalAction.ROLLBACK,
+            recovery_scope=RecoveryScope.ROLLBACK,
+            target_files=plan_6.target_files,
+            resource_digests=plan_6.resource_digests,
+        )
+        pub_nr_6: list[tuple[Path, Path]] = []
+
+        def _mutate_on_bak_sec(path: Path) -> None:
+            real_secure(path)
+            if path.name.startswith("rb-bak-"):
+                if case == "post_harden_target_reappeared_before_publish":
+                    fp_6.write_bytes(b"reappeared target\n")
+                else:
+                    old_d = fp_6.parent.with_name("sub19_p_old")
+                    fp_6.parent.rename(old_d)
+                    fp_6.parent.mkdir()
+                    e2e.os_.permissions.secure_directory(fp_6.parent)
+
+        def _spy_pub6(src: Path, dst: Path) -> None:
+            if dst == fp_6:
+                pub_nr_6.append((src, dst))
+            real_pub_nr(src, dst)
+
+        monkeypatch.setattr(e2e.os_.permissions, "secure_file", _mutate_on_bak_sec)
+        monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _spy_pub6)
+        with pytest.raises(BrainError):
+            e2e.svc.rollback_applied_proposal(
+                prop_6.proposal_id,
+                approval=rb_6,
+                signer_id=e2e.signer.signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+                plan=plan_6,
+            )
+        monkeypatch.undo()
+        assert not pub_nr_6
+        assert e2e.svc.get_proposal(prop_6.proposal_id).status is ProposalStatus.RECOVERY_REQUIRED
+        return
+
+    # int_rb_post_move_target_reappeared or int_rb_post_move_parent_swapped
+    rel_i = "sub19_i/R19_6I.md" if case == "int_rb_post_move_parent_swapped" else "R19_6_IT.md"
+    fp_i = e2e.checkout / rel_i
+    fp_i.parent.mkdir(parents=True, exist_ok=True)
+    e2e.os_.permissions.secure_directory(fp_i.parent)
+    fp_i.write_bytes(b"U0 r19_6i\n")
+    prop_i = e2e.svc.create_proposal(
+        owner_id=OWNER,
+        kind="bootstrap",
+        reason=case,
+        resources=(RiskResource("c2"),),
+        targets=(TargetWriteInput(e2e.checkout, rel_i, b"U1 r19_6i\n", ManagedFormat.RAW, "r1"),),
+    )
+    orig_u_i: Callable[[ApplyJournal], ApplyJournal] = e2e.proposals.update_journal
+
+    def _crash_pub_i(j: ApplyJournal) -> ApplyJournal:
+        saved = orig_u_i(j)
+        if saved.direction is JournalDirection.APPLY and saved.files[0].phase is FileJournalPhase.REPLACEMENT_PUBLISHED:
+            raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "stop at REPLACEMENT_PUBLISHED")
+        return saved
+
+    monkeypatch.setattr(e2e.proposals, "update_journal", _crash_pub_i)
+    with pytest.raises(BrainError):
+        e2e.svc.apply_proposal(
+            prop_i.proposal_id,
+            approval=_sign_proposal_msg(
+                e2e.rt,
+                store_id,
+                prop_i,
+                action=ApprovalAction.APPLY,
+                recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK,
+            ),
+            signer_id=e2e.signer.signer_id,
+            channel=ApprovalChannel.SSH_KEY,
+        )
+    monkeypatch.undo()
+    jid_i = e2e.svc.get_proposal(prop_i.proposal_id).active_journal_id or ""
+    pub_nr_i: list[tuple[Path, Path]] = []
+
+    def _mutate_on_hold_sec(path: Path) -> None:
+        real_secure(path)
+        if path.name.startswith("rb-hold-"):
+            if case == "int_rb_post_move_target_reappeared":
+                fp_i.write_bytes(b"reappeared target\n")
+            else:
+                old_d = fp_i.parent.with_name("sub19_i_old")
+                fp_i.parent.rename(old_d)
+                fp_i.parent.mkdir()
+                e2e.os_.permissions.secure_directory(fp_i.parent)
+
+    def _spy_pub_i(src: Path, dst: Path) -> None:
+        if dst == fp_i:
+            pub_nr_i.append((src, dst))
+        real_pub_nr(src, dst)
+
+    monkeypatch.setattr(e2e.os_.permissions, "secure_file", _mutate_on_hold_sec)
+    monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _spy_pub_i)
+    with pytest.raises(BrainError):
+        execute_interrupted_rollback(
+            e2e.proposals, e2e.authority, e2e.os_, now_utc=_done_utc(), done_utc_fn=_done_utc, journal_id=jid_i
+        )
+    monkeypatch.undo()
+    assert not pub_nr_i
+    assert e2e.svc.get_proposal(prop_i.proposal_id).status is ProposalStatus.RECOVERY_REQUIRED
+
+
 @pytest.fixture(scope="module")
 def _wal_race_template() -> Iterator[dict[str, Any] | None]:
     if sys.platform != "win32":
