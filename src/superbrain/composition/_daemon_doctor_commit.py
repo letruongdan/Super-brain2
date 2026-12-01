@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import os
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -33,6 +34,7 @@ from superbrain.core.kernel import (
     require_aware_utc,
     result_descriptor,
 )
+from superbrain.core.proposals import validate_journal_id
 from superbrain.ports.doctor import DoctorSnapshot
 from superbrain.ports.kernel import KernelTx
 from superbrain.ports.os import OsAdapters
@@ -42,7 +44,7 @@ from superbrain.storage.layout import DataRoot
 from superbrain.storage.policy_store import PolicyStore
 from superbrain.storage.restore import read_restore_epoch
 from superbrain.storage.retention import default_expiry
-from superbrain.storage.runtime import Runtime
+from superbrain.storage.runtime import Runtime, _preadmission_scratch
 
 if TYPE_CHECKING:
     from superbrain.composition.doctor_probes_sp2_store import Sp2DoctorReport
@@ -262,20 +264,19 @@ def capture_doctor_fences(rt: Runtime, adapters: OsAdapters) -> DoctorFences:
 DOCTOR_SNAPSHOT_PAIR_ATTEMPTS = 3
 
 
-def build_worker_db_snapshot(root: DataRoot, tag: str, adapters: OsAdapters) -> Path:
+@contextmanager
+def build_worker_db_snapshot(root: DataRoot, tag: str, adapters: OsAdapters) -> Iterator[Path]:
     """Worker thread: snapshot only what the reader takes from ``db_root`` (both databases and the store markers).
 
     CAS, logs and daemon state are read from the live root, so they are never copied. The two databases are copied
     as one consistent pair (``snapshot_live_db_pair``); after ``DOCTOR_SNAPSHOT_PAIR_ATTEMPTS`` pairs split by a
     concurrent commit this raises a retryable ``STORE_BUSY`` rather than report on two moments that never
-    coexisted. On failure the partial directory is removed before the error propagates.
+    coexisted. The temporary files are isolated from the live permission audit and removed on context exit.
     """
-    snap_dir = root.scratch_dir / f"doctor-snap-{tag}"
-    snap = DataRoot.at(snap_dir)
-    try:
-        # owner-only by mode, not by the umask: only prepare_data_root sets 077, a doctor process keeps the user's
-        root.scratch_dir.mkdir(mode=0o700, exist_ok=True)
-        adapters.permissions.secure_directory(root.scratch_dir)
+    scratch_base = root.root.with_name(f".{root.root.name}.doctor")
+    with _preadmission_scratch(root.root, adapters, scratch_base) as private:
+        snap_dir = private / f"doctor-snap-{validate_journal_id(tag)}"
+        snap = DataRoot.at(snap_dir)
         snap_dir.mkdir(mode=0o700, exist_ok=False)
         adapters.permissions.secure_directory(snap_dir)
         for dest_db in (snap.store_db, snap.policy_db):
@@ -295,10 +296,7 @@ def build_worker_db_snapshot(root: DataRoot, tag: str, adapters: OsAdapters) -> 
                 shutil.copyfile(marker, dest, follow_symlinks=False)
                 if not dest.is_symlink():  # chmod would follow a link to its target
                     adapters.permissions.secure_file(dest)
-    except BaseException:
-        shutil.rmtree(snap_dir, ignore_errors=True)
-        raise
-    return snap_dir
+        yield snap_dir
 
 
 def verify_doctor_snapshot_fences(rt: Runtime, adapters: OsAdapters, fences: DoctorFences) -> bool:

@@ -172,9 +172,13 @@ def migrate_database(
     )
 
     def build(stage: Path) -> None:
-        copy_database(source, stage / name, "into the migration stage")
+        staged_db = stage / name
+        copy_database(source, staged_db, "into the migration stage")
+        for copied in db_files(staged_db):
+            if copied.exists():
+                os_.permissions.secure_file(copied)
         try:
-            migrate_staged_file(stage / name, pending, os_)
+            migrate_staged_file(staged_db, pending, os_)
         except sqlite3.Error as exc:
             raise sqlite_error(f"cannot migrate the {target} database", exc) from exc
         if target == "store":
@@ -183,8 +187,8 @@ def migrate_database(
             if latest >= 5:
                 write_restore_epoch(stage, existing_epoch, os_)
         elif info.schema_version < 4 <= latest:
-            sync_legacy_accounting_from_store(stage / name, root, now=now)
-            os_.publisher.flush_file(stage / name)
+            sync_legacy_accounting_from_store(staged_db, root, now=now)
+            os_.publisher.flush_file(staged_db)
 
     replaced = stage_and_swap(root, lease, os_, target=target, purpose="migrating", build=build, now=now)
     return MigrationReport(

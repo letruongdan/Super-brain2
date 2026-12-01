@@ -188,8 +188,7 @@ def test_interrupted_apply_rollback_restores_the_user_mode(e2e: E2ECtx, monkeypa
 
 
 def test_doctor_snapshot_leaves_the_data_root_owner_only_under_a_permissive_umask(trusted_tmp: Path) -> None:
-    """A doctor process keeps the user's umask (often 022): every directory and copy it creates in the data root is
-    owner-only by itself (POSIX mode, Windows DACL), including the parents a snapshot needs."""
+    """A Doctor copy stays private under umask 022 and leaves the separately audited data root owner-only."""
     import os
 
     from superbrain.adapters.os import os_adapters
@@ -200,11 +199,17 @@ def test_doctor_snapshot_leaves_the_data_root_owner_only_under_a_permissive_umas
     rt = open_kernel_job_runtime(trusted_tmp / "data", os_)
     previous = os.umask(0o022)
     try:
-        snap = build_worker_db_snapshot(rt.root, "umask-022", os_)
+        with build_worker_db_snapshot(rt.root, "umask-022", os_) as snap:
+            assert not snap.is_relative_to(rt.root.root)
+            assert (snap / "store" / "brain.db").is_file()
+            assert (snap / "policy" / "policy.db").is_file()
+            assert not os_.permissions.problems(snap)
+            assert not os_.permissions.check_ancestors(snap)
+            assert not os_.permissions.problems(rt.root.root)
+        assert not snap.exists(), "the snapshot context left a copy behind"
     finally:
         os.umask(previous)
         rt.close()
-    assert snap.is_relative_to(trusted_tmp / "data")
     found = os_.permissions.problems(trusted_tmp / "data")
     problems = [f"{p.path.relative_to(trusted_tmp)}: {p.reason}" for p in found]
     assert problems == []

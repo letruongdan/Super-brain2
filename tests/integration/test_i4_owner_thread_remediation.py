@@ -88,11 +88,6 @@ def _wait_doctor_jobs_terminal(data_root: Path, timeout_s: float) -> list[tuple[
     return rows
 
 
-def _snap_dirs(data_root: Path) -> list[str]:
-    scratch = DataRoot.at(data_root).scratch_dir
-    return sorted(p.name for p in scratch.glob("doctor-snap-*")) if scratch.is_dir() else []
-
-
 def _is_under(path: Path, root: Path) -> bool:
     p, r = os.path.normcase(os.path.abspath(path)), os.path.normcase(os.path.abspath(root))
     return p == r or p.startswith(r.rstrip("\\/") + os.sep)
@@ -111,24 +106,26 @@ def test_f1_doctor_launch_failure_releases_slot_ends_job_and_doctor_recovers(
     clock = FakeClock(_base_utc_now())
     mono = FakeMonotonicClock(1_000_000_000)
     _rep, cfg, _priv, ca_pem, _leaf, cli_token, os_ = _init_doctor_root(trusted_tmp / f"f1-{fault}", clock)
-    scratch = DataRoot.at(cfg.data_root).scratch_dir
     fired = threading.Event()
     fire_lock = threading.Lock()
+    observed_snapshots: set[Path] = set()
 
-    if fault == "snapshot_db":
-        orig_snapshot = storage_backup._snapshot_db
+    orig_snapshot = storage_backup._snapshot_db
 
-        def _faulty_snapshot(source: Any, dest: Path, os_arg: Any) -> None:
+    def _faulty_snapshot(source: Any, dest: Path, os_arg: Any) -> None:
+        snapshot = dest.parent.parent
+        if snapshot.name.startswith("doctor-snap-") and _is_under(snapshot, cfg.data_root.parent):
             with fire_lock:
-                hit = not fired.is_set() and _is_under(Path(dest), scratch)
+                observed_snapshots.add(snapshot)
+                hit = fault == "snapshot_db" and not fired.is_set()
                 if hit:
                     fired.set()
             if hit:
                 raise BrainError(ErrorCode.IO_ERROR, "io error")
-            orig_snapshot(source, dest, os_arg)
+        orig_snapshot(source, dest, os_arg)
 
-        monkeypatch.setattr(storage_backup, "_snapshot_db", _faulty_snapshot)
-    else:
+    monkeypatch.setattr(storage_backup, "_snapshot_db", _faulty_snapshot)
+    if fault == "thread_start":
         orig_start = threading.Thread.start
 
         def _faulty_start(self: threading.Thread) -> None:
@@ -153,7 +150,10 @@ def test_f1_doctor_launch_failure_releases_slot_ends_job_and_doctor_recovers(
         if stuck:
             violations.append(f"(a) doctor job(s) never reached a terminal state after the {fault} fault: {stuck}")
 
-        leftovers = _snap_dirs(cfg.data_root)
+        with fire_lock:
+            if fault == "snapshot_db":
+                assert observed_snapshots, "the fault never reached a real snapshot path"
+            leftovers = [p for p in observed_snapshots if p.exists()]
         if leftovers:
             violations.append(f"(b) scratch snapshot directories left behind: {leftovers}")
 
@@ -176,6 +176,9 @@ def test_f1_doctor_launch_failure_releases_slot_ends_job_and_doctor_recovers(
                 violations.append(f"(c) later doctor report did not complete in the same daemon: {summary}")
 
         assert not violations, "F1 invariant violated:\n" + "\n".join(violations)
+        with fire_lock:
+            assert observed_snapshots, "recovery never created a replacement snapshot"
+            assert not any(p.exists() for p in observed_snapshots), "recovery left a snapshot behind"
 
 
 # ---------------------------------------------------------------------------
@@ -463,10 +466,23 @@ def test_f3_fix_cutoff_returns_interrupted_and_stops_mutating(trusted_tmp: Path)
     assert acl_after == widened, "a widened target was repaired after the interrupted fix response"
 
 
-def test_f3_fix_without_blocking_completes_and_repairs(trusted_tmp: Path) -> None:
+def test_f3_fix_without_blocking_completes_and_repairs(trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Positive twin: the same fix request, unblocked, returns the completed DTO and repairs the widened target."""
     clock, mono, base_os, wrapped_os, _guard, cfg, ca_pem, cli_token = _f3_setup(trusted_tmp, "f3-twin")
     root = DataRoot.at(cfg.data_root)
+    fix_snapshots: set[Path] = set()
+    unsafe_snapshots: set[Path] = set()
+    orig_snapshot = storage_backup._snapshot_db
+
+    def inspect_fix_target(source: Any, dest: Path, os_arg: Any) -> None:
+        snapshot = dest.parent.parent
+        if snapshot.name.startswith("doctor-snap-fix-"):
+            fix_snapshots.add(snapshot)
+            if base_os.permissions.object_problems(dest.parent) or base_os.permissions.check_ancestors(dest):
+                unsafe_snapshots.add(snapshot)
+        orig_snapshot(source, dest, os_arg)
+
+    monkeypatch.setattr(storage_backup, "_snapshot_db", inspect_fix_target)
     with _running_serve(cfg, os_=wrapped_os, clock=clock, mono=mono) as (ready, loop):
         assert loop.wait_doctor_settled(timeout=BOUND_WAIT_S)
         target, _tight, widened = _widen_target(root, base_os)
@@ -482,6 +498,10 @@ def test_f3_fix_without_blocking_completes_and_repairs(trusted_tmp: Path) -> Non
     assert not set(by_name.values()) & {"interrupted", "not_started"}, by_name
     assert fix["rechecked_checks"], fix
     assert _acl_or_mode(target) != widened
+    assert fix_snapshots, "the online fix never took a SQLite snapshot for rechecking"
+    assert not any(p.is_relative_to(root.root) for p in fix_snapshots), "the fix copied SQLite into its audit root"
+    assert not unsafe_snapshots, "the fix copied SQLite without private scratch"
+    assert not any(p.exists() for p in fix_snapshots), "the fix left a snapshot behind"
     assert not base_os.permissions.object_problems(target)
 
 

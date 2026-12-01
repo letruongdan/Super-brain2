@@ -19,9 +19,10 @@ from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.core.kernel import DaemonConfig
-from superbrain.ports.os import OsAdapters
+from superbrain.ports.os import OsAdapters, PermissionProblem
 from superbrain.ports.policy import IntentKind
-from superbrain.storage.backup import verify_backup
+from superbrain.storage import migrate as migration
+from superbrain.storage.backup import copy_database, verify_backup
 from superbrain.storage.cas import RetentionClass
 from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS
 from superbrain.storage.kinds import KindRegistry
@@ -52,6 +53,109 @@ def _loosen_file(path: Path) -> None:
         grant(path, "S-1-1-0", 0x120089)
     else:
         os.chmod(path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP)
+
+
+@pytest.mark.parametrize(
+    "denied_db", (None, "policy.db", "brain.db"), ids=("publish-both", "abort-policy", "abort-store")
+)
+def test_offline_migration_secures_each_staged_database_before_publish(
+    trusted_tmp: Path, os_: OsAdapters, monkeypatch: pytest.MonkeyPatch, denied_db: str | None
+) -> None:
+    """§5.4 and §5.9: copied databases need explicit ownership before the directory swap."""
+    root_path = trusted_tmp / "migration-owner"
+    handlers = (CounterProjection(),)
+    kinds = KindRegistry(DEMO_KINDS)
+    rt = open_cloned_runtime(
+        root_path, os_, role="migration-owner", handlers=handlers, kinds=kinds,
+        store_migrations=STORE_MIGRATIONS, policy_migrations=POLICY_MIGRATIONS,
+    )
+    payload = b"blob retained through migration"
+    quarantined = digest_bytes(b"blocked content retained through migration")
+    try:
+        store_id = rt.store.store_id
+        blob = rt.store.store_content(payload, "evidence", new_id(), RetentionClass.DURABLE, None)
+        with rt.store.transaction() as txn:
+            txn.append("demo.count", actor="user:cli", owner_id="dan", meta={"n": 7})
+        rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": quarantined})
+        assert rt.store.reconcile_policy() == 1
+    finally:
+        rt.close()
+
+    root = DataRoot.at(root_path)
+    paths = {"policy.db": root.policy_db, "brain.db": root.store_db}
+    cfg = DaemonConfig(
+        version=1, data_root=root_path, expected_store_id=store_id,
+        cert_path=trusted_tmp / "unused.pem", key_path=trusted_tmp / "unused.key",
+    )
+    perms = os_.permissions
+    secure_file = perms.secure_file
+    object_problems = perms.object_problems
+    rename_dir = os_.publisher.rename_dir
+    copied: dict[Path, Path] = {}
+    default_owned: set[tuple[int, int]] = set()
+    published: list[tuple[str, bool]] = []
+
+    def file_identity(path: Path) -> tuple[int, int] | None:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        return info.st_dev, info.st_ino
+
+    def copy_with_process_default_owner(src: Path, dst: Path, purpose: str) -> None:
+        copy_database(src, dst, purpose)
+        if src == paths.get(src.name):
+            identity = file_identity(dst)
+            assert identity is not None
+            default_owned.add(identity)
+            copied[dst.parent] = dst
+
+    def inspect(path: Path) -> list[PermissionProblem]:
+        if file_identity(path) in default_owned:
+            return [PermissionProblem(path, "fixture assigned the process-default owner")]
+        return object_problems(path)
+
+    def secure(path: Path) -> None:
+        identity = file_identity(path)
+        if identity in default_owned and path.name == denied_db:
+            raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "fixture refused setting the staged owner")
+        secure_file(path)
+        if identity is not None:
+            default_owned.discard(identity)
+
+    def observe_swap(src: Path, dst: Path) -> None:
+        database = copied.get(src)
+        if database is not None and dst == paths[database.name].parent:
+            published.append((database.name, not inspect(database)))
+        rename_dir(src, dst)
+
+    monkeypatch.setattr(migration, "copy_database", copy_with_process_default_owner)
+    monkeypatch.setattr(perms, "secure_file", secure)
+    monkeypatch.setattr(perms, "object_problems", inspect)
+    monkeypatch.setattr(os_.publisher, "rename_dir", observe_swap)
+
+    if denied_db is not None:
+        live = paths[denied_db].parent
+        before = digest_tree(live)
+        with pytest.raises(BrainError) as failed:
+            migrate_offline(cfg, os_)
+        assert failed.value.code is ErrorCode.INSECURE_PERMISSIONS
+        assert any(path.name == denied_db for path in copied.values())
+        assert published == ([("policy.db", True)] if denied_db == "brain.db" else [])
+        assert digest_tree(live) == before
+        return
+
+    report = migrate_offline(cfg, os_)
+    assert (report.policy_report.to_version, report.store_report.to_version) == (7, 10)
+    admitted = admit_existing_pair(root_path, store_id, os_, purpose="serve")
+    reopened = open_runtime_under_lease(admitted, handlers=handlers, kinds=kinds)
+    try:
+        assert published == [("policy.db", True), ("brain.db", True)]
+        assert reopened.store.cas.read(blob) == payload
+        assert counter(reopened.store) == 1
+        assert reopened.policy.is_quarantined(quarantined)
+    finally:
+        reopened.close()
 
 
 def test_two_schema_upgrade_restarts_between_swaps(trusted_tmp: Path, os_: OsAdapters, clock: FakeClock) -> None:

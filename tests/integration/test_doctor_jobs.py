@@ -88,6 +88,7 @@ from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_ST
 from superbrain.storage.kinds import RetentionClass
 from superbrain.storage.layout import DataRoot
 from superbrain.storage.ledger import utc_timestamp
+from superbrain.storage.sqlite import open_readonly
 from superbrain.workers.executor import PRODUCTION_JOB_HANDLERS, JobExecutor, WorkItem
 from tests.support.clock import FakeClock
 from tests.support.inc2_cli import write_ca_file, write_client_profile_file, write_credential_file
@@ -194,11 +195,9 @@ def _validate_envelope(tool: str, envelope: Mapping[str, JsonValue]) -> dict[str
 
 @contextlib.contextmanager
 def _ro_db(db_path: Path) -> Iterator[sqlite3.Connection]:
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    try:
+    """Inspect the real store without creating WAL sidecars after its writer has closed."""
+    with contextlib.closing(open_readonly(db_path)) as conn:
         yield conn
-    finally:
-        conn.close()
 
 
 @contextlib.contextmanager
