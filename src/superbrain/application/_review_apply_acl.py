@@ -18,17 +18,10 @@ from superbrain.ports.os import OsAdapters, PhysicalFsPort, PhysicalObjectId
 from superbrain.ports.proposals import ProposalStorePort
 
 __all__ = [
-    "acl_matches_moved_backup",
-    "applied_entries_map",
-    "entry_bak_path",
-    "is_legacy_full_revert",
-    "plan_applied_rb_entry",
-    "reconcile_unrecorded_backups",
-    "verified_bak_kept",
-    "verify_applied_rb_executor_entry",
-    "verify_entry_base_acl",
-    "verify_mark_published_executor_target",
-    "verify_planned_applied_rb_bak",
+    "acl_matches_moved_backup", "applied_entries_map", "entry_bak_path",
+    "is_legacy_full_revert", "plan_applied_rb_entry", "reconcile_unrecorded_backups",
+    "verified_bak_kept", "verify_applied_rb_executor_entry", "verify_entry_base_acl",
+    "verify_mark_published_executor_target", "verify_planned_applied_rb_bak",
     "verify_published_rollback_entry",
 ]
 
@@ -138,9 +131,11 @@ def verified_bak_kept(
     phys: PhysicalFsPort,
     entry: FileJournalEntry,
     bak: Path,
+    *,
+    propagate_io_error: bool = False,
 ) -> str | None:
     """Return ``str(bak)`` only if ``bak`` is a verified non-link, non-dir backup matching ``entry``."""
-    from superbrain.application._review_apply_ops import verify_backup_file
+    from superbrain.application._review_apply_ops import BackupInspectionIoError, verify_backup_file
 
     if entry.original_physical_id is None or entry.original_digest is None:
         return None
@@ -155,10 +150,19 @@ def verified_bak_kept(
                 os_,
                 expected_digest=entry.original_digest,
                 expected_physical_id=entry.original_physical_id,
+                propagate_io_error=propagate_io_error,
             )
         ):
             return str(bak)
-    except (BrainError, OSError):
+    except BrainError as err:
+        if propagate_io_error and err.code is ErrorCode.IO_ERROR:
+            if isinstance(err, BackupInspectionIoError):
+                raise
+            raise BackupInspectionIoError(str(err)) from err
+        return None
+    except OSError as err:
+        if propagate_io_error:
+            raise BackupInspectionIoError(f"cannot inspect backup {bak}: {err}") from err
         return None
     return None
 
@@ -227,6 +231,7 @@ def reconcile_unrecorded_backups(
     """Validate recorded backups and record unrecorded ones before transitioning to ``RECOVERY_REQUIRED``."""
     from superbrain.application._review_apply_exec_checks import resolve_entry_staging_dir
     from superbrain.application._review_apply_ops import (
+        BackupInspectionIoError,
         require_physical_fs,
         verify_backup_file,
         with_journal_entry,
@@ -273,9 +278,14 @@ def reconcile_unrecorded_backups(
                     os_,
                     expected_digest=entry.original_digest,
                     expected_physical_id=entry.original_physical_id,
+                    propagate_io_error=True,
                 )
             )
-        except (BrainError, OSError):
+        except BrainError as err:
+            if isinstance(err, BackupInspectionIoError) or err.code is ErrorCode.IO_ERROR:
+                raise
+            continue
+        except OSError:
             continue
         if verified:
             out[idx] = with_journal_entry(entry, backup_path=str(candidate))
@@ -333,6 +343,7 @@ def plan_applied_rb_entry(
     """Read-only resume planner for a single ``ROLLING_BACK`` entry (never mutates target or backup)."""
     from superbrain.application._review_apply_exec_checks import target_matches_restored_perms
     from superbrain.application._review_apply_ops import (
+        BackupInspectionIoError,
         file_digest,
         target_path,
         verify_backup_file,
@@ -374,7 +385,11 @@ def plan_applied_rb_entry(
         and curr_id.token() == entry.replacement_physical_id
         and file_digest(tgt) == entry.replacement_digest
         and verify_backup_file(
-            bak, os_, expected_digest=entry.original_digest, expected_physical_id=entry.original_physical_id
+            bak,
+            os_,
+            expected_digest=entry.original_digest,
+            expected_physical_id=entry.original_physical_id,
+            propagate_io_error=True,
         )
     ):
         return "mark_published", bak
@@ -391,7 +406,11 @@ def plan_applied_rb_entry(
                 ):
                     raise BrainError(ErrorCode.REVISION_CONFLICT, "revision conflict")
             if verify_backup_file(
-                bak, os_, expected_digest=entry.original_digest, expected_physical_id=entry.original_physical_id
+                bak,
+                os_,
+                expected_digest=entry.original_digest,
+                expected_physical_id=entry.original_physical_id,
+                propagate_io_error=True,
             ):
                 return "publish_only", bak
             raise BrainError(ErrorCode.REVISION_CONFLICT, "revision conflict")
@@ -399,12 +418,16 @@ def plan_applied_rb_entry(
             os_.paths.reject_links(bak)
             bak_id = phys.stat_physical_identity(bak)
         except OSError as err:
-            raise BrainError(ErrorCode.IO_ERROR, f"cannot stat rollback backup {bak}: {err}") from err
+            raise BackupInspectionIoError(f"cannot stat rollback backup {bak}: {err}") from err
         bak_ok = bak_id is None or (
             not bak_id.is_link
             and not bak_id.is_dir
             and verify_backup_file(
-                bak, os_, expected_digest=entry.original_digest, expected_physical_id=entry.original_physical_id
+                bak,
+                os_,
+                expected_digest=entry.original_digest,
+                expected_physical_id=entry.original_physical_id,
+                propagate_io_error=True,
             )
         )
         if (
@@ -438,14 +461,22 @@ def plan_applied_rb_entry(
             )
             return "move_and_publish", bak
         if verify_backup_file(
-            bak, os_, expected_digest=entry.original_digest, expected_physical_id=entry.original_physical_id
+            bak,
+            os_,
+            expected_digest=entry.original_digest,
+            expected_physical_id=entry.original_physical_id,
+            propagate_io_error=True,
         ):
             return "publish_only", bak
         raise BrainError(ErrorCode.REVISION_CONFLICT, "revision conflict")
 
     if entry.phase is FileJournalPhase.ORIGINAL_MOVED:
         if curr_id is not None or not verify_backup_file(
-            bak, os_, expected_digest=entry.original_digest, expected_physical_id=entry.original_physical_id
+            bak,
+            os_,
+            expected_digest=entry.original_digest,
+            expected_physical_id=entry.original_physical_id,
+            propagate_io_error=True,
         ):
             raise BrainError(ErrorCode.REVISION_CONFLICT, "revision conflict")
         return "publish_only", bak
@@ -460,12 +491,7 @@ def _platform_uses_acl(os_: OsAdapters, root: Path) -> bool:
 
 
 def verify_mark_published_executor_target(
-    os_: OsAdapters,
-    entry: FileJournalEntry,
-    tgt: Path,
-    bak: Path,
-    *,
-    curr_id: PhysicalObjectId | None,
+    os_: OsAdapters, entry: FileJournalEntry, tgt: Path, bak: Path, *, curr_id: PhysicalObjectId | None,
 ) -> None:
     """Pin target physical identity, replacement digest, and ``rb-bak-*`` right before permission restore."""
     from superbrain.application._review_apply_ops import file_digest, verify_backup_file
@@ -479,25 +505,16 @@ def verify_mark_published_executor_target(
         or curr_id.token() != entry.replacement_physical_id
         or file_digest(tgt) != entry.replacement_digest
         or not verify_backup_file(
-            bak,
-            os_,
-            expected_digest=entry.original_digest,
-            expected_physical_id=entry.original_physical_id,
+            bak, os_, expected_digest=entry.original_digest,
+            expected_physical_id=entry.original_physical_id, propagate_io_error=True,
         )
     ):
         raise BrainError(ErrorCode.REVISION_CONFLICT, "published rollback target changed after planning")
 
 
 def verify_applied_rb_executor_entry(
-    os_: OsAdapters,
-    entry: FileJournalEntry,
-    *,
-    action: str,
-    root: Path,
-    tgt: Path,
-    bak: Path,
-    curr_id: PhysicalObjectId | None,
-    allow_legacy_full: bool,
+    os_: OsAdapters, entry: FileJournalEntry, *, action: str, root: Path,
+    tgt: Path, bak: Path, curr_id: PhysicalObjectId | None, allow_legacy_full: bool,
 ) -> None:
     """Re-verify every planned asset immediately before executor mutates target or backup."""
     from superbrain.application._review_apply_exec_checks import target_matches_restored_perms
@@ -531,6 +548,7 @@ def verify_applied_rb_executor_entry(
             os_,
             expected_digest=entry.original_digest,
             expected_physical_id=entry.original_physical_id,
+            propagate_io_error=True,
         ):
             raise BrainError(ErrorCode.REVISION_CONFLICT, "rollback backup changed after planning")
         if (
@@ -568,5 +586,6 @@ def verify_applied_rb_executor_entry(
             os_,
             expected_digest=entry.original_digest,
             expected_physical_id=entry.original_physical_id,
+            propagate_io_error=True,
         ):
             raise BrainError(ErrorCode.REVISION_CONFLICT, "leftover rollback backup changed after planning")

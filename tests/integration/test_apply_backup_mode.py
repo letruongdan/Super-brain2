@@ -12992,3 +12992,570 @@ def test_r22_04_keep_existing_backup_stat_parent_and_recovery_report(
     j_done = e2e.svc.get_journal(jid)
     assert j_done.status is ProposalStatus.RECOVERY_REQUIRED
     assert j_done.files[0].backup_path is None
+
+
+def test_r23_01_legacy_missing_hold_survives_multi_entry_rewrite_and_case93(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R22-02 (R23): Multi-entry legacy rewrite must preserve ``legacy_missing_hold_required`` across restarts."""
+    from dataclasses import replace
+
+    import superbrain.storage._proposal_codec as _pc_mod
+    from superbrain.application._review_apply_ops import with_journal_entry
+
+    store_id = e2e.rt.store.store_id
+    real_publish = e2e.os_.publisher.publish
+    orig_u = e2e.proposals.update_journal
+
+    def _done_utc() -> str:
+        return e2e.clock.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+    def _persist_legacy_no_hold(journal_obj: ApplyJournal) -> ApplyJournal:
+        orig_enc = cast(Any, _pc_mod)._encode_journal_file
+
+        def _enc_no_hold(entry: FileJournalEntry) -> dict[str, Any]:
+            d = cast(dict[str, Any], orig_enc(entry))
+            d.pop("hold_required", None)
+            d.pop("legacy_missing_hold_required", None)
+            return d
+
+        cast(Any, _pc_mod)._encode_journal_file = _enc_no_hold
+        try:
+            return e2e.proposals.update_journal(journal_obj)
+        finally:
+            cast(Any, _pc_mod)._encode_journal_file = orig_enc
+
+    def _stop_after_both_pub(j: ApplyJournal) -> ApplyJournal:
+        saved = orig_u(j)
+        if saved.direction is JournalDirection.APPLY and all(
+            e.phase is FileJournalPhase.REPLACEMENT_PUBLISHED for e in saved.files
+        ):
+            raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "stop after both published")
+        return saved
+
+    def _stop_before_closed(j: ApplyJournal) -> ApplyJournal:
+        if j.status is ProposalStatus.ROLLED_BACK:
+            raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "stop before ROLLED_BACK")
+        return orig_u(j)
+
+    # 1. Executor multi-entry legacy rewrite (covering both DELETED and RESTORED settled siblings).
+    for sib_label, f1_present in (("deleted", False), ("restored", True)):
+        fa = e2e.checkout / f"R23_1_{sib_label}_f0.md"
+        fb = e2e.checkout / f"R23_1_{sib_label}_f1.md"
+        fa.write_bytes(b"U0 f0\n")
+        if f1_present:
+            fb.write_bytes(b"U0 f1\n")
+        prop1 = e2e.svc.create_proposal(
+            owner_id=OWNER,
+            kind="bootstrap",
+            reason=f"r23_01_exec_{sib_label}",
+            resources=(RiskResource("c2"),),
+            targets=(
+                TargetWriteInput(e2e.checkout, fa.name, b"U1 f0\n", ManagedFormat.RAW, "r0"),
+                TargetWriteInput(e2e.checkout, fb.name, b"U1 f1\n", ManagedFormat.RAW, "r1"),
+            ),
+        )
+        monkeypatch.setattr(e2e.proposals, "update_journal", _stop_after_both_pub)
+        with pytest.raises(BrainError):
+            e2e.svc.apply_proposal(
+                prop1.proposal_id,
+                approval=_sign_proposal_msg(
+                    e2e.rt,
+                    store_id,
+                    prop1,
+                    action=ApprovalAction.APPLY,
+                    recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK,
+                ),
+                signer_id=e2e.signer.signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+            )
+        monkeypatch.undo()
+        jid1 = e2e.svc.get_proposal(prop1.proposal_id).active_journal_id or ""
+        sib_phase = FileJournalPhase.RESTORED if f1_present else FileJournalPhase.DELETED
+
+        # execute_interrupted_rollback processes in reverse order: entry 1 settles first, entry 0 still open.
+        def _stop_after_entry1(j: ApplyJournal, *, _target_phase: FileJournalPhase = sib_phase) -> ApplyJournal:
+            saved = orig_u(j)
+            if (
+                saved.status is ProposalStatus.ROLLING_BACK
+                and saved.files[1].phase is _target_phase
+                and saved.files[0].phase is FileJournalPhase.REPLACEMENT_PUBLISHED
+            ):
+                raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "stop after entry 1 settled")
+            return saved
+
+        monkeypatch.setattr(e2e.proposals, "update_journal", _stop_after_entry1)
+        with pytest.raises(BrainError):
+            execute_interrupted_rollback(
+                e2e.proposals, e2e.authority, e2e.os_, now_utc=_done_utc(), done_utc_fn=_done_utc, journal_id=jid1
+            )
+        monkeypatch.undo()
+
+        # Persist pre-v4 CAS blob omitting hold_required on BOTH entries, while entry 1 hold still exists.
+        j1_mid = e2e.svc.get_journal(jid1)
+        _persist_legacy_no_hold(j1_mid)
+
+        # Normal incremental progress on entry 0 rewrites the journal (leaving entry 1 untouched).
+        monkeypatch.setattr(e2e.proposals, "update_journal", _stop_before_closed)
+        with pytest.raises(BrainError):
+            execute_interrupted_rollback(
+                e2e.proposals, e2e.authority, e2e.os_, now_utc=_done_utc(), done_utc_fn=_done_utc, journal_id=jid1
+            )
+        monkeypatch.undo()
+
+        # Reload via fresh codec: entry 0 gained hold_required=True, untouched entry 1 KEPT legacy flag.
+        j1_reloaded = e2e.svc.get_journal(jid1)
+        raw1 = json.loads(encode_journal(j1_reloaded).decode("utf-8"))
+        assert raw1["files"][0].get("hold_required") is True
+        assert "legacy_missing_hold_required" not in raw1["files"][0]
+        assert "hold_required" not in raw1["files"][1]
+        assert raw1["files"][1].get("legacy_missing_hold_required") is True
+        assert j1_reloaded.files[1].legacy_missing_hold_required is True
+
+        # Move entry 1's rb-hold-1 back to rep-1 after the rewrite; restart must STILL fail closed!
+        rep1_1 = Path(j1_reloaded.files[1].replacement_staging_path)
+        hold1_1 = rep1_1.parent / "rb-hold-1"
+        assert hold1_1.exists() and not rep1_1.exists()
+        real_publish(hold1_1, rep1_1)
+        with pytest.raises(BrainError):
+            execute_interrupted_rollback(
+                e2e.proposals, e2e.authority, e2e.os_, now_utc=_done_utc(), done_utc_fn=_done_utc, journal_id=jid1
+            )
+        assert e2e.svc.get_journal(jid1).status is ProposalStatus.RECOVERY_REQUIRED
+
+    # 2. Multi-entry Case 93 legacy rewrite (both RESTORED and DELETED legacy siblings) -> fails closed!
+    j2_reloaded: ApplyJournal | None = None
+    for missing_idx in (0, 1):
+        f2 = e2e.checkout / f"R23_1_c93_{missing_idx}_f0.md"
+        f3 = e2e.checkout / f"R23_1_c93_{missing_idx}_f1.md"
+        f2.write_bytes(b"U0 f2\n")
+        prop2 = e2e.svc.create_proposal(
+            owner_id=OWNER,
+            kind="bootstrap",
+            reason=f"r23_01_case93_{missing_idx}",
+            resources=(RiskResource("c2"),),
+            targets=(
+                TargetWriteInput(e2e.checkout, f2.name, b"U1 f2\n", ManagedFormat.RAW, "r0"),
+                TargetWriteInput(e2e.checkout, f3.name, b"U1 f3\n", ManagedFormat.RAW, "r1"),
+            ),
+        )
+        monkeypatch.setattr(e2e.proposals, "update_journal", _stop_after_both_pub)
+        with pytest.raises(BrainError):
+            e2e.svc.apply_proposal(
+                prop2.proposal_id,
+                approval=_sign_proposal_msg(
+                    e2e.rt,
+                    store_id,
+                    prop2,
+                    action=ApprovalAction.APPLY,
+                    recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK,
+                ),
+                signer_id=e2e.signer.signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+            )
+        monkeypatch.undo()
+        jid2 = e2e.svc.get_proposal(prop2.proposal_id).active_journal_id or ""
+
+        monkeypatch.setattr(e2e.proposals, "update_journal", _stop_before_closed)
+        with pytest.raises(BrainError):
+            execute_interrupted_rollback(
+                e2e.proposals, e2e.authority, e2e.os_, now_utc=_done_utc(), done_utc_fn=_done_utc, journal_id=jid2
+            )
+        monkeypatch.undo()
+
+        j2_settled = e2e.svc.get_journal(jid2)
+        rep_m = Path(j2_settled.files[missing_idx].replacement_staging_path)
+        hold_m = rep_m.parent / f"rb-hold-{missing_idx}"
+        assert hold_m.exists() and not rep_m.exists()
+        real_publish(hold_m, rep_m)
+
+        j2_leg = _persist_legacy_no_hold(j2_settled)
+        keep_idx = 1 - missing_idx
+        new_files = (
+            (j2_leg.files[0], with_journal_entry(j2_leg.files[1], hold_required=True))
+            if missing_idx == 0
+            else (with_journal_entry(j2_leg.files[0], hold_required=True), j2_leg.files[1])
+        )
+        e2e.proposals.update_journal(replace(j2_leg, files=new_files, updated_at=_done_utc()))
+        j2_reloaded = e2e.svc.get_journal(jid2)
+        raw2 = json.loads(encode_journal(j2_reloaded).decode("utf-8"))
+        assert (
+            "hold_required" not in raw2["files"][missing_idx]
+            and raw2["files"][missing_idx].get("legacy_missing_hold_required") is True
+        )
+        assert (
+            raw2["files"][keep_idx].get("hold_required") is True
+            and "legacy_missing_hold_required" not in raw2["files"][keep_idx]
+        )
+
+        rep_c93 = reconcile_and_classify_journals(
+            e2e.proposals, e2e.authority, e2e.os_, data_root=e2e.root, home_dir=e2e.home,
+            config_merger=SharedConfigMergerAdapter(),
+        )
+        assert rep_c93.recovery_required_journals == 1 and rep_c93.rolled_back_journals == 0
+        assert e2e.svc.get_journal(jid2).status is ProposalStatus.RECOVERY_REQUIRED
+
+    # 3. Explicit hold_required=False clears legacy flag & codec rejects non-bool / contradictory fields.
+    assert j2_reloaded is not None
+    cleared = with_journal_entry(j2_reloaded.files[0], hold_required=False)
+    assert cleared.hold_required is False and cleared.legacy_missing_hold_required is False
+    raw_cleared = json.loads(
+        encode_journal(replace(j2_reloaded, files=(cleared, j2_reloaded.files[1]))).decode("utf-8")
+    )
+    assert raw_cleared["files"][0].get("hold_required") is False
+    assert "legacy_missing_hold_required" not in raw_cleared["files"][0]
+
+    bad_vals_r23: tuple[Any, ...] = (None, 0, 1, [], "true")
+    for bad_val in bad_vals_r23:
+        bad_obj = json.loads(encode_journal(j2_reloaded).decode("utf-8"))
+        bad_obj["files"][0]["legacy_missing_hold_required"] = bad_val
+        with pytest.raises(BrainError) as bad_exc:
+            decode_journal(json.dumps(bad_obj).encode("utf-8"))
+        assert bad_exc.value.code is ErrorCode.INVALID_INPUT
+
+    contradict_obj = json.loads(encode_journal(j2_reloaded).decode("utf-8"))
+    contradict_obj["files"][0]["legacy_missing_hold_required"] = True
+    contradict_obj["files"][0]["hold_required"] = False
+    with pytest.raises(BrainError) as contra_exc:
+        decode_journal(json.dumps(contradict_obj).encode("utf-8"))
+    assert contra_exc.value.code is ErrorCode.INVALID_INPUT
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "active_transient_read_io",
+        "active_persistent_read_io",
+        "ended_grant_read_io",
+        "unrecorded_planned_read_io",
+        "finish_revert_read_io",
+        "genuine_wrong_digest_control",
+    ],
+)
+def test_r23_02_backup_content_read_io_error_preserves_backup_path(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """R22-04 (R23): Read IOError during ``file_digest(bak)`` while ``stat`` succeeds must preserve ``backup_path``."""
+    assert e2e.os_.physical is not None
+    real_publish = e2e.os_.publisher.publish
+    real_pub_nr = cast(NoReplacePublisher, e2e.os_.publisher).publish_no_replace
+    real_secure = e2e.os_.permissions.secure_file
+    orig_u = e2e.proposals.update_journal
+
+    def _done_utc() -> str:
+        return e2e.clock.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+    tgt = e2e.checkout / f"R23_2_{case}.json"
+    u0_t = json.dumps({"theme": "dark", "mcpServers": {"userMcp": {"command": "npx"}}}, indent=2) + "\n"
+    tgt.write_text(u0_t, encoding="utf-8", newline="\n")
+    if sys.platform == "win32":
+        real_secure(tgt)
+        grant(tgt, _USERS_SID, _FILE_GENERIC_READ)
+    else:
+        monkeypatch.setattr(
+            e2e.os_.permissions,
+            "file_acl",
+            lambda p: "secured-acl" if "rb-bak-" in Path(p).name else "user-acl",
+        )
+    js_t = merge_json_keys(
+        u0_t, key_path=("mcpServers", "super-brain"), value={"command": "brain-mcp"}, expected_slice_digest=None
+    )
+    prop = e2e.svc.create_proposal(
+        owner_id=OWNER,
+        kind="bootstrap",
+        reason=f"r23_02_{case}",
+        resources=(RiskResource("c2"),),
+        targets=(
+            TargetWriteInput(
+                e2e.checkout,
+                tgt.name,
+                js_t.updated_text.encode("utf-8"),
+                ManagedFormat.JSON,
+                "mcpServers.super-brain",
+                js_t.slice_digest,
+            ),
+        ),
+    )
+    e2e.svc.apply_proposal(
+        prop.proposal_id,
+        approval=_sign_proposal_msg(
+            e2e.rt,
+            e2e.rt.store.store_id,
+            prop,
+            action=ApprovalAction.APPLY,
+            recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK,
+        ),
+        signer_id=e2e.signer.signer_id,
+        channel=ApprovalChannel.SSH_KEY,
+    )
+    obj_t = json.loads(tgt.read_text(encoding="utf-8"))
+    obj_t["u1Keep"] = True
+    tgt.write_text(json.dumps(obj_t, indent=2) + "\n", encoding="utf-8", newline="\n")
+    if sys.platform == "win32":
+        grant(tgt, _AUTH_USERS_SID, _FILE_GENERIC_READ)
+    plan = e2e.svc.plan_rollback_targets(prop.proposal_id)
+    rb_msg = _sign_proposal_msg(
+        e2e.rt,
+        e2e.rt.store.store_id,
+        e2e.svc.get_proposal(prop.proposal_id),
+        action=ApprovalAction.ROLLBACK,
+        recovery_scope=RecoveryScope.ROLLBACK,
+        target_files=plan.target_files,
+        resource_digests=plan.resource_digests,
+    )
+    baks: list[Path] = []
+
+    if case in ("unrecorded_planned_read_io", "finish_revert_read_io"):
+        def _crash_after_move_to_rb_bak(src: Path, dst: Path) -> None:
+            real_publish(src, dst)
+            if src == tgt and dst.name.startswith("rb-bak-"):
+                if case == "finish_revert_read_io":
+                    real_secure(dst)
+                baks.append(dst)
+                raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "crash right after publish(tgt, rb-bak-0)")
+
+        monkeypatch.setattr(e2e.os_.publisher, "publish", _crash_after_move_to_rb_bak)
+    else:
+        def _record_bak_and_stop(src: Path, dst: Path) -> None:
+            real_publish(src, dst)
+            if src == tgt and dst.name.startswith("rb-bak-"):
+                baks.append(dst)
+
+        def _stop_after_orig_moved(j: ApplyJournal) -> ApplyJournal:
+            saved = orig_u(j)
+            if (
+                saved.status is ProposalStatus.ROLLING_BACK
+                and saved.files[0].phase is FileJournalPhase.ORIGINAL_MOVED
+            ):
+                raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "stop after ORIGINAL_MOVED recorded")
+            return saved
+
+        monkeypatch.setattr(e2e.os_.publisher, "publish", _record_bak_and_stop)
+        monkeypatch.setattr(e2e.proposals, "update_journal", _stop_after_orig_moved)
+
+    with pytest.raises(BrainError):
+        e2e.svc.rollback_applied_proposal(
+            prop.proposal_id,
+            approval=rb_msg,
+            signer_id=e2e.signer.signer_id,
+            channel=ApprovalChannel.SSH_KEY,
+            plan=plan,
+        )
+    monkeypatch.undo()
+    assert baks and baks[0].exists() and not tgt.exists()
+    jid = e2e.svc.get_proposal(prop.proposal_id).active_journal_id or ""
+    j0 = e2e.proposals.get_journal(jid)
+    bak = baks[0]
+
+    if case == "genuine_wrong_digest_control":
+        assert j0.files[0].backup_path == str(bak)
+        bak.chmod(0o600)
+        bak.write_bytes(b"tampered backup bytes\n")
+        if sys.platform == "win32":
+            real_secure(bak)
+        rep_bad = reconcile_and_classify_journals(
+            e2e.proposals, e2e.authority, e2e.os_, data_root=e2e.root, home_dir=e2e.home,
+            config_merger=SharedConfigMergerAdapter(),
+        )
+        assert rep_bad.recovery_required_journals == 1 and rep_bad.touched_journal_ids == (jid,)
+        j_bad = e2e.svc.get_journal(jid)
+        assert j_bad.status is ProposalStatus.RECOVERY_REQUIRED
+        assert j_bad.files[0].backup_path is None
+        return
+
+    if case == "finish_revert_read_io":
+        def _link_partial(src: Path, dst: Path) -> None:
+            if src == bak and dst == tgt:
+                os.link(src, dst)
+                raise OSError("unlink failed after hardlink")
+            real_pub_nr(src, dst)
+
+        monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _link_partial)
+        with pytest.raises(BrainError):
+            run_applied_rollback_entries(
+                e2e.proposals, e2e.authority, e2e.os_, prop=e2e.proposals.get_proposal(prop.proposal_id),
+                journal=j0, grant=e2e.authority.recovery_grant(j0.grant_id), done_utc_fn=_done_utc,
+                check_q25_fn=None, emit_crashpoints=False, resume=True, data_root=e2e.root,
+            )
+        monkeypatch.undo()
+        j0 = e2e.proposals.get_journal(jid)
+        assert j0.files[0].phase is FileJournalPhase.PLANNED and j0.files[0].backup_path == str(bak)
+        assert tgt.exists() and bak.exists()
+
+    if case == "ended_grant_read_io":
+        e2e.authority.end_recovery_grant(
+            grant_id=j0.grant_id, reason="trust_reset", final_status="recovery_required"
+        )
+
+    import superbrain.application._review_apply_ops as _ops_mod
+    import superbrain.application._review_apply_revert as _rev_mod
+
+    orig_digest = _ops_mod.file_digest
+    bak_digest_calls = [0]
+
+    def _fault_digest(p: Path) -> str:
+        if p == bak:
+            bak_digest_calls[0] += 1
+            if case == "finish_revert_read_io" and bak_digest_calls[0] < 3:
+                return orig_digest(p)
+            raise BrainError(ErrorCode.IO_ERROR, f"transient bak content read io error: {p}")
+        return orig_digest(p)
+
+    monkeypatch.setattr(_ops_mod, "file_digest", _fault_digest)
+    monkeypatch.setattr(_rev_mod, "file_digest", _fault_digest)
+
+    rep_err = reconcile_and_classify_journals(
+        e2e.proposals, e2e.authority, e2e.os_, data_root=e2e.root, home_dir=e2e.home,
+        config_merger=SharedConfigMergerAdapter(),
+    )
+    assert rep_err.recovery_required_journals == 0 and rep_err.touched_journal_ids == ()
+    j_mid = e2e.svc.get_journal(jid)
+    assert j_mid.status is ProposalStatus.ROLLING_BACK
+    expected_phase = (
+        FileJournalPhase.PLANNED
+        if case in ("unrecorded_planned_read_io", "finish_revert_read_io")
+        else FileJournalPhase.ORIGINAL_MOVED
+    )
+    assert j_mid.files[0].phase is expected_phase
+    expected_bak = None if case == "unrecorded_planned_read_io" else str(bak)
+    assert j_mid.files[0].backup_path == expected_bak
+    if case != "ended_grant_read_io":
+        assert e2e.authority.recovery_grant(j0.grant_id).state == "active"
+
+    if case == "finish_revert_read_io":
+        assert bak_digest_calls[0] >= 3
+        assert bak.exists() and tgt.exists()
+
+    if case == "active_persistent_read_io":
+        # A second persistent read failure also keeps ORIGINAL_MOVED + backup_path and grant active before recovery.
+        rep_err2 = reconcile_and_classify_journals(
+            e2e.proposals, e2e.authority, e2e.os_, data_root=e2e.root, home_dir=e2e.home,
+            config_merger=SharedConfigMergerAdapter(),
+        )
+        assert rep_err2.recovery_required_journals == 0 and rep_err2.touched_journal_ids == ()
+        assert e2e.svc.get_journal(jid).files[0].backup_path == str(bak)
+
+    monkeypatch.undo()
+    rep_clear = reconcile_and_classify_journals(
+        e2e.proposals, e2e.authority, e2e.os_, data_root=e2e.root, home_dir=e2e.home,
+        config_merger=SharedConfigMergerAdapter(),
+    )
+    if case == "ended_grant_read_io":
+        # Ended grant settles RECOVERY_REQUIRED with verified existing backup_path STILL preserved.
+        assert rep_clear.recovery_required_journals == 1 and rep_clear.touched_journal_ids == (jid,)
+        j_end = e2e.svc.get_journal(jid)
+        assert j_end.status is ProposalStatus.RECOVERY_REQUIRED
+        assert j_end.files[0].backup_path == str(bak)
+    elif case == "finish_revert_read_io":
+        # Hardlink finish-revert retry unlinks leftover bak, settles RECOVERY_REQUIRED, and clears backup_path.
+        assert rep_clear.recovery_required_journals == 1 and rep_clear.touched_journal_ids == (jid,)
+        j_fin = e2e.svc.get_journal(jid)
+        assert j_fin.status is ProposalStatus.RECOVERY_REQUIRED
+        assert j_fin.files[0].backup_path is None
+        assert tgt.exists() and not bak.exists()
+    else:
+        assert rep_clear.rolled_back_journals == 1 and rep_clear.recovery_required_journals == 0
+        assert e2e.svc.get_journal(jid).status is ProposalStatus.ROLLED_BACK
+
+
+@pytest.mark.parametrize(
+    ("path_kind", "mount_at", "swap_mode"),
+    [
+        ("data_root", "base", "swap_before_harden"),
+        ("data_root", "journal_dir", "swap_before_harden"),
+        ("fallback", "base", "swap_before_harden"),
+        ("fallback", "journal_dir", "swap_before_harden"),
+        ("data_root", "base", "swap_during_harden"),
+        ("data_root", "journal_dir", "swap_during_harden"),
+        ("fallback", "base", "swap_during_harden"),
+        ("fallback", "journal_dir", "swap_during_harden"),
+    ],
+)
+def test_r23_03_ensure_trusted_dir_rejects_mount_swap_before_and_during_hardening(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    path_kind: str,
+    mount_at: str,
+    swap_mode: str,
+) -> None:
+    """R22-03 (R23): ``_ensure_trusted_dir`` must re-verify volume/identity before & after ``secure_directory``."""
+    import hashlib
+
+    from superbrain.application._review_apply_ops import select_staging_dir
+    from superbrain.ports.os import PhysicalObjectId
+
+    assert e2e.os_.physical is not None
+    real_same_vol = e2e.os_.physical.same_volume
+    real_stat = e2e.os_.physical.stat_physical_identity
+    real_secure_dir = e2e.os_.permissions.secure_directory
+    orig_mkdir = Path.mkdir
+
+    jid = f"jr23-3-{path_kind}-{mount_at}-{swap_mode}"
+    if path_kind == "data_root":
+        target_root = e2e.checkout.parent / f"r23_3_{path_kind}_{mount_at}_{swap_mode}"
+        target_root.mkdir(parents=True, exist_ok=True)
+        e2e.os_.permissions.secure_directory(target_root)
+        base = e2e.root / "apply_staging"
+    else:
+        tag = hashlib.sha256(OWNER.encode("utf-8")).hexdigest()[:12]
+        fb_parent = e2e.checkout.parent / f"r23_3_parent_{mount_at}_{swap_mode}"
+        fb_parent.mkdir(parents=True, exist_ok=True)
+        e2e.os_.permissions.secure_directory(fb_parent)
+        target_root = fb_parent / "checkout"
+        target_root.mkdir(parents=True, exist_ok=True)
+        e2e.os_.permissions.secure_directory(target_root)
+        base = fb_parent / f".ensemble-brain-apply-{tag}"
+
+    swap_target = base if mount_at == "base" else (base / jid)
+    if mount_at == "journal_dir" and path_kind == "fallback":
+        base.mkdir(parents=True, exist_ok=True)
+        real_secure_dir(base)
+
+    swapped = [False]
+    hardened_swapped = [False]
+    secure_calls: list[Path] = []
+
+    def _same_vol_spy(a: Path, b: Path) -> bool:
+        if path_kind == "fallback" and (a == e2e.root or b == e2e.root):
+            return False
+        if swap_mode == "swap_before_harden" and swapped[0] and (a == swap_target or b == swap_target):
+            return False
+        return bool(real_same_vol(a, b))
+
+    def _mkdir_spy(self_p: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
+        orig_mkdir(self_p, mode=mode, parents=parents, exist_ok=exist_ok)
+        if self_p == swap_target and swap_mode == "swap_before_harden":
+            swapped[0] = True
+
+    def _secure_spy(path: Path) -> None:
+        secure_calls.append(path)
+        real_secure_dir(path)
+        if path == swap_target and swap_mode == "swap_during_harden":
+            hardened_swapped[0] = True
+
+    def _stat_spy(path: Path) -> PhysicalObjectId | None:
+        res = real_stat(path)
+        if path == swap_target and swap_mode == "swap_during_harden" and hardened_swapped[0] and res is not None:
+            return PhysicalObjectId(
+                volume_id=res.volume_id, object_id=res.object_id + ":swapped", is_link=res.is_link, is_dir=res.is_dir
+            )
+        return res
+
+    monkeypatch.setattr(e2e.os_.physical, "same_volume", _same_vol_spy)
+    monkeypatch.setattr(e2e.os_.physical, "stat_physical_identity", _stat_spy)
+    monkeypatch.setattr(e2e.os_.permissions, "secure_directory", _secure_spy)
+    monkeypatch.setattr(Path, "mkdir", _mkdir_spy)
+
+    with pytest.raises(BrainError) as exc:
+        select_staging_dir(target_root, e2e.root, jid, OWNER, e2e.os_)
+    monkeypatch.undo()
+
+    if swap_mode == "swap_before_harden":
+        assert exc.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
+        assert swap_target not in secure_calls
+    else:
+        assert exc.value.code is ErrorCode.UNSAFE_PATH
+        assert swap_target in secure_calls

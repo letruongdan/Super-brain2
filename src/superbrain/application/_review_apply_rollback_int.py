@@ -13,6 +13,7 @@ from superbrain.application._review_apply_exec_checks import (
     reverify_interrupted_rb_replacement_before_hold,
 )
 from superbrain.application._review_apply_ops import (
+    BackupInspectionIoError,
     file_digest,
     mark_recovery_required_state,
     publish_no_replace,
@@ -156,7 +157,11 @@ def _plan_interrupted_entry(
                 os_.permissions.file_acl(tgt)
                 return "noop_untouched", None
             if verify_backup_file(
-                bak_path, os_, expected_digest=entry.original_digest, expected_physical_id=entry.original_physical_id
+                bak_path,
+                os_,
+                expected_digest=entry.original_digest,
+                expected_physical_id=entry.original_physical_id,
+                propagate_io_error=True,
             ):
                 return "restore_bak", bak_path
             raise _conflict()
@@ -180,7 +185,11 @@ def _plan_interrupted_entry(
         ):
             return "noop_restored", None
         if not verify_backup_file(
-            bak_path, os_, expected_digest=entry.original_digest, expected_physical_id=entry.original_physical_id
+            bak_path,
+            os_,
+            expected_digest=entry.original_digest,
+            expected_physical_id=entry.original_physical_id,
+            propagate_io_error=True,
         ):
             raise _conflict()
         if curr_id is None:
@@ -202,6 +211,7 @@ def _plan_interrupted_entry(
                     os_,
                     expected_digest=entry.original_digest,
                     expected_physical_id=entry.original_physical_id,
+                    propagate_io_error=True,
                 ):
                     raise _conflict()
                 return "restore_bak", bak_path
@@ -231,7 +241,11 @@ def _plan_interrupted_entry(
             raise _conflict()
         if entry.original is FileOriginalState.PRESENT:
             if entry.backup_path is None or not verify_backup_file(
-                bak_path, os_, expected_digest=entry.original_digest, expected_physical_id=entry.original_physical_id
+                bak_path,
+                os_,
+                expected_digest=entry.original_digest,
+                expected_physical_id=entry.original_physical_id,
+                propagate_io_error=True,
             ):
                 raise _conflict()
             return "hold_then_restore", bak_path
@@ -281,7 +295,9 @@ def execute_interrupted_rollback(
             if check_q25_fn is not None:
                 check_q25_fn(Path(entry.target_root), entry.normalized_rel_path)
             planned_actions.append(_plan_interrupted_entry(entry, idx, journal.staging_dir, os_, phys))
-        except BrainError:
+        except BrainError as err:
+            if isinstance(err, BackupInspectionIoError):
+                raise
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
             mark_recovery_required_state(proposals, authority, journal, mut_entries, now_utc, os_=os_)
             raise
@@ -355,6 +371,7 @@ def execute_interrupted_rollback(
                     os_,
                     expected_digest=entry.original_digest,
                     expected_physical_id=entry.original_physical_id,
+                    propagate_io_error=True,
                 ):
                     raise _conflict("rollback backup changed after planning")
                 if action == "restore_bak" and curr_id is not None:
@@ -368,7 +385,9 @@ def execute_interrupted_rollback(
                 or file_digest(tgt) != entry.replacement_digest
             ):
                 raise _conflict("replacement target changed after planning")
-        except BrainError:
+        except BrainError as err:
+            if isinstance(err, BackupInspectionIoError):
+                raise
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
             mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
             raise
@@ -394,7 +413,9 @@ def execute_interrupted_rollback(
                         grant_id=grant.grant_id,
                         check_q25_fn=check_q25_fn,
                     )
-                except BrainError:
+                except BrainError as err:
+                    if isinstance(err, BackupInspectionIoError):
+                        raise
                     mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
                     mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
                     raise
@@ -434,9 +455,11 @@ def execute_interrupted_rollback(
                     grant_id=grant.grant_id,
                     check_q25_fn=check_q25_fn,
                 )
-            except BrainError:
+            except BrainError as err:
+                if isinstance(err, BackupInspectionIoError):
+                    raise
                 kept = (
-                    verified_bak_kept(os_, phys, entry, chk_bak)
+                    verified_bak_kept(os_, phys, entry, chk_bak, propagate_io_error=True)
                     if entry.original is FileOriginalState.PRESENT
                     else None
                 )
@@ -464,11 +487,13 @@ def execute_interrupted_rollback(
                         grant_id=grant.grant_id,
                         check_q25_fn=check_q25_fn,
                     )
-                except BrainError:
+                except BrainError as err:
+                    if isinstance(err, BackupInspectionIoError):
+                        raise
                     mut_entries[idx] = with_journal_entry(
                         entry,
                         phase=FileJournalPhase.CONFLICT,
-                        backup_path=verified_bak_kept(os_, phys, entry, bak_path),
+                        backup_path=verified_bak_kept(os_, phys, entry, bak_path, propagate_io_error=True),
                     )
                     mark_recovery_required_state(
                         proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_
@@ -480,7 +505,7 @@ def execute_interrupted_rollback(
                 mut_entries[idx] = with_journal_entry(
                     entry,
                     phase=FileJournalPhase.CONFLICT,
-                    backup_path=verified_bak_kept(os_, phys, entry, bak_path),
+                    backup_path=verified_bak_kept(os_, phys, entry, bak_path, propagate_io_error=True),
                 )
                 mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
                 raise _conflict() from err

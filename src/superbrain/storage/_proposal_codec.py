@@ -173,7 +173,10 @@ def _encode_journal_file(f: FileJournalEntry) -> dict[str, JsonValue]:
         out["legacy_missing_base_acl"] = True
     if f.untouched:
         out["untouched"] = True
-    out["hold_required"] = f.hold_required
+    if f.legacy_missing_hold_required:
+        out["legacy_missing_hold_required"] = True
+    else:
+        out["hold_required"] = f.hold_required
     return out
 
 
@@ -184,6 +187,13 @@ def _strict_opt_bool(raw: Mapping[str, Any], key: str, default: bool) -> bool:
     if not isinstance(val, bool):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
     return val
+
+
+def _decode_legacy_missing_hold(raw: Mapping[str, Any]) -> bool:
+    leg = _strict_opt_bool(raw, "legacy_missing_hold_required", False)
+    if leg and "hold_required" in raw:
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+    return leg or ("hold_required" not in raw)
 
 
 def encode_journal(journal: ApplyJournal) -> bytes:
@@ -235,7 +245,7 @@ def decode_journal(raw_bytes: bytes) -> ApplyJournal:
                 and f.get("backup_path") is None,
             ),
             hold_required=_strict_opt_bool(f, "hold_required", False),
-            legacy_missing_hold_required=("hold_required" not in f),
+            legacy_missing_hold_required=_decode_legacy_missing_hold(f),
         )
         for f in data["files"]
     )

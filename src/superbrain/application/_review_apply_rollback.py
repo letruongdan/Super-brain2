@@ -23,6 +23,7 @@ from superbrain.application._review_apply_exec_checks import (
     reverify_mark_published_after_harden,
 )
 from superbrain.application._review_apply_ops import (
+    BackupInspectionIoError,
     file_digest,
     mark_recovery_required_state,
     platform_uses_acl,
@@ -353,14 +354,10 @@ def run_applied_rollback_entries(
                     )
                 )
             except BrainError as err:
-                if (
-                    err.code is ErrorCode.IO_ERROR
-                    and entry.phase is FileJournalPhase.PLANNED
-                    and entry.backup_path is not None
-                ):
+                if isinstance(err, BackupInspectionIoError):
                     raise
                 bak_chk = Path(entry.backup_path) if entry.backup_path is not None else bak_hint
-                bak_kept = verified_bak_kept(os_, phys, entry, bak_chk)
+                bak_kept = verified_bak_kept(os_, phys, entry, bak_chk, propagate_io_error=True)
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_kept)
                 mark_recovery_required_state(
                     proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_, data_root=data_root
@@ -412,13 +409,15 @@ def run_applied_rollback_entries(
                     os_, entry, root=root, tgt=tgt, bak=bak,
                     authority=authority, grant_id=grant.grant_id, check_q25_fn=check_q25_fn,
                 )
-        except BrainError:
+        except BrainError as err:
+            if isinstance(err, BackupInspectionIoError):
+                raise
             bak_chk = (
                 Path(entry.backup_path)
                 if entry.backup_path is not None and action != "finish_hardened_revert"
                 else bak
             )
-            bak_on_disk = verified_bak_kept(os_, phys, entry, bak_chk)
+            bak_on_disk = verified_bak_kept(os_, phys, entry, bak_chk, propagate_io_error=True)
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_on_disk)
             mark_recovery_required_state(
                 proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_, data_root=data_root

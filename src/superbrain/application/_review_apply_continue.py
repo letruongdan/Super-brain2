@@ -14,6 +14,7 @@ from superbrain.application._review_apply_exec_checks import (
     reverify_continue_published_after_harden,
 )
 from superbrain.application._review_apply_ops import (
+    BackupInspectionIoError,
     ensure_parent_dirs,
     file_digest,
     mark_recovery_required_state,
@@ -255,7 +256,11 @@ def execute_apply_entries(
                 bak_str: str | None = None
                 if entry.original is FileOriginalState.PRESENT:
                     if not verify_backup_file(
-                        bak, os_, expected_digest=entry.original_digest, expected_physical_id=entry.original_physical_id
+                        bak,
+                        os_,
+                        expected_digest=entry.original_digest,
+                        expected_physical_id=entry.original_physical_id,
+                        propagate_io_error=True,
                     ):
                         mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
                         mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
@@ -272,11 +277,13 @@ def execute_apply_entries(
                             grant_id=grant.grant_id,
                             check_q25_fn=check_q25_fn,
                         )
-                    except BrainError:
+                    except BrainError as err:
+                        if isinstance(err, BackupInspectionIoError):
+                            raise
                         mut_entries[idx] = with_journal_entry(
                             entry,
                             phase=FileJournalPhase.CONFLICT,
-                            backup_path=verified_bak_kept(os_, phys, entry, bak),
+                            backup_path=verified_bak_kept(os_, phys, entry, bak, propagate_io_error=True),
                         )
                         mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
                         raise
@@ -296,7 +303,11 @@ def execute_apply_entries(
                 resume
                 and curr_id is None
                 and verify_backup_file(
-                    bak, os_, expected_digest=entry.original_digest, expected_physical_id=entry.original_physical_id
+                    bak,
+                    os_,
+                    expected_digest=entry.original_digest,
+                    expected_physical_id=entry.original_physical_id,
+                    propagate_io_error=True,
                 )
             ):
                 os_.permissions.secure_file(bak)
@@ -312,11 +323,13 @@ def execute_apply_entries(
                         grant_id=grant.grant_id,
                         check_q25_fn=check_q25_fn,
                     )
-                except BrainError:
+                except BrainError as err:
+                    if isinstance(err, BackupInspectionIoError):
+                        raise
                     mut_entries[idx] = with_journal_entry(
                         entry,
                         phase=FileJournalPhase.CONFLICT,
-                        backup_path=verified_bak_kept(os_, phys, entry, bak),
+                        backup_path=verified_bak_kept(os_, phys, entry, bak, propagate_io_error=True),
                     )
                     mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
                     raise
@@ -373,7 +386,11 @@ def execute_apply_entries(
                 raise _conflict()
         elif entry.phase is FileJournalPhase.ORIGINAL_MOVED:
             if curr_id is not None or not verify_backup_file(
-                bak, os_, expected_digest=entry.original_digest, expected_physical_id=entry.original_physical_id
+                bak,
+                os_,
+                expected_digest=entry.original_digest,
+                expected_physical_id=entry.original_physical_id,
+                propagate_io_error=True,
             ):
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
                 mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
@@ -401,12 +418,14 @@ def execute_apply_entries(
                 grant_id=grant.grant_id,
                 check_q25_fn=check_q25_fn,
             )
-        except BrainError:
+        except BrainError as err:
+            if isinstance(err, BackupInspectionIoError):
+                raise
             mut_entries[idx] = with_journal_entry(
                 entry,
                 phase=FileJournalPhase.CONFLICT,
                 backup_path=(
-                    verified_bak_kept(os_, phys, entry, bak)
+                    verified_bak_kept(os_, phys, entry, bak, propagate_io_error=True)
                     if entry.original is FileOriginalState.PRESENT
                     else None
                 ),

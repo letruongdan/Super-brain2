@@ -33,32 +33,23 @@ from superbrain.ports.os import NoReplacePublisher, OsAdapters, PhysicalFsPort, 
 from superbrain.ports.proposals import ApplyAuthorityPort, ProposalStorePort, RollbackPlan
 
 __all__ = [
-    "acl_matches_moved_backup",
-    "applied_entries_map",
-    "ensure_parent_dirs",
-    "file_digest",
-    "is_legacy_full_revert",
-    "mark_recovery_required_state",
-    "platform_uses_acl",
-    "publish_no_replace",
-    "read_utf8_text",
-    "require_physical_fs",
-    "rollback_resource_digest",
-    "save_rolling_back_journal",
-    "select_staging_dir",
-    "target_path",
-    "verified_move_to_backup",
-    "verify_active_grant",
-    "verify_applied_rollback_base_acls",
-    "verify_applied_rollback_plan",
-    "verify_backup_file",
-    "verify_entry_base_acl",
-    "verify_legacy_acls_present",
-    "verify_planned_applied_rb_bak",
-    "verify_published_rollback_entry",
-    "verify_target",
-    "with_journal_entry",
+    "BackupInspectionIoError", "acl_matches_moved_backup", "applied_entries_map",
+    "ensure_parent_dirs", "file_digest", "is_legacy_full_revert",
+    "mark_recovery_required_state", "platform_uses_acl", "publish_no_replace",
+    "read_utf8_text", "require_physical_fs", "rollback_resource_digest",
+    "save_rolling_back_journal", "select_staging_dir", "target_path",
+    "verified_move_to_backup", "verify_active_grant", "verify_applied_rollback_base_acls",
+    "verify_applied_rollback_plan", "verify_backup_file", "verify_entry_base_acl",
+    "verify_legacy_acls_present", "verify_planned_applied_rb_bak",
+    "verify_published_rollback_entry", "verify_target", "with_journal_entry",
 ]
+
+
+class BackupInspectionIoError(BrainError):
+    """Backup stat/read I/O error that must leave custody open instead of dropping ``backup_path``."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(ErrorCode.IO_ERROR, message)
 
 
 def target_path(root: Path, norm_rel: str) -> Path:
@@ -255,7 +246,10 @@ def verify_target(
     return parent_id, tgt_id, parent_existed
 
 
-def _ensure_trusted_dir(path: Path, os_: OsAdapters) -> None:
+def _ensure_trusted_dir(path: Path, os_: OsAdapters, *, volume_anchor: Path | None = None) -> None:
+    phys = require_physical_fs(os_) if volume_anchor is not None else None
+    if phys is not None and volume_anchor is not None:
+        _assert_same_volume(phys, volume_anchor, path)
     os_.paths.reject_links(path)
     try:
         path.mkdir(mode=0o700, exist_ok=True)
@@ -266,7 +260,19 @@ def _ensure_trusted_dir(path: Path, os_: OsAdapters) -> None:
     os_.paths.reject_links(path)
     if not path.is_dir():
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+    pre_id = None
+    if phys is not None and volume_anchor is not None:
+        _assert_same_volume(phys, volume_anchor, path)
+        pre_id = phys.stat_physical_identity(path)
+        if pre_id is None or pre_id.is_link or not pre_id.is_dir:
+            raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed before hardening")
     os_.permissions.secure_directory(path)
+    if phys is not None and volume_anchor is not None:
+        _assert_same_volume(phys, volume_anchor, path)
+        post_id = phys.stat_physical_identity(path)
+        assert pre_id is not None
+        if post_id is None or post_id.is_link or not post_id.is_dir or post_id.token() != pre_id.token():
+            raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed during hardening")
     if os_.permissions.check_ancestors(path) or os_.permissions.object_problems(path):
         raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
 
@@ -331,12 +337,9 @@ def select_staging_dir(
     else:
         tag = hashlib.sha256(owner_id.encode("utf-8")).hexdigest()[:12]
         base = target_root.parent / f".ensemble-brain-apply-{tag}"
-    _assert_same_volume(phys, anchor, base)
-    _ensure_trusted_dir(base, os_)
+    _ensure_trusted_dir(base, os_, volume_anchor=anchor)
     staging = base / journal_id
-    _assert_same_volume(phys, anchor, staging)
-    _ensure_trusted_dir(staging, os_)
-    _assert_same_volume(phys, anchor, staging)
+    _ensure_trusted_dir(staging, os_, volume_anchor=anchor)
     return staging
 
 
@@ -509,25 +512,29 @@ def verify_active_grant(authority: ApplyAuthorityPort, grant_id: str) -> Recover
 
 
 def verify_backup_file(
-    bak_path: Path,
-    os_: OsAdapters,
-    *,
-    expected_digest: str | None,
-    expected_physical_id: str | None,
+    bak_path: Path, os_: OsAdapters, *, expected_digest: str | None,
+    expected_physical_id: str | None, propagate_io_error: bool = False,
 ) -> bool:
     phys = require_physical_fs(os_)
     try:
         os_.paths.reject_links(bak_path)
     except BrainError:
         return False
-    bak_id = phys.stat_physical_identity(bak_path)
+    try:
+        bak_id = phys.stat_physical_identity(bak_path)
+    except OSError as err:
+        if propagate_io_error:
+            raise BackupInspectionIoError(f"cannot stat backup {bak_path}: {err}") from err
+        return False
     if bak_id is None or bak_id.is_link or bak_id.is_dir:
         return False
     if expected_physical_id is not None and bak_id.token() != expected_physical_id:
         return False
     try:
         return file_digest(bak_path) == expected_digest
-    except BrainError:
+    except BrainError as err:
+        if propagate_io_error and err.code is ErrorCode.IO_ERROR:
+            raise BackupInspectionIoError(str(err)) from err
         return False
 
 

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from superbrain.application._review_apply_acl import verified_bak_kept
 from superbrain.application._review_apply_ops import (
+    BackupInspectionIoError,
     file_digest,
     mark_recovery_required_state,
     platform_uses_acl,
@@ -120,7 +121,7 @@ def keep_existing_backup_path(
     if entry.backup_path is None or entry.phase is FileJournalPhase.RESTORED:
         return None
     bak = Path(entry.backup_path)
-    valid_bak = verified_bak_kept(os_, phys, entry, bak)
+    valid_bak = verified_bak_kept(os_, phys, entry, bak, propagate_io_error=True)
     if valid_bak is not None:
         return valid_bak
     if (
@@ -148,10 +149,10 @@ def keep_existing_backup_path(
         try:
             bak_id = phys.stat_physical_identity(bak)
         except OSError as err:
-            raise BrainError(ErrorCode.IO_ERROR, f"cannot stat rollback backup {bak}: {err}") from err
+            raise BackupInspectionIoError(f"cannot stat rollback backup {bak}: {err}") from err
         if bak_id is None:
             if not bak.parent.exists():
-                raise BrainError(ErrorCode.IO_ERROR, f"rollback backup staging directory missing: {bak.parent}")
+                raise BackupInspectionIoError(f"rollback backup staging directory missing: {bak.parent}")
             os_.paths.reject_links(bak.parent)
             os_.publisher.sync_directory(bak.parent)
     return None
@@ -277,14 +278,14 @@ def execute_finish_hardened_revert(
         bak_id = phys.stat_physical_identity(bak)
     except BrainError as err:
         if err.code is ErrorCode.IO_ERROR:
-            raise
+            raise BackupInspectionIoError(str(err)) from err
         mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=None)
         mark_recovery_required_state(
             proposals, authority, journal, mut_entries, done_utc, os_=os_, data_root=data_root
         )
         raise BrainError(ErrorCode.REVISION_CONFLICT, "leftover rollback backup unsafe before unlink") from err
     except OSError as err:
-        raise BrainError(ErrorCode.IO_ERROR, f"cannot stat rollback backup {bak}: {err}") from err
+        raise BackupInspectionIoError(f"cannot stat rollback backup {bak}: {err}") from err
     if bak_id is not None:
         try:
             p_id, tgt_id, p_existed = verify_target(root, entry.normalized_rel_path, os_)
@@ -306,11 +307,16 @@ def execute_finish_hardened_revert(
                     os_,
                     expected_digest=entry.original_digest,
                     expected_physical_id=entry.original_physical_id,
+                    propagate_io_error=True,
                 )
             )
-        except (BrainError, OSError):
+        except BrainError as err:
+            if isinstance(err, BackupInspectionIoError):
+                raise
             tgt_ok = False
             bak_ok = False
+        except OSError as err:
+            raise BackupInspectionIoError(f"cannot read rollback backup {bak}: {err}") from err
         if not (tgt_ok and bak_ok):
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=None)
             mark_recovery_required_state(
@@ -323,9 +329,9 @@ def execute_finish_hardened_revert(
         except FileNotFoundError:
             pass
         except OSError as err:
-            raise BrainError(ErrorCode.IO_ERROR, f"cannot unlink leftover backup {bak}: {err}") from err
+            raise BackupInspectionIoError(f"cannot unlink leftover backup {bak}: {err}") from err
     if not bak.parent.exists():
-        raise BrainError(ErrorCode.IO_ERROR, f"rollback backup staging directory missing: {bak.parent}")
+        raise BackupInspectionIoError(f"rollback backup staging directory missing: {bak.parent}")
     os_.paths.reject_links(bak.parent)
     os_.publisher.sync_directory(bak.parent)
     mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=None)
@@ -379,14 +385,14 @@ def revert_planned_applied_rb_bak(
     try:
         bak_was_hardened = not os_.permissions.object_problems(bak)
     except BrainError as exc:
-        return False, verified_bak_kept(os_, phys, entry, bak), exc.code, True
+        return False, verified_bak_kept(os_, phys, entry, bak, propagate_io_error=True), exc.code, True
     if bak_was_hardened and before_hardened_revert_fn is not None:
         before_hardened_revert_fn()
     if reverify_before_revert_fn is not None:
         try:
             reverify_before_revert_fn()
         except BrainError as exc:
-            return False, verified_bak_kept(os_, phys, entry, bak), exc.code, True
+            return False, verified_bak_kept(os_, phys, entry, bak, propagate_io_error=True), exc.code, True
     try:
         publish_no_replace(os_, bak, tgt)
     except (FileExistsError, OSError, BrainError) as pub_exc:
@@ -398,7 +404,7 @@ def revert_planned_applied_rb_bak(
                 return False, str(bak), code, False
             if tgt_reverted:
                 return False, str(bak), code, False
-        return False, verified_bak_kept(os_, phys, entry, bak), err_code, True
+        return False, verified_bak_kept(os_, phys, entry, bak, propagate_io_error=True), err_code, True
     if bak_was_hardened:
         root = Path(entry.target_root)
         try:
@@ -419,10 +425,11 @@ def revert_planned_applied_rb_bak(
                 ErrorCode.UNSAFE_PATH,
                 ErrorCode.INSECURE_PERMISSIONS,
             ):
-                return False, verified_bak_kept(os_, phys, entry, bak), code, True
+                return False, verified_bak_kept(os_, phys, entry, bak, propagate_io_error=True), code, True
             return False, str(bak), code, False
         if not tgt_valid:
-            return False, verified_bak_kept(os_, phys, entry, bak), ErrorCode.REVISION_CONFLICT, True
+            kept = verified_bak_kept(os_, phys, entry, bak, propagate_io_error=True)
+            return False, kept, ErrorCode.REVISION_CONFLICT, True
         if reverify_authority_fn is not None:
             try:
                 reverify_authority_fn()
@@ -461,7 +468,7 @@ def revert_planned_applied_rb_bak(
                 tgt_gone = phys.stat_physical_identity(tgt) is None
             except (BrainError, OSError):
                 tgt_gone = False
-            if verified_bak_kept(os_, phys, entry, bak) == str(bak) and tgt_gone:
+            if verified_bak_kept(os_, phys, entry, bak, propagate_io_error=True) == str(bak) and tgt_gone:
                 return False, str(bak), exc.code, True
             return False, str(bak), exc.code, False
-    return False, verified_bak_kept(os_, phys, entry, bak), err_code, True
+    return False, verified_bak_kept(os_, phys, entry, bak, propagate_io_error=True), err_code, True

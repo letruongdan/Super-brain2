@@ -1732,7 +1732,13 @@ def test_tls_expiring_health_uses_clock_and_no_io(
     monkeypatch.setattr(DaemonDoctorRunner, "_run_worker", _traced_doctor_worker)
     monkeypatch.setattr(_AdmittedOwnerSession, "_scan_continuity_if_due", _traced_scan_continuity)
 
+    import sqlite3
+
+    traced_rts: list[Runtime] = []
+
     def _capture_sql_trace(rt: Runtime) -> None:
+        traced_rts.append(rt)
+
         def _trace(_sql: str) -> None:
             if not arm_sql[0]:
                 return
@@ -1743,6 +1749,24 @@ def test_tls_expiring_health_uses_clock_and_no_io(
 
         with rt.store.transaction() as txn:
             txn.db.set_trace_callback(_trace)
+        rt.policy._db.set_trace_callback(_trace)
+
+    orig_sqlite_connect = sqlite3.connect
+
+    def _spy_sqlite_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        conn = orig_sqlite_connect(*args, **kwargs)
+        if arm_sql[0] and not _in_bg():
+            request_sql_count[0] += 1
+        conn.set_trace_callback(lambda _sql: (
+            None if not arm_sql[0] else (
+                bg_sql_count.__setitem__(0, bg_sql_count[0] + 1)
+                if _in_bg()
+                else request_sql_count.__setitem__(0, request_sql_count[0] + 1)
+            )
+        ))
+        return cast(sqlite3.Connection, conn)
+
+    monkeypatch.setattr(sqlite3, "connect", _spy_sqlite_connect)
 
     loop = create_daemon_owner_loop(
         os_=adapters,
@@ -1949,7 +1973,13 @@ def test_tls_expiring_health_zero_request_io_while_periodic_doctor_due(
     monkeypatch.setattr(_AdmittedOwnerSession, "_scan_continuity_if_due", _traced_scan_continuity)
     monkeypatch.setattr(tls_material, "_read_owner_only_file", _spy_read_tls)
 
+    import sqlite3
+
+    traced_rts: list[Runtime] = []
+
     def _capture_sql_trace(rt: Runtime) -> None:
+        traced_rts.append(rt)
+
         def _trace(_sql: str) -> None:
             if not arm_sql[0]:
                 return
@@ -1960,6 +1990,24 @@ def test_tls_expiring_health_zero_request_io_while_periodic_doctor_due(
 
         with rt.store.transaction() as txn:
             txn.db.set_trace_callback(_trace)
+        rt.policy._db.set_trace_callback(_trace)
+
+    orig_sqlite_connect = sqlite3.connect
+
+    def _spy_sqlite_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        conn = orig_sqlite_connect(*args, **kwargs)
+        if arm_sql[0] and not _in_bg():
+            request_sql_count[0] += 1
+        conn.set_trace_callback(lambda _sql: (
+            None if not arm_sql[0] else (
+                bg_sql_count.__setitem__(0, bg_sql_count[0] + 1)
+                if _in_bg()
+                else request_sql_count.__setitem__(0, request_sql_count[0] + 1)
+            )
+        ))
+        return cast(sqlite3.Connection, conn)
+
+    monkeypatch.setattr(sqlite3, "connect", _spy_sqlite_connect)
 
     loop = create_daemon_owner_loop(
         os_=adapters,
@@ -2012,6 +2060,29 @@ def test_tls_expiring_health_zero_request_io_while_periodic_doctor_due(
         assert bg_sql_count[0] >= 1
         assert request_sql_count[0] == 0
         assert request_tls_reads[0] == 0
+
+        # Oracle self-check (R22-07 R23): prove store DB, policy DB, standalone sqlite3.connect, and TLS read
+        # are all attributed to request counters outside _bg_frame().
+        assert traced_rts
+        rt_bound = traced_rts[0]
+
+        def _probe_store_and_policy() -> None:
+            with rt_bound.store.transaction() as txn:
+                txn.db.execute("SELECT 1").fetchall()
+            rt_bound.policy._db.execute("SELECT 1").fetchall()
+
+        prev_sql = request_sql_count[0]
+        loop.run_owner_action(_probe_store_and_policy).result(timeout=1.0)
+        assert request_sql_count[0] >= prev_sql + 2
+        prev_new = request_sql_count[0]
+        c_mem = sqlite3.connect(":memory:")
+        try:
+            c_mem.execute("SELECT 1").fetchall()
+        finally:
+            c_mem.close()
+        assert request_sql_count[0] > prev_new
+        tls_material._read_owner_only_file(cfg.cert_path, adapters)
+        assert request_tls_reads[0] >= 1
         arm_sql[0] = False
     finally:
         with contextlib.suppress(BrainError):

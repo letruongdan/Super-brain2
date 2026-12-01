@@ -7,6 +7,7 @@ from pathlib import Path
 
 from superbrain.application._review_apply_acl import verified_bak_kept, verify_mark_published_executor_target
 from superbrain.application._review_apply_ops import (
+    BackupInspectionIoError,
     file_digest,
     mark_recovery_required_state,
     publish_no_replace,
@@ -147,6 +148,7 @@ def reverify_after_harden_for_publish(
         os_,
         expected_digest=entry.original_digest,
         expected_physical_id=entry.original_physical_id,
+        propagate_io_error=True,
     ):
         raise BrainError(ErrorCode.REVISION_CONFLICT, "backup changed after hardening")
     if entry.replacement_staging_path and not verify_backup_file(
@@ -189,6 +191,7 @@ def reverify_interrupted_rb_after_mutation(
         os_,
         expected_digest=entry.original_digest,
         expected_physical_id=entry.original_physical_id,
+        propagate_io_error=True,
     ):
         raise BrainError(ErrorCode.REVISION_CONFLICT, "rollback backup changed after mutation")
     if require_hold and (
@@ -236,6 +239,7 @@ def reverify_continue_published_after_harden(
         os_,
         expected_digest=entry.original_digest,
         expected_physical_id=entry.original_physical_id,
+        propagate_io_error=True,
     ):
         raise BrainError(ErrorCode.REVISION_CONFLICT, "backup changed after hardening")
 
@@ -269,6 +273,7 @@ def reverify_before_rb_bak_revert(
             os_,
             expected_digest=entry.original_digest,
             expected_physical_id=entry.original_physical_id,
+            propagate_io_error=True,
         ):
             raise BrainError(ErrorCode.REVISION_CONFLICT, "rollback backup changed before hardened revert")
     elif (
@@ -318,6 +323,7 @@ def reverify_interrupted_rb_replacement_before_hold(
         os_,
         expected_digest=entry.original_digest,
         expected_physical_id=entry.original_physical_id,
+        propagate_io_error=True,
     ):
         raise BrainError(ErrorCode.REVISION_CONFLICT, "rollback backup changed before hold")
 
@@ -344,7 +350,7 @@ def publish_and_verify_rb_target(
 
     def _fail_conflict() -> None:
         bak_check = Path(entry.backup_path) if entry.backup_path is not None else bak
-        bak_kept = verified_bak_kept(os_, phys, entry, bak_check)
+        bak_kept = verified_bak_kept(os_, phys, entry, bak_check, propagate_io_error=True)
         mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_kept)
         mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc, os_=os_, data_root=data_root)
 
@@ -359,7 +365,9 @@ def publish_and_verify_rb_target(
             grant_id=grant_id,
             check_q25_fn=check_q25_fn,
         )
-    except BrainError:
+    except BrainError as err:
+        if isinstance(err, BackupInspectionIoError):
+            raise
         _fail_conflict()
         raise
 

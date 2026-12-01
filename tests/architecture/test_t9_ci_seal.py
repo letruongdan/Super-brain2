@@ -238,3 +238,134 @@ def test_windows_m1_workflow_merge_base_scope_portability_and_seal() -> None:
     )
     for suite in required_core_suites:
         assert suite in port_block, f"portability job missing core shared apply/recovery suite: {suite}"
+    assert "git diff --no-renames --name-only" in port_block
+    assert "--junitxml=portability.xml" in port_block
+    assert "github.event_name == 'pull_request'" in blocks["scope"]
+    assert "tests/integration/test_kernel_daemon.py" in port_block
+
+
+def test_windows_m1_workflow_fallback_selector_behavior(tmp_path: Path) -> None:
+    """R22-06 (R23): Verify ``scope`` & ``portability`` diff/fallback shell logic across missing/docs baselines."""
+    import os
+    import shutil
+    import textwrap
+
+    bash_candidates = [Path(r"C:\Program Files\Git\bin\bash.exe")]
+    which_bash = shutil.which("bash")
+    if which_bash is not None:
+        bash_candidates.append(Path(which_bash))
+    bash_exe = next((p for p in bash_candidates if p.is_file() and "system32" not in str(p).lower()), None)
+    assert bash_exe is not None, f"Git/POSIX bash executable not found: {bash_candidates}"
+
+    wf_text = (REPOSITORY / ".github" / "workflows" / "windows-m1.yml").read_text(encoding="utf-8")
+
+    def _extract_run_block(job_heading: str, marker: str) -> str:
+        lines = wf_text.splitlines()
+        in_job = False
+        idx = 0
+        while idx < len(lines):
+            line = lines[idx]
+            if re.match(rf"^  {re.escape(job_heading)}:\s*$", line):
+                in_job = True
+                idx += 1
+                continue
+            if in_job and re.match(r"^  [a-zA-Z0-9_-]+:\s*$", line):
+                break
+            if in_job and re.match(r"^\s+run:\s*\|\s*$", line):
+                run_indent = len(line) - len(line.lstrip(" "))
+                idx += 1
+                block_lines: list[str] = []
+                while idx < len(lines):
+                    nxt = lines[idx]
+                    if nxt.strip() == "":
+                        block_lines.append("")
+                    elif (len(nxt) - len(nxt.lstrip(" "))) <= run_indent:
+                        break
+                    else:
+                        block_lines.append(nxt)
+                    idx += 1
+                body = textwrap.dedent("\n".join(block_lines))
+                if marker in body:
+                    return body
+                continue
+            idx += 1
+        raise AssertionError(f"Missing run block with {marker!r} in job {job_heading!r}")
+
+    scope_script = _extract_run_block("scope", "GITHUB_OUTPUT")
+    port_script_raw = _extract_run_block("portability", "suites=(")
+    port_dry = re.sub(r'^\s*uv run .*$', 'printf "%s\\n" "${suites[@]}" > "$OUT_SUITES"', port_script_raw, flags=re.M)
+    assert port_dry != port_script_raw
+
+    def _git(cwd: Path, *args: str) -> str:
+        proc = subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True)
+        return proc.stdout.strip()
+
+    def _run_case(name: str, *, mode: str) -> tuple[str, list[str]]:
+        repo = tmp_path / name
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "CI Test")
+        _git(repo, "config", "user.email", "ci@example.invalid")
+        (repo / "src").mkdir()
+        (repo / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+        (repo / "README.md").write_text("base\n", encoding="utf-8")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-qm", "base")
+        base_sha = _git(repo, "rev-parse", "HEAD")
+
+        _git(repo, "checkout", "-qb", "sp2-5-integration")
+        (repo / "src" / "shared.py").write_text("y = 2\n", encoding="utf-8")
+        (repo / "tests" / "integration").mkdir(parents=True)
+        (repo / "tests" / "integration" / "test_kernel_daemon.py").write_text("def test_x(): pass\n", encoding="utf-8")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-qm", "shared change + test")
+        mid_sha = _git(repo, "rev-parse", "HEAD")
+
+        (repo / "README.md").write_text("trailing docs commit\n", encoding="utf-8")
+        _git(repo, "add", "README.md")
+        _git(repo, "commit", "-qm", "docs only")
+
+        if mode == "with_origin_main":
+            _git(repo, "update-ref", "refs/remotes/origin/main", base_sha)
+            ev_name, ev_pr_base, ev_before = "push", "", mid_sha
+        elif mode == "missing_origin_push_docs_before":
+            ev_name, ev_pr_base, ev_before = "push", "", mid_sha
+        elif mode == "missing_both":
+            ev_name, ev_pr_base, ev_before = "push", "", ""
+        else:
+            raise AssertionError(mode)
+
+        gh_out = repo / ".gh_out"
+        gh_out.write_text("", encoding="utf-8")
+        out_suites = repo / ".suites_out"
+        r_tmp = repo / ".rtmp"
+        r_tmp.mkdir()
+        env = {
+            **os.environ,
+            "GITHUB_OUTPUT": str(gh_out),
+            "RUNNER_TEMP": str(r_tmp),
+            "OUT_SUITES": str(out_suites),
+            "EVENT_NAME": ev_name,
+            "EVENT_BASE": ev_pr_base or ev_before,
+        }
+        scope_rendered = re.sub(r"\$\{\{\s*github\.event_name\s*\}\}", ev_name, scope_script)
+        scope_rendered = re.sub(r"\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}", ev_pr_base, scope_rendered)
+        scope_rendered = re.sub(r"\$\{\{\s*github\.event\.before\s*\}\}", ev_before, scope_rendered)
+        port_rendered = re.sub(r"\$\{\{\s*github\.event_name\s*\}\}", ev_name, port_dry)
+        port_rendered = re.sub(r"\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}", ev_pr_base, port_rendered)
+        port_rendered = re.sub(r"\$\{\{\s*github\.event\.before\s*\}\}", ev_before, port_rendered)
+        assert "${{" not in scope_rendered and "${{" not in port_rendered, (scope_rendered, port_rendered)
+
+        subprocess.run([str(bash_exe), "-euo", "pipefail", "-c", scope_rendered], cwd=repo, env=env, check=True)
+        subprocess.run([str(bash_exe), "-euo", "pipefail", "-c", port_rendered], cwd=repo, env=env, check=True)
+        kv = dict(line.split("=", 1) for line in gh_out.read_text(encoding="utf-8").splitlines() if "=" in line)
+        return kv["portable"], out_suites.read_text(encoding="utf-8").splitlines()
+
+    p1, s1 = _run_case("c_origin", mode="with_origin_main")
+    assert p1 == "true" and "tests/integration/test_kernel_daemon.py" in s1
+
+    p2, s2 = _run_case("c_push_docs", mode="missing_origin_push_docs_before")
+    assert p2 == "true" and "tests/integration/test_kernel_daemon.py" in s2
+
+    p3, s3 = _run_case("c_missing_both", mode="missing_both")
+    assert p3 == "true" and "tests/integration/test_kernel_daemon.py" in s3 and "tests/storage" in s3

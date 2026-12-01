@@ -378,6 +378,7 @@ class FileJournalEntry:
             or not isinstance(self.untouched, bool)
             or not isinstance(self.hold_required, bool)
             or not isinstance(self.legacy_missing_hold_required, bool)
+            or (self.legacy_missing_hold_required and self.hold_required)
         ):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
 

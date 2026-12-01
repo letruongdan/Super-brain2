@@ -68,17 +68,18 @@ jobs:
       - id: diff
         shell: bash
         env:
-          EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: |
           BASE=""
           if git rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
             BASE=$(git merge-base origin/main HEAD || true)
           fi
-          if [ -z "$BASE" ]; then
+          if [ -z "$BASE" ] && [ "$EVENT_NAME" = "pull_request" ]; then
             BASE="$EVENT_BASE"
           fi
           portable=true
-          if git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+          if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             git diff --no-renames --name-only "$BASE" HEAD > "$RUNNER_TEMP/changed.txt"
             # Shared Python modules may delegate OS operations through ports.
             if ! grep -Ei '^(src/|tests/|scripts/|\.github/|pyproject\.toml$|uv\.lock$)' "$RUNNER_TEMP/changed.txt" | grep -Eiv '(^|/)(windows|win32)([_. /-]|$)|/test_windows_' > /dev/null; then
@@ -105,13 +106,14 @@ jobs:
       - name: Check shared OS adapters and apply recovery
         shell: bash
         env:
-          EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: |
           BASE=""
           if git rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
             BASE=$(git merge-base origin/main HEAD || true)
           fi
-          if [ -z "$BASE" ]; then
+          if [ -z "$BASE" ] && [ "$EVENT_NAME" = "pull_request" ]; then
             BASE="$EVENT_BASE"
           fi
           suites=(
@@ -123,7 +125,7 @@ jobs:
             tests/integration/test_apply_journal_crash_matrix.py
             tests/storage/test_recovery_grant_and_turn_intent.py
           )
-          if git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+          if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             git diff --no-renames --name-only --diff-filter=AM -z "$BASE" HEAD -- tests > "$RUNNER_TEMP/test-diff"
             while IFS= read -r -d '' path; do
               case "$path" in
@@ -136,6 +138,9 @@ jobs:
                 tests/*/test_*.py|tests/test_*.py) suites+=("$path") ;;
               esac
             done < "$RUNNER_TEMP/test-diff"
+          else
+            # Fail safe without reliable git baseline: include daemon & storage suites.
+            suites+=(tests/integration/test_kernel_daemon.py tests/storage)
           fi
           uv run --locked --python 3.11 pytest -q "${suites[@]}" --junitxml=portability.xml
       - uses: actions/upload-artifact@v4
