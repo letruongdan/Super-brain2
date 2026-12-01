@@ -10,7 +10,7 @@ import pytest
 
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.ports.os import OsAdapters
+from superbrain.ports.os import OsAdapters, PermissionProblem
 from superbrain.storage.cas import ContentStore, HolderProjection, RetentionClass
 from superbrain.storage.kinds import CORE_KINDS, EntryKind, FieldType, KindRegistry
 from superbrain.storage.kinds import RetentionClass as KindsRetentionClass
@@ -215,6 +215,64 @@ def test_content_store_refuses_use_from_another_thread(store: Store) -> None:
     thread.join()
     assert len(errors) == 1 and isinstance(errors[0], AssertionError)
     assert not cas.exists(digest_bytes(b"x"))
+
+
+@pytest.mark.parametrize("secure_fails", [False, True], ids=["publish", "abort"])
+def test_cas_put_requires_owner_only_staging_before_publish(
+    store: Store, os_: OsAdapters, monkeypatch: pytest.MonkeyPatch, secure_fails: bool
+) -> None:
+    """§5.4 and §5.9: new CAS files cannot inherit the OS's process-default owner."""
+    payload = b"CAS data with an explicit owner"
+    digest = digest_bytes(payload)
+    staging = staging_dir(store)
+    final = blob_file(store, digest)
+    permissions, publisher = os_.permissions, os_.publisher
+    secure_file, inspect = permissions.secure_file, permissions.object_problems
+    write_new, publish = publisher.write_new, publisher.publish
+    default_owned: set[Path] = set()
+    owners_at_publish: list[bool] = []
+    cannot_secure = BrainError(ErrorCode.INSECURE_PERMISSIONS, "fixture cannot secure the new staging file")
+
+    def create(path: Path, data: bytes) -> None:
+        write_new(path, data)
+        if path.parent == staging:
+            default_owned.add(path)
+
+    def secure(path: Path) -> None:
+        if path in default_owned and secure_fails:
+            raise cannot_secure
+        secure_file(path)
+        default_owned.discard(path)
+
+    def owner_problems(path: Path) -> list[PermissionProblem]:
+        if path in default_owned:
+            return [PermissionProblem(path, "fixture assigned the process-default owner")]
+        return inspect(path)
+
+    def publish_blob(src: Path, dst: Path) -> None:
+        owners_at_publish.append(not owner_problems(src))
+        publish(src, dst)
+        if src in default_owned:
+            default_owned.remove(src)
+            default_owned.add(dst)  # the filesystem retains the staged owner across rename
+
+    monkeypatch.setattr(publisher, "write_new", create)
+    monkeypatch.setattr(permissions, "secure_file", secure)
+    monkeypatch.setattr(permissions, "object_problems", owner_problems)
+    monkeypatch.setattr(publisher, "publish", publish_blob)
+
+    if secure_fails:
+        with pytest.raises(BrainError) as error:
+            store.cas.put(payload)
+        assert error.value is cannot_secure
+        assert not final.exists() and owners_at_publish == []
+    else:
+        assert store.cas.put(payload) == digest
+        assert owners_at_publish == [True]
+        assert store.cas.read(digest) == payload and owner_problems(final) == []
+        assert store.cas.put(payload) == digest
+        assert owners_at_publish == [True]  # a match in CAS is validated without publishing again
+    assert list(staging.iterdir()) == []
 
 
 # --- holders -------------------------------------------------------------------------------------------------

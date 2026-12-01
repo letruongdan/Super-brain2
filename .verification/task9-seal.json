@@ -193,7 +193,7 @@
     "tests/storage/conftest.py": "sha256:86168d5daaf9145ed96fb3701990f0902ae05e827148cf436c47dbbaa05639ae",
     "tests/storage/test_backup.py": "sha256:7357a0e5720fdf3e923f97ccf462df50aac003f9887a75be6aacf6f7714a3e74",
     "tests/storage/test_capture_legacy_gap_replay.py": "sha256:52bf57309a9a516ce6c3b9e79c1b18b0fdb9069980d34d88fecce824296a8da7",
-    "tests/storage/test_cas.py": "sha256:ac087253c98dba3cef4a50d7423c47c7e5b2f3bf6901dc854c1722a456d852d1",
+    "tests/storage/test_cas.py": "sha256:88e59ba0aba812dbb3d2930f263b9b4ca32819ac2cdb10fd695ae7e6187aafc5",
     "tests/storage/test_cas_gc.py": "sha256:3ac1253625ec3a4d722aa91ea8b5d87d2ba57457bcfc303988e4c938bc8930d5",
     "tests/storage/test_crash_matrix.py": "sha256:2fd21313aed888604ac3c904b9ba5c0b4a2c13c257db78368c9224103e7e5a8e",
     "tests/storage/test_doctor_snapshot.py": "sha256:d205dd9d1bfa782eb52dd35e6c740f4da217f3c06dd892f973eb5ac2a883cfca",
