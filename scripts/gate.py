@@ -285,6 +285,7 @@ SERIAL_NODE_PREFIXES: tuple[str, ...] = (
     "tests/integration/test_i4_a1_a2_job_lifecycle.py::test_p2_12_",
     "tests/integration/test_kernel_crash_recovery.py::test_crash_before_commit_leaves_no_effect_and_one_retry_applies",
     "tests/integration/test_doctor_sp2_probes.py::test_m1_incomplete_journal_drift_permissions_deep_health_and_cross_owner_checkout_isolation",
+    "tests/integration/test_kernel_transport.py::TestTransportAdmission::test_active_connection_cap_includes_handshakes",
 )
 
 
@@ -324,7 +325,7 @@ _WHEEL_FIXTURE_FILES: frozenset[str] = frozenset(
 # Integration with main (SP1-I4): its doctor/I4 files keep main's measured weights.
 _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/integration/test_kernel_crash_recovery.py": 70022,
-    "tests/integration/test_apply_backup_mode.py": 133000,
+    "tests/integration/test_apply_backup_mode.py": 250000,
     "tests/integration/test_apply_journal_crash_matrix.py": 63762,
     "tests/integration/test_kernel_daemon.py": 48682,
     "tests/integration/test_kernel_native_receipt_contract.py": 44594,

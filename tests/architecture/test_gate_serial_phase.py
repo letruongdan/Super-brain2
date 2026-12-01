@@ -79,8 +79,11 @@ def test_every_serial_prefix_names_a_real_test(prefix: str) -> None:
     path, _, func = prefix.partition("::")
     source = REPO / path
     assert source.is_file(), prefix
-    names = [n.name for n in ast.parse(source.read_text(encoding="utf-8")).body if isinstance(n, ast.FunctionDef)]
-    assert any(name.startswith(func or "test_") for name in names), prefix
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+    names = [n.name for n in tree.body if isinstance(n, ast.FunctionDef)]
+    for cls in (n for n in tree.body if isinstance(n, ast.ClassDef)):
+        names.extend(f"{cls.name}::{m.name}" for m in cls.body if isinstance(m, ast.FunctionDef))
+    assert any(name.startswith(func) if func else name.split("::")[-1].startswith("test_") for name in names), prefix
 
 
 def test_serial_nodes_run_alone_after_the_shards_with_one_outcome_each(
