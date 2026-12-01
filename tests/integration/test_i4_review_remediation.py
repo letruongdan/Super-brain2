@@ -19,9 +19,8 @@ Findings covered:
    Offline --fix must fail closed with DAEMON_UNAVAILABLE (0 writes, 0 epoch bumps, 0 lock acquires).
 
 4. [P1] Consistent Point-in-Time Snapshot for Online Doctor (_daemon_doctor.py):
-   Invariant: Online doctor background worker must execute against an atomic point-in-time
-   snapshot taken on the owner thread (e.g. SQLite backup to scratch), not directly
-   against fluctuating live DBs.
+   Invariant: Online doctor must audit the live data root and read SQLite from a private
+   point-in-time copy outside that root.
 
 5. [P2] SP2 M1 Probe Receipt & Bootstrap Verification (doctor_probes_sp2.py):
    Invariant: native_verified must verify that the capture receipt matches the expected
@@ -635,11 +634,7 @@ def test_p1_offline_doctor_strictly_read_only(trusted_tmp: Path, capsys: pytest.
 def test_p1_consistent_point_in_time_snapshot_online_doctor(
     trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Invariant: Online doctor background worker must execute against an atomic point-in-time
-
-    snapshot taken on the owner thread (e.g. SQLite backup to scratch), not directly
-    against fluctuating live DBs.
-    """
+    """Online doctor audits the live root and reads both databases from a private copy outside it."""
     clock = FakeClock(_base_utc_now())
     mono = FakeMonotonicClock(1_000_000_000)
     rep, cfg, _priv, ca_pem, leaf_sha256, _cli, os_ = _init_doctor_root(trusted_tmp / "f4-snapshot", clock)
@@ -651,11 +646,19 @@ def test_p1_consistent_point_in_time_snapshot_online_doctor(
     finally:
         rt.close()
 
-    called_targets: list[tuple[Path, Path | None]] = []
+    called_targets: list[tuple[Path, Path | None, bool]] = []
     orig_read_snapshot = StorageDoctorReader.read_snapshot
 
     def _spy_read_snapshot(self: StorageDoctorReader, data_root: Path, **kwargs: Any) -> DoctorSnapshot:
-        called_targets.append((data_root, kwargs.get("db_root")))
+        db_root = cast(Path | None, kwargs.get("db_root"))
+        private_copy = False
+        if db_root is not None:
+            snapshot = DataRoot.at(db_root)
+            private_copy = snapshot.store_db.is_file() and snapshot.policy_db.is_file() and all(
+                not os_.permissions.object_problems(path) and not os_.permissions.check_ancestors(path)
+                for path in (db_root, snapshot.store_db, snapshot.policy_db)
+            )
+        called_targets.append((data_root, db_root, private_copy))
         return orig_read_snapshot(self, data_root, **kwargs)
 
     monkeypatch.setattr(StorageDoctorReader, "read_snapshot", _spy_read_snapshot)
@@ -663,19 +666,14 @@ def test_p1_consistent_point_in_time_snapshot_online_doctor(
     with _running_serve(cfg, os_=os_, clock=clock, mono=mono) as (ready, loop):
         assert loop.wait_doctor_settled(timeout=BOUND_WAIT_S)
 
-        # Worker must have executed against a point-in-time snapshot copy in scratch!
         assert called_targets, "StorageDoctorReader.read_snapshot was never called by online doctor worker"
-        live_target, db_target = called_targets[-1]
+        live_target, db_target, private_copy = called_targets[-1]
 
-        # Invariant check: worker must inspect live data_root for permissions,
-        # but execute SQLite queries against point-in-time snapshot in scratch!
         assert live_target == root.root
-        assert db_target is not None and db_target != root.root, (
-            f"Worker read SQLite directly from live DBs {db_target} instead of point-in-time scratch snapshot!"
-        )
-        assert (
-            db_target == root.scratch_dir or root.scratch_dir in db_target.parents
-        ), f"Worker DB snapshot target {db_target} is not inside scratch directory {root.scratch_dir}!"
+        assert db_target is not None
+        assert not db_target.is_relative_to(live_target), "Online doctor copied SQLite into its audit root"
+        assert private_copy, "Online doctor opened a snapshot without both databases or owner-only protection"
+        assert not db_target.exists(), "Online doctor left its private snapshot behind"
 
 
 # =============================================================================

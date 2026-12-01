@@ -488,14 +488,14 @@ def execute_interrupted_rollback(
                     or file_digest(tgt) != entry.original_digest
                 ):
                     raise BrainError(ErrorCode.INTEGRITY_FAILURE, "restored target verification failed")
-                os_.permissions.restore_file_mode(tgt, entry.original_mode)  # the backup was owner-only
-                os_.permissions.restore_file_acl(tgt, entry.original_acl)
             except BrainError:
                 mut_entries[idx] = with_journal_entry(
                     entry, phase=FileJournalPhase.CONFLICT, backup_path=verified_bak_kept(os_, phys, entry, bak_path)
                 )
                 mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
                 raise
+            os_.permissions.restore_file_mode(tgt, entry.original_mode)  # a failure here is resumable after publish
+            os_.permissions.restore_file_acl(tgt, entry.original_acl)
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.RESTORED)
         elif action == "noop_restored":
             os_.permissions.restore_file_mode(tgt, entry.original_mode)  # a crash after the restore, before this

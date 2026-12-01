@@ -29,7 +29,6 @@ from typing import Any, cast
 
 import pytest
 
-import superbrain.storage.backup as storage_backup
 from superbrain.core._kernel_approval import CLI_HARNESS_ID
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.kernel import KernelRecord
@@ -299,7 +298,7 @@ def test_r4_01d_active_snapshot_does_not_invalidate_completed_reports(
     snapshots: list[Path] = []
     live_inspections: list[Path] = []
     transient: Path | None = None
-    real_connect = storage_backup.sqlite3.connect
+    real_connect: Callable[..., sqlite3.Connection] = sqlite3.connect
 
     def connect(database: str | Path, *args: Any, **kwargs: Any) -> sqlite3.Connection:
         nonlocal transient
@@ -347,7 +346,7 @@ def test_r4_01d_active_snapshot_does_not_invalidate_completed_reports(
             return real_object(path)
 
         monkeypatch.setattr(permissions, "object_problems", object_problems)
-    monkeypatch.setattr(storage_backup.sqlite3, "connect", connect)
+    monkeypatch.setattr(sqlite3, "connect", connect)
 
     with env.serve() as d:
         assert d.loop.wait_doctor_settled(timeout=BOUND_WAIT_S)

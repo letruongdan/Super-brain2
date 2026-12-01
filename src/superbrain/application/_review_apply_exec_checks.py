@@ -375,8 +375,8 @@ def publish_and_verify_rb_target(
             or file_digest(tgt) != entry.replacement_digest
         ):
             raise BrainError(ErrorCode.INTEGRITY_FAILURE, "published rollback verification failed")
-        restore_rollback_permissions(os_, tgt, entry)
     except BrainError:
         _fail_conflict()
         raise
+    restore_rollback_permissions(os_, tgt, entry)
     return FileJournalPhase.REPLACEMENT_PUBLISHED

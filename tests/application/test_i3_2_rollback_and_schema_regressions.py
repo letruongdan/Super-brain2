@@ -173,12 +173,10 @@ def test_r01_applied_rollback_rolling_back_fileexists_multi_volume_and_manifest(
             return phys_port.stat_physical_identity(path)
 
         def same_volume(self, first: Path, second: Path) -> bool:
-            def _in_root2(p: Path) -> bool:
-                rp = p.resolve()
-                rr2 = root2.resolve()
-                return rp == rr2 or rr2 in rp.parents
+            def _on_second_volume(path: Path) -> bool:
+                return path.resolve().is_relative_to(root2_parent.resolve())
 
-            return not (_in_root2(first) ^ _in_root2(second)) and phys_port.same_volume(first, second)
+            return _on_second_volume(first) == _on_second_volume(second) and phys_port.same_volume(first, second)
 
     mv_os = OsAdapters(
         paths=rbctx.os_.paths,
