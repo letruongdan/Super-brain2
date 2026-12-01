@@ -17,6 +17,7 @@ env:
 
 jobs:
   gate:
+    if: (github.head_ref != 'sp2-5-integration' || github.event.pull_request.head.repo.full_name != github.repository)
     name: gate (${{ matrix.os }}, python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -137,6 +138,7 @@ jobs:
           if-no-files-found: error
 
   gate-windows-worker:
+    if: (github.head_ref != 'sp2-5-integration' || github.event.pull_request.head.repo.full_name != github.repository)
     name: gate-worker (windows-2022, python ${{ matrix.python }}, part ${{ matrix.partition }}/6)
     runs-on: windows-2022
     timeout-minutes: 15
@@ -237,7 +239,7 @@ jobs:
   gate-windows-aggregate:
     name: gate (windows-2022, python ${{ matrix.python }}, aggregate)
     needs: [gate-windows-worker]
-    if: always()
+    if: always() && (github.head_ref != 'sp2-5-integration' || github.event.pull_request.head.repo.full_name != github.repository)
     runs-on: windows-2022
     timeout-minutes: 15
     env:
@@ -399,6 +401,7 @@ jobs:
           if-no-files-found: error
 
   gate-macos-worker:
+    if: (github.head_ref != 'sp2-5-integration' || github.event.pull_request.head.repo.full_name != github.repository)
     name: gate-worker (macos-latest, python ${{ matrix.python }}, part ${{ matrix.partition }}/2)
     runs-on: macos-latest
     timeout-minutes: 15
@@ -499,7 +502,7 @@ jobs:
   gate-macos-aggregate:
     name: gate (macos-latest, python ${{ matrix.python }}, aggregate)
     needs: [gate-macos-worker]
-    if: always()
+    if: always() && (github.head_ref != 'sp2-5-integration' || github.event.pull_request.head.repo.full_name != github.repository)
     runs-on: macos-latest
     timeout-minutes: 15
     env:

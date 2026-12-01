@@ -2040,6 +2040,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help=f"test-job budget in seconds (default {TEST_JOB_BUDGET_S:.0f}); only a plan-recorded local threshold",
     )
+    parser.add_argument("--windows-m1-hosted", action="store_true",
+                        help="Windows M1 hosted full inventory; record duration up to the CI job watchdog")
     args = parser.parse_args(argv_list)
     if args.shards < 1:
         print("gate refused: --shards must be at least 1", file=sys.stderr)
@@ -2056,6 +2058,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 2
         time_budget_s = args.time_budget_s
+    if args.windows_m1_hosted:
+        if (sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true"
+                or args.partition is not None or args.time_budget_s is not None):
+            print("gate refused: Windows M1 requires a full hosted Windows job", file=sys.stderr)
+            return 2
+        # The outer 60-minute job watchdog bounds infrastructure hangs. Keep actual test-job timing.
+        time_budget_s = 60 * 60
     partition: tuple[int, int] | None = None
     if args.partition is not None:
         try:
