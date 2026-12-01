@@ -86,13 +86,18 @@ def stage_apply_journal(
     check_q25_fn: Callable[[Path, str], str] | None = None,
 ) -> ApplyJournal:
     """Create per-volume staging files, pin IDs, and persist initial ``APPLYING`` journal + proposal status."""
-    staging_by_root: dict[str, Path] = {}
-    for t in prop.targets:
-        if t.target_root not in staging_by_root:
-            staging_by_root[t.target_root] = select_staging_dir(
-                Path(t.target_root), data_root, journal_id, prop.owner_id, os_
-            )
-    staging_dir = staging_by_root[prop.targets[0].target_root]
+    entry_stagings = [
+        select_staging_dir(
+            Path(t.target_root),
+            data_root,
+            journal_id,
+            prop.owner_id,
+            os_,
+            target_anchor=target_path(Path(t.target_root), t.normalized_rel_path),
+        )
+        for t in prop.targets
+    ]
+    staging_dir = entry_stagings[0]
     phys = require_physical_fs(os_)
     entries: list[FileJournalEntry] = []
     for idx, t in enumerate(prop.targets):
@@ -105,7 +110,7 @@ def stage_apply_journal(
         if t.parent_physical_id and p_id.token() != t.parent_physical_id:
             raise BrainError(ErrorCode.UNSAFE_PATH, "target parent identity changed")
         rep_bytes = proposals.read_payload_bytes(t.replacement_digest)
-        entry_staging = staging_by_root[t.target_root]
+        entry_staging = entry_stagings[idx]
         staged = entry_staging / f"rep-{idx}"
         os_.paths.reject_links(staged)
         if not os.path.lexists(staged):
@@ -255,7 +260,10 @@ def execute_apply_entries(
                         raise _conflict()
                     os_.permissions.secure_file(bak)
                     try:
-                        reverify_continue_published_after_harden(os_, entry, root=root, tgt=tgt, bak=bak)
+                        reverify_continue_published_after_harden(
+                            os_, entry, root=root, tgt=tgt, bak=bak,
+                            authority=authority, grant_id=grant.grant_id, check_q25_fn=check_q25_fn,
+                        )
                     except BrainError:
                         mut_entries[idx] = with_journal_entry(
                             entry,
@@ -288,6 +296,9 @@ def execute_apply_entries(
                         bak=bak,
                         require_bak=True,
                         allow_missing_parent=True,
+                        authority=authority,
+                        grant_id=grant.grant_id,
+                        check_q25_fn=check_q25_fn,
                     )
                 except BrainError:
                     mut_entries[idx] = with_journal_entry(
@@ -364,6 +375,9 @@ def execute_apply_entries(
                 root=root,
                 bak=bak,
                 require_bak=(entry.original is FileOriginalState.PRESENT),
+                authority=authority,
+                grant_id=grant.grant_id,
+                check_q25_fn=check_q25_fn,
             )
         except BrainError:
             mut_entries[idx] = with_journal_entry(

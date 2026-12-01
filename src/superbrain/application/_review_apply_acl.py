@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from superbrain.application._review_apply_legacy import applied_entries_map, is_legacy_full_revert
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.proposals import (
     ApplyJournal,
@@ -12,10 +13,8 @@ from superbrain.core.proposals import (
     FileJournalPhase,
     FileOriginalState,
     JournalDirection,
-    ManagedFormat,
 )
 from superbrain.ports.os import OsAdapters, PhysicalFsPort, PhysicalObjectId
-from superbrain.ports.proposals import ProposalStorePort
 
 __all__ = [
     "acl_matches_moved_backup",
@@ -43,49 +42,6 @@ def acl_matches_moved_backup(actual: str | None, expected: str | None) -> bool:
         materialized = expected.replace("D:AI", "D:P", 1).replace("D:(", "D:P(", 1).replace(";ID;", ";;")
         return materialized == actual
     return False
-
-
-def applied_entries_map(
-    proposals: ProposalStorePort,
-    proposal_id: str,
-) -> Mapping[tuple[str, str], FileJournalEntry] | None:
-    """Return latest forward-apply entries keyed by ``(target_root, normalized_rel_path)``, or ``None``."""
-    try:
-        applied_j = proposals.find_latest_apply_journal(proposal_id)
-    except BrainError:
-        return None
-    mapping: dict[tuple[str, str], FileJournalEntry] = {}
-    for ae in applied_j.files:
-        mapping[(ae.target_root, ae.normalized_rel_path)] = ae
-        if not ae.target_root:
-            mapping.setdefault(("", ae.normalized_rel_path), ae)
-    return mapping
-
-
-def is_legacy_full_revert(
-    entry: FileJournalEntry,
-    applied_map: Mapping[tuple[str, str], FileJournalEntry] | None,
-) -> bool:
-    """Return ``True`` when a legacy ``fa5571d`` entry without ``base_acl`` is unambiguously a full revert or delete."""
-    if not entry.replacement_staging_path:
-        return True
-    if entry.managed_format is ManagedFormat.RAW:
-        return True
-    if applied_map is None:
-        return False
-    ae = applied_map.get((entry.target_root, entry.normalized_rel_path)) or applied_map.get(
-        ("", entry.normalized_rel_path)
-    )
-    if ae is None or ae.original is not FileOriginalState.PRESENT:
-        return False
-    return (
-        entry.original_digest is not None
-        and entry.original_physical_id is not None
-        and entry.original_digest == ae.replacement_digest
-        and entry.original_physical_id == ae.replacement_physical_id
-        and entry.replacement_digest == ae.original_digest
-        and entry.replacement_acl == ae.original_acl
-    )
 
 
 def verify_entry_base_acl(
@@ -174,6 +130,7 @@ def verify_planned_applied_rb_bak(
     before_hardened_revert_fn: Callable[[], None] | None = None,
     reverify_before_revert_fn: Callable[[], None] | None = None,
     reverify_before_compensate_fn: Callable[[], None] | None = None,
+    reverify_authority_fn: Callable[[], None] | None = None,
 ) -> tuple[bool, str | None, ErrorCode, bool]:
     """Verify unhardened ``PLANNED`` backup DACL before ``secure_file(bak)``; revert ``bak -> tgt`` on failure."""
     from superbrain.application._review_apply_exec_checks import revert_planned_applied_rb_bak
@@ -211,7 +168,47 @@ def verify_planned_applied_rb_bak(
         before_hardened_revert_fn=before_hardened_revert_fn,
         reverify_before_revert_fn=reverify_before_revert_fn,
         reverify_before_compensate_fn=reverify_before_compensate_fn,
+        reverify_authority_fn=reverify_authority_fn,
     )
+
+
+def _keep_existing_backup_path(
+    entry: FileJournalEntry,
+    os_: OsAdapters,
+    phys: PhysicalFsPort,
+) -> str | None:
+    """Validate an existing ``entry.backup_path`` across phases before persisting ``RECOVERY_REQUIRED``."""
+    from superbrain.application._review_apply_ops import target_path
+
+    if entry.backup_path is None or entry.phase is FileJournalPhase.RESTORED:
+        return None
+    bak = Path(entry.backup_path)
+    valid_bak = verified_bak_kept(os_, phys, entry, bak)
+    if valid_bak is not None:
+        return valid_bak
+    if (
+        entry.phase is FileJournalPhase.CONFLICT
+        and entry.original is FileOriginalState.PRESENT
+        and entry.original_physical_id is not None
+    ):
+        try:
+            os_.paths.reject_links(bak)
+            bak_id = phys.stat_physical_identity(bak)
+            tgt = target_path(Path(entry.target_root), entry.normalized_rel_path)
+            tgt_id = phys.stat_physical_identity(tgt)
+        except (BrainError, OSError):
+            return None
+        # Keep a physically identified original for manual recovery even if its bytes were edited.
+        # This path is not a verified backup and cannot authorize a subsequent rollback.
+        if (
+            bak_id is not None
+            and not bak_id.is_link
+            and not bak_id.is_dir
+            and bak_id.token() == entry.original_physical_id
+            and tgt_id is not None
+        ):
+            return str(bak)
+    return None
 
 
 def reconcile_unrecorded_backups(
@@ -222,7 +219,7 @@ def reconcile_unrecorded_backups(
     owner_id: str | None = None,
     data_root: Path | None = None,
 ) -> list[FileJournalEntry]:
-    """Record verified backups present on disk onto ``entries`` before transitioning to ``RECOVERY_REQUIRED``."""
+    """Validate recorded backups and record unrecorded ones before transitioning to ``RECOVERY_REQUIRED``."""
     from superbrain.application._review_apply_exec_checks import resolve_entry_staging_dir
     from superbrain.application._review_apply_ops import (
         require_physical_fs,
@@ -235,26 +232,29 @@ def reconcile_unrecorded_backups(
     prefix = "rb-bak-" if journal.direction is JournalDirection.ROLLBACK else "bak-"
     allowed_phases = (FileJournalPhase.PLANNED, FileJournalPhase.ORIGINAL_MOVED, FileJournalPhase.CONFLICT)
     for idx, entry in enumerate(out):
-        if entry.phase is FileJournalPhase.PLANNED and entry.backup_path is not None:
-            valid_bak = verified_bak_kept(os_, phys, entry, Path(entry.backup_path))
-            if valid_bak != entry.backup_path:
-                out[idx] = with_journal_entry(entry, backup_path=valid_bak)
+        if entry.backup_path is not None:
+            kept_bak = _keep_existing_backup_path(entry, os_, phys)
+            if kept_bak != entry.backup_path:
+                out[idx] = with_journal_entry(entry, backup_path=kept_bak)
             continue
-        if entry.backup_path is not None or entry.phase not in allowed_phases:
+        if entry.phase not in allowed_phases:
             continue
         if journal.direction is JournalDirection.APPLY and entry.original is not FileOriginalState.PRESENT:
             continue
         if entry.original_physical_id is None or entry.original_digest is None:
             continue
-        staging = resolve_entry_staging_dir(
-            entry,
-            entries=out,
-            journal_staging_dir=journal.staging_dir,
-            journal_id=journal.journal_id,
-            os_=os_,
-            owner_id=owner_id,
-            data_root=data_root,
-        )
+        try:
+            staging = resolve_entry_staging_dir(
+                entry,
+                entries=out,
+                journal_staging_dir=journal.staging_dir,
+                journal_id=journal.journal_id,
+                os_=os_,
+                owner_id=owner_id,
+                data_root=data_root,
+            )
+        except BrainError:
+            continue
         candidate = staging / f"{prefix}{idx}"
         try:
             bak_id = phys.stat_physical_identity(candidate)

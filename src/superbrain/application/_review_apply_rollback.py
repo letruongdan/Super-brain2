@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 from superbrain.application._review_apply_acl import (
@@ -18,8 +19,10 @@ from superbrain.application._review_apply_exec_checks import (
     execute_finish_hardened_revert,
     publish_and_verify_rb_target,
     resolve_entry_staging_dir,
+    restore_rollback_permissions,
     reverify_before_rb_bak_revert,
     reverify_mark_published_after_harden,
+    reverify_recovery_authority,
 )
 from superbrain.application._review_apply_ops import (
     file_digest,
@@ -32,7 +35,6 @@ from superbrain.application._review_apply_ops import (
     select_staging_dir,
     target_path,
     verified_move_to_backup,
-    verify_active_grant,
     verify_applied_rollback_base_acls,
     verify_applied_rollback_plan,
     verify_legacy_acls_present,
@@ -91,12 +93,6 @@ def _conflict(message: str = "revision conflict") -> BrainError:
 
 
 _save_rolling_back = save_rolling_back_journal
-
-
-def _restore_target_permissions(os_: OsAdapters, tgt: Path, entry: FileJournalEntry) -> None:
-    """Restore POSIX mode and Windows DACL (when specified) after publishing rollback bytes."""
-    os_.permissions.restore_file_mode(tgt, entry.original_mode)
-    os_.permissions.restore_file_acl(tgt, entry.replacement_acl)
 
 
 def plan_rollback_targets_impl(
@@ -387,9 +383,7 @@ def run_applied_rollback_entries(
         tgt = target_path(root, entry.normalized_rel_path)
         allow_legacy_full = is_legacy_full_revert(entry, applied_map)
         try:
-            verify_active_grant(authority, grant.grant_id)
-            if check_q25_fn is not None:
-                check_q25_fn(root, entry.normalized_rel_path)
+            reverify_recovery_authority(authority, grant.grant_id, check_q25_fn, root, entry.normalized_rel_path)
             p_id, curr_id, p_existed = verify_target(root, entry.normalized_rel_path, os_)
             if entry.parent_physical_id is not None and (not p_existed or p_id.token() != entry.parent_physical_id):
                 raise BrainError(ErrorCode.UNSAFE_PATH, "rollback parent identity changed")
@@ -399,7 +393,10 @@ def run_applied_rollback_entries(
             )
             if action == "mark_published":
                 os_.permissions.secure_file(bak)
-                reverify_mark_published_after_harden(os_, entry, root=root, tgt=tgt, bak=bak)
+                reverify_mark_published_after_harden(
+                    os_, entry, root=root, tgt=tgt, bak=bak,
+                    authority=authority, grant_id=grant.grant_id, check_q25_fn=check_q25_fn,
+                )
         except BrainError:
             bak_on_disk = (
                 verified_bak_kept(os_, phys, entry, bak)
@@ -417,9 +414,10 @@ def run_applied_rollback_entries(
                 journal=journal, mut_entries=mut_entries, idx=idx, entry=entry,
                 root=root, tgt=tgt, bak=bak, done_utc=done_utc_fn(),
                 allow_legacy_full=allow_legacy_full, data_root=data_root,
+                grant_id=grant.grant_id, check_q25_fn=check_q25_fn,
             )
         if action == "mark_published":
-            _restore_target_permissions(os_, tgt, entry)
+            restore_rollback_permissions(os_, tgt, entry)
             mut_entries[idx] = with_journal_entry(
                 entry, phase=FileJournalPhase.REPLACEMENT_PUBLISHED, backup_path=str(bak)
             )
@@ -484,6 +482,10 @@ def run_applied_rollback_entries(
                     before_hardened_revert_fn=_persist_hardened_revert_intent,
                     reverify_before_revert_fn=_reverify_before_revert,
                     reverify_before_compensate_fn=_reverify_before_compensate,
+                    reverify_authority_fn=partial(
+                        reverify_recovery_authority, authority, grant.grant_id, check_q25_fn,
+                        root, entry.normalized_rel_path,
+                    ),
                 )
                 if not ok:
                     if not close_to_recovery:
@@ -510,6 +512,7 @@ def run_applied_rollback_entries(
             proposals, authority, os_, phys,
             journal=journal, mut_entries=mut_entries, idx=idx, entry=entry,
             root=root, tgt=tgt, bak=bak, done_utc=done_utc_fn(), data_root=data_root,
+            grant_id=grant.grant_id, check_q25_fn=check_q25_fn,
         )
         mut_entries[idx] = with_journal_entry(entry, phase=phase)
         journal = _save_rolling_back(proposals, journal, mut_entries, done_utc_fn())

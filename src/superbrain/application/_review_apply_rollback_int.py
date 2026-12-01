@@ -9,6 +9,8 @@ from superbrain.application._review_apply_acl import verified_bak_kept
 from superbrain.application._review_apply_exec_checks import (
     reverify_interrupted_rb_after_mutation,
     reverify_interrupted_rb_replacement_before_hold,
+    reverify_recovery_authority,
+    verify_target_and_parent,
 )
 from superbrain.application._review_apply_ops import (
     file_digest,
@@ -52,14 +54,47 @@ def _conflict(message: str = "revision conflict") -> BrainError:
 _save_rolling_back = save_rolling_back_journal
 
 
+def _verify_settled_replacement(
+    entry: FileJournalEntry, hold: Path, os_: OsAdapters
+) -> None:
+    """A settled rollback must account for its replacement, staged or moved to hold."""
+    if entry.replacement_staging_path is None and entry.replacement_digest is None:
+        return
+    if entry.replacement_physical_id is None or entry.replacement_digest is None:
+        raise _conflict("rollback replacement identity is missing")
+    candidates = [hold]
+    if entry.replacement_staging_path:
+        candidates.append(Path(entry.replacement_staging_path))
+    if sum(
+        verify_backup_file(
+            path, os_, expected_digest=entry.replacement_digest, expected_physical_id=entry.replacement_physical_id
+        )
+        and not os_.permissions.object_problems(path)
+        for path in candidates
+    ) != 1:
+        raise _conflict("settled rollback replacement is missing or changed")
+
+
 def _plan_interrupted_entry(
-    entry: FileJournalEntry, idx: int, journal_staging_dir: str, os_: OsAdapters, phys: PhysicalFsPort
+    entry: FileJournalEntry,
+    idx: int,
+    journal_staging_dir: str,
+    os_: OsAdapters,
+    phys: PhysicalFsPort,
+    *,
+    rolling_back: bool,
 ) -> tuple[str, Path | None]:
     root = Path(entry.target_root)
     tgt = target_path(root, entry.normalized_rel_path)
     p_id, curr_id, p_existed = verify_target(root, entry.normalized_rel_path, os_, allow_missing_parent=True)
     if entry.parent_physical_id is not None and (not p_existed or p_id.token() != entry.parent_physical_id):
         raise _conflict("target parent identity changed")
+    entry_staging = (
+        Path(entry.replacement_staging_path).parent
+        if entry.replacement_staging_path
+        else Path(journal_staging_dir)
+    )
+    hold_path = entry_staging / f"rb-hold-{idx}"
     if entry.phase is FileJournalPhase.RESTORED:
         if (
             entry.original is not FileOriginalState.PRESENT
@@ -80,19 +115,15 @@ def _plan_interrupted_entry(
                 raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "missing original_acl on Windows rollback")
         elif (entry.original_acl is not None or entry.backup_path is not None) and actual_acl != entry.original_acl:
             raise _conflict("restored target ACL changed")
+        _verify_settled_replacement(entry, hold_path, os_)
         return "done", None
     if entry.phase is FileJournalPhase.DELETED:
         if entry.original is not FileOriginalState.ABSENT or curr_id is not None:
             raise _conflict()
+        _verify_settled_replacement(entry, hold_path, os_)
         return "done", None
 
-    entry_staging = (
-        Path(entry.replacement_staging_path).parent
-        if entry.replacement_staging_path
-        else Path(journal_staging_dir)
-    )
     bak_path = Path(entry.backup_path) if entry.backup_path is not None else (entry_staging / f"bak-{idx}")
-    hold_path = entry_staging / f"rb-hold-{idx}"
 
     if entry.phase is FileJournalPhase.PLANNED:
         if entry.original is FileOriginalState.PRESENT:
@@ -119,6 +150,8 @@ def _plan_interrupted_entry(
     if entry.phase is FileJournalPhase.ORIGINAL_MOVED:
         if entry.original is not FileOriginalState.PRESENT or entry.backup_path is None:
             raise _conflict()
+        if rolling_back and (curr_id is None or curr_id.token() == entry.original_physical_id):
+            _verify_settled_replacement(entry, hold_path, os_)
         if (
             curr_id is not None
             and not curr_id.is_link
@@ -230,7 +263,12 @@ def execute_interrupted_rollback(
         try:
             if check_q25_fn is not None:
                 check_q25_fn(Path(entry.target_root), entry.normalized_rel_path)
-            planned_actions.append(_plan_interrupted_entry(entry, idx, journal.staging_dir, os_, phys))
+            planned_actions.append(
+                _plan_interrupted_entry(
+                    entry, idx, journal.staging_dir, os_, phys,
+                    rolling_back=(journal.status is ProposalStatus.ROLLING_BACK),
+                )
+            )
         except BrainError:
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
             mark_recovery_required_state(proposals, authority, journal, mut_entries, now_utc, os_=os_)
@@ -289,6 +327,12 @@ def execute_interrupted_rollback(
                 raise _conflict("restored target changed after planning")
             if action == "noop_deleted" and curr_id is not None:
                 raise _conflict("deleted target reappeared after planning")
+            if (
+                action in ("restore_bak", "noop_restored")
+                and entry.phase is FileJournalPhase.ORIGINAL_MOVED
+                and journal.status is ProposalStatus.ROLLING_BACK
+            ):
+                _verify_settled_replacement(entry, hold_path, os_)
             if action in ("noop_restored", "noop_deleted", "restore_bak") and (
                 entry.phase is FileJournalPhase.REPLACEMENT_PUBLISHED
                 and not verify_backup_file(
@@ -324,7 +368,10 @@ def execute_interrupted_rollback(
             raise
 
         if action in ("hold_then_restore", "hold_only"):
-            if entry.phase is not FileJournalPhase.REPLACEMENT_PUBLISHED:
+            if (
+                entry.phase is not FileJournalPhase.REPLACEMENT_PUBLISHED
+                or journal.status is not ProposalStatus.ROLLING_BACK
+            ):
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.REPLACEMENT_PUBLISHED)
                 entry = mut_entries[idx]
                 journal = _save_rolling_back(proposals, journal, mut_entries, done_utc_fn())
@@ -335,6 +382,9 @@ def execute_interrupted_rollback(
                         root=root,
                         tgt=tgt,
                         bak_path=bak_path if action == "hold_then_restore" else None,
+                        authority=authority,
+                        grant_id=grant.grant_id,
+                        check_q25_fn=check_q25_fn,
                     )
                 except BrainError:
                     mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
@@ -354,6 +404,10 @@ def execute_interrupted_rollback(
                 raise _conflict()
             if emit_crashpoints:
                 crashpoint("rollback.after_move_replacement")
+            if action == "hold_then_restore":
+                entry = with_journal_entry(entry, phase=FileJournalPhase.ORIGINAL_MOVED)
+                mut_entries[idx] = entry
+                journal = _save_rolling_back(proposals, journal, mut_entries, done_utc_fn())
             try:
                 reverify_interrupted_rb_after_mutation(
                     os_,
@@ -362,6 +416,9 @@ def execute_interrupted_rollback(
                     bak_path=bak_path if action == "hold_then_restore" else None,
                     hold_path=holding,
                     require_hold=True,
+                    authority=authority,
+                    grant_id=grant.grant_id,
+                    check_q25_fn=check_q25_fn,
                 )
             except BrainError:
                 kept = (
@@ -375,11 +432,12 @@ def execute_interrupted_rollback(
 
         if action in ("restore_bak", "hold_then_restore"):
             assert bak_path is not None
-            if action == "restore_bak" and entry.phase is FileJournalPhase.PLANNED:
-                mut_entries[idx] = with_journal_entry(
-                    entry, phase=FileJournalPhase.ORIGINAL_MOVED, backup_path=str(bak_path)
-                )
-                entry = mut_entries[idx]
+            if action == "restore_bak" and (
+                entry.phase is FileJournalPhase.PLANNED or journal.status is not ProposalStatus.ROLLING_BACK
+            ):
+                if entry.phase is FileJournalPhase.PLANNED:
+                    entry = with_journal_entry(entry, phase=FileJournalPhase.ORIGINAL_MOVED, backup_path=str(bak_path))
+                    mut_entries[idx] = entry
                 journal = _save_rolling_back(proposals, journal, mut_entries, done_utc_fn())
                 try:
                     reverify_interrupted_rb_after_mutation(
@@ -387,8 +445,11 @@ def execute_interrupted_rollback(
                         entry,
                         root=root,
                         bak_path=bak_path,
-                        hold_path=None,
-                        require_hold=False,
+                        hold_path=hold_path,
+                        require_hold=(entry.phase is FileJournalPhase.REPLACEMENT_PUBLISHED),
+                        authority=authority,
+                        grant_id=grant.grant_id,
+                        check_q25_fn=check_q25_fn,
                     )
                 except BrainError:
                     mut_entries[idx] = with_journal_entry(
@@ -410,19 +471,31 @@ def execute_interrupted_rollback(
                 )
                 mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
                 raise _conflict() from err
-            restored_id = phys.stat_physical_identity(tgt)
-            if (
-                restored_id is None
-                or restored_id.is_link
-                or restored_id.is_dir
-                or (entry.original_physical_id is not None and restored_id.token() != entry.original_physical_id)
-                or file_digest(tgt) != entry.original_digest
-            ):
-                mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
+            try:
+                reverify_recovery_authority(authority, grant.grant_id, check_q25_fn, root, entry.normalized_rel_path)
+                _, restored_id, _ = verify_target_and_parent(
+                    root, entry.normalized_rel_path, os_,
+                    expected_parent_id=entry.parent_physical_id,
+                    allow_missing_parent=False,
+                    parent_err_code=ErrorCode.REVISION_CONFLICT,
+                    parent_err_msg="restored target parent changed after publication",
+                )
+                if (
+                    restored_id is None
+                    or restored_id.is_link
+                    or restored_id.is_dir
+                    or (entry.original_physical_id is not None and restored_id.token() != entry.original_physical_id)
+                    or file_digest(tgt) != entry.original_digest
+                ):
+                    raise BrainError(ErrorCode.INTEGRITY_FAILURE, "restored target verification failed")
+                os_.permissions.restore_file_mode(tgt, entry.original_mode)  # the backup was owner-only
+                os_.permissions.restore_file_acl(tgt, entry.original_acl)
+            except BrainError:
+                mut_entries[idx] = with_journal_entry(
+                    entry, phase=FileJournalPhase.CONFLICT, backup_path=verified_bak_kept(os_, phys, entry, bak_path)
+                )
                 mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
-                raise BrainError(ErrorCode.INTEGRITY_FAILURE, "restored target verification failed")
-            os_.permissions.restore_file_mode(tgt, entry.original_mode)  # the backup was owner-only
-            os_.permissions.restore_file_acl(tgt, entry.original_acl)
+                raise
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.RESTORED)
         elif action == "noop_restored":
             os_.permissions.restore_file_mode(tgt, entry.original_mode)  # a crash after the restore, before this
