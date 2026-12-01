@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from typing import Any
 
 from superbrain.core._kernel_approval import RiskLevel, RiskResource
 from superbrain.core._kernel_base import ResourceDigest
 from superbrain.core.canonical import canonical_json
+from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.proposals import (
     ApplyJournal,
@@ -171,9 +173,17 @@ def _encode_journal_file(f: FileJournalEntry) -> dict[str, JsonValue]:
         out["legacy_missing_base_acl"] = True
     if f.untouched:
         out["untouched"] = True
-    if f.hold_required:
-        out["hold_required"] = True
+    out["hold_required"] = f.hold_required
     return out
+
+
+def _strict_opt_bool(raw: Mapping[str, Any], key: str, default: bool) -> bool:
+    if key not in raw:
+        return default
+    val = raw[key]
+    if not isinstance(val, bool):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+    return val
 
 
 def encode_journal(journal: ApplyJournal) -> bytes:
@@ -216,15 +226,16 @@ def decode_journal(raw_bytes: bytes) -> ApplyJournal:
             or ("replacement_acl" not in f),
             base_acl=_decode_acl_chunks(f.get("base_acl")),
             legacy_missing_base_acl=bool(f.get("legacy_missing_base_acl")) or ("base_acl" not in f),
-            untouched=bool(f.get("untouched"))
-            or (
+            untouched=_strict_opt_bool(
+                f,
+                "untouched",
                 "base_acl" not in f
-                and "untouched" not in f
                 and f.get("phase") == FileJournalPhase.RESTORED.value
                 and f.get("original") == FileOriginalState.PRESENT.value
-                and f.get("backup_path") is None
+                and f.get("backup_path") is None,
             ),
-            hold_required=bool(f.get("hold_required")),
+            hold_required=_strict_opt_bool(f, "hold_required", False),
+            legacy_missing_hold_required=("hold_required" not in f),
         )
         for f in data["files"]
     )

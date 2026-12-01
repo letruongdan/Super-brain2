@@ -352,7 +352,13 @@ def run_applied_rollback_entries(
                         data_root=data_root,
                     )
                 )
-            except BrainError:
+            except BrainError as err:
+                if (
+                    err.code is ErrorCode.IO_ERROR
+                    and entry.phase is FileJournalPhase.PLANNED
+                    and entry.backup_path is not None
+                ):
+                    raise
                 bak_chk = Path(entry.backup_path) if entry.backup_path is not None else bak_hint
                 bak_kept = verified_bak_kept(os_, phys, entry, bak_chk)
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_kept)

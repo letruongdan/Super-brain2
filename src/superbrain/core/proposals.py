@@ -361,6 +361,8 @@ class FileJournalEntry:
     """True when interrupted-apply rollback settled a ``PLANNED`` target without writing or changing it."""
     hold_required: bool = False
     """True once interrupted rollback settled a published replacement that must remain in ``rb-hold-*``."""
+    legacy_missing_hold_required: bool = False
+    """True when decoded from a pre-v4 journal JSON whose file entry omitted ``hold_required``."""
 
     def __post_init__(self) -> None:
         mode = self.original_mode
@@ -375,6 +377,7 @@ class FileJournalEntry:
             or not isinstance(self.legacy_missing_base_acl, bool)
             or not isinstance(self.untouched, bool)
             or not isinstance(self.hold_required, bool)
+            or not isinstance(self.legacy_missing_hold_required, bool)
         ):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
 

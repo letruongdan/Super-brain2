@@ -467,12 +467,23 @@ def _store_v10(db: sqlite3.Connection) -> None:
     _ = db
 
 
+def _policy_v8(db: sqlite3.Connection) -> None:
+    """Policy store v8 capability fence paired with store v11 for cross-store restore protection."""
+    _ = db
+
+
+def _store_v11(db: sqlite3.Connection) -> None:
+    """Main store v11 capability fence for explicit ``hold_required`` rollback journals (``journal.*`` v4)."""
+    _ = db
+
+
 POLICY_V2_MIGRATION = Migration(to_version=2, min_reader_version=2, apply=_policy_v2)
 POLICY_V3_MIGRATION = Migration(to_version=3, min_reader_version=3, apply=_policy_v3)
 POLICY_V4_MIGRATION = Migration(to_version=4, min_reader_version=4, apply=_policy_v4)
 POLICY_V5_MIGRATION = Migration(to_version=5, min_reader_version=5, apply=_policy_v5)
 POLICY_V6_MIGRATION = Migration(to_version=6, min_reader_version=6, apply=_policy_v6)
 POLICY_V7_MIGRATION = Migration(to_version=7, min_reader_version=7, apply=_policy_v7)
+POLICY_V8_MIGRATION = Migration(to_version=8, min_reader_version=8, apply=_policy_v8)
 STORE_V2_MIGRATION = Migration(to_version=2, min_reader_version=2, apply=_store_v2)
 STORE_V3_MIGRATION = Migration(to_version=3, min_reader_version=3, apply=_store_v3)
 STORE_V4_MIGRATION = Migration(to_version=4, min_reader_version=4, apply=_store_v4)
@@ -486,6 +497,8 @@ STORE_V8_MIGRATION = Migration(to_version=8, min_reader_version=8, apply=_store_
 STORE_V9_MIGRATION = Migration(to_version=9, min_reader_version=9, apply=_store_v9)
 # Store v10: PLANNED slice base_acl durability fence (journal.* handler_version=3).
 STORE_V10_MIGRATION = Migration(to_version=10, min_reader_version=10, apply=_store_v10)
+# Store v11: explicit hold_required interrupted-rollback custody fence (journal.* handler_version=4).
+STORE_V11_MIGRATION = Migration(to_version=11, min_reader_version=11, apply=_store_v11)
 
 KERNEL_POLICY_MIGRATIONS: tuple[Migration, ...] = (
     *POLICY_MIGRATIONS,
@@ -495,6 +508,7 @@ KERNEL_POLICY_MIGRATIONS: tuple[Migration, ...] = (
     POLICY_V5_MIGRATION,
     POLICY_V6_MIGRATION,
     POLICY_V7_MIGRATION,
+    POLICY_V8_MIGRATION,
 )
 KERNEL_STORE_MIGRATIONS: tuple[Migration, ...] = (
     *STORE_MIGRATIONS,
@@ -507,4 +521,5 @@ KERNEL_STORE_MIGRATIONS: tuple[Migration, ...] = (
     STORE_V8_MIGRATION,
     STORE_V9_MIGRATION,
     STORE_V10_MIGRATION,
+    STORE_V11_MIGRATION,
 )

@@ -40,7 +40,7 @@ from superbrain.core.proposals import (
 from superbrain.ports.os import OsAdapters, PhysicalFsPort
 from superbrain.ports.proposals import ApplyAuthorityPort, ProposalStorePort
 
-__all__ = ["execute_interrupted_rollback"]
+__all__ = ["execute_interrupted_rollback", "verify_settled_interrupted_hold"]
 
 
 def _invalid(message: str = "invalid input") -> BrainError:
@@ -54,7 +54,7 @@ def _conflict(message: str = "revision conflict") -> BrainError:
 _save_rolling_back = save_rolling_back_journal
 
 
-def _verify_settled_interrupted_hold(
+def verify_settled_interrupted_hold(
     entry: FileJournalEntry,
     idx: int,
     journal_staging_dir: str,
@@ -89,6 +89,8 @@ def _verify_settled_interrupted_hold(
             return
     elif not entry.replacement_staging_path or entry.replacement_physical_id is None:
         return
+    if entry.legacy_missing_hold_required:
+        raise _conflict("rollback hold file missing")
     if not entry.replacement_staging_path or not verify_backup_file(
         Path(entry.replacement_staging_path),
         os_,
@@ -126,12 +128,12 @@ def _plan_interrupted_entry(
                 raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "missing original_acl on Windows rollback")
         elif (entry.original_acl is not None or entry.backup_path is not None) and actual_acl != entry.original_acl:
             raise _conflict("restored target ACL changed")
-        _verify_settled_interrupted_hold(entry, idx, journal_staging_dir, os_, phys)
+        verify_settled_interrupted_hold(entry, idx, journal_staging_dir, os_, phys)
         return "done", None
     if entry.phase is FileJournalPhase.DELETED:
         if entry.original is not FileOriginalState.ABSENT or curr_id is not None:
             raise _conflict()
-        _verify_settled_interrupted_hold(entry, idx, journal_staging_dir, os_, phys)
+        verify_settled_interrupted_hold(entry, idx, journal_staging_dir, os_, phys)
         return "done", None
 
     entry_staging = (
@@ -532,7 +534,7 @@ def execute_interrupted_rollback(
             try:
                 if check_q25_fn is not None:
                     check_q25_fn(Path(entry.target_root), entry.normalized_rel_path)
-                _verify_settled_interrupted_hold(entry, idx, journal.staging_dir, os_, phys)
+                verify_settled_interrupted_hold(entry, idx, journal.staging_dir, os_, phys)
             except BrainError:
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
                 mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)

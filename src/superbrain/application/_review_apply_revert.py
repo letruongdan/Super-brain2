@@ -147,9 +147,11 @@ def keep_existing_backup_path(
     if journal.direction is JournalDirection.ROLLBACK and entry.phase is FileJournalPhase.PLANNED:
         try:
             bak_id = phys.stat_physical_identity(bak)
-        except (BrainError, OSError):
-            bak_id = None
-        if bak_id is None and bak.parent.exists():
+        except OSError as err:
+            raise BrainError(ErrorCode.IO_ERROR, f"cannot stat rollback backup {bak}: {err}") from err
+        if bak_id is None:
+            if not bak.parent.exists():
+                raise BrainError(ErrorCode.IO_ERROR, f"rollback backup staging directory missing: {bak.parent}")
             os_.paths.reject_links(bak.parent)
             os_.publisher.sync_directory(bak.parent)
     return None
@@ -273,12 +275,16 @@ def execute_finish_hardened_revert(
     try:
         os_.paths.reject_links(bak)
         bak_id = phys.stat_physical_identity(bak)
-    except (BrainError, OSError) as err:
+    except BrainError as err:
+        if err.code is ErrorCode.IO_ERROR:
+            raise
         mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=None)
         mark_recovery_required_state(
             proposals, authority, journal, mut_entries, done_utc, os_=os_, data_root=data_root
         )
         raise BrainError(ErrorCode.REVISION_CONFLICT, "leftover rollback backup unsafe before unlink") from err
+    except OSError as err:
+        raise BrainError(ErrorCode.IO_ERROR, f"cannot stat rollback backup {bak}: {err}") from err
     if bak_id is not None:
         try:
             p_id, tgt_id, p_existed = verify_target(root, entry.normalized_rel_path, os_)
@@ -318,6 +324,9 @@ def execute_finish_hardened_revert(
             pass
         except OSError as err:
             raise BrainError(ErrorCode.IO_ERROR, f"cannot unlink leftover backup {bak}: {err}") from err
+    if not bak.parent.exists():
+        raise BrainError(ErrorCode.IO_ERROR, f"rollback backup staging directory missing: {bak.parent}")
+    os_.paths.reject_links(bak.parent)
     os_.publisher.sync_directory(bak.parent)
     mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=None)
     mark_recovery_required_state(

@@ -285,6 +285,17 @@ def ensure_parent_dirs(directory: Path, root: Path, os_: OsAdapters) -> None:
     os_.paths.reject_links(directory)
 
 
+def _assert_same_volume(phys: PhysicalFsPort, anchor: Path, candidate: Path) -> None:
+    try:
+        same_vol = phys.same_volume(anchor, candidate)
+    except BrainError:
+        raise
+    except OSError as err:
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, f"cannot verify volume for {candidate}: {err}") from err
+    if not same_vol:
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
+
+
 def select_staging_dir(
     target_root: Path,
     data_root: Path,
@@ -317,34 +328,15 @@ def select_staging_dir(
         if os_.permissions.object_problems(data_root):
             raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
         base = data_root / "apply_staging"
-        try:
-            on_base_vol = phys.same_volume(anchor, base)
-        except OSError as err:
-            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, f"cannot verify volume for {base}: {err}") from err
-        if not on_base_vol:
-            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
     else:
         tag = hashlib.sha256(owner_id.encode("utf-8")).hexdigest()[:12]
         base = target_root.parent / f".ensemble-brain-apply-{tag}"
-        try:
-            on_fb_vol = phys.same_volume(anchor, base)
-        except BrainError:
-            raise
-        except OSError as err:
-            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, f"cannot verify volume for {base}: {err}") from err
-        if not on_fb_vol:
-            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
+    _assert_same_volume(phys, anchor, base)
     _ensure_trusted_dir(base, os_)
     staging = base / journal_id
+    _assert_same_volume(phys, anchor, staging)
     _ensure_trusted_dir(staging, os_)
-    try:
-        staging_same_vol = phys.same_volume(anchor, staging)
-    except BrainError:
-        raise
-    except OSError as err:
-        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, f"cannot verify volume for {staging}: {err}") from err
-    if not staging_same_vol:
-        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
+    _assert_same_volume(phys, anchor, staging)
     return staging
 
 
@@ -413,6 +405,9 @@ def with_journal_entry(
         legacy_missing_base_acl=entry.legacy_missing_base_acl,
         untouched=entry.untouched if untouched is None else untouched,
         hold_required=entry.hold_required if hold_required is None else hold_required,
+        legacy_missing_hold_required=(
+            entry.legacy_missing_hold_required if hold_required is None else False
+        ),
     )
 
 

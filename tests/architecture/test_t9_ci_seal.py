@@ -181,3 +181,60 @@ def test_ci_seal_helper_rejects_changed_input_and_changed_manifest(tmp_path: Pat
     manifest_refusal = json.loads(manifest_change.stderr)
     assert manifest_refusal["ok"] is False
     assert manifest_refusal["error"] == "Manifest digest differs from independently retained digest"
+
+
+def test_windows_m1_workflow_merge_base_scope_portability_and_seal() -> None:
+    """R22-06: Windows M1 workflow must scope via merge-base, run full shared portability suites, and check seals."""
+    workflow_path = REPOSITORY / ".github" / "workflows" / "windows-m1.yml"
+    assert workflow_path.is_file()
+    workflow = workflow_path.read_text(encoding="utf-8")
+
+    # Anchor SP2_M1_TEST_SEAL_SHA256 cleanly and check before/after acceptance with stderr retained.
+    assert re.search(r"SEAL:\s*\$\{\{\s*vars\.SP2_M1_TEST_SEAL_SHA256\s*\}\}", workflow)
+    assert ".verification/test_lock.py seal" not in workflow
+
+    lines = workflow.splitlines()
+    job_starts: list[tuple[str, int]] = []
+    in_jobs = False
+    for i, line in enumerate(lines):
+        if line.strip() == "jobs:":
+            in_jobs = True
+            continue
+        if in_jobs:
+            m = re.match(r"^  ([a-zA-Z0-9_-]+):\s*$", line)
+            if m:
+                job_starts.append((m.group(1), i))
+            elif line and not line.startswith(" "):
+                in_jobs = False
+    blocks = {
+        name: "\n".join(lines[s_line : (job_starts[idx + 1][1] if idx + 1 < len(job_starts) else len(lines))])
+        for idx, (name, s_line) in enumerate(job_starts)
+    }
+    assert set(blocks.keys()) == {"windows", "scope", "portability"}
+
+    win_block = blocks["windows"]
+    assert win_block.count(".verification/test_lock.py check") == 2
+    assert '--expected-digest "$SEAL"' in win_block
+    assert "--windows-m1-hosted" in win_block
+    assert "seal-before.json" in win_block and "seal-after.json" in win_block
+    assert "seal-before.stderr.txt" in win_block and "seal-after.stderr.txt" in win_block
+
+    # Both scope and portability must use merge-base against origin/main before falling back to event SHAs,
+    # so trailing doc commits on sp2-5-integration never mask shared code changes in the candidate diff.
+    for job_name in ("scope", "portability"):
+        job_block = blocks[job_name]
+        assert "git merge-base" in job_block, f"{job_name} must resolve candidate BASE via git merge-base"
+        assert "origin/main" in job_block, f"{job_name} merge-base must compare against origin/main"
+
+    port_block = blocks["portability"]
+    required_core_suites = (
+        "tests/adapters",
+        "tests/integration/test_apply_backup_mode.py",
+        "tests/application/test_i3_2_journal_regressions.py",
+        "tests/application/test_i3_2_rollback_and_schema_regressions.py",
+        "tests/application/test_i3_3_review_regressions.py",
+        "tests/integration/test_apply_journal_crash_matrix.py",
+        "tests/storage/test_recovery_grant_and_turn_intent.py",
+    )
+    for suite in required_core_suites:
+        assert suite in port_block, f"portability job missing core shared apply/recovery suite: {suite}"

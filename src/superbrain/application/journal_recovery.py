@@ -24,7 +24,10 @@ from superbrain.application._review_apply_rollback import (
     run_applied_rollback_entries,
     stage_applied_rollback_journal,
 )
-from superbrain.application._review_apply_rollback_int import execute_interrupted_rollback
+from superbrain.application._review_apply_rollback_int import (
+    execute_interrupted_rollback,
+    verify_settled_interrupted_hold,
+)
 from superbrain.core._kernel_approval import (
     ApprovalAction,
     ApprovalMessage,
@@ -94,7 +97,10 @@ def _verify_applied_on_disk(journal: ApplyJournal, os_: OsAdapters) -> bool:
 
 def _verify_rolled_back_on_disk(journal: ApplyJournal, os_: OsAdapters) -> bool:
     applied_rb = _is_applied_rollback_journal(journal)
-    for entry in journal.files:
+    phys = None if applied_rb else os_.physical
+    if not applied_rb and phys is None:
+        return False
+    for idx, entry in enumerate(journal.files):
         root = Path(entry.target_root)
         try:
             p_id, curr_id, p_existed = verify_target(root, entry.normalized_rel_path, os_, allow_missing_parent=True)
@@ -132,17 +138,27 @@ def _verify_rolled_back_on_disk(journal: ApplyJournal, os_: OsAdapters) -> bool:
                 actual_acl = os_.permissions.file_acl(tgt)
             except BrainError:
                 return False
-            if entry.untouched:
-                continue
-            if entry.legacy_missing_original_acl:
-                if actual_acl is not None and entry.backup_path is not None:
+            if not entry.untouched:
+                if entry.legacy_missing_original_acl:
+                    if actual_acl is not None and entry.backup_path is not None:
+                        return False
+                elif (
+                    entry.original_acl is not None or entry.backup_path is not None
+                ) and actual_acl != entry.original_acl:
                     return False
-            elif (
-                entry.original_acl is not None or entry.backup_path is not None
-            ) and actual_acl != entry.original_acl:
+            assert phys is not None
+            try:
+                verify_settled_interrupted_hold(entry, idx, journal.staging_dir, os_, phys)
+            except BrainError:
                 return False
         elif curr_id is not None:
             return False
+        else:
+            assert phys is not None
+            try:
+                verify_settled_interrupted_hold(entry, idx, journal.staging_dir, os_, phys)
+            except BrainError:
+                return False
     return True
 
 
@@ -392,6 +408,17 @@ def _settle_case93_ended_grant(
     return "recovery_required", journal.journal_id
 
 
+def _record_failed_journal(proposals: ProposalStorePort, jid: str, touched: list[str]) -> int:
+    """Record ``jid`` under ``recovery_required`` ONLY when its persisted status actually settled there."""
+    try:
+        if proposals.get_journal(jid).status is ProposalStatus.RECOVERY_REQUIRED:
+            touched.append(jid)
+            return 1
+    except BrainError:
+        return 0
+    return 0
+
+
 def reconcile_and_classify_journals(
     proposals: ProposalStorePort,
     authority: ApplyAuthorityPort,
@@ -481,8 +508,9 @@ def reconcile_and_classify_journals(
                         emit_crashpoints=False,
                     )
                     continued += 1
+                    touched.append(jid)
                 except BrainError:
-                    recovery_required += 1
+                    recovery_required += _record_failed_journal(proposals, jid, touched)
             else:
                 try:
                     execute_interrupted_rollback(
@@ -497,9 +525,9 @@ def reconcile_and_classify_journals(
                         allow_rollback_journal=True,
                     )
                     rolled_back += 1
+                    touched.append(jid)
                 except BrainError:
-                    recovery_required += 1
-            touched.append(jid)
+                    recovery_required += _record_failed_journal(proposals, jid, touched)
             continue
 
         if grant.recovery_scope not in (RecoveryScope.ROLLBACK, RecoveryScope.CONTINUE_OR_ROLLBACK):
@@ -530,8 +558,9 @@ def reconcile_and_classify_journals(
                     data_root=data_root,
                 )
                 rolled_back += 1
+                touched.append(jid)
             except BrainError:
-                recovery_required += 1
+                recovery_required += _record_failed_journal(proposals, jid, touched)
         else:
             try:
                 execute_interrupted_rollback(
@@ -546,9 +575,9 @@ def reconcile_and_classify_journals(
                     allow_rollback_journal=True,
                 )
                 rolled_back += 1
+                touched.append(jid)
             except BrainError:
-                recovery_required += 1
-        touched.append(jid)
+                recovery_required += _record_failed_journal(proposals, jid, touched)
 
     return RecoveryReport(
         projected_journals=projected,

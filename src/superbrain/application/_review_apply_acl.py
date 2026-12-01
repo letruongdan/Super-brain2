@@ -395,8 +395,11 @@ def plan_applied_rb_entry(
             ):
                 return "publish_only", bak
             raise BrainError(ErrorCode.REVISION_CONFLICT, "revision conflict")
-        os_.paths.reject_links(bak)
-        bak_id = phys.stat_physical_identity(bak)
+        try:
+            os_.paths.reject_links(bak)
+            bak_id = phys.stat_physical_identity(bak)
+        except OSError as err:
+            raise BrainError(ErrorCode.IO_ERROR, f"cannot stat rollback backup {bak}: {err}") from err
         bak_ok = bak_id is None or (
             not bak_id.is_link
             and not bak_id.is_dir

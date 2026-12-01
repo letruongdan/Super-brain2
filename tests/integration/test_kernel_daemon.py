@@ -1626,8 +1626,8 @@ def test_shallow_health_bypasses_blocked_write_queue(
                 "ready": True,
                 "store_id": _daemon_template.store_id,
                 "writer_epoch": ready.endpoint.writer_epoch,
-                "schema_version": 10,
-                "policy_schema_version": 7,
+                "schema_version": 11,
+                "policy_schema_version": 8,
                 "degraded_codes": [],
             },
         }
@@ -1686,13 +1686,60 @@ def test_tls_expiring_health_uses_clock_and_no_io(
     scope_a = Scope(ws_a.repo_id, ws_a.checkout_id)
     domain = _DaemonTestDomain(ws_a=ws_a)
 
-    sql_count = [0]
+    from superbrain.adapters.os import tls_material
+    from superbrain.composition._daemon_doctor import DaemonDoctorRunner
+    from superbrain.composition._daemon_session import _AdmittedOwnerSession
+
+    bg_local = threading.local()
+
+    def _in_bg() -> bool:
+        return getattr(bg_local, "depth", 0) > 0
+
+    @contextlib.contextmanager
+    def _bg_frame() -> Iterator[None]:
+        prev = getattr(bg_local, "depth", 0)
+        bg_local.depth = prev + 1
+        try:
+            yield
+        finally:
+            bg_local.depth = prev
+
+    bg_doctor_steps = [0]
+    bg_sql_count = [0]
+    request_sql_count = [0]
     arm_sql = [False]
+
+    orig_doctor_step = DaemonDoctorRunner.step
+    orig_doctor_worker = DaemonDoctorRunner._run_worker
+    orig_scan_continuity = _AdmittedOwnerSession._scan_continuity_if_due
+
+    def _traced_doctor_step(self_dr: DaemonDoctorRunner, *, allow_new_jobs: bool) -> bool:
+        with _bg_frame():
+            res = orig_doctor_step(self_dr, allow_new_jobs=allow_new_jobs)
+        if arm_sql[0] and res:
+            bg_doctor_steps[0] += 1
+        return res
+
+    def _traced_doctor_worker(self_dr: DaemonDoctorRunner, *args: Any, **kwargs: Any) -> None:
+        with _bg_frame():
+            orig_doctor_worker(self_dr, *args, **kwargs)
+
+    def _traced_scan_continuity(self_sess: _AdmittedOwnerSession) -> None:
+        with _bg_frame():
+            orig_scan_continuity(self_sess)
+
+    monkeypatch.setattr(DaemonDoctorRunner, "step", _traced_doctor_step)
+    monkeypatch.setattr(DaemonDoctorRunner, "_run_worker", _traced_doctor_worker)
+    monkeypatch.setattr(_AdmittedOwnerSession, "_scan_continuity_if_due", _traced_scan_continuity)
 
     def _capture_sql_trace(rt: Runtime) -> None:
         def _trace(_sql: str) -> None:
-            if arm_sql[0]:
-                sql_count[0] += 1
+            if not arm_sql[0]:
+                return
+            if _in_bg():
+                bg_sql_count[0] += 1
+            else:
+                request_sql_count[0] += 1
 
         with rt.store.transaction() as txn:
             txn.db.set_trace_callback(_trace)
@@ -1720,17 +1767,20 @@ def test_tls_expiring_health_uses_clock_and_no_io(
         # Allow initial daemon loop startup to settle before arming zero-I/O gate
         _shallow()
         loop.run_owner_action(lambda: None).result(timeout=1.0)
-        sql_count[0] = 0
+        bg_sql_count[0] = 0
+        request_sql_count[0] = 0
 
         # Arm SQLite statement counter + forbid cert file reads during shallow health & TLS-expired gate.
         arm_sql[0] = True
-        from superbrain.adapters.os import tls_material
-
-        tls_reads = [0]
+        bg_tls_reads = [0]
+        request_tls_reads = [0]
         orig_read_tls = tls_material._read_owner_only_file
 
         def _spy_read_tls(path: Path, os_: OsAdapters) -> bytes:
-            tls_reads[0] += 1
+            if _in_bg():
+                bg_tls_reads[0] += 1
+            else:
+                request_tls_reads[0] += 1
             return orig_read_tls(path, os_)
 
         monkeypatch.setattr(tls_material, "_read_owner_only_file", _spy_read_tls)
@@ -1771,7 +1821,7 @@ def test_tls_expiring_health_uses_clock_and_no_io(
                 "ok": False,
                 "error": {"code": "daemon_unavailable", "message": "daemon unavailable"},
             }
-        assert tls_reads[0] == 0 and sql_count[0] == 0
+        assert request_tls_reads[0] == 0 and request_sql_count[0] == 0
         arm_sql[0] = False
 
         # 4. C4 clock regression -> idempotency_clock_untrusted surfaces in RAM shallow health.
@@ -1826,6 +1876,143 @@ def test_tls_expiring_health_uses_clock_and_no_io(
             "ok": False,
             "error": {"code": "policy_unavailable", "message": "policy unavailable"},
         }
+    finally:
+        with contextlib.suppress(BrainError):
+            loop.stop()
+
+
+def test_tls_expiring_health_zero_request_io_while_periodic_doctor_due(
+    trusted_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _daemon_template: _DaemonTemplate,
+) -> None:
+    """R22-07: due periodic doctor/GC SQL runs cleanly between shallow health calls with zero request I/O."""
+    from superbrain.adapters.os import tls_material
+    from superbrain.composition._daemon_doctor import DaemonDoctorRunner
+    from superbrain.composition._daemon_session import _AdmittedOwnerSession
+
+    _, _, cfg = _instantiate_case(trusted_tmp, "tls-health-due-maint", _daemon_template)
+    clock = FakeClock(_daemon_template.base_time + dt.timedelta(minutes=5))
+    mono = _FakeMonotonicClock()
+    adapters = os_adapters(clock=clock, monotonic=mono)
+    ws_a = _daemon_template.ws_a
+    scope_a = Scope(ws_a.repo_id, ws_a.checkout_id)
+    domain = _DaemonTestDomain(ws_a=ws_a)
+
+    bg_local = threading.local()
+
+    def _in_bg() -> bool:
+        return getattr(bg_local, "depth", 0) > 0
+
+    @contextlib.contextmanager
+    def _bg_frame() -> Iterator[None]:
+        prev = getattr(bg_local, "depth", 0)
+        bg_local.depth = prev + 1
+        try:
+            yield
+        finally:
+            bg_local.depth = prev
+
+    bg_doctor_steps = [0]
+    bg_sql_count = [0]
+    request_sql_count = [0]
+    request_tls_reads = [0]
+    arm_sql = [False]
+
+    orig_doctor_step = DaemonDoctorRunner.step
+    orig_doctor_worker = DaemonDoctorRunner._run_worker
+    orig_scan_continuity = _AdmittedOwnerSession._scan_continuity_if_due
+    orig_read_tls = tls_material._read_owner_only_file
+
+    def _traced_doctor_step(self_dr: DaemonDoctorRunner, *, allow_new_jobs: bool) -> bool:
+        with _bg_frame():
+            res = orig_doctor_step(self_dr, allow_new_jobs=allow_new_jobs)
+        if arm_sql[0] and res:
+            bg_doctor_steps[0] += 1
+        return res
+
+    def _traced_doctor_worker(self_dr: DaemonDoctorRunner, *args: Any, **kwargs: Any) -> None:
+        with _bg_frame():
+            orig_doctor_worker(self_dr, *args, **kwargs)
+
+    def _traced_scan_continuity(self_sess: _AdmittedOwnerSession) -> None:
+        with _bg_frame():
+            orig_scan_continuity(self_sess)
+
+    def _spy_read_tls(path: Path, os_: OsAdapters) -> bytes:
+        if arm_sql[0] and not _in_bg():
+            request_tls_reads[0] += 1
+        return orig_read_tls(path, os_)
+
+    monkeypatch.setattr(DaemonDoctorRunner, "step", _traced_doctor_step)
+    monkeypatch.setattr(DaemonDoctorRunner, "_run_worker", _traced_doctor_worker)
+    monkeypatch.setattr(_AdmittedOwnerSession, "_scan_continuity_if_due", _traced_scan_continuity)
+    monkeypatch.setattr(tls_material, "_read_owner_only_file", _spy_read_tls)
+
+    def _capture_sql_trace(rt: Runtime) -> None:
+        def _trace(_sql: str) -> None:
+            if not arm_sql[0]:
+                return
+            if _in_bg():
+                bg_sql_count[0] += 1
+            else:
+                request_sql_count[0] += 1
+
+        with rt.store.transaction() as txn:
+            txn.db.set_trace_callback(_trace)
+
+    loop = create_daemon_owner_loop(
+        os_=adapters,
+        clock=clock,
+        monotonic_clock=mono,
+        domain=domain,
+        hooks=DaemonTestHooks(before_bind=_capture_sql_trace),
+        job_handlers={},
+    )
+    try:
+        ready = loop.start(cfg)
+        not_after = ready.tls_not_after
+        tok_a = _daemon_template.cred_a.token
+        loop.run_owner_action(lambda: None).result(timeout=1.0)
+        arm_sql[0] = True
+
+        # Jump +335d so periodic 24h doctor/GC maintenance is guaranteed due between shallow requests.
+        clock.set(not_after - dt.timedelta(days=30))
+        h1 = loop.submit(
+            ToolCommand("get_health", {"schema_version": "2.0"}, token=tok_a),
+            mono.now + TOTAL_REQUEST_BUDGET_NS,
+        ).result(timeout=1.0)
+        assert h1["ok"] is True
+        assert cast(dict[str, JsonValue], h1["data"])["degraded_codes"] == ["tls_expiring"]
+
+        for _ in range(10):
+            if bg_doctor_steps[0] >= 1 and bg_sql_count[0] >= 1:
+                break
+            loop.run_owner_action(lambda: None).result(timeout=1.0)
+
+        clock.set(not_after + dt.timedelta(seconds=5))
+        h2 = loop.submit(
+            ToolCommand("get_health", {"schema_version": "2.0"}, token=tok_a),
+            mono.now + TOTAL_REQUEST_BUDGET_NS,
+        ).result(timeout=1.0)
+        assert h2["ok"] is True
+        assert cast(dict[str, JsonValue], h2["data"])["degraded_codes"] == ["tls_expired"]
+        blocked_call = loop.submit(
+            ToolCommand(
+                "submit_episode",
+                _episode_args(ws_a, "idem-blocked-due-maint"),
+                token=tok_a,
+                selected_scope=scope_a,
+            ),
+            mono.now + TOTAL_REQUEST_BUDGET_NS,
+        ).result(timeout=1.0)
+        assert blocked_call == {"ok": False, "error": {"code": "daemon_unavailable", "message": "daemon unavailable"}}
+
+        assert bg_doctor_steps[0] >= 1
+        assert bg_sql_count[0] >= 1
+        assert request_sql_count[0] == 0
+        assert request_tls_reads[0] == 0
+        arm_sql[0] = False
     finally:
         with contextlib.suppress(BrainError):
             loop.stop()
