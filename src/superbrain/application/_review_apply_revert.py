@@ -144,6 +144,14 @@ def keep_existing_backup_path(
             and tgt_id is not None
         ):
             return str(bak)
+    if journal.direction is JournalDirection.ROLLBACK and entry.phase is FileJournalPhase.PLANNED:
+        try:
+            bak_id = phys.stat_physical_identity(bak)
+        except (BrainError, OSError):
+            bak_id = None
+        if bak_id is None and bak.parent.exists():
+            os_.paths.reject_links(bak.parent)
+            os_.publisher.sync_directory(bak.parent)
     return None
 
 
@@ -209,21 +217,24 @@ def resolve_entry_staging_dir(
 
     if data_root is not None:
         if _check_same_volume(phys, anchor, data_root):
-            return data_root / "apply_staging" / journal_id
+            base = _require_same_volume(phys, anchor, data_root / "apply_staging")
+            return _require_same_volume(phys, anchor, base / journal_id)
         if owner_id is not None:
             tag = hashlib.sha256(owner_id.encode("utf-8")).hexdigest()[:12]
-            return _require_same_volume(phys, anchor, entry_root.parent / f".ensemble-brain-apply-{tag}" / journal_id)
+            base = _require_same_volume(phys, anchor, entry_root.parent / f".ensemble-brain-apply-{tag}")
+            return _require_same_volume(phys, anchor, base / journal_id)
     elif owner_id is not None:
         tag = hashlib.sha256(owner_id.encode("utf-8")).hexdigest()[:12]
         cand = entry_root.parent / f".ensemble-brain-apply-{tag}" / journal_id
-        if cand.exists() and _check_same_volume(phys, anchor, cand):
+        if cand.exists() and _check_same_volume(phys, anchor, cand.parent) and _check_same_volume(phys, anchor, cand):
             return cand
 
     if _check_same_volume(phys, anchor, j_staging):
         return j_staging
     if owner_id is not None:
         tag = hashlib.sha256(owner_id.encode("utf-8")).hexdigest()[:12]
-        return _require_same_volume(phys, anchor, entry_root.parent / f".ensemble-brain-apply-{tag}" / journal_id)
+        base = _require_same_volume(phys, anchor, entry_root.parent / f".ensemble-brain-apply-{tag}")
+        return _require_same_volume(phys, anchor, base / journal_id)
     raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, f"staging directory {j_staging} is not on target volume")
 
 

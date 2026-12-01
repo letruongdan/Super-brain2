@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 from superbrain.application._review_apply_acl import verified_bak_kept
 from superbrain.application._review_apply_exec_checks import (
     reverify_after_harden_for_publish,
+    reverify_before_move_revert,
     reverify_continue_published_after_harden,
 )
 from superbrain.application._review_apply_ops import (
@@ -279,6 +281,10 @@ def execute_apply_entries(
                         mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
                         raise
                     bak_str = str(bak)
+                else:
+                    verify_active_grant(authority, grant.grant_id)
+                    check_q25_fn(root, entry.normalized_rel_path)
+                os_.permissions.restore_file_mode(tgt, entry.original_mode)
                 mut_entries[idx] = with_journal_entry(
                     entry, phase=FileJournalPhase.REPLACEMENT_PUBLISHED, backup_path=bak_str
                 )
@@ -334,6 +340,16 @@ def execute_apply_entries(
                     bak=bak,
                     expected_digest=entry.original_digest,
                     expected_physical_id=entry.original_physical_id,
+                    reverify_before_revert_fn=partial(
+                        reverify_before_move_revert,
+                        os_,
+                        authority,
+                        grant_id=grant.grant_id,
+                        check_q25_fn=check_q25_fn,
+                        entry=entry,
+                        root=root,
+                        bak=bak,
+                    ),
                 )
                 if not ok:
                     mut_entries[idx] = with_journal_entry(

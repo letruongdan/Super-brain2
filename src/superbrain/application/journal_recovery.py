@@ -432,17 +432,23 @@ def reconcile_and_classify_journals(
         direction = turn.direction if turn is not None else journal.direction
 
         if grant is None:
-            mark_recovery_required_state(
-                proposals, authority, journal, list(journal.files), clock_now(), os_=os_, data_root=data_root
-            )
+            try:
+                mark_recovery_required_state(
+                    proposals, authority, journal, list(journal.files), clock_now(), os_=os_, data_root=data_root
+                )
+            except BrainError:
+                continue
             recovery_required += 1
             touched.append(jid)
             continue
         if grant.state != "active":
-            outcome, tid = _settle_case93_ended_grant(
-                proposals, authority, os_, journal=journal, turn=turn, grant=grant,
-                now_utc=clock_now(), data_root=data_root,
-            )
+            try:
+                outcome, tid = _settle_case93_ended_grant(
+                    proposals, authority, os_, journal=journal, turn=turn, grant=grant,
+                    now_utc=clock_now(), data_root=data_root,
+                )
+            except BrainError:
+                continue
             if outcome == "continued":
                 continued += 1
             elif outcome == "rolled_back":
@@ -452,9 +458,12 @@ def reconcile_and_classify_journals(
             touched.append(tid)
             continue
         if grant.trust_generation != authority.trust_generation():
-            mark_recovery_required_state(
-                proposals, authority, journal, list(journal.files), clock_now(), os_=os_, data_root=data_root
-            )
+            try:
+                mark_recovery_required_state(
+                    proposals, authority, journal, list(journal.files), clock_now(), os_=os_, data_root=data_root
+                )
+            except BrainError:
+                continue
             recovery_required += 1
             touched.append(jid)
             continue
@@ -494,9 +503,12 @@ def reconcile_and_classify_journals(
             continue
 
         if grant.recovery_scope not in (RecoveryScope.ROLLBACK, RecoveryScope.CONTINUE_OR_ROLLBACK):
-            mark_recovery_required_state(
-                proposals, authority, journal, list(journal.files), clock_now(), os_=os_, data_root=data_root
-            )
+            try:
+                mark_recovery_required_state(
+                    proposals, authority, journal, list(journal.files), clock_now(), os_=os_, data_root=data_root
+                )
+            except BrainError:
+                continue
             recovery_required += 1
             touched.append(jid)
             continue

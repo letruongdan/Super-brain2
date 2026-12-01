@@ -323,7 +323,7 @@ _WHEEL_FIXTURE_FILES: frozenset[str] = frozenset(
 # Integration with main (SP1-I4): its doctor/I4 files keep main's measured weights.
 _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/integration/test_kernel_crash_recovery.py": 70022,
-    "tests/integration/test_apply_backup_mode.py": 65770,
+    "tests/integration/test_apply_backup_mode.py": 133000,
     "tests/integration/test_apply_journal_crash_matrix.py": 63762,
     "tests/integration/test_kernel_daemon.py": 48682,
     "tests/integration/test_kernel_native_receipt_contract.py": 44594,

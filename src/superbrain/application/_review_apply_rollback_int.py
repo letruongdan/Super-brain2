@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 from superbrain.application._review_apply_acl import verified_bak_kept
 from superbrain.application._review_apply_exec_checks import (
+    reverify_before_move_revert,
     reverify_interrupted_rb_after_mutation,
     reverify_interrupted_rb_replacement_before_hold,
 )
@@ -80,6 +82,8 @@ def _verify_settled_interrupted_hold(
         ):
             raise _conflict("rollback hold file changed")
         return
+    if entry.hold_required:
+        raise _conflict("rollback hold file missing")
     if entry.phase is FileJournalPhase.RESTORED:
         if entry.untouched or (entry.backup_path is None and entry.replacement_physical_id is None):
             return
@@ -367,6 +371,11 @@ def execute_interrupted_rollback(
             mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
             raise
 
+        needs_hold = (
+            entry.hold_required
+            or action in ("hold_then_restore", "hold_only")
+            or entry.phase is FileJournalPhase.REPLACEMENT_PUBLISHED
+        )
         if action in ("hold_then_restore", "hold_only"):
             if entry.phase is not FileJournalPhase.REPLACEMENT_PUBLISHED:
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.REPLACEMENT_PUBLISHED)
@@ -394,6 +403,16 @@ def execute_interrupted_rollback(
                 bak=holding,
                 expected_digest=entry.replacement_digest,
                 expected_physical_id=entry.replacement_physical_id,
+                reverify_before_revert_fn=partial(
+                    reverify_before_move_revert,
+                    os_,
+                    authority,
+                    grant_id=grant.grant_id,
+                    check_q25_fn=check_q25_fn,
+                    entry=entry,
+                    root=root,
+                    bak=holding,
+                ),
             )
             if not ok:
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
@@ -479,14 +498,18 @@ def execute_interrupted_rollback(
                 check_q25_fn(root, entry.normalized_rel_path)
             os_.permissions.restore_file_mode(tgt, entry.original_mode)  # the backup was owner-only
             os_.permissions.restore_file_acl(tgt, entry.original_acl)
-            mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.RESTORED)
+            mut_entries[idx] = with_journal_entry(
+                entry, phase=FileJournalPhase.RESTORED, hold_required=needs_hold
+            )
         elif action == "noop_restored":
             verify_active_grant(authority, grant.grant_id)
             if check_q25_fn is not None:
                 check_q25_fn(root, entry.normalized_rel_path)
             os_.permissions.restore_file_mode(tgt, entry.original_mode)  # a crash after the restore, before this
             os_.permissions.restore_file_acl(tgt, entry.original_acl)
-            mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.RESTORED)
+            mut_entries[idx] = with_journal_entry(
+                entry, phase=FileJournalPhase.RESTORED, hold_required=needs_hold
+            )
         elif action == "noop_untouched":
             try:
                 os_.permissions.file_acl(tgt)
@@ -496,7 +519,9 @@ def execute_interrupted_rollback(
                 raise
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.RESTORED, untouched=True)
         else:
-            mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.DELETED)
+            mut_entries[idx] = with_journal_entry(
+                entry, phase=FileJournalPhase.DELETED, hold_required=needs_hold
+            )
         journal = _save_rolling_back(proposals, journal, mut_entries, done_utc_fn())
 
     if emit_crashpoints:

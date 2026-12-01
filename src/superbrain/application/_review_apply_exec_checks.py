@@ -36,6 +36,7 @@ __all__ = [
     "publish_and_verify_rb_target",
     "resolve_entry_staging_dir",
     "reverify_after_harden_for_publish",
+    "reverify_before_move_revert",
     "reverify_before_rb_bak_revert",
     "reverify_continue_published_after_harden",
     "reverify_interrupted_rb_after_mutation",
@@ -58,6 +59,24 @@ def _check_authority_and_q25(
         verify_active_grant(authority, grant_id)
     if check_q25_fn is not None:
         check_q25_fn(root, rel_path)
+
+
+def reverify_before_move_revert(
+    os_: OsAdapters,
+    authority: ApplyAuthorityPort | None,
+    *,
+    grant_id: str | None,
+    check_q25_fn: Callable[[Path, str], str] | None,
+    entry: FileJournalEntry,
+    root: Path,
+    bak: Path,
+) -> None:
+    """Re-verify authority, Q25, parent pin, and ``bak`` link safety before compensating revert."""
+    _check_authority_and_q25(authority, grant_id, check_q25_fn, root, entry.normalized_rel_path)
+    verify_target_and_parent(
+        root, entry.normalized_rel_path, os_, expected_parent_id=entry.parent_physical_id
+    )
+    os_.paths.reject_links(bak)
 
 
 def verify_target_and_parent(

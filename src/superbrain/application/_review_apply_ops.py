@@ -317,6 +317,12 @@ def select_staging_dir(
         if os_.permissions.object_problems(data_root):
             raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
         base = data_root / "apply_staging"
+        try:
+            on_base_vol = phys.same_volume(anchor, base)
+        except OSError as err:
+            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, f"cannot verify volume for {base}: {err}") from err
+        if not on_base_vol:
+            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
     else:
         tag = hashlib.sha256(owner_id.encode("utf-8")).hexdigest()[:12]
         base = target_root.parent / f".ensemble-brain-apply-{tag}"
@@ -373,6 +379,7 @@ def with_journal_entry(
     replacement_physical_id: str | None | object = _UNSET,
     parent_physical_id: str | None | object = _UNSET,
     untouched: bool | None = None,
+    hold_required: bool | None = None,
 ) -> FileJournalEntry:
     new_bak = entry.backup_path if backup_path is _UNSET else backup_path
     new_rep_id = (
@@ -405,6 +412,7 @@ def with_journal_entry(
         base_acl=entry.base_acl,
         legacy_missing_base_acl=entry.legacy_missing_base_acl,
         untouched=entry.untouched if untouched is None else untouched,
+        hold_required=entry.hold_required if hold_required is None else hold_required,
     )
 
 
@@ -461,15 +469,6 @@ def mark_recovery_required_state(
     os_: OsAdapters | None = None,
     data_root: Path | None = None,
 ) -> None:
-    if authority is not None:
-        try:
-            g = authority.recovery_grant(journal.grant_id)
-            if g.state == "active":
-                authority.end_recovery_grant(
-                    grant_id=journal.grant_id, reason="journal_closed", final_status="recovery_required"
-                )
-        except BrainError:
-            pass
     owner_id: str | None = None
     if os_ is not None:
         try:
@@ -481,6 +480,15 @@ def mark_recovery_required_state(
         if os_ is not None
         else entries
     )
+    if authority is not None:
+        try:
+            g = authority.recovery_grant(journal.grant_id)
+            if g.state == "active":
+                authority.end_recovery_grant(
+                    grant_id=journal.grant_id, reason="journal_closed", final_status="recovery_required"
+                )
+        except BrainError:
+            pass
     updated = ApplyJournal(
         journal_id=journal.journal_id,
         proposal_id=journal.proposal_id,
@@ -537,11 +545,12 @@ def verified_move_to_backup(
     expected_physical_id: str | None,
     expected_acl: str | None = None,
     secure: bool = True,
+    reverify_before_revert_fn: Callable[[], None] | None = None,
 ) -> tuple[bool, str | None]:
     """Move ``tgt -> bak`` and verify `(no-link, PhysicalObjectId, digest[, expected_acl])`.
 
-    On mismatch, attempts ``publish_no_replace(bak, tgt)``; if target is occupied or revert fails, preserves
-    ``bak`` when present and returns ``(False, str(bak))``.
+    On mismatch, re-verifies gates and attempts ``publish_no_replace(bak, tgt)``; if gated, occupied, or
+    revert fails, preserves ``bak`` when present and returns ``(False, str(bak))``.
     """
     _ = require_physical_fs(os_)
     os_.publisher.publish(tgt, bak)
@@ -558,6 +567,8 @@ def verified_move_to_backup(
             os_.permissions.secure_file(bak)  # inside the data root the user's bytes are owner-only
         return True, str(bak)
     try:
+        if reverify_before_revert_fn is not None:
+            reverify_before_revert_fn()
         publish_no_replace(os_, bak, tgt)
         return False, None
     except (FileExistsError, OSError, BrainError):

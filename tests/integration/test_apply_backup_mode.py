@@ -11175,3 +11175,863 @@ def test_windows_real_wal_holder_race_fence_blocks_before_nonce_consume(
             except (OSError, subprocess.TimeoutExpired):
                 proc.kill()
                 proc.wait(timeout=5)
+
+
+@pytest.mark.parametrize(
+    ("caller", "mode"),
+    [
+        ("forward_apply", "grant_ended_blocks_revert"),
+        ("forward_apply", "q25_denied_blocks_revert"),
+        ("forward_apply", "parent_swapped_blocks_revert"),
+        ("forward_apply", "valid_grant_and_q25_reverts_control"),
+        ("applied_rollback", "grant_ended_blocks_revert"),
+        ("applied_rollback", "q25_denied_blocks_revert"),
+        ("applied_rollback", "parent_swapped_blocks_revert"),
+        ("applied_rollback", "valid_grant_and_q25_reverts_control"),
+        ("interrupted_rollback", "grant_ended_blocks_revert"),
+        ("interrupted_rollback", "q25_denied_blocks_revert"),
+        ("interrupted_rollback", "parent_swapped_blocks_revert"),
+        ("interrupted_rollback", "valid_grant_and_q25_reverts_control"),
+    ],
+)
+def test_r21_01_verified_move_to_backup_compensating_revert_gates(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    caller: str,
+    mode: str,
+) -> None:
+    """R21-01: ``verified_move_to_backup`` must re-check active grant, Q25, and parent before revert."""
+    from collections.abc import Callable
+
+    import superbrain.application._review_apply_ops as ops_mod
+    from superbrain.application._review_apply_continue import continue_apply_journal_impl
+
+    store_id = e2e.rt.store.store_id
+    real_publish = e2e.os_.publisher.publish
+    real_pub_nr = cast(NoReplacePublisher, e2e.os_.publisher).publish_no_replace
+    real_secure = e2e.os_.permissions.secure_file
+    real_verify_bak = ops_mod.verify_backup_file
+
+    def _done_utc() -> str:
+        return e2e.clock.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+    sub = e2e.checkout / f"sub_r21_1_{caller}_{mode}"
+    sub.mkdir()
+    e2e.os_.permissions.secure_directory(sub)
+    rel = f"{sub.name}/T.md"
+    fp = sub / "T.md"
+    fp.write_bytes(b"U0 r21_1\n")
+    if sys.platform == "win32":
+        real_secure(fp)
+        grant(fp, _USERS_SID, _FILE_GENERIC_READ)
+
+    class _PreMoveStop(BaseException):
+        pass
+
+    prop = e2e.svc.create_proposal(
+        owner_id=OWNER,
+        kind="bootstrap",
+        reason=f"r21_01_{caller}_{mode}",
+        resources=(RiskResource("c2"),),
+        targets=(TargetWriteInput(e2e.checkout, rel, b"U1 r21_1\n", ManagedFormat.RAW, "r1"),),
+    )
+
+    if caller == "forward_apply":
+        def _stop_before_bak_move(src: Path, dst: Path) -> None:
+            if src == fp and dst.name.startswith("bak-"):
+                raise _PreMoveStop("stop before bak move")
+            real_publish(src, dst)
+
+        monkeypatch.setattr(e2e.os_.publisher, "publish", _stop_before_bak_move)
+        with pytest.raises(_PreMoveStop):
+            e2e.svc.apply_proposal(
+                prop.proposal_id,
+                approval=_sign_proposal_msg(
+                    e2e.rt,
+                    store_id,
+                    prop,
+                    action=ApprovalAction.APPLY,
+                    recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK,
+                ),
+                signer_id=e2e.signer.signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+            )
+        monkeypatch.undo()
+        jid = e2e.svc.get_proposal(prop.proposal_id).active_journal_id or ""
+        target_bak_prefix = "bak-"
+        expected_revert_bytes = b"U0 r21_1\n"
+    else:
+        if caller == "applied_rollback":
+            e2e.svc.apply_proposal(
+                prop.proposal_id,
+                approval=_sign_proposal_msg(
+                    e2e.rt,
+                    store_id,
+                    prop,
+                    action=ApprovalAction.APPLY,
+                    recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK,
+                ),
+                signer_id=e2e.signer.signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+            )
+            plan = e2e.svc.plan_rollback_targets(prop.proposal_id)
+            rb_msg = _sign_proposal_msg(
+                e2e.rt,
+                store_id,
+                e2e.svc.get_proposal(prop.proposal_id),
+                action=ApprovalAction.ROLLBACK,
+                recovery_scope=RecoveryScope.ROLLBACK,
+                target_files=plan.target_files,
+                resource_digests=plan.resource_digests,
+            )
+
+            def _stop_before_rb_bak(src: Path, dst: Path) -> None:
+                if src == fp and dst.name.startswith("rb-bak-"):
+                    raise _PreMoveStop("stop before rb-bak move")
+                real_publish(src, dst)
+
+            monkeypatch.setattr(e2e.os_.publisher, "publish", _stop_before_rb_bak)
+            with pytest.raises(_PreMoveStop):
+                e2e.svc.rollback_applied_proposal(
+                    prop.proposal_id,
+                    approval=rb_msg,
+                    signer_id=e2e.signer.signer_id,
+                    channel=ApprovalChannel.SSH_KEY,
+                    plan=plan,
+                )
+            monkeypatch.undo()
+            jid = e2e.svc.get_proposal(prop.proposal_id).active_journal_id or ""
+            target_bak_prefix = "rb-bak-"
+            expected_revert_bytes = b"U1 r21_1\n"
+        else:
+            orig_u: Callable[[ApplyJournal], ApplyJournal] = e2e.proposals.update_journal
+
+            def _stop_after_rep_pub(j: ApplyJournal) -> ApplyJournal:
+                saved = orig_u(j)
+                if (
+                    saved.direction is JournalDirection.APPLY
+                    and saved.files[0].phase is FileJournalPhase.REPLACEMENT_PUBLISHED
+                ):
+                    raise _PreMoveStop("stop after REPLACEMENT_PUBLISHED saved")
+                return saved
+
+            monkeypatch.setattr(e2e.proposals, "update_journal", _stop_after_rep_pub)
+            with pytest.raises(_PreMoveStop):
+                e2e.svc.apply_proposal(
+                    prop.proposal_id,
+                    approval=_sign_proposal_msg(
+                        e2e.rt,
+                        store_id,
+                        prop,
+                        action=ApprovalAction.APPLY,
+                        recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK,
+                    ),
+                    signer_id=e2e.signer.signer_id,
+                    channel=ApprovalChannel.SSH_KEY,
+                )
+            monkeypatch.undo()
+            jid = e2e.svc.get_proposal(prop.proposal_id).active_journal_id or ""
+            target_bak_prefix = "rb-hold-"
+            expected_revert_bytes = b"U1 r21_1\n"
+
+    j_in = e2e.proposals.get_journal(jid)
+    moved_bak: list[Path] = []
+    fail_verify_once = [False]
+    q25_deny = [False]
+    pub_nr_reverts: list[tuple[Path, Path]] = []
+
+    def _mut_on_bak_move(src: Path, dst: Path) -> None:
+        real_publish(src, dst)
+        if src == fp and dst.name.startswith(target_bak_prefix):
+            moved_bak.append(dst)
+            if mode == "grant_ended_blocks_revert":
+                e2e.authority.end_recovery_grant(
+                    grant_id=j_in.grant_id, reason="trust_reset", final_status="recovery_required"
+                )
+            elif mode == "q25_denied_blocks_revert":
+                q25_deny[0] = True
+            elif mode == "parent_swapped_blocks_revert":
+                old_sub = sub.with_name(f"{sub.name}_old")
+                sub.rename(old_sub)
+                sub.mkdir()
+                e2e.os_.permissions.secure_directory(sub)
+
+    def _force_verify_fail_once(bak_path: Path, os_arg: Any, **kw: Any) -> bool:
+        if moved_bak and bak_path == moved_bak[0] and not fail_verify_once[0]:
+            fail_verify_once[0] = True
+            return False
+        return bool(real_verify_bak(bak_path, os_arg, **kw))
+
+    def _spy_pub_nr(src: Path, dst: Path) -> None:
+        if moved_bak and src == moved_bak[0] and dst == fp:
+            pub_nr_reverts.append((src, dst))
+        real_pub_nr(src, dst)
+
+    def _q25(root_p: Path, rel_p: str) -> str:
+        if q25_deny[0]:
+            raise BrainError(ErrorCode.UNSAFE_PATH, "q25 denied before compensating revert")
+        return ""
+
+    monkeypatch.setattr(e2e.os_.publisher, "publish", _mut_on_bak_move)
+    monkeypatch.setattr(ops_mod, "verify_backup_file", _force_verify_fail_once)
+    monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _spy_pub_nr)
+
+    with pytest.raises(BrainError):
+        if caller == "forward_apply":
+            continue_apply_journal_impl(
+                e2e.proposals,
+                e2e.authority,
+                e2e.os_,
+                journal_id=jid,
+                check_q25_fn=_q25,
+                now_fn=_done_utc,
+                emit_crashpoints=False,
+            )
+        elif caller == "applied_rollback":
+            run_applied_rollback_entries(
+                e2e.proposals,
+                e2e.authority,
+                e2e.os_,
+                prop=e2e.proposals.get_proposal(prop.proposal_id),
+                journal=j_in,
+                grant=e2e.authority.recovery_grant(j_in.grant_id),
+                done_utc_fn=_done_utc,
+                check_q25_fn=_q25,
+                emit_crashpoints=False,
+                resume=True,
+                data_root=e2e.root,
+            )
+        else:
+            execute_interrupted_rollback(
+                e2e.proposals,
+                e2e.authority,
+                e2e.os_,
+                now_utc=_done_utc(),
+                done_utc_fn=_done_utc,
+                journal_id=jid,
+                check_q25_fn=_q25,
+            )
+    monkeypatch.undo()
+
+    assert len(moved_bak) == 1
+    assert fail_verify_once[0] is True
+    j_end = e2e.svc.get_journal(jid)
+    assert j_end.status is ProposalStatus.RECOVERY_REQUIRED
+    assert j_end.files[0].phase is FileJournalPhase.CONFLICT
+
+    if mode == "valid_grant_and_q25_reverts_control":
+        assert pub_nr_reverts == [(moved_bak[0], fp)]
+        assert fp.read_bytes() == expected_revert_bytes
+        assert not moved_bak[0].exists()
+        if caller != "interrupted_rollback":
+            assert j_end.files[0].backup_path is None
+    else:
+        assert not pub_nr_reverts, f"compensating publish_no_replace ran despite {mode} on {caller}"
+        assert not fp.exists()
+        assert moved_bak[0].exists()
+        if caller != "interrupted_rollback":
+            assert j_end.files[0].backup_path == str(moved_bak[0])
+
+
+@pytest.mark.parametrize(
+    ("position", "original_state"),
+    [
+        ("final_entry", "present"),
+        ("middle_entry", "present"),
+        ("final_entry", "absent"),
+        ("absent_grant_ended_blocks_mode", "absent"),
+    ],
+)
+def test_r21_02_forward_continue_resume_restores_file_mode(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    position: str,
+    original_state: str,
+) -> None:
+    """R21-02: forward continue resume must restore ``original_mode`` after publish crash before closing ``APPLIED``."""
+    from superbrain.application._review_apply_continue import continue_apply_journal_impl
+
+    store_id = e2e.rt.store.store_id
+    real_file_mode = e2e.os_.permissions.file_mode
+    real_restore_mode = e2e.os_.permissions.restore_file_mode
+
+    def _done_utc() -> str:
+        return e2e.clock.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+    targets: list[TargetWriteInput] = []
+    if position == "middle_entry":
+        f0 = e2e.checkout / f"R21_2_{position}_0.md"
+        f0.write_bytes(b"U0 mid\n")
+        if sys.platform != "win32":
+            os.chmod(f0, _USER_MODE)
+        f1 = e2e.checkout / f"R21_2_{position}_1.md"
+        f1.write_bytes(b"U0 tail\n")
+        if sys.platform != "win32":
+            os.chmod(f1, _USER_MODE)
+        targets.append(TargetWriteInput(e2e.checkout, f0.name, b"U1 mid\n", ManagedFormat.RAW, "r1"))
+        targets.append(TargetWriteInput(e2e.checkout, f1.name, b"U1 tail\n", ManagedFormat.RAW, "r2"))
+        crashed_tgt = f0
+        crashed_idx = 0
+    else:
+        crashed_tgt = e2e.checkout / f"R21_2_{position}_{original_state}.md"
+        if original_state == "present":
+            crashed_tgt.write_bytes(b"U0 final\n")
+            if sys.platform != "win32":
+                os.chmod(crashed_tgt, _USER_MODE)
+        targets.append(TargetWriteInput(e2e.checkout, crashed_tgt.name, b"U1 final\n", ManagedFormat.RAW, "r1"))
+        crashed_idx = 0
+
+    prop = e2e.svc.create_proposal(
+        owner_id=OWNER,
+        kind="bootstrap",
+        reason=f"r21_02_{position}_{original_state}",
+        resources=(RiskResource("c2"),),
+        targets=tuple(targets),
+    )
+
+    class _CrashBeforeMode(BaseException):
+        pass
+
+    def _mode_override(path: Path) -> int | None:
+        m = real_file_mode(path)
+        return _USER_MODE if (m is None and path == crashed_tgt) else m
+
+    def _crash_in_restore_mode(path: Path, mode: int | None) -> None:
+        if path == crashed_tgt:
+            raise _CrashBeforeMode("crash right after publish_no_replace before restore_file_mode")
+        real_restore_mode(path, mode)
+
+    monkeypatch.setattr(e2e.os_.permissions, "file_mode", _mode_override)
+    monkeypatch.setattr(e2e.os_.permissions, "restore_file_mode", _crash_in_restore_mode)
+    with pytest.raises(_CrashBeforeMode):
+        e2e.svc.apply_proposal(
+            prop.proposal_id,
+            approval=_sign_proposal_msg(
+                e2e.rt, store_id, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK
+            ),
+            signer_id=e2e.signer.signer_id,
+            channel=ApprovalChannel.SSH_KEY,
+        )
+    monkeypatch.undo()
+
+    jid = e2e.svc.get_proposal(prop.proposal_id).active_journal_id or ""
+    j_mid = e2e.proposals.get_journal(jid)
+    assert j_mid.files[crashed_idx].phase is not FileJournalPhase.REPLACEMENT_PUBLISHED
+    if original_state == "present":
+        assert j_mid.files[crashed_idx].original_mode == _USER_MODE
+    assert crashed_tgt.exists()
+
+    if position == "absent_grant_ended_blocks_mode":
+        e2e.proposals.update_journal(j_mid)  # noop touch
+        # Ensure ABSENT path enforces active grant before restoring mode during resume:
+        if original_state == "absent":
+            e2e.proposals.update_journal(
+                ApplyJournal(
+                    journal_id=j_mid.journal_id,
+                    proposal_id=j_mid.proposal_id,
+                    direction=j_mid.direction,
+                    status=j_mid.status,
+                    grant_id=j_mid.grant_id,
+                    staging_dir=j_mid.staging_dir,
+                    files=(
+                        dataclasses.replace(j_mid.files[0], original_mode=_USER_MODE),
+                    ),
+                    created_at=j_mid.created_at,
+                    updated_at=_done_utc(),
+                )
+            )
+        mode_calls_blocked: list[tuple[Path, int | None]] = []
+
+        def _spy_mode_blocked(path: Path, mode: int | None) -> None:
+            mode_calls_blocked.append((path, mode))
+            real_restore_mode(path, mode)
+
+        def _q25_revoke_on_abs(_r: Path, _rel: str) -> str:
+            raise BrainError(ErrorCode.UNSAFE_PATH, "q25 revoked before mode restore on absent branch")
+
+        monkeypatch.setattr(e2e.os_.permissions, "restore_file_mode", _spy_mode_blocked)
+        with pytest.raises(BrainError):
+            continue_apply_journal_impl(
+                e2e.proposals,
+                e2e.authority,
+                e2e.os_,
+                journal_id=jid,
+                check_q25_fn=_q25_revoke_on_abs,
+                now_fn=_done_utc,
+                emit_crashpoints=False,
+            )
+        monkeypatch.undo()
+        assert not mode_calls_blocked
+        return
+
+    if original_state == "absent":
+        e2e.proposals.update_journal(
+            ApplyJournal(
+                journal_id=j_mid.journal_id,
+                proposal_id=j_mid.proposal_id,
+                direction=j_mid.direction,
+                status=j_mid.status,
+                grant_id=j_mid.grant_id,
+                staging_dir=j_mid.staging_dir,
+                files=(dataclasses.replace(j_mid.files[0], original_mode=_USER_MODE),),
+                created_at=j_mid.created_at,
+                updated_at=_done_utc(),
+            )
+        )
+
+    mode_restores: list[tuple[Path, int | None]] = []
+
+    def _spy_restore_mode(path: Path, mode: int | None) -> None:
+        mode_restores.append((path, mode))
+        real_restore_mode(path, mode)
+
+    monkeypatch.setattr(e2e.os_.permissions, "restore_file_mode", _spy_restore_mode)
+    res = continue_apply_journal_impl(
+        e2e.proposals,
+        e2e.authority,
+        e2e.os_,
+        journal_id=jid,
+        check_q25_fn=lambda _r, _rel: "",
+        now_fn=_done_utc,
+        emit_crashpoints=False,
+    )
+    monkeypatch.undo()
+    assert res.status is ProposalStatus.APPLIED
+    assert (crashed_tgt, _USER_MODE) in mode_restores
+    if sys.platform != "win32" and original_state == "present":
+        assert stat.S_IMODE(crashed_tgt.stat().st_mode) == _USER_MODE
+
+
+@_WINDOWS_ONLY
+@pytest.mark.parametrize(
+    "case",
+    [
+        "trust_generation_changed",
+        "grant_missing",
+        "grant_ended",
+        "scope_mismatch",
+        "active_grant_resume",
+        "posix_weak_sync_false_does_not_wedge",
+    ],
+)
+def test_r21_03_unlink_sync_durability_across_startup_grant_changes(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """R21-03: post-unlink resume MUST run ``sync_directory(bak.parent)`` even if grant ended/changed before startup."""
+    real_pub_nr = cast(NoReplacePublisher, e2e.os_.publisher).publish_no_replace
+    real_sync_dir = e2e.os_.publisher.sync_directory
+
+    def _done_utc() -> str:
+        return e2e.clock.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+    pid, p_tgt, bak, pre_acl = _r18_seed_hardened_planned(e2e, monkeypatch, f"R21_3_{case}")
+    jid = e2e.svc.get_proposal(pid).active_journal_id or ""
+    j_in = e2e.proposals.get_journal(jid)
+
+    def _link_partial(src: Path, dst: Path) -> None:
+        if src == bak and dst == p_tgt:
+            os.link(src, dst)
+            raise OSError("unlink failed after hardlink")
+        real_pub_nr(src, dst)
+
+    monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _link_partial)
+    with pytest.raises(BrainError):
+        run_applied_rollback_entries(
+            e2e.proposals,
+            e2e.authority,
+            e2e.os_,
+            prop=e2e.proposals.get_proposal(pid),
+            journal=j_in,
+            grant=e2e.authority.recovery_grant(j_in.grant_id),
+            done_utc_fn=_done_utc,
+            check_q25_fn=None,
+            emit_crashpoints=False,
+            resume=True,
+            data_root=e2e.root,
+        )
+    monkeypatch.undo()
+    assert p_tgt.exists() and bak.exists()
+
+    class _KillAfterUnlink(BaseException):
+        pass
+
+    def _crash_post_unlink(directory: Path) -> None:
+        if directory == bak.parent and not bak.exists():
+            raise _KillAfterUnlink("crash right after unlink before sync_directory")
+        real_sync_dir(directory)
+
+    monkeypatch.setattr(e2e.os_.publisher, "sync_directory", _crash_post_unlink)
+    with pytest.raises(_KillAfterUnlink):
+        run_applied_rollback_entries(
+            e2e.proposals,
+            e2e.authority,
+            e2e.os_,
+            prop=e2e.proposals.get_proposal(pid),
+            journal=e2e.proposals.get_journal(jid),
+            grant=e2e.authority.recovery_grant(j_in.grant_id),
+            done_utc_fn=_done_utc,
+            check_q25_fn=None,
+            emit_crashpoints=False,
+            resume=True,
+            data_root=e2e.root,
+        )
+    monkeypatch.undo()
+    assert not bak.exists() and p_tgt.exists()
+
+    if case == "trust_generation_changed":
+        e2e.rt.policy._db.execute("UPDATE trust SET generation = generation + 1 WHERE id = 1")
+        e2e.rt.policy._db.commit()
+    elif case == "grant_missing":
+        e2e.rt.policy._db.execute("DELETE FROM recovery_grant WHERE grant_id = ?", (j_in.grant_id,))
+        e2e.rt.policy._db.commit()
+    elif case == "grant_ended":
+        e2e.authority.end_recovery_grant(
+            grant_id=j_in.grant_id, reason="trust_reset", final_status="recovery_required"
+        )
+    elif case == "scope_mismatch":
+        e2e.rt.policy._db.execute(
+            "UPDATE recovery_grant SET recovery_scope = 'continue' WHERE grant_id = ?", (j_in.grant_id,)
+        )
+        e2e.rt.policy._db.commit()
+
+    sync_calls: list[Path] = []
+
+    if case == "posix_weak_sync_false_does_not_wedge":
+        def _weak_sync_false(directory: Path) -> bool:
+            sync_calls.append(directory)
+            return False
+
+        monkeypatch.setattr(e2e.os_.publisher, "_sync_dir", _weak_sync_false)
+        rep_w = reconcile_and_classify_journals(
+            e2e.proposals,
+            e2e.authority,
+            e2e.os_,
+            data_root=e2e.root,
+            home_dir=e2e.home,
+            config_merger=SharedConfigMergerAdapter(),
+        )
+        monkeypatch.undo()
+        assert bak.parent in sync_calls
+        assert rep_w.recovery_required_journals == 1
+        j_w = e2e.svc.get_journal(jid)
+        assert j_w.status is ProposalStatus.RECOVERY_REQUIRED
+        assert j_w.files[0].backup_path is None
+        return
+
+    def _fail_sync(directory: Path) -> None:
+        sync_calls.append(directory)
+        if directory == bak.parent:
+            raise BrainError(ErrorCode.IO_ERROR, "simulated sync failure during startup recovery")
+        real_sync_dir(directory)
+
+    monkeypatch.setattr(e2e.os_.publisher, "sync_directory", _fail_sync)
+    reconcile_and_classify_journals(
+        e2e.proposals,
+        e2e.authority,
+        e2e.os_,
+        data_root=e2e.root,
+        home_dir=e2e.home,
+        config_merger=SharedConfigMergerAdapter(),
+    )
+    monkeypatch.undo()
+    assert bak.parent in sync_calls
+    j_still_open = e2e.svc.get_journal(jid)
+    assert j_still_open.status is ProposalStatus.ROLLING_BACK
+    assert j_still_open.files[0].phase is FileJournalPhase.PLANNED
+    assert j_still_open.files[0].backup_path == str(bak)
+    if case in ("active_grant_resume", "scope_mismatch"):
+        assert e2e.authority.recovery_grant(j_in.grant_id).state == "active"
+
+    sync_calls_2: list[Path] = []
+
+    def _spy_ok_sync(directory: Path) -> None:
+        sync_calls_2.append(directory)
+        real_sync_dir(directory)
+
+    monkeypatch.setattr(e2e.os_.publisher, "sync_directory", _spy_ok_sync)
+    rep_2 = reconcile_and_classify_journals(
+        e2e.proposals,
+        e2e.authority,
+        e2e.os_,
+        data_root=e2e.root,
+        home_dir=e2e.home,
+        config_merger=SharedConfigMergerAdapter(),
+    )
+    monkeypatch.undo()
+    assert bak.parent in sync_calls_2
+    assert rep_2.recovery_required_journals == 1
+    j_end = e2e.svc.get_journal(jid)
+    assert j_end.status is ProposalStatus.RECOVERY_REQUIRED
+    assert j_end.files[0].backup_path is None
+    assert e2e.os_.permissions.file_acl(p_tgt) == pre_acl
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "deleted_published_moved_back_to_rep_rejected",
+        "restored_published_moved_back_to_rep_rejected",
+        "multifile_final_verify_rejects_hold_moved_to_rep",
+        "deleted_truly_unpublished_rep_control_passes",
+        "restored_truly_unpublished_control_passes",
+    ],
+)
+def test_r21_04_interrupted_rollback_settled_hold_rejects_rep_fallback(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """R21-04: settled interrupted-rollback entries that moved ``rb-hold-*`` must reject ``rep-*`` fallback."""
+    from collections.abc import Callable
+
+    store_id = e2e.rt.store.store_id
+    real_publish = e2e.os_.publisher.publish
+    real_pub_nr = cast(NoReplacePublisher, e2e.os_.publisher).publish_no_replace
+    real_secure = e2e.os_.permissions.secure_file
+
+    def _done_utc() -> str:
+        return e2e.clock.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+    f0 = e2e.checkout / f"R21_4_{case}_0.md"
+    f0.write_bytes(b"U0 z\n")
+    if sys.platform == "win32":
+        real_secure(f0)
+        grant(f0, _USERS_SID, _FILE_GENERIC_READ)
+
+    f1 = e2e.checkout / f"R21_4_{case}_1.md"
+    is_restored_case = case in (
+        "restored_published_moved_back_to_rep_rejected",
+        "restored_truly_unpublished_control_passes",
+    )
+    if is_restored_case:
+        f1.write_bytes(b"U0 one\n")
+        if sys.platform == "win32":
+            real_secure(f1)
+            grant(f1, _USERS_SID, _FILE_GENERIC_READ)
+
+    prop = e2e.svc.create_proposal(
+        owner_id=OWNER,
+        kind="bootstrap",
+        reason=case,
+        resources=(RiskResource("c2"),),
+        targets=(
+            TargetWriteInput(e2e.checkout, f0.name, b"U1 z\n", ManagedFormat.RAW, "r1"),
+            TargetWriteInput(e2e.checkout, f1.name, b"U1 one\n", ManagedFormat.RAW, "r2"),
+        ),
+    )
+    orig_u: Callable[[ApplyJournal], ApplyJournal] = e2e.proposals.update_journal
+
+    def _crash_apply(j: ApplyJournal) -> ApplyJournal:
+        saved = orig_u(j)
+        if saved.direction is not JournalDirection.APPLY:
+            return saved
+        if case in (
+            "deleted_published_moved_back_to_rep_rejected",
+            "restored_published_moved_back_to_rep_rejected",
+            "multifile_final_verify_rejects_hold_moved_to_rep",
+        ):
+            if saved.files[1].phase is FileJournalPhase.REPLACEMENT_PUBLISHED:
+                raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "stop after both published")
+        elif case == "deleted_truly_unpublished_rep_control_passes":
+            if saved.files[0].phase is FileJournalPhase.REPLACEMENT_PUBLISHED:
+                raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "stop before absent entry 1 published")
+        else:  # restored_truly_unpublished_control_passes
+            if saved.files[1].phase is FileJournalPhase.ORIGINAL_MOVED:
+                raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "stop at ORIGINAL_MOVED before publish entry 1")
+        return saved
+
+    monkeypatch.setattr(e2e.proposals, "update_journal", _crash_apply)
+    with pytest.raises(BrainError):
+        e2e.svc.apply_proposal(
+            prop.proposal_id,
+            approval=_sign_proposal_msg(
+                e2e.rt, store_id, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK
+            ),
+            signer_id=e2e.signer.signer_id,
+            channel=ApprovalChannel.SSH_KEY,
+        )
+    monkeypatch.undo()
+    jid = e2e.svc.get_proposal(prop.proposal_id).active_journal_id or ""
+    j_apply = e2e.proposals.get_journal(jid)
+    rep_1 = Path(j_apply.files[1].replacement_staging_path)
+    hold_1 = rep_1.parent / "rb-hold-1"
+
+    if case == "multifile_final_verify_rejects_hold_moved_to_rep":
+        swapped_to_rep = [False]
+
+        def _tamper_hold_before_final(src: Path, dst: Path) -> None:
+            real_pub_nr(src, dst)
+            if dst == f0 and src.name.startswith("bak-") and not swapped_to_rep[0]:
+                swapped_to_rep[0] = True
+                assert hold_1.exists() and not rep_1.exists()
+                real_publish(hold_1, rep_1)
+
+        monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _tamper_hold_before_final)
+        with pytest.raises(BrainError):
+            execute_interrupted_rollback(
+                e2e.proposals, e2e.authority, e2e.os_, now_utc=_done_utc(), done_utc_fn=_done_utc, journal_id=jid
+            )
+        monkeypatch.undo()
+        assert swapped_to_rep[0] is True
+        j_end = e2e.svc.get_journal(jid)
+        assert j_end.status is ProposalStatus.RECOVERY_REQUIRED
+        assert j_end.files[1].phase is FileJournalPhase.CONFLICT
+        return
+
+    settled_target = FileJournalPhase.RESTORED if is_restored_case else FileJournalPhase.DELETED
+
+    def _crash_after_entry1_settled(j: ApplyJournal) -> ApplyJournal:
+        saved = orig_u(j)
+        if saved.status is ProposalStatus.ROLLING_BACK and saved.files[1].phase is settled_target:
+            raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "stop after entry 1 settled")
+        return saved
+
+    monkeypatch.setattr(e2e.proposals, "update_journal", _crash_after_entry1_settled)
+    with pytest.raises(BrainError):
+        execute_interrupted_rollback(
+            e2e.proposals, e2e.authority, e2e.os_, now_utc=_done_utc(), done_utc_fn=_done_utc, journal_id=jid
+        )
+    monkeypatch.undo()
+    j_mid = e2e.svc.get_journal(jid)
+    assert j_mid.files[1].phase is settled_target
+
+    if case in ("deleted_truly_unpublished_rep_control_passes", "restored_truly_unpublished_control_passes"):
+        assert not hold_1.exists() and rep_1.exists()
+        res_ok = execute_interrupted_rollback(
+            e2e.proposals, e2e.authority, e2e.os_, now_utc=_done_utc(), done_utc_fn=_done_utc, journal_id=jid
+        )
+        assert res_ok.status is ProposalStatus.ROLLED_BACK
+        assert f0.read_bytes() == b"U0 z\n"
+        if is_restored_case:
+            assert f1.read_bytes() == b"U0 one\n"
+        else:
+            assert not f1.exists()
+        return
+
+    assert hold_1.exists() and not rep_1.exists()
+    real_publish(hold_1, rep_1)
+    assert not hold_1.exists() and rep_1.exists()
+
+    with pytest.raises(BrainError):
+        execute_interrupted_rollback(
+            e2e.proposals, e2e.authority, e2e.os_, now_utc=_done_utc(), done_utc_fn=_done_utc, journal_id=jid
+        )
+    j_end = e2e.svc.get_journal(jid)
+    assert j_end.status is ProposalStatus.RECOVERY_REQUIRED
+    assert j_end.files[1].phase is FileJournalPhase.CONFLICT
+
+
+@pytest.mark.parametrize(
+    ("mount_at", "mode"),
+    [
+        ("apply_staging", "resume_delete_only_rollback"),
+        ("journal_dir", "resume_delete_only_rollback"),
+        ("apply_staging", "reconcile_unrecorded_backups"),
+        ("journal_dir", "reconcile_unrecorded_backups"),
+        ("apply_staging", "fresh_select_staging_dir"),
+        ("journal_dir", "fresh_select_staging_dir"),
+    ],
+)
+def test_r21_05_resolve_entry_staging_dir_checks_final_staging_volume(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    mount_at: str,
+    mode: str,
+) -> None:
+    """R21-05: fresh, resume, and reconcile must verify ``same_volume`` on ``apply_staging`` and journal subdir."""
+    from superbrain.application._review_apply_acl import reconcile_unrecorded_backups
+    from superbrain.application._review_apply_exec_checks import resolve_entry_staging_dir
+    from superbrain.application._review_apply_ops import select_staging_dir
+
+    assert e2e.os_.physical is not None
+    real_same_vol = e2e.os_.physical.same_volume
+    jid = "jr21-5"
+    mount_marker = (e2e.root / "apply_staging") if mount_at == "apply_staging" else (e2e.root / "apply_staging" / jid)
+
+    def _is_mount(p: Path) -> bool:
+        try:
+            p.resolve().relative_to(mount_marker.resolve())
+            return True
+        except ValueError:
+            return False
+
+    monkeypatch.setattr(
+        e2e.os_.physical,
+        "same_volume",
+        lambda a, b: real_same_vol(a, b) if (_is_mount(a) == _is_mount(b)) else False,
+    )
+
+    if mode == "fresh_select_staging_dir":
+        if mount_at == "apply_staging":
+            mount_marker.mkdir(parents=True, exist_ok=True)
+            e2e.os_.permissions.secure_directory(mount_marker)
+        with pytest.raises(BrainError) as exc_fresh:
+            select_staging_dir(e2e.checkout, e2e.root, jid, OWNER, e2e.os_)
+        monkeypatch.undo()
+        assert exc_fresh.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
+        if mount_at == "apply_staging":
+            assert not (mount_marker / jid).exists()
+        return
+
+    fp = e2e.checkout / f"R21_5_{mount_at}_{mode}.md"
+    fp.write_bytes(b"U0 r21_5\n")
+    fp_id = e2e.os_.physical.stat_physical_identity(fp)
+    assert fp_id is not None
+
+    entry = FileJournalEntry(
+        normalized_rel_path=fp.name,
+        target_root=str(e2e.checkout),
+        managed_format=ManagedFormat.RAW,
+        slice_id="r1",
+        original=FileOriginalState.PRESENT,
+        phase=FileJournalPhase.PLANNED,
+        original_digest=digest_bytes(b"U0 r21_5\n"),
+        original_physical_id=fp_id.token(),
+        replacement_digest=None,
+        replacement_staging_path="",
+        backup_path=None,
+    )
+
+    if mode == "resume_delete_only_rollback":
+        with pytest.raises(BrainError) as exc_res:
+            resolve_entry_staging_dir(
+                entry,
+                entries=(entry,),
+                journal_staging_dir=str(e2e.root / "apply_staging" / jid),
+                journal_id=jid,
+                os_=e2e.os_,
+                owner_id=OWNER,
+                data_root=e2e.root,
+            )
+        monkeypatch.undo()
+        assert exc_res.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
+        return
+
+    # reconcile_unrecorded_backups
+    stg_sub = e2e.root / "apply_staging" / jid
+    stg_sub.mkdir(parents=True, exist_ok=True)
+    cand_bak = stg_sub / "rb-bak-0"
+    real_publish = e2e.os_.publisher.publish
+    real_publish(fp, cand_bak)
+    journal_rec = ApplyJournal(
+        journal_id=jid,
+        proposal_id="prop-r21-5",
+        direction=JournalDirection.ROLLBACK,
+        status=ProposalStatus.ROLLING_BACK,
+        grant_id="grant-r21-5",
+        staging_dir=str(stg_sub),
+        files=(entry,),
+        created_at="2026-12-01T00:00:00Z",
+        updated_at="2026-12-01T00:00:00Z",
+    )
+    reconciled = reconcile_unrecorded_backups(
+        journal_rec,
+        [entry],
+        e2e.os_,
+        owner_id=OWNER,
+        data_root=e2e.root,
+    )
+    monkeypatch.undo()
+    assert reconciled[0].backup_path is None

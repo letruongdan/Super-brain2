@@ -171,6 +171,8 @@ def _encode_journal_file(f: FileJournalEntry) -> dict[str, JsonValue]:
         out["legacy_missing_base_acl"] = True
     if f.untouched:
         out["untouched"] = True
+    if f.hold_required:
+        out["hold_required"] = True
     return out
 
 
@@ -222,6 +224,7 @@ def decode_journal(raw_bytes: bytes) -> ApplyJournal:
                 and f.get("original") == FileOriginalState.PRESENT.value
                 and f.get("backup_path") is None
             ),
+            hold_required=bool(f.get("hold_required")),
         )
         for f in data["files"]
     )

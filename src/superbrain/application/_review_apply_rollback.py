@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 from superbrain.application._review_apply_acl import (
@@ -18,6 +19,7 @@ from superbrain.application._review_apply_exec_checks import (
     execute_finish_hardened_revert,
     publish_and_verify_rb_target,
     resolve_entry_staging_dir,
+    reverify_before_move_revert,
     reverify_mark_published_after_harden,
 )
 from superbrain.application._review_apply_ops import (
@@ -441,6 +443,16 @@ def run_applied_rollback_entries(
                 expected_physical_id=entry.original_physical_id,
                 expected_acl=entry.base_acl,
                 secure=False,
+                reverify_before_revert_fn=partial(
+                    reverify_before_move_revert,
+                    os_,
+                    authority,
+                    grant_id=grant.grant_id,
+                    check_q25_fn=check_q25_fn,
+                    entry=entry,
+                    root=root,
+                    bak=bak,
+                ),
             )
             if not ok:
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_kept)
