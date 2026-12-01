@@ -286,7 +286,13 @@ def ensure_parent_dirs(directory: Path, root: Path, os_: OsAdapters) -> None:
 
 
 def select_staging_dir(
-    target_root: Path, data_root: Path, journal_id: str, owner_id: str, os_: OsAdapters
+    target_root: Path,
+    data_root: Path,
+    journal_id: str,
+    owner_id: str,
+    os_: OsAdapters,
+    *,
+    target_anchor: Path | None = None,
 ) -> Path:
     """Validate target/data_root ancestors and select/create same- or cross-volume staging dir."""
     reject_path_spelling(str(target_root), os_)
@@ -300,16 +306,39 @@ def select_staging_dir(
         raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
 
     phys = require_physical_fs(os_)
-    if phys.same_volume(target_root, data_root):
+    anchor = target_anchor if target_anchor is not None else target_root
+    try:
+        on_data_vol = phys.same_volume(anchor, data_root)
+    except BrainError:
+        raise
+    except OSError as err:
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, f"cannot verify volume for {anchor}: {err}") from err
+    if on_data_vol:
         if os_.permissions.object_problems(data_root):
             raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
         base = data_root / "apply_staging"
     else:
         tag = hashlib.sha256(owner_id.encode("utf-8")).hexdigest()[:12]
         base = target_root.parent / f".ensemble-brain-apply-{tag}"
+        try:
+            on_fb_vol = phys.same_volume(anchor, base)
+        except BrainError:
+            raise
+        except OSError as err:
+            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, f"cannot verify volume for {base}: {err}") from err
+        if not on_fb_vol:
+            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
     _ensure_trusted_dir(base, os_)
     staging = base / journal_id
     _ensure_trusted_dir(staging, os_)
+    try:
+        staging_same_vol = phys.same_volume(anchor, staging)
+    except BrainError:
+        raise
+    except OSError as err:
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, f"cannot verify volume for {staging}: {err}") from err
+    if not staging_same_vol:
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
     return staging
 
 

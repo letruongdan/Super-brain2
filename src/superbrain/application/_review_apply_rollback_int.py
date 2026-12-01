@@ -52,6 +52,48 @@ def _conflict(message: str = "revision conflict") -> BrainError:
 _save_rolling_back = save_rolling_back_journal
 
 
+def _verify_settled_interrupted_hold(
+    entry: FileJournalEntry,
+    idx: int,
+    journal_staging_dir: str,
+    os_: OsAdapters,
+    phys: PhysicalFsPort,
+) -> None:
+    """Ensure ``rb-hold-{idx}`` of a settled ``RESTORED`` or ``DELETED`` entry remains verified."""
+    entry_staging = (
+        Path(entry.replacement_staging_path).parent
+        if entry.replacement_staging_path
+        else Path(journal_staging_dir)
+    )
+    hold_path = entry_staging / f"rb-hold-{idx}"
+    try:
+        os_.paths.reject_links(hold_path)
+        hold_id = phys.stat_physical_identity(hold_path)
+    except OSError as err:
+        raise _conflict("rollback hold file unsafe") from err
+    if hold_id is not None:
+        if not verify_backup_file(
+            hold_path,
+            os_,
+            expected_digest=entry.replacement_digest,
+            expected_physical_id=entry.replacement_physical_id,
+        ):
+            raise _conflict("rollback hold file changed")
+        return
+    if entry.phase is FileJournalPhase.RESTORED:
+        if entry.untouched or (entry.backup_path is None and entry.replacement_physical_id is None):
+            return
+    elif not entry.replacement_staging_path or entry.replacement_physical_id is None:
+        return
+    if not entry.replacement_staging_path or not verify_backup_file(
+        Path(entry.replacement_staging_path),
+        os_,
+        expected_digest=entry.replacement_digest,
+        expected_physical_id=entry.replacement_physical_id,
+    ):
+        raise _conflict("rollback hold file missing")
+
+
 def _plan_interrupted_entry(
     entry: FileJournalEntry, idx: int, journal_staging_dir: str, os_: OsAdapters, phys: PhysicalFsPort
 ) -> tuple[str, Path | None]:
@@ -80,10 +122,12 @@ def _plan_interrupted_entry(
                 raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "missing original_acl on Windows rollback")
         elif (entry.original_acl is not None or entry.backup_path is not None) and actual_acl != entry.original_acl:
             raise _conflict("restored target ACL changed")
+        _verify_settled_interrupted_hold(entry, idx, journal_staging_dir, os_, phys)
         return "done", None
     if entry.phase is FileJournalPhase.DELETED:
         if entry.original is not FileOriginalState.ABSENT or curr_id is not None:
             raise _conflict()
+        _verify_settled_interrupted_hold(entry, idx, journal_staging_dir, os_, phys)
         return "done", None
 
     entry_staging = (
@@ -335,6 +379,9 @@ def execute_interrupted_rollback(
                         root=root,
                         tgt=tgt,
                         bak_path=bak_path if action == "hold_then_restore" else None,
+                        authority=authority,
+                        grant_id=grant.grant_id,
+                        check_q25_fn=check_q25_fn,
                     )
                 except BrainError:
                     mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
@@ -362,6 +409,9 @@ def execute_interrupted_rollback(
                     bak_path=bak_path if action == "hold_then_restore" else None,
                     hold_path=holding,
                     require_hold=True,
+                    authority=authority,
+                    grant_id=grant.grant_id,
+                    check_q25_fn=check_q25_fn,
                 )
             except BrainError:
                 kept = (
@@ -389,6 +439,9 @@ def execute_interrupted_rollback(
                         bak_path=bak_path,
                         hold_path=None,
                         require_hold=False,
+                        authority=authority,
+                        grant_id=grant.grant_id,
+                        check_q25_fn=check_q25_fn,
                     )
                 except BrainError:
                     mut_entries[idx] = with_journal_entry(
@@ -421,10 +474,16 @@ def execute_interrupted_rollback(
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
                 mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, "restored target verification failed")
+            verify_active_grant(authority, grant.grant_id)
+            if check_q25_fn is not None:
+                check_q25_fn(root, entry.normalized_rel_path)
             os_.permissions.restore_file_mode(tgt, entry.original_mode)  # the backup was owner-only
             os_.permissions.restore_file_acl(tgt, entry.original_acl)
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.RESTORED)
         elif action == "noop_restored":
+            verify_active_grant(authority, grant.grant_id)
+            if check_q25_fn is not None:
+                check_q25_fn(root, entry.normalized_rel_path)
             os_.permissions.restore_file_mode(tgt, entry.original_mode)  # a crash after the restore, before this
             os_.permissions.restore_file_acl(tgt, entry.original_acl)
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.RESTORED)
@@ -442,6 +501,17 @@ def execute_interrupted_rollback(
 
     if emit_crashpoints:
         crashpoint("rollback.after_restore_last_original")
+    verify_active_grant(authority, grant.grant_id)
+    for idx, entry in enumerate(mut_entries):
+        if entry.phase in (FileJournalPhase.RESTORED, FileJournalPhase.DELETED):
+            try:
+                if check_q25_fn is not None:
+                    check_q25_fn(Path(entry.target_root), entry.normalized_rel_path)
+                _verify_settled_interrupted_hold(entry, idx, journal.staging_dir, os_, phys)
+            except BrainError:
+                mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
+                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
+                raise
     done_at = done_utc_fn()
     authority.end_recovery_grant(grant_id=grant.grant_id, reason="journal_closed", final_status="rolled_back")
     final_j = ApplyJournal(

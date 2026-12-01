@@ -175,7 +175,7 @@ def test_r01_applied_rollback_rolling_back_fileexists_multi_volume_and_manifest(
         def same_volume(self, first: Path, second: Path) -> bool:
             def _in_root2(p: Path) -> bool:
                 rp = p.resolve()
-                rr2 = root2.resolve()
+                rr2 = root2_parent.resolve()
                 return rp == rr2 or rr2 in rp.parents
 
             return not (_in_root2(first) ^ _in_root2(second)) and phys_port.same_volume(first, second)

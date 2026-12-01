@@ -174,6 +174,7 @@ def verify_planned_applied_rb_bak(
     before_hardened_revert_fn: Callable[[], None] | None = None,
     reverify_before_revert_fn: Callable[[], None] | None = None,
     reverify_before_compensate_fn: Callable[[], None] | None = None,
+    reverify_authority_fn: Callable[[], None] | None = None,
 ) -> tuple[bool, str | None, ErrorCode, bool]:
     """Verify unhardened ``PLANNED`` backup DACL before ``secure_file(bak)``; revert ``bak -> tgt`` on failure."""
     from superbrain.application._review_apply_exec_checks import revert_planned_applied_rb_bak
@@ -211,6 +212,7 @@ def verify_planned_applied_rb_bak(
         before_hardened_revert_fn=before_hardened_revert_fn,
         reverify_before_revert_fn=reverify_before_revert_fn,
         reverify_before_compensate_fn=reverify_before_compensate_fn,
+        reverify_authority_fn=reverify_authority_fn,
     )
 
 
@@ -222,39 +224,43 @@ def reconcile_unrecorded_backups(
     owner_id: str | None = None,
     data_root: Path | None = None,
 ) -> list[FileJournalEntry]:
-    """Record verified backups present on disk onto ``entries`` before transitioning to ``RECOVERY_REQUIRED``."""
+    """Validate recorded backups and record unrecorded ones before transitioning to ``RECOVERY_REQUIRED``."""
     from superbrain.application._review_apply_exec_checks import resolve_entry_staging_dir
     from superbrain.application._review_apply_ops import (
         require_physical_fs,
         verify_backup_file,
         with_journal_entry,
     )
+    from superbrain.application._review_apply_revert import keep_existing_backup_path
 
     phys = require_physical_fs(os_)
     out = list(entries)
     prefix = "rb-bak-" if journal.direction is JournalDirection.ROLLBACK else "bak-"
     allowed_phases = (FileJournalPhase.PLANNED, FileJournalPhase.ORIGINAL_MOVED, FileJournalPhase.CONFLICT)
     for idx, entry in enumerate(out):
-        if entry.phase is FileJournalPhase.PLANNED and entry.backup_path is not None:
-            valid_bak = verified_bak_kept(os_, phys, entry, Path(entry.backup_path))
-            if valid_bak != entry.backup_path:
-                out[idx] = with_journal_entry(entry, backup_path=valid_bak)
+        if entry.backup_path is not None:
+            kept_bak = keep_existing_backup_path(journal, entry, os_, phys)
+            if kept_bak != entry.backup_path:
+                out[idx] = with_journal_entry(entry, backup_path=kept_bak)
             continue
-        if entry.backup_path is not None or entry.phase not in allowed_phases:
+        if entry.phase not in allowed_phases:
             continue
         if journal.direction is JournalDirection.APPLY and entry.original is not FileOriginalState.PRESENT:
             continue
         if entry.original_physical_id is None or entry.original_digest is None:
             continue
-        staging = resolve_entry_staging_dir(
-            entry,
-            entries=out,
-            journal_staging_dir=journal.staging_dir,
-            journal_id=journal.journal_id,
-            os_=os_,
-            owner_id=owner_id,
-            data_root=data_root,
-        )
+        try:
+            staging = resolve_entry_staging_dir(
+                entry,
+                entries=out,
+                journal_staging_dir=journal.staging_dir,
+                journal_id=journal.journal_id,
+                os_=os_,
+                owner_id=owner_id,
+                data_root=data_root,
+            )
+        except BrainError:
+            continue
         candidate = staging / f"{prefix}{idx}"
         try:
             bak_id = phys.stat_physical_identity(candidate)
