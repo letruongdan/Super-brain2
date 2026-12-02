@@ -14826,11 +14826,15 @@ def test_r26_02_verified_move_to_backup_compensating_revert_stat_io_preserves_ba
 @pytest.mark.parametrize(
     "case",
     [
+        "app_select_staging_both_shift_before_base_missing",
+        "adapter_select_apply_staging_both_shift_before_base_missing",
         "app_select_staging_both_shift_across_mkdir",
         "adapter_select_apply_staging_both_shift_across_mkdir",
         "app_select_staging_both_shift_between_base_and_journal",
-        "app_ensure_parent_dirs_both_shift_between_parent_levels",
         "adapter_select_apply_staging_both_shift_between_base_and_journal",
+        "app_select_staging_both_shift_before_existing_journal",
+        "adapter_select_apply_staging_both_shift_before_existing_journal",
+        "app_ensure_parent_dirs_both_shift_between_parent_levels",
     ],
 )
 def test_r27_01_simultaneous_anchor_and_candidate_volume_shift_writes_zero_acls(
@@ -14838,7 +14842,7 @@ def test_r27_01_simultaneous_anchor_and_candidate_volume_shift_writes_zero_acls(
     monkeypatch: pytest.MonkeyPatch,
     case: str,
 ) -> None:
-    """R26-01 (R27): Simultaneous volume shift of anchor and candidate must abort via frozen approved_vol."""
+    """R26-01 (R28): Simultaneous volume shift of anchor and candidate must abort before mkdir and before ACL writes."""
     import hashlib
 
     from superbrain.adapters.os.physical_fs import select_apply_staging_dir
@@ -14853,6 +14857,7 @@ def test_r27_01_simultaneous_anchor_and_candidate_volume_shift_writes_zero_acls(
 
     acl_write_by_path: list[Any] = []
     acl_write_by_handle: list[Any] = []
+    mkdir_after_shift: list[Path] = []
 
     if sys.platform == "win32":
         import win32security
@@ -14893,17 +14898,26 @@ def test_r27_01_simultaneous_anchor_and_candidate_volume_shift_writes_zero_acls(
     cross_base = troot.parent / f".ensemble-brain-apply-{tag}"
     same_base = e2e.root / "apply_staging"
 
-    shift_on_mkdir_dir: Path | None
-    shift_after_obj_problems_dir: Path | None
+    shift_on_mkdir_dir: Path | None = None
+    shift_after_obj_problems_dir: Path | None = None
+    shift_after_initial_same_vol = False
+    expect_missing_target = True
+    is_across_mkdir = case.endswith("_across_mkdir")
+
     if case in (
-        "app_select_staging_both_shift_across_mkdir",
-        "adapter_select_apply_staging_both_shift_across_mkdir",
+        "app_select_staging_both_shift_before_base_missing",
+        "adapter_select_apply_staging_both_shift_before_base_missing",
     ):
         target_dir = same_base
         shutil.rmtree(same_base, ignore_errors=True)
         cross_vol = False
+        shift_after_initial_same_vol = True
+    elif is_across_mkdir:
+        target_dir = same_base
+        shutil.rmtree(same_base, ignore_errors=True)
+        cross_vol = False
         shift_on_mkdir_dir = same_base
-        shift_after_obj_problems_dir = None
+        expect_missing_target = False
     elif case in (
         "app_select_staging_both_shift_between_base_and_journal",
         "adapter_select_apply_staging_both_shift_between_base_and_journal",
@@ -14911,19 +14925,32 @@ def test_r27_01_simultaneous_anchor_and_candidate_volume_shift_writes_zero_acls(
         target_dir = cross_base / jid
         shutil.rmtree(cross_base, ignore_errors=True)
         cross_vol = True
-        shift_on_mkdir_dir = None
         shift_after_obj_problems_dir = cross_base
+    elif case in (
+        "app_select_staging_both_shift_before_existing_journal",
+        "adapter_select_apply_staging_both_shift_before_existing_journal",
+    ):
+        target_dir = cross_base / jid
+        shutil.rmtree(cross_base, ignore_errors=True)
+        cross_base.mkdir(mode=0o700, exist_ok=True)
+        real_secure_dir(cross_base)
+        target_dir.mkdir(mode=0o700, exist_ok=True)
+        real_secure_dir(target_dir)
+        cross_vol = True
+        shift_after_obj_problems_dir = cross_base
+        expect_missing_target = False
     else:
         target_dir = troot / "r27_p1" / "r27_p2"
         shutil.rmtree(troot / "r27_p1", ignore_errors=True)
         cross_vol = False
-        shift_on_mkdir_dir = None
         shift_after_obj_problems_dir = troot / "r27_p1"
 
     shifted = [False]
     real_mkdir = Path.mkdir
 
     def _shift_on_target_mkdir(self_p: Path, *args: Any, **kwargs: Any) -> Any:
+        if shifted[0]:
+            mkdir_after_shift.append(self_p)
         out = real_mkdir(self_p, *args, **kwargs)
         if shift_on_mkdir_dir is not None and not shifted[0] and self_p.resolve() == shift_on_mkdir_dir.resolve():
             shifted[0] = True
@@ -14955,7 +14982,19 @@ def test_r27_01_simultaneous_anchor_and_candidate_volume_shift_writes_zero_acls(
             return False
         if shifted[0]:
             return True
-        return real_same_vol(first, second)
+        res = real_same_vol(first, second)
+        if (
+            shift_after_initial_same_vol
+            and not shifted[0]
+            and (
+                (first.resolve() == troot.resolve() and second.resolve() == e2e.root.resolve())
+                or (first.resolve() == e2e.root.resolve() and second.resolve() == troot.resolve())
+            )
+        ):
+            shifted[0] = True
+            acl_write_by_path.clear()
+            acl_write_by_handle.clear()
+        return res
 
     def _stat_shifted(p: Path) -> PhysicalObjectId | None:
         ident = real_stat(p)
@@ -14985,6 +15024,10 @@ def test_r27_01_simultaneous_anchor_and_candidate_volume_shift_writes_zero_acls(
 
     monkeypatch.undo()
     assert shifted[0]
+    if not is_across_mkdir:
+        assert not mkdir_after_shift, f"shifted volume dir must not invoke mkdir: {mkdir_after_shift}"
+    if expect_missing_target:
+        assert not target_dir.exists(), f"missing candidate dir must not be created on shifted volume: {target_dir}"
     assert exc_shift.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
     assert not acl_write_by_path, f"shifted volume dir must receive 0 path ACL writes: {acl_write_by_path}"
     assert not acl_write_by_handle, f"shifted volume dir must receive 0 handle ACL writes: {acl_write_by_handle}"

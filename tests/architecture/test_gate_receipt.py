@@ -494,8 +494,15 @@ def _win32_creation_ticks_for_handle(handle: int) -> int | None:
     return (int(times[0].dwHighDateTime) << 32) | int(times[0].dwLowDateTime)
 
 
-def _read_started_identity(path: Path) -> tuple[int, str]:
-    lines = path.read_text(encoding="utf-8").splitlines()
+def _read_started_identity(path: Path, *, deadline: float | None = None) -> tuple[int, str]:
+    while True:
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+            break
+        except PermissionError:
+            if deadline is None or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
     assert len(lines) == 2 and lines[0].isdigit() and lines[1], f"malformed started identity at {path}: {lines!r}"
     return int(lines[0]), lines[1]
 
@@ -675,8 +682,8 @@ def test_run_kills_a_process_that_exceeds_its_timeout(tmp_path: Path) -> None:
         assert exit_code is None
         assert time.monotonic() < cutoff_at
         assert child_started.is_file() and grand_started.is_file(), "child process tree never started before timeout"
-        child_pid, child_token = _read_started_identity(child_started)
-        grand_pid, grand_token = _read_started_identity(grand_started)
+        child_pid, child_token = _read_started_identity(child_started, deadline=cutoff_at)
+        grand_pid, grand_token = _read_started_identity(grand_started, deadline=cutoff_at)
         assert child_pid != os.getpid() and grand_pid not in (os.getpid(), child_pid)
         identities.extend([(child_pid, child_token), (grand_pid, grand_token)])
         alive = _wait_process_tree_terminated(identities, deadline=cutoff_at)
@@ -686,6 +693,53 @@ def test_run_kills_a_process_that_exceeds_its_timeout(tmp_path: Path) -> None:
     finally:
         published = _collect_started_identities(child_started, grand_started)
         _cleanup_exact_processes(list(dict.fromkeys([*identities, *published])))
+
+
+def test_read_started_identity_retries_transient_permission_error_within_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R28-07: Retries transient PermissionError within deadline; fails closed on timeout or malformed identity."""
+    child_started = tmp_path / "job_child.started"
+    grand_started = tmp_path / "job_grand.started"
+    child_started.write_text("4123\ntoken-child\n", encoding="utf-8")
+    grand_started.write_text("5124\ntoken-grand\n", encoding="utf-8")
+
+    real_read_text = Path.read_text
+    attempts: dict[Path, int] = {}
+
+    def _flaky_read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        attempts[self] = attempts.get(self, 0) + 1
+        if self in (child_started, grand_started) and attempts[self] <= 2:
+            raise PermissionError(errno.EACCES, "transient sharing violation")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", _flaky_read_text)
+    deadline = time.monotonic() + 1.0
+    assert _read_started_identity(child_started, deadline=deadline) == (4123, "token-child")
+    assert _read_started_identity(grand_started, deadline=deadline) == (5124, "token-grand")
+    assert attempts[child_started] == 3 and attempts[grand_started] == 3
+
+    def _always_denied(self: Path, *args: Any, **kwargs: Any) -> str:
+        raise PermissionError(errno.EACCES, "persistent denial")
+
+    monkeypatch.setattr(Path, "read_text", _always_denied)
+    with pytest.raises(PermissionError, match="persistent denial"):
+        _read_started_identity(child_started, deadline=time.monotonic() + 0.03)
+
+    malformed = tmp_path / "malformed.started"
+    malformed.write_text("not-a-pid\n", encoding="utf-8")
+    monkeypatch.setattr(Path, "read_text", real_read_text)
+    malformed_calls = 0
+
+    def _spy_malformed(self: Path, *args: Any, **kwargs: Any) -> str:
+        nonlocal malformed_calls
+        malformed_calls += 1
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", _spy_malformed)
+    with pytest.raises(AssertionError, match="malformed started identity"):
+        _read_started_identity(malformed, deadline=time.monotonic() + 1.0)
+    assert malformed_calls == 1
 
 
 def test_run_does_not_wait_forever_for_a_killed_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2913,8 +2967,8 @@ def test_win32_job_object_lifecycle_and_non_win32_graceful_noop(
                 assert proc.poll() is None, f"child exited unexpectedly before starting tree (rc={proc.returncode})"
                 time.sleep(0.01)
             assert child_started.is_file() and grand_started.is_file(), "Job Object tree did not start"
-            child_pid, child_token = _read_started_identity(child_started)
-            grand_pid, grand_token = _read_started_identity(grand_started)
+            child_pid, child_token = _read_started_identity(child_started, deadline=wait_start)
+            grand_pid, grand_token = _read_started_identity(grand_started, deadline=wait_start)
             assert child_pid != os.getpid() and grand_pid not in (os.getpid(), child_pid, proc.pid)
             identities.extend([(child_pid, child_token), (grand_pid, grand_token)])
 

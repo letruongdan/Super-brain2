@@ -525,10 +525,14 @@ def _ensure_trusted_dir(
     path: Path, os_: OsAdapters, *, volume_anchor: Path | None = None, approved_vol: str | None = None
 ) -> None:
     phys = os_.physical if os_.physical is not None else OsPhysicalFs()
-    expected_vol = (
-        approved_vol if approved_vol is not None
-        else (_require_anchor_volume_id(phys, volume_anchor) if volume_anchor is not None else None)
-    )
+    expected_vol = approved_vol
+    if expected_vol is None and volume_anchor is not None:
+        expected_vol = _require_anchor_volume_id(phys, volume_anchor)
+    if expected_vol is not None and (
+        _require_anchor_volume_id(phys, path) != expected_vol
+        or (volume_anchor is not None and _require_anchor_volume_id(phys, volume_anchor) != expected_vol)
+    ):
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
     os_.paths.reject_links(path)
     try:
         path.mkdir(mode=0o700, exist_ok=True)

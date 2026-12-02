@@ -290,11 +290,12 @@ def _assert_same_volume(
     try:
         same_vol = phys.same_volume(anchor, candidate)
         anchor_vol = _resolve_volume_id(phys, anchor)
+        cand_vol = _resolve_volume_id(phys, candidate)
     except BrainError:
         raise
     except OSError as err:
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, f"cannot verify volume for {candidate}: {err}") from err
-    if not same_vol or (expected_vol is not None and anchor_vol != expected_vol):
+    if not same_vol or (expected_vol is not None and (anchor_vol != expected_vol or cand_vol != expected_vol)):
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
     return anchor_vol
 
