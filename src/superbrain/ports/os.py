@@ -144,6 +144,20 @@ class PhysicalFsPort(Protocol):
         ...
 
 
+@runtime_checkable
+class PinnedDirectoryCreator(PhysicalFsPort, Protocol):
+    def ensure_dir_on_volume(
+        self,
+        path: Path,
+        *,
+        expected_vol: str | None = None,
+        expected_parent_id: PhysicalObjectId | None = None,
+        mode: int = 0o700,
+    ) -> PhysicalObjectId:
+        """Create/open ``path`` anchored to its verified parent handle on ``expected_vol``."""
+        ...
+
+
 class LockHandle(Protocol):
     """An exclusive inter-process lock on a lock file, plus its payload (the bytes after the lock region)."""
 

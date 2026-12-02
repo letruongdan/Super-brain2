@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.ports.os import OsAdapters, PhysicalFsPort, PhysicalObjectId, PinnedDirectoryPermissionGuard
+from superbrain.ports.os import OsAdapters, PhysicalFsPort, PhysicalObjectId
 
 __all__ = [
     "OsPhysicalFs",
@@ -464,6 +464,17 @@ class OsPhysicalFs(PhysicalFsPort):
             return False
         return a_id.volume_id == b_id.volume_id
 
+    def ensure_dir_on_volume(
+        self, path: Path, *, expected_vol: str | None = None,
+        expected_parent_id: PhysicalObjectId | None = None, mode: int = 0o700,
+    ) -> PhysicalObjectId:
+        from superbrain.adapters.os._pinned_mkdir import ensure_dir_on_volume_impl
+
+        return ensure_dir_on_volume_impl(
+            path, expected_vol=expected_vol, expected_parent_id=expected_parent_id,
+            mode=mode, win_id_from_handle=win_physical_id_from_handle,
+        )
+
 
 def _reject_path_spelling(raw: str, os_: OsAdapters) -> None:
     if not raw or "\x00" in raw:
@@ -522,49 +533,24 @@ def _require_anchor_volume_id(phys: PhysicalFsPort, anchor: Path) -> str:
 
 
 def _ensure_trusted_dir(
-    path: Path, os_: OsAdapters, *, volume_anchor: Path | None = None, approved_vol: str | None = None
-) -> None:
-    phys = os_.physical if os_.physical is not None else OsPhysicalFs()
-    expected_vol = approved_vol
-    if expected_vol is None and volume_anchor is not None:
-        expected_vol = _require_anchor_volume_id(phys, volume_anchor)
-    if expected_vol is not None and (
-        _require_anchor_volume_id(phys, path) != expected_vol
-        or (volume_anchor is not None and _require_anchor_volume_id(phys, volume_anchor) != expected_vol)
-    ):
-        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
-    os_.paths.reject_links(path)
-    try:
-        path.mkdir(mode=0o700, exist_ok=True)
-    except (FileExistsError, NotADirectoryError) as err:
-        raise BrainError(ErrorCode.INVALID_INPUT, f"staging path is not a directory: {path}") from err
-    except OSError as err:
-        raise BrainError(ErrorCode.IO_ERROR, f"cannot create staging dir {path}: {err}") from err
-    os_.paths.reject_links(path)
-    if not path.is_dir():
-        raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
-    pre_id = phys.stat_physical_identity(path)
-    if pre_id is None or pre_id.is_link or not pre_id.is_dir:
-        raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed before hardening")
-    if expected_vol is not None and (
-        pre_id.volume_id != expected_vol
-        or (volume_anchor is not None and _require_anchor_volume_id(phys, volume_anchor) != expected_vol)
-    ):
-        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
-    if not isinstance(os_.permissions, PinnedDirectoryPermissionGuard):
-        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "directory permission guard lacks handle-identity pinning")
-    with os_.permissions.pin_directory_identity(path, pre_id):
-        os_.permissions.secure_directory(path)
-    post_id = phys.stat_physical_identity(path)
-    if post_id is None or post_id.is_link or not post_id.is_dir or post_id.token() != pre_id.token():
-        raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed during hardening")
-    if expected_vol is not None and (
-        post_id.volume_id != expected_vol
-        or (volume_anchor is not None and _require_anchor_volume_id(phys, volume_anchor) != expected_vol)
-    ):
-        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
-    if os_.permissions.check_ancestors(path) or os_.permissions.object_problems(path):
-        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
+    path: Path,
+    os_: OsAdapters,
+    *,
+    volume_anchor: Path | None = None,
+    approved_vol: str | None = None,
+    expected_parent_id: PhysicalObjectId | None = None,
+) -> PhysicalObjectId:
+    from superbrain.adapters.os._pinned_mkdir import ensure_trusted_dir_impl
+
+    return ensure_trusted_dir_impl(
+        path,
+        os_,
+        default_phys=OsPhysicalFs,
+        anchor_vol_fn=_require_anchor_volume_id,
+        volume_anchor=volume_anchor,
+        approved_vol=approved_vol,
+        expected_parent_id=expected_parent_id,
+    )
 
 
 def select_apply_staging_dir(
@@ -592,7 +578,12 @@ def select_apply_staging_dir(
     else:
         owner_tag = hashlib.sha256(owner_id.encode("utf-8")).hexdigest()[:12]
         base = target_root.parent / f".ensemble-brain-apply-{owner_tag}"
-    _ensure_trusted_dir(base, os_, volume_anchor=target_root, approved_vol=approved_vol)
+    base_id = _ensure_trusted_dir(
+        base, os_, volume_anchor=target_root, approved_vol=approved_vol,
+        expected_parent_id=phys.stat_physical_identity(base.parent),
+    )
     staging = base / journal_id
-    _ensure_trusted_dir(staging, os_, volume_anchor=target_root, approved_vol=approved_vol)
+    _ensure_trusted_dir(
+        staging, os_, volume_anchor=target_root, approved_vol=approved_vol, expected_parent_id=base_id
+    )
     return staging

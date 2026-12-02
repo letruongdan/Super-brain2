@@ -22,7 +22,13 @@ from superbrain.adapters.os.physical_fs import select_apply_staging_dir, stat_ph
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.core.proposals import assert_not_skill_or_internal_target, normalize_proposal_rel_path
-from superbrain.ports.os import OsAdapters, PermissionGuard, PermissionProblem, PhysicalObjectId
+from superbrain.ports.os import (
+    OsAdapters,
+    PermissionGuard,
+    PermissionProblem,
+    PhysicalObjectId,
+    PinnedDirectoryCreator,
+)
 from tests.support.platform import windows_only
 
 
@@ -182,6 +188,19 @@ def test_r03_staging_rejects_dotdot_journal_id_preexisting_file_and_allows_non07
 
         def same_volume(self, first: Path, second: Path) -> bool:
             return False
+
+        def ensure_dir_on_volume(
+            self,
+            path: Path,
+            *,
+            expected_vol: str | None = None,
+            expected_parent_id: PhysicalObjectId | None = None,
+            mode: int = 0o700,
+        ) -> PhysicalObjectId:
+            assert isinstance(os_.physical, PinnedDirectoryCreator)
+            return os_.physical.ensure_dir_on_volume(
+                path, expected_vol=expected_vol, expected_parent_id=expected_parent_id, mode=mode
+            )
 
     cross_perm_os = OsAdapters(
         paths=perm_os.paths,

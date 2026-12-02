@@ -500,9 +500,14 @@ def _read_started_identity(path: Path, *, deadline: float | None = None) -> tupl
             lines = path.read_text(encoding="utf-8").splitlines()
             break
         except PermissionError:
-            if deadline is None or time.monotonic() >= deadline:
+            if deadline is None:
                 raise
-            time.sleep(0.01)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(0.01, remaining))
+            if time.monotonic() >= deadline:
+                raise
     assert len(lines) == 2 and lines[0].isdigit() and lines[1], f"malformed started identity at {path}: {lines!r}"
     return int(lines[0]), lines[1]
 
@@ -740,6 +745,78 @@ def test_read_started_identity_retries_transient_permission_error_within_deadlin
     with pytest.raises(AssertionError, match="malformed started identity"):
         _read_started_identity(malformed, deadline=time.monotonic() + 1.0)
     assert malformed_calls == 1
+
+    # R29-07: strict retry budget (deterministic fake clock: before / exact cutoff / overshoot / budget exhausted).
+    clock = [0.0]
+    sleeps: list[float] = []
+    read_calls = [0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+
+    def _advancing_sleep(dt: float) -> None:
+        sleeps.append(dt)
+        clock[0] += dt
+
+    monkeypatch.setattr(time, "sleep", _advancing_sleep)
+
+    # (a) Recovery before cutoff: fails at t=0.0, sleeps <=0.01, succeeds at t=0.01 < 0.025.
+    def _before_cutoff_read(self: Path, *args: Any, **kwargs: Any) -> str:
+        read_calls[0] += 1
+        if read_calls[0] == 1:
+            raise PermissionError(errno.EACCES, "before-cutoff transient")
+        return "4123\ntoken-child\n"
+
+    monkeypatch.setattr(Path, "read_text", _before_cutoff_read)
+    assert _read_started_identity(child_started, deadline=0.025) == (4123, "token-child")
+    assert read_calls[0] == 2 and clock[0] < 0.025
+
+    # (b) Recovery AT exact cutoff (1 ms deadline): retry must NOT start after sleep hits 0.001 >= 0.001.
+    clock[0] = 0.0
+    sleeps.clear()
+    read_calls[0] = 0
+
+    def _at_cutoff_read(self: Path, *args: Any, **kwargs: Any) -> str:
+        read_calls[0] += 1
+        if read_calls[0] == 1:
+            raise PermissionError(errno.EACCES, "cutoff sharing violation")
+        return "4123\ntoken-child\n"
+
+    monkeypatch.setattr(Path, "read_text", _at_cutoff_read)
+    with pytest.raises(PermissionError, match="cutoff sharing violation"):
+        _read_started_identity(child_started, deadline=0.001)
+    assert read_calls[0] == 1, f"must not start read after deadline reached: calls={read_calls[0]}"
+    assert all(s <= 0.001 + 1e-9 for s in sleeps)
+
+    # (c) Sleep overshoot (sleeps 0.010s on 0.001s deadline): must NOT start read #2 after wakeup.
+    clock[0] = 0.0
+    read_calls[0] = 0
+    monkeypatch.setattr(time, "sleep", lambda _dt: clock.__setitem__(0, clock[0] + 0.010))
+    with pytest.raises(PermissionError, match="cutoff sharing violation"):
+        _read_started_identity(child_started, deadline=0.001)
+    assert read_calls[0] == 1, f"must not retry after sleep overshoot: calls={read_calls[0]}"
+
+    # (d) Shared deadline exhausted by child: grandchild fails immediately on attempt #1 without sleeping.
+    clock[0] = 0.0
+    grand_calls = [0]
+    grand_sleeps: list[float] = []
+
+    def _sleep_d(dt: float) -> None:
+        grand_sleeps.append(dt)
+        clock[0] += dt
+
+    monkeypatch.setattr(time, "sleep", _sleep_d)
+
+    def _child_uses_budget(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self == child_started:
+            clock[0] = 0.010
+            return "4123\ntoken-child\n"
+        grand_calls[0] += 1
+        raise PermissionError(errno.EACCES, "grandchild past shared deadline")
+
+    monkeypatch.setattr(Path, "read_text", _child_uses_budget)
+    assert _read_started_identity(child_started, deadline=0.010) == (4123, "token-child")
+    with pytest.raises(PermissionError, match="grandchild past shared deadline"):
+        _read_started_identity(grand_started, deadline=0.010)
+    assert grand_calls[0] == 1 and grand_sleeps == []
 
 
 def test_run_does_not_wait_forever_for_a_killed_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -16,6 +16,12 @@ from superbrain.application._review_apply_acl import (
     verify_planned_applied_rb_bak,
     verify_published_rollback_entry,
 )
+from superbrain.application._review_apply_dirs import (
+    check_trusted_dir_vol as _check_trusted_dir_vol,
+)
+from superbrain.application._review_apply_dirs import (
+    resolve_volume_id as _resolve_volume_id,
+)
 from superbrain.core._kernel_approval import RecoveryGrant, TargetFile
 from superbrain.core._kernel_base import ResourceDigest
 from superbrain.core.canonical import canonical_json, digest_bytes
@@ -34,6 +40,7 @@ from superbrain.ports.os import (
     OsAdapters,
     PhysicalFsPort,
     PhysicalObjectId,
+    PinnedDirectoryCreator,
     PinnedDirectoryPermissionGuard,
 )
 from superbrain.ports.proposals import ApplyAuthorityPort, ProposalStorePort, RollbackPlan
@@ -216,42 +223,37 @@ def verify_target(
 
 
 def _ensure_trusted_dir(
-    path: Path, os_: OsAdapters, *, volume_anchor: Path | None = None, approved_vol: str | None = None
-) -> None:
+    path: Path, os_: OsAdapters, *, volume_anchor: Path | None = None,
+    approved_vol: str | None = None, expected_parent_id: PhysicalObjectId | None = None,
+) -> PhysicalObjectId:
     phys = require_physical_fs(os_)
     expected_vol = approved_vol or (_resolve_volume_id(phys, volume_anchor) if volume_anchor is not None else None)
-    if volume_anchor is not None:
-        _assert_same_volume(phys, volume_anchor, path, expected_vol)
+    _check_trusted_dir_vol(phys, path, None, volume_anchor, expected_vol)
     os_.paths.reject_links(path)
-    try:
-        path.mkdir(mode=0o700, exist_ok=True)
-    except (FileExistsError, NotADirectoryError) as err:
-        raise BrainError(ErrorCode.INVALID_INPUT, f"staging path is not a directory: {path}") from err
-    except OSError as err:
-        raise BrainError(ErrorCode.IO_ERROR, f"cannot create staging dir {path}: {err}") from err
+    if not isinstance(phys, PinnedDirectoryCreator):
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "physical filesystem adapter lacks pinned directory creator")
+    created_id = phys.ensure_dir_on_volume(path, expected_vol=expected_vol, expected_parent_id=expected_parent_id)
     os_.paths.reject_links(path)
-    if not path.is_dir():
-        raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
-    if volume_anchor is not None:
-        _assert_same_volume(phys, volume_anchor, path, expected_vol)
     pre_id = phys.stat_physical_identity(path)
-    if pre_id is None or pre_id.is_link or not pre_id.is_dir:
+    if pre_id is None or pre_id.is_link:
         raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed before hardening")
-    if expected_vol is not None and pre_id.volume_id != expected_vol:
-        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
+    _check_trusted_dir_vol(phys, path, pre_id.volume_id, volume_anchor, expected_vol)
+    if pre_id.token() != created_id.token():
+        raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed before hardening")
+    if not pre_id.is_dir or not path.is_dir():
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
     if not isinstance(os_.permissions, PinnedDirectoryPermissionGuard):
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "directory permission guard lacks handle-identity pinning")
     with os_.permissions.pin_directory_identity(path, pre_id):
         os_.permissions.secure_directory(path)
-    if volume_anchor is not None:
-        _assert_same_volume(phys, volume_anchor, path, expected_vol)
+    _check_trusted_dir_vol(phys, path, None, volume_anchor, expected_vol)
     post_id = phys.stat_physical_identity(path)
     if post_id is None or post_id.is_link or not post_id.is_dir or post_id.token() != pre_id.token():
         raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed during hardening")
-    if expected_vol is not None and post_id.volume_id != expected_vol:
-        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
+    _check_trusted_dir_vol(phys, path, post_id.volume_id, None, expected_vol)
     if os_.permissions.check_ancestors(path) or os_.permissions.object_problems(path):
         raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
+    return post_id
 
 
 def ensure_parent_dirs(directory: Path, root: Path, os_: OsAdapters) -> None:
@@ -264,40 +266,12 @@ def ensure_parent_dirs(directory: Path, root: Path, os_: OsAdapters) -> None:
     while phys.stat_physical_identity(cur) is None and cur != root and cur != cur.parent:
         missing.append(cur)
         cur = cur.parent
+    parent_id = phys.stat_physical_identity(cur)
     for sub in reversed(missing):
-        _ensure_trusted_dir(sub, os_, volume_anchor=root, approved_vol=approved_vol)
+        parent_id = _ensure_trusted_dir(
+            sub, os_, volume_anchor=root, approved_vol=approved_vol, expected_parent_id=parent_id
+        )
     os_.paths.reject_links(directory)
-
-
-def _resolve_volume_id(phys: PhysicalFsPort, anchor: Path) -> str:
-    try:
-        cur = anchor
-        while cur != cur.parent and phys.stat_physical_identity(cur) is None:
-            cur = cur.parent
-        ident = phys.stat_physical_identity(cur)
-    except BrainError:
-        raise
-    except OSError as err:
-        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, f"cannot verify volume for {anchor}: {err}") from err
-    if ident is None:
-        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
-    return ident.volume_id
-
-
-def _assert_same_volume(
-    phys: PhysicalFsPort, anchor: Path, candidate: Path, expected_vol: str | None = None
-) -> str:
-    try:
-        same_vol = phys.same_volume(anchor, candidate)
-        anchor_vol = _resolve_volume_id(phys, anchor)
-        cand_vol = _resolve_volume_id(phys, candidate)
-    except BrainError:
-        raise
-    except OSError as err:
-        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, f"cannot verify volume for {candidate}: {err}") from err
-    if not same_vol or (expected_vol is not None and (anchor_vol != expected_vol or cand_vol != expected_vol)):
-        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
-    return anchor_vol
 
 
 def select_staging_dir(
@@ -336,9 +310,12 @@ def select_staging_dir(
     else:
         tag = hashlib.sha256(owner_id.encode("utf-8")).hexdigest()[:12]
         base = target_root.parent / f".ensemble-brain-apply-{tag}"
-    _ensure_trusted_dir(base, os_, volume_anchor=anchor, approved_vol=approved_vol)
+    base_id = _ensure_trusted_dir(
+        base, os_, volume_anchor=anchor, approved_vol=approved_vol,
+        expected_parent_id=phys.stat_physical_identity(base.parent),
+    )
     staging = base / journal_id
-    _ensure_trusted_dir(staging, os_, volume_anchor=anchor, approved_vol=approved_vol)
+    _ensure_trusted_dir(staging, os_, volume_anchor=anchor, approved_vol=approved_vol, expected_parent_id=base_id)
     return staging
 
 

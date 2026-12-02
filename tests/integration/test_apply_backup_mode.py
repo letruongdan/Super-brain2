@@ -13530,6 +13530,17 @@ def test_r23_03_ensure_trusted_dir_rejects_mount_swap_before_and_during_hardenin
         if self_p == swap_target and swap_mode == "swap_before_harden":
             swapped[0] = True
 
+    orig_ensure_dir = getattr(e2e.os_.physical, "ensure_dir_on_volume", None)
+    if orig_ensure_dir is not None:
+
+        def _ensure_dir_spy(path: Path, **kwargs: Any) -> Any:
+            out = orig_ensure_dir(path, **kwargs)
+            if path == swap_target and swap_mode == "swap_before_harden":
+                swapped[0] = True
+            return out
+
+        monkeypatch.setattr(e2e.os_.physical, "ensure_dir_on_volume", _ensure_dir_spy)
+
     def _secure_spy(path: Path) -> None:
         secure_calls.append(path)
         real_secure_dir(path)
@@ -14577,6 +14588,17 @@ def test_r26_01_volume_mismatch_before_pinning_writes_zero_acls(
             acl_write_by_handle.clear()
         return real_mkdir(self_p, *args, **kwargs)
 
+    orig_ensure_dir = getattr(e2e.os_.physical, "ensure_dir_on_volume", None)
+    if orig_ensure_dir is not None:
+
+        def _clear_on_ensure_dir(path: Path, **kwargs: Any) -> Any:
+            if path.resolve() == target_dir.resolve():
+                acl_write_by_path.clear()
+                acl_write_by_handle.clear()
+            return orig_ensure_dir(path, **kwargs)
+
+        monkeypatch.setattr(e2e.os_.physical, "ensure_dir_on_volume", _clear_on_ensure_dir)
+
     monkeypatch.setattr(Path, "mkdir", _clear_on_target_mkdir)
     acl_write_by_path.clear()
     acl_write_by_handle.clear()
@@ -14947,6 +14969,7 @@ def test_r27_01_simultaneous_anchor_and_candidate_volume_shift_writes_zero_acls(
 
     shifted = [False]
     real_mkdir = Path.mkdir
+    orig_ensure_dir = getattr(e2e.os_.physical, "ensure_dir_on_volume", None)
 
     def _shift_on_target_mkdir(self_p: Path, *args: Any, **kwargs: Any) -> Any:
         if shifted[0]:
@@ -14957,6 +14980,20 @@ def test_r27_01_simultaneous_anchor_and_candidate_volume_shift_writes_zero_acls(
             acl_write_by_path.clear()
             acl_write_by_handle.clear()
         return out
+
+    def _shift_on_ensure_dir(path: Path, **kwargs: Any) -> Any:
+        assert orig_ensure_dir is not None
+        if shifted[0]:
+            mkdir_after_shift.append(path)
+        out = orig_ensure_dir(path, **kwargs)
+        if shift_on_mkdir_dir is not None and not shifted[0] and path.resolve() == shift_on_mkdir_dir.resolve():
+            shifted[0] = True
+            acl_write_by_path.clear()
+            acl_write_by_handle.clear()
+        return out
+
+    if orig_ensure_dir is not None:
+        monkeypatch.setattr(e2e.os_.physical, "ensure_dir_on_volume", _shift_on_ensure_dir)
 
     def _shift_after_first_dir(p: Path) -> Any:
         out = real_obj_problems(p)
@@ -15048,3 +15085,224 @@ def test_r27_02_posix_handle_token_format_matches_physical_id_token(tmp_path: Pa
         is_dir=True,
     ).token()
     assert formatted == expected
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "app_select_staging_parent_swap_after_handle_open_creates_only_in_pinned_parent",
+        "adapter_select_apply_staging_parent_swap_after_handle_open_creates_only_in_pinned_parent",
+        "app_ensure_parent_dirs_parent_swap_after_handle_open_creates_only_in_pinned_parent",
+        "unpinned_physical_creator_fails_closed_capability_unavailable",
+    ],
+)
+def test_r29_01_pinned_mkdir_binds_to_verified_parent_handle_and_rejects_unpinned_creator(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """R29-01: Directory creation binds to verified parent handle (no decoy write) and rejects unpinned creators."""
+    import hashlib
+
+    from superbrain.adapters.os import physical_fs
+    from superbrain.adapters.os.physical_fs import select_apply_staging_dir
+    from superbrain.application._review_apply_ops import ensure_parent_dirs, select_staging_dir
+    from superbrain.ports.os import OsAdapters, PhysicalObjectId
+
+    assert e2e.os_.physical is not None
+    real_phys = e2e.os_.physical
+    real_secure_dir = e2e.os_.permissions.secure_directory
+
+    if case == "unpinned_physical_creator_fails_closed_capability_unavailable":
+
+        class _UnpinnedPhys:
+            def stat_physical_identity(self, path: Path) -> PhysicalObjectId | None:
+                return real_phys.stat_physical_identity(path)
+
+            def same_volume(self, first: Path, second: Path) -> bool:
+                return real_phys.same_volume(first, second)
+
+        unpinned_os = OsAdapters(
+            paths=e2e.os_.paths,
+            permissions=e2e.os_.permissions,
+            publisher=e2e.os_.publisher,
+            locks=e2e.os_.locks,
+            clock=e2e.os_.clock,
+            traits=e2e.os_.traits,
+            monotonic=e2e.os_.monotonic,
+            physical=_UnpinnedPhys(),
+        )
+        troot = e2e.checkout.parent / "r29_unpinned_root"
+        troot.mkdir(parents=True, exist_ok=True)
+        real_secure_dir(troot)
+        app_base = e2e.root / "apply_staging"
+        shutil.rmtree(app_base, ignore_errors=True)
+        mkdir_calls: list[Path] = []
+        orig_mkdir = Path.mkdir
+
+        def _spy_mkdir(self_p: Path, *args: Any, **kwargs: Any) -> Any:
+            mkdir_calls.append(self_p)
+            return orig_mkdir(self_p, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "mkdir", _spy_mkdir)
+        with pytest.raises(BrainError) as exc1:
+            select_staging_dir(troot, e2e.root, "jr29-unpinned-app", OWNER, unpinned_os)
+        assert exc1.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
+        assert not app_base.exists()
+
+        nested = troot / "r29_u_p1" / "r29_u_p2"
+        shutil.rmtree(troot / "r29_u_p1", ignore_errors=True)
+        with pytest.raises(BrainError) as exc2:
+            ensure_parent_dirs(nested, troot, unpinned_os)
+        assert exc2.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
+        assert not (troot / "r29_u_p1").exists()
+
+        with pytest.raises(BrainError) as exc3:
+            select_apply_staging_dir(troot, e2e.root, "jr29-unpinned-adapter", OWNER, unpinned_os)
+        assert exc3.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
+        assert not app_base.exists()
+        assert not mkdir_calls
+        return
+
+    acl_write_by_path: list[Any] = []
+    acl_write_by_handle: list[Any] = []
+    if sys.platform == "win32":
+        import win32security
+
+        orig_set_named = win32security.SetNamedSecurityInfo
+        orig_set_by_handle = win32security.SetSecurityInfo
+
+        def _spy_named_r29(*a: Any, **kw: Any) -> Any:
+            acl_write_by_path.append(a[0])
+            return orig_set_named(*a, **kw)
+
+        def _spy_handle_r29(*a: Any, **kw: Any) -> Any:
+            acl_write_by_handle.append(a[0])
+            return orig_set_by_handle(*a, **kw)
+
+        monkeypatch.setattr(win32security, "SetNamedSecurityInfo", _spy_named_r29)
+        monkeypatch.setattr(win32security, "SetSecurityInfo", _spy_handle_r29)
+    else:
+        orig_chmod = os.chmod
+        orig_fchmod = os.fchmod
+
+        def _spy_chmod_r29(p: Any, m: int, *a: Any, **kw: Any) -> Any:
+            acl_write_by_path.append(os.fspath(p))
+            return orig_chmod(p, m, *a, **kw)
+
+        def _spy_fchmod_r29(fd: int, m: int) -> Any:
+            acl_write_by_handle.append(fd)
+            return orig_fchmod(fd, m)
+
+        monkeypatch.setattr(os, "chmod", _spy_chmod_r29)
+        monkeypatch.setattr(os, "fchmod", _spy_fchmod_r29)
+
+    jid = f"jr29-1-{case}"
+    tag = hashlib.sha256(OWNER.encode("utf-8")).hexdigest()[:12]
+    base_dir_name = f".ensemble-brain-apply-{tag}"
+    pa = e2e.checkout.parent / f"r29_pa_{case}"
+    pb = e2e.checkout.parent / f"r29_pb_{case}"
+    pa_moved = e2e.checkout.parent / f"r29_pa_moved_{case}"
+    for d in (pa, pb, pa_moved):
+        shutil.rmtree(d, ignore_errors=True)
+
+    if case == "app_ensure_parent_dirs_parent_swap_after_handle_open_creates_only_in_pinned_parent":
+        troot = e2e.checkout.parent / f"r29_troot_{case}"
+        shutil.rmtree(troot, ignore_errors=True)
+        troot.mkdir(parents=True, exist_ok=True)
+        real_secure_dir(troot)
+        pb.mkdir(parents=True, exist_ok=True)
+        real_secure_dir(pb)
+        target_parent = troot / "r29_p1"
+        target_child = target_parent / "r29_p2"
+        child_name = "r29_p2"
+        decoy_parent = pb
+        moved_parent = pa_moved
+    else:
+        pa.mkdir(parents=True, exist_ok=True)
+        pb.mkdir(parents=True, exist_ok=True)
+        real_secure_dir(pa)
+        real_secure_dir(pb)
+        troot = pa / "checkout"
+        troot.mkdir(parents=True, exist_ok=True)
+        real_secure_dir(troot)
+        target_parent = pa
+        target_child = pa / base_dir_name
+        child_name = base_dir_name
+        decoy_parent = pb
+        moved_parent = pa_moved
+
+    inside_ensure = [False]
+    swapped = [False]
+    orig_ensure_dir = getattr(real_phys, "ensure_dir_on_volume", None)
+
+    def _trigger_swap() -> None:
+        if swapped[0]:
+            return
+        swapped[0] = True
+        acl_write_by_path.clear()
+        acl_write_by_handle.clear()
+        target_parent.rename(moved_parent)
+        decoy_parent.rename(target_parent)
+
+    if orig_ensure_dir is not None:
+
+        def _wrap_ensure(path: Path, **kwargs: Any) -> PhysicalObjectId:
+            if path == target_child:
+                inside_ensure[0] = True
+            try:
+                return cast(PhysicalObjectId, orig_ensure_dir(path, **kwargs))
+            finally:
+                inside_ensure[0] = False
+
+        monkeypatch.setattr(real_phys, "ensure_dir_on_volume", _wrap_ensure)
+
+    if sys.platform == "win32":
+        orig_win_id = physical_fs.win_physical_id_from_handle
+
+        def _spy_win_id(handle: int, p: Path) -> PhysicalObjectId:
+            ident = orig_win_id(handle, p)
+            if inside_ensure[0] and not swapped[0] and p == target_parent:
+                _trigger_swap()
+            return ident
+
+        monkeypatch.setattr(physical_fs, "win_physical_id_from_handle", _spy_win_id)
+    else:
+        orig_fstat = os.fstat
+
+        def _spy_fstat(fd: int) -> os.stat_result:
+            st = orig_fstat(fd)
+            if inside_ensure[0] and not swapped[0] and target_parent.exists():
+                pst = target_parent.stat()
+                if (st.st_dev, st.st_ino) == (pst.st_dev, pst.st_ino):
+                    _trigger_swap()
+            return st
+
+        monkeypatch.setattr(os, "fstat", _spy_fstat)
+
+    real_same_vol = real_phys.same_volume
+
+    def _cross_same_vol(a: Path, b: Path) -> bool:
+        if (a == troot and b == e2e.root) or (a == e2e.root and b == troot):
+            return False
+        return real_same_vol(a, b)
+
+    monkeypatch.setattr(real_phys, "same_volume", _cross_same_vol)
+
+    with pytest.raises(BrainError) as exc_swap:
+        if case == "app_ensure_parent_dirs_parent_swap_after_handle_open_creates_only_in_pinned_parent":
+            ensure_parent_dirs(target_child, troot, e2e.os_)
+        elif case.startswith("app_"):
+            select_staging_dir(troot, e2e.root, jid, OWNER, e2e.os_)
+        else:
+            select_apply_staging_dir(troot, e2e.root, jid, OWNER, e2e.os_)
+
+    monkeypatch.undo()
+    assert swapped[0], "parent swap hook inside ensure_dir_on_volume must trigger"
+    assert exc_swap.value.code is ErrorCode.UNSAFE_PATH
+    assert not (target_parent / child_name).exists(), "decoy parent at path must not receive newly created dir"
+    assert (moved_parent / child_name).is_dir(), (
+        "new dir must be created strictly inside original verified parent handle"
+    )
+    assert not acl_write_by_path, f"decoy/post-swap dir must receive 0 path ACL writes: {acl_write_by_path}"
+    assert not acl_write_by_handle, f"decoy/post-swap dir must receive 0 handle ACL writes: {acl_write_by_handle}"

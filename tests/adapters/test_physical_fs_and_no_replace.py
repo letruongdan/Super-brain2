@@ -26,7 +26,7 @@ from superbrain.adapters.os.physical_fs import (
 )
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
-from superbrain.ports.os import OsAdapters, PhysicalFsPort, PhysicalObjectId
+from superbrain.ports.os import OsAdapters, PhysicalFsPort, PhysicalObjectId, PinnedDirectoryCreator
 from tests.support.platform import posix_only, windows_only
 
 
@@ -220,6 +220,22 @@ class _CrossVolumePhysicalFs:
         ):
             return False
         return self._real.same_volume(first, second)
+
+    def ensure_dir_on_volume(
+        self,
+        path: Path,
+        *,
+        expected_vol: str | None = None,
+        expected_parent_id: PhysicalObjectId | None = None,
+        mode: int = 0o700,
+    ) -> PhysicalObjectId:
+        if not isinstance(self._real, PinnedDirectoryCreator):
+            raise BrainError(
+                ErrorCode.CAPABILITY_UNAVAILABLE, "physical filesystem adapter lacks pinned directory creator"
+            )
+        return self._real.ensure_dir_on_volume(
+            path, expected_vol=expected_vol, expected_parent_id=expected_parent_id, mode=mode
+        )
 
 
 def test_select_apply_staging_dir_same_and_cross_volume_keeps_git_clean(trusted_tmp: Path) -> None:
