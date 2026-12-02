@@ -14827,6 +14827,7 @@ def test_r26_02_verified_move_to_backup_compensating_revert_stat_io_preserves_ba
     "case",
     [
         "app_select_staging_both_shift_across_mkdir",
+        "adapter_select_apply_staging_both_shift_across_mkdir",
         "app_select_staging_both_shift_between_base_and_journal",
         "app_ensure_parent_dirs_both_shift_between_parent_levels",
         "adapter_select_apply_staging_both_shift_between_base_and_journal",
@@ -14848,6 +14849,7 @@ def test_r27_01_simultaneous_anchor_and_candidate_volume_shift_writes_zero_acls(
     real_stat = e2e.os_.physical.stat_physical_identity
     real_same_vol = e2e.os_.physical.same_volume
     real_secure_dir = e2e.os_.permissions.secure_directory
+    real_obj_problems = e2e.os_.permissions.object_problems
 
     acl_write_by_path: list[Any] = []
     acl_write_by_handle: list[Any] = []
@@ -14891,10 +14893,17 @@ def test_r27_01_simultaneous_anchor_and_candidate_volume_shift_writes_zero_acls(
     cross_base = troot.parent / f".ensemble-brain-apply-{tag}"
     same_base = e2e.root / "apply_staging"
 
-    if case == "app_select_staging_both_shift_across_mkdir":
+    shift_on_mkdir_dir: Path | None
+    shift_after_obj_problems_dir: Path | None
+    if case in (
+        "app_select_staging_both_shift_across_mkdir",
+        "adapter_select_apply_staging_both_shift_across_mkdir",
+    ):
         target_dir = same_base
         shutil.rmtree(same_base, ignore_errors=True)
         cross_vol = False
+        shift_on_mkdir_dir = same_base
+        shift_after_obj_problems_dir = None
     elif case in (
         "app_select_staging_both_shift_between_base_and_journal",
         "adapter_select_apply_staging_both_shift_between_base_and_journal",
@@ -14902,16 +14911,33 @@ def test_r27_01_simultaneous_anchor_and_candidate_volume_shift_writes_zero_acls(
         target_dir = cross_base / jid
         shutil.rmtree(cross_base, ignore_errors=True)
         cross_vol = True
+        shift_on_mkdir_dir = None
+        shift_after_obj_problems_dir = cross_base
     else:
         target_dir = troot / "r27_p1" / "r27_p2"
+        shutil.rmtree(troot / "r27_p1", ignore_errors=True)
         cross_vol = False
+        shift_on_mkdir_dir = None
+        shift_after_obj_problems_dir = troot / "r27_p1"
 
     shifted = [False]
     real_mkdir = Path.mkdir
 
     def _shift_on_target_mkdir(self_p: Path, *args: Any, **kwargs: Any) -> Any:
         out = real_mkdir(self_p, *args, **kwargs)
-        if self_p.resolve() == target_dir.resolve():
+        if shift_on_mkdir_dir is not None and not shifted[0] and self_p.resolve() == shift_on_mkdir_dir.resolve():
+            shifted[0] = True
+            acl_write_by_path.clear()
+            acl_write_by_handle.clear()
+        return out
+
+    def _shift_after_first_dir(p: Path) -> Any:
+        out = real_obj_problems(p)
+        if (
+            shift_after_obj_problems_dir is not None
+            and not shifted[0]
+            and p.resolve() == shift_after_obj_problems_dir.resolve()
+        ):
             shifted[0] = True
             acl_write_by_path.clear()
             acl_write_by_handle.clear()
@@ -14943,6 +14969,7 @@ def test_r27_01_simultaneous_anchor_and_candidate_volume_shift_writes_zero_acls(
         return ident
 
     monkeypatch.setattr(Path, "mkdir", _shift_on_target_mkdir)
+    monkeypatch.setattr(e2e.os_.permissions, "object_problems", _shift_after_first_dir)
     monkeypatch.setattr(e2e.os_.physical, "same_volume", _same_vol_shifted)
     monkeypatch.setattr(e2e.os_.physical, "stat_physical_identity", _stat_shifted)
     acl_write_by_path.clear()
