@@ -20,6 +20,9 @@ from superbrain.application._review_apply_dirs import (
     check_trusted_dir_vol as _check_trusted_dir_vol,
 )
 from superbrain.application._review_apply_dirs import (
+    require_parent_dir_id as _require_parent_dir_id,
+)
+from superbrain.application._review_apply_dirs import (
     resolve_volume_id as _resolve_volume_id,
 )
 from superbrain.core._kernel_approval import RecoveryGrant, TargetFile
@@ -224,8 +227,10 @@ def verify_target(
 
 def _ensure_trusted_dir(
     path: Path, os_: OsAdapters, *, volume_anchor: Path | None = None,
-    approved_vol: str | None = None, expected_parent_id: PhysicalObjectId | None = None,
+    approved_vol: str | None = None, expected_parent_id: PhysicalObjectId,
 ) -> PhysicalObjectId:
+    if expected_parent_id is None:
+        raise BrainError(ErrorCode.UNSAFE_PATH, "parent directory identity pin is required")
     phys = require_physical_fs(os_)
     expected_vol = approved_vol or (_resolve_volume_id(phys, volume_anchor) if volume_anchor is not None else None)
     _check_trusted_dir_vol(phys, path, None, volume_anchor, expected_vol)
@@ -263,10 +268,13 @@ def ensure_parent_dirs(directory: Path, root: Path, os_: OsAdapters) -> None:
     cur = directory
     phys = require_physical_fs(os_)
     approved_vol = _resolve_volume_id(phys, root)
-    while phys.stat_physical_identity(cur) is None and cur != root and cur != cur.parent:
+    while cur != root and cur != cur.parent and phys.stat_physical_identity(cur) is None:
         missing.append(cur)
         cur = cur.parent
-    parent_id = phys.stat_physical_identity(cur)
+    if not missing:
+        os_.paths.reject_links(directory)
+        return
+    parent_id = _require_parent_dir_id(phys, cur, approved_vol)
     for sub in reversed(missing):
         parent_id = _ensure_trusted_dir(
             sub, os_, volume_anchor=root, approved_vol=approved_vol, expected_parent_id=parent_id
@@ -310,9 +318,9 @@ def select_staging_dir(
     else:
         tag = hashlib.sha256(owner_id.encode("utf-8")).hexdigest()[:12]
         base = target_root.parent / f".ensemble-brain-apply-{tag}"
+    base_parent_id = _require_parent_dir_id(phys, base.parent, approved_vol)
     base_id = _ensure_trusted_dir(
-        base, os_, volume_anchor=anchor, approved_vol=approved_vol,
-        expected_parent_id=phys.stat_physical_identity(base.parent),
+        base, os_, volume_anchor=anchor, approved_vol=approved_vol, expected_parent_id=base_parent_id
     )
     staging = base / journal_id
     _ensure_trusted_dir(staging, os_, volume_anchor=anchor, approved_vol=approved_vol, expected_parent_id=base_id)

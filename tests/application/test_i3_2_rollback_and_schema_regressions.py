@@ -191,7 +191,7 @@ def test_r01_applied_rollback_rolling_back_fileexists_multi_volume_and_manifest(
             path: Path,
             *,
             expected_vol: str | None = None,
-            expected_parent_id: PhysicalObjectId | None = None,
+            expected_parent_id: PhysicalObjectId,
             mode: int = 0o700,
         ) -> PhysicalObjectId:
             assert isinstance(phys_port, PinnedDirectoryCreator)

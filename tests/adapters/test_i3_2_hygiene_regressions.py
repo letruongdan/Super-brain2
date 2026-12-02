@@ -194,7 +194,7 @@ def test_r03_staging_rejects_dotdot_journal_id_preexisting_file_and_allows_non07
             path: Path,
             *,
             expected_vol: str | None = None,
-            expected_parent_id: PhysicalObjectId | None = None,
+            expected_parent_id: PhysicalObjectId,
             mode: int = 0o700,
         ) -> PhysicalObjectId:
             assert isinstance(os_.physical, PinnedDirectoryCreator)

@@ -226,7 +226,7 @@ class _CrossVolumePhysicalFs:
         path: Path,
         *,
         expected_vol: str | None = None,
-        expected_parent_id: PhysicalObjectId | None = None,
+        expected_parent_id: PhysicalObjectId,
         mode: int = 0o700,
     ) -> PhysicalObjectId:
         if not isinstance(self._real, PinnedDirectoryCreator):

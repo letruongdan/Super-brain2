@@ -41,16 +41,30 @@ def _check_parent_identity(
     parent_id: PhysicalObjectId,
     *,
     expected_vol: str | None,
-    expected_parent_id: PhysicalObjectId | None,
+    expected_parent_id: PhysicalObjectId,
 ) -> None:
+    if expected_parent_id is None:
+        raise BrainError(ErrorCode.UNSAFE_PATH, "parent directory identity pin is required")
     if parent_id.is_link:
         raise BrainError(ErrorCode.UNSAFE_PATH, f"unsafe path: {parent}")
     if not parent_id.is_dir:
         raise BrainError(ErrorCode.INVALID_INPUT, f"staging path parent is not a directory: {parent}")
     if expected_vol is not None and parent_id.volume_id != expected_vol:
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
-    if expected_parent_id is not None and parent_id.token() != expected_parent_id.token():
+    if parent_id.token() != expected_parent_id.token():
         raise BrainError(ErrorCode.UNSAFE_PATH, "parent directory identity changed before creation")
+
+
+def require_parent_dir_id(phys: PhysicalFsPort, parent: Path, expected_vol: str | None) -> PhysicalObjectId:
+    """Capture and verify the live non-link ``PhysicalObjectId`` of ``parent`` before handle creation."""
+    parent_id = phys.stat_physical_identity(parent)
+    if parent_id is None or parent_id.is_link:
+        raise BrainError(ErrorCode.UNSAFE_PATH, f"unsafe path: {parent}")
+    if not parent_id.is_dir:
+        raise BrainError(ErrorCode.INVALID_INPUT, f"staging path parent is not a directory: {parent}")
+    if expected_vol is not None and parent_id.volume_id != expected_vol:
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
+    return parent_id
 
 
 def _check_child_identity(
@@ -142,13 +156,15 @@ def ensure_dir_on_volume_impl(
     path: Path,
     *,
     expected_vol: str | None,
-    expected_parent_id: PhysicalObjectId | None,
+    expected_parent_id: PhysicalObjectId,
     mode: int,
     win_id_from_handle: Callable[[int, Path], PhysicalObjectId],
     stat_fn: Any = None,
 ) -> PhysicalObjectId:
     """Create or open ``path`` anchored to its verified open parent directory handle."""
     parent, name = _validate_child_name(path)
+    if expected_parent_id is None:
+        raise BrainError(ErrorCode.UNSAFE_PATH, "parent directory identity pin is required")
     if sys.platform == "win32":
         p_handle = _CREATE_FILE_W(
             os.fspath(parent), _DIR_ACCESS, _SHARE_ALL, None, _OPEN_EXISTING, _OPEN_NOFOLLOW_DIR, None
@@ -163,7 +179,8 @@ def ensure_dir_on_volume_impl(
             parent_id = win_id_from_handle(int(p_handle), parent)
             _check_parent_identity(parent, parent_id, expected_vol=expected_vol, expected_parent_id=expected_parent_id)
             buf = ctypes.create_unicode_buffer(name)
-            us = _UnicodeString(len(name) * 2, len(name) * 2, ctypes.cast(buf, wintypes.LPWSTR))
+            utf16_len = len(name.encode("utf-16-le"))
+            us = _UnicodeString(utf16_len, utf16_len, ctypes.cast(buf, wintypes.LPWSTR))
             oa = _ObjectAttributes(
                 ctypes.sizeof(_ObjectAttributes), p_handle, ctypes.pointer(us), _OBJ_CASE_INSENSITIVE, None, None
             )
@@ -260,9 +277,11 @@ def ensure_trusted_dir_impl(
     anchor_vol_fn: Callable[[PhysicalFsPort, Path], str],
     volume_anchor: Path | None = None,
     approved_vol: str | None = None,
-    expected_parent_id: PhysicalObjectId | None = None,
+    expected_parent_id: PhysicalObjectId,
 ) -> PhysicalObjectId:
     """Create/open and ACL-harden ``path`` pinned to its verified parent and volume."""
+    if expected_parent_id is None:
+        raise BrainError(ErrorCode.UNSAFE_PATH, "parent directory identity pin is required")
     phys = os_.physical if os_.physical is not None else default_phys()
     expected_vol = approved_vol
     if expected_vol is None and volume_anchor is not None:

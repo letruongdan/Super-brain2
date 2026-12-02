@@ -15306,3 +15306,309 @@ def test_r29_01_pinned_mkdir_binds_to_verified_parent_handle_and_rejects_unpinne
     )
     assert not acl_write_by_path, f"decoy/post-swap dir must receive 0 path ACL writes: {acl_write_by_path}"
     assert not acl_write_by_handle, f"decoy/post-swap dir must receive 0 handle ACL writes: {acl_write_by_handle}"
+
+
+def _install_acl_write_spies_r30(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[list[Any], list[Any]]:
+    acl_write_by_path: list[Any] = []
+    acl_write_by_handle: list[Any] = []
+    if sys.platform == "win32":
+        import win32security
+
+        orig_set_named = win32security.SetNamedSecurityInfo
+        orig_set_by_handle = win32security.SetSecurityInfo
+
+        def _spy_named(*a: Any, **kw: Any) -> Any:
+            acl_write_by_path.append(a[0])
+            return orig_set_named(*a, **kw)
+
+        def _spy_handle(*a: Any, **kw: Any) -> Any:
+            acl_write_by_handle.append(a[0])
+            return orig_set_by_handle(*a, **kw)
+
+        monkeypatch.setattr(win32security, "SetNamedSecurityInfo", _spy_named)
+        monkeypatch.setattr(win32security, "SetSecurityInfo", _spy_handle)
+    else:
+        orig_chmod = os.chmod
+        orig_fchmod = os.fchmod
+
+        def _spy_chmod(p: Any, m: int, *a: Any, **kw: Any) -> Any:
+            acl_write_by_path.append(os.fspath(p))
+            return orig_chmod(p, m, *a, **kw)
+
+        def _spy_fchmod(fd: int, m: int) -> Any:
+            acl_write_by_handle.append(fd)
+            return orig_fchmod(fd, m)
+
+        monkeypatch.setattr(os, "chmod", _spy_chmod)
+        monkeypatch.setattr(os, "fchmod", _spy_fchmod)
+    return acl_write_by_path, acl_write_by_handle
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "same_vol_base_parent_vanished_at_pin_reappears_before_open",
+        "cross_vol_base_parent_vanished_at_pin_reappears_before_open",
+        "ensure_parent_dirs_first_ancestor_vanished_at_pin_reappears_before_open",
+        "direct_ensure_dir_on_volume_rejects_none_parent_pin_and_pre_open_swap",
+        "positive_valid_non_none_parent_pin_creates_and_hardens",
+    ],
+)
+def test_r30_01_parent_pin_required_before_open_blocks_vanished_reappeared_and_none_pin(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """R30 (R29-01): Every caller must capture a non-None parent pin and reject None/swapped parents before open."""
+    import hashlib
+
+    from superbrain.adapters.os.physical_fs import OsPhysicalFs, select_apply_staging_dir
+    from superbrain.application._review_apply_ops import ensure_parent_dirs, select_staging_dir
+    from superbrain.ports.os import PhysicalObjectId, PinnedDirectoryCreator
+
+    real_phys = e2e.os_.physical
+    assert real_phys is not None
+    assert isinstance(real_phys, PinnedDirectoryCreator)
+    real_stat = real_phys.stat_physical_identity
+    real_same_vol = real_phys.same_volume
+    real_secure_dir = e2e.os_.permissions.secure_directory
+    tag = hashlib.sha256(OWNER.encode("utf-8")).hexdigest()[:12]
+    base_dir_name = f".ensemble-brain-apply-{tag}"
+
+    def _run_same_vol(use_adapter: bool) -> None:
+        same_base = e2e.root / "apply_staging"
+        shutil.rmtree(same_base, ignore_errors=True)
+        acl_by_path, acl_by_handle = _install_acl_write_spies_r30(monkeypatch)
+        armed = [False]
+        fired = [False]
+        orig_obj_problems = e2e.os_.permissions.object_problems
+
+        def _arm_after_data_root_check(p: Path) -> Any:
+            res = orig_obj_problems(p)
+            if p == e2e.root and not fired[0]:
+                armed[0] = True
+            return res
+
+        def _vanish_pin_stat(p: Path) -> PhysicalObjectId | None:
+            if armed[0] and not fired[0] and p == e2e.root:
+                armed[0] = False
+                fired[0] = True
+                return None
+            return real_stat(p)
+
+        monkeypatch.setattr(e2e.os_.permissions, "object_problems", _arm_after_data_root_check)
+        monkeypatch.setattr(real_phys, "stat_physical_identity", _vanish_pin_stat)
+        with pytest.raises(BrainError) as exc_same:
+            if use_adapter:
+                select_apply_staging_dir(e2e.checkout, e2e.root, "jr30-same-adp", OWNER, e2e.os_)
+            else:
+                select_staging_dir(e2e.checkout, e2e.root, "jr30-same-app", OWNER, e2e.os_)
+        monkeypatch.undo()
+        assert fired[0], f"vanished pin probe must fire (adapter={use_adapter})"
+        assert exc_same.value.code is ErrorCode.UNSAFE_PATH
+        assert not same_base.exists(), "base dir must not be created when parent pin was None"
+        assert not acl_by_path and not acl_by_handle
+
+    def _run_cross_vol(use_adapter: bool) -> None:
+        pa = e2e.checkout.parent / f"r30_cross_pa_{int(use_adapter)}"
+        shutil.rmtree(pa, ignore_errors=True)
+        pa.mkdir(parents=True, exist_ok=True)
+        real_secure_dir(pa)
+        troot = pa / "checkout"
+        troot.mkdir(parents=True, exist_ok=True)
+        real_secure_dir(troot)
+        cross_base = pa / base_dir_name
+        acl_by_path, acl_by_handle = _install_acl_write_spies_r30(monkeypatch)
+        armed = [False]
+        fired = [False]
+
+        def _cross_same_vol(a: Path, b: Path) -> bool:
+            is_target = (a == troot and b == e2e.root) or (a == e2e.root and b == troot)
+            res = False if is_target else real_same_vol(a, b)
+            if not res and not fired[0]:
+                armed[0] = True
+            return res
+
+        def _vanish_cross_pin(p: Path) -> PhysicalObjectId | None:
+            if armed[0] and not fired[0] and p == pa:
+                armed[0] = False
+                fired[0] = True
+                return None
+            return real_stat(p)
+
+        monkeypatch.setattr(real_phys, "same_volume", _cross_same_vol)
+        monkeypatch.setattr(real_phys, "stat_physical_identity", _vanish_cross_pin)
+        with pytest.raises(BrainError) as exc_cross:
+            if use_adapter:
+                select_apply_staging_dir(troot, e2e.root, f"jr30-x-{int(use_adapter)}", OWNER, e2e.os_)
+            else:
+                select_staging_dir(troot, e2e.root, f"jr30-x-{int(use_adapter)}", OWNER, e2e.os_)
+        monkeypatch.undo()
+        assert fired[0], f"cross-vol vanished pin probe must fire (adapter={use_adapter})"
+        assert exc_cross.value.code is ErrorCode.UNSAFE_PATH
+        assert not cross_base.exists(), "cross-volume base must not be created when parent pin was None"
+        assert not acl_by_path and not acl_by_handle
+
+    if case == "same_vol_base_parent_vanished_at_pin_reappears_before_open":
+        _run_same_vol(False)
+        _run_same_vol(True)
+        return
+
+    if case == "cross_vol_base_parent_vanished_at_pin_reappears_before_open":
+        _run_cross_vol(False)
+        _run_cross_vol(True)
+        return
+
+    if case == "ensure_parent_dirs_first_ancestor_vanished_at_pin_reappears_before_open":
+        troot = e2e.checkout.parent / "r30_anc_vanished"
+        shutil.rmtree(troot, ignore_errors=True)
+        troot.mkdir(parents=True, exist_ok=True)
+        real_secure_dir(troot)
+        nested = troot / "r30_p1" / "r30_p2"
+        root_calls = [0]
+        acl_by_path, acl_by_handle = _install_acl_write_spies_r30(monkeypatch)
+
+        def _vanish_on_pin_capture(p: Path) -> PhysicalObjectId | None:
+            if p == troot:
+                root_calls[0] += 1
+                if root_calls[0] == 3:
+                    return None
+            return real_stat(p)
+
+        monkeypatch.setattr(real_phys, "stat_physical_identity", _vanish_on_pin_capture)
+        with pytest.raises(BrainError) as exc_van:
+            ensure_parent_dirs(nested, troot, e2e.os_)
+        monkeypatch.undo()
+        assert root_calls[0] >= 3
+        assert exc_van.value.code is ErrorCode.UNSAFE_PATH
+        assert not (troot / "r30_p1").exists()
+        assert not acl_by_path and not acl_by_handle
+
+        troot2 = e2e.checkout.parent / "r30_anc_preopen"
+        moved_anc = e2e.checkout.parent / "r30_anc_moved"
+        decoy_anc = e2e.checkout.parent / "r30_anc_decoy"
+        for d in (troot2, moved_anc, decoy_anc):
+            shutil.rmtree(d, ignore_errors=True)
+        troot2.mkdir(parents=True, exist_ok=True)
+        decoy_anc.mkdir(parents=True, exist_ok=True)
+        real_secure_dir(troot2)
+        real_secure_dir(decoy_anc)
+        nested2 = troot2 / "r30_p1" / "r30_p2"
+        swapped = [False]
+        orig_ensure = real_phys.ensure_dir_on_volume
+        acl_by_path, acl_by_handle = _install_acl_write_spies_r30(monkeypatch)
+
+        def _swap_before_open(p: Path, **kwargs: Any) -> PhysicalObjectId:
+            if p == troot2 / "r30_p1" and not swapped[0]:
+                swapped[0] = True
+                troot2.rename(moved_anc)
+                decoy_anc.rename(troot2)
+            return orig_ensure(p, **kwargs)
+
+        monkeypatch.setattr(real_phys, "ensure_dir_on_volume", _swap_before_open)
+        with pytest.raises(BrainError) as exc_pre:
+            ensure_parent_dirs(nested2, troot2, e2e.os_)
+        monkeypatch.undo()
+        assert swapped[0]
+        assert exc_pre.value.code is ErrorCode.UNSAFE_PATH
+        assert not (troot2 / "r30_p1").exists()
+        assert not (moved_anc / "r30_p1").exists()
+        assert not acl_by_path and not acl_by_handle
+        return
+
+    if case == "direct_ensure_dir_on_volume_rejects_none_parent_pin_and_pre_open_swap":
+        phys_direct = OsPhysicalFs()
+        parent_a = e2e.checkout.parent / "r30_direct_pa"
+        parent_decoy = e2e.checkout.parent / "r30_direct_pb"
+        parent_moved = e2e.checkout.parent / "r30_direct_moved"
+        for d in (parent_a, parent_decoy, parent_moved):
+            shutil.rmtree(d, ignore_errors=True)
+        parent_a.mkdir(parents=True, exist_ok=True)
+        parent_decoy.mkdir(parents=True, exist_ok=True)
+        real_secure_dir(parent_a)
+        real_secure_dir(parent_decoy)
+        pa_id = phys_direct.stat_physical_identity(parent_a)
+        assert pa_id is not None
+
+        none_child = parent_a / "r30_none_pin_child"
+        with pytest.raises(BrainError) as exc_none:
+            phys_direct.ensure_dir_on_volume(
+                none_child, expected_vol=pa_id.volume_id, expected_parent_id=cast(Any, None)
+            )
+        assert exc_none.value.code is ErrorCode.UNSAFE_PATH
+        assert not none_child.exists()
+
+        parent_a.rename(parent_moved)
+        parent_decoy.rename(parent_a)
+        swap_child = parent_a / "r30_preopen_swap_child"
+        with pytest.raises(BrainError) as exc_pre_swap:
+            phys_direct.ensure_dir_on_volume(swap_child, expected_vol=pa_id.volume_id, expected_parent_id=pa_id)
+        assert exc_pre_swap.value.code is ErrorCode.UNSAFE_PATH
+        assert not swap_child.exists()
+        assert not (parent_moved / "r30_preopen_swap_child").exists()
+        return
+
+    # Positive twin: valid non-None parent pins succeed and harden across all 4 entry points.
+    pos_root = e2e.checkout.parent / "r30_pos_root"
+    shutil.rmtree(pos_root, ignore_errors=True)
+    pos_root.mkdir(parents=True, exist_ok=True)
+    real_secure_dir(pos_root)
+    pos_nested = pos_root / "lvl1" / "lvl2"
+    ensure_parent_dirs(pos_nested, pos_root, e2e.os_)
+    assert pos_nested.is_dir()
+    assert not e2e.os_.permissions.object_problems(pos_nested)
+
+    st_app = select_staging_dir(e2e.checkout, e2e.root, "jr30-pos-app", OWNER, e2e.os_)
+    st_adp = select_apply_staging_dir(e2e.checkout, e2e.root, "jr30-pos-adp", OWNER, e2e.os_)
+    assert st_app.is_dir() and st_adp.is_dir()
+    assert not e2e.os_.permissions.object_problems(st_app)
+    assert not e2e.os_.permissions.object_problems(st_adp)
+
+
+@pytest.mark.parametrize(
+    ("case", "child_name", "truncated_prefix"),
+    [
+        ("start_non_bmp", "\U0001f680start", "\U0001f680star"),
+        ("middle_non_bmp", "A\U0001f680B", "A\U0001f680"),
+        ("end_non_bmp", "end\U0001f680", "end"),
+    ],
+)
+def test_r30_02_pinned_mkdir_preserves_non_bmp_unicode_names_without_truncation(
+    e2e: E2ECtx,  # noqa: F811
+    case: str,
+    child_name: str,
+    truncated_prefix: str,
+) -> None:
+    """R30 (Win32 UTF-16LE): Non-BMP names must never be truncated by len(name) * 2."""
+    from superbrain.adapters.os.physical_fs import OsPhysicalFs
+    from superbrain.application._review_apply_ops import ensure_parent_dirs
+
+    phys_direct = OsPhysicalFs()
+    root_dir = e2e.checkout.parent / f"r30_unicode_{case}"
+    shutil.rmtree(root_dir, ignore_errors=True)
+    root_dir.mkdir(parents=True, exist_ok=True)
+    e2e.os_.permissions.secure_directory(root_dir)
+    root_id = phys_direct.stat_physical_identity(root_dir)
+    assert root_id is not None
+
+    # Pre-create regular sentinel file at the exact prefix produced by len(name)*2 truncation.
+    sentinel = root_dir / truncated_prefix
+    sentinel.write_bytes(b"keep-sentinel")
+
+    direct_target = root_dir / child_name
+    created_id = phys_direct.ensure_dir_on_volume(
+        direct_target, expected_vol=root_id.volume_id, expected_parent_id=root_id
+    )
+    entries = set(os.listdir(root_dir))
+    assert child_name in entries, f"exact non-BMP child missing from parent listing: {entries!r}"
+    assert created_id.is_dir and not created_id.is_link
+    assert sentinel.read_bytes() == b"keep-sentinel"
+    assert direct_target.is_dir()
+
+    app_nested = root_dir / f"nested_{child_name}" / child_name
+    ensure_parent_dirs(app_nested, root_dir, e2e.os_)
+    assert app_nested.is_dir()
+    assert child_name in set(os.listdir(app_nested.parent))
+    assert not e2e.os_.permissions.object_problems(app_nested)

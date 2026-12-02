@@ -466,7 +466,7 @@ class OsPhysicalFs(PhysicalFsPort):
 
     def ensure_dir_on_volume(
         self, path: Path, *, expected_vol: str | None = None,
-        expected_parent_id: PhysicalObjectId | None = None, mode: int = 0o700,
+        expected_parent_id: PhysicalObjectId, mode: int = 0o700,
     ) -> PhysicalObjectId:
         from superbrain.adapters.os._pinned_mkdir import ensure_dir_on_volume_impl
 
@@ -538,7 +538,7 @@ def _ensure_trusted_dir(
     *,
     volume_anchor: Path | None = None,
     approved_vol: str | None = None,
-    expected_parent_id: PhysicalObjectId | None = None,
+    expected_parent_id: PhysicalObjectId,
 ) -> PhysicalObjectId:
     from superbrain.adapters.os._pinned_mkdir import ensure_trusted_dir_impl
 
@@ -557,6 +557,7 @@ def select_apply_staging_dir(
     target_root: Path, data_root: Path, journal_id: str, owner_id: str, os_: OsAdapters
 ) -> Path:
     """Validate link/permission safety BEFORE creating same-volume or cross-volume apply staging directory."""
+    from superbrain.adapters.os._pinned_mkdir import require_parent_dir_id
     from superbrain.core.proposals import validate_journal_id
 
     _reject_path_spelling(str(target_root), os_)
@@ -578,9 +579,9 @@ def select_apply_staging_dir(
     else:
         owner_tag = hashlib.sha256(owner_id.encode("utf-8")).hexdigest()[:12]
         base = target_root.parent / f".ensemble-brain-apply-{owner_tag}"
+    base_parent_id = require_parent_dir_id(phys, base.parent, approved_vol)
     base_id = _ensure_trusted_dir(
-        base, os_, volume_anchor=target_root, approved_vol=approved_vol,
-        expected_parent_id=phys.stat_physical_identity(base.parent),
+        base, os_, volume_anchor=target_root, approved_vol=approved_vol, expected_parent_id=base_parent_id
     )
     staging = base / journal_id
     _ensure_trusted_dir(

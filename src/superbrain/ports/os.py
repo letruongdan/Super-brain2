@@ -151,7 +151,7 @@ class PinnedDirectoryCreator(PhysicalFsPort, Protocol):
         path: Path,
         *,
         expected_vol: str | None = None,
-        expected_parent_id: PhysicalObjectId | None = None,
+        expected_parent_id: PhysicalObjectId,
         mode: int = 0o700,
     ) -> PhysicalObjectId:
         """Create/open ``path`` anchored to its verified parent handle on ``expected_vol``."""
