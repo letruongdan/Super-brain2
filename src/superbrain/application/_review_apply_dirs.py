@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+from collections.abc import Sequence
 from pathlib import Path
 
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.ports.os import PhysicalFsPort, PhysicalObjectId
+from superbrain.ports.os import OsAdapters, PhysicalFsPort, PhysicalObjectId
 
 
 def resolve_volume_id(phys: PhysicalFsPort, anchor: Path) -> str:
@@ -51,9 +53,10 @@ def check_trusted_dir_vol(
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
 
 
-def require_parent_dir_id(phys: PhysicalFsPort, parent: Path, expected_vol: str | None) -> PhysicalObjectId:
-    """Capture and verify the live non-link ``PhysicalObjectId`` of ``parent`` before handle creation."""
-    parent_id = phys.stat_physical_identity(parent)
+def validate_parent_dir_id(
+    parent_id: PhysicalObjectId | None, parent: Path, expected_vol: str | None
+) -> PhysicalObjectId:
+    """Validate an already-captured non-link directory ``PhysicalObjectId`` on ``expected_vol``."""
     if parent_id is None or parent_id.is_link:
         raise BrainError(ErrorCode.UNSAFE_PATH, f"unsafe path: {parent}")
     if not parent_id.is_dir:
@@ -61,3 +64,76 @@ def require_parent_dir_id(phys: PhysicalFsPort, parent: Path, expected_vol: str 
     if expected_vol is not None and parent_id.volume_id != expected_vol:
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
     return parent_id
+
+
+def require_parent_dir_id(phys: PhysicalFsPort, parent: Path, expected_vol: str | None) -> PhysicalObjectId:
+    """Capture and verify the live non-link ``PhysicalObjectId`` of ``parent`` before handle creation."""
+    return validate_parent_dir_id(phys.stat_physical_identity(parent), parent, expected_vol)
+
+
+def pin_verified_parent_dir(
+    phys: PhysicalFsPort,
+    parent: Path,
+    expected_vol: str | None,
+    os_: OsAdapters,
+    *,
+    check_ancestors_target: Path | None = None,
+    check_object_problems: bool = False,
+    initial_id: PhysicalObjectId | None = None,
+    reject_links_target: Path | None = None,
+    reject_links_entries: Sequence[Path] = (),
+) -> PhysicalObjectId:
+    """Bind ``parent`` to the same physical object across link, ancestor, and ACL checks."""
+    before_id = (
+        validate_parent_dir_id(initial_id, parent, expected_vol)
+        if initial_id is not None
+        else require_parent_dir_id(phys, parent, expected_vol)
+    )
+    os_.paths.reject_links(reject_links_target or parent, entries=reject_links_entries)
+    if check_ancestors_target is not None and os_.permissions.check_ancestors(check_ancestors_target):
+        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
+    if check_object_problems and os_.permissions.object_problems(parent):
+        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
+    after_id = require_parent_dir_id(phys, parent, expected_vol)
+    if after_id.token() != before_id.token():
+        raise BrainError(ErrorCode.UNSAFE_PATH, "parent directory identity changed during verification")
+    return after_id
+
+
+def select_staging_base_and_pin(
+    target_root: Path,
+    data_root: Path,
+    owner_id: str,
+    os_: OsAdapters,
+    phys: PhysicalFsPort,
+    approved_vol: str,
+    on_data_vol: bool,
+    pre_target_parent_id: PhysicalObjectId | None,
+    pre_data_root_id: PhysicalObjectId | None,
+) -> tuple[Path, PhysicalObjectId]:
+    """Select same- or cross-volume staging base and bind its parent identity across checks."""
+    if on_data_vol:
+        base = data_root / "apply_staging"
+        pin = pin_verified_parent_dir(
+            phys,
+            data_root,
+            approved_vol,
+            os_,
+            check_ancestors_target=data_root,
+            check_object_problems=True,
+            initial_id=pre_data_root_id,
+        )
+        return base, pin
+    tag = hashlib.sha256(owner_id.encode("utf-8")).hexdigest()[:12]
+    base = target_root.parent / f".ensemble-brain-apply-{tag}"
+    pin = pin_verified_parent_dir(
+        phys,
+        base.parent,
+        approved_vol,
+        os_,
+        check_ancestors_target=target_root,
+        initial_id=pre_target_parent_id,
+        reject_links_target=target_root,
+        reject_links_entries=[target_root.parent],
+    )
+    return base, pin

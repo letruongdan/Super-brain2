@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import errno
-import hashlib
 import importlib
 import math
 import os
@@ -557,7 +556,7 @@ def select_apply_staging_dir(
     target_root: Path, data_root: Path, journal_id: str, owner_id: str, os_: OsAdapters
 ) -> Path:
     """Validate link/permission safety BEFORE creating same-volume or cross-volume apply staging directory."""
-    from superbrain.adapters.os._pinned_mkdir import require_parent_dir_id
+    from superbrain.adapters.os._pinned_mkdir import select_staging_base_and_pin
     from superbrain.core.proposals import validate_journal_id
 
     _reject_path_spelling(str(target_root), os_)
@@ -567,24 +566,20 @@ def select_apply_staging_dir(
     validate_journal_id(journal_id)
     os_.paths.reject_links(target_root, entries=[target_root.parent])
     os_.paths.reject_links(data_root)
+    phys = os_.physical if os_.physical is not None else OsPhysicalFs()
+    pre_target_parent_id = phys.stat_physical_identity(target_root.parent)
+    pre_data_root_id = phys.stat_physical_identity(data_root)
     if os_.permissions.check_ancestors(target_root) or os_.permissions.check_ancestors(data_root):
         raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
 
-    phys = os_.physical if os_.physical is not None else OsPhysicalFs()
     approved_vol = _require_anchor_volume_id(phys, target_root)
-    if phys.same_volume(target_root, data_root):
-        if os_.permissions.object_problems(data_root):
-            raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
-        base = data_root / "apply_staging"
-    else:
-        owner_tag = hashlib.sha256(owner_id.encode("utf-8")).hexdigest()[:12]
-        base = target_root.parent / f".ensemble-brain-apply-{owner_tag}"
-    base_parent_id = require_parent_dir_id(phys, base.parent, approved_vol)
+    on_data_vol = phys.same_volume(target_root, data_root)
+    base, base_parent_id = select_staging_base_and_pin(
+        target_root, data_root, owner_id, os_, phys, approved_vol, on_data_vol, pre_target_parent_id, pre_data_root_id
+    )
     base_id = _ensure_trusted_dir(
         base, os_, volume_anchor=target_root, approved_vol=approved_vol, expected_parent_id=base_parent_id
     )
     staging = base / journal_id
-    _ensure_trusted_dir(
-        staging, os_, volume_anchor=target_root, approved_vol=approved_vol, expected_parent_id=base_id
-    )
+    _ensure_trusted_dir(staging, os_, volume_anchor=target_root, approved_vol=approved_vol, expected_parent_id=base_id)
     return staging

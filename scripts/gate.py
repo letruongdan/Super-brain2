@@ -704,19 +704,65 @@ def _split_classname(classname: str, root: Path | None) -> tuple[str, list[str]]
     return "/".join(parts) + ".py", []
 
 
+_JUNIT_METADATA_TAGS = frozenset({"system-out", "system-err", "properties"})
+_JUNIT_OUTCOME_TAGS = frozenset({"failure", "error", "skipped"})
+
+
 def _outcome(case: ET.Element) -> str:
-    kinds = {child.tag for child in case if child.tag in ("failure", "error", "skipped")}
-    if "failure" in kinds:
+    unknown = [
+        child.tag for child in case if child.tag not in _JUNIT_OUTCOME_TAGS and child.tag not in _JUNIT_METADATA_TAGS
+    ]
+    if unknown:
+        raise ValueError(f"unsupported JUnit testcase child element(s): {unknown!r}")
+    outcome_els = [child for child in case if child.tag in _JUNIT_OUTCOME_TAGS]
+    if len(outcome_els) > 1:
+        raise ValueError(f"multiple JUnit outcome elements on testcase: {[el.tag for el in outcome_els]!r}")
+    if not outcome_els:
+        return "passed"
+    child = outcome_els[0]
+    if child.tag == "failure":
         return "failed"
-    if "error" in kinds:
+    if child.tag == "error":
         return "error"
-    if "skipped" in kinds:
-        skipped = case.find("skipped")
-        kind = (skipped.get("type") if skipped is not None else None) or ""
-        # pytest writes <skipped type="pytest.xfail"> for an expected failure and <skipped type="pytest.skip">
-        # for a skip; anything else is reported as a (counted, visible) skip.
-        return "xfailed" if kind == "pytest.xfail" else "skipped"
-    return "passed"
+    kind = child.get("type") or ""
+    # pytest writes <skipped type="pytest.xfail"> for an expected failure and <skipped type="pytest.skip">
+    # for a skip; anything else is reported as a (counted, visible) skip.
+    return "xfailed" if kind == "pytest.xfail" else "skipped"
+
+
+def _iter_validated_junit_cases(report: bytes) -> list[ET.Element]:
+    root = ET.fromstring(report)
+    leaf_suites = [ts for ts in root.iter("testsuite") if ts.find("testsuite") is None]
+    if not leaf_suites:
+        raise ValueError("JUnit XML contains no leaf <testsuite>")
+    all_cases: list[ET.Element] = []
+    for idx, ts in enumerate(leaf_suites):
+        cases = ts.findall("testcase")
+        obs_fail = 0
+        obs_err = 0
+        obs_skip = 0
+        for case in cases:
+            out = _outcome(case)
+            if out == "failed":
+                obs_fail += 1
+            elif out == "error":
+                obs_err += 1
+            elif out in ("skipped", "xfailed"):
+                obs_skip += 1
+        declared_expected = {"tests": len(cases), "failures": obs_fail, "errors": obs_err, "skipped": obs_skip}
+        for attr, obs_val in declared_expected.items():
+            raw = ts.get(attr)
+            if raw is None:
+                continue
+            if not raw.isdigit():
+                raise ValueError(f"JUnit testsuite {idx} has non-integer {attr}={raw!r}")
+            if int(raw) != obs_val:
+                raise ValueError(f"JUnit testsuite {idx} {attr}={raw} disagrees with observed {obs_val}")
+        all_cases.extend(cases)
+    total_cases = len(list(root.iter("testcase")))
+    if total_cases != len(all_cases):
+        raise ValueError(f"JUnit XML has {total_cases - len(all_cases)} orphan/nested testcase element(s)")
+    return all_cases
 
 
 _XPASS_PREFIX = "XPASS "
@@ -785,7 +831,7 @@ def _junit_nodeid(case: ET.Element, *, root: Path | None) -> str:
 def _parse_junit(report: bytes, *, root: Path | None) -> tuple[list[str], dict[str, str]]:
     ids: list[str] = []
     outcomes: dict[str, str] = {}
-    for case in ET.fromstring(report).iter("testcase"):
+    for case in _iter_validated_junit_cases(report):
         node_id = _junit_nodeid(case, root=root)
         if node_id in outcomes:
             raise ValueError(f"duplicate testcase in JUnit report: {node_id}")
@@ -1653,9 +1699,13 @@ def _worker_source_clean(identity: object) -> bool:
 
 def _parse_junit_items(report: bytes) -> tuple[list[tuple[str, str]], float]:
     items: list[tuple[str, str]] = []
+    seen: set[str] = set()
     total_time = 0.0
-    for case in ET.fromstring(report).iter("testcase"):
+    for case in _iter_validated_junit_cases(report):
         node_id = _junit_nodeid(case, root=None)
+        if node_id in seen:
+            raise ValueError(f"duplicate testcase in JUnit report: {node_id}")
+        seen.add(node_id)
         items.append((node_id, _outcome(case)))
         raw_t = case.get("time")
         if raw_t is not None:

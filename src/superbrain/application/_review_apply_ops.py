@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import cast
@@ -20,10 +19,16 @@ from superbrain.application._review_apply_dirs import (
     check_trusted_dir_vol as _check_trusted_dir_vol,
 )
 from superbrain.application._review_apply_dirs import (
+    pin_verified_parent_dir as _pin_verified_parent_dir,
+)
+from superbrain.application._review_apply_dirs import (
     require_parent_dir_id as _require_parent_dir_id,
 )
 from superbrain.application._review_apply_dirs import (
     resolve_volume_id as _resolve_volume_id,
+)
+from superbrain.application._review_apply_dirs import (
+    select_staging_base_and_pin as _select_staging_base_and_pin,
 )
 from superbrain.core._kernel_approval import RecoveryGrant, TargetFile
 from superbrain.core._kernel_base import ResourceDigest
@@ -263,18 +268,29 @@ def _ensure_trusted_dir(
 
 def ensure_parent_dirs(directory: Path, root: Path, os_: OsAdapters) -> None:
     """Create missing relative subdirectories under ``root`` safely without following links."""
+    if directory != root and root not in directory.parents:
+        raise BrainError(ErrorCode.UNSAFE_PATH, f"unsafe path outside root: {directory}")
     os_.paths.reject_links(directory)
+    phys = require_physical_fs(os_)
+    root_id = _require_parent_dir_id(phys, root, None)
+    approved_vol = root_id.volume_id
     missing: list[Path] = []
     cur = directory
-    phys = require_physical_fs(os_)
-    approved_vol = _resolve_volume_id(phys, root)
-    while cur != root and cur != cur.parent and phys.stat_physical_identity(cur) is None:
+    cur_id: PhysicalObjectId | None = root_id if cur == root else None
+    while cur != root and cur != cur.parent:
+        cur_id = phys.stat_physical_identity(cur)
+        if cur_id is not None:
+            break
         missing.append(cur)
         cur = cur.parent
     if not missing:
         os_.paths.reject_links(directory)
         return
-    parent_id = _require_parent_dir_id(phys, cur, approved_vol)
+    if cur == root:
+        cur_id = root_id
+    parent_id = _pin_verified_parent_dir(
+        phys, cur, approved_vol, os_, check_ancestors_target=missing[-1], initial_id=cur_id
+    )
     for sub in reversed(missing):
         parent_id = _ensure_trusted_dir(
             sub, os_, volume_anchor=root, approved_vol=approved_vol, expected_parent_id=parent_id
@@ -299,10 +315,12 @@ def select_staging_dir(
     validate_journal_id(journal_id)
     os_.paths.reject_links(target_root, entries=[target_root.parent])
     os_.paths.reject_links(data_root)
+    phys = require_physical_fs(os_)
+    pre_target_parent_id = phys.stat_physical_identity(target_root.parent)
+    pre_data_root_id = phys.stat_physical_identity(data_root)
     if os_.permissions.check_ancestors(target_root) or os_.permissions.check_ancestors(data_root):
         raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
 
-    phys = require_physical_fs(os_)
     anchor = target_anchor if target_anchor is not None else target_root
     try:
         approved_vol = _resolve_volume_id(phys, anchor)
@@ -311,14 +329,9 @@ def select_staging_dir(
         raise
     except OSError as err:
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, f"cannot verify volume for {anchor}: {err}") from err
-    if on_data_vol:
-        if os_.permissions.object_problems(data_root):
-            raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
-        base = data_root / "apply_staging"
-    else:
-        tag = hashlib.sha256(owner_id.encode("utf-8")).hexdigest()[:12]
-        base = target_root.parent / f".ensemble-brain-apply-{tag}"
-    base_parent_id = _require_parent_dir_id(phys, base.parent, approved_vol)
+    base, base_parent_id = _select_staging_base_and_pin(
+        target_root, data_root, owner_id, os_, phys, approved_vol, on_data_vol, pre_target_parent_id, pre_data_root_id
+    )
     base_id = _ensure_trusted_dir(
         base, os_, volume_anchor=anchor, approved_vol=approved_vol, expected_parent_id=base_parent_id
     )

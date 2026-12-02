@@ -15467,21 +15467,23 @@ def test_r30_01_parent_pin_required_before_open_blocks_vanished_reappeared_and_n
         troot.mkdir(parents=True, exist_ok=True)
         real_secure_dir(troot)
         nested = troot / "r30_p1" / "r30_p2"
-        root_calls = [0]
+        seen_p1 = [False]
+        fired_van = [False]
         acl_by_path, acl_by_handle = _install_acl_write_spies_r30(monkeypatch)
 
         def _vanish_on_pin_capture(p: Path) -> PhysicalObjectId | None:
-            if p == troot:
-                root_calls[0] += 1
-                if root_calls[0] == 3:
-                    return None
+            if p == troot / "r30_p1":
+                seen_p1[0] = True
+            elif p == troot and seen_p1[0] and not fired_van[0]:
+                fired_van[0] = True
+                return None
             return real_stat(p)
 
         monkeypatch.setattr(real_phys, "stat_physical_identity", _vanish_on_pin_capture)
         with pytest.raises(BrainError) as exc_van:
             ensure_parent_dirs(nested, troot, e2e.os_)
         monkeypatch.undo()
-        assert root_calls[0] >= 3
+        assert fired_van[0]
         assert exc_van.value.code is ErrorCode.UNSAFE_PATH
         assert not (troot / "r30_p1").exists()
         assert not acl_by_path and not acl_by_handle
@@ -15601,7 +15603,7 @@ def test_r30_02_pinned_mkdir_preserves_non_bmp_unicode_names_without_truncation(
     created_id = phys_direct.ensure_dir_on_volume(
         direct_target, expected_vol=root_id.volume_id, expected_parent_id=root_id
     )
-    entries = set(os.listdir(root_dir))
+    entries = sorted(os.listdir(root_dir))
     assert child_name in entries, f"exact non-BMP child missing from parent listing: {entries!r}"
     assert created_id.is_dir and not created_id.is_link
     assert sentinel.read_bytes() == b"keep-sentinel"
@@ -15612,3 +15614,262 @@ def test_r30_02_pinned_mkdir_preserves_non_bmp_unicode_names_without_truncation(
     assert app_nested.is_dir()
     assert child_name in set(os.listdir(app_nested.parent))
     assert not e2e.os_.permissions.object_problems(app_nested)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "same_vol_swap_between_acl_check_and_pin_app",
+        "same_vol_swap_between_acl_check_and_pin_adapter",
+        "cross_vol_swap_between_ancestor_check_and_pin_both",
+        "ensure_parent_dirs_existing_ancestor_swap_between_discovery_and_pin",
+        "ensure_parent_dirs_missing_root_never_queries_or_pins_above_root",
+        "positive_unswapped_parents_create_and_harden_across_all_paths",
+    ],
+)
+def test_r31_01_parent_pin_bound_across_trust_checks_and_root_bound(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """R31 (R30-1): Parent pin must bind the same physical object validated by ACL/ancestor checks and stop at root."""
+    import hashlib
+
+    from superbrain.adapters.os.physical_fs import select_apply_staging_dir
+    from superbrain.application._review_apply_ops import ensure_parent_dirs, select_staging_dir
+    from superbrain.ports.os import PhysicalObjectId, PinnedDirectoryCreator
+
+    real_phys = e2e.os_.physical
+    assert real_phys is not None
+    assert isinstance(real_phys, PinnedDirectoryCreator)
+    real_stat = real_phys.stat_physical_identity
+    real_same_vol = real_phys.same_volume
+    real_ensure = real_phys.ensure_dir_on_volume
+    real_secure_dir = e2e.os_.permissions.secure_directory
+    real_obj_problems = e2e.os_.permissions.object_problems
+    real_check_ancestors = e2e.os_.permissions.check_ancestors
+    tag = hashlib.sha256(OWNER.encode("utf-8")).hexdigest()[:12]
+    base_dir_name = f".ensemble-brain-apply-{tag}"
+
+    def _run_same_vol_acl_swap(use_adapter: bool) -> None:
+        base_parent = e2e.checkout.parent / f"r31_sv_root_{int(use_adapter)}"
+        data_d = base_parent / "data"
+        moved_d = base_parent / "data_moved"
+        decoy_d = base_parent / "data_decoy"
+        for d in (base_parent, data_d, moved_d, decoy_d):
+            shutil.rmtree(d, ignore_errors=True)
+        base_parent.mkdir(parents=True, exist_ok=True)
+        data_d.mkdir(parents=True, exist_ok=True)
+        decoy_d.mkdir(parents=True, exist_ok=True)
+        real_secure_dir(base_parent)
+        real_secure_dir(data_d)
+        real_secure_dir(decoy_d)
+        acl_by_path, acl_by_handle = _install_acl_write_spies_r30(monkeypatch)
+        swapped = [False]
+
+        def _swap_after_obj_problems(p: Path) -> Any:
+            res = real_obj_problems(p)
+            if p == data_d and not swapped[0]:
+                swapped[0] = True
+                data_d.rename(moved_d)
+                decoy_d.rename(data_d)
+            return res
+
+        monkeypatch.setattr(e2e.os_.permissions, "object_problems", _swap_after_obj_problems)
+        with pytest.raises(BrainError) as exc_sv:
+            if use_adapter:
+                select_apply_staging_dir(e2e.checkout, data_d, f"jr31-sv-adp-{int(use_adapter)}", OWNER, e2e.os_)
+            else:
+                select_staging_dir(e2e.checkout, data_d, f"jr31-sv-app-{int(use_adapter)}", OWNER, e2e.os_)
+        monkeypatch.undo()
+        assert swapped[0]
+        assert exc_sv.value.code is ErrorCode.UNSAFE_PATH
+        assert not (data_d / "apply_staging").exists()
+        assert not (moved_d / "apply_staging").exists()
+        assert not acl_by_path and not acl_by_handle
+
+    if case == "same_vol_swap_between_acl_check_and_pin_app":
+        _run_same_vol_acl_swap(False)
+        return
+
+    if case == "same_vol_swap_between_acl_check_and_pin_adapter":
+        _run_same_vol_acl_swap(True)
+        return
+
+    if case == "cross_vol_swap_between_ancestor_check_and_pin_both":
+        for use_adapter in (False, True):
+            box = e2e.checkout.parent / f"r31_xv_box_{int(use_adapter)}"
+            pa = box / "pa"
+            pa_moved = box / "pa_moved"
+            pa_decoy = box / "pa_decoy"
+            for d in (box, pa, pa_moved, pa_decoy):
+                shutil.rmtree(d, ignore_errors=True)
+            box.mkdir(parents=True, exist_ok=True)
+            pa.mkdir(parents=True, exist_ok=True)
+            pa_decoy.mkdir(parents=True, exist_ok=True)
+            real_secure_dir(box)
+            real_secure_dir(pa)
+            real_secure_dir(pa_decoy)
+            troot = pa / "checkout"
+            troot.mkdir(parents=True, exist_ok=True)
+            real_secure_dir(troot)
+            decoy_troot = pa_decoy / "checkout"
+            decoy_troot.mkdir(parents=True, exist_ok=True)
+            real_secure_dir(decoy_troot)
+
+            acl_by_path, acl_by_handle = _install_acl_write_spies_r30(monkeypatch)
+            swapped = [False]
+
+            def _cross_same_vol(a: Path, b: Path, *, tr: Path = troot) -> bool:
+                if (a == tr and b == e2e.root) or (a == e2e.root and b == tr):
+                    return False
+                return real_same_vol(a, b)
+
+            def _swap_after_ancestors(
+                p: Path,
+                *,
+                tr: Path = troot,
+                src: Path = pa,
+                dst_mv: Path = pa_moved,
+                dst_dc: Path = pa_decoy,
+                sw_flag: list[bool] = swapped,
+            ) -> Any:
+                res = real_check_ancestors(p)
+                if p == tr and not sw_flag[0]:
+                    sw_flag[0] = True
+                    src.rename(dst_mv)
+                    dst_dc.rename(src)
+                return res
+
+            monkeypatch.setattr(real_phys, "same_volume", _cross_same_vol)
+            monkeypatch.setattr(e2e.os_.permissions, "check_ancestors", _swap_after_ancestors)
+            with pytest.raises(BrainError) as exc_xv:
+                if use_adapter:
+                    select_apply_staging_dir(troot, e2e.root, f"jr31-xv-adp-{int(use_adapter)}", OWNER, e2e.os_)
+                else:
+                    select_staging_dir(troot, e2e.root, f"jr31-xv-app-{int(use_adapter)}", OWNER, e2e.os_)
+            monkeypatch.undo()
+            assert swapped[0]
+            assert exc_xv.value.code is ErrorCode.UNSAFE_PATH
+            assert not (pa / base_dir_name).exists()
+            assert not (pa_moved / base_dir_name).exists()
+            assert not acl_by_path and not acl_by_handle
+        return
+
+    if case == "ensure_parent_dirs_existing_ancestor_swap_between_discovery_and_pin":
+        troot = e2e.checkout.parent / "r31_ep_swap_root"
+        p1 = troot / "r31_p1"
+        p1_moved = troot / "r31_p1_moved"
+        p1_decoy = troot / "r31_p1_decoy"
+        for d in (troot, p1_moved, p1_decoy):
+            shutil.rmtree(d, ignore_errors=True)
+        troot.mkdir(parents=True, exist_ok=True)
+        p1.mkdir(parents=True, exist_ok=True)
+        p1_decoy.mkdir(parents=True, exist_ok=True)
+        real_secure_dir(troot)
+        real_secure_dir(p1)
+        real_secure_dir(p1_decoy)
+        nested = p1 / "r31_p2"
+        acl_by_path, acl_by_handle = _install_acl_write_spies_r30(monkeypatch)
+        swapped = [False]
+
+        def _swap_after_discovery(p: Path) -> PhysicalObjectId | None:
+            res = real_stat(p)
+            if p == p1 and res is not None and not swapped[0]:
+                swapped[0] = True
+                p1.rename(p1_moved)
+                p1_decoy.rename(p1)
+            return res
+
+        monkeypatch.setattr(real_phys, "stat_physical_identity", _swap_after_discovery)
+        with pytest.raises(BrainError) as exc_ep:
+            ensure_parent_dirs(nested, troot, e2e.os_)
+        monkeypatch.undo()
+        assert swapped[0]
+        assert exc_ep.value.code is ErrorCode.UNSAFE_PATH
+        assert not nested.exists()
+        assert not (p1_moved / "r31_p2").exists()
+        assert not acl_by_path and not acl_by_handle
+        return
+
+    if case == "ensure_parent_dirs_missing_root_never_queries_or_pins_above_root":
+        box = e2e.checkout.parent / "r31_missing_root_box"
+        shutil.rmtree(box, ignore_errors=True)
+        box.mkdir(parents=True, exist_ok=True)
+        real_secure_dir(box)
+        missing_root = box / "r31_missing_root"
+        nested = missing_root / "r31_a" / "r31_b"
+        queried_paths: list[Path] = []
+        ensure_paths: list[Path] = []
+        acl_by_path, acl_by_handle = _install_acl_write_spies_r30(monkeypatch)
+
+        def _record_stat(p: Path) -> PhysicalObjectId | None:
+            queried_paths.append(p)
+            return real_stat(p)
+
+        def _record_ensure(p: Path, **kwargs: Any) -> PhysicalObjectId:
+            ensure_paths.append(p)
+            return real_ensure(p, **kwargs)
+
+        monkeypatch.setattr(real_phys, "stat_physical_identity", _record_stat)
+        monkeypatch.setattr(real_phys, "ensure_dir_on_volume", _record_ensure)
+        with pytest.raises(BrainError) as exc_mr:
+            ensure_parent_dirs(nested, missing_root, e2e.os_)
+        monkeypatch.undo()
+        assert exc_mr.value.code is ErrorCode.UNSAFE_PATH
+        above_root = [p for p in queried_paths if p != missing_root and missing_root not in p.parents]
+        assert not above_root, f"queried paths walked above root {missing_root}: {above_root}"
+        assert not ensure_paths, f"ensure_dir_on_volume must not run when root is missing: {ensure_paths}"
+        assert not missing_root.exists()
+        assert not acl_by_path and not acl_by_handle
+
+        # Outside root: directory not beneath present_root must also fail closed without touching parent/outside.
+        present_root = box / "r31_present_root"
+        outside_dir = box / "r31_outside" / "child"
+        present_root.mkdir(parents=True, exist_ok=True)
+        real_secure_dir(present_root)
+        queried_paths.clear()
+        ensure_paths.clear()
+        monkeypatch.setattr(real_phys, "stat_physical_identity", _record_stat)
+        monkeypatch.setattr(real_phys, "ensure_dir_on_volume", _record_ensure)
+        with pytest.raises(BrainError) as exc_out:
+            ensure_parent_dirs(outside_dir, present_root, e2e.os_)
+        monkeypatch.undo()
+        assert exc_out.value.code is ErrorCode.UNSAFE_PATH
+        assert not ensure_paths
+        assert not outside_dir.exists()
+        assert not acl_by_path and not acl_by_handle
+        return
+
+    # Positive twin: unswapped parents across all same-vol, cross-vol, and nested ancestor paths succeed & harden.
+    pos_box = e2e.checkout.parent / "r31_pos_box"
+    shutil.rmtree(pos_box, ignore_errors=True)
+    pos_data = pos_box / "data"
+    pos_troot = pos_box / "troot"
+    pos_nest_root = pos_box / "nest_root"
+    for d in (pos_data, pos_troot, pos_nest_root):
+        d.mkdir(parents=True, exist_ok=True)
+        real_secure_dir(d)
+    app_sv = select_staging_dir(pos_troot, pos_data, "jr31-pos-app-sv", OWNER, e2e.os_)
+    adp_sv = select_apply_staging_dir(pos_troot, pos_data, "jr31-pos-adp-sv", OWNER, e2e.os_)
+    assert app_sv.is_dir() and adp_sv.is_dir()
+
+    def _pos_cross_same_vol(a: Path, b: Path) -> bool:
+        if (a == pos_troot and b == pos_data) or (a == pos_data and b == pos_troot):
+            return False
+        return real_same_vol(a, b)
+
+    monkeypatch.setattr(real_phys, "same_volume", _pos_cross_same_vol)
+    app_xv = select_staging_dir(pos_troot, pos_data, "jr31-pos-app-xv", OWNER, e2e.os_)
+    adp_xv = select_apply_staging_dir(pos_troot, pos_data, "jr31-pos-adp-xv", OWNER, e2e.os_)
+    monkeypatch.undo()
+    assert app_xv.is_dir() and adp_xv.is_dir()
+
+    p_from_root = pos_nest_root / "a" / "b"
+    ensure_parent_dirs(p_from_root, pos_nest_root, e2e.os_)
+    assert p_from_root.is_dir()
+    p_from_existing = pos_nest_root / "a" / "b" / "c"
+    ensure_parent_dirs(p_from_existing, pos_nest_root, e2e.os_)
+    assert p_from_existing.is_dir()
+    for d in (app_sv, adp_sv, app_xv, adp_xv, p_from_root, p_from_existing):
+        assert not e2e.os_.permissions.object_problems(d)
