@@ -135,8 +135,15 @@ jobs:
                 tests/application/test_i3_2_rollback_and_schema_regressions.py|\
                 tests/application/test_i3_3_review_regressions.py|\
                 tests/integration/test_apply_journal_crash_matrix.py|\
+                tests/integration/test_kernel_daemon.py|\
                 tests/storage/test_recovery_grant_and_turn_intent.py) ;;
-                tests/*/test_*.py|tests/test_*.py) suites+=("$path") ;;
+                tests/*/test_*.py|tests/test_*.py)
+                  seen=0
+                  for s in "${suites[@]}"; do
+                    [ "$s" = "$path" ] && seen=1 && break
+                  done
+                  [ "$seen" -eq 0 ] && suites+=("$path")
+                  ;;
               esac
             done < "$RUNNER_TEMP/test-diff"
           else

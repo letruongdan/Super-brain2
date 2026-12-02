@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import tomlkit
@@ -22,7 +22,7 @@ from superbrain.adapters.os.physical_fs import select_apply_staging_dir, stat_ph
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.core.proposals import assert_not_skill_or_internal_target, normalize_proposal_rel_path
-from superbrain.ports.os import OsAdapters, PermissionGuard, PermissionProblem
+from superbrain.ports.os import OsAdapters, PermissionGuard, PermissionProblem, PhysicalObjectId
 from tests.support.platform import windows_only
 
 
@@ -41,6 +41,9 @@ class _NonOwnerParentPermissions:
     def __init__(self, inner: PermissionGuard, shared_parent: Path) -> None:
         self._inner = inner
         self._shared_parent = shared_parent.resolve()
+
+    def pin_directory_identity(self, path: Path, expected_id: PhysicalObjectId) -> Any:
+        return cast(Any, self._inner).pin_directory_identity(path, expected_id)
 
     def secure_directory(self, path: Path) -> None:
         self._inner.secure_directory(path)

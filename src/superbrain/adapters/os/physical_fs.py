@@ -11,7 +11,6 @@ import stat
 import sys
 import threading
 import time
-from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -511,7 +510,7 @@ def verify_physical_target(
 
 
 def _ensure_trusted_dir(path: Path, os_: OsAdapters) -> None:
-    phys = os_.physical
+    phys = os_.physical if os_.physical is not None else OsPhysicalFs()
     os_.paths.reject_links(path)
     try:
         path.mkdir(mode=0o700, exist_ok=True)
@@ -522,21 +521,16 @@ def _ensure_trusted_dir(path: Path, os_: OsAdapters) -> None:
     os_.paths.reject_links(path)
     if not path.is_dir():
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
-    pre_id = phys.stat_physical_identity(path) if phys is not None else None
-    if phys is not None and (pre_id is None or pre_id.is_link or not pre_id.is_dir):
+    pre_id = phys.stat_physical_identity(path)
+    if pre_id is None or pre_id.is_link or not pre_id.is_dir:
         raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed before hardening")
-    pin_ctx = (
-        os_.permissions.pin_directory_identity(path, pre_id)
-        if pre_id is not None and isinstance(os_.permissions, PinnedDirectoryPermissionGuard)
-        else nullcontext()
-    )
-    with pin_ctx:
+    if not isinstance(os_.permissions, PinnedDirectoryPermissionGuard):
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "directory permission guard lacks handle-identity pinning")
+    with os_.permissions.pin_directory_identity(path, pre_id):
         os_.permissions.secure_directory(path)
-    if phys is not None:
-        post_id = phys.stat_physical_identity(path)
-        assert pre_id is not None
-        if post_id is None or post_id.is_link or not post_id.is_dir or post_id.token() != pre_id.token():
-            raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed during hardening")
+    post_id = phys.stat_physical_identity(path)
+    if post_id is None or post_id.is_link or not post_id.is_dir or post_id.token() != pre_id.token():
+        raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed during hardening")
     if os_.permissions.check_ancestors(path) or os_.permissions.object_problems(path):
         raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Sequence
-from contextlib import nullcontext
 from pathlib import Path
 from typing import cast
 
@@ -227,8 +226,8 @@ def verify_target(
 
 
 def _ensure_trusted_dir(path: Path, os_: OsAdapters, *, volume_anchor: Path | None = None) -> None:
-    phys = require_physical_fs(os_) if volume_anchor is not None else None
-    if phys is not None and volume_anchor is not None:
+    phys = require_physical_fs(os_)
+    if volume_anchor is not None:
         _assert_same_volume(phys, volume_anchor, path)
     os_.paths.reject_links(path)
     try:
@@ -240,25 +239,20 @@ def _ensure_trusted_dir(path: Path, os_: OsAdapters, *, volume_anchor: Path | No
     os_.paths.reject_links(path)
     if not path.is_dir():
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
-    pre_id = None
-    if phys is not None and volume_anchor is not None:
+    if volume_anchor is not None:
         _assert_same_volume(phys, volume_anchor, path)
-        pre_id = phys.stat_physical_identity(path)
-        if pre_id is None or pre_id.is_link or not pre_id.is_dir:
-            raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed before hardening")
-    pin_ctx = (
-        os_.permissions.pin_directory_identity(path, pre_id)
-        if pre_id is not None and isinstance(os_.permissions, PinnedDirectoryPermissionGuard)
-        else nullcontext()
-    )
-    with pin_ctx:
+    pre_id = phys.stat_physical_identity(path)
+    if pre_id is None or pre_id.is_link or not pre_id.is_dir:
+        raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed before hardening")
+    if not isinstance(os_.permissions, PinnedDirectoryPermissionGuard):
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "directory permission guard lacks handle-identity pinning")
+    with os_.permissions.pin_directory_identity(path, pre_id):
         os_.permissions.secure_directory(path)
-    if phys is not None and volume_anchor is not None:
+    if volume_anchor is not None:
         _assert_same_volume(phys, volume_anchor, path)
-        post_id = phys.stat_physical_identity(path)
-        assert pre_id is not None
-        if post_id is None or post_id.is_link or not post_id.is_dir or post_id.token() != pre_id.token():
-            raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed during hardening")
+    post_id = phys.stat_physical_identity(path)
+    if post_id is None or post_id.is_link or not post_id.is_dir or post_id.token() != pre_id.token():
+        raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed during hardening")
     if os_.permissions.check_ancestors(path) or os_.permissions.object_problems(path):
         raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
 
@@ -273,7 +267,7 @@ def ensure_parent_dirs(directory: Path, root: Path, os_: OsAdapters) -> None:
         missing.append(cur)
         cur = cur.parent
     for sub in reversed(missing):
-        _ensure_trusted_dir(sub, os_)
+        _ensure_trusted_dir(sub, os_, volume_anchor=root)
     os_.paths.reject_links(directory)
 
 
@@ -565,7 +559,7 @@ def verified_move_to_backup(
         except BrainError:
             acl_ok = False
     if acl_ok and verify_backup_file(
-        bak, os_, expected_digest=expected_digest, expected_physical_id=expected_physical_id
+        bak, os_, expected_digest=expected_digest, expected_physical_id=expected_physical_id, propagate_io_error=True
     ):
         if secure:
             os_.permissions.secure_file(bak)  # inside the data root the user's bytes are owner-only
@@ -576,19 +570,14 @@ def verified_move_to_backup(
         publish_no_replace(os_, bak, tgt)
         return False, None
     except (FileExistsError, OSError, BrainError):
-        phys = require_physical_fs(os_)
-        try:
-            os_.paths.reject_links(bak)
-            bak_id = phys.stat_physical_identity(bak)
-            kept = (
-                str(bak)
-                if bak_id is not None
-                and not bak_id.is_link
-                and not bak_id.is_dir
-                and expected_physical_id is not None
-                and bak_id.token() == expected_physical_id
-                else None
-            )
-        except (BrainError, OSError):
-            kept = None
+        bak_id = stat_backup_identity(bak, os_, propagate_io_error=False)
+        kept = (
+            str(bak)
+            if bak_id is not None
+            and not bak_id.is_link
+            and not bak_id.is_dir
+            and expected_physical_id is not None
+            and bak_id.token() == expected_physical_id
+            else None
+        )
         return False, kept

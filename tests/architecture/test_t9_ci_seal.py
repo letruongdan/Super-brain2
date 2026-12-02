@@ -384,21 +384,30 @@ def test_windows_m1_workflow_fallback_selector_behavior(tmp_path: Path) -> None:
         "tests/integration/test_kernel_daemon.py",
         "tests/integration/test_capture_ack_and_crash_matrix.py",
     )
-    assert p1 == "true" and all(t in s1 for t in expected_selected)
+    assert p1 == "true" and all(t in s1 for t in expected_selected) and len(s1) == len(set(s1)), s1
 
     p2, s2 = _run_case("c_push_docs", mode="missing_origin_push_docs_before")
-    assert p2 == "true" and all(_covered(s2, t) for t in expected_selected), (s2, expected_selected)
-
-    p2_pr, s2_pr = _run_case("c_pr_docs", mode="pr_missing_origin_docs_tail")
-    assert p2_pr == "true" and all(_covered(s2_pr, t) for t in expected_selected), (s2_pr, expected_selected)
-
-    p2_pr_fb, s2_pr_fb = _run_case("c_pr_fb", mode="pr_missing_origin_unresolvable_base")
-    assert p2_pr_fb == "true" and all(_covered(s2_pr_fb, t) for t in expected_selected), (
-        s2_pr_fb,
+    assert p2 == "true" and all(_covered(s2, t) for t in expected_selected) and len(s2) == len(set(s2)), (
+        s2,
         expected_selected,
     )
 
+    p2_pr, s2_pr = _run_case("c_pr_docs", mode="pr_missing_origin_docs_tail")
+    assert p2_pr == "true" and all(_covered(s2_pr, t) for t in expected_selected) and len(s2_pr) == len(set(s2_pr)), (
+        s2_pr,
+        expected_selected,
+    )
+
+    p2_pr_fb, s2_pr_fb = _run_case("c_pr_fb", mode="pr_missing_origin_unresolvable_base")
+    assert (
+        p2_pr_fb == "true"
+        and all(_covered(s2_pr_fb, t) for t in expected_selected)
+        and len(s2_pr_fb) == len(set(s2_pr_fb))
+    ), (s2_pr_fb, expected_selected)
+
     p3, s3 = _run_case("c_missing_both", mode="missing_both")
-    assert p3 == "true" and all(
-        _covered(s3, t) for t in expected_selected + ("tests/storage",)
+    assert (
+        p3 == "true"
+        and all(_covered(s3, t) for t in expected_selected + ("tests/storage",))
+        and len(s3) == len(set(s3))
     ), (s3, expected_selected)
