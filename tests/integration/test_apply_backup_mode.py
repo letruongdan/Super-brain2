@@ -13719,12 +13719,12 @@ def test_r24_01_backup_stat_brain_io_error_preserves_rolling_back_for_retry(
                 return real_file_acl(p)
             return "secured-acl" if "rb-bak-" in Path(p).name else "user-acl"
 
-        def _fault_tgt_problems(p: Path) -> list[str]:
+        def _fault_tgt_problems(p: Path) -> Any:
             if Path(p) == tgt:
                 acl_calls[0] += 1
                 if acl_calls[0] >= 2:
                     raise BrainError(ErrorCode.IO_ERROR, f"perm probe io error on {p}")
-            return list(real_object_problems(p))
+            return real_object_problems(p)
 
         if sys.platform == "win32":
             monkeypatch.setattr(e2e.os_.permissions, "file_acl", _fault_tgt_acl)
@@ -13769,7 +13769,7 @@ def test_r24_01_backup_stat_brain_io_error_preserves_rolling_back_for_retry(
         )
 
     in_exec_precheck = [False]
-    orig_exec_precheck = _rb_mod.verify_applied_rb_executor_entry
+    orig_exec_precheck = cast(Any, _rb_mod).verify_applied_rb_executor_entry
 
     def _spy_exec_precheck(*args: Any, **kwargs: Any) -> Any:
         in_exec_precheck[0] = True
@@ -13782,7 +13782,7 @@ def test_r24_01_backup_stat_brain_io_error_preserves_rolling_back_for_retry(
         monkeypatch.setattr(_rb_mod, "verify_applied_rb_executor_entry", _spy_exec_precheck)
 
     in_finish = [False]
-    orig_finish = _rb_mod.execute_finish_hardened_revert
+    orig_finish = cast(Any, _rb_mod).execute_finish_hardened_revert
 
     def _spy_finish(*args: Any, **kwargs: Any) -> Any:
         in_finish[0] = True

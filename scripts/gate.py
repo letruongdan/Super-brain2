@@ -286,6 +286,7 @@ SERIAL_NODE_PREFIXES: tuple[str, ...] = (
     "tests/integration/test_kernel_crash_recovery.py::test_crash_before_commit_leaves_no_effect_and_one_retry_applies",
     "tests/integration/test_doctor_sp2_probes.py::test_m1_incomplete_journal_drift_permissions_deep_health_and_cross_owner_checkout_isolation",
     "tests/integration/test_kernel_transport.py::TestTransportAdmission::test_active_connection_cap_includes_handshakes",
+    "tests/domain/test_capture_envelope_and_privacy.py::test_hook_entry_subprocess_enqueues_sanitized_stays_within_budget_and_imports_minimal",
 )
 
 
@@ -522,7 +523,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/integration/test_handoff_lifecycle_and_takeover.py": 3560,
     "tests/storage/test_handoff_restore_and_epochs.py": 1860,
     "tests/domain/test_handoff_limits_and_budget.py": 100,
-    "tests/integration/test_sp2_5_production_wiring.py": 120000,
+    "tests/integration/test_sp2_5_production_wiring.py": 37000,
     "tests/integration/test_capture_mcp_coexistence_r2.py": 2000,
     "tests/integration/test_capture_mcp_coexistence.py": 1800,
     "tests/storage/test_outbox_r9_ack_cursor_bounds.py": 1100,
@@ -531,8 +532,8 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/adapters/test_claude_and_codex_capture_adapters.py": 350,
     "tests/storage/test_outbox_r10_ack_durability.py": 1600,
     # SP1-I4 files merged from main (main's calibration, 2026-11-28 integration)
-    "tests/integration/test_doctor_fix.py": 78365,
-    "tests/integration/test_doctor_cli.py": 65325,
+    "tests/integration/test_doctor_fix.py": 110000,
+    "tests/integration/test_doctor_cli.py": 85000,
     "tests/integration/test_i4_r3_remediation.py": 43434,
     "tests/integration/test_i4_f4_f8_remediation.py": 39295,
     "tests/integration/test_i4_r5_legacy_job_replay.py": 25171,
