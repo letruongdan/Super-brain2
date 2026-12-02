@@ -11,6 +11,7 @@ from superbrain.application._review_apply_acl import verified_bak_kept
 from superbrain.application._review_apply_ops import (
     BackupInspectionIoError,
     file_digest,
+    kept_backup_by_identity,
     mark_recovery_required_state,
     platform_uses_acl,
     publish_no_replace,
@@ -126,30 +127,16 @@ def keep_existing_backup_path(
     if valid_bak is not None:
         return valid_bak
     if (
-        journal.direction is JournalDirection.APPLY
-        and entry.phase is FileJournalPhase.CONFLICT
+        entry.phase is FileJournalPhase.CONFLICT
         and entry.original is FileOriginalState.PRESENT
         and entry.original_physical_id is not None
     ):
         try:
-            bak_id = stat_backup_identity(bak, os_)
+            return kept_backup_by_identity(bak, os_, entry.original_physical_id)
         except BackupInspectionIoError:
             raise
         except (BrainError, OSError):
             return None
-        try:
-            tgt = target_path(Path(entry.target_root), entry.normalized_rel_path)
-            tgt_id = phys.stat_physical_identity(tgt)
-        except (BrainError, OSError):
-            return None
-        if (
-            bak_id is not None
-            and not bak_id.is_link
-            and not bak_id.is_dir
-            and bak_id.token() == entry.original_physical_id
-            and tgt_id is not None
-        ):
-            return str(bak)
     if journal.direction is JournalDirection.ROLLBACK and entry.phase is FileJournalPhase.PLANNED:
         bak_id = stat_backup_identity(bak, os_, reject_links=False)
         if bak_id is None:

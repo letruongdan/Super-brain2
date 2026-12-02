@@ -40,7 +40,7 @@ from superbrain.ports.proposals import ApplyAuthorityPort, ProposalStorePort, Ro
 
 __all__ = [
     "BackupInspectionIoError", "acl_matches_moved_backup", "applied_entries_map",
-    "ensure_parent_dirs", "file_digest", "is_legacy_full_revert",
+    "ensure_parent_dirs", "file_digest", "is_legacy_full_revert", "kept_backup_by_identity",
     "mark_recovery_required_state", "platform_uses_acl", "publish_no_replace",
     "read_utf8_text", "require_physical_fs", "rollback_resource_digest",
     "save_rolling_back_journal", "select_staging_dir", "stat_backup_identity", "target_path",
@@ -239,20 +239,22 @@ def _ensure_trusted_dir(path: Path, os_: OsAdapters, *, volume_anchor: Path | No
     os_.paths.reject_links(path)
     if not path.is_dir():
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
-    if volume_anchor is not None:
-        _assert_same_volume(phys, volume_anchor, path)
+    expected_vol = _assert_same_volume(phys, volume_anchor, path) if volume_anchor is not None else None
     pre_id = phys.stat_physical_identity(path)
     if pre_id is None or pre_id.is_link or not pre_id.is_dir:
         raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed before hardening")
+    if expected_vol is not None and pre_id.volume_id != expected_vol:
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
     if not isinstance(os_.permissions, PinnedDirectoryPermissionGuard):
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "directory permission guard lacks handle-identity pinning")
     with os_.permissions.pin_directory_identity(path, pre_id):
         os_.permissions.secure_directory(path)
-    if volume_anchor is not None:
-        _assert_same_volume(phys, volume_anchor, path)
+    post_vol = _assert_same_volume(phys, volume_anchor, path) if volume_anchor is not None else None
     post_id = phys.stat_physical_identity(path)
     if post_id is None or post_id.is_link or not post_id.is_dir or post_id.token() != pre_id.token():
         raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed during hardening")
+    if post_vol is not None and post_id.volume_id != post_vol:
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
     if os_.permissions.check_ancestors(path) or os_.permissions.object_problems(path):
         raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
 
@@ -271,15 +273,20 @@ def ensure_parent_dirs(directory: Path, root: Path, os_: OsAdapters) -> None:
     os_.paths.reject_links(directory)
 
 
-def _assert_same_volume(phys: PhysicalFsPort, anchor: Path, candidate: Path) -> None:
+def _assert_same_volume(phys: PhysicalFsPort, anchor: Path, candidate: Path) -> str:
     try:
         same_vol = phys.same_volume(anchor, candidate)
+        cur = anchor
+        while cur != cur.parent and phys.stat_physical_identity(cur) is None:
+            cur = cur.parent
+        ident = phys.stat_physical_identity(cur)
     except BrainError:
         raise
     except OSError as err:
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, f"cannot verify volume for {candidate}: {err}") from err
-    if not same_vol:
+    if not same_vol or ident is None:
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
+    return ident.volume_id
 
 
 def select_staging_dir(
@@ -534,6 +541,18 @@ def verify_backup_file(
         return False
 
 
+def kept_backup_by_identity(
+    bak: Path, os_: OsAdapters, expected_physical_id: str | None
+) -> str | None:
+    """Return ``str(bak)`` when ``bak`` still exists on disk matching ``expected_physical_id``."""
+    if expected_physical_id is None:
+        return None
+    bak_id = stat_backup_identity(bak, os_, propagate_io_error=True, swallow_non_io_errors=True)
+    if bak_id is not None and not bak_id.is_link and not bak_id.is_dir and bak_id.token() == expected_physical_id:
+        return str(bak)
+    return None
+
+
 def verified_move_to_backup(
     os_: OsAdapters,
     *,
@@ -548,7 +567,7 @@ def verified_move_to_backup(
     """Move ``tgt -> bak`` and verify `(no-link, PhysicalObjectId, digest[, expected_acl])`.
 
     On mismatch, re-verifies gates and attempts ``publish_no_replace(bak, tgt)``; if gated, occupied, or
-    revert fails, preserves ``bak`` when present and returns ``(False, str(bak))``.
+    revert fails, preserves ``bak`` when present (propagating stat ``IO_ERROR``) and returns ``(False, str(bak))``.
     """
     _ = require_physical_fs(os_)
     os_.publisher.publish(tgt, bak)
@@ -569,15 +588,7 @@ def verified_move_to_backup(
             reverify_before_revert_fn()
         publish_no_replace(os_, bak, tgt)
         return False, None
+    except BackupInspectionIoError:
+        raise
     except (FileExistsError, OSError, BrainError):
-        bak_id = stat_backup_identity(bak, os_, propagate_io_error=False)
-        kept = (
-            str(bak)
-            if bak_id is not None
-            and not bak_id.is_link
-            and not bak_id.is_dir
-            and expected_physical_id is not None
-            and bak_id.token() == expected_physical_id
-            else None
-        )
-        return False, kept
+        return False, kept_backup_by_identity(bak, os_, expected_physical_id)

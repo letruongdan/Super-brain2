@@ -14302,10 +14302,13 @@ def test_r25_02_ensure_parent_dirs_and_unpinned_guard_require_handle_pinning(
 
     acl_write_by_path: list[Any] = []
     acl_write_by_handle: list[Any] = []
+    acl_write_handle_tokens: list[str] = []
     swapped = [False]
 
     if sys.platform == "win32":
         import win32security
+
+        from superbrain.adapters.os.physical_fs import win_physical_id_from_handle
 
         orig_set_named = win32security.SetNamedSecurityInfo
         orig_set_by_handle = win32security.SetSecurityInfo
@@ -14315,7 +14318,9 @@ def test_r25_02_ensure_parent_dirs_and_unpinned_guard_require_handle_pinning(
             return orig_set_named(*args, **kwargs)
 
         def _spy_set_handle(*args: Any, **kwargs: Any) -> Any:
+            h = int(args[0])
             acl_write_by_handle.append(args[0])
+            acl_write_handle_tokens.append(win_physical_id_from_handle(h, Path("<handle>")).token())
             return orig_set_by_handle(*args, **kwargs)
 
         monkeypatch.setattr(win32security, "SetNamedSecurityInfo", _spy_set_named)
@@ -14329,7 +14334,9 @@ def test_r25_02_ensure_parent_dirs_and_unpinned_guard_require_handle_pinning(
             return orig_chmod(p, mode, *args, **kwargs)
 
         def _spy_fchmod(fd: int, mode: int) -> Any:
+            st = os.fstat(fd)
             acl_write_by_handle.append(fd)
+            acl_write_handle_tokens.append(f"{st.st_dev}:{st.st_ino}")
             return orig_fchmod(fd, mode)
 
         monkeypatch.setattr(os, "chmod", _spy_chmod)
@@ -14360,7 +14367,6 @@ def test_r25_02_ensure_parent_dirs_and_unpinned_guard_require_handle_pinning(
             victim_dir.rename(swap_target)
         elif path == nested_parent and case == "continue_apply_missing_nested_parents_positive_handle_write":
             acl_write_by_path.clear()
-            acl_write_by_handle.clear()
         real_secure_dir(path)
 
     monkeypatch.setattr(e2e.os_.permissions, "secure_directory", _spy_secure_dir)
@@ -14375,7 +14381,11 @@ def test_r25_02_ensure_parent_dirs_and_unpinned_guard_require_handle_pinning(
             p for p in acl_write_by_path if Path(p).resolve().is_relative_to(nested_parent.resolve())
         ]
         assert not parent_path_writes, f"ensure_parent_dirs must not write ACL by path: {parent_path_writes}"
-        assert len(acl_write_by_handle) >= 2
+        nested_parent_id = real_stat(nested_parent)
+        swap_target_id = real_stat(swap_target)
+        assert nested_parent_id is not None and swap_target_id is not None
+        assert nested_parent_id.token() in acl_write_handle_tokens
+        assert swap_target_id.token() in acl_write_handle_tokens
         return
 
     with pytest.raises(BrainError) as exc:
@@ -14391,3 +14401,423 @@ def test_r25_02_ensure_parent_dirs_and_unpinned_guard_require_handle_pinning(
     assert _dir_perm_state(swap_target) == victim_state_before
     cur_swap_id = real_stat(swap_target)
     assert cur_swap_id is not None and cur_swap_id.token() == victim_id.token()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "app_select_staging_same_vol_base_volume_swap_before_pin",
+        "app_select_staging_cross_vol_journal_volume_swap_before_pin",
+        "app_ensure_parent_dirs_nested_volume_swap_before_pin",
+        "adapter_select_apply_staging_same_vol_base_volume_mismatch",
+        "adapter_select_apply_staging_cross_vol_journal_volume_mismatch",
+        "adapter_select_apply_staging_unpinned_guard_fails_closed",
+    ],
+)
+def test_r26_01_volume_mismatch_before_pinning_writes_zero_acls(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """R22-03 (R26): Pre-hardening handle identity must match the approved volume BEFORE writing any ACL/mode."""
+    import hashlib
+
+    from superbrain.adapters.os.physical_fs import select_apply_staging_dir
+    from superbrain.application._review_apply_ops import ensure_parent_dirs, select_staging_dir
+    from superbrain.ports.os import OsAdapters, PermissionProblem, PhysicalObjectId
+
+    assert e2e.os_.physical is not None
+    real_stat = e2e.os_.physical.stat_physical_identity
+    real_same_vol = e2e.os_.physical.same_volume
+    real_secure_dir = e2e.os_.permissions.secure_directory
+
+    if case == "adapter_select_apply_staging_unpinned_guard_fails_closed":
+        inner_perm = e2e.os_.permissions
+        sec_calls: list[Path] = []
+
+        class _UnpinnedAdapterGuard:
+            def secure_directory(self, path: Path) -> None:
+                sec_calls.append(path)
+                inner_perm.secure_directory(path)
+
+            def secure_file(self, path: Path) -> None:
+                inner_perm.secure_file(path)
+
+            def problems(self, root: Path) -> list[PermissionProblem]:
+                return inner_perm.problems(root)
+
+            def object_problems(self, path: Path) -> list[PermissionProblem]:
+                return inner_perm.object_problems(path)
+
+            def check_ancestors(self, path: Path) -> list[PermissionProblem]:
+                return inner_perm.check_ancestors(path)
+
+            def file_mode(self, path: Path) -> int | None:
+                return inner_perm.file_mode(path)
+
+            def restore_file_mode(self, path: Path, mode: int | None) -> None:
+                inner_perm.restore_file_mode(path, mode)
+
+            def file_acl(self, path: Path) -> str | None:
+                return inner_perm.file_acl(path)
+
+            def restore_file_acl(self, path: Path, acl: str | None) -> None:
+                inner_perm.restore_file_acl(path, acl)
+
+        unpinned_os = OsAdapters(
+            paths=e2e.os_.paths,
+            permissions=cast(Any, _UnpinnedAdapterGuard()),
+            publisher=e2e.os_.publisher,
+            locks=e2e.os_.locks,
+            clock=e2e.os_.clock,
+            traits=e2e.os_.traits,
+            monotonic=e2e.os_.monotonic,
+            physical=e2e.os_.physical,
+        )
+        troot = e2e.checkout.parent / "r26_1_unpinned_root"
+        troot.mkdir(parents=True, exist_ok=True)
+        real_secure_dir(troot)
+        with pytest.raises(BrainError) as exc_unpinned:
+            select_apply_staging_dir(troot, e2e.root, "jr26-1-unpinned", OWNER, unpinned_os)
+        assert exc_unpinned.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
+        assert not sec_calls
+        return
+
+    acl_write_by_path: list[Any] = []
+    acl_write_by_handle: list[Any] = []
+
+    if sys.platform == "win32":
+        import win32security
+
+        orig_set_named = win32security.SetNamedSecurityInfo
+        orig_set_by_handle = win32security.SetSecurityInfo
+
+        def _spy_named(*args: Any, **kwargs: Any) -> Any:
+            acl_write_by_path.append(args[0])
+            return orig_set_named(*args, **kwargs)
+
+        def _spy_handle(*args: Any, **kwargs: Any) -> Any:
+            acl_write_by_handle.append(args[0])
+            return orig_set_by_handle(*args, **kwargs)
+
+        monkeypatch.setattr(win32security, "SetNamedSecurityInfo", _spy_named)
+        monkeypatch.setattr(win32security, "SetSecurityInfo", _spy_handle)
+    else:
+        orig_chmod = os.chmod
+        orig_fchmod = os.fchmod
+
+        def _spy_chmod(p: Any, mode: int, *args: Any, **kwargs: Any) -> Any:
+            acl_write_by_path.append(os.fspath(p))
+            return orig_chmod(p, mode, *args, **kwargs)
+
+        def _spy_fchmod(fd: int, mode: int) -> Any:
+            acl_write_by_handle.append(fd)
+            return orig_fchmod(fd, mode)
+
+        monkeypatch.setattr(os, "chmod", _spy_chmod)
+        monkeypatch.setattr(os, "fchmod", _spy_fchmod)
+
+    jid = f"jr26-1-{case}"
+    troot = e2e.checkout.parent / f"r26_1_root_{case}"
+    troot.mkdir(parents=True, exist_ok=True)
+    real_secure_dir(troot)
+    tag = hashlib.sha256(OWNER.encode("utf-8")).hexdigest()[:12]
+    cross_parent = troot.parent
+    cross_base = cross_parent / f".ensemble-brain-apply-{tag}"
+    same_base = e2e.root / "apply_staging"
+
+    if case in (
+        "app_select_staging_same_vol_base_volume_swap_before_pin",
+        "adapter_select_apply_staging_same_vol_base_volume_mismatch",
+    ):
+        target_dir = same_base
+        shutil.rmtree(same_base, ignore_errors=True)
+        cross_vol = False
+    elif case in (
+        "app_select_staging_cross_vol_journal_volume_swap_before_pin",
+        "adapter_select_apply_staging_cross_vol_journal_volume_mismatch",
+    ):
+        target_dir = cross_base / jid
+        shutil.rmtree(cross_base, ignore_errors=True)
+        cross_vol = True
+    else:
+        nested_parent = troot / "r26_p1"
+        target_dir = nested_parent / "r26_p2"
+        cross_vol = False
+
+    def _same_volume_stub(first: Path, second: Path) -> bool:
+        if cross_vol and (
+            (first.resolve() == troot.resolve() and second.resolve() == e2e.root.resolve())
+            or (first.resolve() == e2e.root.resolve() and second.resolve() == troot.resolve())
+        ):
+            return False
+        if second.resolve() == target_dir.resolve() or first.resolve() == target_dir.resolve():
+            return True
+        return real_same_vol(first, second)
+
+    def _stat_with_swap(p: Path) -> PhysicalObjectId | None:
+        ident = real_stat(p)
+        if ident is not None and p.resolve() == target_dir.resolve():
+            return PhysicalObjectId(
+                volume_id="foreign-vol-after-check",
+                object_id=ident.object_id,
+                is_link=ident.is_link,
+                is_dir=ident.is_dir,
+            )
+        return ident
+
+    monkeypatch.setattr(e2e.os_.physical, "same_volume", _same_volume_stub)
+    monkeypatch.setattr(e2e.os_.physical, "stat_physical_identity", _stat_with_swap)
+
+    real_mkdir = Path.mkdir
+
+    def _clear_on_target_mkdir(self_p: Path, *args: Any, **kwargs: Any) -> Any:
+        if self_p.resolve() == target_dir.resolve():
+            acl_write_by_path.clear()
+            acl_write_by_handle.clear()
+        return real_mkdir(self_p, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", _clear_on_target_mkdir)
+    acl_write_by_path.clear()
+    acl_write_by_handle.clear()
+
+    with pytest.raises(BrainError) as exc_vol:
+        if case.startswith("app_ensure_parent_dirs"):
+            ensure_parent_dirs(target_dir, troot, e2e.os_)
+        elif case.startswith("app_"):
+            select_staging_dir(troot, e2e.root, jid, OWNER, e2e.os_)
+        else:
+            select_apply_staging_dir(troot, e2e.root, jid, OWNER, e2e.os_)
+
+    monkeypatch.undo()
+    assert exc_vol.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
+    assert not acl_write_by_path, f"mismatched volume dir must receive 0 path ACL writes: {acl_write_by_path}"
+    assert not acl_write_by_handle, f"mismatched volume dir must receive 0 handle ACL writes: {acl_write_by_handle}"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "forward_apply_occupied_target_stat_io_then_retry_keeps_backup_path",
+        "forward_apply_gate_blocked_stat_io_then_retry_keeps_backup_path",
+        "applied_rollback_occupied_target_stat_io_then_retry_keeps_backup_path",
+        "applied_rollback_gate_blocked_stat_io_then_retry_keeps_backup_path",
+        "interrupted_rollback_occupied_target_stat_io_then_retry_keeps_backup",
+        "interrupted_rollback_gate_blocked_stat_io_then_retry_keeps_backup",
+        "control_successful_revert_clears_backup_path_and_blocks_publish",
+    ],
+)
+def test_r26_02_verified_move_to_backup_compensating_revert_stat_io_preserves_backup_path(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """R22-04 (R26): Stat IO_ERROR after blocked/occupied revert must keep backup_path & retryable grant."""
+    assert e2e.os_.physical is not None
+    real_publish = e2e.os_.publisher.publish
+    real_stat = e2e.os_.physical.stat_physical_identity
+    real_secure = e2e.os_.permissions.secure_file
+
+    sub_dir = e2e.checkout / f"r26_2_sub_{case}"
+    sub_dir.mkdir(parents=True, exist_ok=True)
+    e2e.os_.permissions.secure_directory(sub_dir)
+    rel = f"r26_2_sub_{case}/target.txt"
+    fp = e2e.checkout / rel
+    fp.write_bytes(b"U0 r26_2\n")
+    store_id = e2e.rt.store.store_id
+
+    class _PreMoveStop(BaseException):
+        pass
+
+    prop = e2e.svc.create_proposal(
+        owner_id=OWNER, kind="bootstrap", reason=f"r26_02_{case}",
+        resources=(RiskResource("c2"),),
+        targets=(TargetWriteInput(e2e.checkout, rel, b"U1 r26_2\n", ManagedFormat.RAW, "r1"),),
+    )
+    msg = _sign_proposal_msg(
+        e2e.rt, store_id, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK,
+    )
+
+    orig_bak_path: str | None = None
+    if case.startswith(("forward_apply_", "control_")):
+        def _stop_fwd(src: Path, dst: Path) -> None:
+            if src == fp and dst.name.startswith("bak-"):
+                raise _PreMoveStop("stop before bak- move")
+            real_publish(src, dst)
+
+        monkeypatch.setattr(e2e.os_.publisher, "publish", _stop_fwd)
+        with pytest.raises(_PreMoveStop):
+            e2e.svc.apply_proposal(
+                prop.proposal_id, approval=msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY
+            )
+        monkeypatch.undo()
+        target_bak_prefix = "bak-"
+        expected_mid_status = ProposalStatus.APPLYING
+    elif case.startswith("interrupted_rollback_"):
+        orig_update_j = e2e.proposals.update_journal
+
+        def _stop_after_rep_pub(j: ApplyJournal) -> ApplyJournal:
+            saved = orig_update_j(j)
+            if (
+                saved.direction is JournalDirection.APPLY
+                and saved.files[0].phase is FileJournalPhase.REPLACEMENT_PUBLISHED
+            ):
+                raise _PreMoveStop("stop after REPLACEMENT_PUBLISHED")
+            return saved
+
+        monkeypatch.setattr(e2e.proposals, "update_journal", _stop_after_rep_pub)
+        with pytest.raises(_PreMoveStop):
+            e2e.svc.apply_proposal(
+                prop.proposal_id, approval=msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY
+            )
+        monkeypatch.undo()
+        jid_pre = e2e.svc.get_proposal(prop.proposal_id).active_journal_id or ""
+        orig_bak_path = e2e.svc.get_journal(jid_pre).files[0].backup_path
+        assert orig_bak_path is not None
+
+        def _stop_before_rb_hold(src: Path, dst: Path) -> None:
+            if src == fp and dst.name.startswith("rb-hold-"):
+                raise _PreMoveStop("stop before rb-hold- move")
+            real_publish(src, dst)
+
+        monkeypatch.setattr(e2e.os_.publisher, "publish", _stop_before_rb_hold)
+        with pytest.raises(_PreMoveStop):
+            e2e.svc.rollback_interrupted_journal(jid_pre)
+        monkeypatch.undo()
+        target_bak_prefix = "rb-hold-"
+        expected_mid_status = ProposalStatus.PARTIALLY_APPLIED
+    else:
+        e2e.svc.apply_proposal(
+            prop.proposal_id, approval=msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY
+        )
+        plan = e2e.svc.plan_rollback_targets(prop.proposal_id)
+        rb_msg = _sign_proposal_msg(
+            e2e.rt, store_id, e2e.svc.get_proposal(prop.proposal_id),
+            action=ApprovalAction.ROLLBACK, recovery_scope=RecoveryScope.ROLLBACK,
+            target_files=plan.target_files, resource_digests=plan.resource_digests,
+        )
+
+        def _stop_rb(src: Path, dst: Path) -> None:
+            if src == fp and dst.name.startswith("rb-bak-"):
+                raise _PreMoveStop("stop before rb-bak- move")
+            real_publish(src, dst)
+
+        monkeypatch.setattr(e2e.os_.publisher, "publish", _stop_rb)
+        with pytest.raises(_PreMoveStop):
+            e2e.svc.rollback_applied_proposal(
+                prop.proposal_id, approval=rb_msg, signer_id=e2e.signer.signer_id,
+                channel=ApprovalChannel.SSH_KEY, plan=plan,
+            )
+        monkeypatch.undo()
+        target_bak_prefix = "rb-bak-"
+        expected_mid_status = ProposalStatus.ROLLING_BACK
+
+    jid = e2e.svc.get_proposal(prop.proposal_id).active_journal_id or ""
+    assert jid
+    j_before = e2e.proposals.get_journal(jid)
+    moved_bak: list[Path] = []
+    aside_parent = e2e.checkout / f"r26_2_aside_{case}"
+    fault_revert_stat = [False]
+    revert_stat_fired = [0]
+    first_digest_check_seen = [False]
+    is_occupied = "_occupied_target_" in case
+    is_gate_blocked = "_gate_blocked_" in case
+
+    def _publish_tamper_and_block(src: Path, dst: Path) -> None:
+        real_publish(src, dst)
+        if src == fp and dst.name.startswith(target_bak_prefix):
+            moved_bak.append(dst)
+            dst.chmod(0o600)
+            dst.write_bytes(b"tampered moved backup r26\n")
+            if sys.platform == "win32":
+                real_secure(dst)
+            if is_occupied:
+                fp.write_bytes(b"occupant\n")
+            elif is_gate_blocked:
+                sub_dir.rename(aside_parent)
+                sub_dir.mkdir(parents=True, exist_ok=True)
+                e2e.os_.permissions.secure_directory(sub_dir)
+            if is_occupied or is_gate_blocked:
+                fault_revert_stat[0] = True
+
+    def _stat_revert_io_fault(p: Path) -> Any:
+        if fault_revert_stat[0] and moved_bak and Path(p) == moved_bak[0]:
+            if not first_digest_check_seen[0]:
+                first_digest_check_seen[0] = True
+                return real_stat(p)
+            fault_revert_stat[0] = False
+            revert_stat_fired[0] += 1
+            raise BrainError(ErrorCode.IO_ERROR, f"transient revert stat io_error on {p}")
+        return real_stat(p)
+
+    monkeypatch.setattr(e2e.os_.publisher, "publish", _publish_tamper_and_block)
+    monkeypatch.setattr(e2e.os_.physical, "stat_physical_identity", _stat_revert_io_fault)
+
+    if case == "control_successful_revert_clears_backup_path_and_blocks_publish":
+        rep_ctrl = reconcile_and_classify_journals(
+            e2e.proposals, e2e.authority, e2e.os_, data_root=e2e.root, home_dir=e2e.home,
+            config_merger=SharedConfigMergerAdapter(),
+        )
+        monkeypatch.undo()
+        assert rep_ctrl.recovery_required_journals == 1 and rep_ctrl.touched_journal_ids == (jid,)
+        j_ctrl = e2e.svc.get_journal(jid)
+        assert j_ctrl.status is ProposalStatus.RECOVERY_REQUIRED
+        assert j_ctrl.files[0].phase is FileJournalPhase.CONFLICT
+        assert j_ctrl.files[0].backup_path is None
+        assert fp.exists() and fp.read_bytes() == b"tampered moved backup r26\n"
+        assert moved_bak and not moved_bak[0].exists()
+        return
+
+    if case.startswith("interrupted_rollback_"):
+        with pytest.raises(BrainError) as io_exc1:
+            e2e.svc.rollback_interrupted_journal(jid)
+        monkeypatch.undo()
+        assert io_exc1.value.code is ErrorCode.IO_ERROR
+        assert revert_stat_fired[0] == 1
+        j_mid = e2e.svc.get_journal(jid)
+        assert j_mid.status is expected_mid_status
+        assert e2e.authority.recovery_grant(j_before.grant_id).state == "active"
+        assert j_mid.files[0].backup_path == orig_bak_path
+        assert moved_bak and moved_bak[0].exists()
+
+        with pytest.raises(BrainError):
+            e2e.svc.rollback_interrupted_journal(jid)
+        j_fin = e2e.svc.get_journal(jid)
+        assert j_fin.status is ProposalStatus.RECOVERY_REQUIRED
+        assert j_fin.files[0].phase is FileJournalPhase.CONFLICT
+        assert j_fin.files[0].backup_path == orig_bak_path
+        assert e2e.authority.recovery_grant(j_before.grant_id).state != "active"
+        if is_occupied:
+            assert fp.read_bytes() == b"occupant\n"
+        else:
+            assert not fp.exists()
+        return
+
+    rep1 = reconcile_and_classify_journals(
+        e2e.proposals, e2e.authority, e2e.os_, data_root=e2e.root, home_dir=e2e.home,
+        config_merger=SharedConfigMergerAdapter(),
+    )
+    monkeypatch.undo()
+
+    assert revert_stat_fired[0] == 1
+    assert rep1.recovery_required_journals == 0 and rep1.touched_journal_ids == ()
+    j_mid = e2e.svc.get_journal(jid)
+    assert j_mid.status is expected_mid_status
+    assert e2e.authority.recovery_grant(j_before.grant_id).state == "active"
+    assert moved_bak and moved_bak[0].exists()
+
+    rep2 = reconcile_and_classify_journals(
+        e2e.proposals, e2e.authority, e2e.os_, data_root=e2e.root, home_dir=e2e.home,
+        config_merger=SharedConfigMergerAdapter(),
+    )
+    assert rep2.recovery_required_journals == 1 and rep2.touched_journal_ids == (jid,)
+    j_fin = e2e.svc.get_journal(jid)
+    assert j_fin.status is ProposalStatus.RECOVERY_REQUIRED
+    assert j_fin.files[0].phase is FileJournalPhase.CONFLICT
+    assert j_fin.files[0].backup_path == str(moved_bak[0])
+    assert moved_bak[0].exists()
+    assert e2e.authority.recovery_grant(j_before.grant_id).state != "active"
+    if is_occupied:
+        assert fp.read_bytes() == b"occupant\n"
+    else:
+        assert not fp.exists()

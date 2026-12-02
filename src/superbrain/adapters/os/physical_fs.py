@@ -509,8 +509,21 @@ def verify_physical_target(
     return parent_id, target_id
 
 
-def _ensure_trusted_dir(path: Path, os_: OsAdapters) -> None:
+def _require_anchor_volume_id(phys: PhysicalFsPort, anchor: Path) -> str:
+    try:
+        ident = phys.stat_physical_identity(_nearest_existing(anchor))
+    except BrainError:
+        raise
+    except OSError as err:
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, f"cannot verify volume for {anchor}: {err}") from err
+    if ident is None:
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, f"cannot verify volume for {anchor}")
+    return ident.volume_id
+
+
+def _ensure_trusted_dir(path: Path, os_: OsAdapters, *, volume_anchor: Path | None = None) -> None:
     phys = os_.physical if os_.physical is not None else OsPhysicalFs()
+    expected_vol = _require_anchor_volume_id(phys, volume_anchor) if volume_anchor is not None else None
     os_.paths.reject_links(path)
     try:
         path.mkdir(mode=0o700, exist_ok=True)
@@ -524,6 +537,8 @@ def _ensure_trusted_dir(path: Path, os_: OsAdapters) -> None:
     pre_id = phys.stat_physical_identity(path)
     if pre_id is None or pre_id.is_link or not pre_id.is_dir:
         raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed before hardening")
+    if volume_anchor is not None and pre_id.volume_id != _require_anchor_volume_id(phys, volume_anchor):
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
     if not isinstance(os_.permissions, PinnedDirectoryPermissionGuard):
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "directory permission guard lacks handle-identity pinning")
     with os_.permissions.pin_directory_identity(path, pre_id):
@@ -531,6 +546,9 @@ def _ensure_trusted_dir(path: Path, os_: OsAdapters) -> None:
     post_id = phys.stat_physical_identity(path)
     if post_id is None or post_id.is_link or not post_id.is_dir or post_id.token() != pre_id.token():
         raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed during hardening")
+    if volume_anchor is not None and post_id.volume_id != _require_anchor_volume_id(phys, volume_anchor):
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
+    _ = expected_vol
     if os_.permissions.check_ancestors(path) or os_.permissions.object_problems(path):
         raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
 
@@ -559,7 +577,7 @@ def select_apply_staging_dir(
     else:
         owner_tag = hashlib.sha256(owner_id.encode("utf-8")).hexdigest()[:12]
         base = target_root.parent / f".ensemble-brain-apply-{owner_tag}"
-    _ensure_trusted_dir(base, os_)
+    _ensure_trusted_dir(base, os_, volume_anchor=target_root)
     staging = base / journal_id
-    _ensure_trusted_dir(staging, os_)
+    _ensure_trusted_dir(staging, os_, volume_anchor=target_root)
     return staging

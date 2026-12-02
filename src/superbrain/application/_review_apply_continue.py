@@ -17,6 +17,7 @@ from superbrain.application._review_apply_ops import (
     BackupInspectionIoError,
     ensure_parent_dirs,
     file_digest,
+    kept_backup_by_identity,
     mark_recovery_required_state,
     publish_no_replace,
     require_physical_fs,
@@ -213,6 +214,10 @@ def execute_apply_entries(
     phys = require_physical_fs(os_)
     mut_entries = list(journal.files)
     for idx, entry in enumerate(mut_entries):
+        entry_staging = Path(entry.replacement_staging_path).parent if entry.replacement_staging_path else Path(
+            journal.staging_dir
+        )
+        bak = Path(entry.backup_path) if entry.backup_path is not None else (entry_staging / f"bak-{idx}")
         try:
             verify_active_grant(authority, grant.grant_id)
             root = Path(entry.target_root)
@@ -220,16 +225,19 @@ def execute_apply_entries(
             p_id, curr_id, p_existed = verify_target(root, entry.normalized_rel_path, os_, allow_missing_parent=True)
             if entry.parent_physical_id is not None and (not p_existed or p_id.token() != entry.parent_physical_id):
                 raise BrainError(ErrorCode.UNSAFE_PATH, "target parent identity changed")
-        except BrainError:
-            mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
+        except BrainError as err:
+            if isinstance(err, BackupInspectionIoError):
+                raise
+            bak_kept = verified_bak_kept(os_, phys, entry, bak, propagate_io_error=True) or (
+                kept_backup_by_identity(bak, os_, entry.original_physical_id)
+                if entry.original is FileOriginalState.PRESENT
+                else None
+            )
+            mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_kept)
             mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
             raise
 
         tgt = target_path(root, entry.normalized_rel_path)
-        entry_staging = Path(entry.replacement_staging_path).parent if entry.replacement_staging_path else Path(
-            journal.staging_dir
-        )
-        bak = Path(entry.backup_path) if entry.backup_path is not None else (entry_staging / f"bak-{idx}")
 
         if resume:
             if entry.phase is FileJournalPhase.REPLACEMENT_PUBLISHED:
@@ -344,7 +352,12 @@ def execute_apply_entries(
                     or curr_id.token() != entry.original_physical_id
                     or file_digest(tgt) != entry.original_digest
                 ):
-                    mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
+                    bak_kept = verified_bak_kept(os_, phys, entry, bak, propagate_io_error=True) or (
+                        kept_backup_by_identity(bak, os_, entry.original_physical_id)
+                    )
+                    mut_entries[idx] = with_journal_entry(
+                        entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_kept
+                    )
                     mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
                     raise _conflict()
                 ok, bak_kept = verified_move_to_backup(

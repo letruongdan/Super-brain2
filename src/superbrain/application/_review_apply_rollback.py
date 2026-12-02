@@ -25,6 +25,7 @@ from superbrain.application._review_apply_exec_checks import (
 from superbrain.application._review_apply_ops import (
     BackupInspectionIoError,
     file_digest,
+    kept_backup_by_identity,
     mark_recovery_required_state,
     platform_uses_acl,
     read_utf8_text,
@@ -357,7 +358,11 @@ def run_applied_rollback_entries(
                 if isinstance(err, BackupInspectionIoError):
                     raise
                 bak_chk = Path(entry.backup_path) if entry.backup_path is not None else bak_hint
-                bak_kept = verified_bak_kept(os_, phys, entry, bak_chk, propagate_io_error=True)
+                bak_kept = verified_bak_kept(os_, phys, entry, bak_chk, propagate_io_error=True) or (
+                    kept_backup_by_identity(bak_chk, os_, entry.original_physical_id)
+                    if entry.phase is FileJournalPhase.PLANNED and entry.original is FileOriginalState.PRESENT
+                    else None
+                )
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_kept)
                 mark_recovery_required_state(
                     proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_, data_root=data_root
@@ -417,7 +422,11 @@ def run_applied_rollback_entries(
                 if entry.backup_path is not None and action != "finish_hardened_revert"
                 else bak
             )
-            bak_on_disk = verified_bak_kept(os_, phys, entry, bak_chk, propagate_io_error=True)
+            bak_on_disk = verified_bak_kept(os_, phys, entry, bak_chk, propagate_io_error=True) or (
+                kept_backup_by_identity(bak_chk, os_, entry.original_physical_id)
+                if action == "move_and_publish" and entry.original is FileOriginalState.PRESENT
+                else None
+            )
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_on_disk)
             mark_recovery_required_state(
                 proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_, data_root=data_root

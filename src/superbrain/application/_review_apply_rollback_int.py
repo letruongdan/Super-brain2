@@ -182,7 +182,7 @@ def _plan_interrupted_entry(
             and entry.original_physical_id is not None
             and curr_id.token() == entry.original_physical_id
             and file_digest(tgt) == entry.original_digest
-            and stat_backup_identity(bak_path, os_, reject_links=False) is None
+            and stat_backup_identity(bak_path, os_, propagate_io_error=True, reject_links=False) is None
         ):
             return "noop_restored", None
         if not verify_backup_file(
@@ -205,6 +205,7 @@ def _plan_interrupted_entry(
             os_,
             expected_digest=entry.replacement_digest,
             expected_physical_id=entry.replacement_physical_id,
+            propagate_io_error=True,
         ):
             if entry.original is FileOriginalState.PRESENT:
                 if entry.backup_path is None or not verify_backup_file(
@@ -225,12 +226,13 @@ def _plan_interrupted_entry(
             and entry.original_physical_id is not None
             and curr_id.token() == entry.original_physical_id
             and file_digest(tgt) == entry.original_digest
-            and stat_backup_identity(bak_path, os_, reject_links=False) is None
+            and stat_backup_identity(bak_path, os_, propagate_io_error=True, reject_links=False) is None
             and verify_backup_file(
                 hold_path,
                 os_,
                 expected_digest=entry.replacement_digest,
                 expected_physical_id=entry.replacement_physical_id,
+                propagate_io_error=True,
             )
         ):
             return "noop_restored", None
