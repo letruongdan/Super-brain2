@@ -142,18 +142,12 @@ def verify_legacy_acls_present(
             raise
         if not uses_acl:
             continue
+        orig_miss = entry.original is FileOriginalState.PRESENT and entry.original_acl is None
+        rep_miss = bool(entry.replacement_staging_path) and entry.replacement_acl is None
         missing = (
-            (
-                entry.original is FileOriginalState.PRESENT
-                and entry.original_acl is None
-                and entry.legacy_missing_original_acl
-            )
+            (orig_miss and entry.legacy_missing_original_acl)
             if needs_original_acl
-            else (
-                bool(entry.replacement_staging_path)
-                and entry.replacement_acl is None
-                and entry.legacy_missing_replacement_acl
-            )
+            else (rep_miss and entry.legacy_missing_replacement_acl)
         )
         if missing:
             mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
@@ -183,11 +177,7 @@ def file_digest(path: Path) -> str:
 
 
 def verify_target(
-    root: Path,
-    rel_path: str,
-    os_: OsAdapters,
-    *,
-    allow_missing_parent: bool = False,
+    root: Path, rel_path: str, os_: OsAdapters, *, allow_missing_parent: bool = False
 ) -> tuple[PhysicalObjectId, PhysicalObjectId | None, bool]:
     """Verify target & ancestor safety and return ``(parent_or_ancestor_id, target_id_or_None, parent_existed)``."""
     reject_path_spelling(str(root), os_)
@@ -225,10 +215,13 @@ def verify_target(
     return parent_id, tgt_id, parent_existed
 
 
-def _ensure_trusted_dir(path: Path, os_: OsAdapters, *, volume_anchor: Path | None = None) -> None:
+def _ensure_trusted_dir(
+    path: Path, os_: OsAdapters, *, volume_anchor: Path | None = None, approved_vol: str | None = None
+) -> None:
     phys = require_physical_fs(os_)
+    expected_vol = approved_vol or (_resolve_volume_id(phys, volume_anchor) if volume_anchor is not None else None)
     if volume_anchor is not None:
-        _assert_same_volume(phys, volume_anchor, path)
+        _assert_same_volume(phys, volume_anchor, path, expected_vol)
     os_.paths.reject_links(path)
     try:
         path.mkdir(mode=0o700, exist_ok=True)
@@ -239,7 +232,8 @@ def _ensure_trusted_dir(path: Path, os_: OsAdapters, *, volume_anchor: Path | No
     os_.paths.reject_links(path)
     if not path.is_dir():
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
-    expected_vol = _assert_same_volume(phys, volume_anchor, path) if volume_anchor is not None else None
+    if volume_anchor is not None:
+        _assert_same_volume(phys, volume_anchor, path, expected_vol)
     pre_id = phys.stat_physical_identity(path)
     if pre_id is None or pre_id.is_link or not pre_id.is_dir:
         raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed before hardening")
@@ -249,11 +243,12 @@ def _ensure_trusted_dir(path: Path, os_: OsAdapters, *, volume_anchor: Path | No
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "directory permission guard lacks handle-identity pinning")
     with os_.permissions.pin_directory_identity(path, pre_id):
         os_.permissions.secure_directory(path)
-    post_vol = _assert_same_volume(phys, volume_anchor, path) if volume_anchor is not None else None
+    if volume_anchor is not None:
+        _assert_same_volume(phys, volume_anchor, path, expected_vol)
     post_id = phys.stat_physical_identity(path)
     if post_id is None or post_id.is_link or not post_id.is_dir or post_id.token() != pre_id.token():
         raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed during hardening")
-    if post_vol is not None and post_id.volume_id != post_vol:
+    if expected_vol is not None and post_id.volume_id != expected_vol:
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
     if os_.permissions.check_ancestors(path) or os_.permissions.object_problems(path):
         raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
@@ -265,17 +260,17 @@ def ensure_parent_dirs(directory: Path, root: Path, os_: OsAdapters) -> None:
     missing: list[Path] = []
     cur = directory
     phys = require_physical_fs(os_)
+    approved_vol = _resolve_volume_id(phys, root)
     while phys.stat_physical_identity(cur) is None and cur != root and cur != cur.parent:
         missing.append(cur)
         cur = cur.parent
     for sub in reversed(missing):
-        _ensure_trusted_dir(sub, os_, volume_anchor=root)
+        _ensure_trusted_dir(sub, os_, volume_anchor=root, approved_vol=approved_vol)
     os_.paths.reject_links(directory)
 
 
-def _assert_same_volume(phys: PhysicalFsPort, anchor: Path, candidate: Path) -> str:
+def _resolve_volume_id(phys: PhysicalFsPort, anchor: Path) -> str:
     try:
-        same_vol = phys.same_volume(anchor, candidate)
         cur = anchor
         while cur != cur.parent and phys.stat_physical_identity(cur) is None:
             cur = cur.parent
@@ -283,10 +278,25 @@ def _assert_same_volume(phys: PhysicalFsPort, anchor: Path, candidate: Path) -> 
     except BrainError:
         raise
     except OSError as err:
-        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, f"cannot verify volume for {candidate}: {err}") from err
-    if not same_vol or ident is None:
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, f"cannot verify volume for {anchor}: {err}") from err
+    if ident is None:
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
     return ident.volume_id
+
+
+def _assert_same_volume(
+    phys: PhysicalFsPort, anchor: Path, candidate: Path, expected_vol: str | None = None
+) -> str:
+    try:
+        same_vol = phys.same_volume(anchor, candidate)
+        anchor_vol = _resolve_volume_id(phys, anchor)
+    except BrainError:
+        raise
+    except OSError as err:
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, f"cannot verify volume for {candidate}: {err}") from err
+    if not same_vol or (expected_vol is not None and anchor_vol != expected_vol):
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "staging directory is not on target volume")
+    return anchor_vol
 
 
 def select_staging_dir(
@@ -312,6 +322,7 @@ def select_staging_dir(
     phys = require_physical_fs(os_)
     anchor = target_anchor if target_anchor is not None else target_root
     try:
+        approved_vol = _resolve_volume_id(phys, anchor)
         on_data_vol = phys.same_volume(anchor, data_root)
     except BrainError:
         raise
@@ -324,9 +335,9 @@ def select_staging_dir(
     else:
         tag = hashlib.sha256(owner_id.encode("utf-8")).hexdigest()[:12]
         base = target_root.parent / f".ensemble-brain-apply-{tag}"
-    _ensure_trusted_dir(base, os_, volume_anchor=anchor)
+    _ensure_trusted_dir(base, os_, volume_anchor=anchor, approved_vol=approved_vol)
     staging = base / journal_id
-    _ensure_trusted_dir(staging, os_, volume_anchor=anchor)
+    _ensure_trusted_dir(staging, os_, volume_anchor=anchor, approved_vol=approved_vol)
     return staging
 
 
@@ -541,9 +552,7 @@ def verify_backup_file(
         return False
 
 
-def kept_backup_by_identity(
-    bak: Path, os_: OsAdapters, expected_physical_id: str | None
-) -> str | None:
+def kept_backup_by_identity(bak: Path, os_: OsAdapters, expected_physical_id: str | None) -> str | None:
     """Return ``str(bak)`` when ``bak`` still exists on disk matching ``expected_physical_id``."""
     if expected_physical_id is None:
         return None
@@ -554,15 +563,8 @@ def kept_backup_by_identity(
 
 
 def verified_move_to_backup(
-    os_: OsAdapters,
-    *,
-    tgt: Path,
-    bak: Path,
-    expected_digest: str | None,
-    expected_physical_id: str | None,
-    expected_acl: str | None = None,
-    secure: bool = True,
-    reverify_before_revert_fn: Callable[[], None] | None = None,
+    os_: OsAdapters, *, tgt: Path, bak: Path, expected_digest: str | None, expected_physical_id: str | None,
+    expected_acl: str | None = None, secure: bool = True, reverify_before_revert_fn: Callable[[], None] | None = None,
 ) -> tuple[bool, str | None]:
     """Move ``tgt -> bak`` and verify `(no-link, PhysicalObjectId, digest[, expected_acl])`.
 

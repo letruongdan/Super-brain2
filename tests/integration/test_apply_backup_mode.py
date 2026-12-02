@@ -14336,7 +14336,7 @@ def test_r25_02_ensure_parent_dirs_and_unpinned_guard_require_handle_pinning(
         def _spy_fchmod(fd: int, mode: int) -> Any:
             st = os.fstat(fd)
             acl_write_by_handle.append(fd)
-            acl_write_handle_tokens.append(f"{st.st_dev}:{st.st_ino}")
+            acl_write_handle_tokens.append(f"dev:{st.st_dev}:ino:{st.st_ino}")
             return orig_fchmod(fd, mode)
 
         monkeypatch.setattr(os, "chmod", _spy_chmod)
@@ -14821,3 +14821,160 @@ def test_r26_02_verified_move_to_backup_compensating_revert_stat_io_preserves_ba
         assert fp.read_bytes() == b"occupant\n"
     else:
         assert not fp.exists()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "app_select_staging_both_shift_across_mkdir",
+        "app_select_staging_both_shift_between_base_and_journal",
+        "app_ensure_parent_dirs_both_shift_between_parent_levels",
+        "adapter_select_apply_staging_both_shift_between_base_and_journal",
+    ],
+)
+def test_r27_01_simultaneous_anchor_and_candidate_volume_shift_writes_zero_acls(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """R26-01 (R27): Simultaneous volume shift of anchor and candidate must abort via frozen approved_vol."""
+    import hashlib
+
+    from superbrain.adapters.os.physical_fs import select_apply_staging_dir
+    from superbrain.application._review_apply_ops import ensure_parent_dirs, select_staging_dir
+    from superbrain.ports.os import PhysicalObjectId
+
+    assert e2e.os_.physical is not None
+    real_stat = e2e.os_.physical.stat_physical_identity
+    real_same_vol = e2e.os_.physical.same_volume
+    real_secure_dir = e2e.os_.permissions.secure_directory
+
+    acl_write_by_path: list[Any] = []
+    acl_write_by_handle: list[Any] = []
+
+    if sys.platform == "win32":
+        import win32security
+
+        orig_set_named = win32security.SetNamedSecurityInfo
+        orig_set_by_handle = win32security.SetSecurityInfo
+
+        def _spy_named(*args: Any, **kwargs: Any) -> Any:
+            acl_write_by_path.append(args[0])
+            return orig_set_named(*args, **kwargs)
+
+        def _spy_handle(*args: Any, **kwargs: Any) -> Any:
+            acl_write_by_handle.append(args[0])
+            return orig_set_by_handle(*args, **kwargs)
+
+        monkeypatch.setattr(win32security, "SetNamedSecurityInfo", _spy_named)
+        monkeypatch.setattr(win32security, "SetSecurityInfo", _spy_handle)
+    else:
+        orig_chmod = os.chmod
+        orig_fchmod = os.fchmod
+
+        def _spy_chmod(p: Any, mode: int, *args: Any, **kwargs: Any) -> Any:
+            acl_write_by_path.append(os.fspath(p))
+            return orig_chmod(p, mode, *args, **kwargs)
+
+        def _spy_fchmod(fd: int, mode: int) -> Any:
+            acl_write_by_handle.append(fd)
+            return orig_fchmod(fd, mode)
+
+        monkeypatch.setattr(os, "chmod", _spy_chmod)
+        monkeypatch.setattr(os, "fchmod", _spy_fchmod)
+
+    jid = f"jr27-1-{case}"
+    troot = e2e.checkout.parent / f"r27_1_root_{case}"
+    troot.mkdir(parents=True, exist_ok=True)
+    real_secure_dir(troot)
+    tag = hashlib.sha256(OWNER.encode("utf-8")).hexdigest()[:12]
+    cross_base = troot.parent / f".ensemble-brain-apply-{tag}"
+    same_base = e2e.root / "apply_staging"
+
+    if case == "app_select_staging_both_shift_across_mkdir":
+        target_dir = same_base
+        shutil.rmtree(same_base, ignore_errors=True)
+        cross_vol = False
+    elif case in (
+        "app_select_staging_both_shift_between_base_and_journal",
+        "adapter_select_apply_staging_both_shift_between_base_and_journal",
+    ):
+        target_dir = cross_base / jid
+        shutil.rmtree(cross_base, ignore_errors=True)
+        cross_vol = True
+    else:
+        target_dir = troot / "r27_p1" / "r27_p2"
+        cross_vol = False
+
+    shifted = [False]
+    real_mkdir = Path.mkdir
+
+    def _shift_on_target_mkdir(self_p: Path, *args: Any, **kwargs: Any) -> Any:
+        out = real_mkdir(self_p, *args, **kwargs)
+        if self_p.resolve() == target_dir.resolve():
+            shifted[0] = True
+            acl_write_by_path.clear()
+            acl_write_by_handle.clear()
+        return out
+
+    def _same_vol_shifted(first: Path, second: Path) -> bool:
+        if (
+            not shifted[0]
+            and cross_vol
+            and (
+                (first.resolve() == troot.resolve() and second.resolve() == e2e.root.resolve())
+                or (first.resolve() == e2e.root.resolve() and second.resolve() == troot.resolve())
+            )
+        ):
+            return False
+        if shifted[0]:
+            return True
+        return real_same_vol(first, second)
+
+    def _stat_shifted(p: Path) -> PhysicalObjectId | None:
+        ident = real_stat(p)
+        if ident is not None and shifted[0]:
+            return PhysicalObjectId(
+                volume_id="vol-B-shifted",
+                object_id=ident.object_id,
+                is_link=ident.is_link,
+                is_dir=ident.is_dir,
+            )
+        return ident
+
+    monkeypatch.setattr(Path, "mkdir", _shift_on_target_mkdir)
+    monkeypatch.setattr(e2e.os_.physical, "same_volume", _same_vol_shifted)
+    monkeypatch.setattr(e2e.os_.physical, "stat_physical_identity", _stat_shifted)
+    acl_write_by_path.clear()
+    acl_write_by_handle.clear()
+
+    with pytest.raises(BrainError) as exc_shift:
+        if case == "app_ensure_parent_dirs_both_shift_between_parent_levels":
+            ensure_parent_dirs(target_dir, troot, e2e.os_)
+        elif case.startswith("app_"):
+            select_staging_dir(troot, e2e.root, jid, OWNER, e2e.os_)
+        else:
+            select_apply_staging_dir(troot, e2e.root, jid, OWNER, e2e.os_)
+
+    monkeypatch.undo()
+    assert shifted[0]
+    assert exc_shift.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
+    assert not acl_write_by_path, f"shifted volume dir must receive 0 path ACL writes: {acl_write_by_path}"
+    assert not acl_write_by_handle, f"shifted volume dir must receive 0 handle ACL writes: {acl_write_by_handle}"
+
+
+def test_r27_02_posix_handle_token_format_matches_physical_id_token(tmp_path: Path) -> None:
+    """R26-03 (R27): POSIX fchmod handle token formatting must match PhysicalObjectId.token()."""
+    from superbrain.ports.os import PhysicalObjectId
+
+    probe_dir = tmp_path / "posix_token_probe"
+    probe_dir.mkdir()
+    st = probe_dir.stat()
+    formatted = f"dev:{st.st_dev}:ino:{st.st_ino}"
+    expected = PhysicalObjectId(
+        volume_id=f"dev:{st.st_dev}",
+        object_id=f"ino:{st.st_ino}",
+        is_link=False,
+        is_dir=True,
+    ).token()
+    assert formatted == expected
