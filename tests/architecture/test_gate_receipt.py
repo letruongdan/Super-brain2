@@ -3712,8 +3712,18 @@ def test_aggregate_partition_receipts_refuses_when_evidence_write_fails(
     assert any(r.startswith("evidence: could not write source.json") for r in cli_disk_receipt.get("reasons", []))
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "unknown_and_multi_outcome_children",
+        "suite_summary_and_orphan_mismatches",
+        "duplicate_nodeid_in_local_and_aggregate",
+        "positive_allowed_metadata_and_exact_counts",
+    ],
+)
 def test_r31_junit_parser_rejects_unknown_outcomes_multi_outcomes_and_suite_count_mismatches(
     tmp_path: Path,
+    case: str,
 ) -> None:
     """R31 (R30-3/R30-4): Reject unknown JUnit children, multi-outcomes, duplicates, and suite mismatches."""
 
@@ -3723,63 +3733,81 @@ def test_r31_junit_parser_rejects_unknown_outcomes_multi_outcomes_and_suite_coun
     def _wrap(suite_attrs: str, body: str) -> str:
         return f"<testsuites><testsuite {suite_attrs}>{body}</testsuite></testsuites>"
 
-    def _assert_both_reject(xml_body: str, label: str) -> None:
-        raw = xml_body.encode("utf-8")
-        xml_file = tmp_path / f"{label}.xml"
-        xml_file.write_bytes(raw)
-        with pytest.raises(ValueError, match=r".+"):
-            gate.parse_junit(xml_file)
-        with pytest.raises(ValueError, match=r".+"):
-            gate._parse_junit_items(raw)
-
     fail_el = '<failure message="f">E x</failure>'
     skip_el = '<skipped type="pytest.skip">s</skipped>'
 
-    # 1. Unknown outcome child on an otherwise passing testcase must be rejected.
-    _assert_both_reject(
-        _wrap('name="pytest" tests="1" failures="0" errors="0"', _tc("test_a", "<unexpected-outcome/>")),
-        "unknown_on_pass",
-    )
-    # 2. Unknown child alongside a real <failure> must also be rejected.
-    _assert_both_reject(
-        _wrap('name="pytest" tests="1" failures="1" errors="0"', _tc("test_a", fail_el + "<bogus/>")),
-        "unknown_with_failure",
-    )
-    # 3. Multi-outcome (<failure> + <skipped>) on same testcase must be rejected.
-    _assert_both_reject(
-        _wrap('name="pytest" tests="1" failures="1" errors="0"', _tc("test_a", fail_el + "<skipped/>")),
-        "multi_outcome",
-    )
-    # 4. Suite attribute count mismatches (tests, failures, errors, skipped) must be rejected.
-    _assert_both_reject(_wrap('name="pytest" tests="2" failures="0" errors="0"', _tc("test_a")), "tests_mismatch")
-    _assert_both_reject(
-        _wrap('name="pytest" tests="1" failures="0" errors="0"', _tc("test_a", fail_el)), "failures_mismatch"
-    )
-    _assert_both_reject(_wrap('name="pytest" tests="1" failures="0" errors="1"', _tc("test_a")), "errors_mismatch")
-    _assert_both_reject(
-        _wrap('name="pytest" tests="1" failures="0" errors="0" skipped="0"', _tc("test_a", skip_el)),
-        "skipped_mismatch",
-    )
-    # 5. Compensating counts across two leaf suites must be rejected.
-    _assert_both_reject(
-        "<testsuites>"
-        f'<testsuite name="s1" tests="2" failures="0" errors="0">{_tc("test_a")}</testsuite>'
-        f'<testsuite name="s2" tests="1" failures="0" errors="0">{_tc("test_b")}{_tc("test_c")}</testsuite>'
-        "</testsuites>",
-        "compensating_suites",
-    )
-    # 6. Orphan <testcase> outside leaf <testsuite> must be rejected.
-    _assert_both_reject(
-        "<testsuites>"
-        f'<testsuite name="s1" tests="1" failures="0" errors="0">{_tc("test_a")}</testsuite>'
-        f'{_tc("test_orphan")}</testsuites>',
-        "orphan_testcase",
-    )
-    # 7. Duplicate node IDs must be rejected by both parse_junit and _parse_junit_items.
-    _assert_both_reject(
-        _wrap('name="s1" tests="2" failures="0" errors="0"', _tc("test_dup") + _tc("test_dup")),
-        "duplicate_node",
-    )
+    if case == "unknown_and_multi_outcome_children":
+        for label, xml_body in (
+            (
+                "unknown_on_pass",
+                _wrap('name="pytest" tests="1" failures="0" errors="0"', _tc("test_a", "<unexpected-outcome/>")),
+            ),
+            (
+                "unknown_with_failure",
+                _wrap('name="pytest" tests="1" failures="1" errors="0"', _tc("test_a", fail_el + "<bogus/>")),
+            ),
+            (
+                "multi_outcome",
+                _wrap('name="pytest" tests="1" failures="1" errors="0"', _tc("test_a", fail_el + "<skipped/>")),
+            ),
+        ):
+            raw = xml_body.encode("utf-8")
+            xml_file = tmp_path / f"{label}.xml"
+            xml_file.write_bytes(raw)
+            with pytest.raises(ValueError, match=r"unsupported JUnit|multiple JUnit outcome") as exc_unk:
+                gate.parse_junit(xml_file)
+            assert exc_unk.value is not None
+            with pytest.raises(ValueError, match=r"unsupported JUnit|multiple JUnit outcome"):
+                gate._parse_junit_items(raw)
+        return
+
+    if case == "suite_summary_and_orphan_mismatches":
+        for label, xml_body in (
+            ("tests_mismatch", _wrap('name="pytest" tests="2" failures="0" errors="0"', _tc("test_a"))),
+            (
+                "failures_mismatch",
+                _wrap('name="pytest" tests="1" failures="0" errors="0"', _tc("test_a", fail_el)),
+            ),
+            ("errors_mismatch", _wrap('name="pytest" tests="1" failures="0" errors="1"', _tc("test_a"))),
+            (
+                "skipped_mismatch",
+                _wrap('name="pytest" tests="1" failures="0" errors="0" skipped="0"', _tc("test_a", skip_el)),
+            ),
+            (
+                "compensating_suites",
+                "<testsuites>"
+                f'<testsuite name="s1" tests="2" failures="0" errors="0">{_tc("test_a")}</testsuite>'
+                f'<testsuite name="s2" tests="1" failures="0" errors="0">{_tc("test_b")}{_tc("test_c")}</testsuite>'
+                "</testsuites>",
+            ),
+            (
+                "orphan_testcase",
+                "<testsuites>"
+                f'<testsuite name="s1" tests="1" failures="0" errors="0">{_tc("test_a")}</testsuite>'
+                f'{_tc("test_orphan")}</testsuites>',
+            ),
+        ):
+            raw = xml_body.encode("utf-8")
+            xml_file = tmp_path / f"{label}.xml"
+            xml_file.write_bytes(raw)
+            with pytest.raises(ValueError, match=r"disagrees with observed|orphan/nested") as exc_suite:
+                gate.parse_junit(xml_file)
+            assert exc_suite.value is not None
+            with pytest.raises(ValueError, match=r"disagrees with observed|orphan/nested"):
+                gate._parse_junit_items(raw)
+        return
+
+    if case == "duplicate_nodeid_in_local_and_aggregate":
+        dup_xml = _wrap('name="s1" tests="2" failures="0" errors="0"', _tc("test_dup") + _tc("test_dup"))
+        dup_raw = dup_xml.encode("utf-8")
+        dup_file = tmp_path / "duplicate_node.xml"
+        dup_file.write_bytes(dup_raw)
+        with pytest.raises(ValueError, match=r"duplicate testcase in JUnit report"):
+            gate.parse_junit(dup_file)
+        with pytest.raises(ValueError, match=r"duplicate testcase in JUnit report") as exc_dup:
+            gate._parse_junit_items(dup_raw)
+        assert exc_dup.value is not None
+        return
 
     # Positive twin: allowed metadata (system-out, system-err, properties) + pass/fail/skip/xfail + exact suite counts.
     meta_xml = (

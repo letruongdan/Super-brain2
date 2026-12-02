@@ -268,7 +268,7 @@ def _ensure_trusted_dir(
 
 def ensure_parent_dirs(directory: Path, root: Path, os_: OsAdapters) -> None:
     """Create missing relative subdirectories under ``root`` safely without following links."""
-    if directory != root and root not in directory.parents:
+    if ".." in directory.parts or ".." in root.parts or (directory != root and root not in directory.parents):
         raise BrainError(ErrorCode.UNSAFE_PATH, f"unsafe path outside root: {directory}")
     os_.paths.reject_links(directory)
     phys = require_physical_fs(os_)

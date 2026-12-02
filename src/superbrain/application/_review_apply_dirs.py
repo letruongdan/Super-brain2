@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.ports.os import OsAdapters, PhysicalFsPort, PhysicalObjectId
+from superbrain.ports.os import OsAdapters, PhysicalFsPort, PhysicalObjectId, PinnedDirectoryPermissionGuard
 
 
 def resolve_volume_id(phys: PhysicalFsPort, anchor: Path) -> str:
@@ -79,21 +79,20 @@ def pin_verified_parent_dir(
     *,
     check_ancestors_target: Path | None = None,
     check_object_problems: bool = False,
-    initial_id: PhysicalObjectId | None = None,
+    initial_id: PhysicalObjectId | None,
     reject_links_target: Path | None = None,
     reject_links_entries: Sequence[Path] = (),
 ) -> PhysicalObjectId:
-    """Bind ``parent`` to the same physical object across link, ancestor, and ACL checks."""
-    before_id = (
-        validate_parent_dir_id(initial_id, parent, expected_vol)
-        if initial_id is not None
-        else require_parent_dir_id(phys, parent, expected_vol)
-    )
-    os_.paths.reject_links(reject_links_target or parent, entries=reject_links_entries)
-    if check_ancestors_target is not None and os_.permissions.check_ancestors(check_ancestors_target):
-        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
-    if check_object_problems and os_.permissions.object_problems(parent):
-        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
+    """Bind ``parent`` to the same physical object across link, ancestor, and handle-pinned ACL checks."""
+    before_id = validate_parent_dir_id(initial_id, parent, expected_vol)
+    if not isinstance(os_.permissions, PinnedDirectoryPermissionGuard):
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "directory permission guard lacks handle-identity pinning")
+    with os_.permissions.pin_directory_identity(parent, before_id):
+        os_.paths.reject_links(reject_links_target or parent, entries=reject_links_entries)
+        if check_ancestors_target is not None and os_.permissions.check_ancestors(check_ancestors_target):
+            raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
+        if check_object_problems and os_.permissions.object_problems(parent):
+            raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
     after_id = require_parent_dir_id(phys, parent, expected_vol)
     if after_id.token() != before_id.token():
         raise BrainError(ErrorCode.UNSAFE_PATH, "parent directory identity changed during verification")

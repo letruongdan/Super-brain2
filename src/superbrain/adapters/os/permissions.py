@@ -3,12 +3,16 @@
 import os
 import stat
 import sys
-import threading
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, cast
 
+from superbrain.adapters.os._pinned_perm_check import (
+    _pin_directory_identity,
+    _pinned_dir_identity,
+    posix_pinned_stat,
+    win_pinned_security_descriptor,
+)
 from superbrain.core._fs_walk import (
     MAX_TRANSIENT_WALK_ATTEMPTS,
     classify_below_root_failure,
@@ -23,31 +27,6 @@ _TRUSTED_INSTALLER_SID = "S-1-5-80-956008885-3418522649-1831038044-1853292631-22
 _INHERIT_ONLY_ACE = 0x08
 _NOT_FOUND_ERRORS = (2, 3)  # ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND
 _ORIG_PATH_IS_SYMLINK = Path.is_symlink
-_PINNED_DIR_LOCAL = threading.local()
-
-
-def _pinned_dir_identity(path: Path) -> PhysicalObjectId | None:
-    pins: dict[str, PhysicalObjectId] | None = getattr(_PINNED_DIR_LOCAL, "pins", None)
-    return pins.get(os.fspath(path)) if pins is not None else None
-
-
-@contextmanager
-def _pin_directory_identity(path: Path, expected_id: PhysicalObjectId) -> Iterator[None]:
-    pins: dict[str, PhysicalObjectId] | None = getattr(_PINNED_DIR_LOCAL, "pins", None)
-    if pins is None:
-        pins = {}
-        _PINNED_DIR_LOCAL.pins = pins
-    key = os.fspath(path)
-    had_prev = key in pins
-    prev = pins.get(key)
-    pins[key] = expected_id
-    try:
-        yield
-    finally:
-        if had_prev and prev is not None:
-            pins[key] = prev
-        else:
-            pins.pop(key, None)
 
 
 def _is_reparse_or_link(st: os.stat_result) -> bool:
@@ -250,10 +229,13 @@ if sys.platform != "win32":
             return _collect_problems(_tree(root), root, self.object_problems)
 
         def object_problems(self, path: Path) -> list[PermissionProblem]:
-            try:
-                st = path.lstat()
-            except OSError as err:
-                raise _inspect_error(path, err) from err
+            if (exp := _pinned_dir_identity(path)) is not None:
+                st = posix_pinned_stat(path, exp)
+            else:
+                try:
+                    st = path.lstat()
+                except OSError as err:
+                    raise _inspect_error(path, err) from err
             if stat.S_ISLNK(st.st_mode):
                 return []
             if st.st_mode & 0o077:
@@ -267,12 +249,15 @@ if sys.platform != "win32":
             found: list[PermissionProblem] = []
             euid = os.geteuid()
             for ancestor in _ancestors(path):
-                try:
-                    st = ancestor.stat()
-                except FileNotFoundError:
-                    continue
-                except OSError as err:
-                    raise _inspect_error(ancestor, err) from err
+                if (exp := _pinned_dir_identity(ancestor)) is not None:
+                    st = posix_pinned_stat(ancestor, exp)
+                else:
+                    try:
+                        st = ancestor.stat()
+                    except FileNotFoundError:
+                        continue
+                    except OSError as err:
+                        raise _inspect_error(ancestor, err) from err
                 if st.st_mode & 0o022 and not st.st_mode & stat.S_ISVTX:
                     found.append(PermissionProblem(ancestor, "writable by group/other without the sticky bit"))
                 elif st.st_uid not in (0, euid):
@@ -368,6 +353,9 @@ if sys.platform == "win32":
     _ORIG_ALLOWED_ACES = _allowed_aces
 
     def _owner_and_allowed_aces(path: Path) -> tuple[str, list[tuple[int, int, str]] | None]:
+        if (exp := _pinned_dir_identity(path)) is not None:
+            sd = win_pinned_security_descriptor(path, exp)
+            return _sid_str(sd.GetSecurityDescriptorOwner()), _decode_allowed_aces(path, sd)
         if (
             _owner_sid is _ORIG_OWNER_SID
             and _security_descriptor is _ORIG_SECURITY_DESCRIPTOR
