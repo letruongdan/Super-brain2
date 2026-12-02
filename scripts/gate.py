@@ -326,7 +326,7 @@ _WHEEL_FIXTURE_FILES: frozenset[str] = frozenset(
 # Integration with main (SP1-I4): its doctor/I4 files keep main's measured weights.
 _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/integration/test_kernel_crash_recovery.py": 70022,
-    "tests/integration/test_apply_backup_mode.py": 250000,
+    "tests/integration/test_apply_backup_mode.py": 225000,
     "tests/integration/test_apply_journal_crash_matrix.py": 63762,
     "tests/integration/test_kernel_daemon.py": 48682,
     "tests/integration/test_kernel_native_receipt_contract.py": 44594,
@@ -534,13 +534,13 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     # SP1-I4 files merged from main (main's calibration, 2026-11-28 integration)
     "tests/integration/test_doctor_fix.py": 110000,
     "tests/integration/test_doctor_cli.py": 85000,
-    "tests/integration/test_i4_r3_remediation.py": 43434,
-    "tests/integration/test_i4_f4_f8_remediation.py": 39295,
-    "tests/integration/test_i4_r5_legacy_job_replay.py": 25171,
-    "tests/integration/test_i4_rereview_remediation.py": 20242,
-    "tests/integration/test_i4_a1_a2_job_lifecycle.py": 62300,
+    "tests/integration/test_i4_r3_remediation.py": 60000,
+    "tests/integration/test_i4_f4_f8_remediation.py": 62000,
+    "tests/integration/test_i4_r5_legacy_job_replay.py": 39000,
+    "tests/integration/test_i4_rereview_remediation.py": 33000,
+    "tests/integration/test_i4_a1_a2_job_lifecycle.py": 72000,
     "tests/integration/test_i4_r6_maintenance_snapshot.py": 12000,
-    "tests/integration/test_i4_r4_remediation.py": 20018,
+    "tests/integration/test_i4_r4_remediation.py": 29000,
     "tests/integration/test_doctor_sp2_probes.py": 18137,
     "tests/integration/test_i4_r6_job_payload_holder.py": 15548,
     "tests/integration/test_i4_r7_leased_payload_settlement.py": 13293,
