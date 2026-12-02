@@ -16,6 +16,7 @@ from superbrain.application._review_apply_ops import (
     publish_no_replace,
     require_physical_fs,
     save_rolling_back_journal,
+    stat_backup_identity,
     target_path,
     verify_active_grant,
     verify_backup_file,
@@ -131,8 +132,12 @@ def keep_existing_backup_path(
         and entry.original_physical_id is not None
     ):
         try:
-            os_.paths.reject_links(bak)
-            bak_id = phys.stat_physical_identity(bak)
+            bak_id = stat_backup_identity(bak, os_)
+        except BackupInspectionIoError:
+            raise
+        except (BrainError, OSError):
+            return None
+        try:
             tgt = target_path(Path(entry.target_root), entry.normalized_rel_path)
             tgt_id = phys.stat_physical_identity(tgt)
         except (BrainError, OSError):
@@ -146,10 +151,7 @@ def keep_existing_backup_path(
         ):
             return str(bak)
     if journal.direction is JournalDirection.ROLLBACK and entry.phase is FileJournalPhase.PLANNED:
-        try:
-            bak_id = phys.stat_physical_identity(bak)
-        except OSError as err:
-            raise BackupInspectionIoError(f"cannot stat rollback backup {bak}: {err}") from err
+        bak_id = stat_backup_identity(bak, os_, reject_links=False)
         if bak_id is None:
             if not bak.parent.exists():
                 raise BackupInspectionIoError(f"rollback backup staging directory missing: {bak.parent}")

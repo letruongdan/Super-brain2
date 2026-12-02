@@ -343,8 +343,8 @@ def plan_applied_rb_entry(
     """Read-only resume planner for a single ``ROLLING_BACK`` entry (never mutates target or backup)."""
     from superbrain.application._review_apply_exec_checks import target_matches_restored_perms
     from superbrain.application._review_apply_ops import (
-        BackupInspectionIoError,
         file_digest,
+        stat_backup_identity,
         target_path,
         verify_backup_file,
         verify_target,
@@ -414,11 +414,7 @@ def plan_applied_rb_entry(
             ):
                 return "publish_only", bak
             raise BrainError(ErrorCode.REVISION_CONFLICT, "revision conflict")
-        try:
-            os_.paths.reject_links(bak)
-            bak_id = phys.stat_physical_identity(bak)
-        except OSError as err:
-            raise BackupInspectionIoError(f"cannot stat rollback backup {bak}: {err}") from err
+        bak_id = stat_backup_identity(bak, os_)
         bak_ok = bak_id is None or (
             not bak_id.is_link
             and not bak_id.is_dir
@@ -518,9 +514,11 @@ def verify_applied_rb_executor_entry(
 ) -> None:
     """Re-verify every planned asset immediately before executor mutates target or backup."""
     from superbrain.application._review_apply_exec_checks import target_matches_restored_perms
-    from superbrain.application._review_apply_ops import file_digest, require_physical_fs, verify_backup_file
-
-    phys = require_physical_fs(os_)
+    from superbrain.application._review_apply_ops import (
+        file_digest,
+        stat_backup_identity,
+        verify_backup_file,
+    )
 
     if entry.replacement_staging_path and action in ("move_and_publish", "publish_only"):
         if not verify_backup_file(
@@ -580,8 +578,7 @@ def verify_applied_rb_executor_entry(
             or (bool(os_.permissions.object_problems(tgt)) and not target_matches_restored_perms(os_, tgt, entry))
         ):
             raise BrainError(ErrorCode.REVISION_CONFLICT, "rollback target changed after planning")
-        os_.paths.reject_links(bak)
-        if phys.stat_physical_identity(bak) is not None and not verify_backup_file(
+        if stat_backup_identity(bak, os_) is not None and not verify_backup_file(
             bak,
             os_,
             expected_digest=entry.original_digest,

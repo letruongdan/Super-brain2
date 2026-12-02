@@ -1,10 +1,11 @@
 """OS-facing ports."""
 
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from superbrain.ports.clock import Clock, MonotonicClock
 
@@ -92,6 +93,13 @@ class PhysicalObjectId:
     def token(self) -> str:
         """Stable serialized identity combining volume and object identifiers."""
         return f"{self.volume_id}:{self.object_id}"
+
+
+@runtime_checkable
+class PinnedDirectoryPermissionGuard(PermissionGuard, Protocol):
+    def pin_directory_identity(self, path: Path, expected_id: PhysicalObjectId) -> AbstractContextManager[None]:
+        """Bind subsequent ``secure_directory(path)`` to write ACL/mode only via a handle matching ``expected_id``."""
+        ...
 
 
 class DurablePublisher(Protocol):

@@ -3,9 +3,11 @@
 import os
 import stat
 import sys
+import threading
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from superbrain.core._fs_walk import (
     MAX_TRANSIENT_WALK_ATTEMPTS,
@@ -13,7 +15,7 @@ from superbrain.core._fs_walk import (
     stat_reparse_or_link,
 )
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.ports.os import PermissionProblem
+from superbrain.ports.os import PermissionProblem, PhysicalObjectId
 
 _SYSTEM_SID = "S-1-5-18"
 _ADMINISTRATORS_SID = "S-1-5-32-544"
@@ -21,6 +23,31 @@ _TRUSTED_INSTALLER_SID = "S-1-5-80-956008885-3418522649-1831038044-1853292631-22
 _INHERIT_ONLY_ACE = 0x08
 _NOT_FOUND_ERRORS = (2, 3)  # ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND
 _ORIG_PATH_IS_SYMLINK = Path.is_symlink
+_PINNED_DIR_LOCAL = threading.local()
+
+
+def _pinned_dir_identity(path: Path) -> PhysicalObjectId | None:
+    pins: dict[str, PhysicalObjectId] | None = getattr(_PINNED_DIR_LOCAL, "pins", None)
+    return pins.get(os.fspath(path)) if pins is not None else None
+
+
+@contextmanager
+def _pin_directory_identity(path: Path, expected_id: PhysicalObjectId) -> Iterator[None]:
+    pins: dict[str, PhysicalObjectId] | None = getattr(_PINNED_DIR_LOCAL, "pins", None)
+    if pins is None:
+        pins = {}
+        _PINNED_DIR_LOCAL.pins = pins
+    key = os.fspath(path)
+    had_prev = key in pins
+    prev = pins.get(key)
+    pins[key] = expected_id
+    try:
+        yield
+    finally:
+        if had_prev and prev is not None:
+            pins[key] = prev
+        else:
+            pins.pop(key, None)
 
 
 def _is_reparse_or_link(st: os.stat_result) -> bool:
@@ -167,8 +194,31 @@ def _ancestors(path: Path) -> list[Path]:
 if sys.platform != "win32":
 
     class PosixPermissionGuard:
+        @staticmethod
+        def pin_directory_identity(path: Path, expected_id: PhysicalObjectId) -> Any:
+            return _pin_directory_identity(path, expected_id)
+
         def secure_directory(self, path: Path) -> None:
-            self._chmod(path, 0o700)
+            expected = _pinned_dir_identity(path)
+            if expected is None:
+                self._chmod(path, 0o700)
+                return
+            flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                fd = os.open(os.fspath(path), flags)
+            except OSError as err:
+                raise BrainError(ErrorCode.UNSAFE_PATH, f"cannot pin directory {path}: {err}") from err
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISDIR(st.st_mode) or f"dev:{st.st_dev}:ino:{st.st_ino}" != expected.token():
+                    raise BrainError(ErrorCode.UNSAFE_PATH, f"directory identity changed before hardening: {path}")
+                os.fchmod(fd, 0o700)
+            except BrainError:
+                raise
+            except OSError as err:
+                raise BrainError(ErrorCode.INSECURE_PERMISSIONS, f"cannot restrict {path}: {err}") from err
+            finally:
+                os.close(fd)
 
         def secure_file(self, path: Path) -> None:
             self._chmod(path, 0o600)
@@ -243,6 +293,7 @@ if sys.platform == "win32":
     import pywintypes
     import win32api
     import win32con
+    import win32file
     import win32security
 
     _USER_SID_CACHE: list[str] = []
@@ -331,8 +382,17 @@ if sys.platform == "win32":
         return _owner_sid(path), _allowed_aces(path)
 
     class WindowsPermissionGuard:
+        @staticmethod
+        def pin_directory_identity(path: Path, expected_id: PhysicalObjectId) -> Any:
+            return _pin_directory_identity(path, expected_id)
+
         def secure_directory(self, path: Path) -> None:
-            self._secure(path, ntsecuritycon.OBJECT_INHERIT_ACE | ntsecuritycon.CONTAINER_INHERIT_ACE)
+            inherit_flags = ntsecuritycon.OBJECT_INHERIT_ACE | ntsecuritycon.CONTAINER_INHERIT_ACE
+            expected = _pinned_dir_identity(path)
+            if expected is None:
+                self._secure(path, inherit_flags)
+                return
+            self._secure_directory_by_handle(path, inherit_flags, expected)
 
         def secure_file(self, path: Path) -> None:
             self._secure(path, 0)
@@ -379,22 +439,69 @@ if sys.platform == "win32":
                 raise BrainError(ErrorCode.INSECURE_PERMISSIONS, f"cannot restore {path}: {err}") from err
 
         @staticmethod
-        def _secure(path: Path, inherit_flags: int) -> None:
+        def _build_owner_only_dacl(inherit_flags: int) -> tuple[Any, Any]:
+            user_sid = _current_user_sid()
+            cached_sids = _SECURE_PYSID_CACHE.get(user_sid)
+            if cached_sids is None:
+                user = win32security.ConvertStringSidToSid(user_sid)
+                system = win32security.ConvertStringSidToSid(_SYSTEM_SID)
+                if _USER_SID_CACHE and user_sid == _USER_SID_CACHE[0]:
+                    _SECURE_PYSID_CACHE[user_sid] = (user, system)
+            else:
+                user, system = cached_sids
+            dacl = win32security.ACL()
+            for sid in (user, system):
+                dacl.AddAccessAllowedAceEx(
+                    win32security.ACL_REVISION_DS, inherit_flags, ntsecuritycon.FILE_ALL_ACCESS, sid
+                )
+            return user, dacl
+
+        @classmethod
+        def _secure_directory_by_handle(
+            cls, path: Path, inherit_flags: int, expected: PhysicalObjectId
+        ) -> None:
+            from superbrain.adapters.os.physical_fs import win_physical_id_from_handle
+
+            sec_info = (
+                win32security.OWNER_SECURITY_INFORMATION
+                | win32security.DACL_SECURITY_INFORMATION
+                | win32security.PROTECTED_DACL_SECURITY_INFORMATION
+            )
+            access = (
+                win32con.READ_CONTROL | win32con.WRITE_DAC | win32con.WRITE_OWNER
+                | ntsecuritycon.FILE_READ_ATTRIBUTES
+            )
+            share = win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE | win32con.FILE_SHARE_DELETE
+            flags = win32con.FILE_FLAG_BACKUP_SEMANTICS | 0x00200000  # FILE_FLAG_OPEN_REPARSE_POINT
             try:
-                user_sid = _current_user_sid()
-                cached_sids = _SECURE_PYSID_CACHE.get(user_sid)
-                if cached_sids is None:
-                    user = win32security.ConvertStringSidToSid(user_sid)
-                    system = win32security.ConvertStringSidToSid(_SYSTEM_SID)
-                    if _USER_SID_CACHE and user_sid == _USER_SID_CACHE[0]:
-                        _SECURE_PYSID_CACHE[user_sid] = (user, system)
-                else:
-                    user, system = cached_sids
-                dacl = win32security.ACL()
-                for sid in (user, system):
-                    dacl.AddAccessAllowedAceEx(
-                        win32security.ACL_REVISION_DS, inherit_flags, ntsecuritycon.FILE_ALL_ACCESS, sid
-                    )
+                handle = win32file.CreateFile(os.fspath(path), access, share, None, win32con.OPEN_EXISTING, flags, None)
+            except pywintypes.error as err:
+                if err.winerror in _NOT_FOUND_ERRORS:
+                    raise BrainError(ErrorCode.UNSAFE_PATH, f"directory disappeared before hardening: {path}") from err
+                raise BrainError(ErrorCode.INSECURE_PERMISSIONS, f"cannot restrict {path}: {err}") from err
+            try:
+                ident = win_physical_id_from_handle(int(handle), path)
+                if ident.is_link or not ident.is_dir or ident.token() != expected.token():
+                    raise BrainError(ErrorCode.UNSAFE_PATH, f"directory identity changed before hardening: {path}")
+                user, dacl = cls._build_owner_only_dacl(inherit_flags)
+                win32security.SetSecurityInfo(
+                    int(handle), win32security.SE_FILE_OBJECT, sec_info, user, cast(Any, None), dacl, cast(Any, None)
+                )
+            except BrainError:
+                raise
+            except pywintypes.error as err:
+                if err.winerror in _NOT_FOUND_ERRORS:
+                    fnf = FileNotFoundError(str(path))
+                    fnf.__cause__ = err
+                    raise BrainError(ErrorCode.INSECURE_PERMISSIONS, f"cannot restrict {path}: {err}") from fnf
+                raise BrainError(ErrorCode.INSECURE_PERMISSIONS, f"cannot restrict {path}: {err}") from err
+            finally:
+                handle.Close()
+
+        @classmethod
+        def _secure(cls, path: Path, inherit_flags: int) -> None:
+            try:
+                user, dacl = cls._build_owner_only_dacl(inherit_flags)
                 win32security.SetNamedSecurityInfo(
                     os.fspath(path),
                     win32security.SE_FILE_OBJECT,

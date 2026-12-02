@@ -11,11 +11,12 @@ import stat
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.ports.os import OsAdapters, PhysicalFsPort, PhysicalObjectId
+from superbrain.ports.os import OsAdapters, PhysicalFsPort, PhysicalObjectId, PinnedDirectoryPermissionGuard
 
 __all__ = [
     "OsPhysicalFs",
@@ -23,6 +24,7 @@ __all__ = [
     "select_apply_staging_dir",
     "stat_physical_identity",
     "verify_physical_target",
+    "win_physical_id_from_handle",
 ]
 
 _REPARSE_POINT = 0x400
@@ -278,6 +280,25 @@ if sys.platform == "win32":
                 _UNLOCK_FILE_EX(handle, 0, 1, 0, ctypes.byref(ov))
             _CLOSE_HANDLE(handle)
 
+    def win_physical_id_from_handle(handle: int, path: Path) -> PhysicalObjectId:
+        """Read non-following ``PhysicalObjectId`` directly from an already-open Win32 handle."""
+        bh = _ByHandleFileInfo()
+        if not _GET_FILE_INFO_BY_HANDLE(handle, ctypes.byref(bh)):
+            raise BrainError(ErrorCode.IO_ERROR, f"cannot read file attributes for {path}")
+        is_link = bool(bh.dwFileAttributes & _REPARSE_POINT)
+        is_dir = bool(bh.dwFileAttributes & _DIR_ATTR)
+        id_info = _FileIdInfo()
+        if _GET_FILE_INFO_BY_HANDLE_EX(
+            handle, _FILE_ID_INFO_CLASS, ctypes.byref(id_info), ctypes.sizeof(id_info)
+        ):
+            vol = f"winvol:{id_info.VolumeSerialNumber:016x}"
+            obj = f"winid:{bytes(id_info.FileId).hex()}"
+            return PhysicalObjectId(volume_id=vol, object_id=obj, is_link=is_link, is_dir=is_dir)
+        vol = f"winvol:{bh.dwVolumeSerialNumber:08x}"
+        idx = (bh.nFileIndexHigh << 32) | bh.nFileIndexLow
+        obj = f"winidx:{idx:016x}"
+        return PhysicalObjectId(volume_id=vol, object_id=obj, is_link=is_link, is_dir=is_dir)
+
     def _win_stat_physical(path: Path) -> PhysicalObjectId | None:
         handle = _CREATE_FILE_W(str(path), 0, _FILE_SHARE_ALL, None, _OPEN_EXISTING, _FILE_FLAGS_NOFOLLOW, None)
         if handle == _INVALID_HANDLE_VALUE or not handle:
@@ -286,24 +307,13 @@ if sys.platform == "win32":
                 return None
             raise BrainError(ErrorCode.IO_ERROR, f"cannot open handle for {path}: winerror {err_code}")
         try:
-            bh = _ByHandleFileInfo()
-            if not _GET_FILE_INFO_BY_HANDLE(handle, ctypes.byref(bh)):
-                raise BrainError(ErrorCode.IO_ERROR, f"cannot read file attributes for {path}")
-            is_link = bool(bh.dwFileAttributes & _REPARSE_POINT)
-            is_dir = bool(bh.dwFileAttributes & _DIR_ATTR)
-            id_info = _FileIdInfo()
-            if _GET_FILE_INFO_BY_HANDLE_EX(
-                handle, _FILE_ID_INFO_CLASS, ctypes.byref(id_info), ctypes.sizeof(id_info)
-            ):
-                vol = f"winvol:{id_info.VolumeSerialNumber:016x}"
-                obj = f"winid:{bytes(id_info.FileId).hex()}"
-                return PhysicalObjectId(volume_id=vol, object_id=obj, is_link=is_link, is_dir=is_dir)
-            vol = f"winvol:{bh.dwVolumeSerialNumber:08x}"
-            idx = (bh.nFileIndexHigh << 32) | bh.nFileIndexLow
-            obj = f"winidx:{idx:016x}"
-            return PhysicalObjectId(volume_id=vol, object_id=obj, is_link=is_link, is_dir=is_dir)
+            return win_physical_id_from_handle(handle, path)
         finally:
             _CLOSE_HANDLE(handle)
+else:
+
+    def win_physical_id_from_handle(handle: int, path: Path) -> PhysicalObjectId:
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, f"Win32 handle lookup unavailable on this OS: {path}")
 
 
 def stat_physical_identity(path: Path) -> PhysicalObjectId | None:
@@ -501,6 +511,7 @@ def verify_physical_target(
 
 
 def _ensure_trusted_dir(path: Path, os_: OsAdapters) -> None:
+    phys = os_.physical
     os_.paths.reject_links(path)
     try:
         path.mkdir(mode=0o700, exist_ok=True)
@@ -511,7 +522,21 @@ def _ensure_trusted_dir(path: Path, os_: OsAdapters) -> None:
     os_.paths.reject_links(path)
     if not path.is_dir():
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
-    os_.permissions.secure_directory(path)
+    pre_id = phys.stat_physical_identity(path) if phys is not None else None
+    if phys is not None and (pre_id is None or pre_id.is_link or not pre_id.is_dir):
+        raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed before hardening")
+    pin_ctx = (
+        os_.permissions.pin_directory_identity(path, pre_id)
+        if pre_id is not None and isinstance(os_.permissions, PinnedDirectoryPermissionGuard)
+        else nullcontext()
+    )
+    with pin_ctx:
+        os_.permissions.secure_directory(path)
+    if phys is not None:
+        post_id = phys.stat_physical_identity(path)
+        assert pre_id is not None
+        if post_id is None or post_id.is_link or not post_id.is_dir or post_id.token() != pre_id.token():
+            raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed during hardening")
     if os_.permissions.check_ancestors(path) or os_.permissions.object_problems(path):
         raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
 

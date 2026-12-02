@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from pathlib import Path
 from typing import cast
 
@@ -29,7 +30,13 @@ from superbrain.core.proposals import (
     normalize_proposal_rel_path,
     validate_journal_id,
 )
-from superbrain.ports.os import NoReplacePublisher, OsAdapters, PhysicalFsPort, PhysicalObjectId
+from superbrain.ports.os import (
+    NoReplacePublisher,
+    OsAdapters,
+    PhysicalFsPort,
+    PhysicalObjectId,
+    PinnedDirectoryPermissionGuard,
+)
 from superbrain.ports.proposals import ApplyAuthorityPort, ProposalStorePort, RollbackPlan
 
 __all__ = [
@@ -37,7 +44,7 @@ __all__ = [
     "ensure_parent_dirs", "file_digest", "is_legacy_full_revert",
     "mark_recovery_required_state", "platform_uses_acl", "publish_no_replace",
     "read_utf8_text", "require_physical_fs", "rollback_resource_digest",
-    "save_rolling_back_journal", "select_staging_dir", "target_path",
+    "save_rolling_back_journal", "select_staging_dir", "stat_backup_identity", "target_path",
     "verified_move_to_backup", "verify_active_grant", "verify_applied_rollback_base_acls",
     "verify_applied_rollback_plan", "verify_backup_file", "verify_entry_base_acl",
     "verify_legacy_acls_present", "verify_planned_applied_rb_bak",
@@ -68,27 +75,15 @@ def platform_uses_acl(os_: OsAdapters, root: Path) -> bool:
 
 
 def rollback_resource_digest(
-    target_root: str,
-    normalized_rel_path: str,
-    *,
-    delete_target: bool,
-    content_digest: str,
-    rep_acl: str | None,
-    base_acl: str | None = None,
+    target_root: str, normalized_rel_path: str, *, delete_target: bool,
+    content_digest: str, rep_acl: str | None, base_acl: str | None = None,
 ) -> str:
     """Bind target path, rollback operation, content digest, replacement ACL, and base ACL into ResourceDigest."""
-    return digest_bytes(
-        canonical_json(
-            {
-                "target_root": target_root,
-                "path": normalized_rel_path,
-                "action": "delete" if delete_target else "replace",
-                "content": content_digest,
-                "acl": rep_acl,
-                "base_acl": base_acl,
-            }
-        )
-    )
+    return digest_bytes(canonical_json({
+        "target_root": target_root, "path": normalized_rel_path,
+        "action": "delete" if delete_target else "replace",
+        "content": content_digest, "acl": rep_acl, "base_acl": base_acl,
+    }))
 
 
 def verify_applied_rollback_plan(
@@ -108,12 +103,9 @@ def verify_applied_rollback_plan(
         if pt.base_acl is not None and os_.permissions.file_acl(tgt) != pt.base_acl:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "target ACL changed since rollback plan")
         expected_tf = TargetFile(
-            root_path=pt.target_root,
-            normalized_rel_path=pt.normalized_rel_path,
-            parent_physical_id=p_id.token(),
-            target_physical_id=pt.base_physical_id,
-            original_digest=pt.base_digest,
-            original_present=pt.base_present,
+            root_path=pt.target_root, normalized_rel_path=pt.normalized_rel_path,
+            parent_physical_id=p_id.token(), target_physical_id=pt.base_physical_id,
+            original_digest=pt.base_digest, original_present=pt.base_present,
         )
         if plan.target_files[idx] != expected_tf:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "rollback plan target mismatch")
@@ -125,17 +117,10 @@ def verify_applied_rollback_plan(
         content_digest = pt.replacement_digest or pt.base_digest
         if content_digest is None:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "missing rollback content digest")
-        expected_rd = ResourceDigest(
-            f"rollback:{idx}",
-            rollback_resource_digest(
-                pt.target_root,
-                pt.normalized_rel_path,
-                delete_target=(pt.replacement_bytes is None),
-                content_digest=content_digest,
-                rep_acl=pt.replacement_acl,
-                base_acl=pt.base_acl,
-            ),
-        )
+        expected_rd = ResourceDigest(f"rollback:{idx}", rollback_resource_digest(
+            pt.target_root, pt.normalized_rel_path, delete_target=(pt.replacement_bytes is None),
+            content_digest=content_digest, rep_acl=pt.replacement_acl, base_acl=pt.base_acl,
+        ))
         if plan.resource_digests[idx] != expected_rd:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "rollback plan resource digest mismatch")
         if pt.replacement_bytes is not None and platform_uses_acl(os_, root) and pt.replacement_acl is None:
@@ -143,13 +128,8 @@ def verify_applied_rollback_plan(
 
 
 def verify_legacy_acls_present(
-    proposals: ProposalStorePort,
-    authority: ApplyAuthorityPort | None,
-    os_: OsAdapters,
-    journal: ApplyJournal,
-    mut_entries: list[FileJournalEntry],
-    now: str,
-    indices_and_modes: Sequence[tuple[int, bool]],
+    proposals: ProposalStorePort, authority: ApplyAuthorityPort | None, os_: OsAdapters, journal: ApplyJournal,
+    mut_entries: list[FileJournalEntry], now: str, indices_and_modes: Sequence[tuple[int, bool]],
 ) -> None:
     """Fail closed before disk mutation when Windows recovery hits legacy entries lacking required ACLs."""
     for idx, needs_original_acl in indices_and_modes:
@@ -266,7 +246,13 @@ def _ensure_trusted_dir(path: Path, os_: OsAdapters, *, volume_anchor: Path | No
         pre_id = phys.stat_physical_identity(path)
         if pre_id is None or pre_id.is_link or not pre_id.is_dir:
             raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed before hardening")
-    os_.permissions.secure_directory(path)
+    pin_ctx = (
+        os_.permissions.pin_directory_identity(path, pre_id)
+        if pre_id is not None and isinstance(os_.permissions, PinnedDirectoryPermissionGuard)
+        else nullcontext()
+    )
+    with pin_ctx:
+        os_.permissions.secure_directory(path)
     if phys is not None and volume_anchor is not None:
         _assert_same_volume(phys, volume_anchor, path)
         post_id = phys.stat_physical_identity(path)
@@ -511,21 +497,37 @@ def verify_active_grant(authority: ApplyAuthorityPort, grant_id: str) -> Recover
     return grant
 
 
+def stat_backup_identity(
+    bak_path: Path, os_: OsAdapters, *, propagate_io_error: bool = True,
+    reject_links: bool = True, swallow_non_io_errors: bool = False,
+) -> PhysicalObjectId | None:
+    """Reject links and stat ``bak_path``, translating any ``IO_ERROR`` into ``BackupInspectionIoError``."""
+    phys = require_physical_fs(os_)
+    try:
+        if reject_links:
+            os_.paths.reject_links(bak_path)
+        return phys.stat_physical_identity(bak_path)
+    except BrainError as err:
+        if err.code is ErrorCode.IO_ERROR:
+            if propagate_io_error:
+                raise BackupInspectionIoError(str(err)) from err
+            return None
+        if swallow_non_io_errors or not propagate_io_error:
+            return None
+        raise
+    except OSError as err:
+        if propagate_io_error:
+            raise BackupInspectionIoError(f"cannot stat backup {bak_path}: {err}") from err
+        return None
+
+
 def verify_backup_file(
     bak_path: Path, os_: OsAdapters, *, expected_digest: str | None,
     expected_physical_id: str | None, propagate_io_error: bool = False,
 ) -> bool:
-    phys = require_physical_fs(os_)
-    try:
-        os_.paths.reject_links(bak_path)
-    except BrainError:
-        return False
-    try:
-        bak_id = phys.stat_physical_identity(bak_path)
-    except OSError as err:
-        if propagate_io_error:
-            raise BackupInspectionIoError(f"cannot stat backup {bak_path}: {err}") from err
-        return False
+    bak_id = stat_backup_identity(
+        bak_path, os_, propagate_io_error=propagate_io_error, swallow_non_io_errors=True
+    )
     if bak_id is None or bak_id.is_link or bak_id.is_dir:
         return False
     if expected_physical_id is not None and bak_id.token() != expected_physical_id:

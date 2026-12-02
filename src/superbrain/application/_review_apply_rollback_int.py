@@ -19,6 +19,7 @@ from superbrain.application._review_apply_ops import (
     publish_no_replace,
     require_physical_fs,
     save_rolling_back_journal,
+    stat_backup_identity,
     target_path,
     verified_move_to_backup,
     verify_active_grant,
@@ -151,7 +152,7 @@ def _plan_interrupted_entry(
                 if (
                     curr_id.token() != entry.original_physical_id
                     or file_digest(tgt) != entry.original_digest
-                    or phys.stat_physical_identity(bak_path) is not None
+                    or stat_backup_identity(bak_path, os_, reject_links=False) is not None
                 ):
                     raise _conflict()
                 os_.permissions.file_acl(tgt)
@@ -181,7 +182,7 @@ def _plan_interrupted_entry(
             and entry.original_physical_id is not None
             and curr_id.token() == entry.original_physical_id
             and file_digest(tgt) == entry.original_digest
-            and phys.stat_physical_identity(bak_path) is None
+            and stat_backup_identity(bak_path, os_, reject_links=False) is None
         ):
             return "noop_restored", None
         if not verify_backup_file(
@@ -224,7 +225,7 @@ def _plan_interrupted_entry(
             and entry.original_physical_id is not None
             and curr_id.token() == entry.original_physical_id
             and file_digest(tgt) == entry.original_digest
-            and phys.stat_physical_identity(bak_path) is None
+            and stat_backup_identity(bak_path, os_, reject_links=False) is None
             and verify_backup_file(
                 hold_path,
                 os_,
@@ -350,7 +351,7 @@ def execute_interrupted_rollback(
                 or entry.original_physical_id is None
                 or curr_id.token() != entry.original_physical_id
                 or file_digest(tgt) != entry.original_digest
-                or phys.stat_physical_identity(chk_bak) is not None
+                or stat_backup_identity(chk_bak, os_, reject_links=False) is not None
             ):
                 raise _conflict("restored target changed after planning")
             if action == "noop_deleted" and curr_id is not None:

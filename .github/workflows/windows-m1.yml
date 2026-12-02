@@ -123,6 +123,7 @@ jobs:
             tests/application/test_i3_2_rollback_and_schema_regressions.py
             tests/application/test_i3_3_review_regressions.py
             tests/integration/test_apply_journal_crash_matrix.py
+            tests/integration/test_kernel_daemon.py
             tests/storage/test_recovery_grant_and_turn_intent.py
           )
           if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
@@ -139,8 +140,8 @@ jobs:
               esac
             done < "$RUNNER_TEMP/test-diff"
           else
-            # Fail safe without reliable git baseline: include daemon & storage suites.
-            suites+=(tests/integration/test_kernel_daemon.py tests/storage)
+            # Fail safe without reliable git baseline: cover the full repository suite.
+            suites=(tests)
           fi
           uv run --locked --python 3.11 pytest -q "${suites[@]}" --junitxml=portability.xml
       - uses: actions/upload-artifact@v4

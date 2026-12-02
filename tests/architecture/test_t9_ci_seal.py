@@ -315,8 +315,15 @@ def test_windows_m1_workflow_fallback_selector_behavior(tmp_path: Path) -> None:
 
         _git(repo, "checkout", "-qb", "sp2-5-integration")
         (repo / "src" / "shared.py").write_text("y = 2\n", encoding="utf-8")
+        (repo / "tests" / "application").mkdir(parents=True)
+        (repo / "tests" / "application" / "test_bootstrap_and_doctor.py").write_text(
+            "def test_b(): pass\n", encoding="utf-8"
+        )
         (repo / "tests" / "integration").mkdir(parents=True)
         (repo / "tests" / "integration" / "test_kernel_daemon.py").write_text("def test_x(): pass\n", encoding="utf-8")
+        (repo / "tests" / "integration" / "test_capture_ack_and_crash_matrix.py").write_text(
+            "def test_c(): pass\n", encoding="utf-8"
+        )
         _git(repo, "add", ".")
         _git(repo, "commit", "-qm", "shared change + test")
         mid_sha = _git(repo, "rev-parse", "HEAD")
@@ -330,6 +337,10 @@ def test_windows_m1_workflow_fallback_selector_behavior(tmp_path: Path) -> None:
             ev_name, ev_pr_base, ev_before = "push", "", mid_sha
         elif mode == "missing_origin_push_docs_before":
             ev_name, ev_pr_base, ev_before = "push", "", mid_sha
+        elif mode == "pr_missing_origin_docs_tail":
+            ev_name, ev_pr_base, ev_before = "pull_request", base_sha, ""
+        elif mode == "pr_missing_origin_unresolvable_base":
+            ev_name, ev_pr_base, ev_before = "pull_request", "0" * 40, ""
         elif mode == "missing_both":
             ev_name, ev_pr_base, ev_before = "push", "", ""
         else:
@@ -361,11 +372,33 @@ def test_windows_m1_workflow_fallback_selector_behavior(tmp_path: Path) -> None:
         kv = dict(line.split("=", 1) for line in gh_out.read_text(encoding="utf-8").splitlines() if "=" in line)
         return kv["portable"], out_suites.read_text(encoding="utf-8").splitlines()
 
+    def _covered(suite_list: list[str], candidate: str) -> bool:
+        return any(
+            s == candidate or candidate == "tests" or s == "tests" or candidate.startswith(s.rstrip("/") + "/")
+            for s in suite_list
+        )
+
     p1, s1 = _run_case("c_origin", mode="with_origin_main")
-    assert p1 == "true" and "tests/integration/test_kernel_daemon.py" in s1
+    expected_selected = (
+        "tests/application/test_bootstrap_and_doctor.py",
+        "tests/integration/test_kernel_daemon.py",
+        "tests/integration/test_capture_ack_and_crash_matrix.py",
+    )
+    assert p1 == "true" and all(t in s1 for t in expected_selected)
 
     p2, s2 = _run_case("c_push_docs", mode="missing_origin_push_docs_before")
-    assert p2 == "true" and "tests/integration/test_kernel_daemon.py" in s2
+    assert p2 == "true" and all(_covered(s2, t) for t in expected_selected), (s2, expected_selected)
+
+    p2_pr, s2_pr = _run_case("c_pr_docs", mode="pr_missing_origin_docs_tail")
+    assert p2_pr == "true" and all(_covered(s2_pr, t) for t in expected_selected), (s2_pr, expected_selected)
+
+    p2_pr_fb, s2_pr_fb = _run_case("c_pr_fb", mode="pr_missing_origin_unresolvable_base")
+    assert p2_pr_fb == "true" and all(_covered(s2_pr_fb, t) for t in expected_selected), (
+        s2_pr_fb,
+        expected_selected,
+    )
 
     p3, s3 = _run_case("c_missing_both", mode="missing_both")
-    assert p3 == "true" and "tests/integration/test_kernel_daemon.py" in s3 and "tests/storage" in s3
+    assert p3 == "true" and all(
+        _covered(s3, t) for t in expected_selected + ("tests/storage",)
+    ), (s3, expected_selected)
