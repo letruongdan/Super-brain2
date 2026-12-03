@@ -1300,6 +1300,10 @@ def _host() -> dict[str, JsonValue]:
     }
 
 
+# Populate stdlib uname cache once at import so _host() never spawns `cmd /c ver` mid-observation.
+host_platform.uname()
+
+
 class EvidenceDirError(OSError):
     """The attempt dir under ``--evidence-dir`` could not be created: nothing has run yet."""
 
@@ -1774,6 +1778,8 @@ if sys.platform == "win32":
     import ctypes
     import msvcrt
     from ctypes import wintypes
+
+    "".encode("utf-16-le")
 
     _GATE_K32 = ctypes.WinDLL("kernel32", use_last_error=True)
     _GATE_NTDLL = ctypes.WinDLL("ntdll")
