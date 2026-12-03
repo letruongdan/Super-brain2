@@ -1737,6 +1737,23 @@ def _safe_is_file(path: Path) -> bool:
         return False
 
 
+def _walk_files_fail_closed(root_dir: Path) -> list[Path]:
+    """Recursively list files under ``root_dir``, propagating any ``os.scandir``/stat ``OSError``."""
+    files: list[Path] = []
+    stack: list[Path] = [root_dir]
+    while stack:
+        cur = stack.pop()
+        with os.scandir(cur) as it:
+            entries = list(it)
+        for entry in entries:
+            entry_path = Path(entry.path)
+            if entry.is_dir(follow_symlinks=False):
+                stack.append(entry_path)
+            elif entry.is_file():
+                files.append(entry_path)
+    return files
+
+
 def _is_finite_non_neg_number(val: object) -> bool:
     parsed = _parse_finite_float(val)
     return parsed is not None and parsed >= 0.0
@@ -1848,7 +1865,7 @@ def aggregate_partition_receipts(
     receipt_paths: list[Path] = []
     try:
         if workers_dir.is_dir():
-            receipt_paths = sorted(workers_dir.rglob("receipt.json"))
+            receipt_paths = sorted(p for p in _walk_files_fail_closed(workers_dir) if p.name == "receipt.json")
     except OSError as err:
         reasons.append(f"unreadable workers directory {workers_dir}: {type(err).__name__}: {err}")
     by_index: dict[int, tuple[Path, dict[str, object]]] = {}
@@ -1936,7 +1953,7 @@ def aggregate_partition_receipts(
                     if digest_bytes(raw_art) != exp_sha:
                         reasons.append(f"{w_prefix}: tampered artifact {rel}: manifest SHA-256 mismatch")
             try:
-                on_disk = {p.relative_to(w_dir).as_posix() for p in w_dir.rglob("*") if p.is_file()}
+                on_disk = {p.relative_to(w_dir).as_posix() for p in _walk_files_fail_closed(w_dir)}
             except OSError as err:
                 reasons.append(f"{w_prefix}: unreadable worker directory: {err}")
             else:
