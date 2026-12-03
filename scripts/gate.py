@@ -20,6 +20,7 @@ import platform as host_platform
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -131,7 +132,7 @@ def assess_environment(facts: EnvironmentFacts) -> dict[str, JsonValue]:
 def _under(path: str, parent: Path) -> bool:
     try:
         return Path(path).resolve().is_relative_to(parent.resolve())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
         return False
 
 
@@ -1742,11 +1743,31 @@ def _safe_is_file(path: Path) -> bool:
 
 def _stat_is_reparse_or_link(st: os.stat_result) -> bool:
     reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
-    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & reparse_flag)
+    return stat.S_ISLNK(st.st_mode) or bool((getattr(st, "st_file_attributes", 0) or 0) & reparse_flag)
+
+
+def _is_final_path_within(candidate: Path, root: Path) -> bool:
+    """Return True iff ``candidate`` lies under ``root`` matching exact component casing."""
+    if not candidate.parts or not root.parts or len(candidate.parts) < len(root.parts):
+        return False
+    if sys.platform == "win32":
+        return (
+            os.path.normcase(candidate.parts[0]) == os.path.normcase(root.parts[0])
+            and candidate.parts[1 : len(root.parts)] == root.parts[1:]
+        )
+    return candidate.parts[: len(root.parts)] == root.parts
+
+
+def _is_final_path_child_of(candidate: Path, parent: Path, child_name: str) -> bool:
+    return (
+        len(candidate.parts) == len(parent.parts) + 1
+        and _is_final_path_within(candidate, parent)
+        and candidate.name == child_name
+    )
 
 
 def _is_path_within(candidate: Path, root: Path) -> bool:
-    return Path(os.path.normcase(str(candidate))).is_relative_to(Path(os.path.normcase(str(root))))
+    return _is_final_path_within(candidate, root)
 
 
 if sys.platform == "win32":
@@ -1755,13 +1776,55 @@ if sys.platform == "win32":
     from ctypes import wintypes
 
     _GATE_K32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _GATE_NTDLL = ctypes.WinDLL("ntdll")
     _GATE_INVALID_HANDLE = ctypes.c_void_p(-1).value
     _GATE_GENERIC_READ = 0x80000000
+    _GATE_FILE_LIST_DIRECTORY = 0x0001
     _GATE_FILE_READ_ATTRIBUTES = 0x0080
+    _GATE_SYNCHRONIZE = 0x00100000
+    _GATE_DIR_PIN_ACCESS = _GATE_FILE_LIST_DIRECTORY | _GATE_FILE_READ_ATTRIBUTES | _GATE_SYNCHRONIZE
+    _GATE_FILE_LEAF_ACCESS = _GATE_GENERIC_READ | _GATE_SYNCHRONIZE
     _GATE_SHARE_NO_DELETE = 0x1 | 0x2  # FILE_SHARE_READ | FILE_SHARE_WRITE (no FILE_SHARE_DELETE)
     _GATE_OPEN_EXISTING = 3
+    _GATE_FILE_OPEN = 1
     _GATE_FLAG_OPEN_REPARSE = 0x00200000
     _GATE_FLAG_BACKUP_SEMANTICS = 0x02000000
+    _GATE_FILE_DIRECTORY_FILE = 0x00000001
+    _GATE_FILE_SYNCHRONOUS_IO_NONALERT = 0x00000020
+    _GATE_FILE_NON_DIRECTORY_FILE = 0x00000040
+    _GATE_FILE_OPEN_REPARSE_POINT = 0x00200000
+    _GATE_FILE_DIR_INFORMATION = 1
+    _GATE_FILE_ATTRIBUTE_DIRECTORY = 0x00000010
+    _GATE_FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
+    _GATE_FILE_TYPE_DISK = 1
+    _GATE_STATUS_BUFFER_OVERFLOW = 0x80000005
+    _GATE_STATUS_NO_MORE_FILES = 0x80000006
+    _GATE_STATUS_FILE_IS_A_DIRECTORY = 0xC00000BA
+    _GATE_STATUS_NOT_A_DIRECTORY = 0xC0000103
+
+    class _GateUnicodeString(ctypes.Structure):
+        _fields_ = [
+            ("Length", wintypes.USHORT),
+            ("MaximumLength", wintypes.USHORT),
+            ("Buffer", wintypes.LPWSTR),
+        ]
+
+    class _GateObjectAttributes(ctypes.Structure):
+        _fields_ = [
+            ("Length", wintypes.ULONG),
+            ("RootDirectory", wintypes.HANDLE),
+            ("ObjectName", ctypes.POINTER(_GateUnicodeString)),
+            ("Attributes", wintypes.ULONG),
+            ("SecurityDescriptor", ctypes.c_void_p),
+            ("SecurityQualityOfService", ctypes.c_void_p),
+        ]
+
+    class _GateIoStatusUnion(ctypes.Union):
+        _fields_ = [("Status", wintypes.LONG), ("Pointer", ctypes.c_void_p)]
+
+    class _GateIoStatusBlock(ctypes.Structure):
+        _anonymous_ = ("_u",)
+        _fields_ = [("_u", _GateIoStatusUnion), ("Information", ctypes.c_size_t)]
 
     _GATE_CREATE_FILE_W = _GATE_K32.CreateFileW
     _GATE_CREATE_FILE_W.argtypes = [
@@ -1783,6 +1846,46 @@ if sys.platform == "win32":
     _GATE_CLOSE_HANDLE.argtypes = [wintypes.HANDLE]
     _GATE_CLOSE_HANDLE.restype = wintypes.BOOL
 
+    _GATE_GET_FILE_TYPE = _GATE_K32.GetFileType
+    _GATE_GET_FILE_TYPE.argtypes = [wintypes.HANDLE]
+    _GATE_GET_FILE_TYPE.restype = wintypes.DWORD
+
+    _GATE_NT_CREATE_FILE = _GATE_NTDLL.NtCreateFile
+    _GATE_NT_CREATE_FILE.argtypes = [
+        ctypes.POINTER(wintypes.HANDLE),
+        wintypes.ULONG,
+        ctypes.POINTER(_GateObjectAttributes),
+        ctypes.POINTER(_GateIoStatusBlock),
+        ctypes.c_void_p,
+        wintypes.ULONG,
+        wintypes.ULONG,
+        wintypes.ULONG,
+        wintypes.ULONG,
+        ctypes.c_void_p,
+        wintypes.ULONG,
+    ]
+    _GATE_NT_CREATE_FILE.restype = wintypes.ULONG
+
+    _GATE_NT_QUERY_DIR = _GATE_NTDLL.NtQueryDirectoryFile
+    _GATE_NT_QUERY_DIR.argtypes = [
+        wintypes.HANDLE,
+        wintypes.HANDLE,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(_GateIoStatusBlock),
+        ctypes.c_void_p,
+        wintypes.ULONG,
+        wintypes.ULONG,
+        wintypes.BOOLEAN,
+        ctypes.POINTER(_GateUnicodeString),
+        wintypes.BOOLEAN,
+    ]
+    _GATE_NT_QUERY_DIR.restype = wintypes.ULONG
+
+    _GATE_RTL_NTSTATUS_TO_DOS_ERROR = _GATE_NTDLL.RtlNtStatusToDosError
+    _GATE_RTL_NTSTATUS_TO_DOS_ERROR.argtypes = [wintypes.ULONG]
+    _GATE_RTL_NTSTATUS_TO_DOS_ERROR.restype = wintypes.ULONG
+
 
 def _win_final_path_from_handle(handle: int, path: Path) -> Path:
     needed = int(_GATE_GET_FINAL_PATH(handle, None, 0, 0))
@@ -1802,189 +1905,487 @@ def _win_final_path_from_handle(handle: int, path: Path) -> Path:
     return Path(raw)
 
 
-def _win_open_dir_handle_no_link(dir_path: Path, confined_root: Path, *, link_msg: str) -> int:
-    handle = _GATE_CREATE_FILE_W(
-        str(dir_path),
-        _GATE_FILE_READ_ATTRIBUTES,
+def _win_oserror_from_ntstatus(status: int, path: Path) -> OSError:
+    st_u = int(status) & 0xFFFFFFFF
+    if st_u == _GATE_STATUS_FILE_IS_A_DIRECTORY:
+        return IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
+    if st_u == _GATE_STATUS_NOT_A_DIRECTORY:
+        return NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(path))
+    winerr = int(_GATE_RTL_NTSTATUS_TO_DOS_ERROR(st_u))
+    return OSError(None, ctypes.FormatError(winerr), str(path), winerr)
+
+
+def _win_nt_open_relative(
+    root_handle: int,
+    rel_name: str,
+    *,
+    access: int,
+    create_options: int,
+    path_for_err: Path,
+) -> int:
+    handle_out = wintypes.HANDLE()
+    io_sb = _GateIoStatusBlock()
+    raw_u16 = rel_name.encode("utf-16-le")
+    name_buf = (ctypes.c_wchar * (len(raw_u16) // 2 + 1)).from_buffer_copy(raw_u16 + b"\x00\x00")
+    u_name = _GateUnicodeString(
+        Length=len(raw_u16),
+        MaximumLength=len(raw_u16) + 2,
+        Buffer=ctypes.cast(name_buf, wintypes.LPWSTR),
+    )
+    oa = _GateObjectAttributes(
+        Length=ctypes.sizeof(_GateObjectAttributes),
+        RootDirectory=wintypes.HANDLE(root_handle),
+        ObjectName=ctypes.pointer(u_name),
+        Attributes=0,
+        SecurityDescriptor=None,
+        SecurityQualityOfService=None,
+    )
+    status = _GATE_NT_CREATE_FILE(
+        ctypes.byref(handle_out),
+        access,
+        ctypes.byref(oa),
+        ctypes.byref(io_sb),
+        None,
+        0,
         _GATE_SHARE_NO_DELETE,
+        _GATE_FILE_OPEN,
+        create_options,
         None,
-        _GATE_OPEN_EXISTING,
-        _GATE_FLAG_BACKUP_SEMANTICS | _GATE_FLAG_OPEN_REPARSE,
-        None,
+        0,
     )
-    if handle == _GATE_INVALID_HANDLE or not handle:
-        err = ctypes.get_last_error()
-        raise OSError(None, ctypes.FormatError(err), str(dir_path), err)
-    close_needed = True
-    try:
+    if (int(status) & 0xFFFFFFFF) != 0:
+        raise _win_oserror_from_ntstatus(int(status), path_for_err)
+    return int(handle_out.value or 0)
+
+
+def _validate_rel_segments(segments: Sequence[str], confined_root: Path, target_logical: Path) -> None:
+    if not segments:
+        raise OSError(errno.ELOOP, f"file escapes confined root {confined_root}: {target_logical}")
+    for seg in segments:
+        if not seg or seg in (".", "..") or "/" in seg or "\\" in seg or "\x00" in seg:
+            raise OSError(errno.ELOOP, f"file escapes confined root {confined_root}: {target_logical}")
+
+
+class _ConfinedDir:
+    """Pinned directory handle/fd supporting link-free child opens and directory listings."""
+
+    def __init__(
+        self,
+        *,
+        handle_or_fd: int,
+        logical_path: Path,
+        final_path: Path,
+        owned_ancestors: list[int] | None = None,
+    ) -> None:
+        self._id = int(handle_or_fd)
+        self._logical_path = logical_path
+        self._final_path = final_path
+        self._owned_ancestors: list[int] = list(owned_ancestors or [])
+        self._closed = False
+
+    @property
+    def final_path(self) -> Path:
+        return self._final_path
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        close_fn = _GATE_CLOSE_HANDLE if sys.platform == "win32" else os.close
+        for raw_id in reversed([*self._owned_ancestors, self._id]):
+            try:
+                close_fn(raw_id)
+            except OSError:
+                pass
+
+    def _open_direct_child_id(
+        self,
+        seg: str,
+        *,
+        child_path: Path,
+        link_msg: str,
+    ) -> tuple[int, Path]:
+        if sys.platform == "win32":
+            child_h = _win_nt_open_relative(
+                self._id,
+                seg,
+                access=_GATE_DIR_PIN_ACCESS,
+                create_options=_GATE_FILE_DIRECTORY_FILE
+                | _GATE_FILE_SYNCHRONOUS_IO_NONALERT
+                | _GATE_FILE_OPEN_REPARSE_POINT,
+                path_for_err=child_path,
+            )
+            ok = False
+            try:
+                if int(_GATE_GET_FILE_TYPE(child_h)) != _GATE_FILE_TYPE_DISK:
+                    raise OSError(errno.ELOOP, link_msg)
+                try:
+                    ident = win_physical_id_from_handle(child_h, child_path)
+                except BrainError as err:
+                    raise OSError(errno.EIO, str(err)) from err
+                if ident.is_link:
+                    raise OSError(errno.ELOOP, link_msg)
+                if not ident.is_dir:
+                    raise NotADirectoryError(errno.ENOTDIR, f"not a directory: {child_path}")
+                child_final = _win_final_path_from_handle(child_h, child_path)
+                if not _is_final_path_child_of(child_final, self._final_path, seg):
+                    raise OSError(errno.ELOOP, link_msg)
+                ok = True
+                return child_h, child_final
+            finally:
+                if not ok:
+                    _GATE_CLOSE_HANDLE(child_h)
+
+        dir_flags = (
+            os.O_RDONLY
+            | getattr(os, "O_DIRECTORY", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
         try:
-            ident = win_physical_id_from_handle(int(handle), dir_path)
-        except BrainError as err:
-            raise OSError(errno.EIO, str(err)) from err
-        if ident.is_link:
-            raise OSError(errno.ELOOP, link_msg)
-        if not ident.is_dir:
-            raise OSError(errno.ENOTDIR, f"not a directory: {dir_path}")
-        if not _is_path_within(_win_final_path_from_handle(int(handle), dir_path), confined_root):
-            raise OSError(errno.ELOOP, link_msg)
-        close_needed = False
-        return int(handle)
-    finally:
-        if close_needed:
-            _GATE_CLOSE_HANDLE(handle)
+            child_fd = os.open(seg, dir_flags, dir_fd=self._id)
+        except OSError as err:
+            if err.errno == errno.ELOOP:
+                raise OSError(errno.ELOOP, link_msg) from err
+            raise
+        ok = False
+        try:
+            st = os.fstat(child_fd)
+            if _stat_is_reparse_or_link(st):
+                raise OSError(errno.ELOOP, link_msg)
+            if not stat.S_ISDIR(st.st_mode):
+                raise NotADirectoryError(errno.ENOTDIR, f"not a directory: {child_path}")
+            child_final = Path(os.path.realpath(child_path))
+            if not _is_final_path_child_of(child_final, self._final_path, seg):
+                raise OSError(errno.ELOOP, link_msg)
+            ok = True
+            return child_fd, child_final
+        finally:
+            if not ok:
+                os.close(child_fd)
+
+    def open_child_dir(self, seg: str, *, link_msg: str | None = None) -> _ConfinedDir:
+        child_path = self._logical_path / seg
+        msg = link_msg if link_msg is not None else f"refusing link or reparse point during walk: {child_path}"
+        _validate_rel_segments((seg,), self._final_path, child_path)
+        child_id, child_final = self._open_direct_child_id(seg, child_path=child_path, link_msg=msg)
+        return _ConfinedDir(handle_or_fd=child_id, logical_path=child_path, final_path=child_final)
+
+    def open_rel_dir(self, segments: Sequence[str], *, link_msg: str | None = None) -> _ConfinedDir:
+        target_path = self._logical_path.joinpath(*segments) if segments else self._logical_path
+        msg = link_msg if link_msg is not None else f"refusing link or reparse point during walk: {target_path}"
+        _validate_rel_segments(segments, self._final_path, target_path)
+        opened_ids: list[int] = []
+        cur = self
+        cur_path = self._logical_path
+        cur_final = self._final_path
+        ok = False
+        try:
+            for seg in segments:
+                cur_path = cur_path / seg
+                nxt_id, nxt_final = cur._open_direct_child_id(seg, child_path=cur_path, link_msg=msg)
+                opened_ids.append(nxt_id)
+                cur_final = nxt_final
+                cur = _ConfinedDir(handle_or_fd=nxt_id, logical_path=cur_path, final_path=nxt_final)
+            ok = True
+            leaf_id = opened_ids.pop()
+            return _ConfinedDir(
+                handle_or_fd=leaf_id,
+                logical_path=cur_path,
+                final_path=cur_final,
+                owned_ancestors=opened_ids,
+            )
+        finally:
+            if not ok:
+                close_fn = _GATE_CLOSE_HANDLE if sys.platform == "win32" else os.close
+                for raw_id in reversed(opened_ids):
+                    try:
+                        close_fn(raw_id)
+                    except OSError:
+                        pass
+
+    def list_entries(self) -> list[tuple[str, bool, bool]]:
+        if sys.platform == "win32":
+            entries: list[tuple[str, bool, bool]] = []
+            buf_size = 65536
+            restart = True
+            while True:
+                buf = ctypes.create_string_buffer(buf_size)
+                io_sb = _GateIoStatusBlock()
+                status = int(
+                    _GATE_NT_QUERY_DIR(
+                        self._id,
+                        None,
+                        None,
+                        None,
+                        ctypes.byref(io_sb),
+                        buf,
+                        buf_size,
+                        _GATE_FILE_DIR_INFORMATION,
+                        False,
+                        None,
+                        restart,
+                    )
+                ) & 0xFFFFFFFF
+                restart = False
+                if status == _GATE_STATUS_NO_MORE_FILES:
+                    break
+                if status == _GATE_STATUS_BUFFER_OVERFLOW and int(io_sb.Information) == 0:
+                    if buf_size >= 16 * 1024 * 1024:
+                        raise _win_oserror_from_ntstatus(status, self._logical_path)
+                    buf_size *= 2
+                    continue
+                if status != 0 and status != _GATE_STATUS_BUFFER_OVERFLOW:
+                    raise _win_oserror_from_ntstatus(status, self._logical_path)
+                written = int(io_sb.Information)
+                if written <= 0:
+                    break
+                raw_buf = buf.raw[:written]
+                off = 0
+                while off < written:
+                    next_off, _ = struct.unpack_from("<II", raw_buf, off)
+                    attrs, name_len = struct.unpack_from("<II", raw_buf, off + 56)
+                    name = raw_buf[off + 64 : off + 64 + name_len].decode("utf-16-le")
+                    if name not in (".", ".."):
+                        if attrs & _GATE_FILE_ATTRIBUTE_REPARSE_POINT:
+                            raise OSError(
+                                errno.ELOOP,
+                                f"refusing link or reparse point during walk: {self._logical_path / name}",
+                            )
+                        is_dir = bool(attrs & _GATE_FILE_ATTRIBUTE_DIRECTORY)
+                        entries.append((name, is_dir, not is_dir))
+                    if next_off == 0:
+                        break
+                    off += next_off
+                if status == _GATE_STATUS_BUFFER_OVERFLOW and buf_size < 16 * 1024 * 1024:
+                    buf_size *= 2
+            return entries
+
+        entries = []
+        with os.scandir(self._id) as it:
+            for entry in it:
+                st = entry.stat(follow_symlinks=False)
+                if _stat_is_reparse_or_link(st):
+                    raise OSError(
+                        errno.ELOOP,
+                        f"refusing link or reparse point during walk: {self._logical_path / entry.name}",
+                    )
+                entries.append((entry.name, stat.S_ISDIR(st.st_mode), stat.S_ISREG(st.st_mode)))
+        return entries
+
+    def read_rel_bytes(self, rel_parts: Sequence[str], *, logical_path: Path | None = None) -> bytes:
+        target_logical = logical_path if logical_path is not None else self._logical_path.joinpath(*rel_parts)
+        link_msg = f"file escapes confined root {self._final_path}: {target_logical}"
+        _validate_rel_segments(rel_parts, self._final_path, target_logical)
+        ancestors: list[_ConfinedDir] = []
+        cur = self
+        try:
+            for seg in rel_parts[:-1]:
+                cur = cur.open_child_dir(seg, link_msg=link_msg)
+                ancestors.append(cur)
+            leaf_name = rel_parts[-1]
+            if sys.platform == "win32":
+                handle = _win_nt_open_relative(
+                    cur._id,
+                    leaf_name,
+                    access=_GATE_FILE_LEAF_ACCESS,
+                    create_options=_GATE_FILE_SYNCHRONOUS_IO_NONALERT | _GATE_FILE_OPEN_REPARSE_POINT,
+                    path_for_err=target_logical,
+                )
+                transferred = False
+                try:
+                    if int(_GATE_GET_FILE_TYPE(handle)) != _GATE_FILE_TYPE_DISK:
+                        raise OSError(errno.ELOOP, link_msg)
+                    try:
+                        ident = win_physical_id_from_handle(handle, target_logical)
+                    except BrainError as err:
+                        raise OSError(errno.EIO, str(err)) from err
+                    if ident.is_link:
+                        raise OSError(errno.ELOOP, link_msg)
+                    if ident.is_dir:
+                        raise IsADirectoryError(errno.EISDIR, f"expected regular file: {target_logical}")
+                    leaf_final = _win_final_path_from_handle(handle, target_logical)
+                    if not _is_final_path_child_of(leaf_final, cur._final_path, leaf_name) or not _is_final_path_within(
+                        leaf_final, self._final_path
+                    ):
+                        raise OSError(errno.ELOOP, link_msg)
+                    fd = msvcrt.open_osfhandle(handle, os.O_RDONLY)
+                    transferred = True
+                finally:
+                    if not transferred:
+                        _GATE_CLOSE_HANDLE(handle)
+                try:
+                    fh = os.fdopen(fd, "rb")
+                except Exception:
+                    os.close(fd)
+                    raise
+                with fh:
+                    return fh.read()
+
+            file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            try:
+                leaf_fd = os.open(leaf_name, file_flags, dir_fd=cur._id)
+            except OSError as err:
+                if err.errno == errno.ELOOP:
+                    raise OSError(errno.ELOOP, link_msg) from err
+                raise
+            try:
+                st = os.fstat(leaf_fd)
+                if _stat_is_reparse_or_link(st):
+                    raise OSError(errno.ELOOP, link_msg)
+                if not stat.S_ISREG(st.st_mode):
+                    if stat.S_ISDIR(st.st_mode):
+                        raise IsADirectoryError(errno.EISDIR, f"expected regular file: {target_logical}")
+                    raise OSError(errno.ELOOP, link_msg)
+                leaf_final = Path(os.path.realpath(target_logical))
+                if not _is_final_path_within(leaf_final, self._final_path):
+                    raise OSError(errno.ELOOP, link_msg)
+                fh = os.fdopen(leaf_fd, "rb")
+            except Exception:
+                os.close(leaf_fd)
+                raise
+            with fh:
+                return fh.read()
+        finally:
+            for anc in reversed(ancestors):
+                anc.close()
 
 
-def _win_pin_dir_no_link(dir_path: Path, confined_root: Path) -> int:
-    return _win_open_dir_handle_no_link(
-        dir_path, confined_root, link_msg=f"refusing link or reparse point during walk: {dir_path}"
+def _open_confined_root(root_dir: Path, *, expected_resolved: Path | None = None) -> _ConfinedDir:
+    bound_root = expected_resolved if expected_resolved is not None else root_dir.resolve()
+    link_msg = f"refusing link or reparse point during walk: {root_dir}"
+    if sys.platform == "win32":
+        handle = _GATE_CREATE_FILE_W(
+            str(root_dir),
+            _GATE_DIR_PIN_ACCESS,
+            _GATE_SHARE_NO_DELETE,
+            None,
+            _GATE_OPEN_EXISTING,
+            _GATE_FLAG_BACKUP_SEMANTICS | _GATE_FLAG_OPEN_REPARSE,
+            None,
+        )
+        if handle == _GATE_INVALID_HANDLE or not handle:
+            err = ctypes.get_last_error()
+            raise OSError(None, ctypes.FormatError(err), str(root_dir), err)
+        ok = False
+        try:
+            if int(_GATE_GET_FILE_TYPE(int(handle))) != _GATE_FILE_TYPE_DISK:
+                raise OSError(errno.ELOOP, link_msg)
+            try:
+                ident = win_physical_id_from_handle(int(handle), root_dir)
+            except BrainError as err:
+                raise OSError(errno.EIO, str(err)) from err
+            if ident.is_link:
+                raise OSError(errno.ELOOP, link_msg)
+            if not ident.is_dir:
+                raise NotADirectoryError(errno.ENOTDIR, f"not a directory: {root_dir}")
+            root_final = _win_final_path_from_handle(int(handle), root_dir)
+            if not _is_final_path_within(root_final, bound_root) or not _is_final_path_within(bound_root, root_final):
+                raise OSError(errno.ELOOP, link_msg)
+            ok = True
+            return _ConfinedDir(handle_or_fd=int(handle), logical_path=root_dir, final_path=root_final)
+        finally:
+            if not ok:
+                _GATE_CLOSE_HANDLE(handle)
+
+    dir_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
     )
+    try:
+        root_fd = os.open(root_dir, dir_flags)
+    except OSError as err:
+        if err.errno == errno.ELOOP:
+            raise OSError(errno.ELOOP, link_msg) from err
+        raise
+    ok = False
+    try:
+        st = os.fstat(root_fd)
+        if _stat_is_reparse_or_link(st):
+            raise OSError(errno.ELOOP, link_msg)
+        if not stat.S_ISDIR(st.st_mode):
+            raise NotADirectoryError(errno.ENOTDIR, f"not a directory: {root_dir}")
+        root_final = Path(os.path.realpath(root_dir))
+        if not _is_final_path_within(root_final, bound_root) or not _is_final_path_within(bound_root, root_final):
+            raise OSError(errno.ELOOP, link_msg)
+        ok = True
+        return _ConfinedDir(handle_or_fd=root_fd, logical_path=root_dir, final_path=root_final)
+    finally:
+        if not ok:
+            os.close(root_fd)
 
 
-def _win_assert_no_reparse_ancestors(path: Path, confined_root: Path) -> None:
-    link_msg = f"file escapes confined root {confined_root}: {path}"
-    root_nc = os.path.normcase(str(confined_root))
-    cur = path.parent.absolute()
-    while True:
-        if not _is_path_within(cur, confined_root):
-            raise OSError(errno.ELOOP, link_msg)
-        h = _win_open_dir_handle_no_link(cur, confined_root, link_msg=link_msg)
-        _GATE_CLOSE_HANDLE(h)
-        if os.path.normcase(str(cur)) == root_nc:
-            break
-        parent = cur.parent
-        if parent == cur:
-            raise OSError(errno.ELOOP, link_msg)
-        cur = parent
+def _list_confined_dir_entries(confined_dir: _ConfinedDir) -> list[tuple[str, bool, bool]]:
+    return confined_dir.list_entries()
+
+
+def _read_confined_rel_bytes(
+    confined_dir: _ConfinedDir,
+    rel_parts: Sequence[str],
+    *,
+    logical_path: Path | None = None,
+) -> bytes:
+    return confined_dir.read_rel_bytes(rel_parts, logical_path=logical_path)
 
 
 def _read_confined_bytes(path: Path, confined_root: Path) -> bytes:
     """Open and read regular file ``path`` while pinning ancestors and handle within ``confined_root``."""
     link_msg = f"file escapes confined root {confined_root}: {path}"
-    if sys.platform == "win32":
-        _win_assert_no_reparse_ancestors(path, confined_root)
-        handle = _GATE_CREATE_FILE_W(
-            str(path),
-            _GATE_GENERIC_READ,
-            _GATE_SHARE_NO_DELETE,
-            None,
-            _GATE_OPEN_EXISTING,
-            _GATE_FLAG_OPEN_REPARSE,
-            None,
-        )
-        if handle == _GATE_INVALID_HANDLE or not handle:
-            err = ctypes.get_last_error()
-            raise OSError(None, ctypes.FormatError(err), str(path), err)
-        transferred = False
-        try:
-            try:
-                ident = win_physical_id_from_handle(int(handle), path)
-            except BrainError as err:
-                raise OSError(errno.EIO, str(err)) from err
-            if ident.is_link:
-                raise OSError(errno.ELOOP, link_msg)
-            if ident.is_dir:
-                raise OSError(errno.EISDIR, f"expected regular file: {path}")
-            if not _is_path_within(_win_final_path_from_handle(int(handle), path), confined_root):
-                raise OSError(errno.ELOOP, link_msg)
-            fd = msvcrt.open_osfhandle(int(handle), os.O_RDONLY)
-            transferred = True
-        finally:
-            if not transferred:
-                _GATE_CLOSE_HANDLE(handle)
-        try:
-            fh = os.fdopen(fd, "rb")
-        except Exception:
-            os.close(fd)
-            raise
-        with fh:
-            return fh.read()
-
-    rel_str = os.path.relpath(path.absolute(), confined_root)
-    parts = Path(rel_str).parts
-    if not parts or parts[0] == ".." or Path(rel_str).is_absolute():
-        raise OSError(errno.ELOOP, link_msg)
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
-        cur_fd = os.open(confined_root, dir_flags)
-    except OSError as err:
-        if err.errno == errno.ELOOP:
-            raise OSError(errno.ELOOP, link_msg) from err
-        raise
-    leaf_fd = -1
+        rel_parts = path.absolute().relative_to(confined_root.absolute()).parts
+    except ValueError as err:
+        raise OSError(errno.ELOOP, link_msg) from err
+    root_dir = _open_confined_root(confined_root)
     try:
-        for seg in parts[:-1]:
-            try:
-                nxt_fd = os.open(seg, dir_flags, dir_fd=cur_fd)
-            except OSError as err:
-                if err.errno == errno.ELOOP:
-                    raise OSError(errno.ELOOP, link_msg) from err
-                raise
-            os.close(cur_fd)
-            cur_fd = nxt_fd
-        try:
-            leaf_fd = os.open(parts[-1], file_flags, dir_fd=cur_fd)
-        except OSError as err:
-            if err.errno == errno.ELOOP:
-                raise OSError(errno.ELOOP, link_msg) from err
-            raise
+        return root_dir.read_rel_bytes(rel_parts, logical_path=path)
     finally:
-        os.close(cur_fd)
-    try:
-        st = os.fstat(leaf_fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise OSError(errno.EISDIR if stat.S_ISDIR(st.st_mode) else errno.ELOOP, link_msg)
-        if not _is_path_within(Path(os.path.realpath(path)), confined_root):
-            raise OSError(errno.ELOOP, link_msg)
-        fh = os.fdopen(leaf_fd, "rb")
-    except Exception:
-        os.close(leaf_fd)
-        raise
-    with fh:
-        return fh.read()
+        root_dir.close()
 
 
-def _walk_files_fail_closed(root_dir: Path, *, confined_root: Path | None = None) -> list[Path]:
+def _walk_files_fail_closed(
+    root_dir: Path,
+    *,
+    confined_root: Path | None = None,
+    pinned_root: _ConfinedDir | None = None,
+) -> list[Path]:
     """Iteratively list regular files under ``root_dir``, pinning each directory handle inside ``confined_root``."""
-    bound_root = confined_root if confined_root is not None else root_dir.resolve()
     files: list[Path] = []
-    stack: list[Path] = [root_dir]
-    while stack:
-        cur = stack.pop()
-        if sys.platform == "win32":
-            pin_h = _win_pin_dir_no_link(cur, bound_root)
+    owns_root = pinned_root is None
+    cur_root = (
+        pinned_root
+        if pinned_root is not None
+        else _open_confined_root(root_dir, expected_resolved=confined_root)
+    )
+    try:
+        root_entries = cur_root.list_entries()
+        stack: list[tuple[Path, tuple[str, ...]]] = []
+        for name, is_dir, is_reg in root_entries:
+            child_path = root_dir / name
+            if is_dir:
+                stack.append((child_path, (name,)))
+            elif is_reg:
+                files.append(child_path)
+        while stack:
+            dir_path, rel_segs = stack.pop()
+            pinned_sub = cur_root.open_rel_dir(
+                rel_segs, link_msg=f"refusing link or reparse point during walk: {dir_path}"
+            )
             try:
-                with os.scandir(cur) as it:
-                    entries = list(it)
+                sub_entries = pinned_sub.list_entries()
             finally:
-                _GATE_CLOSE_HANDLE(pin_h)
-            entry_base = cur
-        else:
-            dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-            try:
-                dir_fd = os.open(cur, dir_flags)
-            except OSError as err:
-                if err.errno == errno.ELOOP:
-                    raise OSError(errno.ELOOP, f"refusing link or reparse point during walk: {cur}") from err
-                raise
-            try:
-                if not _is_path_within(Path(os.path.realpath(cur)), bound_root):
-                    raise OSError(errno.ELOOP, f"refusing link or reparse point during walk: {cur}")
-                with os.scandir(dir_fd) as it:
-                    entries = list(it)
-            finally:
-                os.close(dir_fd)
-            entry_base = cur
-        for entry in entries:
-            entry_path = entry_base / entry.name
-            st = entry.stat(follow_symlinks=False)
-            if _stat_is_reparse_or_link(st):
-                raise OSError(errno.ELOOP, f"refusing link or reparse point during walk: {entry_path}")
-            if stat.S_ISDIR(st.st_mode):
-                stack.append(entry_path)
-            elif stat.S_ISREG(st.st_mode):
-                files.append(entry_path)
-    return files
+                pinned_sub.close()
+            for name, is_dir, is_reg in sub_entries:
+                child_path = dir_path / name
+                if is_dir:
+                    stack.append((child_path, (*rel_segs, name)))
+                elif is_reg:
+                    files.append(child_path)
+        return files
+    finally:
+        if owns_root:
+            cur_root.close()
 
 
 def _is_finite_non_neg_number(val: object) -> bool:
@@ -2096,247 +2497,295 @@ def aggregate_partition_receipts(
         reasons.append(f"invalid partition_count {partition_count}")
 
     workers_root_resolved: Path | None = None
+    workers_root_pin: _ConfinedDir | None = None
     receipt_paths: list[Path] = []
     try:
-        if workers_dir.is_dir():
-            workers_root_resolved = workers_dir.resolve()
-            receipt_paths = sorted(
-                p
-                for p in _walk_files_fail_closed(workers_dir)
-                if os.path.normcase(p.name) == os.path.normcase("receipt.json")
-            )
-    except OSError as err:
-        reasons.append(f"unreadable workers directory {workers_dir}: {type(err).__name__}: {err}")
-    by_index: dict[int, tuple[Path, dict[str, object]]] = {}
-    for r_path in receipt_paths:
-        assert workers_root_resolved is not None
         try:
-            raw_obj = json.loads(_read_confined_bytes(r_path, workers_root_resolved).decode("utf-8"))
-        except (OSError, ValueError, RecursionError) as err:
-            reasons.append(f"unreadable worker receipt {r_path}: {type(err).__name__}: {err}")
-            continue
-        if not isinstance(raw_obj, dict):
-            reasons.append(f"worker receipt {r_path} is not a JSON object")
-            continue
-        stored_digest = raw_obj.get("receipt_digest")
-        try:
-            computed_digest = digest_bytes(canonical_json({k: v for k, v in raw_obj.items() if k != "receipt_digest"}))
-        except (ValueError, TypeError, UnicodeEncodeError, RecursionError) as err:
-            reasons.append(f"unreadable worker receipt {r_path}: non-canonical JSON: {type(err).__name__}: {err}")
-            continue
-        if not isinstance(stored_digest, str) or stored_digest != computed_digest:
-            reasons.append(f"worker receipt {r_path} has tampered or invalid receipt_digest")
-            continue
-        part = raw_obj.get("partition")
-        if not isinstance(part, dict):
-            reasons.append(f"worker receipt {r_path} missing partition metadata")
-            continue
-        idx = part.get("index")
-        cnt = part.get("count")
-        if type(idx) is not int or type(cnt) is not int or cnt != partition_count or idx < 0 or idx >= partition_count:
-            reasons.append(
-                f"worker receipt {r_path} has invalid partition ({idx}/{cnt}, expected count {partition_count})"
-            )
-            continue
-        if idx in by_index:
-            reasons.append(f"duplicate partition index {idx} among worker receipts")
-            continue
-        by_index[idx] = (r_path, raw_obj)
-
-    missing_parts = [i for i in range(partition_count) if i not in by_index]
-    if missing_parts:
-        reasons.append(f"missing partition(s): {missing_parts}")
-
-    all_outcomes: dict[str, str] = {}
-    dup_nodeids: list[str] = []
-    worker_times: list[float] = []
-    worker_summaries: list[JsonValue] = []
-    total_junit_s = 0.0
-    base_full: list[str] | None = None
-    ref_start: object = None
-    ref_end: object = None
-    ref_commit: object = None
-    ref_platform: object = None
-    ref_python: object = None
-    ref_impl: object = None
-    ref_env: object = None
-
-    for idx in sorted(by_index):
-        r_path, w = by_index[idx]
-        w_dir = r_path.parent
-        w_prefix = f"partition {idx}"
-
-        manifest_clean, phases_clean, w_time_val, field_reasons = _validate_worker_fields(w, w_prefix)
-        reasons.extend(field_reasons)
-
-        try:
-            w_root_resolved = w_dir.resolve()
-        except OSError as err:
-            reasons.append(f"{w_prefix}: could not resolve worker directory: {type(err).__name__}: {err}")
-            continue
-        if workers_root_resolved is None or not _is_path_within(w_root_resolved, workers_root_resolved):
-            reasons.append(f"{w_prefix}: worker directory escapes workers root")
-            continue
-
-        if manifest_clean is not None:
-            for rel, exp_sha in manifest_clean.items():
-                artifact = w_dir / rel
-                try:
-                    art_ok = _is_path_within(artifact.resolve(), w_root_resolved) and artifact.is_file()
-                except (OSError, ValueError):
-                    art_ok = False
-                if not art_ok:
-                    reasons.append(f"{w_prefix}: missing manifest artifact {rel}")
-                    continue
-                try:
-                    raw_art = _read_confined_bytes(artifact, w_root_resolved)
-                except OSError as err:
-                    reasons.append(f"{w_prefix}: unreadable artifact {rel}: {err}")
-                    continue
-                if digest_bytes(raw_art) != exp_sha:
-                    reasons.append(f"{w_prefix}: tampered artifact {rel}: manifest SHA-256 mismatch")
-            try:
-                on_disk = {
-                    p.relative_to(w_dir).as_posix()
-                    for p in _walk_files_fail_closed(w_dir, confined_root=w_root_resolved)
-                }
-            except OSError as err:
-                reasons.append(f"{w_prefix}: unreadable worker directory: {err}")
-            else:
-                if on_disk - {r_path.name} != set(manifest_clean):
-                    reasons.append(f"{w_prefix}: unlisted or missing files relative to manifest")
-
-        if w.get("accepted") is not True:
-            w_rs = w.get("reasons")
-            reasons.append(f"{w_prefix}: worker did not pass (accepted={w.get('accepted')!r}, reasons={w_rs!r})")
-
-        if phases_clean is not None:
-            for p_entry in phases_clean:
-                if type(p_entry.get("exit_code")) is not int or p_entry.get("exit_code") != 0:
-                    reasons.append(f"{w_prefix}: phase {p_entry['name']} failed")
-
-        if w_time_val is not None:
-            worker_times.append(w_time_val)
-            if w_time_val >= TEST_JOB_BUDGET_S:
-                reasons.append(
-                    f"{w_prefix}: test_job_seconds {w_time_val:.3f}s exceeds {TEST_JOB_BUDGET_S:.1f}s budget"
+            if workers_dir.is_dir():
+                workers_root_resolved = workers_dir.resolve()
+                workers_root_pin = _open_confined_root(workers_dir, expected_resolved=workers_root_resolved)
+                receipt_paths = sorted(
+                    p
+                    for p in _walk_files_fail_closed(workers_dir, pinned_root=workers_root_pin)
+                    if os.path.normcase(p.name) == os.path.normcase("receipt.json")
                 )
-
-        w_req_py = w.get("requested_python")
-        if w_req_py != python:
-            reasons.append(f"{w_prefix}: requested_python {w_req_py!r} != {python!r}")
-        w_env = w.get("environment")
-        if not isinstance(w_env, dict) or w_env.get("accepted") is not True:
-            reasons.append(f"{w_prefix}: environment was not accepted")
-
-        w_start, w_end, w_commit = w.get("start"), w.get("end"), w.get("resolved_commit")
-        if not _worker_source_clean(w_start) or not _worker_source_clean(w_end) or w_start != w_end:
-            reasons.append(f"{w_prefix}: source identity unverified, dirty, or changed during run")
-        if ref_start is None:
-            ref_start, ref_end, ref_commit = w_start, w_end, w_commit
-            ref_platform = w.get("platform")
-            ref_python = w.get("python")
-            ref_impl = w.get("implementation")
-            ref_env = w_env
-        else:
-            if w_start != ref_start or w_end != ref_end or w_commit != ref_commit:
-                reasons.append(f"{w_prefix}: commit/source identity mismatch across partitions")
-            if (
-                w.get("platform") != ref_platform
-                or w.get("python") != ref_python
-                or w.get("implementation") != ref_impl
-            ):
-                reasons.append(f"{w_prefix}: interpreter/platform mismatch across partitions")
-        if expected_commit is not None and w_commit != expected_commit:
-            reasons.append(f"{w_prefix}: commit {w_commit!r} != expected {expected_commit!r}")
-
-        part_meta = w["partition"]
-        assert isinstance(part_meta, dict)
-        full_p = w_dir / "collected-full.json"
-        part_p = w_dir / "collected-partition.json"
-        if manifest_clean is None or "collected-full.json" not in manifest_clean or not _safe_is_file(full_p):
-            reasons.append(f"{w_prefix}: missing collected-full.json")
-        else:
+        except (OSError, RuntimeError, ValueError) as err:
+            reasons.append(f"unreadable workers directory {workers_dir}: {type(err).__name__}: {err}")
+        by_index: dict[int, tuple[Path, dict[str, object]]] = {}
+        for r_path in receipt_paths:
+            assert workers_root_pin is not None
             try:
-                w_full = json.loads(_read_confined_bytes(full_p, w_root_resolved).decode("utf-8"))
-            except (OSError, ValueError, RecursionError) as err:
-                reasons.append(f"{w_prefix}: invalid collected-full.json: {err}")
-            else:
-                if not isinstance(w_full, list) or not all(isinstance(x, str) for x in w_full):
-                    reasons.append(f"{w_prefix}: malformed collected-full.json")
-                else:
-                    sorted_full = sorted(w_full)
-                    exp_full_dig = part_meta.get("full_collected_digest")
-                    exp_full_cnt = part_meta.get("full_collected_count")
-                    full_dig: str | None = None
-                    try:
-                        full_dig = digest_bytes(canonical_json(sorted_full))
-                    except (ValueError, UnicodeEncodeError) as err:
-                        reasons.append(f"{w_prefix}: non-canonical collected-full.json: {err}")
-                    if full_dig is not None:
-                        if len(set(sorted_full)) != len(sorted_full):
-                            reasons.append(f"{w_prefix}: full collected inventory contains duplicates")
-                        elif full_dig != exp_full_dig or len(sorted_full) != exp_full_cnt:
-                            reasons.append(f"{w_prefix}: full_collected_digest or count mismatch")
-                        elif base_full is None:
-                            base_full = sorted_full
-                        elif sorted_full != base_full:
-                            reasons.append(f"{w_prefix}: full test inventory mismatch across partitions")
-
-        w_part_ids: list[str] | None = None
-        if manifest_clean is None or "collected-partition.json" not in manifest_clean or not _safe_is_file(part_p):
-            reasons.append(f"{w_prefix}: missing collected-partition.json")
-        else:
-            try:
-                raw_part_ids = json.loads(_read_confined_bytes(part_p, w_root_resolved).decode("utf-8"))
-            except (OSError, ValueError, RecursionError) as err:
-                reasons.append(f"{w_prefix}: invalid collected-partition.json: {err}")
-            else:
-                if isinstance(raw_part_ids, list) and all(isinstance(x, str) for x in raw_part_ids):
-                    w_part_ids = sorted(raw_part_ids)
-                else:
-                    reasons.append(f"{w_prefix}: malformed collected-partition.json")
-
-        w_junit_rels = sorted(
-            rel for rel in (manifest_clean or {}) if rel.startswith("junit") and rel.endswith(".xml")
-        )
-        if not w_junit_rels:
-            reasons.append(f"{w_prefix}: missing JUnit XML report in manifest")
-        worker_junit_ids: list[str] = []
-        raw_outcomes_obj = w.get("outcomes")
-        raw_w_outcomes: dict[object, object] = raw_outcomes_obj if isinstance(raw_outcomes_obj, dict) else {}
-        for jrel in w_junit_rels:
-            try:
-                items, jtime = _parse_junit_items(_read_confined_bytes(w_dir / jrel, w_root_resolved))
-            except (OSError, ET.ParseError, ValueError, LookupError, RecursionError) as err:
-                reasons.append(f"{w_prefix}: invalid JUnit {jrel}: {err}")
+                r_rel_parts = r_path.relative_to(workers_dir).parts
+                raw_obj = json.loads(
+                    workers_root_pin.read_rel_bytes(r_rel_parts, logical_path=r_path).decode("utf-8")
+                )
+            except (OSError, RuntimeError, ValueError, RecursionError) as err:
+                reasons.append(f"unreadable worker receipt {r_path}: {type(err).__name__}: {err}")
                 continue
-            next_junit_s = total_junit_s + jtime
-            if not math.isfinite(jtime) or not math.isfinite(next_junit_s):
-                reasons.append(f"{w_prefix}: non-finite or overflowed JUnit total time in {jrel}")
-            else:
-                total_junit_s = next_junit_s
-            for nid, outc in items:
-                worker_junit_ids.append(nid)
-                if outc == "passed" and raw_w_outcomes.get(nid) == "xpassed":
-                    outc = "xpassed"
-                if nid in all_outcomes:
-                    dup_nodeids.append(nid)
-                else:
-                    all_outcomes[nid] = outc
-        if w_part_ids is not None and sorted(worker_junit_ids) != w_part_ids:
-            reasons.append(f"{w_prefix}: JUnit nodeids do not match partition collected inventory")
+            if not isinstance(raw_obj, dict):
+                reasons.append(f"worker receipt {r_path} is not a JSON object")
+                continue
+            stored_digest = raw_obj.get("receipt_digest")
+            try:
+                computed_digest = digest_bytes(
+                    canonical_json({k: v for k, v in raw_obj.items() if k != "receipt_digest"})
+                )
+            except (ValueError, TypeError, UnicodeEncodeError, RecursionError) as err:
+                reasons.append(f"unreadable worker receipt {r_path}: non-canonical JSON: {type(err).__name__}: {err}")
+                continue
+            if not isinstance(stored_digest, str) or stored_digest != computed_digest:
+                reasons.append(f"worker receipt {r_path} has tampered or invalid receipt_digest")
+                continue
+            part = raw_obj.get("partition")
+            if not isinstance(part, dict):
+                reasons.append(f"worker receipt {r_path} missing partition metadata")
+                continue
+            idx = part.get("index")
+            cnt = part.get("count")
+            if (
+                type(idx) is not int
+                or type(cnt) is not int
+                or cnt != partition_count
+                or idx < 0
+                or idx >= partition_count
+            ):
+                reasons.append(
+                    f"worker receipt {r_path} has invalid partition ({idx}/{cnt}, expected count {partition_count})"
+                )
+                continue
+            if idx in by_index:
+                reasons.append(f"duplicate partition index {idx} among worker receipts")
+                continue
+            by_index[idx] = (r_path, raw_obj)
 
-        raw_digest = w.get("receipt_digest")
-        w_counts = w.get("counts")
-        worker_summaries.append({
-            "index": idx,
-            "accepted": bool(w.get("accepted")),
-            "test_job_seconds": w_time_val,
-            "receipt_digest": str(raw_digest) if isinstance(raw_digest, str) else None,
-            "counts": dict(w_counts) if isinstance(w_counts, dict) else None,
-            "attempt_dir": str(w_dir),
-        })
+        missing_parts = [i for i in range(partition_count) if i not in by_index]
+        if missing_parts:
+            reasons.append(f"missing partition(s): {missing_parts}")
+
+        all_outcomes: dict[str, str] = {}
+        dup_nodeids: list[str] = []
+        worker_times: list[float] = []
+        worker_summaries: list[JsonValue] = []
+        total_junit_s = 0.0
+        base_full: list[str] | None = None
+        ref_start: object = None
+        ref_end: object = None
+        ref_commit: object = None
+        ref_platform: object = None
+        ref_python: object = None
+        ref_impl: object = None
+        ref_env: object = None
+
+        for idx in sorted(by_index):
+            r_path, w = by_index[idx]
+            w_dir = r_path.parent
+            w_prefix = f"partition {idx}"
+
+            manifest_clean, phases_clean, w_time_val, field_reasons = _validate_worker_fields(w, w_prefix)
+            reasons.extend(field_reasons)
+
+            try:
+                w_root_resolved = w_dir.resolve()
+            except (OSError, RuntimeError, ValueError) as err:
+                reasons.append(f"{w_prefix}: could not resolve worker directory: {type(err).__name__}: {err}")
+                continue
+            if workers_root_resolved is None or workers_root_pin is None or not _is_final_path_within(
+                w_root_resolved, workers_root_resolved
+            ):
+                reasons.append(f"{w_prefix}: worker directory escapes workers root")
+                continue
+
+            try:
+                w_rel_parts = w_dir.relative_to(workers_dir).parts
+                owns_w_pin = bool(w_rel_parts)
+                w_pinned_dir = (
+                    workers_root_pin.open_rel_dir(
+                        w_rel_parts, link_msg=f"worker directory escapes workers root: {w_dir}"
+                    )
+                    if owns_w_pin
+                    else workers_root_pin
+                )
+            except (OSError, RuntimeError, ValueError):
+                reasons.append(f"{w_prefix}: worker directory escapes workers root")
+                continue
+
+            verified_artifacts: dict[str, bytes] = {}
+            try:
+                if (
+                    not _is_final_path_within(w_pinned_dir.final_path, workers_root_resolved)
+                    or not _is_final_path_within(w_root_resolved, w_pinned_dir.final_path)
+                    or not _is_final_path_within(w_pinned_dir.final_path, w_root_resolved)
+                ):
+                    reasons.append(f"{w_prefix}: worker directory escapes workers root")
+                    continue
+
+                if manifest_clean is not None:
+                    for rel, exp_sha in manifest_clean.items():
+                        artifact = w_dir / rel
+                        rel_path_obj = Path(rel)
+                        if rel_path_obj.is_absolute() or bool(rel_path_obj.drive) or bool(rel_path_obj.anchor):
+                            reasons.append(f"{w_prefix}: missing manifest artifact {rel}")
+                            continue
+                        try:
+                            raw_art = w_pinned_dir.read_rel_bytes(rel_path_obj.parts, logical_path=artifact)
+                        except FileNotFoundError:
+                            reasons.append(f"{w_prefix}: missing manifest artifact {rel}")
+                            continue
+                        except (OSError, RuntimeError, ValueError) as err:
+                            reasons.append(f"{w_prefix}: unreadable artifact {rel}: {err}")
+                            continue
+                        if digest_bytes(raw_art) != exp_sha:
+                            reasons.append(f"{w_prefix}: tampered artifact {rel}: manifest SHA-256 mismatch")
+                        else:
+                            verified_artifacts[rel] = raw_art
+                    try:
+                        on_disk = {
+                            p.relative_to(w_dir).as_posix()
+                            for p in _walk_files_fail_closed(w_dir, pinned_root=w_pinned_dir)
+                        }
+                    except (OSError, RuntimeError, ValueError) as err:
+                        reasons.append(f"{w_prefix}: unreadable worker directory: {err}")
+                    else:
+                        if on_disk - {r_path.name} != set(manifest_clean):
+                            reasons.append(f"{w_prefix}: unlisted or missing files relative to manifest")
+            finally:
+                if owns_w_pin:
+                    w_pinned_dir.close()
+
+            if w.get("accepted") is not True:
+                w_rs = w.get("reasons")
+                reasons.append(f"{w_prefix}: worker did not pass (accepted={w.get('accepted')!r}, reasons={w_rs!r})")
+
+            if phases_clean is not None:
+                for p_entry in phases_clean:
+                    if type(p_entry.get("exit_code")) is not int or p_entry.get("exit_code") != 0:
+                        reasons.append(f"{w_prefix}: phase {p_entry['name']} failed")
+
+            if w_time_val is not None:
+                worker_times.append(w_time_val)
+                if w_time_val >= TEST_JOB_BUDGET_S:
+                    reasons.append(
+                        f"{w_prefix}: test_job_seconds {w_time_val:.3f}s exceeds {TEST_JOB_BUDGET_S:.1f}s budget"
+                    )
+
+            w_req_py = w.get("requested_python")
+            if w_req_py != python:
+                reasons.append(f"{w_prefix}: requested_python {w_req_py!r} != {python!r}")
+            w_env = w.get("environment")
+            if not isinstance(w_env, dict) or w_env.get("accepted") is not True:
+                reasons.append(f"{w_prefix}: environment was not accepted")
+
+            w_start, w_end, w_commit = w.get("start"), w.get("end"), w.get("resolved_commit")
+            if not _worker_source_clean(w_start) or not _worker_source_clean(w_end) or w_start != w_end:
+                reasons.append(f"{w_prefix}: source identity unverified, dirty, or changed during run")
+            if ref_start is None:
+                ref_start, ref_end, ref_commit = w_start, w_end, w_commit
+                ref_platform = w.get("platform")
+                ref_python = w.get("python")
+                ref_impl = w.get("implementation")
+                ref_env = w_env
+            else:
+                if w_start != ref_start or w_end != ref_end or w_commit != ref_commit:
+                    reasons.append(f"{w_prefix}: commit/source identity mismatch across partitions")
+                if (
+                    w.get("platform") != ref_platform
+                    or w.get("python") != ref_python
+                    or w.get("implementation") != ref_impl
+                ):
+                    reasons.append(f"{w_prefix}: interpreter/platform mismatch across partitions")
+            if expected_commit is not None and w_commit != expected_commit:
+                reasons.append(f"{w_prefix}: commit {w_commit!r} != expected {expected_commit!r}")
+
+            part_meta = w["partition"]
+            assert isinstance(part_meta, dict)
+            if manifest_clean is None or "collected-full.json" not in manifest_clean:
+                reasons.append(f"{w_prefix}: missing collected-full.json")
+            elif "collected-full.json" in verified_artifacts:
+                try:
+                    w_full = json.loads(verified_artifacts["collected-full.json"].decode("utf-8"))
+                except (OSError, ValueError, RecursionError) as err:
+                    reasons.append(f"{w_prefix}: invalid collected-full.json: {err}")
+                else:
+                    if not isinstance(w_full, list) or not all(isinstance(x, str) for x in w_full):
+                        reasons.append(f"{w_prefix}: malformed collected-full.json")
+                    else:
+                        sorted_full = sorted(w_full)
+                        exp_full_dig = part_meta.get("full_collected_digest")
+                        exp_full_cnt = part_meta.get("full_collected_count")
+                        full_dig: str | None = None
+                        try:
+                            full_dig = digest_bytes(canonical_json(sorted_full))
+                        except (ValueError, UnicodeEncodeError) as err:
+                            reasons.append(f"{w_prefix}: non-canonical collected-full.json: {err}")
+                        if full_dig is not None:
+                            if len(set(sorted_full)) != len(sorted_full):
+                                reasons.append(f"{w_prefix}: full collected inventory contains duplicates")
+                            elif full_dig != exp_full_dig or len(sorted_full) != exp_full_cnt:
+                                reasons.append(f"{w_prefix}: full_collected_digest or count mismatch")
+                            elif base_full is None:
+                                base_full = sorted_full
+                            elif sorted_full != base_full:
+                                reasons.append(f"{w_prefix}: full test inventory mismatch across partitions")
+
+            w_part_ids: list[str] | None = None
+            if manifest_clean is None or "collected-partition.json" not in manifest_clean:
+                reasons.append(f"{w_prefix}: missing collected-partition.json")
+            elif "collected-partition.json" in verified_artifacts:
+                try:
+                    raw_part_ids = json.loads(verified_artifacts["collected-partition.json"].decode("utf-8"))
+                except (OSError, ValueError, RecursionError) as err:
+                    reasons.append(f"{w_prefix}: invalid collected-partition.json: {err}")
+                else:
+                    if isinstance(raw_part_ids, list) and all(isinstance(x, str) for x in raw_part_ids):
+                        w_part_ids = sorted(raw_part_ids)
+                    else:
+                        reasons.append(f"{w_prefix}: malformed collected-partition.json")
+
+            w_junit_rels = sorted(
+                rel for rel in (manifest_clean or {}) if rel.startswith("junit") and rel.endswith(".xml")
+            )
+            if not w_junit_rels:
+                reasons.append(f"{w_prefix}: missing JUnit XML report in manifest")
+            worker_junit_ids: list[str] = []
+            raw_outcomes_obj = w.get("outcomes")
+            raw_w_outcomes: dict[object, object] = raw_outcomes_obj if isinstance(raw_outcomes_obj, dict) else {}
+            for jrel in w_junit_rels:
+                if jrel not in verified_artifacts:
+                    continue
+                try:
+                    items, jtime = _parse_junit_items(verified_artifacts[jrel])
+                except (OSError, ET.ParseError, ValueError, LookupError, RecursionError) as err:
+                    reasons.append(f"{w_prefix}: invalid JUnit {jrel}: {err}")
+                    continue
+                next_junit_s = total_junit_s + jtime
+                if not math.isfinite(jtime) or not math.isfinite(next_junit_s):
+                    reasons.append(f"{w_prefix}: non-finite or overflowed JUnit total time in {jrel}")
+                else:
+                    total_junit_s = next_junit_s
+                for nid, outc in items:
+                    worker_junit_ids.append(nid)
+                    if outc == "passed" and raw_w_outcomes.get(nid) == "xpassed":
+                        outc = "xpassed"
+                    if nid in all_outcomes:
+                        dup_nodeids.append(nid)
+                    else:
+                        all_outcomes[nid] = outc
+            if w_part_ids is not None and sorted(worker_junit_ids) != w_part_ids:
+                reasons.append(f"{w_prefix}: JUnit nodeids do not match partition collected inventory")
+
+            raw_digest = w.get("receipt_digest")
+            w_counts = w.get("counts")
+            worker_summaries.append({
+                "index": idx,
+                "accepted": bool(w.get("accepted")),
+                "test_job_seconds": w_time_val,
+                "receipt_digest": str(raw_digest) if isinstance(raw_digest, str) else None,
+                "counts": dict(w_counts) if isinstance(w_counts, dict) else None,
+                "attempt_dir": str(w_dir),
+            })
+    finally:
+        if workers_root_pin is not None:
+            workers_root_pin.close()
 
     if dup_nodeids:
         sample = sorted(set(dup_nodeids))[:5]

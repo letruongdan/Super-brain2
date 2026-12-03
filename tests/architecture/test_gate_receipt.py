@@ -5,8 +5,10 @@ import builtins
 import contextlib
 import ctypes
 import errno
+import importlib
 import inspect
 import io
+import itertools
 import json
 import math
 import ntpath
@@ -23,6 +25,7 @@ import tempfile
 import textwrap
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from ctypes import wintypes
 from dataclasses import dataclass, replace
@@ -4441,17 +4444,35 @@ def test_r36_gate_receipt_guards_never_escape_before_terminal_receipt(
         _make_worker_attempt(w_dir, 0, 1, 10.0, ids, full_inventory=ids)
         sub = w_dir / "extra_subdir"
         sub.mkdir()
+        sub_res = sub.resolve()
         orig_scandir = os.scandir
+        orig_resolve = Path.resolve
+        orig_nt_query = getattr(gate, "_GATE_NT_QUERY_DIR", None)
+        disc_hits = 0
 
         def _faulty_discovery_scandir(path: Any = ".") -> Any:
-            if not isinstance(path, int) and Path(os.fsdecode(path)) == sub:
+            nonlocal disc_hits
+            if _resolve_scandir_path(path, orig_resolve) == sub_res:
+                disc_hits += 1
                 raise PermissionError(errno.EACCES, "injected discovery scandir error")
             return orig_scandir(path)
 
         monkeypatch.setattr(os, "scandir", _faulty_discovery_scandir)
+        if callable(orig_nt_query):
+            nt_query_fn = orig_nt_query
+
+            def _faulty_discovery_nt_query(file_h: Any, *args: Any) -> Any:
+                nonlocal disc_hits
+                if _win_handle_final_path(int(file_h)) == sub_res:
+                    disc_hits += 1
+                    return 0xC0000022
+                return nt_query_fn(file_h, *args)
+
+            monkeypatch.setattr(gate, "_GATE_NT_QUERY_DIR", _faulty_discovery_nt_query)
         rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
         assert rcpt["accepted"] is False
         monkeypatch.undo()
+        assert disc_hits >= 1
         disk = _read_only_attempt_receipt(ev_dir)
         assert disk["accepted"] is False
         assert any("unreadable workers directory" in r for r in disk["reasons"]), disk["reasons"]
@@ -4496,73 +4517,118 @@ def test_r36_gate_receipt_guards_never_escape_before_terminal_receipt(
         att_dir = w_dir / "part-0" / "attempt-mock-0"
         sub = att_dir / "extra_subdir"
         sub.mkdir()
+        sub_res = sub.resolve()
         orig_scandir = os.scandir
-        sub_calls = 0
+        orig_resolve = Path.resolve
+        orig_validate = gate._validate_worker_fields
+        orig_nt_query = getattr(gate, "_GATE_NT_QUERY_DIR", None)
+        discovery_saw_sub = False
+        manifest_phase = False
+        manifest_hits = 0
+
+        def _mark_manifest_phase(w_obj: dict[str, object], w_pfx: str) -> Any:
+            nonlocal manifest_phase
+            res = orig_validate(w_obj, w_pfx)
+            manifest_phase = True
+            return res
 
         def _faulty_manifest_scandir(path: Any = ".") -> Any:
-            nonlocal sub_calls
-            if not isinstance(path, int) and Path(os.fsdecode(path)) == sub:
-                sub_calls += 1
-                if sub_calls >= 2:
+            nonlocal discovery_saw_sub, manifest_hits
+            resolved_scan = _resolve_scandir_path(path, orig_resolve)
+            if resolved_scan is not None and _same_path_exact_components(resolved_scan, sub_res):
+                if manifest_phase:
+                    manifest_hits += 1
                     raise PermissionError(errno.EACCES, "injected manifest scandir error")
+                discovery_saw_sub = True
             return orig_scandir(path)
 
+        monkeypatch.setattr(gate, "_validate_worker_fields", _mark_manifest_phase)
         monkeypatch.setattr(os, "scandir", _faulty_manifest_scandir)
+        if callable(orig_nt_query):
+            nt_query_fn_m = orig_nt_query
+
+            def _faulty_manifest_nt_query(file_h: Any, *args: Any) -> Any:
+                nonlocal discovery_saw_sub, manifest_hits
+                handle_path = _win_handle_final_path(int(file_h or 0))
+                if handle_path is not None and _same_path_exact_components(handle_path, sub_res):
+                    if manifest_phase:
+                        manifest_hits += 1
+                        return 0xC0000022
+                    discovery_saw_sub = True
+                return nt_query_fn_m(file_h, *args)
+
+            monkeypatch.setattr(gate, "_GATE_NT_QUERY_DIR", _faulty_manifest_nt_query)
         rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
         assert rcpt["accepted"] is False
         monkeypatch.undo()
-        assert sub_calls >= 2
+        assert discovery_saw_sub is True
+        assert manifest_hits >= 1
         disk = _read_only_attempt_receipt(ev_dir)
         assert disk["accepted"] is False
         assert any("unreadable worker directory" in r for r in disk["reasons"]), disk["reasons"]
         return
 
-    def _run_inventory_isfile_oserror(rel_name: str, expected_reason: str) -> None:
+    def _run_inventory_read_oserror(rel_name: str) -> None:
         ids = ["tests/test_a.py::t0"]
         stem = rel_name.removesuffix(".json")
-        w_dir = tmp_path / f"w_{stem}_isfile_io"
-        ev_dir = tmp_path / f"ev_{stem}_isfile_io"
+        w_dir = tmp_path / f"w_{stem}_read_io"
+        ev_dir = tmp_path / f"ev_{stem}_read_io"
         _make_worker_attempt(w_dir, 0, 1, 10.0, ids, full_inventory=ids)
         target_p = w_dir / "part-0" / "attempt-mock-0" / rel_name
-        orig_is_file = Path.is_file
-        orig_rglob = Path.rglob
-        rglob_depth = 0
-        target_calls = 0
-        injected_errs = 0
+        if sys.platform == "win32":
+            import win32con
+            import win32file
 
-        def _tracking_rglob(self: Path, pattern: str, *args: Any, **kwargs: Any) -> Any:
-            nonlocal rglob_depth
-            rglob_depth += 1
+            lock_handle = win32file.CreateFile(
+                str(target_p),
+                win32con.GENERIC_READ | win32con.GENERIC_WRITE,
+                0,
+                None,
+                win32con.OPEN_EXISTING,
+                0,
+                None,
+            )
             try:
-                yield from orig_rglob(self, pattern, *args, **kwargs)
+                rcpt, _ = gate.aggregate_partition_receipts(
+                    w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir
+                )
+                assert rcpt["accepted"] is False
             finally:
-                rglob_depth -= 1
-
-        def _faulty_target_is_file(self: Path) -> bool:
-            nonlocal target_calls, injected_errs
-            if self == target_p and rglob_depth == 0:
-                target_calls += 1
-                if target_calls == 2:
-                    injected_errs += 1
-                    raise OSError(errno.EIO, f"injected {stem} is_file error")
-            return orig_is_file(self)
-
-        monkeypatch.setattr(Path, "rglob", _tracking_rglob)
-        monkeypatch.setattr(Path, "is_file", _faulty_target_is_file)
-        rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
-        assert rcpt["accepted"] is False
-        monkeypatch.undo()
-        assert target_calls == 2 and injected_errs == 1, (target_calls, injected_errs)
+                lock_handle.Close()
+            allowed_errors = (
+                str(PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(target_p))),
+                str(ctypes.WinError(32)),
+                str(OSError(None, ctypes.FormatError(32), str(target_p), 32)),
+            )
+        else:
+            orig_mode = stat.S_IMODE(target_p.stat().st_mode)
+            os.chmod(target_p, 0)
+            try:
+                try:
+                    probe_fd = os.open(target_p, os.O_RDONLY)
+                except PermissionError:
+                    pass
+                else:
+                    os.close(probe_fd)
+                    pytest.skip("POSIX runner retains read access after chmod(0)")
+                rcpt, _ = gate.aggregate_partition_receipts(
+                    w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir
+                )
+                assert rcpt["accepted"] is False
+            finally:
+                os.chmod(target_p, orig_mode)
+            allowed_errors = (str(PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(target_p))),)
         disk = _read_only_attempt_receipt(ev_dir)
         assert disk["accepted"] is False
-        assert disk["reasons"] == [f"partition 0: {expected_reason}"], disk["reasons"]
+        expected_lists = [[f"partition 0: unreadable artifact {rel_name}: {err}"] for err in allowed_errors]
+        assert disk["reasons"] in expected_lists, disk["reasons"]
 
     if case == "aggregate_collected_full_is_file_oserror":
-        _run_inventory_isfile_oserror("collected-full.json", "missing collected-full.json")
+        _run_inventory_read_oserror("collected-full.json")
         return
 
     if case == "aggregate_collected_partition_is_file_oserror":
-        _run_inventory_isfile_oserror("collected-partition.json", "missing collected-partition.json")
+        _run_inventory_read_oserror("collected-partition.json")
         return
 
     if case == "aggregate_non_canonical_worker_receipt_json":
@@ -4833,16 +4899,28 @@ def test_r36_gate_receipt_guards_never_escape_before_terminal_receipt(
     assert agg_disk["worker_sum_seconds"] == pytest.approx(20.0)
 
 
+@contextlib.contextmanager
+def _suspend_test_scaffolding_io() -> Iterator[None]:
+    global _RAW_IO_SCAFFOLD_DEPTH
+    _RAW_IO_SCAFFOLD_DEPTH += 1
+    try:
+        yield
+    finally:
+        _RAW_IO_SCAFFOLD_DEPTH -= 1
+
+
 def _make_dir_link(link_path: Path, target_path: Path) -> None:
-    if sys.platform == "win32":
-        subprocess.run(
-            ["cmd", "/c", "mklink", "/J", str(link_path), str(target_path)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-    else:
-        os.symlink(target_path, link_path, target_is_directory=True)
+    with _suspend_test_scaffolding_io():
+        if sys.platform == "win32":
+            subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link_path), str(target_path)],
+                check=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            os.symlink(target_path, link_path, target_is_directory=True)
 
 
 def _remove_dir_link(link_path: Path) -> None:
@@ -4867,14 +4945,27 @@ def _read_verified_attempt_receipt(ev_dir: Path) -> dict[str, Any]:
 
 _RAW_IO_AUDIT_LISTENERS: list[Callable[[str, tuple[Any, ...]], None]] = []
 _RAW_IO_AUDIT_INSTALLED = False
+_RAW_IO_SCAFFOLD_DEPTH = 0
 
 if sys.platform == "win32":
     import msvcrt
 
     _OBS_K32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _OBS_INVALID_HANDLE = ctypes.c_void_p(-1).value
     _OBS_GET_FINAL_PATH = _OBS_K32.GetFinalPathNameByHandleW
     _OBS_GET_FINAL_PATH.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
     _OBS_GET_FINAL_PATH.restype = wintypes.DWORD
+    _OBS_CREATE_FILE_W = _OBS_K32.CreateFileW
+    _OBS_CREATE_FILE_W.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    _OBS_CREATE_FILE_W.restype = wintypes.HANDLE
 
 
 def _dispatch_raw_io_audit(event: str, args: tuple[Any, ...]) -> None:
@@ -4884,29 +4975,82 @@ def _dispatch_raw_io_audit(event: str, args: tuple[Any, ...]) -> None:
         cb(event, args)
 
 
+def _win_handle_final_path(handle: int) -> Path | None:
+    if sys.platform != "win32":
+        return None
+    if handle == 0 or handle == _OBS_INVALID_HANDLE:
+        return None
+    needed = int(_OBS_GET_FINAL_PATH(wintypes.HANDLE(handle), None, 0, 0))
+    if needed == 0:
+        return None
+    buf = ctypes.create_unicode_buffer(needed + 1)
+    written = int(_OBS_GET_FINAL_PATH(wintypes.HANDLE(handle), buf, needed + 1, 0))
+    if written == 0 or written >= needed + 1:
+        return None
+    raw = buf.value
+    if raw.startswith("\\\\?\\UNC\\"):
+        raw = "\\\\" + raw[8:]
+    elif raw.startswith("\\\\?\\"):
+        raw = raw[4:]
+    return Path(raw)
+
+
 def _fd_final_path(fd: int) -> Path | None:
     if sys.platform == "win32":
         try:
             handle = msvcrt.get_osfhandle(fd)
         except OSError:
             return None
-        needed = int(_OBS_GET_FINAL_PATH(wintypes.HANDLE(handle), None, 0, 0))
-        if needed == 0:
+        return _win_handle_final_path(int(handle))
+    if sys.platform == "darwin":
+        try:
+            fcntl_mod: Any = importlib.import_module("fcntl")
+            buf = bytes(1024)
+            res = fcntl_mod.fcntl(fd, getattr(fcntl_mod, "F_GETPATH", 50), buf)
+            raw_bytes = res.split(b"\x00", 1)[0]
+            return Path(os.fsdecode(raw_bytes)) if raw_bytes else None
+        except OSError:
             return None
-        buf = ctypes.create_unicode_buffer(needed + 1)
-        written = int(_OBS_GET_FINAL_PATH(wintypes.HANDLE(handle), buf, needed + 1, 0))
-        if written == 0 or written >= needed + 1:
-            return None
-        raw = buf.value
-        if raw.startswith("\\\\?\\UNC\\"):
-            raw = "\\\\" + raw[8:]
-        elif raw.startswith("\\\\?\\"):
-            raw = raw[4:]
-        return Path(raw)
     try:
         return Path(os.readlink(f"/proc/self/fd/{fd}"))
     except OSError:
         return None
+
+
+def _same_path_exact_components(lhs: Path, rhs: Path) -> bool:
+    if not lhs.parts or not rhs.parts:
+        return lhs == rhs
+    if os.name == "nt":
+        return os.path.normcase(lhs.parts[0]) == os.path.normcase(rhs.parts[0]) and lhs.parts[1:] == rhs.parts[1:]
+    return lhs.parts == rhs.parts
+
+
+def _is_within_exact_components(path: Path, root: Path) -> bool:
+    if not path.parts or not root.parts or len(path.parts) < len(root.parts):
+        return False
+    if os.name == "nt":
+        return (
+            os.path.normcase(path.parts[0]) == os.path.normcase(root.parts[0])
+            and path.parts[1 : len(root.parts)] == root.parts[1:]
+        )
+    return path.parts[: len(root.parts)] == root.parts
+
+
+def _resolve_scandir_path(path: Any, orig_resolve: Callable[..., Path]) -> Path | None:
+    if isinstance(path, int):
+        return _fd_final_path(path)
+    try:
+        return orig_resolve(Path(os.fsdecode(path)))
+    except OSError:
+        return Path(os.fsdecode(path))
+
+
+def _forbidden_io_events(events: list[tuple[str, Path]], outside_res: Path) -> list[tuple[str, Path]]:
+    return [
+        (kind, p)
+        for kind, p in events
+        if kind.startswith("unknown_") or _is_within_exact_components(p, outside_res)
+    ]
 
 
 @contextlib.contextmanager
@@ -4921,10 +5065,14 @@ def _observe_raw_file_io(
 
     events: list[tuple[str, Path]] = []
     orig_read = os.read
+    orig_os_open = os.open
     orig_io_open = io.open
     orig_fdopen = os.fdopen
     orig_path_open = Path.open
     prev_scandir = os.scandir
+    prev_gate_create = getattr(gate, "_GATE_CREATE_FILE_W", None)
+    prev_gate_nt_create = getattr(gate, "_GATE_NT_CREATE_FILE", None)
+    prev_gate_nt_query = getattr(gate, "_GATE_NT_QUERY_DIR", None)
     in_hook = False
     nofollow_flag = getattr(os, "O_NOFOLLOW", 0)
 
@@ -5018,16 +5166,23 @@ def _observe_raw_file_io(
             return val
 
     def _maybe_wrap_stream(fh: Any, mode: object, path_hint: Path | None = None) -> Any:
-        if isinstance(fh, _ObservedReadStream):
+        if isinstance(fh, _ObservedReadStream) or _RAW_IO_SCAFFOLD_DEPTH > 0:
             return fh
         mode_s = str(mode)
         if "r" not in mode_s and "+" not in mode_s:
             return fh
         fp: Path | None = None
+        has_fd = False
+        fd_val = -1
         try:
-            fp = _fd_final_path(int(fh.fileno()))
+            fd_val = int(fh.fileno())
+            has_fd = True
         except (OSError, ValueError, AttributeError):
-            fp = None
+            has_fd = False
+        if has_fd:
+            fp = _fd_final_path(fd_val)
+            if fp is None:
+                events.append(("unknown_fd", Path(f"<unknown-fd:{fd_val}>")))
         if fp is None and path_hint is not None:
             fp = _safe_res(path_hint)
         if fp is None:
@@ -5041,26 +5196,44 @@ def _observe_raw_file_io(
 
     def _wrapped_fdopen(fd: int, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
         fh = orig_fdopen(fd, mode, *args, **kwargs)
-        return _maybe_wrap_stream(fh, mode, _fd_final_path(fd))
+        return _maybe_wrap_stream(fh, mode)
 
     def _wrapped_path_open(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
         fh = orig_path_open(self, mode, *args, **kwargs)
         return _maybe_wrap_stream(fh, mode, self)
 
+    def _wrapped_os_open(path: Any, flags: int, mode: int = 0o777, *, dir_fd: int | None = None) -> int:
+        fd = orig_os_open(path, flags, mode) if dir_fd is None else orig_os_open(path, flags, mode, dir_fd=dir_fd)
+        nonlocal in_hook
+        if not in_hook and _RAW_IO_SCAFFOLD_DEPTH == 0:
+            in_hook = True
+            try:
+                fp = _fd_final_path(fd)
+                if fp is None:
+                    events.append(("unknown_fd", Path(f"<unknown-fd:{fd}>")))
+                else:
+                    events.append(("posix_open", fp))
+            finally:
+                in_hook = False
+        return fd
+
     def _audit_cb(event: str, args: tuple[Any, ...]) -> None:
         nonlocal in_hook
-        if in_hook or event != "open" or len(args) < 3:
+        if in_hook or _RAW_IO_SCAFFOLD_DEPTH > 0 or event != "open" or len(args) < 3:
             return
         target, mode, flags = args[0], args[1], args[2]
         in_hook = True
         try:
             if isinstance(target, int):
                 fp = _fd_final_path(target)
-                if fp is not None:
+                if fp is None:
+                    events.append(("unknown_fd", Path(f"<unknown-fd:{target}>")))
+                else:
                     events.append(("open_fd", fp))
                 return
             if mode is None and nofollow_flag and flags is not None and (int(flags) & nofollow_flag):
-                return
+                if not os.path.isabs(os.fsdecode(target)):
+                    return
             p = Path(os.fsdecode(target))
             events.append(("open_path", _safe_res(p)))
         finally:
@@ -5069,11 +5242,13 @@ def _observe_raw_file_io(
     def _wrapped_read(fd: int, n: int) -> bytes:
         data = orig_read(fd, n)
         nonlocal in_hook
-        if data and not in_hook:
+        if data and not in_hook and _RAW_IO_SCAFFOLD_DEPTH == 0:
             in_hook = True
             try:
                 fp = _fd_final_path(fd)
-                if fp is not None:
+                if fp is None:
+                    events.append(("unknown_fd", Path(f"<unknown-fd:{fd}>")))
+                else:
                     events.append(("file_read", fp))
             finally:
                 in_hook = False
@@ -5081,18 +5256,76 @@ def _observe_raw_file_io(
 
     def _wrapped_scandir(path: Any = ".") -> Any:
         nonlocal in_hook
-        if not in_hook:
+        if not in_hook and _RAW_IO_SCAFFOLD_DEPTH == 0:
             in_hook = True
             try:
                 if isinstance(path, int):
                     fp = _fd_final_path(path)
-                    if fp is not None:
-                        events.append(("scandir", fp))
+                    if fp is None:
+                        events.append(("unknown_fd", Path(f"<unknown-fd:{path}>")))
+                    else:
+                        events.append(("scandir_fd", fp))
                 else:
-                    events.append(("scandir", _safe_res(Path(os.fsdecode(path)))))
+                    events.append(("scandir_path", _safe_res(Path(os.fsdecode(path)))))
             finally:
                 in_hook = False
         return prev_scandir(path)
+
+    def _wrapped_gate_create(*args: Any) -> Any:
+        assert prev_gate_create is not None
+        h = prev_gate_create(*args)
+        nonlocal in_hook
+        if (
+            sys.platform == "win32"
+            and h is not None
+            and h != _OBS_INVALID_HANDLE
+            and not in_hook
+            and _RAW_IO_SCAFFOLD_DEPTH == 0
+        ):
+            in_hook = True
+            try:
+                fp = _win_handle_final_path(int(h))
+                if fp is None:
+                    events.append(("unknown_handle", Path(f"<unknown-handle:{int(h)}>")))
+                else:
+                    events.append(("win_create_file", fp))
+            finally:
+                in_hook = False
+        return h
+
+    def _wrapped_gate_nt_create(file_handle_ref: Any, *rest: Any) -> Any:
+        assert prev_gate_nt_create is not None
+        status = prev_gate_nt_create(file_handle_ref, *rest)
+        nonlocal in_hook
+        if sys.platform == "win32" and (int(status) & 0xFFFFFFFF) == 0 and not in_hook and _RAW_IO_SCAFFOLD_DEPTH == 0:
+            in_hook = True
+            try:
+                h_val = int(ctypes.cast(file_handle_ref, ctypes.POINTER(wintypes.HANDLE)).contents.value or 0)
+                if h_val:
+                    fp = _win_handle_final_path(h_val)
+                    if fp is None:
+                        events.append(("unknown_handle", Path(f"<unknown-handle:{h_val}>")))
+                    else:
+                        events.append(("win_nt_create_file", fp))
+            finally:
+                in_hook = False
+        return status
+
+    def _wrapped_gate_nt_query(file_handle: Any, *rest: Any) -> Any:
+        assert prev_gate_nt_query is not None
+        nonlocal in_hook
+        if sys.platform == "win32" and not in_hook and _RAW_IO_SCAFFOLD_DEPTH == 0:
+            in_hook = True
+            try:
+                h_val = int(file_handle or 0)
+                fp = _win_handle_final_path(h_val)
+                if fp is None:
+                    events.append(("unknown_handle", Path(f"<unknown-handle:{h_val}>")))
+                else:
+                    events.append(("win_nt_query_dir", fp))
+            finally:
+                in_hook = False
+        return prev_gate_nt_query(file_handle, *rest)
 
     _RAW_IO_AUDIT_LISTENERS.append(_audit_cb)
     with monkeypatch.context() as mp:
@@ -5100,8 +5333,16 @@ def _observe_raw_file_io(
         mp.setattr(builtins, "open", _wrapped_io_open)
         mp.setattr(os, "fdopen", _wrapped_fdopen)
         mp.setattr(Path, "open", _wrapped_path_open)
+        mp.setattr(os, "open", _wrapped_os_open)
         mp.setattr(os, "read", _wrapped_read)
         mp.setattr(os, "scandir", _wrapped_scandir)
+        if sys.platform == "win32":
+            if prev_gate_create is not None:
+                mp.setattr(gate, "_GATE_CREATE_FILE_W", _wrapped_gate_create)
+            if prev_gate_nt_create is not None:
+                mp.setattr(gate, "_GATE_NT_CREATE_FILE", _wrapped_gate_nt_create)
+            if prev_gate_nt_query is not None:
+                mp.setattr(gate, "_GATE_NT_QUERY_DIR", _wrapped_gate_nt_query)
         try:
             yield events
         finally:
@@ -5111,27 +5352,42 @@ def _observe_raw_file_io(
 
 def _assert_observed_worker_reads(events: list[tuple[str, Path]], att_dir: Path) -> None:
     att_res = att_dir.resolve()
-    att_res_nc = os.path.normcase(str(att_res))
-    worker_reads = [
-        p.name
-        for kind, p in events
-        if kind == "file_read" and os.path.normcase(str(p.parent)) == att_res_nc
-    ]
-    expected_sequence = [
+    unknown = [(k, p) for k, p in events if k.startswith("unknown_")]
+    assert unknown == [], f"raw I/O observer encountered unresolved descriptor/handle: {unknown}"
+    expected_files = (
         "receipt.json",
         "source.json",
         "collected-full.json",
         "collected-partition.json",
         "junit-shard-0.xml",
-        "collected-full.json",
-        "collected-partition.json",
-        "junit-shard-0.xml",
-    ]
-    assert worker_reads == expected_sequence, (
-        f"raw read observer mismatch on valid worker reads: got={worker_reads} expected={expected_sequence}"
     )
-    scan_paths = {os.path.normcase(str(p)) for kind, p in events if kind == "scandir"}
-    assert att_res_nc in scan_paths, f"raw I/O observer missed scandir on {att_res}: {events}"
+    expected_set = set(expected_files)
+    worker_read_runs = [
+        name
+        for name, _ in itertools.groupby(
+            p.name
+            for kind, p in events
+            if kind == "file_read" and _same_path_exact_components(p.parent, att_res)
+        )
+    ]
+    read_run_counts = Counter(worker_read_runs)
+    assert set(worker_read_runs) == expected_set and all(read_run_counts[n] == 1 for n in expected_files), (
+        f"raw read observer mismatch on valid worker reads: runs={worker_read_runs} expected={expected_files}"
+    )
+    open_kind = "win_nt_create_file" if sys.platform == "win32" else "posix_open"
+    open_counts = Counter(
+        p.name
+        for kind, p in events
+        if kind == open_kind and _same_path_exact_components(p.parent, att_res)
+    )
+    assert expected_set.issubset(open_counts.keys()) and all(open_counts[n] == 1 for n in expected_files), (
+        f"raw I/O observer missed/duplicated native {open_kind} for worker files: "
+        f"counts={dict(open_counts)} expected={expected_files}"
+    )
+    scan_kind = "win_nt_query_dir" if sys.platform == "win32" else "scandir_fd"
+    assert any(_same_path_exact_components(p, att_res) for kind, p in events if kind == scan_kind), (
+        f"raw I/O observer missed {scan_kind} on {att_res}: {events}"
+    )
 
 
 def test_r40_gate_discovery_receipt_casing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -5232,19 +5488,35 @@ def test_r40_gate_walk_refuses_junctions_and_cycles(tmp_path: Path, monkeypatch:
     ids = ["tests/test_a.py::t0"]
     orig_scandir = os.scandir
     orig_resolve = Path.resolve
+    orig_nt_query = getattr(gate, "_GATE_NT_QUERY_DIR", None)
 
-    def _spy_scandir(
+    @contextlib.contextmanager
+    def _spy_walker_scans(
         scanned: list[tuple[Path, Path]], *, max_calls: int = 50
-    ) -> Callable[..., Any]:
-        def _wrapped(path: Any = ".") -> Any:
-            if not isinstance(path, int):
-                p = Path(os.fsdecode(path))
-                scanned.append((p, orig_resolve(p)))
+    ) -> Iterator[None]:
+        def _wrapped_scandir(path: Any = ".") -> Any:
+            p_res = _resolve_scandir_path(path, orig_resolve)
+            if p_res is not None:
+                raw_p = p_res if isinstance(path, int) else Path(os.fsdecode(path))
+                scanned.append((raw_p, p_res))
                 if len(scanned) > max_calls:
-                    raise RuntimeError(f"scandir call limit {max_calls} exceeded at {p}")
+                    raise RuntimeError(f"scandir call limit {max_calls} exceeded at {raw_p}")
             return orig_scandir(path)
 
-        return _wrapped
+        def _wrapped_nt_query(file_h: Any, *args: Any) -> Any:
+            assert orig_nt_query is not None
+            fp = _win_handle_final_path(int(file_h or 0))
+            if fp is not None:
+                scanned.append((fp, fp))
+                if len(scanned) > max_calls:
+                    raise RuntimeError(f"NtQueryDirectoryFile call limit {max_calls} exceeded at {fp}")
+            return orig_nt_query(file_h, *args)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "scandir", _wrapped_scandir)
+            if orig_nt_query is not None:
+                mp.setattr(gate, "_GATE_NT_QUERY_DIR", _wrapped_nt_query)
+            yield
 
     # Subcase 1: normal regular subdirectories pass cleanly.
     w_ok = tmp_path / "w_junc_ok"
@@ -5268,14 +5540,14 @@ def test_r40_gate_walk_refuses_junctions_and_cycles(tmp_path: Path, monkeypatch:
     scanned_ext: list[tuple[Path, Path]] = []
     _make_dir_link(ext_link, outside_att)
     try:
-        monkeypatch.setattr(os, "scandir", _spy_scandir(scanned_ext))
-        rcpt_ext, _ = gate.aggregate_partition_receipts(
-            w_ext, python="3.14", partition_count=1, evidence_dir=ev_ext
-        )
-        assert rcpt_ext["accepted"] is False
+        with _spy_walker_scans(scanned_ext):
+            rcpt_ext, _ = gate.aggregate_partition_receipts(
+                w_ext, python="3.14", partition_count=1, evidence_dir=ev_ext
+            )
+            assert rcpt_ext["accepted"] is False
     finally:
-        monkeypatch.undo()
         _remove_dir_link(ext_link)
+    assert scanned_ext, "walker scan spy observed zero scans on subcase 2"
     outside_resolved = outside_att.resolve()
     assert not any(
         res == outside_resolved or res.is_relative_to(outside_resolved) for _, res in scanned_ext
@@ -5299,14 +5571,14 @@ def test_r40_gate_walk_refuses_junctions_and_cycles(tmp_path: Path, monkeypatch:
     scanned_3a: list[tuple[Path, Path]] = []
     _make_dir_link(man_link_3a, outside_sub)
     try:
-        monkeypatch.setattr(os, "scandir", _spy_scandir(scanned_3a))
-        rcpt_3a, _ = gate.aggregate_partition_receipts(
-            w_man_disc, python="3.14", partition_count=1, evidence_dir=ev_man_disc
-        )
-        assert rcpt_3a["accepted"] is False
+        with _spy_walker_scans(scanned_3a):
+            rcpt_3a, _ = gate.aggregate_partition_receipts(
+                w_man_disc, python="3.14", partition_count=1, evidence_dir=ev_man_disc
+            )
+            assert rcpt_3a["accepted"] is False
     finally:
-        monkeypatch.undo()
         _remove_dir_link(man_link_3a)
+    assert scanned_3a, "walker scan spy observed zero scans on subcase 3a"
     outside_sub_res = outside_sub.resolve()
     assert not any(
         res == outside_sub_res or res.is_relative_to(outside_sub_res) for _, res in scanned_3a
@@ -5340,16 +5612,16 @@ def test_r40_gate_walk_refuses_junctions_and_cycles(tmp_path: Path, monkeypatch:
         return resolved
 
     try:
-        monkeypatch.setattr(os, "scandir", _spy_scandir(scanned_3b))
-        monkeypatch.setattr(Path, "resolve", _plant_junc_on_att_resolve)
-        rcpt_3b, _ = gate.aggregate_partition_receipts(
-            w_man_walk, python="3.14", partition_count=1, evidence_dir=ev_man_walk
-        )
-        assert rcpt_3b["accepted"] is False
+        with _spy_walker_scans(scanned_3b):
+            monkeypatch.setattr(Path, "resolve", _plant_junc_on_att_resolve)
+            rcpt_3b, _ = gate.aggregate_partition_receipts(
+                w_man_walk, python="3.14", partition_count=1, evidence_dir=ev_man_walk
+            )
+            assert rcpt_3b["accepted"] is False
     finally:
         monkeypatch.undo()
         _remove_dir_link(man_link_3b)
-    assert planted_3b is True
+    assert planted_3b is True and scanned_3b
     outside_sub_3b_res = outside_sub_3b.resolve()
     assert not any(
         res == outside_sub_3b_res or res.is_relative_to(outside_sub_3b_res) for _, res in scanned_3b
@@ -5369,15 +5641,14 @@ def test_r40_gate_walk_refuses_junctions_and_cycles(tmp_path: Path, monkeypatch:
     scanned_cyc: list[tuple[Path, Path]] = []
     _make_dir_link(cyc_link, w_cyc)
     try:
-        monkeypatch.setattr(os, "scandir", _spy_scandir(scanned_cyc, max_calls=50))
-        rcpt_cyc, _ = gate.aggregate_partition_receipts(
-            w_cyc, python="3.14", partition_count=1, evidence_dir=ev_cyc
-        )
-        assert rcpt_cyc["accepted"] is False
+        with _spy_walker_scans(scanned_cyc, max_calls=50):
+            rcpt_cyc, _ = gate.aggregate_partition_receipts(
+                w_cyc, python="3.14", partition_count=1, evidence_dir=ev_cyc
+            )
+            assert rcpt_cyc["accepted"] is False
     finally:
-        monkeypatch.undo()
         _remove_dir_link(cyc_link)
-    assert len(scanned_cyc) <= 10, scanned_cyc
+    assert 1 <= len(scanned_cyc) <= 10, scanned_cyc
     assert all(raw != cyc_link for raw, _ in scanned_cyc)
     disk_cyc = _read_verified_attempt_receipt(ev_cyc)
     assert disk_cyc["accepted"] is False
@@ -5444,8 +5715,9 @@ def test_r40_gate_worker_dir_containment_blocks_escape(
         return orig_parse_junit(raw)
 
     def _tracking_scandir(path: Any = ".") -> Any:
-        if swapped and not isinstance(path, int):
-            post_swap_events.append(f"scandir:{os.fsdecode(path)}")
+        if swapped:
+            p_res = _resolve_scandir_path(path, orig_resolve)
+            post_swap_events.append(f"scandir:{p_res}")
         return orig_scandir(path)
 
     io_events: list[tuple[str, Path]] = []
@@ -5465,12 +5737,14 @@ def test_r40_gate_worker_dir_containment_blocks_escape(
 
     assert swapped is True
     for kind, p in io_events[pre_swap_count:]:
-        if (p == tmp_res or p.is_relative_to(tmp_res)) and not (p == ev_res or p.is_relative_to(ev_res)):
+        if kind.startswith("unknown_") or (
+            (p == tmp_res or p.is_relative_to(tmp_res)) and not (p == ev_res or p.is_relative_to(ev_res))
+        ):
             post_swap_events.append(f"raw_{kind}:{p}")
     outside_res = outside_att.resolve()
-    assert not any(
-        p == outside_res or p.is_relative_to(outside_res) for _, p in io_events
-    ), f"unexpected raw I/O targeting outside worker tree: {io_events}"
+    assert _forbidden_io_events(io_events, outside_res) == [], (
+        f"unexpected raw I/O targeting outside worker tree: {io_events}"
+    )
     assert post_swap_events == [], f"unexpected post-swap outside activity: {post_swap_events}"
     disk_esc = _read_verified_attempt_receipt(ev_esc)
     assert disk_esc["accepted"] is False
@@ -5491,8 +5765,17 @@ def test_r41_gate_walker_pins_queued_dir_before_scandir(tmp_path: Path, monkeypa
 
     orig_scandir = os.scandir
     orig_resolve = Path.resolve
+    orig_nt_query = getattr(gate, "_GATE_NT_QUERY_DIR", None)
+    w_res = w_dir.resolve()
     scanned: list[tuple[Path, Path]] = []
     swapped = False
+
+    def _swap_queued() -> None:
+        nonlocal swapped
+        if not swapped:
+            queued_sub.rename(moved_sub)
+            _make_dir_link(queued_sub, outside_dir)
+            swapped = True
 
     class _ScandirSwapProxy:
         def __init__(self, inner: Any) -> None:
@@ -5502,30 +5785,40 @@ def test_r41_gate_walker_pins_queued_dir_before_scandir(tmp_path: Path, monkeypa
             return self._inner.__enter__()
 
         def __exit__(self, *exc: Any) -> Any:
-            nonlocal swapped
             try:
                 return self._inner.__exit__(*exc)
             finally:
-                if not swapped:
-                    queued_sub.rename(moved_sub)
-                    _make_dir_link(queued_sub, outside_dir)
-                    swapped = True
+                _swap_queued()
 
     def _spy_and_swap_scandir(path: Any = ".") -> Any:
-        if not isinstance(path, int):
-            p = Path(os.fsdecode(path))
-            scanned.append((p, orig_resolve(p)))
+        p_res = _resolve_scandir_path(path, orig_resolve)
+        if p_res is not None:
+            raw_p = p_res if isinstance(path, int) else Path(os.fsdecode(path))
+            scanned.append((raw_p, p_res))
             if len(scanned) > 50:
-                raise RuntimeError(f"scandir call limit exceeded at {p}")
-            res = orig_scandir(path)
-            if not swapped and p == w_dir:
-                return _ScandirSwapProxy(res)
-            return res
-        return orig_scandir(path)
+                raise RuntimeError(f"scandir call limit exceeded at {raw_p}")
+        res = orig_scandir(path)
+        if not swapped and p_res == w_res:
+            return _ScandirSwapProxy(res)
+        return res
+
+    def _spy_and_swap_nt_query(file_h: Any, *args: Any) -> Any:
+        assert orig_nt_query is not None
+        fp = _win_handle_final_path(int(file_h or 0))
+        if fp is not None:
+            scanned.append((fp, fp))
+            if len(scanned) > 50:
+                raise RuntimeError(f"NtQueryDirectoryFile call limit exceeded at {fp}")
+        status = orig_nt_query(file_h, *args)
+        if not swapped and fp == w_res and (int(status) & 0xFFFFFFFF) == 0x80000006:
+            _swap_queued()
+        return status
 
     io_events: list[tuple[str, Path]] = []
     try:
         monkeypatch.setattr(os, "scandir", _spy_and_swap_scandir)
+        if orig_nt_query is not None:
+            monkeypatch.setattr(gate, "_GATE_NT_QUERY_DIR", _spy_and_swap_nt_query)
         with _observe_raw_file_io(monkeypatch, orig_resolve) as io_events:
             rcpt_q, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
         assert rcpt_q["accepted"] is False
@@ -5535,13 +5828,12 @@ def test_r41_gate_walker_pins_queued_dir_before_scandir(tmp_path: Path, monkeypa
             _remove_dir_link(queued_sub)
 
     assert swapped is True
-    w_res = w_dir.resolve()
     assert any(res == w_res for _, res in scanned), scanned
     outside_res = outside_dir.resolve()
     assert not any(
         res == outside_res or res.is_relative_to(outside_res) for _, res in scanned
     ), scanned
-    forbidden_raw = [(k, p) for k, p in io_events if p == outside_res or p.is_relative_to(outside_res)]
+    forbidden_raw = _forbidden_io_events(io_events, outside_res)
     assert forbidden_raw == [], f"unexpected raw I/O on swapped queued outside dir: {forbidden_raw}"
     disk = _read_verified_attempt_receipt(ev_dir)
     assert disk["accepted"] is False
@@ -5571,6 +5863,7 @@ def test_r41_gate_resolve_oserror_stops_worker_reads(tmp_path: Path, monkeypatch
     ev_dir = tmp_path / "ev_res_stop"
     _make_worker_attempt(w_dir, 0, 1, 10.0, ids, full_inventory=ids)
     att_dir = w_dir / "part-0" / "attempt-mock-0"
+    att_res = orig_resolve(att_dir)
 
     orig_scandir = os.scandir
     orig_loads = json.loads
@@ -5593,10 +5886,10 @@ def test_r41_gate_resolve_oserror_stops_worker_reads(tmp_path: Path, monkeypatch
         return orig_resolve(self, *args, **kwargs)
 
     def _spy_scandir(path: Any = ".") -> Any:
-        if resolve_failed and not isinstance(path, int):
-            p = Path(os.fsdecode(path))
-            if p == att_dir or p.is_relative_to(att_dir):
-                post_resolve_activity.append(f"scandir:{p}")
+        if resolve_failed:
+            p_res = _resolve_scandir_path(path, orig_resolve)
+            if p_res is not None and (p_res == att_res or p_res.is_relative_to(att_res)):
+                post_resolve_activity.append(f"scandir:{p_res}")
         return orig_scandir(path)
 
     def _spy_loads(s: str, *args: Any, **kwargs: Any) -> Any:
@@ -5624,7 +5917,9 @@ def test_r41_gate_resolve_oserror_stops_worker_reads(tmp_path: Path, monkeypatch
 
     assert resolve_failed is True
     for kind, p in io_events[post_resolve_idx:]:
-        if (p == tmp_res or p.is_relative_to(tmp_res)) and not (p == ev_res or p.is_relative_to(ev_res)):
+        if kind.startswith("unknown_") or (
+            (p == tmp_res or p.is_relative_to(tmp_res)) and not (p == ev_res or p.is_relative_to(ev_res))
+        ):
             post_resolve_activity.append(f"raw_{kind}:{p}")
     assert post_resolve_activity == [], f"worker still read/scanned after resolve error: {post_resolve_activity}"
     disk = _read_verified_attempt_receipt(ev_dir)
@@ -5641,111 +5936,205 @@ def test_r41_gate_confined_reads_block_outside_files(
     ids = ["tests/test_a.py::t0"]
     orig_resolve = Path.resolve
     if target == "receipt":
-        # Observer self-check: assert per-operation deltas across non-reads (0, 0, 0),
-        # path/descriptor reads (1, 1), cross-cutoff reused-stream reads (5 total, 4 after cutoff),
-        # and sub-stream acquisition (0) vs sub-stream reads (1) and close (0).
-        probe_r = tmp_path / "obs_probe_r.txt"
-        probe_w = tmp_path / "obs_probe_w.txt"
+        # Observer self-check: separate positive controls for native open, directory scan,
+        # byte reads (including cross-cutoff & sub-streams), and fail-closed unknown descriptor/handle.
+        probe_dir = tmp_path / "obs_probe_dir"
+        probe_dir.mkdir()
+        probe_r = probe_dir / "obs_probe_r.txt"
+        probe_w = probe_dir / "obs_probe_w.txt"
         probe_r.write_bytes(b"ab\ncd\nef\ngh\n")
         probe_r_res = orig_resolve(probe_r)
+        probe_dir_res = orig_resolve(probe_dir)
 
-        def _new_reads(ev_list: list[tuple[str, Path]], start: int) -> list[Path]:
-            return [p for k, p in ev_list[start:] if k == "file_read"]
+        def _new_events(ev_list: list[tuple[str, Path]], start: int, kind: str) -> list[Path]:
+            return [p for k, p in ev_list[start:] if k == kind]
 
         with _observe_raw_file_io(monkeypatch, orig_resolve) as probe_events:
             s0 = len(probe_events)
             with open(probe_r, "rb"):
                 pass
-            assert _new_reads(probe_events, s0) == [], probe_events[s0:]
+            assert _new_events(probe_events, s0, "file_read") == [], probe_events[s0:]
 
             s1 = len(probe_events)
             with pytest.raises(FileNotFoundError):
                 open(tmp_path / "obs_probe_missing.txt", "rb")
-            assert _new_reads(probe_events, s1) == [], probe_events[s1:]
+            assert _new_events(probe_events, s1, "file_read") == [], probe_events[s1:]
 
             s2 = len(probe_events)
             with open(probe_w, "wb") as f_w:
                 f_w.write(b"written")
-            assert _new_reads(probe_events, s2) == [], probe_events[s2:]
+            assert _new_events(probe_events, s2, "file_read") == [], probe_events[s2:]
 
             s3 = len(probe_events)
             assert probe_r.read_bytes() == b"ab\ncd\nef\ngh\n"
-            assert _new_reads(probe_events, s3) == [probe_r_res], probe_events[s3:]
+            assert _new_events(probe_events, s3, "file_read") == [probe_r_res], probe_events[s3:]
 
             s4 = len(probe_events)
             fd_probe = os.open(str(probe_r), os.O_RDONLY)
+            assert _new_events(probe_events, s4, "posix_open") == [probe_r_res], probe_events[s4:]
             try:
+                s4r = len(probe_events)
                 with os.fdopen(fd_probe, "rb") as f_fd:
                     assert f_fd.read() == b"ab\ncd\nef\ngh\n"
             except Exception:
                 os.close(fd_probe)
                 raise
-            assert _new_reads(probe_events, s4) == [probe_r_res], probe_events[s4:]
+            assert _new_events(probe_events, s4r, "file_read") == [probe_r_res], probe_events[s4r:]
+
+            s_scan = len(probe_events)
+            with os.scandir(probe_dir) as it_p:
+                _ = list(it_p)
+            assert _new_events(probe_events, s_scan, "scandir_path") == [probe_dir_res], probe_events[s_scan:]
+            assert _new_events(probe_events, s_scan, "scandir_fd") == [], probe_events[s_scan:]
+
+            s_scan_fd = len(probe_events)
+            if sys.platform == "win32":
+                _probe_dir_h = _OBS_CREATE_FILE_W(
+                    str(probe_dir),
+                    0x0001 | 0x0080 | 0x00100000,
+                    0x00000007,
+                    None,
+                    3,
+                    0x02000000,
+                    None,
+                )
+                assert _probe_dir_h not in (0, _OBS_INVALID_HANDLE)
+                _probe_dir_fd = msvcrt.open_osfhandle(int(_probe_dir_h), os.O_RDONLY)
+                try:
+                    try:
+                        with os.scandir(_probe_dir_fd) as it_fd:
+                            _ = list(it_fd)
+                    except (TypeError, NotImplementedError):
+                        pass
+                finally:
+                    os.close(_probe_dir_fd)
+            else:
+                _probe_dir_fd = os.open(probe_dir, os.O_RDONLY)
+                try:
+                    with os.scandir(_probe_dir_fd) as it_fd:
+                        _ = list(it_fd)
+                finally:
+                    os.close(_probe_dir_fd)
+            assert _new_events(probe_events, s_scan_fd, "scandir_fd") == [probe_dir_res], probe_events[s_scan_fd:]
+            assert _new_events(probe_events, s_scan_fd, "scandir_path") == [], probe_events[s_scan_fd:]
+            if sys.platform == "win32":
+                assert _same_path_exact_components(Path(r"C:\DirA\file"), Path(r"c:\DirA\file")) is True
+                assert _same_path_exact_components(Path(r"C:\dira\file"), Path(r"C:\DirA\file")) is False
+                case_root = Path(r"C:\Root\DirA")
+                case_events = [
+                    ("file_read", Path(r"C:\Root\DirA")),
+                    ("file_read", Path(r"c:\Root\DirA\sub\hit.json")),
+                    ("file_read", Path(r"C:\Root\dira\ok.json")),
+                    ("unknown_handle", Path(r"C:\unrelated\ok.json")),
+                ]
+                assert _forbidden_io_events(case_events, case_root) == [
+                    ("file_read", Path(r"C:\Root\DirA")),
+                    ("file_read", Path(r"c:\Root\DirA\sub\hit.json")),
+                    ("unknown_handle", Path(r"C:\unrelated\ok.json")),
+                ]
+            else:
+                assert _same_path_exact_components(Path("/dirA/file"), Path("/dirA/file")) is True
+                assert _same_path_exact_components(Path("/dira/file"), Path("/dirA/file")) is False
+                case_root = Path("/root/DirA")
+                case_events = [
+                    ("file_read", Path("/root/DirA")),
+                    ("file_read", Path("/root/DirA/sub/hit.json")),
+                    ("file_read", Path("/root/dira/ok.json")),
+                    ("unknown_fd", Path("/unrelated/ok.json")),
+                ]
+                assert _forbidden_io_events(case_events, case_root) == [
+                    ("file_read", Path("/root/DirA")),
+                    ("file_read", Path("/root/DirA/sub/hit.json")),
+                    ("unknown_fd", Path("/unrelated/ok.json")),
+                ]
+
+            if sys.platform == "win32" and hasattr(gate, "_open_confined_root"):
+                gate_any = cast(Any, gate)
+                s_native = len(probe_events)
+                pin_dir = gate_any._open_confined_root(probe_dir)
+                try:
+                    assert _new_events(probe_events, s_native, "win_create_file") == [probe_dir_res]
+                    s_nt = len(probe_events)
+                    _ = gate_any._list_confined_dir_entries(pin_dir)
+                    assert probe_dir_res in _new_events(probe_events, s_nt, "win_nt_query_dir")
+                    s_nt_leaf = len(probe_events)
+                    assert gate_any._read_confined_rel_bytes(pin_dir, ("obs_probe_r.txt",)) == b"ab\ncd\nef\ngh\n"
+                    assert probe_r_res in _new_events(probe_events, s_nt_leaf, "win_nt_create_file")
+                    assert _new_events(probe_events, s_nt_leaf, "file_read") == [probe_r_res]
+                finally:
+                    pin_dir.close()
 
             s5 = len(probe_events)
             with open(probe_r, "rb") as f_c:
                 t_read = len(probe_events)
                 assert f_c.read(3) == b"ab\n"
-                assert _new_reads(probe_events, t_read) == [probe_r_res], probe_events[t_read:]
+                assert _new_events(probe_events, t_read, "file_read") == [probe_r_res], probe_events[t_read:]
 
                 cutoff = len(probe_events)
                 t_peek = len(probe_events)
                 assert f_c.peek(1).startswith(b"c")
-                assert _new_reads(probe_events, t_peek) == [probe_r_res], probe_events[t_peek:]
+                assert _new_events(probe_events, t_peek, "file_read") == [probe_r_res], probe_events[t_peek:]
 
                 t_rl = len(probe_events)
                 assert f_c.readline() == b"cd\n"
-                assert _new_reads(probe_events, t_rl) == [probe_r_res], probe_events[t_rl:]
+                assert _new_events(probe_events, t_rl, "file_read") == [probe_r_res], probe_events[t_rl:]
 
                 t_ri = len(probe_events)
                 buf = bytearray(3)
                 assert f_c.readinto(buf) == 3 and bytes(buf) == b"ef\n"
-                assert _new_reads(probe_events, t_ri) == [probe_r_res], probe_events[t_ri:]
+                assert _new_events(probe_events, t_ri, "file_read") == [probe_r_res], probe_events[t_ri:]
 
                 t_nxt = len(probe_events)
                 assert next(f_c) == b"gh\n"
-                assert _new_reads(probe_events, t_nxt) == [probe_r_res], probe_events[t_nxt:]
+                assert _new_events(probe_events, t_nxt, "file_read") == [probe_r_res], probe_events[t_nxt:]
 
                 t_eof = len(probe_events)
                 assert f_c.peek(1) == b""
-                assert _new_reads(probe_events, t_eof) == [], probe_events[t_eof:]
+                assert _new_events(probe_events, t_eof, "file_read") == [], probe_events[t_eof:]
                 t_close = len(probe_events)
-            assert _new_reads(probe_events, t_close) == [], probe_events[t_close:]
-            assert _new_reads(probe_events, s5) == [probe_r_res] * 5, probe_events[s5:]
-            assert _new_reads(probe_events, cutoff) == [probe_r_res] * 4, probe_events[cutoff:]
+            assert _new_events(probe_events, t_close, "file_read") == [], probe_events[t_close:]
+            assert _new_events(probe_events, s5, "file_read") == [probe_r_res] * 5, probe_events[s5:]
+            assert _new_events(probe_events, cutoff, "file_read") == [probe_r_res] * 4, probe_events[cutoff:]
 
             with open(probe_r, encoding="utf-8") as f_t:
                 t_buf_get = len(probe_events)
                 buf_stream = f_t.buffer
-                assert _new_reads(probe_events, t_buf_get) == [], probe_events[t_buf_get:]
+                assert _new_events(probe_events, t_buf_get, "file_read") == [], probe_events[t_buf_get:]
                 t_buf_read = len(probe_events)
                 assert buf_stream.read(3) == b"ab\n"
-                assert _new_reads(probe_events, t_buf_read) == [probe_r_res], probe_events[t_buf_read:]
+                assert _new_events(probe_events, t_buf_read, "file_read") == [probe_r_res], probe_events[t_buf_read:]
                 t_buf_close = len(probe_events)
-            assert _new_reads(probe_events, t_buf_close) == [], probe_events[t_buf_close:]
+            assert _new_events(probe_events, t_buf_close, "file_read") == [], probe_events[t_buf_close:]
 
             with open(probe_r, "rb") as f_raw_wrap:
                 t_raw_get = len(probe_events)
                 raw_stream = cast(io.FileIO, f_raw_wrap.raw)
-                assert _new_reads(probe_events, t_raw_get) == [], probe_events[t_raw_get:]
+                assert _new_events(probe_events, t_raw_get, "file_read") == [], probe_events[t_raw_get:]
                 t_raw_read = len(probe_events)
                 assert raw_stream.readall() == b"ab\ncd\nef\ngh\n"
-                assert _new_reads(probe_events, t_raw_read) == [probe_r_res], probe_events[t_raw_read:]
+                assert _new_events(probe_events, t_raw_read, "file_read") == [probe_r_res], probe_events[t_raw_read:]
                 t_raw_close = len(probe_events)
-            assert _new_reads(probe_events, t_raw_close) == [], probe_events[t_raw_close:]
+            assert _new_events(probe_events, t_raw_close, "file_read") == [], probe_events[t_raw_close:]
 
             det_owner = open(probe_r, encoding="utf-8")
             t_det_get = len(probe_events)
             det_buf = det_owner.detach()
             try:
-                assert _new_reads(probe_events, t_det_get) == [], probe_events[t_det_get:]
+                assert _new_events(probe_events, t_det_get, "file_read") == [], probe_events[t_det_get:]
                 t_det_read = len(probe_events)
                 assert det_buf.read(3) == b"ab\n"
-                assert _new_reads(probe_events, t_det_read) == [probe_r_res], probe_events[t_det_read:]
+                assert _new_events(probe_events, t_det_read, "file_read") == [probe_r_res], probe_events[t_det_read:]
                 t_det_close = len(probe_events)
             finally:
                 det_buf.close()
-            assert _new_reads(probe_events, t_det_close) == [], probe_events[t_det_close:]
+            assert _new_events(probe_events, t_det_close, "file_read") == [], probe_events[t_det_close:]
+
+            # Fail-closed check: unresolved fd must emit an unknown_* event caught by _forbidden_io_events.
+            with monkeypatch.context() as mp_unk:
+                mp_unk.setattr(sys.modules[__name__], "_fd_final_path", lambda _fd: None)
+                s_unk = len(probe_events)
+                assert probe_r.read_bytes() == b"ab\ncd\nef\ngh\n"
+                assert _forbidden_io_events(probe_events[s_unk:], tmp_path / "unrelated") != []
 
         w_ok = tmp_path / "w_conf_ok"
         ev_ok = tmp_path / "ev_conf_ok"
@@ -5767,7 +6156,20 @@ def test_r41_gate_confined_reads_block_outside_files(
     outside_att = outside_dir / "part-0" / "attempt-mock-0"
     moved_att = tmp_path / f"moved_conf_{target}"
 
+    art_sub = local_att / "art_sub"
+    art_sub_extra = art_sub / "extra.json"
+    if target == "manifest_artifact":
+        art_sub.mkdir()
+        art_payload = b'{"ok": true}'
+        art_sub_extra.write_bytes(art_payload)
+        r_obj = json.loads((local_att / "receipt.json").read_text(encoding="utf-8"))
+        r_obj["evidence"]["manifest"]["art_sub/extra.json"] = digest_bytes(art_payload)
+        del r_obj["receipt_digest"]
+        r_obj["receipt_digest"] = digest_bytes(canonical_json(r_obj))
+        (local_att / "receipt.json").write_text(json.dumps(r_obj, indent=2), encoding="utf-8")
+
     # Plant distinct valid-syntax sentinels inside outside_att.
+    (outside_att / "extra.json").write_text('{"sentinel": "SENTINEL_ART"}', encoding="utf-8")
     (outside_att / "source.json").write_text('{"sentinel": "SENTINEL_ART"}', encoding="utf-8")
     (outside_att / "collected-full.json").write_text('["SENTINEL_FULL::t"]', encoding="utf-8")
     (outside_att / "collected-partition.json").write_text('["SENTINEL_PART::t"]', encoding="utf-8")
@@ -5785,82 +6187,85 @@ def test_r41_gate_confined_reads_block_outside_files(
     (outside_att / "receipt.json").write_text(json.dumps(out_rcpt_obj, indent=2), encoding="utf-8")
 
     receipt_p = local_att / "receipt.json"
-    source_p = local_att / "source.json"
     full_p = local_att / "collected-full.json"
     part_p = local_att / "collected-partition.json"
     junit_p = local_att / "junit-shard-0.xml"
-    manifest_keys = ["source.json", "collected-full.json", "collected-partition.json", "junit-shard-0.xml"]
-    assert list(json.loads(receipt_p.read_text(encoding="utf-8"))["evidence"]["manifest"].keys()) == manifest_keys
     w_root_top = w_dir.resolve()
     w_root_att = local_att.resolve()
+    local_att_res = local_att.resolve()
 
-    orig_scandir = os.scandir
-    orig_is_file = Path.is_file
+    orig_normcase = os.path.normcase
     orig_loads = json.loads
     orig_digest: Callable[[bytes], str] = gate.digest_bytes  # type: ignore[attr-defined]
     orig_parse_junit = gate._parse_junit_items
+    orig_nt_query = getattr(gate, "_GATE_NT_QUERY_DIR", None)
 
     swapped = False
-    is_file_counts: dict[Path, int] = {}
-    list_loads_count = 0
+    active_rename_outcomes: list[bool] = [True] if sys.platform != "win32" else []
+    cleanup_link: Path | None = None
     seen_json: list[str] = []
     seen_digest: list[bytes] = []
     seen_junit: list[bytes] = []
+    manifest_digest_count = 0
 
-    def _do_swap() -> None:
-        nonlocal swapped
-        if not swapped:
-            local_att.rename(moved_att)
-            _make_dir_link(local_att, outside_att)
-            swapped = True
+    def _replace_with_outside_link(target_p: Path) -> None:
+        nonlocal swapped, cleanup_link
+        if swapped:
+            return
+        if sys.platform == "win32":
+            _probe_dir_rename_blocked(local_att, moved_att, active_rename_outcomes)
+            target_p.unlink()
+            _make_dir_link(target_p, outside_att)
+        else:
+            target_p.unlink()
+            os.symlink(outside_att / target_p.name, target_p)
+        cleanup_link = target_p
+        swapped = True
 
-    class _ScandirReceiptSwapProxy:
-        def __init__(self, inner: Any) -> None:
-            self._inner = inner
+    def _spy_nt_query_active(file_h: Any, *args: Any) -> Any:
+        assert orig_nt_query is not None
+        if target == "receipt" and _win_handle_final_path(int(file_h or 0)) == local_att_res:
+            _probe_dir_rename_blocked(local_att, tmp_path / "active_rename_probe", active_rename_outcomes)
+        return orig_nt_query(file_h, *args)
 
-        def __enter__(self) -> Any:
-            return self._inner.__enter__()
-
-        def __exit__(self, *exc: Any) -> Any:
-            try:
-                return self._inner.__exit__(*exc)
-            finally:
-                _do_swap()
-
-    def _spy_scandir(path: Any = ".") -> Any:
-        res = orig_scandir(path)
-        if target == "receipt" and not swapped and not isinstance(path, int) and Path(os.fsdecode(path)) == local_att:
-            return _ScandirReceiptSwapProxy(res)
-        return res
-
-    def _spy_is_file(self: Path) -> bool:
-        out = orig_is_file(self)
-        if out and not swapped:
-            if target == "manifest_artifact" and self == source_p:
-                _do_swap()
-            elif target == "collected_full" and self == full_p:
-                is_file_counts[full_p] = is_file_counts.get(full_p, 0) + 1
-                if is_file_counts[full_p] == 2:
-                    _do_swap()
-            elif target == "collected_partition" and self == part_p:
-                is_file_counts[part_p] = is_file_counts.get(part_p, 0) + 1
-                if is_file_counts[part_p] == 2:
-                    _do_swap()
+    def _spy_normcase(s: Any) -> Any:
+        nonlocal swapped, cleanup_link
+        out = orig_normcase(s)
+        if target == "receipt" and not swapped and os.fspath(s) == "receipt.json":
+            # After discovery closes local_att, swap local_att before reading receipt.json.
+            if local_att.exists() and not local_att.is_symlink():
+                local_att.rename(moved_att)
+                _make_dir_link(local_att, outside_att)
+                cleanup_link = local_att
+                swapped = True
         return out
 
     def _spy_loads(s: str, *args: Any, **kwargs: Any) -> Any:
         seen_json.append(s)
-        obj = orig_loads(s, *args, **kwargs)
-        nonlocal list_loads_count
-        if target == "junit" and not swapped and isinstance(obj, list):
-            list_loads_count += 1
-            if list_loads_count == 2:
-                _do_swap()
-        return obj
+        return orig_loads(s, *args, **kwargs)
 
     def _spy_digest(raw: bytes) -> str:
+        nonlocal swapped, cleanup_link, manifest_digest_count
         seen_digest.append(raw)
-        return orig_digest(raw)
+        res = orig_digest(raw)
+        # Only track manifest artifact digests after receipt_digest verification (starts after partition receipt read).
+        if target != "receipt" and b'"source.json"' not in raw and not raw.startswith(b'{"accepted"'):
+            manifest_digest_count += 1
+            if not swapped:
+                if target == "manifest_artifact" and manifest_digest_count == 4:
+                    if sys.platform == "win32":
+                        _probe_dir_rename_blocked(local_att, moved_att, active_rename_outcomes)
+                    art_sub.rename(tmp_path / "moved_art_sub")
+                    _make_dir_link(art_sub, outside_att)
+                    cleanup_link = art_sub
+                    swapped = True
+                elif target == "collected_full" and manifest_digest_count == 1:
+                    _replace_with_outside_link(full_p)
+                elif target == "collected_partition" and manifest_digest_count == 2:
+                    _replace_with_outside_link(part_p)
+                elif target == "junit" and manifest_digest_count == 3:
+                    _replace_with_outside_link(junit_p)
+        return res
 
     def _spy_junit(raw: bytes) -> tuple[list[tuple[str, str]], float]:
         seen_junit.append(raw)
@@ -5868,8 +6273,9 @@ def test_r41_gate_confined_reads_block_outside_files(
 
     io_events: list[tuple[str, Path]] = []
     try:
-        monkeypatch.setattr(os, "scandir", _spy_scandir)
-        monkeypatch.setattr(Path, "is_file", _spy_is_file)
+        if orig_nt_query is not None:
+            monkeypatch.setattr(gate, "_GATE_NT_QUERY_DIR", _spy_nt_query_active)
+        monkeypatch.setattr(os.path, "normcase", _spy_normcase)
         monkeypatch.setattr(json, "loads", _spy_loads)
         monkeypatch.setattr(gate, "digest_bytes", _spy_digest)
         monkeypatch.setattr(gate, "_parse_junit_items", _spy_junit)
@@ -5878,12 +6284,15 @@ def test_r41_gate_confined_reads_block_outside_files(
         assert rcpt_t["accepted"] is False
     finally:
         monkeypatch.undo()
-        if swapped:
-            _remove_dir_link(local_att)
+        if cleanup_link is not None:
+            _remove_dir_link(cleanup_link)
 
     assert swapped is True
+    assert _all_pin_probes_blocked(active_rename_outcomes) is True, (
+        f"directory rename succeeded while pinned handle should be open ({target}): {active_rename_outcomes}"
+    )
     outside_res = outside_att.resolve()
-    forbidden_io = [(k, p) for k, p in io_events if p == outside_res or p.is_relative_to(outside_res)]
+    forbidden_io = _forbidden_io_events(io_events, outside_res)
     assert forbidden_io == [], f"forbidden raw I/O targeting outside worker tree ({target}): {forbidden_io}"
     assert not any("SENTINEL_RCPT_" in s for s in seen_json)
     assert not any(b"SENTINEL_ART" in b for b in seen_digest)
@@ -5893,12 +6302,6 @@ def test_r41_gate_confined_reads_block_outside_files(
 
     disk_t = _read_verified_attempt_receipt(ev_dir)
     assert disk_t["accepted"] is False
-    err_full = OSError(errno.ELOOP, f"file escapes confined root {w_root_att}: {full_p}")
-    err_part = OSError(errno.ELOOP, f"file escapes confined root {w_root_att}: {part_p}")
-    err_junit = OSError(errno.ELOOP, f"file escapes confined root {w_root_att}: {junit_p}")
-    exp_full = f"partition 0: invalid collected-full.json: {err_full}"
-    exp_part = f"partition 0: invalid collected-partition.json: {err_part}"
-    exp_junit = f"partition 0: invalid JUnit junit-shard-0.xml: {err_junit}"
     if target == "receipt":
         exp_r = OSError(errno.ELOOP, f"file escapes confined root {w_root_top}: {receipt_p}")
         assert disk_t["reasons"] == [
@@ -5906,32 +6309,1185 @@ def test_r41_gate_confined_reads_block_outside_files(
             "missing partition(s): [0]",
         ], disk_t["reasons"]
     elif target == "manifest_artifact":
-        err_src = OSError(errno.ELOOP, f"file escapes confined root {w_root_att}: {source_p}")
-        exp_walk = OSError(errno.ELOOP, f"refusing link or reparse point during walk: {local_att}")
+        err_art = OSError(errno.ELOOP, f"file escapes confined root {w_root_att}: {art_sub_extra}")
+        exp_walk = OSError(errno.ELOOP, f"refusing link or reparse point during walk: {art_sub}")
         assert disk_t["reasons"] == [
-            f"partition 0: unreadable artifact source.json: {err_src}",
-            "partition 0: missing manifest artifact collected-full.json",
-            "partition 0: missing manifest artifact collected-partition.json",
-            "partition 0: missing manifest artifact junit-shard-0.xml",
+            f"partition 0: unreadable artifact art_sub/extra.json: {err_art}",
             f"partition 0: unreadable worker directory: {exp_walk}",
-            exp_full,
-            exp_part,
-            exp_junit,
         ], disk_t["reasons"]
     elif target == "collected_full":
-        assert disk_t["reasons"] == [exp_full, exp_part, exp_junit], disk_t["reasons"]
-    elif target == "collected_partition":
+        err_full = OSError(errno.ELOOP, f"file escapes confined root {w_root_att}: {full_p}")
+        exp_walk_cf = OSError(errno.ELOOP, f"refusing link or reparse point during walk: {full_p}")
         assert disk_t["reasons"] == [
-            exp_part,
-            exp_junit,
-            "missing testcase(s) from aggregate JUnit (1): ['tests/test_a.py::t0']",
+            f"partition 0: unreadable artifact collected-full.json: {err_full}",
+            f"partition 0: unreadable worker directory: {exp_walk_cf}",
+        ], disk_t["reasons"]
+    elif target == "collected_partition":
+        err_part = OSError(errno.ELOOP, f"file escapes confined root {w_root_att}: {part_p}")
+        exp_walk_cp = OSError(errno.ELOOP, f"refusing link or reparse point during walk: {part_p}")
+        assert disk_t["reasons"] == [
+            f"partition 0: unreadable artifact collected-partition.json: {err_part}",
+            f"partition 0: unreadable worker directory: {exp_walk_cp}",
         ], disk_t["reasons"]
     else:
+        err_junit = OSError(errno.ELOOP, f"file escapes confined root {w_root_att}: {junit_p}")
+        exp_walk_ju = OSError(errno.ELOOP, f"refusing link or reparse point during walk: {junit_p}")
         assert disk_t["reasons"] == [
-            exp_junit,
+            f"partition 0: unreadable artifact junit-shard-0.xml: {err_junit}",
+            f"partition 0: unreadable worker directory: {exp_walk_ju}",
             "partition 0: JUnit nodeids do not match partition collected inventory",
             "missing testcase(s) from aggregate JUnit (1): ['tests/test_a.py::t0']",
         ], disk_t["reasons"]
+
+
+@pytest.mark.parametrize("reuse_fds", [False, True])
+def test_r42_posix_walker_keeps_dir_fd_open_during_entry_stat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reuse_fds: bool
+) -> None:
+    ids = ["tests/test_a.py::t0"]
+    w_pos = tmp_path / "w_posix_twin"
+    ev_pos = tmp_path / "ev_posix_twin"
+    _make_worker_attempt(w_pos, 0, 1, 10.0, ids, full_inventory=ids)
+    att_pos = w_pos / "part-0" / "attempt-mock-0"
+    nested = att_pos / "steps"
+    nested.mkdir()
+    step_log = nested / "01-ruff.log"
+    step_log.write_bytes(b"ok\n")
+    r_pos = json.loads((att_pos / "receipt.json").read_text(encoding="utf-8"))
+    r_pos["evidence"]["manifest"]["steps/01-ruff.log"] = digest_bytes(b"ok\n")
+    del r_pos["receipt_digest"]
+    r_pos["receipt_digest"] = digest_bytes(canonical_json(r_pos))
+    (att_pos / "receipt.json").write_text(json.dumps(r_pos, indent=2), encoding="utf-8")
+    rcpt_pos, _ = gate.aggregate_partition_receipts(w_pos, python="3.14", partition_count=1, evidence_dir=ev_pos)
+    assert rcpt_pos["accepted"] is True, rcpt_pos.get("reasons")
+    assert _read_verified_attempt_receipt(ev_pos)["reasons"] == []
+
+    # Simulated strict POSIX dir_fd table (verifying dir_fd stays open across entry.stat and fd reuse).
+    orig_open = os.open
+    orig_scandir = os.scandir
+    orig_lstat = os.lstat
+    orig_fstat = os.fstat
+    orig_stat = os.stat
+    orig_fdopen = os.fdopen
+    orig_close = os.close
+    orig_realpath = os.path.realpath
+    w_res = w_pos.resolve()
+
+    ev_sim = tmp_path / f"ev_sim_{reuse_fds}"
+    next_fd = 10_000
+    free_fds: list[int] = []
+    fd_table: dict[int, tuple[Path, bool]] = {}
+    ebadf_violations: list[str] = []
+    unexpected_path_scans: list[str] = []
+    fd_scandir_calls = 0
+    dir_stat_calls = 0
+
+    def _alloc_fd(target_p: Path) -> int:
+        nonlocal next_fd
+        if reuse_fds and free_fds:
+            fd = free_fds.pop(0)
+        else:
+            fd = next_fd
+            next_fd += 1
+        fd_table[fd] = (target_p, True)
+        return fd
+
+    class _FakePosixEntry:
+        def __init__(self, name: str, dir_fd: int, bound_dir: Path) -> None:
+            self.name = name
+            self.path = str(bound_dir / name)
+            self._dir_fd = dir_fd
+            self._bound_dir = bound_dir
+
+        def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+            nonlocal dir_stat_calls
+            dir_stat_calls += 1
+            entry = fd_table.get(self._dir_fd)
+            if entry is None or not entry[1] or entry[0] != self._bound_dir:
+                ebadf_violations.append(f"entry.stat on closed/reused dir_fd={self._dir_fd} ({self.name})")
+                raise OSError(errno.EBADF, "Bad file descriptor")
+            target = self._bound_dir / self.name
+            return orig_stat(target) if follow_symlinks else orig_lstat(target)
+
+    class _FakeScandirCtx:
+        def __init__(self, fd: int) -> None:
+            self._fd = fd
+            entry = fd_table.get(fd)
+            if entry is None or not entry[1]:
+                ebadf_violations.append(f"scandir on closed fd={fd}")
+                raise OSError(errno.EBADF, "Bad file descriptor")
+            bound_dir = entry[0]
+            self._items = [_FakePosixEntry(name, fd, bound_dir) for name in sorted(os.listdir(bound_dir))]
+
+        def __enter__(self) -> list[_FakePosixEntry]:
+            return self._items
+
+        def __exit__(self, *exc: Any) -> None:
+            return None
+
+    def _sim_open(path: Any, flags: int, mode: int = 0o777, *, dir_fd: int | None = None) -> int:
+        if dir_fd is not None:
+            if dir_fd < 10_000:
+                ebadf_violations.append(f"open with unmanaged dir_fd={dir_fd}")
+                raise OSError(errno.EBADF, "Bad file descriptor")
+            entry = fd_table.get(dir_fd)
+            if entry is None or not entry[1]:
+                ebadf_violations.append(f"open with closed dir_fd={dir_fd}")
+                raise OSError(errno.EBADF, "Bad file descriptor")
+            target = (entry[0] / os.fsdecode(path)).resolve()
+            if not target.exists():
+                raise FileNotFoundError(errno.ENOENT, "No such file", str(target))
+            return _alloc_fd(target)
+        if not isinstance(path, int):
+            p_abs = Path(os.path.abspath(os.fsdecode(path)))
+            if _is_within_exact_components(p_abs, w_res):
+                if not p_abs.exists():
+                    raise FileNotFoundError(errno.ENOENT, "No such file", str(p_abs))
+                return _alloc_fd(p_abs.resolve())
+        return orig_open(path, flags, mode)
+
+    def _sim_scandir(path: Any = ".") -> Any:
+        nonlocal fd_scandir_calls
+        if isinstance(path, int):
+            fd_scandir_calls += 1
+            if path < 10_000:
+                ebadf_violations.append(f"scandir on unmanaged fd={path}")
+                raise OSError(errno.EBADF, "Bad file descriptor")
+            return _FakeScandirCtx(path)
+        p_abs = Path(os.path.abspath(os.fsdecode(path)))
+        if _is_within_exact_components(p_abs, w_res):
+            unexpected_path_scans.append(os.fsdecode(path))
+            raise PermissionError(errno.EACCES, "path-based os.scandir forbidden under simulated POSIX confinement")
+        return orig_scandir(path)
+
+    def _sim_lstat(path: Any, *, dir_fd: int | None = None) -> os.stat_result:
+        nonlocal dir_stat_calls
+        if dir_fd is not None:
+            dir_stat_calls += 1
+            if dir_fd < 10_000:
+                ebadf_violations.append(f"lstat with unmanaged dir_fd={dir_fd}")
+                raise OSError(errno.EBADF, "Bad file descriptor")
+            entry = fd_table.get(dir_fd)
+            if entry is None or not entry[1]:
+                ebadf_violations.append(f"lstat with closed dir_fd={dir_fd}")
+                raise OSError(errno.EBADF, "Bad file descriptor")
+            return orig_lstat(entry[0] / os.fsdecode(path))
+        return orig_lstat(path)
+
+    def _sim_fstat(fd: int) -> os.stat_result:
+        if fd >= 10_000:
+            entry = fd_table.get(fd)
+            if entry is None or not entry[1]:
+                ebadf_violations.append(f"fstat on closed fd={fd}")
+                raise OSError(errno.EBADF, "Bad file descriptor")
+            return orig_stat(entry[0])
+        return orig_fstat(fd)
+
+    def _sim_close(fd: int) -> None:
+        if fd >= 10_000:
+            entry = fd_table.get(fd)
+            if entry is None or not entry[1]:
+                ebadf_violations.append(f"double close fd={fd}")
+                raise OSError(errno.EBADF, "Bad file descriptor")
+            fd_table[fd] = (entry[0], False)
+            if reuse_fds:
+                free_fds.append(fd)
+            return
+        orig_close(fd)
+
+    class _ClosingBytesIO(io.BytesIO):
+        def __init__(self, initial: bytes, fd: int) -> None:
+            super().__init__(initial)
+            self._fd = fd
+
+        def close(self) -> None:
+            try:
+                super().close()
+            finally:
+                entry = fd_table.get(self._fd)
+                if entry is not None and entry[1]:
+                    _sim_close(self._fd)
+
+    def _sim_fdopen(fd: int, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if fd >= 10_000:
+            entry = fd_table.get(fd)
+            if entry is None or not entry[1]:
+                ebadf_violations.append(f"fdopen on closed fd={fd}")
+                raise OSError(errno.EBADF, "Bad file descriptor")
+            return _ClosingBytesIO(entry[0].read_bytes(), fd)
+        return orig_fdopen(fd, mode, *args, **kwargs)
+
+    def _sim_realpath(path: Any, *, strict: bool = False) -> Any:
+        return orig_realpath(path)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sys, "platform", "linux")
+        mp.setattr(os, "open", _sim_open)
+        mp.setattr(os, "scandir", _sim_scandir)
+        mp.setattr(os, "lstat", _sim_lstat)
+        mp.setattr(os, "fstat", _sim_fstat)
+        mp.setattr(os, "fdopen", _sim_fdopen)
+        mp.setattr(os, "close", _sim_close)
+        mp.setattr(os.path, "realpath", _sim_realpath)
+        outside_probe = tmp_path / f"outside_scan_ok_{reuse_fds}"
+        outside_probe.mkdir(exist_ok=True)
+        with os.scandir(outside_probe) as it_out:
+            _ = list(it_out)
+        case_sib = w_pos.parent / w_pos.name.swapcase()
+        case_sib.mkdir(exist_ok=True)
+        assert _is_within_exact_components(case_sib / "child", w_res) is False
+        with os.scandir(case_sib) as it_sib:
+            _ = list(it_sib)
+        assert unexpected_path_scans == []
+        with pytest.raises(PermissionError):
+            os.scandir(w_pos)
+        assert len(unexpected_path_scans) == 1
+        unexpected_path_scans.clear()
+        rcpt_sim, _ = gate.aggregate_partition_receipts(
+            w_pos, python="3.14", partition_count=1, evidence_dir=ev_sim
+        )
+    assert unexpected_path_scans == [], f"path-based scandir called under POSIX sim: {unexpected_path_scans}"
+    assert fd_scandir_calls >= 1, "simulated POSIX walk never called os.scandir(dir_fd)"
+    assert dir_stat_calls >= 1, "simulated POSIX walk never called entry.stat on live dir_fd"
+    assert ebadf_violations == [], f"POSIX dir_fd used after close (reuse={reuse_fds}): {ebadf_violations}"
+    assert rcpt_sim["accepted"] is True, rcpt_sim.get("reasons")
+
+
+def test_r42_single_root_pin_blocks_root_and_active_scan_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = ["tests/test_a.py::t0"]
+    orig_resolve = Path.resolve
+    w_single = tmp_path / "w_single_root"
+    ev_single = tmp_path / "ev_single_root"
+    _make_worker_attempt(w_single, 0, 1, 10.0, ids, full_inventory=ids)
+    extra_sub = w_single / "extra_sub"
+    extra_sub.mkdir()
+    extra_res = extra_sub.resolve()
+    w_res_before = w_single.resolve()
+    st_before = os.stat(w_res_before)
+
+    w_resolve_calls = 0
+    probe_hit = False
+    validate_probe_hit = False
+    sub_rename_outcomes: list[bool] = []
+    root_rename_outcomes: list[bool] = []
+    between_phase_rename_outcomes: list[bool] = []
+    between_phase_live_outcomes: list[bool] = []
+    scan_live_outcomes: list[bool] = []
+    root_opens_count = 0
+    live_root_handles: dict[int, Path] = {}
+    orig_nt_query = getattr(gate, "_GATE_NT_QUERY_DIR", None)
+    orig_create_w = getattr(gate, "_GATE_CREATE_FILE_W", None)
+    orig_close_h = getattr(gate, "_GATE_CLOSE_HANDLE", None)
+    orig_validate = gate._validate_worker_fields
+    orig_scandir = os.scandir
+    orig_open = os.open
+    orig_close = os.close
+
+    def _has_live_root() -> bool:
+        return any(_same_path_exact_components(p, w_res_before) for p in live_root_handles.values())
+
+    def _count_root_resolve(self: Path, *args: Any, **kwargs: Any) -> Path:
+        nonlocal w_resolve_calls
+        if self == w_single:
+            w_resolve_calls += 1
+        return orig_resolve(self, *args, **kwargs)
+
+    def _spy_create_w(*args: Any) -> Any:
+        nonlocal root_opens_count
+        assert orig_create_w is not None
+        h = orig_create_w(*args)
+        if h is not None and h != _OBS_INVALID_HANDLE:
+            fp = _win_handle_final_path(int(h))
+            if fp is not None and _same_path_exact_components(fp, w_res_before):
+                root_opens_count += 1
+                live_root_handles[int(h)] = fp
+        return h
+
+    def _spy_close_h(h: Any) -> Any:
+        assert orig_close_h is not None
+        live_root_handles.pop(int(h or 0), None)
+        return orig_close_h(h)
+
+    def _spy_posix_open(path: Any, flags: int, mode: int = 0o777, *, dir_fd: int | None = None) -> int:
+        nonlocal root_opens_count
+        fd = orig_open(path, flags, mode) if dir_fd is None else orig_open(path, flags, mode, dir_fd=dir_fd)
+        fp = _fd_final_path(fd)
+        if fp is not None and _same_path_exact_components(fp, w_res_before):
+            root_opens_count += 1
+            live_root_handles[fd] = fp
+        return fd
+
+    def _spy_posix_close(fd: int) -> None:
+        live_root_handles.pop(fd, None)
+        orig_close(fd)
+
+    def _spy_validate_between_phases(w_obj: dict[str, object], w_pfx: str) -> Any:
+        nonlocal validate_probe_hit
+        res = orig_validate(w_obj, w_pfx)
+        if not validate_probe_hit and w_pfx == "partition 0":
+            validate_probe_hit = True
+            between_phase_live_outcomes.append(_has_live_root())
+            if sys.platform == "win32":
+                _probe_dir_rename_blocked(
+                    w_single, tmp_path / "w_single_between_phases", between_phase_rename_outcomes
+                )
+        return res
+
+    def _probe_active_scan_win32() -> None:
+        nonlocal probe_hit
+        probe_hit = True
+        scan_live_outcomes.append(_has_live_root())
+        _probe_dir_rename_blocked(extra_sub, tmp_path / "extra_sub_renamed", sub_rename_outcomes)
+        _probe_dir_rename_blocked(w_single, tmp_path / "w_single_renamed", root_rename_outcomes)
+
+    def _probe_active_scan_nt_query(file_h: Any, *args: Any) -> Any:
+        assert orig_nt_query is not None
+        h_path = _win_handle_final_path(int(file_h or 0))
+        if h_path is not None and _same_path_exact_components(h_path, extra_res):
+            _probe_active_scan_win32()
+        return orig_nt_query(file_h, *args)
+
+    def _probe_active_scan_scandir(path: Any = ".") -> Any:
+        nonlocal probe_hit
+        if orig_nt_query is None:
+            s_path = _resolve_scandir_path(path, orig_resolve)
+            if s_path is not None and _same_path_exact_components(s_path, extra_res):
+                if sys.platform == "win32":
+                    _probe_active_scan_win32()
+                else:
+                    assert isinstance(path, int), f"expected scandir(dir_fd), got {type(path)}"
+                    probe_hit = True
+                    scan_live_outcomes.append(_has_live_root())
+        return orig_scandir(path)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "resolve", _count_root_resolve)
+        mp.setattr(gate, "_validate_worker_fields", _spy_validate_between_phases)
+        mp.setattr(os, "scandir", _probe_active_scan_scandir)
+        if sys.platform == "win32":
+            if orig_create_w is not None:
+                mp.setattr(gate, "_GATE_CREATE_FILE_W", _spy_create_w)
+            if orig_close_h is not None:
+                mp.setattr(gate, "_GATE_CLOSE_HANDLE", _spy_close_h)
+            if orig_nt_query is not None:
+                mp.setattr(gate, "_GATE_NT_QUERY_DIR", _probe_active_scan_nt_query)
+        else:
+            mp.setattr(os, "open", _spy_posix_open)
+            mp.setattr(os, "close", _spy_posix_close)
+        rcpt_s, _ = gate.aggregate_partition_receipts(
+            w_single, python="3.14", partition_count=1, evidence_dir=ev_single
+        )
+    assert rcpt_s["accepted"] is True, rcpt_s.get("reasons")
+    assert validate_probe_hit is True, "_validate_worker_fields between-phase probe was not hit"
+    assert _all_pin_probes_blocked(between_phase_live_outcomes) is True, (
+        f"workers_root handle/fd was not held open between phases: {between_phase_live_outcomes}"
+    )
+    assert root_opens_count == 1, f"workers_root opened {root_opens_count} times instead of 1"
+    assert probe_hit is True, "active scan directory enumeration probe was never hit"
+    assert _all_pin_probes_blocked(scan_live_outcomes) is True, (
+        f"workers_root handle/fd was not open during active scan: {scan_live_outcomes}"
+    )
+    assert w_resolve_calls <= 1, f"workers_dir resolved {w_resolve_calls} times instead of <= 1"
+    st_after = os.stat(w_res_before)
+    assert (st_before.st_dev, st_before.st_ino) == (st_after.st_dev, st_after.st_ino)
+    if sys.platform == "win32":
+        assert _all_pin_probes_blocked(between_phase_rename_outcomes) is True, (
+            f"workers_root handle did not block root rename between phases: {between_phase_rename_outcomes}"
+        )
+        assert _all_pin_probes_blocked(sub_rename_outcomes) is True, (
+            f"active scan handle did not block subdir rename: {sub_rename_outcomes}"
+        )
+        assert _all_pin_probes_blocked(root_rename_outcomes) is True, (
+            f"pinned workers_root handle did not block root rename: {root_rename_outcomes}"
+        )
+
+
+def test_r42_internal_junction_inside_workers_root_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = ["tests/test_a.py::t0"]
+    orig_resolve = Path.resolve
+    w_int = tmp_path / "w_internal_junc"
+    ev_int = tmp_path / "ev_internal_junc"
+    _make_worker_attempt(w_int, 0, 1, 10.0, ids, full_inventory=ids)
+    internal_att = w_int / "internal_alt_target"
+    internal_att.mkdir()
+    (internal_att / "source.json").write_text('{"sentinel": "SENTINEL_INTERNAL_JUNC"}', encoding="utf-8")
+    (internal_att / "collected-full.json").write_text('["tests/test_a.py::t0"]', encoding="utf-8")
+    (internal_att / "collected-partition.json").write_text('["tests/test_a.py::t0"]', encoding="utf-8")
+    (internal_att / "junit-shard-0.xml").write_bytes(
+        b'<?xml version="1.0" encoding="utf-8"?><testsuites>'
+        b'<testsuite name="s" tests="1" time="0.01">'
+        b'<testcase classname="tests.test_a" file="tests/test_a.py" name="t0" time="0.010"/></testsuite>'
+        b"</testsuites>"
+    )
+    target_att = w_int / "part-0" / "attempt-mock-0"
+    moved_int = tmp_path / "moved_int_att"
+    orig_validate = gate._validate_worker_fields
+    int_swapped = False
+    post_swap_idx: int | None = None
+
+    with _observe_raw_file_io(monkeypatch, orig_resolve) as int_events:
+        def _swap_to_internal_junction(w_obj: dict[str, object], w_pfx: str) -> Any:
+            nonlocal int_swapped, post_swap_idx
+            res = orig_validate(w_obj, w_pfx)
+            if not int_swapped and w_pfx == "partition 0":
+                post_swap_idx = len(int_events)
+                target_att.rename(moved_int)
+                _make_dir_link(target_att, internal_att)
+                int_swapped = True
+            return res
+
+        try:
+            monkeypatch.setattr(gate, "_validate_worker_fields", _swap_to_internal_junction)
+            rcpt_int, _ = gate.aggregate_partition_receipts(
+                w_int, python="3.14", partition_count=1, evidence_dir=ev_int
+            )
+            assert rcpt_int["accepted"] is False
+        finally:
+            monkeypatch.undo()
+            if int_swapped:
+                _remove_dir_link(target_att)
+    assert int_swapped is True
+    assert post_swap_idx is not None
+    internal_res = internal_att.resolve()
+    assert _forbidden_io_events(int_events[post_swap_idx:], internal_res) == []
+    disk_int = _read_verified_attempt_receipt(ev_int)
+    assert disk_int["accepted"] is False
+    assert disk_int["reasons"] == ["partition 0: worker directory escapes workers root"], disk_int["reasons"]
+
+
+def _is_confined_posix_leaf_open(
+    path: Any,
+    dir_fd: int | None,
+    live_dir_fds: dict[int, Path],
+    expected_parent: Path,
+    expected_leaf_name: str,
+) -> bool:
+    if isinstance(path, int):
+        return False
+    raw_name = os.fsdecode(path)
+    if os.path.isabs(raw_name) or raw_name != expected_leaf_name:
+        return False
+    return (
+        dir_fd is not None
+        and dir_fd in live_dir_fds
+        and _same_path_exact_components(live_dir_fds[dir_fd], expected_parent)
+    )
+
+
+def _extract_nt_object_name(oa_obj: Any) -> str | None:
+    obj_ptr = getattr(oa_obj, "ObjectName", None)
+    if not obj_ptr:
+        return None
+    un_str = getattr(obj_ptr, "contents", None)
+    if un_str is None:
+        return None
+    buf = getattr(un_str, "Buffer", None)
+    length = int(getattr(un_str, "Length", 0) or 0)
+    if not buf or length <= 0:
+        return ""
+    return ctypes.wstring_at(buf, length // 2)
+
+
+def _all_pin_probes_blocked(outcomes: Sequence[bool]) -> bool:
+    return bool(outcomes) and all(outcomes)
+
+
+def _probe_dir_rename_blocked(target_dir: Path, moved_dir: Path, outcomes: list[bool]) -> bool:
+    try:
+        target_dir.rename(moved_dir)
+    except PermissionError:
+        outcomes.append(True)
+        return True
+    moved_dir.rename(target_dir)
+    outcomes.append(False)
+    return False
+
+
+def test_r42_ancestor_handles_retained_and_case_sensitive_nt_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = ["tests/test_a.py::t0"]
+    w_anc = tmp_path / "w_anc_retain"
+    ev_anc = tmp_path / "ev_anc_retain"
+    _make_worker_attempt(w_anc, 0, 1, 10.0, ids, full_inventory=ids)
+    part_dir = w_anc / "part-0"
+    att_anc = part_dir / "attempt-mock-0"
+    mid_dir = att_anc / "mid"
+    deep_dir = mid_dir / "deep"
+    deep_dir.mkdir(parents=True)
+    deep_file = deep_dir / "extra.json"
+    deep_file.write_bytes(b'{"deep": true}')
+    r_anc = json.loads((att_anc / "receipt.json").read_text(encoding="utf-8"))
+    r_anc["evidence"]["manifest"]["mid/deep/extra.json"] = digest_bytes(b'{"deep": true}')
+    del r_anc["receipt_digest"]
+    r_anc["receipt_digest"] = digest_bytes(canonical_json(r_anc))
+    (att_anc / "receipt.json").write_text(json.dumps(r_anc, indent=2), encoding="utf-8")
+
+    orig_resolve = Path.resolve
+    deep_file_res = deep_file.resolve()
+    deep_res = deep_dir.resolve()
+    mid_res = mid_dir.resolve()
+    # Self-checks for oracle helpers must execute even before Phase 2 production helpers exist.
+    assert _is_confined_posix_leaf_open("extra.json", 42, {42: deep_res}, deep_res, "extra.json") is True
+    assert _is_confined_posix_leaf_open(str(deep_file_res), 42, {42: deep_res}, deep_res, "extra.json") is False
+    assert _is_confined_posix_leaf_open("deep/extra.json", 41, {41: mid_res}, deep_res, "extra.json") is False
+    assert _is_confined_posix_leaf_open("extra.json", None, {42: deep_res}, deep_res, "extra.json") is False
+    assert _all_pin_probes_blocked([True, True]) is True
+    assert _all_pin_probes_blocked([False, True]) is False
+    assert _all_pin_probes_blocked([]) is False
+
+    is_final_within = getattr(gate, "_is_final_path_within", None)
+    assert is_final_within is not None, "scripts.gate must expose _is_final_path_within"
+
+    unidentified_opens: list[str] = []
+    if sys.platform == "win32":
+        assert is_final_within(Path(r"C:\Root\DirA\file.txt"), Path(r"c:\Root\DirA")) is True
+        assert is_final_within(Path(r"C:\Root\dira\file.txt"), Path(r"C:\Root\DirA")) is False
+
+        prev_nt_create = getattr(gate, "_GATE_NT_CREATE_FILE", None)
+        prev_create_w = getattr(gate, "_GATE_CREATE_FILE_W", None)
+        prev_close_h = getattr(gate, "_GATE_CLOSE_HANDLE", None)
+        assert prev_nt_create is not None, "scripts.gate must expose _GATE_NT_CREATE_FILE"
+        assert prev_create_w is not None, "scripts.gate must expose _GATE_CREATE_FILE_W"
+        assert prev_close_h is not None, "scripts.gate must expose _GATE_CLOSE_HANDLE"
+        nt_attrs_seen: list[int] = []
+        deep_rename_outcomes: list[bool] = []
+        live_handles: dict[int, Path] = {}
+        leaf_opens: list[tuple[str, bool, str | None, list[Path], bool]] = []
+        expected_ancestor_paths = [
+            ("root", w_anc.resolve()),
+            ("part", part_dir.resolve()),
+            ("att", att_anc.resolve()),
+            ("mid", mid_res),
+            ("deep", deep_res),
+        ]
+
+        with _observe_raw_file_io(monkeypatch, orig_resolve) as anc_events:
+            wrapped_nt_create = getattr(gate, "_GATE_NT_CREATE_FILE", prev_nt_create)
+            wrapped_create_w = getattr(gate, "_GATE_CREATE_FILE_W", prev_create_w)
+
+            def _spy_create_w_anc(*args: Any) -> Any:
+                pre_snap = list(live_handles.values())
+                h = wrapped_create_w(*args)
+                if h is not None and h != _OBS_INVALID_HANDLE:
+                    fp = _win_handle_final_path(int(h))
+                    if fp is None:
+                        unidentified_opens.append(f"create_w:{int(h)}")
+                    else:
+                        if _same_path_exact_components(fp, deep_file_res):
+                            leaf_opens.append(("win_create_file", False, None, pre_snap, False))
+                        live_handles[int(h)] = fp
+                return h
+
+            def _spy_close_h_anc(h: Any) -> Any:
+                assert prev_close_h is not None
+                live_handles.pop(int(h or 0), None)
+                return prev_close_h(h)
+
+            def _spy_nt_create_anc(file_h_ref: Any, access: Any, oa_ptr: Any, *rest: Any) -> Any:
+                oa_obj = getattr(oa_ptr, "_obj", None)
+                pre_snap = list(live_handles.values())
+                used_deep_root = False
+                pin_blocked_here = False
+                nt_rel_name: str | None = None
+                if oa_obj is not None:
+                    nt_attrs_seen.append(int(oa_obj.Attributes))
+                    nt_rel_name = _extract_nt_object_name(oa_obj)
+                    root_h = int(oa_obj.RootDirectory or 0)
+                    if root_h:
+                        h_path = _win_handle_final_path(root_h)
+                        if h_path is None:
+                            unidentified_opens.append(f"nt_root:{root_h}")
+                        elif _same_path_exact_components(h_path, deep_res):
+                            used_deep_root = True
+                            pin_blocked_here = _probe_dir_rename_blocked(
+                                deep_dir, att_anc / "mid" / "deep_moved", deep_rename_outcomes
+                            )
+                status = wrapped_nt_create(file_h_ref, access, oa_ptr, *rest)
+                if (int(status) & 0xFFFFFFFF) == 0:
+                    h_out = int(ctypes.cast(file_h_ref, ctypes.POINTER(wintypes.HANDLE)).contents.value or 0)
+                    if not h_out:
+                        unidentified_opens.append("nt_out:null")
+                    else:
+                        fp_out = _win_handle_final_path(h_out)
+                        if fp_out is None:
+                            unidentified_opens.append(f"nt_out:{h_out}")
+                        else:
+                            if _same_path_exact_components(fp_out, deep_file_res):
+                                leaf_opens.append(
+                                    ("win_nt_create_file", used_deep_root, nt_rel_name, pre_snap, pin_blocked_here)
+                                )
+                            live_handles[h_out] = fp_out
+                return status
+
+            with monkeypatch.context() as mp_nt:
+                mp_nt.setattr(gate, "_GATE_CREATE_FILE_W", _spy_create_w_anc)
+                mp_nt.setattr(gate, "_GATE_CLOSE_HANDLE", _spy_close_h_anc)
+                mp_nt.setattr(gate, "_GATE_NT_CREATE_FILE", _spy_nt_create_anc)
+                rcpt_anc, _ = gate.aggregate_partition_receipts(
+                    w_anc, python="3.14", partition_count=1, evidence_dir=ev_anc
+                )
+        assert rcpt_anc["accepted"] is True, rcpt_anc.get("reasons")
+        assert unidentified_opens == [], f"unidentified Win32 handles encountered: {unidentified_opens}"
+        assert [e for e in anc_events if e[0].startswith("unknown_")] == [], anc_events
+        bypass_opens = [
+            (k, p)
+            for k, p in anc_events
+            if k in ("open_path", "posix_open") and _same_path_exact_components(p, deep_file_res)
+        ]
+        assert bypass_opens == [], f"leaf extra.json opened outside confined Win32 handle chain: {bypass_opens}"
+        obs_leaf_nt_opens = [
+            p
+            for k, p in anc_events
+            if k == "win_nt_create_file" and _same_path_exact_components(p, deep_file_res)
+        ]
+        assert leaf_opens and len(leaf_opens) == len(obs_leaf_nt_opens), (
+            f"reconciliation mismatch: spy={len(leaf_opens)} obs={len(obs_leaf_nt_opens)}"
+        )
+        for snap_idx, (api_name, used_deep_root, nt_rel_name, snap_paths, pin_blocked) in enumerate(leaf_opens):
+            assert api_name == "win_nt_create_file" and used_deep_root is True and nt_rel_name == "extra.json", (
+                f"leaf open #{snap_idx} unconfined: api={api_name} used_deep_root={used_deep_root} rel={nt_rel_name!r}"
+            )
+            assert pin_blocked is True, f"leaf parent handle did not block directory rename at open #{snap_idx}"
+            missing_live = [
+                label
+                for label, anc_res in expected_ancestor_paths
+                if not any(_same_path_exact_components(lp, anc_res) for lp in snap_paths)
+            ]
+            assert missing_live == [], (
+                f"ancestor handles closed before leaf open #{snap_idx}: {missing_live} live={snap_paths}"
+            )
+        assert _all_pin_probes_blocked(deep_rename_outcomes) is True, (
+            f"leaf parent rename succeeded on at least one probe: {deep_rename_outcomes}"
+        )
+        assert nt_attrs_seen and all(attr == 0 for attr in nt_attrs_seen), nt_attrs_seen
+    else:
+        assert is_final_within(Path("/root/DirA/file.txt"), Path("/root/DirA")) is True
+        assert is_final_within(Path("/root/dira/file.txt"), Path("/root/DirA")) is False
+        live_dir_fds: dict[int, Path] = {}
+        posix_leaf_opens: list[tuple[bool, list[Path]]] = []
+        expected_ancestors = {
+            w_anc.resolve(),
+            part_dir.resolve(),
+            att_anc.resolve(),
+            mid_res,
+            deep_res,
+        }
+
+        with _observe_raw_file_io(monkeypatch, orig_resolve) as anc_events:
+            wrapped_open = os.open
+            orig_close = os.close
+
+            def _spy_open_anc(path: Any, flags: int, mode: int = 0o777, *, dir_fd: int | None = None) -> int:
+                pre_snap = list(live_dir_fds.values())
+                fd = (
+                    wrapped_open(path, flags, mode)
+                    if dir_fd is None
+                    else wrapped_open(path, flags, mode, dir_fd=dir_fd)
+                )
+                fp = _fd_final_path(fd)
+                if fp is None:
+                    unidentified_opens.append(f"posix_open:{fd}:{path!r}")
+                else:
+                    if _same_path_exact_components(fp, deep_file_res):
+                        used_deep_fd = _is_confined_posix_leaf_open(path, dir_fd, live_dir_fds, deep_res, "extra.json")
+                        posix_leaf_opens.append((used_deep_fd, pre_snap))
+                    if stat.S_ISDIR(os.fstat(fd).st_mode):
+                        live_dir_fds[fd] = fp
+                return fd
+
+            def _spy_close_anc(fd: int) -> None:
+                live_dir_fds.pop(fd, None)
+                orig_close(fd)
+
+            with monkeypatch.context() as mp_p:
+                mp_p.setattr(os, "open", _spy_open_anc)
+                mp_p.setattr(os, "close", _spy_close_anc)
+                rcpt_anc, _ = gate.aggregate_partition_receipts(
+                    w_anc, python="3.14", partition_count=1, evidence_dir=ev_anc
+                )
+        assert rcpt_anc["accepted"] is True, rcpt_anc.get("reasons")
+        assert unidentified_opens == [], f"unidentified POSIX fds encountered: {unidentified_opens}"
+        assert [e for e in anc_events if e[0].startswith("unknown_")] == [], anc_events
+        bypass_opens = [
+            (k, p)
+            for k, p in anc_events
+            if k == "open_path" and _same_path_exact_components(p, deep_file_res)
+        ]
+        assert bypass_opens == [], f"leaf extra.json opened via path instead of dir_fd: {bypass_opens}"
+        obs_leaf_posix_opens = [
+            p
+            for k, p in anc_events
+            if k == "posix_open" and _same_path_exact_components(p, deep_file_res)
+        ]
+        assert posix_leaf_opens and len(posix_leaf_opens) == len(obs_leaf_posix_opens), (
+            f"reconciliation mismatch: spy={len(posix_leaf_opens)} obs={len(obs_leaf_posix_opens)}"
+        )
+        for snap_idx, (used_deep_fd, snap_paths) in enumerate(posix_leaf_opens):
+            assert used_deep_fd is True, f"leaf open #{snap_idx} did not use confined deep_dir dir_fd + relative name"
+            missing = expected_ancestors - set(snap_paths)
+            assert not missing, f"missing retained ancestor dir_fds at leaf open #{snap_idx}: {missing}"
+
+
+def _build_r42_binding_fixture(w_dir: Path) -> tuple[Path, Path, list[str], bytes]:
+    part0_ids = ["tests/test_a.py::t0"]
+    part1_ids = ["tests/test_b.py::t1"]
+    full_ids = ["tests/test_a.py::t0", "tests/test_b.py::t1"]
+    _make_worker_attempt(w_dir, 0, 2, 10.0, part0_ids, full_inventory=full_ids)
+    _make_worker_attempt(w_dir, 1, 2, 10.0, part1_ids, full_inventory=full_ids)
+    att_0 = w_dir / "part-0" / "attempt-mock-0"
+    att_1 = w_dir / "part-1" / "attempt-mock-1"
+    junit_025 = (
+        b'<?xml version="1.0" encoding="utf-8"?><testsuites>'
+        b'<testsuite name="s0" tests="1" time="0.250">'
+        b'<testcase classname="tests.test_a" file="tests/test_a.py" name="t0" time="0.250"/></testsuite>'
+        b"</testsuites>"
+    )
+    junit_050 = (
+        b'<?xml version="1.0" encoding="utf-8"?><testsuites>'
+        b'<testsuite name="s1" tests="1" time="0.500">'
+        b'<testcase classname="tests.test_b" file="tests/test_b.py" name="t1" time="0.500"/></testsuite>'
+        b"</testsuites>"
+    )
+    distinct_full_bytes = b'[  "tests/test_a.py::t0", "tests/test_b.py::t1"]'
+    (att_0 / "collected-full.json").write_bytes(distinct_full_bytes)
+    for att_p, j_bytes in ((att_0, junit_025), (att_1, junit_050)):
+        (att_p / "junit-shard-0.xml").write_bytes(j_bytes)
+        r_obj = json.loads((att_p / "receipt.json").read_text(encoding="utf-8"))
+        if att_p == att_0:
+            r_obj["evidence"]["manifest"]["collected-full.json"] = digest_bytes(distinct_full_bytes)
+        r_obj["evidence"]["manifest"]["junit-shard-0.xml"] = digest_bytes(j_bytes)
+        del r_obj["receipt_digest"]
+        r_obj["receipt_digest"] = digest_bytes(canonical_json(r_obj))
+        (att_p / "receipt.json").write_text(json.dumps(r_obj, indent=2), encoding="utf-8")
+
+    all_artifact_bytes = [
+        (att_0 / "collected-full.json").read_bytes(),
+        (att_0 / "collected-partition.json").read_bytes(),
+        (att_0 / "junit-shard-0.xml").read_bytes(),
+        (att_1 / "collected-full.json").read_bytes(),
+        (att_1 / "collected-partition.json").read_bytes(),
+        (att_1 / "junit-shard-0.xml").read_bytes(),
+    ]
+    assert len(set(all_artifact_bytes)) == 6
+    assert len({digest_bytes(b) for b in all_artifact_bytes}) == 6
+    return att_0, att_1, full_ids, junit_025
+
+
+def test_r42_manifest_binding_positive_twin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    orig_resolve = Path.resolve
+    w_pos = tmp_path / "w_pos_bind_twin"
+    ev_pos = tmp_path / "ev_pos_bind_twin"
+    att_0, att_1, _, _ = _build_r42_binding_fixture(w_pos)
+    with _observe_raw_file_io(monkeypatch, orig_resolve) as pos_events:
+        rcpt_pos, _ = gate.aggregate_partition_receipts(w_pos, python="3.14", partition_count=2, evidence_dir=ev_pos)
+    assert rcpt_pos["accepted"] is True, rcpt_pos.get("reasons")
+    _assert_observed_worker_reads(pos_events, att_0)
+    _assert_observed_worker_reads(pos_events, att_1)
+    disk_pos = _read_verified_attempt_receipt(ev_pos)
+    assert disk_pos["total_junit_seconds"] == pytest.approx(0.75)
+
+
+@pytest.mark.parametrize("consumer", ["collected_full", "collected_partition", "junit"])
+@pytest.mark.parametrize("mut_mode", ["in_place", "os_replace"])
+def test_r42_manifest_verified_bytes_bound_to_all_consumers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, consumer: str, mut_mode: str
+) -> None:
+    orig_resolve = Path.resolve
+    orig_digest: Callable[[bytes], str] = gate.digest_bytes  # type: ignore[attr-defined]
+    orig_loads = json.loads
+    orig_parse_junit = gate._parse_junit_items
+
+    w_dir = tmp_path / f"w_bind_{consumer}_{mut_mode}"
+    ev_dir = tmp_path / f"ev_bind_{consumer}_{mut_mode}"
+    att_0, _, full_ids, junit_025 = _build_r42_binding_fixture(w_dir)
+
+    if consumer == "collected_full":
+        target_file = att_0 / "collected-full.json"
+        orig_bytes = target_file.read_bytes()
+        post_hash_bytes = b'["tests/test_a.py::t0", "tests/test_a.py::t_injected"]'
+    elif consumer == "collected_partition":
+        target_file = att_0 / "collected-partition.json"
+        orig_bytes = target_file.read_bytes()
+        post_hash_bytes = b'["tests/test_a.py::t0", "tests/test_a.py::t_injected"]'
+    else:
+        target_file = att_0 / "junit-shard-0.xml"
+        orig_bytes = junit_025
+        post_hash_bytes = (
+            b'<?xml version="1.0" encoding="utf-8"?><testsuites>'
+            b'<testsuite name="s0" tests="1" time="99.500">'
+            b'<testcase classname="tests.test_a" file="tests/test_a.py" name="t0" time="99.500"/></testsuite>'
+            b"</testsuites>"
+        )
+    orig_target_digest = orig_digest(orig_bytes)
+
+    mutated = False
+    seen_json: list[str] = []
+    seen_junit: list[bytes] = []
+
+    def _mutate_after_hash(raw: bytes) -> str:
+        nonlocal mutated
+        dig = orig_digest(raw)
+        if not mutated and dig == orig_target_digest and raw == orig_bytes:
+            with _suspend_test_scaffolding_io():
+                if mut_mode == "in_place":
+                    target_file.write_bytes(post_hash_bytes)
+                else:
+                    stg = tmp_path / f"stg_{consumer}_{mut_mode}_{target_file.name}"
+                    stg.write_bytes(post_hash_bytes)
+                    os.replace(stg, target_file)
+            mutated = True
+        return dig
+
+    def _spy_loads(s: str, *args: Any, **kwargs: Any) -> Any:
+        seen_json.append(s)
+        return orig_loads(s, *args, **kwargs)
+
+    def _spy_junit(raw: bytes) -> tuple[list[tuple[str, str]], float]:
+        seen_junit.append(raw)
+        return orig_parse_junit(raw)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(gate, "digest_bytes", _mutate_after_hash)
+        mp.setattr(json, "loads", _spy_loads)
+        mp.setattr(gate, "_parse_junit_items", _spy_junit)
+        with _observe_raw_file_io(monkeypatch, orig_resolve) as bind_events:
+            rcpt_b, _ = gate.aggregate_partition_receipts(
+                w_dir, python="3.14", partition_count=2, evidence_dir=ev_dir
+            )
+    assert mutated is True
+    assert rcpt_b["accepted"] is True, rcpt_b.get("reasons")
+    if consumer in ("collected_full", "collected_partition"):
+        assert not any("t_injected" in s for s in seen_json)
+    else:
+        assert not any(b"99.500" in b for b in seen_junit)
+    disk_b = _read_verified_attempt_receipt(ev_dir)
+    assert disk_b["accepted"] is True and disk_b["reasons"] == []
+    assert disk_b["total_junit_seconds"] == pytest.approx(0.75)
+    assert disk_b["test_inventory_digest"] == digest_bytes(canonical_json(full_ids))
+    att_0_res = att_0.resolve()
+    open_kind = "win_nt_create_file" if sys.platform == "win32" else "posix_open"
+    target_opens = [
+        p.name
+        for kind, p in bind_events
+        if kind == open_kind and _same_path_exact_components(p.parent, att_0_res) and p.name == target_file.name
+    ]
+    assert len(target_opens) == 1, f"{consumer} ({mut_mode}) opened {len(target_opens)} times: {target_opens}"
+    target_read_runs = [
+        name
+        for name, _ in itertools.groupby(
+            p.name
+            for kind, p in bind_events
+            if kind == "file_read" and _same_path_exact_components(p.parent, att_0_res)
+        )
+        if name == target_file.name
+    ]
+    assert len(target_read_runs) == 1, f"{consumer} ({mut_mode}) read runs {len(target_read_runs)}: {target_read_runs}"
+
+
+@pytest.mark.parametrize("leaf_name", ["receipt.json", "source.json"])
+def test_r42_dir_replaces_leaf_terminal_receipt(tmp_path: Path, leaf_name: str) -> None:
+    ids = ["tests/test_a.py::t0"]
+    w_dir = tmp_path / f"w_dir_leaf_{leaf_name}"
+    ev_dir = tmp_path / f"ev_dir_leaf_{leaf_name}"
+    _make_worker_attempt(w_dir, 0, 1, 10.0, ids, full_inventory=ids)
+    leaf_p = w_dir / "part-0" / "attempt-mock-0" / leaf_name
+    leaf_p.unlink()
+    leaf_p.mkdir()
+    rcpt_d, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
+    assert rcpt_d["accepted"] is False
+    disk_d = _read_verified_attempt_receipt(ev_dir)
+    assert disk_d["accepted"] is False and disk_d["reasons"]
+
+
+def _remove_cyclic_link(link_path: Path) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        if sys.platform == "win32":
+            os.rmdir(link_path)
+        else:
+            os.unlink(link_path)
+
+
+def _create_cyclic_link_pair(link_a: Path, link_b: Path) -> None:
+    with _suspend_test_scaffolding_io():
+        if sys.platform == "win32":
+            subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link_a), str(link_b)],
+                check=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link_b), str(link_a)],
+                check=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            os.symlink(str(link_b), str(link_a))
+            os.symlink(str(link_a), str(link_b))
+
+
+@pytest.mark.parametrize("site", ["workers_dir", "w_dir", "artifact"])
+def test_r42_symlink_loop_terminal_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, site: str
+) -> None:
+    ids = ["tests/test_a.py::t0"]
+    orig_resolve = Path.resolve
+
+    # 1. Genuine OS-level cyclic link (POSIX symlink cycle / Win32 mutual junction cycle) at target site.
+    w_loop = tmp_path / f"w_loop_{site}"
+    ev_loop = tmp_path / f"ev_loop_{site}"
+    _make_worker_attempt(w_loop, 0, 1, 10.0, ids, full_inventory=ids)
+    att_loop = w_loop / "part-0" / "attempt-mock-0"
+    partner_link = tmp_path / f"loop_partner_{site}"
+    created_pair: tuple[Path, Path] | None = None
+    try:
+        if site == "workers_dir":
+            target_dir = tmp_path / "w_loop_entry"
+            _create_cyclic_link_pair(target_dir, partner_link)
+            created_pair = (target_dir, partner_link)
+            rcpt_l, _ = gate.aggregate_partition_receipts(
+                target_dir, python="3.14", partition_count=1, evidence_dir=ev_loop
+            )
+        elif site == "w_dir":
+            shutil.rmtree(att_loop)
+            _create_cyclic_link_pair(att_loop, partner_link)
+            created_pair = (att_loop, partner_link)
+            rcpt_l, _ = gate.aggregate_partition_receipts(
+                w_loop, python="3.14", partition_count=1, evidence_dir=ev_loop
+            )
+        else:
+            src_loop = att_loop / "source.json"
+            src_loop.unlink()
+            _create_cyclic_link_pair(src_loop, partner_link)
+            created_pair = (src_loop, partner_link)
+            rcpt_l, _ = gate.aggregate_partition_receipts(
+                w_loop, python="3.14", partition_count=1, evidence_dir=ev_loop
+            )
+    finally:
+        if created_pair is not None:
+            _remove_cyclic_link(created_pair[0])
+            _remove_cyclic_link(created_pair[1])
+    assert rcpt_l["accepted"] is False
+    disk_l = _read_verified_attempt_receipt(ev_loop)
+    assert disk_l["accepted"] is False and disk_l["reasons"]
+
+    # 2. For workers_dir, also verify Py3.11 RuntimeError on Path.resolve produces terminal receipt.
+    if site == "workers_dir":
+        w_rt = tmp_path / "w_loop_runtime"
+        ev_rt = tmp_path / "ev_loop_runtime"
+        _make_worker_attempt(w_rt, 0, 1, 10.0, ids, full_inventory=ids)
+        resolve_raised = False
+
+        def _loop_resolve(self: Path, *args: Any, **kwargs: Any) -> Path:
+            nonlocal resolve_raised
+            if self == w_rt:
+                resolve_raised = True
+                raise RuntimeError(f"Symlink loop from {self}")
+            return orig_resolve(self, *args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(Path, "resolve", _loop_resolve)
+            rcpt_rt, _ = gate.aggregate_partition_receipts(
+                w_rt, python="3.14", partition_count=1, evidence_dir=ev_rt
+            )
+        assert resolve_raised is True
+        assert rcpt_rt["accepted"] is False
+        disk_rt = _read_verified_attempt_receipt(ev_rt)
+        assert disk_rt["accepted"] is False and disk_rt["reasons"]
+
+
+def test_r42_posix_nonblocking_fifo_refused_finitely(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = ["tests/test_a.py::t0"]
+
+    # 1. Real POSIX mkfifo without writer, enforced in child process with hard parent timeout=2.0s.
+    if hasattr(os, "mkfifo"):
+        w_fifo_real = tmp_path / "w_fifo_real"
+        ev_fifo_real = tmp_path / "ev_fifo_real"
+        _make_worker_attempt(w_fifo_real, 0, 1, 10.0, ids, full_inventory=ids)
+        fifo_p = w_fifo_real / "part-0" / "attempt-mock-0" / "source.json"
+        fifo_p.unlink()
+        os.mkfifo(fifo_p)
+        child_code = textwrap.dedent(
+            """
+            import json, pathlib, sys
+            from scripts import gate
+            w_dir = pathlib.Path(sys.argv[1])
+            ev_dir = pathlib.Path(sys.argv[2])
+            rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
+            print(json.dumps({"accepted": rcpt["accepted"], "reasons": rcpt["reasons"]}))
+            """
+        )
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-c", child_code, str(w_fifo_real), str(ev_fifo_real)],
+                cwd=str(Path(__file__).resolve().parents[2]),
+                timeout=2.0,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            pytest.fail("aggregate_partition_receipts blocked on POSIX FIFO without writer (> 2.0s)")
+        assert proc.returncode == 0, f"FIFO child exited {proc.returncode}: stderr={proc.stderr}"
+        child_out = json.loads(proc.stdout.strip().splitlines()[-1])
+        assert child_out["accepted"] is False
+        disk_fr = _read_verified_attempt_receipt(ev_fifo_real)
+        assert disk_fr["accepted"] is False and disk_fr["reasons"]
+
+    # 2. Deterministic cross-OS POSIX O_NONBLOCK FIFO simulation.
+    w_fifo = tmp_path / "w_fifo_sim"
+    ev_fifo = tmp_path / "ev_fifo_sim"
+    _make_worker_attempt(w_fifo, 0, 1, 10.0, ids, full_inventory=ids)
+    src_fifo = (w_fifo / "part-0" / "attempt-mock-0" / "source.json").resolve()
+    w_res = w_fifo.resolve()
+
+    orig_open = os.open
+    orig_scandir = os.scandir
+    orig_lstat = os.lstat
+    orig_fstat = os.fstat
+    orig_stat = os.stat
+    orig_fdopen = os.fdopen
+    orig_close = os.close
+    orig_realpath = os.path.realpath
+    fifo_fd_base = 20_000
+    fifo_table: dict[int, tuple[Path, bool]] = {}
+    leaf_open_flags: list[int] = []
+    unexpected_fifo_path_scans: list[str] = []
+    nonblock_flag = int(getattr(os, "O_NONBLOCK", 0o4000))
+
+    class _FakeFifoEntry:
+        def __init__(self, name: str, bound_dir: Path) -> None:
+            self.name = name
+            self.path = str(bound_dir / name)
+            self._bound_dir = bound_dir
+
+        def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+            t_p = self._bound_dir / self.name
+            return orig_stat(t_p) if follow_symlinks else orig_lstat(t_p)
+
+    class _FakeFifoScan:
+        def __init__(self, bound_dir: Path) -> None:
+            self._items = [_FakeFifoEntry(name, bound_dir) for name in sorted(os.listdir(bound_dir))]
+
+        def __enter__(self) -> list[_FakeFifoEntry]:
+            return self._items
+
+        def __exit__(self, *exc: Any) -> None:
+            return None
+
+    def _fifo_open(path: Any, flags: int, mode: int = 0o777, *, dir_fd: int | None = None) -> int:
+        nonlocal fifo_fd_base
+        if dir_fd is not None and dir_fd >= 20_000:
+            target = (fifo_table[dir_fd][0] / os.fsdecode(path)).resolve()
+            if target == src_fifo:
+                leaf_open_flags.append(int(flags))
+                assert int(flags) & nonblock_flag, f"POSIX leaf open must set O_NONBLOCK (got flags={flags:#x})"
+            fd = fifo_fd_base
+            fifo_fd_base += 1
+            fifo_table[fd] = (target, True)
+            return fd
+        if not isinstance(path, int):
+            p_abs = Path(os.path.abspath(os.fsdecode(path)))
+            if _is_within_exact_components(p_abs, w_res):
+                fd = fifo_fd_base
+                fifo_fd_base += 1
+                fifo_table[fd] = (p_abs.resolve(), True)
+                return fd
+        return orig_open(path, flags, mode) if dir_fd is None else orig_open(path, flags, mode, dir_fd=dir_fd)
+
+    def _fifo_scandir(path: Any = ".") -> Any:
+        if isinstance(path, int) and path >= 20_000:
+            return _FakeFifoScan(fifo_table[path][0])
+        if not isinstance(path, int):
+            p_abs = Path(os.path.abspath(os.fsdecode(path)))
+            if not _is_within_exact_components(p_abs, w_res):
+                return orig_scandir(path)
+        unexpected_fifo_path_scans.append(os.fsdecode(path))
+        raise PermissionError(errno.EACCES, "path-based os.scandir forbidden under simulated POSIX FIFO check")
+
+    def _fifo_lstat(path: Any, *, dir_fd: int | None = None) -> os.stat_result:
+        target = (fifo_table[dir_fd][0] / os.fsdecode(path)) if (dir_fd is not None and dir_fd >= 20_000) else path
+        return orig_lstat(target)
+
+    def _fifo_fstat(fd: int) -> os.stat_result:
+        if fd >= 20_000:
+            p = fifo_table[fd][0]
+            real_st = orig_stat(p)
+            if p == src_fifo:
+                vals = list(real_st)
+                vals[0] = stat.S_IFIFO | 0o600
+                return os.stat_result(vals)
+            return real_st
+        return orig_fstat(fd)
+
+    def _fifo_close(fd: int) -> None:
+        if fd >= 20_000:
+            fifo_table[fd] = (fifo_table[fd][0], False)
+            return
+        orig_close(fd)
+
+    class _FifoBytesIO(io.BytesIO):
+        def __init__(self, initial: bytes, fd: int) -> None:
+            super().__init__(initial)
+            self._fd = fd
+
+        def close(self) -> None:
+            try:
+                super().close()
+            finally:
+                if fifo_table.get(self._fd, (Path("."), False))[1]:
+                    _fifo_close(self._fd)
+
+    def _fifo_fdopen(fd: int, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if fd >= 20_000:
+            return _FifoBytesIO(fifo_table[fd][0].read_bytes(), fd)
+        return orig_fdopen(fd, mode, *args, **kwargs)
+
+    with monkeypatch.context() as mp_fifo:
+        mp_fifo.setattr(sys, "platform", "linux")
+        mp_fifo.setattr(os, "O_NONBLOCK", nonblock_flag, raising=False)
+        mp_fifo.setattr(os, "open", _fifo_open)
+        mp_fifo.setattr(os, "scandir", _fifo_scandir)
+        mp_fifo.setattr(os, "lstat", _fifo_lstat)
+        mp_fifo.setattr(os, "fstat", _fifo_fstat)
+        mp_fifo.setattr(os, "fdopen", _fifo_fdopen)
+        mp_fifo.setattr(os, "close", _fifo_close)
+        mp_fifo.setattr(os.path, "realpath", lambda p, strict=False: orig_realpath(p))
+        outside_fifo_probe = tmp_path / "outside_fifo_scan_ok"
+        outside_fifo_probe.mkdir(exist_ok=True)
+        with os.scandir(outside_fifo_probe) as it_fifo_out:
+            _ = list(it_fifo_out)
+        case_sib_fifo = w_fifo.parent / w_fifo.name.swapcase()
+        case_sib_fifo.mkdir(exist_ok=True)
+        assert _is_within_exact_components(case_sib_fifo / "child", w_res) is False
+        with os.scandir(case_sib_fifo) as it_fifo_sib:
+            _ = list(it_fifo_sib)
+        assert unexpected_fifo_path_scans == []
+        with pytest.raises(PermissionError):
+            os.scandir(w_fifo)
+        assert len(unexpected_fifo_path_scans) == 1
+        unexpected_fifo_path_scans.clear()
+        rcpt_f, _ = gate.aggregate_partition_receipts(w_fifo, python="3.14", partition_count=1, evidence_dir=ev_fifo)
+    assert unexpected_fifo_path_scans == [], unexpected_fifo_path_scans
+    assert leaf_open_flags, "leaf open was not observed"
+    assert rcpt_f["accepted"] is False
+    disk_f = _read_verified_attempt_receipt(ev_fifo)
+    assert disk_f["accepted"] is False
+    assert any("unreadable artifact source.json" in r for r in disk_f["reasons"]), disk_f["reasons"]
+
+
 
 
 
