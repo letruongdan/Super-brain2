@@ -1,8 +1,12 @@
 """The gate receipt accepts only a complete, source-bound, fully-accounted run."""
 
 import ast
+import builtins
+import contextlib
+import ctypes
 import errno
 import inspect
+import io
 import json
 import math
 import ntpath
@@ -20,6 +24,7 @@ import textwrap
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
+from ctypes import wintypes
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -4625,20 +4630,50 @@ def test_r36_gate_receipt_guards_never_escape_before_terminal_receipt(
         tc0 = ["tests/test_a.py::t0"]
         _make_worker_attempt(w_dir, 0, 1, 10.0, tc0, full_inventory=tc0)
         src_path = w_dir / "part-0" / "attempt-mock-0" / "source.json"
-        orig_read_bytes = Path.read_bytes
+        if sys.platform == "win32":
+            import win32con
+            import win32file
 
-        def _faulty_source_read(self: Path) -> bytes:
-            if self == src_path:
-                raise OSError(errno.EIO, "injected manifest read error")
-            return orig_read_bytes(self)
-
-        monkeypatch.setattr(Path, "read_bytes", _faulty_source_read)
-        rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
-        assert rcpt["accepted"] is False
-        monkeypatch.undo()
+            lock_handle = win32file.CreateFile(
+                str(src_path),
+                win32con.GENERIC_READ | win32con.GENERIC_WRITE,
+                0,
+                None,
+                win32con.OPEN_EXISTING,
+                0,
+                None,
+            )
+            try:
+                rcpt, _ = gate.aggregate_partition_receipts(
+                    w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir
+                )
+                assert rcpt["accepted"] is False
+            finally:
+                lock_handle.Close()
+        else:
+            orig_mode = stat.S_IMODE(src_path.stat().st_mode)
+            os.chmod(src_path, 0)
+            try:
+                rcpt, _ = gate.aggregate_partition_receipts(
+                    w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir
+                )
+                assert rcpt["accepted"] is False
+            finally:
+                os.chmod(src_path, orig_mode)
         disk = _read_only_attempt_receipt(ev_dir)
         assert disk["accepted"] is False
-        assert any("unreadable artifact source.json" in r for r in disk["reasons"]), disk["reasons"]
+        if sys.platform == "win32":
+            allowed_errors = (
+                str(PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(src_path))),
+                str(ctypes.WinError(32)),
+                str(OSError(None, ctypes.FormatError(32), str(src_path), 32)),
+            )
+        else:
+            allowed_errors = (
+                str(PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(src_path))),
+            )
+        expected_lists = [[f"partition 0: unreadable artifact source.json: {err}"] for err in allowed_errors]
+        assert disk["reasons"] in expected_lists, disk["reasons"]
         return
 
     if case == "aggregate_worker_receipt_recursion_error":
@@ -4828,6 +4863,275 @@ def _read_verified_attempt_receipt(ev_dir: Path) -> dict[str, Any]:
     body = {k: v for k, v in disk.items() if k != "receipt_digest"}
     assert stored_digest == digest_bytes(canonical_json(body)), "on-disk receipt_digest mismatch"
     return disk
+
+
+_RAW_IO_AUDIT_LISTENERS: list[Callable[[str, tuple[Any, ...]], None]] = []
+_RAW_IO_AUDIT_INSTALLED = False
+
+if sys.platform == "win32":
+    import msvcrt
+
+    _OBS_K32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _OBS_GET_FINAL_PATH = _OBS_K32.GetFinalPathNameByHandleW
+    _OBS_GET_FINAL_PATH.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+    _OBS_GET_FINAL_PATH.restype = wintypes.DWORD
+
+
+def _dispatch_raw_io_audit(event: str, args: tuple[Any, ...]) -> None:
+    if not _RAW_IO_AUDIT_LISTENERS:
+        return
+    for cb in tuple(_RAW_IO_AUDIT_LISTENERS):
+        cb(event, args)
+
+
+def _fd_final_path(fd: int) -> Path | None:
+    if sys.platform == "win32":
+        try:
+            handle = msvcrt.get_osfhandle(fd)
+        except OSError:
+            return None
+        needed = int(_OBS_GET_FINAL_PATH(wintypes.HANDLE(handle), None, 0, 0))
+        if needed == 0:
+            return None
+        buf = ctypes.create_unicode_buffer(needed + 1)
+        written = int(_OBS_GET_FINAL_PATH(wintypes.HANDLE(handle), buf, needed + 1, 0))
+        if written == 0 or written >= needed + 1:
+            return None
+        raw = buf.value
+        if raw.startswith("\\\\?\\UNC\\"):
+            raw = "\\\\" + raw[8:]
+        elif raw.startswith("\\\\?\\"):
+            raw = raw[4:]
+        return Path(raw)
+    try:
+        return Path(os.readlink(f"/proc/self/fd/{fd}"))
+    except OSError:
+        return None
+
+
+@contextlib.contextmanager
+def _observe_raw_file_io(
+    monkeypatch: pytest.MonkeyPatch,
+    orig_resolve: Callable[..., Path],
+) -> Iterator[list[tuple[str, Path]]]:
+    global _RAW_IO_AUDIT_INSTALLED
+    if not _RAW_IO_AUDIT_INSTALLED:
+        sys.addaudithook(_dispatch_raw_io_audit)
+        _RAW_IO_AUDIT_INSTALLED = True
+
+    events: list[tuple[str, Path]] = []
+    orig_read = os.read
+    orig_io_open = io.open
+    orig_fdopen = os.fdopen
+    orig_path_open = Path.open
+    prev_scandir = os.scandir
+    in_hook = False
+    nofollow_flag = getattr(os, "O_NOFOLLOW", 0)
+
+    def _safe_res(p: Path) -> Path:
+        try:
+            return orig_resolve(p)
+        except OSError:
+            return p
+
+    class _ObservedReadStream:
+        def __init__(self, inner: Any, fp: Path) -> None:
+            self._inner = inner
+            self._fp = fp
+
+        def _record(self, size: int) -> None:
+            if size > 0:
+                events.append(("file_read", self._fp))
+
+        def read(self, *args: Any, **kwargs: Any) -> Any:
+            data = self._inner.read(*args, **kwargs)
+            self._record(len(data))
+            return data
+
+        def read1(self, *args: Any, **kwargs: Any) -> Any:
+            data = self._inner.read1(*args, **kwargs)
+            self._record(len(data))
+            return data
+
+        def readline(self, *args: Any, **kwargs: Any) -> Any:
+            data = self._inner.readline(*args, **kwargs)
+            self._record(len(data))
+            return data
+
+        def readlines(self, *args: Any, **kwargs: Any) -> list[Any]:
+            lines = self._inner.readlines(*args, **kwargs)
+            self._record(sum(len(line) for line in lines))
+            return cast(list[Any], lines)
+
+        def readinto(self, buffer: Any) -> Any:
+            count = self._inner.readinto(buffer)
+            if isinstance(count, int):
+                self._record(count)
+            return count
+
+        def readinto1(self, buffer: Any) -> Any:
+            count = self._inner.readinto1(buffer)
+            if isinstance(count, int):
+                self._record(count)
+            return count
+
+        def readall(self) -> Any:
+            data = self._inner.readall()
+            self._record(len(data))
+            return data
+
+        def peek(self, *args: Any, **kwargs: Any) -> Any:
+            data = self._inner.peek(*args, **kwargs)
+            self._record(len(data))
+            return data
+
+        def detach(self) -> "_ObservedReadStream":
+            return _ObservedReadStream(self._inner.detach(), self._fp)
+
+        @property
+        def buffer(self) -> "_ObservedReadStream":
+            return _ObservedReadStream(self._inner.buffer, self._fp)
+
+        @property
+        def raw(self) -> "_ObservedReadStream":
+            return _ObservedReadStream(self._inner.raw, self._fp)
+
+        def __iter__(self) -> "_ObservedReadStream":
+            return self
+
+        def __next__(self) -> Any:
+            item = next(self._inner)
+            self._record(len(item))
+            return item
+
+        def __enter__(self) -> "_ObservedReadStream":
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, *exc: Any) -> Any:
+            return self._inner.__exit__(*exc)
+
+        def __getattr__(self, name: str) -> Any:
+            val = getattr(self._inner, name)
+            if isinstance(val, io.IOBase):
+                return _ObservedReadStream(val, self._fp)
+            return val
+
+    def _maybe_wrap_stream(fh: Any, mode: object, path_hint: Path | None = None) -> Any:
+        if isinstance(fh, _ObservedReadStream):
+            return fh
+        mode_s = str(mode)
+        if "r" not in mode_s and "+" not in mode_s:
+            return fh
+        fp: Path | None = None
+        try:
+            fp = _fd_final_path(int(fh.fileno()))
+        except (OSError, ValueError, AttributeError):
+            fp = None
+        if fp is None and path_hint is not None:
+            fp = _safe_res(path_hint)
+        if fp is None:
+            return fh
+        return _ObservedReadStream(fh, fp)
+
+    def _wrapped_io_open(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        fh = orig_io_open(file, mode, *args, **kwargs)
+        hint = None if isinstance(file, int) else Path(os.fsdecode(file))
+        return _maybe_wrap_stream(fh, mode, hint)
+
+    def _wrapped_fdopen(fd: int, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        fh = orig_fdopen(fd, mode, *args, **kwargs)
+        return _maybe_wrap_stream(fh, mode, _fd_final_path(fd))
+
+    def _wrapped_path_open(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        fh = orig_path_open(self, mode, *args, **kwargs)
+        return _maybe_wrap_stream(fh, mode, self)
+
+    def _audit_cb(event: str, args: tuple[Any, ...]) -> None:
+        nonlocal in_hook
+        if in_hook or event != "open" or len(args) < 3:
+            return
+        target, mode, flags = args[0], args[1], args[2]
+        in_hook = True
+        try:
+            if isinstance(target, int):
+                fp = _fd_final_path(target)
+                if fp is not None:
+                    events.append(("open_fd", fp))
+                return
+            if mode is None and nofollow_flag and flags is not None and (int(flags) & nofollow_flag):
+                return
+            p = Path(os.fsdecode(target))
+            events.append(("open_path", _safe_res(p)))
+        finally:
+            in_hook = False
+
+    def _wrapped_read(fd: int, n: int) -> bytes:
+        data = orig_read(fd, n)
+        nonlocal in_hook
+        if data and not in_hook:
+            in_hook = True
+            try:
+                fp = _fd_final_path(fd)
+                if fp is not None:
+                    events.append(("file_read", fp))
+            finally:
+                in_hook = False
+        return data
+
+    def _wrapped_scandir(path: Any = ".") -> Any:
+        nonlocal in_hook
+        if not in_hook:
+            in_hook = True
+            try:
+                if isinstance(path, int):
+                    fp = _fd_final_path(path)
+                    if fp is not None:
+                        events.append(("scandir", fp))
+                else:
+                    events.append(("scandir", _safe_res(Path(os.fsdecode(path)))))
+            finally:
+                in_hook = False
+        return prev_scandir(path)
+
+    _RAW_IO_AUDIT_LISTENERS.append(_audit_cb)
+    with monkeypatch.context() as mp:
+        mp.setattr(io, "open", _wrapped_io_open)
+        mp.setattr(builtins, "open", _wrapped_io_open)
+        mp.setattr(os, "fdopen", _wrapped_fdopen)
+        mp.setattr(Path, "open", _wrapped_path_open)
+        mp.setattr(os, "read", _wrapped_read)
+        mp.setattr(os, "scandir", _wrapped_scandir)
+        try:
+            yield events
+        finally:
+            if _audit_cb in _RAW_IO_AUDIT_LISTENERS:
+                _RAW_IO_AUDIT_LISTENERS.remove(_audit_cb)
+
+
+def _assert_observed_worker_reads(events: list[tuple[str, Path]], att_dir: Path) -> None:
+    att_res = att_dir.resolve()
+    att_res_nc = os.path.normcase(str(att_res))
+    worker_reads = [
+        p.name
+        for kind, p in events
+        if kind == "file_read" and os.path.normcase(str(p.parent)) == att_res_nc
+    ]
+    expected_sequence = [
+        "receipt.json",
+        "source.json",
+        "collected-full.json",
+        "collected-partition.json",
+        "junit-shard-0.xml",
+        "collected-full.json",
+        "collected-partition.json",
+        "junit-shard-0.xml",
+    ]
+    assert worker_reads == expected_sequence, (
+        f"raw read observer mismatch on valid worker reads: got={worker_reads} expected={expected_sequence}"
+    )
+    scan_paths = {os.path.normcase(str(p)) for kind, p in events if kind == "scandir"}
+    assert att_res_nc in scan_paths, f"raw I/O observer missed scandir on {att_res}: {events}"
 
 
 def test_r40_gate_discovery_receipt_casing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -5088,13 +5392,16 @@ def test_r40_gate_worker_dir_containment_blocks_escape(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ids = ["tests/test_a.py::t0"]
+    orig_resolve = Path.resolve
 
-    # Control: normal worker directory inside workers_dir is accepted.
+    # Control: normal worker directory inside workers_dir is accepted and raw reads are observed.
     w_ok = tmp_path / "w_contain_ok"
     ev_ok = tmp_path / "ev_contain_ok"
     _make_worker_attempt(w_ok, 0, 1, 10.0, ids, full_inventory=ids)
-    rcpt_ok, _ = gate.aggregate_partition_receipts(w_ok, python="3.14", partition_count=1, evidence_dir=ev_ok)
+    with _observe_raw_file_io(monkeypatch, orig_resolve) as ok_events:
+        rcpt_ok, _ = gate.aggregate_partition_receipts(w_ok, python="3.14", partition_count=1, evidence_dir=ev_ok)
     assert rcpt_ok["accepted"] is True, rcpt_ok.get("reasons")
+    _assert_observed_worker_reads(ok_events, w_ok / "part-0" / "attempt-mock-0")
     disk_ok = _read_verified_attempt_receipt(ev_ok)
     assert disk_ok["accepted"] is True and disk_ok["reasons"] == []
 
@@ -5108,35 +5415,48 @@ def test_r40_gate_worker_dir_containment_blocks_escape(
     local_att = w_esc / "part-0" / "attempt-mock-0"
     outside_att = outside_esc / "part-0" / "attempt-mock-0"
     moved_away = tmp_path / "moved_away_att"
-    receipt_file = local_att / "receipt.json"
-    orig_read_text = Path.read_text
-    orig_read_bytes = Path.read_bytes
+    orig_loads = json.loads
+    orig_parse_junit = gate._parse_junit_items
+    orig_scandir = os.scandir
     swapped = False
-    outside_reads: list[Path] = []
+    post_swap_events: list[str] = []
+    tmp_res = orig_resolve(tmp_path)
+    ev_esc.mkdir(parents=True, exist_ok=True)
+    ev_res = orig_resolve(ev_esc)
+    pre_swap_count = 0
 
-    def _tracking_swap_read_text(self: Path, *args: Any, **kwargs: Any) -> str:
-        nonlocal swapped
-        result = orig_read_text(self, *args, **kwargs)
-        if not swapped and self == receipt_file:
+    def _tracking_swap_loads(s: str, *args: Any, **kwargs: Any) -> Any:
+        nonlocal swapped, pre_swap_count
+        obj = orig_loads(s, *args, **kwargs)
+        if not swapped and isinstance(obj, dict) and "partition" in obj:
             local_att.rename(moved_away)
             _make_dir_link(local_att, outside_att)
+            pre_swap_count = len(io_events)
             swapped = True
-            return result
-        if swapped and self.resolve().is_relative_to(outside_att.resolve()):
-            outside_reads.append(self)
-        return result
+            return obj
+        if swapped:
+            post_swap_events.append(f"json.loads:{len(s)}")
+        return obj
 
-    def _tracking_read_bytes(self: Path) -> bytes:
-        if swapped and self.resolve().is_relative_to(outside_att.resolve()):
-            outside_reads.append(self)
-        return orig_read_bytes(self)
+    def _tracking_junit(raw: bytes) -> tuple[list[tuple[str, str]], float]:
+        if swapped:
+            post_swap_events.append(f"parse_junit:{len(raw)}")
+        return orig_parse_junit(raw)
 
+    def _tracking_scandir(path: Any = ".") -> Any:
+        if swapped and not isinstance(path, int):
+            post_swap_events.append(f"scandir:{os.fsdecode(path)}")
+        return orig_scandir(path)
+
+    io_events: list[tuple[str, Path]] = []
     try:
-        monkeypatch.setattr(Path, "read_text", _tracking_swap_read_text)
-        monkeypatch.setattr(Path, "read_bytes", _tracking_read_bytes)
-        rcpt_esc, _ = gate.aggregate_partition_receipts(
-            w_esc, python="3.14", partition_count=1, evidence_dir=ev_esc
-        )
+        monkeypatch.setattr(json, "loads", _tracking_swap_loads)
+        monkeypatch.setattr(gate, "_parse_junit_items", _tracking_junit)
+        monkeypatch.setattr(os, "scandir", _tracking_scandir)
+        with _observe_raw_file_io(monkeypatch, orig_resolve) as io_events:
+            rcpt_esc, _ = gate.aggregate_partition_receipts(
+                w_esc, python="3.14", partition_count=1, evidence_dir=ev_esc
+            )
         assert rcpt_esc["accepted"] is False
     finally:
         monkeypatch.undo()
@@ -5144,10 +5464,475 @@ def test_r40_gate_worker_dir_containment_blocks_escape(
             _remove_dir_link(local_att)
 
     assert swapped is True
-    assert outside_reads == [], f"escaped files read from outside root: {outside_reads}"
+    for kind, p in io_events[pre_swap_count:]:
+        if (p == tmp_res or p.is_relative_to(tmp_res)) and not (p == ev_res or p.is_relative_to(ev_res)):
+            post_swap_events.append(f"raw_{kind}:{p}")
+    outside_res = outside_att.resolve()
+    assert not any(
+        p == outside_res or p.is_relative_to(outside_res) for _, p in io_events
+    ), f"unexpected raw I/O targeting outside worker tree: {io_events}"
+    assert post_swap_events == [], f"unexpected post-swap outside activity: {post_swap_events}"
     disk_esc = _read_verified_attempt_receipt(ev_esc)
     assert disk_esc["accepted"] is False
     assert disk_esc["reasons"] == ["partition 0: worker directory escapes workers root"], disk_esc["reasons"]
+
+
+def test_r41_gate_walker_pins_queued_dir_before_scandir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ids = ["tests/test_a.py::t0"]
+    w_dir = tmp_path / "w_qpin"
+    ev_dir = tmp_path / "ev_qpin"
+    _make_worker_attempt(w_dir, 0, 1, 10.0, ids, full_inventory=ids)
+    queued_sub = w_dir / "queued_sub"
+    queued_sub.mkdir()
+    moved_sub = tmp_path / "moved_qsub"
+    outside_dir = tmp_path / "outside_qsub"
+    outside_dir.mkdir()
+    (outside_dir / "secret.txt").write_text("SECRET_QUEUED", encoding="utf-8")
+
+    orig_scandir = os.scandir
+    orig_resolve = Path.resolve
+    scanned: list[tuple[Path, Path]] = []
+    swapped = False
+
+    class _ScandirSwapProxy:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+        def __enter__(self) -> Any:
+            return self._inner.__enter__()
+
+        def __exit__(self, *exc: Any) -> Any:
+            nonlocal swapped
+            try:
+                return self._inner.__exit__(*exc)
+            finally:
+                if not swapped:
+                    queued_sub.rename(moved_sub)
+                    _make_dir_link(queued_sub, outside_dir)
+                    swapped = True
+
+    def _spy_and_swap_scandir(path: Any = ".") -> Any:
+        if not isinstance(path, int):
+            p = Path(os.fsdecode(path))
+            scanned.append((p, orig_resolve(p)))
+            if len(scanned) > 50:
+                raise RuntimeError(f"scandir call limit exceeded at {p}")
+            res = orig_scandir(path)
+            if not swapped and p == w_dir:
+                return _ScandirSwapProxy(res)
+            return res
+        return orig_scandir(path)
+
+    io_events: list[tuple[str, Path]] = []
+    try:
+        monkeypatch.setattr(os, "scandir", _spy_and_swap_scandir)
+        with _observe_raw_file_io(monkeypatch, orig_resolve) as io_events:
+            rcpt_q, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
+        assert rcpt_q["accepted"] is False
+    finally:
+        monkeypatch.undo()
+        if swapped:
+            _remove_dir_link(queued_sub)
+
+    assert swapped is True
+    w_res = w_dir.resolve()
+    assert any(res == w_res for _, res in scanned), scanned
+    outside_res = outside_dir.resolve()
+    assert not any(
+        res == outside_res or res.is_relative_to(outside_res) for _, res in scanned
+    ), scanned
+    forbidden_raw = [(k, p) for k, p in io_events if p == outside_res or p.is_relative_to(outside_res)]
+    assert forbidden_raw == [], f"unexpected raw I/O on swapped queued outside dir: {forbidden_raw}"
+    disk = _read_verified_attempt_receipt(ev_dir)
+    assert disk["accepted"] is False
+    exp_err = OSError(errno.ELOOP, f"refusing link or reparse point during walk: {queued_sub}")
+    assert disk["reasons"] == [
+        f"unreadable workers directory {w_dir}: OSError: {exp_err}",
+        "missing partition(s): [0]",
+    ], disk["reasons"]
+
+
+def test_r41_gate_resolve_oserror_stops_worker_reads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ids = ["tests/test_a.py::t0"]
+    orig_resolve = Path.resolve
+
+    # Positive control: raw I/O observer captures normal worker reads when resolve succeeds.
+    w_ok = tmp_path / "w_res_ok"
+    ev_ok = tmp_path / "ev_res_ok"
+    _make_worker_attempt(w_ok, 0, 1, 10.0, ids, full_inventory=ids)
+    with _observe_raw_file_io(monkeypatch, orig_resolve) as ok_events:
+        rcpt_ok, _ = gate.aggregate_partition_receipts(w_ok, python="3.14", partition_count=1, evidence_dir=ev_ok)
+    assert rcpt_ok["accepted"] is True, rcpt_ok.get("reasons")
+    _assert_observed_worker_reads(ok_events, w_ok / "part-0" / "attempt-mock-0")
+    disk_ok = _read_verified_attempt_receipt(ev_ok)
+    assert disk_ok["accepted"] is True and disk_ok["reasons"] == []
+
+    w_dir = tmp_path / "w_res_stop"
+    ev_dir = tmp_path / "ev_res_stop"
+    _make_worker_attempt(w_dir, 0, 1, 10.0, ids, full_inventory=ids)
+    att_dir = w_dir / "part-0" / "attempt-mock-0"
+
+    orig_scandir = os.scandir
+    orig_loads = json.loads
+    orig_parse_junit = gate._parse_junit_items
+    resolve_failed = False
+    post_resolve_idx = 0
+    post_resolve_activity: list[str] = []
+    tmp_res = orig_resolve(tmp_path)
+    ev_dir.mkdir(parents=True, exist_ok=True)
+    ev_res = orig_resolve(ev_dir)
+    io_events: list[tuple[str, Path]] = []
+
+    def _faulty_resolve(self: Path, *args: Any, **kwargs: Any) -> Path:
+        nonlocal resolve_failed, post_resolve_idx
+        if self == att_dir:
+            if not resolve_failed:
+                resolve_failed = True
+                post_resolve_idx = len(io_events)
+            raise OSError(errno.EIO, "injected worker resolve error")
+        return orig_resolve(self, *args, **kwargs)
+
+    def _spy_scandir(path: Any = ".") -> Any:
+        if resolve_failed and not isinstance(path, int):
+            p = Path(os.fsdecode(path))
+            if p == att_dir or p.is_relative_to(att_dir):
+                post_resolve_activity.append(f"scandir:{p}")
+        return orig_scandir(path)
+
+    def _spy_loads(s: str, *args: Any, **kwargs: Any) -> Any:
+        if resolve_failed:
+            post_resolve_activity.append(f"json.loads:{len(s)}")
+        return orig_loads(s, *args, **kwargs)
+
+    def _spy_junit(raw: bytes) -> tuple[list[tuple[str, str]], float]:
+        if resolve_failed:
+            post_resolve_activity.append(f"parse_junit:{len(raw)}")
+        return orig_parse_junit(raw)
+
+    try:
+        monkeypatch.setattr(Path, "resolve", _faulty_resolve)
+        monkeypatch.setattr(os, "scandir", _spy_scandir)
+        monkeypatch.setattr(json, "loads", _spy_loads)
+        monkeypatch.setattr(gate, "_parse_junit_items", _spy_junit)
+        with _observe_raw_file_io(monkeypatch, orig_resolve) as io_events:
+            rcpt_stop, _ = gate.aggregate_partition_receipts(
+                w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir
+            )
+        assert rcpt_stop["accepted"] is False
+    finally:
+        monkeypatch.undo()
+
+    assert resolve_failed is True
+    for kind, p in io_events[post_resolve_idx:]:
+        if (p == tmp_res or p.is_relative_to(tmp_res)) and not (p == ev_res or p.is_relative_to(ev_res)):
+            post_resolve_activity.append(f"raw_{kind}:{p}")
+    assert post_resolve_activity == [], f"worker still read/scanned after resolve error: {post_resolve_activity}"
+    disk = _read_verified_attempt_receipt(ev_dir)
+    assert disk["accepted"] is False
+    assert disk["reasons"] == [
+        "partition 0: could not resolve worker directory: OSError: [Errno 5] injected worker resolve error"
+    ], disk["reasons"]
+
+
+@pytest.mark.parametrize("target", ["receipt", "manifest_artifact", "collected_full", "collected_partition", "junit"])
+def test_r41_gate_confined_reads_block_outside_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    ids = ["tests/test_a.py::t0"]
+    orig_resolve = Path.resolve
+    if target == "receipt":
+        # Observer self-check: assert per-operation deltas across non-reads (0, 0, 0),
+        # path/descriptor reads (1, 1), cross-cutoff reused-stream reads (5 total, 4 after cutoff),
+        # and sub-stream acquisition (0) vs sub-stream reads (1) and close (0).
+        probe_r = tmp_path / "obs_probe_r.txt"
+        probe_w = tmp_path / "obs_probe_w.txt"
+        probe_r.write_bytes(b"ab\ncd\nef\ngh\n")
+        probe_r_res = orig_resolve(probe_r)
+
+        def _new_reads(ev_list: list[tuple[str, Path]], start: int) -> list[Path]:
+            return [p for k, p in ev_list[start:] if k == "file_read"]
+
+        with _observe_raw_file_io(monkeypatch, orig_resolve) as probe_events:
+            s0 = len(probe_events)
+            with open(probe_r, "rb"):
+                pass
+            assert _new_reads(probe_events, s0) == [], probe_events[s0:]
+
+            s1 = len(probe_events)
+            with pytest.raises(FileNotFoundError):
+                open(tmp_path / "obs_probe_missing.txt", "rb")
+            assert _new_reads(probe_events, s1) == [], probe_events[s1:]
+
+            s2 = len(probe_events)
+            with open(probe_w, "wb") as f_w:
+                f_w.write(b"written")
+            assert _new_reads(probe_events, s2) == [], probe_events[s2:]
+
+            s3 = len(probe_events)
+            assert probe_r.read_bytes() == b"ab\ncd\nef\ngh\n"
+            assert _new_reads(probe_events, s3) == [probe_r_res], probe_events[s3:]
+
+            s4 = len(probe_events)
+            fd_probe = os.open(str(probe_r), os.O_RDONLY)
+            try:
+                with os.fdopen(fd_probe, "rb") as f_fd:
+                    assert f_fd.read() == b"ab\ncd\nef\ngh\n"
+            except Exception:
+                os.close(fd_probe)
+                raise
+            assert _new_reads(probe_events, s4) == [probe_r_res], probe_events[s4:]
+
+            s5 = len(probe_events)
+            with open(probe_r, "rb") as f_c:
+                t_read = len(probe_events)
+                assert f_c.read(3) == b"ab\n"
+                assert _new_reads(probe_events, t_read) == [probe_r_res], probe_events[t_read:]
+
+                cutoff = len(probe_events)
+                t_peek = len(probe_events)
+                assert f_c.peek(1).startswith(b"c")
+                assert _new_reads(probe_events, t_peek) == [probe_r_res], probe_events[t_peek:]
+
+                t_rl = len(probe_events)
+                assert f_c.readline() == b"cd\n"
+                assert _new_reads(probe_events, t_rl) == [probe_r_res], probe_events[t_rl:]
+
+                t_ri = len(probe_events)
+                buf = bytearray(3)
+                assert f_c.readinto(buf) == 3 and bytes(buf) == b"ef\n"
+                assert _new_reads(probe_events, t_ri) == [probe_r_res], probe_events[t_ri:]
+
+                t_nxt = len(probe_events)
+                assert next(f_c) == b"gh\n"
+                assert _new_reads(probe_events, t_nxt) == [probe_r_res], probe_events[t_nxt:]
+
+                t_eof = len(probe_events)
+                assert f_c.peek(1) == b""
+                assert _new_reads(probe_events, t_eof) == [], probe_events[t_eof:]
+                t_close = len(probe_events)
+            assert _new_reads(probe_events, t_close) == [], probe_events[t_close:]
+            assert _new_reads(probe_events, s5) == [probe_r_res] * 5, probe_events[s5:]
+            assert _new_reads(probe_events, cutoff) == [probe_r_res] * 4, probe_events[cutoff:]
+
+            with open(probe_r, encoding="utf-8") as f_t:
+                t_buf_get = len(probe_events)
+                buf_stream = f_t.buffer
+                assert _new_reads(probe_events, t_buf_get) == [], probe_events[t_buf_get:]
+                t_buf_read = len(probe_events)
+                assert buf_stream.read(3) == b"ab\n"
+                assert _new_reads(probe_events, t_buf_read) == [probe_r_res], probe_events[t_buf_read:]
+                t_buf_close = len(probe_events)
+            assert _new_reads(probe_events, t_buf_close) == [], probe_events[t_buf_close:]
+
+            with open(probe_r, "rb") as f_raw_wrap:
+                t_raw_get = len(probe_events)
+                raw_stream = cast(io.FileIO, f_raw_wrap.raw)
+                assert _new_reads(probe_events, t_raw_get) == [], probe_events[t_raw_get:]
+                t_raw_read = len(probe_events)
+                assert raw_stream.readall() == b"ab\ncd\nef\ngh\n"
+                assert _new_reads(probe_events, t_raw_read) == [probe_r_res], probe_events[t_raw_read:]
+                t_raw_close = len(probe_events)
+            assert _new_reads(probe_events, t_raw_close) == [], probe_events[t_raw_close:]
+
+            det_owner = open(probe_r, encoding="utf-8")
+            t_det_get = len(probe_events)
+            det_buf = det_owner.detach()
+            try:
+                assert _new_reads(probe_events, t_det_get) == [], probe_events[t_det_get:]
+                t_det_read = len(probe_events)
+                assert det_buf.read(3) == b"ab\n"
+                assert _new_reads(probe_events, t_det_read) == [probe_r_res], probe_events[t_det_read:]
+                t_det_close = len(probe_events)
+            finally:
+                det_buf.close()
+            assert _new_reads(probe_events, t_det_close) == [], probe_events[t_det_close:]
+
+        w_ok = tmp_path / "w_conf_ok"
+        ev_ok = tmp_path / "ev_conf_ok"
+        _make_worker_attempt(w_ok, 0, 1, 10.0, ids, full_inventory=ids)
+        with _observe_raw_file_io(monkeypatch, orig_resolve) as ok_events:
+            rcpt_ok, _ = gate.aggregate_partition_receipts(w_ok, python="3.14", partition_count=1, evidence_dir=ev_ok)
+        assert rcpt_ok["accepted"] is True, rcpt_ok.get("reasons")
+        _assert_observed_worker_reads(ok_events, w_ok / "part-0" / "attempt-mock-0")
+        disk_ok = _read_verified_attempt_receipt(ev_ok)
+        assert disk_ok["accepted"] is True and disk_ok["reasons"] == []
+
+    w_dir = tmp_path / f"w_conf_{target}"
+    ev_dir = tmp_path / f"ev_conf_{target}"
+    _make_worker_attempt(w_dir, 0, 1, 10.0, ids, full_inventory=ids)
+    outside_dir = tmp_path / f"outside_conf_{target}"
+    _make_worker_attempt(outside_dir, 0, 1, 10.0, ids, full_inventory=ids)
+
+    local_att = w_dir / "part-0" / "attempt-mock-0"
+    outside_att = outside_dir / "part-0" / "attempt-mock-0"
+    moved_att = tmp_path / f"moved_conf_{target}"
+
+    # Plant distinct valid-syntax sentinels inside outside_att.
+    (outside_att / "source.json").write_text('{"sentinel": "SENTINEL_ART"}', encoding="utf-8")
+    (outside_att / "collected-full.json").write_text('["SENTINEL_FULL::t"]', encoding="utf-8")
+    (outside_att / "collected-partition.json").write_text('["SENTINEL_PART::t"]', encoding="utf-8")
+    (outside_att / "junit-shard-0.xml").write_bytes(
+        b'<?xml version="1.0" encoding="utf-8"?><testsuites>'
+        b'<testsuite name="s" tests="1" time="0.01">'
+        b'<testcase classname="SENTINEL_JUNIT" file="SENTINEL_JUNIT.py" name="t0" time="0.010"/></testsuite>'
+        b"</testsuites>"
+    )
+    out_rcpt_obj = json.loads((outside_att / "receipt.json").read_text(encoding="utf-8"))
+    out_rcpt_obj["resolved_commit"] = "SENTINEL_RCPT_" + "0" * 26
+    out_rcpt_obj["receipt_digest"] = digest_bytes(
+        canonical_json({k: v for k, v in out_rcpt_obj.items() if k != "receipt_digest"})
+    )
+    (outside_att / "receipt.json").write_text(json.dumps(out_rcpt_obj, indent=2), encoding="utf-8")
+
+    receipt_p = local_att / "receipt.json"
+    source_p = local_att / "source.json"
+    full_p = local_att / "collected-full.json"
+    part_p = local_att / "collected-partition.json"
+    junit_p = local_att / "junit-shard-0.xml"
+    manifest_keys = ["source.json", "collected-full.json", "collected-partition.json", "junit-shard-0.xml"]
+    assert list(json.loads(receipt_p.read_text(encoding="utf-8"))["evidence"]["manifest"].keys()) == manifest_keys
+    w_root_top = w_dir.resolve()
+    w_root_att = local_att.resolve()
+
+    orig_scandir = os.scandir
+    orig_is_file = Path.is_file
+    orig_loads = json.loads
+    orig_digest: Callable[[bytes], str] = gate.digest_bytes  # type: ignore[attr-defined]
+    orig_parse_junit = gate._parse_junit_items
+
+    swapped = False
+    is_file_counts: dict[Path, int] = {}
+    list_loads_count = 0
+    seen_json: list[str] = []
+    seen_digest: list[bytes] = []
+    seen_junit: list[bytes] = []
+
+    def _do_swap() -> None:
+        nonlocal swapped
+        if not swapped:
+            local_att.rename(moved_att)
+            _make_dir_link(local_att, outside_att)
+            swapped = True
+
+    class _ScandirReceiptSwapProxy:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+        def __enter__(self) -> Any:
+            return self._inner.__enter__()
+
+        def __exit__(self, *exc: Any) -> Any:
+            try:
+                return self._inner.__exit__(*exc)
+            finally:
+                _do_swap()
+
+    def _spy_scandir(path: Any = ".") -> Any:
+        res = orig_scandir(path)
+        if target == "receipt" and not swapped and not isinstance(path, int) and Path(os.fsdecode(path)) == local_att:
+            return _ScandirReceiptSwapProxy(res)
+        return res
+
+    def _spy_is_file(self: Path) -> bool:
+        out = orig_is_file(self)
+        if out and not swapped:
+            if target == "manifest_artifact" and self == source_p:
+                _do_swap()
+            elif target == "collected_full" and self == full_p:
+                is_file_counts[full_p] = is_file_counts.get(full_p, 0) + 1
+                if is_file_counts[full_p] == 2:
+                    _do_swap()
+            elif target == "collected_partition" and self == part_p:
+                is_file_counts[part_p] = is_file_counts.get(part_p, 0) + 1
+                if is_file_counts[part_p] == 2:
+                    _do_swap()
+        return out
+
+    def _spy_loads(s: str, *args: Any, **kwargs: Any) -> Any:
+        seen_json.append(s)
+        obj = orig_loads(s, *args, **kwargs)
+        nonlocal list_loads_count
+        if target == "junit" and not swapped and isinstance(obj, list):
+            list_loads_count += 1
+            if list_loads_count == 2:
+                _do_swap()
+        return obj
+
+    def _spy_digest(raw: bytes) -> str:
+        seen_digest.append(raw)
+        return orig_digest(raw)
+
+    def _spy_junit(raw: bytes) -> tuple[list[tuple[str, str]], float]:
+        seen_junit.append(raw)
+        return orig_parse_junit(raw)
+
+    io_events: list[tuple[str, Path]] = []
+    try:
+        monkeypatch.setattr(os, "scandir", _spy_scandir)
+        monkeypatch.setattr(Path, "is_file", _spy_is_file)
+        monkeypatch.setattr(json, "loads", _spy_loads)
+        monkeypatch.setattr(gate, "digest_bytes", _spy_digest)
+        monkeypatch.setattr(gate, "_parse_junit_items", _spy_junit)
+        with _observe_raw_file_io(monkeypatch, orig_resolve) as io_events:
+            rcpt_t, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
+        assert rcpt_t["accepted"] is False
+    finally:
+        monkeypatch.undo()
+        if swapped:
+            _remove_dir_link(local_att)
+
+    assert swapped is True
+    outside_res = outside_att.resolve()
+    forbidden_io = [(k, p) for k, p in io_events if p == outside_res or p.is_relative_to(outside_res)]
+    assert forbidden_io == [], f"forbidden raw I/O targeting outside worker tree ({target}): {forbidden_io}"
+    assert not any("SENTINEL_RCPT_" in s for s in seen_json)
+    assert not any(b"SENTINEL_ART" in b for b in seen_digest)
+    assert not any("SENTINEL_FULL" in s for s in seen_json)
+    assert not any("SENTINEL_PART" in s for s in seen_json)
+    assert not any(b"SENTINEL_JUNIT" in b for b in seen_junit)
+
+    disk_t = _read_verified_attempt_receipt(ev_dir)
+    assert disk_t["accepted"] is False
+    err_full = OSError(errno.ELOOP, f"file escapes confined root {w_root_att}: {full_p}")
+    err_part = OSError(errno.ELOOP, f"file escapes confined root {w_root_att}: {part_p}")
+    err_junit = OSError(errno.ELOOP, f"file escapes confined root {w_root_att}: {junit_p}")
+    exp_full = f"partition 0: invalid collected-full.json: {err_full}"
+    exp_part = f"partition 0: invalid collected-partition.json: {err_part}"
+    exp_junit = f"partition 0: invalid JUnit junit-shard-0.xml: {err_junit}"
+    if target == "receipt":
+        exp_r = OSError(errno.ELOOP, f"file escapes confined root {w_root_top}: {receipt_p}")
+        assert disk_t["reasons"] == [
+            f"unreadable worker receipt {receipt_p}: OSError: {exp_r}",
+            "missing partition(s): [0]",
+        ], disk_t["reasons"]
+    elif target == "manifest_artifact":
+        err_src = OSError(errno.ELOOP, f"file escapes confined root {w_root_att}: {source_p}")
+        exp_walk = OSError(errno.ELOOP, f"refusing link or reparse point during walk: {local_att}")
+        assert disk_t["reasons"] == [
+            f"partition 0: unreadable artifact source.json: {err_src}",
+            "partition 0: missing manifest artifact collected-full.json",
+            "partition 0: missing manifest artifact collected-partition.json",
+            "partition 0: missing manifest artifact junit-shard-0.xml",
+            f"partition 0: unreadable worker directory: {exp_walk}",
+            exp_full,
+            exp_part,
+            exp_junit,
+        ], disk_t["reasons"]
+    elif target == "collected_full":
+        assert disk_t["reasons"] == [exp_full, exp_part, exp_junit], disk_t["reasons"]
+    elif target == "collected_partition":
+        assert disk_t["reasons"] == [
+            exp_part,
+            exp_junit,
+            "missing testcase(s) from aggregate JUnit (1): ['tests/test_a.py::t0']",
+        ], disk_t["reasons"]
+    else:
+        assert disk_t["reasons"] == [
+            exp_junit,
+            "partition 0: JUnit nodeids do not match partition collected inventory",
+            "missing testcase(s) from aggregate JUnit (1): ['tests/test_a.py::t0']",
+        ], disk_t["reasons"]
+
 
 
 
