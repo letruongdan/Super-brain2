@@ -4105,7 +4105,11 @@ def test_r31_junit_parser_rejects_unknown_outcomes_multi_outcomes_and_suite_coun
         "aggregate_worker_sum_seconds_overflow",
         "aggregate_worker_time_int_overflow",
         "aggregate_worker_phase_name_unhashable",
+        "aggregate_worker_phase_order_and_duplicate_checks",
         "aggregate_worker_manifest_non_dict_scalar",
+        "aggregate_workers_discovery_rglob_oserror",
+        "aggregate_worker_dir_resolve_oserror",
+        "aggregate_manifest_inventory_rglob_oserror",
         "aggregate_non_canonical_worker_receipt_json",
         "aggregate_non_canonical_collected_full_json",
         "local_read_report_oserror",
@@ -4321,6 +4325,45 @@ def test_r36_gate_receipt_guards_never_escape_before_terminal_receipt(
             assert any("invalid gate phase entry" in r for r in disk["reasons"]), disk["reasons"]
         return
 
+    if case == "aggregate_worker_phase_order_and_duplicate_checks":
+        ids = ["tests/test_a.py::t0"]
+        w_ok = tmp_path / "w_phase_reordered"
+        ev_ok = tmp_path / "ev_phase_reordered"
+        _make_worker_attempt(w_ok, 0, 1, 10.0, ids, full_inventory=ids)
+        reordered = [
+            {"name": "pytest", "exit_code": 0},
+            {"name": "lint-imports", "exit_code": 0},
+            {"name": "mypy", "exit_code": 0},
+            {"name": "ruff", "exit_code": 0},
+        ]
+        _resign_worker_receipt(w_ok, 0, lambda r: r.__setitem__("phases", reordered))
+        rcpt_ok, _ = gate.aggregate_partition_receipts(w_ok, python="3.14", partition_count=1, evidence_dir=ev_ok)
+        assert rcpt_ok["accepted"] is True, rcpt_ok.get("reasons")
+        disk_ok = _read_only_attempt_receipt(ev_ok)
+        assert disk_ok["accepted"] is True and disk_ok["reasons"] == []
+
+        extra_dup = [*reordered, {"name": "pytest", "exit_code": 0}]
+        dup_replacing_missing = [
+            {"name": "ruff", "exit_code": 0},
+            {"name": "ruff", "exit_code": 0},
+            {"name": "mypy", "exit_code": 0},
+            {"name": "pytest", "exit_code": 0},
+        ]
+        for label, bad_phases in (
+            ("extra_duplicate", extra_dup),
+            ("duplicate_replacing_missing", dup_replacing_missing),
+        ):
+            w_bad = tmp_path / f"w_phase_{label}"
+            ev_bad = tmp_path / f"ev_phase_{label}"
+            _make_worker_attempt(w_bad, 0, 1, 10.0, ids, full_inventory=ids)
+            _resign_worker_receipt(w_bad, 0, lambda r, v=bad_phases: r.__setitem__("phases", v))
+            rcpt, _ = gate.aggregate_partition_receipts(w_bad, python="3.14", partition_count=1, evidence_dir=ev_bad)
+            assert rcpt["accepted"] is False
+            disk = _read_only_attempt_receipt(ev_bad)
+            assert disk["accepted"] is False
+            assert any("missing or duplicate required gate phases" in r for r in disk["reasons"]), disk["reasons"]
+        return
+
     if case == "aggregate_worker_manifest_non_dict_scalar":
         ids = ["tests/test_a.py::t0"]
         for label, bad_manifest, exp_reason in (
@@ -4342,6 +4385,71 @@ def test_r36_gate_receipt_guards_never_escape_before_terminal_receipt(
             disk = _read_only_attempt_receipt(ev_dir)
             assert disk["accepted"] is False
             assert any(exp_reason in r for r in disk["reasons"]), disk["reasons"]
+        return
+
+    if case == "aggregate_workers_discovery_rglob_oserror":
+        ids = ["tests/test_a.py::t0"]
+        w_dir = tmp_path / "w_disc_io"
+        ev_dir = tmp_path / "ev_disc_io"
+        _make_worker_attempt(w_dir, 0, 1, 10.0, ids, full_inventory=ids)
+        orig_rglob = Path.rglob
+
+        def _faulty_discovery_rglob(self: Path, pattern: str, *args: Any, **kwargs: Any) -> Any:
+            if self == w_dir and pattern == "receipt.json":
+                raise OSError(errno.EIO, "injected discovery rglob error")
+            return orig_rglob(self, pattern, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "rglob", _faulty_discovery_rglob)
+        rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
+        assert rcpt["accepted"] is False
+        monkeypatch.undo()
+        disk = _read_only_attempt_receipt(ev_dir)
+        assert disk["accepted"] is False
+        assert any("unreadable workers directory" in r for r in disk["reasons"]), disk["reasons"]
+        return
+
+    if case == "aggregate_worker_dir_resolve_oserror":
+        ids = ["tests/test_a.py::t0"]
+        w_dir = tmp_path / "w_res_io"
+        ev_dir = tmp_path / "ev_res_io"
+        _make_worker_attempt(w_dir, 0, 1, 10.0, ids, full_inventory=ids)
+        att_dir = w_dir / "part-0" / "attempt-mock-0"
+        orig_resolve = Path.resolve
+
+        def _faulty_resolve(self: Path, *args: Any, **kwargs: Any) -> Path:
+            if self == att_dir:
+                raise OSError(errno.EIO, "injected worker resolve error")
+            return orig_resolve(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "resolve", _faulty_resolve)
+        rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
+        assert rcpt["accepted"] is False
+        monkeypatch.undo()
+        disk = _read_only_attempt_receipt(ev_dir)
+        assert disk["accepted"] is False
+        assert any("could not resolve worker directory" in r for r in disk["reasons"]), disk["reasons"]
+        return
+
+    if case == "aggregate_manifest_inventory_rglob_oserror":
+        ids = ["tests/test_a.py::t0"]
+        w_dir = tmp_path / "w_walk_io"
+        ev_dir = tmp_path / "ev_walk_io"
+        _make_worker_attempt(w_dir, 0, 1, 10.0, ids, full_inventory=ids)
+        att_dir = w_dir / "part-0" / "attempt-mock-0"
+        orig_rglob = Path.rglob
+
+        def _faulty_manifest_rglob(self: Path, pattern: str, *args: Any, **kwargs: Any) -> Any:
+            if self == att_dir and pattern == "*":
+                raise OSError(errno.EIO, "injected manifest walk error")
+            return orig_rglob(self, pattern, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "rglob", _faulty_manifest_rglob)
+        rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
+        assert rcpt["accepted"] is False
+        monkeypatch.undo()
+        disk = _read_only_attempt_receipt(ev_dir)
+        assert disk["accepted"] is False
+        assert any("unreadable worker directory" in r for r in disk["reasons"]), disk["reasons"]
         return
 
     if case == "aggregate_non_canonical_worker_receipt_json":

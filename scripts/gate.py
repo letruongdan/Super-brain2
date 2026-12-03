@@ -1730,6 +1730,13 @@ def _parse_finite_float(val: object) -> float | None:
     return parsed
 
 
+def _safe_is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
 def _is_finite_non_neg_number(val: object) -> bool:
     parsed = _parse_finite_float(val)
     return parsed is not None and parsed >= 0.0
@@ -1763,8 +1770,8 @@ def _validate_worker_fields(
         phases_clean = None
     else:
         phase_dicts = [p for p in phases_raw if isinstance(p, dict)]
-        if {str(p["name"]) for p in phase_dicts} != set(REQUIRED_PHASES):
-            field_reasons.append(f"{w_prefix}: missing required gate phases")
+        if sorted(str(p["name"]) for p in phase_dicts) != sorted(REQUIRED_PHASES):
+            field_reasons.append(f"{w_prefix}: missing or duplicate required gate phases")
             phases_clean = None
         else:
             phases_clean = phase_dicts
@@ -1838,7 +1845,12 @@ def aggregate_partition_receipts(
     if partition_count < 1:
         reasons.append(f"invalid partition_count {partition_count}")
 
-    receipt_paths = sorted(workers_dir.rglob("receipt.json")) if workers_dir.is_dir() else []
+    receipt_paths: list[Path] = []
+    try:
+        if workers_dir.is_dir():
+            receipt_paths = sorted(workers_dir.rglob("receipt.json"))
+    except OSError as err:
+        reasons.append(f"unreadable workers directory {workers_dir}: {type(err).__name__}: {err}")
     by_index: dict[int, tuple[Path, dict[str, object]]] = {}
     for r_path in receipt_paths:
         try:
@@ -1901,23 +1913,28 @@ def aggregate_partition_receipts(
         reasons.extend(field_reasons)
 
         if manifest_clean is not None:
-            w_root_resolved = w_dir.resolve()
-            for rel, exp_sha in manifest_clean.items():
-                artifact = w_dir / rel
-                try:
-                    art_ok = artifact.resolve().is_relative_to(w_root_resolved) and artifact.is_file()
-                except (OSError, ValueError):
-                    art_ok = False
-                if not art_ok:
-                    reasons.append(f"{w_prefix}: missing manifest artifact {rel}")
-                    continue
-                try:
-                    raw_art = artifact.read_bytes()
-                except OSError as err:
-                    reasons.append(f"{w_prefix}: unreadable artifact {rel}: {err}")
-                    continue
-                if digest_bytes(raw_art) != exp_sha:
-                    reasons.append(f"{w_prefix}: tampered artifact {rel}: manifest SHA-256 mismatch")
+            w_root_resolved: Path | None = None
+            try:
+                w_root_resolved = w_dir.resolve()
+            except OSError as err:
+                reasons.append(f"{w_prefix}: could not resolve worker directory: {type(err).__name__}: {err}")
+            if w_root_resolved is not None:
+                for rel, exp_sha in manifest_clean.items():
+                    artifact = w_dir / rel
+                    try:
+                        art_ok = artifact.resolve().is_relative_to(w_root_resolved) and artifact.is_file()
+                    except (OSError, ValueError):
+                        art_ok = False
+                    if not art_ok:
+                        reasons.append(f"{w_prefix}: missing manifest artifact {rel}")
+                        continue
+                    try:
+                        raw_art = artifact.read_bytes()
+                    except OSError as err:
+                        reasons.append(f"{w_prefix}: unreadable artifact {rel}: {err}")
+                        continue
+                    if digest_bytes(raw_art) != exp_sha:
+                        reasons.append(f"{w_prefix}: tampered artifact {rel}: manifest SHA-256 mismatch")
             try:
                 on_disk = {p.relative_to(w_dir).as_posix() for p in w_dir.rglob("*") if p.is_file()}
             except OSError as err:
@@ -1932,7 +1949,7 @@ def aggregate_partition_receipts(
 
         if phases_clean is not None:
             for p_entry in phases_clean:
-                if p_entry.get("exit_code") != 0:
+                if type(p_entry.get("exit_code")) is not int or p_entry.get("exit_code") != 0:
                     reasons.append(f"{w_prefix}: phase {p_entry['name']} failed")
 
         if w_time_val is not None:
@@ -1974,7 +1991,7 @@ def aggregate_partition_receipts(
         assert isinstance(part_meta, dict)
         full_p = w_dir / "collected-full.json"
         part_p = w_dir / "collected-partition.json"
-        if manifest_clean is None or "collected-full.json" not in manifest_clean or not full_p.is_file():
+        if manifest_clean is None or "collected-full.json" not in manifest_clean or not _safe_is_file(full_p):
             reasons.append(f"{w_prefix}: missing collected-full.json")
         else:
             try:
@@ -2004,7 +2021,7 @@ def aggregate_partition_receipts(
                         reasons.append(f"{w_prefix}: full test inventory mismatch across partitions")
 
         w_part_ids: list[str] | None = None
-        if manifest_clean is None or "collected-partition.json" not in manifest_clean or not part_p.is_file():
+        if manifest_clean is None or "collected-partition.json" not in manifest_clean or not _safe_is_file(part_p):
             reasons.append(f"{w_prefix}: missing collected-partition.json")
         else:
             try:
