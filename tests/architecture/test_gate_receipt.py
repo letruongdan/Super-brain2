@@ -7488,7 +7488,469 @@ def test_r42_posix_nonblocking_fifo_refused_finitely(
     assert any("unreadable artifact source.json" in r for r in disk_f["reasons"]), disk_f["reasons"]
 
 
+def _clone_stat_with_dev_ino(base: os.stat_result, *, st_dev: int, st_ino: int) -> os.stat_result:
+    return os.stat_result(
+        (
+            base.st_mode,
+            st_ino,
+            st_dev,
+            base.st_nlink,
+            base.st_uid,
+            base.st_gid,
+            base.st_size,
+            base.st_atime,
+            base.st_mtime,
+            base.st_ctime,
+        )
+    )
 
 
+@contextlib.contextmanager
+def _posix_dev_ino_sim(
+    monkeypatch: pytest.MonkeyPatch,
+    sim_root: Path,
+    *,
+    open_target_override: Callable[[Path, int | None, int], Path | None] | None = None,
+    fstat_override: Callable[[Path, os.stat_result], os.stat_result | None] | None = None,
+    lstat_override: Callable[[Path, int], os.stat_result | None] | None = None,
+) -> Iterator[dict[str, Any]]:
+    """Simulate POSIX dir_fd/fstat/lstat without calling realpath/resolve inside hooks."""
+    orig_open = os.open
+    orig_scandir = os.scandir
+    orig_lstat = os.lstat
+    orig_fstat = os.fstat
+    orig_stat = os.stat
+    orig_fdopen = os.fdopen
+    orig_close = os.close
+    orig_realpath = os.path.realpath
+
+    sim_root_res = sim_root.resolve()
+    sim_root_abs = Path(os.path.normpath(os.path.abspath(str(sim_root))))
+    next_fd = 30_000
+    fd_table: dict[int, tuple[Path, bool]] = {}
+    lstat_counts: dict[str, int] = {}
+    bypass_lstat = False
+    state: dict[str, Any] = {
+        "open_events": [],
+        "fd_scandir_calls": 0,
+        "unexpected_path_scans": [],
+        "fstat_calls": 0,
+        "lstat_calls": 0,
+        "fdopen_paths": [],
+        "leaked_fds": lambda: [fd for fd, (_, is_open) in fd_table.items() if is_open],
+    }
+
+    def _lex_norm(path_like: Any) -> Path:
+        p_abs = Path(os.path.normpath(os.path.abspath(os.fsdecode(path_like))))
+        if sim_root_abs != sim_root_res and p_abs.parts[: len(sim_root_abs.parts)] == sim_root_abs.parts:
+            return sim_root_res.joinpath(*p_abs.parts[len(sim_root_abs.parts) :])
+        return p_abs
+
+    def _alloc_fd(target_p: Path) -> int:
+        nonlocal next_fd
+        fd = next_fd
+        next_fd += 1
+        fd_table[fd] = (target_p, True)
+        return fd
+
+    class _FakePosixEntry:
+        def __init__(self, name: str, dir_fd: int, bound_dir: Path) -> None:
+            self.name = name
+            self.path = str(bound_dir / name)
+            self._dir_fd = dir_fd
+            self._bound_dir = bound_dir
+
+        def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+            entry = fd_table.get(self._dir_fd)
+            if entry is None or not entry[1] or entry[0] != self._bound_dir:
+                raise OSError(errno.EBADF, "Bad file descriptor")
+            target = self._bound_dir / self.name
+            return orig_stat(target) if follow_symlinks else orig_lstat(target)
+
+    class _FakeScandirCtx:
+        def __init__(self, fd: int) -> None:
+            entry = fd_table.get(fd)
+            if entry is None or not entry[1]:
+                raise OSError(errno.EBADF, "Bad file descriptor")
+            bound_dir = entry[0]
+            self._items = [_FakePosixEntry(name, fd, bound_dir) for name in sorted(os.listdir(bound_dir))]
+
+        def __enter__(self) -> list[_FakePosixEntry]:
+            return self._items
+
+        def __exit__(self, *exc: Any) -> None:
+            return None
+
+    def _sim_open(path: Any, flags: int, mode: int = 0o777, *, dir_fd: int | None = None) -> int:
+        if dir_fd is not None and dir_fd >= 30_000:
+            entry = fd_table.get(dir_fd)
+            if entry is None or not entry[1]:
+                raise OSError(errno.EBADF, "Bad file descriptor")
+            logical_target = _lex_norm(entry[0] / os.fsdecode(path))
+            actual_target = (
+                open_target_override(logical_target, dir_fd, len(state["open_events"]))
+                if open_target_override is not None
+                else None
+            ) or logical_target
+            if not actual_target.exists():
+                raise FileNotFoundError(errno.ENOENT, "No such file", str(actual_target))
+            fd = _alloc_fd(actual_target)
+            state["open_events"].append(("rel", logical_target, actual_target, fd))
+            return fd
+        if not isinstance(path, int):
+            p_norm = _lex_norm(path)
+            if _is_within_exact_components(p_norm, sim_root_res):
+                actual_target = (
+                    open_target_override(p_norm, None, len(state["open_events"]))
+                    if open_target_override is not None
+                    else None
+                ) or p_norm
+                if not actual_target.exists():
+                    raise FileNotFoundError(errno.ENOENT, "No such file", str(actual_target))
+                fd = _alloc_fd(actual_target)
+                state["open_events"].append(("abs", p_norm, actual_target, fd))
+                return fd
+        return orig_open(path, flags, mode) if dir_fd is None else orig_open(path, flags, mode, dir_fd=dir_fd)
+
+    def _sim_scandir(path: Any = ".") -> Any:
+        if isinstance(path, int):
+            state["fd_scandir_calls"] += 1
+            if path < 30_000:
+                raise OSError(errno.EBADF, "Bad file descriptor")
+            return _FakeScandirCtx(path)
+        p_norm = _lex_norm(path)
+        if _is_within_exact_components(p_norm, sim_root_res):
+            state["unexpected_path_scans"].append(os.fsdecode(path))
+            raise PermissionError(errno.EACCES, "path-based os.scandir forbidden under POSIX confinement")
+        return orig_scandir(path)
+
+    def _sim_lstat(path: Any, *, dir_fd: int | None = None) -> os.stat_result:
+        if bypass_lstat:
+            return orig_lstat(path) if dir_fd is None else orig_lstat(path, dir_fd=dir_fd)
+        if dir_fd is not None and dir_fd >= 30_000:
+            entry = fd_table.get(dir_fd)
+            if entry is None or not entry[1]:
+                raise OSError(errno.EBADF, "Bad file descriptor")
+            target_norm = _lex_norm(entry[0] / os.fsdecode(path))
+        else:
+            target_norm = _lex_norm(path)
+        if _is_within_exact_components(target_norm, sim_root_res):
+            state["lstat_calls"] += 1
+            key = str(target_norm)
+            nth = lstat_counts.get(key, 0)
+            lstat_counts[key] = nth + 1
+            if lstat_override is not None:
+                ov = lstat_override(target_norm, nth)
+                if ov is not None:
+                    return ov
+            return orig_lstat(target_norm)
+        return orig_lstat(path) if dir_fd is None else orig_lstat(path, dir_fd=dir_fd)
+
+    def _sim_fstat(fd: int) -> os.stat_result:
+        if fd >= 30_000:
+            state["fstat_calls"] += 1
+            entry = fd_table.get(fd)
+            if entry is None or not entry[1]:
+                raise OSError(errno.EBADF, "Bad file descriptor")
+            base_st = orig_stat(entry[0])
+            if fstat_override is not None:
+                ov = fstat_override(entry[0], base_st)
+                if ov is not None:
+                    return ov
+            return base_st
+        return orig_fstat(fd)
+
+    def _sim_close(fd: int) -> None:
+        if fd >= 30_000:
+            entry = fd_table.get(fd)
+            if entry is None or not entry[1]:
+                raise OSError(errno.EBADF, "double close / closed fd")
+            fd_table[fd] = (entry[0], False)
+            return
+        orig_close(fd)
+
+    class _SimBytesIO(io.BytesIO):
+        def __init__(self, initial: bytes, fd: int) -> None:
+            super().__init__(initial)
+            self._fd = fd
+
+        def close(self) -> None:
+            try:
+                super().close()
+            finally:
+                entry = fd_table.get(self._fd)
+                if entry is not None and entry[1]:
+                    _sim_close(self._fd)
+
+    def _sim_fdopen(fd: int, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if fd >= 30_000:
+            entry = fd_table.get(fd)
+            if entry is None or not entry[1]:
+                raise OSError(errno.EBADF, "Bad file descriptor")
+            state["fdopen_paths"].append(entry[0])
+            return _SimBytesIO(entry[0].read_bytes(), fd)
+        return orig_fdopen(fd, mode, *args, **kwargs)
+
+    def _sim_realpath(path: Any, *, strict: bool = False) -> str:
+        norm_p = _lex_norm(path)
+        if _is_within_exact_components(norm_p, sim_root_res):
+            return str(norm_p)
+        nonlocal bypass_lstat
+        prev = bypass_lstat
+        bypass_lstat = True
+        try:
+            res = orig_realpath(path, strict=strict) if strict else orig_realpath(path)
+            return os.fsdecode(res)
+        finally:
+            bypass_lstat = prev
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sys, "platform", "linux")
+        mp.setattr(os, "O_NONBLOCK", getattr(os, "O_NONBLOCK", 0o4000), raising=False)
+        mp.setattr(os, "open", _sim_open)
+        mp.setattr(os, "scandir", _sim_scandir)
+        mp.setattr(os, "lstat", _sim_lstat)
+        mp.setattr(os, "fstat", _sim_fstat)
+        mp.setattr(os, "fdopen", _sim_fdopen)
+        mp.setattr(os, "close", _sim_close)
+        mp.setattr(os.path, "realpath", _sim_realpath)
+        yield state
+
+
+def test_r43_posix_fd_identity_positive_twin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = ["tests/test_a.py::t0"]
+    w_pos = tmp_path / "w_r43_pos"
+    ev_pos = tmp_path / "ev_r43_pos"
+    _make_worker_attempt(w_pos, 0, 1, 10.0, ids, full_inventory=ids)
+    assert os.lstat(w_pos).st_ino != 0
+    if sys.platform != "win32":
+        ev_real = tmp_path / "ev_r43_pos_real"
+        rcpt_real, _ = gate.aggregate_partition_receipts(
+            w_pos, python="3.14", partition_count=1, evidence_dir=ev_real
+        )
+        assert rcpt_real["accepted"] is True, rcpt_real.get("reasons")
+        assert _read_verified_attempt_receipt(ev_real)["accepted"] is True
+    with _posix_dev_ino_sim(monkeypatch, w_pos) as sim:
+        # Exercise realpath() and lstat() inside the hook context to prove zero recursion.
+        assert os.path.realpath(w_pos) == str(w_pos.resolve()) or Path(os.path.realpath(w_pos)) == w_pos.resolve()
+        _ = os.lstat(w_pos)
+        rcpt_s, _ = gate.aggregate_partition_receipts(
+            w_pos, python="3.14", partition_count=1, evidence_dir=ev_pos
+        )
+    assert rcpt_s["accepted"] is True, rcpt_s.get("reasons")
+    assert _read_verified_attempt_receipt(ev_pos)["accepted"] is True
+    assert sim["unexpected_path_scans"] == []
+    assert sim["fd_scandir_calls"] >= 1
+    assert sim["fstat_calls"] >= 1
+    assert sim["lstat_calls"] >= 1
+    assert sim["leaked_fds"]() == []
+
+
+@pytest.mark.parametrize("mismatch_dim", ["diff_ino_same_dev", "diff_dev_same_ino"])
+def test_r43_posix_root_fd_rejects_swap_back_dev_ino_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mismatch_dim: str
+) -> None:
+    ids = ["tests/test_a.py::t0"]
+    w_legit = tmp_path / f"w_r43_legit_{mismatch_dim}"
+    outside_decoy = tmp_path / f"outside_r43_decoy_{mismatch_dim}"
+    ev_sub1 = tmp_path / f"ev_r43_sub1_{mismatch_dim}"
+    _make_worker_attempt(w_legit, 0, 1, 10.0, ids, full_inventory=ids)
+    _make_worker_attempt(outside_decoy, 0, 1, 10.0, ids, full_inventory=ids)
+    w_legit_res = w_legit.resolve()
+    decoy_res = outside_decoy.resolve()
+    legit_st = os.lstat(w_legit_res)
+
+    if sys.platform != "win32" and mismatch_dim == "diff_ino_same_dev":
+        # Genuine OS kernel descriptor swap on POSIX without simulator.
+        swap_tmp = tmp_path / "swap_r43_real_tmp"
+        ev_real = tmp_path / "ev_r43_real_swap"
+        orig_open_real = os.open
+        orig_close_real = os.close
+        swapped_real = False
+        tracked_real_fds: set[int] = set()
+
+        def _real_swap_open(path: Any, flags: int, mode: int = 0o777, *, dir_fd: int | None = None) -> int:
+            nonlocal swapped_real
+            if (
+                not swapped_real
+                and dir_fd is None
+                and not isinstance(path, int)
+                and os.path.normpath(os.path.abspath(os.fsdecode(path))) == str(w_legit_res)
+            ):
+                swapped_real = True
+                w_legit.rename(swap_tmp)
+                outside_decoy.rename(w_legit)
+                try:
+                    fd = orig_open_real(path, flags, mode)
+                    tracked_real_fds.add(fd)
+                    return fd
+                finally:
+                    w_legit.rename(outside_decoy)
+                    swap_tmp.rename(w_legit)
+            return (
+                orig_open_real(path, flags, mode)
+                if dir_fd is None
+                else orig_open_real(path, flags, mode, dir_fd=dir_fd)
+            )
+
+        def _real_track_close(fd: int) -> None:
+            tracked_real_fds.discard(fd)
+            orig_close_real(fd)
+
+        with monkeypatch.context() as mp_real:
+            mp_real.setattr(os, "open", _real_swap_open)
+            mp_real.setattr(os, "close", _real_track_close)
+            rcpt_real, _ = gate.aggregate_partition_receipts(
+                w_legit, python="3.14", partition_count=1, evidence_dir=ev_real
+            )
+        assert swapped_real is True
+        assert tracked_real_fds == set()
+        assert rcpt_real["accepted"] is False
+        assert _read_verified_attempt_receipt(ev_real)["accepted"] is False
+
+    def _swap_root_open(logical: Path, dir_fd: int | None, _nth: int) -> Path | None:
+        if dir_fd is None and logical == w_legit_res:
+            return decoy_res
+        return None
+
+    def _fstat_dim(actual: Path, base_st: os.stat_result) -> os.stat_result | None:
+        if actual == decoy_res and mismatch_dim == "diff_dev_same_ino":
+            return _clone_stat_with_dev_ino(base_st, st_dev=legit_st.st_dev + 999, st_ino=legit_st.st_ino)
+        return None
+
+    with _posix_dev_ino_sim(
+        monkeypatch, w_legit, open_target_override=_swap_root_open, fstat_override=_fstat_dim
+    ) as sim1:
+        rcpt1, _ = gate.aggregate_partition_receipts(
+            w_legit, python="3.14", partition_count=1, evidence_dir=ev_sub1
+        )
+    decoy_reads = [p for p in sim1["fdopen_paths"] if p == decoy_res or decoy_res in p.parents]
+    assert decoy_reads == [], f"decoy outside root was read despite fd/root mismatch: {decoy_reads}"
+    assert sim1["leaked_fds"]() == [], f"root_fd leaked after mismatch refusal: {sim1['leaked_fds']()}"
+    assert rcpt1["accepted"] is False
+    disk1 = _read_verified_attempt_receipt(ev_sub1)
+    assert disk1["accepted"] is False and disk1["reasons"]
+
+
+@pytest.mark.parametrize("mismatch_dim", ["diff_ino_same_dev", "diff_dev_same_ino"])
+def test_r43_posix_root_fd_rejects_post_bound_swap_dev_ino_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mismatch_dim: str
+) -> None:
+    w_legit = tmp_path / f"w_r43_pb_{mismatch_dim}"
+    outside_decoy = tmp_path / f"decoy_r43_pb_{mismatch_dim}"
+    w_legit.mkdir()
+    outside_decoy.mkdir()
+    w_legit_res = w_legit.resolve()
+    decoy_res = outside_decoy.resolve()
+    legit_st = os.lstat(w_legit_res)
+    decoy_base_st = os.stat(decoy_res)
+    swapped_stat = (
+        decoy_base_st
+        if mismatch_dim == "diff_ino_same_dev"
+        else _clone_stat_with_dev_ino(decoy_base_st, st_dev=legit_st.st_dev + 999, st_ino=legit_st.st_ino)
+    )
+
+    def _swap_root_open(logical: Path, dir_fd: int | None, _nth: int) -> Path | None:
+        if dir_fd is None and logical == w_legit_res:
+            return decoy_res
+        return None
+
+    def _fstat_swapped(actual: Path, _base_st: os.stat_result) -> os.stat_result | None:
+        if actual == decoy_res:
+            return swapped_stat
+        return None
+
+    def _lstat_post_swap(target_norm: Path, nth: int) -> os.stat_result | None:
+        if target_norm == w_legit_res and nth >= 1:
+            return swapped_stat
+        return None
+
+    with _posix_dev_ino_sim(
+        monkeypatch,
+        w_legit,
+        open_target_override=_swap_root_open,
+        fstat_override=_fstat_swapped,
+        lstat_override=_lstat_post_swap,
+    ) as sim2:
+        with pytest.raises(OSError) as exc_info:
+            gate._open_confined_root(w_legit, expected_resolved=w_legit_res)
+    assert exc_info.value.errno == errno.ELOOP
+    assert sim2["leaked_fds"]() == [], f"root_fd leaked after post-bound mismatch: {sim2['leaked_fds']()}"
+
+
+@pytest.mark.parametrize("mismatch_dim", ["diff_ino_same_dev", "diff_dev_same_ino"])
+def test_r43_posix_child_dir_fd_rejects_dev_ino_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mismatch_dim: str
+) -> None:
+    root_dir = tmp_path / f"root_r43_child_{mismatch_dim}"
+    child_legit = root_dir / "part-0"
+    decoy_dir = tmp_path / f"decoy_r43_child_{mismatch_dim}"
+    child_legit.mkdir(parents=True)
+    decoy_dir.mkdir()
+    child_legit_res = child_legit.resolve()
+    decoy_res = decoy_dir.resolve()
+    child_st = os.lstat(child_legit_res)
+
+    def _swap_child_open(logical: Path, dir_fd: int | None, _nth: int) -> Path | None:
+        if dir_fd is not None and logical == child_legit_res:
+            return decoy_res
+        return None
+
+    def _fstat_dim(actual: Path, base_st: os.stat_result) -> os.stat_result | None:
+        if actual == decoy_res and mismatch_dim == "diff_dev_same_ino":
+            return _clone_stat_with_dev_ino(base_st, st_dev=child_st.st_dev + 999, st_ino=child_st.st_ino)
+        return None
+
+    with _posix_dev_ino_sim(
+        monkeypatch, root_dir, open_target_override=_swap_child_open, fstat_override=_fstat_dim
+    ) as sim:
+        pinned_root = gate._open_confined_root(root_dir)
+        try:
+            with pytest.raises(OSError) as exc_info:
+                pinned_root.open_child_dir("part-0")
+            assert exc_info.value.errno == errno.ELOOP
+        finally:
+            pinned_root.close()
+    assert sim["leaked_fds"]() == [], f"child_fd leaked after dev/ino mismatch: {sim['leaked_fds']()}"
+
+
+@pytest.mark.parametrize("mismatch_dim", ["diff_ino_same_dev", "diff_dev_same_ino"])
+def test_r43_posix_leaf_fd_rejects_dev_ino_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mismatch_dim: str
+) -> None:
+    root_dir = tmp_path / f"root_r43_leaf_{mismatch_dim}"
+    root_dir.mkdir()
+    leaf_legit = root_dir / "source.json"
+    leaf_legit.write_bytes(b'{"legit": true}')
+    decoy_leaf = tmp_path / f"decoy_r43_leaf_{mismatch_dim}.json"
+    decoy_leaf.write_bytes(b'{"decoy": "SECRET"}')
+    leaf_legit_res = leaf_legit.resolve()
+    decoy_res = decoy_leaf.resolve()
+    leaf_st = os.lstat(leaf_legit_res)
+
+    def _swap_leaf_open(logical: Path, dir_fd: int | None, _nth: int) -> Path | None:
+        if dir_fd is not None and logical == leaf_legit_res:
+            return decoy_res
+        return None
+
+    def _fstat_dim(actual: Path, base_st: os.stat_result) -> os.stat_result | None:
+        if actual == decoy_res and mismatch_dim == "diff_dev_same_ino":
+            return _clone_stat_with_dev_ino(base_st, st_dev=leaf_st.st_dev + 999, st_ino=leaf_st.st_ino)
+        return None
+
+    with _posix_dev_ino_sim(
+        monkeypatch, root_dir, open_target_override=_swap_leaf_open, fstat_override=_fstat_dim
+    ) as sim:
+        pinned_root = gate._open_confined_root(root_dir)
+        try:
+            with pytest.raises(OSError) as exc_info:
+                pinned_root.read_rel_bytes(("source.json",))
+            assert exc_info.value.errno == errno.ELOOP
+        finally:
+            pinned_root.close()
+    assert decoy_res not in sim["fdopen_paths"]
+    assert sim["leaked_fds"]() == [], f"leaf_fd leaked after dev/ino mismatch: {sim['leaked_fds']()}"
 
 

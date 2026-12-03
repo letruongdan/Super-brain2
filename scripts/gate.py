@@ -1972,6 +1972,38 @@ def _validate_rel_segments(segments: Sequence[str], confined_root: Path, target_
             raise OSError(errno.ELOOP, f"file escapes confined root {confined_root}: {target_logical}")
 
 
+def _posix_verify_fd_identity(
+    fd_st: os.stat_result,
+    target_path: Path,
+    *,
+    expect_dir: bool,
+    link_msg: str,
+    expected_stat: os.stat_result | None = None,
+) -> None:
+    """Verify open POSIX fd matches the physical (st_dev, st_ino) object at target_path."""
+    path_st = os.lstat(target_path)
+    if _stat_is_reparse_or_link(path_st):
+        raise OSError(errno.ELOOP, link_msg)
+    if expect_dir:
+        if not stat.S_ISDIR(path_st.st_mode):
+            raise NotADirectoryError(errno.ENOTDIR, f"not a directory: {target_path}")
+    else:
+        if not stat.S_ISREG(path_st.st_mode):
+            if stat.S_ISDIR(path_st.st_mode):
+                raise IsADirectoryError(errno.EISDIR, f"expected regular file: {target_path}")
+            raise OSError(errno.ELOOP, link_msg)
+    if fd_st.st_ino == 0 or path_st.st_ino == 0:
+        raise OSError(errno.ELOOP, link_msg)
+    if (fd_st.st_dev, fd_st.st_ino) != (path_st.st_dev, path_st.st_ino):
+        raise OSError(errno.ELOOP, link_msg)
+    if expected_stat is not None:
+        if expected_stat.st_ino == 0 or (fd_st.st_dev, fd_st.st_ino) != (
+            expected_stat.st_dev,
+            expected_stat.st_ino,
+        ):
+            raise OSError(errno.ELOOP, link_msg)
+
+
 class _ConfinedDir:
     """Pinned directory handle/fd supporting link-free child opens and directory listings."""
 
@@ -2064,6 +2096,7 @@ class _ConfinedDir:
             child_final = Path(os.path.realpath(child_path))
             if not _is_final_path_child_of(child_final, self._final_path, seg):
                 raise OSError(errno.ELOOP, link_msg)
+            _posix_verify_fd_identity(st, child_final, expect_dir=True, link_msg=link_msg)
             ok = True
             return child_fd, child_final
         finally:
@@ -2244,8 +2277,11 @@ class _ConfinedDir:
                         raise IsADirectoryError(errno.EISDIR, f"expected regular file: {target_logical}")
                     raise OSError(errno.ELOOP, link_msg)
                 leaf_final = Path(os.path.realpath(target_logical))
-                if not _is_final_path_within(leaf_final, self._final_path):
+                if not _is_final_path_child_of(
+                    leaf_final, cur._final_path, leaf_name
+                ) or not _is_final_path_within(leaf_final, self._final_path):
                     raise OSError(errno.ELOOP, link_msg)
+                _posix_verify_fd_identity(st, leaf_final, expect_dir=False, link_msg=link_msg)
                 fh = os.fdopen(leaf_fd, "rb")
             except Exception:
                 os.close(leaf_fd)
@@ -2294,6 +2330,11 @@ def _open_confined_root(root_dir: Path, *, expected_resolved: Path | None = None
             if not ok:
                 _GATE_CLOSE_HANDLE(handle)
 
+    bound_st = os.lstat(bound_root)
+    if _stat_is_reparse_or_link(bound_st):
+        raise OSError(errno.ELOOP, link_msg)
+    if not stat.S_ISDIR(bound_st.st_mode):
+        raise NotADirectoryError(errno.ENOTDIR, f"not a directory: {root_dir}")
     dir_flags = (
         os.O_RDONLY
         | getattr(os, "O_DIRECTORY", 0)
@@ -2316,6 +2357,13 @@ def _open_confined_root(root_dir: Path, *, expected_resolved: Path | None = None
         root_final = Path(os.path.realpath(root_dir))
         if not _is_final_path_within(root_final, bound_root) or not _is_final_path_within(bound_root, root_final):
             raise OSError(errno.ELOOP, link_msg)
+        _posix_verify_fd_identity(
+            st,
+            root_final,
+            expect_dir=True,
+            link_msg=link_msg,
+            expected_stat=bound_st,
+        )
         ok = True
         return _ConfinedDir(handle_or_fd=root_fd, logical_path=root_dir, final_path=root_final)
     finally:
