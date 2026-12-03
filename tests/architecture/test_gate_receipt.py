@@ -3718,6 +3718,7 @@ def test_aggregate_partition_receipts_refuses_when_evidence_write_fails(
         "unknown_and_multi_outcome_children",
         "suite_summary_and_orphan_mismatches",
         "duplicate_nodeid_in_local_and_aggregate",
+        "nested_parent_suite_and_root_counter_mismatches",
         "positive_allowed_metadata_and_exact_counts",
     ],
 )
@@ -3809,7 +3810,53 @@ def test_r31_junit_parser_rejects_unknown_outcomes_multi_outcomes_and_suite_coun
         assert exc_dup.value is not None
         return
 
-    # Positive twin: allowed metadata (system-out, system-err, properties) + pass/fail/skip/xfail + exact suite counts.
+    if case == "nested_parent_suite_and_root_counter_mismatches":
+        for label, xml_body in (
+            (
+                "outer_suite_failures_mismatch",
+                "<testsuites>"
+                '<testsuite name="outer" tests="1" failures="1" errors="0">'
+                f'<testsuite name="inner" tests="1" failures="0" errors="0">{_tc("test_a")}</testsuite>'
+                "</testsuite>"
+                "</testsuites>",
+            ),
+            (
+                "outer_suite_tests_mismatch",
+                "<testsuites>"
+                '<testsuite name="outer" tests="2" failures="0" errors="0">'
+                f'<testsuite name="inner" tests="1" failures="0" errors="0">{_tc("test_a")}</testsuite>'
+                "</testsuite>"
+                "</testsuites>",
+            ),
+            (
+                "root_testsuites_counter_mismatch",
+                '<testsuites tests="2" failures="0" errors="0">'
+                f'<testsuite name="inner" tests="1" failures="0" errors="0">{_tc("test_a")}</testsuite>'
+                "</testsuites>",
+            ),
+            (
+                "compensating_nested_parent_and_child",
+                "<testsuites>"
+                '<testsuite name="outer1" tests="2" failures="0" errors="0">'
+                f'<testsuite name="inner1" tests="1" failures="0" errors="0">{_tc("test_a")}</testsuite>'
+                "</testsuite>"
+                '<testsuite name="outer2" tests="1" failures="0" errors="0">'
+                f'<testsuite name="inner2" tests="2" failures="0" errors="0">{_tc("test_b")}{_tc("test_c")}</testsuite>'
+                "</testsuite>"
+                "</testsuites>",
+            ),
+        ):
+            raw = xml_body.encode("utf-8")
+            xml_file = tmp_path / f"{label}.xml"
+            xml_file.write_bytes(raw)
+            with pytest.raises(ValueError, match=r"disagrees with observed") as exc_nested:
+                gate.parse_junit(xml_file)
+            assert exc_nested.value is not None
+            with pytest.raises(ValueError, match=r"disagrees with observed"):
+                gate._parse_junit_items(raw)
+        return
+
+    # Positive twin: allowed metadata + pass/fail/skip/xfail + valid leaf and nested parent suite totals.
     meta_xml = (
         "<testsuites>"
         '<testsuite name="pytest" tests="4" failures="1" errors="0" skipped="2">'
@@ -3843,4 +3890,24 @@ def test_r31_junit_parser_rejects_unknown_outcomes_multi_outcomes_and_suite_coun
     items, total_time = gate._parse_junit_items(meta_raw)
     assert items == [(nid, outcomes[nid]) for nid in ids]
     assert total_time == pytest.approx(0.40)
+
+    t_n1 = _tc("test_n1", extra_attr=' time="0.10"')
+    t_n2 = _tc("test_n2", fail_el, extra_attr=' time="0.20"')
+    nested_ok = (
+        '<testsuites tests="2" failures="1" errors="0" skipped="0">'
+        '<testsuite name="outer" tests="2" failures="1" errors="0" skipped="0">'
+        f'<testsuite name="inner1" tests="1" failures="0" errors="0">{t_n1}</testsuite>'
+        f'<testsuite name="inner2" tests="1" failures="1" errors="0">{t_n2}</testsuite>'
+        "</testsuite>"
+        "</testsuites>"
+    )
+    nested_raw = nested_ok.encode("utf-8")
+    nested_file = tmp_path / "valid_nested.xml"
+    nested_file.write_bytes(nested_raw)
+    n_ids, n_out = gate.parse_junit(nested_file)
+    assert n_ids == ["t/mod.py::test_n1", "t/mod.py::test_n2"]
+    assert n_out == {"t/mod.py::test_n1": "passed", "t/mod.py::test_n2": "failed"}
+    n_items, n_time = gate._parse_junit_items(nested_raw)
+    assert n_items == [(nid, n_out[nid]) for nid in n_ids]
+    assert n_time == pytest.approx(0.30)
 

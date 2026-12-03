@@ -730,38 +730,61 @@ def _outcome(case: ET.Element) -> str:
     return "xfailed" if kind == "pytest.xfail" else "skipped"
 
 
+def _check_suite_attrs(el: ET.Element, counts: dict[str, int], *, label: str) -> None:
+    for attr, obs_val in counts.items():
+        raw = el.get(attr)
+        if raw is None:
+            continue
+        if not raw.isdigit():
+            raise ValueError(f"JUnit {label} has non-integer {attr}={raw!r}")
+        if int(raw) != obs_val:
+            raise ValueError(f"JUnit {label} {attr}={raw} disagrees with observed {obs_val}")
+
+
 def _iter_validated_junit_cases(report: bytes) -> list[ET.Element]:
     root = ET.fromstring(report)
-    leaf_suites = [ts for ts in root.iter("testsuite") if ts.find("testsuite") is None]
-    if not leaf_suites:
-        raise ValueError("JUnit XML contains no leaf <testsuite>")
+    top_suites = [root] if root.tag == "testsuite" else root.findall("testsuite") if root.tag == "testsuites" else []
     all_cases: list[ET.Element] = []
-    for idx, ts in enumerate(leaf_suites):
+    visited_suites = 0
+
+    def _walk(ts: ET.Element) -> dict[str, int]:
+        nonlocal visited_suites
+        idx = visited_suites
+        visited_suites += 1
         cases = ts.findall("testcase")
-        obs_fail = 0
-        obs_err = 0
-        obs_skip = 0
+        counts = {"tests": len(cases), "failures": 0, "errors": 0, "skipped": 0}
         for case in cases:
             out = _outcome(case)
             if out == "failed":
-                obs_fail += 1
+                counts["failures"] += 1
             elif out == "error":
-                obs_err += 1
+                counts["errors"] += 1
             elif out in ("skipped", "xfailed"):
-                obs_skip += 1
-        declared_expected = {"tests": len(cases), "failures": obs_fail, "errors": obs_err, "skipped": obs_skip}
-        for attr, obs_val in declared_expected.items():
-            raw = ts.get(attr)
-            if raw is None:
-                continue
-            if not raw.isdigit():
-                raise ValueError(f"JUnit testsuite {idx} has non-integer {attr}={raw!r}")
-            if int(raw) != obs_val:
-                raise ValueError(f"JUnit testsuite {idx} {attr}={raw} disagrees with observed {obs_val}")
+                counts["skipped"] += 1
         all_cases.extend(cases)
+        for child_ts in ts.findall("testsuite"):
+            child_counts = _walk(child_ts)
+            for key in counts:
+                counts[key] += child_counts[key]
+        _check_suite_attrs(ts, counts, label=f"testsuite {idx}")
+        return counts
+
+    root_counts = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
+    for suite in top_suites:
+        c = _walk(suite)
+        for key in root_counts:
+            root_counts[key] += c[key]
+    if not visited_suites:
+        raise ValueError("JUnit XML contains no <testsuite>")
+    if root.tag == "testsuites":
+        _check_suite_attrs(root, root_counts, label="testsuites root")
     total_cases = len(list(root.iter("testcase")))
-    if total_cases != len(all_cases):
-        raise ValueError(f"JUnit XML has {total_cases - len(all_cases)} orphan/nested testcase element(s)")
+    total_suites = len(list(root.iter("testsuite")))
+    if total_cases != len(all_cases) or total_suites != visited_suites:
+        raise ValueError(
+            f"JUnit XML has {total_cases - len(all_cases)} orphan/nested testcase and "
+            f"{total_suites - visited_suites} orphan testsuite element(s)"
+        )
     return all_cases
 
 

@@ -312,19 +312,28 @@ def ensure_dir_on_volume_impl(
             pass
         except OSError as err:
             raise BrainError(ErrorCode.IO_ERROR, f"cannot create staging dir {path}: {err}") from err
+        child_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
         try:
-            cst = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-        except FileNotFoundError as err:
-            raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory vanished after creation") from err
+            child_fd = os.open(name, child_flags, dir_fd=parent_fd)
         except OSError as err:
-            raise BrainError(ErrorCode.IO_ERROR, f"cannot stat staging dir {path}: {err}") from err
-        child_id = PhysicalObjectId(
-            volume_id=f"dev:{cst.st_dev}",
-            object_id=f"ino:{cst.st_ino}",
-            is_link=stat.S_ISLNK(cst.st_mode),
-            is_dir=stat.S_ISDIR(cst.st_mode),
-        )
-        return _check_child_identity(path, child_id, expected_vol=expected_vol)
+            if err.errno in (errno.ENOENT, errno.ELOOP):
+                raise BrainError(
+                    ErrorCode.UNSAFE_PATH, "staging directory vanished or became a link after creation"
+                ) from err
+            if err.errno == errno.ENOTDIR:
+                raise BrainError(ErrorCode.INVALID_INPUT, f"staging path is not a directory: {path}") from err
+            raise BrainError(ErrorCode.IO_ERROR, f"cannot open staging dir {path}: {err}") from err
+        try:
+            cst = os.fstat(child_fd)
+            child_id = PhysicalObjectId(
+                volume_id=f"dev:{cst.st_dev}",
+                object_id=f"ino:{cst.st_ino}",
+                is_link=stat.S_ISLNK(cst.st_mode),
+                is_dir=stat.S_ISDIR(cst.st_mode),
+            )
+            return _check_child_identity(path, child_id, expected_vol=expected_vol)
+        finally:
+            os.close(child_fd)
     finally:
         os.close(parent_fd)
 
@@ -381,12 +390,15 @@ def ensure_trusted_dir_impl(
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
     if not isinstance(os_.permissions, PinnedDirectoryPermissionGuard):
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "directory permission guard lacks handle-identity pinning")
-    with os_.permissions.pin_directory_identity(path, pre_id):
+    with (
+        os_.permissions.pin_directory_identity(path.parent, expected_parent_id),
+        os_.permissions.pin_directory_identity(path, pre_id),
+    ):
         os_.permissions.secure_directory(path)
-    post_id = phys.stat_physical_identity(path)
-    if post_id is None or post_id.is_link or not post_id.is_dir or post_id.token() != pre_id.token():
-        raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed during hardening")
-    _check_expected_volume(phys, anchor_vol_fn, post_id.volume_id, volume_anchor, expected_vol)
-    if os_.permissions.check_ancestors(path) or os_.permissions.object_problems(path):
-        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
+        post_id = phys.stat_physical_identity(path)
+        if post_id is None or post_id.is_link or not post_id.is_dir or post_id.token() != pre_id.token():
+            raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed during hardening")
+        _check_expected_volume(phys, anchor_vol_fn, post_id.volume_id, volume_anchor, expected_vol)
+        if os_.permissions.check_ancestors(path) or os_.permissions.object_problems(path):
+            raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
     return post_id

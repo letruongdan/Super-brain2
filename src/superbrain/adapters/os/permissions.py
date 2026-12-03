@@ -523,14 +523,15 @@ if sys.platform == "win32":
             return self._object_problems(path, user)
 
         def _object_problems(self, path: Path, user: str) -> list[PermissionProblem]:
-            if Path.is_symlink is _ORIG_PATH_IS_SYMLINK:
-                try:
-                    if stat.S_ISLNK(os.lstat(path).st_mode):
-                        return []
-                except OSError:
-                    pass
-            elif path.is_symlink():
-                return []
+            if _pinned_dir_identity(path) is None:
+                if Path.is_symlink is _ORIG_PATH_IS_SYMLINK:
+                    try:
+                        if stat.S_ISLNK(os.lstat(path).st_mode):
+                            return []
+                    except OSError:
+                        pass
+                elif path.is_symlink():
+                    return []
             reason = self._entry_problem(path, user, {user, _SYSTEM_SID})
             return [PermissionProblem(path, reason)] if reason else []
 

@@ -254,15 +254,18 @@ def _ensure_trusted_dir(
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
     if not isinstance(os_.permissions, PinnedDirectoryPermissionGuard):
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "directory permission guard lacks handle-identity pinning")
-    with os_.permissions.pin_directory_identity(path, pre_id):
+    with (
+        os_.permissions.pin_directory_identity(path.parent, expected_parent_id),
+        os_.permissions.pin_directory_identity(path, pre_id),
+    ):
         os_.permissions.secure_directory(path)
-    _check_trusted_dir_vol(phys, path, None, volume_anchor, expected_vol)
-    post_id = phys.stat_physical_identity(path)
-    if post_id is None or post_id.is_link or not post_id.is_dir or post_id.token() != pre_id.token():
-        raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed during hardening")
-    _check_trusted_dir_vol(phys, path, post_id.volume_id, None, expected_vol)
-    if os_.permissions.check_ancestors(path) or os_.permissions.object_problems(path):
-        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
+        _check_trusted_dir_vol(phys, path, None, volume_anchor, expected_vol)
+        post_id = phys.stat_physical_identity(path)
+        if post_id is None or post_id.is_link or not post_id.is_dir or post_id.token() != pre_id.token():
+            raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed during hardening")
+        _check_trusted_dir_vol(phys, path, post_id.volume_id, None, expected_vol)
+        if os_.permissions.check_ancestors(path) or os_.permissions.object_problems(path):
+            raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
     return post_id
 
 
