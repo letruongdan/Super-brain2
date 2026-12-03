@@ -12,6 +12,7 @@ digests follow the same canonical-JSON rules as the rest of the code base.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import math
 import os
@@ -1737,8 +1738,13 @@ def _safe_is_file(path: Path) -> bool:
         return False
 
 
+def _stat_is_reparse_or_link(st: os.stat_result) -> bool:
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & reparse_flag)
+
+
 def _walk_files_fail_closed(root_dir: Path) -> list[Path]:
-    """Recursively list files under ``root_dir``, propagating any ``os.scandir``/stat ``OSError``."""
+    """Iteratively list regular files under ``root_dir``, failing closed on ``OSError``, links, and reparse points."""
     files: list[Path] = []
     stack: list[Path] = [root_dir]
     while stack:
@@ -1747,9 +1753,12 @@ def _walk_files_fail_closed(root_dir: Path) -> list[Path]:
             entries = list(it)
         for entry in entries:
             entry_path = Path(entry.path)
-            if entry.is_dir(follow_symlinks=False):
+            st = entry.stat(follow_symlinks=False)
+            if _stat_is_reparse_or_link(st):
+                raise OSError(errno.ELOOP, f"refusing link or reparse point during walk: {entry_path}")
+            if stat.S_ISDIR(st.st_mode):
                 stack.append(entry_path)
-            elif entry.is_file():
+            elif stat.S_ISREG(st.st_mode):
                 files.append(entry_path)
     return files
 
@@ -1862,10 +1871,16 @@ def aggregate_partition_receipts(
     if partition_count < 1:
         reasons.append(f"invalid partition_count {partition_count}")
 
+    workers_root_resolved: Path | None = None
     receipt_paths: list[Path] = []
     try:
         if workers_dir.is_dir():
-            receipt_paths = sorted(p for p in _walk_files_fail_closed(workers_dir) if p.name == "receipt.json")
+            workers_root_resolved = workers_dir.resolve()
+            receipt_paths = sorted(
+                p
+                for p in _walk_files_fail_closed(workers_dir)
+                if os.path.normcase(p.name) == os.path.normcase("receipt.json")
+            )
     except OSError as err:
         reasons.append(f"unreadable workers directory {workers_dir}: {type(err).__name__}: {err}")
     by_index: dict[int, tuple[Path, dict[str, object]]] = {}
@@ -1935,6 +1950,13 @@ def aggregate_partition_receipts(
                 w_root_resolved = w_dir.resolve()
             except OSError as err:
                 reasons.append(f"{w_prefix}: could not resolve worker directory: {type(err).__name__}: {err}")
+            if (
+                w_root_resolved is not None
+                and workers_root_resolved is not None
+                and not w_root_resolved.is_relative_to(workers_root_resolved)
+            ):
+                reasons.append(f"{w_prefix}: worker directory escapes workers root")
+                continue
             if w_root_resolved is not None:
                 for rel, exp_sha in manifest_clean.items():
                     artifact = w_dir / rel

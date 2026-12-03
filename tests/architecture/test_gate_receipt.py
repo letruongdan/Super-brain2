@@ -5,8 +5,10 @@ import errno
 import inspect
 import json
 import math
+import ntpath
 import os
 import platform
+import posixpath
 import re
 import shutil
 import signal
@@ -4794,5 +4796,358 @@ def test_r36_gate_receipt_guards_never_escape_before_terminal_receipt(
     assert agg_disk["counts"]["passed"] == 4
     assert agg_disk["total_junit_seconds"] == pytest.approx(1.0)
     assert agg_disk["worker_sum_seconds"] == pytest.approx(20.0)
+
+
+def _make_dir_link(link_path: Path, target_path: Path) -> None:
+    if sys.platform == "win32":
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link_path), str(target_path)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    else:
+        os.symlink(target_path, link_path, target_is_directory=True)
+
+
+def _remove_dir_link(link_path: Path) -> None:
+    if not link_path.exists() and not link_path.is_symlink():
+        return
+    if sys.platform == "win32":
+        os.rmdir(link_path)
+    else:
+        link_path.unlink()
+
+
+def _read_verified_attempt_receipt(ev_dir: Path) -> dict[str, Any]:
+    attempts = list(ev_dir.glob("attempt-*/receipt.json"))
+    assert len(attempts) == 1, f"expected 1 attempt receipt under {ev_dir}, found {attempts}"
+    disk = cast(dict[str, Any], json.loads(attempts[0].read_text(encoding="utf-8")))
+    stored_digest = disk.get("receipt_digest")
+    assert isinstance(stored_digest, str) and stored_digest.startswith("sha256:"), stored_digest
+    body = {k: v for k, v in disk.items() if k != "receipt_digest"}
+    assert stored_digest == digest_bytes(canonical_json(body)), "on-disk receipt_digest mismatch"
+    return disk
+
+
+def test_r40_gate_discovery_receipt_casing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ids = ["tests/test_a.py::t0"]
+
+    # Control 1: standard lowercase receipt.json is accepted.
+    w_ok = tmp_path / "w_case_ok"
+    ev_ok = tmp_path / "ev_case_ok"
+    _make_worker_attempt(w_ok, 0, 1, 10.0, ids, full_inventory=ids)
+    rcpt_ok, _ = gate.aggregate_partition_receipts(w_ok, python="3.14", partition_count=1, evidence_dir=ev_ok)
+    assert rcpt_ok["accepted"] is True, rcpt_ok.get("reasons")
+    disk_ok = _read_verified_attempt_receipt(ev_ok)
+    assert disk_ok["accepted"] is True and disk_ok["reasons"] == []
+
+    # Variant 2 (case-insensitive discovery): receipt.json + duplicate RECEIPT.JSON on partition 0.
+    monkeypatch.setattr(os.path, "normcase", ntpath.normcase)
+    w_dup = tmp_path / "w_case_dup"
+    ev_dup = tmp_path / "ev_case_dup"
+    _make_worker_attempt(w_dup, 0, 1, 10.0, ids, full_inventory=ids)
+    w_dup_src = tmp_path / "w_case_dup_src"
+    _make_worker_attempt(w_dup_src, 0, 1, 10.0, ids, full_inventory=ids)
+    dup_att = w_dup / "part-0" / "attempt-dup"
+    shutil.copytree(w_dup_src / "part-0" / "attempt-mock-0", dup_att)
+    (dup_att / "receipt.json").rename(dup_att / "RECEIPT.JSON")
+    assert any(p.name == "RECEIPT.JSON" for p in dup_att.iterdir())
+    rcpt_dup, _ = gate.aggregate_partition_receipts(w_dup, python="3.14", partition_count=1, evidence_dir=ev_dup)
+    assert rcpt_dup["accepted"] is False
+    disk_dup = _read_verified_attempt_receipt(ev_dup)
+    assert disk_dup["accepted"] is False
+    assert disk_dup["reasons"] == ["duplicate partition index 0 among worker receipts"], disk_dup["reasons"]
+
+    # Variant 3 (case-insensitive discovery): only uppercase RECEIPT.JSON exists (valid vs tampered).
+    w_upper_ok = tmp_path / "w_upper_ok"
+    ev_upper_ok = tmp_path / "ev_upper_ok"
+    _make_worker_attempt(w_upper_ok, 0, 1, 10.0, ids, full_inventory=ids)
+    upper_att = w_upper_ok / "part-0" / "attempt-mock-0"
+    (upper_att / "receipt.json").rename(upper_att / "RECEIPT.JSON")
+    assert any(p.name == "RECEIPT.JSON" for p in upper_att.iterdir())
+    rcpt_uok, _ = gate.aggregate_partition_receipts(
+        w_upper_ok, python="3.14", partition_count=1, evidence_dir=ev_upper_ok
+    )
+    assert rcpt_uok["accepted"] is True, rcpt_uok.get("reasons")
+    disk_uok = _read_verified_attempt_receipt(ev_upper_ok)
+    assert disk_uok["accepted"] is True and disk_uok["reasons"] == []
+
+    w_upper_bad = tmp_path / "w_upper_bad"
+    ev_upper_bad = tmp_path / "ev_upper_bad"
+    _make_worker_attempt(w_upper_bad, 0, 1, 10.0, ids, full_inventory=ids)
+    upper_bad_att = w_upper_bad / "part-0" / "attempt-mock-0"
+    upper_bad_rcpt = upper_bad_att / "RECEIPT.JSON"
+    (upper_bad_att / "receipt.json").rename(upper_bad_rcpt)
+    bad_obj = json.loads(upper_bad_rcpt.read_text(encoding="utf-8"))
+    bad_obj["receipt_digest"] = "sha256:" + ("0" * 64)
+    upper_bad_rcpt.write_text(json.dumps(bad_obj, indent=2), encoding="utf-8")
+    rcpt_ubad, _ = gate.aggregate_partition_receipts(
+        w_upper_bad, python="3.14", partition_count=1, evidence_dir=ev_upper_bad
+    )
+    assert rcpt_ubad["accepted"] is False
+    disk_ubad = _read_verified_attempt_receipt(ev_upper_bad)
+    assert disk_ubad["accepted"] is False
+    assert disk_ubad["reasons"] == [
+        f"worker receipt {upper_bad_rcpt} has tampered or invalid receipt_digest",
+        "missing partition(s): [0]",
+    ], disk_ubad["reasons"]
+    monkeypatch.undo()
+
+    # Variant 4 (case-sensitive filesystem control): only exact "receipt.json" matches.
+    monkeypatch.setattr(os.path, "normcase", posixpath.normcase)
+    w_cs_miss = tmp_path / "w_cs_miss"
+    ev_cs_miss = tmp_path / "ev_cs_miss"
+    _make_worker_attempt(w_cs_miss, 0, 1, 10.0, ids, full_inventory=ids)
+    cs_att = w_cs_miss / "part-0" / "attempt-mock-0"
+    (cs_att / "receipt.json").rename(cs_att / "RECEIPT.JSON")
+    rcpt_csm, _ = gate.aggregate_partition_receipts(
+        w_cs_miss, python="3.14", partition_count=1, evidence_dir=ev_cs_miss
+    )
+    assert rcpt_csm["accepted"] is False
+    disk_csm = _read_verified_attempt_receipt(ev_cs_miss)
+    assert disk_csm["accepted"] is False
+    assert disk_csm["reasons"] == ["missing partition(s): [0]"], disk_csm["reasons"]
+
+    w_cs_ok = tmp_path / "w_cs_ok"
+    ev_cs_ok = tmp_path / "ev_cs_ok"
+    _make_worker_attempt(w_cs_ok, 0, 1, 10.0, ids, full_inventory=ids)
+    stray_dir = w_cs_ok / "part-0" / "attempt-stray"
+    stray_dir.mkdir(parents=True)
+    (stray_dir / "RECEIPT.JSON").write_text('{"invalid": true}', encoding="utf-8")
+    rcpt_cso, _ = gate.aggregate_partition_receipts(
+        w_cs_ok, python="3.14", partition_count=1, evidence_dir=ev_cs_ok
+    )
+    assert rcpt_cso["accepted"] is True, rcpt_cso.get("reasons")
+    disk_cso = _read_verified_attempt_receipt(ev_cs_ok)
+    assert disk_cso["accepted"] is True and disk_cso["reasons"] == []
+    monkeypatch.undo()
+
+
+def test_r40_gate_walk_refuses_junctions_and_cycles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ids = ["tests/test_a.py::t0"]
+    orig_scandir = os.scandir
+    orig_resolve = Path.resolve
+
+    def _spy_scandir(
+        scanned: list[tuple[Path, Path]], *, max_calls: int = 50
+    ) -> Callable[..., Any]:
+        def _wrapped(path: Any = ".") -> Any:
+            if not isinstance(path, int):
+                p = Path(os.fsdecode(path))
+                scanned.append((p, orig_resolve(p)))
+                if len(scanned) > max_calls:
+                    raise RuntimeError(f"scandir call limit {max_calls} exceeded at {p}")
+            return orig_scandir(path)
+
+        return _wrapped
+
+    # Subcase 1: normal regular subdirectories pass cleanly.
+    w_ok = tmp_path / "w_junc_ok"
+    ev_ok = tmp_path / "ev_junc_ok"
+    _make_worker_attempt(w_ok, 0, 1, 10.0, ids, full_inventory=ids)
+    (w_ok / "extra_subdir").mkdir()
+    (w_ok / "part-0" / "attempt-mock-0" / "extra_nested").mkdir()
+    rcpt_ok, _ = gate.aggregate_partition_receipts(w_ok, python="3.14", partition_count=1, evidence_dir=ev_ok)
+    assert rcpt_ok["accepted"] is True, rcpt_ok.get("reasons")
+    disk_ok = _read_verified_attempt_receipt(ev_ok)
+    assert disk_ok["accepted"] is True and disk_ok["reasons"] == []
+
+    # Subcase 2: junction pointing to a valid attempt outside workers_dir.
+    outside_root = tmp_path / "outside_root"
+    _make_worker_attempt(outside_root, 0, 1, 10.0, ids, full_inventory=ids)
+    outside_att = outside_root / "part-0" / "attempt-mock-0"
+    w_ext = tmp_path / "w_ext_junc"
+    ev_ext = tmp_path / "ev_ext_junc"
+    (w_ext / "part-0").mkdir(parents=True)
+    ext_link = w_ext / "part-0" / "linked_attempt"
+    scanned_ext: list[tuple[Path, Path]] = []
+    _make_dir_link(ext_link, outside_att)
+    try:
+        monkeypatch.setattr(os, "scandir", _spy_scandir(scanned_ext))
+        rcpt_ext, _ = gate.aggregate_partition_receipts(
+            w_ext, python="3.14", partition_count=1, evidence_dir=ev_ext
+        )
+        assert rcpt_ext["accepted"] is False
+    finally:
+        monkeypatch.undo()
+        _remove_dir_link(ext_link)
+    outside_resolved = outside_att.resolve()
+    assert not any(
+        res == outside_resolved or res.is_relative_to(outside_resolved) for _, res in scanned_ext
+    )
+    disk_ext = _read_verified_attempt_receipt(ev_ext)
+    assert disk_ext["accepted"] is False
+    exp_ext_err = OSError(errno.ELOOP, f"refusing link or reparse point during walk: {ext_link}")
+    assert disk_ext["reasons"] == [
+        f"unreadable workers directory {w_ext}: OSError: {exp_ext_err}",
+        "missing partition(s): [0]",
+    ], disk_ext["reasons"]
+
+    # Subcase 3a: junction inside manifest tree present at discovery.
+    outside_sub = tmp_path / "outside_sub_3a"
+    outside_sub.mkdir()
+    (outside_sub / "secret.txt").write_text("x", encoding="utf-8")
+    w_man_disc = tmp_path / "w_man_disc"
+    ev_man_disc = tmp_path / "ev_man_disc"
+    _make_worker_attempt(w_man_disc, 0, 1, 10.0, ids, full_inventory=ids)
+    man_link_3a = w_man_disc / "part-0" / "attempt-mock-0" / "junc_sub"
+    scanned_3a: list[tuple[Path, Path]] = []
+    _make_dir_link(man_link_3a, outside_sub)
+    try:
+        monkeypatch.setattr(os, "scandir", _spy_scandir(scanned_3a))
+        rcpt_3a, _ = gate.aggregate_partition_receipts(
+            w_man_disc, python="3.14", partition_count=1, evidence_dir=ev_man_disc
+        )
+        assert rcpt_3a["accepted"] is False
+    finally:
+        monkeypatch.undo()
+        _remove_dir_link(man_link_3a)
+    outside_sub_res = outside_sub.resolve()
+    assert not any(
+        res == outside_sub_res or res.is_relative_to(outside_sub_res) for _, res in scanned_3a
+    )
+    disk_3a = _read_verified_attempt_receipt(ev_man_disc)
+    assert disk_3a["accepted"] is False
+    exp_3a_err = OSError(errno.ELOOP, f"refusing link or reparse point during walk: {man_link_3a}")
+    assert disk_3a["reasons"] == [
+        f"unreadable workers directory {w_man_disc}: OSError: {exp_3a_err}",
+        "missing partition(s): [0]",
+    ], disk_3a["reasons"]
+
+    # Subcase 3b: junction inside manifest tree planted right before manifest walk.
+    outside_sub_3b = tmp_path / "outside_sub_3b"
+    outside_sub_3b.mkdir()
+    (outside_sub_3b / "secret.txt").write_text("x", encoding="utf-8")
+    w_man_walk = tmp_path / "w_man_walk"
+    ev_man_walk = tmp_path / "ev_man_walk"
+    _make_worker_attempt(w_man_walk, 0, 1, 10.0, ids, full_inventory=ids)
+    att_3b = w_man_walk / "part-0" / "attempt-mock-0"
+    man_link_3b = att_3b / "junc_sub"
+    scanned_3b: list[tuple[Path, Path]] = []
+    planted_3b = False
+
+    def _plant_junc_on_att_resolve(self: Path, *args: Any, **kwargs: Any) -> Path:
+        nonlocal planted_3b
+        resolved = orig_resolve(self, *args, **kwargs)
+        if not planted_3b and self == att_3b:
+            _make_dir_link(man_link_3b, outside_sub_3b)
+            planted_3b = True
+        return resolved
+
+    try:
+        monkeypatch.setattr(os, "scandir", _spy_scandir(scanned_3b))
+        monkeypatch.setattr(Path, "resolve", _plant_junc_on_att_resolve)
+        rcpt_3b, _ = gate.aggregate_partition_receipts(
+            w_man_walk, python="3.14", partition_count=1, evidence_dir=ev_man_walk
+        )
+        assert rcpt_3b["accepted"] is False
+    finally:
+        monkeypatch.undo()
+        _remove_dir_link(man_link_3b)
+    assert planted_3b is True
+    outside_sub_3b_res = outside_sub_3b.resolve()
+    assert not any(
+        res == outside_sub_3b_res or res.is_relative_to(outside_sub_3b_res) for _, res in scanned_3b
+    )
+    disk_3b = _read_verified_attempt_receipt(ev_man_walk)
+    assert disk_3b["accepted"] is False
+    exp_3b_err = OSError(errno.ELOOP, f"refusing link or reparse point during walk: {man_link_3b}")
+    assert disk_3b["reasons"] == [
+        f"partition 0: unreadable worker directory: {exp_3b_err}",
+    ], disk_3b["reasons"]
+
+    # Subcase 4: cyclic junction pointing to parent workers_dir terminates finitely and refuses.
+    w_cyc = tmp_path / "w_cyc_junc"
+    ev_cyc = tmp_path / "ev_cyc_junc"
+    _make_worker_attempt(w_cyc, 0, 1, 10.0, ids, full_inventory=ids)
+    cyc_link = w_cyc / "loop"
+    scanned_cyc: list[tuple[Path, Path]] = []
+    _make_dir_link(cyc_link, w_cyc)
+    try:
+        monkeypatch.setattr(os, "scandir", _spy_scandir(scanned_cyc, max_calls=50))
+        rcpt_cyc, _ = gate.aggregate_partition_receipts(
+            w_cyc, python="3.14", partition_count=1, evidence_dir=ev_cyc
+        )
+        assert rcpt_cyc["accepted"] is False
+    finally:
+        monkeypatch.undo()
+        _remove_dir_link(cyc_link)
+    assert len(scanned_cyc) <= 10, scanned_cyc
+    assert all(raw != cyc_link for raw, _ in scanned_cyc)
+    disk_cyc = _read_verified_attempt_receipt(ev_cyc)
+    assert disk_cyc["accepted"] is False
+    exp_cyc_err = OSError(errno.ELOOP, f"refusing link or reparse point during walk: {cyc_link}")
+    assert disk_cyc["reasons"] == [
+        f"unreadable workers directory {w_cyc}: OSError: {exp_cyc_err}",
+        "missing partition(s): [0]",
+    ], disk_cyc["reasons"]
+
+
+def test_r40_gate_worker_dir_containment_blocks_escape(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = ["tests/test_a.py::t0"]
+
+    # Control: normal worker directory inside workers_dir is accepted.
+    w_ok = tmp_path / "w_contain_ok"
+    ev_ok = tmp_path / "ev_contain_ok"
+    _make_worker_attempt(w_ok, 0, 1, 10.0, ids, full_inventory=ids)
+    rcpt_ok, _ = gate.aggregate_partition_receipts(w_ok, python="3.14", partition_count=1, evidence_dir=ev_ok)
+    assert rcpt_ok["accepted"] is True, rcpt_ok.get("reasons")
+    disk_ok = _read_verified_attempt_receipt(ev_ok)
+    assert disk_ok["accepted"] is True and disk_ok["reasons"] == []
+
+    # Escape case: post-discovery TOCTOU swap replaces attempt-mock-0 with a junction to outside/attempt-mock-0.
+    w_esc = tmp_path / "w_contain_esc"
+    ev_esc = tmp_path / "ev_contain_esc"
+    _make_worker_attempt(w_esc, 0, 1, 10.0, ids, full_inventory=ids)
+    outside_esc = tmp_path / "outside_contain_esc"
+    _make_worker_attempt(outside_esc, 0, 1, 10.0, ids, full_inventory=ids)
+
+    local_att = w_esc / "part-0" / "attempt-mock-0"
+    outside_att = outside_esc / "part-0" / "attempt-mock-0"
+    moved_away = tmp_path / "moved_away_att"
+    receipt_file = local_att / "receipt.json"
+    orig_read_text = Path.read_text
+    orig_read_bytes = Path.read_bytes
+    swapped = False
+    outside_reads: list[Path] = []
+
+    def _tracking_swap_read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        nonlocal swapped
+        result = orig_read_text(self, *args, **kwargs)
+        if not swapped and self == receipt_file:
+            local_att.rename(moved_away)
+            _make_dir_link(local_att, outside_att)
+            swapped = True
+            return result
+        if swapped and self.resolve().is_relative_to(outside_att.resolve()):
+            outside_reads.append(self)
+        return result
+
+    def _tracking_read_bytes(self: Path) -> bytes:
+        if swapped and self.resolve().is_relative_to(outside_att.resolve()):
+            outside_reads.append(self)
+        return orig_read_bytes(self)
+
+    try:
+        monkeypatch.setattr(Path, "read_text", _tracking_swap_read_text)
+        monkeypatch.setattr(Path, "read_bytes", _tracking_read_bytes)
+        rcpt_esc, _ = gate.aggregate_partition_receipts(
+            w_esc, python="3.14", partition_count=1, evidence_dir=ev_esc
+        )
+        assert rcpt_esc["accepted"] is False
+    finally:
+        monkeypatch.undo()
+        if swapped:
+            _remove_dir_link(local_att)
+
+    assert swapped is True
+    assert outside_reads == [], f"escaped files read from outside root: {outside_reads}"
+    disk_esc = _read_verified_attempt_receipt(ev_esc)
+    assert disk_esc["accepted"] is False
+    assert disk_esc["reasons"] == ["partition 0: worker directory escapes workers root"], disk_esc["reasons"]
+
 
 
