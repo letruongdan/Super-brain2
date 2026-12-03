@@ -3720,6 +3720,7 @@ def test_aggregate_partition_receipts_refuses_when_evidence_write_fails(
         "duplicate_nodeid_in_local_and_aggregate",
         "nested_parent_suite_and_root_counter_mismatches",
         "deep_nesting_limit_and_wide_shallow_trees",
+        "unknown_encoding_terminal_receipt_in_local_and_aggregate",
         "positive_allowed_metadata_and_exact_counts",
     ],
 )
@@ -3935,6 +3936,107 @@ def test_r31_junit_parser_rejects_unknown_outcomes_multi_outcomes_and_suite_coun
         assert isinstance(agg_reasons, list) and any(
             isinstance(r, str) and "exceeds limit" in r for r in agg_reasons
         ), agg_reasons
+        return
+
+    if case == "unknown_encoding_terminal_receipt_in_local_and_aggregate":
+        def _enc_xml(enc: str, *, classname: str, tc_file: str, name: str) -> bytes:
+            return (
+                f'<?xml version="1.0" encoding="{enc}"?>'
+                f'<testsuites tests="1" failures="0" errors="0">'
+                f'<testsuite name="s" tests="1" failures="0" errors="0">'
+                f'<testcase classname="{classname}" file="{tc_file}" name="{name}" time="0.01"/>'
+                f"</testsuite></testsuites>"
+            ).encode("ascii")
+
+        bad_agg_bytes = _enc_xml("unknown-encoding", classname="tests.test_a", tc_file="tests/test_a.py", name="t0")
+        good_agg_bytes = _enc_xml("utf-8", classname="tests.test_a", tc_file="tests/test_a.py", name="t0")
+        bad_file = tmp_path / "bad_enc.xml"
+        bad_file.write_bytes(bad_agg_bytes)
+        with pytest.raises(LookupError, match=r"unknown encoding"):
+            gate.parse_junit(bad_file)
+        with pytest.raises(LookupError, match=r"unknown encoding"):
+            gate._parse_junit_items(bad_agg_bytes)
+        good_file = tmp_path / "good_enc.xml"
+        good_file.write_bytes(good_agg_bytes)
+        assert gate.parse_junit(good_file) == (["tests/test_a.py::t0"], {"tests/test_a.py::t0": "passed"})
+        assert gate._parse_junit_items(good_agg_bytes)[0] == [("tests/test_a.py::t0", "passed")]
+
+        class _EncJunitRunner(FakeRunner):
+            def __init__(self, root_dir: Path, payload: bytes) -> None:
+                super().__init__(root_dir, codes={})
+                self._payload = payload
+
+            def __call__(self, cmd: Sequence[str], *, cwd: Path, timeout_s: float) -> tuple[int | None, str, float]:
+                rc, out, secs = super().__call__(cmd, cwd=cwd, timeout_s=timeout_s)
+                if self.key(list(cmd)) == "pytest":
+                    junit_arg = next(a for a in cmd if a.startswith("--junitxml=")).split("=", 1)[1]
+                    Path(junit_arg).write_bytes(self._payload)
+                return rc, out, secs
+
+        bad_local_bytes = _enc_xml("unknown-encoding", classname="t.test_a", tc_file="t/test_a.py", name="test_a")
+        good_local_bytes = _enc_xml("utf-8", classname="t.test_a", tc_file="t/test_a.py", name="test_a")
+        monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+
+        local_bad_tmp = tmp_path / "local_bad_enc"
+        local_bad_tmp.mkdir()
+        local_bad_ev = tmp_path / "local_bad_ev"
+        monkeypatch.setattr(gate, "run", _EncJunitRunner(local_bad_tmp, bad_local_bytes))
+        local_bad_rcpt, _ = gate.run_gate(local_bad_tmp / "repo", "3.14", evidence_dir=local_bad_ev)
+        assert local_bad_rcpt["accepted"] is False
+        assert any("unknown encoding" in r for r in cast(list[str], local_bad_rcpt["reasons"]))
+        local_bad_attempts = list(local_bad_ev.glob("attempt-*/receipt.json"))
+        assert len(local_bad_attempts) == 1
+        local_bad_disk = json.loads(local_bad_attempts[0].read_text(encoding="utf-8"))
+        assert local_bad_disk["accepted"] is False
+        assert any("unknown encoding" in r for r in local_bad_disk["reasons"])
+
+        local_good_tmp = tmp_path / "local_good_enc"
+        local_good_tmp.mkdir()
+        local_good_ev = tmp_path / "local_good_ev"
+        monkeypatch.setattr(gate, "run", _EncJunitRunner(local_good_tmp, good_local_bytes))
+        local_good_rcpt, _ = gate.run_gate(local_good_tmp / "repo", "3.14", evidence_dir=local_good_ev)
+        assert local_good_rcpt["accepted"] is True, local_good_rcpt.get("reasons")
+        local_good_disk = json.loads(next(local_good_ev.glob("attempt-*/receipt.json")).read_text(encoding="utf-8"))
+        assert local_good_disk["accepted"] is True and local_good_disk["reasons"] == []
+        assert local_good_disk["counts"]["passed"] == 1
+
+        def _write_agg_worker(base_dir: Path, payload: bytes) -> None:
+            tc0 = ["tests/test_a.py::t0"]
+            _make_worker_attempt(base_dir, 0, 1, 10.0, tc0, full_inventory=tc0)
+            att_dir = base_dir / "part-0" / "attempt-mock-0"
+            (att_dir / "junit-shard-0.xml").write_bytes(payload)
+            w_rcpt = json.loads((att_dir / "receipt.json").read_text(encoding="utf-8"))
+            w_rcpt["evidence"]["manifest"]["junit-shard-0.xml"] = digest_bytes(payload)
+            del w_rcpt["receipt_digest"]
+            w_rcpt["receipt_digest"] = digest_bytes(canonical_json(w_rcpt))
+            (att_dir / "receipt.json").write_text(json.dumps(w_rcpt, indent=2), encoding="utf-8")
+
+        agg_bad_workers = tmp_path / "agg_bad_enc_workers"
+        agg_bad_ev = tmp_path / "agg_bad_enc_ev"
+        _write_agg_worker(agg_bad_workers, bad_agg_bytes)
+        agg_receipt, _ = gate.aggregate_partition_receipts(
+            agg_bad_workers, python="3.14", partition_count=1, evidence_dir=agg_bad_ev
+        )
+        assert agg_receipt["accepted"] is False
+        assert any(
+            isinstance(r, str) and "unknown encoding" in r for r in cast(list[object], agg_receipt["reasons"])
+        ), agg_receipt.get("reasons")
+        agg_bad_attempts = list(agg_bad_ev.glob("attempt-*/receipt.json"))
+        assert len(agg_bad_attempts) == 1
+        agg_bad_disk = json.loads(agg_bad_attempts[0].read_text(encoding="utf-8"))
+        assert agg_bad_disk["accepted"] is False
+        assert any("unknown encoding" in r for r in agg_bad_disk["reasons"])
+
+        agg_good_workers = tmp_path / "agg_good_enc_workers"
+        agg_good_ev = tmp_path / "agg_good_enc_ev"
+        _write_agg_worker(agg_good_workers, good_agg_bytes)
+        agg_good_rcpt, _ = gate.aggregate_partition_receipts(
+            agg_good_workers, python="3.14", partition_count=1, evidence_dir=agg_good_ev
+        )
+        assert agg_good_rcpt["accepted"] is True, agg_good_rcpt.get("reasons")
+        agg_good_disk = json.loads(next(agg_good_ev.glob("attempt-*/receipt.json")).read_text(encoding="utf-8"))
+        assert agg_good_disk["accepted"] is True and agg_good_disk["reasons"] == []
+        assert agg_good_disk["counts"]["passed"] == 1
         return
 
     # Positive twin: allowed metadata + pass/fail/skip/xfail + valid leaf and nested parent suite totals.

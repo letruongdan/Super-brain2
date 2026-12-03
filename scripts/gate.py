@@ -1392,7 +1392,11 @@ def run_gate(
         if not path.is_file():
             extra.append(f"{label}: pytest wrote no JUnit report")
             return [], {}
-        report = path.read_bytes()
+        try:
+            report = path.read_bytes()
+        except OSError as err:
+            extra.append(f"{label}: the report could not be read: {err}")
+            return [], {}
         ev.write(artifact, report)
         try:
             ids, observed = _parse_junit(report, root=worktree)
@@ -1776,7 +1780,7 @@ def aggregate_partition_receipts(
     for r_path in receipt_paths:
         try:
             raw_obj = json.loads(r_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as err:
+        except (OSError, ValueError, RecursionError) as err:
             reasons.append(f"unreadable worker receipt {r_path}: {type(err).__name__}: {err}")
             continue
         if not isinstance(raw_obj, dict):
@@ -1837,7 +1841,12 @@ def aggregate_partition_receipts(
                 if not artifact.resolve().is_relative_to(w_root_resolved) or not artifact.is_file():
                     reasons.append(f"{w_prefix}: missing manifest artifact {rel}")
                     continue
-                if digest_bytes(artifact.read_bytes()) != exp_sha:
+                try:
+                    raw_art = artifact.read_bytes()
+                except OSError as err:
+                    reasons.append(f"{w_prefix}: unreadable artifact {rel}: {err}")
+                    continue
+                if digest_bytes(raw_art) != exp_sha:
                     reasons.append(f"{w_prefix}: tampered artifact {rel}: manifest SHA-256 mismatch")
             on_disk = {p.relative_to(w_dir).as_posix() for p in w_dir.rglob("*") if p.is_file()}
             if on_disk - {r_path.name} != set(manifest):
@@ -1912,7 +1921,7 @@ def aggregate_partition_receipts(
         else:
             try:
                 w_full = json.loads(full_p.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as err:
+            except (OSError, ValueError, RecursionError) as err:
                 reasons.append(f"{w_prefix}: invalid collected-full.json: {err}")
                 w_full = None
             if not isinstance(w_full, list) or not all(isinstance(x, str) for x in w_full):
@@ -1936,7 +1945,7 @@ def aggregate_partition_receipts(
         else:
             try:
                 raw_part_ids = json.loads(part_p.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as err:
+            except (OSError, ValueError, RecursionError) as err:
                 reasons.append(f"{w_prefix}: invalid collected-partition.json: {err}")
                 raw_part_ids = None
             if isinstance(raw_part_ids, list) and all(isinstance(x, str) for x in raw_part_ids):
@@ -1955,7 +1964,7 @@ def aggregate_partition_receipts(
         for jrel in w_junit_rels:
             try:
                 items, jtime = _parse_junit_items((w_dir / jrel).read_bytes())
-            except (OSError, ET.ParseError, ValueError, RecursionError) as err:
+            except (OSError, ET.ParseError, ValueError, LookupError, RecursionError) as err:
                 reasons.append(f"{w_prefix}: invalid JUnit {jrel}: {err}")
                 continue
             total_junit_s += jtime
