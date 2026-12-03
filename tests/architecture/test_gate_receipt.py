@@ -4331,10 +4331,31 @@ def test_r36_gate_receipt_guards_never_escape_before_terminal_receipt(
         rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
         assert rcpt["accepted"] is False
         disk = _read_only_attempt_receipt(ev_dir)
-        assert disk["accepted"] is False
+        assert disk["accepted"] is False and disk["reasons"]
+
+        w_inj = tmp_path / "w_rcpt_rec_inj"
+        ev_inj = tmp_path / "ev_rcpt_rec_inj"
+        att_inj = w_inj / "part-0" / "attempt-mock-0"
+        att_inj.mkdir(parents=True)
+        target_bytes = b'{"sentinel": "worker_receipt"}'
+        (att_inj / "receipt.json").write_bytes(target_bytes)
+        target_text = target_bytes.decode("utf-8")
+        orig_loads = json.loads
+
+        def _rec_loads(s: str, *args: Any, **kwargs: Any) -> Any:
+            if s == target_text:
+                raise RecursionError("injected JSON recursion error")
+            return orig_loads(s, *args, **kwargs)
+
+        monkeypatch.setattr(json, "loads", _rec_loads)
+        rcpt_inj, _ = gate.aggregate_partition_receipts(w_inj, python="3.14", partition_count=1, evidence_dir=ev_inj)
+        assert rcpt_inj["accepted"] is False
+        monkeypatch.undo()
+        disk_inj = _read_only_attempt_receipt(ev_inj)
+        assert disk_inj["accepted"] is False
         assert any(
-            "unreadable worker receipt" in r and "RecursionError" in r for r in disk["reasons"]
-        ), disk["reasons"]
+            "unreadable worker receipt" in r and "RecursionError" in r for r in disk_inj["reasons"]
+        ), disk_inj["reasons"]
         return
 
     if case == "aggregate_collected_full_recursion_error":
@@ -4347,8 +4368,30 @@ def test_r36_gate_receipt_guards_never_escape_before_terminal_receipt(
         rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
         assert rcpt["accepted"] is False
         disk = _read_only_attempt_receipt(ev_dir)
-        assert disk["accepted"] is False
-        assert any("invalid collected-full.json" in r for r in disk["reasons"]), disk["reasons"]
+        assert disk["accepted"] is False and disk["reasons"]
+
+        w_inj = tmp_path / "w_full_rec_inj"
+        ev_inj = tmp_path / "ev_full_rec_inj"
+        _make_worker_attempt(w_inj, 0, 1, 10.0, tc0, full_inventory=tc0)
+        target_bytes = b'["sentinel/full.py::t"]'
+        _rewrite_worker_file(w_inj, 0, rel="collected-full.json", payload=target_bytes)
+        target_text = target_bytes.decode("utf-8")
+        orig_loads = json.loads
+
+        def _rec_loads(s: str, *args: Any, **kwargs: Any) -> Any:
+            if s == target_text:
+                raise RecursionError("injected JSON recursion error")
+            return orig_loads(s, *args, **kwargs)
+
+        monkeypatch.setattr(json, "loads", _rec_loads)
+        rcpt_inj, _ = gate.aggregate_partition_receipts(w_inj, python="3.14", partition_count=1, evidence_dir=ev_inj)
+        assert rcpt_inj["accepted"] is False
+        monkeypatch.undo()
+        disk_inj = _read_only_attempt_receipt(ev_inj)
+        assert disk_inj["accepted"] is False
+        assert any(
+            "invalid collected-full.json" in r and "injected JSON recursion error" in r for r in disk_inj["reasons"]
+        ), disk_inj["reasons"]
         return
 
     if case == "aggregate_collected_partition_recursion_error":
@@ -4361,8 +4404,31 @@ def test_r36_gate_receipt_guards_never_escape_before_terminal_receipt(
         rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
         assert rcpt["accepted"] is False
         disk = _read_only_attempt_receipt(ev_dir)
-        assert disk["accepted"] is False
-        assert any("invalid collected-partition.json" in r for r in disk["reasons"]), disk["reasons"]
+        assert disk["accepted"] is False and disk["reasons"]
+
+        w_inj = tmp_path / "w_part_rec_inj"
+        ev_inj = tmp_path / "ev_part_rec_inj"
+        _make_worker_attempt(w_inj, 0, 1, 10.0, tc0, full_inventory=tc0)
+        target_bytes = b'["sentinel/part.py::t"]'
+        _rewrite_worker_file(w_inj, 0, rel="collected-partition.json", payload=target_bytes)
+        target_text = target_bytes.decode("utf-8")
+        orig_loads = json.loads
+
+        def _rec_loads(s: str, *args: Any, **kwargs: Any) -> Any:
+            if s == target_text:
+                raise RecursionError("injected JSON recursion error")
+            return orig_loads(s, *args, **kwargs)
+
+        monkeypatch.setattr(json, "loads", _rec_loads)
+        rcpt_inj, _ = gate.aggregate_partition_receipts(w_inj, python="3.14", partition_count=1, evidence_dir=ev_inj)
+        assert rcpt_inj["accepted"] is False
+        monkeypatch.undo()
+        disk_inj = _read_only_attempt_receipt(ev_inj)
+        assert disk_inj["accepted"] is False
+        assert any(
+            "invalid collected-partition.json" in r and "injected JSON recursion error" in r
+            for r in disk_inj["reasons"]
+        ), disk_inj["reasons"]
         return
 
     # positive_finite_canonical_local_and_aggregate

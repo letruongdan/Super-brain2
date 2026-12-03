@@ -73,7 +73,7 @@
     "tests/application/test_t8_review_w01_private_equivalence.py": "sha256:4c6590a1449eab3e1d0b5f8ff939fdf8ecc5629679c1bf756e1a6a96f6c5336c",
     "tests/application/test_t8_review_w02_private_large_blocks.py": "sha256:e6f448b6f7006f7650a6d446f8708f4e8bd3736e12933faefbd411745212c264",
     "tests/application/test_t9_privacy_non_retention.py": "sha256:b551a6c47e6773c045f93573ea5892ab92f765b30a4c4b5d9cc4128a2a76b33a",
-    "tests/architecture/test_gate_receipt.py": "sha256:643d8440365822381825fe6b8e014edaf7b26ecf7332bb7c894d5f8de39f2edd",
+    "tests/architecture/test_gate_receipt.py": "sha256:54fb21ccaec3ffe6bd5a538d849122bc3edf995a7eb5211a83f12df5dc438a23",
     "tests/architecture/test_gate_serial_phase.py": "sha256:e330245fe1ef1287920f625bc2ed9a239a30f7dd143392de4130b664a785c10a",
     "tests/architecture/test_gate_time_budget.py": "sha256:51fe565e6542686619b20a190edda7482b44d77c3ed48f0f2af5e02f421c2d6c",
     "tests/architecture/test_imports.py": "sha256:c401aa03d443d57af833858b21323195ba2cbe2cb620a8ff3533a93088dc7c93",
