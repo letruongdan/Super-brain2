@@ -1747,9 +1747,15 @@ def _parse_junit_items(report: bytes) -> tuple[list[tuple[str, str]], float]:
         raw_t = case.get("time")
         if raw_t is not None:
             try:
-                total_time += float(raw_t)
-            except ValueError:
-                pass
+                t_val = float(raw_t)
+            except ValueError as err:
+                raise ValueError(f"invalid JUnit testcase time {raw_t!r}") from err
+            if not math.isfinite(t_val) or t_val < 0.0:
+                raise ValueError(f"non-finite or negative JUnit testcase time {raw_t!r}")
+            next_total = total_time + t_val
+            if not math.isfinite(next_total):
+                raise ValueError("JUnit testcase time sum overflowed to non-finite float")
+            total_time = next_total
     return items, total_time
 
 
@@ -1787,7 +1793,11 @@ def aggregate_partition_receipts(
             reasons.append(f"worker receipt {r_path} is not a JSON object")
             continue
         stored_digest = raw_obj.get("receipt_digest")
-        computed_digest = digest_bytes(canonical_json({k: v for k, v in raw_obj.items() if k != "receipt_digest"}))
+        try:
+            computed_digest = digest_bytes(canonical_json({k: v for k, v in raw_obj.items() if k != "receipt_digest"}))
+        except (ValueError, TypeError, UnicodeEncodeError, RecursionError) as err:
+            reasons.append(f"unreadable worker receipt {r_path}: non-canonical JSON: {type(err).__name__}: {err}")
+            continue
         if not isinstance(stored_digest, str) or stored_digest != computed_digest:
             reasons.append(f"worker receipt {r_path} has tampered or invalid receipt_digest")
             continue
@@ -1930,14 +1940,20 @@ def aggregate_partition_receipts(
                 sorted_full = sorted(w_full)
                 exp_full_dig = part_meta.get("full_collected_digest")
                 exp_full_cnt = part_meta.get("full_collected_count")
-                if len(set(sorted_full)) != len(sorted_full):
-                    reasons.append(f"{w_prefix}: full collected inventory contains duplicates")
-                elif digest_bytes(canonical_json(sorted_full)) != exp_full_dig or len(sorted_full) != exp_full_cnt:
-                    reasons.append(f"{w_prefix}: full_collected_digest or count mismatch")
-                elif base_full is None:
-                    base_full = sorted_full
-                elif sorted_full != base_full:
-                    reasons.append(f"{w_prefix}: full test inventory mismatch across partitions")
+                full_dig: str | None = None
+                try:
+                    full_dig = digest_bytes(canonical_json(sorted_full))
+                except (ValueError, UnicodeEncodeError) as err:
+                    reasons.append(f"{w_prefix}: non-canonical collected-full.json: {err}")
+                if full_dig is not None:
+                    if len(set(sorted_full)) != len(sorted_full):
+                        reasons.append(f"{w_prefix}: full collected inventory contains duplicates")
+                    elif full_dig != exp_full_dig or len(sorted_full) != exp_full_cnt:
+                        reasons.append(f"{w_prefix}: full_collected_digest or count mismatch")
+                    elif base_full is None:
+                        base_full = sorted_full
+                    elif sorted_full != base_full:
+                        reasons.append(f"{w_prefix}: full test inventory mismatch across partitions")
 
         w_part_ids: list[str] | None = None
         if not isinstance(manifest, dict) or "collected-partition.json" not in manifest or not part_p.is_file():
@@ -1967,7 +1983,11 @@ def aggregate_partition_receipts(
             except (OSError, ET.ParseError, ValueError, LookupError, RecursionError) as err:
                 reasons.append(f"{w_prefix}: invalid JUnit {jrel}: {err}")
                 continue
-            total_junit_s += jtime
+            next_junit_s = total_junit_s + jtime
+            if not math.isfinite(jtime) or not math.isfinite(next_junit_s):
+                reasons.append(f"{w_prefix}: non-finite or overflowed JUnit total time in {jrel}")
+            else:
+                total_junit_s = next_junit_s
             for nid, outc in items:
                 worker_junit_ids.append(nid)
                 if outc == "passed" and raw_w_outcomes.get(nid) == "xpassed":
@@ -2007,7 +2027,10 @@ def aggregate_partition_receipts(
     counted = Counter(v for v in all_outcomes.values() if v in TERMINAL_OUTCOMES)
     counts: dict[str, JsonValue] = {name: counted.get(name, 0) for name in sorted(TERMINAL_OUTCOMES)}
     agg_test_job_s = max(worker_times) if worker_times else None
-    worker_sum_s = sum(worker_times) if worker_times else None
+    worker_sum_s: float | None = sum(worker_times) if worker_times else None
+    if worker_sum_s is not None and not math.isfinite(worker_sum_s):
+        reasons.append("aggregate worker_sum_seconds overflowed to non-finite float")
+        worker_sum_s = None
     if agg_test_job_s is not None and agg_test_job_s >= TEST_JOB_BUDGET_S:
         if not any("budget" in r for r in reasons):
             reasons.append(

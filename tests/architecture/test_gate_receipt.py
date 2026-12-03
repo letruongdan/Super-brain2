@@ -4094,3 +4094,317 @@ def test_r31_junit_parser_rejects_unknown_outcomes_multi_outcomes_and_suite_coun
     assert n_items == [(nid, n_out[nid]) for nid in n_ids]
     assert n_time == pytest.approx(0.30)
 
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "junit_non_finite_and_testcase_overflow",
+        "aggregate_cross_partition_junit_time_overflow",
+        "aggregate_worker_sum_seconds_overflow",
+        "aggregate_non_canonical_worker_receipt_json",
+        "aggregate_non_canonical_collected_full_json",
+        "local_read_report_oserror",
+        "aggregate_manifest_artifact_read_oserror",
+        "aggregate_worker_receipt_recursion_error",
+        "aggregate_collected_full_recursion_error",
+        "aggregate_collected_partition_recursion_error",
+        "positive_finite_canonical_local_and_aggregate",
+    ],
+)
+def test_r36_gate_receipt_guards_never_escape_before_terminal_receipt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """R36 (R34-02): Non-finite timings, non-canonical JSON, OSError, and RecursionError keep receipts written."""
+
+    def _single_suite_xml(cases: list[tuple[str, str]]) -> bytes:
+        inner = "".join(
+            f'<testcase classname="tests.test_a" file="tests/test_a.py" name="{n}" time="{t}"/>' for n, t in cases
+        )
+        return (
+            f'<?xml version="1.0" encoding="utf-8"?>'
+            f'<testsuites tests="{len(cases)}" failures="0" errors="0">'
+            f'<testsuite name="s" tests="{len(cases)}" failures="0" errors="0">{inner}</testsuite></testsuites>'
+        ).encode()
+
+    def _rewrite_worker_file(
+        base_dir: Path,
+        part_idx: int,
+        *,
+        rel: str,
+        payload: bytes,
+        test_job_s: float | None = None,
+        update_manifest: bool = True,
+    ) -> Path:
+        att_dir = base_dir / f"part-{part_idx}" / f"attempt-mock-{part_idx}"
+        target = att_dir / rel
+        target.write_bytes(payload)
+        w_rcpt = json.loads((att_dir / "receipt.json").read_text(encoding="utf-8"))
+        if update_manifest:
+            w_rcpt["evidence"]["manifest"][rel] = digest_bytes(payload)
+        if test_job_s is not None:
+            w_rcpt["test_job_seconds"] = test_job_s
+        del w_rcpt["receipt_digest"]
+        w_rcpt["receipt_digest"] = digest_bytes(canonical_json(w_rcpt))
+        (att_dir / "receipt.json").write_text(json.dumps(w_rcpt, indent=2), encoding="utf-8")
+        return att_dir
+
+    def _read_only_attempt_receipt(ev_dir: Path) -> dict[str, Any]:
+        attempts = list(ev_dir.glob("attempt-*/receipt.json"))
+        assert len(attempts) == 1, f"expected 1 attempt receipt under {ev_dir}, found {attempts}"
+        return cast(dict[str, Any], json.loads(attempts[0].read_text(encoding="utf-8")))
+
+    class _LocalJunitBytesRunner(FakeRunner):
+        def __init__(self, root_dir: Path, payload: bytes) -> None:
+            super().__init__(root_dir, codes={})
+            self._payload = payload
+
+        def __call__(self, cmd: Sequence[str], *, cwd: Path, timeout_s: float) -> tuple[int | None, str, float]:
+            rc, out, secs = super().__call__(cmd, cwd=cwd, timeout_s=timeout_s)
+            if self.key(list(cmd)) == "pytest":
+                junit_arg = next(a for a in cmd if a.startswith("--junitxml=")).split("=", 1)[1]
+                Path(junit_arg).write_bytes(self._payload)
+            return rc, out, secs
+
+    if case == "junit_non_finite_and_testcase_overflow":
+        for bad_t in ("nan", "inf", "-inf", "1e309", "-0.5"):
+            bad_xml = _single_suite_xml([("t0", bad_t)])
+            with pytest.raises(ValueError, match=r"non-finite or negative JUnit testcase time"):
+                gate._parse_junit_items(bad_xml)
+
+        overflow_xml = _single_suite_xml([("t0", "1e308"), ("t1", "1e308")])
+        with pytest.raises(ValueError, match=r"overflowed to non-finite float"):
+            gate._parse_junit_items(overflow_xml)
+
+        for label, xml_payload, ids in (
+            ("nan", _single_suite_xml([("t0", "nan")]), ["tests/test_a.py::t0"]),
+            ("overflow", overflow_xml, ["tests/test_a.py::t0", "tests/test_a.py::t1"]),
+        ):
+            w_dir = tmp_path / f"w_{label}"
+            ev_dir = tmp_path / f"ev_{label}"
+            _make_worker_attempt(w_dir, 0, 1, 10.0, ids, full_inventory=ids)
+            _rewrite_worker_file(w_dir, 0, rel="junit-shard-0.xml", payload=xml_payload)
+            rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
+            assert rcpt["accepted"] is False
+            disk = _read_only_attempt_receipt(ev_dir)
+            assert disk["accepted"] is False
+            assert any("invalid JUnit" in r for r in disk["reasons"]), disk["reasons"]
+        return
+
+    if case == "aggregate_cross_partition_junit_time_overflow":
+        w_dir = tmp_path / "w_cross_junit_ovf"
+        ev_dir = tmp_path / "ev_cross_junit_ovf"
+        tc0 = ["tests/test_a.py::t0"]
+        tc1 = ["tests/test_b.py::t1"]
+        full = tc0 + tc1
+        _make_worker_attempt(w_dir, 0, 2, 10.0, tc0, full_inventory=full)
+        _make_worker_attempt(w_dir, 1, 2, 10.0, tc1, full_inventory=full)
+        x0 = _single_suite_xml([("t0", "1e308")])
+        x1 = (
+            b'<?xml version="1.0" encoding="utf-8"?><testsuites tests="1" failures="0" errors="0">'
+            b'<testsuite name="s1" tests="1" failures="0" errors="0">'
+            b'<testcase classname="tests.test_b" file="tests/test_b.py" name="t1" time="1e308"/>'
+            b"</testsuite></testsuites>"
+        )
+        _rewrite_worker_file(w_dir, 0, rel="junit-shard-0.xml", payload=x0)
+        _rewrite_worker_file(w_dir, 1, rel="junit-shard-0.xml", payload=x1)
+        rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=2, evidence_dir=ev_dir)
+        assert rcpt["accepted"] is False
+        disk = _read_only_attempt_receipt(ev_dir)
+        assert disk["accepted"] is False
+        assert math.isfinite(float(disk["total_junit_seconds"]))
+        assert any("non-finite or overflowed JUnit total time" in r for r in disk["reasons"]), disk["reasons"]
+        return
+
+    if case == "aggregate_worker_sum_seconds_overflow":
+        w_dir = tmp_path / "w_sum_ovf"
+        ev_dir = tmp_path / "ev_sum_ovf"
+        tc0 = ["tests/test_a.py::t0"]
+        tc1 = ["tests/test_b.py::t1"]
+        full = tc0 + tc1
+        _make_worker_attempt(w_dir, 0, 2, 10.0, tc0, full_inventory=full)
+        _make_worker_attempt(w_dir, 1, 2, 10.0, tc1, full_inventory=full)
+        for p_idx in (0, 1):
+            att = w_dir / f"part-{p_idx}" / f"attempt-mock-{p_idx}"
+            w_rcpt = json.loads((att / "receipt.json").read_text(encoding="utf-8"))
+            w_rcpt["test_job_seconds"] = 1e308
+            del w_rcpt["receipt_digest"]
+            w_rcpt["receipt_digest"] = digest_bytes(canonical_json(w_rcpt))
+            (att / "receipt.json").write_text(json.dumps(w_rcpt, indent=2), encoding="utf-8")
+        rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=2, evidence_dir=ev_dir)
+        assert rcpt["accepted"] is False
+        disk = _read_only_attempt_receipt(ev_dir)
+        assert disk["accepted"] is False
+        assert disk["worker_sum_seconds"] is None
+        assert any("worker_sum_seconds overflowed" in r for r in disk["reasons"]), disk["reasons"]
+        return
+
+    if case == "aggregate_non_canonical_worker_receipt_json":
+        for label, raw_json_bytes in (
+            ("surrogate", b'{"k": "\\ud800", "receipt_digest": "sha256:0"}'),
+            ("nan", b'{"k": NaN, "receipt_digest": "sha256:0"}'),
+        ):
+            w_dir = tmp_path / f"w_{label}"
+            ev_dir = tmp_path / f"ev_{label}"
+            att = w_dir / "part-0" / "attempt-mock-0"
+            att.mkdir(parents=True)
+            (att / "receipt.json").write_bytes(raw_json_bytes)
+            rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
+            assert rcpt["accepted"] is False
+            disk = _read_only_attempt_receipt(ev_dir)
+            assert disk["accepted"] is False
+            assert any("non-canonical JSON" in r for r in disk["reasons"]), disk["reasons"]
+        return
+
+    if case == "aggregate_non_canonical_collected_full_json":
+        w_dir = tmp_path / "w_noncanon_full"
+        ev_dir = tmp_path / "ev_noncanon_full"
+        tc0 = ["tests/test_a.py::t0"]
+        _make_worker_attempt(w_dir, 0, 1, 10.0, tc0, full_inventory=tc0)
+        raw_full = b'["tests/test_a.py::t0", "\\ud800"]'
+        _rewrite_worker_file(w_dir, 0, rel="collected-full.json", payload=raw_full)
+        rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
+        assert rcpt["accepted"] is False
+        disk = _read_only_attempt_receipt(ev_dir)
+        assert disk["accepted"] is False
+        assert any("non-canonical collected-full.json" in r for r in disk["reasons"]), disk["reasons"]
+        return
+
+    if case == "local_read_report_oserror":
+        local_tmp = tmp_path / "local_io_err"
+        local_tmp.mkdir()
+        local_ev = tmp_path / "local_io_ev"
+        good_local_xml = (
+            b'<?xml version="1.0" encoding="utf-8"?><testsuites tests="1" failures="0" errors="0">'
+            b'<testsuite name="s" tests="1" failures="0" errors="0">'
+            b'<testcase classname="t.test_a" file="t/test_a.py" name="test_a" time="0.1"/>'
+            b"</testsuite></testsuites>"
+        )
+        orig_read_bytes = Path.read_bytes
+
+        def _faulty_junit_read(self: Path) -> bytes:
+            if self.name.endswith("-junit.xml"):
+                raise OSError(errno.EIO, "injected junit read error")
+            return orig_read_bytes(self)
+
+        monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(gate, "run", _LocalJunitBytesRunner(local_tmp, good_local_xml))
+        monkeypatch.setattr(Path, "read_bytes", _faulty_junit_read)
+        rcpt, _ = gate.run_gate(local_tmp / "repo", "3.14", evidence_dir=local_ev, shards=1)
+        assert rcpt["accepted"] is False
+        monkeypatch.undo()
+        disk = _read_only_attempt_receipt(local_ev)
+        assert disk["accepted"] is False
+        assert any(r.startswith("junit: the report could not be read:") for r in disk["reasons"]), disk["reasons"]
+        return
+
+    if case == "aggregate_manifest_artifact_read_oserror":
+        w_dir = tmp_path / "w_art_io"
+        ev_dir = tmp_path / "ev_art_io"
+        tc0 = ["tests/test_a.py::t0"]
+        _make_worker_attempt(w_dir, 0, 1, 10.0, tc0, full_inventory=tc0)
+        src_path = w_dir / "part-0" / "attempt-mock-0" / "source.json"
+        orig_read_bytes = Path.read_bytes
+
+        def _faulty_source_read(self: Path) -> bytes:
+            if self == src_path:
+                raise OSError(errno.EIO, "injected manifest read error")
+            return orig_read_bytes(self)
+
+        monkeypatch.setattr(Path, "read_bytes", _faulty_source_read)
+        rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
+        assert rcpt["accepted"] is False
+        monkeypatch.undo()
+        disk = _read_only_attempt_receipt(ev_dir)
+        assert disk["accepted"] is False
+        assert any("unreadable artifact source.json" in r for r in disk["reasons"]), disk["reasons"]
+        return
+
+    if case == "aggregate_worker_receipt_recursion_error":
+        w_dir = tmp_path / "w_rcpt_rec"
+        ev_dir = tmp_path / "ev_rcpt_rec"
+        att = w_dir / "part-0" / "attempt-mock-0"
+        att.mkdir(parents=True)
+        depth = sys.getrecursionlimit() + 50
+        (att / "receipt.json").write_bytes(b"[" * depth + b"]" * depth)
+        rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
+        assert rcpt["accepted"] is False
+        disk = _read_only_attempt_receipt(ev_dir)
+        assert disk["accepted"] is False
+        assert any(
+            "unreadable worker receipt" in r and "RecursionError" in r for r in disk["reasons"]
+        ), disk["reasons"]
+        return
+
+    if case == "aggregate_collected_full_recursion_error":
+        w_dir = tmp_path / "w_full_rec"
+        ev_dir = tmp_path / "ev_full_rec"
+        tc0 = ["tests/test_a.py::t0"]
+        _make_worker_attempt(w_dir, 0, 1, 10.0, tc0, full_inventory=tc0)
+        depth = sys.getrecursionlimit() + 50
+        _rewrite_worker_file(w_dir, 0, rel="collected-full.json", payload=b"[" * depth + b"]" * depth)
+        rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
+        assert rcpt["accepted"] is False
+        disk = _read_only_attempt_receipt(ev_dir)
+        assert disk["accepted"] is False
+        assert any("invalid collected-full.json" in r for r in disk["reasons"]), disk["reasons"]
+        return
+
+    if case == "aggregate_collected_partition_recursion_error":
+        w_dir = tmp_path / "w_part_rec"
+        ev_dir = tmp_path / "ev_part_rec"
+        tc0 = ["tests/test_a.py::t0"]
+        _make_worker_attempt(w_dir, 0, 1, 10.0, tc0, full_inventory=tc0)
+        depth = sys.getrecursionlimit() + 50
+        _rewrite_worker_file(w_dir, 0, rel="collected-partition.json", payload=b"[" * depth + b"]" * depth)
+        rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
+        assert rcpt["accepted"] is False
+        disk = _read_only_attempt_receipt(ev_dir)
+        assert disk["accepted"] is False
+        assert any("invalid collected-partition.json" in r for r in disk["reasons"]), disk["reasons"]
+        return
+
+    # positive_finite_canonical_local_and_aggregate
+    local_tmp = tmp_path / "local_pos"
+    local_tmp.mkdir()
+    local_ev = tmp_path / "local_pos_ev"
+    local_xml = (
+        b'<?xml version="1.0" encoding="utf-8"?><testsuites tests="1" failures="0" errors="0">'
+        b'<testsuite name="s" tests="1" failures="0" errors="0">'
+        b'<testcase classname="t.test_a" file="t/test_a.py" name="test_a" time="0.25"/>'
+        b"</testsuite></testsuites>"
+    )
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(gate, "run", _LocalJunitBytesRunner(local_tmp, local_xml))
+    local_rcpt, _ = gate.run_gate(local_tmp / "repo", "3.14", evidence_dir=local_ev, shards=1)
+    assert local_rcpt["accepted"] is True, local_rcpt.get("reasons")
+    local_disk = _read_only_attempt_receipt(local_ev)
+    assert local_disk["accepted"] is True and local_disk["reasons"] == []
+    assert local_disk["counts"]["passed"] == 1
+
+    agg_w = tmp_path / "agg_pos"
+    agg_ev = tmp_path / "agg_pos_ev"
+    tc0 = ["tests/test_a.py::t0"]
+    tc1 = ["tests/test_b.py::t1"]
+    full = tc0 + tc1
+    _make_worker_attempt(agg_w, 0, 2, 10.0, tc0, full_inventory=full)
+    _make_worker_attempt(agg_w, 1, 2, 10.0, tc1, full_inventory=full)
+    x0 = _single_suite_xml([("t0", "0.25")])
+    x1 = (
+        b'<?xml version="1.0" encoding="utf-8"?><testsuites tests="1" failures="0" errors="0">'
+        b'<testsuite name="s1" tests="1" failures="0" errors="0">'
+        b'<testcase classname="tests.test_b" file="tests/test_b.py" name="t1" time="0.75"/>'
+        b"</testsuite></testsuites>"
+    )
+    _rewrite_worker_file(agg_w, 0, rel="junit-shard-0.xml", payload=x0)
+    _rewrite_worker_file(agg_w, 1, rel="junit-shard-0.xml", payload=x1)
+    agg_rcpt, _ = gate.aggregate_partition_receipts(agg_w, python="3.14", partition_count=2, evidence_dir=agg_ev)
+    assert agg_rcpt["accepted"] is True, agg_rcpt.get("reasons")
+    agg_disk = _read_only_attempt_receipt(agg_ev)
+    assert agg_disk["accepted"] is True and agg_disk["reasons"] == []
+    assert agg_disk["counts"]["passed"] == 2
+    assert agg_disk["total_junit_seconds"] == pytest.approx(1.0)
+    assert agg_disk["worker_sum_seconds"] == pytest.approx(20.0)
+
+
