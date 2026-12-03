@@ -1718,13 +1718,70 @@ def run_gate(
     return receipt, "\n".join(log)
 
 
+def _parse_finite_float(val: object) -> float | None:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    try:
+        parsed = float(val)
+    except OverflowError:
+        return None
+    if not math.isfinite(parsed):
+        return None
+    return parsed
+
+
 def _is_finite_non_neg_number(val: object) -> bool:
-    return (
-        isinstance(val, (int, float))
-        and not isinstance(val, bool)
-        and math.isfinite(float(val))
-        and float(val) >= 0.0
-    )
+    parsed = _parse_finite_float(val)
+    return parsed is not None and parsed >= 0.0
+
+
+def _validate_worker_fields(
+    w: dict[str, object], w_prefix: str
+) -> tuple[dict[str, str] | None, list[dict[str, object]] | None, float | None, list[str]]:
+    """Validate worker receipt manifest, phases, and test_job_seconds before consumption."""
+    field_reasons: list[str] = []
+
+    ev_sec = w.get("evidence")
+    raw_manifest = ev_sec.get("manifest") if isinstance(ev_sec, dict) else None
+    manifest_clean: dict[str, str] | None
+    if not isinstance(raw_manifest, dict) or not raw_manifest:
+        field_reasons.append(f"{w_prefix}: missing evidence manifest")
+        manifest_clean = None
+    elif not all(isinstance(k, str) and isinstance(v, str) and "\x00" not in k for k, v in raw_manifest.items()):
+        field_reasons.append(f"{w_prefix}: invalid evidence manifest entry")
+        manifest_clean = None
+    else:
+        manifest_clean = {k: v for k, v in raw_manifest.items() if isinstance(k, str) and isinstance(v, str)}
+
+    phases_raw = w.get("phases")
+    phases_clean: list[dict[str, object]] | None
+    if not isinstance(phases_raw, list):
+        field_reasons.append(f"{w_prefix}: missing required gate phases")
+        phases_clean = None
+    elif not all(isinstance(p, dict) and isinstance(p.get("name"), str) for p in phases_raw):
+        field_reasons.append(f"{w_prefix}: invalid gate phase entry")
+        phases_clean = None
+    else:
+        phase_dicts = [p for p in phases_raw if isinstance(p, dict)]
+        if {str(p["name"]) for p in phase_dicts} != set(REQUIRED_PHASES):
+            field_reasons.append(f"{w_prefix}: missing required gate phases")
+            phases_clean = None
+        else:
+            phases_clean = phase_dicts
+
+    w_time = w.get("test_job_seconds")
+    parsed_time = _parse_finite_float(w_time)
+    w_time_clean: float | None
+    if parsed_time is None:
+        field_reasons.append(f"{w_prefix}: non-numeric or non-finite test_job_seconds {w_time!r}")
+        w_time_clean = None
+    elif parsed_time < 0.0:
+        field_reasons.append(f"{w_prefix}: negative test_job_seconds {w_time!r}")
+        w_time_clean = None
+    else:
+        w_time_clean = parsed_time
+
+    return manifest_clean, phases_clean, w_time_clean, field_reasons
 
 
 def _worker_source_clean(identity: object) -> bool:
@@ -1840,15 +1897,18 @@ def aggregate_partition_receipts(
         w_dir = r_path.parent
         w_prefix = f"partition {idx}"
 
-        ev_sec = w.get("evidence")
-        manifest = ev_sec.get("manifest") if isinstance(ev_sec, dict) else None
-        if not isinstance(manifest, dict) or not manifest:
-            reasons.append(f"{w_prefix}: missing evidence manifest")
-        else:
+        manifest_clean, phases_clean, w_time_val, field_reasons = _validate_worker_fields(w, w_prefix)
+        reasons.extend(field_reasons)
+
+        if manifest_clean is not None:
             w_root_resolved = w_dir.resolve()
-            for rel, exp_sha in manifest.items():
-                artifact = w_dir / str(rel)
-                if not artifact.resolve().is_relative_to(w_root_resolved) or not artifact.is_file():
+            for rel, exp_sha in manifest_clean.items():
+                artifact = w_dir / rel
+                try:
+                    art_ok = artifact.resolve().is_relative_to(w_root_resolved) and artifact.is_file()
+                except (OSError, ValueError):
+                    art_ok = False
+                if not art_ok:
                     reasons.append(f"{w_prefix}: missing manifest artifact {rel}")
                     continue
                 try:
@@ -1858,40 +1918,28 @@ def aggregate_partition_receipts(
                     continue
                 if digest_bytes(raw_art) != exp_sha:
                     reasons.append(f"{w_prefix}: tampered artifact {rel}: manifest SHA-256 mismatch")
-            on_disk = {p.relative_to(w_dir).as_posix() for p in w_dir.rglob("*") if p.is_file()}
-            if on_disk - {r_path.name} != set(manifest):
-                reasons.append(f"{w_prefix}: unlisted or missing files relative to manifest")
+            try:
+                on_disk = {p.relative_to(w_dir).as_posix() for p in w_dir.rglob("*") if p.is_file()}
+            except OSError as err:
+                reasons.append(f"{w_prefix}: unreadable worker directory: {err}")
+            else:
+                if on_disk - {r_path.name} != set(manifest_clean):
+                    reasons.append(f"{w_prefix}: unlisted or missing files relative to manifest")
 
         if w.get("accepted") is not True:
             w_rs = w.get("reasons")
             reasons.append(f"{w_prefix}: worker did not pass (accepted={w.get('accepted')!r}, reasons={w_rs!r})")
 
-        phases_raw = w.get("phases")
-        phase_names = (
-            {p.get("name") for p in phases_raw if isinstance(p, dict)} if isinstance(phases_raw, list) else set()
-        )
-        if not isinstance(phases_raw, list) or phase_names != set(REQUIRED_PHASES):
-            reasons.append(f"{w_prefix}: missing required gate phases")
-        else:
-            for p_entry in phases_raw:
-                if not isinstance(p_entry, dict) or p_entry.get("exit_code") != 0:
-                    pname = p_entry.get("name") if isinstance(p_entry, dict) else "?"
-                    reasons.append(f"{w_prefix}: phase {pname} failed")
+        if phases_clean is not None:
+            for p_entry in phases_clean:
+                if p_entry.get("exit_code") != 0:
+                    reasons.append(f"{w_prefix}: phase {p_entry['name']} failed")
 
-        w_time = w.get("test_job_seconds")
-        if not isinstance(w_time, (int, float)) or isinstance(w_time, bool) or not math.isfinite(float(w_time)):
-            reasons.append(f"{w_prefix}: non-numeric or non-finite test_job_seconds {w_time!r}")
-            w_time_val: JsonValue = None
-        elif float(w_time) < 0.0:
-            reasons.append(f"{w_prefix}: negative test_job_seconds {w_time!r}")
-            w_time_val = None
-        else:
-            w_float = float(w_time)
-            w_time_val = w_float
-            worker_times.append(w_float)
-            if w_float >= TEST_JOB_BUDGET_S:
+        if w_time_val is not None:
+            worker_times.append(w_time_val)
+            if w_time_val >= TEST_JOB_BUDGET_S:
                 reasons.append(
-                    f"{w_prefix}: test_job_seconds {w_float:.3f}s exceeds {TEST_JOB_BUDGET_S:.1f}s budget"
+                    f"{w_prefix}: test_job_seconds {w_time_val:.3f}s exceeds {TEST_JOB_BUDGET_S:.1f}s budget"
                 )
 
         w_req_py = w.get("requested_python")
@@ -1926,7 +1974,7 @@ def aggregate_partition_receipts(
         assert isinstance(part_meta, dict)
         full_p = w_dir / "collected-full.json"
         part_p = w_dir / "collected-partition.json"
-        if not isinstance(manifest, dict) or "collected-full.json" not in manifest or not full_p.is_file():
+        if manifest_clean is None or "collected-full.json" not in manifest_clean or not full_p.is_file():
             reasons.append(f"{w_prefix}: missing collected-full.json")
         else:
             try:
@@ -1956,7 +2004,7 @@ def aggregate_partition_receipts(
                         reasons.append(f"{w_prefix}: full test inventory mismatch across partitions")
 
         w_part_ids: list[str] | None = None
-        if not isinstance(manifest, dict) or "collected-partition.json" not in manifest or not part_p.is_file():
+        if manifest_clean is None or "collected-partition.json" not in manifest_clean or not part_p.is_file():
             reasons.append(f"{w_prefix}: missing collected-partition.json")
         else:
             try:
@@ -1970,7 +2018,7 @@ def aggregate_partition_receipts(
                 reasons.append(f"{w_prefix}: malformed collected-partition.json")
 
         w_junit_rels = sorted(
-            str(rel) for rel in (manifest or {}) if str(rel).startswith("junit") and str(rel).endswith(".xml")
+            rel for rel in (manifest_clean or {}) if rel.startswith("junit") and rel.endswith(".xml")
         )
         if not w_junit_rels:
             reasons.append(f"{w_prefix}: missing JUnit XML report in manifest")

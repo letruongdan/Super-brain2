@@ -4098,9 +4098,14 @@ def test_r31_junit_parser_rejects_unknown_outcomes_multi_outcomes_and_suite_coun
 @pytest.mark.parametrize(
     "case",
     [
-        "junit_non_finite_and_testcase_overflow",
+        "junit_time_unparseable_string",
+        "junit_time_negative_or_non_finite",
+        "junit_time_single_report_sum_overflow",
         "aggregate_cross_partition_junit_time_overflow",
         "aggregate_worker_sum_seconds_overflow",
+        "aggregate_worker_time_int_overflow",
+        "aggregate_worker_phase_name_unhashable",
+        "aggregate_worker_manifest_non_dict_scalar",
         "aggregate_non_canonical_worker_receipt_json",
         "aggregate_non_canonical_collected_full_json",
         "local_read_report_oserror",
@@ -4116,17 +4121,33 @@ def test_r36_gate_receipt_guards_never_escape_before_terminal_receipt(
     monkeypatch: pytest.MonkeyPatch,
     case: str,
 ) -> None:
-    """R36 (R34-02): Non-finite timings, non-canonical JSON, OSError, and RecursionError keep receipts written."""
+    """R36/R37 (R34-02): Non-finite timings, worker anomalies, OSError, and RecursionError keep receipts written."""
 
-    def _single_suite_xml(cases: list[tuple[str, str]]) -> bytes:
+    def _single_suite_xml(cases: list[tuple[str, str | None]]) -> bytes:
         inner = "".join(
-            f'<testcase classname="tests.test_a" file="tests/test_a.py" name="{n}" time="{t}"/>' for n, t in cases
+            f'<testcase classname="tests.test_a" file="tests/test_a.py" name="{n}"'
+            + (f' time="{t}"' if t is not None else "")
+            + "/>"
+            for n, t in cases
         )
         return (
             f'<?xml version="1.0" encoding="utf-8"?>'
             f'<testsuites tests="{len(cases)}" failures="0" errors="0">'
             f'<testsuite name="s" tests="{len(cases)}" failures="0" errors="0">{inner}</testsuite></testsuites>'
         ).encode()
+
+    def _resign_worker_receipt(
+        base_dir: Path,
+        part_idx: int,
+        mutator: Any,
+    ) -> Path:
+        att_dir = base_dir / f"part-{part_idx}" / f"attempt-mock-{part_idx}"
+        w_rcpt = json.loads((att_dir / "receipt.json").read_text(encoding="utf-8"))
+        mutator(w_rcpt)
+        del w_rcpt["receipt_digest"]
+        w_rcpt["receipt_digest"] = digest_bytes(canonical_json(w_rcpt))
+        (att_dir / "receipt.json").write_text(json.dumps(w_rcpt, indent=2), encoding="utf-8")
+        return att_dir
 
     def _rewrite_worker_file(
         base_dir: Path,
@@ -4140,20 +4161,24 @@ def test_r36_gate_receipt_guards_never_escape_before_terminal_receipt(
         att_dir = base_dir / f"part-{part_idx}" / f"attempt-mock-{part_idx}"
         target = att_dir / rel
         target.write_bytes(payload)
-        w_rcpt = json.loads((att_dir / "receipt.json").read_text(encoding="utf-8"))
-        if update_manifest:
-            w_rcpt["evidence"]["manifest"][rel] = digest_bytes(payload)
-        if test_job_s is not None:
-            w_rcpt["test_job_seconds"] = test_job_s
-        del w_rcpt["receipt_digest"]
-        w_rcpt["receipt_digest"] = digest_bytes(canonical_json(w_rcpt))
-        (att_dir / "receipt.json").write_text(json.dumps(w_rcpt, indent=2), encoding="utf-8")
-        return att_dir
+
+        def _mutate(w_rcpt: dict[str, Any]) -> None:
+            if update_manifest:
+                w_rcpt["evidence"]["manifest"][rel] = digest_bytes(payload)
+            if test_job_s is not None:
+                w_rcpt["test_job_seconds"] = test_job_s
+
+        return _resign_worker_receipt(base_dir, part_idx, _mutate)
 
     def _read_only_attempt_receipt(ev_dir: Path) -> dict[str, Any]:
         attempts = list(ev_dir.glob("attempt-*/receipt.json"))
         assert len(attempts) == 1, f"expected 1 attempt receipt under {ev_dir}, found {attempts}"
-        return cast(dict[str, Any], json.loads(attempts[0].read_text(encoding="utf-8")))
+        disk = cast(dict[str, Any], json.loads(attempts[0].read_text(encoding="utf-8")))
+        stored_digest = disk.get("receipt_digest")
+        assert isinstance(stored_digest, str) and stored_digest.startswith("sha256:"), stored_digest
+        body = {k: v for k, v in disk.items() if k != "receipt_digest"}
+        assert stored_digest == digest_bytes(canonical_json(body)), "on-disk receipt_digest mismatch"
+        return disk
 
     class _LocalJunitBytesRunner(FakeRunner):
         def __init__(self, root_dir: Path, payload: bytes) -> None:
@@ -4167,29 +4192,57 @@ def test_r36_gate_receipt_guards_never_escape_before_terminal_receipt(
                 Path(junit_arg).write_bytes(self._payload)
             return rc, out, secs
 
-    if case == "junit_non_finite_and_testcase_overflow":
-        for bad_t in ("nan", "inf", "-inf", "1e309", "-0.5"):
+    if case == "junit_time_unparseable_string":
+        bad_xml = _single_suite_xml([("t0", "not-a-float")])
+        with pytest.raises(ValueError, match=r"invalid JUnit testcase time"):
+            gate._parse_junit_items(bad_xml)
+
+        w_dir = tmp_path / "w_bad_time_str"
+        ev_dir = tmp_path / "ev_bad_time_str"
+        ids = ["tests/test_a.py::t0"]
+        _make_worker_attempt(w_dir, 0, 1, 10.0, ids, full_inventory=ids)
+        _rewrite_worker_file(w_dir, 0, rel="junit-shard-0.xml", payload=bad_xml)
+        rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
+        assert rcpt["accepted"] is False
+        disk = _read_only_attempt_receipt(ev_dir)
+        assert disk["accepted"] is False
+        assert any("invalid JUnit" in r for r in disk["reasons"]), disk["reasons"]
+        return
+
+    if case == "junit_time_negative_or_non_finite":
+        for bad_t in ("-0.5", "nan", "inf", "-inf", "1e309"):
             bad_xml = _single_suite_xml([("t0", bad_t)])
             with pytest.raises(ValueError, match=r"non-finite or negative JUnit testcase time"):
                 gate._parse_junit_items(bad_xml)
 
-        overflow_xml = _single_suite_xml([("t0", "1e308"), ("t1", "1e308")])
-        with pytest.raises(ValueError, match=r"overflowed to non-finite float"):
-            gate._parse_junit_items(overflow_xml)
-
-        for label, xml_payload, ids in (
-            ("nan", _single_suite_xml([("t0", "nan")]), ["tests/test_a.py::t0"]),
-            ("overflow", overflow_xml, ["tests/test_a.py::t0", "tests/test_a.py::t1"]),
-        ):
+        for label, bad_t in (("neg", "-0.5"), ("nan", "nan")):
             w_dir = tmp_path / f"w_{label}"
             ev_dir = tmp_path / f"ev_{label}"
+            ids = ["tests/test_a.py::t0"]
             _make_worker_attempt(w_dir, 0, 1, 10.0, ids, full_inventory=ids)
-            _rewrite_worker_file(w_dir, 0, rel="junit-shard-0.xml", payload=xml_payload)
+            _rewrite_worker_file(w_dir, 0, rel="junit-shard-0.xml", payload=_single_suite_xml([("t0", bad_t)]))
             rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
             assert rcpt["accepted"] is False
             disk = _read_only_attempt_receipt(ev_dir)
             assert disk["accepted"] is False
             assert any("invalid JUnit" in r for r in disk["reasons"]), disk["reasons"]
+        return
+
+    if case == "junit_time_single_report_sum_overflow":
+        overflow_xml = _single_suite_xml([("t0", "1e308"), ("t1", "1e308")])
+        with pytest.raises(ValueError, match=r"overflowed to non-finite float"):
+            gate._parse_junit_items(overflow_xml)
+
+        w_dir = tmp_path / "w_sum_ovf_report"
+        ev_dir = tmp_path / "ev_sum_ovf_report"
+        ids = ["tests/test_a.py::t0", "tests/test_a.py::t1"]
+        _make_worker_attempt(w_dir, 0, 1, 10.0, ids, full_inventory=ids)
+        _rewrite_worker_file(w_dir, 0, rel="junit-shard-0.xml", payload=overflow_xml)
+        rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
+        assert rcpt["accepted"] is False
+        disk = _read_only_attempt_receipt(ev_dir)
+        assert disk["accepted"] is False
+        assert any("invalid JUnit" in r for r in disk["reasons"]), disk["reasons"]
         return
 
     if case == "aggregate_cross_partition_junit_time_overflow":
@@ -4226,18 +4279,69 @@ def test_r36_gate_receipt_guards_never_escape_before_terminal_receipt(
         _make_worker_attempt(w_dir, 0, 2, 10.0, tc0, full_inventory=full)
         _make_worker_attempt(w_dir, 1, 2, 10.0, tc1, full_inventory=full)
         for p_idx in (0, 1):
-            att = w_dir / f"part-{p_idx}" / f"attempt-mock-{p_idx}"
-            w_rcpt = json.loads((att / "receipt.json").read_text(encoding="utf-8"))
-            w_rcpt["test_job_seconds"] = 1e308
-            del w_rcpt["receipt_digest"]
-            w_rcpt["receipt_digest"] = digest_bytes(canonical_json(w_rcpt))
-            (att / "receipt.json").write_text(json.dumps(w_rcpt, indent=2), encoding="utf-8")
+            _resign_worker_receipt(w_dir, p_idx, lambda r: r.__setitem__("test_job_seconds", 1e308))
         rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=2, evidence_dir=ev_dir)
         assert rcpt["accepted"] is False
         disk = _read_only_attempt_receipt(ev_dir)
         assert disk["accepted"] is False
         assert disk["worker_sum_seconds"] is None
         assert any("worker_sum_seconds overflowed" in r for r in disk["reasons"]), disk["reasons"]
+        return
+
+    if case == "aggregate_worker_time_int_overflow":
+        ids = ["tests/test_a.py::t0"]
+        for label, bad_int in (("pos_overflow", 10**400), ("neg_overflow", -(10**400))):
+            w_dir = tmp_path / f"w_time_{label}"
+            ev_dir = tmp_path / f"ev_time_{label}"
+            _make_worker_attempt(w_dir, 0, 1, 10.0, ids, full_inventory=ids)
+            _resign_worker_receipt(w_dir, 0, lambda r, v=bad_int: r.__setitem__("test_job_seconds", v))
+            rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
+            assert rcpt["accepted"] is False
+            disk = _read_only_attempt_receipt(ev_dir)
+            assert disk["accepted"] is False
+            assert disk["test_job_seconds"] is None
+            assert disk["worker_test_job_seconds"] == []
+            assert any("non-numeric or non-finite test_job_seconds" in r for r in disk["reasons"]), disk["reasons"]
+        return
+
+    if case == "aggregate_worker_phase_name_unhashable":
+        ids = ["tests/test_a.py::t0"]
+        for label, bad_phases in (
+            ("list_name", [{"name": ["lint"], "exit_code": 0}]),
+            ("dict_name", [{"name": {"k": 1}, "exit_code": 0}]),
+        ):
+            w_dir = tmp_path / f"w_phase_{label}"
+            ev_dir = tmp_path / f"ev_phase_{label}"
+            _make_worker_attempt(w_dir, 0, 1, 10.0, ids, full_inventory=ids)
+            _resign_worker_receipt(w_dir, 0, lambda r, v=bad_phases: r.__setitem__("phases", v))
+            rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
+            assert rcpt["accepted"] is False
+            disk = _read_only_attempt_receipt(ev_dir)
+            assert disk["accepted"] is False
+            assert any("invalid gate phase entry" in r for r in disk["reasons"]), disk["reasons"]
+        return
+
+    if case == "aggregate_worker_manifest_non_dict_scalar":
+        ids = ["tests/test_a.py::t0"]
+        for label, bad_manifest, exp_reason in (
+            ("int_scalar", 1, "missing evidence manifest"),
+            ("str_scalar", "bad", "missing evidence manifest"),
+            ("list_manifest", ["junit-shard-0.xml"], "missing evidence manifest"),
+            ("nul_key", {"a\x00b": "sha256:0"}, "invalid evidence manifest entry"),
+        ):
+            w_dir = tmp_path / f"w_manifest_{label}"
+            ev_dir = tmp_path / f"ev_manifest_{label}"
+            _make_worker_attempt(w_dir, 0, 1, 10.0, ids, full_inventory=ids)
+            _resign_worker_receipt(
+                w_dir,
+                0,
+                lambda r, v=bad_manifest: r["evidence"].__setitem__("manifest", v),
+            )
+            rcpt, _ = gate.aggregate_partition_receipts(w_dir, python="3.14", partition_count=1, evidence_dir=ev_dir)
+            assert rcpt["accepted"] is False
+            disk = _read_only_attempt_receipt(ev_dir)
+            assert disk["accepted"] is False
+            assert any(exp_reason in r for r in disk["reasons"]), disk["reasons"]
         return
 
     if case == "aggregate_non_canonical_worker_receipt_json":
@@ -4432,6 +4536,10 @@ def test_r36_gate_receipt_guards_never_escape_before_terminal_receipt(
         return
 
     # positive_finite_canonical_local_and_aggregate
+    items_zero, time_zero = gate._parse_junit_items(_single_suite_xml([("t_zero", "0"), ("t_omit", None)]))
+    assert items_zero == [("tests/test_a.py::t_zero", "passed"), ("tests/test_a.py::t_omit", "passed")]
+    assert time_zero == pytest.approx(0.0)
+
     local_tmp = tmp_path / "local_pos"
     local_tmp.mkdir()
     local_ev = tmp_path / "local_pos_ev"
@@ -4451,12 +4559,12 @@ def test_r36_gate_receipt_guards_never_escape_before_terminal_receipt(
 
     agg_w = tmp_path / "agg_pos"
     agg_ev = tmp_path / "agg_pos_ev"
-    tc0 = ["tests/test_a.py::t0"]
+    tc0 = ["tests/test_a.py::t0", "tests/test_a.py::t_zero", "tests/test_a.py::t_omit"]
     tc1 = ["tests/test_b.py::t1"]
     full = tc0 + tc1
     _make_worker_attempt(agg_w, 0, 2, 10.0, tc0, full_inventory=full)
     _make_worker_attempt(agg_w, 1, 2, 10.0, tc1, full_inventory=full)
-    x0 = _single_suite_xml([("t0", "0.25")])
+    x0 = _single_suite_xml([("t0", "0.25"), ("t_zero", "0"), ("t_omit", None)])
     x1 = (
         b'<?xml version="1.0" encoding="utf-8"?><testsuites tests="1" failures="0" errors="0">'
         b'<testsuite name="s1" tests="1" failures="0" errors="0">'
@@ -4469,7 +4577,7 @@ def test_r36_gate_receipt_guards_never_escape_before_terminal_receipt(
     assert agg_rcpt["accepted"] is True, agg_rcpt.get("reasons")
     agg_disk = _read_only_attempt_receipt(agg_ev)
     assert agg_disk["accepted"] is True and agg_disk["reasons"] == []
-    assert agg_disk["counts"]["passed"] == 2
+    assert agg_disk["counts"]["passed"] == 4
     assert agg_disk["total_junit_seconds"] == pytest.approx(1.0)
     assert agg_disk["worker_sum_seconds"] == pytest.approx(20.0)
 
