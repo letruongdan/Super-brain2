@@ -741,39 +741,49 @@ def _check_suite_attrs(el: ET.Element, counts: dict[str, int], *, label: str) ->
             raise ValueError(f"JUnit {label} {attr}={raw} disagrees with observed {obs_val}")
 
 
+MAX_JUNIT_SUITE_DEPTH = 64
+
+
 def _iter_validated_junit_cases(report: bytes) -> list[ET.Element]:
     root = ET.fromstring(report)
     top_suites = [root] if root.tag == "testsuite" else root.findall("testsuite") if root.tag == "testsuites" else []
     all_cases: list[ET.Element] = []
-    visited_suites = 0
-
-    def _walk(ts: ET.Element) -> dict[str, int]:
-        nonlocal visited_suites
-        idx = visited_suites
-        visited_suites += 1
-        cases = ts.findall("testcase")
-        counts = {"tests": len(cases), "failures": 0, "errors": 0, "skipped": 0}
-        for case in cases:
-            out = _outcome(case)
-            if out == "failed":
-                counts["failures"] += 1
-            elif out == "error":
-                counts["errors"] += 1
-            elif out in ("skipped", "xfailed"):
-                counts["skipped"] += 1
-        all_cases.extend(cases)
-        for child_ts in ts.findall("testsuite"):
-            child_counts = _walk(child_ts)
-            for key in counts:
-                counts[key] += child_counts[key]
-        _check_suite_attrs(ts, counts, label=f"testsuite {idx}")
-        return counts
-
     root_counts = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
-    for suite in top_suites:
-        c = _walk(suite)
-        for key in root_counts:
-            root_counts[key] += c[key]
+    stack: list[tuple[str, ET.Element, int, dict[str, int], dict[str, int]]] = [
+        ("enter", suite, 1, {}, root_counts) for suite in reversed(top_suites)
+    ]
+    visited_suites = 0
+    suite_idx_counter = 0
+
+    while stack:
+        mode, ts, depth_or_idx, counts, parent_counts = stack.pop()
+        if mode == "enter":
+            if depth_or_idx > MAX_JUNIT_SUITE_DEPTH:
+                raise ValueError(
+                    f"JUnit testsuite nesting depth {depth_or_idx} exceeds limit {MAX_JUNIT_SUITE_DEPTH}"
+                )
+            idx = suite_idx_counter
+            suite_idx_counter += 1
+            cases = ts.findall("testcase")
+            local_counts = {"tests": len(cases), "failures": 0, "errors": 0, "skipped": 0}
+            for case in cases:
+                out = _outcome(case)
+                if out == "failed":
+                    local_counts["failures"] += 1
+                elif out == "error":
+                    local_counts["errors"] += 1
+                elif out in ("skipped", "xfailed"):
+                    local_counts["skipped"] += 1
+            all_cases.extend(cases)
+            stack.append(("exit", ts, idx, local_counts, parent_counts))
+            for child_ts in reversed(ts.findall("testsuite")):
+                stack.append(("enter", child_ts, depth_or_idx + 1, {}, local_counts))
+        else:
+            _check_suite_attrs(ts, counts, label=f"testsuite {depth_or_idx}")
+            for key in parent_counts:
+                parent_counts[key] += counts[key]
+            visited_suites += 1
+
     if not visited_suites:
         raise ValueError("JUnit XML contains no <testsuite>")
     if root.tag == "testsuites":
@@ -1386,7 +1396,7 @@ def run_gate(
         ev.write(artifact, report)
         try:
             ids, observed = _parse_junit(report, root=worktree)
-        except (ValueError, LookupError, ET.ParseError) as err:
+        except (ValueError, LookupError, ET.ParseError, RecursionError) as err:
             extra.append(f"{label}: the report could not be parsed: {err}")
             ids, observed = [], {}
         xpassed, problems = parse_xpassed(output, observed)
@@ -1945,7 +1955,7 @@ def aggregate_partition_receipts(
         for jrel in w_junit_rels:
             try:
                 items, jtime = _parse_junit_items((w_dir / jrel).read_bytes())
-            except (OSError, ET.ParseError, ValueError) as err:
+            except (OSError, ET.ParseError, ValueError, RecursionError) as err:
                 reasons.append(f"{w_prefix}: invalid JUnit {jrel}: {err}")
                 continue
             total_junit_s += jtime

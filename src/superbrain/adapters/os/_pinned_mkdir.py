@@ -298,7 +298,10 @@ def ensure_dir_on_volume_impl(
             raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, f"cannot verify volume for {path}") from err
         raise BrainError(ErrorCode.IO_ERROR, f"cannot open parent dir {parent}: {err}") from err
     try:
-        pst = os.fstat(parent_fd)
+        try:
+            pst = os.fstat(parent_fd)
+        except OSError as err:
+            raise BrainError(ErrorCode.IO_ERROR, f"cannot stat parent dir {parent}: {err}") from err
         parent_id = PhysicalObjectId(
             volume_id=f"dev:{pst.st_dev}",
             object_id=f"ino:{pst.st_ino}",
@@ -324,7 +327,10 @@ def ensure_dir_on_volume_impl(
                 raise BrainError(ErrorCode.INVALID_INPUT, f"staging path is not a directory: {path}") from err
             raise BrainError(ErrorCode.IO_ERROR, f"cannot open staging dir {path}: {err}") from err
         try:
-            cst = os.fstat(child_fd)
+            try:
+                cst = os.fstat(child_fd)
+            except OSError as err:
+                raise BrainError(ErrorCode.IO_ERROR, f"cannot stat staging dir {path}: {err}") from err
             child_id = PhysicalObjectId(
                 volume_id=f"dev:{cst.st_dev}",
                 object_id=f"ino:{cst.st_ino}",

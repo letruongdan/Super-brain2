@@ -16510,6 +16510,8 @@ def test_r33_02_ensure_trusted_dir_post_harden_checks_stay_handle_pinned(
         return
 
     if case == "post_harden_checks_keep_parent_and_child_pins_active":
+        from superbrain.adapters.os import permissions as perm_mod
+
         box = e2e.checkout.parent / "r33_pins_active"
         shutil.rmtree(box, ignore_errors=True)
         data = box / "data"
@@ -16517,42 +16519,116 @@ def test_r33_02_ensure_trusted_dir_post_harden_checks_stay_handle_pinned(
         for d in (data, troot):
             d.mkdir(parents=True, exist_ok=True)
             real_secure_dir(d)
+        real_stat = real_phys.stat_physical_identity
+        data_id = real_stat(data)
+        troot_id = real_stat(troot)
+        assert data_id is not None and troot_id is not None
+
         observed_pins: list[tuple[str, Path, bool, bool, bool]] = []
+        phase_stack: list[tuple[str, Path, bool]] = []
+        current_flow = ["app"]
+        hardened_in_flow: dict[str, set[Path]] = {"app": set(), "adapter": set(), "ep": set()}
+        events_by_flow: dict[str, list[tuple[Any, ...]]] = {
+            "app": [],
+            "adapter": [],
+            "ep": [],
+        }
+
+        def _spy_secure_dir(p: Path) -> None:
+            real_secure_dir(p)
+            flow = current_flow[0]
+            hardened_in_flow[flow].add(p)
+            events_by_flow[flow].append(("secure_done", p))
 
         def _spy_check_ancestors(p: Path) -> Any:
+            ex = p.exists()
+            after_harden = p in hardened_in_flow[current_flow[0]]
             observed_pins.append(
                 (
                     "check_ancestors",
                     p,
-                    p.exists(),
+                    ex,
                     ppc._pinned_dir_identity(p) is not None,
                     ppc._pinned_dir_identity(p.parent) is not None,
                 )
             )
-            return real_check_ancestors(p)
+            phase_stack.append(("check_ancestors", p, after_harden))
+            try:
+                return real_check_ancestors(p)
+            finally:
+                phase_stack.pop()
 
         def _spy_object_problems(p: Path) -> Any:
+            ex = p.exists()
+            after_harden = p in hardened_in_flow[current_flow[0]]
             observed_pins.append(
                 (
                     "object_problems",
                     p,
-                    p.exists(),
+                    ex,
                     ppc._pinned_dir_identity(p) is not None,
                     ppc._pinned_dir_identity(p.parent) is not None,
                 )
             )
-            return real_obj_problems(p)
+            phase_stack.append(("object_problems", p, after_harden))
+            try:
+                return real_obj_problems(p)
+            finally:
+                phase_stack.pop()
 
+        if sys.platform == "win32":
+            orig_pin_read = ppc.win_pinned_security_descriptor
+
+            def _spy_pin_read(path: Path, expected: Any) -> Any:
+                if phase_stack:
+                    op_name, arg_p, after_harden = phase_stack[-1]
+                    events_by_flow[current_flow[0]].append(
+                        ("pin_read", op_name, arg_p, after_harden, path, expected.token())
+                    )
+                return orig_pin_read(path, expected)
+
+            monkeypatch.setattr(ppc, "win_pinned_security_descriptor", _spy_pin_read)
+            monkeypatch.setattr(perm_mod, "win_pinned_security_descriptor", _spy_pin_read)
+        else:
+            orig_posix_read = ppc.posix_pinned_stat
+
+            def _spy_posix_read(path: Path, expected: Any) -> Any:
+                if phase_stack:
+                    op_name, arg_p, after_harden = phase_stack[-1]
+                    events_by_flow[current_flow[0]].append(
+                        ("pin_read", op_name, arg_p, after_harden, path, expected.token())
+                    )
+                return orig_posix_read(path, expected)
+
+            monkeypatch.setattr(ppc, "posix_pinned_stat", _spy_posix_read)
+            monkeypatch.setattr(perm_mod, "posix_pinned_stat", _spy_posix_read)
+
+        monkeypatch.setattr(e2e.os_.permissions, "secure_directory", _spy_secure_dir)
         monkeypatch.setattr(e2e.os_.permissions, "check_ancestors", _spy_check_ancestors)
         monkeypatch.setattr(e2e.os_.permissions, "object_problems", _spy_object_problems)
         base = data / "apply_staging"
+        assert not base.exists()
+        current_flow[0] = "app"
         st_app = select_staging_dir(troot, data, "jr33-pin-app", OWNER, e2e.os_)
+        assert base.is_dir()
+        current_flow[0] = "adapter"
         st_adp = select_apply_staging_dir(troot, data, "jr33-pin-adp", OWNER, e2e.os_)
-        p2 = troot / "r33_a" / "r33_b"
+        p1 = troot / "r33_a"
+        p2 = p1 / "r33_b"
+        current_flow[0] = "ep"
         ensure_parent_dirs(p2, troot, e2e.os_)
         monkeypatch.undo()
 
-        for target in (base, st_app, st_adp, troot / "r33_a", p2):
+        base_id = real_stat(base)
+        st_app_id = real_stat(st_app)
+        st_adp_id = real_stat(st_adp)
+        p1_id = real_stat(p1)
+        p2_id = real_stat(p2)
+        assert all(x is not None for x in (base_id, st_app_id, st_adp_id, p1_id, p2_id))
+        assert base_id is not None and st_app_id is not None and st_adp_id is not None
+        assert p1_id is not None and p2_id is not None
+
+        for target in (base, st_app, st_adp, p1, p2):
             ca_post = [
                 (c, par) for k, path, ex, c, par in observed_pins if k == "check_ancestors" and path == target and ex
             ]
@@ -16561,6 +16637,27 @@ def test_r33_02_ensure_trusted_dir_post_harden_checks_stay_handle_pinned(
             ]
             assert ca_post and all(c and p for c, p in ca_post), f"check_ancestors pin missing: {ca_post}"
             assert op_post and all(c and p for c, p in op_post), f"object_problems pin missing: {op_post}"
+
+        for flow_name, target, parent_path, par_id, tgt_id in (
+            ("app", base, data, data_id, base_id),
+            ("app", st_app, base, base_id, st_app_id),
+            ("adapter", base, data, data_id, base_id),
+            ("adapter", st_adp, base, base_id, st_adp_id),
+            ("ep", p1, troot, troot_id, p1_id),
+            ("ep", p2, p1, p1_id, p2_id),
+        ):
+            ev_list = events_by_flow[flow_name]
+            sec_indices = [i for i, ev in enumerate(ev_list) if ev == ("secure_done", target)]
+            assert sec_indices, f"missing secure_done for {flow_name}:{target}"
+            sec_idx = sec_indices[-1]
+            ca_ev = ("pin_read", "check_ancestors", target, True, parent_path, par_id.token())
+            op_ev = ("pin_read", "object_problems", target, True, target, tgt_id.token())
+            assert any(i > sec_idx and ev == ca_ev for i, ev in enumerate(ev_list)), (
+                f"missing post-harden parent pin read for {flow_name}:{target}: {ev_list}"
+            )
+            assert any(i > sec_idx and ev == op_ev for i, ev in enumerate(ev_list)), (
+                f"missing post-harden child pin read for {flow_name}:{target}: {ev_list}"
+            )
         return
 
     # Positive twin: unswapped app/adapter staging & multi-level ensure_parent_dirs hand off cleanly.
@@ -16578,3 +16675,100 @@ def test_r33_02_ensure_trusted_dir_post_harden_checks_stay_handle_pinned(
     for d in (st_app, st_adp, pos_troot / "p1", pos_p2):
         assert d.is_dir()
         assert not e2e.os_.permissions.object_problems(d)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "parent_fstat_oserror",
+        "child_fstat_oserror_newly_created",
+        "child_fstat_oserror_preexisting",
+    ],
+)
+def test_r34_04_posix_ensure_dir_on_volume_fstat_oserror_maps_to_brain_error_and_closes_fds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """R34 (R34-04): POSIX ensure_dir_on_volume_impl maps parent/child fstat OSError to BrainError and closes FDs."""
+    import errno
+
+    from superbrain.adapters.os import _pinned_mkdir as pm
+    from superbrain.ports.os import PhysicalObjectId
+
+    parent = tmp_path / "parent"
+    parent.mkdir(parents=True, exist_ok=True)
+    child = parent / "child_dir"
+    if case == "child_fstat_oserror_preexisting":
+        child.mkdir(parents=True, exist_ok=True)
+
+    parent_fd_num = 101
+    child_fd_num = 202
+    opened: list[int] = []
+    closed: list[int] = []
+    mkdir_calls: list[Path] = []
+    parent_st = os.stat_result((stat.S_IFDIR | 0o700, 111, 17, 2, 1000, 1000, 0, 0, 0, 0))
+    child_st = os.stat_result((stat.S_IFDIR | 0o700, 222, 17, 2, 1000, 1000, 0, 0, 0, 0))
+    real_mkdir = os.mkdir
+
+    def _fake_open(target: Any, flags: int, dir_fd: int | None = None) -> int:
+        del flags
+        if dir_fd is None and Path(target) == parent:
+            opened.append(parent_fd_num)
+            return parent_fd_num
+        if dir_fd == parent_fd_num and str(target) == "child_dir":
+            assert child.is_dir()
+            opened.append(child_fd_num)
+            return child_fd_num
+        raise FileNotFoundError(target)
+
+    def _fake_mkdir(name: Any, mode: int = 0o700, dir_fd: int | None = None) -> None:
+        del mode
+        assert dir_fd == parent_fd_num and str(name) == "child_dir"
+        mkdir_calls.append(child)
+        if child.exists():
+            raise FileExistsError(child)
+        real_mkdir(child, 0o700)
+
+    def _fake_fstat(fd: int) -> os.stat_result:
+        if fd == parent_fd_num:
+            if case == "parent_fstat_oserror":
+                raise OSError(errno.EIO, "parent fstat io error")
+            return parent_st
+        if fd == child_fd_num:
+            raise OSError(errno.EIO, "child fstat io error")
+        return child_st
+
+    def _fake_close(fd: int) -> None:
+        closed.append(fd)
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "open", _fake_open)
+    monkeypatch.setattr(os, "mkdir", _fake_mkdir)
+    monkeypatch.setattr(os, "fstat", _fake_fstat)
+    monkeypatch.setattr(os, "close", _fake_close)
+    monkeypatch.setattr(os, "O_DIRECTORY", 0, raising=False)
+    monkeypatch.setattr(os, "O_NOFOLLOW", 0, raising=False)
+
+    expected_parent_id = PhysicalObjectId(volume_id="dev:17", object_id="ino:111", is_link=False, is_dir=True)
+    with pytest.raises(BrainError) as exc_fstat:
+        pm.ensure_dir_on_volume_impl(
+            child,
+            expected_vol="dev:17",
+            expected_parent_id=expected_parent_id,
+            mode=0o700,
+            win_id_from_handle=lambda _h, _p: expected_parent_id,
+        )
+    monkeypatch.undo()
+
+    assert exc_fstat.value.code is ErrorCode.IO_ERROR
+    if case == "parent_fstat_oserror":
+        assert opened == [parent_fd_num]
+        assert closed == [parent_fd_num]
+        assert not mkdir_calls
+        assert not child.exists()
+    else:
+        assert opened == [parent_fd_num, child_fd_num]
+        assert closed == [child_fd_num, parent_fd_num]
+        assert mkdir_calls == [child]
+        assert child.exists()

@@ -3719,11 +3719,13 @@ def test_aggregate_partition_receipts_refuses_when_evidence_write_fails(
         "suite_summary_and_orphan_mismatches",
         "duplicate_nodeid_in_local_and_aggregate",
         "nested_parent_suite_and_root_counter_mismatches",
+        "deep_nesting_limit_and_wide_shallow_trees",
         "positive_allowed_metadata_and_exact_counts",
     ],
 )
 def test_r31_junit_parser_rejects_unknown_outcomes_multi_outcomes_and_suite_count_mismatches(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     case: str,
 ) -> None:
     """R31 (R30-3/R30-4): Reject unknown JUnit children, multi-outcomes, duplicates, and suite mismatches."""
@@ -3854,6 +3856,85 @@ def test_r31_junit_parser_rejects_unknown_outcomes_multi_outcomes_and_suite_coun
             assert exc_nested.value is not None
             with pytest.raises(ValueError, match=r"disagrees with observed"):
                 gate._parse_junit_items(raw)
+        return
+
+    if case == "deep_nesting_limit_and_wide_shallow_trees":
+        def _deep_suite_xml(
+            depth: int, *, classname: str = "t.mod", name: str = "test_d", tc_file: str = "t/mod.py"
+        ) -> bytes:
+            open_tags = "".join(f'<testsuite name="s{i}" tests="1" failures="0" errors="0">' for i in range(depth))
+            close_tags = "</testsuite>" * depth
+            tc_el = f'<testcase classname="{classname}" file="{tc_file}" name="{name}" time="0.01"/>'
+            return f'<testsuites tests="1" failures="0" errors="0">{open_tags}{tc_el}{close_tags}</testsuites>'.encode()
+
+        for ok_depth in (63, 64):
+            ok_raw = _deep_suite_xml(ok_depth)
+            ok_file = tmp_path / f"deep_ok_{ok_depth}.xml"
+            ok_file.write_bytes(ok_raw)
+            ok_ids, ok_out = gate.parse_junit(ok_file)
+            assert ok_ids == ["t/mod.py::test_d"]
+            assert ok_out == {"t/mod.py::test_d": "passed"}
+            ok_items, _ = gate._parse_junit_items(ok_raw)
+            assert ok_items == [("t/mod.py::test_d", "passed")]
+
+        wide_suites = "".join(
+            f'<testsuite name="w{i}" tests="1" failures="0" errors="0">{_tc(f"test_w{i}")}</testsuite>'
+            for i in range(100)
+        )
+        wide_raw = f'<testsuites tests="100" failures="0" errors="0">{wide_suites}</testsuites>'.encode()
+        wide_file = tmp_path / "wide_100.xml"
+        wide_file.write_bytes(wide_raw)
+        wide_ids, wide_out = gate.parse_junit(wide_file)
+        assert len(wide_ids) == 100 and len(wide_out) == 100
+        wide_items, _ = gate._parse_junit_items(wide_raw)
+        assert len(wide_items) == 100
+
+        for bad_depth in (65, sys.getrecursionlimit() + 50):
+            bad_raw = _deep_suite_xml(bad_depth)
+            bad_file = tmp_path / f"deep_bad_{bad_depth}.xml"
+            bad_file.write_bytes(bad_raw)
+            with pytest.raises(ValueError, match=r"exceeds limit") as exc_depth:
+                gate.parse_junit(bad_file)
+            assert exc_depth.value is not None
+            with pytest.raises(ValueError, match=r"exceeds limit"):
+                gate._parse_junit_items(bad_raw)
+
+        # Terminal receipt rejection via local run_gate and aggregate_partition_receipts.
+        local_tmp = tmp_path / "local_gate"
+        local_tmp.mkdir()
+        deep_local_xml = _deep_suite_xml(65, classname="t.test_a", name="test_a", tc_file="t/test_a.py").decode("utf-8")
+
+        class _DeepJunitRunner(FakeRunner):
+            def __call__(self, cmd: Sequence[str], *, cwd: Path, timeout_s: float) -> tuple[int | None, str, float]:
+                rc, out, secs = super().__call__(cmd, cwd=cwd, timeout_s=timeout_s)
+                if self.key(list(cmd)) == "pytest":
+                    junit_arg = next(a for a in cmd if a.startswith("--junitxml=")).split("=", 1)[1]
+                    Path(junit_arg).write_text(deep_local_xml, encoding="utf-8")
+                return rc, out, secs
+
+        local_receipt = run_with(local_tmp, monkeypatch, _DeepJunitRunner(local_tmp, codes={}))
+        assert local_receipt["accepted"] is False
+        assert any("exceeds limit" in r for r in local_receipt.get("reasons", [])), local_receipt.get("reasons")
+
+        workers_dir = tmp_path / "agg_deep_workers"
+        tc0 = ["tests/test_a.py::t0"]
+        _make_worker_attempt(workers_dir, 0, 1, 10.0, tc0, full_inventory=tc0)
+        att_dir = workers_dir / "part-0" / "attempt-mock-0"
+        deep_agg_bytes = _deep_suite_xml(65, classname="tests.test_a", name="t0", tc_file="tests/test_a.py")
+        (att_dir / "junit-shard-0.xml").write_bytes(deep_agg_bytes)
+        w_rcpt = json.loads((att_dir / "receipt.json").read_text(encoding="utf-8"))
+        w_rcpt["evidence"]["manifest"]["junit-shard-0.xml"] = digest_bytes(deep_agg_bytes)
+        del w_rcpt["receipt_digest"]
+        w_rcpt["receipt_digest"] = digest_bytes(canonical_json(w_rcpt))
+        (att_dir / "receipt.json").write_text(json.dumps(w_rcpt, indent=2), encoding="utf-8")
+        agg_receipt, _ = gate.aggregate_partition_receipts(
+            workers_dir, python="3.14", partition_count=1, evidence_dir=tmp_path / "agg_deep_ev"
+        )
+        assert agg_receipt["accepted"] is False
+        agg_reasons = agg_receipt.get("reasons")
+        assert isinstance(agg_reasons, list) and any(
+            isinstance(r, str) and "exceeds limit" in r for r in agg_reasons
+        ), agg_reasons
         return
 
     # Positive twin: allowed metadata + pass/fail/skip/xfail + valid leaf and nested parent suite totals.
