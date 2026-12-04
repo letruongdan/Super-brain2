@@ -1,0 +1,246 @@
+"""Core kernel skill types, immutable SkillRef, UTF-8 byte limits, and path safety checks (SP3-1)."""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import posixpath
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+
+from superbrain.core._kernel_base import (
+    require_non_negative_int,
+    require_opaque_id,
+    require_positive_int,
+    require_sha256_digest,
+)
+from superbrain.core.canonical import digest_bytes
+from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.jsonvalue import JsonValue
+
+MAX_SKILL_MD_BYTES = 16_384
+MAX_WHEN_TO_USE_BYTES = 2_048
+MAX_L0_SUMMARY_BYTES = 600
+MAX_RESOURCE_BYTES = 32_768
+MAX_RESOURCE_COUNT = 16
+MAX_CLOSURE_BYTES = 131_072
+MAX_RESOURCE_PATH_BYTES = 256
+MAX_SKILL_TITLE_CHARS = 128
+MAX_SKILL_TAGS = 16
+MAX_SKILL_CAPABILITIES = 16
+MAX_SIMILAR_SKILL_REFS = 5
+
+_WIN32_DEVICE_NAMES: frozenset[str] = frozenset(
+    {
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        *(f"com{i}" for i in range(1, 10)),
+        *(f"lpt{i}" for i in range(1, 10)),
+    }
+)
+_DRIVE_OR_COLON_RE = re.compile(r"(?:^[A-Za-z]:|:)")
+
+
+class SkillScope(StrEnum):
+    """Skill visibility scope (``public`` is reserved for SP6 export boundary)."""
+
+    PROJECT = "project"
+    OWNER = "owner"
+    PUBLIC = "public"
+
+
+AGENT_SKILL_SCOPES: frozenset[SkillScope] = frozenset({SkillScope.PROJECT, SkillScope.OWNER})
+
+
+class SkillStatus(StrEnum):
+    """Lifecycle status of a skill revision (§19 status table)."""
+
+    PENDING_APPROVAL = "pending_approval"
+    ACTIVE = "active"
+    REJECTED = "rejected"
+    DORMANT = "dormant"
+    REVOKED = "revoked"
+    QUARANTINED = "quarantined"
+
+
+class SkillSource(StrEnum):
+    """Server-assigned provenance of a skill revision (§8.2, §8.6, §8.7)."""
+
+    AGENT_REPORTED = "agent_reported"
+    CATALOG_IMPORTED = "catalog_imported"
+
+
+def check_utf8_strict(value: object, *, max_bytes: int | None = None, allow_empty: bool = False) -> str:
+    """Validate strict UTF-8 string without NUL bytes or unpaired surrogates."""
+    if not isinstance(value, str):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+    if "\x00" in value:
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+    if not allow_empty and not value.strip():
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+    try:
+        raw = value.encode("utf-8", errors="strict")
+    except UnicodeEncodeError as err:
+        raise BrainError(ErrorCode.INVALID_INPUT, "unpaired surrogate") from err
+    if max_bytes is not None and len(raw) > max_bytes:
+        raise BrainError(ErrorCode.INVALID_INPUT, "string exceeds size limit")
+    return value
+
+
+def truncate_l0_summary(text: str, *, max_bytes: int = MAX_L0_SUMMARY_BYTES) -> str:
+    """Truncate ``text`` cleanly on UTF-8 codepoint boundary, appending ``…`` when trimmed."""
+    check_utf8_strict(text, allow_empty=True)
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    ellipsis = "…"
+    ellipsis_bytes = ellipsis.encode("utf-8")
+    if max_bytes <= len(ellipsis_bytes):
+        return raw[:max_bytes].decode("utf-8", errors="ignore")
+    limit = max_bytes - len(ellipsis_bytes)
+    prefix = raw[:limit].decode("utf-8", errors="ignore")
+    return prefix + ellipsis
+
+
+def validate_resource_relpath(name: object) -> str:
+    """Validate a skill resource relative POSIX path (§19 table 3.1)."""
+    if not isinstance(name, str) or not name:
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+    try:
+        encoded = name.encode("utf-8", errors="strict")
+    except UnicodeEncodeError as err:
+        raise BrainError(ErrorCode.INVALID_INPUT, "unpaired surrogate") from err
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        raise BrainError(ErrorCode.UNSAFE_PATH, "unsafe path")
+    if name.startswith("\\\\") or "\\" in name or name.startswith("/") or _DRIVE_OR_COLON_RE.search(name):
+        raise BrainError(ErrorCode.UNSAFE_PATH, "unsafe path")
+    parts = name.split("/")
+    if any(part in {"", ".", ".."} for part in parts):
+        if ".." in parts:
+            raise BrainError(ErrorCode.UNSAFE_PATH, "unsafe path")
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+    for part in parts:
+        stem = part.split(".", 1)[0].rstrip(" ").casefold()
+        if stem in _WIN32_DEVICE_NAMES:
+            raise BrainError(ErrorCode.UNSAFE_PATH, "unsafe path")
+    normalized = posixpath.normpath(name)
+    if normalized != name or normalized.startswith(".."):
+        raise BrainError(ErrorCode.UNSAFE_PATH, "unsafe path")
+    if len(encoded) > MAX_RESOURCE_PATH_BYTES:
+        raise BrainError(ErrorCode.INVALID_INPUT, "string exceeds size limit")
+    if name.casefold() == "skill.md":
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+    return name
+
+
+def decode_skill_resource_bytes(encoding: object, content: object) -> bytes:
+    """Decode ``utf-8`` or ``base64`` resource content and enforce the 32 KiB decoded size limit."""
+    if not isinstance(encoding, str) or not isinstance(content, str):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+    if encoding == "utf-8":
+        try:
+            raw = content.encode("utf-8", errors="strict")
+        except UnicodeEncodeError as err:
+            raise BrainError(ErrorCode.INVALID_INPUT, "unpaired surrogate") from err
+    elif encoding == "base64":
+        try:
+            raw = base64.b64decode(content.encode("ascii"), validate=True)
+        except (UnicodeEncodeError, binascii.Error, ValueError) as err:
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid input") from err
+    else:
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+    if len(raw) > MAX_RESOURCE_BYTES:
+        raise BrainError(ErrorCode.INVALID_INPUT, "payload exceeds size limit")
+    return raw
+
+
+def render_skill_md(
+    *,
+    title: str,
+    when_to_use: str,
+    procedure: str,
+    pitfalls: str,
+    verification: str,
+    harness_notes: str | None = None,
+) -> bytes:
+    """Render canonical 4-section ``SKILL.md`` markdown and verify UTF-8 byte budget (<= 16,384 B)."""
+    check_utf8_strict(title)
+    if len(title) > MAX_SKILL_TITLE_CHARS:
+        raise BrainError(ErrorCode.INVALID_INPUT, "string exceeds size limit")
+    check_utf8_strict(when_to_use, max_bytes=MAX_WHEN_TO_USE_BYTES)
+    check_utf8_strict(procedure)
+    check_utf8_strict(pitfalls)
+    check_utf8_strict(verification)
+    sections = [
+        f"# {title}",
+        f"## When to Use\n{when_to_use}",
+        f"## Procedure\n{procedure}",
+        f"## Pitfalls\n{pitfalls}",
+        f"## Verification\n{verification}",
+    ]
+    if harness_notes is not None:
+        check_utf8_strict(harness_notes, allow_empty=True)
+        if harness_notes.strip():
+            sections.append(f"## Harness Notes\n{harness_notes}")
+    rendered = ("\n\n".join(sections) + "\n").encode("utf-8")
+    if len(rendered) > MAX_SKILL_MD_BYTES:
+        raise BrainError(ErrorCode.INVALID_INPUT, "payload exceeds size limit")
+    return rendered
+
+
+def compute_skill_closure_digest(
+    skill_md_bytes: bytes,
+    resources: Sequence[tuple[str, bytes]],
+) -> tuple[str, int]:
+    """Compute canonical closure SHA-256 digest and total byte size across ``SKILL.md`` and resources."""
+    total_bytes = len(skill_md_bytes)
+    entries: list[tuple[str, str]] = [("SKILL.md", digest_bytes(skill_md_bytes))]
+    for relpath, raw in sorted(resources, key=lambda item: item[0]):
+        total_bytes += len(raw)
+        entries.append((relpath, digest_bytes(raw)))
+    if total_bytes > MAX_CLOSURE_BYTES:
+        raise BrainError(ErrorCode.INVALID_INPUT, "payload exceeds size limit")
+    manifest = "\n".join(f"{name}:{dig}" for name, dig in entries).encode("utf-8")
+    return digest_bytes(manifest), total_bytes
+
+
+@dataclass(frozen=True)
+class SkillRef:
+    """Restore-immutable full skill revision identity ``(skill_id, revision_epoch, revision, digest)``."""
+
+    skill_id: str
+    revision_epoch: int
+    revision: int
+    digest: str
+
+    def __post_init__(self) -> None:
+        require_opaque_id(self.skill_id, label="skill_id")
+        require_non_negative_int(self.revision_epoch)
+        require_positive_int(self.revision)
+        require_sha256_digest(self.digest)
+
+    def to_dict(self) -> dict[str, JsonValue]:
+        return {
+            "skill_id": self.skill_id,
+            "revision_epoch": self.revision_epoch,
+            "revision": self.revision,
+            "digest": self.digest,
+        }
+
+    def as_tuple(self) -> tuple[str, int, int, str]:
+        return (self.skill_id, self.revision_epoch, self.revision, self.digest)
+
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, JsonValue]) -> SkillRef:
+        if not isinstance(raw, Mapping) or set(raw) != {"skill_id", "revision_epoch", "revision", "digest"}:
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+        return cls(
+            skill_id=require_opaque_id(raw["skill_id"], label="skill_id"),
+            revision_epoch=require_non_negative_int(raw["revision_epoch"]),
+            revision=require_positive_int(raw["revision"]),
+            digest=require_sha256_digest(raw["digest"]),
+        )

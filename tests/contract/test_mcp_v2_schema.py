@@ -28,10 +28,14 @@ EXPECTED_TOOLS: dict[str, tuple[str, bool, str]] = {
     "prepare_task": (
         "conditional_work_mutation",
         False,
-        "sp2-4 (discover+work-narrow) / sp4/sp5 (full) (fixture-in-i2)",
+        "sp2-4 (discover+work-narrow) / sp3 (skills-local) / sp4/sp5 (full) (fixture-in-i2)",
     ),
-    "search_knowledge": ("read_only", False, "sp4"),
-    "get_artifact": ("mutation", False, "sp2-4 (handoff) / sp4/sp5 (full) (fixture-in-i2)"),
+    "search_knowledge": ("read_only", False, "sp3 (skills) / sp4 (full)"),
+    "get_artifact": (
+        "mutation",
+        False,
+        "sp2-4 (handoff) / sp3 (skills) / sp4/sp5 (full) (fixture-in-i2)",
+    ),
     "submit_episode": ("mutation", False, "sp2-4 (handoff) / sp3 (skills+lessons)"),
     "record_outcome": ("mutation", False, "sp3/sp6 (fixture-in-i2)"),
     "request_improvement": ("mutation", True, "sp6"),
@@ -1383,12 +1387,27 @@ def test_sp2_1_schema_and_normalizer_extensions() -> None:
             "digest": "sha256:" + ("b" * 64),
         }
     )
-    assert delivered_ref_v.is_valid(
+    assert not delivered_ref_v.is_valid(
         {
             "kind": "skill",
             "id": "skill-1",
             "revision": 1,
             "digest": "sha256:" + ("b" * 64),
+        }
+    )
+    assert delivered_ref_v.is_valid(
+        {
+            "kind": "skill",
+            "id": "skill-1",
+            "revision_epoch": 0,
+            "revision": 1,
+            "digest": "sha256:" + ("b" * 64),
+            "scope": "project",
+            "source": "agent_reported",
+            "promoted": False,
+            "family_id": "fam-1",
+            "variant_id": "default",
+            "summary": "Skill L0 summary.",
         }
     )
 

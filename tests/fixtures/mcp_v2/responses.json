@@ -18,8 +18,14 @@
             {
               "kind": "skill",
               "id": "art-skill-tdd",
+              "revision_epoch": 0,
               "revision": 3,
               "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+              "scope": "project",
+              "source": "agent_reported",
+              "promoted": false,
+              "family_id": "fam-skill-tdd",
+              "variant_id": "default",
               "summary": "Strict red-green-refactor cycle."
             }
           ],
@@ -80,8 +86,14 @@
             {
               "kind": "skill",
               "id": "art-skill-tdd",
+              "revision_epoch": 0,
               "revision": 3,
               "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+              "scope": "project",
+              "source": "agent_reported",
+              "promoted": false,
+              "family_id": "fam-skill-tdd",
+              "variant_id": "default",
               "summary": "Strict red-green-refactor cycle."
             }
           ],
@@ -125,8 +137,14 @@
             {
               "artifact_id": "art-skill-tdd",
               "kind": "skill",
+              "revision_epoch": 0,
               "revision": 3,
               "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+              "scope": "project",
+              "source": "agent_reported",
+              "promoted": false,
+              "family_id": "fam-skill-tdd",
+              "variant_id": "default",
               "summary": "Write failing tests first and verify pristine green output."
             }
           ]
@@ -461,6 +479,62 @@
             "writer_generation": 2
           },
           "writer_status": "not_holder"
+        }
+      }
+    },
+    {
+      "name": "submit_episode_skill_stored_ok",
+      "tool": "submit_episode",
+      "envelope": {
+        "ok": true,
+        "data": {
+          "episode_id": "ep-019a5390-0050",
+          "evidence_ids": [],
+          "candidate_lesson_id": null,
+          "skill_status": "stored",
+          "skill_ref": {
+            "skill_id": "skill-tdd-01",
+            "revision_epoch": 2,
+            "revision": 1,
+            "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+          },
+          "skill_scope": "project",
+          "family_id": "fam-tdd-01",
+          "variant_id": "default",
+          "pin_state": {
+            "pinned_ref": null,
+            "pin_changed": false
+          },
+          "similar_skill_refs": [],
+          "project_content_warnings": []
+        }
+      }
+    },
+    {
+      "name": "submit_episode_skill_not_stored_policy_ok",
+      "tool": "submit_episode",
+      "envelope": {
+        "ok": true,
+        "data": {
+          "skill_status": "not_stored_policy"
+        }
+      }
+    },
+    {
+      "name": "get_artifact_skill_no_longer_eligible",
+      "tool": "get_artifact",
+      "envelope": {
+        "ok": true,
+        "data": {
+          "status": "no_longer_eligible",
+          "delivery_id": "deliv-019a5390-0020",
+          "skill_ref": {
+            "skill_id": "skill-tdd-01",
+            "revision_epoch": 2,
+            "revision": 1,
+            "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+          },
+          "reason": "pin_changed"
         }
       }
     }

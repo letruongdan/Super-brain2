@@ -145,11 +145,36 @@ from superbrain.core._kernel_send_attempts import (
     ArtifactReadAck,
     ArtifactSendAttempt,
     ArtifactSendSpec,
+    ReadAckInput,
     SendAttemptCompletion,
     SendAttemptState,
     canonicalize_resource_digests,
     decode_resource_digests_json,
     is_verified_l1_send,
+)
+from superbrain.core._kernel_skills import (
+    AGENT_SKILL_SCOPES,
+    MAX_CLOSURE_BYTES,
+    MAX_L0_SUMMARY_BYTES,
+    MAX_RESOURCE_BYTES,
+    MAX_RESOURCE_COUNT,
+    MAX_RESOURCE_PATH_BYTES,
+    MAX_SIMILAR_SKILL_REFS,
+    MAX_SKILL_CAPABILITIES,
+    MAX_SKILL_MD_BYTES,
+    MAX_SKILL_TAGS,
+    MAX_SKILL_TITLE_CHARS,
+    MAX_WHEN_TO_USE_BYTES,
+    SkillRef,
+    SkillScope,
+    SkillSource,
+    SkillStatus,
+    check_utf8_strict,
+    compute_skill_closure_digest,
+    decode_skill_resource_bytes,
+    render_skill_md,
+    truncate_l0_summary,
+    validate_resource_relpath,
 )
 from superbrain.core._kernel_workspace import (
     COMMIT_RESERVE_NS,
@@ -299,65 +324,6 @@ class StoredResult:
 
 
 @dataclass(frozen=True)
-class ReadAckInput:
-    served_receipt_id: str
-    task_id: str
-    artifact_id: str
-    revision_epoch: int
-    revision: int
-    resource_digests: tuple[ResourceDigest, ...]
-
-    def __post_init__(self) -> None:
-        require_opaque_id(self.served_receipt_id, label="served_receipt_id")
-        require_opaque_id(self.task_id, label="task_id")
-        require_opaque_id(self.artifact_id, label="artifact_id")
-        require_non_negative_int(self.revision_epoch)
-        require_positive_int(self.revision)
-        if (
-            not isinstance(self.resource_digests, tuple)
-            or not self.resource_digests
-            or len(self.resource_digests) > 1024
-            or not all(isinstance(d, ResourceDigest) for d in self.resource_digests)
-        ):
-            raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
-        names = [d.name for d in self.resource_digests]
-        if len(set(names)) != len(names):
-            raise BrainError(ErrorCode.INVALID_INPUT, "duplicate resource digest name")
-
-    def to_dict(self) -> dict[str, JsonValue]:
-        return {
-            "served_receipt_id": self.served_receipt_id,
-            "task_id": self.task_id,
-            "artifact_id": self.artifact_id,
-            "revision_epoch": self.revision_epoch,
-            "revision": self.revision,
-            "resource_digests": [d.to_dict() for d in self.resource_digests],
-        }
-
-    @classmethod
-    def from_dict(cls, raw: Mapping[str, JsonValue]) -> ReadAckInput:
-        expected = {"served_receipt_id", "task_id", "artifact_id", "revision_epoch", "revision", "resource_digests"}
-        if not isinstance(raw, Mapping) or set(raw) != expected:
-            raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
-        raw_digests = raw["resource_digests"]
-        if not isinstance(raw_digests, list):
-            raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
-        digests: list[ResourceDigest] = []
-        for item in raw_digests:
-            if not isinstance(item, Mapping):
-                raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
-            digests.append(ResourceDigest.from_dict(item))
-        return cls(
-            served_receipt_id=require_opaque_id(raw["served_receipt_id"]),
-            task_id=require_opaque_id(raw["task_id"]),
-            artifact_id=require_opaque_id(raw["artifact_id"], label="artifact_id"),
-            revision_epoch=require_non_negative_int(raw["revision_epoch"]),
-            revision=require_positive_int(raw["revision"]),
-            resource_digests=tuple(digests),
-        )
-
-
-@dataclass(frozen=True)
 class WorkspaceSelector:
     """Normalized daemon workspace selector (either ``(workspace_id, checkout_id)`` or ``workspace_hint``)."""
 
@@ -428,6 +394,7 @@ class ToolCatalog:
 
 
 __all__ = [
+    "AGENT_SKILL_SCOPES",
     "ARTIFACT_LEVEL_UNKNOWN",
     "AccountingStatus",
     "ArtifactReadAck",
@@ -489,7 +456,18 @@ __all__ = [
     "LineageRef",
     "LineageSet",
     "LineagedField",
+    "MAX_CLOSURE_BYTES",
     "MAX_JOB_ATTEMPTS",
+    "MAX_L0_SUMMARY_BYTES",
+    "MAX_RESOURCE_BYTES",
+    "MAX_RESOURCE_COUNT",
+    "MAX_RESOURCE_PATH_BYTES",
+    "MAX_SIMILAR_SKILL_REFS",
+    "MAX_SKILL_CAPABILITIES",
+    "MAX_SKILL_MD_BYTES",
+    "MAX_SKILL_TAGS",
+    "MAX_SKILL_TITLE_CHARS",
+    "MAX_WHEN_TO_USE_BYTES",
     "MirrorCandidate",
     "OBJECT_KIND_PATTERN",
     "OBJECT_KIND_RE",
@@ -528,6 +506,10 @@ __all__ = [
     "ShallowHealthMeta",
     "ShutdownReport",
     "ShutdownState",
+    "SkillRef",
+    "SkillScope",
+    "SkillSource",
+    "SkillStatus",
     "SnapshotDescriptor",
     "SnapshotObservation",
     "SnapshotStatus",
@@ -564,9 +546,12 @@ __all__ = [
     "binding_lineage_ref",
     "blocked_path_components",
     "canonicalize_resource_digests",
+    "check_utf8_strict",
     "collect_credential_capability_bindings",
+    "compute_skill_closure_digest",
     "decode_resource_digests_json",
     "decode_result_descriptor",
+    "decode_skill_resource_bytes",
     "field_path_descriptor",
     "field_path_digest",
     "is_registrable_alias",
@@ -575,6 +560,7 @@ __all__ = [
     "is_verified_l1_send",
     "parse_bearer_token",
     "parse_canonical_utc",
+    "render_skill_md",
     "require_aware_utc",
     "require_canonical_timestamp",
     "require_decimal",
@@ -589,7 +575,9 @@ __all__ = [
     "reservation_descriptor",
     "result_descriptor",
     "retry_backoff",
+    "truncate_l0_summary",
     "update_credential_capability_bindings",
     "usage_descriptor",
+    "validate_resource_relpath",
     "verify_secret_digest",
 ]

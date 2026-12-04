@@ -16,7 +16,7 @@
       "x-tokenizer": "utf8-byte-v1",
       "x-side-effects": "conditional_work_mutation",
       "x-async": false,
-      "x-implemented-in": "sp2-4 (discover+work-narrow) / sp4/sp5 (full) (fixture-in-i2)"
+      "x-implemented-in": "sp2-4 (discover+work-narrow) / sp3 (skills-local) / sp4/sp5 (full) (fixture-in-i2)"
     },
     "search_knowledge": {
       "description": "Search workspace-eligible knowledge artifacts without invoking external providers.",
@@ -27,7 +27,7 @@
       "x-tokenizer": "utf8-byte-v1",
       "x-side-effects": "read_only",
       "x-async": false,
-      "x-implemented-in": "sp4"
+      "x-implemented-in": "sp3 (skills) / sp4 (full)"
     },
     "get_artifact": {
       "description": "Read an artifact at level L0/L1/L2 and record a server-side send attempt.",
@@ -38,7 +38,7 @@
       "x-tokenizer": "utf8-byte-v1",
       "x-side-effects": "mutation",
       "x-async": false,
-      "x-implemented-in": "sp2-4 (handoff) / sp4/sp5 (full) (fixture-in-i2)"
+      "x-implemented-in": "sp2-4 (handoff) / sp3 (skills) / sp4/sp5 (full) (fixture-in-i2)"
     },
     "submit_episode": {
       "description": "Record agent-reported task evidence, optional candidate lesson, and declared read acknowledgments.",
@@ -433,9 +433,248 @@
       "properties": {
         "kind": {"$ref": "#/$defs/ObjectKind"},
         "id": {"$ref": "#/$defs/OpaqueId"},
+        "revision_epoch": {"$ref": "#/$defs/NonNegativeInt"},
+        "revision": {"$ref": "#/$defs/PositiveInt"},
+        "digest": {"$ref": "#/$defs/Sha256Digest"}
+      },
+      "if": {
+        "properties": {"kind": {"const": "skill"}},
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["revision_epoch"]
+      }
+    },
+    "SkillScope": {
+      "type": "string",
+      "enum": ["project", "owner"]
+    },
+    "SkillScopeEnum": {
+      "type": "string",
+      "enum": ["project", "owner", "public"]
+    },
+    "SkillStatus": {
+      "type": "string",
+      "enum": ["pending_approval", "active", "rejected", "dormant", "revoked", "quarantined"]
+    },
+    "SkillSource": {
+      "type": "string",
+      "enum": ["agent_reported", "catalog_imported"]
+    },
+    "SkillRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["skill_id", "revision_epoch", "revision", "digest"],
+      "properties": {
+        "skill_id": {"$ref": "#/$defs/OpaqueId"},
+        "revision_epoch": {"$ref": "#/$defs/NonNegativeInt"},
         "revision": {"$ref": "#/$defs/PositiveInt"},
         "digest": {"$ref": "#/$defs/Sha256Digest"}
       }
+    },
+    "SkillResourceInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "encoding", "content"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "encoding": {
+          "type": "string",
+          "enum": ["utf-8", "base64"]
+        },
+        "content": {"$ref": "#/$defs/BoundedText"},
+        "executable": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "SkillDraftInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "when_to_use", "procedure", "pitfalls", "verification"],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "when_to_use": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "procedure": {"$ref": "#/$defs/NonEmptyBoundedText"},
+        "pitfalls": {"$ref": "#/$defs/NonEmptyBoundedText"},
+        "verification": {"$ref": "#/$defs/NonEmptyBoundedText"},
+        "harness_notes": {"$ref": "#/$defs/BoundedText"},
+        "tags": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "capabilities": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/OpaqueId"}
+        },
+        "resources": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {"$ref": "#/$defs/SkillResourceInput"}
+        },
+        "variant_of": {"$ref": "#/$defs/SkillRef"},
+        "adopt": {
+          "type": "boolean",
+          "default": false
+        },
+        "client_risk_hint": {
+          "type": "string",
+          "enum": ["low", "high"]
+        }
+      }
+    },
+    "SkillPatchInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["base_ref"],
+      "minProperties": 2,
+      "properties": {
+        "base_ref": {"$ref": "#/$defs/SkillRef"},
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "when_to_use": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "procedure": {"$ref": "#/$defs/NonEmptyBoundedText"},
+        "pitfalls": {"$ref": "#/$defs/NonEmptyBoundedText"},
+        "verification": {"$ref": "#/$defs/NonEmptyBoundedText"},
+        "harness_notes": {"$ref": "#/$defs/BoundedText"},
+        "tags": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "capabilities": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/OpaqueId"}
+        },
+        "resources": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {"$ref": "#/$defs/SkillResourceInput"}
+        },
+        "adopt": {
+          "type": "boolean",
+          "default": false
+        },
+        "client_risk_hint": {
+          "type": "string",
+          "enum": ["low", "high"]
+        }
+      }
+    },
+    "SkillPinInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["family_id", "action"],
+      "properties": {
+        "family_id": {"$ref": "#/$defs/OpaqueId"},
+        "action": {
+          "type": "string",
+          "enum": ["pin", "unpin", "acknowledge_pin_loss"]
+        },
+        "target_ref": {"$ref": "#/$defs/SkillRef"}
+      },
+      "oneOf": [
+        {
+          "properties": {"action": {"const": "pin"}},
+          "required": ["target_ref"]
+        },
+        {
+          "properties": {"action": {"enum": ["unpin", "acknowledge_pin_loss"]}},
+          "not": {"required": ["target_ref"]}
+        }
+      ]
+    },
+    "SkillPinState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pinned_ref", "pin_changed"],
+      "properties": {
+        "pinned_ref": {
+          "anyOf": [
+            {"$ref": "#/$defs/SkillRef"},
+            {"type": "null"}
+          ]
+        },
+        "pin_changed": {"type": "boolean"},
+        "adopt_ignored_reason": {
+          "type": "string",
+          "const": "pending_approval"
+        }
+      }
+    },
+    "SkillReviewPending": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["task_id", "session_ref", "source_window_digest", "reason", "material_refs"],
+      "properties": {
+        "task_id": {"$ref": "#/$defs/OpaqueId"},
+        "session_ref": {"$ref": "#/$defs/OpaqueId"},
+        "source_window_digest": {"$ref": "#/$defs/Sha256Digest"},
+        "reason": {
+          "type": "string",
+          "enum": ["flag_disabled", "profile_unverified", "no_valid_recipient", "quota_exhausted", "accounting_locked"]
+        },
+        "material_refs": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {"$ref": "#/$defs/ObjectRef"}
+        }
+      }
+    },
+    "SkillReviewBlockedByPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["task_id", "session_ref", "source_window_digest", "reason"],
+      "properties": {
+        "task_id": {"$ref": "#/$defs/OpaqueId"},
+        "session_ref": {"$ref": "#/$defs/OpaqueId"},
+        "source_window_digest": {"$ref": "#/$defs/Sha256Digest"},
+        "reason": {
+          "type": "string",
+          "const": "blocked_by_policy"
+        }
+      }
+    },
+    "SkillReviewSeam": {
+      "oneOf": [
+        {"$ref": "#/$defs/SkillReviewPending"},
+        {"$ref": "#/$defs/SkillReviewBlockedByPolicy"}
+      ]
     },
     "ResourceDigest": {
       "type": "object",
@@ -450,7 +689,7 @@
         "digest": {"$ref": "#/$defs/Sha256Digest"}
       }
     },
-    "ReadAckInput": {
+    "HandoffReadAckInput": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -462,6 +701,10 @@
         "resource_digests"
       ],
       "properties": {
+        "artifact_kind": {
+          "type": "string",
+          "const": "handoff"
+        },
         "served_receipt_id": {"$ref": "#/$defs/OpaqueId"},
         "task_id": {"$ref": "#/$defs/OpaqueId"},
         "artifact_id": {"$ref": "#/$defs/OpaqueId"},
@@ -475,6 +718,45 @@
           "items": {"$ref": "#/$defs/ResourceDigest"}
         }
       }
+    },
+    "SkillReadAckInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifact_kind",
+        "served_receipt_id",
+        "task_id",
+        "artifact_id",
+        "revision_epoch",
+        "revision",
+        "artifact_digest",
+        "resource_digests"
+      ],
+      "properties": {
+        "artifact_kind": {
+          "type": "string",
+          "const": "skill"
+        },
+        "served_receipt_id": {"$ref": "#/$defs/OpaqueId"},
+        "task_id": {"$ref": "#/$defs/OpaqueId"},
+        "artifact_id": {"$ref": "#/$defs/OpaqueId"},
+        "revision_epoch": {"$ref": "#/$defs/NonNegativeInt"},
+        "revision": {"$ref": "#/$defs/PositiveInt"},
+        "artifact_digest": {"$ref": "#/$defs/Sha256Digest"},
+        "resource_digests": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1024,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/ResourceDigest"}
+        }
+      }
+    },
+    "ReadAckInput": {
+      "oneOf": [
+        {"$ref": "#/$defs/HandoffReadAckInput"},
+        {"$ref": "#/$defs/SkillReadAckInput"}
+      ]
     },
     "JobState": {
       "type": "string",
@@ -515,18 +797,73 @@
         "revision_epoch": {"$ref": "#/$defs/NonNegativeInt"},
         "revision": {"$ref": "#/$defs/PositiveInt"},
         "digest": {"$ref": "#/$defs/Sha256Digest"},
+        "scope": {"$ref": "#/$defs/SkillScope"},
+        "source": {"$ref": "#/$defs/SkillSource"},
+        "promoted": {"type": "boolean"},
+        "family_id": {"$ref": "#/$defs/OpaqueId"},
+        "variant_id": {"$ref": "#/$defs/OpaqueId"},
         "summary": {"$ref": "#/$defs/BoundedText"},
         "status": {
           "type": "string",
           "const": "ok"
         }
       },
-      "if": {
-        "properties": {"kind": {"const": "handoff"}},
-        "required": ["kind"]
-      },
-      "then": {
-        "required": ["revision_epoch"]
+      "allOf": [
+        {
+          "if": {
+            "properties": {"kind": {"const": "handoff"}},
+            "required": ["kind"]
+          },
+          "then": {
+            "required": ["revision_epoch"]
+          }
+        },
+        {
+          "if": {
+            "properties": {"kind": {"const": "skill"}},
+            "required": ["kind"]
+          },
+          "then": {
+            "required": ["revision_epoch", "scope", "source", "promoted", "family_id", "variant_id", "summary"]
+          }
+        }
+      ]
+    },
+    "SkillL0Item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "id",
+        "revision_epoch",
+        "revision",
+        "digest",
+        "scope",
+        "source",
+        "promoted",
+        "family_id",
+        "variant_id",
+        "summary"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "skill"
+        },
+        "id": {"$ref": "#/$defs/OpaqueId"},
+        "revision_epoch": {"$ref": "#/$defs/NonNegativeInt"},
+        "revision": {"$ref": "#/$defs/PositiveInt"},
+        "digest": {"$ref": "#/$defs/Sha256Digest"},
+        "scope": {"$ref": "#/$defs/SkillScope"},
+        "source": {"$ref": "#/$defs/SkillSource"},
+        "promoted": {"type": "boolean"},
+        "family_id": {"$ref": "#/$defs/OpaqueId"},
+        "variant_id": {"$ref": "#/$defs/OpaqueId"},
+        "summary": {"$ref": "#/$defs/BoundedText"},
+        "status": {
+          "type": "string",
+          "const": "ok"
+        }
       }
     },
     "RedactedItem": {
@@ -546,6 +883,12 @@
     "DeliveryItem": {
       "oneOf": [
         {"$ref": "#/$defs/DeliveredRefItem"},
+        {"$ref": "#/$defs/RedactedItem"}
+      ]
+    },
+    "SkillDeliveryItem": {
+      "oneOf": [
+        {"$ref": "#/$defs/SkillL0Item"},
         {"$ref": "#/$defs/RedactedItem"}
       ]
     },
@@ -679,9 +1022,22 @@
       "properties": {
         "artifact_id": {"$ref": "#/$defs/OpaqueId"},
         "kind": {"$ref": "#/$defs/ObjectKind"},
+        "revision_epoch": {"$ref": "#/$defs/NonNegativeInt"},
         "revision": {"$ref": "#/$defs/PositiveInt"},
         "digest": {"$ref": "#/$defs/Sha256Digest"},
+        "scope": {"$ref": "#/$defs/SkillScope"},
+        "source": {"$ref": "#/$defs/SkillSource"},
+        "promoted": {"type": "boolean"},
+        "family_id": {"$ref": "#/$defs/OpaqueId"},
+        "variant_id": {"$ref": "#/$defs/OpaqueId"},
         "summary": {"$ref": "#/$defs/BoundedText"}
+      },
+      "if": {
+        "properties": {"kind": {"const": "skill"}},
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["revision_epoch", "scope", "source", "promoted", "family_id", "variant_id"]
       }
     },
     "ErrorCode": {
@@ -1073,7 +1429,7 @@
         "skills": {
           "type": "array",
           "maxItems": 1024,
-          "items": {"$ref": "#/$defs/DeliveryItem"}
+          "items": {"$ref": "#/$defs/SkillDeliveryItem"}
         },
         "lessons": {
           "type": "array",
@@ -1094,7 +1450,8 @@
           "type": "array",
           "maxItems": 1024,
           "items": {"$ref": "#/$defs/DeliveryItem"}
-        }
+        },
+        "skill_review": {"$ref": "#/$defs/SkillReviewSeam"}
       },
       "oneOf": [
         {
@@ -1189,7 +1546,7 @@
         }
       }
     },
-    "GetArtifactClientArgs": {
+    "GetArtifactHandoffClientArgs": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1205,6 +1562,10 @@
         "schema_version": {"$ref": "#/$defs/SchemaVersion"},
         "workspace_id": {"$ref": "#/$defs/OpaqueId"},
         "task_id": {"$ref": "#/$defs/OpaqueId"},
+        "kind": {
+          "type": "string",
+          "enum": ["handoff", "lesson", "continuity", "context", "gate"]
+        },
         "artifact_id": {"$ref": "#/$defs/OpaqueId"},
         "revision_epoch": {"$ref": "#/$defs/NonNegativeInt"},
         "revision": {"$ref": "#/$defs/PositiveInt"},
@@ -1219,7 +1580,46 @@
         "machine_id": {"$ref": "#/$defs/OpaqueId"}
       }
     },
-    "GetArtifactDaemonArgs": {
+    "GetArtifactSkillClientArgs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "workspace_id",
+        "task_id",
+        "skill_ref",
+        "level",
+        "idempotency_key"
+      ],
+      "properties": {
+        "schema_version": {"$ref": "#/$defs/SchemaVersion"},
+        "workspace_id": {"$ref": "#/$defs/OpaqueId"},
+        "task_id": {"$ref": "#/$defs/OpaqueId"},
+        "kind": {
+          "type": "string",
+          "const": "skill"
+        },
+        "skill_ref": {"$ref": "#/$defs/SkillRef"},
+        "delivery_id": {"$ref": "#/$defs/OpaqueId"},
+        "level": {
+          "type": "string",
+          "enum": ["L0", "L1", "L2"]
+        },
+        "idempotency_key": {"$ref": "#/$defs/IdempotencyKey"},
+        "principal_id": {"$ref": "#/$defs/OpaqueId"},
+        "owner_id": {"$ref": "#/$defs/OpaqueId"},
+        "harness_id": {"$ref": "#/$defs/OpaqueId"},
+        "machine_id": {"$ref": "#/$defs/OpaqueId"}
+      }
+    },
+    "GetArtifactClientArgs": {
+      "type": "object",
+      "oneOf": [
+        {"$ref": "#/$defs/GetArtifactHandoffClientArgs"},
+        {"$ref": "#/$defs/GetArtifactSkillClientArgs"}
+      ]
+    },
+    "GetArtifactHandoffDaemonArgs": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1235,6 +1635,10 @@
         "schema_version": {"$ref": "#/$defs/SchemaVersion"},
         "workspace_id": {"$ref": "#/$defs/OpaqueId"},
         "task_id": {"$ref": "#/$defs/OpaqueId"},
+        "kind": {
+          "type": "string",
+          "enum": ["handoff", "lesson", "continuity", "context", "gate"]
+        },
         "artifact_id": {"$ref": "#/$defs/OpaqueId"},
         "revision_epoch": {"$ref": "#/$defs/NonNegativeInt"},
         "revision": {"$ref": "#/$defs/PositiveInt"},
@@ -1244,6 +1648,41 @@
         },
         "idempotency_key": {"$ref": "#/$defs/IdempotencyKey"}
       }
+    },
+    "GetArtifactSkillDaemonArgs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "workspace_id",
+        "task_id",
+        "skill_ref",
+        "level",
+        "idempotency_key"
+      ],
+      "properties": {
+        "schema_version": {"$ref": "#/$defs/SchemaVersion"},
+        "workspace_id": {"$ref": "#/$defs/OpaqueId"},
+        "task_id": {"$ref": "#/$defs/OpaqueId"},
+        "kind": {
+          "type": "string",
+          "const": "skill"
+        },
+        "skill_ref": {"$ref": "#/$defs/SkillRef"},
+        "delivery_id": {"$ref": "#/$defs/OpaqueId"},
+        "level": {
+          "type": "string",
+          "enum": ["L0", "L1", "L2"]
+        },
+        "idempotency_key": {"$ref": "#/$defs/IdempotencyKey"}
+      }
+    },
+    "GetArtifactDaemonArgs": {
+      "type": "object",
+      "oneOf": [
+        {"$ref": "#/$defs/GetArtifactHandoffDaemonArgs"},
+        {"$ref": "#/$defs/GetArtifactSkillDaemonArgs"}
+      ]
     },
     "GetArtifactOkResult": {
       "type": "object",
@@ -1268,7 +1707,13 @@
           "items": {"$ref": "#/$defs/ArtifactResource"}
         },
         "served_receipt_id": {"$ref": "#/$defs/OpaqueId"},
-        "handoff_live": {"$ref": "#/$defs/HandoffLive"}
+        "handoff_live": {"$ref": "#/$defs/HandoffLive"},
+        "skill_ref": {"$ref": "#/$defs/SkillRef"},
+        "read_mode": {
+          "type": "string",
+          "enum": ["delivery", "explicit"]
+        },
+        "delivery_id": {"$ref": "#/$defs/OpaqueId"}
       }
     },
     "GetArtifactRedactedResult": {
@@ -1291,13 +1736,37 @@
         "resources": {
           "type": "array",
           "maxItems": 0
+        },
+        "skill_ref": {"$ref": "#/$defs/SkillRef"},
+        "read_mode": {
+          "type": "string",
+          "enum": ["delivery", "explicit"]
+        },
+        "delivery_id": {"$ref": "#/$defs/OpaqueId"}
+      }
+    },
+    "GetArtifactNoLongerEligibleResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "delivery_id", "skill_ref", "reason"],
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "no_longer_eligible"
+        },
+        "delivery_id": {"$ref": "#/$defs/OpaqueId"},
+        "skill_ref": {"$ref": "#/$defs/SkillRef"},
+        "reason": {
+          "type": "string",
+          "enum": ["pin_changed", "not_eligible"]
         }
       }
     },
     "GetArtifactResult": {
       "oneOf": [
         {"$ref": "#/$defs/GetArtifactOkResult"},
-        {"$ref": "#/$defs/GetArtifactRedactedResult"}
+        {"$ref": "#/$defs/GetArtifactRedactedResult"},
+        {"$ref": "#/$defs/GetArtifactNoLongerEligibleResult"}
       ]
     },
     "SubmitEpisodeClientArgs": {
@@ -1325,6 +1794,9 @@
         "base_revision": {"$ref": "#/$defs/NonNegativeInt"},
         "fence": {"$ref": "#/$defs/HandoffFence"},
         "takeover": {"$ref": "#/$defs/HandoffTakeoverInput"},
+        "skill_draft": {"$ref": "#/$defs/SkillDraftInput"},
+        "skill_patch": {"$ref": "#/$defs/SkillPatchInput"},
+        "skill_pin": {"$ref": "#/$defs/SkillPinInput"},
         "idempotency_key": {"$ref": "#/$defs/IdempotencyKey"},
         "principal_id": {"$ref": "#/$defs/OpaqueId"},
         "owner_id": {"$ref": "#/$defs/OpaqueId"},
@@ -1340,7 +1812,14 @@
             ]
           },
           "then": {
-            "required": ["base_revision", "fence"]
+            "required": ["base_revision", "fence"],
+            "not": {
+              "anyOf": [
+                {"required": ["skill_draft"]},
+                {"required": ["skill_patch"]},
+                {"required": ["skill_pin"]}
+              ]
+            }
           }
         },
         {
@@ -1355,6 +1834,28 @@
               {"required": ["handoff"]},
               {"required": ["takeover"]}
             ]
+          }
+        },
+        {
+          "if": {"required": ["skill_draft"]},
+          "then": {
+            "not": {
+              "anyOf": [
+                {"required": ["skill_patch"]},
+                {"required": ["skill_pin"]}
+              ]
+            }
+          }
+        },
+        {
+          "if": {"required": ["skill_patch"]},
+          "then": {
+            "not": {
+              "anyOf": [
+                {"required": ["skill_draft"]},
+                {"required": ["skill_pin"]}
+              ]
+            }
           }
         }
       ]
@@ -1384,6 +1885,9 @@
         "base_revision": {"$ref": "#/$defs/NonNegativeInt"},
         "fence": {"$ref": "#/$defs/HandoffFence"},
         "takeover": {"$ref": "#/$defs/HandoffTakeoverInput"},
+        "skill_draft": {"$ref": "#/$defs/SkillDraftInput"},
+        "skill_patch": {"$ref": "#/$defs/SkillPatchInput"},
+        "skill_pin": {"$ref": "#/$defs/SkillPinInput"},
         "idempotency_key": {"$ref": "#/$defs/IdempotencyKey"}
       },
       "allOf": [
@@ -1395,7 +1899,14 @@
             ]
           },
           "then": {
-            "required": ["base_revision", "fence"]
+            "required": ["base_revision", "fence"],
+            "not": {
+              "anyOf": [
+                {"required": ["skill_draft"]},
+                {"required": ["skill_patch"]},
+                {"required": ["skill_pin"]}
+              ]
+            }
           }
         },
         {
@@ -1410,6 +1921,28 @@
               {"required": ["handoff"]},
               {"required": ["takeover"]}
             ]
+          }
+        },
+        {
+          "if": {"required": ["skill_draft"]},
+          "then": {
+            "not": {
+              "anyOf": [
+                {"required": ["skill_patch"]},
+                {"required": ["skill_pin"]}
+              ]
+            }
+          }
+        },
+        {
+          "if": {"required": ["skill_patch"]},
+          "then": {
+            "not": {
+              "anyOf": [
+                {"required": ["skill_draft"]},
+                {"required": ["skill_pin"]}
+              ]
+            }
           }
         }
       ]
@@ -1488,10 +2021,128 @@
         }
       ]
     },
+    "SubmitEpisodeSkillStoredResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "episode_id",
+        "evidence_ids",
+        "skill_status",
+        "skill_ref",
+        "skill_scope",
+        "family_id",
+        "variant_id",
+        "pin_state",
+        "similar_skill_refs",
+        "project_content_warnings"
+      ],
+      "properties": {
+        "episode_id": {"$ref": "#/$defs/OpaqueId"},
+        "evidence_ids": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {"$ref": "#/$defs/OpaqueId"}
+        },
+        "candidate_lesson_id": {
+          "anyOf": [
+            {"$ref": "#/$defs/OpaqueId"},
+            {"type": "null"}
+          ]
+        },
+        "skill_status": {
+          "type": "string",
+          "enum": ["stored", "pending_approval"]
+        },
+        "skill_ref": {"$ref": "#/$defs/SkillRef"},
+        "skill_scope": {"$ref": "#/$defs/SkillScope"},
+        "family_id": {"$ref": "#/$defs/OpaqueId"},
+        "variant_id": {"$ref": "#/$defs/OpaqueId"},
+        "pin_state": {"$ref": "#/$defs/SkillPinState"},
+        "similar_skill_refs": {
+          "type": "array",
+          "maxItems": 5,
+          "items": {"$ref": "#/$defs/SkillRef"}
+        },
+        "project_content_warnings": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/OpaqueId"}
+        },
+        "proposal_ref": {"$ref": "#/$defs/OpaqueId"}
+      },
+      "oneOf": [
+        {
+          "properties": {"skill_status": {"const": "stored"}},
+          "not": {"required": ["proposal_ref"]}
+        },
+        {
+          "properties": {"skill_status": {"const": "pending_approval"}},
+          "required": ["proposal_ref"]
+        }
+      ]
+    },
+    "SubmitEpisodeSkillPinResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "episode_id",
+        "evidence_ids",
+        "skill_status",
+        "family_id",
+        "pin_before",
+        "pin_after"
+      ],
+      "properties": {
+        "episode_id": {"$ref": "#/$defs/OpaqueId"},
+        "evidence_ids": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {"$ref": "#/$defs/OpaqueId"}
+        },
+        "candidate_lesson_id": {
+          "anyOf": [
+            {"$ref": "#/$defs/OpaqueId"},
+            {"type": "null"}
+          ]
+        },
+        "skill_status": {
+          "type": "string",
+          "const": "pin_changed"
+        },
+        "family_id": {"$ref": "#/$defs/OpaqueId"},
+        "pin_before": {
+          "anyOf": [
+            {"$ref": "#/$defs/SkillRef"},
+            {"type": "null"}
+          ]
+        },
+        "pin_after": {
+          "anyOf": [
+            {"$ref": "#/$defs/SkillRef"},
+            {"type": "null"}
+          ]
+        }
+      }
+    },
+    "SubmitEpisodeSkillNotStoredPolicyResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["skill_status"],
+      "properties": {
+        "skill_status": {
+          "type": "string",
+          "const": "not_stored_policy"
+        }
+      }
+    },
     "SubmitEpisodeResult": {
       "oneOf": [
         {"$ref": "#/$defs/SubmitEpisodePlainResult"},
-        {"$ref": "#/$defs/SubmitEpisodeHandoffResult"}
+        {"$ref": "#/$defs/SubmitEpisodeHandoffResult"},
+        {"$ref": "#/$defs/SubmitEpisodeSkillStoredResult"},
+        {"$ref": "#/$defs/SubmitEpisodeSkillPinResult"},
+        {"$ref": "#/$defs/SubmitEpisodeSkillNotStoredPolicyResult"}
       ]
     },
     "RecordOutcomeClientArgs": {
@@ -1568,6 +2219,10 @@
         "schema_version": {"$ref": "#/$defs/SchemaVersion"},
         "workspace_id": {"$ref": "#/$defs/OpaqueId"},
         "task_id": {"$ref": "#/$defs/OpaqueId"},
+        "job_kind": {
+          "type": "string",
+          "enum": ["improvement", "skill_review"]
+        },
         "idempotency_key": {"$ref": "#/$defs/IdempotencyKey"},
         "principal_id": {"$ref": "#/$defs/OpaqueId"},
         "owner_id": {"$ref": "#/$defs/OpaqueId"},
@@ -1583,6 +2238,10 @@
         "schema_version": {"$ref": "#/$defs/SchemaVersion"},
         "workspace_id": {"$ref": "#/$defs/OpaqueId"},
         "task_id": {"$ref": "#/$defs/OpaqueId"},
+        "job_kind": {
+          "type": "string",
+          "enum": ["improvement", "skill_review"]
+        },
         "idempotency_key": {"$ref": "#/$defs/IdempotencyKey"}
       }
     },

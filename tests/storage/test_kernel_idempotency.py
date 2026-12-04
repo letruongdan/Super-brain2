@@ -796,8 +796,34 @@ def test_replay_rechecks_revocation_quarantine_scope(trusted_tmp: Path, os_: OsA
         assert render_current_calls == 1
         # Initially: skill-keep & skill-quar & lesson-beta are ok; ctx-chk2 is already out of scope for chk-alpha!
         assert initial["skills"] == [
-            {"kind": "skill", "id": "skill-keep", "revision": 1, "digest": skill_ok_ref.digest, "status": "ok"},
-            {"kind": "skill", "id": "skill-quar", "revision": 1, "digest": skill_quar_ref.digest, "status": "ok"},
+            {
+                "kind": "skill",
+                "id": "skill-keep",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": skill_ok_ref.digest,
+                "scope": "project",
+                "source": "agent_reported",
+                "promoted": False,
+                "family_id": "skill-keep",
+                "variant_id": "default",
+                "summary": "skill-keep",
+                "status": "ok",
+            },
+            {
+                "kind": "skill",
+                "id": "skill-quar",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": skill_quar_ref.digest,
+                "scope": "project",
+                "source": "agent_reported",
+                "promoted": False,
+                "family_id": "skill-quar",
+                "variant_id": "default",
+                "summary": "skill-quar",
+                "status": "ok",
+            },
         ]
         assert initial["lessons"] == [
             {"kind": "lesson", "id": "lesson-beta", "revision": 2, "digest": lesson_beta_ref.digest, "status": "ok"}
@@ -888,7 +914,20 @@ def test_replay_rechecks_revocation_quarantine_scope(trusted_tmp: Path, os_: OsA
         assert replayed["delivery_id"] == initial["delivery_id"]
         assert replayed["assignment_id"] == initial["assignment_id"]
         assert replayed["skills"] == [
-            {"kind": "skill", "id": "skill-keep", "revision": 1, "digest": skill_ok_ref.digest, "status": "ok"},
+            {
+                "kind": "skill",
+                "id": "skill-keep",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": skill_ok_ref.digest,
+                "scope": "project",
+                "source": "agent_reported",
+                "promoted": False,
+                "family_id": "skill-keep",
+                "variant_id": "default",
+                "summary": "skill-keep",
+                "status": "ok",
+            },
             {"id": "skill-quar", "status": "redacted", "reason": "access_restricted"},
         ]
         assert replayed["lessons"] == [{"id": "lesson-beta", "status": "redacted", "reason": "access_restricted"}]
@@ -2745,6 +2784,7 @@ def test_profile_switch_same_key_conflicts_even_when_outcome_args_are_unchanged(
                 {
                     "kind": "skill",
                     "id": "sk-1",
+                    "revision_epoch": 0,
                     "revision": 1,
                     "digest": digest_bytes(b"sk-1"),
                 }

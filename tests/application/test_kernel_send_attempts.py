@@ -3065,7 +3065,14 @@ def test_sp2_1_r1_historical_i2_read_ack_hmac_replay_and_tamper_rejection(
 
         sp2_ack_main: dict[str, JsonValue] = {**legacy_ack_main, "artifact_id": "art-r1-01", "revision_epoch": 0}
         sp2_ep_args: dict[str, JsonValue] = {**base_ep_args, "read_acks": [sp2_ack_main]}
-        sp2_out_args: dict[str, JsonValue] = {**base_out_args, "read_acks": [sp2_ack_main]}
+        sp2_applied_main: list[JsonValue] = [
+            {"kind": "skill", "id": "art-r1-01", "revision_epoch": 0, "revision": 1, "digest": rd_l1.digest}
+        ]
+        sp2_out_args: dict[str, JsonValue] = {
+            **base_out_args,
+            "applied_refs": sp2_applied_main,
+            "read_acks": [sp2_ack_main],
+        }
 
         # Direct verify_request_hmac: fails without resolver or principal_id, succeeds with both.
         sp2_ep_call = normalize_call("submit_episode", sp2_ep_args, seeded.principal, selected_scope=scope)
@@ -3167,14 +3174,14 @@ def test_sp2_1_r1_historical_i2_read_ack_hmac_replay_and_tamper_rejection(
             )
 
         bad_out_variants: tuple[dict[str, JsonValue], ...] = (
-            {**base_out_args, "read_acks": [{**sp2_ack_main, "artifact_id": "art-wrong"}]},
-            {**base_out_args, "read_acks": [{**sp2_ack_main, "revision_epoch": 1}]},
-            {**base_out_args, "read_acks": [{**sp2_ack_main, "resource_digests": [rd_alt.to_dict()]}]},
+            {**sp2_out_args, "read_acks": [{**sp2_ack_main, "artifact_id": "art-wrong"}]},
+            {**sp2_out_args, "read_acks": [{**sp2_ack_main, "revision_epoch": 1}]},
+            {**sp2_out_args, "read_acks": [{**sp2_ack_main, "resource_digests": [rd_alt.to_dict()]}]},
             {**sp2_out_args, "outcome": "failure"},
             {**sp2_out_args, "applied_refs": []},
-            {**base_out_args, "read_acks": [{**sp2_ack_main, "task_id": "task-wrong"}]},
-            {**base_out_args, "read_acks": [{**sp2_ack_main, "revision": 2}]},
-            {**base_out_args, "read_acks": [{**sp2_ack_main, "served_receipt_id": new_id()}]},
+            {**sp2_out_args, "read_acks": [{**sp2_ack_main, "task_id": "task-wrong"}]},
+            {**sp2_out_args, "read_acks": [{**sp2_ack_main, "revision": 2}]},
+            {**sp2_out_args, "read_acks": [{**sp2_ack_main, "served_receipt_id": new_id()}]},
         )
         for bad_out in bad_out_variants:
             bad_out_call = normalize_call("record_outcome", bad_out, seeded.principal, selected_scope=scope)
@@ -3361,7 +3368,16 @@ def test_sp2_1_r1_receipt_lookup_errors_propagate_and_malformed_acks_conflict(
             "submit_episode", {**base_ep_args, "read_acks": [sp2_ack]}, seeded.principal, selected_scope=scope
         )
         sp2_out_call = normalize_call(
-            "record_outcome", {**base_out_args, "read_acks": [sp2_ack]}, seeded.principal, selected_scope=scope
+            "record_outcome",
+            {
+                **base_out_args,
+                "applied_refs": [
+                    {"kind": "skill", "id": "art-f1-01", "revision_epoch": 0, "revision": 1, "digest": rd_l1.digest}
+                ],
+                "read_acks": [sp2_ack],
+            },
+            seeded.principal,
+            selected_scope=scope,
         )
 
         # Malformed request read_acks with matching stripped I2 HMACs must still return False / IDEMPOTENCY_CONFLICT.
@@ -3464,11 +3480,30 @@ def test_sp2_1_r1_receipt_lookup_errors_propagate_and_malformed_acks_conflict(
             )
 
         # Missing attempt (None) and mismatched subject still return False / IDEMPOTENCY_CONFLICT.
+        sp2_applied_f1: list[JsonValue] = [
+            {"kind": "skill", "id": "art-f1-01", "revision_epoch": 0, "revision": 1, "digest": rd_l1.digest}
+        ]
         missing_mismatched_cases: tuple[tuple[str, dict[str, JsonValue], str], ...] = (
             ("submit_episode", {**base_ep_args, "read_acks": [{**sp2_ack, "served_receipt_id": new_id()}]}, ep_hmac),
             ("submit_episode", {**base_ep_args, "read_acks": [{**sp2_ack, "artifact_id": "art-wrong"}]}, ep_hmac),
-            ("record_outcome", {**base_out_args, "read_acks": [{**sp2_ack, "served_receipt_id": new_id()}]}, out_hmac),
-            ("record_outcome", {**base_out_args, "read_acks": [{**sp2_ack, "revision_epoch": 1}]}, out_hmac),
+            (
+                "record_outcome",
+                {
+                    **base_out_args,
+                    "applied_refs": sp2_applied_f1,
+                    "read_acks": [{**sp2_ack, "served_receipt_id": new_id()}],
+                },
+                out_hmac,
+            ),
+            (
+                "record_outcome",
+                {
+                    **base_out_args,
+                    "applied_refs": sp2_applied_f1,
+                    "read_acks": [{**sp2_ack, "revision_epoch": 1}],
+                },
+                out_hmac,
+            ),
         )
         for tool_name, bad_args, stored_hmac in missing_mismatched_cases:
             bad_call = normalize_call(tool_name, bad_args, seeded.principal, selected_scope=scope)

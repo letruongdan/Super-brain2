@@ -465,7 +465,9 @@ def test_manual_submission_disabled_persists_metadata_only_through_shim(
                 "delivery_id": delivery_id,
                 "outcome": "success",
                 "idempotency_key": "privacy-manual-outcome-0001",
-                "applied_refs": [{"kind": "skill", "id": ART_ALLOWED, "revision": 1, "digest": digest}],
+                "applied_refs": [
+                    {"kind": "skill", "id": ART_ALLOWED, "revision_epoch": 0, "revision": 1, "digest": digest}
+                ],
                 "read_acks": [{
                     "served_receipt_id": receipt_id,
                     "task_id": task_id,

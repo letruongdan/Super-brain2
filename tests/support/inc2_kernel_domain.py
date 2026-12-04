@@ -1280,15 +1280,26 @@ class FixtureKernelDomain(KernelToolDomain):
                     }
                 )
             else:
-                slots[str(s_slot)].append(
-                    {
-                        "kind": str(r_kind),
-                        "id": str(r_id),
-                        "revision": int(r_rev),
-                        "digest": str(r_dig),
-                        "status": "ok",
-                    }
-                )
+                item_payload: dict[str, JsonValue] = {
+                    "kind": str(r_kind),
+                    "id": str(r_id),
+                    "revision": int(r_rev),
+                    "digest": str(r_dig),
+                    "status": "ok",
+                }
+                if str(r_kind) == "skill":
+                    item_payload.update(
+                        {
+                            "revision_epoch": 0,
+                            "scope": "project",
+                            "source": "agent_reported",
+                            "promoted": False,
+                            "family_id": str(r_id),
+                            "variant_id": "default",
+                            "summary": str(r_id),
+                        }
+                    )
+                slots[str(s_slot)].append(item_payload)
 
         degraded_code = SNAPSHOT_DEGRADED_CODES.get(status_enum)
         degraded_codes: list[JsonValue] = [degraded_code] if degraded_code is not None else []

@@ -1327,7 +1327,10 @@ def test_i2_to_sp2_daemon_upgrade_replays_read_acks_and_marks_store4_attempts_un
                 assert ep_replay["data"] == i2_ep_data
 
                 sp2_ack_out = {**legacy_ack_out, "artifact_id": "art-upg-l1-out", "revision_epoch": 0}
-                sp2_out_args = {**out_args_i2, "read_acks": [sp2_ack_out]}
+                sp2_applied_out = [
+                    {"kind": "skill", "id": "art-upg-l1-out", "revision_epoch": 0, "revision": 1, "digest": digest_out}
+                ]
+                sp2_out_args = {**out_args_i2, "applied_refs": sp2_applied_out, "read_acks": [sp2_ack_out]}
                 out_replay = mcp_sp2.call("record_outcome", sp2_out_args)
                 assert out_replay["ok"] is True
                 assert out_replay["data"] == i2_out_data
@@ -1348,10 +1351,10 @@ def test_i2_to_sp2_daemon_upgrade_replays_read_acks_and_marks_store4_attempts_un
                     assert cast(dict[str, Any], err_ep["error"])["code"] == ErrorCode.IDEMPOTENCY_CONFLICT.value
 
                 out_tampers = (
-                    {**out_args_i2, "read_acks": [{**sp2_ack_out, "artifact_id": "art-wrong"}]},
-                    {**out_args_i2, "read_acks": [{**sp2_ack_out, "revision_epoch": 1}]},
+                    {**sp2_out_args, "read_acks": [{**sp2_ack_out, "artifact_id": "art-wrong"}]},
+                    {**sp2_out_args, "read_acks": [{**sp2_ack_out, "revision_epoch": 1}]},
                     {
-                        **out_args_i2,
+                        **sp2_out_args,
                         "read_acks": [{**sp2_ack_out, "resource_digests": [{"name": "L1.md", "digest": tamper_dig}]}],
                     },
                     {**sp2_out_args, "outcome": "failure"},

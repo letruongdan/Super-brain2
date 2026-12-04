@@ -9,6 +9,11 @@ from superbrain.core._wire_handoff import (
     validate_resume_ref,
     validate_seen_handoff_refs,
 )
+from superbrain.core._wire_skills import (
+    validate_skill_draft,
+    validate_skill_patch,
+    validate_skill_pin,
+)
 from superbrain.core.errors import (
     BrainError,
     ErrorCode,
@@ -104,6 +109,9 @@ def _normalize_submit_episode(business: dict[str, JsonValue]) -> None:
                 "base_revision",
                 "fence",
                 "takeover",
+                "skill_draft",
+                "skill_patch",
+                "skill_pin",
             }
         ),
     )
@@ -111,7 +119,14 @@ def _normalize_submit_episode(business: dict[str, JsonValue]) -> None:
     has_takeover = "takeover" in business
     has_base = "base_revision" in business
     has_fence = "fence" in business
-    if (has_patch or has_takeover) != (has_base and has_fence) or (has_base != has_fence):
+    has_handoff_op = has_patch or has_takeover
+    has_skill_draft = "skill_draft" in business
+    has_skill_patch = "skill_patch" in business
+    has_skill_pin = "skill_pin" in business
+    op_count = int(has_handoff_op) + int(has_skill_draft) + int(has_skill_patch) + int(has_skill_pin)
+    if op_count > 1:
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+    if has_handoff_op != (has_base and has_fence) or (has_base != has_fence):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
     if has_base:
         require_non_negative_int(business["base_revision"])
@@ -121,6 +136,12 @@ def _normalize_submit_episode(business: dict[str, JsonValue]) -> None:
         validate_handoff_takeover(business["takeover"])
     if has_patch:
         validate_handoff_patch(business["handoff"])
+    if has_skill_draft:
+        validate_skill_draft(business["skill_draft"])
+    if has_skill_patch:
+        validate_skill_patch(business["skill_patch"])
+    if has_skill_pin:
+        validate_skill_pin(business["skill_pin"])
     require_opaque_id(business["task_id"], label="task_id")
     require_opaque_id(business["session_id"], label="session_id")
     if "workspace_id" in business:
