@@ -12915,7 +12915,11 @@ def test_r22_04_keep_existing_backup_stat_parent_and_recovery_report(
         real_secure(tgt)
         grant(tgt, _USERS_SID, _FILE_GENERIC_READ)
     else:
-        tgt.chmod(0o644)
+        monkeypatch.setattr(
+            e2e.os_.permissions,
+            "file_acl",
+            lambda p: "secured-acl" if "rb-bak-" in Path(p).name else "user-acl",
+        )
     js_t = merge_json_keys(
         u0_t, key_path=("mcpServers", "super-brain"), value={"command": "brain-mcp"}, expected_slice_digest=None
     )
@@ -13701,12 +13705,6 @@ def test_r24_01_backup_stat_brain_io_error_preserves_rolling_back_for_retry(
         grant(tgt, _USERS_SID, _FILE_GENERIC_READ)
     else:
         tgt.chmod(0o644)
-        if case == "control_target_file_acl_brain_io_still_fails_closed":
-            monkeypatch.setattr(
-                e2e.os_.permissions,
-                "file_acl",
-                lambda p: "secured-acl" if "rb-bak-" in Path(p).name else "user-acl",
-            )
     js_t = merge_json_keys(
         u0_t, key_path=("mcpServers", "super-brain"), value={"command": "brain-mcp"}, expected_slice_digest=None
     )
@@ -13812,17 +13810,26 @@ def test_r24_01_backup_stat_brain_io_error_preserves_rolling_back_for_retry(
     if case == "control_target_file_acl_brain_io_still_fails_closed":
         assert tgt.exists()
         acl_calls = [0]
+        real_check_ancestors = e2e.os_.permissions.check_ancestors
 
         def _fault_tgt_acl(p: Path) -> Any:
             if Path(p) == tgt:
                 acl_calls[0] += 1
                 if acl_calls[0] >= 2:
                     raise BrainError(ErrorCode.IO_ERROR, f"acl probe io error on {p}")
-            if sys.platform == "win32":
-                return real_file_acl(p)
-            return "secured-acl" if "rb-bak-" in Path(p).name else "user-acl"
+            return real_file_acl(p)
 
-        monkeypatch.setattr(e2e.os_.permissions, "file_acl", _fault_tgt_acl)
+        def _fault_posix_ancestors(p: Path) -> Any:
+            if Path(p) == tgt:
+                acl_calls[0] += 1
+                if acl_calls[0] >= 2:
+                    raise BrainError(ErrorCode.IO_ERROR, f"perm probe io error on {p}")
+            return real_check_ancestors(p)
+
+        if sys.platform == "win32":
+            monkeypatch.setattr(e2e.os_.permissions, "file_acl", _fault_tgt_acl)
+        else:
+            monkeypatch.setattr(e2e.os_.permissions, "check_ancestors", _fault_posix_ancestors)
 
         rep_ctrl = reconcile_and_classify_journals(
             e2e.proposals, e2e.authority, e2e.os_, data_root=e2e.root, home_dir=e2e.home,

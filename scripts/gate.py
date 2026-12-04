@@ -2087,10 +2087,11 @@ class _ConfinedDir:
                 raise OSError(errno.ELOOP, link_msg) from err
             if err.errno == errno.ENOTDIR:
                 try:
-                    if _stat_is_reparse_or_link(os.lstat(seg, dir_fd=self._id)):
-                        raise OSError(errno.ELOOP, link_msg) from err
+                    link_st: os.stat_result | None = os.lstat(seg, dir_fd=self._id)
                 except OSError:
-                    pass
+                    link_st = None
+                if link_st is not None and _stat_is_reparse_or_link(link_st):
+                    raise OSError(errno.ELOOP, link_msg) from err
             raise OSError(err.errno, err.strerror, str(child_path)) from err
         ok = False
         try:
@@ -2354,10 +2355,11 @@ def _open_confined_root(root_dir: Path, *, expected_resolved: Path | None = None
             raise OSError(errno.ELOOP, link_msg) from err
         if err.errno == errno.ENOTDIR:
             try:
-                if _stat_is_reparse_or_link(os.lstat(root_dir)):
-                    raise OSError(errno.ELOOP, link_msg) from err
+                root_link_st: os.stat_result | None = os.lstat(root_dir)
             except OSError:
-                pass
+                root_link_st = None
+            if root_link_st is not None and _stat_is_reparse_or_link(root_link_st):
+                raise OSError(errno.ELOOP, link_msg) from err
         raise
     ok = False
     try:

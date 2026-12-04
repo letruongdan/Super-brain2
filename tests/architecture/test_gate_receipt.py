@@ -7954,3 +7954,126 @@ def test_r43_posix_leaf_fd_rejects_dev_ino_mismatch(
     assert sim["leaked_fds"]() == [], f"leaf_fd leaked after dev/ino mismatch: {sim['leaked_fds']()}"
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "child_enotdir_symlink",
+        "child_enotdir_regular_file",
+        "child_enotdir_lstat_oserror",
+        "root_enotdir_symlink",
+        "root_enotdir_regular_file",
+        "root_enotdir_lstat_oserror",
+        "leaf_eacces_preserves_full_path",
+    ],
+)
+def test_r59_posix_confined_enotdir_and_full_path_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """POSIX confined opens classify ENOTDIR symlinks as ELOOP and preserve full logical paths on OSError."""
+    root_dir = tmp_path / f"root_r59_{case}"
+    root_dir.mkdir()
+    root_res = root_dir.resolve()
+    child_dir = root_dir / "part-0"
+    child_dir.mkdir()
+    leaf_file = root_dir / "source.json"
+    leaf_file.write_bytes(b"{}")
+
+    orig_open = os.open
+    orig_lstat = os.lstat
+    orig_fstat = os.fstat
+    orig_close = os.close
+    orig_realpath = os.path.realpath
+
+    root_fd = 9001
+    open_fds: set[int] = set()
+    root_st = os.stat_result((stat.S_IFDIR | 0o700, 1001, 77, 2, 0, 0, 0, 0, 0, 0))
+    symlink_st = os.stat_result((stat.S_IFLNK | 0o777, 1002, 77, 1, 0, 0, 0, 0, 0, 0))
+    reg_st = os.stat_result((stat.S_IFREG | 0o600, 1003, 77, 1, 0, 0, 2, 0, 0, 0))
+
+    root_lstat_calls = [0]
+
+    def _fake_open(path: Any, flags: int, mode: int = 0o777, *, dir_fd: int | None = None) -> int:
+        if dir_fd is None and Path(path) == root_dir:
+            if case.startswith("root_enotdir_"):
+                raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(path))
+            open_fds.add(root_fd)
+            return root_fd
+        if dir_fd == root_fd and str(path) == "part-0" and case.startswith("child_enotdir_"):
+            raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(path))
+        if dir_fd == root_fd and str(path) == "source.json" and case == "leaf_eacces_preserves_full_path":
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), "source.json")
+        return orig_open(path, flags, mode)
+
+    def _fake_lstat(path: Any, *, dir_fd: int | None = None) -> os.stat_result:
+        if dir_fd == root_fd and str(path) == "part-0":
+            if case == "child_enotdir_symlink":
+                return symlink_st
+            if case == "child_enotdir_regular_file":
+                return reg_st
+            if case == "child_enotdir_lstat_oserror":
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        if dir_fd is None and Path(path) in (root_dir, root_res):
+            root_lstat_calls[0] += 1
+            if case.startswith("root_enotdir_") and root_lstat_calls[0] == 1:
+                return root_st
+            if case == "root_enotdir_symlink":
+                return symlink_st
+            if case == "root_enotdir_regular_file":
+                return reg_st
+            if case == "root_enotdir_lstat_oserror":
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+            return root_st
+        return orig_lstat(path)
+
+    def _fake_fstat(fd: int) -> os.stat_result:
+        if fd == root_fd:
+            return root_st
+        return orig_fstat(fd)
+
+    def _fake_close(fd: int) -> None:
+        if fd in open_fds:
+            open_fds.remove(fd)
+            return
+        orig_close(fd)
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "open", _fake_open)
+    monkeypatch.setattr(os, "lstat", _fake_lstat)
+    monkeypatch.setattr(os, "fstat", _fake_fstat)
+    monkeypatch.setattr(os, "close", _fake_close)
+    monkeypatch.setattr(os.path, "realpath", lambda p: str(root_res) if Path(p) == root_dir else orig_realpath(p))
+
+    if case.startswith("root_enotdir_"):
+        with pytest.raises(OSError) as exc_info:
+            gate._open_confined_root(root_dir, expected_resolved=root_res)
+        if case == "root_enotdir_symlink":
+            assert exc_info.value.errno == errno.ELOOP
+            assert "refusing link or reparse point during walk" in str(exc_info.value)
+        else:
+            assert isinstance(exc_info.value, NotADirectoryError)
+            assert exc_info.value.errno == errno.ENOTDIR
+        assert not open_fds
+        return
+
+    pinned_root = gate._open_confined_root(root_dir, expected_resolved=root_res)
+    try:
+        if case.startswith("child_enotdir_"):
+            with pytest.raises(OSError) as exc_info:
+                pinned_root.open_child_dir("part-0")
+            if case == "child_enotdir_symlink":
+                assert exc_info.value.errno == errno.ELOOP
+                assert "refusing link or reparse point during walk" in str(exc_info.value)
+            else:
+                assert isinstance(exc_info.value, NotADirectoryError)
+                assert exc_info.value.errno == errno.ENOTDIR
+                assert exc_info.value.filename == str(child_dir)
+        else:
+            with pytest.raises(PermissionError) as exc_info:
+                pinned_root.read_rel_bytes(("source.json",))
+            assert exc_info.value.errno == errno.EACCES
+            assert exc_info.value.filename == str(leaf_file)
+    finally:
+        pinned_root.close()
+    assert not open_fds
+
+
