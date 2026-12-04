@@ -176,7 +176,7 @@ class HandoffKernelDomain(KernelToolDomain):
 
     def supports_tool(self, tool: str, *, deep: bool = False) -> bool:
         # get_health(deep=true) belongs to the daemon doctor runner (SP1-I4), which also renders SP2-5 replays
-        return tool in {"prepare_task", "get_artifact", "submit_episode"} and not deep
+        return tool in {"prepare_task", "search_knowledge", "get_artifact", "submit_episode"} and not deep
 
     def _repo_flags(self, repo_id: str) -> RepoFlags:
         snap = self._policy.snapshot()
@@ -186,6 +186,27 @@ class HandoffKernelDomain(KernelToolDomain):
         return RepoFlags.from_repo_policy(repo_pol)
 
     def execute_readonly(self, call: Call, ctx: CallContext) -> dict[str, JsonValue]:
+        if call.tool == "search_knowledge":
+            if self._skills is None:
+                raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+            repo_id = require_opaque_id(call.arguments.get("workspace_id"), label="workspace_id")
+            if call.selected_scope is not None and call.selected_scope.repo_id != repo_id:
+                raise BrainError(ErrorCode.NOT_FOUND, "not found")
+            if not self._policy.allows(
+                ctx.principal,
+                call.selected_scope if call.selected_scope is not None else Scope(repo_id, None),
+                action="search_knowledge",
+            ):
+                raise BrainError(ErrorCode.NOT_FOUND, "not found")
+            query = str(call.arguments.get("query", ""))
+            raw_limit = call.arguments.get("limit", 20)
+            limit = raw_limit if type(raw_limit) is int and 1 <= raw_limit <= 100 else 20
+            return self._skills.search_knowledge(
+                owner_id=ctx.principal.owner_id,
+                repo_id=repo_id,
+                query=query,
+                limit=limit,
+            )
         if call.tool != "prepare_task" or call.arguments.get("mode", "work") != "discover":
             raise BrainError(ErrorCode.INVALID_INPUT, "unsupported readonly tool")
         binding = resolve_binding(
@@ -253,6 +274,10 @@ class HandoffKernelDomain(KernelToolDomain):
             return self._render_delivery(result.result_id, principal, selected_scope=selected_scope)
         if kind == "artifact_result":
             return self._render_artifact(result.result_id, principal, selected_scope=selected_scope)
+        if kind == "skill_artifact_result":
+            if self._skills is None:
+                raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+            return self._skills.render_get_artifact(result.result_id, principal, selected_scope=selected_scope)
         if kind == "episode_result":
             return self._render_episode(result.result_id, principal, selected_scope=selected_scope)
         if kind == "skill_episode_result":
@@ -296,7 +321,13 @@ class HandoffKernelDomain(KernelToolDomain):
         *,
         selected_scope: Scope | None,
     ) -> ArtifactSendSpec | None:
-        if not result.refs or result.refs[0].kind != "artifact_result":
+        if not result.refs:
+            return None
+        if result.refs[0].kind == "skill_artifact_result":
+            if self._skills is None:
+                return None
+            return self._skills.describe_artifact_send(result, rendered, principal)
+        if result.refs[0].kind != "artifact_result":
             return None
         if rendered.get("status") != "ok":
             return None

@@ -130,7 +130,7 @@ def test_discover_work_get_artifact_resume_and_c5_receipts_end_to_end(trusted_tm
         assert domain.supports_tool("prepare_task") is True
         assert domain.supports_tool("get_artifact") is True
         assert domain.supports_tool("submit_episode") is True
-        assert domain.supports_tool("search_knowledge") is False
+        assert domain.supports_tool("search_knowledge") is True
         assert domain.supports_tool("get_health", deep=True) is False
 
         bridge = KernelBridge(store=rt.store, policy=rt.policy, clock=clock, writer_epoch=rt.lease.epoch, domain=domain)
@@ -2455,6 +2455,11 @@ def test_prepare_task_degraded_codes_discover_work_resume_and_replay(trusted_tmp
         "context_unavailable",
         "finishing_gates_unavailable",
     ]
+    work_unavailable_codes = [
+        "lessons_unavailable",
+        "context_unavailable",
+        "finishing_gates_unavailable",
+    ]
     schema_path = Path(__file__).resolve().parents[2] / "schemas" / "mcp-tools-v2.json"
     schema_catalog = json.loads(schema_path.read_text(encoding="utf-8"))
     discover_validator = jsonschema.Draft202012Validator(
@@ -2539,7 +2544,7 @@ def test_prepare_task_degraded_codes_discover_work_resume_and_replay(trusted_tmp
         )
         assert work_empty_unavail["snapshot_status"] == "unavailable"
         assert work_empty_unavail["continuity"] == []
-        assert work_empty_unavail["degraded_codes"] == ["snapshot_unavailable", *unavailable_codes]
+        assert work_empty_unavail["degraded_codes"] == ["snapshot_unavailable", *work_unavailable_codes]
         work_validator.validate(work_empty_unavail)
         task_1 = str(work_empty_unavail["task_id"])
 
@@ -2560,7 +2565,7 @@ def test_prepare_task_degraded_codes_discover_work_resume_and_replay(trusted_tmp
         )
         assert work_empty_snap["snapshot_status"] == "available"
         assert work_empty_snap["source_snapshot_id"] == snap_id
-        assert work_empty_snap["degraded_codes"] == unavailable_codes
+        assert work_empty_snap["degraded_codes"] == work_unavailable_codes
         work_validator.validate(work_empty_snap)
 
         # 2. Commit an open handoff revision 1 on task_1.
@@ -2663,7 +2668,7 @@ def test_prepare_task_degraded_codes_discover_work_resume_and_replay(trusted_tmp
             cred=cred,
             scope=scope,
         )
-        expected_no_tid_open = ["snapshot_unavailable", *unavailable_codes, "open_handoffs_present"]
+        expected_no_tid_open = ["snapshot_unavailable", *work_unavailable_codes, "open_handoffs_present"]
         assert work_open_no_tid["continuity"] == []
         assert work_open_no_tid["degraded_codes"] == expected_no_tid_open
         work_validator.validate(work_open_no_tid)
@@ -2683,7 +2688,7 @@ def test_prepare_task_degraded_codes_discover_work_resume_and_replay(trusted_tmp
             cred=cred,
             scope=scope,
         )
-        assert work_open_no_tid_snap["degraded_codes"] == [*unavailable_codes, "open_handoffs_present"]
+        assert work_open_no_tid_snap["degraded_codes"] == [*work_unavailable_codes, "open_handoffs_present"]
         work_validator.validate(work_open_no_tid_snap)
 
         work_open_seen = _call_ok(
@@ -2729,7 +2734,7 @@ def test_prepare_task_degraded_codes_discover_work_resume_and_replay(trusted_tmp
             scope=scope,
         )
         assert len(work_existing_tid["continuity"]) == 1
-        assert work_existing_tid["degraded_codes"] == ["snapshot_unavailable", *unavailable_codes]
+        assert work_existing_tid["degraded_codes"] == ["snapshot_unavailable", *work_unavailable_codes]
         work_validator.validate(work_existing_tid)
 
         work_explicit_new_tid = _call_ok(
@@ -2748,7 +2753,7 @@ def test_prepare_task_degraded_codes_discover_work_resume_and_replay(trusted_tmp
             scope=scope,
         )
         assert work_explicit_new_tid["continuity"] == []
-        assert work_explicit_new_tid["degraded_codes"] == ["snapshot_unavailable", *unavailable_codes]
+        assert work_explicit_new_tid["degraded_codes"] == ["snapshot_unavailable", *work_unavailable_codes]
 
         with rt.store.transaction() as txn:
             rows = {
@@ -2765,7 +2770,10 @@ def test_prepare_task_degraded_codes_discover_work_resume_and_replay(trusted_tmp
             }
             assert rows[str(work_open_no_tid["delivery_id"])] == ("unreviewed_open_handoffs", expected_no_tid_open)
             assert rows[str(work_open_seen["delivery_id"])] == ("seen_l0", expected_no_tid_open)
-            assert rows[str(work_explicit_new_tid["delivery_id"])][1] == ["snapshot_unavailable", *unavailable_codes]
+            assert rows[str(work_explicit_new_tid["delivery_id"])][1] == [
+                "snapshot_unavailable",
+                *work_unavailable_codes,
+            ]
 
         # 3. Observed-only update on task_1: rev 1 resume gets observed_newer and survives close on replay.
         hs = HandoffStore(rt.store, rt.policy)
@@ -2824,7 +2832,7 @@ def test_prepare_task_degraded_codes_discover_work_resume_and_replay(trusted_tmp
             cred=cred,
             scope=scope,
         )
-        expected_resume = [*unavailable_codes, "observed_newer"]
+        expected_resume = [*work_unavailable_codes, "observed_newer"]
         assert work_resume_obs["degraded_codes"] == expected_resume
         work_validator.validate(work_resume_obs)
 
@@ -2905,7 +2913,7 @@ def test_prepare_task_degraded_codes_discover_work_resume_and_replay(trusted_tmp
             cred=cred,
             scope=scope,
         )
-        assert work_after_close["degraded_codes"] == ["snapshot_unavailable", *unavailable_codes]
+        assert work_after_close["degraded_codes"] == ["snapshot_unavailable", *work_unavailable_codes]
 
         # Closed handoff still reachable directly via discover(task_id=task_1) and obeys budget truncation code.
         disc_closed_ok = _call_ok(
@@ -3021,7 +3029,7 @@ def test_prepare_task_degraded_codes_discover_work_resume_and_replay(trusted_tmp
             cred=cred,
             scope=scope,
         )
-        assert work_aged["degraded_codes"] == ["snapshot_unavailable", *unavailable_codes]
+        assert work_aged["degraded_codes"] == ["snapshot_unavailable", *work_unavailable_codes]
     finally:
         rt.close()
 

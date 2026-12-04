@@ -193,6 +193,11 @@ def _render_delivery(
                     "status": "ok",
                 }
             )
+    skill_items = (
+        self._skills.read_delivered_l0_items(delivery_id, owner_id=principal.owner_id)
+        if self._skills is not None
+        else []
+    )
     return {
         "workspace_id": rec.repo_id,
         "checkout_id": rec.checkout_id,
@@ -203,7 +208,7 @@ def _render_delivery(
         "delivery_id": rec.delivery_id,
         "assignment_id": rec.assignment_id,
         "handoff_live": hdr.handoff_live.to_dict(),
-        "skills": [],
+        "skills": skill_items,
         "lessons": [],
         "continuity": continuity_items,
         "context": [],

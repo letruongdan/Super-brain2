@@ -20,6 +20,7 @@ from superbrain.core.kernel import (
 from superbrain.ports.kernel import KernelTx
 from superbrain.storage._policy_skills import compute_snapshot_skill_coverage_digest
 from superbrain.storage._restore_epoch import read_restore_epoch
+from superbrain.storage._skill_delivery_store import SkillDeliveryMixin
 from superbrain.storage._skill_models import (
     HEAD_COLS,
     REV_COLS,
@@ -54,7 +55,7 @@ from superbrain.storage.sqlite import open_readonly
 from superbrain.storage.store import Store
 
 
-class SkillStore:
+class SkillStore(SkillDeliveryMixin):
     """Storage repository for skill families, immutable revisions, heads, pins & outcomes over ``store v12``."""
 
     def __init__(self, store: Store, policy: PolicyStore) -> None:

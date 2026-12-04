@@ -66,7 +66,9 @@ def submit_episode_scope(call: Call, snapshot: Callable[[], AuthSnapshot]) -> Sc
 _STORED_KIND_ACTIONS: dict[str, str] = {
     "delivery_result": "prepare_task",
     "artifact_result": "get_artifact",
+    "skill_artifact_result": "get_artifact",
     "episode_result": "submit_episode",
+    "skill_episode_result": "submit_episode",
     "outcome_result": "record_outcome",
     "doctor_run": "get_health",
 }

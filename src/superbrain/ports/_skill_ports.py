@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Protocol
 
 from superbrain.core._kernel_approval import ApprovalChannel, ApprovalMessage
-from superbrain.core.kernel import SkillRef, SkillScope, SkillSource, SkillStatus
+from superbrain.core.kernel import Principal, Scope, SkillRef, SkillScope, SkillSource, SkillStatus
 from superbrain.ports.kernel import KernelTx
 
 
@@ -55,6 +55,57 @@ class SkillRevisionView(Protocol):
     def base_ref(self) -> SkillRef | None: ...
 
 
+class SkillCandidateRevisionView(SkillRevisionView, Protocol):
+    @property
+    def is_head(self) -> bool: ...
+    @property
+    def is_owner_default(self) -> bool: ...
+    @property
+    def recency_rank(self) -> int: ...
+
+
+class SkillDeliveryHeaderView(Protocol):
+    @property
+    def delivery_id(self) -> str: ...
+    @property
+    def task_id(self) -> str: ...
+    @property
+    def owner_id(self) -> str: ...
+    @property
+    def repo_id(self) -> str: ...
+    @property
+    def checkout_id(self) -> str: ...
+    @property
+    def principal_id(self) -> str: ...
+
+
+class SkillGetResultView(Protocol):
+    @property
+    def result_id(self) -> str: ...
+    @property
+    def task_id(self) -> str: ...
+    @property
+    def delivery_id(self) -> str | None: ...
+    @property
+    def owner_id(self) -> str: ...
+    @property
+    def repo_id(self) -> str: ...
+    @property
+    def checkout_id(self) -> str: ...
+    @property
+    def principal_id(self) -> str: ...
+    @property
+    def ref(self) -> SkillRef: ...
+    @property
+    def level(self) -> str: ...
+    @property
+    def read_mode(self) -> str: ...
+    @property
+    def status(self) -> str: ...
+    @property
+    def reason(self) -> str | None: ...
+
+
 class SkillPinView(Protocol):
     @property
     def ref(self) -> SkillRef: ...
@@ -84,6 +135,8 @@ class SkillActivationGrantView(Protocol):
 class SkillPolicyPort(Protocol):
     @property
     def store_id(self) -> str: ...
+
+    def allows(self, principal: Principal, scope: Scope | None, *, action: str) -> bool: ...
 
     def trust_generation(self) -> int: ...
 
@@ -202,3 +255,59 @@ class SkillStorePort(Protocol):
     ) -> None: ...
 
     def read_submission_outcome(self, episode_id: str, *, owner_id: str) -> dict[str, object] | None: ...
+
+    def list_active_candidates_in_scope(
+        self, *, owner_id: str, repo_id: str
+    ) -> tuple[SkillCandidateRevisionView, ...]: ...
+
+    def list_pins_for_repo(self, *, repo_id: str) -> dict[str, SkillRef]: ...
+
+    def has_unresolved_pin_loss(self, *, repo_id: str) -> bool: ...
+
+    def tx_record_skill_delivery(
+        self,
+        tx: KernelTx,
+        *,
+        delivery_id: str,
+        task_id: str,
+        owner_id: str,
+        repo_id: str,
+        checkout_id: str,
+        principal_id: str,
+        harness_id: str,
+        session_ref: str | None,
+        selector_mode: str,
+        query_text: str,
+        revisions: Sequence[SkillRevisionView],
+        now: datetime,
+        restore_epoch: int,
+        trust_generation: int,
+    ) -> None: ...
+
+    def read_delivered_skill_items(
+        self, delivery_id: str, *, owner_id: str
+    ) -> tuple[SkillRevisionView, ...]: ...
+
+    def read_skill_delivery_item(
+        self, *, delivery_id: str, ref: SkillRef
+    ) -> SkillDeliveryHeaderView | None: ...
+
+    def tx_record_skill_get_result(
+        self,
+        tx: KernelTx,
+        *,
+        result_id: str,
+        task_id: str,
+        delivery_id: str | None,
+        owner_id: str,
+        repo_id: str,
+        principal_id: str,
+        ref: SkillRef,
+        level: str,
+        read_mode: str,
+        status: str,
+        reason: str | None,
+        now: datetime,
+    ) -> None: ...
+
+    def read_skill_get_result(self, result_id: str, *, owner_id: str) -> SkillGetResultView | None: ...

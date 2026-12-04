@@ -277,21 +277,35 @@ def _prepare_work_task(self: _m.HandoffKernelDomain, call: Call, ctx: CallContex
     flags = self._repo_flags(binding.repo_id)
     fpolicy = filter_policy_for(flags)
     filtered_payload = self._privacy.apply({"description": description}, fpolicy).value
-    goal_bytes: bytes | None = None
-    if create_task and isinstance(filtered_payload, Mapping):
-        filtered_desc = filtered_payload.get("description")
-        if isinstance(filtered_desc, str):
-            goal_bytes = filtered_desc.encode("utf-8")
+    raw_filtered_desc = filtered_payload.get("description") if isinstance(filtered_payload, Mapping) else None
+    filtered_desc: str = raw_filtered_desc if isinstance(raw_filtered_desc, str) else ""
+    goal_bytes: bytes | None = filtered_desc.encode("utf-8") if create_task and flags.manual_submission else None
     raw_snap_id = args.get("source_snapshot_id")
     source_snapshot_id = (
         require_opaque_id(raw_snap_id, label="source_snapshot_id") if raw_snap_id is not None else None
     )
     if source_snapshot_id is not None:
         snapshot_status = "available"
-        degraded_codes: tuple[str, ...] = _m._UNAVAILABLE_SECTION_CODES
+        base_codes: list[str] = list(_m._UNAVAILABLE_SECTION_CODES)
     else:
         snapshot_status = "unavailable"
-        degraded_codes = (_m._SNAPSHOT_UNAVAILABLE_CODE, *_m._UNAVAILABLE_SECTION_CODES)
+        base_codes = [_m._SNAPSHOT_UNAVAILABLE_CODE, *_m._UNAVAILABLE_SECTION_CODES]
+    raw_budget = args.get("context_budget_tokens", _m._DEFAULT_BUDGET_TOKENS)
+    budget_tokens = raw_budget if type(raw_budget) is int and raw_budget >= 1 else _m._DEFAULT_BUDGET_TOKENS
+    skill_nom = None
+    if self._skills is not None:
+        base_codes = [c for c in base_codes if c != "skills_unavailable"]
+        skill_nom = self._skills.nominate_for_work_task(
+            owner_id=ctx.principal.owner_id,
+            repo_id=binding.repo_id,
+            description=filtered_desc,
+            context_budget_tokens=budget_tokens,
+        )
+        if skill_nom.pin_lost and "skill_pin_lost" not in base_codes:
+            base_codes.append("skill_pin_lost")
+        if skill_nom.dr_blocked and "skill_revocation_history_unknown" not in base_codes:
+            base_codes.append("skill_revocation_history_unknown")
+    degraded_codes = tuple(base_codes)
     delivery_id = new_id()
     blobs = (goal_bytes,) if goal_bytes is not None else ()
 
@@ -319,6 +333,19 @@ def _prepare_work_task(self: _m.HandoffKernelDomain, call: Call, ctx: CallContex
             degraded_codes=degraded_codes,
             now=now,
         )
+        if self._skills is not None and skill_nom is not None:
+            self._skills.tx_record_work_delivery(
+                tx,
+                delivery_id=delivery_id,
+                task_id=task_id,
+                owner_id=ctx.principal.owner_id,
+                repo_id=binding.repo_id,
+                checkout_id=binding.checkout_id,
+                principal=ctx.principal,
+                query_text=(filtered_desc if flags.manual_submission else ""),
+                selected_revisions=skill_nom.selected_revisions,
+                now=now,
+            )
         return StoredResult(
             result_id=delivery_id,
             assignment_id=None,
@@ -339,6 +366,18 @@ def _prepare_get_artifact(
     self: _m.HandoffKernelDomain, call: Call, ctx: CallContext, *, now: datetime
 ) -> PreparedEffect:
     args = call.arguments
+    if "skill_ref" in args or "delivery_id" in args or args.get("kind") == "skill":
+        if self._skills is None:
+            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+        blobs, apply_fn = self._skills.prepare_get_artifact(
+            handoffs=self._handoffs,
+            args=dict(args),
+            ctx=ctx,
+            selected_scope=call.selected_scope,
+            result_id=new_id(),
+            now=now,
+        )
+        return PreparedEffect(blobs=blobs, apply=apply_fn)
     workspace_id = require_opaque_id(args.get("workspace_id"), label="workspace_id")
     task_id = require_opaque_id(args.get("task_id"), label="task_id")
     artifact_id = require_opaque_id(args.get("artifact_id"), label="artifact_id")
