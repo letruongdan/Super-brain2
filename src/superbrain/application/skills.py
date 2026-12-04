@@ -15,6 +15,7 @@ from superbrain.application._skills_activate import (
     reconcile_pending_activations_op,
 )
 from superbrain.application._skills_delivery import SkillDeliveryServiceMixin
+from superbrain.application._skills_usage import SkillUsageServiceMixin
 from superbrain.application.privacy import PrivacyFilter, filter_policy_for
 from superbrain.core._kernel_approval import (
     ApprovalChannel,
@@ -60,7 +61,7 @@ def _resource_bytes_tuples(resources: Sequence[SkillResourceInput]) -> tuple[tup
     return tuple((r.name, r.decoded_bytes(), guess_mime(r.name)) for r in resources)
 
 
-class SkillService(SkillDeliveryServiceMixin):
+class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
     """Orchestrates SP3 skill submissions, privacy/risk gating, activation approvals & reconciliation."""
 
     def __init__(

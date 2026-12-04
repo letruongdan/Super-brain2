@@ -48,6 +48,7 @@ from superbrain.storage._skill_restore import (
     has_table,
     is_skill_serving_blocked_by_dr_lock,
 )
+from superbrain.storage._skill_usage_store import SkillUsageMixin, record_skill_usage_event_in_db
 from superbrain.storage.kinds import RetentionClass
 from superbrain.storage.ledger import utc_timestamp
 from superbrain.storage.policy_store import PolicyStore
@@ -55,7 +56,7 @@ from superbrain.storage.sqlite import open_readonly
 from superbrain.storage.store import Store
 
 
-class SkillStore(SkillDeliveryMixin):
+class SkillStore(SkillDeliveryMixin, SkillUsageMixin):
     """Storage repository for skill families, immutable revisions, heads, pins & outcomes over ``store v12``."""
 
     def __init__(self, store: Store, policy: PolicyStore) -> None:
@@ -528,6 +529,19 @@ class SkillStore(SkillDeliveryMixin):
             return parsed if isinstance(parsed, dict) else None
         finally:
             conn.close()
+
+    def record_standalone_usage_event(
+        self, *, delivery_id: str | None, principal_id: str, owner_id: str, repo_id: str,
+        harness_id: str, task_id: str | None, ref: SkillRef, level: str,
+        local_file_excluded: bool, detail: dict[str, object], now: datetime,
+    ) -> None:
+        with self._store.transaction() as txn:
+            record_skill_usage_event_in_db(
+                txn.db, delivery_id=delivery_id, principal_id=principal_id, owner_id=owner_id,
+                repo_id=repo_id, harness_id=harness_id, task_id=task_id, ref=ref, level=level,
+                read_mode=None, served_receipt_id=None, outcome_id=None,
+                local_file_excluded=local_file_excluded, detail=detail, now=now,
+            )
 
 
 __all__ = [

@@ -20,6 +20,7 @@ from superbrain.core.kernel import (
     canonicalize_resource_digests,
     is_strict_int,
     require_opaque_id,
+    require_sha256_digest,
 )
 from superbrain.ports.kernel import KernelPolicyPort, KernelTx
 
@@ -46,6 +47,8 @@ class ProjectedReadAck:
     revision_epoch: int
     revision: int
     resource_digests: tuple[tuple[str, str], ...]
+    artifact_kind: str | None = None
+    artifact_digest: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.served_receipt_id, str) or not isinstance(self.task_id, str):
@@ -54,6 +57,14 @@ class ProjectedReadAck:
         if not is_strict_int(self.revision_epoch) or self.revision_epoch < 0:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
         if not is_strict_int(self.revision) or self.revision < 1:
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+        if self.artifact_kind is not None and self.artifact_kind not in {"handoff", "skill"}:
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+        if self.artifact_kind == "skill":
+            if self.artifact_digest is None:
+                raise BrainError(ErrorCode.INVALID_INPUT, "missing required field")
+            require_sha256_digest(self.artifact_digest)
+        elif self.artifact_digest is not None:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
         if not isinstance(self.resource_digests, tuple) or not all(
             isinstance(pair, tuple) and len(pair) == 2 and isinstance(pair[0], str) and isinstance(pair[1], str)
@@ -71,17 +82,33 @@ def extract_projected_read_acks(safe_payload: Mapping[str, JsonValue]) -> tuple[
         return ()
     if not isinstance(raw_acks, list):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+    base_keys = {
+        "served_receipt_id",
+        "task_id",
+        "artifact_id",
+        "revision_epoch",
+        "revision",
+        "resource_digests",
+    }
     extracted: list[ProjectedReadAck] = []
     for raw_ack in raw_acks:
-        if not isinstance(raw_ack, Mapping) or set(raw_ack) != {
-            "served_receipt_id",
-            "task_id",
-            "artifact_id",
-            "revision_epoch",
-            "revision",
-            "resource_digests",
-        }:
+        if not isinstance(raw_ack, Mapping):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+        raw_kind = raw_ack.get("artifact_kind")
+        raw_digest = raw_ack.get("artifact_digest")
+        ack_keys = set(raw_ack)
+        if raw_kind == "skill":
+            if ack_keys != (base_keys | {"artifact_kind", "artifact_digest"}):
+                raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+            if not isinstance(raw_digest, str):
+                raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+            require_sha256_digest(raw_digest)
+        else:
+            if ack_keys not in (base_keys, base_keys | {"artifact_kind"}):
+                raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+            if raw_kind is not None and raw_kind != "handoff":
+                raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+            raw_digest = None
         receipt_id = raw_ack["served_receipt_id"]
         task_id = raw_ack["task_id"]
         artifact_id = raw_ack["artifact_id"]
@@ -119,6 +146,8 @@ def extract_projected_read_acks(safe_payload: Mapping[str, JsonValue]) -> tuple[
                 revision_epoch=rev_epoch,
                 revision=rev,
                 resource_digests=tuple(pairs),
+                artifact_kind=str(raw_kind) if raw_kind is not None else None,
+                artifact_digest=raw_digest,
             )
         )
     return tuple(extracted)
@@ -203,6 +232,16 @@ def record_projected_read_acks(
                 raise BrainError(ErrorCode.INVALID_INPUT, "invalid input") from err
             raise
 
+        if attempt.artifact_kind == "skill":
+            if (
+                ack.artifact_kind != "skill"
+                or ack.artifact_digest is None
+                or ack.artifact_digest != attempt.artifact_digest
+            ):
+                raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+        elif ack.artifact_kind not in {None, "handoff"} or ack.artifact_digest is not None:
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+
         if (
             ack.artifact_id != attempt.artifact_id
             or ack.revision_epoch != attempt.revision_epoch
@@ -273,6 +312,8 @@ def record_read_acks(
                 revision_epoch=ack.revision_epoch,
                 revision=ack.revision,
                 resource_digests=tuple((rd.name, rd.digest) for rd in ack.resource_digests),
+                artifact_kind=ack.artifact_kind,
+                artifact_digest=ack.artifact_digest,
             )
         )
     return record_projected_read_acks(

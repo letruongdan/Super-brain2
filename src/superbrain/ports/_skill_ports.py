@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import Protocol
 
 from superbrain.core._kernel_approval import ApprovalChannel, ApprovalMessage
-from superbrain.core.kernel import Principal, Scope, SkillRef, SkillScope, SkillSource, SkillStatus
+from superbrain.core.kernel import (
+    ArtifactReadAck,
+    AuthSnapshot,
+    Principal,
+    Scope,
+    SkillRef,
+    SkillScope,
+    SkillSource,
+    SkillStatus,
+)
 from superbrain.ports.kernel import KernelTx
+from superbrain.ports.skills import SkillUsageBreakdownDTO
 
 
 class SkillResourceMetaView(Protocol):
@@ -137,6 +147,8 @@ class SkillPolicyPort(Protocol):
     def store_id(self) -> str: ...
 
     def allows(self, principal: Principal, scope: Scope | None, *, action: str) -> bool: ...
+
+    def snapshot(self) -> AuthSnapshot: ...
 
     def trust_generation(self) -> int: ...
 
@@ -311,3 +323,51 @@ class SkillStorePort(Protocol):
     ) -> None: ...
 
     def read_skill_get_result(self, result_id: str, *, owner_id: str) -> SkillGetResultView | None: ...
+
+    def read_work_delivery_scope(self, delivery_id: str, *, owner_id: str) -> tuple[str, str, str, str] | None: ...
+
+    def tx_record_skill_outcome_usage(
+        self,
+        tx: KernelTx,
+        *,
+        outcome_id: str,
+        delivery_id: str,
+        task_id: str,
+        owner_id: str,
+        repo_id: str,
+        principal_id: str,
+        harness_id: str,
+        outcome: str,
+        recorded_acks: Sequence[ArtifactReadAck],
+        applied_skill_refs: Sequence[SkillRef],
+        now: datetime,
+    ) -> None: ...
+
+    def read_outcome_result(self, outcome_id: str, *, owner_id: str) -> dict[str, object] | None: ...
+
+    def record_standalone_usage_event(
+        self,
+        *,
+        delivery_id: str | None,
+        principal_id: str,
+        owner_id: str,
+        repo_id: str,
+        harness_id: str,
+        task_id: str | None,
+        ref: SkillRef,
+        level: str,
+        local_file_excluded: bool,
+        detail: dict[str, object],
+        now: datetime,
+    ) -> None: ...
+
+    def query_usage_breakdown(
+        self,
+        *,
+        ref: SkillRef,
+        variant_id: str,
+        harness_id: str,
+        os_name: str,
+        repo_id: str,
+        harness_principal_ids: Iterable[str],
+    ) -> SkillUsageBreakdownDTO: ...

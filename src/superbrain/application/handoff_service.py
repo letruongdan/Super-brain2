@@ -176,7 +176,10 @@ class HandoffKernelDomain(KernelToolDomain):
 
     def supports_tool(self, tool: str, *, deep: bool = False) -> bool:
         # get_health(deep=true) belongs to the daemon doctor runner (SP1-I4), which also renders SP2-5 replays
-        return tool in {"prepare_task", "search_knowledge", "get_artifact", "submit_episode"} and not deep
+        return (
+            tool in {"prepare_task", "search_knowledge", "get_artifact", "submit_episode", "record_outcome"}
+            and not deep
+        )
 
     def _repo_flags(self, repo_id: str) -> RepoFlags:
         snap = self._policy.snapshot()
@@ -249,6 +252,11 @@ class HandoffKernelDomain(KernelToolDomain):
             return self._prepare_get_artifact(call, ctx, now=now)
         if call.tool == "submit_episode":
             return self._prepare_submit_episode(call, ctx, now=now)
+        if call.tool == "record_outcome":
+            if self._skills is None:
+                raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+            blobs, apply_fn = self._skills.prepare_record_outcome(call, ctx, now=now)
+            return PreparedEffect(blobs=blobs, apply=apply_fn)
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
 
     def _prepare_work_task(self, call: Call, ctx: CallContext, *, now: datetime) -> PreparedEffect:
@@ -284,6 +292,10 @@ class HandoffKernelDomain(KernelToolDomain):
             if self._skills is None:
                 raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
             return self._skills.render_episode_outcome(result.result_id, owner_id=principal.owner_id)
+        if kind == "outcome_result":
+            if self._skills is None:
+                raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+            return self._skills.render_outcome_result(result.result_id, owner_id=principal.owner_id)
         raise BrainError(ErrorCode.INVALID_INPUT, f"unsupported stored ref kind: {kind}")
 
     def _render_delivery(

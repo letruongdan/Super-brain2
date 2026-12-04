@@ -86,12 +86,17 @@ class DaemonTestHooks:
     host_version_resolver: Callable[[str], str | None] | None = None
 
 
-_DEFAULT_HANDOFF_TOOLS: frozenset[str] = frozenset({"prepare_task", "get_artifact", "submit_episode", "get_health"})
+_DEFAULT_HANDOFF_TOOLS: frozenset[str] = frozenset(
+    {"prepare_task", "search_knowledge", "get_artifact", "submit_episode", "record_outcome", "get_health"}
+)
 
 _STORED_REF_TOOL: dict[str, str] = {
     "delivery_result": "prepare_task",
     "artifact_result": "get_artifact",
+    "skill_artifact_result": "get_artifact",
     "episode_result": "submit_episode",
+    "skill_episode_result": "submit_episode",
+    "outcome_result": "record_outcome",
     "health_result": "get_health",
 }
 
@@ -165,7 +170,10 @@ class _DaemonCompositeDomain:
         if self._fallback is not None:
             return self._fallback.supports_tool(tool, deep=deep)
         if self._fallback_factory is not None:
-            return tool in {"prepare_task", "get_artifact", "submit_episode"} and not deep
+            return (
+                tool in {"prepare_task", "search_knowledge", "get_artifact", "submit_episode", "record_outcome"}
+                and not deep
+            )
         return False
 
     def execute_readonly(self, call: Call, ctx: CallContext) -> dict[str, JsonValue]:

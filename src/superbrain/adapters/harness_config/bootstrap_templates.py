@@ -30,6 +30,8 @@ __all__ = [
     "HANDOFF_UPDATE_MOMENTS",
     "HandoffTakeoverEditDecision",
     "LAYER1_RULE_TEXT",
+    "SKILL_LOOP_MOMENTS",
+    "SKILL_LOOP_RULE_TEXT",
     "build_capture_hook_command",
     "codex_layer2_rules_text",
     "evaluate_takeover_edit_gate",
@@ -67,6 +69,20 @@ HANDOFF_RULE_TEXT = (
     "an open handoff, proceed normally under the repo policy even if writer_status=not_holder is also reported. "
     "If commit_outcome_unknown is reported, retry submit_episode with the same idempotency_key "
     "before any edit."
+)
+
+SKILL_LOOP_MOMENTS: tuple[str, ...] = (
+    "task_start",
+    "when_reusing",
+    "task_end",
+)
+
+SKILL_LOOP_RULE_TEXT = (
+    "Skill Loop Protocol (8.6-8.11): check skills at 3 moments "
+    "(task_start via prepare_task, when_reusing via search_knowledge/get_artifact, "
+    "task_end via submit_episode/record_outcome). Search via search_knowledge before creating a new "
+    "skill_draft; prefer skill_patch over duplicating an existing skill. Never write to harness skill "
+    "folders or self-approve; submit changes via MCP and SP1 ChangeProposal review."
 )
 
 
@@ -256,7 +272,7 @@ def _read_existing(checkout_root: Path, *rel_parts: str) -> str | None:
 
 
 def _guidance_body(profile_path: Path) -> str:
-    return f"{LAYER1_RULE_TEXT}\n\n{HANDOFF_RULE_TEXT}\n\nProfile: {profile_path}"
+    return f"{LAYER1_RULE_TEXT}\n\n{HANDOFF_RULE_TEXT}\n\n{SKILL_LOOP_RULE_TEXT}\n\nProfile: {profile_path}"
 
 
 def _checkout_capture_paths(
