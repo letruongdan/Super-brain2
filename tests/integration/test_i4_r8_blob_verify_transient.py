@@ -26,6 +26,7 @@ from __future__ import annotations
 import builtins
 import contextlib
 import threading
+import time
 from collections.abc import Callable, Iterator
 from datetime import timedelta
 from pathlib import Path
@@ -89,7 +90,7 @@ def _durable(env: _Env, job_id: str) -> tuple[str, int, str | None]:
 
 
 @contextlib.contextmanager
-def _failing_blob_open(path: Path, times: int) -> Iterator[list[int]]:
+def _failing_blob_open(path: Path, times: int, *, delay_s: float = 0.0) -> Iterator[list[int]]:
     """``open`` inside ``superbrain.storage.cas`` raises PermissionError for ``path`` the next ``times`` calls."""
     target = str(path).lower()
     hits = [0]
@@ -97,6 +98,8 @@ def _failing_blob_open(path: Path, times: int) -> Iterator[list[int]]:
     def _open(file: Any, *args: Any, **kwargs: Any) -> Any:
         if str(file).lower() == target and hits[0] < times:
             hits[0] += 1
+            if delay_s > 0.0:
+                time.sleep(delay_s)
             raise PermissionError(13, "Access is denied (i4-r8 transient)", str(file))
         return builtins.open(file, *args, **kwargs)
 
@@ -180,8 +183,11 @@ def test_r8_02_persistent_intact_check_failure_dead_letters_after_max_attempts(t
 # ---------------------------------------------------------------------------
 
 
-def test_r8_03_generic_daemon_runner_requeues_transient_then_fails_released_job(trusted_tmp: Path) -> None:
-    env = _Env(trusted_tmp, "r8-generic")
+def _run_generic_daemon_transient_requeue(
+    trusted_tmp: Path, case_name: str, *, open_delay_s: float = 0.0
+) -> None:
+    """Assert daemon worker requeues a single transient blob read error before terminal failure."""
+    env = _Env(trusted_tmp, case_name)
     payload = b"i4-r8 generic released"
     job_id = _seed(env, payload, FIXTURE_JOB_KIND)
     with env.offline_rt() as rt:
@@ -199,9 +205,15 @@ def test_r8_03_generic_daemon_runner_requeues_transient_then_fails_released_job(
     first: tuple[str, int, str | None] | None = None
     final: tuple[str, int, str | None] | None = None
     try:
-        with _failing_blob_open(path, times=1) as hits:
+        with _failing_blob_open(path, times=1, delay_s=open_delay_s) as hits:
             loop.start(env.cfg)
-            _wait_until(lambda: _durable(env, job_id)[0] != "queued" or _durable(env, job_id)[1] > 1, BOUND_WAIT_S)
+            _wait_until(
+                lambda: (
+                    (_durable(env, job_id)[1] > 1 and _durable(env, job_id)[0] != "leased")
+                    or _durable(env, job_id)[0] not in ("queued", "leased")
+                ),
+                BOUND_WAIT_S,
+            )
             first = _durable(env, job_id)
             env.clock.advance(retry_backoff(1) + timedelta(milliseconds=1))
             _wait_until(lambda: _durable(env, job_id)[0] not in ("queued", "leased"), BOUND_WAIT_S)
@@ -217,6 +229,14 @@ def test_r8_03_generic_daemon_runner_requeues_transient_then_fails_released_job(
         f"released job must end failed/invalid_payload: {final}"
     )
     assert payload not in ran, "the handler ran a job without payload evidence"
+
+
+def test_r8_03_generic_daemon_runner_requeues_transient_then_fails_released_job(trusted_tmp: Path) -> None:
+    _run_generic_daemon_transient_requeue(trusted_tmp, "r8-generic", open_delay_s=0.0)
+
+
+def test_r8_04_generic_daemon_runner_waits_past_leased_state_during_slow_transient_open(trusted_tmp: Path) -> None:
+    _run_generic_daemon_transient_requeue(trusted_tmp, "r8-generic-slow", open_delay_s=0.2)
 
 
 # ---------------------------------------------------------------------------

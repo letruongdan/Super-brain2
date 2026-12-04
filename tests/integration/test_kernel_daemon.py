@@ -1790,7 +1790,7 @@ def test_tls_expiring_health_uses_clock_and_no_io(
 
         # Allow initial daemon loop startup to settle before arming zero-I/O gate
         _shallow()
-        loop.run_owner_action(lambda: None).result(timeout=1.0)
+        loop.run_owner_action(lambda: None).result(timeout=BOUND_WAIT_S)
         bg_sql_count[0] = 0
         request_sql_count[0] = 0
 
@@ -2021,7 +2021,7 @@ def test_tls_expiring_health_zero_request_io_while_periodic_doctor_due(
         ready = loop.start(cfg)
         not_after = ready.tls_not_after
         tok_a = _daemon_template.cred_a.token
-        loop.run_owner_action(lambda: None).result(timeout=1.0)
+        loop.run_owner_action(lambda: None).result(timeout=BOUND_WAIT_S)
         arm_sql[0] = True
 
         # Jump +335d so periodic 24h doctor/GC maintenance is guaranteed due between shallow requests.
@@ -2036,7 +2036,7 @@ def test_tls_expiring_health_zero_request_io_while_periodic_doctor_due(
         for _ in range(10):
             if bg_doctor_steps[0] >= 1 and bg_sql_count[0] >= 1:
                 break
-            loop.run_owner_action(lambda: None).result(timeout=1.0)
+            loop.run_owner_action(lambda: None).result(timeout=BOUND_WAIT_S)
 
         clock.set(not_after + dt.timedelta(seconds=5))
         h2 = loop.submit(
@@ -2072,7 +2072,7 @@ def test_tls_expiring_health_zero_request_io_while_periodic_doctor_due(
             rt_bound.policy._db.execute("SELECT 1").fetchall()
 
         prev_sql = request_sql_count[0]
-        loop.run_owner_action(_probe_store_and_policy).result(timeout=1.0)
+        loop.run_owner_action(_probe_store_and_policy).result(timeout=BOUND_WAIT_S)
         assert request_sql_count[0] >= prev_sql + 2
         prev_new = request_sql_count[0]
         c_mem = sqlite3.connect(":memory:")
@@ -5042,7 +5042,7 @@ def test_concurrent_future_cancel_and_unexpected_owner_exit_keep_loop_safe(
             return release_gate.wait(BOUND_WAIT_S)
 
         gate_fut = loop_a.run_owner_action(_gate)
-        assert gate_entered.wait(timeout=1.0), "owner did not enter gate action"
+        assert gate_entered.wait(timeout=BOUND_WAIT_S), "owner did not enter gate action"
         return gate_fut, release_gate
 
     def _assert_owner_alive(tag: str) -> None:
@@ -5065,7 +5065,7 @@ def test_concurrent_future_cancel_and_unexpected_owner_exit_keep_loop_safe(
         endpoint_path_a = DataRoot.at(root_a).endpoint_path
         assert ready_a.endpoint.port > 0
         assert endpoint_path_a.exists()
-        owner_thread = loop_a.run_owner_action(threading.current_thread).result(timeout=1.0)
+        owner_thread = loop_a.run_owner_action(threading.current_thread).result(timeout=BOUND_WAIT_S)
 
         # Subcase A1: apply_worker_command(WorkerUsage(...)) racing Future.cancel() on set_result.
         gate_1, release_1 = _hold_owner_gate()
@@ -5076,11 +5076,11 @@ def test_concurrent_future_cancel_and_unexpected_owner_exit_keep_loop_safe(
             armed_after=usage_committed,
         )
         release_1.set()
-        assert gate_1.result(timeout=1.0) is True
+        assert gate_1.result(timeout=BOUND_WAIT_S) is True
         assert usage_delivering.wait(timeout=2.0), "owner did not enter WorkerUsage Future delivery"
         assert usage_fut.cancel() is True
         usage_cancelled.set()
-        assert usage_delivered.wait(timeout=1.0), "WorkerUsage set_result was not attempted"
+        assert usage_delivered.wait(timeout=BOUND_WAIT_S), "WorkerUsage set_result was not attempted"
         _assert_owner_alive("after-usage-set-result")
 
         # Subcase A2: internal owner action racing Future.cancel() on set_exception.
@@ -5092,11 +5092,11 @@ def test_concurrent_future_cancel_and_unexpected_owner_exit_keep_loop_safe(
             armed_after=err_action_ran,
         )
         release_2.set()
-        assert gate_2.result(timeout=1.0) is True
+        assert gate_2.result(timeout=BOUND_WAIT_S) is True
         assert err_delivering.wait(timeout=2.0), "owner did not enter set_exception Future delivery"
         assert err_fut.cancel() is True
         err_cancelled.set()
-        assert err_delivered.wait(timeout=1.0), "owner action set_exception was not attempted"
+        assert err_delivered.wait(timeout=BOUND_WAIT_S), "owner action set_exception was not attempted"
         _assert_owner_alive("after-owner-set-exception")
 
         # Subcase A3: projected Future[CallResult] from loop.submit(...) racing Future.cancel() on set_result.
@@ -5112,11 +5112,11 @@ def test_concurrent_future_cancel_and_unexpected_owner_exit_keep_loop_safe(
             armed_after=get_job_ran,
         )
         release_3.set()
-        assert gate_3.result(timeout=1.0) is True
+        assert gate_3.result(timeout=BOUND_WAIT_S) is True
         assert call_delivering.wait(timeout=2.0), "owner did not enter submit() projected Future delivery"
         assert call_fut.cancel() is True
         call_cancelled.set()
-        assert call_delivered.wait(timeout=1.0), "submit() projected set_result was not attempted"
+        assert call_delivered.wait(timeout=BOUND_WAIT_S), "submit() projected set_result was not attempted"
         _assert_owner_alive("after-submit-project-cancel")
 
         # Subcase A4: Reservation Future[OwnerReply] from loop.submit_reply(...) racing Future.cancel() on set_result.
@@ -5132,11 +5132,11 @@ def test_concurrent_future_cancel_and_unexpected_owner_exit_keep_loop_safe(
             armed_after=get_job_ran,
         )
         release_4.set()
-        assert gate_4.result(timeout=1.0) is True
+        assert gate_4.result(timeout=BOUND_WAIT_S) is True
         assert reply_delivering.wait(timeout=2.0), "owner did not enter submit_reply() Future delivery"
         assert reply_fut.cancel() is True
         reply_cancelled.set()
-        assert reply_delivered.wait(timeout=1.0), "submit_reply() set_result was not attempted"
+        assert reply_delivered.wait(timeout=BOUND_WAIT_S), "submit_reply() set_result was not attempted"
         _assert_owner_alive("after-submit-reply-cancel")
 
         assert futures_logger_errors == []
@@ -5220,7 +5220,7 @@ def test_concurrent_future_cancel_and_unexpected_owner_exit_keep_loop_safe(
         endpoint_path_b = DataRoot.at(root_b).endpoint_path
         assert ready_b.endpoint.port > 0
         assert endpoint_path_b.exists()
-        assert step_entered.wait(timeout=1.0), "owner did not reach step_owner_work barrier"
+        assert step_entered.wait(timeout=BOUND_WAIT_S), "owner did not reach step_owner_work barrier"
 
         queued_action_fut = loop_b.run_owner_action(lambda: "never-runs")
         queued_tool_fut = loop_b.submit(
@@ -5462,10 +5462,10 @@ def test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arb
     try:
         ready_a = loop_a.start(cfg_a)
         epoch_a = ready_a.identity.writer_epoch
-        owner_thread_a = loop_a.run_owner_action(threading.current_thread).result(timeout=1.0)
+        owner_thread_a = loop_a.run_owner_action(threading.current_thread).result(timeout=BOUND_WAIT_S)
 
         hold_fut_a = loop_a.run_owner_action(_hold_owner_a)
-        assert owner_held_a.wait(timeout=1.0), "owner did not enter hold barrier"
+        assert owner_held_a.wait(timeout=BOUND_WAIT_S), "owner did not enter hold barrier"
 
         expiring_fut_a = loop_a.submit(
             ToolCommand("get_job", {"schema_version": "2.0", "job_id": seeded_a.job_id}, token=tok_a),
@@ -5479,7 +5479,7 @@ def test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arb
         assert cast(dict[str, JsonValue], arbiter_cb_envs[0]["error"])["code"] == ErrorCode.DEADLINE_EXCEEDED.value
 
         release_owner_a.set()
-        assert hold_fut_a.result(timeout=1.0) is True
+        assert hold_fut_a.result(timeout=BOUND_WAIT_S) is True
 
         arbiter_thread_a = arbiter_cb_threads[0]
         spy_lock = threading.Lock()
@@ -5563,7 +5563,7 @@ def test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arb
                 first_rep = first_stop_fut.result(timeout=BOUND_WAIT_S)
             if second_rep is None:
                 second_rep = second_stop_fut.result(timeout=BOUND_WAIT_S)
-            assert arbiter_cb_exited.wait(timeout=1.0)
+            assert arbiter_cb_exited.wait(timeout=BOUND_WAIT_S)
             final_rep_a = loop_a.wait_closed(timeout=BOUND_WAIT_S)
     finally:
         cb_released_marker.set()
@@ -5643,9 +5643,9 @@ def test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arb
     loop_b = create_daemon_owner_loop(os_=adapters_b, clock=clock_b, monotonic_clock=mono_b)
     try:
         loop_b.start(cfg_b)
-        owner_thread_b = loop_b.run_owner_action(threading.current_thread).result(timeout=1.0)
+        owner_thread_b = loop_b.run_owner_action(threading.current_thread).result(timeout=BOUND_WAIT_S)
         hold_fut_b = loop_b.run_owner_action(_hold_owner_b)
-        assert owner_held_b.wait(timeout=1.0)
+        assert owner_held_b.wait(timeout=BOUND_WAIT_S)
 
         expiring_fut_b = loop_b.submit(
             ToolCommand("get_job", {"schema_version": "2.0", "job_id": seeded_b.job_id}, token=tok_a),
@@ -5657,7 +5657,7 @@ def test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arb
         assert arbiter_cb_threads_b and all(arbiter_cb_threads_b[0] is not t for t in (caller_thread, owner_thread_b))
 
         release_owner_b.set()
-        assert hold_fut_b.result(timeout=1.0) is True
+        assert hold_fut_b.result(timeout=BOUND_WAIT_S) is True
 
         arbiter_b = arbiter_cb_threads_b[0]
         original_join_b = arbiter_b.join
@@ -5680,7 +5680,7 @@ def test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arb
                 release_arbiter_cb_b.set()
             rep_b = stop_fut_b.result(timeout=1.5)
 
-        assert arbiter_cb_exited_b.wait(timeout=1.0)
+        assert arbiter_cb_exited_b.wait(timeout=BOUND_WAIT_S)
         assert (rep_b.state, rep_b.error_code) == (ShutdownState.STOPPED, None)
         assert rep_b.endpoint_removed is True
         assert loop_b.wait_closed(timeout=0.0) == rep_b
@@ -5752,9 +5752,9 @@ def test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arb
     try:
         assert ready_ev_c.wait(timeout=BOUND_WAIT_S)
         lp_c = loop_c_ref[0]
-        owner_thread_c = lp_c.run_owner_action(threading.current_thread).result(timeout=1.0)
+        owner_thread_c = lp_c.run_owner_action(threading.current_thread).result(timeout=BOUND_WAIT_S)
         hold_fut_c = lp_c.run_owner_action(_hold_owner_c)
-        assert owner_held_c.wait(timeout=1.0)
+        assert owner_held_c.wait(timeout=BOUND_WAIT_S)
 
         expiring_fut_c = lp_c.submit(
             ToolCommand("get_job", {"schema_version": "2.0", "job_id": seeded_c.job_id}, token=tok_a),
@@ -5766,7 +5766,7 @@ def test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arb
         assert arbiter_cb_threads_c and all(arbiter_cb_threads_c[0] is not t for t in (caller_thread, owner_thread_c))
 
         release_owner_c.set()
-        assert hold_fut_c.result(timeout=1.0) is True
+        assert hold_fut_c.result(timeout=BOUND_WAIT_S) is True
 
         stop_ev_c.set()
         _wait_until(
@@ -5777,7 +5777,7 @@ def test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arb
         assert not serve_done_c.wait(timeout=0.10), "serve() returned while arbiter callback was still running"
         release_arbiter_cb_c.set()
         assert serve_done_c.wait(timeout=BOUND_WAIT_S)
-        assert arbiter_cb_exited_c.wait(timeout=1.0)
+        assert arbiter_cb_exited_c.wait(timeout=BOUND_WAIT_S)
         assert serve_rc_c == [1]
     finally:
         release_arbiter_cb_c.set()
@@ -5851,7 +5851,7 @@ def test_notifier_thread_start_failure_during_overrun_preserves_shutdown_report_
         try:
             loop.start(cfg)
             hold_fut = loop.run_owner_action(_hold_owner)
-            assert owner_entered.wait(timeout=1.0), "owner did not enter blocking action"
+            assert owner_entered.wait(timeout=BOUND_WAIT_S), "owner did not enter blocking action"
 
             queued_call_fut = loop.submit(
                 ToolCommand("get_job", {"schema_version": "2.0", "job_id": seeded_job.job_id}, token=tok_a),
@@ -5875,7 +5875,7 @@ def test_notifier_thread_start_failure_during_overrun_preserves_shutdown_report_
                         stop_raised = exc
 
                 release_owner.set()
-                _ = hold_fut.result(timeout=1.0)
+                _ = hold_fut.result(timeout=BOUND_WAIT_S)
                 final_rep = loop.wait_closed(timeout=BOUND_WAIT_S)
                 call_settled_in_time = settled_event.wait(timeout=1.0 if stop_raised is None else 0.05)
                 internal_settled_in_time = internal_settled_event.wait(
@@ -6036,7 +6036,7 @@ def test_stop_callers_return_at_cutoff_without_waiting_on_burst_notifier_bootstr
     try:
         loop.start(cfg)
         hold_fut = loop.run_owner_action(_hold_owner)
-        assert owner_entered.wait(timeout=1.0), "owner did not enter hold barrier"
+        assert owner_entered.wait(timeout=BOUND_WAIT_S), "owner did not enter hold barrier"
 
         first_fut = loop.submit(
             ToolCommand("get_job", {"schema_version": "2.0", "job_id": seeded_job.job_id}, token=tok_a),
@@ -6075,7 +6075,7 @@ def test_stop_callers_return_at_cutoff_without_waiting_on_burst_notifier_bootstr
             t_stop_1.join(timeout=BOUND_WAIT_S)
             t_stop_2.join(timeout=BOUND_WAIT_S)
             release_owner.set()
-            _ = hold_fut.result(timeout=1.0)
+            _ = hold_fut.result(timeout=BOUND_WAIT_S)
             assert first_cb_done.wait(timeout=1.5)
             assert second_cb_done.wait(timeout=1.5)
             assert internal_cb_done.wait(timeout=1.5)
@@ -6276,7 +6276,7 @@ def test_burst_start_failure_with_blocking_standby_callback_still_settles_siblin
     try:
         loop.start(cfg)
         hold_fut = loop.run_owner_action(_hold_owner)
-        assert owner_entered.wait(timeout=1.0), "owner did not enter hold barrier"
+        assert owner_entered.wait(timeout=BOUND_WAIT_S), "owner did not enter hold barrier"
 
         first_fut = loop.submit(
             ToolCommand("get_job", {"schema_version": "2.0", "job_id": seeded_job.job_id}, token=tok_a),
@@ -6360,7 +6360,7 @@ def test_burst_start_failure_with_blocking_standby_callback_still_settles_siblin
             t_stop_1.join(timeout=BOUND_WAIT_S)
             t_stop_2.join(timeout=BOUND_WAIT_S)
             release_owner.set()
-            _ = hold_fut.result(timeout=1.0)
+            _ = hold_fut.result(timeout=BOUND_WAIT_S)
             assert first_cb_exited.wait(timeout=1.5)
             assert sibling_submit_cb_done.wait(timeout=1.5)
             assert sibling_reply_cb_done.wait(timeout=1.5)
@@ -6540,7 +6540,7 @@ def test_stop_callers_never_run_callbacks_inline_when_owner_closes_notifier_befo
     try:
         loop.start(cfg)
         hold_fut = loop.run_owner_action(_hold_owner)
-        assert owner_entered.wait(timeout=1.0), "owner did not enter hold barrier"
+        assert owner_entered.wait(timeout=BOUND_WAIT_S), "owner did not enter hold barrier"
 
         queued_fut = loop.submit(
             ToolCommand("get_job", {"schema_version": "2.0", "job_id": seeded_job.job_id}, token=tok_a),
@@ -6597,7 +6597,7 @@ def test_stop_callers_never_run_callbacks_inline_when_owner_closes_notifier_befo
 
             # Let owner finish runtime teardown, remove endpoint.json, and close notifier BEFORE orig_submit runs.
             release_owner.set()
-            _ = hold_fut.result(timeout=1.0)
+            _ = hold_fut.result(timeout=BOUND_WAIT_S)
             _wait_until(
                 lambda: not DataRoot.at(root).endpoint_path.exists(),
                 timeout=1.5,
@@ -6837,7 +6837,7 @@ def test_multiple_done_callbacks_on_same_cancelled_future_run_sequentially_while
     try:
         loop.start(cfg)
         hold_fut = loop.run_owner_action(_hold_owner)
-        assert owner_entered.wait(timeout=1.0), "owner did not enter hold barrier"
+        assert owner_entered.wait(timeout=BOUND_WAIT_S), "owner did not enter hold barrier"
 
         fut_submit = loop.submit(
             ToolCommand("get_job", {"schema_version": "2.0", "job_id": seeded_job.job_id}, token=tok_a),
@@ -6892,7 +6892,7 @@ def test_multiple_done_callbacks_on_same_cancelled_future_run_sequentially_while
         assert cb_a_done.wait(timeout=1.5)
         assert cb_b_done.wait(timeout=1.5)
         release_owner.set()
-        _ = hold_fut.result(timeout=1.0)
+        _ = hold_fut.result(timeout=BOUND_WAIT_S)
         final_rep = loop.wait_closed(timeout=5.0)
     finally:
         sb_logger.removeHandler(log_handler)
@@ -7055,13 +7055,13 @@ def test_raising_future_callbacks_log_static_code_without_leaking_exception_text
 
         # Path A: Normal owner completion with pre-registered callbacks.
         gate_a_fut = loop.run_owner_action(_hold_gate_a)
-        assert gate_a_entered.wait(timeout=1.0)
+        assert gate_a_entered.wait(timeout=BOUND_WAIT_S)
         fut_ok = loop.run_owner_action(lambda: "done-ok")
         fut_ok.add_done_callback(_cb_a1)
         fut_ok.add_done_callback(_cb_a2)
         assert not fut_ok.done()
         release_gate_a.set()
-        assert gate_a_fut.result(timeout=1.0) is True
+        assert gate_a_fut.result(timeout=BOUND_WAIT_S) is True
         assert fut_ok.result(timeout=1.0) == "done-ok"
         assert path_a_done.wait(timeout=1.5)
 
@@ -7072,7 +7072,7 @@ def test_raising_future_callbacks_log_static_code_without_leaking_exception_text
 
         # Path C: Deferred shutdown overrun cancellation callbacks.
         hold_c_fut = loop.run_owner_action(_hold_owner_c)
-        assert owner_c_entered.wait(timeout=1.0)
+        assert owner_c_entered.wait(timeout=BOUND_WAIT_S)
         fut_cancel = loop.submit(
             ToolCommand("get_job", {"schema_version": "2.0", "job_id": seeded_job.job_id}, token=tok_a),
             adapters.monotonic.monotonic_ns() + 10 * TOTAL_REQUEST_BUDGET_NS,
@@ -7090,7 +7090,7 @@ def test_raising_future_callbacks_log_static_code_without_leaking_exception_text
         assert path_c_done.wait(timeout=1.5)
         assert sibling_done.wait(timeout=1.5)
         release_owner_c.set()
-        assert hold_c_fut.result(timeout=1.0) is True
+        assert hold_c_fut.result(timeout=BOUND_WAIT_S) is True
         final_rep = loop.wait_closed(timeout=5.0)
     finally:
         sb_logger.removeHandler(log_handler)
