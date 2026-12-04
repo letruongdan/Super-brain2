@@ -27,6 +27,9 @@ from superbrain.storage.policy_store import PolicyStore
 from superbrain.storage.store import Store
 
 _SEND_ATTEMPT_EXT_COLS: frozenset[str] = frozenset({"level", "revision_epoch"})
+_SEND_ATTEMPT_V12_COLS: frozenset[str] = frozenset(
+    {"artifact_kind", "read_mode", "delivery_id", "artifact_digest"}
+)
 _READ_ACK_EXT_COLS: frozenset[str] = frozenset({"artifact_id", "revision_epoch"})
 
 
@@ -57,20 +60,49 @@ def read_send_attempt_row(db: sqlite3.Connection, send_attempt_id: str) -> Artif
     """Read and decode ``artifact_send_attempt`` by primary key ``send_attempt_id``."""
     require_opaque_id(send_attempt_id, label="send_attempt_id")
     has_ext = _has_extended_columns(db, "artifact_send_attempt", _SEND_ATTEMPT_EXT_COLS)
-    select_sql = (
-        "SELECT id, logical_result_id, principal_id, task_id, artifact_id, revision, "
-        "digests_json, state, level, revision_epoch FROM artifact_send_attempt WHERE id = ?"
-        if has_ext
-        else "SELECT id, logical_result_id, principal_id, task_id, artifact_id, revision, "
-        "digests_json, state FROM artifact_send_attempt WHERE id = ?"
-    )
+    has_v12 = _has_extended_columns(db, "artifact_send_attempt", _SEND_ATTEMPT_V12_COLS)
+    if has_v12 and not has_ext:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "integrity failure")
+    if has_v12:
+        select_sql = (
+            "SELECT id, logical_result_id, principal_id, task_id, artifact_id, revision, "
+            "digests_json, state, level, revision_epoch, artifact_kind, read_mode, delivery_id, artifact_digest "
+            "FROM artifact_send_attempt WHERE id = ?"
+        )
+    elif has_ext:
+        select_sql = (
+            "SELECT id, logical_result_id, principal_id, task_id, artifact_id, revision, "
+            "digests_json, state, level, revision_epoch FROM artifact_send_attempt WHERE id = ?"
+        )
+    else:
+        select_sql = (
+            "SELECT id, logical_result_id, principal_id, task_id, artifact_id, revision, "
+            "digests_json, state FROM artifact_send_attempt WHERE id = ?"
+        )
     try:
         row = db.execute(select_sql, (send_attempt_id,)).fetchone()
     except sqlite3.Error as exc:
         raise sqlite_error("cannot read artifact_send_attempt row", exc) from exc
     if row is None:
         return None
-    if has_ext:
+    if has_v12:
+        (
+            raw_id,
+            raw_res_id,
+            raw_principal,
+            raw_task,
+            raw_artifact,
+            raw_rev,
+            raw_digests_json,
+            raw_state,
+            raw_level,
+            raw_epoch,
+            raw_kind,
+            raw_mode,
+            raw_deliv,
+            raw_art_dig,
+        ) = row
+    elif has_ext:
         (
             raw_id,
             raw_res_id,
@@ -83,10 +115,12 @@ def read_send_attempt_row(db: sqlite3.Connection, send_attempt_id: str) -> Artif
             raw_level,
             raw_epoch,
         ) = row
+        raw_kind, raw_mode, raw_deliv, raw_art_dig = "handoff", None, None, None
     else:
         raw_id, raw_res_id, raw_principal, raw_task, raw_artifact, raw_rev, raw_digests_json, raw_state = row
         raw_level = ARTIFACT_LEVEL_UNKNOWN
         raw_epoch = 0
+        raw_kind, raw_mode, raw_deliv, raw_art_dig = "handoff", None, None, None
     if (
         not isinstance(raw_id, str)
         or not isinstance(raw_res_id, str)
@@ -98,6 +132,10 @@ def read_send_attempt_row(db: sqlite3.Connection, send_attempt_id: str) -> Artif
         or not isinstance(raw_state, str)
         or not isinstance(raw_level, str)
         or not is_strict_int(raw_epoch)
+        or not isinstance(raw_kind, str)
+        or (raw_mode is not None and not isinstance(raw_mode, str))
+        or (raw_deliv is not None and not isinstance(raw_deliv, str))
+        or (raw_art_dig is not None and not isinstance(raw_art_dig, str))
     ):
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "integrity failure")
     digests = decode_resource_digests_json(raw_digests_json)
@@ -114,6 +152,10 @@ def read_send_attempt_row(db: sqlite3.Connection, send_attempt_id: str) -> Artif
             state=state,
             level=raw_level,
             revision_epoch=raw_epoch,
+            artifact_kind=raw_kind,
+            read_mode=raw_mode,
+            delivery_id=raw_deliv,
+            artifact_digest=raw_art_dig,
         )
     except (ValueError, BrainError) as err:
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "integrity failure") from err
@@ -124,11 +166,42 @@ def insert_send_attempt_row(db: sqlite3.Connection, attempt: ArtifactSendAttempt
     if not isinstance(attempt, ArtifactSendAttempt):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
     has_ext = _has_extended_columns(db, "artifact_send_attempt", _SEND_ATTEMPT_EXT_COLS)
+    has_v12 = _has_extended_columns(db, "artifact_send_attempt", _SEND_ATTEMPT_V12_COLS)
     if not has_ext and (attempt.level not in ("L1", ARTIFACT_LEVEL_UNKNOWN) or attempt.revision_epoch != 0):
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+    if not has_v12 and (
+        attempt.artifact_kind != "handoff"
+        or attempt.read_mode is not None
+        or attempt.delivery_id is not None
+        or attempt.artifact_digest is not None
+    ):
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
     _, digests_json = canonicalize_resource_digests(attempt.resource_digests)
     try:
-        if has_ext:
+        if has_v12:
+            db.execute(
+                "INSERT INTO artifact_send_attempt "
+                "(id, logical_result_id, principal_id, task_id, artifact_id, revision, "
+                "digests_json, state, level, revision_epoch, artifact_kind, read_mode, delivery_id, artifact_digest) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    attempt.send_attempt_id,
+                    attempt.logical_result_id,
+                    attempt.principal_id,
+                    attempt.task_id,
+                    attempt.artifact_id,
+                    attempt.revision,
+                    digests_json,
+                    attempt.state.value,
+                    attempt.level,
+                    attempt.revision_epoch,
+                    attempt.artifact_kind,
+                    attempt.read_mode,
+                    attempt.delivery_id,
+                    attempt.artifact_digest,
+                ),
+            )
+        elif has_ext:
             db.execute(
                 "INSERT INTO artifact_send_attempt "
                 "(id, logical_result_id, principal_id, task_id, artifact_id, revision, "
@@ -339,6 +412,10 @@ class KernelSendAttemptStore(KernelSendAttemptPort):
             state=SendAttemptState.PENDING,
             level=spec.level,
             revision_epoch=spec.revision_epoch,
+            artifact_kind=spec.artifact_kind,
+            read_mode=spec.read_mode,
+            delivery_id=spec.delivery_id,
+            artifact_digest=spec.artifact_digest,
         )
         with self._store.transaction() as txn:
             insert_send_attempt_row(txn.db, attempt)
@@ -385,6 +462,10 @@ class KernelSendAttemptStore(KernelSendAttemptPort):
                 existing.revision_epoch,
                 existing.revision,
                 existing.resource_digests,
+                existing.artifact_kind,
+                existing.read_mode,
+                existing.delivery_id,
+                existing.artifact_digest,
             ) != (
                 completion.logical_result_id,
                 completion.principal_id,
@@ -394,6 +475,10 @@ class KernelSendAttemptStore(KernelSendAttemptPort):
                 completion.revision_epoch,
                 completion.revision,
                 completion.resource_digests,
+                completion.artifact_kind,
+                completion.read_mode,
+                completion.delivery_id,
+                completion.artifact_digest,
             ):
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, "integrity failure")
 

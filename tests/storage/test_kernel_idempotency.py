@@ -1505,7 +1505,7 @@ def test_store3_to_store4_migration_min_reader_fence_and_backup_restore(
     mono = Mono()
     assert STORE_V4_MIGRATION.to_version == 4
     assert STORE_V4_MIGRATION.min_reader_version == 4
-    assert code_version(KERNEL_STORE_MIGRATIONS) == 11
+    assert code_version(KERNEL_STORE_MIGRATIONS) == 12
 
     v3_store_migrations = KERNEL_STORE_MIGRATIONS[:3]
     v4_store_migrations = KERNEL_STORE_MIGRATIONS[:4]

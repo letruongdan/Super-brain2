@@ -1229,14 +1229,14 @@ def test_cross_revision_v1_workspace_register_root_reopens_reconciles_and_blocks
     assert not mig_a.noop
     assert mig_a.policy_report.status == "migrated"
     assert mig_a.policy_report.from_version == 2
-    assert mig_a.policy_report.to_version == 8
+    assert mig_a.policy_report.to_version == 9
     assert mig_a.store_report.status == "migrated"
     assert mig_a.store_report.from_version == 2
-    assert mig_a.store_report.to_version == 11
-    assert code_version(KERNEL_POLICY_MIGRATIONS) == 8
-    assert code_version(KERNEL_STORE_MIGRATIONS) == 11
-    assert read_schema_info(root_a / "policy" / "policy.db") == SchemaInfo(8, 8, store_id_a)
-    assert read_schema_info(root_a / "store" / "brain.db") == SchemaInfo(11, 11, store_id_a)
+    assert mig_a.store_report.to_version == 12
+    assert code_version(KERNEL_POLICY_MIGRATIONS) == 9
+    assert code_version(KERNEL_STORE_MIGRATIONS) == 12
+    assert read_schema_info(root_a / "policy" / "policy.db") == SchemaInfo(9, 9, store_id_a)
+    assert read_schema_info(root_a / "store" / "brain.db") == SchemaInfo(12, 12, store_id_a)
 
     # Post-migration serve admission + open_runtime_under_lease preserves retained 6-key intent and handler_version=1.
     clock.advance(dt.timedelta(seconds=5))
@@ -2175,8 +2175,8 @@ def test_historical_v2_writer_is_fenced_before_policy_mutation_across_migrate_an
                 restored_info = read_schema_info(root_hist / "policy" / "policy.db")
                 assert (
                     restored_info is not None
-                    and restored_info.schema_version == 8
-                    and restored_info.min_reader_version == 8
+                    and restored_info.schema_version == 9
+                    and restored_info.min_reader_version == 9
                 )
                 post_state = _read_policy_state(root_hist / "policy" / "policy.db")
                 post_gen = post_state["trust_generation"]
@@ -2208,8 +2208,8 @@ def test_historical_v2_writer_is_fenced_before_policy_mutation_across_migrate_an
     v2_store = KERNEL_STORE_MIGRATIONS[:2]
     assert code_version(v2_policy) == 2
     assert code_version(v2_store) == 2
-    assert code_version(KERNEL_POLICY_MIGRATIONS) == 8
-    assert code_version(KERNEL_STORE_MIGRATIONS) == 11
+    assert code_version(KERNEL_POLICY_MIGRATIONS) == 9
+    assert code_version(KERNEL_STORE_MIGRATIONS) == 12
 
     # B1 & B2: Create a root at v1, take v1 policy backup, upgrade to (store=2, policy=2), take v2 policy backup,
     # then upgrade via migrate_offline to (store=5, policy=4).
@@ -2342,7 +2342,7 @@ def test_historical_v2_writer_is_fenced_before_policy_mutation_across_migrate_an
             migrations=KERNEL_POLICY_MIGRATIONS,
         )
     b2_v1_info = read_schema_info(b1_root / "policy" / "policy.db")
-    assert b2_v1_info is not None and b2_v1_info.schema_version == 8 and b2_v1_info.min_reader_version == 8
+    assert b2_v1_info is not None and b2_v1_info.schema_version == 9 and b2_v1_info.min_reader_version == 9
     assert rep_b2_v1.trust_generation is not None and rep_b2_v1.trust_generation > prev_b1_gen
     b2_v1_meta = _read_policy_state(b1_root / "policy" / "policy.db")["meta"]
     assert isinstance(b2_v1_meta, dict) and b2_v1_meta.get("store_published") == "1"
@@ -2493,7 +2493,7 @@ def test_historical_v2_writer_is_fenced_before_policy_mutation_across_migrate_an
     assert exc_b4b_open.value.code is ErrorCode.UNSUPPORTED_VERSION
     assert not (b4b_root / "policy.migrating").exists()
     promoted_info = read_schema_info(b4b_root / "policy" / "policy.db")
-    assert promoted_info is not None and promoted_info.schema_version == 8 and promoted_info.min_reader_version == 8
+    assert promoted_info is not None and promoted_info.schema_version == 9 and promoted_info.min_reader_version == 9
     assert digest_tree(b4b_root / "policy") == b4b_stage_hashes
     assert digest_tree(b4b_root / "store") == b4b_store_hashes
 
@@ -3264,8 +3264,8 @@ def test_historical_restore_policy_cannot_strip_main_store_fence_before_authorit
     assert code_version(v2_policy) == 2
     assert code_version(v2_store) == 2
     assert code_version(v3_store) == 3
-    assert code_version(KERNEL_POLICY_MIGRATIONS) == 8
-    assert code_version(KERNEL_STORE_MIGRATIONS) == 11
+    assert code_version(KERNEL_POLICY_MIGRATIONS) == 9
+    assert code_version(KERNEL_STORE_MIGRATIONS) == 12
 
     # B1. Build (store=5, policy=4) root from v1 -> v2 -> (5, 4) with v1/v2/v5 backups and handler_version=2 history.
     pb_root = trusted_tmp / "part-b-r4-root"

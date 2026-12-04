@@ -436,9 +436,10 @@ def classify_policy_change_risk(
     widens_capture_or_egress: bool,
     sets_review_harness_or_command: bool,
     reconcile_accounting: bool,
+    reconcile_skill_blocks: bool = False,
 ) -> RiskLevel:
-    """``HIGH`` when a policy diff widens capture/egress, steers the review harness or reconciles accounting."""
-    flags = (widens_capture_or_egress, sets_review_harness_or_command, reconcile_accounting)
+    """``HIGH`` when a policy diff widens capture/egress, steers review, or reconciles accounting/skill DR blocks."""
+    flags = (widens_capture_or_egress, sets_review_harness_or_command, reconcile_accounting, reconcile_skill_blocks)
     if not all(isinstance(flag, bool) for flag in flags):
         raise _invalid()
     return RiskLevel.HIGH if any(flags) else RiskLevel.LOW

@@ -59,6 +59,8 @@ KNOWN_CRASHPOINTS: frozenset[str] = frozenset({
     # I4-4: doctor --fix safe-repair crashpoints
     "doctor.fix.before_projection_swap",
     "doctor.fix.after_log_rotate_stage",
+    # SP3-2: skill pin-loss restore staging crashpoint
+    "restoring.store.after_pin_loss_stage",
 })
 
 KNOWN_PAUSEPOINTS: frozenset[str] = KNOWN_CRASHPOINTS | {"writer.held"}

@@ -31,6 +31,7 @@ from superbrain.storage._policy_restore import (
     stage_policy_restore_effects,
 )
 from superbrain.storage._policy_sessions import SessionPolicyRestoreStageHook
+from superbrain.storage._policy_skills import SkillPolicyRestoreStageHook
 from superbrain.storage._restore_epoch import (
     PENDING_RESTORE_TOMBSTONES_FILE,
     RESTORE_EPOCH_FILE,
@@ -130,8 +131,13 @@ def check_store_restore_fences(
         (target < 9 and policy_schema >= 6)
         or (target < 10 and policy_schema >= 7)
         or (target < 11 and policy_schema >= 8)
+        or (target < 12 and policy_schema >= 9)
     ):
-        req_s = 11 if policy_schema >= 8 else (10 if policy_schema >= 7 else 9)
+        req_s = (
+            12
+            if policy_schema >= 9
+            else (11 if policy_schema >= 8 else (10 if policy_schema >= 7 else 9))
+        )
         raise BrainError(
             ErrorCode.UNSUPPORTED_VERSION,
             f"the open policy store has schema {policy_schema}, requiring store schema >= {req_s}",
@@ -288,6 +294,12 @@ def restore_store(
         copy_blobs(backup / "cas", stage / "cas", manifest.blobs, os_)
         new_directory(stage / "staging", os_)
         if target >= 5:
+            from superbrain.storage.skills import SkillRestoreStageHook
+
+            effective_store_hooks: Sequence[RestoreStageHook] = stage_hooks
+            if target >= 12 and not any(isinstance(h, SkillRestoreStageHook) for h in stage_hooks):
+                effective_store_hooks = (SkillRestoreStageHook(policy), *stage_hooks)
+            live_store_path = root.store_db if os.path.lexists(root.store_db) else None
             write_restore_epoch(stage, new_restore_epoch, os_)
             stage_store_restore_effects(
                 stage,
@@ -297,7 +309,8 @@ def restore_store(
                 target_schema=target,
                 now=now,
                 os_=os_,
-                stage_hooks=stage_hooks,
+                stage_hooks=effective_store_hooks,
+                live_db_path=live_store_path,
             )
 
     replaced = stage_and_swap(root, lease, os_, target="store", purpose="restoring", build=build, now=now)
@@ -384,8 +397,8 @@ def _live_policy(root: DataRoot, *, store_id: str, target: int) -> tuple[int, bo
 
 
 def _check_live_store_fence(root: DataRoot, *, store_id: str, target: int) -> None:
-    """Refuse policy restore below v3/v6/v7/v8 when the live ``store.db`` requires that policy fence."""
-    if target >= 8 or not os.path.lexists(root.store_db):
+    """Refuse policy restore below v3/v6/v7/v8/v9 when the live ``store.db`` requires that policy fence."""
+    if target >= 9 or not os.path.lexists(root.store_db):
         return
     path = root.store_db
     try:
@@ -404,8 +417,13 @@ def _check_live_store_fence(root: DataRoot, *, store_id: str, target: int) -> No
                     f"(min_reader {store_info.min_reader_version}), requiring policy schema >= 3",
                 )
             max_sv = max(store_info.schema_version, store_info.min_reader_version)
-            if (target < 6 and max_sv >= 9) or (target < 7 and max_sv >= 10) or (target < 8 and max_sv >= 11):
-                req_p = 8 if max_sv >= 11 else (7 if max_sv >= 10 else 6)
+            if (
+                (target < 6 and max_sv >= 9)
+                or (target < 7 and max_sv >= 10)
+                or (target < 8 and max_sv >= 11)
+                or (target < 9 and max_sv >= 12)
+            ):
+                req_p = 9 if max_sv >= 12 else (8 if max_sv >= 11 else (7 if max_sv >= 10 else 6))
                 raise BrainError(
                     ErrorCode.UNSUPPORTED_VERSION,
                     f"the live data store has schema {store_info.schema_version} "
@@ -514,9 +532,11 @@ def restore_policy(
                 target >= 5
                 and live_carry_forward
                 and not allow_corrupt_live
-                and not any(isinstance(h, SessionPolicyRestoreStageHook) for h in stage_hooks)
+                and not any(isinstance(h, SessionPolicyRestoreStageHook) for h in effective_hooks)
             ):
-                effective_hooks = (SessionPolicyRestoreStageHook(), *stage_hooks)
+                effective_hooks = (SessionPolicyRestoreStageHook(), *effective_hooks)
+            if target >= 9 and not any(isinstance(h, SkillPolicyRestoreStageHook) for h in effective_hooks):
+                effective_hooks = (*effective_hooks, SkillPolicyRestoreStageHook())
             stage_policy_restore_effects(
                 root,
                 staged,

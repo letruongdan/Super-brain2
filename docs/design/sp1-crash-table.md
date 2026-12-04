@@ -205,14 +205,20 @@ Hai dòng này là `I44CrashCase` trong `tests/support/inc4_crash_cases.py::I4_4
 | Crashpoint | Operation | Trước | Sau crash | Đã ACK? | Phục hồi | Invariant | CrashCase | Tiến trình chết | Mất điện |
 |---|---|---|---|---|---|---|---|---|---|
 | `doctor.fix.before_projection_swap` | `doctor-fix-offline` | `p_cas_holders_` thiếu dòng holder so với ledger; `r_*` đã replay xong trong transaction chưa commit | `BEGIN IMMEDIATE` rollback sạch; không còn bảng `r_*`, ledger nguyên vẹn, `writer.lock` nhả | Chưa | Chạy lại `brain doctor --offline --fix` dựng lại `r_*` và hoán đổi sang `p_*` tới `ledger_projection_match=PASS` | Không để lộ bảng `r_*` dở dang hoặc làm mất dòng live khi chết trước hoán đổi | `doctor-fix-offline@doctor.fix.before_projection_swap` | Có test từ wheel | Dựng và hoán đổi `r_* -> p_*` nằm trọn trong một transaction SQLite `synchronous=FULL` |
-| `doctor.fix.after_log_rotate_stage` | `doctor-fix-offline` | `logs/brain.log` (> 1 MiB) và `logs/brain.log.1` tồn tại | Đã ghi `.rotate-state-<id>.json` (`phase="pending_move"`, size, digest) và dời `brain.log` sang `.brain.log.rotating-<id>`; `.1` chưa dịch; log mới có thể ghi thêm vào `brain.log` | Chưa | `rotate_logs` khôi phục `.rotate-state-<id>.json` + `.brain.log.rotating-<id>` trước: chuyển sang `phase="shifting"`, dịch `.1 -> .2` đúng một lần, đưa `.rotating-<id> -> brain.log.1`, giữ nguyên `brain.log` mới nếu có | Intent bền trước khi dời log; khôi phục không mất byte cũ hay mới và không dịch đôi `.1..N` | `doctor-fix-offline@doctor.fix.after_log_rotate_stage` | Có test từ wheel | Intent `.rotate-state-<id>.json` `write_new` + `sync_directory` trước `publish(brain.log, .rotating)` với `MOVEFILE_WRITE_THROUGH` / `fsync` |
+| `doctor.fix.after_log_rotate_stage` | `doctor-fix-offline` | `logs/brain.log` (> 1 MiB) và `logs/logs/brain.log.1` tồn tại | Đã ghi `.rotate-state-<id>.json` (`phase="pending_move"`, size, digest) và dời `brain.log` sang `.brain.log.rotating-<id>`; `.1` chưa dịch; log mới có thể ghi thêm vào `brain.log` | Chưa | `rotate_logs` khôi phục `.rotate-state-<id>.json` + `.brain.log.rotating-<id>` trước: chuyển sang `phase="shifting"`, dịch `.1 -> .2` đúng một lần, đưa `.rotating-<id> -> brain.log.1`, giữ nguyên `brain.log` mới nếu có | Intent bền trước khi dời log; khôi phục không mất byte cũ hay mới và không dịch đôi `.1..N` | `doctor-fix-offline@doctor.fix.after_log_rotate_stage` | Có test từ wheel | Intent `.rotate-state-<id>.json` `write_new` + `sync_directory` trước `publish(brain.log, .rotating)` với `MOVEFILE_WRITE_THROUGH` / `fsync` |
+
+## Restore kỹ năng và pin (`SP3-2`)
+
+| Crashpoint | Operation | Trước | Sau crash | Đã ACK? | Phục hồi | Invariant | CrashCase | Tiến trình chết | Mất điện |
+|---|---|---|---|---|---|---|---|---|---|
+| `restoring.store.after_pin_loss_stage` | `restore-store-pins` | `live` `brain.db` có pin `X` không tồn tại trong backup `A` | `store.restoring/brain.db` đã stage `skill_pin_losses`, chưa `READY` / chưa hoán đổi sang `store/` | Chưa | Lease phục hồi bỏ stage `store.restoring.abandoned-*`; kho sống nguyên vẹn; chạy lại `restore_store` hoàn tất pin-loss staging idempotent | Pin live không bị làm mất hoặc sửa `brain.db` sống nếu restore chết trước swap | `restore-store-pins@restoring.store.after_pin_loss_stage` | Có subprocess test | Stage WAL/DELETE flush riêng trước `READY` và swap nguyên tử |
 
 ## Bảo đảm của chính ma trận
 
 - `test_every_known_crashpoint_has_a_case_and_a_doc_row`: mỗi crashpoint đã đăng ký có đúng một ca (`CrashCase`, `KernelCrashCase`,
-  `I33CrashCase`, `I34CrashCase`, `SP22CrashCase`, `SP2_4_CRASH_CASES`, hoặc `I44CrashCase`) và đúng một dòng trong tài liệu này, không tên nào trùng.
+  `I33CrashCase`, `I34CrashCase`, `SP22CrashCase`, `SP2_4_CRASH_CASES`, `I44CrashCase`, hoặc `SP3CrashCase`) và đúng một dòng trong tài liệu này, không tên nào trùng.
 - `test_registry_is_exactly_the_increment_1_names_plus_the_task_8_and_i3_names`: registry bằng đúng 19 tên đợt 1 cộng
-  10 tên Task 8 cộng 10 tên I3-3 cộng 1 tên I3-4 cộng 2 tên SP2-2 cộng 2 tên SP2-3 cộng 2 tên SP2-4 cộng 2 tên I4-4 (tổng 48). 19 ca đợt 1 và 10 ca Task 8 giữ nguyên node ID.
+  10 tên Task 8 cộng 10 tên I3-3 cộng 1 tên I3-4 cộng 2 tên SP2-2 cộng 2 tên SP2-3 cộng 2 tên SP2-4 cộng 2 tên I4-4 cộng 1 tên SP3-2 (tổng 49). 19 ca đợt 1 và 10 ca Task 8 giữ nguyên node ID.
 - `test_kernel_cases_keep_operation_at_crashpoint_ids_and_all_run`: node ID `operation@crashpoint`, operation thuộc
   `serve`/`serve-fixture`/`migrate`/`serve-jobs`/`job-operation`. Crashpoint trên đường request của shim có trigger sau READY.
 - `test_crash_case`: mỗi ca phải chết với mã 86 **đúng** ở crashpoint của nó (`run_until_crash`).
