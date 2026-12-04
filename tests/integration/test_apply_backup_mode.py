@@ -12915,11 +12915,7 @@ def test_r22_04_keep_existing_backup_stat_parent_and_recovery_report(
         real_secure(tgt)
         grant(tgt, _USERS_SID, _FILE_GENERIC_READ)
     else:
-        monkeypatch.setattr(
-            e2e.os_.permissions,
-            "file_acl",
-            lambda p: "secured-acl" if "rb-bak-" in Path(p).name else "user-acl",
-        )
+        tgt.chmod(0o644)
     js_t = merge_json_keys(
         u0_t, key_path=("mcpServers", "super-brain"), value={"command": "brain-mcp"}, expected_slice_digest=None
     )
@@ -13351,11 +13347,7 @@ def test_r23_02_backup_content_read_io_error_preserves_backup_path(
         real_secure(tgt)
         grant(tgt, _USERS_SID, _FILE_GENERIC_READ)
     else:
-        monkeypatch.setattr(
-            e2e.os_.permissions,
-            "file_acl",
-            lambda p: "secured-acl" if "rb-bak-" in Path(p).name else "user-acl",
-        )
+        tgt.chmod(0o644)
     js_t = merge_json_keys(
         u0_t, key_path=("mcpServers", "super-brain"), value={"command": "brain-mcp"}, expected_slice_digest=None
     )
@@ -13392,6 +13384,8 @@ def test_r23_02_backup_content_read_io_error_preserves_backup_path(
     tgt.write_text(json.dumps(obj_t, indent=2) + "\n", encoding="utf-8", newline="\n")
     if sys.platform == "win32":
         grant(tgt, _AUTH_USERS_SID, _FILE_GENERIC_READ)
+    else:
+        tgt.chmod(0o644)
     plan = e2e.svc.plan_rollback_targets(prop.proposal_id)
     rb_msg = _sign_proposal_msg(
         e2e.rt,
@@ -13694,7 +13688,6 @@ def test_r24_01_backup_stat_brain_io_error_preserves_rolling_back_for_retry(
     real_secure = e2e.os_.permissions.secure_file
     real_stat = e2e.os_.physical.stat_physical_identity
     real_file_acl = e2e.os_.permissions.file_acl
-    real_object_problems = e2e.os_.permissions.object_problems
     orig_u = e2e.proposals.update_journal
 
     def _done_utc() -> str:
@@ -13708,11 +13701,12 @@ def test_r24_01_backup_stat_brain_io_error_preserves_rolling_back_for_retry(
         grant(tgt, _USERS_SID, _FILE_GENERIC_READ)
     else:
         tgt.chmod(0o644)
-        monkeypatch.setattr(
-            e2e.os_.permissions,
-            "file_acl",
-            lambda p: "secured-acl" if "rb-bak-" in Path(p).name else "user-acl",
-        )
+        if case == "control_target_file_acl_brain_io_still_fails_closed":
+            monkeypatch.setattr(
+                e2e.os_.permissions,
+                "file_acl",
+                lambda p: "secured-acl" if "rb-bak-" in Path(p).name else "user-acl",
+            )
     js_t = merge_json_keys(
         u0_t, key_path=("mcpServers", "super-brain"), value={"command": "brain-mcp"}, expected_slice_digest=None
     )
@@ -13749,6 +13743,8 @@ def test_r24_01_backup_stat_brain_io_error_preserves_rolling_back_for_retry(
     tgt.write_text(json.dumps(obj_t, indent=2) + "\n", encoding="utf-8", newline="\n")
     if sys.platform == "win32":
         grant(tgt, _AUTH_USERS_SID, _FILE_GENERIC_READ)
+    else:
+        tgt.chmod(0o644)
     plan = e2e.svc.plan_rollback_targets(prop.proposal_id)
     rb_msg = _sign_proposal_msg(
         e2e.rt,
@@ -13826,17 +13822,7 @@ def test_r24_01_backup_stat_brain_io_error_preserves_rolling_back_for_retry(
                 return real_file_acl(p)
             return "secured-acl" if "rb-bak-" in Path(p).name else "user-acl"
 
-        def _fault_tgt_problems(p: Path) -> Any:
-            if Path(p) == tgt:
-                acl_calls[0] += 1
-                if acl_calls[0] >= 2:
-                    raise BrainError(ErrorCode.IO_ERROR, f"perm probe io error on {p}")
-            return real_object_problems(p)
-
-        if sys.platform == "win32":
-            monkeypatch.setattr(e2e.os_.permissions, "file_acl", _fault_tgt_acl)
-        else:
-            monkeypatch.setattr(e2e.os_.permissions, "object_problems", _fault_tgt_problems)
+        monkeypatch.setattr(e2e.os_.permissions, "file_acl", _fault_tgt_acl)
 
         rep_ctrl = reconcile_and_classify_journals(
             e2e.proposals, e2e.authority, e2e.os_, data_root=e2e.root, home_dir=e2e.home,

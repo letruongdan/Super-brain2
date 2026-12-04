@@ -103,6 +103,9 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.12.15"
+      - name: Canonicalize temp directory
+        shell: bash
+        run: python3 -c 'import os; from pathlib import Path; t=Path(os.environ["RUNNER_TEMP"]).resolve(); print("\n".join(f"{k}={t}" for k in ("TMPDIR","TEMP","TMP")))' >> "$GITHUB_ENV"
       - name: Check shared OS adapters and apply recovery
         shell: bash
         env:
