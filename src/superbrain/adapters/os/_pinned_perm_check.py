@@ -79,6 +79,8 @@ def posix_pinned_restore_file_mode(
 ) -> None:
     """Open ``path`` without following links (and parent if pinned), verify identity, and apply ``os.fchmod``."""
     nofollow = getattr(os, "O_NOFOLLOW", 0)
+    nonblock = getattr(os, "O_NONBLOCK", 0)
+    file_flags = os.O_RDONLY | nofollow | nonblock
     dir_fd: int | None = None
     fd: int | None = None
     try:
@@ -91,9 +93,9 @@ def posix_pinned_restore_file_mode(
                     ErrorCode.REVISION_CONFLICT,
                     f"target parent identity changed before mode restore: {path}",
                 )
-            fd = os.open(path.name, os.O_RDONLY | nofollow, dir_fd=dir_fd)
+            fd = os.open(path.name, file_flags, dir_fd=dir_fd)
         else:
-            fd = os.open(os.fspath(path), os.O_RDONLY | nofollow)
+            fd = os.open(os.fspath(path), file_flags)
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or f"dev:{st.st_dev}:ino:{st.st_ino}" != expected_id:
             raise BrainError(ErrorCode.REVISION_CONFLICT, f"target file identity changed before mode restore: {path}")
@@ -195,8 +197,14 @@ if sys.platform == "win32":
             )
         except (pywintypes.error, OSError) as err:
             raise BrainError(ErrorCode.INSECURE_PERMISSIONS, f"cannot restore {path}: {err}") from err
-        access = win32con.READ_CONTROL | win32con.WRITE_DAC | ntsecuritycon.FILE_READ_ATTRIBUTES
-        share = win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE | win32con.FILE_SHARE_DELETE
+        access = (
+            ntsecuritycon.FILE_READ_DATA
+            | win32con.READ_CONTROL
+            | win32con.WRITE_DAC
+            | ntsecuritycon.FILE_READ_ATTRIBUTES
+        )
+        # Omit FILE_SHARE_DELETE so neither the file link nor an ancestor dir can be moved before SetSecurityInfo.
+        share = win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE
         open_flags = win32con.FILE_FLAG_BACKUP_SEMANTICS | 0x00200000  # FILE_FLAG_OPEN_REPARSE_POINT
         try:
             handle = win32file.CreateFile(

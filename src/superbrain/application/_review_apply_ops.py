@@ -522,7 +522,7 @@ def stat_backup_identity(
             os_.paths.reject_links(bak_path)
         return phys.stat_physical_identity(bak_path)
     except BrainError as err:
-        if err.code is ErrorCode.IO_ERROR:
+        if err.code is ErrorCode.IO_ERROR or (err.code is ErrorCode.UNSAFE_PATH and isinstance(err.__cause__, OSError)):
             if propagate_io_error:
                 raise BackupInspectionIoError(str(err)) from err
             return None

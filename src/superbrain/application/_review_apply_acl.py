@@ -562,11 +562,19 @@ def restore_pinned_target_permissions(
     expected_physical_id: str | None,
     expected_parent_id: str | None,
 ) -> None:
-    """Restore mode/ACL on ``tgt`` bound to an open handle matching ``expected_physical_id`` when supported."""
-    if expected_physical_id is not None and isinstance(os_.permissions, PinnedFilePermissionGuard):
-        with os_.permissions.pin_file_identity(tgt, expected_physical_id, expected_parent_id=expected_parent_id):
-            os_.permissions.restore_file_mode(tgt, mode)
-            os_.permissions.restore_file_acl(tgt, acl)
+    """Restore mode/ACL on ``tgt`` strictly via an open handle matching ``expected_physical_id``."""
+    if mode is None and acl is None:
         return
-    os_.permissions.restore_file_mode(tgt, mode)
-    os_.permissions.restore_file_acl(tgt, acl)
+    if not isinstance(os_.permissions, PinnedFilePermissionGuard):
+        raise BrainError(
+            ErrorCode.CAPABILITY_UNAVAILABLE,
+            f"pinned file permission guard required to restore permissions on {tgt}",
+        )
+    if expected_physical_id is None:
+        raise BrainError(
+            ErrorCode.REVISION_CONFLICT,
+            f"missing verified physical identity to restore permissions on {tgt}",
+        )
+    with os_.permissions.pin_file_identity(tgt, expected_physical_id, expected_parent_id=expected_parent_id):
+        os_.permissions.restore_file_mode(tgt, mode)
+        os_.permissions.restore_file_acl(tgt, acl)
