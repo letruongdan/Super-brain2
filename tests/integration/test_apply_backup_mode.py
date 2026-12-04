@@ -17798,15 +17798,44 @@ def test_r56_codex_r48b_lstat_eio_and_pin_requirement_remediations(
                 expected_parent_id="winvol:1:winid:1",
             )
         assert exc_cap_a.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
-        with pytest.raises(BrainError) as exc_missing_id:
+        real_pinned_mode = e2e.os_.permissions.restore_file_mode
+        real_pinned_acl = e2e.os_.permissions.restore_file_acl
+        pinned_writes: list[str] = []
+
+        def _spy_pinned_mode(path: Path, mode: int | None) -> None:
+            pinned_writes.append(f"mode:{path}:{mode}")
+            real_pinned_mode(path, mode)
+
+        def _spy_pinned_acl(path: Path, acl: str | None) -> None:
+            pinned_writes.append(f"acl:{path}:{acl}")
+            real_pinned_acl(path, acl)
+
+        monkeypatch.setattr(e2e.os_.permissions, "restore_file_mode", _spy_pinned_mode)
+        monkeypatch.setattr(e2e.os_.permissions, "restore_file_acl", _spy_pinned_acl)
+        with pytest.raises(BrainError) as exc_missing_mode_id:
             restore_pinned_target_permissions(
                 e2e.os_, tgt, mode=0o640, acl=None, expected_physical_id=None, expected_parent_id="winvol:1:winid:1"
             )
-        assert exc_missing_id.value.code is ErrorCode.REVISION_CONFLICT
+        assert exc_missing_mode_id.value.code is ErrorCode.REVISION_CONFLICT
+        with pytest.raises(BrainError) as exc_missing_acl_id:
+            restore_pinned_target_permissions(
+                e2e.os_,
+                tgt,
+                mode=None,
+                acl="D:P(A;;FA;;;WD)",
+                expected_physical_id=None,
+                expected_parent_id="winvol:1:winid:1",
+            )
+        assert exc_missing_acl_id.value.code is ErrorCode.REVISION_CONFLICT
+        restore_pinned_target_permissions(
+            e2e.os_, tgt, mode=None, acl=None, expected_physical_id=None, expected_parent_id=None
+        )
+        monkeypatch.undo()
         restore_pinned_target_permissions(
             unpinned_os, tgt, mode=None, acl=None, expected_physical_id=None, expected_parent_id=None
         )
         assert writes == []
+        assert pinned_writes == []
         return
 
     store_id = e2e.rt.store.store_id
@@ -17890,56 +17919,68 @@ def test_r56_codex_r48b_lstat_eio_and_pin_requirement_remediations(
                 raise OSError(errno.EIO, "eio on hold lstat")
             return orig_lstat(raw, *args, **kwargs)
 
+        def _lstat_eloop_settled(raw: Any, *args: Any, **kwargs: Any) -> Any:
+            if os.path.normcase(os.fspath(raw)) == os.path.normcase(os.fspath(hold_file)):
+                raise OSError(errno.ELOOP, "too many levels of symbolic links")
+            return orig_lstat(raw, *args, **kwargs)
+
         monkeypatch.setattr(os, "lstat", _lstat_eio_settled)
         with pytest.raises(BackupInspectionIoError):
             _verify_rolled_back_on_disk(settled_j, e2e.os_)
         monkeypatch.undo()
+
+        monkeypatch.setattr(os, "lstat", _lstat_eloop_settled)
+        assert _verify_rolled_back_on_disk(settled_j, e2e.os_) is False
+        monkeypatch.undo()
+
         assert _verify_rolled_back_on_disk(settled_j, e2e.os_) is True
         return
 
     # lstat_eio_on_hold_executor_and_parent_propagates_resumable
-    hold_lstat_hits = [0]
+    real_open_intent = e2e.authority.open_turn_intent
+    real_reject_links = e2e.os_.paths.reject_links
 
-    def _lstat_eio_hold_second(raw: Any, *args: Any, **kwargs: Any) -> Any:
-        if os.path.normcase(os.fspath(raw)) == os.path.normcase(os.fspath(hold_file)):
-            hold_lstat_hits[0] += 1
-            if hold_lstat_hits[0] == 2:
-                raise OSError(errno.EIO, "eio on rb-hold-0 executor post-plan check")
-        return orig_lstat(raw, *args, **kwargs)
+    def _run_with_exec_reject_lstat(target_path: Path) -> None:
+        in_executor = [False]
+        in_reject_links = [False]
+        fired = [False]
 
-    monkeypatch.setattr(os, "lstat", _lstat_eio_hold_second)
-    with pytest.raises(BackupInspectionIoError):
-        e2e.svc.rollback_interrupted_journal(jid)
-    monkeypatch.undo()
-    assert hold_lstat_hits[0] == 2
-    j_after_hold_eio = e2e.svc.get_journal(jid)
-    assert j_after_hold_eio.status is ProposalStatus.ROLLING_BACK
-    assert j_after_hold_eio.files[0].phase is FileJournalPhase.REPLACEMENT_PUBLISHED
+        def _wrap_open_intent(*args: Any, **kwargs: Any) -> Any:
+            res = real_open_intent(*args, **kwargs)
+            in_executor[0] = True
+            return res
 
-    parent_lstat_armed = [False]
-    parent_lstat_fired = [False]
-    hold_hits_p = [0]
+        def _wrap_reject_links(p: Path, *args: Any, **kwargs: Any) -> None:
+            in_reject_links[0] = True
+            try:
+                real_reject_links(p, *args, **kwargs)
+            finally:
+                in_reject_links[0] = False
 
-    def _lstat_eio_hold_parent(raw: Any, *args: Any, **kwargs: Any) -> Any:
-        norm_raw = os.path.normcase(os.fspath(raw))
-        if norm_raw == os.path.normcase(os.fspath(hold_file)):
-            hold_hits_p[0] += 1
-            if hold_hits_p[0] == 2:
-                parent_lstat_armed[0] = True
-        elif parent_lstat_armed[0] and norm_raw == os.path.normcase(os.fspath(hold_file.parent)):
-            parent_lstat_armed[0] = False
-            parent_lstat_fired[0] = True
-            raise OSError(errno.EIO, "eio on rb-hold-0 parent dir executor check")
-        return orig_lstat(raw, *args, **kwargs)
+        def _lstat_exec_reject_eio(raw: Any, *args: Any, **kwargs: Any) -> Any:
+            if (
+                in_executor[0]
+                and in_reject_links[0]
+                and not fired[0]
+                and os.path.normcase(os.fspath(raw)) == os.path.normcase(os.fspath(target_path))
+            ):
+                fired[0] = True
+                raise OSError(errno.EIO, f"executor reject_links eio on {target_path}")
+            return orig_lstat(raw, *args, **kwargs)
 
-    monkeypatch.setattr(os, "lstat", _lstat_eio_hold_parent)
-    with pytest.raises(BackupInspectionIoError):
-        e2e.svc.rollback_interrupted_journal(jid)
-    monkeypatch.undo()
-    assert parent_lstat_fired[0] is True
-    j_after_parent_eio = e2e.svc.get_journal(jid)
-    assert j_after_parent_eio.status is ProposalStatus.ROLLING_BACK
-    assert j_after_parent_eio.files[0].phase is FileJournalPhase.REPLACEMENT_PUBLISHED
+        monkeypatch.setattr(e2e.authority, "open_turn_intent", _wrap_open_intent)
+        monkeypatch.setattr(e2e.os_.paths, "reject_links", _wrap_reject_links)
+        monkeypatch.setattr(os, "lstat", _lstat_exec_reject_eio)
+        with pytest.raises(BackupInspectionIoError):
+            e2e.svc.rollback_interrupted_journal(jid)
+        monkeypatch.undo()
+        assert fired[0] is True
+        j_mid_eio = e2e.svc.get_journal(jid)
+        assert j_mid_eio.status is ProposalStatus.ROLLING_BACK
+        assert j_mid_eio.files[0].phase is FileJournalPhase.REPLACEMENT_PUBLISHED
+
+    _run_with_exec_reject_lstat(hold_file)
+    _run_with_exec_reject_lstat(hold_file.parent)
 
     done = e2e.svc.rollback_interrupted_journal(jid)
     assert done.status is ProposalStatus.ROLLED_BACK
@@ -17947,9 +17988,34 @@ def test_r56_codex_r48b_lstat_eio_and_pin_requirement_remediations(
     assert fp.read_bytes() == b"U0 r56\n"
     assert e2e.os_.permissions.file_acl(fp) == expected_orig_acl
 
-    # Real link control: replacing rb-hold-0 with an actual junction/symlink still fails closed.
-    from superbrain.application._review_apply_ops import stat_backup_identity
+    # ELOOP (ancestor/file symlink loop) fails closed as UNSAFE_PATH / False, NOT BackupInspectionIoError.
+    from superbrain.application._review_apply_ops import stat_backup_identity, verify_backup_file
 
+    for eloop_target in (hold_file, hold_file.parent):
+        def _lstat_eloop(raw: Any, *args: Any, _tgt: Path = eloop_target, **kwargs: Any) -> Any:
+            if os.path.normcase(os.fspath(raw)) == os.path.normcase(os.fspath(_tgt)):
+                raise OSError(errno.ELOOP, "too many levels of symbolic links")
+            return orig_lstat(raw, *args, **kwargs)
+
+        monkeypatch.setattr(os, "lstat", _lstat_eloop)
+        with pytest.raises(BrainError) as exc_eloop:
+            stat_backup_identity(hold_file, e2e.os_, propagate_io_error=True)
+        assert exc_eloop.value.code is ErrorCode.UNSAFE_PATH
+        assert not isinstance(exc_eloop.value, BackupInspectionIoError)
+        assert (
+            verify_backup_file(
+                hold_file,
+                e2e.os_,
+                expected_digest=done.files[0].replacement_digest,
+                expected_physical_id=done.files[0].replacement_physical_id,
+                propagate_io_error=True,
+            )
+            is False
+        )
+        assert _verify_rolled_back_on_disk(done, e2e.os_) is False
+        monkeypatch.undo()
+
+    # Real link control: replacing rb-hold-0 with an actual junction/symlink still fails closed.
     link_target = e2e.checkout / f"link_tgt_{case}"
     link_target.mkdir()
     hold_file.unlink()

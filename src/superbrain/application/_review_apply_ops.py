@@ -10,26 +10,17 @@ from superbrain.application._review_apply_acl import (
     acl_matches_moved_backup,
     applied_entries_map,
     is_legacy_full_revert,
+    is_link_loop_oserror,
     reconcile_unrecorded_backups,
     verify_entry_base_acl,
     verify_planned_applied_rb_bak,
     verify_published_rollback_entry,
 )
-from superbrain.application._review_apply_dirs import (
-    check_trusted_dir_vol as _check_trusted_dir_vol,
-)
-from superbrain.application._review_apply_dirs import (
-    pin_verified_parent_dir as _pin_verified_parent_dir,
-)
-from superbrain.application._review_apply_dirs import (
-    require_parent_dir_id as _require_parent_dir_id,
-)
-from superbrain.application._review_apply_dirs import (
-    resolve_volume_id as _resolve_volume_id,
-)
-from superbrain.application._review_apply_dirs import (
-    select_staging_base_and_pin as _select_staging_base_and_pin,
-)
+from superbrain.application._review_apply_dirs import check_trusted_dir_vol as _check_trusted_dir_vol
+from superbrain.application._review_apply_dirs import pin_verified_parent_dir as _pin_verified_parent_dir
+from superbrain.application._review_apply_dirs import require_parent_dir_id as _require_parent_dir_id
+from superbrain.application._review_apply_dirs import resolve_volume_id as _resolve_volume_id
+from superbrain.application._review_apply_dirs import select_staging_base_and_pin as _select_staging_base_and_pin
 from superbrain.core._kernel_approval import RecoveryGrant, TargetFile
 from superbrain.core._kernel_base import ResourceDigest
 from superbrain.core.canonical import canonical_json, digest_bytes
@@ -522,7 +513,10 @@ def stat_backup_identity(
             os_.paths.reject_links(bak_path)
         return phys.stat_physical_identity(bak_path)
     except BrainError as err:
-        if err.code is ErrorCode.IO_ERROR or (err.code is ErrorCode.UNSAFE_PATH and isinstance(err.__cause__, OSError)):
+        if (
+            err.code is ErrorCode.IO_ERROR
+            or (err.code is ErrorCode.UNSAFE_PATH and isinstance(err.__cause__, OSError))
+        ) and not is_link_loop_oserror(err.__cause__):
             if propagate_io_error:
                 raise BackupInspectionIoError(str(err)) from err
             return None
@@ -530,6 +524,10 @@ def stat_backup_identity(
             return None
         raise
     except OSError as err:
+        if is_link_loop_oserror(err):
+            if swallow_non_io_errors or not propagate_io_error:
+                return None
+            raise BrainError(ErrorCode.UNSAFE_PATH, f"link loop inspecting {bak_path}: {err}") from err
         if propagate_io_error:
             raise BackupInspectionIoError(f"cannot stat backup {bak_path}: {err}") from err
         return None

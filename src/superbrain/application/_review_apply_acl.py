@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from superbrain.ports.os import OsAdapters, PhysicalFsPort, PhysicalObjectId, Pi
 
 __all__ = [
     "acl_matches_moved_backup", "applied_entries_map", "entry_bak_path",
-    "is_legacy_full_revert", "is_perm_restore_drift_error", "plan_applied_rb_entry",
+    "is_legacy_full_revert", "is_link_loop_oserror", "is_perm_restore_drift_error", "plan_applied_rb_entry",
     "reconcile_unrecorded_backups", "restore_pinned_target_permissions",
     "verified_bak_kept", "verify_applied_rb_executor_entry", "verify_entry_base_acl",
     "verify_mark_published_executor_target", "verify_planned_applied_rb_bak",
@@ -546,6 +547,13 @@ def verify_applied_rb_executor_entry(
             propagate_io_error=True,
         ):
             raise BrainError(ErrorCode.REVISION_CONFLICT, "leftover rollback backup changed after planning")
+
+
+def is_link_loop_oserror(cause: BaseException | None) -> bool:
+    """Return ``True`` when ``cause`` is an OS-detected symlink or NTFS reparse-point loop."""
+    return isinstance(cause, OSError) and (
+        cause.errno == getattr(errno, "ELOOP", None) or getattr(cause, "winerror", None) == 1921
+    )
 
 
 def is_perm_restore_drift_error(err: BrainError) -> bool:

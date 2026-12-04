@@ -303,6 +303,8 @@ if sys.platform == "win32":
             err_code = ctypes.get_last_error()
             if err_code in _WIN_NOT_FOUND:
                 return None
+            if err_code == 1921:  # ERROR_CANT_RESOLVE_FILENAME (NTFS reparse loop)
+                raise BrainError(ErrorCode.UNSAFE_PATH, f"cannot resolve reparse loop for {path}: winerror {err_code}")
             raise BrainError(ErrorCode.IO_ERROR, f"cannot open handle for {path}: winerror {err_code}")
         try:
             return win_physical_id_from_handle(handle, path)
@@ -323,6 +325,8 @@ def stat_physical_identity(path: Path) -> PhysicalObjectId | None:
     except (FileNotFoundError, NotADirectoryError):
         return None
     except OSError as err:
+        if err.errno == getattr(errno, "ELOOP", None):
+            raise BrainError(ErrorCode.UNSAFE_PATH, f"link loop inspecting {path}: {err}") from err
         raise BrainError(ErrorCode.IO_ERROR, f"cannot lstat {path}: {err}") from err
     return PhysicalObjectId(
         volume_id=f"dev:{st.st_dev}",
