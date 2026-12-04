@@ -670,7 +670,7 @@ def test_p2_2_startup_store_busy_with_timer_start_failure_still_completes(
         session = cast(Any, d.loop)._session
         assert session is not None and session.has_job_handlers is False
         assert schedule_failed.wait(timeout=BOUND_WAIT_S), "precondition: startup STORE_BUSY must fire"
-        assert _wait_until(lambda: bool(_doctor_runs(env.root)), 3.0), (
+        assert _wait_until(lambda: bool(_doctor_runs(env.root)), BOUND_WAIT_S), (
             f"P2.2: startup DoctorRun stranded after Timer.start RuntimeError: {_doctor_jobs(env.root)}"
         )
         runs = _doctor_runs(env.root)
@@ -709,7 +709,7 @@ def test_p2_3_periodic_24h_schedule_store_busy_with_timer_start_failure_recovers
         env.clock.advance(timedelta(hours=24, seconds=1))
         d.loop.run_owner_action(lambda: None).result(timeout=BOUND_WAIT_S)
         assert schedule_failed.wait(timeout=BOUND_WAIT_S), "precondition: periodic schedule STORE_BUSY must fire"
-        assert _wait_until(lambda: len(_doctor_runs(env.root)) == 2, 3.0), (
+        assert _wait_until(lambda: len(_doctor_runs(env.root)) == 2, BOUND_WAIT_S), (
             f"P2.3: periodic 24h DoctorRun stranded after STORE_BUSY + Timer.start failure: {_doctor_jobs(env.root)}"
         )
         runs = _doctor_runs(env.root)
@@ -799,8 +799,9 @@ def test_p2_4b_repeated_claim_deferrals_recover_while_firing_timer_thread_alive(
         env.clock.advance(DELAY + timedelta(milliseconds=1))
         d.loop.run_owner_action(lambda: None).result(timeout=BOUND_WAIT_S)
         try:
-            time.sleep(0.5)
-            assert rollbacks[0] >= 2, f"precondition: repeated deferrals did not occur ({rollbacks[0]})"
+            assert _wait_until(lambda: rollbacks[0] >= 2, BOUND_WAIT_S), (
+                f"precondition: repeated deferrals did not occur ({rollbacks[0]})"
+            )
             hold.clear()
         finally:
             release_timer.set()
@@ -1570,6 +1571,9 @@ def test_p2_11_idle_periodic_retry_cadence_and_debounced_gc(
             )
             time.sleep(1.1)
             attempts_in_window = periodic_attempts[0]
+            assert _wait_until(lambda: len(_doctor_runs(root)) >= 1, BOUND_WAIT_S), (
+                f"P2.11: startup DoctorRun did not commit under STORE_BUSY: {_doctor_jobs(root)}"
+            )
             runs_during_fault = len(_doctor_runs(root))
             periodic_busy.clear()
 
