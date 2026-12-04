@@ -170,7 +170,7 @@ def test_skill_usage_five_levels_read_ack_routing_explicit_local_exclusion_and_r
         )
         assert (b1.nominated, b1.served_only, b1.read_ack, b1.declared_applied, b1.observed_behavior) == (1, 0, 0, 0, 0)
 
-        # 2. Level 2: get_artifact (delivery) + finalize_send_attempt -> served_only=1, read_ack STILL 0!
+        # 2. Level 2: get_artifact (delivery, L1 and L2) + finalize_send_attempt -> served_only=1, read_ack STILL 0!
         got_sk = _call_ok(
             bridge, rt, cred, "get_artifact",
             {
@@ -180,11 +180,27 @@ def test_skill_usage_five_levels_read_ack_routing_explicit_local_exclusion_and_r
                 "delivery_id": deliv_id,
                 "skill_ref": ref1.to_dict(),
                 "level": "L1",
+                "idempotency_key": _k("get-sk-deliv-l1"),
+            },
+            scope=scope,
+        )
+        assert [r["name"] for r in got_sk["resources"]] == ["SKILL.md"]
+        bridge.finalize_send_attempt(bridge.build_send_completion(str(got_sk["served_receipt_id"])))
+
+        got_sk_l2 = _call_ok(
+            bridge, rt, cred, "get_artifact",
+            {
+                "kind": "skill",
+                "workspace_id": ws.repo_id,
+                "task_id": task_id,
+                "delivery_id": deliv_id,
+                "skill_ref": ref1.to_dict(),
+                "level": "L2",
                 "idempotency_key": _k("get-sk-deliv"),
             },
             scope=scope,
         )
-        sk_receipt_id = str(got_sk["served_receipt_id"])
+        sk_receipt_id = str(got_sk_l2["served_receipt_id"])
         bridge.finalize_send_attempt(bridge.build_send_completion(sk_receipt_id))
 
         # Also fetch handoff L1 to create a handoff send attempt for cross-kind routing tests
@@ -203,14 +219,14 @@ def test_skill_usage_five_levels_read_ack_routing_explicit_local_exclusion_and_r
         ho_receipt_id = str(got_ho["served_receipt_id"])
         bridge.finalize_send_attempt(bridge.build_send_completion(ho_receipt_id))
 
-        # Simulate disconnected session after served -> served_only == 1, read_ack == 0 (NEVER conflated!)
+        # Simulate disconnected session after served -> L1 + L2 in 1 delivery counts served_only == 1, read_ack == 0!
         b2 = skills_service.get_skill_usage_breakdown(
             ref=ref1, variant_id=variant_id, harness_id="claude-code", os_name=sys.platform, repo_id=ws.repo_id
         )
         assert (b2.nominated, b2.served_only, b2.read_ack, b2.declared_applied, b2.observed_behavior) == (1, 1, 0, 0, 0)
 
         sk_res_digests: list[JsonValue] = [
-            {"name": r["name"], "digest": r["digest"]} for r in got_sk["resources"]
+            {"name": r["name"], "digest": r["digest"]} for r in got_sk_l2["resources"]
         ]
         ho_res_digests: list[JsonValue] = [
             {"name": r["name"], "digest": r["digest"]} for r in got_ho["resources"]
@@ -693,3 +709,276 @@ def test_skill_loop_real_daemon_two_harnesses_and_bootstrap_template(trusted_tmp
         stop_evt.set()
         thr.join(timeout=5.0)
         assert not thr.is_alive()
+
+
+def test_sp36_usage_read_acks_explicit_cross_deliv_monotonic_dedup_os_slice_and_outcome_replay(
+    trusted_tmp: Path,
+) -> None:
+    import sqlite3
+
+    from superbrain.adapters.os import os_adapters
+    from superbrain.application.skills import SkillService
+    from superbrain.composition._daemon_handoff_factory import build_default_handoff_domain
+    from superbrain.composition.kernel_bridge import KernelBridge
+    from superbrain.core.errors import BrainError
+    from superbrain.core.kernel import Scope, SkillRef
+    from superbrain.core.wire import normalize_call
+    from superbrain.storage.skills import SkillStore
+    from tests.support.inc2_fixture import open_kernel_job_runtime
+    from tests.support.inc2_transport import register_workspace_direct
+    from tests.support.kernel_auth import seed_principal_and_credential
+
+    clock = FakeClock(dt.datetime(2026, 12, 4, 12, 0, tzinfo=dt.UTC))
+    adapters = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp36-usage"
+    chk_a = trusted_tmp / "chk-ua"
+    chk_b = trusted_tmp / "chk-ub"
+    chk_a.mkdir()
+    chk_b.mkdir()
+    rt = open_kernel_job_runtime(root_path, adapters, role="sp36-usage")
+    try:
+        cred = seed_principal_and_credential(rt.policy, owner_id="dan", harness_id="claude-code", machine_id="m1")
+        ws_a = register_workspace_direct(
+            rt, clock, cred.principal, alias="repo-ua", checkout_dir=chk_a, remote="https://github.example/dan/ua.git"
+        )
+        ws_b = register_workspace_direct(
+            rt, clock, cred.principal, alias="repo-ub", checkout_dir=chk_b, remote="https://github.example/dan/ub.git"
+        )
+        rt.store.reconcile_policy()
+        scope_a = Scope(ws_a.repo_id, ws_a.checkout_id)
+        scope_b = Scope(ws_b.repo_id, ws_b.checkout_id)
+        domain = build_default_handoff_domain(rt=rt, clock=clock, writer_epoch=rt.lease.epoch)
+        bridge = KernelBridge(store=rt.store, policy=rt.policy, clock=clock, writer_epoch=rt.lease.epoch, domain=domain)
+
+        t_seed = _call_ok(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws_a.repo_id, "checkout_id": ws_a.checkout_id,
+             "description": "seed usage skill", "idempotency_key": _k("u36-seed")},
+            scope=scope_a,
+        )["task_id"]
+        sk = _call_ok(
+            bridge, rt, cred, "submit_episode",
+            {
+                "task_id": t_seed, "session_id": "s-u1", "workspace_id": ws_a.repo_id,
+                "checkout_id": ws_a.checkout_id, "evidence": [], "idempotency_key": _k("u36-sk"),
+                "skill_draft": {
+                    "title": "Usage Event Ledger Discipline",
+                    "when_to_use": "Recording skill usage acks and outcomes",
+                    "procedure": "Always include served_receipt_id.",
+                    "pitfalls": "Avoid duplicate ack counting.",
+                    "verification": "Check monotonic level.",
+                    "tags": ["usage", "ledger"],
+                },
+            },
+            scope=scope_a,
+        )
+        s_ref = SkillRef.from_dict(sk["skill_ref"])
+
+        w1 = _call_ok(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws_a.repo_id, "checkout_id": ws_a.checkout_id,
+             "description": "Usage event ledger work 1", "idempotency_key": _k("u36-w1")},
+            scope=scope_a,
+        )
+        w2 = _call_ok(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws_a.repo_id, "checkout_id": ws_a.checkout_id,
+             "description": "Usage event ledger work 2", "idempotency_key": _k("u36-w2")},
+            scope=scope_a,
+        )
+        d1_id = str(w1["delivery_id"])
+        d2_id = str(w2["delivery_id"])
+        t1_id = str(w1["task_id"])
+
+        # M2: artifact_kind=null in read_ack MUST raise INVALID_INPUT during wire normalization
+        with pytest.raises(BrainError) as exc_null:
+            normalize_call(
+                "record_outcome",
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "workspace_id": ws_a.repo_id,
+                    "delivery_id": d1_id,
+                    "outcome": "success",
+                    "read_acks": [
+                        {
+                            "served_receipt_id": "rcpt-fake",
+                            "task_id": t1_id,
+                            "artifact_id": s_ref.skill_id,
+                            "revision_epoch": 0,
+                            "revision": 1,
+                            "resource_digests": [],
+                            "artifact_kind": None,
+                            "artifact_digest": s_ref.digest,
+                        }
+                    ],
+                    "idempotency_key": _k("u36-null"),
+                },
+                cred.principal,
+                selected_scope=scope_a,
+            )
+        assert exc_null.value.code is ErrorCode.INVALID_INPUT
+
+        # Delivery L1 get_artifact on w1, plus EXPLICIT L1 get_artifact (no delivery_id) on w1
+        g_deliv = _call_ok(
+            bridge, rt, cred, "get_artifact",
+            {"kind": "skill", "workspace_id": ws_a.repo_id, "task_id": t1_id,
+             "delivery_id": d1_id, "skill_ref": s_ref.to_dict(), "level": "L1", "idempotency_key": _k("u36-gd")},
+            scope=scope_a,
+        )
+        bridge.finalize_send_attempt(bridge.build_send_completion(str(g_deliv["served_receipt_id"])))
+        g_explicit = _call_ok(
+            bridge, rt, cred, "get_artifact",
+            {"kind": "skill", "workspace_id": ws_a.repo_id, "task_id": t1_id,
+             "skill_ref": s_ref.to_dict(), "level": "L1", "idempotency_key": _k("u36-ge")},
+            scope=scope_a,
+        )
+        bridge.finalize_send_attempt(bridge.build_send_completion(str(g_explicit["served_receipt_id"])))
+        ack_deliv = {
+            "served_receipt_id": g_deliv["served_receipt_id"],
+            "task_id": t1_id,
+            "artifact_id": s_ref.skill_id,
+            "revision_epoch": s_ref.revision_epoch,
+            "revision": s_ref.revision,
+            "resource_digests": [{"name": r["name"], "digest": r["digest"]} for r in g_deliv["resources"]],
+            "artifact_kind": "skill",
+            "artifact_digest": s_ref.digest,
+        }
+        ack_explicit = {
+            "served_receipt_id": g_explicit["served_receipt_id"],
+            "task_id": t1_id,
+            "artifact_id": s_ref.skill_id,
+            "revision_epoch": s_ref.revision_epoch,
+            "revision": s_ref.revision,
+            "resource_digests": [{"name": r["name"], "digest": r["digest"]} for r in g_explicit["resources"]],
+            "artifact_kind": "skill",
+            "artifact_digest": s_ref.digest,
+        }
+
+        # submit_episode with delivery skill read_ack records level-3 read_ack;
+        # submitting explicit read_ack records explicit event without mutating w1's delivery_id;
+        # submitting ack_deliv against d2_id (cross-delivery) raises NOT_FOUND!
+        _call_ok(
+            bridge, rt, cred, "submit_episode",
+            {"task_id": t1_id, "session_id": "s-w1", "workspace_id": ws_a.repo_id,
+             "checkout_id": ws_a.checkout_id, "evidence": [], "read_acks": [ack_deliv, ack_explicit],
+             "idempotency_key": _k("u36-sub-ack")},
+            scope=scope_a,
+        )
+
+        applied_obj: dict[str, JsonValue] = {
+            "kind": "skill",
+            "id": s_ref.skill_id,
+            "revision_epoch": s_ref.revision_epoch,
+            "revision": s_ref.revision,
+            "digest": s_ref.digest,
+        }
+        out_key = _k("u36-out1")
+        out1 = _call_ok(
+            bridge, rt, cred, "record_outcome",
+            {
+                "workspace_id": ws_a.repo_id,
+                "delivery_id": d1_id,
+                "outcome": "success",
+                "applied_refs": [applied_obj, applied_obj],
+                "read_acks": [ack_deliv],
+                "idempotency_key": out_key,
+            },
+            scope=scope_a,
+        )
+        assert out1["status"] == "declared"
+
+        # Cross-delivery read_ack on d2 referencing w1's receipt -> NOT_FOUND!
+        bad_cross_ack = _dispatch(
+            bridge, rt, cred, "record_outcome",
+            {
+                "workspace_id": ws_a.repo_id,
+                "delivery_id": d2_id,
+                "outcome": "success",
+                "read_acks": [ack_deliv],
+                "idempotency_key": _k("u36-xdeliv"),
+            },
+            scope=scope_a,
+        )
+        assert bad_cross_ack["ok"] is False and bad_cross_ack["error"]["code"] == ErrorCode.NOT_FOUND.value
+
+        # Level-5 observed_behavior + usage breakdown & os_name slicing via SkillUsageService
+        usage_svc = SkillService(skills=SkillStore(rt.store, rt.policy), policy=rt.policy, clock=clock)
+        usage_svc.record_observed_behavior(
+            ref=s_ref,
+            delivery_id=d1_id,
+            principal=cred.principal,
+            repo_id=ws_a.repo_id,
+            detail={"tests_passed": True},
+        )
+        # Lower-level record_outcome on d2 must NOT regress observed_behavior; applied_refs deduped!
+        out2 = _call_ok(
+            bridge, rt, cred, "record_outcome",
+            {
+                "workspace_id": ws_a.repo_id,
+                "delivery_id": d2_id,
+                "outcome": "success",
+                "applied_refs": [applied_obj],
+                "idempotency_key": _k("u36-out2"),
+            },
+            scope=scope_a,
+        )
+        assert out2["status"] == "declared"
+
+        bd_all = usage_svc.get_skill_usage_breakdown(
+            ref=s_ref, variant_id="default", harness_id="claude-code", repo_id=ws_a.repo_id, os_name=None
+        )
+        bd_wrong_os = usage_svc.get_skill_usage_breakdown(
+            ref=s_ref,
+            variant_id="default",
+            harness_id="claude-code",
+            repo_id=ws_a.repo_id,
+            os_name="sp36-nonexistent-os",
+        )
+        assert bd_all.nominated == 2
+        assert bd_all.read_ack == 1  # ack_deliv deduped across submit_episode + record_outcome; explicit kept separate
+        assert bd_all.declared_applied == 2  # d1 (deduped s_ref, s_ref) + d2
+        assert bd_all.observed_behavior == 1
+        assert bd_wrong_os.nominated == 0 and bd_wrong_os.read_ack == 0 and bd_wrong_os.declared_applied == 0
+
+        # Inspect explicit read_ack delivery_id IS NULL & single event per served_receipt_id
+        conn = sqlite3.connect(str(rt.store.root.store_db))
+        try:
+            exp_deliv_id = conn.execute(
+                "SELECT delivery_id FROM skill_usage_events WHERE served_receipt_id = ?",
+                (g_explicit["served_receipt_id"],),
+            ).fetchone()[0]
+            assert exp_deliv_id is None
+            ra_cnt = conn.execute(
+                "SELECT COUNT(*) FROM skill_usage_events WHERE served_receipt_id = ?",
+                (g_deliv["served_receipt_id"],),
+            ).fetchone()[0]
+            assert ra_cnt == 1
+        finally:
+            conn.close()
+
+        # I5: record_outcome replay after repo_grant revocation -> NOT_FOUND
+        with rt.policy._immediate() as db:
+            db.execute(
+                "DELETE FROM repo_grant WHERE principal_id = ? AND repo_id = ?",
+                (cred.principal.principal_id, ws_a.repo_id),
+            )
+        rt.store.reconcile_policy()
+        bad_rep_rev = _dispatch(
+            bridge,
+            rt,
+            cred,
+            "record_outcome",
+            {
+                "workspace_id": ws_a.repo_id,
+                "delivery_id": d1_id,
+                "outcome": "success",
+                "applied_refs": [applied_obj, applied_obj],
+                "read_acks": [ack_deliv],
+                "idempotency_key": out_key,
+            },
+            scope=scope_a,
+        )
+        assert bad_rep_rev["ok"] is False and bad_rep_rev["error"]["code"] == ErrorCode.NOT_FOUND.value
+        _ = scope_b
+    finally:
+        rt.close()

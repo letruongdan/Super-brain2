@@ -19,7 +19,7 @@ import pytest
 from superbrain.adapters.os import os_adapters
 from superbrain.composition.kernel_bridge import KernelBridge
 from superbrain.core.canonical import digest_bytes
-from superbrain.core.errors import ErrorCode
+from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     CallContext,
@@ -490,14 +490,45 @@ def test_prepare_task_search_knowledge_zero_cas_reads_scope_pins_and_dr_lock(
         )
         assert prep_dr["skills"] == []
         assert "skill_revocation_history_unknown" in prep_dr["degraded_codes"]
-        sk_dr = _call_ok(
+        # C4: replay of prepare_task under DR lock also withholds skills & emits skill_revocation_history_unknown
+        prep_ok_replay_dr = _call_ok(
+            bridge, rt, cred_h1, "prepare_task",
+            {
+                "mode": "work",
+                "workspace_id": ws_x.repo_id,
+                "checkout_id": ws_x.checkout_id,
+                "description": "SQLite WAL backup",
+                "idempotency_key": _k("prep-x1"),
+            },
+            scope=scope_x,
+        )
+        assert prep_ok_replay_dr["skills"] == []
+        assert "skill_revocation_history_unknown" in prep_ok_replay_dr["degraded_codes"]
+        # C4: search_knowledge under DR lock raises CAPABILITY_UNAVAILABLE with 0 CAS reads
+        sk_dr = _dispatch(
             bridge, rt, cred_h1, "search_knowledge",
             {"workspace_id": ws_x.repo_id, "query": "SQLite WAL backup", "limit": 10},
             scope=scope_x,
         )
-        assert sk_dr["items"] == []
+        assert sk_dr["ok"] is False and sk_dr["error"]["code"] == ErrorCode.CAPABILITY_UNAVAILABLE.value
+        # I6: invalid limit <= 0 rejected; punctuation-only query returns 0 items
+        rt.policy._db.execute("DELETE FROM skill_block_reconcile_locks WHERE lock_id = 'dr-lock-1'")
+        rt.policy._db.commit()
+        with pytest.raises(BrainError) as exc_lim:
+            _dispatch(
+                bridge, rt, cred_h1, "search_knowledge",
+                {"workspace_id": ws_x.repo_id, "query": "WAL", "limit": 0},
+                scope=scope_x,
+            )
+        assert exc_lim.value.code is ErrorCode.INVALID_INPUT
+        punct_sk = _call_ok(
+            bridge, rt, cred_h1, "search_knowledge",
+            {"workspace_id": ws_x.repo_id, "query": "???", "limit": 10},
+            scope=scope_x,
+        )
+        assert punct_sk["items"] == []
 
-        # Zero CAS blob reads across all selection/nomination/search/DR-lock calls!
+        # Zero CAS blob reads across all selection/nomination/search/DR-lock/replay calls!
         assert cas_reads == []
         _ = owner_dig
     finally:
@@ -633,8 +664,8 @@ def test_get_artifact_skill_delivery_item_b_explicit_mode_pin_change_and_quarant
         assert ref_a in nominated_refs
         assert ref_b2 in nominated_refs
 
-        # 1. Requesting item B explicitly from multi-item delivery returns B (NOT A!) + ServedReceipt v12 metadata
-        got_b = _call_ok(
+        # 1. Requesting item B L1 returns SKILL.md ONLY (I6), then L2 returns SKILL.md + refs/checklist.md
+        got_b_l1 = _call_ok(
             bridge, rt, cred_1, "get_artifact",
             {
                 "kind": "skill",
@@ -643,6 +674,22 @@ def test_get_artifact_skill_delivery_item_b_explicit_mode_pin_change_and_quarant
                 "delivery_id": deliv_id,
                 "skill_ref": ref_b2.to_dict(),
                 "level": "L1",
+                "idempotency_key": _k("get-b-l1"),
+            },
+            scope=scope_x,
+        )
+        get_validator.validate(got_b_l1)
+        assert {r["name"] for r in got_b_l1["resources"]} == {"SKILL.md"}
+
+        got_b = _call_ok(
+            bridge, rt, cred_1, "get_artifact",
+            {
+                "kind": "skill",
+                "workspace_id": ws_x.repo_id,
+                "task_id": work_task_id,
+                "delivery_id": deliv_id,
+                "skill_ref": ref_b2.to_dict(),
+                "level": "L2",
                 "idempotency_key": _k("get-b"),
             },
             scope=scope_x,
@@ -764,12 +811,13 @@ def test_get_artifact_skill_delivery_item_b_explicit_mode_pin_change_and_quarant
         assert pin_changed_res["status"] == "no_longer_eligible"
         assert pin_changed_res["reason"] == "pin_changed"
 
-        # 5. Resource-level quarantine (even though closure digest ref_b2.digest isn't quarantined) -> 0 CAS reads
+        # 5. Resource-level quarantine (even though closure digest ref_b2.digest isn't quarantined)
+        # -> returns GetArtifactRedactedResult(status="redacted", reason="quarantined", resources=[]) with 0 CAS reads!
         from superbrain.ports.policy import IntentKind
 
         chk_dig = digest_bytes(res_b_txt)
         rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": chk_dig})
-        err_q = _dispatch(
+        red_q = _call_ok(
             bridge, rt, cred_1, "get_artifact",
             {
                 "kind": "skill",
@@ -781,11 +829,29 @@ def test_get_artifact_skill_delivery_item_b_explicit_mode_pin_change_and_quarant
             },
             scope=scope_x,
         )
-        assert err_q["ok"] is False and err_q["error"]["code"] in {
-            ErrorCode.QUARANTINED.value, ErrorCode.NOT_FOUND.value
-        }
+        get_validator.validate(red_q)
+        assert red_q["status"] == "redacted"
+        assert red_q["reason"] == "quarantined"
+        assert red_q["resources"] == []
 
-        # ALL rejection paths (2, 3, 4, 5) executed ZERO CAS reads!
+        # C4: replay of previously-ok get_b AFTER quarantine returns redacted/quarantined with 0 CAS reads!
+        replay_q = _call_ok(
+            bridge, rt, cred_1, "get_artifact",
+            {
+                "kind": "skill",
+                "workspace_id": ws_x.repo_id,
+                "task_id": work_task_id,
+                "delivery_id": deliv_id,
+                "skill_ref": ref_b2.to_dict(),
+                "level": "L2",
+                "idempotency_key": _k("get-b"),
+            },
+            scope=scope_x,
+        )
+        get_validator.validate(replay_q)
+        assert replay_q["status"] == "redacted" and replay_q["reason"] == "quarantined"
+
+        # ALL rejection & redaction paths (2, 3, 4, 5) executed ZERO CAS reads!
         assert cas_reads == []
 
         # 6. Explicit read of dormant ref_a (no delivery_id) succeeds + read_mode="explicit"
@@ -813,5 +879,196 @@ def test_get_artifact_skill_delivery_item_b_explicit_mode_pin_change_and_quarant
         assert exp_attempt.read_mode == "explicit"
         assert exp_attempt.delivery_id is None
         _ = ref_b1
+    finally:
+        rt.close()
+
+
+def test_sp36_remediation_same_variant_patch_unadopted_dr_replay_pin_change_caps_and_budget(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from superbrain.composition._daemon_handoff_factory import build_default_handoff_domain
+    from superbrain.core.kernel import render_skill_md
+    from superbrain.storage.skills import SkillStore
+
+    clock = FakeClock(dt.datetime(2026, 12, 4, 11, 0, tzinfo=dt.UTC))
+    adapters = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp36-deliv"
+    chk_x = trusted_tmp / "chk-d"
+    chk_x.mkdir()
+    rt = open_kernel_job_runtime(root_path, adapters, role="sp36-deliv")
+    try:
+        cred = seed_principal_and_credential(rt.policy, owner_id="dan", harness_id="claude-code", machine_id="m1")
+        ws_x = register_workspace_direct(
+            rt, clock, cred.principal, alias="repo-d", checkout_dir=chk_x, remote="https://github.example/dan/d.git"
+        )
+        rt.store.reconcile_policy()
+        scope_x = Scope(ws_x.repo_id, ws_x.checkout_id)
+        domain = build_default_handoff_domain(rt=rt, clock=clock, writer_epoch=rt.lease.epoch)
+        bridge = KernelBridge(store=rt.store, policy=rt.policy, clock=clock, writer_epoch=rt.lease.epoch, domain=domain)
+
+        t_seed = _call_ok(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws_x.repo_id, "checkout_id": ws_x.checkout_id,
+             "description": "seed skills", "idempotency_key": _k("sp36-seed")},
+            scope=scope_x,
+        )["task_id"]
+
+        # C2 + I6: create B1 (pin target), B2 via adopt=False (keeps B1 active & selectable), plus gpu_cluster skill
+        r_b1 = _call_ok(
+            bridge, rt, cred, "submit_episode",
+            {
+                "task_id": t_seed, "session_id": "s1", "workspace_id": ws_x.repo_id,
+                "checkout_id": ws_x.checkout_id, "evidence": [], "idempotency_key": _k("sp36-b1"),
+                "skill_draft": {
+                    "title": "Database WAL Maintenance",
+                    "when_to_use": "Recovering SQLite WAL journal",
+                    "procedure": "Use SQLite online backup API cleanly.",
+                    "pitfalls": "Do not copy live files without snapshot lock.",
+                    "verification": "Verify integrity check passes.",
+                    "tags": ["wal", "sqlite"],
+                    "capabilities": ["read"],
+                },
+            },
+            scope=scope_x,
+        )
+        ref_b1 = SkillRef.from_dict(r_b1["skill_ref"])
+        fam_b = str(r_b1["family_id"])
+        _call_ok(
+            bridge, rt, cred, "submit_episode",
+            {
+                "task_id": t_seed, "session_id": "s1", "workspace_id": ws_x.repo_id,
+                "checkout_id": ws_x.checkout_id, "evidence": [], "idempotency_key": _k("sp36-pin-b1"),
+                "skill_pin": {"family_id": fam_b, "action": "pin", "target_ref": ref_b1.to_dict()},
+            },
+            scope=scope_x,
+        )
+        r_b2 = _call_ok(
+            bridge, rt, cred, "submit_episode",
+            {
+                "task_id": t_seed, "session_id": "s1", "workspace_id": ws_x.repo_id,
+                "checkout_id": ws_x.checkout_id, "evidence": [], "idempotency_key": _k("sp36-b2"),
+                "skill_patch": {"base_ref": ref_b1.to_dict(), "verification": "Check page_count", "adopt": False},
+            },
+            scope=scope_x,
+        )
+        ref_b2 = SkillRef.from_dict(r_b2["skill_ref"])
+
+        skills_st = SkillStore(rt.store, rt.policy)
+        # C2: B1 stays ACTIVE and eligible alongside B2!
+        assert skills_st.get_status_by_ref(ref_b1) is SkillStatus.ACTIVE
+        assert skills_st.get_status_by_ref(ref_b2) is SkillStatus.ACTIVE
+
+        # I6: skill requiring unsupported capability 'gpu_cluster' is excluded from claude-code
+        from superbrain.core.kernel import compute_skill_closure_digest
+
+        gpu_md = render_skill_md(
+            title="GPU Cluster WAL Tuning",
+            when_to_use="SQLite WAL on gpu_cluster nodes",
+            procedure="Run nvidia-smi.",
+            pitfalls="None",
+            verification="Ok",
+        )
+        gpu_dig, _ = compute_skill_closure_digest(skill_md_bytes=gpu_md, resources=())
+        skills_st.create_and_activate_revision(
+            ref=SkillRef("sk-gpu-only", 0, 1, gpu_dig),
+            family_id="fam-gpu-only",
+            variant_key="default",
+            owner_id="dan",
+            scope=SkillScope.PROJECT,
+            repo_key=ws_x.repo_id,
+            source=SkillSource.AGENT_REPORTED,
+            title="GPU Cluster WAL Tuning",
+            l0_summary="SQLite WAL on gpu_cluster nodes",
+            skill_md_bytes=gpu_md,
+            resources=(),
+            tags=("wal", "sqlite"),
+            capabilities=("gpu_cluster",),
+            base_ref=None,
+            principal_id=cred.principal.principal_id,
+            approval_id="apr-gpu-1",
+            now=clock.now(),
+        )
+
+        # Continuity budget deduction & capability filtering (I6)
+        t_work = _call_ok(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws_x.repo_id, "checkout_id": ws_x.checkout_id,
+             "description": "SQLite WAL recovery journal check", "idempotency_key": _k("sp36-work")},
+            scope=scope_x,
+        )
+        work_refs = {SkillRef(s["id"], s["revision_epoch"], s["revision"], s["digest"]) for s in t_work["skills"]}
+        assert ref_b1 in work_refs
+        assert SkillRef("sk-gpu-only", 0, 1, gpu_dig) not in work_refs
+
+        # get_artifact in delivery mode for pinned B1, then pin switches to B2 -> replay returns pin_changed (C4)
+        get_b1_key = _k("sp36-get-b1")
+        got_b1 = _call_ok(
+            bridge, rt, cred, "get_artifact",
+            {"kind": "skill", "workspace_id": ws_x.repo_id, "task_id": t_work["task_id"],
+             "delivery_id": t_work["delivery_id"], "skill_ref": ref_b1.to_dict(), "level": "L1",
+             "idempotency_key": get_b1_key},
+            scope=scope_x,
+        )
+        assert got_b1["status"] == "ok"
+
+        _call_ok(
+            bridge, rt, cred, "submit_episode",
+            {"task_id": t_seed, "session_id": "s1", "workspace_id": ws_x.repo_id,
+             "checkout_id": ws_x.checkout_id, "evidence": [], "idempotency_key": _k("sp36-pin-b2"),
+             "skill_pin": {"family_id": fam_b, "action": "pin", "target_ref": ref_b2.to_dict()}},
+            scope=scope_x,
+        )
+        cas_reads: list[str] = []
+        orig_read = cas_mod.read_held_blob_or_none
+
+        def _track_read(
+            db: Any, c: Any, p: Any, d: str, **kw: Any
+        ) -> bytes | None:
+            cas_reads.append(d)
+            return orig_read(db, c, p, d, **kw)
+
+        monkeypatch.setattr(cas_mod, "read_held_blob_or_none", _track_read)
+        rep_pin = _call_ok(
+            bridge, rt, cred, "get_artifact",
+            {"kind": "skill", "workspace_id": ws_x.repo_id, "task_id": t_work["task_id"],
+             "delivery_id": t_work["delivery_id"], "skill_ref": ref_b1.to_dict(), "level": "L1",
+             "idempotency_key": get_b1_key},
+            scope=scope_x,
+        )
+        assert rep_pin["status"] == "no_longer_eligible" and rep_pin["reason"] == "pin_changed"
+        assert cas_reads == []
+
+        # DR lock during get_artifact replay -> CAPABILITY_UNAVAILABLE with 0 CAS reads (C4)
+        rt.policy._db.execute(
+            "INSERT OR REPLACE INTO skill_block_reconcile_locks "
+            "(lock_id, state, trigger_reason, created_at, created_trust_generation) "
+            "VALUES ('dr-lock-get', 'locked', 'policy_lost_or_corrupt', '2026-12-04T11:00:00.000000Z', ?)",
+            (rt.policy.trust_generation(),),
+        )
+        rt.policy._db.commit()
+        rep_dr = _dispatch(
+            bridge, rt, cred, "get_artifact",
+            {"kind": "skill", "workspace_id": ws_x.repo_id, "task_id": t_work["task_id"],
+             "delivery_id": t_work["delivery_id"], "skill_ref": ref_b1.to_dict(), "level": "L1",
+             "idempotency_key": get_b1_key},
+            scope=scope_x,
+        )
+        assert rep_dr["ok"] is False and rep_dr["error"]["code"] == ErrorCode.CAPABILITY_UNAVAILABLE.value
+        assert cas_reads == []
+
+        # Continuity budget deduction unit check via _skills_delivery.nominate_skills_for_work_task
+        from superbrain.application._skills_delivery import nominate_skills_for_work_task
+
+        rt.policy._db.execute("DELETE FROM skill_block_reconcile_locks WHERE lock_id = 'dr-lock-get'")
+        rt.policy._db.commit()
+        full_sel = nominate_skills_for_work_task(
+            skills=skills_st, policy=rt.policy, owner_id="dan", repo_id=ws_x.repo_id,
+            harness_id="claude-code", description="SQLite WAL recovery journal", context_budget_tokens=4000,
+        )
+        tiny_sel = nominate_skills_for_work_task(
+            skills=skills_st, policy=rt.policy, owner_id="dan", repo_id=ws_x.repo_id,
+            harness_id="claude-code", description="SQLite WAL recovery journal", context_budget_tokens=1,
+        )
+        assert len(full_sel.selected_revisions) >= 1 and tiny_sel.selected_revisions == ()
     finally:
         rt.close()

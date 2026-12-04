@@ -8,8 +8,60 @@ from collections.abc import Sequence
 
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.kernel import SkillRef, SkillScope, SkillSource, SkillStatus
-from superbrain.storage._skill_models import REV_COLS, SkillRevisionRow, decode_revision_row
+from superbrain.storage._skill_models import (
+    HEAD_COLS,
+    REV_COLS,
+    SkillHeadRow,
+    SkillRevisionRow,
+    decode_head_row,
+    decode_revision_row,
+)
 from superbrain.storage._skill_restore import PIN_COLS, SkillPinRecord, decode_pin
+
+
+def read_head_row_in_tx(
+    db: sqlite3.Connection,
+    *,
+    family_id: str,
+    variant_key: str,
+    scope: SkillScope,
+    repo_key: str,
+) -> SkillHeadRow | None:
+    row = db.execute(
+        f"SELECT {HEAD_COLS} FROM skill_heads WHERE family_id = ? AND variant_key = ? AND scope = ? AND repo_key = ?",
+        (family_id, variant_key, scope.value, repo_key),
+    ).fetchone()
+    return None if row is None else decode_head_row(tuple(row))
+
+
+def read_revision_by_ref_in_tx(db: sqlite3.Connection, ref: SkillRef) -> SkillRevisionRow | None:
+    row = db.execute(
+        f"SELECT {REV_COLS} FROM skill_revisions "
+        "WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",
+        (ref.skill_id, ref.revision_epoch, ref.revision, ref.digest),
+    ).fetchone()
+    return None if row is None else decode_revision_row(tuple(row))
+
+
+def get_pin_in_tx(db: sqlite3.Connection, *, repo_id: str, family_id: str) -> SkillPinRecord | None:
+    row = db.execute(
+        f"SELECT {PIN_COLS} FROM skill_pins WHERE repo_id = ? AND family_id = ?",
+        (repo_id, family_id),
+    ).fetchone()
+    return None if row is None else decode_pin(tuple(row))
+
+
+def next_revision_number_in_tx(db: sqlite3.Connection, family_id: str) -> int:
+    row = db.execute(
+        "SELECT COALESCE(MAX(revision), 0) FROM skill_revisions WHERE family_id = ?",
+        (family_id,),
+    ).fetchone()
+    assert row is not None
+    return int(str(row[0])) + 1
+
+
+def is_intent_applied_in_tx(db: sqlite3.Connection, intent_id: str) -> bool:
+    return db.execute("SELECT 1 FROM applied_intents WHERE intent_id = ?", (intent_id,)).fetchone() is not None
 
 
 def insert_revision_and_update_head(
@@ -36,13 +88,23 @@ def insert_revision_and_update_head(
     principal_id: str,
     approval_id: str | None,
     stamp: str,
+    expected_base_head_ref: SkillRef | None = None,
+    expected_base_scope: SkillScope | None = None,
+    expected_base_repo_key: str | None = None,
 ) -> None:
-    if status is SkillStatus.ACTIVE:
-        db.execute(
-            "UPDATE skill_revisions SET status = 'dormant', superseded_at = ?, superseded_by_digest = ? "
-            "WHERE family_id = ? AND variant_key = ? AND scope = ? AND repo_key = ? AND status = 'active'",
-            (stamp, ref.digest, family_id, variant_key, scope.value, repo_key),
+    if expected_base_head_ref is not None and expected_base_scope is not None:
+        base_rk = expected_base_repo_key if expected_base_repo_key is not None else expected_base_scope.value
+        base_head = read_head_row_in_tx(
+            db, family_id=family_id, variant_key=variant_key, scope=expected_base_scope, repo_key=base_rk
         )
+        if base_head is None or base_head.active_ref != expected_base_head_ref:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "base_ref is not current serving head")
+        if expected_base_scope is SkillScope.OWNER and scope is SkillScope.PROJECT:
+            fork_head = read_head_row_in_tx(
+                db, family_id=family_id, variant_key=variant_key, scope=SkillScope.PROJECT, repo_key=repo_key
+            )
+            if fork_head is not None and fork_head.active_ref is not None:
+                raise BrainError(ErrorCode.REVISION_CONFLICT, "project fork already exists for owner skill")
     db.execute(
         "INSERT INTO skill_families "
         "(family_id, owner_id, scope, repo_key, title, latest_revision_epoch, latest_revision, "
@@ -148,30 +210,46 @@ def insert_revision_and_update_head(
 
 
 def activate_pending_in_tx(
-    db: sqlite3.Connection, *, ref: SkillRef, approval_id: str, stamp: str
+    db: sqlite3.Connection,
+    *,
+    ref: SkillRef,
+    approval_id: str,
+    stamp: str,
+    intent_id: str | None = None,
+    expected_base_ref: SkillRef | None = None,
 ) -> SkillRevisionRow:
-    row = db.execute(
-        f"SELECT {REV_COLS} FROM skill_revisions "
-        "WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",
-        (ref.skill_id, ref.revision_epoch, ref.revision, ref.digest),
-    ).fetchone()
-    if row is None:
+    rev = read_revision_by_ref_in_tx(db, ref)
+    if rev is None:
         raise BrainError(ErrorCode.NOT_FOUND, "skill revision not found")
-    rev = decode_revision_row(tuple(row))
+    if intent_id is not None and is_intent_applied_in_tx(db, intent_id) and rev.status is SkillStatus.ACTIVE:
+        return rev
     if rev.status is SkillStatus.ACTIVE:
+        if intent_id is not None:
+            db.execute(
+                "INSERT INTO applied_intents (intent_id, applied_sequence) "
+                "SELECT ?, COALESCE(MAX(sequence), 0) FROM ledger WHERE true ON CONFLICT (intent_id) DO NOTHING",
+                (intent_id,),
+            )
         return rev
     if rev.status is not SkillStatus.PENDING_APPROVAL:
         raise BrainError(ErrorCode.REVISION_CONFLICT, f"cannot activate skill from status {rev.status.value}")
-    db.execute(
-        "UPDATE skill_revisions SET status = 'dormant', superseded_at = ?, superseded_by_digest = ? "
-        "WHERE family_id = ? AND variant_key = ? AND scope = ? AND repo_key = ? AND status = 'active'",
-        (stamp, ref.digest, rev.family_id, rev.variant_key, rev.scope.value, rev.repo_key),
-    )
+    if expected_base_ref is not None:
+        cur_head = read_head_row_in_tx(
+            db, family_id=rev.family_id, variant_key=rev.variant_key, scope=rev.scope, repo_key=rev.repo_key
+        )
+        if cur_head is not None and cur_head.active_ref is not None and cur_head.active_ref != expected_base_ref:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "base_ref is no longer active head")
     db.execute(
         "UPDATE skill_revisions SET status = 'active', activated_at = ?, activated_approval_id = ? "
         "WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",
         (stamp, approval_id, ref.skill_id, ref.revision_epoch, ref.revision, ref.digest),
     )
+    if intent_id is not None:
+        db.execute(
+            "INSERT INTO applied_intents (intent_id, applied_sequence) "
+            "SELECT ?, COALESCE(MAX(sequence), 0) FROM ledger WHERE true ON CONFLICT (intent_id) DO NOTHING",
+            (intent_id,),
+        )
     db.execute(
         "UPDATE skill_families SET active_revision_epoch = ?, active_revision = ?, active_digest = ?, "
         "updated_at = ? WHERE family_id = ?",

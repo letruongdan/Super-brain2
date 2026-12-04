@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 from dataclasses import dataclass
@@ -166,7 +167,7 @@ class SkillRestoreStageHook:
         if self._policy.is_quarantined(digest):
             return False
         rev_row = staged_db.execute(
-            "SELECT status, l1_ref FROM skill_revisions "
+            "SELECT status, l1_ref, resources_json FROM skill_revisions "
             "WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",
             (skill_id, rev_epoch, revision, digest),
         ).fetchone()
@@ -178,6 +179,16 @@ class SkillRestoreStageHook:
             blob_file = stage_dir / "cas" / hex_part[:2] / hex_part
             if not blob_file.is_file():
                 return False
+        for item in json.loads(str(rev_row[2])):
+            res_dig = str(item.get("digest", ""))
+            if not res_dig:
+                return False
+            if self._policy.is_quarantined(res_dig):
+                return False
+            if res_dig.startswith("sha256:"):
+                r_hex = res_dig[7:]
+                if not (stage_dir / "cas" / r_hex[:2] / r_hex).is_file():
+                    return False
         return True
 
     def _reconcile_live_pins_into_stage(
@@ -189,18 +200,23 @@ class SkillRestoreStageHook:
         now: datetime,
         restore_epoch: int,
     ) -> None:
-        live_db = open_readonly(live_db_path)
         try:
-            has_live_pins = has_table(live_db, "skill_pins")
-            has_live_losses = has_table(live_db, "skill_pin_losses")
-            live_pins = live_db.execute(f"SELECT {PIN_COLS} FROM skill_pins").fetchall() if has_live_pins else []
-            live_losses = (
-                live_db.execute(f"SELECT {PIN_LOSS_COLS} FROM skill_pin_losses").fetchall()
-                if has_live_losses
-                else []
-            )
-        finally:
-            live_db.close()
+            live_db = open_readonly(live_db_path)
+            try:
+                has_live_pins = has_table(live_db, "skill_pins")
+                has_live_losses = has_table(live_db, "skill_pin_losses")
+                live_pins = live_db.execute(f"SELECT {PIN_COLS} FROM skill_pins").fetchall() if has_live_pins else []
+                live_losses = (
+                    live_db.execute(f"SELECT {PIN_LOSS_COLS} FROM skill_pin_losses").fetchall()
+                    if has_live_losses
+                    else []
+                )
+            finally:
+                live_db.close()
+        except (sqlite3.DatabaseError, BrainError):
+            staged_db.execute("DELETE FROM skill_pins")
+            staged_db.execute("DELETE FROM skill_pin_losses")
+            return
 
         stamp = utc_timestamp(now)
         loss_by_key: dict[tuple[str, str, str, int, int, str], tuple[object, ...]] = {}

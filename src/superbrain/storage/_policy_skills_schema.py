@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
@@ -15,6 +16,7 @@ from superbrain.core._kernel_base import (
     require_sha256_digest,
 )
 from superbrain.core._kernel_skills import SkillRef
+from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.storage.ledger import utc_timestamp
@@ -37,7 +39,8 @@ DR_LOCK_COLS = (
 )
 _ACT_GRANT_COLS = (
     "grant_id, approval_id, skill_id, revision_epoch, revision, digest, family_id, variant_key, "
-    "scope, repo_key, trust_generation, state, end_reason, opened_at, ended_at"
+    "scope, repo_key, trust_generation, expected_restore_epoch, signer_id, base_ref_json, intent_id, "
+    "state, end_reason, opened_at, ended_at"
 )
 
 
@@ -83,6 +86,10 @@ class SkillActivationGrantRecord:
     scope: str
     repo_key: str
     trust_generation: int
+    expected_restore_epoch: int
+    signer_id: str | None
+    base_ref: SkillRef | None
+    intent_id: str
     state: str
     end_reason: str | None
     opened_at: str
@@ -136,6 +143,10 @@ def apply_policy_v9(db: sqlite3.Connection) -> None:
             "scope TEXT NOT NULL, "
             "repo_key TEXT NOT NULL, "
             "trust_generation INTEGER NOT NULL CHECK (trust_generation >= 1), "
+            "expected_restore_epoch INTEGER NOT NULL DEFAULT 0 CHECK (expected_restore_epoch >= 0), "
+            "signer_id TEXT, "
+            "base_ref_json TEXT, "
+            "intent_id TEXT NOT NULL DEFAULT '', "
             "state TEXT NOT NULL CHECK (state IN ('active', 'ended')), "
             "end_reason TEXT, "
             "opened_at TEXT NOT NULL, "
@@ -175,6 +186,8 @@ def _decode_dr_lock(row: tuple[object, ...]) -> SkillBlockReconcileLockRecord:
 
 
 def _decode_activation_grant(row: tuple[object, ...]) -> SkillActivationGrantRecord:
+    raw_base = None if row[13] is None else json.loads(str(row[13]))
+    base_ref = None if raw_base is None else SkillRef.from_dict(raw_base)
     return SkillActivationGrantRecord(
         grant_id=str(row[0]),
         approval_id=str(row[1]),
@@ -187,10 +200,14 @@ def _decode_activation_grant(row: tuple[object, ...]) -> SkillActivationGrantRec
         scope=str(row[8]),
         repo_key=str(row[9]),
         trust_generation=int(str(row[10])),
-        state=str(row[11]),
-        end_reason=None if row[12] is None else str(row[12]),
-        opened_at=str(row[13]),
-        ended_at=None if row[14] is None else str(row[14]),
+        expected_restore_epoch=int(str(row[11])),
+        signer_id=None if row[12] is None else str(row[12]),
+        base_ref=base_ref,
+        intent_id=str(row[14]),
+        state=str(row[15]),
+        end_reason=None if row[16] is None else str(row[16]),
+        opened_at=str(row[17]),
+        ended_at=None if row[18] is None else str(row[18]),
     )
 
 
@@ -301,8 +318,14 @@ def stage_skill_dr_lock_if_needed(
     stamp: str,
     generation: int,
 ) -> None:
-    """Ensure a DR lock exists when policy is restored without a trusted readable live carry-forward."""
+    """Retire stale active activation grants and ensure a DR lock exists when live policy is not carried forward."""
     staged_tables = {str(r[0]) for r in staged_db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "skill_activation_grants" in staged_tables:
+        staged_db.execute(
+            "UPDATE skill_activation_grants SET state = 'ended', end_reason = 'retired_by_restore', ended_at = ? "
+            "WHERE state = 'active'",
+            (stamp,),
+        )
     if "skill_block_reconcile_locks" not in staged_tables:
         return
     if live_carry_forward and live_path is not None:
@@ -325,6 +348,10 @@ def open_skill_activation_grant_in_tx(
     scope: str,
     repo_key: str,
     trust_generation: int,
+    expected_restore_epoch: int,
+    signer_id: str | None,
+    base_ref: SkillRef | None,
+    intent_id: str,
     now: datetime,
 ) -> SkillActivationGrantRecord:
     apply_policy_v9(db)
@@ -332,9 +359,10 @@ def open_skill_activation_grant_in_tx(
         raise BrainError(ErrorCode.REVISION_CONFLICT, "skill activation grant already exists for approval")
     grant_id = new_id()
     stamp = utc_timestamp(now)
+    base_ref_json = None if base_ref is None else canonical_json(base_ref.to_dict()).decode("utf-8")
     db.execute(
         f"INSERT INTO skill_activation_grants ({_ACT_GRANT_COLS}) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', NULL, ?, NULL)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', NULL, ?, NULL)",
         (
             grant_id,
             approval_id,
@@ -347,6 +375,10 @@ def open_skill_activation_grant_in_tx(
             scope,
             repo_key,
             trust_generation,
+            expected_restore_epoch,
+            signer_id,
+            base_ref_json,
+            intent_id,
             stamp,
         ),
     )

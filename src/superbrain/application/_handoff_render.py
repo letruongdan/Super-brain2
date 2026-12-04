@@ -193,17 +193,21 @@ def _render_delivery(
                     "status": "ok",
                 }
             )
-    skill_items = (
-        self._skills.read_delivered_l0_items(delivery_id, owner_id=principal.owner_id)
-        if self._skills is not None
-        else []
-    )
+    degraded_codes: list[JsonValue] = list(rec.degraded_codes)
+    if self._skills is None:
+        skill_items: list[JsonValue] = []
+    elif self._skills.is_dr_locked():
+        skill_items = []
+        if "skill_revocation_history_unknown" not in degraded_codes:
+            degraded_codes.append("skill_revocation_history_unknown")
+    else:
+        skill_items = self._skills.read_delivered_l0_items(delivery_id, owner_id=principal.owner_id)
     return {
         "workspace_id": rec.repo_id,
         "checkout_id": rec.checkout_id,
         "source_snapshot_id": rec.source_snapshot_id,
         "snapshot_status": rec.snapshot_status,
-        "degraded_codes": list(rec.degraded_codes),
+        "degraded_codes": degraded_codes,
         "task_id": rec.task_id,
         "delivery_id": rec.delivery_id,
         "assignment_id": rec.assignment_id,

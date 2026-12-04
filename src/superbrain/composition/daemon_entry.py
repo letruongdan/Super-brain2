@@ -178,6 +178,9 @@ def _open_owner_session(
                 config_merger=LazyConfigMerger(),
                 now_utc_fn=lambda: canonical_utc(resolved_clock.now()),
             )
+        from superbrain.composition._daemon_handoff_factory import reconcile_skill_activations_for_runtime
+
+        reconcile_skill_activations_for_runtime(rt=rt, clock=resolved_clock)
 
         instance_id = new_id()
         auth_gate = AuthGate(rt.store.store_id, rt.lease.epoch, instance_id)

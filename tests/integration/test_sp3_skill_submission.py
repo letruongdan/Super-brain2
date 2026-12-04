@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import json
 import os
 import sqlite3
 import struct
@@ -18,6 +19,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import jsonschema
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
@@ -34,6 +36,7 @@ from superbrain.core._kernel_approval import (
     RiskResource,
     SignerEnrollment,
 )
+from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.faults import KNOWN_CRASHPOINTS
 from superbrain.core.jsonvalue import JsonValue
@@ -45,7 +48,10 @@ from superbrain.core.kernel import (
     ResourceDigest,
     Scope,
     SkillRef,
+    SkillScope,
+    SkillSource,
     SkillStatus,
+    canonicalize_resource_digests,
 )
 from superbrain.core.proposals import ManagedFormat
 from superbrain.core.wire import SCHEMA_VERSION, normalize_call
@@ -55,6 +61,25 @@ from tests.support.inc2_transport import register_workspace_direct
 from tests.support.kernel_auth import SeededCredential, seed_principal_and_credential
 
 _IDEM_PREFIX = "sp33-idempotency-"
+_SCHEMA_CATALOG = json.loads(
+    (Path(__file__).resolve().parents[2] / "schemas" / "mcp-tools-v2.json").read_text(encoding="utf-8")
+)
+_SUBMIT_RESULT_VALIDATOR = jsonschema.Draft202012Validator(
+    {"$defs": _SCHEMA_CATALOG["$defs"], "$ref": "#/$defs/SubmitEpisodeResult"}
+)
+
+
+def _activation_digests(
+    ref: SkillRef, *, scope_value: str, repo_key: str, base_ref: SkillRef | None = None
+) -> tuple[ResourceDigest, ...]:
+    items = [
+        ResourceDigest("skill_closure", ref.digest),
+        ResourceDigest("skill_scope", digest_bytes(f"{scope_value}:{repo_key}".encode())),
+    ]
+    if base_ref is not None:
+        items.append(ResourceDigest("skill_base_ref", digest_bytes(canonical_json(base_ref.to_dict()))))
+    ordered, _ = canonicalize_resource_digests(items)
+    return ordered
 
 
 def _k(tag: str) -> str:
@@ -118,6 +143,7 @@ def _call_submit(
     assert res.get("ok") is True, res
     data = res.get("data")
     assert isinstance(data, dict)
+    _SUBMIT_RESULT_VALIDATOR.validate(data)
     return data
 
 
@@ -242,8 +268,29 @@ def test_submit_skill_draft_patch_variant_pin_privacy_p1_p5_and_disabled_flag(tr
                 }
             },
         )
-        assert len(p15_res["project_content_warnings"]) >= 1
+        assert p15_res["project_content_warnings"] == [
+            "P1_ABSOLUTE_PATH",
+            "P2_HOST_OR_USER_IDENTITY",
+            "P3_REPO_OR_CHECKOUT_ID",
+        ]
         assert p15_res["skill_scope"] == "project"
+
+        # 3b. P4_INTERNAL_REF_OR_INCIDENT + P5_HARNESS_PRIVATE_PATH + same-title distinct family_ids (I2)
+        p45_res = _call_submit(
+            bridge, rt, cred, task_id=task_id, session_id="sess-1", scope=scope, idem_key=_k("sub-p45-1"),
+            extra={
+                "skill_draft": {
+                    "title": "Pytest Marker Discipline",
+                    "when_to_use": "See PR #42 and INC-108 before editing ~/.claude/settings",
+                    "procedure": "Read ../scripts/local_helper.txt carefully.",
+                    "pitfalls": "Avoid sharing.",
+                    "verification": "Check portability.",
+                }
+            },
+        )
+        assert "P4_INTERNAL_REF_OR_INCIDENT" in p45_res["project_content_warnings"]
+        assert "P5_HARNESS_PRIVATE_PATH" in p45_res["project_content_warnings"]
+        assert p45_res["family_id"] != draft_res["family_id"]
 
         # 4. skill_patch validates full base_ref and inherits WITHOUT requiring a ServedReceipt on ref1!
         patch_res = _call_submit(
@@ -266,10 +313,68 @@ def test_submit_skill_draft_patch_variant_pin_privacy_p1_p5_and_disabled_flag(tr
         ref2 = SkillRef.from_dict(patch_res["skill_ref"])
         assert ref2.revision == 2
         assert patch_res["family_id"] == draft_res["family_id"]
+        assert ref1 not in [SkillRef.from_dict(r) for r in patch_res["similar_skill_refs"]]
 
         skills = SkillStore(rt.store, rt.policy)
-        assert skills.get_status_by_ref(ref1) is SkillStatus.DORMANT
+        # C2: prior revision stays ACTIVE by reference (not dormant)!
+        assert skills.get_status_by_ref(ref1) is SkillStatus.ACTIVE
         assert skills.get_status_by_ref(ref2) is SkillStatus.ACTIVE
+
+        # C1: patching stale superseded ref1 OR contentless patch (M3) is rejected!
+        stale_patch = _dispatch(
+            bridge, rt, cred, "submit_episode",
+            {
+                "task_id": task_id, "session_id": "sess-1", "workspace_id": ws.repo_id,
+                "checkout_id": ws.checkout_id, "evidence": [], "idempotency_key": _k("sub-stale-patch"),
+                "skill_patch": {"base_ref": ref1.to_dict(), "verification": "Concurrent stale edit"},
+            },
+            scope=scope,
+        )
+        assert stale_patch["ok"] is False and stale_patch["error"]["code"] == ErrorCode.REVISION_CONFLICT.value
+        with pytest.raises(BrainError) as exc_noop:
+            _dispatch(
+                bridge, rt, cred, "submit_episode",
+                {
+                    "task_id": task_id, "session_id": "sess-1", "workspace_id": ws.repo_id,
+                    "checkout_id": ws.checkout_id, "evidence": [], "idempotency_key": _k("sub-noop-patch"),
+                    "skill_patch": {"base_ref": ref2.to_dict(), "adopt": True},
+                },
+                scope=scope,
+            )
+        assert exc_noop.value.code is ErrorCode.INVALID_INPUT
+
+        # C1: owner-scoped skill patched from repo ALWAYS forks into project scope without overwriting owner head!
+        ow_bytes = (
+            b"# Owner Hygiene\n\n## When to Use\nGlobal\n\n## Procedure\nStep 1\n"
+            b"\n## Pitfalls\nNone\n\n## Verification\nOk\n"
+        )
+        ow_ref = SkillRef(skill_id="sk-owner-fork", revision_epoch=0, revision=1, digest=digest_bytes(ow_bytes))
+        skills.create_and_activate_revision(
+            ref=ow_ref, family_id="fam-owner-fork", variant_key="default", owner_id="dan",
+            scope=SkillScope.OWNER, repo_key="owner", source=SkillSource.AGENT_REPORTED,
+            title="Owner Hygiene", l0_summary="Global owner skill", skill_md_bytes=ow_bytes,
+            resources=(), tags=("ops",), capabilities=("read",), principal_id=prin.principal_id,
+            approval_id="apr-owner-seed", now=clock.now(),
+        )
+        fork_res = _call_submit(
+            bridge, rt, cred, task_id=task_id, session_id="sess-1", scope=scope, idem_key=_k("sub-fork-owner"),
+            extra={"skill_patch": {"base_ref": ow_ref.to_dict(), "verification": "Project local check"}},
+        )
+        assert fork_res["skill_scope"] == "project"
+        fork_ref = SkillRef.from_dict(fork_res["skill_ref"])
+        assert fork_ref.revision == 2
+        assert skills.read_revision_by_ref(ow_ref) is not None
+        # Second patch against owner base_ref now that project fork exists -> REVISION_CONFLICT
+        dup_fork = _dispatch(
+            bridge, rt, cred, "submit_episode",
+            {
+                "task_id": task_id, "session_id": "sess-1", "workspace_id": ws.repo_id,
+                "checkout_id": ws.checkout_id, "evidence": [], "idempotency_key": _k("sub-dup-fork"),
+                "skill_patch": {"base_ref": ow_ref.to_dict(), "verification": "Should target fork"},
+            },
+            scope=scope,
+        )
+        assert dup_fork["ok"] is False and dup_fork["error"]["code"] == ErrorCode.REVISION_CONFLICT.value
 
         # 5. Variant keeps parent family default head intact & unpin works.
         var_res = _call_submit(
@@ -429,7 +534,7 @@ def test_high_risk_classifier_skill_activate_and_proposals_guard(trusted_tmp: Pa
             action=ApprovalAction.SKILL_ACTIVATE,
             subject_id=subj,
             subject_revision=1,
-            resource_digests=(ResourceDigest("skill_closure", ref_hr.digest),),
+            resource_digests=_activation_digests(ref_hr, scope_value="project", repo_key=ws.repo_id),
             target_files=(),
             risk_level=RiskLevel.HIGH,
             risk_policy_version=RISK_POLICY_VERSION,
@@ -445,6 +550,121 @@ def test_high_risk_classifier_skill_activate_and_proposals_guard(trusted_tmp: Pa
         _ = SkillStorePort, SkillPolicyPort
         svc.activate_skill(ref=ref_hr, approval=apr, signer_id=signer_id, channel=ApprovalChannel.SSH_KEY)
         assert skills.get_status_by_ref(ref_hr) is SkillStatus.ACTIVE
+
+        # C3: text-only skill_patch on executable=True resource preserves executable=True -> pending_approval!
+        exec_txt_res = _call_submit(
+            bridge, rt, cred, task_id=task_id, session_id="sess-hr", scope=scope, idem_key=_k("sub-exec-txt"),
+            extra={
+                "skill_draft": {
+                    "title": "Exec Txt Skill",
+                    "when_to_use": "Testing executable flag inheritance",
+                    "procedure": "Read manual note.",
+                    "pitfalls": "None",
+                    "verification": "Ok",
+                    "resources": [
+                        {"name": "refs/run.txt", "encoding": "utf-8", "content": "echo hi", "executable": True}
+                    ],
+                }
+            },
+        )
+        assert exec_txt_res["skill_status"] == "pending_approval"
+        ref_exec = SkillRef.from_dict(exec_txt_res["skill_ref"])
+        # C1/I2: similar_skill_refs must NEVER return pending_approval ref_exec
+        # (and variant_of pending_approval raises NOT_FOUND)
+        bad_var = _dispatch(
+            bridge, rt, cred, "submit_episode",
+            {
+                "task_id": task_id, "session_id": "sess-hr", "workspace_id": ws.repo_id,
+                "checkout_id": ws.checkout_id, "evidence": [], "idempotency_key": _k("sub-bad-var"),
+                "skill_draft": {
+                    "title": "Var Off Pending", "when_to_use": "Testing", "procedure": "Ok",
+                    "pitfalls": "No", "verification": "Ok", "variant_of": ref_exec.to_dict(),
+                },
+            },
+            scope=scope,
+        )
+        assert bad_var["ok"] is False and bad_var["error"]["code"] == ErrorCode.NOT_FOUND.value
+        clean_sim = _call_submit(
+            bridge, rt, cred, task_id=task_id, session_id="sess-hr", scope=scope, idem_key=_k("sub-sim-chk"),
+            extra={
+                "skill_draft": {
+                    "title": "Exec Txt Skill",
+                    "when_to_use": "Testing executable flag inheritance without script",
+                    "procedure": "Read manual note.",
+                    "pitfalls": "None",
+                    "verification": "Ok",
+                }
+            },
+        )
+        assert ref_exec not in [SkillRef.from_dict(r) for r in clean_sim["similar_skill_refs"]]
+
+        # Activate ref_exec then submit text-only patch -> MUST still require approval (inherits executable=True)!
+        subj_exec = str(exec_txt_res["proposal_ref"])
+        n_exec = rt.policy.issue_nonce(
+            action=ApprovalAction.SKILL_ACTIVATE, subject_id=subj_exec, risk_level=RiskLevel.HIGH
+        )
+        apr_exec = ApprovalMessage(
+            store_id=rt.store.store_id, owner_id="dan", trust_generation=rt.policy.trust_generation(),
+            action=ApprovalAction.SKILL_ACTIVATE, subject_id=subj_exec, subject_revision=1,
+            resource_digests=_activation_digests(ref_exec, scope_value="project", repo_key=ws.repo_id),
+            target_files=(), risk_level=RiskLevel.HIGH, risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.NONE, nonce=n_exec.nonce, expires_at=n_exec.expires_at,
+        )
+        svc.activate_skill(ref=ref_exec, approval=apr_exec, signer_id=signer_id, channel=ApprovalChannel.SSH_KEY)
+        text_patch_on_exec = _call_submit(
+            bridge, rt, cred, task_id=task_id, session_id="sess-hr", scope=scope, idem_key=_k("sub-patch-exec"),
+            extra={"skill_patch": {"base_ref": ref_exec.to_dict(), "verification": "Verify executable preserved"}},
+        )
+        assert text_patch_on_exec["skill_status"] == "pending_approval"
+
+        # C3 allowlist & indirect execution patterns: .dll, extensionless script, indirect "python3 refs/run.txt"
+        c3_cases: tuple[tuple[str, dict[str, JsonValue]], ...] = (
+            (
+                "dll",
+                {
+                    "title": "Bin",
+                    "when_to_use": "W",
+                    "procedure": "P",
+                    "pitfalls": "N",
+                    "verification": "V",
+                    "resources": [
+                        {
+                            "name": "bin/lib.dll",
+                            "encoding": "base64",
+                            "content": base64.b64encode(b"MZbinary").decode("ascii"),
+                        }
+                    ],
+                },
+            ),
+            (
+                "extless",
+                {
+                    "title": "Extless",
+                    "when_to_use": "W",
+                    "procedure": "P",
+                    "pitfalls": "N",
+                    "verification": "V",
+                    "resources": [{"name": "scripts/helper", "encoding": "utf-8", "content": "echo hi"}],
+                },
+            ),
+            (
+                "indref",
+                {
+                    "title": "IndirectTxt",
+                    "when_to_use": "W",
+                    "procedure": "Execute python3 refs/run.txt now.",
+                    "pitfalls": "N",
+                    "verification": "V",
+                    "resources": [{"name": "refs/run.txt", "encoding": "utf-8", "content": "print(1)"}],
+                },
+            ),
+        )
+        for tag, extra_draft in c3_cases:
+            r_hr = _call_submit(
+                bridge, rt, cred, task_id=task_id, session_id="sess-hr", scope=scope,
+                idem_key=_k(f"sub-c3-{tag}"), extra={"skill_draft": extra_draft},
+            )
+            assert r_hr["skill_status"] == "pending_approval", tag
 
         # Proposals MUST reject skill/internal targets (cannot bypass skill_activate)!
         prop_svc = ReviewApplyService(
@@ -682,6 +902,7 @@ def test_skill_submit_and_activate_crash_recovery(trusted_tmp: Path) -> None:
                 "from superbrain.core._kernel_approval import (",
                 "    RISK_POLICY_VERSION, ApprovalAction, ApprovalChannel, ApprovalMessage, RecoveryScope, RiskLevel",
                 ")",
+                "from superbrain.core.canonical import digest_bytes",
                 "from superbrain.core.kernel import ResourceDigest, SkillRef",
                 "from superbrain.composition.kernel_projections import kernel_store_extensions",
                 "from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS",
@@ -702,7 +923,8 @@ def test_skill_submit_and_activate_crash_recovery(trusted_tmp: Path) -> None:
                 "    action=ApprovalAction.SKILL_ACTIVATE,",
                 f"    subject_id={subj_val!r},",
                 "    subject_revision=1,",
-                "    resource_digests=(ResourceDigest('skill_closure', ref.digest),),",
+                f"    resource_digests=(ResourceDigest('skill_closure', ref.digest), "
+                f"ResourceDigest('skill_scope', digest_bytes({f'project:{ws.repo_id}'.encode()!r}))),",
                 "    target_files=(),",
                 "    risk_level=RiskLevel.HIGH,",
                 "    risk_policy_version=RISK_POLICY_VERSION,",
@@ -731,13 +953,11 @@ def test_skill_submit_and_activate_crash_recovery(trusted_tmp: Path) -> None:
     clock.advance(dt.timedelta(minutes=5))
     rt_after = open_kernel_job_runtime(root_path, adapters, role="sp33-rec")
     try:
+        from superbrain.composition._daemon_handoff_factory import reconcile_skill_activations_for_runtime
+
         skills_r = SkillStore(rt_after.store, rt_after.policy)
-        svc_r = SkillService(
-            skills=skills_r,
-            policy=rt_after.policy,
-            clock=clock,
-        )
-        reconciled = svc_r.reconcile_pending_activations()
+        # C5: startup production helper reconciles pending activation automatically!
+        reconciled = reconcile_skill_activations_for_runtime(rt=rt_after, clock=clock)
         assert reconciled == 1
         assert skills_r.get_status_by_ref(ref_pend) is SkillStatus.ACTIVE
         grants = rt_after.policy.list_skill_activation_grants()
@@ -801,3 +1021,310 @@ def test_skill_submit_and_activate_crash_recovery(trusted_tmp: Path) -> None:
         assert all(g.state == "ended" for g in rt_end.policy.list_skill_activation_grants())
     finally:
         rt_end.close()
+
+
+def test_sp3_skill_activation_validation_daemon_startup_and_episode_replay_authz(trusted_tmp: Path) -> None:
+    import threading
+
+    from superbrain.adapters.os.tls_material import create_store_tls
+    from superbrain.application.skills import SkillService
+    from superbrain.cli_api.loopback import LoopbackClient, LoopbackTarget
+    from superbrain.composition import daemon_entry
+    from superbrain.composition._daemon_handoff_factory import build_default_handoff_domain
+    from superbrain.core.kernel import DaemonConfig, Ready, ToolCommand
+    from superbrain.storage.skills import SkillStore
+    from tests.support.inc2_transport import FakeMonotonicClock
+    from tests.support.kernel_auth import make_bootstrap_auth, seed_repo_grant
+
+    clock = FakeClock(dt.datetime(2026, 12, 4, 10, 0, tzinfo=dt.UTC))
+    mono = FakeMonotonicClock()
+    adapters = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp36-sub-authz"
+    chk_a = trusted_tmp / "chk-a"
+    chk_b = trusted_tmp / "chk-b"
+    tls_dir = trusted_tmp / "tls-sub"
+    chk_a.mkdir()
+    chk_b.mkdir()
+    rt = open_kernel_job_runtime(root_path, adapters, role="sp36-sub")
+    try:
+        cred = seed_principal_and_credential(rt.policy, owner_id="dan", harness_id="claude-code", machine_id="m1")
+        ws_a = register_workspace_direct(
+            rt, clock, cred.principal, alias="repo-a", checkout_dir=chk_a, remote="https://github.example/dan/a.git"
+        )
+        ws_b = register_workspace_direct(
+            rt, clock, cred.principal, alias="repo-b", checkout_dir=chk_b, remote="https://github.example/dan/b.git"
+        )
+        raw_key = Ed25519PrivateKey.generate().public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        blob = struct.pack(">I", 11) + b"ssh-ed25519" + struct.pack(">I", len(raw_key)) + raw_key
+        signer_id = rt.policy.enroll_first_signer(
+            SignerEnrollment(
+                owner_id="dan",
+                channel=ApprovalChannel.SSH_KEY,
+                public_key="ssh-ed25519 " + base64.b64encode(blob).decode("ascii") + " sp36@devbox",
+            )
+        ).signer_id
+        store_id = rt.store.store_id
+        rt.store.reconcile_policy()
+        scope_a = Scope(ws_a.repo_id, ws_a.checkout_id)
+        scope_b = Scope(ws_b.repo_id, ws_b.checkout_id)
+
+        domain = build_default_handoff_domain(rt=rt, clock=clock, writer_epoch=rt.lease.epoch)
+        bridge = KernelBridge(store=rt.store, policy=rt.policy, clock=clock, writer_epoch=rt.lease.epoch, domain=domain)
+        prep_a = _dispatch(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws_a.repo_id, "checkout_id": ws_a.checkout_id,
+             "description": "seed skills", "idempotency_key": _k("sp36-prep-a")},
+            scope=scope_a,
+        )
+        assert prep_a.get("ok") is True, prep_a
+        task_a = str(prep_a["data"]["task_id"])
+
+        # 1. Episode replay authz (I5): wrong selected_scope or revoked repo_grant -> NOT_FOUND
+        rep_key = _k("sp36-rep-draft")
+        sub_res = _call_submit(
+            bridge, rt, cred, task_id=task_a, session_id="s1", scope=scope_a, idem_key=rep_key,
+            extra={
+                "skill_draft": {
+                    "title": "Base Low Risk Skill",
+                    "when_to_use": "Before editing config files",
+                    "procedure": "Validate schema before writing.",
+                    "pitfalls": "None",
+                    "verification": "Check json output.",
+                }
+            },
+        )
+        ref_r1 = SkillRef.from_dict(sub_res["skill_ref"])
+        skills = SkillStore(rt.store, rt.policy)
+        assert skills.get_status_by_ref(ref_r1) is SkillStatus.ACTIVE
+
+        wrong_scope_rep = _dispatch(
+            bridge, rt, cred, "submit_episode",
+            {
+                "task_id": task_a, "session_id": "s1", "workspace_id": ws_a.repo_id,
+                "checkout_id": ws_a.checkout_id, "evidence": [], "idempotency_key": rep_key,
+            },
+            scope=scope_b,
+        )
+        assert wrong_scope_rep["ok"] is False and wrong_scope_rep["error"]["code"] == ErrorCode.NOT_FOUND.value
+
+        # 2. Wrong skill_scope digest & wrong skill_base_ref digest on SKILL_ACTIVATE -> REVISION_CONFLICT (C5)
+        hi_patch = _call_submit(
+            bridge, rt, cred, task_id=task_a, session_id="s1", scope=scope_a, idem_key=_k("sp36-hi-patch"),
+            extra={
+                "skill_patch": {
+                    "base_ref": ref_r1.to_dict(),
+                    "procedure": "Run bash -c 'echo verified'",
+                    "adopt": True,
+                }
+            },
+        )
+        assert hi_patch["skill_status"] == "pending_approval"
+        ref_hi = SkillRef.from_dict(hi_patch["skill_ref"])
+        assert skills.get_status_by_ref(ref_hi) is SkillStatus.PENDING_APPROVAL
+        subj_hi = str(hi_patch["proposal_ref"])
+
+        svc = SkillService(skills=skills, policy=rt.policy, clock=clock)
+        n_bad_scope = rt.policy.issue_nonce(
+            action=ApprovalAction.SKILL_ACTIVATE, subject_id=subj_hi, risk_level=RiskLevel.HIGH
+        )
+        bad_scope_apr = ApprovalMessage(
+            store_id=store_id, owner_id="dan", trust_generation=rt.policy.trust_generation(),
+            action=ApprovalAction.SKILL_ACTIVATE, subject_id=subj_hi, subject_revision=1,
+            resource_digests=(
+                ResourceDigest("skill_closure", ref_hi.digest),
+                ResourceDigest("skill_scope", digest_bytes(b"owner:")),
+                ResourceDigest("skill_base_ref", digest_bytes(canonical_json(ref_r1.to_dict()))),
+            ),
+            target_files=(), risk_level=RiskLevel.HIGH, risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.NONE, nonce=n_bad_scope.nonce, expires_at=n_bad_scope.expires_at,
+        )
+        with pytest.raises(BrainError) as exc_scope:
+            svc.activate_skill(
+                ref=ref_hi, approval=bad_scope_apr, signer_id=signer_id, channel=ApprovalChannel.SSH_KEY
+            )
+        assert exc_scope.value.code is ErrorCode.REVISION_CONFLICT
+
+        n_bad_base = rt.policy.issue_nonce(
+            action=ApprovalAction.SKILL_ACTIVATE, subject_id=subj_hi, risk_level=RiskLevel.HIGH
+        )
+        bad_base_apr = ApprovalMessage(
+            store_id=store_id, owner_id="dan", trust_generation=rt.policy.trust_generation(),
+            action=ApprovalAction.SKILL_ACTIVATE, subject_id=subj_hi, subject_revision=1,
+            resource_digests=(
+                ResourceDigest("skill_closure", ref_hi.digest),
+                ResourceDigest("skill_scope", digest_bytes(f"project:{ws_a.repo_id}".encode())),
+                ResourceDigest("skill_base_ref", digest_bytes(b"wrong-base")),
+            ),
+            target_files=(), risk_level=RiskLevel.HIGH, risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.NONE, nonce=n_bad_base.nonce, expires_at=n_bad_base.expires_at,
+        )
+        with pytest.raises(BrainError) as exc_base:
+            svc.activate_skill(
+                ref=ref_hi, approval=bad_base_apr, signer_id=signer_id, channel=ApprovalChannel.SSH_KEY
+            )
+        assert exc_base.value.code is ErrorCode.REVISION_CONFLICT
+
+        # 3. Advancing head while pending awaits approval causes REVISION_CONFLICT on activation (C1)
+        _call_submit(
+            bridge, rt, cred, task_id=task_a, session_id="s1", scope=scope_a, idem_key=_k("sp36-race-low"),
+            extra={"skill_patch": {"base_ref": ref_r1.to_dict(), "verification": "Race winner"}},
+        )
+        n_race = rt.policy.issue_nonce(
+            action=ApprovalAction.SKILL_ACTIVATE, subject_id=subj_hi, risk_level=RiskLevel.HIGH
+        )
+        good_race_apr = ApprovalMessage(
+            store_id=store_id, owner_id="dan", trust_generation=rt.policy.trust_generation(),
+            action=ApprovalAction.SKILL_ACTIVATE, subject_id=subj_hi, subject_revision=1,
+            resource_digests=(
+                ResourceDigest("skill_closure", ref_hi.digest),
+                ResourceDigest("skill_scope", digest_bytes(f"project:{ws_a.repo_id}".encode())),
+                ResourceDigest("skill_base_ref", digest_bytes(canonical_json(ref_r1.to_dict()))),
+            ),
+            target_files=(), risk_level=RiskLevel.HIGH, risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.NONE, nonce=n_race.nonce, expires_at=n_race.expires_at,
+        )
+        with pytest.raises(BrainError) as exc_race:
+            svc.activate_skill(
+                ref=ref_hi, approval=good_race_apr, signer_id=signer_id, channel=ApprovalChannel.SSH_KEY
+            )
+        assert exc_race.value.code is ErrorCode.REVISION_CONFLICT
+
+        # 4. Revoke repo_grant and confirm submit_episode replay now rejects NOT_FOUND (I5)
+        with rt.policy._immediate() as db:
+            db.execute(
+                "DELETE FROM repo_grant WHERE principal_id = ? AND repo_id = ?",
+                (cred.principal.principal_id, ws_a.repo_id),
+            )
+        rt.store.reconcile_policy()
+        revoked_rep = _dispatch(
+            bridge, rt, cred, "submit_episode",
+            {
+                "task_id": task_a, "session_id": "s1", "workspace_id": ws_a.repo_id,
+                "checkout_id": ws_a.checkout_id, "evidence": [], "idempotency_key": rep_key,
+            },
+            scope=scope_a,
+        )
+        assert revoked_rep["ok"] is False and revoked_rep["error"]["code"] == ErrorCode.NOT_FOUND.value
+
+        # 5. Revoke ref_r1 via policy -> get_status_by_ref reflects REVOKED
+        rt.policy.revoke_skill(
+            skill_id=ref_r1.skill_id,
+            revision_epoch=ref_r1.revision_epoch,
+            revision=ref_r1.revision,
+            digest=ref_r1.digest,
+            reason="revoked",
+            approval_id="apr-sub-revoke-1",
+        )
+        assert skills.get_status_by_ref(ref_r1) is SkillStatus.REVOKED
+
+        # 6. Stranded open grant before real daemon_entry.serve startup is auto-reconciled during serve() (C5)
+        seed_repo_grant(rt.policy, principal_id=cred.principal.principal_id, repo_id=ws_a.repo_id, owner_id="dan")
+        rt.store.reconcile_policy()
+        hi2 = _call_submit(
+            bridge, rt, cred, task_id=task_a, session_id="s1", scope=scope_a, idem_key=_k("sp36-hi-daemon"),
+            extra={
+                "skill_draft": {
+                    "title": "Daemon Boot Stranded Activate",
+                    "when_to_use": "Testing daemon startup reconcile",
+                    "procedure": "Run bash -c 'echo boot'",
+                    "pitfalls": "None",
+                    "verification": "Echo",
+                }
+            },
+        )
+        ref_d = SkillRef.from_dict(hi2["skill_ref"])
+        subj_d = str(hi2["proposal_ref"])
+        n_d = rt.policy.issue_nonce(action=ApprovalAction.SKILL_ACTIVATE, subject_id=subj_d, risk_level=RiskLevel.HIGH)
+        tgen_d = rt.policy.trust_generation()
+        apr_d = ApprovalMessage(
+            store_id=store_id, owner_id="dan", trust_generation=tgen_d,
+            action=ApprovalAction.SKILL_ACTIVATE, subject_id=subj_d, subject_revision=1,
+            resource_digests=(
+                ResourceDigest("skill_closure", ref_d.digest),
+                ResourceDigest("skill_scope", digest_bytes(f"project:{ws_a.repo_id}".encode())),
+            ),
+            target_files=(), risk_level=RiskLevel.HIGH, risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.NONE, nonce=n_d.nonce, expires_at=n_d.expires_at,
+        )
+        rec_d = rt.policy.consume_approval(apr_d, signer_id=signer_id, channel=ApprovalChannel.SSH_KEY)
+        rt.policy.open_skill_activation_grant(
+            approval_id=rec_d.approval_id,
+            ref=ref_d,
+            family_id=str(hi2["family_id"]),
+            variant_key="default",
+            scope="project",
+            repo_key=ws_a.repo_id,
+            expected_restore_epoch=skills.current_restore_epoch(),
+            signer_id=signer_id,
+            base_ref=None,
+            intent_id="intent-daemon-stranded-1",
+        )
+        tls = create_store_tls(
+            store_id, tls_dir,
+            make_bootstrap_auth(
+                store_id=store_id, owner_id="dan", action="provision_tls", subject_id=store_id,
+                trust_generation=tgen_d, expires_at=clock.now() + dt.timedelta(hours=4), destination=tls_dir,
+            ),
+            clock, adapters,
+        )
+        cfg = DaemonConfig(1, root_path, store_id, tls.cert_path, tls.key_path)
+    finally:
+        rt.close()
+
+    ready_evt = threading.Event()
+    stop_evt = threading.Event()
+    box: dict[str, Any] = {}
+    exits: list[int] = []
+
+    def _on_ready(ready: Ready, _loop: Any) -> None:
+        box["ready"] = ready
+        ready_evt.set()
+
+    thr = threading.Thread(
+        target=lambda: exits.append(
+            daemon_entry.serve(
+                cfg, os_=adapters, clock=clock, monotonic_clock=mono,
+                stop_event=stop_evt, shutdown_grace_s=1.0, on_ready=_on_ready,
+            )
+        ),
+        daemon=True,
+    )
+    thr.start()
+    try:
+        assert ready_evt.wait(timeout=10.0), f"daemon not ready: {exits}"
+        ready = box["ready"]
+        target = LoopbackTarget(
+            endpoint=ready.endpoint, expected_store_id=store_id,
+            ca_pem=tls.ca_cert_path.read_text(encoding="utf-8"), leaf_cert_sha256=ready.leaf_cert_sha256,
+        )
+        client = LoopbackClient(monotonic_ns=mono.monotonic_ns)
+        got = client.call(
+            target,
+            ToolCommand(
+                "get_artifact",
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "kind": "skill",
+                    "workspace_id": ws_a.repo_id,
+                    "task_id": task_a,
+                    "skill_ref": ref_d.to_dict(),
+                    "level": "L1",
+                    "idempotency_key": _k("sp36-daemon-get"),
+                },
+                token=cred.token, selected_scope=scope_a,
+            ),
+        )
+        from typing import cast as _cast
+
+        assert got["ok"] is True and _cast(dict[str, Any], got["data"])["status"] == "ok", got
+    finally:
+        stop_evt.set()
+        thr.join(timeout=5.0)
+        assert not thr.is_alive()
+
+    rt_chk = open_kernel_job_runtime(root_path, adapters, role="sp36-chk")
+    try:
+        assert SkillStore(rt_chk.store, rt_chk.policy).get_status_by_ref(ref_d) is SkillStatus.ACTIVE
+        assert all(g.state == "ended" for g in rt_chk.policy.list_skill_activation_grants())
+    finally:
+        rt_chk.close()

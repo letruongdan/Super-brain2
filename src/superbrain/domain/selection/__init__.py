@@ -11,6 +11,7 @@ from superbrain.domain.selection.local import (
     LessonCandidate,
     LocalSelectionResult,
     SkillCandidate,
+    harness_capabilities_for,
     select_local,
 )
 
@@ -25,5 +26,6 @@ __all__ = [
     "LessonCandidate",
     "LocalSelectionResult",
     "SkillCandidate",
+    "harness_capabilities_for",
     "select_local",
 ]

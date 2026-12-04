@@ -32,6 +32,8 @@ class SkillResourceMetaView(Protocol):
     def mime_type(self) -> str: ...
     @property
     def size_bytes(self) -> int: ...
+    @property
+    def executable(self) -> bool: ...
 
 
 class SkillRevisionView(Protocol):
@@ -139,6 +141,14 @@ class SkillActivationGrantView(Protocol):
     @property
     def trust_generation(self) -> int: ...
     @property
+    def expected_restore_epoch(self) -> int: ...
+    @property
+    def signer_id(self) -> str | None: ...
+    @property
+    def base_ref(self) -> SkillRef | None: ...
+    @property
+    def intent_id(self) -> str: ...
+    @property
     def state(self) -> str: ...
 
 
@@ -178,6 +188,10 @@ class SkillPolicyPort(Protocol):
         variant_key: str,
         scope: str,
         repo_key: str,
+        expected_restore_epoch: int,
+        signer_id: str | None,
+        base_ref: SkillRef | None,
+        intent_id: str,
     ) -> SkillActivationGrantView: ...
 
     def end_skill_activation_grant(
@@ -185,6 +199,8 @@ class SkillPolicyPort(Protocol):
     ) -> SkillActivationGrantView: ...
 
     def list_skill_activation_grants(self) -> tuple[SkillActivationGrantView, ...]: ...
+
+    def is_signer_active(self, signer_id: str) -> bool: ...
 
 
 class SkillStorePort(Protocol):
@@ -194,9 +210,15 @@ class SkillStorePort(Protocol):
 
     def read_revision_by_ref(self, ref: SkillRef) -> SkillRevisionView | None: ...
 
-    def read_revision_content(self, ref: SkillRef, *, now: datetime) -> tuple[bytes, dict[str, bytes]]: ...
+    def tx_read_revision_by_ref(self, tx: KernelTx, ref: SkillRef) -> SkillRevisionView | None: ...
 
-    def list_heads_in_scope(self, *, owner_id: str, repo_id: str) -> tuple[tuple[SkillRef, str], ...]: ...
+    def tx_get_pin(self, tx: KernelTx, *, repo_id: str, family_id: str) -> SkillPinView | None: ...
+
+    def read_revision_content(
+        self, ref: SkillRef, *, now: datetime, include_resources: bool = True
+    ) -> tuple[bytes, dict[str, bytes]]: ...
+
+    def list_heads_in_scope(self, *, owner_id: str, repo_id: str) -> tuple[tuple[SkillRef, str, str], ...]: ...
 
     def get_pin(self, *, repo_id: str, family_id: str) -> SkillPinView | None: ...
 
@@ -215,7 +237,7 @@ class SkillStorePort(Protocol):
         title: str,
         l0_summary: str,
         skill_md_bytes: bytes,
-        resources: Sequence[tuple[str, bytes, str]],
+        resources: Sequence[tuple[str, bytes, str, bool]] | Sequence[tuple[str, bytes, str]],
         tags: Sequence[str],
         capabilities: Sequence[str],
         closure_digest: str,
@@ -225,10 +247,19 @@ class SkillStorePort(Protocol):
         principal_id: str,
         now: datetime,
         fixed_revision: int | None = None,
+        expected_base_head_ref: SkillRef | None = None,
+        expected_base_scope: SkillScope | None = None,
+        expected_base_repo_key: str | None = None,
     ) -> SkillRef: ...
 
     def activate_pending_revision(
-        self, *, ref: SkillRef, approval_id: str, now: datetime
+        self,
+        *,
+        ref: SkillRef,
+        approval_id: str,
+        now: datetime,
+        intent_id: str | None = None,
+        expected_base_ref: SkillRef | None = None,
     ) -> SkillRevisionView: ...
 
     def tx_pin_family_for_repo(
@@ -266,7 +297,9 @@ class SkillStorePort(Protocol):
         now: datetime,
     ) -> None: ...
 
-    def read_submission_outcome(self, episode_id: str, *, owner_id: str) -> dict[str, object] | None: ...
+    def read_submission_outcome(
+        self, episode_id: str, *, owner_id: str
+    ) -> tuple[str, str, dict[str, object]] | None: ...
 
     def list_active_candidates_in_scope(
         self, *, owner_id: str, repo_id: str
@@ -287,6 +320,7 @@ class SkillStorePort(Protocol):
         checkout_id: str,
         principal_id: str,
         harness_id: str,
+        os_name: str = "",
         session_ref: str | None,
         selector_mode: str,
         query_text: str,
@@ -326,6 +360,20 @@ class SkillStorePort(Protocol):
 
     def read_work_delivery_scope(self, delivery_id: str, *, owner_id: str) -> tuple[str, str, str, str] | None: ...
 
+    def tx_record_episode_skill_read_acks(
+        self,
+        tx: KernelTx,
+        *,
+        task_id: str,
+        owner_id: str,
+        repo_id: str,
+        principal_id: str,
+        harness_id: str,
+        os_name: str = "",
+        recorded_acks: Sequence[ArtifactReadAck],
+        now: datetime,
+    ) -> None: ...
+
     def tx_record_skill_outcome_usage(
         self,
         tx: KernelTx,
@@ -337,13 +385,16 @@ class SkillStorePort(Protocol):
         repo_id: str,
         principal_id: str,
         harness_id: str,
+        os_name: str = "",
         outcome: str,
         recorded_acks: Sequence[ArtifactReadAck],
         applied_skill_refs: Sequence[SkillRef],
         now: datetime,
     ) -> None: ...
 
-    def read_outcome_result(self, outcome_id: str, *, owner_id: str) -> dict[str, object] | None: ...
+    def read_outcome_result(
+        self, outcome_id: str, *, owner_id: str
+    ) -> tuple[str, str, dict[str, object]] | None: ...
 
     def record_standalone_usage_event(
         self,
@@ -371,3 +422,6 @@ class SkillStorePort(Protocol):
         repo_id: str,
         harness_principal_ids: Iterable[str],
     ) -> SkillUsageBreakdownDTO: ...
+
+    @property
+    def os_name(self) -> str: ...

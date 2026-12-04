@@ -30,6 +30,12 @@ def read_work_delivery_scope_sql(
     return (str(row[0]), str(row[1]), str(row[2]), str(row[3]))
 
 
+_LEVEL_RANK_SQL = (
+    "CASE {col} WHEN 'nominated' THEN 1 WHEN 'served_only' THEN 2 "
+    "WHEN 'read_ack' THEN 3 WHEN 'declared_applied' THEN 4 WHEN 'observed_behavior' THEN 5 ELSE 0 END"
+)
+
+
 def record_skill_usage_event_in_db(
     db: sqlite3.Connection,
     *,
@@ -38,6 +44,7 @@ def record_skill_usage_event_in_db(
     owner_id: str,
     repo_id: str,
     harness_id: str,
+    os_name: str = "",
     task_id: str | None,
     ref: SkillRef,
     level: str,
@@ -48,36 +55,48 @@ def record_skill_usage_event_in_db(
     detail: dict[str, object],
     now: datetime,
 ) -> None:
+    eff_os = os_name or "unknown"
+    if level == "read_ack" and served_receipt_id is not None and not local_file_excluded:
+        dup = db.execute(
+            "SELECT 1 FROM skill_usage_events WHERE level = 'read_ack' AND served_receipt_id = ?",
+            (served_receipt_id,),
+        ).fetchone()
+        if dup is not None:
+            return
     stamp = utc_timestamp(now)
     db.execute(
         "INSERT INTO skill_usage_events "
-        "(event_id, delivery_id, principal_id, harness_id, repo_id, skill_id, revision_epoch, "
-        "revision, digest, level, detail_json, recorded_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "(event_id, delivery_id, principal_id, harness_id, os_name, repo_id, skill_id, revision_epoch, "
+        "revision, digest, level, served_receipt_id, detail_json, recorded_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             new_id(),
             delivery_id,
             principal_id,
             harness_id,
+            eff_os,
             repo_id,
             ref.skill_id,
             ref.revision_epoch,
             ref.revision,
             ref.digest,
             level,
+            served_receipt_id if not local_file_excluded else None,
             json.dumps(detail),
             stamp,
         ),
     )
     if delivery_id is not None and not local_file_excluded:
+        new_rank = _LEVEL_RANK_SQL.format(col="excluded.level")
+        old_rank = _LEVEL_RANK_SQL.format(col="skill_usage.level")
         db.execute(
             "INSERT INTO skill_usage "
-            "(usage_id, delivery_id, principal_id, owner_id, repo_id, harness_id, session_ref, task_id, "
+            "(usage_id, delivery_id, principal_id, owner_id, repo_id, harness_id, os_name, session_ref, task_id, "
             "skill_id, revision_epoch, revision, digest, level, read_mode, served_receipt_id, "
             "outcome_id, local_file_excluded, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?) "
             "ON CONFLICT (delivery_id, skill_id, revision_epoch, revision) DO UPDATE SET "
-            "level = excluded.level, "
+            f"level = CASE WHEN {new_rank} >= {old_rank} THEN excluded.level ELSE skill_usage.level END, "
             "read_mode = COALESCE(excluded.read_mode, skill_usage.read_mode), "
             "served_receipt_id = COALESCE(excluded.served_receipt_id, skill_usage.served_receipt_id), "
             "outcome_id = COALESCE(excluded.outcome_id, skill_usage.outcome_id), "
@@ -89,6 +108,7 @@ def record_skill_usage_event_in_db(
                 owner_id,
                 repo_id,
                 harness_id,
+                eff_os,
                 task_id,
                 ref.skill_id,
                 ref.revision_epoch,
@@ -137,9 +157,9 @@ def query_skill_usage_breakdown_sql(
 
     rows = conn.execute(
         "SELECT level, detail_json FROM skill_usage_events "
-        "WHERE repo_id = ? AND harness_id = ? AND skill_id = ? AND revision_epoch = ? "
+        "WHERE repo_id = ? AND harness_id = ? AND os_name = ? AND skill_id = ? AND revision_epoch = ? "
         "AND revision = ? AND digest = ?",
-        (repo_id, harness_id, ref.skill_id, ref.revision_epoch, ref.revision, ref.digest),
+        (repo_id, harness_id, os_name, ref.skill_id, ref.revision_epoch, ref.revision, ref.digest),
     ).fetchall()
 
     counts = {
@@ -173,19 +193,18 @@ def query_skill_usage_breakdown_sql(
         if lvl == "observed_behavior" and bool(det.get("user_corrected", False)):
             user_corrections += 1
 
-    # Count real finalized send attempts (`state='served_only'` & `read_mode='delivery'`) directly from
-    # `artifact_send_attempt` so both `KernelBridge.finalize_send_attempt` and mTLS daemon flushes count once.
+    # Count finalized `served_only` delivery attempts directly from `artifact_send_attempt` once per delivery.
     pids = tuple(sorted(set(harness_principal_ids)))
     if pids and has_table(conn, "artifact_send_attempt"):
         placeholders = ", ".join("?" for _ in pids)
         served_cnt = int(
             conn.execute(
-                f"SELECT COUNT(*) FROM artifact_send_attempt AS a "
-                "JOIN deliveries AS d ON d.delivery_id = a.delivery_id "
+                f"SELECT COUNT(DISTINCT a.delivery_id) FROM artifact_send_attempt AS a "
+                "JOIN skill_deliveries AS d ON d.delivery_id = a.delivery_id "
                 "WHERE a.artifact_kind = 'skill' AND a.read_mode = 'delivery' AND a.state = 'served_only' "
                 "AND a.artifact_id = ? AND a.revision_epoch = ? AND a.revision = ? AND a.artifact_digest = ? "
-                f"AND d.repo_id = ? AND a.principal_id IN ({placeholders})",
-                (ref.skill_id, ref.revision_epoch, ref.revision, ref.digest, repo_id, *pids),
+                f"AND d.repo_id = ? AND d.os_name = ? AND a.principal_id IN ({placeholders})",
+                (ref.skill_id, ref.revision_epoch, ref.revision, ref.digest, repo_id, os_name, *pids),
             ).fetchone()[0]
         )
         counts["served_only"] = max(counts["served_only"], served_cnt)
@@ -241,20 +260,19 @@ class SkillUsageMixin:
             None if row[3] is None else str(row[3]),
         )
 
-    def tx_record_skill_outcome_usage(
+    def _record_ack_list_in_tx(
         self,
         tx: KernelTx,
         *,
-        outcome_id: str,
-        delivery_id: str,
+        outcome_id: str | None,
+        fallback_delivery_id: str | None,
         task_id: str,
         owner_id: str,
         repo_id: str,
         principal_id: str,
         harness_id: str,
-        outcome: str,
+        os_name: str,
         recorded_acks: Sequence[ArtifactReadAck],
-        applied_skill_refs: Sequence[SkillRef],
         now: datetime,
     ) -> None:
         db = db_of(tx)
@@ -271,13 +289,15 @@ class SkillUsageMixin:
                 revision=ack.revision,
                 digest=art_digest,
             )
+            eff_delivery_id = ack_deliv_id if read_mode == "delivery" else None
             record_skill_usage_event_in_db(
                 db,
-                delivery_id=ack_deliv_id or delivery_id,
+                delivery_id=eff_delivery_id,
                 principal_id=principal_id,
                 owner_id=owner_id,
                 repo_id=repo_id,
                 harness_id=harness_id,
+                os_name=os_name,
                 task_id=task_id,
                 ref=ack_ref,
                 level="read_ack",
@@ -292,6 +312,66 @@ class SkillUsageMixin:
                 },
                 now=now,
             )
+        _ = fallback_delivery_id
+
+    def tx_record_episode_skill_read_acks(
+        self,
+        tx: KernelTx,
+        *,
+        task_id: str,
+        owner_id: str,
+        repo_id: str,
+        principal_id: str,
+        harness_id: str,
+        os_name: str = "",
+        recorded_acks: Sequence[ArtifactReadAck],
+        now: datetime,
+    ) -> None:
+        self._record_ack_list_in_tx(
+            tx,
+            outcome_id=None,
+            fallback_delivery_id=None,
+            task_id=task_id,
+            owner_id=owner_id,
+            repo_id=repo_id,
+            principal_id=principal_id,
+            harness_id=harness_id,
+            os_name=os_name,
+            recorded_acks=recorded_acks,
+            now=now,
+        )
+
+    def tx_record_skill_outcome_usage(
+        self,
+        tx: KernelTx,
+        *,
+        outcome_id: str,
+        delivery_id: str,
+        task_id: str,
+        owner_id: str,
+        repo_id: str,
+        principal_id: str,
+        harness_id: str,
+        os_name: str = "",
+        outcome: str,
+        recorded_acks: Sequence[ArtifactReadAck],
+        applied_skill_refs: Sequence[SkillRef],
+        now: datetime,
+    ) -> None:
+        db = db_of(tx)
+        self._record_ack_list_in_tx(
+            tx,
+            outcome_id=outcome_id,
+            fallback_delivery_id=delivery_id,
+            task_id=task_id,
+            owner_id=owner_id,
+            repo_id=repo_id,
+            principal_id=principal_id,
+            harness_id=harness_id,
+            os_name=os_name,
+            recorded_acks=recorded_acks,
+            now=now,
+        )
         for sref in applied_skill_refs:
             record_skill_usage_event_in_db(
                 db,
@@ -300,6 +380,7 @@ class SkillUsageMixin:
                 owner_id=owner_id,
                 repo_id=repo_id,
                 harness_id=harness_id,
+                os_name=os_name,
                 task_id=task_id,
                 ref=sref,
                 level="declared_applied",
@@ -324,19 +405,22 @@ class SkillUsageMixin:
             ),
         )
 
-    def read_outcome_result(self, outcome_id: str, *, owner_id: str) -> dict[str, object] | None:
+    def read_outcome_result(self, outcome_id: str, *, owner_id: str) -> tuple[str, str, dict[str, object]] | None:
         conn = self._read_conn()
         try:
             if not has_table(conn, "skill_submission_outcomes"):
                 return None
             row = conn.execute(
-                "SELECT payload_json FROM skill_submission_outcomes WHERE episode_id = ? AND owner_id = ?",
+                "SELECT repo_id, principal_id, payload_json FROM skill_submission_outcomes "
+                "WHERE episode_id = ? AND owner_id = ?",
                 (f"outcome:{outcome_id}", owner_id),
             ).fetchone()
             if row is None:
                 return None
-            parsed = json.loads(str(row[0]))
-            return parsed if isinstance(parsed, dict) else None
+            parsed = json.loads(str(row[2]))
+            if not isinstance(parsed, dict):
+                return None
+            return (str(row[0]), str(row[1]), parsed)
         finally:
             conn.close()
 

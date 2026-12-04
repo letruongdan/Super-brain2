@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import cast
@@ -13,12 +12,14 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
+    ArtifactReadAck,
     Call,
     CallContext,
     ObjectRef,
     Principal,
     Scope,
     SkillRef,
+    SkillStatus,
     StoredResult,
     require_opaque_id,
 )
@@ -61,6 +62,9 @@ class SkillUsageServiceMixin:
         if not self._policy.allows(ctx.principal, scope, action="record_outcome"):
             raise BrainError(ErrorCode.NOT_FOUND, "not found")
 
+        if self._policy.is_skill_serving_blocked_by_dr_lock(self._skills.current_restore_epoch()):
+            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "skill serving blocked by DR lock")
+
         raw_acks = args.get("read_acks")
         projected_acks = (
             extract_projected_read_acks({"read_acks": raw_acks})
@@ -69,6 +73,7 @@ class SkillUsageServiceMixin:
         )
 
         applied_skill_refs: list[SkillRef] = []
+        seen_applied: set[SkillRef] = set()
         raw_applied = args.get("applied_refs")
         if raw_applied is not None:
             if not isinstance(raw_applied, list):
@@ -95,7 +100,18 @@ class SkillUsageServiceMixin:
                         caller_repo_id=repo_id,
                     ):
                         raise BrainError(ErrorCode.NOT_FOUND, "applied skill not found")
-                    applied_skill_refs.append(sref)
+                    st = self._skills.get_status_by_ref(sref)
+                    blocked_states = {
+                        SkillStatus.REVOKED,
+                        SkillStatus.QUARANTINED,
+                        SkillStatus.PENDING_APPROVAL,
+                        SkillStatus.REJECTED,
+                    }
+                    if st in blocked_states:
+                        raise BrainError(ErrorCode.NOT_FOUND, "applied skill not found")
+                    if sref not in seen_applied:
+                        seen_applied.add(sref)
+                        applied_skill_refs.append(sref)
 
         outcome_id = new_id()
 
@@ -109,6 +125,7 @@ class SkillUsageServiceMixin:
                     expected_task_id=task_id,
                     acks=projected_acks,
                     action="record_outcome",
+                    expected_delivery_id=delivery_id,
                 )
                 if projected_acks
                 else ()
@@ -122,6 +139,7 @@ class SkillUsageServiceMixin:
                 repo_id=repo_id,
                 principal_id=ctx.principal.principal_id,
                 harness_id=ctx.principal.harness_id,
+                os_name=self._skills.os_name,
                 outcome=outcome,
                 recorded_acks=recorded_acks,
                 applied_skill_refs=tuple(applied_skill_refs),
@@ -142,14 +160,49 @@ class SkillUsageServiceMixin:
 
         return (), _apply
 
-    def render_outcome_result(self, outcome_id: str, *, owner_id: str) -> dict[str, JsonValue]:
-        raw = self._skills.read_outcome_result(outcome_id, owner_id=owner_id)
-        if raw is None:
+    def render_outcome_result(
+        self, outcome_id: str, principal: Principal, *, selected_scope: Scope | None = None
+    ) -> dict[str, JsonValue]:
+        row = self._skills.read_outcome_result(outcome_id, owner_id=principal.owner_id)
+        if row is None:
+            raise BrainError(ErrorCode.NOT_FOUND, "outcome result not found")
+        row_repo_id, row_principal_id, raw = row
+        if row_principal_id != principal.principal_id:
+            raise BrainError(ErrorCode.NOT_FOUND, "outcome result not found")
+        if selected_scope is not None and selected_scope.repo_id != row_repo_id:
+            raise BrainError(ErrorCode.NOT_FOUND, "outcome result not found")
+        scope = Scope(row_repo_id, selected_scope.checkout_id if selected_scope is not None else None)
+        if not self._policy.allows(principal, scope, action="record_outcome"):
             raise BrainError(ErrorCode.NOT_FOUND, "outcome result not found")
         return {
             "outcome_id": str(raw["outcome_id"]),
             "status": str(raw["status"]),
         }
+
+    def tx_record_episode_skill_read_acks(
+        self,
+        tx: KernelTx,
+        *,
+        task_id: str,
+        owner_id: str,
+        repo_id: str,
+        principal: Principal,
+        recorded_acks: tuple[ArtifactReadAck, ...],
+        now: datetime,
+    ) -> None:
+        if not recorded_acks:
+            return
+        self._skills.tx_record_episode_skill_read_acks(
+            tx,
+            task_id=task_id,
+            owner_id=owner_id,
+            repo_id=repo_id,
+            principal_id=principal.principal_id,
+            harness_id=principal.harness_id,
+            os_name=self._skills.os_name,
+            recorded_acks=recorded_acks,
+            now=now,
+        )
 
     def record_local_file_load_excluded(
         self,
@@ -214,7 +267,7 @@ class SkillUsageServiceMixin:
             ref=ref,
             variant_id=variant_id,
             harness_id=harness_id,
-            os_name=os_name or sys.platform,
+            os_name=os_name or self._skills.os_name,
             repo_id=repo_id,
             harness_principal_ids=pids,
         )

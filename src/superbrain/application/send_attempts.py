@@ -106,7 +106,7 @@ def extract_projected_read_acks(safe_payload: Mapping[str, JsonValue]) -> tuple[
         else:
             if ack_keys not in (base_keys, base_keys | {"artifact_kind"}):
                 raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
-            if raw_kind is not None and raw_kind != "handoff":
+            if "artifact_kind" in raw_ack and raw_kind != "handoff":
                 raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
             raw_digest = None
         receipt_id = raw_ack["served_receipt_id"]
@@ -169,6 +169,7 @@ def record_projected_read_acks(
     expected_task_id: str,
     acks: Sequence[ProjectedReadAck],
     action: str = "record_outcome",
+    expected_delivery_id: str | None = None,
 ) -> tuple[ArtifactReadAck, ...]:
     """Validate and persist post-projection ``ProjectedReadAck``s inside ``tx`` (C5:114-116, I2-T4C-R01)."""
     if not isinstance(principal, Principal) or not isinstance(effective_scope, Scope):
@@ -200,6 +201,13 @@ def record_projected_read_acks(
             attempt.principal_id != principal.principal_id
             or attempt.task_id != expected_task_id
             or ack.task_id != expected_task_id
+        ):
+            raise BrainError(ErrorCode.NOT_FOUND, "not found")
+        if (
+            expected_delivery_id is not None
+            and attempt.artifact_kind == "skill"
+            and attempt.read_mode == "delivery"
+            and attempt.delivery_id != expected_delivery_id
         ):
             raise BrainError(ErrorCode.NOT_FOUND, "not found")
 

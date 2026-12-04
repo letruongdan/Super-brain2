@@ -43,6 +43,22 @@ def build_default_handoff_domain(
     )
 
 
+def reconcile_skill_activations_for_runtime(*, rt: Runtime, clock: Clock) -> int:
+    """Reconcile any stranded SP3 ``skill_activation_grants`` at daemon startup or post-restore."""
+    if rt.store.schema_version < 12 or rt.policy.schema_version < 9:
+        return 0
+    from superbrain.application.skills import SkillService
+    from superbrain.ports._skill_ports import SkillPolicyPort, SkillStorePort
+    from superbrain.storage.skills import SkillStore
+
+    svc = SkillService(
+        skills=cast(SkillStorePort, SkillStore(rt.store, rt.policy)),
+        policy=cast(SkillPolicyPort, rt.policy),
+        clock=clock,
+    )
+    return svc.reconcile_pending_activations()
+
+
 def make_default_handoff_domain_factory(
     *,
     rt: Runtime,

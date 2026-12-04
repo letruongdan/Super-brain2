@@ -1574,10 +1574,10 @@ def test_store3_to_store4_migration_min_reader_fence_and_backup_restore(
 
     # The I3 binary then upgrades the I2 pair (store=4, policy=3) to (store=5, policy=4).
     top_report = migrate_offline(cfg, os_)
-    assert (top_report.policy_report.status, top_report.policy_report.to_version) == ("migrated", 8)
-    assert (top_report.store_report.from_version, top_report.store_report.to_version) == (4, 11)
-    assert read_schema_info(root / "store" / "brain.db") == SchemaInfo(11, 11, store_id)
-    assert read_schema_info(root / "policy" / "policy.db") == SchemaInfo(8, 8, store_id)
+    assert (top_report.policy_report.status, top_report.policy_report.to_version) == ("migrated", 9)
+    assert (top_report.store_report.from_version, top_report.store_report.to_version) == (4, 12)
+    assert read_schema_info(root / "store" / "brain.db") == SchemaInfo(12, 12, store_id)
+    assert read_schema_info(root / "policy" / "policy.db") == SchemaInfo(9, 9, store_id)
 
     # Open store4, take a policy backup BEFORE adding a new request key, commit an idempotent row, backup & restore.
     rt_v4 = _reopen_fixture_runtime(root, store_id, os_)
@@ -1715,8 +1715,8 @@ def test_i2_committed_result_replays_after_upgrade_to_store5_policy4(
     )
     clock.advance(dt.timedelta(seconds=5))
     report = migrate_offline(cfg, os_)
-    assert (report.policy_report.from_version, report.policy_report.to_version) == (3, 8)
-    assert (report.store_report.from_version, report.store_report.to_version) == (4, 11)
+    assert (report.policy_report.from_version, report.policy_report.to_version) == (3, 9)
+    assert (report.store_report.from_version, report.store_report.to_version) == (4, 12)
 
     rt_i3 = _reopen_fixture_runtime(root, store_id, os_)
     try:

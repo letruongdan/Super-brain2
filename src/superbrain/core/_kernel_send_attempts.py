@@ -348,7 +348,7 @@ class ReadAckInput:
                 raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
         elif keys not in (base_required, base_required | {"artifact_kind"}):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
-        elif kind is not None and kind != "handoff":
+        elif "artifact_kind" in raw and kind != "handoff":
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
         raw_digests = raw["resource_digests"]
         if not isinstance(raw_digests, list):

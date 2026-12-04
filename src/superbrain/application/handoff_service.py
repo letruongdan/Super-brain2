@@ -203,12 +203,14 @@ class HandoffKernelDomain(KernelToolDomain):
                 raise BrainError(ErrorCode.NOT_FOUND, "not found")
             query = str(call.arguments.get("query", ""))
             raw_limit = call.arguments.get("limit", 20)
-            limit = raw_limit if type(raw_limit) is int and 1 <= raw_limit <= 100 else 20
+            if type(raw_limit) is not int or raw_limit < 1 or raw_limit > 100:
+                raise BrainError(ErrorCode.INVALID_INPUT, "invalid limit")
             return self._skills.search_knowledge(
                 owner_id=ctx.principal.owner_id,
                 repo_id=repo_id,
+                harness_id=ctx.principal.harness_id,
                 query=query,
-                limit=limit,
+                limit=raw_limit,
             )
         if call.tool != "prepare_task" or call.arguments.get("mode", "work") != "discover":
             raise BrainError(ErrorCode.INVALID_INPUT, "unsupported readonly tool")
@@ -291,11 +293,11 @@ class HandoffKernelDomain(KernelToolDomain):
         if kind == "skill_episode_result":
             if self._skills is None:
                 raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
-            return self._skills.render_episode_outcome(result.result_id, owner_id=principal.owner_id)
+            return self._skills.render_episode_outcome(result.result_id, principal, selected_scope=selected_scope)
         if kind == "outcome_result":
             if self._skills is None:
                 raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
-            return self._skills.render_outcome_result(result.result_id, owner_id=principal.owner_id)
+            return self._skills.render_outcome_result(result.result_id, principal, selected_scope=selected_scope)
         raise BrainError(ErrorCode.INVALID_INPUT, f"unsupported stored ref kind: {kind}")
 
     def _render_delivery(

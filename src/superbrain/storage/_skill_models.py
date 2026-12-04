@@ -30,6 +30,7 @@ class StoredSkillResourceMeta:
     holder_id: str
     mime_type: str
     size_bytes: int
+    executable: bool = False
 
 
 @dataclass(frozen=True)
@@ -90,6 +91,7 @@ def decode_revision_row(row: tuple[object, ...]) -> SkillRevisionRow:
             holder_id=str(item["holder_id"]),
             mime_type=str(item.get("mime_type", "application/octet-stream")),
             size_bytes=int(item.get("size_bytes", 0)),
+            executable=bool(item.get("executable", False)),
         )
         for item in res_raw
     )

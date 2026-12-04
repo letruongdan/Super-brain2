@@ -34,7 +34,10 @@ from superbrain.storage._skill_models import (
 from superbrain.storage._skill_ops import (
     activate_pending_in_tx,
     delete_pin_in_tx,
+    get_pin_in_tx,
     insert_revision_and_update_head,
+    next_revision_number_in_tx,
+    read_revision_by_ref_in_tx,
     upsert_pin_in_tx,
 )
 from superbrain.storage._skill_restore import (
@@ -67,6 +70,7 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin):
         return read_restore_epoch(self._store.root, schema_version=self._store.schema_version)
 
     def _read_conn(self) -> sqlite3.Connection:
+        self._store._check()
         return open_readonly(self._store.root.store_db)
 
     def list_all_refs(self) -> tuple[SkillRef, ...]:
@@ -92,10 +96,7 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin):
 
     def get_status_by_ref(self, ref: SkillRef) -> SkillStatus | None:
         if self._policy.is_skill_revoked(
-            skill_id=ref.skill_id,
-            revision_epoch=ref.revision_epoch,
-            revision=ref.revision,
-            digest=ref.digest,
+            skill_id=ref.skill_id, revision_epoch=ref.revision_epoch, revision=ref.revision, digest=ref.digest
         ):
             return SkillStatus.REVOKED
         if self._policy.is_quarantined(ref.digest):
@@ -103,13 +104,23 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin):
         conn = self._read_conn()
         try:
             row = conn.execute(
-                "SELECT status FROM skill_revisions "
+                "SELECT status, resources_json FROM skill_revisions "
                 "WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",
                 (ref.skill_id, ref.revision_epoch, ref.revision, ref.digest),
             ).fetchone()
-            return None if row is None else SkillStatus(str(row[0]))
+            if row is None:
+                return None
+            if any(self._policy.is_quarantined(str(item.get("digest", ""))) for item in json.loads(str(row[1]))):
+                return SkillStatus.QUARANTINED
+            return SkillStatus(str(row[0]))
         finally:
             conn.close()
+
+    def tx_read_revision_by_ref(self, tx: KernelTx, ref: SkillRef) -> SkillRevisionRow | None:
+        return read_revision_by_ref_in_tx(db_of(tx), ref)
+
+    def tx_get_pin(self, tx: KernelTx, *, repo_id: str, family_id: str) -> SkillPinRecord | None:
+        return get_pin_in_tx(db_of(tx), repo_id=repo_id, family_id=family_id)
 
     def read_revision_by_ref(self, ref: SkillRef) -> SkillRevisionRow | None:
         conn = self._read_conn()
@@ -125,8 +136,10 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin):
         finally:
             conn.close()
 
-    def read_revision_content(self, ref: SkillRef, *, now: datetime) -> tuple[bytes, dict[str, bytes]]:
-        """Read ``SKILL.md`` and held resource blobs for ``ref`` via ``cas.read_held``."""
+    def read_revision_content(
+        self, ref: SkillRef, *, now: datetime, include_resources: bool = True
+    ) -> tuple[bytes, dict[str, bytes]]:
+        """Read ``SKILL.md`` and (optionally) held resource blobs for ``ref`` via ``cas.read_held``."""
         rev = self.read_revision_by_ref(ref)
         if rev is None:
             raise BrainError(ErrorCode.NOT_FOUND, "skill revision not found")
@@ -135,49 +148,55 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin):
             if skill_md_bytes is None:
                 raise BrainError(ErrorCode.NOT_FOUND, "skill SKILL.md blob missing or redacted")
             res_bytes: dict[str, bytes] = {}
-            for res in rev.resources:
-                raw_res = txn.read_held_blob(res.digest, holder_kind="event", holder_id=res.holder_id, now=now)
-                if raw_res is None:
-                    raise BrainError(ErrorCode.NOT_FOUND, "skill resource blob missing or redacted")
-                res_bytes[res.relpath] = raw_res
+            if include_resources:
+                for res in rev.resources:
+                    raw_res = txn.read_held_blob(res.digest, holder_kind="event", holder_id=res.holder_id, now=now)
+                    if raw_res is None:
+                        raise BrainError(ErrorCode.NOT_FOUND, "skill resource blob missing or redacted")
+                    res_bytes[res.relpath] = raw_res
             return skill_md_bytes, res_bytes
 
+    def tx_next_revision_number(self, tx: KernelTx, *, family_id: str) -> int:
+        return next_revision_number_in_tx(db_of(tx), family_id)
+
     def next_revision_number(self, db: sqlite3.Connection, *, family_id: str) -> int:
-        row = db.execute(
-            "SELECT COALESCE(MAX(revision), 0) FROM skill_revisions WHERE family_id = ?",
-            (family_id,),
-        ).fetchone()
-        return int(row[0]) + 1 if row is not None else 1
+        return next_revision_number_in_tx(db, family_id)
 
     def list_heads_in_scope(
         self, *, owner_id: str, repo_id: str
-    ) -> tuple[tuple[SkillRef, str], ...]:
+    ) -> tuple[tuple[SkillRef, str, str], ...]:
         conn = self._read_conn()
         try:
             if not has_table(conn, "skill_revisions"):
                 return ()
             rows = conn.execute(
-                "SELECT r.skill_id, r.revision_epoch, r.revision, r.digest, r.title, r.l0_summary "
+                "SELECT r.skill_id, r.revision_epoch, r.revision, r.digest, r.family_id, "
+                "r.title, r.l0_summary, r.resources_json "
                 "FROM skill_heads AS h "
                 "JOIN skill_revisions AS r "
                 "  ON r.skill_id = h.head_skill_id AND r.revision_epoch = h.head_revision_epoch "
                 " AND r.revision = h.head_revision AND r.digest = h.head_digest "
                 "WHERE r.owner_id = ? AND (r.scope = 'owner' OR (r.scope = 'project' AND r.repo_key = ?)) "
-                "  AND r.status IN ('active', 'pending_approval')",
+                "  AND r.status = 'active'",
                 (owner_id, repo_id),
             ).fetchall()
-            return tuple(
-                (
-                    SkillRef(
-                        skill_id=str(r[0]),
-                        revision_epoch=int(str(r[1])),
-                        revision=int(str(r[2])),
-                        digest=str(r[3]),
-                    ),
-                    f"{r[4]} {r[5]}",
+            out: list[tuple[SkillRef, str, str]] = []
+            for r in rows:
+                sref = SkillRef(
+                    skill_id=str(r[0]),
+                    revision_epoch=int(str(r[1])),
+                    revision=int(str(r[2])),
+                    digest=str(r[3]),
                 )
-                for r in rows
-            )
+                if self._policy.is_skill_revoked(
+                    skill_id=sref.skill_id, revision_epoch=sref.revision_epoch,
+                    revision=sref.revision, digest=sref.digest,
+                ) or self._policy.is_quarantined(sref.digest):
+                    continue
+                if any(self._policy.is_quarantined(str(it.get("digest", ""))) for it in json.loads(str(r[7]))):
+                    continue
+                out.append((sref, str(r[4]), f"{r[5]} {r[6]}"))
+            return tuple(out)
         finally:
             conn.close()
 
@@ -208,17 +227,16 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin):
         l1_holder_id = new_id()
         res_meta: list[dict[str, object]] = []
         res_blobs: list[tuple[str, str]] = []
-        for relpath, raw_res, mime in resources:
+        for item in resources:
+            relpath, raw_res, mime = item[0], item[1], item[2]
+            is_exec = bool(item[3]) if len(item) > 3 else False
             self._store.cas.put(raw_res)
             rdig = digest_bytes(raw_res)
             rhid = new_id()
             res_meta.append(
                 {
-                    "relpath": relpath,
-                    "digest": rdig,
-                    "holder_id": rhid,
-                    "mime_type": mime,
-                    "size_bytes": len(raw_res),
+                    "relpath": relpath, "digest": rdig, "holder_id": rhid,
+                    "mime_type": mime, "size_bytes": len(raw_res), "executable": is_exec,
                 }
             )
             res_blobs.append((rdig, rhid))
@@ -267,7 +285,7 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin):
         title: str,
         l0_summary: str,
         skill_md_bytes: bytes,
-        resources: Sequence[tuple[str, bytes, str]],
+        resources: Sequence[tuple[str, bytes, str, bool]] | Sequence[tuple[str, bytes, str]],
         tags: Sequence[str],
         capabilities: Sequence[str],
         closure_digest: str,
@@ -277,27 +295,29 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin):
         principal_id: str,
         now: datetime,
         fixed_revision: int | None = None,
+        expected_base_head_ref: SkillRef | None = None,
+        expected_base_scope: SkillScope | None = None,
+        expected_base_repo_key: str | None = None,
     ) -> SkillRef:
         """Hold pre-staged CAS blobs inside ``tx`` and insert skill revision + head."""
         db = db_of(tx)
         l1_holder_id = new_id()
         l1_ref = tx.hold_blob(skill_md_bytes, holder_id=l1_holder_id, retention=RetentionClass.DURABLE)
         res_meta: list[dict[str, object]] = []
-        for relpath, raw_res, mime in resources:
+        for item in resources:
+            relpath, raw_res, mime = item[0], item[1], item[2]
+            is_exec = bool(item[3]) if len(item) > 3 else False
             rhid = new_id()
             rdig = tx.hold_blob(raw_res, holder_id=rhid, retention=RetentionClass.DURABLE)
             res_meta.append(
                 {
-                    "relpath": relpath,
-                    "digest": rdig,
-                    "holder_id": rhid,
-                    "mime_type": mime,
-                    "size_bytes": len(raw_res),
+                    "relpath": relpath, "digest": rdig, "holder_id": rhid,
+                    "mime_type": mime, "size_bytes": len(raw_res), "executable": is_exec,
                 }
             )
         crashpoint("skill.after_cas_stage_before_commit")
         epoch = self.current_restore_epoch()
-        rev_num = fixed_revision if fixed_revision is not None else self.next_revision_number(db, family_id=family_id)
+        rev_num = fixed_revision if fixed_revision is not None else next_revision_number_in_tx(db, family_id)
         ref = SkillRef(skill_id=skill_id, revision_epoch=epoch, revision=rev_num, digest=closure_digest)
         insert_revision_and_update_head(
             db,
@@ -322,6 +342,9 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin):
             principal_id=principal_id,
             approval_id=None,
             stamp=utc_timestamp(now),
+            expected_base_head_ref=expected_base_head_ref,
+            expected_base_scope=expected_base_scope,
+            expected_base_repo_key=expected_base_repo_key,
         )
         return ref
 
@@ -331,11 +354,16 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin):
         ref: SkillRef,
         approval_id: str,
         now: datetime,
+        intent_id: str | None = None,
+        expected_base_ref: SkillRef | None = None,
     ) -> SkillRevisionRow:
-        """Atomically promote a ``pending_approval`` revision to ``active`` and supersede prior active head."""
+        """Atomically promote a ``pending_approval`` revision to ``active`` and update head."""
         stamp = utc_timestamp(now)
         with self._store.transaction() as txn:
-            return activate_pending_in_tx(txn.db, ref=ref, approval_id=approval_id, stamp=stamp)
+            return activate_pending_in_tx(
+                txn.db, ref=ref, approval_id=approval_id, stamp=stamp,
+                intent_id=intent_id, expected_base_ref=expected_base_ref,
+            )
 
     def tx_pin_family_for_repo(
         self,
@@ -514,19 +542,24 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin):
             (episode_id, owner_id, repo_id, principal_id, payload_json, utc_timestamp(now)),
         )
 
-    def read_submission_outcome(self, episode_id: str, *, owner_id: str) -> dict[str, object] | None:
+    def read_submission_outcome(
+        self, episode_id: str, *, owner_id: str
+    ) -> tuple[str, str, dict[str, object]] | None:
         conn = self._read_conn()
         try:
             if not has_table(conn, "skill_submission_outcomes"):
                 return None
             row = conn.execute(
-                "SELECT payload_json FROM skill_submission_outcomes WHERE episode_id = ? AND owner_id = ?",
+                "SELECT repo_id, principal_id, payload_json FROM skill_submission_outcomes "
+                "WHERE episode_id = ? AND owner_id = ?",
                 (episode_id, owner_id),
             ).fetchone()
             if row is None:
                 return None
-            parsed = json.loads(str(row[0]))
-            return parsed if isinstance(parsed, dict) else None
+            parsed = json.loads(str(row[2]))
+            if not isinstance(parsed, dict):
+                return None
+            return (str(row[0]), str(row[1]), parsed)
         finally:
             conn.close()
 
@@ -538,10 +571,14 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin):
         with self._store.transaction() as txn:
             record_skill_usage_event_in_db(
                 txn.db, delivery_id=delivery_id, principal_id=principal_id, owner_id=owner_id,
-                repo_id=repo_id, harness_id=harness_id, task_id=task_id, ref=ref, level=level,
+                repo_id=repo_id, harness_id=harness_id, os_name=self.os_name, task_id=task_id, ref=ref, level=level,
                 read_mode=None, served_receipt_id=None, outcome_id=None,
                 local_file_excluded=local_file_excluded, detail=detail, now=now,
             )
+
+    @property
+    def os_name(self) -> str:
+        return self._store._os.traits.platform
 
 
 __all__ = [

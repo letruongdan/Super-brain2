@@ -141,6 +141,7 @@ _NEW_TABLE_STMTS: dict[str, str] = {
         "repo_id TEXT NOT NULL, "
         "checkout_id TEXT NOT NULL, "
         "principal_id TEXT NOT NULL, "
+        "os_name TEXT NOT NULL DEFAULT '', "
         "session_ref TEXT, "
         "selector_mode TEXT NOT NULL, "
         "query_text TEXT, "
@@ -170,6 +171,7 @@ _NEW_TABLE_STMTS: dict[str, str] = {
         "owner_id TEXT NOT NULL, "
         "repo_id TEXT NOT NULL, "
         "harness_id TEXT NOT NULL, "
+        "os_name TEXT NOT NULL DEFAULT '', "
         "session_ref TEXT, "
         "task_id TEXT, "
         "skill_id TEXT NOT NULL, "
@@ -191,6 +193,7 @@ _NEW_TABLE_STMTS: dict[str, str] = {
         "delivery_id TEXT, "
         "principal_id TEXT NOT NULL, "
         "harness_id TEXT NOT NULL, "
+        "os_name TEXT NOT NULL DEFAULT '', "
         "repo_id TEXT NOT NULL, "
         "skill_id TEXT NOT NULL, "
         "revision_epoch INTEGER NOT NULL CHECK (revision_epoch >= 0), "
@@ -198,6 +201,7 @@ _NEW_TABLE_STMTS: dict[str, str] = {
         "digest TEXT NOT NULL, "
         "level TEXT NOT NULL CHECK (level IN "
         "('nominated', 'served_only', 'read_ack', 'declared_applied', 'observed_behavior')), "
+        "served_receipt_id TEXT, "
         "detail_json TEXT NOT NULL, "
         "recorded_at TEXT NOT NULL)"
     ),
@@ -237,6 +241,10 @@ _INDEX_STMTS: tuple[str, ...] = (
     "CREATE INDEX idx_skill_delivery_items_ref ON skill_delivery_items (skill_id, revision_epoch, revision)",
     "CREATE INDEX idx_skill_usage_repo ON skill_usage (repo_id, level, updated_at)",
     "CREATE INDEX idx_skill_usage_events_skill ON skill_usage_events (skill_id, revision_epoch, revision, recorded_at)",
+    (
+        "CREATE UNIQUE INDEX idx_skill_usage_events_read_ack_receipt "
+        "ON skill_usage_events (served_receipt_id) WHERE level = 'read_ack' AND served_receipt_id IS NOT NULL"
+    ),
 )
 
 
@@ -256,7 +264,10 @@ def apply_skill_store_v12(db: sqlite3.Connection) -> None:
         if table not in existing_tables:
             db.execute(_NEW_TABLE_STMTS[table])
     for idx_stmt in _INDEX_STMTS:
-        db.execute(idx_stmt.replace("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS "))
+        stmt = idx_stmt.replace("CREATE UNIQUE INDEX ", "CREATE UNIQUE INDEX IF NOT EXISTS ").replace(
+            "CREATE INDEX ", "CREATE INDEX IF NOT EXISTS "
+        )
+        db.execute(stmt)
 
 
 def has_skill_store_v12_tables(tables: Collection[str]) -> bool:

@@ -7,7 +7,6 @@ from superbrain.core._kernel_skills import (
     MAX_CLOSURE_BYTES,
     MAX_RESOURCE_COUNT,
     MAX_SKILL_CAPABILITIES,
-    MAX_SKILL_MD_BYTES,
     MAX_SKILL_TAGS,
     MAX_SKILL_TITLE_CHARS,
     MAX_WHEN_TO_USE_BYTES,
@@ -147,6 +146,21 @@ def validate_skill_draft(value: JsonValue) -> None:
         raise BrainError(ErrorCode.INVALID_INPUT, "payload exceeds size limit")
 
 
+_MUTABLE_SKILL_PATCH_FIELDS: frozenset[str] = frozenset(
+    {
+        "title",
+        "when_to_use",
+        "procedure",
+        "pitfalls",
+        "verification",
+        "harness_notes",
+        "tags",
+        "capabilities",
+        "resources",
+    }
+)
+
+
 def validate_skill_patch(value: JsonValue) -> None:
     """Validate and normalize ``SkillPatchInput``."""
     if not isinstance(value, dict):
@@ -154,27 +168,13 @@ def validate_skill_patch(value: JsonValue) -> None:
     check_wire_keys(
         value,
         required=frozenset({"base_ref"}),
-        optional=frozenset(
-            {
-                "title",
-                "when_to_use",
-                "procedure",
-                "pitfalls",
-                "verification",
-                "harness_notes",
-                "tags",
-                "capabilities",
-                "resources",
-                "adopt",
-                "client_risk_hint",
-            }
-        ),
+        optional=_MUTABLE_SKILL_PATCH_FIELDS | {"adopt", "client_risk_hint"},
     )
-    if len(value) < 2:
+    if not any(k in value for k in _MUTABLE_SKILL_PATCH_FIELDS):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
     validate_skill_ref(value["base_ref"])
     resource_bytes = _validate_common_skill_fields(value)
-    if resource_bytes + MAX_SKILL_MD_BYTES > MAX_CLOSURE_BYTES and resource_bytes > MAX_CLOSURE_BYTES:
+    if resource_bytes > MAX_CLOSURE_BYTES:
         raise BrainError(ErrorCode.INVALID_INPUT, "payload exceeds size limit")
 
 

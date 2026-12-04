@@ -257,6 +257,9 @@ class DaemonRestoreHandler(RestoreHandler):
                 config_merger=LazyConfigMerger(),
                 now_utc_fn=lambda: canonical_utc(self._clock.now()),
             )
+        from superbrain.composition._daemon_handoff_factory import reconcile_skill_activations_for_runtime
+
+        reconcile_skill_activations_for_runtime(rt=new_rt, clock=self._clock)
         return job_service
 
     def _execute_store_restore(self, rt: Runtime, backup: Path, now_dt: datetime) -> dict[str, JsonValue]:

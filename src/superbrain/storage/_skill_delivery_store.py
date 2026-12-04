@@ -189,6 +189,7 @@ def record_skill_delivery_tx(
     checkout_id: str,
     principal_id: str,
     harness_id: str,
+    os_name: str = "",
     session_ref: str | None,
     selector_mode: str,
     query_text: str,
@@ -197,12 +198,13 @@ def record_skill_delivery_tx(
     restore_epoch: int,
     trust_generation: int,
 ) -> None:
+    eff_os = os_name or "unknown"
     stamp = utc_timestamp(now)
     db.execute(
         "INSERT INTO skill_deliveries "
-        "(delivery_id, task_id, owner_id, repo_id, checkout_id, principal_id, session_ref, "
+        "(delivery_id, task_id, owner_id, repo_id, checkout_id, principal_id, os_name, session_ref, "
         "selector_mode, query_text, delivered_at, restore_epoch, trust_generation) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             delivery_id,
             task_id,
@@ -210,6 +212,7 @@ def record_skill_delivery_tx(
             repo_id,
             checkout_id,
             principal_id,
+            eff_os,
             session_ref,
             selector_mode,
             query_text,
@@ -240,10 +243,10 @@ def record_skill_delivery_tx(
         usage_id = new_id()
         db.execute(
             "INSERT INTO skill_usage "
-            "(usage_id, delivery_id, principal_id, owner_id, repo_id, harness_id, session_ref, task_id, "
+            "(usage_id, delivery_id, principal_id, owner_id, repo_id, harness_id, os_name, session_ref, task_id, "
             "skill_id, revision_epoch, revision, digest, level, read_mode, served_receipt_id, "
             "outcome_id, local_file_excluded, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'nominated', NULL, NULL, NULL, 0, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'nominated', NULL, NULL, NULL, 0, ?)",
             (
                 usage_id,
                 delivery_id,
@@ -251,6 +254,7 @@ def record_skill_delivery_tx(
                 owner_id,
                 repo_id,
                 harness_id,
+                eff_os,
                 session_ref,
                 task_id,
                 ref.skill_id,
@@ -262,14 +266,15 @@ def record_skill_delivery_tx(
         )
         db.execute(
             "INSERT INTO skill_usage_events "
-            "(event_id, delivery_id, principal_id, harness_id, repo_id, skill_id, revision_epoch, "
-            "revision, digest, level, detail_json, recorded_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'nominated', ?, ?)",
+            "(event_id, delivery_id, principal_id, harness_id, os_name, repo_id, skill_id, revision_epoch, "
+            "revision, digest, level, served_receipt_id, detail_json, recorded_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'nominated', NULL, ?, ?)",
             (
                 new_id(),
                 delivery_id,
                 principal_id,
                 harness_id,
+                eff_os,
                 repo_id,
                 ref.skill_id,
                 ref.revision_epoch,
@@ -432,13 +437,13 @@ class SkillDeliveryMixin:
 
     def tx_record_skill_delivery(
         self, tx: KernelTx, *, delivery_id: str, task_id: str, owner_id: str, repo_id: str,
-        checkout_id: str, principal_id: str, harness_id: str, session_ref: str | None,
+        checkout_id: str, principal_id: str, harness_id: str, os_name: str = "", session_ref: str | None,
         selector_mode: str, query_text: str, revisions: Sequence[SkillRevisionView],
         now: datetime, restore_epoch: int, trust_generation: int,
     ) -> None:
         record_skill_delivery_tx(
             db_of(tx), delivery_id=delivery_id, task_id=task_id, owner_id=owner_id, repo_id=repo_id,
-            checkout_id=checkout_id, principal_id=principal_id, harness_id=harness_id,
+            checkout_id=checkout_id, principal_id=principal_id, harness_id=harness_id, os_name=os_name,
             session_ref=session_ref, selector_mode=selector_mode, query_text=query_text,
             revisions=revisions, now=now, restore_epoch=restore_epoch, trust_generation=trust_generation,
         )

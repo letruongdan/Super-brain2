@@ -11,6 +11,7 @@ from superbrain.application._skills_activate import (
     activate_skill_op,
     extract_sections,
     guess_mime,
+    inherit_parent_resources,
     prepare_skill_pin_op,
     reconcile_pending_activations_op,
 )
@@ -28,6 +29,7 @@ from superbrain.core.kernel import (
     FilterPolicy,
     Principal,
     RepoFlags,
+    Scope,
     SkillRef,
     SkillScope,
     SkillSource,
@@ -57,8 +59,8 @@ from superbrain.ports.clock import Clock
 from superbrain.ports.kernel import KernelTx
 
 
-def _resource_bytes_tuples(resources: Sequence[SkillResourceInput]) -> tuple[tuple[str, bytes, str], ...]:
-    return tuple((r.name, r.decoded_bytes(), guess_mime(r.name)) for r in resources)
+def _resource_bytes_tuples(resources: Sequence[SkillResourceInput]) -> tuple[tuple[str, bytes, str, bool], ...]:
+    return tuple((r.name, r.decoded_bytes(), guess_mime(r.name), r.executable) for r in resources)
 
 
 class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
@@ -143,6 +145,9 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
 
             return (), _apply_disabled
 
+        if self._policy.is_skill_serving_blocked_by_dr_lock(self._skills.current_restore_epoch()):
+            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "skill serving blocked by DR lock")
+
         fpolicy = filter_policy_for(flags)
         if "skill_pin" in args:
             return self._prepare_skill_pin(
@@ -214,6 +219,10 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
         base_ref: SkillRef | None = None
         if draft.variant_of is not None:
             parent = self._require_readable_revision(draft.variant_of, owner_id=owner_id, repo_id=repo_id)
+            if parent.status is SkillStatus.DORMANT:
+                raise BrainError(ErrorCode.REVISION_CONFLICT, "cannot branch variant from dormant skill revision")
+            if parent.status is not SkillStatus.ACTIVE:
+                raise BrainError(ErrorCode.NOT_FOUND, "skill revision not active")
             family_id = parent.family_id
             variant_key = derive_variant_id(draft.variant_of)
             base_ref = parent.ref
@@ -260,6 +269,10 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid skill_patch")
         patch = parse_skill_patch(raw_patch)
         parent = self._require_readable_revision(patch.base_ref, owner_id=owner_id, repo_id=repo_id)
+        if parent.status is SkillStatus.DORMANT:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "cannot patch dormant skill revision")
+        if parent.status is not SkillStatus.ACTIVE:
+            raise BrainError(ErrorCode.NOT_FOUND, "skill revision not active")
         md_bytes, parent_res_map = self._skills.read_revision_content(parent.ref, now=now)
         sections = extract_sections(md_bytes.decode("utf-8"))
 
@@ -271,19 +284,9 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
         harness_notes = patch.harness_notes if patch.harness_notes is not None else sections.get("harness_notes")
         tags = patch.tags if patch.tags is not None else parent.tags
         capabilities = patch.capabilities if patch.capabilities is not None else parent.capabilities
-        if patch.resources is not None:
-            resources = patch.resources
-        else:
-            import base64
-
-            resources = tuple(
-                SkillResourceInput(
-                    name=meta.relpath,
-                    encoding="base64",
-                    content=base64.b64encode(parent_res_map[meta.relpath]).decode("ascii"),
-                )
-                for meta in parent.resources
-            )
+        resources = patch.resources if patch.resources is not None else inherit_parent_resources(
+            parent.resources, parent_res_map
+        )
 
         self._apply_privacy(
             title=title,
@@ -301,10 +304,12 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
             owner_id=owner_id,
             repo_id=repo_id,
             principal=principal,
-            scope=parent.scope if parent.scope in {SkillScope.PROJECT, SkillScope.OWNER} else SkillScope.PROJECT,
+            scope=SkillScope.PROJECT,
             family_id=parent.family_id,
             variant_key=parent.variant_key,
             base_ref=parent.ref,
+            expected_base_scope=parent.scope,
+            expected_base_repo_key=parent.repo_key,
             title=title,
             when_to_use=when_to_use,
             procedure=procedure,
@@ -332,6 +337,8 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
         family_id: str,
         variant_key: str,
         base_ref: SkillRef | None,
+        expected_base_scope: SkillScope | None = None,
+        expected_base_repo_key: str | None = None,
         title: str,
         when_to_use: str,
         procedure: str,
@@ -358,7 +365,7 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
         res_tuples = _resource_bytes_tuples(resources)
         closure_digest, _ = compute_skill_closure_digest(
             skill_md_bytes,
-            tuple((name, data) for name, data, _ in res_tuples),
+            tuple((name, data) for name, data, _, _ in res_tuples),
         )
         warnings = detect_project_content_p1_p5(
             title=title,
@@ -370,6 +377,7 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
             resources=resources,
             workspace_identifiers=workspace_identifiers,
             checkout_paths=checkout_paths,
+            internal_identifiers=(episode_id,),
         )
         effective_scope = SkillScope.PROJECT if warnings else scope
         assessment = classify_skill_risk(
@@ -384,12 +392,13 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
         similar_refs = find_similar_heads(
             candidate_text=f"{title} {l0_summary}",
             candidates=self._skills.list_heads_in_scope(owner_id=owner_id, repo_id=repo_id),
+            exclude_family_id=family_id,
         )
-        blobs = (skill_md_bytes, *(data for _, data, _ in res_tuples))
+        blobs = (skill_md_bytes, *(data for _, data, _, _ in res_tuples))
 
         def _apply(tx: KernelTx, evidence_ids: tuple[str, ...]) -> None:
             skill_id = new_id()
-            prev_pin = self._skills.get_pin(repo_id=repo_id, family_id=family_id)
+            prev_pin = self._skills.tx_get_pin(tx, repo_id=repo_id, family_id=family_id)
             prev_pin_ref = prev_pin.ref if prev_pin is not None else None
             ref = self._skills.tx_create_revision(
                 tx,
@@ -413,9 +422,12 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
                 indirect_command=assessment.indirect_command,
                 principal_id=principal.principal_id,
                 now=now,
+                expected_base_head_ref=base_ref if expected_base_scope is not None else None,
+                expected_base_scope=expected_base_scope,
+                expected_base_repo_key=expected_base_repo_key,
             )
             proposal_ref = (
-                f"skill_activate:{ref.skill_id}:{ref.revision_epoch}:{ref.revision}" if needs_approval else None
+                f"skill_activate.{ref.skill_id}.{ref.revision_epoch}.{ref.revision}" if needs_approval else None
             )
             if needs_approval:
                 pin_state = SkillPinState(
@@ -508,11 +520,21 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
             raise BrainError(ErrorCode.NOT_FOUND, "skill revision is revoked or quarantined")
         return rev
 
-    def render_episode_outcome(self, episode_id: str, *, owner_id: str) -> dict[str, JsonValue]:
-        raw = self._skills.read_submission_outcome(episode_id, owner_id=owner_id)
-        if raw is None:
+    def render_episode_outcome(
+        self, episode_id: str, principal: Principal, *, selected_scope: Scope | None = None
+    ) -> dict[str, JsonValue]:
+        row = self._skills.read_submission_outcome(episode_id, owner_id=principal.owner_id)
+        if row is None:
             raise BrainError(ErrorCode.NOT_FOUND, "skill submission outcome not found")
-        return cast(dict[str, JsonValue], raw)
+        row_repo_id, row_principal_id, payload = row
+        if row_principal_id != principal.principal_id:
+            raise BrainError(ErrorCode.NOT_FOUND, "skill submission outcome not found")
+        if selected_scope is not None and selected_scope.repo_id != row_repo_id:
+            raise BrainError(ErrorCode.NOT_FOUND, "skill submission outcome not found")
+        scope = Scope(row_repo_id, selected_scope.checkout_id if selected_scope is not None else None)
+        if not self._policy.allows(principal, scope, action="submit_episode"):
+            raise BrainError(ErrorCode.NOT_FOUND, "skill submission outcome not found")
+        return cast(dict[str, JsonValue], payload)
 
     def activate_skill(
         self,

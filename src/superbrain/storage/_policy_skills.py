@@ -42,6 +42,7 @@ from superbrain.storage._policy_skills_schema import (
     query_skill_revoked,
     stage_skill_dr_lock_if_needed,
 )
+from superbrain.storage._restore_epoch import read_restore_epoch
 from superbrain.storage.backup import BackupManifest
 from superbrain.storage.ledger import utc_timestamp
 from superbrain.storage.sqlite import open_readonly
@@ -65,7 +66,7 @@ def compute_snapshot_skill_coverage_digest(refs: Iterable[SkillRef]) -> str:
     return "sha256:" + hashlib.sha256(canonical_json(ordered)).hexdigest()
 
 
-def _read_store_refs(store: object) -> tuple[SkillRef, ...]:
+def _read_store_refs(store: object, *, expected_store_id: str) -> tuple[SkillRef, ...]:
     close_conn = False
     conn: sqlite3.Connection
     if isinstance(store, sqlite3.Connection):
@@ -81,6 +82,14 @@ def _read_store_refs(store: object) -> tuple[SkillRef, ...]:
         conn = open_readonly(store_db_path)
         close_conn = True
     try:
+        has_meta = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'"
+        ).fetchone()
+        if has_meta is None:
+            raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store missing meta table")
+        sid_row = conn.execute("SELECT value FROM meta WHERE key = 'store_id'").fetchone()
+        if sid_row is None or str(sid_row[0]) != expected_store_id:
+            raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store_id mismatch")
         has_tbl = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'skill_revisions'"
         ).fetchone()
@@ -120,17 +129,24 @@ def apply_reconcile_skill_blocks_in_tx(
 ) -> tuple[SkillBlockReconcileLockRecord, ...]:
     """Consume verified HIGH ``POLICY_CHANGE`` approval and unlock DR locks for ``base_restore_epoch``."""
     apply_policy_v9(db)
+    rev_check = db.execute("SELECT value FROM meta WHERE key = 'policy_revision'").fetchone()
+    live_rev = int(rev_check[0]) if rev_check is not None else 0
+    trust_row = db.execute("SELECT generation FROM trust WHERE id = 1").fetchone()
+    live_trust = int(trust_row[0]) if trust_row is not None else 1
+    if live_trust != trust_generation:
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "stale trust_generation")
     receipt = approvals.consume_approval(
         db,
         approval,
         store_id=store_id,
-        trust_generation=trust_generation,
+        trust_generation=live_trust,
         signer_id=signer_id,
         channel=channel,
         now=now,
         new_sign_count=new_sign_count,
         terminal_eligible=False,
     )
+    _ = live_rev
     stamp = utc_timestamp(now)
     rev_count = 0
     quar_count = 0
@@ -256,14 +272,20 @@ class PolicySkillMixin:
         expected_restore_epoch: int | None = None,
         repo_id_or_global: str = "global",
     ) -> tuple[SkillBlockReconcileLockRecord, ...]:
-        if expected_restore_epoch is not None and base_restore_epoch != expected_restore_epoch:
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "stale restore_epoch")
-        if base_policy_revision != self.policy_revision():  # type: ignore[attr-defined]
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "stale policy_revision")
         if not is_strict_int(base_restore_epoch) or base_restore_epoch < 0:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+        if expected_restore_epoch is not None and base_restore_epoch != expected_restore_epoch:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "stale restore_epoch")
+        store_root = getattr(store, "root", None)
+        if store_root is not None and hasattr(store_root, "restore_epoch_path"):
+            sch_ver = int(getattr(store, "schema_version", 12))
+            live_epoch = read_restore_epoch(store_root, schema_version=sch_ver)
+            if base_restore_epoch != live_epoch:
+                raise BrainError(ErrorCode.REVISION_CONFLICT, "base_restore_epoch does not match live store")
+        if base_policy_revision != self.policy_revision():  # type: ignore[attr-defined]
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "stale policy_revision")
         require_sha256_digest(snapshot_coverage_digest)
-        store_refs = _read_store_refs(store)
+        store_refs = _read_store_refs(store, expected_store_id=self._store_id)  # type: ignore[attr-defined]
         expected_cov = compute_snapshot_skill_coverage_digest(store_refs)
         if snapshot_coverage_digest != expected_cov:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "snapshot_coverage_digest does not cover 100% of skills")
@@ -291,6 +313,13 @@ class PolicySkillMixin:
         ):
             raise BrainError(ErrorCode.REVISION_CONFLICT, "approval does not match skill DR reconcile subject")
         with self._authority_tx() as db:  # type: ignore[attr-defined]
+            c_intents = int(db.execute("SELECT COUNT(*) FROM intents").fetchone()[0])
+            c_signers = int(db.execute("SELECT COUNT(*) FROM signer").fetchone()[0])
+            c_locks = int(db.execute("SELECT COUNT(*) FROM accounting_locks").fetchone()[0])
+            acct_row = db.execute("SELECT value FROM meta WHERE key = 'accounting_revision'").fetchone()
+            cur_rev = c_intents + c_signers + c_locks + (int(acct_row[0]) if acct_row is not None else 0)
+            if cur_rev != base_policy_revision:
+                raise BrainError(ErrorCode.REVISION_CONFLICT, "stale policy_revision")
             return apply_reconcile_skill_blocks_in_tx(
                 db,
                 store_refs=store_refs,
@@ -314,6 +343,10 @@ class PolicySkillMixin:
         variant_key: str,
         scope: str,
         repo_key: str,
+        expected_restore_epoch: int,
+        signer_id: str | None,
+        base_ref: SkillRef | None,
+        intent_id: str,
     ) -> SkillActivationGrantRecord:
         with self._authority_tx() as db:  # type: ignore[attr-defined]
             return open_skill_activation_grant_in_tx(
@@ -325,6 +358,10 @@ class PolicySkillMixin:
                 scope=scope,
                 repo_key=repo_key,
                 trust_generation=self.trust_generation(),  # type: ignore[attr-defined]
+                expected_restore_epoch=expected_restore_epoch,
+                signer_id=signer_id,
+                base_ref=base_ref,
+                intent_id=intent_id,
                 now=self._now(),  # type: ignore[attr-defined]
             )
 
@@ -341,6 +378,10 @@ class PolicySkillMixin:
 
     def list_skill_activation_grants(self: object) -> tuple[SkillActivationGrantRecord, ...]:
         return list_skill_activation_grants_in_db(self._read())  # type: ignore[attr-defined]
+
+    def is_signer_active(self: object, signer_id: str) -> bool:
+        rec = approvals.read_signer(self._read(), signer_id)  # type: ignore[attr-defined]
+        return rec is not None and not rec.revoked
 
 
 __all__ = [

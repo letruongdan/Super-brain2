@@ -336,7 +336,7 @@ class KernelDispatcher:
                 resolve_send_attempt=resolver,
             ):
                 # Keep inaccessible episodes indistinguishable from missing ones (§7.4).
-                if row.refs and row.refs[0].kind == "episode_result":
+                if row.refs and row.refs[0].kind in {"episode_result", "skill_episode_result"}:
                     self.render_current(
                         StoredResult(result_id=row.result_id, assignment_id=row.assignment_id, refs=row.refs),
                         principal,

@@ -23,7 +23,7 @@ from superbrain.core.kernel import (
     StoredResult,
     require_opaque_id,
 )
-from superbrain.domain.selection.local import SkillCandidate, select_local
+from superbrain.domain.selection.local import SkillCandidate, harness_capabilities_for, select_local
 from superbrain.domain.skills.eligibility import (
     effective_pin_matches,
     is_explicit_read_allowed,
@@ -108,12 +108,47 @@ def revision_to_l0_wire(rev: SkillRevisionView) -> dict[str, JsonValue]:
     }
 
 
+def _has_active_project_fork(
+    skills: SkillStorePort, policy: SkillPolicyPort, *, owner_id: str, repo_id: str, family_id: str
+) -> bool:
+    for row in skills.list_active_candidates_in_scope(owner_id=owner_id, repo_id=repo_id):
+        if row.scope is SkillScope.PROJECT and row.family_id == family_id and row.is_head:
+            cand = _to_candidate(row, policy)
+            if not cand.revoked and not cand.quarantined and is_served_by_selection(cand.status):
+                return True
+    return False
+
+
+def _redacted_get_artifact(
+    *, ref: SkillRef, level: str, read_mode: str, delivery_id: str | None, reason: str
+) -> dict[str, JsonValue]:
+    out: dict[str, JsonValue] = {
+        "artifact_id": ref.skill_id,
+        "revision_epoch": ref.revision_epoch,
+        "revision": ref.revision,
+        "level": level,
+        "status": "redacted",
+        "reason": reason,
+        "resources": [],
+        "skill_ref": ref.to_dict(),
+        "read_mode": read_mode,
+    }
+    if delivery_id is not None:
+        out["delivery_id"] = delivery_id
+    return out
+
+
+def _no_longer_eligible_get_artifact(*, delivery_id: str, ref: SkillRef, reason: str) -> dict[str, JsonValue]:
+    return {"status": "no_longer_eligible", "delivery_id": delivery_id, "skill_ref": ref.to_dict(), "reason": reason}
+
+
 def nominate_skills_for_work_task(
     *,
     skills: SkillStorePort,
     policy: SkillPolicyPort,
     owner_id: str,
     repo_id: str,
+    harness_id: str = "claude-code",
     description: str,
     context_budget_tokens: int,
 ) -> SkillNominationResult:
@@ -135,6 +170,7 @@ def nominate_skills_for_work_task(
         owner_id=owner_id,
         repo_id=repo_id,
         query=description,
+        harness_capabilities=harness_capabilities_for(harness_id),
         pins=pins,
         context_budget_tokens=context_budget_tokens,
         require_positive_score=True,
@@ -160,13 +196,14 @@ def search_skills_readonly(
     policy: SkillPolicyPort,
     owner_id: str,
     repo_id: str,
+    harness_id: str = "claude-code",
     query: str,
     limit: int,
 ) -> dict[str, JsonValue]:
     """Readonly ``search_knowledge`` handler for skills (0 CAS reads)."""
     epoch = skills.current_restore_epoch()
     if policy.is_skill_serving_blocked_by_dr_lock(epoch):
-        return {"items": []}
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "skill serving blocked by DR lock")
 
     rows = skills.list_active_candidates_in_scope(owner_id=owner_id, repo_id=repo_id)
     if not rows:
@@ -179,6 +216,7 @@ def search_skills_readonly(
         owner_id=owner_id,
         repo_id=repo_id,
         query=query,
+        harness_capabilities=harness_capabilities_for(harness_id),
         pins=pins,
         max_skills=limit,
         require_positive_score=True,
@@ -261,28 +299,31 @@ def prepare_skill_get_artifact(
     ):
         raise BrainError(ErrorCode.NOT_FOUND, "not found")
 
-    if policy.is_quarantined(ref.digest) or any(policy.is_quarantined(r.digest) for r in rev.resources):
-        raise BrainError(ErrorCode.QUARANTINED, "quarantined")
-    if rev.status is SkillStatus.QUARANTINED:
-        raise BrainError(ErrorCode.QUARANTINED, "quarantined")
-    if rev.status is SkillStatus.REVOKED or policy.is_skill_revoked(
-        skill_id=ref.skill_id,
-        revision_epoch=ref.revision_epoch,
-        revision=ref.revision,
-        digest=ref.digest,
-    ):
+    if rev.status in {SkillStatus.PENDING_APPROVAL, SkillStatus.REJECTED}:
         raise BrainError(ErrorCode.NOT_FOUND, "not found")
 
     status = "ok"
     reason: str | None = None
-    if read_mode == "delivery":
+    if rev.status is SkillStatus.REVOKED or policy.is_skill_revoked(
+        skill_id=ref.skill_id, revision_epoch=ref.revision_epoch, revision=ref.revision, digest=ref.digest
+    ):
+        status, reason = "redacted", "revoked"
+    elif (
+        rev.status is SkillStatus.QUARANTINED
+        or policy.is_quarantined(ref.digest)
+        or any(policy.is_quarantined(r.digest) for r in rev.resources)
+    ):
+        status, reason = "redacted", "quarantined"
+    elif read_mode == "delivery":
         pin = skills.get_pin(repo_id=hdr.repo_id, family_id=rev.family_id)
         if pin is not None and not effective_pin_matches(pinned_ref=pin.ref, candidate_ref=ref):
-            status = "no_longer_eligible"
-            reason = "pin_changed"
+            status, reason = "no_longer_eligible", "pin_changed"
         elif not is_served_by_selection(rev.status):
-            status = "no_longer_eligible"
-            reason = "not_eligible"
+            status, reason = "no_longer_eligible", "not_eligible"
+        elif rev.scope is SkillScope.OWNER and pin is None and _has_active_project_fork(
+            skills, policy, owner_id=ctx.principal.owner_id, repo_id=hdr.repo_id, family_id=rev.family_id
+        ):
+            status, reason = "no_longer_eligible", "not_eligible"
     elif not is_explicit_read_allowed(rev.status):
         raise BrainError(ErrorCode.NOT_FOUND, "not found")
 
@@ -311,68 +352,49 @@ def render_skill_get_artifact(
     if not policy.allows(principal, Scope(rec.repo_id, rec.checkout_id), action="get_artifact"):
         raise BrainError(ErrorCode.NOT_FOUND, "not found")
 
-    if rec.status == "no_longer_eligible":
-        assert rec.delivery_id is not None
-        return {
-            "status": "no_longer_eligible",
-            "delivery_id": rec.delivery_id,
-            "skill_ref": rec.ref.to_dict(),
-            "reason": rec.reason or "not_eligible",
-        }
-
     rev = skills.read_revision_by_ref(rec.ref)
-    if rev is None:
+    if rev is None or rev.status in {SkillStatus.PENDING_APPROVAL, SkillStatus.REJECTED}:
         raise BrainError(ErrorCode.NOT_FOUND, "not found")
     if policy.is_skill_serving_blocked_by_dr_lock(skills.current_restore_epoch()):
-        return {
-            "artifact_id": rec.ref.skill_id,
-            "revision_epoch": rec.ref.revision_epoch,
-            "revision": rec.ref.revision,
-            "level": rec.level,
-            "status": "redacted",
-            "reason": "skill_revocation_history_unknown",
-            "resources": [],
-            "skill_ref": rec.ref.to_dict(),
-            "read_mode": rec.read_mode,
-            **({"delivery_id": rec.delivery_id} if rec.delivery_id is not None else {}),
-        }
-    if policy.is_quarantined(rec.ref.digest) or any(policy.is_quarantined(r.digest) for r in rev.resources):
-        return {
-            "artifact_id": rec.ref.skill_id,
-            "revision_epoch": rec.ref.revision_epoch,
-            "revision": rec.ref.revision,
-            "level": rec.level,
-            "status": "redacted",
-            "reason": "quarantined",
-            "resources": [],
-            "skill_ref": rec.ref.to_dict(),
-            "read_mode": rec.read_mode,
-            **({"delivery_id": rec.delivery_id} if rec.delivery_id is not None else {}),
-        }
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "skill serving blocked by DR lock")
     if rev.status is SkillStatus.REVOKED or policy.is_skill_revoked(
-        skill_id=rec.ref.skill_id,
-        revision_epoch=rec.ref.revision_epoch,
-        revision=rec.ref.revision,
-        digest=rec.ref.digest,
+        skill_id=rec.ref.skill_id, revision_epoch=rec.ref.revision_epoch,
+        revision=rec.ref.revision, digest=rec.ref.digest,
     ):
-        return {
-            "artifact_id": rec.ref.skill_id,
-            "revision_epoch": rec.ref.revision_epoch,
-            "revision": rec.ref.revision,
-            "level": rec.level,
-            "status": "redacted",
-            "reason": "revoked",
-            "resources": [],
-            "skill_ref": rec.ref.to_dict(),
-            "read_mode": rec.read_mode,
-            **({"delivery_id": rec.delivery_id} if rec.delivery_id is not None else {}),
-        }
+        return _redacted_get_artifact(
+            ref=rec.ref, level=rec.level, read_mode=rec.read_mode, delivery_id=rec.delivery_id, reason="revoked"
+        )
+    if (
+        rev.status is SkillStatus.QUARANTINED
+        or policy.is_quarantined(rec.ref.digest)
+        or any(policy.is_quarantined(r.digest) for r in rev.resources)
+    ):
+        return _redacted_get_artifact(
+            ref=rec.ref, level=rec.level, read_mode=rec.read_mode, delivery_id=rec.delivery_id, reason="quarantined"
+        )
+    if rec.read_mode == "delivery":
+        assert rec.delivery_id is not None
+        pin = skills.get_pin(repo_id=rec.repo_id, family_id=rev.family_id)
+        if pin is not None and not effective_pin_matches(pinned_ref=pin.ref, candidate_ref=rec.ref):
+            return _no_longer_eligible_get_artifact(delivery_id=rec.delivery_id, ref=rec.ref, reason="pin_changed")
+        if rec.status == "no_longer_eligible":
+            return _no_longer_eligible_get_artifact(
+                delivery_id=rec.delivery_id, ref=rec.ref, reason=rec.reason or "not_eligible"
+            )
+        if not is_served_by_selection(rev.status) or (
+            rev.scope is SkillScope.OWNER and pin is None and _has_active_project_fork(
+                skills, policy, owner_id=principal.owner_id, repo_id=rec.repo_id, family_id=rev.family_id
+            )
+        ):
+            return _no_longer_eligible_get_artifact(delivery_id=rec.delivery_id, ref=rec.ref, reason="not_eligible")
 
     if rec.level == "L0":
-        l0_bytes = rev.l0_summary.encode("utf-8")
-        resources: list[JsonValue] = [_encode_artifact_resource("skill_l0", l0_bytes)]
+        resources: list[JsonValue] = [_encode_artifact_resource("skill_l0", rev.l0_summary.encode("utf-8"))]
+    elif rec.level == "L1":
+        skill_md_bytes, _ = skills.read_revision_content(rec.ref, now=clock.now(), include_resources=False)
+        resources = [_encode_artifact_resource("SKILL.md", skill_md_bytes)]
     else:
-        skill_md_bytes, res_bytes = skills.read_revision_content(rec.ref, now=clock.now())
+        skill_md_bytes, res_bytes = skills.read_revision_content(rec.ref, now=clock.now(), include_resources=True)
         resources = [_encode_artifact_resource("SKILL.md", skill_md_bytes)]
         for relpath in sorted(res_bytes):
             resources.append(_encode_artifact_resource(relpath, res_bytes[relpath]))
@@ -456,6 +478,7 @@ def record_work_delivery_skills_tx(
         checkout_id=checkout_id,
         principal_id=principal.principal_id,
         harness_id=principal.harness_id,
+        os_name=skills.os_name,
         session_ref=None,
         selector_mode="work",
         query_text=query_text,
@@ -473,12 +496,21 @@ class SkillDeliveryServiceMixin:
     _policy: SkillPolicyPort
     _clock: Clock
 
+    def is_dr_locked(self) -> bool:
+        return self._policy.is_skill_serving_blocked_by_dr_lock(self._skills.current_restore_epoch())
+
     def nominate_for_work_task(
-        self, *, owner_id: str, repo_id: str, description: str, context_budget_tokens: int
+        self,
+        *,
+        owner_id: str,
+        repo_id: str,
+        harness_id: str = "claude-code",
+        description: str,
+        context_budget_tokens: int,
     ) -> SkillNominationResult:
         return nominate_skills_for_work_task(
-            skills=self._skills, policy=self._policy, owner_id=owner_id,
-            repo_id=repo_id, description=description, context_budget_tokens=context_budget_tokens,
+            skills=self._skills, policy=self._policy, owner_id=owner_id, repo_id=repo_id,
+            harness_id=harness_id, description=description, context_budget_tokens=context_budget_tokens,
         )
 
     def tx_record_work_delivery(
@@ -493,13 +525,31 @@ class SkillDeliveryServiceMixin:
         )
 
     def read_delivered_l0_items(self, delivery_id: str, *, owner_id: str) -> list[JsonValue]:
+        if self.is_dr_locked():
+            return []
         revs = self._skills.read_delivered_skill_items(delivery_id, owner_id=owner_id)
-        return [revision_to_l0_wire(r) for r in revs]
+        items: list[JsonValue] = []
+        for rev in revs:
+            if (
+                rev.status is SkillStatus.REVOKED
+                or rev.status is SkillStatus.QUARANTINED
+                or self._policy.is_skill_revoked(
+                    skill_id=rev.ref.skill_id, revision_epoch=rev.ref.revision_epoch,
+                    revision=rev.ref.revision, digest=rev.ref.digest,
+                )
+                or self._policy.is_quarantined(rev.ref.digest)
+                or any(self._policy.is_quarantined(r.digest) for r in rev.resources)
+            ):
+                continue
+            items.append(revision_to_l0_wire(rev))
+        return items
 
-    def search_knowledge(self, *, owner_id: str, repo_id: str, query: str, limit: int) -> dict[str, JsonValue]:
+    def search_knowledge(
+        self, *, owner_id: str, repo_id: str, harness_id: str = "claude-code", query: str, limit: int
+    ) -> dict[str, JsonValue]:
         return search_skills_readonly(
             skills=self._skills, policy=self._policy, owner_id=owner_id,
-            repo_id=repo_id, query=query, limit=limit,
+            repo_id=repo_id, harness_id=harness_id, query=query, limit=limit,
         )
 
     def prepare_get_artifact(

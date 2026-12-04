@@ -33,6 +33,16 @@ RECENCY_WEIGHT = 0.05
 PROJECT_SCOPE_WEIGHT = 0.015
 DEFAULT_CANDIDATE_CAP_SKILLS = 40
 DEFAULT_CANDIDATE_CAP_LESSONS = 40
+_HARNESS_CAPABILITIES: dict[str, frozenset[str]] = {
+    "claude-code": frozenset({"read", "edit", "bash", "mcp", "git", "search"}),
+    "codex-cli": frozenset({"read", "edit", "bash", "mcp", "git", "search"}),
+    "gemini-cli": frozenset({"read", "edit", "bash", "mcp", "git", "search"}),
+}
+
+
+def harness_capabilities_for(harness_id: str) -> frozenset[str]:
+    """Return canonical advertised capability set for a registered harness id."""
+    return _HARNESS_CAPABILITIES.get(harness_id, frozenset())
 DEFAULT_RETURN_CAP_SKILLS = 10
 DEFAULT_RETURN_CAP_LESSONS = 10
 DEFAULT_CONTEXT_BUDGET_TOKENS = 4000
@@ -350,8 +360,12 @@ def select_local(
             row[0].ref.digest,
         ),
     )
-    if require_positive_score and q_tokens:
-        scored_skills = [row for row in scored_skills if row[1] > 0]
+    has_nonempty_query = bool(query.strip())
+    if require_positive_score and has_nonempty_query:
+        if not q_tokens:
+            scored_skills = []
+        else:
+            scored_skills = [row for row in scored_skills if row[1] > 0]
 
     scored_lessons = sorted(
         (
@@ -372,8 +386,11 @@ def select_local(
             row[0].digest,
         ),
     )
-    if require_positive_score and q_tokens:
-        scored_lessons = [row for row in scored_lessons if row[1] > 0]
+    if require_positive_score and has_nonempty_query:
+        if not q_tokens:
+            scored_lessons = []
+        else:
+            scored_lessons = [row for row in scored_lessons if row[1] > 0]
 
     top_skills = [row[0] for row in scored_skills[:max_skills]]
     top_lessons = [row[0] for row in scored_lessons[:max_lessons]]

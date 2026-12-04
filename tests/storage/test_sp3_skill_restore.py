@@ -789,3 +789,181 @@ def test_empty_snapshot_dr_lock_reconcile_and_pin_loss_crashpoint(trusted_tmp: P
         assert is_skill_serving_blocked_by_dr_lock(rt_empty.policy, ep_e) is False
     finally:
         rt_empty.close()
+
+
+def test_sp36_restore_corrupt_live_db_cas_missing_grant_retire_and_reconcile_fences(
+    trusted_tmp: Path,
+) -> None:
+    from superbrain.ports.policy import IntentKind
+    from superbrain.storage._policy_skills import compute_snapshot_skill_coverage_digest
+    from superbrain.storage.skills import SkillStore
+
+    clock = FakeClock(dt.datetime(2026, 12, 4, 13, 0, tzinfo=dt.UTC))
+    adapters = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp36-restore-fixes"
+    rt = open_kernel_job_runtime(root_path, adapters, role="sp36-rest-seed")
+    try:
+        prin = seed_principal_and_credential(
+            rt.policy, owner_id="dan", harness_id="claude-code", machine_id="m1"
+        ).principal
+        ws = register_workspace_direct(rt, clock, prin, alias="ws-r36", checkout_dir=trusted_tmp / "chk-r36")
+        signer_id = _enroll_ssh_signer(rt.policy, owner_id="dan")
+        rt.store.reconcile_policy()
+
+        md, dig = _skill_payload("---\nname: res-pin\n---\n# body\n")
+        res_b = b"echo helper\n"
+        from superbrain.core.canonical import digest_bytes
+
+        res_dig = digest_bytes(res_b)
+        full_dig, _ = compute_skill_closure_digest(
+            skill_md_bytes=md, resources=(("scripts/helper.txt", res_b),)
+        )
+        ref = SkillRef("sk-r36", 0, 1, full_dig)
+        skills = SkillStore(rt.store, rt.policy)
+        skills.create_and_activate_revision(
+            ref=ref,
+            family_id="fam-r36",
+            variant_key="default",
+            owner_id="dan",
+            scope=SkillScope.PROJECT,
+            repo_key=ws.repo_id,
+            source=SkillSource.AGENT_REPORTED,
+            title="Resource Pin",
+            l0_summary="L0 summary",
+            skill_md_bytes=md,
+            resources=(("scripts/helper.txt", res_b, "text/plain"),),
+            tags=(),
+            capabilities=(),
+            base_ref=None,
+            principal_id=prin.principal_id,
+            approval_id="apr-r36",
+            now=clock.now(),
+        )
+        skills.pin_family(
+            repo_id=ws.repo_id,
+            family_id="fam-r36",
+            ref=ref,
+            owner_id="dan",
+            scope=SkillScope.PROJECT,
+            repo_key=ws.repo_id,
+            variant_key="default",
+            principal_id=prin.principal_id,
+            now=clock.now(),
+        )
+        store_bkp = create_store_backup(rt.store, adapters, clock.now())
+        pol_bkp = create_policy_backup(rt.policy, adapters, clock.now())
+
+        # Open an active skill_activation_grant BEFORE policy restore to verify restore_policy retires it (C5)
+        rt.policy.open_skill_activation_grant(
+            approval_id="apr-open-36",
+            ref=ref,
+            family_id="fam-r36",
+            variant_key="default",
+            scope="project",
+            repo_key=ws.repo_id,
+            expected_restore_epoch=skills.current_restore_epoch(),
+            signer_id=signer_id,
+            base_ref=None,
+            intent_id="intent-open-36",
+        )
+        assert any(g.state == "active" for g in rt.policy.list_skill_activation_grants())
+
+        # Quarantine the resource digest BEFORE store restore -> pin stripped! (I4)
+        rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": res_dig})
+        pol_quar_bkp = create_policy_backup(rt.policy, adapters, clock.now())
+        store_id = rt.store.store_id
+    finally:
+        rt.close()
+
+    with maintenance_lease(root_path, adapters) as (root, lease):
+        # 1. C5: restore_policy retires active skill_activation_grants from backup;
+        #    I4: restore_store with quarantined resource strips live pin and emits skill_pin_losses!
+        restore_policy(
+            root, lease, adapters, pol_quar_bkp, store_id=store_id,
+            now=clock.now(), allow_corrupt_live=True, migrations=KERNEL_POLICY_MIGRATIONS,
+        )
+        pol_q = PolicyStore.open(root, lease, adapters, migrations=KERNEL_POLICY_MIGRATIONS)
+        try:
+            assert all(g.state == "ended" for g in pol_q.list_skill_activation_grants())
+            restore_store(
+                root, lease, adapters, store_bkp, pol_q,
+                now=clock.now(), migrations=KERNEL_STORE_MIGRATIONS,
+            )
+        finally:
+            pol_q.close()
+
+    rt_chk = open_kernel_job_runtime(root_path, adapters, role="sp36-rest-chk")
+    try:
+        sk_c = SkillStore(rt_chk.store, rt_chk.policy)
+        assert sk_c.list_pins(repo_id=ws.repo_id) == ()
+        assert len(sk_c.list_pin_losses(repo_id=ws.repo_id)) == 1
+        ep = sk_c.current_restore_epoch()
+
+        # I4: reconcile_skill_blocks enforces store_id + restore_epoch strictly
+        cov = compute_snapshot_skill_coverage_digest(sk_c.list_all_refs())
+        pol_rev = rt_chk.policy.policy_revision()
+        tgen = rt_chk.policy.trust_generation()
+        subj = policy_change_subject_id(
+            repo_id_or_global="global", base_policy_revision=pol_rev, base_trust_generation=tgen,
+            base_restore_epoch=ep, policy_diff_digest=cov,
+        )
+        risk = classify_policy_change_risk(
+            widens_capture_or_egress=False, sets_review_harness_or_command=False,
+            reconcile_accounting=False, reconcile_skill_blocks=True,
+        )
+        n1 = rt_chk.policy.issue_nonce(action=ApprovalAction.POLICY_CHANGE, subject_id=subj, risk_level=risk)
+        bad_store_apr = ApprovalMessage(
+            store_id="wrong-store-id", owner_id="dan", trust_generation=tgen,
+            action=ApprovalAction.POLICY_CHANGE, subject_id=subj, subject_revision=1,
+            resource_digests=(ResourceDigest("policy_diff", cov),),
+            target_files=(), risk_level=risk, risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.NONE, nonce=n1.nonce, expires_at=n1.expires_at,
+        )
+        with pytest.raises(BrainError) as exc_st:
+            rt_chk.policy.reconcile_skill_blocks(
+                store=rt_chk.store, base_policy_revision=pol_rev, base_restore_epoch=ep,
+                snapshot_coverage_digest=cov, approval=bad_store_apr,
+                signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
+            )
+        assert exc_st.value.code is ErrorCode.IDENTITY_MISMATCH
+
+        n2 = rt_chk.policy.issue_nonce(action=ApprovalAction.POLICY_CHANGE, subject_id=subj, risk_level=risk)
+        good_store_apr = ApprovalMessage(
+            store_id=store_id, owner_id="dan", trust_generation=tgen,
+            action=ApprovalAction.POLICY_CHANGE, subject_id=subj, subject_revision=1,
+            resource_digests=(ResourceDigest("policy_diff", cov),),
+            target_files=(), risk_level=risk, risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.NONE, nonce=n2.nonce, expires_at=n2.expires_at,
+        )
+        with pytest.raises(BrainError) as exc_ep:
+            rt_chk.policy.reconcile_skill_blocks(
+                store=rt_chk.store, base_policy_revision=pol_rev, base_restore_epoch=ep + 99,
+                snapshot_coverage_digest=cov, approval=good_store_apr,
+                signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
+            )
+        assert exc_ep.value.code is ErrorCode.REVISION_CONFLICT
+        _ = (shutil, struct, migrate_database, open_runtime, code_version, admit_existing_pair)
+    finally:
+        rt_chk.close()
+
+    # 2. Corrupt live brain.db -> restore_store recovers cleanly over corrupt live DB (I4)
+    with maintenance_lease(root_path, adapters) as (root, lease):
+        restore_policy(
+            root, lease, adapters, pol_bkp, store_id=store_id,
+            now=clock.now(), allow_corrupt_live=True, migrations=KERNEL_POLICY_MIGRATIONS,
+        )
+        pol_clean = PolicyStore.open(root, lease, adapters, migrations=KERNEL_POLICY_MIGRATIONS)
+        try:
+            root.store_db.write_bytes(b"corrupt-sqlite-header")
+            restore_store(
+                root, lease, adapters, store_bkp, pol_clean,
+                now=clock.now(), migrations=KERNEL_STORE_MIGRATIONS,
+            )
+        finally:
+            pol_clean.close()
+
+    rt_corrupt_ok = open_kernel_job_runtime(root_path, adapters, role="sp36-rest-corrupt-ok")
+    try:
+        assert SkillStore(rt_corrupt_ok.store, rt_corrupt_ok.policy).list_pins(repo_id=ws.repo_id) == ()
+    finally:
+        rt_corrupt_ok.close()
