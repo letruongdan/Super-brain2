@@ -36,6 +36,7 @@ __all__ = [
     "execute_finish_hardened_revert",
     "publish_and_verify_rb_target",
     "resolve_entry_staging_dir",
+    "restore_rollback_permissions",
     "reverify_after_harden_for_publish",
     "reverify_before_move_revert",
     "reverify_before_rb_bak_revert",
@@ -45,6 +46,7 @@ __all__ = [
     "reverify_mark_published_after_harden",
     "revert_planned_applied_rb_bak",
     "target_matches_restored_perms",
+    "verify_restored_interrupted_target",
     "verify_target_and_parent",
 ]
 
@@ -328,6 +330,44 @@ def reverify_interrupted_rb_replacement_before_hold(
         raise BrainError(ErrorCode.REVISION_CONFLICT, "rollback backup changed before hold")
 
 
+def restore_rollback_permissions(os_: OsAdapters, tgt: Path, entry: FileJournalEntry) -> None:
+    """Restore POSIX mode and Windows DACL (when specified) after publishing rollback bytes."""
+    os_.permissions.restore_file_mode(tgt, entry.original_mode)
+    os_.permissions.restore_file_acl(tgt, entry.replacement_acl)
+
+
+def verify_restored_interrupted_target(
+    os_: OsAdapters,
+    phys: PhysicalFsPort,
+    entry: FileJournalEntry,
+    *,
+    root: Path,
+    tgt: Path,
+    authority: ApplyAuthorityPort | None,
+    grant_id: str | None,
+    check_q25_fn: Callable[[Path, str], str] | None,
+) -> None:
+    """Verify active authority, Q25, parent pin, physical identity, and digest after atomic restore."""
+    _check_authority_and_q25(authority, grant_id, check_q25_fn, root, entry.normalized_rel_path)
+    _, restored_id, _ = verify_target_and_parent(
+        root,
+        entry.normalized_rel_path,
+        os_,
+        expected_parent_id=entry.parent_physical_id,
+        allow_missing_parent=False,
+        parent_err_code=ErrorCode.REVISION_CONFLICT,
+        parent_err_msg="restored target parent changed after publication",
+    )
+    if (
+        restored_id is None
+        or restored_id.is_link
+        or restored_id.is_dir
+        or (entry.original_physical_id is not None and restored_id.token() != entry.original_physical_id)
+        or file_digest(tgt) != entry.original_digest
+    ):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "restored target verification failed")
+
+
 def publish_and_verify_rb_target(
     proposals: ProposalStorePort,
     authority: ApplyAuthorityPort,
@@ -380,17 +420,30 @@ def publish_and_verify_rb_target(
         _fail_conflict()
         raise BrainError(ErrorCode.REVISION_CONFLICT, "revision conflict") from err
 
-    pub_id = phys.stat_physical_identity(tgt)
-    if (
-        pub_id is None
-        or pub_id.is_link
-        or pub_id.is_dir
-        or (entry.replacement_physical_id is not None and pub_id.token() != entry.replacement_physical_id)
-        or file_digest(tgt) != entry.replacement_digest
-    ):
+    try:
+        _check_authority_and_q25(authority, grant_id, check_q25_fn, root, entry.normalized_rel_path)
+        _, pub_id, _ = verify_target_and_parent(
+            root,
+            entry.normalized_rel_path,
+            os_,
+            expected_parent_id=entry.parent_physical_id,
+            allow_missing_parent=False,
+            parent_err_code=ErrorCode.REVISION_CONFLICT,
+            parent_err_msg="published rollback parent changed",
+        )
+        if (
+            pub_id is None
+            or pub_id.is_link
+            or pub_id.is_dir
+            or (entry.replacement_physical_id is not None and pub_id.token() != entry.replacement_physical_id)
+            or file_digest(tgt) != entry.replacement_digest
+        ):
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "published rollback verification failed")
+    except BrainError as err:
+        if isinstance(err, BackupInspectionIoError):
+            raise
         _fail_conflict()
-        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "published rollback verification failed")
-    _check_authority_and_q25(authority, grant_id, check_q25_fn, root, entry.normalized_rel_path)
-    os_.permissions.restore_file_mode(tgt, entry.original_mode)
-    os_.permissions.restore_file_acl(tgt, entry.replacement_acl)
+        raise
+    # A transient permission-restore failure after verified publish stays resumable in ROLLING_BACK.
+    restore_rollback_permissions(os_, tgt, entry)
     return FileJournalPhase.REPLACEMENT_PUBLISHED

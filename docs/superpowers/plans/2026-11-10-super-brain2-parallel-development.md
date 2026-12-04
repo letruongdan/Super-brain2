@@ -39,6 +39,8 @@ Giữ thứ tự SP1 → SP7 và toàn bộ phạm vi chức năng của từng 
 4. **Nghiệm thu theo phiên bản.** Gom các finding đã sửa trên cùng SHA sạch để chạy chung full gate Windows với đủ các phiên bản Python, inventory, seal và JUnit bắt buộc. Nếu phải sửa mã sau lượt đó, chạy lại gate cho SHA mới. Timeout làm thiếu kết quả vẫn là thiếu bằng chứng. Với mốc Windows đầu tiên, ghi thời gian thực từng ô CI hosted. Khi mọi điều kiện khác đều đạt, vượt 300 giây riêng ở tổng thời gian của ô không chặn mốc này. Đưa tối ưu về 300 giây vào backlog sau lần bàn giao thành công. Giữ các deadline hành vi bên trong test và chính sách đo ngân sách local.
 5. **Mở nghiệm thu macOS/Linux.** Xét ở cuối SP6, khi MCP đã vận hành chính thức trên Windows và được dùng để phát triển chính Super-brain2. Cần ít nhất 3 lần tái sử dụng thành công trên 3 task thật khác nhau của repo, với ít nhất 2 skill khác nhau. Mỗi ca ghi task, skill/revision được cấp qua MCP và thao tác hoặc kết quả kiểm thử chứng minh agent đã áp dụng. Các lượt chạy lại cùng task chỉ đóng góp một ca thành công. Báo cáo cả số ca thành công và tổng số lần thử, kể cả lần thất bại. Khi đạt điều kiện, mở full gate macOS/Linux và xử lý backlog theo nền tảng.
 
+**Áp dụng khi làm SP5.** Sau các mốc phụ thuộc của SP1–SP4, tiếp tục đầy đủ phạm vi SP5 trên Windows. Ghi lại các task dùng chính MCP của Super-brain2 trong repo này, gồm skill/revision, hành vi áp dụng và kết quả từng lần thử. SP6 dùng các bằng chứng đó để xét ngưỡng ở mục 5. Nghiệm thu đầy đủ macOS/Linux không phải điều kiện bắt đầu hoặc hoàn tất mốc SP5 nội bộ.
+
 ## Review Focus
 
 1. Hai branch sửa chung một file hoặc thay đổi cùng một contract dù đường dẫn khác nhau. Đối chiếu phạm vi trước khi giao, kiểm diff tại điểm tích hợp và giao phần chung cho một owner.

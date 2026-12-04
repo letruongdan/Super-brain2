@@ -415,13 +415,17 @@ def test_reconcile_journals_r21_case93_case107_and_trust_reset(
         bak1 = stg2 / "bak-0"
         c.os_.publisher.write_new(bak1, b"U0 m1\n")
         c.os_.permissions.secure_file(bak1)
+        hold2 = stg2 / "rb-hold-1"
+        c.os_.publisher.write_new(hold2, b"Rep m2\n")
+        c.os_.permissions.secure_file(hold2)
         f1.write_bytes(b"Rep m1\n")
         phys = c.os_.physical
         assert phys is not None
         bak1_id = phys.stat_physical_identity(bak1)
         f1_id = phys.stat_physical_identity(f1)
         f2_id = phys.stat_physical_identity(f2)
-        assert bak1_id is not None and f1_id is not None and f2_id is not None
+        hold2_id = phys.stat_physical_identity(hold2)
+        assert bak1_id is not None and f1_id is not None and f2_id is not None and hold2_id is not None
         c.authority.open_turn_intent(journal_id=jid2, approval_id=rec2.approval_id, direction=JournalDirection.ROLLBACK)
         now = _now_utc_fn(c)()
         j2 = ApplyJournal(
@@ -433,7 +437,7 @@ def test_reconcile_journals_r21_case93_case107_and_trust_reset(
                     digest_bytes(b"Rep m1\n"), str(stg2 / "rep-0"), str(bak1), f1_id.token(), None),
                 FileJournalEntry("M2.md", str(c.checkout), ManagedFormat.RAW, "m2", FileOriginalState.PRESENT,
                     FileJournalPhase.RESTORED, digest_bytes(b"U0 m2\n"), f2_id.token(),
-                    digest_bytes(b"Rep m2\n"), str(stg2 / "rep-1"), None, None, None),
+                    digest_bytes(b"Rep m2\n"), str(stg2 / "rep-1"), None, hold2_id.token(), None),
             ),
             created_at=now, updated_at=now,
         )
@@ -446,6 +450,7 @@ def test_reconcile_journals_r21_case93_case107_and_trust_reset(
         assert rep2.rolled_back_journals == 1 and rep2.continued_journals == 0
         assert c.proposals.get_proposal(p2.proposal_id).status is ProposalStatus.ROLLED_BACK
         assert f1.read_bytes() == b"U0 m1\n" and f2.read_bytes() == b"U0 m2\n"
+        assert hold2.read_bytes() == b"Rep m2\n" and phys.stat_physical_identity(hold2) == hold2_id
         noop = _run_reconcile(c)
         assert noop.touched_journal_ids == ()
     finally:

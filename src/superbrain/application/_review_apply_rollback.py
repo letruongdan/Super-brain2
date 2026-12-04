@@ -19,6 +19,7 @@ from superbrain.application._review_apply_exec_checks import (
     execute_finish_hardened_revert,
     publish_and_verify_rb_target,
     resolve_entry_staging_dir,
+    restore_rollback_permissions,
     reverify_before_move_revert,
     reverify_mark_published_after_harden,
 )
@@ -94,12 +95,6 @@ def _conflict(message: str = "revision conflict") -> BrainError:
 
 
 _save_rolling_back = save_rolling_back_journal
-
-
-def _restore_target_permissions(os_: OsAdapters, tgt: Path, entry: FileJournalEntry) -> None:
-    """Restore POSIX mode and Windows DACL (when specified) after publishing rollback bytes."""
-    os_.permissions.restore_file_mode(tgt, entry.original_mode)
-    os_.permissions.restore_file_acl(tgt, entry.replacement_acl)
 
 
 def plan_rollback_targets_impl(
@@ -441,7 +436,7 @@ def run_applied_rollback_entries(
                 grant_id=grant.grant_id, check_q25_fn=check_q25_fn,
             )
         if action == "mark_published":
-            _restore_target_permissions(os_, tgt, entry)
+            restore_rollback_permissions(os_, tgt, entry)
             mut_entries[idx] = with_journal_entry(
                 entry, phase=FileJournalPhase.REPLACEMENT_PUBLISHED, backup_path=str(bak)
             )

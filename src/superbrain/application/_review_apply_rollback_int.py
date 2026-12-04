@@ -11,6 +11,7 @@ from superbrain.application._review_apply_exec_checks import (
     reverify_before_move_revert,
     reverify_interrupted_rb_after_mutation,
     reverify_interrupted_rb_replacement_before_hold,
+    verify_restored_interrupted_target,
 )
 from superbrain.application._review_apply_ops import (
     BackupInspectionIoError,
@@ -472,11 +473,12 @@ def execute_interrupted_rollback(
 
         if action in ("restore_bak", "hold_then_restore"):
             assert bak_path is not None
-            if action == "restore_bak" and entry.phase is FileJournalPhase.PLANNED:
-                mut_entries[idx] = with_journal_entry(
-                    entry, phase=FileJournalPhase.ORIGINAL_MOVED, backup_path=str(bak_path)
-                )
-                entry = mut_entries[idx]
+            if action == "restore_bak" and (
+                entry.phase is FileJournalPhase.PLANNED or journal.status is not ProposalStatus.ROLLING_BACK
+            ):
+                if entry.phase is FileJournalPhase.PLANNED:
+                    entry = with_journal_entry(entry, phase=FileJournalPhase.ORIGINAL_MOVED, backup_path=str(bak_path))
+                    mut_entries[idx] = entry
                 journal = _save_rolling_back(proposals, journal, mut_entries, done_utc_fn())
                 try:
                     reverify_interrupted_rb_after_mutation(
@@ -484,8 +486,8 @@ def execute_interrupted_rollback(
                         entry,
                         root=root,
                         bak_path=bak_path,
-                        hold_path=None,
-                        require_hold=False,
+                        hold_path=hold_path,
+                        require_hold=(entry.phase is FileJournalPhase.REPLACEMENT_PUBLISHED),
                         authority=authority,
                         grant_id=grant.grant_id,
                         check_q25_fn=check_q25_fn,
@@ -512,20 +514,28 @@ def execute_interrupted_rollback(
                 )
                 mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
                 raise _conflict() from err
-            restored_id = phys.stat_physical_identity(tgt)
-            if (
-                restored_id is None
-                or restored_id.is_link
-                or restored_id.is_dir
-                or (entry.original_physical_id is not None and restored_id.token() != entry.original_physical_id)
-                or file_digest(tgt) != entry.original_digest
-            ):
-                mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
+            try:
+                verify_restored_interrupted_target(
+                    os_,
+                    phys,
+                    entry,
+                    root=root,
+                    tgt=tgt,
+                    authority=authority,
+                    grant_id=grant.grant_id,
+                    check_q25_fn=check_q25_fn,
+                )
+            except BrainError as err:
+                if isinstance(err, BackupInspectionIoError):
+                    raise
+                mut_entries[idx] = with_journal_entry(
+                    entry,
+                    phase=FileJournalPhase.CONFLICT,
+                    backup_path=verified_bak_kept(os_, phys, entry, bak_path, propagate_io_error=True),
+                )
                 mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
-                raise BrainError(ErrorCode.INTEGRITY_FAILURE, "restored target verification failed")
-            verify_active_grant(authority, grant.grant_id)
-            if check_q25_fn is not None:
-                check_q25_fn(root, entry.normalized_rel_path)
+                raise
+            # A transient failure while restoring permissions after verified publish remains resumable.
             os_.permissions.restore_file_mode(tgt, entry.original_mode)  # the backup was owner-only
             os_.permissions.restore_file_acl(tgt, entry.original_acl)
             mut_entries[idx] = with_journal_entry(

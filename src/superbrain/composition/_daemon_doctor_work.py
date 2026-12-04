@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import shutil
 import sqlite3
 import threading
 import time
@@ -235,22 +234,21 @@ def _run_worker(
     adapters = self._adapters
     snap: DoctorSnapshot | None = None
     sp2: Sp2DoctorReport | None = None
-    snap_dir: Path | None = None
     transient = False
     try:
         if checkout_root is not None:
             adapters.paths.reject_unsafe_path(str(checkout_root))
             if os.path.lexists(checkout_root):
                 adapters.paths.reject_links(checkout_root)
-        snap_dir = build_worker_db_snapshot(root, lease.job_id, adapters)
-        snap = StorageDoctorReader(adapters).read_snapshot(
-            root.root,
-            db_root=snap_dir,
-            checkout_root=checkout_root,
-            expected_store_id=fences.store_id,
-            privacy_scanner=self._scanner,
-            capture_probe=self._fix_hooks.capture_probe,
-        )
+        with build_worker_db_snapshot(root, lease.job_id, adapters) as snap_dir:
+            snap = StorageDoctorReader(adapters).read_snapshot(
+                root.root,
+                db_root=snap_dir,
+                checkout_root=checkout_root,
+                expected_store_id=fences.store_id,
+                privacy_scanner=self._scanner,
+                capture_probe=self._fix_hooks.capture_probe,
+            )
         sp2 = self._sp2_probe(root.root, checkout_root) if self._sp2_probe is not None else None
     except BrainError as err:
         _m._LOGGER.warning("doctor snapshot reader failed in background worker (code=%s)", err.code.value)
@@ -260,8 +258,6 @@ def _run_worker(
         _m._LOGGER.warning("doctor snapshot reader failed in background worker")
         snap = None
     finally:
-        if snap_dir is not None:
-            shutil.rmtree(snap_dir, ignore_errors=True)
         with self._lock:
             self._workers.discard(threading.current_thread())
             if self._generation == gen and self._active_token is token:

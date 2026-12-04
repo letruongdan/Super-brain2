@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -244,8 +243,7 @@ def run_online_doctor_fix(
             outcomes["restart_daemon"] = _not_started("restart_daemon")
         return build_interrupted_fix_response(actions, outcomes)
 
-    snap_dir = build_worker_db_snapshot(root, f"fix-{new_id()}", adapters)
-    try:
+    with build_worker_db_snapshot(root, f"fix-{new_id()}", adapters) as snap_dir:
         post_snap = read_doctor_snapshot(
             root.root,
             adapters,
@@ -255,8 +253,6 @@ def run_online_doctor_fix(
             privacy_scanner=scanner,
             capture_probe=cfg_hooks.capture_probe,
         )
-    finally:
-        shutil.rmtree(snap_dir, ignore_errors=True)
     post_report = inspect_doctor_snapshot(post_snap, privacy_scanner=scanner)
     # The recheck is current only if the cutoff, the generation and the credential still hold after the scan; a
     # restore or revocation during the scan makes it a report of a runtime that no longer exists.

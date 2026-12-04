@@ -19,6 +19,7 @@ from __future__ import annotations
 import importlib
 import inspect
 import json
+import sqlite3
 import sys
 import threading
 from collections.abc import Callable
@@ -31,6 +32,7 @@ import pytest
 from superbrain.core._kernel_approval import CLI_HARNESS_ID
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.kernel import KernelRecord
+from superbrain.ports.os import PermissionProblem
 from superbrain.storage.idempotency import StagedKernelStore
 from tests.integration.test_doctor_jobs import BOUND_WAIT_S, MACHINE_ID, OWNER_DAN, _submit_tool
 from tests.integration.test_i4_f4_f8_remediation import (
@@ -219,7 +221,10 @@ def test_r4_01c_control_restart_startup_not_suppressed_by_previous_epoch_checkou
         assert rep.get("ok") is True and _data(rep).get("status") == "completed", rep
         run_a = str(_data(rep)["doctor_run_id"])
     env.clock.advance(timedelta(hours=2))  # S1 is 25 h old (stale); the checkout run is 2 h old
+    sidecars = tuple(env.root.store_db.with_name(env.root.store_db.name + suffix) for suffix in ("-wal", "-shm"))
+    assert not any(p.exists() for p in sidecars), "precondition: the stopped daemon checkpointed its store"
     base = _run_count(env)
+    assert not any(p.exists() for p in sidecars), "counting persisted DoctorRuns created SQLite sidecars"
     with env.serve() as d2:
         d2.loop.wait_doctor_settled(timeout=BOUND_WAIT_S)
         _wait_until(lambda: _run_count(env) > base, 3.0)
@@ -278,6 +283,105 @@ def test_r4_01d_cli_report_scope_for_completed_runs(trusted_tmp: Path) -> None:
     if _data(rep_none).get("doctor_run_id") != s1:
         violations.append(f"control: store-wide report must reuse the store-wide run {s1}: {_brief(rep_none)}")
     assert not violations, "I4-R4-01 (CLI report scope):\n" + "\n".join(violations)
+
+
+def test_r4_01d_active_snapshot_does_not_invalidate_completed_reports(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§5.9/§13: revalidating live permissions does not inspect a worker's private SQLite copy."""
+    env = _Env(trusted_tmp, "r4-01d-open-snapshot")
+    co_a = _checkout(env, "repo-a")
+    co_b = _checkout(env, "repo-b")
+    opened = threading.Event()
+    release = threading.Event()
+    armed = threading.Event()
+    snapshots: list[Path] = []
+    live_inspections: list[Path] = []
+    transient: Path | None = None
+    real_connect: Callable[..., sqlite3.Connection] = sqlite3.connect
+
+    def connect(database: str | Path, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        nonlocal transient
+        connection = real_connect(database, *args, **kwargs)
+        dest = Path(database)
+        snapshot = dest.parent.parent
+        if (
+            armed.is_set() and not snapshots and dest.name == env.root.store_db.name
+            and snapshot.name.startswith("doctor-snap-")
+        ):
+            snapshots.append(snapshot)
+            transient = dest
+            opened.set()
+            try:
+                if not release.wait(BOUND_WAIT_S * 2):
+                    raise AssertionError("the regression probe did not release the open snapshot")
+            except BaseException:
+                connection.close()
+                raise
+            finally:
+                transient = None
+        return connection
+
+    permissions = env.os_.permissions
+    if sys.platform == "win32":
+        from superbrain.adapters.os.permissions import WindowsPermissionGuard
+
+        assert isinstance(permissions, WindowsPermissionGuard)
+        real_entry = permissions._entry_problem
+
+        def entry_problem(path: Path, user: str, allowed: set[str]) -> str | None:
+            if path == transient:
+                live_inspections.append(path)
+                return "SQLite target still has the process-default owner"
+            return real_entry(path, user, allowed)
+
+        monkeypatch.setattr(permissions, "_entry_problem", entry_problem)
+    else:
+        real_object = permissions.object_problems
+
+        def object_problems(path: Path) -> list[PermissionProblem]:
+            if path == transient:
+                live_inspections.append(path)
+                return [PermissionProblem(path, "SQLite target still has the process-default owner")]
+            return real_object(path)
+
+        monkeypatch.setattr(permissions, "object_problems", object_problems)
+    monkeypatch.setattr(sqlite3, "connect", connect)
+
+    with env.serve() as d:
+        assert d.loop.wait_doctor_settled(timeout=BOUND_WAIT_S)
+        store_before = _report(d, env, env.cli_token, wait_ms=10_000)
+        a_before = _report(d, env, env.cli_token, wait_ms=10_000, checkout=co_a)
+        store_run = _data(store_before).get("doctor_run_id")
+        a_run = _data(a_before).get("doctor_run_id")
+        assert isinstance(store_run, str) and store_run and isinstance(a_run, str) and a_run != store_run
+        armed.set()
+        try:
+            b_running = _report(d, env, env.cli_token, wait_ms=0, checkout=co_b)
+            assert b_running.get("ok") is True and _data(b_running).get("job_id"), b_running
+            assert opened.wait(BOUND_WAIT_S), "B never reached a physically open SQLite snapshot"
+            assert transient is not None and transient.is_file(), "precondition: a real SQLite target exists"
+            snapshot = snapshots[0]
+            a_reused = _report(d, env, env.cli_token, wait_ms=0, checkout=co_a)
+            store_reused = _report(d, env, env.cli_token, wait_ms=0)
+            reused = {
+                "A": _data(a_reused).get("doctor_run_id"),
+                "store": _data(store_reused).get("doctor_run_id"),
+            }
+            assert reused == {"A": a_run, "store": store_run}, (
+                f"live checks inspected transient files: {live_inspections}"
+            )
+            assert not live_inspections
+            assert not snapshot.is_relative_to(env.root.root)
+            assert not permissions.object_problems(snapshot)
+            assert not permissions.check_ancestors(snapshot)
+        finally:
+            release.set()
+        assert d.loop.wait_doctor_settled(timeout=BOUND_WAIT_S)
+        b_completed = _report(d, env, env.cli_token, wait_ms=10_000, checkout=co_b)
+        b_run = _data(b_completed).get("doctor_run_id")
+        assert isinstance(b_run, str) and b_run and b_run not in {a_run, store_run}
+        assert not snapshot.exists(), "the completed worker left its private snapshot behind"
 
 
 def _spell(co: Path, variant: str) -> str:

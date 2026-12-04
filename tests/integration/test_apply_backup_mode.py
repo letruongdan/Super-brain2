@@ -188,8 +188,7 @@ def test_interrupted_apply_rollback_restores_the_user_mode(e2e: E2ECtx, monkeypa
 
 
 def test_doctor_snapshot_leaves_the_data_root_owner_only_under_a_permissive_umask(trusted_tmp: Path) -> None:
-    """A doctor process keeps the user's umask (often 022): every directory and copy it creates in the data root is
-    owner-only by itself (POSIX mode, Windows DACL), including the parents a snapshot needs."""
+    """A Doctor copy stays private under umask 022 and leaves the separately audited data root owner-only."""
     import os
 
     from superbrain.adapters.os import os_adapters
@@ -200,11 +199,17 @@ def test_doctor_snapshot_leaves_the_data_root_owner_only_under_a_permissive_umas
     rt = open_kernel_job_runtime(trusted_tmp / "data", os_)
     previous = os.umask(0o022)
     try:
-        snap = build_worker_db_snapshot(rt.root, "umask-022", os_)
+        with build_worker_db_snapshot(rt.root, "umask-022", os_) as snap:
+            assert not snap.is_relative_to(rt.root.root)
+            assert (snap / "store" / "brain.db").is_file()
+            assert (snap / "policy" / "policy.db").is_file()
+            assert not os_.permissions.problems(snap)
+            assert not os_.permissions.check_ancestors(snap)
+            assert not os_.permissions.problems(rt.root.root)
+        assert not snap.exists(), "the snapshot context left a copy behind"
     finally:
         os.umask(previous)
         rt.close()
-    assert snap.is_relative_to(trusted_tmp / "data")
     found = os_.permissions.problems(trusted_tmp / "data")
     problems = [f"{p.path.relative_to(trusted_tmp)}: {p.reason}" for p in found]
     assert problems == []
@@ -9777,6 +9782,9 @@ def test_windows_r19_f4_int_rb_hold_and_f5_delete_only_cross_volume(
         "finish_revert_grant_ended_before_unlink",
         "int_rb_grant_ended_after_save_rep_pub",
         "int_rb_q25_changed_after_save_orig_moved",
+        "int_rb_postpublish_grant_revoked",
+        "int_rb_postpublish_q25_refused",
+        "int_rb_postpublish_active_control_ok",
         "finish_revert_sync_dir_error_after_unlink",
         "finish_revert_resume_post_unlink_calls_sync_dir",
     ],
@@ -10133,7 +10141,7 @@ def test_windows_r20_f1_f2_authority_and_sync_durability(
     orig_u_ir: Callable[[ApplyJournal], ApplyJournal] = e2e.proposals.update_journal
 
     def _crash_apply_ir(j: ApplyJournal) -> ApplyJournal:
-        if case == "int_rb_grant_ended_after_save_rep_pub":
+        if case == "int_rb_grant_ended_after_save_rep_pub" or case.startswith("int_rb_postpublish_"):
             if (
                 j.direction is JournalDirection.APPLY
                 and j.files[0].phase is FileJournalPhase.REPLACEMENT_PUBLISHED
@@ -10183,6 +10191,84 @@ def test_windows_r20_f1_f2_authority_and_sync_durability(
         monkeypatch.undo()
         assert not hold_ir.exists()
         assert fp_ir.read_bytes() == b"U1 r20 ir\n"
+        return
+
+    if case.startswith("int_rb_postpublish_"):
+        bak_ir = Path(j_ir_mid.files[0].backup_path or "")
+        assert bak_ir.is_file() and bak_ir.read_bytes() == b"U0 r20 ir\n"
+        assert fp_ir.read_bytes() == b"U1 r20 ir\n"
+        assert e2e.os_.physical is not None
+        original_id = e2e.os_.physical.stat_physical_identity(bak_ir)
+        assert original_id is not None
+        original_acl = j_ir_mid.files[0].original_acl
+        restored_acls: list[str | None] = []
+        target_attribute_writes: list[str] = []
+
+        def _publish_then_drift(src: Path, dst: Path) -> None:
+            real_pub_nr(src, dst)
+            if src == bak_ir and dst == fp_ir:
+                restored_acls.append(e2e.os_.permissions.file_acl(dst))
+                if case == "int_rb_postpublish_grant_revoked":
+                    e2e.authority.end_recovery_grant(
+                        grant_id=j_ir_mid.grant_id, reason="trust_reset", final_status="recovery_required"
+                    )
+
+        def _check_q25_after_pub(_root: Path, _rel: str) -> str:
+            if restored_acls and case == "int_rb_postpublish_q25_refused":
+                raise BrainError(ErrorCode.UNSAFE_PATH, "Q25 refused after restoring original")
+            return ""
+
+        def _track_target_mode(path: Path, mode: int | None) -> None:
+            if path == fp_ir:
+                target_attribute_writes.append("mode")
+            real_restore_mode(path, mode)
+
+        def _track_target_acl(path: Path, acl: str | None) -> None:
+            if path == fp_ir:
+                target_attribute_writes.append("ACL")
+            real_restore_acl(path, acl)
+
+        monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _publish_then_drift)
+        monkeypatch.setattr(e2e.os_.permissions, "restore_file_mode", _track_target_mode)
+        monkeypatch.setattr(e2e.os_.permissions, "restore_file_acl", _track_target_acl)
+        refusal: BrainError | None = None
+        try:
+            execute_interrupted_rollback(
+                e2e.proposals,
+                e2e.authority,
+                e2e.os_,
+                now_utc=_done_utc(),
+                done_utc_fn=_done_utc,
+                journal_id=jid_ir,
+                check_q25_fn=_check_q25_after_pub,
+            )
+        except BrainError as err:
+            refusal = err
+        monkeypatch.undo()
+
+        assert len(restored_acls) == 1, "atomic restore must finish before the injected drift"
+        assert restored_acls[0] is not None and restored_acls[0] != original_acl
+        assert fp_ir.read_bytes() == b"U0 r20 ir\n"
+        assert e2e.os_.physical.stat_physical_identity(fp_ir) == original_id
+        assert not bak_ir.exists()
+        assert hold_ir.read_bytes() == b"U1 r20 ir\n"
+        actual = e2e.svc.get_journal(jid_ir)
+        if case == "int_rb_postpublish_active_control_ok":
+            assert refusal is None
+            assert target_attribute_writes == ["mode", "ACL"]
+            assert e2e.os_.permissions.file_acl(fp_ir) == original_acl
+            assert actual.status is ProposalStatus.ROLLED_BACK
+            return
+
+        assert not target_attribute_writes, "target attributes written after rollback authority changed"
+        assert refusal is not None
+        expected_code = (
+            ErrorCode.UNAUTHENTICATED if case == "int_rb_postpublish_grant_revoked" else ErrorCode.UNSAFE_PATH
+        )
+        assert refusal.code is expected_code
+        assert e2e.os_.permissions.file_acl(fp_ir) == restored_acls[0]
+        assert actual.status is ProposalStatus.RECOVERY_REQUIRED
+        assert e2e.svc.get_proposal(prop_ir.proposal_id).status is ProposalStatus.RECOVERY_REQUIRED
         return
 
     # int_rb_q25_changed_after_save_orig_moved
@@ -16772,3 +16858,285 @@ def test_r34_04_posix_ensure_dir_on_volume_fstat_oserror_maps_to_brain_error_and
         assert closed == [child_fd_num, parent_fd_num]
         assert mkdir_calls == [child]
         assert child.exists()
+
+
+@_WINDOWS_ONLY
+@pytest.mark.parametrize(
+    "case",
+    [
+        "applied_post_rename_parent_swap_blocks_acl",
+        "applied_post_rename_perm_interruption_resumable",
+        "interrupted_post_rename_parent_swap_blocks_acl",
+        "interrupted_post_rename_perm_interruption_resumable",
+        "positive_active_controls",
+    ],
+)
+def test_r54_rollback_post_rename_blocks_acl_and_perm_error_stays_resumable(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """R54 convergence: post-rename parent/identity drift blocks ACL writes; permission interruption stays resumable."""
+    import superbrain.application._review_apply_exec_checks as exec_checks
+
+    store_id = e2e.rt.store.store_id
+    real_pub_nr = cast(NoReplacePublisher, e2e.os_.publisher).publish_no_replace
+    real_secure = e2e.os_.permissions.secure_file
+    real_restore_mode = e2e.os_.permissions.restore_file_mode
+    real_restore_acl = e2e.os_.permissions.restore_file_acl
+    real_verify_tp = exec_checks.verify_target_and_parent
+
+    def _done_utc() -> str:
+        return e2e.clock.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+    def _seed_applied(tag: str) -> tuple[str, Path, RollbackPlan, ApprovalMessage]:
+        fp = e2e.checkout / f"R54_APP_{tag}.md"
+        fp.write_bytes(b"U0 r54 app\n")
+        real_secure(fp)
+        grant(fp, _USERS_SID, _FILE_GENERIC_READ)
+        prop = e2e.svc.create_proposal(
+            owner_id=OWNER,
+            kind="bootstrap",
+            reason=tag,
+            resources=(RiskResource("c2"),),
+            targets=(TargetWriteInput(e2e.checkout, fp.name, b"U1 r54 app\n", ManagedFormat.RAW, "r1"),),
+        )
+        e2e.svc.apply_proposal(
+            prop.proposal_id,
+            approval=_sign_proposal_msg(
+                e2e.rt, store_id, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK
+            ),
+            signer_id=e2e.signer.signer_id,
+            channel=ApprovalChannel.SSH_KEY,
+        )
+        grant(fp, _AUTH_USERS_SID, _FILE_GENERIC_READ)
+        plan = e2e.svc.plan_rollback_targets(prop.proposal_id)
+        rb_msg = _sign_proposal_msg(
+            e2e.rt,
+            store_id,
+            e2e.svc.get_proposal(prop.proposal_id),
+            action=ApprovalAction.ROLLBACK,
+            recovery_scope=RecoveryScope.ROLLBACK,
+            target_files=plan.target_files,
+            resource_digests=plan.resource_digests,
+        )
+        return prop.proposal_id, fp, plan, rb_msg
+
+    def _seed_interrupted(tag: str) -> tuple[str, str, Path, str | None]:
+        fp = e2e.checkout / f"R54_INT_{tag}.md"
+        fp.write_bytes(b"U0 r54 int\n")
+        real_secure(fp)
+        grant(fp, _USERS_SID, _FILE_GENERIC_READ)
+        expected_orig_acl = e2e.os_.permissions.file_acl(fp)
+        prop = e2e.svc.create_proposal(
+            owner_id=OWNER,
+            kind="bootstrap",
+            reason=tag,
+            resources=(RiskResource("c2"),),
+            targets=(TargetWriteInput(e2e.checkout, fp.name, b"U1 r54 int\n", ManagedFormat.RAW, "r1"),),
+        )
+        orig_u = e2e.proposals.update_journal
+
+        def _crash_apply(j: ApplyJournal) -> ApplyJournal:
+            if j.direction is JournalDirection.APPLY and j.files[0].phase is FileJournalPhase.ORIGINAL_MOVED:
+                raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "stop after move before save ORIGINAL_MOVED")
+            return orig_u(j)
+
+        monkeypatch.setattr(e2e.proposals, "update_journal", _crash_apply)
+        with pytest.raises(BrainError):
+            e2e.svc.apply_proposal(
+                prop.proposal_id,
+                approval=_sign_proposal_msg(
+                    e2e.rt,
+                    store_id,
+                    prop,
+                    action=ApprovalAction.APPLY,
+                    recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK,
+                ),
+                signer_id=e2e.signer.signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+            )
+        monkeypatch.undo()
+        jid = e2e.svc.get_proposal(prop.proposal_id).active_journal_id or ""
+        return prop.proposal_id, jid, fp, expected_orig_acl
+
+    if case == "applied_post_rename_parent_swap_blocks_acl":
+        pid, fp, plan, rb_msg = _seed_applied(case)
+        published = [False]
+        perm_writes: list[str] = []
+
+        def _pub_spy(src: Path, dst: Path) -> None:
+            real_pub_nr(src, dst)
+            if dst == fp:
+                published[0] = True
+
+        def _fake_tp(root: Path, rel_path: str, os_: Any, **kwargs: Any) -> Any:
+            p_id, cid, p_ex = real_verify_tp(root, rel_path, os_, **kwargs)
+            if (
+                published[0]
+                and rel_path == fp.name
+                and kwargs.get("parent_err_msg") == "published rollback parent changed"
+            ):
+                raise BrainError(ErrorCode.REVISION_CONFLICT, "published rollback parent changed")
+            return p_id, cid, p_ex
+
+        def _spy_mode(path: Path, mode: int | None) -> None:
+            if path == fp:
+                perm_writes.append("mode")
+            real_restore_mode(path, mode)
+
+        def _spy_acl(path: Path, acl: str | None) -> None:
+            if path == fp:
+                perm_writes.append("acl")
+            real_restore_acl(path, acl)
+
+        monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _pub_spy)
+        monkeypatch.setattr(exec_checks, "verify_target_and_parent", _fake_tp)
+        monkeypatch.setattr(e2e.os_.permissions, "restore_file_mode", _spy_mode)
+        monkeypatch.setattr(e2e.os_.permissions, "restore_file_acl", _spy_acl)
+        with pytest.raises(BrainError) as exc_info:
+            e2e.svc.rollback_applied_proposal(
+                pid, approval=rb_msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY, plan=plan
+            )
+        monkeypatch.undo()
+        assert published[0] is True
+        assert exc_info.value.code is ErrorCode.REVISION_CONFLICT
+        assert perm_writes == []
+        assert e2e.svc.get_proposal(pid).status is ProposalStatus.RECOVERY_REQUIRED
+        jid = e2e.svc.get_proposal(pid).active_journal_id or ""
+        assert e2e.svc.get_journal(jid).files[0].phase is FileJournalPhase.CONFLICT
+        return
+
+    if case == "applied_post_rename_perm_interruption_resumable":
+        pid, fp, plan, rb_msg = _seed_applied(case)
+        fail_once = [True]
+
+        def _flaky_acl(path: Path, acl: str | None) -> None:
+            if path == fp and fail_once[0]:
+                fail_once[0] = False
+                raise BrainError(ErrorCode.IO_ERROR, "transient ACL write failure")
+            real_restore_acl(path, acl)
+
+        monkeypatch.setattr(e2e.os_.permissions, "restore_file_acl", _flaky_acl)
+        with pytest.raises(BrainError) as exc_io:
+            e2e.svc.rollback_applied_proposal(
+                pid, approval=rb_msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY, plan=plan
+            )
+        monkeypatch.undo()
+        assert exc_io.value.code is ErrorCode.IO_ERROR
+        assert fp.read_bytes() == b"U0 r54 app\n"
+        jid = e2e.svc.get_proposal(pid).active_journal_id or ""
+        j_mid = e2e.svc.get_journal(jid)
+        assert j_mid.status is ProposalStatus.ROLLING_BACK
+        assert j_mid.files[0].phase is FileJournalPhase.ORIGINAL_MOVED
+        resumed = run_applied_rollback_entries(
+            e2e.proposals,
+            e2e.authority,
+            e2e.os_,
+            prop=e2e.proposals.get_proposal(pid),
+            journal=j_mid,
+            grant=e2e.authority.recovery_grant(j_mid.grant_id),
+            done_utc_fn=_done_utc,
+            emit_crashpoints=False,
+            resume=True,
+            data_root=e2e.root,
+        )
+        assert resumed.status is ProposalStatus.ROLLED_BACK
+        assert resumed.files[0].phase is FileJournalPhase.REPLACEMENT_PUBLISHED
+        assert e2e.svc.get_proposal(pid).status is ProposalStatus.ROLLED_BACK
+        assert e2e.os_.permissions.file_acl(fp) == j_mid.files[0].replacement_acl
+        return
+
+    if case == "interrupted_post_rename_parent_swap_blocks_acl":
+        pid, jid, fp, _ = _seed_interrupted(case)
+        restored = [False]
+        perm_writes_int: list[str] = []
+
+        def _pub_spy(src: Path, dst: Path) -> None:
+            real_pub_nr(src, dst)
+            if dst == fp:
+                restored[0] = True
+
+        def _fake_tp(root: Path, rel_path: str, os_: Any, **kwargs: Any) -> Any:
+            p_id, cid, p_ex = real_verify_tp(root, rel_path, os_, **kwargs)
+            if (
+                restored[0]
+                and rel_path == fp.name
+                and kwargs.get("parent_err_msg") == "restored target parent changed after publication"
+            ):
+                raise BrainError(ErrorCode.REVISION_CONFLICT, "restored target parent changed after publication")
+            return p_id, cid, p_ex
+
+        def _spy_mode(path: Path, mode: int | None) -> None:
+            if path == fp:
+                perm_writes_int.append("mode")
+            real_restore_mode(path, mode)
+
+        def _spy_acl(path: Path, acl: str | None) -> None:
+            if path == fp:
+                perm_writes_int.append("acl")
+            real_restore_acl(path, acl)
+
+        monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _pub_spy)
+        monkeypatch.setattr(exec_checks, "verify_target_and_parent", _fake_tp)
+        monkeypatch.setattr(e2e.os_.permissions, "restore_file_mode", _spy_mode)
+        monkeypatch.setattr(e2e.os_.permissions, "restore_file_acl", _spy_acl)
+        with pytest.raises(BrainError) as exc_int:
+            execute_interrupted_rollback(
+                e2e.proposals, e2e.authority, e2e.os_, now_utc=_done_utc(), done_utc_fn=_done_utc, journal_id=jid
+            )
+        monkeypatch.undo()
+        assert restored[0] is True
+        assert exc_int.value.code is ErrorCode.REVISION_CONFLICT
+        assert perm_writes_int == []
+        assert e2e.svc.get_journal(jid).status is ProposalStatus.RECOVERY_REQUIRED
+        assert e2e.svc.get_journal(jid).files[0].phase is FileJournalPhase.CONFLICT
+        return
+
+    if case == "interrupted_post_rename_perm_interruption_resumable":
+        pid, jid, fp, expected_orig_acl = _seed_interrupted(case)
+        fail_once = [True]
+
+        def _flaky_acl(path: Path, acl: str | None) -> None:
+            if path == fp and fail_once[0]:
+                fail_once[0] = False
+                raise BrainError(ErrorCode.IO_ERROR, "transient ACL write failure")
+            real_restore_acl(path, acl)
+
+        monkeypatch.setattr(e2e.os_.permissions, "restore_file_acl", _flaky_acl)
+        with pytest.raises(BrainError) as exc_io:
+            execute_interrupted_rollback(
+                e2e.proposals, e2e.authority, e2e.os_, now_utc=_done_utc(), done_utc_fn=_done_utc, journal_id=jid
+            )
+        monkeypatch.undo()
+        assert exc_io.value.code is ErrorCode.IO_ERROR
+        assert fp.read_bytes() == b"U0 r54 int\n"
+        j_mid = e2e.svc.get_journal(jid)
+        assert j_mid.status is ProposalStatus.ROLLING_BACK
+        assert j_mid.files[0].phase is FileJournalPhase.ORIGINAL_MOVED
+        resumed = execute_interrupted_rollback(
+            e2e.proposals, e2e.authority, e2e.os_, now_utc=_done_utc(), done_utc_fn=_done_utc, journal_id=jid
+        )
+        assert resumed.status is ProposalStatus.ROLLED_BACK
+        assert resumed.files[0].phase is FileJournalPhase.RESTORED
+        assert e2e.svc.get_proposal(pid).status is ProposalStatus.ROLLED_BACK
+        assert e2e.os_.permissions.file_acl(fp) == expected_orig_acl
+        return
+
+    # positive_active_controls
+    pid_a, fp_a, plan_a, rb_a = _seed_applied(f"{case}_app")
+    j_a = e2e.svc.rollback_applied_proposal(
+        pid_a, approval=rb_a, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY, plan=plan_a
+    )
+    assert j_a.status is ProposalStatus.ROLLED_BACK
+    assert fp_a.read_bytes() == b"U0 r54 app\n"
+    assert e2e.os_.permissions.file_acl(fp_a) == j_a.files[0].replacement_acl
+
+    pid_i, jid_i, fp_i, orig_acl_i = _seed_interrupted(f"{case}_int")
+    j_i = execute_interrupted_rollback(
+        e2e.proposals, e2e.authority, e2e.os_, now_utc=_done_utc(), done_utc_fn=_done_utc, journal_id=jid_i
+    )
+    assert j_i.status is ProposalStatus.ROLLED_BACK
+    assert fp_i.read_bytes() == b"U0 r54 int\n"
+    assert e2e.svc.get_proposal(pid_i).status is ProposalStatus.ROLLED_BACK
+    assert e2e.os_.permissions.file_acl(fp_i) == orig_acl_i
