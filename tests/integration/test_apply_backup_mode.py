@@ -13318,6 +13318,55 @@ def test_r23_01_legacy_missing_hold_survives_multi_entry_rewrite_and_case93(
     assert contra_exc.value.code is ErrorCode.INVALID_INPUT
 
 
+def _stage_interrupted_finish_revert_hardlink(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    prop_id: str,
+    jid: str,
+    j0: ApplyJournal,
+    bak: Path,
+    tgt: Path,
+    real_pub_nr: Any,
+    done_utc_fn: Any,
+) -> ApplyJournal:
+    """Create the interrupted half-hardlink finish-revert state on Windows DACL drift or POSIX directly."""
+    if sys.platform == "win32":
+        def _link_partial(src: Path, dst: Path) -> None:
+            if src == bak and dst == tgt:
+                os.link(src, dst)
+                raise OSError("unlink failed after hardlink")
+            real_pub_nr(src, dst)
+
+        monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _link_partial)
+        with pytest.raises(BrainError):
+            run_applied_rollback_entries(
+                e2e.proposals,
+                e2e.authority,
+                e2e.os_,
+                prop=e2e.proposals.get_proposal(prop_id),
+                journal=j0,
+                grant=e2e.authority.recovery_grant(j0.grant_id),
+                done_utc_fn=done_utc_fn,
+                check_q25_fn=None,
+                emit_crashpoints=False,
+                resume=True,
+                data_root=e2e.root,
+            )
+        monkeypatch.undo()
+    else:
+        from superbrain.application._review_apply_ops import save_rolling_back_journal, with_journal_entry
+
+        save_rolling_back_journal(
+            e2e.proposals, j0, [with_journal_entry(j0.files[0], backup_path=str(bak))], done_utc_fn()
+        )
+        os.link(bak, tgt)
+    j_after = e2e.proposals.get_journal(jid)
+    assert j_after.files[0].phase is FileJournalPhase.PLANNED and j_after.files[0].backup_path == str(bak)
+    assert tgt.exists() and bak.exists()
+    return j_after
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -13461,23 +13510,10 @@ def test_r23_02_backup_content_read_io_error_preserves_backup_path(
         return
 
     if case == "finish_revert_read_io":
-        def _link_partial(src: Path, dst: Path) -> None:
-            if src == bak and dst == tgt:
-                os.link(src, dst)
-                raise OSError("unlink failed after hardlink")
-            real_pub_nr(src, dst)
-
-        monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _link_partial)
-        with pytest.raises(BrainError):
-            run_applied_rollback_entries(
-                e2e.proposals, e2e.authority, e2e.os_, prop=e2e.proposals.get_proposal(prop.proposal_id),
-                journal=j0, grant=e2e.authority.recovery_grant(j0.grant_id), done_utc_fn=_done_utc,
-                check_q25_fn=None, emit_crashpoints=False, resume=True, data_root=e2e.root,
-            )
-        monkeypatch.undo()
-        j0 = e2e.proposals.get_journal(jid)
-        assert j0.files[0].phase is FileJournalPhase.PLANNED and j0.files[0].backup_path == str(bak)
-        assert tgt.exists() and bak.exists()
+        j0 = _stage_interrupted_finish_revert_hardlink(
+            e2e, monkeypatch, prop_id=prop.proposal_id, jid=jid, j0=j0, bak=bak, tgt=tgt,
+            real_pub_nr=real_pub_nr, done_utc_fn=_done_utc,
+        )
 
     if case == "ended_grant_read_io":
         e2e.authority.end_recovery_grant(
@@ -13845,23 +13881,10 @@ def test_r24_01_backup_stat_brain_io_error_preserves_rolling_back_for_retry(
     bak = baks[0]
 
     if case in finish_cases:
-        def _link_partial(src: Path, dst: Path) -> None:
-            if src == bak and dst == tgt:
-                os.link(src, dst)
-                raise OSError("unlink failed after hardlink")
-            real_pub_nr(src, dst)
-
-        monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _link_partial)
-        with pytest.raises(BrainError):
-            run_applied_rollback_entries(
-                e2e.proposals, e2e.authority, e2e.os_, prop=e2e.proposals.get_proposal(prop.proposal_id),
-                journal=j0, grant=e2e.authority.recovery_grant(j0.grant_id), done_utc_fn=_done_utc,
-                check_q25_fn=None, emit_crashpoints=False, resume=True, data_root=e2e.root,
-            )
-        monkeypatch.undo()
-        j0 = e2e.proposals.get_journal(jid)
-        assert j0.files[0].phase is FileJournalPhase.PLANNED and j0.files[0].backup_path == str(bak)
-        assert tgt.exists() and bak.exists()
+        j0 = _stage_interrupted_finish_revert_hardlink(
+            e2e, monkeypatch, prop_id=prop.proposal_id, jid=jid, j0=j0, bak=bak, tgt=tgt,
+            real_pub_nr=real_pub_nr, done_utc_fn=_done_utc,
+        )
 
     if case == "ended_grant_single_stat_brain_io":
         e2e.authority.end_recovery_grant(
