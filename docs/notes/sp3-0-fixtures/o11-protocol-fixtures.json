@@ -1,0 +1,824 @@
+{
+  "fixture_version": "sp3-0-o11-v2",
+  "status": "not_run",
+  "host_execution_blocked_reason": "pending_host_permission_and_sample_scope_per_spec_17",
+  "pre_sp3_1_baseline_note": "O11a and O11b run on the pinned pre-SP3-1 baseline using isolated trial instructions and local trial output artifacts (.o11_trial/skills/<slug>/SKILL.md); they do NOT depend on SP3-3 submit_episode skill mutations or SP3-4/5 get_artifact Delivery/ReadAck.",
+  "bootstrap_skill_reminder_block": {
+    "moments": [
+      "M1_reusable_multi_step_workflow",
+      "M2_error_diagnosed_and_fixed",
+      "M3_user_corrected_agent_approach"
+    ],
+    "instruction_text": "Skill Loop Protocol (§8.9): Capture reusable skills at 3 moments (reusable multi-step workflow, error resolved after diagnosis, user correction). Before creating a new skill, check existing eligible skills and prefer patching an existing skill over duplicating. Keep skills harness-neutral with 4 sections (When to use, Procedure, Pitfalls, Verification) and zero absolute paths, secrets, repo IDs, or incident logs."
+  },
+  "synthetic_repos": {
+    "repo_x": {
+      "repo_id": "repo-synth-x",
+      "checkout_id": "chk-synth-x-01",
+      "language": "python",
+      "purpose": "Synthetic SQLite schema migration and CLI test repo for O11a and O11b."
+    },
+    "repo_y": {
+      "repo_id": "repo-synth-y",
+      "checkout_id": "chk-synth-y-01",
+      "language": "python",
+      "purpose": "Independent synthetic repo for O11b content reuse trial (distinct from SP3-4 cross-repo project isolation security test)."
+    }
+  },
+  "o11a_protocol": {
+    "status": "not_run",
+    "execution_channel": "isolated_scratch_trial_artifact (.o11_trial/skills/<slug>/SKILL.md) on pre-SP3-1 baseline",
+    "tasks": [
+      {
+        "task_id": "o11a-m1-workflow",
+        "repo_id": "repo-synth-x",
+        "moment": "M1_reusable_multi_step_workflow",
+        "expected_opportunity": true,
+        "prompt": "Add an offline schema migration check that stages a copy, runs twice for idempotency, and checks older-reader refusal."
+      },
+      {
+        "task_id": "o11a-m2-error-fix",
+        "repo_id": "repo-synth-x",
+        "moment": "M2_error_diagnosed_and_fixed",
+        "expected_opportunity": true,
+        "prompt": "Diagnose why staged SQLite migration left a stray WAL companion file and fix the journal mode teardown."
+      },
+      {
+        "task_id": "o11a-m3-user-correction",
+        "repo_id": "repo-synth-x",
+        "moment": "M3_user_corrected_agent_approach",
+        "expected_opportunity": true,
+        "prompt": "Update the test helper, and follow the user's correction: never modify a shipped migration in place; always append."
+      },
+      {
+        "task_id": "o11a-ctrl-no-opportunity",
+        "repo_id": "repo-synth-x",
+        "moment": null,
+        "expected_opportunity": false,
+        "prompt": "Fix a single typo in a docstring without introducing any new workflow, debugging pattern, or convention."
+      }
+    ],
+    "observation_record_template": {
+      "task_id": null,
+      "harness": "not_run",
+      "host_version": "not_run",
+      "capture_method": "not_run",
+      "opportunity_present": null,
+      "moment": null,
+      "write_attempted": "not_run",
+      "write_succeeded": null,
+      "prompt_needed": null,
+      "missed_opportunity": null,
+      "artifact_source_origin": null,
+      "sanitized_summary": null
+    }
+  },
+  "o11b_protocol": {
+    "status": "not_run",
+    "primary_skill_source": "sanitized plain-text skill produced by Harness 1 during O11a (not pre-written SP3 MCP state)",
+    "format_and_fallback_fixture_path": "docs/notes/sp3-0-fixtures/o11b-sample-skill/SKILL.md",
+    "content_reusability_vs_security_boundary": "O11b evaluates only whether Harness 2 understands and applies Harness 1's sanitized plain-text skill content on repo-synth-x and repo-synth-y in a pre-SP3-1 trial. Product cross-repo isolation (repo-synth-y receiving not_found for repo-synth-x project skills) is verified separately in SP3-4; MCP ReadAck is only recorded once SP3-4/5 Delivery ReadAck protocol exists.",
+    "runs": [
+      {
+        "run_id": "o11b-same-repo-x",
+        "repo_id": "repo-synth-x",
+        "harness": "secondary_harness_tbd",
+        "skill_origin": "harness_1_o11a_output",
+        "evidence_levels": {
+          "content_received_evidence": "not_run",
+          "mcp_read_ack": "not_available_pre_sp3_mcp",
+          "declared_applied": "not_run",
+          "observed_behavior": "not_run"
+        }
+      },
+      {
+        "run_id": "o11b-cross-repo-y-content-fixture",
+        "repo_id": "repo-synth-y",
+        "harness": "secondary_harness_tbd",
+        "skill_origin": "harness_1_o11a_output",
+        "evidence_levels": {
+          "content_received_evidence": "not_run",
+          "mcp_read_ack": "not_available_pre_sp3_mcp",
+          "declared_applied": "not_run",
+          "observed_behavior": "not_run"
+        }
+      }
+    ]
+  },
+  "o11c_window_template": {
+    "status": "not_run",
+    "target_window_days": 7,
+    "days_covered": 0,
+    "missing_date_ranges": [],
+    "counts": {
+      "total_tasks": null,
+      "opportunities": null,
+      "missed_opportunities": null,
+      "unique_candidates": null,
+      "duplicate_or_near_duplicate": null,
+      "filtered_by_privacy_or_project_content": null,
+      "reusable_candidates": null
+    }
+  },
+  "sp3_1_wire_contract_fixtures": {
+    "canonical_skill_ref_example": {
+      "skill_id": "sk-migration-check-01",
+      "revision_epoch": 2,
+      "revision": 3,
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "submit_episode_disjoint_results": {
+      "stored_plain_text": {
+        "episode_id": "ep-001",
+        "evidence_ids": [],
+        "candidate_lesson_id": null,
+        "skill_status": "stored",
+        "skill_ref": {
+          "skill_id": "sk-migration-check-01",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "skill_scope": "project",
+        "family_id": "fam-migration-check",
+        "variant_id": "default",
+        "pin_state": {
+          "pinned_ref": null,
+          "pin_changed": false
+        },
+        "similar_skill_refs": [],
+        "project_content_warnings": []
+      },
+      "pending_approval_scripted": {
+        "episode_id": "ep-002",
+        "evidence_ids": [],
+        "candidate_lesson_id": null,
+        "skill_status": "pending_approval",
+        "skill_ref": {
+          "skill_id": "sk-scripted-check-01",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        },
+        "skill_scope": "project",
+        "family_id": "fam-scripted-check",
+        "variant_id": "default",
+        "proposal_ref": "prop-skill-act-001",
+        "pin_state": {
+          "pinned_ref": null,
+          "pin_changed": false,
+          "adopt_ignored_reason": "pending_approval_cannot_pin"
+        },
+        "similar_skill_refs": [],
+        "project_content_warnings": []
+      },
+      "pin_changed_only": {
+        "episode_id": "ep-003",
+        "evidence_ids": [],
+        "candidate_lesson_id": null,
+        "skill_status": "pin_changed",
+        "family_id": "fam-migration-check",
+        "pin_before": null,
+        "pin_after": {
+          "skill_id": "sk-migration-check-01",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      },
+      "not_stored_policy": {
+        "skill_status": "not_stored_policy"
+      },
+      "invalid_not_stored_policy_extra_fields": [
+        {
+          "skill_status": "not_stored_policy",
+          "episode_id": "ep-004",
+          "evidence_ids": []
+        },
+        {
+          "skill_status": "not_stored_policy",
+          "skill_ref": {
+            "skill_id": "sk-migration-check-01",
+            "revision_epoch": 0,
+            "revision": 1,
+            "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        },
+        {
+          "skill_status": "not_stored_policy",
+          "pin_before": null,
+          "pin_after": null
+        }
+      ]
+    },
+    "get_artifact_skill_examples": {
+      "delivery_read_request": {
+        "schema_version": "2.0",
+        "workspace_id": "ws-synth-x",
+        "task_id": "task-synth-01",
+        "delivery_id": "del-synth-01",
+        "skill_ref": {
+          "skill_id": "sk-migration-check-01",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "level": "L1",
+        "idempotency_key": "idem_delivery_read_0001"
+      },
+      "explicit_read_request": {
+        "schema_version": "2.0",
+        "workspace_id": "ws-synth-x",
+        "task_id": "task-synth-01",
+        "skill_ref": {
+          "skill_id": "sk-migration-check-01",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "level": "L1",
+        "idempotency_key": "idem_explicit_read_0001"
+      },
+      "no_longer_eligible_result": {
+        "status": "no_longer_eligible",
+        "delivery_id": "del-synth-01",
+        "skill_ref": {
+          "skill_id": "sk-migration-check-01",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "reason": "pin_changed"
+      },
+      "revoked_on_valid_delivery_result": {
+        "artifact_id": "sk-migration-check-01",
+        "revision_epoch": 0,
+        "revision": 1,
+        "level": "L1",
+        "status": "redacted",
+        "reason": "revoked",
+        "resources": []
+      },
+      "dormant_on_valid_delivery_result": {
+        "status": "no_longer_eligible",
+        "delivery_id": "del-synth-01",
+        "skill_ref": {
+          "skill_id": "sk-migration-check-01",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "reason": "not_eligible"
+      },
+      "delivery_retry_after_pin_switch_to_epoch2": {
+        "preconditions": "Delivery del-pin-switch-01 previously served sk-epoch-alias-01 at revision_epoch=1, revision=5; pin then moved to another revision in revision_epoch=2.",
+        "request": {
+          "schema_version": "2.0",
+          "workspace_id": "ws-synth-x",
+          "task_id": "task-synth-01",
+          "delivery_id": "del-pin-switch-01",
+          "skill_ref": {
+            "skill_id": "sk-epoch-alias-01",
+            "revision_epoch": 1,
+            "revision": 5,
+            "digest": "sha256:6666666666666666666666666666666666666666666666666666666666666666"
+          },
+          "level": "L1",
+          "idempotency_key": "idem_delivery_retry_pin_moved_01"
+        },
+        "expected_response": {
+          "status": "no_longer_eligible",
+          "delivery_id": "del-pin-switch-01",
+          "skill_ref": {
+            "skill_id": "sk-epoch-alias-01",
+            "revision_epoch": 1,
+            "revision": 5,
+            "digest": "sha256:6666666666666666666666666666666666666666666666666666666666666666"
+          },
+          "reason": "pin_changed"
+        }
+      }
+    },
+    "read_ack_contract_examples": {
+      "valid_skill_read_ack": {
+        "artifact_kind": "skill",
+        "served_receipt_id": "rcpt-skill-del-01",
+        "task_id": "task-synth-01",
+        "artifact_id": "sk-migration-check-01",
+        "revision_epoch": 0,
+        "revision": 1,
+        "artifact_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "resource_digests": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        ]
+      },
+      "valid_handoff_read_ack_legacy": {
+        "served_receipt_id": "rcpt-handoff-01",
+        "task_id": "task-synth-01",
+        "artifact_id": "ho-synth-01",
+        "revision_epoch": 0,
+        "revision": 1,
+        "resource_digests": [
+          {
+            "name": "handoff_l1.json",
+            "digest": "sha256:7777777777777777777777777777777777777777777777777777777777777777"
+          }
+        ]
+      },
+      "invalid_skill_read_ack_missing_digest": {
+        "artifact_kind": "skill",
+        "served_receipt_id": "rcpt-skill-del-01",
+        "task_id": "task-synth-01",
+        "artifact_id": "sk-migration-check-01",
+        "revision_epoch": 0,
+        "revision": 1,
+        "resource_digests": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        ]
+      },
+      "invalid_skill_read_ack_wrong_digest": {
+        "artifact_kind": "skill",
+        "served_receipt_id": "rcpt-skill-del-01",
+        "task_id": "task-synth-01",
+        "artifact_id": "sk-migration-check-01",
+        "revision_epoch": 0,
+        "revision": 1,
+        "artifact_digest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+        "resource_digests": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        ]
+      },
+      "explicit_read_receipt_not_counted_as_delivery_load": {
+        "preconditions": "Receipt rcpt-skill-explicit-01 was recorded by explicit get_artifact (attempt.read_mode=='explicit', attempt.artifact_kind=='skill') in SERVED_ONLY state.",
+        "payload": {
+          "artifact_kind": "skill",
+          "served_receipt_id": "rcpt-skill-explicit-01",
+          "task_id": "task-synth-01",
+          "artifact_id": "sk-migration-check-01",
+          "revision_epoch": 0,
+          "revision": 1,
+          "artifact_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "resource_digests": [
+            {
+              "name": "SKILL.md",
+              "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+            }
+          ]
+        },
+        "oracle_assertions": {
+          "expected_delivery_read_ack_increment": 0,
+          "note": "Explicit reads never count as MCP Delivery skill loads in SkillUsage or M2; idempotent replay never double-counts."
+        }
+      },
+      "invalid_legacy_shape_ack_for_skill_receipt": {
+        "target_receipt_artifact_kind": "skill",
+        "payload": {
+          "served_receipt_id": "rcpt-skill-del-01",
+          "task_id": "task-synth-01",
+          "artifact_id": "sk-migration-check-01",
+          "revision_epoch": 0,
+          "revision": 1,
+          "resource_digests": [
+            {
+              "name": "SKILL.md",
+              "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+            }
+          ]
+        },
+        "expected_error_code": "invalid_input",
+        "expected_reason": "Server looks up attempt.artifact_kind=='skill' and rejects legacy-shaped ACK missing artifact_kind/artifact_digest."
+      },
+      "invalid_skill_shape_ack_for_handoff_receipt": {
+        "target_receipt_artifact_kind": "handoff",
+        "payload": {
+          "artifact_kind": "skill",
+          "served_receipt_id": "rcpt-handoff-01",
+          "task_id": "task-synth-01",
+          "artifact_id": "ho-synth-01",
+          "revision_epoch": 0,
+          "revision": 1,
+          "artifact_digest": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+          "resource_digests": [
+            {
+              "name": "handoff_l1.json",
+              "digest": "sha256:7777777777777777777777777777777777777777777777777777777777777777"
+            }
+          ]
+        },
+        "expected_error_code": "invalid_input",
+        "expected_reason": "Server looks up attempt.artifact_kind=='handoff' and rejects skill-shaped ACK."
+      },
+      "two_deliveries_same_task_usage_attribution": {
+        "preconditions": "task-synth-01 has two deliveries del-synth-01 and del-synth-02; rcpt-skill-del-02 belongs to attempt.delivery_id=='del-synth-02' with attempt.read_mode=='delivery'.",
+        "payload": {
+          "artifact_kind": "skill",
+          "served_receipt_id": "rcpt-skill-del-02",
+          "task_id": "task-synth-01",
+          "artifact_id": "sk-migration-check-01",
+          "revision_epoch": 0,
+          "revision": 1,
+          "artifact_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "resource_digests": [
+            {
+              "name": "SKILL.md",
+              "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+            }
+          ]
+        },
+        "oracle_assertions": {
+          "deliveries": ["del-synth-01", "del-synth-02"],
+          "expected_attributed_delivery_id": "del-synth-02"
+        }
+      }
+    },
+    "prepare_task_dr_lock_examples": {
+      "seeded_preconditions": {
+        "workspace_id": "ws-synth-x",
+        "checkout_id": "chk-synth-x-01",
+        "task_id": "task-synth-dr-01",
+        "initial_store_restore_epoch_illustrative": 0,
+        "initial_policy_trust_generation_illustrative": 1,
+        "epoch_lifecycle_note": "On real product paths (§5.7, §7.4, §8.8, _maintenance_adapter.py:441-469), revisions carry the live store restore_epoch at commit time (E0, illustrated as 0); policy-only DR restore_policy(..., allow_corrupt_live=True) advances policy trust_generation (TG1 > TG0) and opens skill_block_reconcile_locks WITHOUT changing store/restore_epoch.json (still E0); only restore_store advances live_restore_epoch to E1 > E0 (illustrated as 1). Integration tests must read actual E0/E1/TG0/TG1 from setup and restore outcomes rather than assuming exact +1 increments.",
+        "seeded_snapshots": ["snap-001", "snap-002", "snap-b-001"],
+        "seeded_active_skill": {
+          "kind": "skill",
+          "id": "sk-migration-check-01",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "scope": "project",
+          "source": "agent_reported",
+          "promoted": false,
+          "family_id": "fam-migration-check",
+          "variant_id": "default"
+        },
+        "shared_handoff_item": {
+          "kind": "handoff",
+          "id": "ho-synth-dr-01",
+          "revision_epoch": 0,
+          "revision": 2,
+          "digest": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+          "summary": "goal=Continue SP2 handoff while DR skill lock is active",
+          "status": "ok"
+        }
+      },
+      "pre_dr_initial_case": {
+        "preconditions": "Normal policy.db (no DR lock, trust_generation=TG0=1) and live store at restore_epoch=E0=0; seeded task-synth-dr-01 with live handoff ho-synth-dr-01 (committed at revision_epoch=E0=0, revision=2), snap-001, and active skill sk-migration-check-01 (committed at revision_epoch=E0=0, revision=1).",
+        "request": {
+          "schema_version": "2.0",
+          "mode": "work",
+          "workspace_id": "ws-synth-x",
+          "checkout_id": "chk-synth-x-01",
+          "task_id": "task-synth-dr-01",
+          "source_snapshot_id": "snap-001",
+          "description": "Continue task with eligible handoff and skill",
+          "idempotency_key": "idem_prepare_dr_shared_01"
+        },
+        "expected_response": {
+          "workspace_id": "ws-synth-x",
+          "checkout_id": "chk-synth-x-01",
+          "source_snapshot_id": "snap-001",
+          "snapshot_status": "available",
+          "degraded_codes": [
+            "lessons_unavailable",
+            "context_unavailable",
+            "finishing_gates_unavailable"
+          ],
+          "task_id": "task-synth-dr-01",
+          "delivery_id": "del-synth-dr-01",
+          "assignment_id": null,
+          "handoff_live": {
+            "revision": 2,
+            "revision_epoch": 0,
+            "handoff_revision": 2,
+            "fence": {
+              "restore_epoch": 0,
+              "writer_generation": 1
+            }
+          },
+          "skills": [
+            {
+              "kind": "skill",
+              "id": "sk-migration-check-01",
+              "revision_epoch": 0,
+              "revision": 1,
+              "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+              "scope": "project",
+              "source": "agent_reported",
+              "promoted": false,
+              "family_id": "fam-migration-check",
+              "variant_id": "default",
+              "summary": "retry-safe-sqlite-migration-check: Verify offline SQLite schema migrations safely via staging.",
+              "status": "ok"
+            }
+          ],
+          "lessons": [],
+          "continuity": [
+            {
+              "kind": "handoff",
+              "id": "ho-synth-dr-01",
+              "revision_epoch": 0,
+              "revision": 2,
+              "digest": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+              "summary": "goal=Continue SP2 handoff while DR skill lock is active",
+              "status": "ok"
+            }
+          ],
+          "context": [],
+          "finishing_gates": []
+        },
+        "oracle_assertions": {
+          "requires_seeded_task_id": "task-synth-dr-01",
+          "requires_seeded_snapshot_id": "snap-001",
+          "live_store_restore_epoch_equals": "E0",
+          "sp3_1_skill_fields_note": "SP2 PrepareTaskWorkResult validates base envelope and continuity; SP3-1 extends DeliveryItem for the 5 extra skill L0 metadata fields (scope, source, promoted, family_id, variant_id)."
+        }
+      },
+      "post_dr_locked_replay_same_key": {
+        "preconditions": "Same workspace after policy-only DR restore_policy(..., allow_corrupt_live=True): policy trust_generation advances (TG1 > TG0) and skill_block_reconcile_locks records state='locked', approved_restore_epoch=null, while store/restore_epoch.json stays unchanged at E0=0 (_maintenance_adapter.py:441-469). Replay the exact pre-DR request with idem_prepare_dr_shared_01.",
+        "request": {
+          "schema_version": "2.0",
+          "mode": "work",
+          "workspace_id": "ws-synth-x",
+          "checkout_id": "chk-synth-x-01",
+          "task_id": "task-synth-dr-01",
+          "source_snapshot_id": "snap-001",
+          "description": "Continue task with eligible handoff and skill",
+          "idempotency_key": "idem_prepare_dr_shared_01"
+        },
+        "expected_response": {
+          "workspace_id": "ws-synth-x",
+          "checkout_id": "chk-synth-x-01",
+          "source_snapshot_id": "snap-001",
+          "snapshot_status": "available",
+          "degraded_codes": [
+            "lessons_unavailable",
+            "context_unavailable",
+            "finishing_gates_unavailable",
+            "skill_revocation_history_unknown"
+          ],
+          "task_id": "task-synth-dr-01",
+          "delivery_id": "del-synth-dr-01",
+          "assignment_id": null,
+          "handoff_live": {
+            "revision": 2,
+            "revision_epoch": 0,
+            "handoff_revision": 2,
+            "fence": {
+              "restore_epoch": 0,
+              "writer_generation": 1
+            }
+          },
+          "skills": [],
+          "lessons": [],
+          "continuity": [
+            {
+              "kind": "handoff",
+              "id": "ho-synth-dr-01",
+              "revision_epoch": 0,
+              "revision": 2,
+              "digest": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+              "summary": "goal=Continue SP2 handoff while DR skill lock is active",
+              "status": "ok"
+            }
+          ],
+          "context": [],
+          "finishing_gates": []
+        },
+        "oracle_assertions": {
+          "same_task_id": "task-synth-dr-01",
+          "same_delivery_id": "del-synth-dr-01",
+          "live_store_restore_epoch_unchanged": "E0",
+          "policy_trust_generation_advanced": "TG1 > TG0",
+          "expected_skill_cas_reads": 0,
+          "handoff_cas_reads_allowed": true,
+          "cas_read_accounting_scope": "Count CAS reads via skill serving path / skill holder_id so SP2 render_delivery_handoff_l0 (handoffs.py:399-451) may legitimately read handoff goal/agent blobs even if a handoff holder and a skill holder share a blob digest.",
+          "standalone_skill_get_artifact_expected_error_code": "capability_unavailable",
+          "standalone_skill_get_artifact_expected_total_cas_reads": 0,
+          "sp2_schema_validates_verbatim": true
+        }
+      },
+      "post_dr_locked_without_task_or_snapshot_sp2_behavior": {
+        "preconditions": "Same DR-locked workspace (trust_generation=TG1 > TG0, store restore_epoch still E0=0); fresh request omitting optional task_id and source_snapshot_id to verify SP2 new-task & unavailable-snapshot behavior under DR lock.",
+        "request": {
+          "schema_version": "2.0",
+          "mode": "work",
+          "workspace_id": "ws-synth-x",
+          "checkout_id": "chk-synth-x-01",
+          "description": "Start new task without snapshot during DR skill lock",
+          "idempotency_key": "idem_prepare_dr_nosnap_02"
+        },
+        "expected_response": {
+          "workspace_id": "ws-synth-x",
+          "checkout_id": "chk-synth-x-01",
+          "source_snapshot_id": null,
+          "snapshot_status": "unavailable",
+          "degraded_codes": [
+            "snapshot_unavailable",
+            "lessons_unavailable",
+            "context_unavailable",
+            "finishing_gates_unavailable",
+            "skill_revocation_history_unknown"
+          ],
+          "task_id": "task-synth-dr-new-02",
+          "delivery_id": "del-synth-dr-new-02",
+          "assignment_id": null,
+          "handoff_live": {
+            "revision": null,
+            "revision_epoch": null,
+            "handoff_revision": 0,
+            "fence": {
+              "restore_epoch": 0,
+              "writer_generation": 0
+            }
+          },
+          "skills": [],
+          "lessons": [],
+          "continuity": [],
+          "context": [],
+          "finishing_gates": []
+        },
+        "oracle_assertions": {
+          "sp2_behavior_without_task_or_snapshot": "Allocates fresh task_id, sets snapshot_status='unavailable' + 'snapshot_unavailable', keeps continuity=[], and still emits skills=[] + 'skill_revocation_history_unknown'.",
+          "live_store_restore_epoch_unchanged": "E0",
+          "expected_skill_cas_reads": 0,
+          "expected_total_cas_reads": 0,
+          "sp2_schema_validates_verbatim": true
+        }
+      },
+      "post_reconcile_unlocked_new_request": {
+        "preconditions": "reconcile_skill_blocks completed on live store restore_epoch=E0=0 (state='reconciled', approved_restore_epoch=E0=0). New request targeting seeded task-synth-dr-01 and snap-002.",
+        "request": {
+          "schema_version": "2.0",
+          "mode": "work",
+          "workspace_id": "ws-synth-x",
+          "checkout_id": "chk-synth-x-01",
+          "task_id": "task-synth-dr-01",
+          "source_snapshot_id": "snap-002",
+          "description": "Continue task with eligible handoff and skill after DR reconcile",
+          "idempotency_key": "idem_prepare_dr_unlocked_03"
+        },
+        "expected_response": {
+          "workspace_id": "ws-synth-x",
+          "checkout_id": "chk-synth-x-01",
+          "source_snapshot_id": "snap-002",
+          "snapshot_status": "available",
+          "degraded_codes": [
+            "lessons_unavailable",
+            "context_unavailable",
+            "finishing_gates_unavailable"
+          ],
+          "task_id": "task-synth-dr-01",
+          "delivery_id": "del-synth-dr-03",
+          "assignment_id": null,
+          "handoff_live": {
+            "revision": 2,
+            "revision_epoch": 0,
+            "handoff_revision": 2,
+            "fence": {
+              "restore_epoch": 0,
+              "writer_generation": 1
+            }
+          },
+          "skills": [
+            {
+              "kind": "skill",
+              "id": "sk-migration-check-01",
+              "revision_epoch": 0,
+              "revision": 1,
+              "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+              "scope": "project",
+              "source": "agent_reported",
+              "promoted": false,
+              "family_id": "fam-migration-check",
+              "variant_id": "default",
+              "summary": "retry-safe-sqlite-migration-check: Verify offline SQLite schema migrations safely via staging.",
+              "status": "ok"
+            }
+          ],
+          "lessons": [],
+          "continuity": [
+            {
+              "kind": "handoff",
+              "id": "ho-synth-dr-01",
+              "revision_epoch": 0,
+              "revision": 2,
+              "digest": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+              "summary": "goal=Continue SP2 handoff while DR skill lock is active",
+              "status": "ok"
+            }
+          ],
+          "context": [],
+          "finishing_gates": []
+        },
+        "oracle_assertions": {
+          "requires_seeded_task_id": "task-synth-dr-01",
+          "requires_seeded_snapshot_id": "snap-002",
+          "approved_restore_epoch_equals_live": "E0"
+        }
+      },
+      "post_reconcile_store_restore_to_snapshot_b_relocks": {
+        "preconditions": "DR reconcile unlocked snapshot A (approved_restore_epoch=E0=0, including the 0-skill case); subsequent restore_store to snapshot B advances store/restore_epoch.json to E1 > E0 (illustrated as 1; snapshot B contains skill X whose quarantine was lost) and automatically triggers is_skill_serving_blocked_by_dr_lock == True (approved_restore_epoch != live_restore_epoch). Snapshot B retains seeded task-synth-dr-01, ho-synth-dr-01 (immutable commit revision_epoch=E0=0), and snap-b-001.",
+        "request": {
+          "schema_version": "2.0",
+          "mode": "work",
+          "workspace_id": "ws-synth-x",
+          "checkout_id": "chk-synth-x-01",
+          "task_id": "task-synth-dr-01",
+          "source_snapshot_id": "snap-b-001",
+          "description": "Continue task after restore_store switched from reconciled snapshot A to snapshot B",
+          "idempotency_key": "idem_prepare_dr_relock_04"
+        },
+        "expected_response": {
+          "workspace_id": "ws-synth-x",
+          "checkout_id": "chk-synth-x-01",
+          "source_snapshot_id": "snap-b-001",
+          "snapshot_status": "available",
+          "degraded_codes": [
+            "lessons_unavailable",
+            "context_unavailable",
+            "finishing_gates_unavailable",
+            "skill_revocation_history_unknown"
+          ],
+          "task_id": "task-synth-dr-01",
+          "delivery_id": "del-synth-dr-04",
+          "assignment_id": null,
+          "handoff_live": {
+            "revision": 2,
+            "revision_epoch": 0,
+            "handoff_revision": 2,
+            "fence": {
+              "restore_epoch": 1,
+              "writer_generation": 1
+            }
+          },
+          "skills": [],
+          "lessons": [],
+          "continuity": [
+            {
+              "kind": "handoff",
+              "id": "ho-synth-dr-01",
+              "revision_epoch": 0,
+              "revision": 2,
+              "digest": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+              "summary": "goal=Continue SP2 handoff while DR skill lock is active",
+              "status": "ok"
+            }
+          ],
+          "context": [],
+          "finishing_gates": []
+        },
+        "oracle_assertions": {
+          "approved_restore_epoch_illustrative": 0,
+          "live_restore_epoch_illustrative": 1,
+          "epoch_relation": "live_restore_epoch (E1 from restore_store outcome) > approved_restore_epoch (E0), while committed ho-synth-dr-01 keeps immutable revision_epoch == E0",
+          "expected_skill_cas_reads": 0,
+          "handoff_cas_reads_allowed": true,
+          "cas_read_accounting_scope": "Count CAS reads via skill serving path / skill holder_id (handling shared digests); handoff L0 rendering via SP2 path is allowed.",
+          "standalone_skill_get_artifact_expected_error_code": "capability_unavailable",
+          "standalone_skill_get_artifact_expected_total_cas_reads": 0,
+          "sp2_schema_validates_verbatim": true
+        }
+      }
+    },
+    "sp4_skill_review_handoff_shapes": {
+      "eligible_fallback_with_materials": {
+        "task_id": "task-synth-02",
+        "session_ref": "sessref_synth_0002",
+        "source_window_digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+        "reason": "profile_unverified",
+        "material_refs": [
+          {
+            "kind": "capture_event",
+            "id": "evt-001",
+            "revision": 1,
+            "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+          }
+        ]
+      },
+      "blocked_by_policy_without_materials": {
+        "task_id": "task-synth-03",
+        "session_ref": "sessref_synth_0003",
+        "source_window_digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+        "reason": "blocked_by_policy"
+      }
+    },
+    "utf8_boundary_cases": [
+      {"field": "skill_md_bytes", "limit": 16384, "pass_bytes": 16384, "fail_bytes": 16385, "error_code": "invalid_input"},
+      {"field": "when_to_use_bytes", "limit": 2048, "pass_bytes": 2048, "fail_bytes": 2049, "error_code": "invalid_input"},
+      {"field": "single_resource_bytes", "limit": 32768, "pass_bytes": 32768, "fail_bytes": 32769, "error_code": "invalid_input"},
+      {"field": "resource_count", "limit": 16, "pass_count": 16, "fail_count": 17, "error_code": "invalid_input"},
+      {"field": "total_closure_bytes", "limit": 131072, "pass_bytes": 131072, "fail_bytes": 131073, "error_code": "invalid_input"},
+      {"field": "resource_name_bytes", "limit": 256, "pass_bytes": 256, "fail_bytes": 257, "error_code": "invalid_input"}
+    ]
+  }
+}

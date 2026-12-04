@@ -1,0 +1,5152 @@
+{
+  "corpus_version": "sp3-0-o5-v4",
+  "purpose": "Sanitized synthetic corpus for SP3-4 local BM25 selector O5 latency, pre-scoring candidate cap (40/40), default return cap (10/10), and shared utf8-byte-v1 whole-item budget (skill + lesson) with non-empty positive/negative assertions.",
+  "parameters": {
+    "jev_enabled": false,
+    "expected_provider_invocations": 0,
+    "candidate_cap_skills": 40,
+    "candidate_cap_lessons": 40,
+    "deferred_candidate_cap_files": 20,
+    "default_return_cap_skills": 10,
+    "default_return_cap_lessons": 10,
+    "default_context_budget_tokens": 4000,
+    "tokenizer": "utf8-byte-v1",
+    "local_filter_latency_target_ms": 50
+  },
+  "skills": [
+    {
+      "skill_id": "sk-sqlite-migration-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:4683a29eb5643d991a26194433c0c3eda628f693f28aa8799e8a4c7bea340445",
+      "family_id": "fam-sqlite-migration",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "SQLite migration safety",
+      "when_to_use": "Kiểm tra migration SQLite an toàn qua staging và version fence (eligible candidate cap pre scoring)",
+      "tags": [
+        "sqlite",
+        "migration",
+        "fence"
+      ],
+      "l0_utf8_bytes": 128,
+      "recency_rank": 1,
+      "usage_score": 0.885,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-sqlite-migration-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:4683a29eb5643d991a26194433c0c3eda628f693f28aa8799e8a4c7bea340445",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-sqlite-migration",
+        "variant_id": "default",
+        "summary": "SQLite migration safety: Kiểm tra migration SQLite an toàn qua staging và version fence (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 435
+    },
+    {
+      "skill_id": "sk-cas-staging-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:62d684a91aadc1d5101ba96ab5cfefb1bc4cb1c7ef03c79768fbc2ad5af8d9d4",
+      "family_id": "fam-cas-staging",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": true,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "CAS atomic staging",
+      "when_to_use": "Stage blob vào CAS trước commit transaction và dọn staging khi mở kho (eligible candidate cap pre scoring)",
+      "tags": [
+        "cas",
+        "staging",
+        "durability"
+      ],
+      "l0_utf8_bytes": 135,
+      "recency_rank": 2,
+      "usage_score": 0.87,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-cas-staging-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:62d684a91aadc1d5101ba96ab5cfefb1bc4cb1c7ef03c79768fbc2ad5af8d9d4",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-cas-staging",
+        "variant_id": "default",
+        "summary": "CAS atomic staging: Stage blob vào CAS trước commit transaction và dọn staging khi mở kho (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 429
+    },
+    {
+      "skill_id": "sk-pytest-isolation-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:7c9fba2ba11edb1a8f1d373935e33ac69dae29768ffd9179fc3c30076e641c78",
+      "family_id": "fam-pytest-isolation",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Pytest fixture isolation",
+      "when_to_use": "Cô lập DB fixture và thư mục tạm theo từng ca kiểm thử (eligible candidate cap pre scoring)",
+      "tags": [
+        "pytest",
+        "fixture",
+        "isolation"
+      ],
+      "l0_utf8_bytes": 132,
+      "recency_rank": 3,
+      "usage_score": 0.855,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-pytest-isolation-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:7c9fba2ba11edb1a8f1d373935e33ac69dae29768ffd9179fc3c30076e641c78",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-pytest-isolation",
+        "variant_id": "default",
+        "summary": "Pytest fixture isolation: Cô lập DB fixture và thư mục tạm theo từng ca kiểm thử (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 439
+    },
+    {
+      "skill_id": "sk-utf8-budget-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:7521fecc45e52480bcef5aa8a94f7009697629da740089b476e1e6aa1e596c67",
+      "family_id": "fam-utf8-budget",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": true,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "UTF-8 byte budget accounting",
+      "when_to_use": "Đếm byte UTF-8 và cắt chuỗi đúng ranh giới ký tự đa byte tiếng Việt (eligible candidate cap pre scoring)",
+      "tags": [
+        "utf8",
+        "budget",
+        "token"
+      ],
+      "l0_utf8_bytes": 154,
+      "recency_rank": 4,
+      "usage_score": 0.84,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-utf8-budget-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:7521fecc45e52480bcef5aa8a94f7009697629da740089b476e1e6aa1e596c67",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-utf8-budget",
+        "variant_id": "default",
+        "summary": "UTF-8 byte budget accounting: Đếm byte UTF-8 và cắt chuỗi đúng ranh giới ký tự đa byte tiếng Việt (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 448
+    },
+    {
+      "skill_id": "sk-mcp-handshake-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:0aa14e35d9d3882144beb8362c32f6d9aa9825166ccabdff6c519fa19f69ca3a",
+      "family_id": "fam-mcp-handshake",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit",
+        "shell"
+      ],
+      "title": "MCP schema digest handshake",
+      "when_to_use": "Kiểm tra schema_digest hai chiều trước khi gửi bearer hoặc dispatch",
+      "tags": [
+        "mcp",
+        "schema",
+        "handshake"
+      ],
+      "l0_utf8_bytes": 107,
+      "recency_rank": 5,
+      "usage_score": 0.825,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-mcp-handshake-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:0aa14e35d9d3882144beb8362c32f6d9aa9825166ccabdff6c519fa19f69ca3a",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-mcp-handshake",
+        "variant_id": "default",
+        "summary": "MCP schema digest handshake: Kiểm tra schema_digest hai chiều trước khi gửi bearer hoặc dispatch",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 408
+    },
+    {
+      "skill_id": "sk-idempotency-replay-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:41c9ad73db4c49fe493c401d4c2221ef80fa417f45021d9b0ade065f34ea578b",
+      "family_id": "fam-idempotency-replay",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": true,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Idempotency key replay",
+      "when_to_use": "Tái dựng kết quả đã commit theo policy hiện hành khi mất ACK (eligible candidate cap pre scoring)",
+      "tags": [
+        "idempotency",
+        "replay",
+        "ack"
+      ],
+      "l0_utf8_bytes": 135,
+      "recency_rank": 6,
+      "usage_score": 0.81,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-idempotency-replay-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:41c9ad73db4c49fe493c401d4c2221ef80fa417f45021d9b0ade065f34ea578b",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-idempotency-replay",
+        "variant_id": "default",
+        "summary": "Idempotency key replay: Tái dựng kết quả đã commit theo policy hiện hành khi mất ACK (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 443
+    },
+    {
+      "skill_id": "sk-privacy-gate-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:1c5d65257f56440e13a18b4fb599d1ea4a72b2d4c71c962e7d9afd54e973de29",
+      "family_id": "fam-privacy-gate",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Pre-persist privacy filtering",
+      "when_to_use": "Chặn secret trước khi chạm outbox, CAS, SQLite hay log (eligible candidate cap pre scoring)",
+      "tags": [
+        "privacy",
+        "filter",
+        "secret"
+      ],
+      "l0_utf8_bytes": 129,
+      "recency_rank": 7,
+      "usage_score": 0.795,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-privacy-gate-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:1c5d65257f56440e13a18b4fb599d1ea4a72b2d4c71c962e7d9afd54e973de29",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-privacy-gate",
+        "variant_id": "default",
+        "summary": "Pre-persist privacy filtering: Chặn secret trước khi chạm outbox, CAS, SQLite hay log (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 428
+    },
+    {
+      "skill_id": "sk-win32-acl-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:90328c55948b2546fed4074adb325202f640dfb0a1f606cb30bcb40a78300225",
+      "family_id": "fam-win32-acl",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": true,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Owner-only permissions check",
+      "when_to_use": "Áp quyền owner-only trên Windows và POSIX cho data root (eligible candidate cap pre scoring)",
+      "tags": [
+        "acl",
+        "permissions",
+        "win32"
+      ],
+      "l0_utf8_bytes": 127,
+      "recency_rank": 8,
+      "usage_score": 0.78,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-win32-acl-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:90328c55948b2546fed4074adb325202f640dfb0a1f606cb30bcb40a78300225",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-win32-acl",
+        "variant_id": "default",
+        "summary": "Owner-only permissions check: Áp quyền owner-only trên Windows và POSIX cho data root (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 417
+    },
+    {
+      "skill_id": "sk-restore-epoch-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:4372c021741fc5f8f761db23484d1b97e9692414fed86c4048465dc44c6a81c1",
+      "family_id": "fam-restore-epoch",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Epoch-bound artifact refs",
+      "when_to_use": "Gắn revision_epoch vào mọi ref để tránh nhầm revision sau restore (eligible candidate cap pre scoring)",
+      "tags": [
+        "restore",
+        "epoch",
+        "ref"
+      ],
+      "l0_utf8_bytes": 140,
+      "recency_rank": 9,
+      "usage_score": 0.765,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-restore-epoch-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:4372c021741fc5f8f761db23484d1b97e9692414fed86c4048465dc44c6a81c1",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-restore-epoch",
+        "variant_id": "default",
+        "summary": "Epoch-bound artifact refs: Gắn revision_epoch vào mọi ref để tránh nhầm revision sau restore (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 441
+    },
+    {
+      "skill_id": "sk-bm25-tiebreak-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:622237e3ea48e951adeaffe60d755739932a1afdc3f54695ae9f07819e8c568b",
+      "family_id": "fam-bm25-tiebreak",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": true,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit",
+        "shell"
+      ],
+      "title": "Deterministic BM25 tie-breaking",
+      "when_to_use": "Sắp xếp kết quả BM25 kèm tie-break tất định theo scope và ID",
+      "tags": [
+        "bm25",
+        "ranking",
+        "tiebreak"
+      ],
+      "l0_utf8_bytes": 108,
+      "recency_rank": 10,
+      "usage_score": 0.75,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-bm25-tiebreak-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:622237e3ea48e951adeaffe60d755739932a1afdc3f54695ae9f07819e8c568b",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-bm25-tiebreak",
+        "variant_id": "default",
+        "summary": "Deterministic BM25 tie-breaking: Sắp xếp kết quả BM25 kèm tie-break tất định theo scope và ID",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 406
+    },
+    {
+      "skill_id": "sk-symlink-guard-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:bdca0aca9b0547e3480d881e0bebfc2749e2b638fad633cf086a0cfc818c8138",
+      "family_id": "fam-symlink-guard",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Symlink and junction guard",
+      "when_to_use": "Kiểm tra O_NOFOLLOW và physical target ID trước khi đọc ghi (eligible candidate cap pre scoring)",
+      "tags": [
+        "symlink",
+        "junction",
+        "safety"
+      ],
+      "l0_utf8_bytes": 133,
+      "recency_rank": 11,
+      "usage_score": 0.735,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-symlink-guard-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:bdca0aca9b0547e3480d881e0bebfc2749e2b638fad633cf086a0cfc818c8138",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-symlink-guard",
+        "variant_id": "default",
+        "summary": "Symlink and junction guard: Kiểm tra O_NOFOLLOW và physical target ID trước khi đọc ghi (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 434
+    },
+    {
+      "skill_id": "sk-approval-closure-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:52040ac2fb4b83bdbd4dd9600db4c6aa7ce86b2425b6e7a5a16f3f46df85f8e0",
+      "family_id": "fam-approval-closure",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": true,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Approval resource closure",
+      "when_to_use": "Ký duyệt theo digest toàn bộ resource và target files (eligible candidate cap pre scoring)",
+      "tags": [
+        "approval",
+        "closure",
+        "digest"
+      ],
+      "l0_utf8_bytes": 124,
+      "recency_rank": 12,
+      "usage_score": 0.72,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-approval-closure-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:52040ac2fb4b83bdbd4dd9600db4c6aa7ce86b2425b6e7a5a16f3f46df85f8e0",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-approval-closure",
+        "variant_id": "default",
+        "summary": "Approval resource closure: Ký duyệt theo digest toàn bộ resource và target files (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 428
+    },
+    {
+      "skill_id": "sk-outbox-fsync-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:e5d055eb0659a93d8876f9e62bbbbf046d65a7609f2b764fdc28bf2a8d8e0e14",
+      "family_id": "fam-outbox-fsync",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Bounded outbox fsync",
+      "when_to_use": "Ghi outbox giới hạn dung lượng và chỉ xóa mục đã nhận commit ACK (eligible candidate cap pre scoring)",
+      "tags": [
+        "outbox",
+        "fsync",
+        "capture"
+      ],
+      "l0_utf8_bytes": 140,
+      "recency_rank": 13,
+      "usage_score": 0.705,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-outbox-fsync-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:e5d055eb0659a93d8876f9e62bbbbf046d65a7609f2b764fdc28bf2a8d8e0e14",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-outbox-fsync",
+        "variant_id": "default",
+        "summary": "Bounded outbox fsync: Ghi outbox giới hạn dung lượng và chỉ xóa mục đã nhận commit ACK (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 439
+    },
+    {
+      "skill_id": "sk-wal-concurrency-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:69a5b0cf10160ac3e60270a3d06c541e119273b4ecf3c58856dd84b213fd7228",
+      "family_id": "fam-wal-concurrency",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": true,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Single writer WAL locking",
+      "when_to_use": "Duy trì một chủ ghi qua writer.lock và lease epoch đơn điệu (eligible candidate cap pre scoring)",
+      "tags": [
+        "wal",
+        "writer",
+        "lock"
+      ],
+      "l0_utf8_bytes": 134,
+      "recency_rank": 14,
+      "usage_score": 0.69,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-wal-concurrency-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:69a5b0cf10160ac3e60270a3d06c541e119273b4ecf3c58856dd84b213fd7228",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-wal-concurrency",
+        "variant_id": "default",
+        "summary": "Single writer WAL locking: Duy trì một chủ ghi qua writer.lock và lease epoch đơn điệu (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 436
+    },
+    {
+      "skill_id": "sk-ruff-mypy-strict-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:4717d212ebda34e15a6ae91443af5e012150cdf4274c236b4494cd3f94d5b26f",
+      "family_id": "fam-ruff-mypy-strict",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit",
+        "shell"
+      ],
+      "title": "Ruff and strict mypy gate",
+      "when_to_use": "Kiểm soát lint và typing strict cho domain thuần không I/O",
+      "tags": [
+        "ruff",
+        "mypy",
+        "typing"
+      ],
+      "l0_utf8_bytes": 92,
+      "recency_rank": 15,
+      "usage_score": 0.675,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-ruff-mypy-strict-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:4717d212ebda34e15a6ae91443af5e012150cdf4274c236b4494cd3f94d5b26f",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-ruff-mypy-strict",
+        "variant_id": "default",
+        "summary": "Ruff and strict mypy gate: Kiểm soát lint và typing strict cho domain thuần không I/O",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 399
+    },
+    {
+      "skill_id": "sk-import-layers-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:564adff0dc10fd81ac92006fa58ca6a49dc30a1492d196834139d1ba39a0ede7",
+      "family_id": "fam-import-layers",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": true,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Architecture import boundaries",
+      "when_to_use": "Giữ domain thuần không import storage, adapters hay network (eligible candidate cap pre scoring)",
+      "tags": [
+        "architecture",
+        "imports",
+        "domain"
+      ],
+      "l0_utf8_bytes": 133,
+      "recency_rank": 16,
+      "usage_score": 0.66,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-import-layers-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:564adff0dc10fd81ac92006fa58ca6a49dc30a1492d196834139d1ba39a0ede7",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-import-layers",
+        "variant_id": "default",
+        "summary": "Architecture import boundaries: Giữ domain thuần không import storage, adapters hay network (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 431
+    },
+    {
+      "skill_id": "sk-error-redaction-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:ca6f9c7fca7bd19faf202228876fd5f4d9b491f861e3eb67a8fd952152e8f05c",
+      "family_id": "fam-error-redaction",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Static error code logging",
+      "when_to_use": "Chỉ ghi mã pha và mã lỗi tĩnh, không ghi exception raw từ input (eligible candidate cap pre scoring)",
+      "tags": [
+        "logging",
+        "errors",
+        "redaction"
+      ],
+      "l0_utf8_bytes": 138,
+      "recency_rank": 17,
+      "usage_score": 0.645,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-error-redaction-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:ca6f9c7fca7bd19faf202228876fd5f4d9b491f861e3eb67a8fd952152e8f05c",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-error-redaction",
+        "variant_id": "default",
+        "summary": "Static error code logging: Chỉ ghi mã pha và mã lỗi tĩnh, không ghi exception raw từ input (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 443
+    },
+    {
+      "skill_id": "sk-deadline-cutoff-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:db03540dfb9537cc2ebde38da682b41ee639e2861d2005a337f8db8a64ea92c7",
+      "family_id": "fam-deadline-cutoff",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": true,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Monotonic deadline enforcement",
+      "when_to_use": "Áp dụng deadline chung trước bước commit và xử lý cutoff an toàn (eligible candidate cap pre scoring)",
+      "tags": [
+        "deadline",
+        "clock",
+        "cutoff"
+      ],
+      "l0_utf8_bytes": 147,
+      "recency_rank": 18,
+      "usage_score": 0.63,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-deadline-cutoff-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:db03540dfb9537cc2ebde38da682b41ee639e2861d2005a337f8db8a64ea92c7",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-deadline-cutoff",
+        "variant_id": "default",
+        "summary": "Monotonic deadline enforcement: Áp dụng deadline chung trước bước commit và xử lý cutoff an toàn (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 449
+    },
+    {
+      "skill_id": "sk-cli-json-dto-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:4f6a9a35b48e36dbcb17ac094128eae7da0ec30f6ebc5fc96c70487d5d0c978b",
+      "family_id": "fam-cli-json-dto",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Typed application DTOs",
+      "when_to_use": "Trả dataclass có kiểu tại tầng application trước khi format CLI (eligible candidate cap pre scoring)",
+      "tags": [
+        "dto",
+        "application",
+        "cli"
+      ],
+      "l0_utf8_bytes": 136,
+      "recency_rank": 19,
+      "usage_score": 0.615,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-cli-json-dto-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:4f6a9a35b48e36dbcb17ac094128eae7da0ec30f6ebc5fc96c70487d5d0c978b",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-cli-json-dto",
+        "variant_id": "default",
+        "summary": "Typed application DTOs: Trả dataclass có kiểu tại tầng application trước khi format CLI (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 435
+    },
+    {
+      "skill_id": "sk-script-risk-gate-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:545a5b6b55758217000b451478ad2fdec58389eb44bcb5a8601b5d343987919f",
+      "family_id": "fam-script-risk-gate",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": true,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Scripted skill risk classification",
+      "when_to_use": "Xếp skill chứa script hoặc lệnh gián tiếp vào pending_approval (eligible candidate cap pre scoring)",
+      "tags": [
+        "script",
+        "risk",
+        "approval"
+      ],
+      "l0_utf8_bytes": 147,
+      "recency_rank": 20,
+      "usage_score": 0.6,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-script-risk-gate-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:545a5b6b55758217000b451478ad2fdec58389eb44bcb5a8601b5d343987919f",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-script-risk-gate",
+        "variant_id": "default",
+        "summary": "Scripted skill risk classification: Xếp skill chứa script hoặc lệnh gián tiếp vào pending_approval (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 451
+    },
+    {
+      "skill_id": "sk-variant-forking-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:a829dbf91c8e22aa85ac05ebbe9af5a8c93d28caff1d632e96d2f08f666a4ca9",
+      "family_id": "fam-variant-forking",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Cross-repo skill forking",
+      "when_to_use": "Fork skill owner sang project head độc lập cho từng repo (eligible candidate cap pre scoring)",
+      "tags": [
+        "fork",
+        "variant",
+        "scope"
+      ],
+      "l0_utf8_bytes": 126,
+      "recency_rank": 21,
+      "usage_score": 0.585,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-variant-forking-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:a829dbf91c8e22aa85ac05ebbe9af5a8c93d28caff1d632e96d2f08f666a4ca9",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-variant-forking",
+        "variant_id": "default",
+        "summary": "Cross-repo skill forking: Fork skill owner sang project head độc lập cho từng repo (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 431
+    },
+    {
+      "skill_id": "sk-pin-loss-marker-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:647790ae307fb96042c93c3e2413a1e56fad6f1ab1883a1200a01f7fdf3d5f1c",
+      "family_id": "fam-pin-loss-marker",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": true,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Restore pin-loss marker lifecycle",
+      "when_to_use": "Dựng dấu mất pin khi restore và xóa dấu khi gọi skill_pin (eligible candidate cap pre scoring)",
+      "tags": [
+        "pin",
+        "restore",
+        "marker"
+      ],
+      "l0_utf8_bytes": 141,
+      "recency_rank": 22,
+      "usage_score": 0.57,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-pin-loss-marker-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:647790ae307fb96042c93c3e2413a1e56fad6f1ab1883a1200a01f7fdf3d5f1c",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-pin-loss-marker",
+        "variant_id": "default",
+        "summary": "Restore pin-loss marker lifecycle: Dựng dấu mất pin khi restore và xóa dấu khi gọi skill_pin (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 443
+    },
+    {
+      "skill_id": "sk-read-ack-levels-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:d9daab81bf1b408660f7ce7047f5dab74437f04b4b5176a4ca6bbb92fd678572",
+      "family_id": "fam-read-ack-levels",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Five-level skill usage tracking",
+      "when_to_use": "Tách bạch nominated, served_only, read_ack, declared_applied, observed (eligible candidate cap pre scoring)",
+      "tags": [
+        "usage",
+        "read_ack",
+        "delivery"
+      ],
+      "l0_utf8_bytes": 143,
+      "recency_rank": 23,
+      "usage_score": 0.555,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-read-ack-levels-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:d9daab81bf1b408660f7ce7047f5dab74437f04b4b5176a4ca6bbb92fd678572",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-read-ack-levels",
+        "variant_id": "default",
+        "summary": "Five-level skill usage tracking: Tách bạch nominated, served_only, read_ack, declared_applied, observed (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 448
+    },
+    {
+      "skill_id": "sk-json-canonical-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:5413ac927831cf12b2785273e404f92fabc2935f63327e81be2c67c5c7813d8c",
+      "family_id": "fam-json-canonical",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": true,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Canonical JSON serialization",
+      "when_to_use": "Tuần tự hóa JSON sắp khóa cố định để tính SHA-256 nhất quán (eligible candidate cap pre scoring)",
+      "tags": [
+        "canonical",
+        "json",
+        "sha256"
+      ],
+      "l0_utf8_bytes": 146,
+      "recency_rank": 24,
+      "usage_score": 0.54,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-json-canonical-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:5413ac927831cf12b2785273e404f92fabc2935f63327e81be2c67c5c7813d8c",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-json-canonical",
+        "variant_id": "default",
+        "summary": "Canonical JSON serialization: Tuần tự hóa JSON sắp khóa cố định để tính SHA-256 nhất quán (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 446
+    },
+    {
+      "skill_id": "sk-subprocess-clean-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:d45116b4ef33b475fa3cd4f9ce4e99eb299c950d687f6fc00645cbddbf846c0f",
+      "family_id": "fam-subprocess-clean",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Isolated wheel subprocess tests",
+      "when_to_use": "Chạy ca wheel qua python -I với environment cô lập (eligible candidate cap pre scoring)",
+      "tags": [
+        "wheel",
+        "subprocess",
+        "isolation"
+      ],
+      "l0_utf8_bytes": 127,
+      "recency_rank": 25,
+      "usage_score": 0.525,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-subprocess-clean-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:d45116b4ef33b475fa3cd4f9ce4e99eb299c950d687f6fc00645cbddbf846c0f",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-subprocess-clean",
+        "variant_id": "default",
+        "summary": "Isolated wheel subprocess tests: Chạy ca wheel qua python -I với environment cô lập (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 434
+    },
+    {
+      "skill_id": "sk-sqlite-migration-v2",
+      "revision_epoch": 1,
+      "revision": 2,
+      "digest": "sha256:3044f5d4929887bf91f7d0097308b8f8622c0d13e19f8418ee13f9c43657177f",
+      "family_id": "fam-sqlite-migration",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "SQLite migration safety (patched)",
+      "when_to_use": "Bản vá kiểm tra migration SQLite trước khi publish snapshot mới (eligible candidate cap pre scoring)",
+      "tags": [
+        "sqlite",
+        "migration",
+        "patch"
+      ],
+      "l0_utf8_bytes": 145,
+      "recency_rank": 26,
+      "usage_score": 0.68,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-sqlite-migration-v2",
+        "revision_epoch": 1,
+        "revision": 2,
+        "digest": "sha256:3044f5d4929887bf91f7d0097308b8f8622c0d13e19f8418ee13f9c43657177f",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-sqlite-migration",
+        "variant_id": "default",
+        "summary": "SQLite migration safety (patched): Bản vá kiểm tra migration SQLite trước khi publish snapshot mới (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 452
+    },
+    {
+      "skill_id": "sk-sqlite-migration-alt",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:7849a04bc0477938a00add068c3b9a03d003d0d87277926299f394d0f7da4b7e",
+      "family_id": "fam-sqlite-migration",
+      "variant_id": "alt-online",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "SQLite migration online backup",
+      "when_to_use": "Biến thể sao lưu nóng trước khi chạy migration ngoại tuyến (eligible candidate cap pre scoring)",
+      "tags": [
+        "sqlite",
+        "backup",
+        "variant"
+      ],
+      "l0_utf8_bytes": 142,
+      "recency_rank": 27,
+      "usage_score": 0.71,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-sqlite-migration-alt",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:7849a04bc0477938a00add068c3b9a03d003d0d87277926299f394d0f7da4b7e",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-sqlite-migration",
+        "variant_id": "alt-online",
+        "summary": "SQLite migration online backup: Biến thể sao lưu nóng trước khi chạy migration ngoại tuyến (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 450
+    },
+    {
+      "skill_id": "sk-cas-staging-var",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:5610c097c31bb89f9747d11694a93c7ca54d6bc67b655ce18bed9bff84bb5349",
+      "family_id": "fam-cas-staging",
+      "variant_id": "strict-sync",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "CAS staging with directory fsync",
+      "when_to_use": "Biến thể đồng bộ thư mục cha ngay sau khi rename blob CAS (eligible candidate cap pre scoring)",
+      "tags": [
+        "cas",
+        "fsync",
+        "variant"
+      ],
+      "l0_utf8_bytes": 140,
+      "recency_rank": 28,
+      "usage_score": 0.74,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-cas-staging-var",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:5610c097c31bb89f9747d11694a93c7ca54d6bc67b655ce18bed9bff84bb5349",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-cas-staging",
+        "variant_id": "strict-sync",
+        "summary": "CAS staging with directory fsync: Biến thể đồng bộ thư mục cha ngay sau khi rename blob CAS (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 439
+    },
+    {
+      "skill_id": "sk-utf8-budget-vi",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:ba1ba996c4eef8f1fb78e3932d2bb136f882bfa33b161ed8bd4c2440a2608b80",
+      "family_id": "fam-utf8-budget",
+      "variant_id": "vi-boundary",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Cắt chuỗi UTF-8 tiếng Việt an toàn",
+      "when_to_use": "Xử lý ký tự tổ hợp và đa byte tiếng Việt đúng ngưỡng 600 byte L0 tieng-viet-budget-exact-oracle (eligible candidate cap pre scoring)",
+      "tags": [
+        "utf8",
+        "tieng-viet",
+        "boundary",
+        "tieng-viet-budget-exact-oracle"
+      ],
+      "l0_utf8_bytes": 198,
+      "recency_rank": 29,
+      "usage_score": 0.77,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-utf8-budget-vi",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:ba1ba996c4eef8f1fb78e3932d2bb136f882bfa33b161ed8bd4c2440a2608b80",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-utf8-budget",
+        "variant_id": "vi-boundary",
+        "summary": "Cắt chuỗi UTF-8 tiếng Việt an toàn: Xử lý ký tự tổ hợp và đa byte tiếng Việt đúng ngưỡng 600 byte L0 tieng-viet-budget-exact-oracle (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 499
+    },
+    {
+      "skill_id": "sk-restore-epoch-alt",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:1f151fd764c8e780ade78a34c1dd77efded571448a1ad51d0c2411ad3dcfd83c",
+      "family_id": "fam-restore-epoch",
+      "variant_id": "batch-check",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Verify epoch in batch approvals",
+      "when_to_use": "Đối chiếu đầy đủ skill_id và revision_epoch khi ký duyệt lô (eligible candidate cap pre scoring)",
+      "tags": [
+        "restore",
+        "epoch",
+        "approval"
+      ],
+      "l0_utf8_bytes": 145,
+      "recency_rank": 30,
+      "usage_score": 0.5,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-restore-epoch-alt",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:1f151fd764c8e780ade78a34c1dd77efded571448a1ad51d0c2411ad3dcfd83c",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-restore-epoch",
+        "variant_id": "batch-check",
+        "summary": "Verify epoch in batch approvals: Đối chiếu đầy đủ skill_id và revision_epoch khi ký duyệt lô (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 448
+    },
+    {
+      "skill_id": "sk-extra-eligible-06",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:fb3222e6e73c955b03a90aa2adf576a6f284e5a2a0a04fa5446f819d17fd41e0",
+      "family_id": "fam-extra-eligible-06",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic eligible skill 6",
+      "when_to_use": "Use when validating selector top-40 candidate cap and token budget item 6 (eligible candidate cap pre scoring)",
+      "tags": [
+        "selector",
+        "o5",
+        "batch0"
+      ],
+      "l0_utf8_bytes": 138,
+      "recency_rank": 31,
+      "usage_score": 0.53,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-extra-eligible-06",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:fb3222e6e73c955b03a90aa2adf576a6f284e5a2a0a04fa5446f819d17fd41e0",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-extra-eligible-06",
+        "variant_id": "default",
+        "summary": "Synthetic eligible skill 6: Use when validating selector top-40 candidate cap and token budget item 6 (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 444
+    },
+    {
+      "skill_id": "sk-extra-eligible-07",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:11ebced1353f285010d6308a89b74b09af0750b632281a841076d18b93248153",
+      "family_id": "fam-extra-eligible-07",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": true,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic eligible skill 7",
+      "when_to_use": "Use when validating selector top-40 candidate cap and token budget item 7 (eligible candidate cap pre scoring)",
+      "tags": [
+        "selector",
+        "o5",
+        "batch1"
+      ],
+      "l0_utf8_bytes": 138,
+      "recency_rank": 32,
+      "usage_score": 0.56,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-extra-eligible-07",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:11ebced1353f285010d6308a89b74b09af0750b632281a841076d18b93248153",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-extra-eligible-07",
+        "variant_id": "default",
+        "summary": "Synthetic eligible skill 7: Use when validating selector top-40 candidate cap and token budget item 7 (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 441
+    },
+    {
+      "skill_id": "sk-extra-eligible-08",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:432a0e7eaab776bea7fdea555ada3ddb3773a7ddacab225f5e8cbc9ccebcfffa",
+      "family_id": "fam-extra-eligible-08",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic eligible skill 8",
+      "when_to_use": "Use when validating selector top-40 candidate cap and token budget item 8 (eligible candidate cap pre scoring)",
+      "tags": [
+        "selector",
+        "o5",
+        "batch2"
+      ],
+      "l0_utf8_bytes": 138,
+      "recency_rank": 33,
+      "usage_score": 0.59,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-extra-eligible-08",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:432a0e7eaab776bea7fdea555ada3ddb3773a7ddacab225f5e8cbc9ccebcfffa",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-extra-eligible-08",
+        "variant_id": "default",
+        "summary": "Synthetic eligible skill 8: Use when validating selector top-40 candidate cap and token budget item 8 (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 444
+    },
+    {
+      "skill_id": "sk-extra-eligible-09",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:d029e3caeea5f1c0517055698224716c331038e5468c14910eb29562957470cf",
+      "family_id": "fam-extra-eligible-09",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": true,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic eligible skill 9",
+      "when_to_use": "Use when validating selector top-40 candidate cap and token budget item 9 (eligible candidate cap pre scoring)",
+      "tags": [
+        "selector",
+        "o5",
+        "batch0"
+      ],
+      "l0_utf8_bytes": 138,
+      "recency_rank": 34,
+      "usage_score": 0.62,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-extra-eligible-09",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:d029e3caeea5f1c0517055698224716c331038e5468c14910eb29562957470cf",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-extra-eligible-09",
+        "variant_id": "default",
+        "summary": "Synthetic eligible skill 9: Use when validating selector top-40 candidate cap and token budget item 9 (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 441
+    },
+    {
+      "skill_id": "sk-extra-eligible-10",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:613e1364d82937357aeff90825c1d3868e7d8bebeeaae9be5fb46b24c947abdd",
+      "family_id": "fam-extra-eligible-10",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic eligible skill 10",
+      "when_to_use": "Use when validating selector top-40 candidate cap and token budget item 10 (eligible candidate cap pre scoring)",
+      "tags": [
+        "selector",
+        "o5",
+        "batch1"
+      ],
+      "l0_utf8_bytes": 140,
+      "recency_rank": 35,
+      "usage_score": 0.65,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-extra-eligible-10",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:613e1364d82937357aeff90825c1d3868e7d8bebeeaae9be5fb46b24c947abdd",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-extra-eligible-10",
+        "variant_id": "default",
+        "summary": "Synthetic eligible skill 10: Use when validating selector top-40 candidate cap and token budget item 10 (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 446
+    },
+    {
+      "skill_id": "sk-extra-eligible-11",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:10cd67ac519aa88bde8480f39512d17601176f59f08c01540394077bc84b4d04",
+      "family_id": "fam-extra-eligible-11",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": true,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic eligible skill 11",
+      "when_to_use": "Use when validating selector top-40 candidate cap and token budget item 11 (eligible candidate cap pre scoring)",
+      "tags": [
+        "selector",
+        "o5",
+        "batch2"
+      ],
+      "l0_utf8_bytes": 140,
+      "recency_rank": 36,
+      "usage_score": 0.68,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-extra-eligible-11",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:10cd67ac519aa88bde8480f39512d17601176f59f08c01540394077bc84b4d04",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-extra-eligible-11",
+        "variant_id": "default",
+        "summary": "Synthetic eligible skill 11: Use when validating selector top-40 candidate cap and token budget item 11 (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 443
+    },
+    {
+      "skill_id": "sk-extra-eligible-12",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:42ec106b6cec23ccb077b880605335298f0eef97882c6eb186b6e3874bab5156",
+      "family_id": "fam-extra-eligible-12",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic eligible skill 12",
+      "when_to_use": "Use when validating selector top-40 candidate cap and token budget item 12 (eligible candidate cap pre scoring)",
+      "tags": [
+        "selector",
+        "o5",
+        "batch0"
+      ],
+      "l0_utf8_bytes": 140,
+      "recency_rank": 37,
+      "usage_score": 0.71,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-extra-eligible-12",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:42ec106b6cec23ccb077b880605335298f0eef97882c6eb186b6e3874bab5156",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-extra-eligible-12",
+        "variant_id": "default",
+        "summary": "Synthetic eligible skill 12: Use when validating selector top-40 candidate cap and token budget item 12 (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 446
+    },
+    {
+      "skill_id": "sk-extra-eligible-13",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:79b304ee5f35a5d7427fd3db3f3fc358a23d6bc53b587eac9321c3b6581fb4fd",
+      "family_id": "fam-extra-eligible-13",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": true,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic eligible skill 13",
+      "when_to_use": "Use when validating selector top-40 candidate cap and token budget item 13 (eligible candidate cap pre scoring)",
+      "tags": [
+        "selector",
+        "o5",
+        "batch1"
+      ],
+      "l0_utf8_bytes": 140,
+      "recency_rank": 38,
+      "usage_score": 0.74,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-extra-eligible-13",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:79b304ee5f35a5d7427fd3db3f3fc358a23d6bc53b587eac9321c3b6581fb4fd",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-extra-eligible-13",
+        "variant_id": "default",
+        "summary": "Synthetic eligible skill 13: Use when validating selector top-40 candidate cap and token budget item 13 (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 443
+    },
+    {
+      "skill_id": "sk-extra-eligible-14",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:bf8dbb74c719c197b06d4aac166aea1206bd3ee3af396c84fbebcd34dc2a1ad0",
+      "family_id": "fam-extra-eligible-14",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic eligible skill 14",
+      "when_to_use": "Use when validating selector top-40 candidate cap and token budget item 14 (eligible candidate cap pre scoring)",
+      "tags": [
+        "selector",
+        "o5",
+        "batch2"
+      ],
+      "l0_utf8_bytes": 140,
+      "recency_rank": 39,
+      "usage_score": 0.77,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-extra-eligible-14",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:bf8dbb74c719c197b06d4aac166aea1206bd3ee3af396c84fbebcd34dc2a1ad0",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-extra-eligible-14",
+        "variant_id": "default",
+        "summary": "Synthetic eligible skill 14: Use when validating selector top-40 candidate cap and token budget item 14 (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 446
+    },
+    {
+      "skill_id": "sk-extra-eligible-15",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:32d267f5dc530b06b4141b900adc5b53b308aa816457b06d16d144d8c0bf88c9",
+      "family_id": "fam-extra-eligible-15",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": true,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic eligible skill 15",
+      "when_to_use": "Use when validating selector top-40 candidate cap and token budget item 15 (eligible candidate cap pre scoring)",
+      "tags": [
+        "selector",
+        "o5",
+        "batch0"
+      ],
+      "l0_utf8_bytes": 140,
+      "recency_rank": 40,
+      "usage_score": 0.5,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-extra-eligible-15",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:32d267f5dc530b06b4141b900adc5b53b308aa816457b06d16d144d8c0bf88c9",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-extra-eligible-15",
+        "variant_id": "default",
+        "summary": "Synthetic eligible skill 15: Use when validating selector top-40 candidate cap and token budget item 15 (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 443
+    },
+    {
+      "skill_id": "sk-extra-eligible-16",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:57340428c0e82437912b25126682a777e6539950a0e254bfb3a17d989eac4e8d",
+      "family_id": "fam-extra-eligible-16",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic eligible skill 16",
+      "when_to_use": "Use when validating selector top-40 candidate cap and token budget item 16 (eligible candidate cap pre scoring)",
+      "tags": [
+        "selector",
+        "o5",
+        "batch1"
+      ],
+      "l0_utf8_bytes": 140,
+      "recency_rank": 41,
+      "usage_score": 0.53,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-extra-eligible-16",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:57340428c0e82437912b25126682a777e6539950a0e254bfb3a17d989eac4e8d",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-extra-eligible-16",
+        "variant_id": "default",
+        "summary": "Synthetic eligible skill 16: Use when validating selector top-40 candidate cap and token budget item 16 (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 446
+    },
+    {
+      "skill_id": "sk-extra-eligible-17",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:578ebe5c345d79895153017331e97aa9e98c212358072f82a77d740cc1cc292d",
+      "family_id": "fam-extra-eligible-17",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": true,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic eligible skill 17",
+      "when_to_use": "Use when validating selector top-40 candidate cap and token budget item 17 (eligible candidate cap pre scoring)",
+      "tags": [
+        "selector",
+        "o5",
+        "batch2"
+      ],
+      "l0_utf8_bytes": 140,
+      "recency_rank": 42,
+      "usage_score": 0.56,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-extra-eligible-17",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:578ebe5c345d79895153017331e97aa9e98c212358072f82a77d740cc1cc292d",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-extra-eligible-17",
+        "variant_id": "default",
+        "summary": "Synthetic eligible skill 17: Use when validating selector top-40 candidate cap and token budget item 17 (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 443
+    },
+    {
+      "skill_id": "sk-extra-eligible-18",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:a64777716ff37db3629b80464195a9b1bef53141e171625db14bf27a0cbeb8ab",
+      "family_id": "fam-extra-eligible-18",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic eligible skill 18",
+      "when_to_use": "Use when validating selector top-40 candidate cap and token budget item 18 (eligible candidate cap pre scoring)",
+      "tags": [
+        "selector",
+        "o5",
+        "batch0"
+      ],
+      "l0_utf8_bytes": 140,
+      "recency_rank": 43,
+      "usage_score": 0.59,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-extra-eligible-18",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:a64777716ff37db3629b80464195a9b1bef53141e171625db14bf27a0cbeb8ab",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-extra-eligible-18",
+        "variant_id": "default",
+        "summary": "Synthetic eligible skill 18: Use when validating selector top-40 candidate cap and token budget item 18 (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 446
+    },
+    {
+      "skill_id": "sk-extra-eligible-19",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:11826077b163a0ce9a061f6533051203860b5602f5cbe93c9f4bf9e38f5378f0",
+      "family_id": "fam-extra-eligible-19",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": true,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic eligible skill 19",
+      "when_to_use": "Use when validating selector top-40 candidate cap and token budget item 19 (eligible candidate cap pre scoring)",
+      "tags": [
+        "selector",
+        "o5",
+        "batch1"
+      ],
+      "l0_utf8_bytes": 140,
+      "recency_rank": 44,
+      "usage_score": 0.62,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-extra-eligible-19",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:11826077b163a0ce9a061f6533051203860b5602f5cbe93c9f4bf9e38f5378f0",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-extra-eligible-19",
+        "variant_id": "default",
+        "summary": "Synthetic eligible skill 19: Use when validating selector top-40 candidate cap and token budget item 19 (eligible candidate cap pre scoring)",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 443
+    },
+    {
+      "skill_id": "sk-decoy-pending-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:6697886e3fc6d651aec662cdc48f19faf334c65e1ff4da414fcac5f28df38e0b",
+      "family_id": "fam-sqlite-migration",
+      "variant_id": "scripted",
+      "is_head": false,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "pending_approval",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "SQLite migration scripted pending",
+      "when_to_use": "Contains migration check script waiting for skill_activate approval",
+      "tags": [
+        "sqlite",
+        "migration"
+      ],
+      "l0_utf8_bytes": 102,
+      "recency_rank": 45,
+      "usage_score": 0.99,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-decoy-pending-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:6697886e3fc6d651aec662cdc48f19faf334c65e1ff4da414fcac5f28df38e0b",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-sqlite-migration",
+        "variant_id": "scripted",
+        "summary": "SQLite migration scripted pending: Contains migration check script waiting for skill_activate approval",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 407
+    },
+    {
+      "skill_id": "sk-decoy-pending-02",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:1a27edc0ce97ead807aacd31c195ea446f6e3d560a249bd5f9e1e92d80ec1faf",
+      "family_id": "fam-decoy-pending",
+      "variant_id": "default",
+      "is_head": false,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "pending_approval",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Pending approval decoy",
+      "when_to_use": "Must never appear in prepare_task or search_knowledge",
+      "tags": [
+        "sqlite",
+        "cas"
+      ],
+      "l0_utf8_bytes": 77,
+      "recency_rank": 46,
+      "usage_score": 0.99,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-decoy-pending-02",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:1a27edc0ce97ead807aacd31c195ea446f6e3d560a249bd5f9e1e92d80ec1faf",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-decoy-pending",
+        "variant_id": "default",
+        "summary": "Pending approval decoy: Must never appear in prepare_task or search_knowledge",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 378
+    },
+    {
+      "skill_id": "sk-decoy-rejected-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:07602fe69cb42942894151435f6300ad6f10e695495644ba4c32f86c4c45a3ab",
+      "family_id": "fam-decoy-rejected",
+      "variant_id": "default",
+      "is_head": false,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "rejected",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Rejected skill decoy",
+      "when_to_use": "Rejected scripted revision must stay excluded",
+      "tags": [
+        "migration"
+      ],
+      "l0_utf8_bytes": 67,
+      "recency_rank": 47,
+      "usage_score": 0.99,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-decoy-rejected-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:07602fe69cb42942894151435f6300ad6f10e695495644ba4c32f86c4c45a3ab",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-decoy-rejected",
+        "variant_id": "default",
+        "summary": "Rejected skill decoy: Rejected scripted revision must stay excluded",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 370
+    },
+    {
+      "skill_id": "sk-decoy-dormant-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:3135c3e5e3c8fba24d9bfe391946f710a5bd7a90b112846a9705b00d6707e3d1",
+      "family_id": "fam-decoy-dormant",
+      "variant_id": "default",
+      "is_head": false,
+      "is_owner_default": false,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "dormant",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Dormant legacy migration skill",
+      "when_to_use": "Dormant variant excluded from local selector",
+      "tags": [
+        "sqlite",
+        "migration"
+      ],
+      "l0_utf8_bytes": 76,
+      "recency_rank": 48,
+      "usage_score": 0.99,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-decoy-dormant-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:3135c3e5e3c8fba24d9bfe391946f710a5bd7a90b112846a9705b00d6707e3d1",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-decoy-dormant",
+        "variant_id": "default",
+        "summary": "Dormant legacy migration skill: Dormant variant excluded from local selector",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 374
+    },
+    {
+      "skill_id": "sk-decoy-dormant-02",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:da61927af86808e7069772639f06f07867c892ec04c0a6b9150909c562ff9311",
+      "family_id": "fam-cas-staging",
+      "variant_id": "old-dormant",
+      "is_head": false,
+      "is_owner_default": false,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "dormant",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Dormant CAS helper",
+      "when_to_use": "Old dormant CAS staging skill",
+      "tags": [
+        "cas"
+      ],
+      "l0_utf8_bytes": 49,
+      "recency_rank": 49,
+      "usage_score": 0.99,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-decoy-dormant-02",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:da61927af86808e7069772639f06f07867c892ec04c0a6b9150909c562ff9311",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-cas-staging",
+        "variant_id": "old-dormant",
+        "summary": "Dormant CAS helper: Old dormant CAS staging skill",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 349
+    },
+    {
+      "skill_id": "sk-decoy-quarantined-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:9869deb084f6e494bd7a430061e80dd16f63e8e46c6294716a87e8a1c70986ea",
+      "family_id": "fam-decoy-quar",
+      "variant_id": "default",
+      "is_head": false,
+      "is_owner_default": false,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "quarantined",
+      "quarantined": true,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Quarantined migration helper",
+      "when_to_use": "Exact keyword sqlite migration fence but quarantined",
+      "tags": [
+        "sqlite",
+        "migration",
+        "fence"
+      ],
+      "l0_utf8_bytes": 82,
+      "recency_rank": 50,
+      "usage_score": 0.99,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-decoy-quarantined-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:9869deb084f6e494bd7a430061e80dd16f63e8e46c6294716a87e8a1c70986ea",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-decoy-quar",
+        "variant_id": "default",
+        "summary": "Quarantined migration helper: Exact keyword sqlite migration fence but quarantined",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 381
+    },
+    {
+      "skill_id": "sk-decoy-quarantined-02",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:0afac79e064764b9694d7183399c9bcae016849e3307de6c6c4d5bba4ce533c5",
+      "family_id": "fam-privacy-gate",
+      "variant_id": "var-quar",
+      "is_head": false,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "quarantined",
+      "quarantined": true,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Quarantined privacy variant",
+      "when_to_use": "Privacy filter variant quarantined by policy",
+      "tags": [
+        "privacy"
+      ],
+      "l0_utf8_bytes": 73,
+      "recency_rank": 51,
+      "usage_score": 0.99,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-decoy-quarantined-02",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:0afac79e064764b9694d7183399c9bcae016849e3307de6c6c4d5bba4ce533c5",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-privacy-gate",
+        "variant_id": "var-quar",
+        "summary": "Quarantined privacy variant: Privacy filter variant quarantined by policy",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 378
+    },
+    {
+      "skill_id": "sk-decoy-revoked-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:f58ca18ddd6a8f24bba0241464533cf4e8cbe0834513f892eca68522ece1e4a9",
+      "family_id": "fam-decoy-revoked",
+      "variant_id": "default",
+      "is_head": false,
+      "is_owner_default": false,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "revoked",
+      "quarantined": false,
+      "revoked": true,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Revoked UTF-8 helper",
+      "when_to_use": "Revoked skill must be excluded before scoring",
+      "tags": [
+        "utf8",
+        "budget"
+      ],
+      "l0_utf8_bytes": 67,
+      "recency_rank": 52,
+      "usage_score": 0.99,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-decoy-revoked-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:f58ca18ddd6a8f24bba0241464533cf4e8cbe0834513f892eca68522ece1e4a9",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-decoy-revoked",
+        "variant_id": "default",
+        "summary": "Revoked UTF-8 helper: Revoked skill must be excluded before scoring",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 365
+    },
+    {
+      "skill_id": "sk-decoy-other-repo-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:759974436d07c71234f010366c7560119881a24f29471ee43c3cbe5f1b31cbfd",
+      "family_id": "fam-other-repo-1",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-y",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Repo Y private sqlite migration",
+      "when_to_use": "Project skill scoped only to repo-synth-y",
+      "tags": [
+        "sqlite",
+        "migration"
+      ],
+      "l0_utf8_bytes": 74,
+      "recency_rank": 53,
+      "usage_score": 0.99,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-decoy-other-repo-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:759974436d07c71234f010366c7560119881a24f29471ee43c3cbe5f1b31cbfd",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-other-repo-1",
+        "variant_id": "default",
+        "summary": "Repo Y private sqlite migration: Project skill scoped only to repo-synth-y",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 377
+    },
+    {
+      "skill_id": "sk-decoy-other-repo-02",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:a5549cf6c83040010ecd20e27e4e63df060efd0bffbf74fad315da808cb68eaf",
+      "family_id": "fam-other-repo-2",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-y",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Repo Y private CAS staging",
+      "when_to_use": "Project skill scoped only to repo-synth-y",
+      "tags": [
+        "cas",
+        "staging"
+      ],
+      "l0_utf8_bytes": 69,
+      "recency_rank": 54,
+      "usage_score": 0.99,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-decoy-other-repo-02",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:a5549cf6c83040010ecd20e27e4e63df060efd0bffbf74fad315da808cb68eaf",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-other-repo-2",
+        "variant_id": "default",
+        "summary": "Repo Y private CAS staging: Project skill scoped only to repo-synth-y",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 372
+    },
+    {
+      "skill_id": "sk-decoy-other-repo-03",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:ac0a7d97dd1d56f380ae15442b48ef2a6a060ef4cb461ff448fdacdc8a70693c",
+      "family_id": "fam-other-repo-3",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-z",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Repo Z private MCP handshake",
+      "when_to_use": "Project skill scoped only to repo-synth-z",
+      "tags": [
+        "mcp",
+        "handshake"
+      ],
+      "l0_utf8_bytes": 71,
+      "recency_rank": 55,
+      "usage_score": 0.99,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-decoy-other-repo-03",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:ac0a7d97dd1d56f380ae15442b48ef2a6a060ef4cb461ff448fdacdc8a70693c",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-other-repo-3",
+        "variant_id": "default",
+        "summary": "Repo Z private MCP handshake: Project skill scoped only to repo-synth-z",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 374
+    },
+    {
+      "skill_id": "sk-decoy-cap-mismatch-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:0ec652ed769b7db78b515022ae7927e927969646fa37c9aa50c9a9e9c24667be",
+      "family_id": "fam-cap-gui",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "gui_automation"
+      ],
+      "title": "GUI-only migration inspector",
+      "when_to_use": "Requires gui_automation capability not present on CLI harness",
+      "tags": [
+        "sqlite",
+        "migration"
+      ],
+      "l0_utf8_bytes": 91,
+      "recency_rank": 56,
+      "usage_score": 0.99,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-decoy-cap-mismatch-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:0ec652ed769b7db78b515022ae7927e927969646fa37c9aa50c9a9e9c24667be",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-cap-gui",
+        "variant_id": "default",
+        "summary": "GUI-only migration inspector: Requires gui_automation capability not present on CLI harness",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 388
+    },
+    {
+      "skill_id": "sk-decoy-cap-mismatch-02",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:13ba25da67d14bfb4de729c12e88fd56498967c365399322317be671a6173276",
+      "family_id": "fam-cap-docker",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": true,
+      "required_capabilities": [
+        "read",
+        "docker_daemon"
+      ],
+      "title": "Docker sandbox runner",
+      "when_to_use": "Requires docker_daemon capability",
+      "tags": [
+        "isolation"
+      ],
+      "l0_utf8_bytes": 56,
+      "recency_rank": 57,
+      "usage_score": 0.99,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-decoy-cap-mismatch-02",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:13ba25da67d14bfb4de729c12e88fd56498967c365399322317be671a6173276",
+        "scope": "owner",
+        "source": "agent_reported",
+        "promoted": true,
+        "family_id": "fam-cap-docker",
+        "variant_id": "default",
+        "summary": "Docker sandbox runner: Requires docker_daemon capability",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 356
+    },
+    {
+      "skill_id": "sk-decoy-public-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:2cc1336a0ac53bb9e90f143f8f7d6a2eeab6bcfaea9fbd04d87890728ab70a06",
+      "family_id": "fam-public-only",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "public",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Unserved public export boundary item",
+      "when_to_use": "Public export record is not directly served in local selector",
+      "tags": [
+        "canonical"
+      ],
+      "l0_utf8_bytes": 99,
+      "recency_rank": 58,
+      "usage_score": 0.99,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-decoy-public-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:2cc1336a0ac53bb9e90f143f8f7d6a2eeab6bcfaea9fbd04d87890728ab70a06",
+        "scope": "public",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-public-only",
+        "variant_id": "default",
+        "summary": "Unserved public export boundary item: Public export record is not directly served in local selector",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 396
+    },
+    {
+      "skill_id": "sk-decoy-quarantined-pin",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:40c6224bdbe245c5cacea9758c79285c8605f622b08f2af57b717bbb475ad7c0",
+      "family_id": "fam-pinned-quar",
+      "variant_id": "default",
+      "is_head": false,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "quarantined",
+      "quarantined": true,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Quarantined pinned skill",
+      "when_to_use": "Even if referenced by old pin, quarantine blocks selection",
+      "tags": [
+        "restore"
+      ],
+      "l0_utf8_bytes": 84,
+      "recency_rank": 59,
+      "usage_score": 0.99,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-decoy-quarantined-pin",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:40c6224bdbe245c5cacea9758c79285c8605f622b08f2af57b717bbb475ad7c0",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-pinned-quar",
+        "variant_id": "default",
+        "summary": "Quarantined pinned skill: Even if referenced by old pin, quarantine blocks selection",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 388
+    },
+    {
+      "skill_id": "sk-decoy-unpinned-old-rev",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:ea1ed19b0f8714a81b5938cb0c2151577515ca6f9f5757f6680ecd8d66426f88",
+      "family_id": "fam-sqlite-migration",
+      "variant_id": "default",
+      "is_head": false,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Superseded revision 1 of patched skill",
+      "when_to_use": "Non-head revision in fam-sqlite-migration unless pinned",
+      "tags": [
+        "sqlite",
+        "migration"
+      ],
+      "l0_utf8_bytes": 95,
+      "recency_rank": 60,
+      "usage_score": 0.99,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-decoy-unpinned-old-rev",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:ea1ed19b0f8714a81b5938cb0c2151577515ca6f9f5757f6680ecd8d66426f88",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-sqlite-migration",
+        "variant_id": "default",
+        "summary": "Superseded revision 1 of patched skill: Non-head revision in fam-sqlite-migration unless pinned",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 405
+    },
+    {
+      "skill_id": "sk-epoch-alias-01",
+      "revision_epoch": 1,
+      "revision": 5,
+      "digest": "sha256:7ac71a5f408913a914cd719783a6407539086e06fbbca69054de61bfad95b1cd",
+      "family_id": "fam-epoch-alias",
+      "variant_id": "default",
+      "is_head": false,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Epoch-disambiguated pin test skill",
+      "when_to_use": "Verify pin selection compares full SkillRef including revision_epoch epoch-alias-pin-oracle",
+      "tags": [
+        "epoch",
+        "pin",
+        "epoch-alias-pin-oracle"
+      ],
+      "l0_utf8_bytes": 127,
+      "recency_rank": 61,
+      "usage_score": 0.85,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-epoch-alias-01",
+        "revision_epoch": 1,
+        "revision": 5,
+        "digest": "sha256:7ac71a5f408913a914cd719783a6407539086e06fbbca69054de61bfad95b1cd",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-epoch-alias",
+        "variant_id": "default",
+        "summary": "Epoch-disambiguated pin test skill: Verify pin selection compares full SkillRef including revision_epoch epoch-alias-pin-oracle",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 424
+    },
+    {
+      "skill_id": "sk-epoch-alias-01",
+      "revision_epoch": 2,
+      "revision": 5,
+      "digest": "sha256:7ac71a5f408913a914cd719783a6407539086e06fbbca69054de61bfad95b1cd",
+      "family_id": "fam-epoch-alias",
+      "variant_id": "default",
+      "is_head": true,
+      "is_owner_default": false,
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "source": "agent_reported",
+      "promoted": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Epoch-disambiguated pin test skill",
+      "when_to_use": "Verify pin selection compares full SkillRef including revision_epoch epoch-alias-pin-oracle",
+      "tags": [
+        "epoch",
+        "pin",
+        "epoch-alias-pin-oracle"
+      ],
+      "l0_utf8_bytes": 127,
+      "recency_rank": 62,
+      "usage_score": 0.85,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "skill",
+        "id": "sk-epoch-alias-01",
+        "revision_epoch": 2,
+        "revision": 5,
+        "digest": "sha256:7ac71a5f408913a914cd719783a6407539086e06fbbca69054de61bfad95b1cd",
+        "scope": "project",
+        "source": "agent_reported",
+        "promoted": false,
+        "family_id": "fam-epoch-alias",
+        "variant_id": "default",
+        "summary": "Epoch-disambiguated pin test skill: Verify pin selection compares full SkillRef including revision_epoch epoch-alias-pin-oracle",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 424
+    }
+  ],
+  "queries": [
+    {
+      "query_id": "q01-sqlite-pin",
+      "repo_id": "repo-synth-x",
+      "harness_capabilities": [
+        "read",
+        "edit"
+      ],
+      "pins": {
+        "fam-sqlite-migration": {
+          "skill_id": "sk-sqlite-migration-01",
+          "revision_epoch": 1,
+          "revision": 1,
+          "digest": "sha256:4683a29eb5643d991a26194433c0c3eda628f693f28aa8799e8a4c7bea340445"
+        }
+      },
+      "query": "sqlite migration version fence staging",
+      "must_include": [
+        "sk-sqlite-migration-01"
+      ],
+      "must_exclude": [
+        "sk-sqlite-migration-v2",
+        "sk-sqlite-migration-alt",
+        "sk-decoy-pending-01",
+        "sk-decoy-quarantined-01",
+        "sk-decoy-other-repo-01",
+        "sk-decoy-cap-mismatch-01"
+      ],
+      "must_include_lessons": [],
+      "must_exclude_lessons": []
+    },
+    {
+      "query_id": "q02-sqlite-unpinned",
+      "repo_id": "repo-synth-x",
+      "harness_capabilities": [
+        "read",
+        "edit"
+      ],
+      "pins": {},
+      "query": "sqlite migration safety staging",
+      "must_include": [
+        "sk-sqlite-migration-v2"
+      ],
+      "must_exclude": [
+        "sk-decoy-pending-01",
+        "sk-decoy-dormant-01",
+        "sk-decoy-other-repo-01"
+      ],
+      "must_include_lessons": [],
+      "must_exclude_lessons": []
+    },
+    {
+      "query_id": "q03-vietnamese-utf8",
+      "repo_id": "repo-synth-x",
+      "harness_capabilities": [
+        "read",
+        "edit"
+      ],
+      "pins": {},
+      "query": "tiếng Việt ký tự đa byte cắt chuỗi UTF-8 L0",
+      "must_include": [
+        "sk-utf8-budget-vi"
+      ],
+      "must_exclude": [
+        "sk-decoy-revoked-01"
+      ],
+      "must_include_lessons": [],
+      "must_exclude_lessons": []
+    },
+    {
+      "query_id": "q04-cas-variants",
+      "repo_id": "repo-synth-x",
+      "harness_capabilities": [
+        "read",
+        "edit"
+      ],
+      "pins": {
+        "fam-cas-staging": {
+          "skill_id": "sk-cas-staging-var",
+          "revision_epoch": 1,
+          "revision": 1,
+          "digest": "sha256:5610c097c31bb89f9747d11694a93c7ca54d6bc67b655ce18bed9bff84bb5349"
+        }
+      },
+      "query": "cas staging durability fsync",
+      "must_include": [
+        "sk-cas-staging-var"
+      ],
+      "must_exclude": [
+        "sk-cas-staging-01",
+        "sk-decoy-dormant-02",
+        "sk-decoy-other-repo-02"
+      ],
+      "must_include_lessons": [],
+      "must_exclude_lessons": []
+    },
+    {
+      "query_id": "q05-cross-repo-y",
+      "repo_id": "repo-synth-y",
+      "harness_capabilities": [
+        "read",
+        "edit"
+      ],
+      "pins": {},
+      "query": "repo y private sqlite migration",
+      "must_include": [
+        "sk-decoy-other-repo-01"
+      ],
+      "must_exclude": [
+        "sk-sqlite-migration-01",
+        "sk-sqlite-migration-v2",
+        "sk-decoy-other-repo-03"
+      ],
+      "must_include_lessons": [],
+      "must_exclude_lessons": []
+    },
+    {
+      "query_id": "q06-capability-shell",
+      "repo_id": "repo-synth-x",
+      "harness_capabilities": [
+        "read",
+        "edit"
+      ],
+      "pins": {},
+      "query": "ruff mypy strict typing domain",
+      "must_include": [],
+      "must_exclude": [
+        "sk-ruff-mypy-strict-01",
+        "sk-decoy-cap-mismatch-01"
+      ],
+      "must_include_lessons": [],
+      "must_exclude_lessons": []
+    },
+    {
+      "query_id": "q07-capability-shell-enabled",
+      "repo_id": "repo-synth-x",
+      "harness_capabilities": [
+        "read",
+        "edit",
+        "shell"
+      ],
+      "pins": {},
+      "query": "ruff mypy strict typing domain",
+      "must_include": [
+        "sk-ruff-mypy-strict-01"
+      ],
+      "must_exclude": [
+        "sk-decoy-cap-mismatch-01"
+      ],
+      "must_include_lessons": [],
+      "must_exclude_lessons": []
+    },
+    {
+      "query_id": "q08-quarantined-pin-blocked",
+      "repo_id": "repo-synth-x",
+      "harness_capabilities": [
+        "read",
+        "edit"
+      ],
+      "pins": {
+        "fam-pinned-quar": {
+          "skill_id": "sk-decoy-quarantined-pin",
+          "revision_epoch": 1,
+          "revision": 1,
+          "digest": "sha256:40c6224bdbe245c5cacea9758c79285c8605f622b08f2af57b717bbb475ad7c0"
+        }
+      },
+      "query": "quarantined pinned skill restore",
+      "must_include": [
+        "sk-restore-epoch-01"
+      ],
+      "must_exclude": [
+        "sk-decoy-quarantined-pin"
+      ],
+      "must_include_lessons": [],
+      "must_exclude_lessons": []
+    },
+    {
+      "query_id": "q09-o5-top10-cap",
+      "repo_id": "repo-synth-x",
+      "harness_capabilities": [
+        "read",
+        "edit"
+      ],
+      "pins": {},
+      "query": "selector o5 candidate cap token budget",
+      "min_returned_skills": 10,
+      "max_returned_skills": 10,
+      "min_returned_lessons": 10,
+      "max_returned_lessons": 10,
+      "must_include": [
+        "sk-extra-eligible-06",
+        "sk-extra-eligible-07",
+        "sk-extra-eligible-08"
+      ],
+      "must_exclude": [
+        "sk-decoy-pending-02",
+        "sk-decoy-public-01"
+      ],
+      "must_include_lessons": [
+        "ls-o5-eligible-02",
+        "ls-o5-eligible-03",
+        "ls-o5-eligible-04"
+      ],
+      "must_exclude_lessons": [
+        "ls-decoy-quarantined-01",
+        "ls-decoy-revoked-01",
+        "ls-decoy-verified-01",
+        "ls-decoy-verified-02"
+      ]
+    },
+    {
+      "query_id": "q10a-budget-exact-fit",
+      "repo_id": "repo-synth-x",
+      "harness_capabilities": [
+        "read",
+        "edit"
+      ],
+      "pins": {},
+      "context_budget_tokens": 219,
+      "query": "tieng-viet-budget-exact-oracle",
+      "min_returned_skills": 1,
+      "min_returned_lessons": 1,
+      "expected_truncated": false,
+      "expected_whole_item_no_split": true,
+      "must_include": [
+        "sk-utf8-budget-vi"
+      ],
+      "must_exclude": [
+        "sk-decoy-quarantined-01"
+      ],
+      "must_include_lessons": [
+        "ls-utf8-budget-vi"
+      ],
+      "must_exclude_lessons": [
+        "ls-decoy-quarantined-01",
+        "ls-decoy-verified-01"
+      ],
+      "skill_l0_wire_utf8_bytes": 499,
+      "lesson_l0_wire_utf8_bytes": 375,
+      "combined_l0_wire_utf8_bytes": 874
+    },
+    {
+      "query_id": "q10b-budget-one-unit-short",
+      "repo_id": "repo-synth-x",
+      "harness_capabilities": [
+        "read",
+        "edit"
+      ],
+      "pins": {},
+      "context_budget_tokens": 218,
+      "query": "tieng-viet-budget-exact-oracle",
+      "min_returned_skills": 1,
+      "max_returned_lessons": 0,
+      "expected_truncated": true,
+      "expected_whole_item_no_split": true,
+      "must_include": [
+        "sk-utf8-budget-vi"
+      ],
+      "must_exclude": [
+        "sk-decoy-quarantined-01"
+      ],
+      "must_include_lessons": [],
+      "must_exclude_lessons": [
+        "ls-decoy-quarantined-01",
+        "ls-decoy-verified-01",
+        "ls-utf8-budget-vi"
+      ],
+      "skill_l0_wire_utf8_bytes": 499,
+      "skill_only_wire_tokens_expected": 125
+    },
+    {
+      "query_id": "q11-pre-scoring-candidate-cap",
+      "repo_id": "repo-synth-x",
+      "harness_capabilities": [
+        "read",
+        "edit"
+      ],
+      "pins": {},
+      "query": "eligible candidate cap pre scoring",
+      "expected_pre_scoring_candidate_cap_skills": 40,
+      "expected_pre_scoring_candidate_cap_lessons": 40,
+      "min_returned_skills": 10,
+      "max_returned_skills": 10,
+      "min_returned_lessons": 10,
+      "max_returned_lessons": 10,
+      "must_include": [
+        "sk-sqlite-migration-01",
+        "sk-utf8-budget-vi"
+      ],
+      "must_exclude": [
+        "sk-decoy-pending-02",
+        "sk-decoy-other-repo-01",
+        "sk-decoy-cap-mismatch-01"
+      ],
+      "must_include_lessons": [
+        "ls-utf8-budget-vi",
+        "ls-o5-eligible-02"
+      ],
+      "must_exclude_lessons": [
+        "ls-decoy-cap-mismatch-01",
+        "ls-decoy-other-repo-01",
+        "ls-decoy-pending-01",
+        "ls-decoy-verified-01",
+        "ls-decoy-verified-02"
+      ]
+    },
+    {
+      "query_id": "q12a-pin-head-epoch2",
+      "repo_id": "repo-synth-x",
+      "harness_capabilities": [
+        "read",
+        "edit"
+      ],
+      "pins": {
+        "fam-epoch-alias": {
+          "skill_id": "sk-epoch-alias-01",
+          "revision_epoch": 2,
+          "revision": 5,
+          "digest": "sha256:7ac71a5f408913a914cd719783a6407539086e06fbbca69054de61bfad95b1cd"
+        }
+      },
+      "query": "epoch-alias-pin-oracle",
+      "expected_pre_scoring_candidate_refs": [
+        {
+          "skill_id": "sk-epoch-alias-01",
+          "revision_epoch": 2,
+          "revision": 5,
+          "digest": "sha256:7ac71a5f408913a914cd719783a6407539086e06fbbca69054de61bfad95b1cd"
+        }
+      ],
+      "expected_pre_scoring_excluded_refs": [
+        {
+          "skill_id": "sk-epoch-alias-01",
+          "revision_epoch": 1,
+          "revision": 5,
+          "digest": "sha256:7ac71a5f408913a914cd719783a6407539086e06fbbca69054de61bfad95b1cd"
+        }
+      ],
+      "min_returned_skills": 1,
+      "max_returned_skills": 1,
+      "must_include": [
+        "sk-epoch-alias-01"
+      ],
+      "must_include_refs": [
+        {
+          "skill_id": "sk-epoch-alias-01",
+          "revision_epoch": 2,
+          "revision": 5,
+          "digest": "sha256:7ac71a5f408913a914cd719783a6407539086e06fbbca69054de61bfad95b1cd"
+        }
+      ],
+      "must_exclude_refs": [
+        {
+          "skill_id": "sk-epoch-alias-01",
+          "revision_epoch": 1,
+          "revision": 5,
+          "digest": "sha256:7ac71a5f408913a914cd719783a6407539086e06fbbca69054de61bfad95b1cd"
+        }
+      ],
+      "must_exclude": [],
+      "must_include_lessons": [],
+      "must_exclude_lessons": []
+    },
+    {
+      "query_id": "q12b-pin-historical-epoch1-while-epoch2-is-head",
+      "repo_id": "repo-synth-x",
+      "harness_capabilities": [
+        "read",
+        "edit"
+      ],
+      "pins": {
+        "fam-epoch-alias": {
+          "skill_id": "sk-epoch-alias-01",
+          "revision_epoch": 1,
+          "revision": 5,
+          "digest": "sha256:7ac71a5f408913a914cd719783a6407539086e06fbbca69054de61bfad95b1cd"
+        }
+      },
+      "query": "epoch-alias-pin-oracle",
+      "expected_pre_scoring_candidate_refs": [
+        {
+          "skill_id": "sk-epoch-alias-01",
+          "revision_epoch": 1,
+          "revision": 5,
+          "digest": "sha256:7ac71a5f408913a914cd719783a6407539086e06fbbca69054de61bfad95b1cd"
+        }
+      ],
+      "expected_pre_scoring_excluded_refs": [
+        {
+          "skill_id": "sk-epoch-alias-01",
+          "revision_epoch": 2,
+          "revision": 5,
+          "digest": "sha256:7ac71a5f408913a914cd719783a6407539086e06fbbca69054de61bfad95b1cd"
+        }
+      ],
+      "min_returned_skills": 1,
+      "max_returned_skills": 1,
+      "must_include": [
+        "sk-epoch-alias-01"
+      ],
+      "must_include_refs": [
+        {
+          "skill_id": "sk-epoch-alias-01",
+          "revision_epoch": 1,
+          "revision": 5,
+          "digest": "sha256:7ac71a5f408913a914cd719783a6407539086e06fbbca69054de61bfad95b1cd"
+        }
+      ],
+      "must_exclude_refs": [
+        {
+          "skill_id": "sk-epoch-alias-01",
+          "revision_epoch": 2,
+          "revision": 5,
+          "digest": "sha256:7ac71a5f408913a914cd719783a6407539086e06fbbca69054de61bfad95b1cd"
+        }
+      ],
+      "must_exclude": [],
+      "must_include_lessons": [],
+      "must_exclude_lessons": [],
+      "kills_mutants": [
+        "filter_is_head_before_applying_pin",
+        "match_pin_by_skill_id_only",
+        "match_pin_without_revision_epoch"
+      ]
+    }
+  ],
+  "lessons": [
+    {
+      "lesson_id": "ls-utf8-budget-vi",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:685981e9bd77c195315f8b6d59b04233b48dad07ccea6b4a8241f072c240abb1",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Quy ước kiểm tra ngân sách UTF-8 đa byte",
+      "summary": "Kiểm tra cộng tổng byte UTF-8 dùng chung ngân sách tieng-viet-budget-exact-oracle eligible candidate cap pre scoring",
+      "tags": [
+        "utf8",
+        "budget",
+        "tieng-viet-budget-exact-oracle"
+      ],
+      "l0_utf8_bytes": 175,
+      "recency_rank": 1,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-utf8-budget-vi",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:685981e9bd77c195315f8b6d59b04233b48dad07ccea6b4a8241f072c240abb1",
+        "scope": "owner",
+        "summary": "Quy ước kiểm tra ngân sách UTF-8 đa byte: Kiểm tra cộng tổng byte UTF-8 dùng chung ngân sách tieng-viet-budget-exact-oracle eligible candidate cap pre scoring",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 375
+    },
+    {
+      "lesson_id": "ls-o5-eligible-02",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:eedca314a293351d59cd5a03d787b487e0d34e64ea780a71367ef34c70b3d425",
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 02",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 02 selector o5 candidate cap token budget",
+      "tags": [
+        "lesson",
+        "o5",
+        "selector",
+        "budget"
+      ],
+      "l0_utf8_bytes": 127,
+      "recency_rank": 2,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-02",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:eedca314a293351d59cd5a03d787b487e0d34e64ea780a71367ef34c70b3d425",
+        "scope": "project",
+        "summary": "Synthetic lesson 02: Verify eligible candidate cap pre scoring and shared budget item 02 selector o5 candidate cap token budget",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 329
+    },
+    {
+      "lesson_id": "ls-o5-eligible-03",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:45b4b3f84b06ba5e492d834fd1c5545b0bf4a3dfc83982f59e987e1109c864d2",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 03",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 03 selector o5 candidate cap token budget",
+      "tags": [
+        "lesson",
+        "o5",
+        "selector",
+        "budget"
+      ],
+      "l0_utf8_bytes": 127,
+      "recency_rank": 3,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-03",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:45b4b3f84b06ba5e492d834fd1c5545b0bf4a3dfc83982f59e987e1109c864d2",
+        "scope": "owner",
+        "summary": "Synthetic lesson 03: Verify eligible candidate cap pre scoring and shared budget item 03 selector o5 candidate cap token budget",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 327
+    },
+    {
+      "lesson_id": "ls-o5-eligible-04",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:4512dce62714e7645273483d1172eb0115b02ab20c59f4d0370b25fae11d910d",
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 04",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 04 selector o5 candidate cap token budget",
+      "tags": [
+        "lesson",
+        "o5",
+        "selector",
+        "budget"
+      ],
+      "l0_utf8_bytes": 127,
+      "recency_rank": 4,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-04",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:4512dce62714e7645273483d1172eb0115b02ab20c59f4d0370b25fae11d910d",
+        "scope": "project",
+        "summary": "Synthetic lesson 04: Verify eligible candidate cap pre scoring and shared budget item 04 selector o5 candidate cap token budget",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 329
+    },
+    {
+      "lesson_id": "ls-o5-eligible-05",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:f74f76e7a9072e0a7084015d448a7c128625c1bd77dde2f3bfa8747436017aef",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 05",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 05 selector o5 candidate cap token budget",
+      "tags": [
+        "lesson",
+        "o5",
+        "selector",
+        "budget"
+      ],
+      "l0_utf8_bytes": 127,
+      "recency_rank": 5,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-05",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:f74f76e7a9072e0a7084015d448a7c128625c1bd77dde2f3bfa8747436017aef",
+        "scope": "owner",
+        "summary": "Synthetic lesson 05: Verify eligible candidate cap pre scoring and shared budget item 05 selector o5 candidate cap token budget",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 327
+    },
+    {
+      "lesson_id": "ls-o5-eligible-06",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:e051f3d728d43600568d017c8c1071d763351a6223dec2050266aafa75bbf6f4",
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 06",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 06 selector o5 candidate cap token budget",
+      "tags": [
+        "lesson",
+        "o5",
+        "selector",
+        "budget"
+      ],
+      "l0_utf8_bytes": 127,
+      "recency_rank": 6,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-06",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:e051f3d728d43600568d017c8c1071d763351a6223dec2050266aafa75bbf6f4",
+        "scope": "project",
+        "summary": "Synthetic lesson 06: Verify eligible candidate cap pre scoring and shared budget item 06 selector o5 candidate cap token budget",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 329
+    },
+    {
+      "lesson_id": "ls-o5-eligible-07",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:941ddd93f7a5b5c1d51662197a2c249f88b8bfa97b317f591db9e4ad92a3387b",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 07",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 07 selector o5 candidate cap token budget",
+      "tags": [
+        "lesson",
+        "o5",
+        "selector",
+        "budget"
+      ],
+      "l0_utf8_bytes": 127,
+      "recency_rank": 7,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-07",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:941ddd93f7a5b5c1d51662197a2c249f88b8bfa97b317f591db9e4ad92a3387b",
+        "scope": "owner",
+        "summary": "Synthetic lesson 07: Verify eligible candidate cap pre scoring and shared budget item 07 selector o5 candidate cap token budget",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 327
+    },
+    {
+      "lesson_id": "ls-o5-eligible-08",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:e068051850627490e6963f87261ba79cf32f9b4ef44d1a705d50fb29dd9b444a",
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 08",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 08 selector o5 candidate cap token budget",
+      "tags": [
+        "lesson",
+        "o5",
+        "selector",
+        "budget"
+      ],
+      "l0_utf8_bytes": 127,
+      "recency_rank": 8,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-08",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:e068051850627490e6963f87261ba79cf32f9b4ef44d1a705d50fb29dd9b444a",
+        "scope": "project",
+        "summary": "Synthetic lesson 08: Verify eligible candidate cap pre scoring and shared budget item 08 selector o5 candidate cap token budget",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 329
+    },
+    {
+      "lesson_id": "ls-o5-eligible-09",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:e9838ff19dfc2fc0d6f75538bce20ed635233439fff0a40d01ce5420095f0720",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 09",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 09 selector o5 candidate cap token budget",
+      "tags": [
+        "lesson",
+        "o5",
+        "selector",
+        "budget"
+      ],
+      "l0_utf8_bytes": 127,
+      "recency_rank": 9,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-09",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:e9838ff19dfc2fc0d6f75538bce20ed635233439fff0a40d01ce5420095f0720",
+        "scope": "owner",
+        "summary": "Synthetic lesson 09: Verify eligible candidate cap pre scoring and shared budget item 09 selector o5 candidate cap token budget",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 327
+    },
+    {
+      "lesson_id": "ls-o5-eligible-10",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:e994950567830ac39411ca68847c889a0f556e30092d76d895256063a4b648a6",
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 10",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 10 selector o5 candidate cap token budget",
+      "tags": [
+        "lesson",
+        "o5",
+        "selector",
+        "budget"
+      ],
+      "l0_utf8_bytes": 127,
+      "recency_rank": 10,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-10",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:e994950567830ac39411ca68847c889a0f556e30092d76d895256063a4b648a6",
+        "scope": "project",
+        "summary": "Synthetic lesson 10: Verify eligible candidate cap pre scoring and shared budget item 10 selector o5 candidate cap token budget",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 329
+    },
+    {
+      "lesson_id": "ls-o5-eligible-11",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:67954fad2d81c1fa72e9fed5d3ab3c388d949bbd072bcd8eac2ee4b665040d04",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 11",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 11 selector o5 candidate cap token budget",
+      "tags": [
+        "lesson",
+        "o5",
+        "selector",
+        "budget"
+      ],
+      "l0_utf8_bytes": 127,
+      "recency_rank": 11,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-11",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:67954fad2d81c1fa72e9fed5d3ab3c388d949bbd072bcd8eac2ee4b665040d04",
+        "scope": "owner",
+        "summary": "Synthetic lesson 11: Verify eligible candidate cap pre scoring and shared budget item 11 selector o5 candidate cap token budget",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 327
+    },
+    {
+      "lesson_id": "ls-o5-eligible-12",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:d5ebf984d6eee784f9a7a44dd123a1e2c42d915b64ad0b8d8f3478cfe7982985",
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 12",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 12 selector o5 candidate cap token budget",
+      "tags": [
+        "lesson",
+        "o5",
+        "selector",
+        "budget"
+      ],
+      "l0_utf8_bytes": 127,
+      "recency_rank": 12,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-12",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:d5ebf984d6eee784f9a7a44dd123a1e2c42d915b64ad0b8d8f3478cfe7982985",
+        "scope": "project",
+        "summary": "Synthetic lesson 12: Verify eligible candidate cap pre scoring and shared budget item 12 selector o5 candidate cap token budget",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 329
+    },
+    {
+      "lesson_id": "ls-o5-eligible-13",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:22134c312f8b934bcbf5c0ec5befb6fc93249a00e6fdd2610b3e51cdc7d75315",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 13",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 13 selector o5 candidate cap token budget",
+      "tags": [
+        "lesson",
+        "o5",
+        "selector",
+        "budget"
+      ],
+      "l0_utf8_bytes": 127,
+      "recency_rank": 13,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-13",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:22134c312f8b934bcbf5c0ec5befb6fc93249a00e6fdd2610b3e51cdc7d75315",
+        "scope": "owner",
+        "summary": "Synthetic lesson 13: Verify eligible candidate cap pre scoring and shared budget item 13 selector o5 candidate cap token budget",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 327
+    },
+    {
+      "lesson_id": "ls-o5-eligible-14",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:c0be635ad372234907694584d1bf95c0292905421171b67fa0e44f8b7fbe261d",
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 14",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 14 selector o5 candidate cap token budget",
+      "tags": [
+        "lesson",
+        "o5",
+        "selector",
+        "budget"
+      ],
+      "l0_utf8_bytes": 127,
+      "recency_rank": 14,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-14",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:c0be635ad372234907694584d1bf95c0292905421171b67fa0e44f8b7fbe261d",
+        "scope": "project",
+        "summary": "Synthetic lesson 14: Verify eligible candidate cap pre scoring and shared budget item 14 selector o5 candidate cap token budget",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 329
+    },
+    {
+      "lesson_id": "ls-o5-eligible-15",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:5bfd17cd0a6ddf7f354d12362f9e5c2848f114d5fd87f826c957f6e52839ae71",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 15",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 15 selector o5 candidate cap token budget",
+      "tags": [
+        "lesson",
+        "o5",
+        "selector",
+        "budget"
+      ],
+      "l0_utf8_bytes": 127,
+      "recency_rank": 15,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-15",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:5bfd17cd0a6ddf7f354d12362f9e5c2848f114d5fd87f826c957f6e52839ae71",
+        "scope": "owner",
+        "summary": "Synthetic lesson 15: Verify eligible candidate cap pre scoring and shared budget item 15 selector o5 candidate cap token budget",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 327
+    },
+    {
+      "lesson_id": "ls-o5-eligible-16",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:dec3cce5c54a5a3fd4f9a8d8d55373352163675efbcbfa58e44bcfbca5cfc367",
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 16",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 16 selector o5 candidate cap token budget",
+      "tags": [
+        "lesson",
+        "o5",
+        "selector",
+        "budget"
+      ],
+      "l0_utf8_bytes": 127,
+      "recency_rank": 16,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-16",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:dec3cce5c54a5a3fd4f9a8d8d55373352163675efbcbfa58e44bcfbca5cfc367",
+        "scope": "project",
+        "summary": "Synthetic lesson 16: Verify eligible candidate cap pre scoring and shared budget item 16 selector o5 candidate cap token budget",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 329
+    },
+    {
+      "lesson_id": "ls-o5-eligible-17",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:7915b8cfa04419fee9b70f0119770e88f9dfebdee52b64c2347dee9f240653c8",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 17",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 17",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 17,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-17",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:7915b8cfa04419fee9b70f0119770e88f9dfebdee52b64c2347dee9f240653c8",
+        "scope": "owner",
+        "summary": "Synthetic lesson 17: Verify eligible candidate cap pre scoring and shared budget item 17",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 288
+    },
+    {
+      "lesson_id": "ls-o5-eligible-18",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:7c44b972701b15c0f67a2382a6cca5dd22b34d64fd43855f15759bf014853b19",
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 18",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 18",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 18,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-18",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:7c44b972701b15c0f67a2382a6cca5dd22b34d64fd43855f15759bf014853b19",
+        "scope": "project",
+        "summary": "Synthetic lesson 18: Verify eligible candidate cap pre scoring and shared budget item 18",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 290
+    },
+    {
+      "lesson_id": "ls-o5-eligible-19",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:7f9544944a5807fabe87e22ac4e221f423f9319e539a09fcb879d083f92cbe48",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 19",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 19",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 19,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-19",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:7f9544944a5807fabe87e22ac4e221f423f9319e539a09fcb879d083f92cbe48",
+        "scope": "owner",
+        "summary": "Synthetic lesson 19: Verify eligible candidate cap pre scoring and shared budget item 19",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 288
+    },
+    {
+      "lesson_id": "ls-o5-eligible-20",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:8e06747fca2cb63e3e4e4df3da80901f18e74619fde4c23a4d2d190d2148d567",
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 20",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 20",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 20,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-20",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:8e06747fca2cb63e3e4e4df3da80901f18e74619fde4c23a4d2d190d2148d567",
+        "scope": "project",
+        "summary": "Synthetic lesson 20: Verify eligible candidate cap pre scoring and shared budget item 20",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 290
+    },
+    {
+      "lesson_id": "ls-o5-eligible-21",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:f391d2cc6a0b475718e6f48eda757f175af63efbfe8ab22ba5ee8e7db08dd6e5",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 21",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 21",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 21,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-21",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:f391d2cc6a0b475718e6f48eda757f175af63efbfe8ab22ba5ee8e7db08dd6e5",
+        "scope": "owner",
+        "summary": "Synthetic lesson 21: Verify eligible candidate cap pre scoring and shared budget item 21",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 288
+    },
+    {
+      "lesson_id": "ls-o5-eligible-22",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:c3e245cc2bc480cb018d6bf02e3d9b8fbfa3c3a8baa2bb39addea16fa37a5178",
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 22",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 22",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 22,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-22",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:c3e245cc2bc480cb018d6bf02e3d9b8fbfa3c3a8baa2bb39addea16fa37a5178",
+        "scope": "project",
+        "summary": "Synthetic lesson 22: Verify eligible candidate cap pre scoring and shared budget item 22",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 290
+    },
+    {
+      "lesson_id": "ls-o5-eligible-23",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:0fe48950c2d3eb7a1eb08f90ee3aa96a4733b6bc7550ac5c03f2653d7d6a50e3",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 23",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 23",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 23,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-23",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:0fe48950c2d3eb7a1eb08f90ee3aa96a4733b6bc7550ac5c03f2653d7d6a50e3",
+        "scope": "owner",
+        "summary": "Synthetic lesson 23: Verify eligible candidate cap pre scoring and shared budget item 23",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 288
+    },
+    {
+      "lesson_id": "ls-o5-eligible-24",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:b35cf8c078af9f6351ac87730a798dab968fd4da57faea3c1f98623179587f6f",
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 24",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 24",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 24,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-24",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:b35cf8c078af9f6351ac87730a798dab968fd4da57faea3c1f98623179587f6f",
+        "scope": "project",
+        "summary": "Synthetic lesson 24: Verify eligible candidate cap pre scoring and shared budget item 24",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 290
+    },
+    {
+      "lesson_id": "ls-o5-eligible-25",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:c987cf8ddb86551c77fb8146bc466b963413a027ccae7d234c6716d2bd8b97db",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 25",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 25",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 25,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-25",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:c987cf8ddb86551c77fb8146bc466b963413a027ccae7d234c6716d2bd8b97db",
+        "scope": "owner",
+        "summary": "Synthetic lesson 25: Verify eligible candidate cap pre scoring and shared budget item 25",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 288
+    },
+    {
+      "lesson_id": "ls-o5-eligible-26",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:cf3481031f6d878c60391521313222cb443a88eed9d7a8f3ead5c69b3416a968",
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 26",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 26",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 26,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-26",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:cf3481031f6d878c60391521313222cb443a88eed9d7a8f3ead5c69b3416a968",
+        "scope": "project",
+        "summary": "Synthetic lesson 26: Verify eligible candidate cap pre scoring and shared budget item 26",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 290
+    },
+    {
+      "lesson_id": "ls-o5-eligible-27",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:f61aae8610a9b55703e849418f4878118a27b63512c6ccaf85c6fff71cc1ae5c",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 27",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 27",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 27,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-27",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:f61aae8610a9b55703e849418f4878118a27b63512c6ccaf85c6fff71cc1ae5c",
+        "scope": "owner",
+        "summary": "Synthetic lesson 27: Verify eligible candidate cap pre scoring and shared budget item 27",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 288
+    },
+    {
+      "lesson_id": "ls-o5-eligible-28",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:7ff2b76aea186ce5cdc8db550746c0a34be3a221b2abc4e1bcdc46d17b7f081d",
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 28",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 28",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 28,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-28",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:7ff2b76aea186ce5cdc8db550746c0a34be3a221b2abc4e1bcdc46d17b7f081d",
+        "scope": "project",
+        "summary": "Synthetic lesson 28: Verify eligible candidate cap pre scoring and shared budget item 28",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 290
+    },
+    {
+      "lesson_id": "ls-o5-eligible-29",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:419b033eb66ed97879f95b7156828e79e4f137801af1015084040b37270fad04",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 29",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 29",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 29,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-29",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:419b033eb66ed97879f95b7156828e79e4f137801af1015084040b37270fad04",
+        "scope": "owner",
+        "summary": "Synthetic lesson 29: Verify eligible candidate cap pre scoring and shared budget item 29",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 288
+    },
+    {
+      "lesson_id": "ls-o5-eligible-30",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:a44c8b785c838983fccc833f94ae0bcd1ea3ff754e9f460eff05ae374159b0ad",
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 30",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 30",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 30,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-30",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:a44c8b785c838983fccc833f94ae0bcd1ea3ff754e9f460eff05ae374159b0ad",
+        "scope": "project",
+        "summary": "Synthetic lesson 30: Verify eligible candidate cap pre scoring and shared budget item 30",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 290
+    },
+    {
+      "lesson_id": "ls-o5-eligible-31",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:f34b112b2ab25a895c31908a2c98eaf1d5db486d1a0c68aca6651918795d3a93",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 31",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 31",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 31,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-31",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:f34b112b2ab25a895c31908a2c98eaf1d5db486d1a0c68aca6651918795d3a93",
+        "scope": "owner",
+        "summary": "Synthetic lesson 31: Verify eligible candidate cap pre scoring and shared budget item 31",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 288
+    },
+    {
+      "lesson_id": "ls-o5-eligible-32",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:066e03389c399584e494385f1409214b2454e32ed1686448b1d150df27065d85",
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 32",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 32",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 32,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-32",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:066e03389c399584e494385f1409214b2454e32ed1686448b1d150df27065d85",
+        "scope": "project",
+        "summary": "Synthetic lesson 32: Verify eligible candidate cap pre scoring and shared budget item 32",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 290
+    },
+    {
+      "lesson_id": "ls-o5-eligible-33",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:e3a8523d890ba6e19216a619697c4b8abb4daa8a2b88fd53087d9c3d7c0fd6d7",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 33",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 33",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 33,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-33",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:e3a8523d890ba6e19216a619697c4b8abb4daa8a2b88fd53087d9c3d7c0fd6d7",
+        "scope": "owner",
+        "summary": "Synthetic lesson 33: Verify eligible candidate cap pre scoring and shared budget item 33",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 288
+    },
+    {
+      "lesson_id": "ls-o5-eligible-34",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:f5993647438064f31d2d889495829341613eb53f9613f785919c5b5aee3e8bca",
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 34",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 34",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 34,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-34",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:f5993647438064f31d2d889495829341613eb53f9613f785919c5b5aee3e8bca",
+        "scope": "project",
+        "summary": "Synthetic lesson 34: Verify eligible candidate cap pre scoring and shared budget item 34",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 290
+    },
+    {
+      "lesson_id": "ls-o5-eligible-35",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:86f181f717fd20ecb0c099c8583d13e0498a116432a43b95c9584d2a42f7bc3b",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 35",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 35",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 35,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-35",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:86f181f717fd20ecb0c099c8583d13e0498a116432a43b95c9584d2a42f7bc3b",
+        "scope": "owner",
+        "summary": "Synthetic lesson 35: Verify eligible candidate cap pre scoring and shared budget item 35",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 288
+    },
+    {
+      "lesson_id": "ls-o5-eligible-36",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:d5d7e1207c69c3dd4c3533fc7056374e02728791767005c430f79f014b1053e1",
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 36",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 36",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 36,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-36",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:d5d7e1207c69c3dd4c3533fc7056374e02728791767005c430f79f014b1053e1",
+        "scope": "project",
+        "summary": "Synthetic lesson 36: Verify eligible candidate cap pre scoring and shared budget item 36",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 290
+    },
+    {
+      "lesson_id": "ls-o5-eligible-37",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:f637fb7726de298136698de7c8b9d72a33833056410761d215ba066702a63ab9",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 37",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 37",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 37,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-37",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:f637fb7726de298136698de7c8b9d72a33833056410761d215ba066702a63ab9",
+        "scope": "owner",
+        "summary": "Synthetic lesson 37: Verify eligible candidate cap pre scoring and shared budget item 37",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 288
+    },
+    {
+      "lesson_id": "ls-o5-eligible-38",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:a47e85b28dd653fbf26a37caeedbeeb4ed7f6185145dd96ea3866e6db1e26428",
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 38",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 38",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 38,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-38",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:a47e85b28dd653fbf26a37caeedbeeb4ed7f6185145dd96ea3866e6db1e26428",
+        "scope": "project",
+        "summary": "Synthetic lesson 38: Verify eligible candidate cap pre scoring and shared budget item 38",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 290
+    },
+    {
+      "lesson_id": "ls-o5-eligible-39",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:a68ab851a354377795bb38fc5c49a34e49157c3ca562808df1113c804192a2dd",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 39",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 39",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 39,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-39",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:a68ab851a354377795bb38fc5c49a34e49157c3ca562808df1113c804192a2dd",
+        "scope": "owner",
+        "summary": "Synthetic lesson 39: Verify eligible candidate cap pre scoring and shared budget item 39",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 288
+    },
+    {
+      "lesson_id": "ls-o5-eligible-40",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:91fede2491bc0c0755545dbf3555809ee36589dba536da4b0457cbe1918ecdfe",
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 40",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 40",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 40,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-40",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:91fede2491bc0c0755545dbf3555809ee36589dba536da4b0457cbe1918ecdfe",
+        "scope": "project",
+        "summary": "Synthetic lesson 40: Verify eligible candidate cap pre scoring and shared budget item 40",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 290
+    },
+    {
+      "lesson_id": "ls-o5-eligible-41",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:12ffd2dbabcd4f2df63f60f4adb52fb5019246078b325f7e9da57a6b86abbc13",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 41",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 41",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 41,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-41",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:12ffd2dbabcd4f2df63f60f4adb52fb5019246078b325f7e9da57a6b86abbc13",
+        "scope": "owner",
+        "summary": "Synthetic lesson 41: Verify eligible candidate cap pre scoring and shared budget item 41",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 288
+    },
+    {
+      "lesson_id": "ls-o5-eligible-42",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:61b1b304dd2760389e33a45bf318b7ff101f58e82ad99977b6572dc5905978a8",
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Synthetic lesson 42",
+      "summary": "Verify eligible candidate cap pre scoring and shared budget item 42",
+      "tags": [
+        "lesson",
+        "o5",
+        "general"
+      ],
+      "l0_utf8_bytes": 88,
+      "recency_rank": 42,
+      "eligible_on_repo_x_basic_harness": true,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-o5-eligible-42",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:61b1b304dd2760389e33a45bf318b7ff101f58e82ad99977b6572dc5905978a8",
+        "scope": "project",
+        "summary": "Synthetic lesson 42: Verify eligible candidate cap pre scoring and shared budget item 42",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 290
+    },
+    {
+      "lesson_id": "ls-decoy-quarantined-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:25ee886765de22b182661bd98f64b7f8a68ba920d5d2eeb10a3cfacb999f418e",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "quarantined",
+      "quarantined": true,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Quarantined lesson decoy",
+      "summary": "selector o5 candidate cap token budget quarantined lesson",
+      "tags": [
+        "selector",
+        "o5"
+      ],
+      "l0_utf8_bytes": 83,
+      "recency_rank": 43,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-decoy-quarantined-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:25ee886765de22b182661bd98f64b7f8a68ba920d5d2eeb10a3cfacb999f418e",
+        "scope": "owner",
+        "summary": "Quarantined lesson decoy: selector o5 candidate cap token budget quarantined lesson",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 289
+    },
+    {
+      "lesson_id": "ls-decoy-revoked-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:0b522930f78d0e3dbc5cedf6c0548ea4e6520e54ecd3a4cc82965b8fdf6bbfed",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "revoked",
+      "quarantined": false,
+      "revoked": true,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Revoked lesson decoy",
+      "summary": "selector o5 candidate cap token budget revoked lesson",
+      "tags": [
+        "selector",
+        "o5"
+      ],
+      "l0_utf8_bytes": 75,
+      "recency_rank": 44,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-decoy-revoked-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:0b522930f78d0e3dbc5cedf6c0548ea4e6520e54ecd3a4cc82965b8fdf6bbfed",
+        "scope": "owner",
+        "summary": "Revoked lesson decoy: selector o5 candidate cap token budget revoked lesson",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 277
+    },
+    {
+      "lesson_id": "ls-decoy-pending-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:d3668530f19f66f9a8de6bb5d443328296164f6172cbacab53b40a81c87f948f",
+      "scope": "project",
+      "repo_id": "repo-synth-x",
+      "status": "pending_review",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Pending lesson decoy",
+      "summary": "eligible candidate cap pre scoring pending lesson",
+      "tags": [
+        "o5"
+      ],
+      "l0_utf8_bytes": 71,
+      "recency_rank": 45,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-decoy-pending-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:d3668530f19f66f9a8de6bb5d443328296164f6172cbacab53b40a81c87f948f",
+        "scope": "project",
+        "summary": "Pending lesson decoy: eligible candidate cap pre scoring pending lesson",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 275
+    },
+    {
+      "lesson_id": "ls-decoy-deprecated-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:47872b05ffdc9c1b59d3a4b8393f4ccf941abe525fab92b0a5000952e63dbf12",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "deprecated",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Deprecated lesson decoy",
+      "summary": "eligible candidate cap pre scoring deprecated lesson",
+      "tags": [
+        "o5"
+      ],
+      "l0_utf8_bytes": 77,
+      "recency_rank": 46,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-decoy-deprecated-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:47872b05ffdc9c1b59d3a4b8393f4ccf941abe525fab92b0a5000952e63dbf12",
+        "scope": "owner",
+        "summary": "Deprecated lesson decoy: eligible candidate cap pre scoring deprecated lesson",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 282
+    },
+    {
+      "lesson_id": "ls-decoy-other-repo-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:3bf6fa0c7596a169e4f5d08eaa3b01ec0c59ffcb30e82ee6bf7441747befda7b",
+      "scope": "project",
+      "repo_id": "repo-synth-y",
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Repo Y lesson decoy",
+      "summary": "eligible candidate cap pre scoring repo-y lesson",
+      "tags": [
+        "o5"
+      ],
+      "l0_utf8_bytes": 69,
+      "recency_rank": 47,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-decoy-other-repo-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:3bf6fa0c7596a169e4f5d08eaa3b01ec0c59ffcb30e82ee6bf7441747befda7b",
+        "scope": "project",
+        "summary": "Repo Y lesson decoy: eligible candidate cap pre scoring repo-y lesson",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 276
+    },
+    {
+      "lesson_id": "ls-decoy-cap-mismatch-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:8b98942e3cfe50b870849cbc890aec3ec8a063322be793cb1f860920fc82fa3e",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "active",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "gui_automation"
+      ],
+      "title": "GUI-only lesson decoy",
+      "summary": "eligible candidate cap pre scoring gui lesson",
+      "tags": [
+        "o5"
+      ],
+      "l0_utf8_bytes": 68,
+      "recency_rank": 48,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-decoy-cap-mismatch-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:8b98942e3cfe50b870849cbc890aec3ec8a063322be793cb1f860920fc82fa3e",
+        "scope": "owner",
+        "summary": "GUI-only lesson decoy: eligible candidate cap pre scoring gui lesson",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 275
+    },
+    {
+      "lesson_id": "ls-decoy-verified-01",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:4ff846741a900e955ae647d2e4ab88a218b11025644f5cf1ad1b10917d809d34",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "verified",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Verified non-active decoy 49",
+      "summary": "Verified lesson not yet active tieng-viet-budget-exact-oracle selector o5 candidate cap token budget",
+      "tags": [
+        "lesson",
+        "o5",
+        "tieng-viet-budget-exact-oracle",
+        "selector"
+      ],
+      "l0_utf8_bytes": 130,
+      "recency_rank": 49,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-decoy-verified-01",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:4ff846741a900e955ae647d2e4ab88a218b11025644f5cf1ad1b10917d809d34",
+        "scope": "owner",
+        "summary": "Verified non-active decoy 49: Verified lesson not yet active tieng-viet-budget-exact-oracle selector o5 candidate cap token budget",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 333
+    },
+    {
+      "lesson_id": "ls-decoy-verified-02",
+      "revision_epoch": 1,
+      "revision": 1,
+      "digest": "sha256:73451115b7f6ac5ca5d3a3ff04fe222249990601b9b15429ba091c0535a4afd6",
+      "scope": "owner",
+      "repo_id": null,
+      "status": "verified",
+      "quarantined": false,
+      "revoked": false,
+      "required_capabilities": [
+        "read",
+        "edit"
+      ],
+      "title": "Verified non-active decoy 50",
+      "summary": "Verified lesson awaiting conflict review eligible candidate cap pre scoring",
+      "tags": [
+        "lesson",
+        "o5",
+        "tieng-viet-budget-exact-oracle",
+        "selector"
+      ],
+      "l0_utf8_bytes": 105,
+      "recency_rank": 50,
+      "eligible_on_repo_x_basic_harness": false,
+      "l0_wire_item": {
+        "kind": "lesson",
+        "id": "ls-decoy-verified-02",
+        "revision_epoch": 1,
+        "revision": 1,
+        "digest": "sha256:73451115b7f6ac5ca5d3a3ff04fe222249990601b9b15429ba091c0535a4afd6",
+        "scope": "owner",
+        "summary": "Verified non-active decoy 50: Verified lesson awaiting conflict review eligible candidate cap pre scoring",
+        "status": "ok"
+      },
+      "l0_wire_utf8_bytes": 308
+    }
+  ],
+  "pin_value_contract": "All entries in query.pins MUST be full 4-field SkillRef objects (skill_id, revision_epoch, revision, digest)."
+}
