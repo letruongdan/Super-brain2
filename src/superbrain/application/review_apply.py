@@ -127,6 +127,8 @@ class ReviewApplyService:
     ) -> ChangeProposal:
         require_opaque_id(owner_id)
         require_opaque_id(kind)
+        if kind.startswith("skill") or kind in {"skill_activate", "skill_promote", "skill_publish"}:
+            raise _invalid("skill mutations must go through skill_activate, not workspace proposals")
         if not isinstance(reason, str) or not reason or "\x00" in reason or not resources or not targets:
             raise _invalid()
 

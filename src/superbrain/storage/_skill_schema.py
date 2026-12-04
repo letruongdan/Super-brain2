@@ -18,6 +18,8 @@ _NEW_V12_TABLES: tuple[str, ...] = (
     "skill_delivery_items",
     "skill_usage",
     "skill_usage_events",
+    "skill_submission_outcomes",
+    "skill_get_results",
 )
 STORE_V12_TABLES: frozenset[str] = frozenset(_NEW_V12_TABLES)
 
@@ -198,6 +200,33 @@ _NEW_TABLE_STMTS: dict[str, str] = {
         "('nominated', 'served_only', 'read_ack', 'declared_applied', 'observed_behavior')), "
         "detail_json TEXT NOT NULL, "
         "recorded_at TEXT NOT NULL)"
+    ),
+    "skill_submission_outcomes": (
+        "CREATE TABLE skill_submission_outcomes ("
+        "episode_id TEXT PRIMARY KEY, "
+        "owner_id TEXT NOT NULL, "
+        "repo_id TEXT NOT NULL, "
+        "principal_id TEXT NOT NULL, "
+        "payload_json TEXT NOT NULL, "
+        "created_at TEXT NOT NULL)"
+    ),
+    "skill_get_results": (
+        "CREATE TABLE skill_get_results ("
+        "result_id TEXT PRIMARY KEY, "
+        "task_id TEXT NOT NULL, "
+        "delivery_id TEXT, "
+        "owner_id TEXT NOT NULL, "
+        "repo_id TEXT NOT NULL, "
+        "principal_id TEXT NOT NULL, "
+        "skill_id TEXT NOT NULL, "
+        "revision_epoch INTEGER NOT NULL CHECK (revision_epoch >= 0), "
+        "revision INTEGER NOT NULL CHECK (revision >= 1), "
+        "digest TEXT NOT NULL, "
+        "level TEXT NOT NULL CHECK (level IN ('L0', 'L1', 'L2')), "
+        "read_mode TEXT NOT NULL CHECK (read_mode IN ('delivery', 'explicit')), "
+        "status TEXT NOT NULL, "
+        "reason TEXT, "
+        "created_at TEXT NOT NULL)"
     ),
 }
 

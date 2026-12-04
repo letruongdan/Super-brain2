@@ -213,12 +213,21 @@ Hai dòng này là `I44CrashCase` trong `tests/support/inc4_crash_cases.py::I4_4
 |---|---|---|---|---|---|---|---|---|---|
 | `restoring.store.after_pin_loss_stage` | `restore-store-pins` | `live` `brain.db` có pin `X` không tồn tại trong backup `A` | `store.restoring/brain.db` đã stage `skill_pin_losses`, chưa `READY` / chưa hoán đổi sang `store/` | Chưa | Lease phục hồi bỏ stage `store.restoring.abandoned-*`; kho sống nguyên vẹn; chạy lại `restore_store` hoàn tất pin-loss staging idempotent | Pin live không bị làm mất hoặc sửa `brain.db` sống nếu restore chết trước swap | `restore-store-pins@restoring.store.after_pin_loss_stage` | Có subprocess test | Stage WAL/DELETE flush riêng trước `READY` và swap nguyên tử |
 
+## Kỹ năng, kiểm duyệt và kích hoạt (`SP3-3`)
+
+| Crashpoint | Operation | Trước | Sau crash | Đã ACK? | Phục hồi | Invariant | CrashCase | Tiến trình chết | Mất điện |
+|---|---|---|---|---|---|---|---|---|---|
+| `skill.after_cas_stage_before_commit` | `skill-submit` | Task hợp lệ, chưa có revision mới | Blob `SKILL.md`/resources đã vào `cas/`, giao dịch `brain.db` rollback nên chưa có dòng `skill_revisions` hay `idempotency` | Chưa | Blob CAS là orphan vô hại; retry cùng `idempotency_key` ghi trọn vẹn một lần | Không bao giờ lộ dòng kỹ năng dở dang hoặc bản ghi idempotency thiếu blob | `skill-submit@skill.after_cas_stage_before_commit` | Có subprocess test | `cas.put` bền trước SQLite WAL transaction; rollback bỏ sạch DB |
+| `skill.after_commit_before_ack` | `skill-submit` | Giao dịch `submit_episode` kỹ năng đã sẵn sàng commit | `brain.db` WAL đã `COMMIT` `skill_revisions` + `skill_submission_outcomes` + `idempotency`; chết trước khi gửi ACK | Chưa ở client; đã bền trong `brain.db` | Retry cùng `idempotency_key` dựng lại đúng `SkillSubmissionResult` không tạo revision thứ hai | Replay idempotent không bao giờ nhân đôi revision hoặc đổi `digest` | `skill-submit@skill.after_commit_before_ack` | Có subprocess test | SQLite WAL `synchronous=FULL` bền trước crashpoint |
+| `skill.activate.after_policy_before_head_commit` | `skill-activate` | Revision `pending_approval` đã tồn tại, có approval `SKILL_ACTIVATE` hợp lệ | `policy.db` đã tiêu thụ approval và mở `skill_activation_grants(state='active')`; `brain.db` vẫn ở `pending_approval` | Chưa | `reconcile_pending_activations` thấy grant `active` nên hoàn tất kích hoạt head trong `brain.db` rồi đóng grant | Quyền đi trước kho; crash giữa 2 DB vẫn hoàn tất kích hoạt đúng một lần không lặp approval | `skill-activate@skill.activate.after_policy_before_head_commit` | Có subprocess test | Grant bền trong `policy.db` trước khi sửa `brain.db` |
+| `skill.activate.after_head_commit_before_grant_end` | `skill-activate` | Grant `active` và `brain.db` đã vừa cập nhật sang `active` (cũ sang `dormant`) | `brain.db` đã `active`, nhưng `policy.db.skill_activation_grants` vẫn còn `state='active'` | Chưa | `reconcile_pending_activations` thấy `brain.db` đã `active` nên chỉ đóng grant sang `ended` idempotent | Đóng grant muộn không bao giờ kích hoạt lại hay ghi đè head | `skill-activate@skill.activate.after_head_commit_before_grant_end` | Có subprocess test | Cập nhật head đã bền; đóng grant idempotent trên `grant_id` |
+
 ## Bảo đảm của chính ma trận
 
 - `test_every_known_crashpoint_has_a_case_and_a_doc_row`: mỗi crashpoint đã đăng ký có đúng một ca (`CrashCase`, `KernelCrashCase`,
   `I33CrashCase`, `I34CrashCase`, `SP22CrashCase`, `SP2_4_CRASH_CASES`, `I44CrashCase`, hoặc `SP3CrashCase`) và đúng một dòng trong tài liệu này, không tên nào trùng.
 - `test_registry_is_exactly_the_increment_1_names_plus_the_task_8_and_i3_names`: registry bằng đúng 19 tên đợt 1 cộng
-  10 tên Task 8 cộng 10 tên I3-3 cộng 1 tên I3-4 cộng 2 tên SP2-2 cộng 2 tên SP2-3 cộng 2 tên SP2-4 cộng 2 tên I4-4 cộng 1 tên SP3-2 (tổng 49). 19 ca đợt 1 và 10 ca Task 8 giữ nguyên node ID.
+  10 tên Task 8 cộng 10 tên I3-3 cộng 1 tên I3-4 cộng 2 tên SP2-2 cộng 2 tên SP2-3 cộng 2 tên SP2-4 cộng 2 tên I4-4 cộng 1 tên SP3-2 cộng 4 tên SP3-3 (tổng 53). 19 ca đợt 1 và 10 ca Task 8 giữ nguyên node ID.
 - `test_kernel_cases_keep_operation_at_crashpoint_ids_and_all_run`: node ID `operation@crashpoint`, operation thuộc
   `serve`/`serve-fixture`/`migrate`/`serve-jobs`/`job-operation`. Crashpoint trên đường request của shim có trigger sau READY.
 - `test_crash_case`: mỗi ca phải chết với mã 86 **đúng** ở crashpoint của nó (`run_until_crash`).

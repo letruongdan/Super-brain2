@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import cast
 
 from superbrain.application.dispatch import KernelToolDomain
 from superbrain.ports.clock import Clock
@@ -19,14 +20,26 @@ def build_default_handoff_domain(
     if rt.store.schema_version < 8 or rt.policy.schema_version < 5:
         return None
     from superbrain.application.handoff_service import HandoffKernelDomain
+    from superbrain.application.skills import SkillService
+    from superbrain.ports._skill_ports import SkillPolicyPort, SkillStorePort
     from superbrain.storage.handoffs import HandoffStore
     from superbrain.storage.send_attempts import KernelSendAttemptStore
+    from superbrain.storage.skills import SkillStore
+
+    skills_svc: SkillService | None = None
+    if rt.store.schema_version >= 12 and rt.policy.schema_version >= 9:
+        skills_svc = SkillService(
+            skills=cast(SkillStorePort, SkillStore(rt.store, rt.policy)),
+            policy=cast(SkillPolicyPort, rt.policy),
+            clock=clock,
+        )
 
     return HandoffKernelDomain(
         handoffs=HandoffStore(rt.store, rt.policy),
         policy=rt.policy,
         clock=clock,
         send_attempts=KernelSendAttemptStore(rt.store, rt.policy, writer_epoch=writer_epoch),
+        skills=skills_svc,
     )
 
 

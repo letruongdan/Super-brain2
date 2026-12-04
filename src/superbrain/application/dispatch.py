@@ -444,6 +444,10 @@ class KernelDispatcher:
             crashpoint("kernel.after_commit_before_response")
             if call.tool == "submit_episode" and ("handoff" in call.arguments or "takeover" in call.arguments):
                 crashpoint("handoff.after_commit_before_ack")
+            if call.tool == "submit_episode" and any(
+                k in call.arguments for k in ("skill_draft", "skill_patch", "skill_pin")
+            ):
+                crashpoint("skill.after_commit_before_ack")
             if self._on_commit_completed is not None:
                 try:
                     self._on_commit_completed(stored)

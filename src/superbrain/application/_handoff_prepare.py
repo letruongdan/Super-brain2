@@ -75,6 +75,80 @@ def _prepare_submit_episode(
         else ()
     )
 
+    has_skill_op = any(k in args for k in ("skill_draft", "skill_patch", "skill_pin"))
+    if has_skill_op:
+        if self._skills is None:
+            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+        snap = self._policy.snapshot()
+        ws_ids = tuple(
+            v
+            for b in snap.checkouts.values()
+            if b.repo_id == hdr.repo_id
+            for v in (b.alias, b.repo_id, b.checkout_id)
+        )
+        chk_paths = tuple(b.checkout_path for b in snap.checkouts.values() if b.repo_id == hdr.repo_id)
+        episode_id = new_id()
+        skill_blobs, apply_skill_fn = self._skills.prepare_skill_episode(
+            args=args,
+            episode_id=episode_id,
+            owner_id=ctx.principal.owner_id,
+            repo_id=hdr.repo_id,
+            principal=ctx.principal,
+            flags=flags,
+            workspace_identifiers=ws_ids,
+            checkout_paths=chk_paths,
+            now=now,
+        )
+        all_blobs = tuple(b for _, b in evidence_items) + skill_blobs
+
+        def _apply_skill(tx: KernelTx) -> StoredResult:
+            if projected_acks:
+                record_projected_read_acks(
+                    tx,
+                    policy=self._policy,
+                    principal=ctx.principal,
+                    effective_scope=scope,
+                    expected_task_id=task_id,
+                    acks=projected_acks,
+                    action="submit_episode",
+                )
+            mut_res = self._handoffs.tx_commit_handoff_mutation(
+                tx,
+                task_id=task_id,
+                owner_id=ctx.principal.owner_id,
+                repo_id=hdr.repo_id,
+                checkout_id=hdr.checkout_id,
+                principal_id=ctx.principal.principal_id,
+                harness_id=ctx.principal.harness_id,
+                session_ref=session_ref,
+                episode_id=episode_id,
+                base_revision=None,
+                expected_fence=None,
+                takeover=False,
+                takeover_acknowledge_active=False,
+                has_patch=False,
+                new_agent_bytes=None,
+                next_task_state=None,
+                evidence_items=evidence_items if flags.manual_submission else [],
+                manual_submission_enabled=flags.manual_submission,
+                now=now,
+            )
+            apply_skill_fn(tx, tuple(mut_res.evidence_ids))
+            return StoredResult(
+                result_id=episode_id,
+                assignment_id=None,
+                refs=(
+                    ObjectRef(
+                        kind="skill_episode_result",
+                        id=episode_id,
+                        revision=max(1, mut_res.revision or 1),
+                        digest=digest_bytes(episode_id.encode("utf-8")),
+                    ),
+                ),
+            )
+
+        return PreparedEffect(blobs=all_blobs, apply=_apply_skill)
+
     raw_patch = args.get("handoff")
     raw_base_rev = args.get("base_revision")
     raw_fence = args.get("fence")

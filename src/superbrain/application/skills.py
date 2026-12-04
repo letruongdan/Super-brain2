@@ -1,0 +1,545 @@
+"""SP3-3 SkillService: submit_episode skill flows, privacy P1-P5, high-risk gating & activation."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime
+from typing import cast
+
+from superbrain.application._skills_activate import (
+    activate_skill_op,
+    extract_sections,
+    guess_mime,
+    prepare_skill_pin_op,
+    reconcile_pending_activations_op,
+)
+from superbrain.application.privacy import PrivacyFilter, filter_policy_for
+from superbrain.core._kernel_approval import (
+    ApprovalChannel,
+    ApprovalMessage,
+)
+from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.ids import new_id
+from superbrain.core.jsonvalue import JsonValue
+from superbrain.core.kernel import (
+    FilterPolicy,
+    Principal,
+    RepoFlags,
+    SkillRef,
+    SkillScope,
+    SkillSource,
+    SkillStatus,
+    compute_skill_closure_digest,
+    render_skill_md,
+    truncate_l0_summary,
+)
+from superbrain.domain.skills.classifier import (
+    classify_skill_risk,
+    derive_family_id,
+    derive_variant_id,
+    detect_project_content_p1_p5,
+    find_similar_heads,
+)
+from superbrain.domain.skills.eligibility import is_readable_in_scope
+from superbrain.domain.skills.model import (
+    SkillNotStoredPolicyResult,
+    SkillPinState,
+    SkillResourceInput,
+    SkillStoredSubmissionResult,
+    parse_skill_draft,
+    parse_skill_patch,
+)
+from superbrain.ports._skill_ports import SkillPolicyPort, SkillRevisionView, SkillStorePort
+from superbrain.ports.clock import Clock
+from superbrain.ports.kernel import KernelTx
+
+
+def _resource_bytes_tuples(resources: Sequence[SkillResourceInput]) -> tuple[tuple[str, bytes, str], ...]:
+    return tuple((r.name, r.decoded_bytes(), guess_mime(r.name)) for r in resources)
+
+
+class SkillService:
+    """Orchestrates SP3 skill submissions, privacy/risk gating, activation approvals & reconciliation."""
+
+    def __init__(
+        self,
+        *,
+        skills: SkillStorePort,
+        policy: SkillPolicyPort,
+        clock: Clock,
+        privacy_filter: PrivacyFilter | None = None,
+    ) -> None:
+        self._skills = skills
+        self._policy = policy
+        self._clock = clock
+        self._privacy = privacy_filter if privacy_filter is not None else PrivacyFilter()
+
+    def _apply_privacy(
+        self,
+        *,
+        title: str,
+        when_to_use: str,
+        procedure: str,
+        pitfalls: str,
+        verification: str,
+        harness_notes: str | None,
+        tags: tuple[str, ...],
+        resources: tuple[SkillResourceInput, ...],
+        fpolicy: FilterPolicy,
+    ) -> None:
+        payload: dict[str, JsonValue] = {
+            "title": title,
+            "when_to_use": when_to_use,
+            "procedure": procedure,
+            "pitfalls": pitfalls,
+            "verification": verification,
+            "harness_notes": harness_notes,
+            "tags": list(tags),
+        }
+        safe = self._privacy.apply(payload, fpolicy)
+        if safe.redacted_count > 0 or safe.stripped_keys_count > 0:
+            raise BrainError(ErrorCode.INVALID_INPUT, "privacy filter rejected secret material in skill")
+        for res in resources:
+            raw = res.decoded_bytes()
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            res_safe = self._privacy.apply(text, fpolicy)
+            if res_safe.redacted_count > 0 or res_safe.stripped_keys_count > 0:
+                raise BrainError(ErrorCode.INVALID_INPUT, "privacy filter rejected secret material in skill resource")
+
+    def prepare_skill_episode(
+        self,
+        *,
+        args: Mapping[str, JsonValue],
+        episode_id: str,
+        owner_id: str,
+        repo_id: str,
+        principal: Principal,
+        flags: RepoFlags,
+        workspace_identifiers: Sequence[str],
+        checkout_paths: Sequence[str],
+        now: datetime,
+    ) -> tuple[tuple[bytes, ...], Callable[[KernelTx, tuple[str, ...]], None]]:
+        """Validate and stage blobs for a ``submit_episode`` skill branch, returning CAS blobs + TX callback."""
+        if not flags.manual_submission:
+            policy_res = SkillNotStoredPolicyResult()
+
+            def _apply_disabled(tx: KernelTx, evidence_ids: tuple[str, ...]) -> None:
+                _ = evidence_ids
+                self._skills.tx_record_submission_outcome(
+                    tx,
+                    episode_id=episode_id,
+                    owner_id=owner_id,
+                    repo_id=repo_id,
+                    principal_id=principal.principal_id,
+                    payload_json=json.dumps(policy_res.to_dict()),
+                    now=now,
+                )
+
+            return (), _apply_disabled
+
+        fpolicy = filter_policy_for(flags)
+        if "skill_pin" in args:
+            return self._prepare_skill_pin(
+                raw_pin=args["skill_pin"],
+                episode_id=episode_id,
+                owner_id=owner_id,
+                repo_id=repo_id,
+                principal=principal,
+                now=now,
+            )
+
+        if "skill_draft" in args:
+            return self._prepare_skill_draft(
+                raw_draft=args["skill_draft"],
+                episode_id=episode_id,
+                owner_id=owner_id,
+                repo_id=repo_id,
+                principal=principal,
+                fpolicy=fpolicy,
+                workspace_identifiers=workspace_identifiers,
+                checkout_paths=checkout_paths,
+                now=now,
+            )
+
+        if "skill_patch" in args:
+            return self._prepare_skill_patch(
+                raw_patch=args["skill_patch"],
+                episode_id=episode_id,
+                owner_id=owner_id,
+                repo_id=repo_id,
+                principal=principal,
+                fpolicy=fpolicy,
+                workspace_identifiers=workspace_identifiers,
+                checkout_paths=checkout_paths,
+                now=now,
+            )
+
+        raise BrainError(ErrorCode.INVALID_INPUT, "expected skill submission payload")
+
+    def _prepare_skill_draft(
+        self,
+        *,
+        raw_draft: JsonValue,
+        episode_id: str,
+        owner_id: str,
+        repo_id: str,
+        principal: Principal,
+        fpolicy: FilterPolicy,
+        workspace_identifiers: Sequence[str],
+        checkout_paths: Sequence[str],
+        now: datetime,
+    ) -> tuple[tuple[bytes, ...], Callable[[KernelTx, tuple[str, ...]], None]]:
+        if not isinstance(raw_draft, Mapping):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid skill_draft")
+        draft = parse_skill_draft(raw_draft)
+        self._apply_privacy(
+            title=draft.title,
+            when_to_use=draft.when_to_use,
+            procedure=draft.procedure,
+            pitfalls=draft.pitfalls,
+            verification=draft.verification,
+            harness_notes=draft.harness_notes,
+            tags=draft.tags,
+            resources=draft.resources,
+            fpolicy=fpolicy,
+        )
+        family_id = derive_family_id(draft.title)
+        variant_key = "default"
+        base_ref: SkillRef | None = None
+        if draft.variant_of is not None:
+            parent = self._require_readable_revision(draft.variant_of, owner_id=owner_id, repo_id=repo_id)
+            family_id = parent.family_id
+            variant_key = derive_variant_id(draft.variant_of)
+            base_ref = parent.ref
+
+        return self._build_revision_effect(
+            episode_id=episode_id,
+            owner_id=owner_id,
+            repo_id=repo_id,
+            principal=principal,
+            scope=SkillScope.PROJECT,
+            family_id=family_id,
+            variant_key=variant_key,
+            base_ref=base_ref,
+            title=draft.title,
+            when_to_use=draft.when_to_use,
+            procedure=draft.procedure,
+            pitfalls=draft.pitfalls,
+            verification=draft.verification,
+            harness_notes=draft.harness_notes,
+            tags=draft.tags,
+            capabilities=draft.capabilities,
+            resources=draft.resources,
+            adopt=draft.adopt,
+            client_risk_hint=draft.client_risk_hint,
+            workspace_identifiers=workspace_identifiers,
+            checkout_paths=checkout_paths,
+            now=now,
+        )
+
+    def _prepare_skill_patch(
+        self,
+        *,
+        raw_patch: JsonValue,
+        episode_id: str,
+        owner_id: str,
+        repo_id: str,
+        principal: Principal,
+        fpolicy: FilterPolicy,
+        workspace_identifiers: Sequence[str],
+        checkout_paths: Sequence[str],
+        now: datetime,
+    ) -> tuple[tuple[bytes, ...], Callable[[KernelTx, tuple[str, ...]], None]]:
+        if not isinstance(raw_patch, Mapping):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid skill_patch")
+        patch = parse_skill_patch(raw_patch)
+        parent = self._require_readable_revision(patch.base_ref, owner_id=owner_id, repo_id=repo_id)
+        md_bytes, parent_res_map = self._skills.read_revision_content(parent.ref, now=now)
+        sections = extract_sections(md_bytes.decode("utf-8"))
+
+        title = patch.title if patch.title is not None else parent.title
+        when_to_use = patch.when_to_use if patch.when_to_use is not None else sections.get("when_to_use", "")
+        procedure = patch.procedure if patch.procedure is not None else sections.get("procedure", "")
+        pitfalls = patch.pitfalls if patch.pitfalls is not None else sections.get("pitfalls", "")
+        verification = patch.verification if patch.verification is not None else sections.get("verification", "")
+        harness_notes = patch.harness_notes if patch.harness_notes is not None else sections.get("harness_notes")
+        tags = patch.tags if patch.tags is not None else parent.tags
+        capabilities = patch.capabilities if patch.capabilities is not None else parent.capabilities
+        if patch.resources is not None:
+            resources = patch.resources
+        else:
+            import base64
+
+            resources = tuple(
+                SkillResourceInput(
+                    name=meta.relpath,
+                    encoding="base64",
+                    content=base64.b64encode(parent_res_map[meta.relpath]).decode("ascii"),
+                )
+                for meta in parent.resources
+            )
+
+        self._apply_privacy(
+            title=title,
+            when_to_use=when_to_use,
+            procedure=procedure,
+            pitfalls=pitfalls,
+            verification=verification,
+            harness_notes=harness_notes,
+            tags=tags,
+            resources=resources,
+            fpolicy=fpolicy,
+        )
+        return self._build_revision_effect(
+            episode_id=episode_id,
+            owner_id=owner_id,
+            repo_id=repo_id,
+            principal=principal,
+            scope=parent.scope if parent.scope in {SkillScope.PROJECT, SkillScope.OWNER} else SkillScope.PROJECT,
+            family_id=parent.family_id,
+            variant_key=parent.variant_key,
+            base_ref=parent.ref,
+            title=title,
+            when_to_use=when_to_use,
+            procedure=procedure,
+            pitfalls=pitfalls,
+            verification=verification,
+            harness_notes=harness_notes,
+            tags=tags,
+            capabilities=capabilities,
+            resources=resources,
+            adopt=patch.adopt,
+            client_risk_hint=patch.client_risk_hint,
+            workspace_identifiers=workspace_identifiers,
+            checkout_paths=checkout_paths,
+            now=now,
+        )
+
+    def _build_revision_effect(
+        self,
+        *,
+        episode_id: str,
+        owner_id: str,
+        repo_id: str,
+        principal: Principal,
+        scope: SkillScope,
+        family_id: str,
+        variant_key: str,
+        base_ref: SkillRef | None,
+        title: str,
+        when_to_use: str,
+        procedure: str,
+        pitfalls: str,
+        verification: str,
+        harness_notes: str | None,
+        tags: tuple[str, ...],
+        capabilities: tuple[str, ...],
+        resources: tuple[SkillResourceInput, ...],
+        adopt: bool,
+        client_risk_hint: str | None,
+        workspace_identifiers: Sequence[str],
+        checkout_paths: Sequence[str],
+        now: datetime,
+    ) -> tuple[tuple[bytes, ...], Callable[[KernelTx, tuple[str, ...]], None]]:
+        skill_md_bytes = render_skill_md(
+            title=title,
+            when_to_use=when_to_use,
+            procedure=procedure,
+            pitfalls=pitfalls,
+            verification=verification,
+            harness_notes=harness_notes,
+        )
+        res_tuples = _resource_bytes_tuples(resources)
+        closure_digest, _ = compute_skill_closure_digest(
+            skill_md_bytes,
+            tuple((name, data) for name, data, _ in res_tuples),
+        )
+        warnings = detect_project_content_p1_p5(
+            title=title,
+            when_to_use=when_to_use,
+            procedure=procedure,
+            pitfalls=pitfalls,
+            verification=verification,
+            harness_notes=harness_notes,
+            resources=resources,
+            workspace_identifiers=workspace_identifiers,
+            checkout_paths=checkout_paths,
+        )
+        effective_scope = SkillScope.PROJECT if warnings else scope
+        assessment = classify_skill_risk(
+            skill_md_text=skill_md_bytes.decode("utf-8"),
+            resources=resources,
+            client_risk_hint=client_risk_hint,
+        )
+        needs_approval = assessment.high_risk or assessment.indirect_command
+        db_status = SkillStatus.PENDING_APPROVAL if needs_approval else SkillStatus.ACTIVE
+        wire_status = "pending_approval" if needs_approval else "stored"
+        l0_summary = truncate_l0_summary(f"{when_to_use}. {procedure}")
+        similar_refs = find_similar_heads(
+            candidate_text=f"{title} {l0_summary}",
+            candidates=self._skills.list_heads_in_scope(owner_id=owner_id, repo_id=repo_id),
+        )
+        blobs = (skill_md_bytes, *(data for _, data, _ in res_tuples))
+
+        def _apply(tx: KernelTx, evidence_ids: tuple[str, ...]) -> None:
+            skill_id = new_id()
+            prev_pin = self._skills.get_pin(repo_id=repo_id, family_id=family_id)
+            prev_pin_ref = prev_pin.ref if prev_pin is not None else None
+            ref = self._skills.tx_create_revision(
+                tx,
+                skill_id=skill_id,
+                family_id=family_id,
+                variant_key=variant_key,
+                owner_id=owner_id,
+                scope=effective_scope,
+                repo_key=repo_id,
+                source=SkillSource.AGENT_REPORTED,
+                status=db_status,
+                title=title,
+                l0_summary=l0_summary,
+                skill_md_bytes=skill_md_bytes,
+                resources=res_tuples,
+                tags=tags,
+                capabilities=capabilities,
+                closure_digest=closure_digest,
+                base_ref=base_ref,
+                high_risk=assessment.high_risk,
+                indirect_command=assessment.indirect_command,
+                principal_id=principal.principal_id,
+                now=now,
+            )
+            proposal_ref = (
+                f"skill_activate:{ref.skill_id}:{ref.revision_epoch}:{ref.revision}" if needs_approval else None
+            )
+            if needs_approval:
+                pin_state = SkillPinState(
+                    pinned_ref=prev_pin_ref,
+                    pin_changed=False,
+                    adopt_ignored_reason="pending_approval" if adopt else None,
+                )
+            elif adopt:
+                self._skills.tx_pin_family_for_repo(
+                    tx,
+                    repo_id=repo_id,
+                    family_id=family_id,
+                    ref=ref,
+                    owner_id=owner_id,
+                    scope=effective_scope,
+                    repo_key=repo_id,
+                    variant_key=variant_key,
+                    principal_id=principal.principal_id,
+                    now=now,
+                )
+                pin_state = SkillPinState(pinned_ref=ref, pin_changed=(prev_pin_ref != ref))
+            else:
+                pin_state = SkillPinState(pinned_ref=prev_pin_ref, pin_changed=False)
+
+            result = SkillStoredSubmissionResult(
+                episode_id=episode_id,
+                evidence_ids=evidence_ids,
+                candidate_lesson_id=None,
+                skill_status=wire_status,
+                skill_ref=ref,
+                skill_scope=effective_scope,
+                family_id=family_id,
+                variant_id=variant_key,
+                pin_state=pin_state,
+                similar_skill_refs=similar_refs,
+                project_content_warnings=warnings,
+                proposal_ref=proposal_ref,
+            )
+            self._skills.tx_record_submission_outcome(
+                tx,
+                episode_id=episode_id,
+                owner_id=owner_id,
+                repo_id=repo_id,
+                principal_id=principal.principal_id,
+                payload_json=json.dumps(result.to_dict()),
+                now=now,
+            )
+
+        return blobs, _apply
+
+    def _prepare_skill_pin(
+        self,
+        *,
+        raw_pin: JsonValue,
+        episode_id: str,
+        owner_id: str,
+        repo_id: str,
+        principal: Principal,
+        now: datetime,
+    ) -> tuple[tuple[bytes, ...], Callable[[KernelTx, tuple[str, ...]], None]]:
+        return prepare_skill_pin_op(
+            skills=self._skills,
+            require_readable_fn=lambda ref, oid, rid: self._require_readable_revision(
+                ref, owner_id=oid, repo_id=rid
+            ),
+            raw_pin=raw_pin,
+            episode_id=episode_id,
+            owner_id=owner_id,
+            repo_id=repo_id,
+            principal=principal,
+            now=now,
+        )
+
+    def _require_readable_revision(
+        self, ref: SkillRef, *, owner_id: str, repo_id: str
+    ) -> SkillRevisionView:
+        rev = self._skills.read_revision_by_ref(ref)
+        if rev is None:
+            raise BrainError(ErrorCode.NOT_FOUND, "skill revision not found")
+        if not is_readable_in_scope(
+            skill_scope=rev.scope,
+            skill_owner_id=rev.owner_id,
+            skill_repo_id=rev.repo_key,
+            caller_owner_id=owner_id,
+            caller_repo_id=repo_id,
+        ):
+            raise BrainError(ErrorCode.NOT_FOUND, "skill revision not found")
+        status = self._skills.get_status_by_ref(ref)
+        if status in {SkillStatus.REVOKED, SkillStatus.QUARANTINED}:
+            raise BrainError(ErrorCode.NOT_FOUND, "skill revision is revoked or quarantined")
+        return rev
+
+    def render_episode_outcome(self, episode_id: str, *, owner_id: str) -> dict[str, JsonValue]:
+        raw = self._skills.read_submission_outcome(episode_id, owner_id=owner_id)
+        if raw is None:
+            raise BrainError(ErrorCode.NOT_FOUND, "skill submission outcome not found")
+        return cast(dict[str, JsonValue], raw)
+
+    def activate_skill(
+        self,
+        *,
+        ref: SkillRef,
+        approval: ApprovalMessage,
+        signer_id: str | None,
+        channel: ApprovalChannel,
+        new_sign_count: int | None = None,
+    ) -> SkillRevisionView:
+        """Consume HIGH ``SKILL_ACTIVATE`` approval, open grant, activate head, and close grant cleanly."""
+        return activate_skill_op(
+            skills=self._skills,
+            policy=self._policy,
+            clock=self._clock,
+            ref=ref,
+            approval=approval,
+            signer_id=signer_id,
+            channel=channel,
+            new_sign_count=new_sign_count,
+        )
+
+    def reconcile_pending_activations(self) -> int:
+        """Complete any interrupted ``skill_activate`` grants after crash between policy.db and brain.db."""
+        return reconcile_pending_activations_op(
+            skills=self._skills,
+            policy=self._policy,
+            clock=self._clock,
+        )
+
+
+__all__ = ["SkillService"]

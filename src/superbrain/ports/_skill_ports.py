@@ -1,0 +1,204 @@
+"""Structural storage and policy ports for SP3 skill application service."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import datetime
+from typing import Protocol
+
+from superbrain.core._kernel_approval import ApprovalChannel, ApprovalMessage
+from superbrain.core.kernel import SkillRef, SkillScope, SkillSource, SkillStatus
+from superbrain.ports.kernel import KernelTx
+
+
+class SkillResourceMetaView(Protocol):
+    @property
+    def relpath(self) -> str: ...
+    @property
+    def digest(self) -> str: ...
+    @property
+    def holder_id(self) -> str: ...
+    @property
+    def mime_type(self) -> str: ...
+    @property
+    def size_bytes(self) -> int: ...
+
+
+class SkillRevisionView(Protocol):
+    @property
+    def ref(self) -> SkillRef: ...
+    @property
+    def family_id(self) -> str: ...
+    @property
+    def variant_key(self) -> str: ...
+    @property
+    def owner_id(self) -> str: ...
+    @property
+    def scope(self) -> SkillScope: ...
+    @property
+    def repo_key(self) -> str: ...
+    @property
+    def source(self) -> SkillSource: ...
+    @property
+    def status(self) -> SkillStatus: ...
+    @property
+    def title(self) -> str: ...
+    @property
+    def l0_summary(self) -> str: ...
+    @property
+    def resources(self) -> tuple[SkillResourceMetaView, ...]: ...
+    @property
+    def tags(self) -> tuple[str, ...]: ...
+    @property
+    def capabilities(self) -> tuple[str, ...]: ...
+    @property
+    def base_ref(self) -> SkillRef | None: ...
+
+
+class SkillPinView(Protocol):
+    @property
+    def ref(self) -> SkillRef: ...
+    @property
+    def family_id(self) -> str: ...
+
+
+class SkillActivationGrantView(Protocol):
+    @property
+    def grant_id(self) -> str: ...
+    @property
+    def approval_id(self) -> str: ...
+    @property
+    def skill_id(self) -> str: ...
+    @property
+    def revision_epoch(self) -> int: ...
+    @property
+    def revision(self) -> int: ...
+    @property
+    def digest(self) -> str: ...
+    @property
+    def trust_generation(self) -> int: ...
+    @property
+    def state(self) -> str: ...
+
+
+class SkillPolicyPort(Protocol):
+    @property
+    def store_id(self) -> str: ...
+
+    def trust_generation(self) -> int: ...
+
+    def consume_approval(
+        self,
+        message: ApprovalMessage,
+        *,
+        signer_id: str | None,
+        channel: ApprovalChannel,
+        new_sign_count: int | None = None,
+    ) -> object: ...
+
+    def is_skill_revoked(
+        self, *, skill_id: str, revision_epoch: int, revision: int, digest: str
+    ) -> bool: ...
+
+    def is_quarantined(self, digest: str) -> bool: ...
+
+    def is_skill_serving_blocked_by_dr_lock(self, live_restore_epoch: int) -> bool: ...
+
+    def open_skill_activation_grant(
+        self,
+        *,
+        approval_id: str,
+        ref: SkillRef,
+        family_id: str,
+        variant_key: str,
+        scope: str,
+        repo_key: str,
+    ) -> SkillActivationGrantView: ...
+
+    def end_skill_activation_grant(
+        self, *, grant_id: str, reason: str = "committed"
+    ) -> SkillActivationGrantView: ...
+
+    def list_skill_activation_grants(self) -> tuple[SkillActivationGrantView, ...]: ...
+
+
+class SkillStorePort(Protocol):
+    def current_restore_epoch(self) -> int: ...
+
+    def get_status_by_ref(self, ref: SkillRef) -> SkillStatus | None: ...
+
+    def read_revision_by_ref(self, ref: SkillRef) -> SkillRevisionView | None: ...
+
+    def read_revision_content(self, ref: SkillRef, *, now: datetime) -> tuple[bytes, dict[str, bytes]]: ...
+
+    def list_heads_in_scope(self, *, owner_id: str, repo_id: str) -> tuple[tuple[SkillRef, str], ...]: ...
+
+    def get_pin(self, *, repo_id: str, family_id: str) -> SkillPinView | None: ...
+
+    def tx_create_revision(
+        self,
+        tx: KernelTx,
+        *,
+        skill_id: str,
+        family_id: str,
+        variant_key: str,
+        owner_id: str,
+        scope: SkillScope,
+        repo_key: str,
+        source: SkillSource,
+        status: SkillStatus,
+        title: str,
+        l0_summary: str,
+        skill_md_bytes: bytes,
+        resources: Sequence[tuple[str, bytes, str]],
+        tags: Sequence[str],
+        capabilities: Sequence[str],
+        closure_digest: str,
+        base_ref: SkillRef | None,
+        high_risk: bool,
+        indirect_command: bool,
+        principal_id: str,
+        now: datetime,
+        fixed_revision: int | None = None,
+    ) -> SkillRef: ...
+
+    def activate_pending_revision(
+        self, *, ref: SkillRef, approval_id: str, now: datetime
+    ) -> SkillRevisionView: ...
+
+    def tx_pin_family_for_repo(
+        self,
+        tx: KernelTx,
+        *,
+        repo_id: str,
+        family_id: str,
+        ref: SkillRef,
+        owner_id: str,
+        scope: SkillScope,
+        repo_key: str,
+        variant_key: str,
+        principal_id: str,
+        now: datetime,
+    ) -> SkillPinView: ...
+
+    def tx_unpin_family_for_repo(
+        self, tx: KernelTx, *, repo_id: str, family_id: str, principal_id: str, now: datetime
+    ) -> SkillRef | None: ...
+
+    def tx_acknowledge_pin_loss_for_repo(
+        self, tx: KernelTx, *, repo_id: str, family_id: str, principal_id: str, now: datetime
+    ) -> SkillRef | None: ...
+
+    def tx_record_submission_outcome(
+        self,
+        tx: KernelTx,
+        *,
+        episode_id: str,
+        owner_id: str,
+        repo_id: str,
+        principal_id: str,
+        payload_json: str,
+        now: datetime,
+    ) -> None: ...
+
+    def read_submission_outcome(self, episode_id: str, *, owner_id: str) -> dict[str, object] | None: ...

@@ -58,7 +58,7 @@ def test_unregistered_pausepoint_is_a_programming_error() -> None:
 
 
 def test_registry_contents() -> None:
-    assert len(KNOWN_CRASHPOINTS) == 49
+    assert len(KNOWN_CRASHPOINTS) == 53
     assert "writer.mid_slot_write" in KNOWN_CRASHPOINTS and "migrating.policy.between_renames" in KNOWN_CRASHPOINTS
     for name in (
         "apply.after_policy_turn_intent",
@@ -81,6 +81,10 @@ def test_registry_contents() -> None:
         "doctor.fix.before_projection_swap",
         "doctor.fix.after_log_rotate_stage",
         "restoring.store.after_pin_loss_stage",
+        "skill.after_cas_stage_before_commit",
+        "skill.after_commit_before_ack",
+        "skill.activate.after_policy_before_head_commit",
+        "skill.activate.after_head_commit_before_grant_end",
     ):
         assert name in KNOWN_CRASHPOINTS
     assert KNOWN_PAUSEPOINTS == KNOWN_CRASHPOINTS | {"writer.held"}
