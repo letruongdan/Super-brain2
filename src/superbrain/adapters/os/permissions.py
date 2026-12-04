@@ -9,8 +9,12 @@ from typing import Any, cast
 
 from superbrain.adapters.os._pinned_perm_check import (
     _pin_directory_identity,
+    _pin_file_identity,
     _pinned_dir_identity,
+    _pinned_file_identity,
+    posix_pinned_restore_file_mode,
     posix_pinned_stat,
+    win_pinned_restore_file_acl,
     win_pinned_security_descriptor,
 )
 from superbrain.core._fs_walk import (
@@ -177,6 +181,10 @@ if sys.platform != "win32":
         def pin_directory_identity(path: Path, expected_id: PhysicalObjectId) -> Any:
             return _pin_directory_identity(path, expected_id)
 
+        @staticmethod
+        def pin_file_identity(path: Path, expected_id: str, *, expected_parent_id: str | None = None) -> Any:
+            return _pin_file_identity(path, expected_id, expected_parent_id=expected_parent_id)
+
         def secure_directory(self, path: Path) -> None:
             expected = _pinned_dir_identity(path)
             if expected is None:
@@ -210,6 +218,9 @@ if sys.platform != "win32":
 
         def restore_file_mode(self, path: Path, mode: int | None) -> None:
             if mode is not None:
+                if (pin := _pinned_file_identity(path)) is not None:
+                    posix_pinned_restore_file_mode(path, mode, pin[0], pin[1])
+                    return
                 self._chmod(path, mode)
 
         def file_acl(self, path: Path) -> str | None:
@@ -374,6 +385,10 @@ if sys.platform == "win32":
         def pin_directory_identity(path: Path, expected_id: PhysicalObjectId) -> Any:
             return _pin_directory_identity(path, expected_id)
 
+        @staticmethod
+        def pin_file_identity(path: Path, expected_id: str, *, expected_parent_id: str | None = None) -> Any:
+            return _pin_file_identity(path, expected_id, expected_parent_id=expected_parent_id)
+
         def secure_directory(self, path: Path) -> None:
             inherit_flags = ntsecuritycon.OBJECT_INHERIT_ACE | ntsecuritycon.CONTAINER_INHERIT_ACE
             expected = _pinned_dir_identity(path)
@@ -405,10 +420,13 @@ if sys.platform == "win32":
         def restore_file_acl(self, path: Path, acl: str | None) -> None:
             if acl is None:
                 return None
+            if Path.is_symlink is not _ORIG_PATH_IS_SYMLINK and path.is_symlink():
+                raise BrainError(ErrorCode.UNSAFE_PATH, f"unsafe link: {path}")
+            if (pin := _pinned_file_identity(path)) is not None:
+                win_pinned_restore_file_acl(path, acl, pin[0], pin[1])
+                return None
             try:
-                if (Path.is_symlink is not _ORIG_PATH_IS_SYMLINK and path.is_symlink()) or _is_reparse_or_link(
-                    os.lstat(path)
-                ):
+                if _is_reparse_or_link(os.lstat(path)):
                     raise BrainError(ErrorCode.UNSAFE_PATH, f"unsafe link: {path}")
                 sd = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
                     acl, win32security.SDDL_REVISION_1

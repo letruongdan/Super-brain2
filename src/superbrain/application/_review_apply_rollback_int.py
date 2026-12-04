@@ -11,7 +11,7 @@ from superbrain.application._review_apply_exec_checks import (
     reverify_before_move_revert,
     reverify_interrupted_rb_after_mutation,
     reverify_interrupted_rb_replacement_before_hold,
-    verify_restored_interrupted_target,
+    verify_and_restore_interrupted_target,
 )
 from superbrain.application._review_apply_ops import (
     BackupInspectionIoError,
@@ -71,17 +71,14 @@ def verify_settled_interrupted_hold(
         else Path(journal_staging_dir)
     )
     hold_path = entry_staging / f"rb-hold-{idx}"
-    try:
-        os_.paths.reject_links(hold_path)
-        hold_id = phys.stat_physical_identity(hold_path)
-    except OSError as err:
-        raise _conflict("rollback hold file unsafe") from err
+    hold_id = stat_backup_identity(hold_path, os_, propagate_io_error=True)
     if hold_id is not None:
         if not verify_backup_file(
             hold_path,
             os_,
             expected_digest=entry.replacement_digest,
             expected_physical_id=entry.replacement_physical_id,
+            propagate_io_error=True,
         ):
             raise _conflict("rollback hold file changed")
         return
@@ -99,6 +96,7 @@ def verify_settled_interrupted_hold(
         os_,
         expected_digest=entry.replacement_digest,
         expected_physical_id=entry.replacement_physical_id,
+        propagate_io_error=True,
     ):
         raise _conflict("rollback hold file missing")
 
@@ -366,6 +364,7 @@ def execute_interrupted_rollback(
                     os_,
                     expected_digest=entry.replacement_digest,
                     expected_physical_id=entry.replacement_physical_id,
+                    propagate_io_error=True,
                 )
             ):
                 raise _conflict("rollback hold file changed after planning")
@@ -402,9 +401,13 @@ def execute_interrupted_rollback(
             or entry.phase is FileJournalPhase.REPLACEMENT_PUBLISHED
         )
         if action in ("hold_then_restore", "hold_only"):
-            if entry.phase is not FileJournalPhase.REPLACEMENT_PUBLISHED:
-                mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.REPLACEMENT_PUBLISHED)
-                entry = mut_entries[idx]
+            if (
+                entry.phase is not FileJournalPhase.REPLACEMENT_PUBLISHED
+                or journal.status is not ProposalStatus.ROLLING_BACK
+            ):
+                if entry.phase is not FileJournalPhase.REPLACEMENT_PUBLISHED:
+                    mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.REPLACEMENT_PUBLISHED)
+                    entry = mut_entries[idx]
                 journal = _save_rolling_back(proposals, journal, mut_entries, done_utc_fn())
                 try:
                     reverify_interrupted_rb_replacement_before_hold(
@@ -514,39 +517,22 @@ def execute_interrupted_rollback(
                 )
                 mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
                 raise _conflict() from err
-            try:
-                verify_restored_interrupted_target(
-                    os_,
-                    phys,
-                    entry,
-                    root=root,
-                    tgt=tgt,
-                    authority=authority,
-                    grant_id=grant.grant_id,
-                    check_q25_fn=check_q25_fn,
-                )
-            except BrainError as err:
-                if isinstance(err, BackupInspectionIoError):
-                    raise
-                mut_entries[idx] = with_journal_entry(
-                    entry,
-                    phase=FileJournalPhase.CONFLICT,
-                    backup_path=verified_bak_kept(os_, phys, entry, bak_path, propagate_io_error=True),
-                )
-                mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
-                raise
-            # A transient failure while restoring permissions after verified publish remains resumable.
-            os_.permissions.restore_file_mode(tgt, entry.original_mode)  # the backup was owner-only
-            os_.permissions.restore_file_acl(tgt, entry.original_acl)
+            verify_and_restore_interrupted_target(
+                proposals, authority, os_, phys, journal=journal, mut_entries=mut_entries, idx=idx,
+                entry=entry, root=root, tgt=tgt, bak_path=bak_path, done_utc=done_utc_fn(),
+                grant_id=grant.grant_id, check_q25_fn=check_q25_fn,
+            )
             mut_entries[idx] = with_journal_entry(
                 entry, phase=FileJournalPhase.RESTORED, hold_required=needs_hold
             )
         elif action == "noop_restored":
-            verify_active_grant(authority, grant.grant_id)
-            if check_q25_fn is not None:
-                check_q25_fn(root, entry.normalized_rel_path)
-            os_.permissions.restore_file_mode(tgt, entry.original_mode)  # a crash after the restore, before this
-            os_.permissions.restore_file_acl(tgt, entry.original_acl)
+            if journal.status is not ProposalStatus.ROLLING_BACK:
+                journal = _save_rolling_back(proposals, journal, mut_entries, done_utc_fn())
+            verify_and_restore_interrupted_target(
+                proposals, authority, os_, phys, journal=journal, mut_entries=mut_entries, idx=idx,
+                entry=entry, root=root, tgt=tgt, bak_path=None, done_utc=done_utc_fn(),
+                grant_id=grant.grant_id, check_q25_fn=check_q25_fn,
+            )
             mut_entries[idx] = with_journal_entry(
                 entry, phase=FileJournalPhase.RESTORED, hold_required=needs_hold
             )
@@ -573,7 +559,9 @@ def execute_interrupted_rollback(
                 if check_q25_fn is not None:
                     check_q25_fn(Path(entry.target_root), entry.normalized_rel_path)
                 verify_settled_interrupted_hold(entry, idx, journal.staging_dir, os_, phys)
-            except BrainError:
+            except BrainError as err:
+                if isinstance(err, BackupInspectionIoError):
+                    raise
                 mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
                 mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_)
                 raise

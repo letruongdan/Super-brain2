@@ -11,6 +11,7 @@ from superbrain.application._review_apply_acl import (
     applied_entries_map,
     entry_bak_path,
     is_legacy_full_revert,
+    is_perm_restore_drift_error,
     plan_applied_rb_entry,
     verified_bak_kept,
     verify_applied_rb_executor_entry,
@@ -436,7 +437,19 @@ def run_applied_rollback_entries(
                 grant_id=grant.grant_id, check_q25_fn=check_q25_fn,
             )
         if action == "mark_published":
-            restore_rollback_permissions(os_, tgt, entry)
+            verified_id = curr_id.token() if curr_id is not None else entry.replacement_physical_id
+            try:
+                restore_rollback_permissions(os_, tgt, entry, verified_id=verified_id)
+            except BrainError as err:
+                if is_perm_restore_drift_error(err):
+                    bak_kept = verified_bak_kept(os_, phys, entry, bak, propagate_io_error=True)
+                    mut_entries[idx] = with_journal_entry(
+                        entry, phase=FileJournalPhase.CONFLICT, backup_path=bak_kept
+                    )
+                    mark_recovery_required_state(
+                        proposals, authority, journal, mut_entries, done_utc_fn(), os_=os_, data_root=data_root
+                    )
+                raise
             mut_entries[idx] = with_journal_entry(
                 entry, phase=FileJournalPhase.REPLACEMENT_PUBLISHED, backup_path=str(bak)
             )

@@ -14,11 +14,12 @@ from superbrain.core.proposals import (
     FileOriginalState,
     JournalDirection,
 )
-from superbrain.ports.os import OsAdapters, PhysicalFsPort, PhysicalObjectId
+from superbrain.ports.os import OsAdapters, PhysicalFsPort, PhysicalObjectId, PinnedFilePermissionGuard
 
 __all__ = [
     "acl_matches_moved_backup", "applied_entries_map", "entry_bak_path",
-    "is_legacy_full_revert", "plan_applied_rb_entry", "reconcile_unrecorded_backups",
+    "is_legacy_full_revert", "is_perm_restore_drift_error", "plan_applied_rb_entry",
+    "reconcile_unrecorded_backups", "restore_pinned_target_permissions",
     "verified_bak_kept", "verify_applied_rb_executor_entry", "verify_entry_base_acl",
     "verify_mark_published_executor_target", "verify_planned_applied_rb_bak",
     "verify_published_rollback_entry",
@@ -359,6 +360,7 @@ def plan_applied_rb_entry(
                     os_,
                     expected_digest=entry.replacement_digest,
                     expected_physical_id=entry.replacement_physical_id,
+                    propagate_io_error=True,
                 ):
                     raise BrainError(ErrorCode.REVISION_CONFLICT, "revision conflict")
             if verify_backup_file(
@@ -401,6 +403,7 @@ def plan_applied_rb_entry(
             os_,
             expected_digest=entry.replacement_digest,
             expected_physical_id=entry.replacement_physical_id,
+            propagate_io_error=True,
         ):
             raise BrainError(ErrorCode.REVISION_CONFLICT, "revision conflict")
 
@@ -482,6 +485,7 @@ def verify_applied_rb_executor_entry(
             os_,
             expected_digest=entry.replacement_digest,
             expected_physical_id=entry.replacement_physical_id,
+            propagate_io_error=True,
         ):
             raise BrainError(ErrorCode.REVISION_CONFLICT, "rollback replacement staging changed after planning")
 
@@ -542,3 +546,27 @@ def verify_applied_rb_executor_entry(
             propagate_io_error=True,
         ):
             raise BrainError(ErrorCode.REVISION_CONFLICT, "leftover rollback backup changed after planning")
+
+
+def is_perm_restore_drift_error(err: BrainError) -> bool:
+    """Return ``True`` when a permission-restore error indicates physical/parent/safety drift (must fail closed)."""
+    return err.code in (ErrorCode.REVISION_CONFLICT, ErrorCode.UNSAFE_PATH, ErrorCode.INTEGRITY_FAILURE)
+
+
+def restore_pinned_target_permissions(
+    os_: OsAdapters,
+    tgt: Path,
+    *,
+    mode: int | None,
+    acl: str | None,
+    expected_physical_id: str | None,
+    expected_parent_id: str | None,
+) -> None:
+    """Restore mode/ACL on ``tgt`` bound to an open handle matching ``expected_physical_id`` when supported."""
+    if expected_physical_id is not None and isinstance(os_.permissions, PinnedFilePermissionGuard):
+        with os_.permissions.pin_file_identity(tgt, expected_physical_id, expected_parent_id=expected_parent_id):
+            os_.permissions.restore_file_mode(tgt, mode)
+            os_.permissions.restore_file_acl(tgt, acl)
+        return
+    os_.permissions.restore_file_mode(tgt, mode)
+    os_.permissions.restore_file_acl(tgt, acl)

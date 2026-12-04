@@ -7,7 +7,11 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
-from superbrain.application._review_apply_acl import verified_bak_kept
+from superbrain.application._review_apply_acl import (
+    is_perm_restore_drift_error,
+    restore_pinned_target_permissions,
+    verified_bak_kept,
+)
 from superbrain.application._review_apply_exec_checks import (
     reverify_after_harden_for_publish,
     reverify_before_move_revert,
@@ -251,7 +255,16 @@ def execute_apply_entries(
                     mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
                     mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
                     raise _conflict()
-                os_.permissions.restore_file_mode(tgt, entry.original_mode)
+                try:
+                    restore_pinned_target_permissions(
+                        os_, tgt, mode=entry.original_mode, acl=None,
+                        expected_physical_id=curr_id.token(), expected_parent_id=entry.parent_physical_id,
+                    )
+                except BrainError as err:
+                    if is_perm_restore_drift_error(err):
+                        mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
+                        mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
+                    raise
                 continue
             if (
                 curr_id is not None
@@ -299,7 +312,10 @@ def execute_apply_entries(
                 else:
                     verify_active_grant(authority, grant.grant_id)
                     check_q25_fn(root, entry.normalized_rel_path)
-                os_.permissions.restore_file_mode(tgt, entry.original_mode)
+                restore_pinned_target_permissions(
+                    os_, tgt, mode=entry.original_mode, acl=None,
+                    expected_physical_id=curr_id.token(), expected_parent_id=entry.parent_physical_id,
+                )
                 mut_entries[idx] = with_journal_entry(
                     entry, phase=FileJournalPhase.REPLACEMENT_PUBLISHED, backup_path=bak_str
                 )
@@ -467,7 +483,10 @@ def execute_apply_entries(
             raise BrainError(ErrorCode.INTEGRITY_FAILURE, "published target verification failed")
         verify_active_grant(authority, grant.grant_id)
         check_q25_fn(root, entry.normalized_rel_path)
-        os_.permissions.restore_file_mode(tgt, entry.original_mode)  # the user's file keeps the user's mode
+        restore_pinned_target_permissions(
+            os_, tgt, mode=entry.original_mode, acl=None,
+            expected_physical_id=pub_id.token(), expected_parent_id=entry.parent_physical_id,
+        )
         if emit_crashpoints:
             crashpoint("apply.after_publish_before_phase")
         mut_entries[idx] = with_journal_entry(

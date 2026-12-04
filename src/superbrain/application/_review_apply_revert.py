@@ -7,7 +7,7 @@ import os
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from superbrain.application._review_apply_acl import verified_bak_kept
+from superbrain.application._review_apply_acl import restore_pinned_target_permissions, verified_bak_kept
 from superbrain.application._review_apply_ops import (
     BackupInspectionIoError,
     file_digest,
@@ -260,8 +260,10 @@ def execute_finish_hardened_revert(
     restore_acl = entry.base_acl if entry.base_acl is not None else entry.original_acl
     if not target_matches_restored_perms(os_, tgt, entry):
         _check_authority()
-        os_.permissions.restore_file_mode(tgt, entry.original_mode)
-        os_.permissions.restore_file_acl(tgt, restore_acl)
+        restore_pinned_target_permissions(
+            os_, tgt, mode=entry.original_mode, acl=restore_acl,
+            expected_physical_id=entry.original_physical_id, expected_parent_id=entry.parent_physical_id,
+        )
     try:
         os_.paths.reject_links(bak)
         bak_id = phys.stat_physical_identity(bak)
@@ -426,8 +428,10 @@ def revert_planned_applied_rb_bak(
                 return False, str(bak), auth_exc.code, False
         restore_acl = entry.base_acl if entry.base_acl is not None else entry.original_acl
         try:
-            os_.permissions.restore_file_mode(tgt, entry.original_mode)
-            os_.permissions.restore_file_acl(tgt, restore_acl)
+            restore_pinned_target_permissions(
+                os_, tgt, mode=entry.original_mode, acl=restore_acl,
+                expected_physical_id=entry.original_physical_id, expected_parent_id=entry.parent_physical_id,
+            )
         except BrainError as exc:
             can_compensate = False
             try:

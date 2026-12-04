@@ -12,6 +12,7 @@ from superbrain.application._review_apply_continue import (
     stage_apply_journal,
 )
 from superbrain.application._review_apply_ops import (
+    BackupInspectionIoError,
     file_digest,
     mark_recovery_required_state,
     require_physical_fs,
@@ -149,6 +150,8 @@ def _verify_rolled_back_on_disk(journal: ApplyJournal, os_: OsAdapters) -> bool:
             assert phys is not None
             try:
                 verify_settled_interrupted_hold(entry, idx, journal.staging_dir, os_, phys)
+            except BackupInspectionIoError:
+                raise
             except BrainError:
                 return False
         elif curr_id is not None:
@@ -157,6 +160,8 @@ def _verify_rolled_back_on_disk(journal: ApplyJournal, os_: OsAdapters) -> bool:
             assert phys is not None
             try:
                 verify_settled_interrupted_hold(entry, idx, journal.staging_dir, os_, phys)
+            except BackupInspectionIoError:
+                raise
             except BrainError:
                 return False
     return True

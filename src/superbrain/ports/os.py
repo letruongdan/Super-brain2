@@ -102,6 +102,19 @@ class PinnedDirectoryPermissionGuard(PermissionGuard, Protocol):
         ...
 
 
+@runtime_checkable
+class PinnedFilePermissionGuard(PermissionGuard, Protocol):
+    def pin_file_identity(
+        self,
+        path: Path,
+        expected_id: str,
+        *,
+        expected_parent_id: str | None = None,
+    ) -> AbstractContextManager[None]:
+        """Bind subsequent ``restore_file_mode``/``restore_file_acl`` on ``path`` to an open handle matching ID."""
+        ...
+
+
 class DurablePublisher(Protocol):
     def write_new(self, path: Path, data: bytes) -> None:
         """Create ``path`` exclusively, write all of ``data`` and make the content durable."""

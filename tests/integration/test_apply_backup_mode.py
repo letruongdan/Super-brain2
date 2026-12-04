@@ -14188,7 +14188,7 @@ def test_r25_01_verified_move_to_backup_io_error_preserves_retry_across_all_call
             )
         monkeypatch.undo()
         target_bak_prefix = "rb-hold-"
-        expected_mid_status = ProposalStatus.PARTIALLY_APPLIED
+        expected_mid_status = ProposalStatus.ROLLING_BACK
     else:
         e2e.svc.apply_proposal(
             prop.proposal_id,
@@ -14793,7 +14793,7 @@ def test_r26_02_verified_move_to_backup_compensating_revert_stat_io_preserves_ba
             e2e.svc.rollback_interrupted_journal(jid_pre)
         monkeypatch.undo()
         target_bak_prefix = "rb-hold-"
-        expected_mid_status = ProposalStatus.PARTIALLY_APPLIED
+        expected_mid_status = ProposalStatus.ROLLING_BACK
     else:
         e2e.svc.apply_proposal(
             prop.proposal_id, approval=msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY
@@ -16877,14 +16877,15 @@ def test_r54_rollback_post_rename_blocks_acl_and_perm_error_stays_resumable(
     case: str,
 ) -> None:
     """R54 convergence: post-rename parent/identity drift blocks ACL writes; permission interruption stays resumable."""
-    import superbrain.application._review_apply_exec_checks as exec_checks
+    from superbrain.ports.os import PhysicalObjectId
 
+    assert e2e.os_.physical is not None
     store_id = e2e.rt.store.store_id
     real_pub_nr = cast(NoReplacePublisher, e2e.os_.publisher).publish_no_replace
+    real_stat = e2e.os_.physical.stat_physical_identity
     real_secure = e2e.os_.permissions.secure_file
     real_restore_mode = e2e.os_.permissions.restore_file_mode
     real_restore_acl = e2e.os_.permissions.restore_file_acl
-    real_verify_tp = exec_checks.verify_target_and_parent
 
     def _done_utc() -> str:
         return e2e.clock.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -16970,15 +16971,10 @@ def test_r54_rollback_post_rename_blocks_acl_and_perm_error_stays_resumable(
             if dst == fp:
                 published[0] = True
 
-        def _fake_tp(root: Path, rel_path: str, os_: Any, **kwargs: Any) -> Any:
-            p_id, cid, p_ex = real_verify_tp(root, rel_path, os_, **kwargs)
-            if (
-                published[0]
-                and rel_path == fp.name
-                and kwargs.get("parent_err_msg") == "published rollback parent changed"
-            ):
-                raise BrainError(ErrorCode.REVISION_CONFLICT, "published rollback parent changed")
-            return p_id, cid, p_ex
+        def _fake_stat(path: Path) -> PhysicalObjectId | None:
+            if published[0] and path == fp.parent:
+                return PhysicalObjectId(volume_id="vol-swapped", object_id="parent-swapped", is_link=False, is_dir=True)
+            return real_stat(path)
 
         def _spy_mode(path: Path, mode: int | None) -> None:
             if path == fp:
@@ -16991,7 +16987,7 @@ def test_r54_rollback_post_rename_blocks_acl_and_perm_error_stays_resumable(
             real_restore_acl(path, acl)
 
         monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _pub_spy)
-        monkeypatch.setattr(exec_checks, "verify_target_and_parent", _fake_tp)
+        monkeypatch.setattr(e2e.os_.physical, "stat_physical_identity", _fake_stat)
         monkeypatch.setattr(e2e.os_.permissions, "restore_file_mode", _spy_mode)
         monkeypatch.setattr(e2e.os_.permissions, "restore_file_acl", _spy_acl)
         with pytest.raises(BrainError) as exc_info:
@@ -17057,15 +17053,10 @@ def test_r54_rollback_post_rename_blocks_acl_and_perm_error_stays_resumable(
             if dst == fp:
                 restored[0] = True
 
-        def _fake_tp(root: Path, rel_path: str, os_: Any, **kwargs: Any) -> Any:
-            p_id, cid, p_ex = real_verify_tp(root, rel_path, os_, **kwargs)
-            if (
-                restored[0]
-                and rel_path == fp.name
-                and kwargs.get("parent_err_msg") == "restored target parent changed after publication"
-            ):
-                raise BrainError(ErrorCode.REVISION_CONFLICT, "restored target parent changed after publication")
-            return p_id, cid, p_ex
+        def _fake_stat(path: Path) -> PhysicalObjectId | None:
+            if restored[0] and path == fp.parent:
+                return PhysicalObjectId(volume_id="vol-swapped", object_id="parent-swapped", is_link=False, is_dir=True)
+            return real_stat(path)
 
         def _spy_mode(path: Path, mode: int | None) -> None:
             if path == fp:
@@ -17078,7 +17069,7 @@ def test_r54_rollback_post_rename_blocks_acl_and_perm_error_stays_resumable(
             real_restore_acl(path, acl)
 
         monkeypatch.setattr(e2e.os_.publisher, "publish_no_replace", _pub_spy)
-        monkeypatch.setattr(exec_checks, "verify_target_and_parent", _fake_tp)
+        monkeypatch.setattr(e2e.os_.physical, "stat_physical_identity", _fake_stat)
         monkeypatch.setattr(e2e.os_.permissions, "restore_file_mode", _spy_mode)
         monkeypatch.setattr(e2e.os_.permissions, "restore_file_acl", _spy_acl)
         with pytest.raises(BrainError) as exc_int:
@@ -17140,3 +17131,526 @@ def test_r54_rollback_post_rename_blocks_acl_and_perm_error_stays_resumable(
     assert fp_i.read_bytes() == b"U0 r54 int\n"
     assert e2e.svc.get_proposal(pid_i).status is ProposalStatus.ROLLED_BACK
     assert e2e.os_.permissions.file_acl(fp_i) == orig_acl_i
+
+
+@_WINDOWS_ONLY
+@pytest.mark.parametrize(
+    "case",
+    [
+        "hold_then_restore_from_applying_perm_error_acl",
+        "hold_then_restore_from_partially_applied_perm_error_mode",
+        "hold_verify_io_error_post_plan_propagates_resumable",
+        "hold_verify_io_error_settled_propagates_resumable",
+        "applied_toctou_file_swap_before_pinned_acl_blocks_set_security_info",
+        "interrupted_toctou_file_swap_before_pinned_acl_blocks_set_security_info",
+        "positive_pinned_handle_acl_restore_control",
+    ],
+)
+def test_r55_codex_r48_rollback_remediations(
+    e2e: E2ECtx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """R55 remediation for Codex r48 findings 1-3: ROLLING_BACK persistence, hold I/O propagation, handle-pinned ACL."""
+    import win32security
+
+    import superbrain.application._review_apply_ops as apply_ops
+    import superbrain.application._review_apply_rollback_int as rb_int
+    from superbrain.application._review_apply_ops import BackupInspectionIoError
+    from superbrain.ports.os import PhysicalObjectId
+
+    assert e2e.os_.physical is not None
+    store_id = e2e.rt.store.store_id
+    real_stat = e2e.os_.physical.stat_physical_identity
+    real_secure = e2e.os_.permissions.secure_file
+    real_restore_mode = e2e.os_.permissions.restore_file_mode
+    real_restore_acl = e2e.os_.permissions.restore_file_acl
+    real_set_named = win32security.SetNamedSecurityInfo
+    real_set_handle = win32security.SetSecurityInfo
+
+    def _done_utc() -> str:
+        return e2e.clock.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+    def _seed_rep_published_interrupted(
+        tag: str, *, force_status: ProposalStatus
+    ) -> tuple[str, str, Path, str | None]:
+        fp = e2e.checkout / f"R55_INT_{tag}.md"
+        fp.write_bytes(b"U0 r55 init\n")
+        real_secure(fp)
+        grant(fp, _USERS_SID, _FILE_GENERIC_READ)
+        expected_orig_acl = e2e.os_.permissions.file_acl(fp)
+        prop = e2e.svc.create_proposal(
+            owner_id=OWNER,
+            kind="bootstrap",
+            reason=tag,
+            resources=(RiskResource("c2"),),
+            targets=(TargetWriteInput(e2e.checkout, fp.name, b"U1 r55 next\n", ManagedFormat.RAW, "r1"),),
+        )
+        orig_u = e2e.proposals.update_journal
+        orig_end = e2e.authority.end_recovery_grant
+
+        def _force_rep_pub_save(j: ApplyJournal) -> ApplyJournal:
+            if j.direction is JournalDirection.APPLY and j.files[0].phase is FileJournalPhase.REPLACEMENT_PUBLISHED:
+                patched = ApplyJournal(
+                    journal_id=j.journal_id,
+                    proposal_id=j.proposal_id,
+                    direction=j.direction,
+                    status=force_status,
+                    grant_id=j.grant_id,
+                    staging_dir=j.staging_dir,
+                    files=j.files,
+                    created_at=j.created_at,
+                    updated_at=j.updated_at,
+                )
+                return orig_u(patched)
+            return orig_u(j)
+
+        def _crash_end_grant(*, grant_id: str, reason: str, final_status: str) -> Any:
+            if reason == "journal_closed":
+                raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "stop before closing apply grant")
+            return orig_end(grant_id=grant_id, reason=reason, final_status=final_status)
+
+        monkeypatch.setattr(e2e.proposals, "update_journal", _force_rep_pub_save)
+        monkeypatch.setattr(e2e.authority, "end_recovery_grant", _crash_end_grant)
+        with pytest.raises(BrainError) as exc_seed:
+            e2e.svc.apply_proposal(
+                prop.proposal_id,
+                approval=_sign_proposal_msg(
+                    e2e.rt,
+                    store_id,
+                    prop,
+                    action=ApprovalAction.APPLY,
+                    recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK,
+                ),
+                signer_id=e2e.signer.signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+            )
+        assert exc_seed.value.code is ErrorCode.DEADLINE_EXCEEDED
+        monkeypatch.undo()
+        jid = e2e.svc.get_proposal(prop.proposal_id).active_journal_id or ""
+        seeded = e2e.svc.get_journal(jid)
+        assert seeded.status is force_status
+        assert seeded.files[0].phase is FileJournalPhase.REPLACEMENT_PUBLISHED
+        return prop.proposal_id, jid, fp, expected_orig_acl
+
+    def _seed_applied(tag: str) -> tuple[str, Path, RollbackPlan, ApprovalMessage]:
+        fp = e2e.checkout / f"R55_APP_{tag}.md"
+        fp.write_bytes(b"U0 r55 app\n")
+        real_secure(fp)
+        grant(fp, _USERS_SID, _FILE_GENERIC_READ)
+        prop = e2e.svc.create_proposal(
+            owner_id=OWNER,
+            kind="bootstrap",
+            reason=tag,
+            resources=(RiskResource("c2"),),
+            targets=(TargetWriteInput(e2e.checkout, fp.name, b"U1 r55 app\n", ManagedFormat.RAW, "r1"),),
+        )
+        e2e.svc.apply_proposal(
+            prop.proposal_id,
+            approval=_sign_proposal_msg(
+                e2e.rt, store_id, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK
+            ),
+            signer_id=e2e.signer.signer_id,
+            channel=ApprovalChannel.SSH_KEY,
+        )
+        grant(fp, _AUTH_USERS_SID, _FILE_GENERIC_READ)
+        plan = e2e.svc.plan_rollback_targets(prop.proposal_id)
+        rb_msg = _sign_proposal_msg(
+            e2e.rt,
+            store_id,
+            e2e.svc.get_proposal(prop.proposal_id),
+            action=ApprovalAction.ROLLBACK,
+            recovery_scope=RecoveryScope.ROLLBACK,
+            target_files=plan.target_files,
+            resource_digests=plan.resource_digests,
+        )
+        return prop.proposal_id, fp, plan, rb_msg
+
+    def _seed_original_moved(tag: str) -> tuple[str, str, Path, str | None]:
+        fp = e2e.checkout / f"R55_OM_{tag}.md"
+        fp.write_bytes(b"U0 r55 om\n")
+        real_secure(fp)
+        grant(fp, _USERS_SID, _FILE_GENERIC_READ)
+        expected_orig_acl = e2e.os_.permissions.file_acl(fp)
+        prop = e2e.svc.create_proposal(
+            owner_id=OWNER,
+            kind="bootstrap",
+            reason=tag,
+            resources=(RiskResource("c2"),),
+            targets=(TargetWriteInput(e2e.checkout, fp.name, b"U1 r55 om\n", ManagedFormat.RAW, "r1"),),
+        )
+        orig_u = e2e.proposals.update_journal
+
+        def _crash_apply(j: ApplyJournal) -> ApplyJournal:
+            if j.direction is JournalDirection.APPLY and j.files[0].phase is FileJournalPhase.ORIGINAL_MOVED:
+                raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "stop after move")
+            return orig_u(j)
+
+        monkeypatch.setattr(e2e.proposals, "update_journal", _crash_apply)
+        with pytest.raises(BrainError):
+            e2e.svc.apply_proposal(
+                prop.proposal_id,
+                approval=_sign_proposal_msg(
+                    e2e.rt,
+                    store_id,
+                    prop,
+                    action=ApprovalAction.APPLY,
+                    recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK,
+                ),
+                signer_id=e2e.signer.signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+            )
+        monkeypatch.undo()
+        jid = e2e.svc.get_proposal(prop.proposal_id).active_journal_id or ""
+        return prop.proposal_id, jid, fp, expected_orig_acl
+
+    if case in (
+        "hold_then_restore_from_applying_perm_error_acl",
+        "hold_then_restore_from_partially_applied_perm_error_mode",
+    ):
+        init_status = (
+            ProposalStatus.APPLYING
+            if case == "hold_then_restore_from_applying_perm_error_acl"
+            else ProposalStatus.PARTIALLY_APPLIED
+        )
+        pid, jid, fp, expected_orig_acl = _seed_rep_published_interrupted(case, force_status=init_status)
+        fail_once = [True]
+
+        def _flaky_acl(path: Path, acl: str | None) -> None:
+            if path == fp and fail_once[0]:
+                fail_once[0] = False
+                raise BrainError(ErrorCode.IO_ERROR, "transient ACL restore failure")
+            real_restore_acl(path, acl)
+
+        def _flaky_mode(path: Path, mode: int | None) -> None:
+            if path == fp and fail_once[0]:
+                fail_once[0] = False
+                raise BrainError(ErrorCode.IO_ERROR, "transient mode restore failure")
+            real_restore_mode(path, mode)
+
+        if case == "hold_then_restore_from_applying_perm_error_acl":
+            monkeypatch.setattr(e2e.os_.permissions, "restore_file_acl", _flaky_acl)
+        else:
+            monkeypatch.setattr(e2e.os_.permissions, "restore_file_mode", _flaky_mode)
+
+        with pytest.raises(BrainError) as exc_perm:
+            e2e.svc.rollback_interrupted_journal(jid)
+        monkeypatch.undo()
+        assert exc_perm.value.code is ErrorCode.IO_ERROR
+        assert fp.read_bytes() == b"U0 r55 init\n"
+        j_mid = e2e.svc.get_journal(jid)
+        assert j_mid.status is ProposalStatus.ROLLING_BACK
+        if case == "hold_then_restore_from_partially_applied_perm_error_mode":
+            rep_rec = reconcile_and_classify_journals(
+                e2e.proposals,
+                e2e.authority,
+                e2e.os_,
+                data_root=e2e.root,
+                home_dir=e2e.home,
+                config_merger=SharedConfigMergerAdapter(),
+            )
+            assert rep_rec.rolled_back_journals == 1 and rep_rec.recovery_required_journals == 0
+            resumed = e2e.svc.get_journal(jid)
+        else:
+            resumed = e2e.svc.rollback_interrupted_journal(jid)
+        assert resumed.status is ProposalStatus.ROLLED_BACK
+        assert resumed.files[0].phase is FileJournalPhase.RESTORED
+        assert e2e.svc.get_proposal(pid).status is ProposalStatus.ROLLED_BACK
+        assert e2e.os_.permissions.file_acl(fp) == expected_orig_acl
+        return
+
+    if case in (
+        "hold_verify_io_error_post_plan_propagates_resumable",
+        "hold_verify_io_error_settled_propagates_resumable",
+    ):
+        pid, jid, fp, expected_orig_acl = _seed_rep_published_interrupted(case, force_status=ProposalStatus.APPLYING)
+        orig_acl_calls = [True]
+
+        def _stop_before_close_acl(path: Path, acl: str | None) -> None:
+            if path == fp and orig_acl_calls[0]:
+                orig_acl_calls[0] = False
+                raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "pause right after hold moved & original restored")
+            real_restore_acl(path, acl)
+
+        monkeypatch.setattr(e2e.os_.permissions, "restore_file_acl", _stop_before_close_acl)
+        with pytest.raises(BrainError):
+            e2e.svc.rollback_interrupted_journal(jid)
+        monkeypatch.undo()
+
+        # Drive the next rollback attempt cleanly into post-plan vs settled hold checks.
+        if case == "hold_verify_io_error_post_plan_propagates_resumable":
+            hold_stats = [0]
+
+            def _io_hold_post_plan(path: Path) -> PhysicalObjectId | None:
+                if path.name == "rb-hold-0":
+                    hold_stats[0] += 1
+                    if hold_stats[0] == 3:
+                        raise BrainError(ErrorCode.IO_ERROR, "transient stat error on rb-hold-0 after planning")
+                return real_stat(path)
+
+            monkeypatch.setattr(e2e.os_.physical, "stat_physical_identity", _io_hold_post_plan)
+            with pytest.raises(BackupInspectionIoError):
+                e2e.svc.rollback_interrupted_journal(jid)
+            monkeypatch.undo()
+            assert hold_stats[0] >= 3
+        else:
+            real_settled = rb_int.verify_settled_interrupted_hold
+            orig_digest_fn = apply_ops.file_digest
+
+            in_settled = [False]
+            digest_failed = [False]
+
+            def _settled_wrapper(*args: Any, **kwargs: Any) -> None:
+                in_settled[0] = True
+                try:
+                    real_settled(*args, **kwargs)
+                finally:
+                    in_settled[0] = False
+
+            def _io_digest_settled(path: Path) -> str:
+                if in_settled[0] and path.name == "rb-hold-0" and not digest_failed[0]:
+                    digest_failed[0] = True
+                    raise BrainError(ErrorCode.IO_ERROR, "transient digest read error on settled rb-hold-0")
+                return str(orig_digest_fn(path))
+
+            monkeypatch.setattr(rb_int, "verify_settled_interrupted_hold", _settled_wrapper)
+            monkeypatch.setattr(apply_ops, "file_digest", _io_digest_settled)
+            with pytest.raises(BackupInspectionIoError):
+                e2e.svc.rollback_interrupted_journal(jid)
+            monkeypatch.undo()
+            assert digest_failed[0] is True
+
+        j_still = e2e.svc.get_journal(jid)
+        assert j_still.status is not ProposalStatus.RECOVERY_REQUIRED
+        assert j_still.files[0].phase is not FileJournalPhase.CONFLICT
+        done = e2e.svc.rollback_interrupted_journal(jid)
+        assert done.status is ProposalStatus.ROLLED_BACK
+        assert done.files[0].phase is FileJournalPhase.RESTORED
+        assert fp.read_bytes() == b"U0 r55 init\n"
+        assert e2e.os_.permissions.file_acl(fp) == expected_orig_acl
+        return
+
+    if case in (
+        "applied_toctou_file_swap_before_pinned_acl_blocks_set_security_info",
+        "interrupted_toctou_file_swap_before_pinned_acl_blocks_set_security_info",
+    ):
+        is_applied = case.startswith("applied_")
+        plan: RollbackPlan | None = None
+        rb_msg: ApprovalMessage | None = None
+        if is_applied:
+            pid, fp, plan, rb_msg = _seed_applied(case)
+            jid = ""
+        else:
+            pid, jid, fp, _ = _seed_original_moved(case)
+
+        swapped = [False]
+        in_restore_acl = [False]
+        set_named_in_restore: list[str] = []
+        set_handle_in_restore = [0]
+        attacker_marker_acl: list[str] = []
+
+        def _spy_named(*args: Any, **kwargs: Any) -> Any:
+            if in_restore_acl[0]:
+                set_named_in_restore.append(str(args[0]))
+            return real_set_named(*args, **kwargs)
+
+        def _spy_handle(*args: Any, **kwargs: Any) -> Any:
+            if in_restore_acl[0]:
+                set_handle_in_restore[0] += 1
+            return real_set_handle(*args, **kwargs)
+
+        def _swap_right_before_acl(path: Path, acl: str | None) -> None:
+            if path == fp and not swapped[0]:
+                swapped[0] = True
+                tmp_decoy = e2e.checkout / f"DECOY_{case}.md"
+                tmp_decoy.write_bytes(b"ATTACKER FILE\n")
+                real_secure(tmp_decoy)
+                grant(tmp_decoy, _USERS_SID, _FILE_GENERIC_READ)
+                grant(tmp_decoy, _AUTH_USERS_SID, _FILE_GENERIC_READ)
+                attacker_acl = e2e.os_.permissions.file_acl(tmp_decoy)
+                assert attacker_acl is not None
+                attacker_marker_acl.append(attacker_acl)
+                os.replace(tmp_decoy, fp)
+            in_restore_acl[0] = path == fp
+            try:
+                real_restore_acl(path, acl)
+            finally:
+                in_restore_acl[0] = False
+
+        monkeypatch.setattr(win32security, "SetNamedSecurityInfo", _spy_named)
+        monkeypatch.setattr(win32security, "SetSecurityInfo", _spy_handle)
+        monkeypatch.setattr(e2e.os_.permissions, "restore_file_acl", _swap_right_before_acl)
+        with pytest.raises(BrainError) as exc_swap:
+            if is_applied:
+                assert plan is not None and rb_msg is not None
+                e2e.svc.rollback_applied_proposal(
+                    pid, approval=rb_msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY, plan=plan
+                )
+            else:
+                e2e.svc.rollback_interrupted_journal(jid)
+        monkeypatch.undo()
+        assert swapped[0] is True
+        assert exc_swap.value.code is ErrorCode.REVISION_CONFLICT
+        assert set_named_in_restore == []
+        assert set_handle_in_restore[0] == 0
+        assert fp.read_bytes() == b"ATTACKER FILE\n"
+        assert e2e.os_.permissions.file_acl(fp) == attacker_marker_acl[0]
+        assert e2e.svc.get_proposal(pid).status is ProposalStatus.RECOVERY_REQUIRED
+        check_jid = e2e.svc.get_proposal(pid).active_journal_id or ""
+        assert e2e.svc.get_journal(check_jid).files[0].phase is FileJournalPhase.CONFLICT
+        return
+
+    # positive_pinned_handle_acl_restore_control
+    pid_a, fp_a, plan_a, rb_a = _seed_applied(f"{case}_app")
+    pid_i, jid_i, fp_i, orig_acl_i = _seed_original_moved(f"{case}_int")
+    in_pos_restore = [False]
+    named_targets: list[str] = []
+    handle_writes = [0]
+
+    def _spy_named_pos(*args: Any, **kwargs: Any) -> Any:
+        if in_pos_restore[0]:
+            named_targets.append(str(args[0]))
+        return real_set_named(*args, **kwargs)
+
+    def _spy_handle_pos(*args: Any, **kwargs: Any) -> Any:
+        if in_pos_restore[0]:
+            handle_writes[0] += 1
+        return real_set_handle(*args, **kwargs)
+
+    def _wrap_pos_acl(path: Path, acl: str | None) -> None:
+        in_pos_restore[0] = path in (fp_a, fp_i)
+        try:
+            real_restore_acl(path, acl)
+        finally:
+            in_pos_restore[0] = False
+
+    monkeypatch.setattr(win32security, "SetNamedSecurityInfo", _spy_named_pos)
+    monkeypatch.setattr(win32security, "SetSecurityInfo", _spy_handle_pos)
+    monkeypatch.setattr(e2e.os_.permissions, "restore_file_acl", _wrap_pos_acl)
+    j_a = e2e.svc.rollback_applied_proposal(
+        pid_a, approval=rb_a, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY, plan=plan_a
+    )
+    assert j_a.status is ProposalStatus.ROLLED_BACK
+    assert handle_writes[0] == 1
+    assert named_targets == []
+    assert e2e.os_.permissions.file_acl(fp_a) == j_a.files[0].replacement_acl
+
+    handle_writes[0] = 0
+    named_targets.clear()
+    j_i = e2e.svc.rollback_interrupted_journal(jid_i)
+    monkeypatch.undo()
+    assert j_i.status is ProposalStatus.ROLLED_BACK
+    assert handle_writes[0] == 1
+    assert named_targets == []
+    assert fp_i.read_bytes() == b"U0 r55 om\n"
+    assert e2e.os_.permissions.file_acl(fp_i) == orig_acl_i
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "posix_target_mismatch",
+        "posix_parent_mismatch",
+        "posix_match_calls_fchmod",
+        "win_parent_mismatch_blocks_set_security_info",
+    ],
+)
+def test_r55_pinned_file_permission_helpers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """R55 handle/fd file-pinning helpers reject target or parent drift before chmod/SetSecurityInfo."""
+    from types import SimpleNamespace
+
+    from superbrain.adapters.os._pinned_perm_check import (
+        posix_pinned_restore_file_mode,
+        win_pinned_restore_file_acl,
+    )
+
+    if case == "win_parent_mismatch_blocks_set_security_info":
+        if sys.platform != "win32":
+            pytest.skip("Win32 ACL helper check requires Windows")
+        import win32security
+
+        from superbrain.adapters.os.permissions import WindowsPermissionGuard
+
+        fp = tmp_path / "parent_pin.md"
+        fp.write_bytes(b"pinned parent check\n")
+        guard = WindowsPermissionGuard()
+        guard.secure_file(fp)
+        grant(fp, _USERS_SID, _FILE_GENERIC_READ)
+        before_acl = guard.file_acl(fp)
+        assert before_acl is not None
+        grant(fp, _AUTH_USERS_SID, _FILE_GENERIC_READ)
+        target_acl = guard.file_acl(fp)
+        assert target_acl is not None and target_acl != before_acl
+        grant(fp, _USERS_SID, _FILE_GENERIC_READ)
+        guard.secure_file(fp)
+        orig_acl = guard.file_acl(fp)
+        assert orig_acl is not None
+
+        ident = os_adapters().physical
+        assert ident is not None
+        fid = ident.stat_physical_identity(fp)
+        assert fid is not None
+
+        calls = [0]
+        real_set = win32security.SetSecurityInfo
+
+        def _spy_set(*args: Any, **kwargs: Any) -> Any:
+            calls[0] += 1
+            return real_set(*args, **kwargs)
+
+        monkeypatch.setattr(win32security, "SetSecurityInfo", _spy_set)
+        with pytest.raises(BrainError) as exc:
+            win_pinned_restore_file_acl(fp, target_acl, fid.token(), "winvol:wrong:winid:parent")
+        monkeypatch.undo()
+        assert exc.value.code is ErrorCode.REVISION_CONFLICT
+        assert calls[0] == 0
+        assert guard.file_acl(fp) == orig_acl
+        return
+
+    fp_posix = tmp_path / "sub" / "f.md"
+    opened_fds: list[int] = []
+    closed_fds: list[int] = []
+    fchmod_calls: list[tuple[int, int]] = []
+
+    def _fake_open(path_arg: Any, flags: int, dir_fd: int | None = None) -> int:
+        fd = 200 if dir_fd is not None else 100
+        opened_fds.append(fd)
+        return fd
+
+    def _fake_fstat(fd: int) -> Any:
+        if fd == 100:
+            ino = 999 if case == "posix_parent_mismatch" else 111
+            return SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_dev=7, st_ino=ino)
+        ino = 888 if case == "posix_target_mismatch" else 222
+        return SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_dev=7, st_ino=ino)
+
+    def _fake_fchmod(fd: int, mode: int) -> None:
+        fchmod_calls.append((fd, mode))
+
+    def _fake_close(fd: int) -> None:
+        closed_fds.append(fd)
+
+    monkeypatch.setattr(os, "open", _fake_open)
+    monkeypatch.setattr(os, "fstat", _fake_fstat)
+    monkeypatch.setattr(os, "fchmod", _fake_fchmod, raising=False)
+    monkeypatch.setattr(os, "close", _fake_close)
+    monkeypatch.setattr(os, "O_DIRECTORY", 0, raising=False)
+    monkeypatch.setattr(os, "O_NOFOLLOW", 0, raising=False)
+
+    if case == "posix_match_calls_fchmod":
+        posix_pinned_restore_file_mode(fp_posix, 0o640, "dev:7:ino:222", "dev:7:ino:111")
+        monkeypatch.undo()
+        assert opened_fds == [100, 200]
+        assert fchmod_calls == [(200, 0o640)]
+        assert set(closed_fds) == {100, 200}
+    else:
+        with pytest.raises(BrainError) as exc_p:
+            posix_pinned_restore_file_mode(fp_posix, 0o640, "dev:7:ino:222", "dev:7:ino:111")
+        monkeypatch.undo()
+        assert exc_p.value.code is ErrorCode.REVISION_CONFLICT
+        assert fchmod_calls == []
+        assert set(closed_fds) == set(opened_fds)

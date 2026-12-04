@@ -5,7 +5,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from superbrain.application._review_apply_acl import verified_bak_kept, verify_mark_published_executor_target
+from superbrain.application._review_apply_acl import (
+    is_perm_restore_drift_error,
+    restore_pinned_target_permissions,
+    verified_bak_kept,
+    verify_mark_published_executor_target,
+)
 from superbrain.application._review_apply_ops import (
     BackupInspectionIoError,
     file_digest,
@@ -34,8 +39,10 @@ from superbrain.ports.proposals import ApplyAuthorityPort, ProposalStorePort
 
 __all__ = [
     "execute_finish_hardened_revert",
+    "is_perm_restore_drift_error",
     "publish_and_verify_rb_target",
     "resolve_entry_staging_dir",
+    "restore_pinned_target_permissions",
     "restore_rollback_permissions",
     "reverify_after_harden_for_publish",
     "reverify_before_move_revert",
@@ -46,6 +53,7 @@ __all__ = [
     "reverify_mark_published_after_harden",
     "revert_planned_applied_rb_bak",
     "target_matches_restored_perms",
+    "verify_and_restore_interrupted_target",
     "verify_restored_interrupted_target",
     "verify_target_and_parent",
 ]
@@ -158,6 +166,7 @@ def reverify_after_harden_for_publish(
         os_,
         expected_digest=entry.replacement_digest,
         expected_physical_id=entry.replacement_physical_id,
+        propagate_io_error=True,
     ):
         raise BrainError(ErrorCode.REVISION_CONFLICT, "staged replacement changed before publish")
     return p_id
@@ -203,6 +212,7 @@ def reverify_interrupted_rb_after_mutation(
             os_,
             expected_digest=entry.replacement_digest,
             expected_physical_id=entry.replacement_physical_id,
+            propagate_io_error=True,
         )
     ):
         raise BrainError(ErrorCode.REVISION_CONFLICT, "rollback hold file changed after mutation")
@@ -330,10 +340,18 @@ def reverify_interrupted_rb_replacement_before_hold(
         raise BrainError(ErrorCode.REVISION_CONFLICT, "rollback backup changed before hold")
 
 
-def restore_rollback_permissions(os_: OsAdapters, tgt: Path, entry: FileJournalEntry) -> None:
-    """Restore POSIX mode and Windows DACL (when specified) after publishing rollback bytes."""
-    os_.permissions.restore_file_mode(tgt, entry.original_mode)
-    os_.permissions.restore_file_acl(tgt, entry.replacement_acl)
+def restore_rollback_permissions(
+    os_: OsAdapters, tgt: Path, entry: FileJournalEntry, *, verified_id: str | None = None
+) -> None:
+    """Restore POSIX mode and Windows DACL (when specified) using handle pinning after publishing rollback bytes."""
+    restore_pinned_target_permissions(
+        os_,
+        tgt,
+        mode=entry.original_mode,
+        acl=entry.replacement_acl,
+        expected_physical_id=verified_id or entry.replacement_physical_id,
+        expected_parent_id=entry.parent_physical_id,
+    )
 
 
 def verify_restored_interrupted_target(
@@ -346,7 +364,7 @@ def verify_restored_interrupted_target(
     authority: ApplyAuthorityPort | None,
     grant_id: str | None,
     check_q25_fn: Callable[[Path, str], str] | None,
-) -> None:
+) -> PhysicalObjectId:
     """Verify active authority, Q25, parent pin, physical identity, and digest after atomic restore."""
     _check_authority_and_q25(authority, grant_id, check_q25_fn, root, entry.normalized_rel_path)
     _, restored_id, _ = verify_target_and_parent(
@@ -366,6 +384,60 @@ def verify_restored_interrupted_target(
         or file_digest(tgt) != entry.original_digest
     ):
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "restored target verification failed")
+    return restored_id
+
+
+def verify_and_restore_interrupted_target(
+    proposals: ProposalStorePort,
+    authority: ApplyAuthorityPort,
+    os_: OsAdapters,
+    phys: PhysicalFsPort,
+    *,
+    journal: ApplyJournal,
+    mut_entries: list[FileJournalEntry],
+    idx: int,
+    entry: FileJournalEntry,
+    root: Path,
+    tgt: Path,
+    bak_path: Path | None,
+    done_utc: str,
+    grant_id: str | None,
+    check_q25_fn: Callable[[Path, str], str] | None,
+) -> None:
+    """Verify restored target authority/pin/digest then apply handle-pinned permissions; fail closed on drift."""
+
+    def _mark_conflict() -> None:
+        kept = (
+            verified_bak_kept(os_, phys, entry, bak_path, propagate_io_error=True)
+            if bak_path is not None
+            else None
+        )
+        mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT, backup_path=kept)
+        mark_recovery_required_state(proposals, authority, journal, mut_entries, done_utc, os_=os_)
+
+    try:
+        restored_id = verify_restored_interrupted_target(
+            os_, phys, entry, root=root, tgt=tgt, authority=authority, grant_id=grant_id, check_q25_fn=check_q25_fn,
+        )
+    except BrainError as err:
+        if isinstance(err, BackupInspectionIoError):
+            raise
+        _mark_conflict()
+        raise
+    # A transient permission-restore failure after verified publish stays resumable; drift fails closed.
+    try:
+        restore_pinned_target_permissions(
+            os_,
+            tgt,
+            mode=entry.original_mode,
+            acl=entry.original_acl,
+            expected_physical_id=restored_id.token(),
+            expected_parent_id=entry.parent_physical_id,
+        )
+    except BrainError as err:
+        if is_perm_restore_drift_error(err):
+            _mark_conflict()
+        raise
 
 
 def publish_and_verify_rb_target(
@@ -444,6 +516,12 @@ def publish_and_verify_rb_target(
             raise
         _fail_conflict()
         raise
-    # A transient permission-restore failure after verified publish stays resumable in ROLLING_BACK.
-    restore_rollback_permissions(os_, tgt, entry)
+    # A transient permission-restore failure after verified publish stays resumable in ROLLING_BACK;
+    # identity/parent drift during pinned restore fails closed.
+    try:
+        restore_rollback_permissions(os_, tgt, entry, verified_id=pub_id.token())
+    except BrainError as err:
+        if is_perm_restore_drift_error(err):
+            _fail_conflict()
+        raise
     return FileJournalPhase.REPLACEMENT_PUBLISHED
