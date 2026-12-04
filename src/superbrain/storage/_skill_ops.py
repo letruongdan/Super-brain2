@@ -91,20 +91,22 @@ def insert_revision_and_update_head(
     expected_base_head_ref: SkillRef | None = None,
     expected_base_scope: SkillScope | None = None,
     expected_base_repo_key: str | None = None,
+    expected_base_variant_key: str | None = None,
 ) -> None:
     if expected_base_head_ref is not None and expected_base_scope is not None:
         base_rk = expected_base_repo_key if expected_base_repo_key is not None else expected_base_scope.value
+        base_var = expected_base_variant_key if expected_base_variant_key is not None else variant_key
         base_head = read_head_row_in_tx(
-            db, family_id=family_id, variant_key=variant_key, scope=expected_base_scope, repo_key=base_rk
+            db, family_id=family_id, variant_key=base_var, scope=expected_base_scope, repo_key=base_rk
         )
         if base_head is None or base_head.active_ref != expected_base_head_ref:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "base_ref is not current serving head")
-        if expected_base_scope is SkillScope.OWNER and scope is SkillScope.PROJECT:
+        if (expected_base_scope, base_rk, base_var) != (scope, repo_key, variant_key):
             fork_head = read_head_row_in_tx(
-                db, family_id=family_id, variant_key=variant_key, scope=SkillScope.PROJECT, repo_key=repo_key
+                db, family_id=family_id, variant_key=variant_key, scope=scope, repo_key=repo_key
             )
             if fork_head is not None and fork_head.active_ref is not None:
-                raise BrainError(ErrorCode.REVISION_CONFLICT, "project fork already exists for owner skill")
+                raise BrainError(ErrorCode.REVISION_CONFLICT, "derived head already exists for base_ref")
     db.execute(
         "INSERT INTO skill_families "
         "(family_id, owner_id, scope, repo_key, title, latest_revision_epoch, latest_revision, "
@@ -239,6 +241,19 @@ def activate_pending_in_tx(
         )
         if cur_head is not None and cur_head.active_ref is not None and cur_head.active_ref != expected_base_ref:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "base_ref is no longer active head")
+        base_rev = read_revision_by_ref_in_tx(db, expected_base_ref)
+        if base_rev is None or base_rev.status is not SkillStatus.ACTIVE:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "base_ref is no longer active")
+        if (base_rev.scope, base_rev.repo_key, base_rev.variant_key) != (rev.scope, rev.repo_key, rev.variant_key):
+            parent_head = read_head_row_in_tx(
+                db,
+                family_id=base_rev.family_id,
+                variant_key=base_rev.variant_key,
+                scope=base_rev.scope,
+                repo_key=base_rev.repo_key,
+            )
+            if parent_head is None or parent_head.active_ref != expected_base_ref:
+                raise BrainError(ErrorCode.REVISION_CONFLICT, "base_ref is no longer current serving head")
     db.execute(
         "UPDATE skill_revisions SET status = 'active', activated_at = ?, activated_approval_id = ? "
         "WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",

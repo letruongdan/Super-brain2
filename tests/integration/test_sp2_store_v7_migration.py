@@ -296,11 +296,11 @@ def test_every_known_store_v6_shape_upgrades_to_v7_and_serves_refs_only(trusted_
 
     with pytest.raises(RuntimeError):
         migrate_offline(cfg, os_, _after_policy_step=_boom)
-    assert read_schema_info(DataRoot.at(fx.root).policy_db) == SchemaInfo(8, 8, fx.store_id)
+    assert read_schema_info(DataRoot.at(fx.root).policy_db) == SchemaInfo(9, 9, fx.store_id)
     assert read_schema_info(DataRoot.at(fx.root).store_db) == SchemaInfo(6, 6, fx.store_id)
     report = migrate_offline(cfg, os_)
     assert (report.policy_report.status, report.store_report.status) == ("skipped", "migrated")
-    assert read_schema_info(DataRoot.at(fx.root).store_db) == SchemaInfo(11, 11, fx.store_id)
+    assert read_schema_info(DataRoot.at(fx.root).store_db) == SchemaInfo(12, 12, fx.store_id)
 
     # Events kept; links kept by ID/digest; no event content copied into SQLite.
     events_after = _query(fx.root, scratch, "SELECT producer_stream, sequence, payload_digest FROM capture_events")

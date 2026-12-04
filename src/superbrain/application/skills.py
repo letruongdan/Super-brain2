@@ -217,6 +217,9 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
         family_id = derive_family_id(draft.title)
         variant_key = "default"
         base_ref: SkillRef | None = None
+        expected_base_scope: SkillScope | None = None
+        expected_base_repo_key: str | None = None
+        expected_base_variant_key: str | None = None
         if draft.variant_of is not None:
             parent = self._require_readable_revision(draft.variant_of, owner_id=owner_id, repo_id=repo_id)
             if parent.status is SkillStatus.DORMANT:
@@ -226,6 +229,9 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
             family_id = parent.family_id
             variant_key = derive_variant_id(draft.variant_of)
             base_ref = parent.ref
+            expected_base_scope = parent.scope
+            expected_base_repo_key = parent.repo_key
+            expected_base_variant_key = parent.variant_key
 
         return self._build_revision_effect(
             episode_id=episode_id,
@@ -236,6 +242,9 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
             family_id=family_id,
             variant_key=variant_key,
             base_ref=base_ref,
+            expected_base_scope=expected_base_scope,
+            expected_base_repo_key=expected_base_repo_key,
+            expected_base_variant_key=expected_base_variant_key,
             title=draft.title,
             when_to_use=draft.when_to_use,
             procedure=draft.procedure,
@@ -339,6 +348,7 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
         base_ref: SkillRef | None,
         expected_base_scope: SkillScope | None = None,
         expected_base_repo_key: str | None = None,
+        expected_base_variant_key: str | None = None,
         title: str,
         when_to_use: str,
         procedure: str,
@@ -425,6 +435,7 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
                 expected_base_head_ref=base_ref if expected_base_scope is not None else None,
                 expected_base_scope=expected_base_scope,
                 expected_base_repo_key=expected_base_repo_key,
+                expected_base_variant_key=expected_base_variant_key,
             )
             proposal_ref = (
                 f"skill_activate.{ref.skill_id}.{ref.revision_epoch}.{ref.revision}" if needs_approval else None

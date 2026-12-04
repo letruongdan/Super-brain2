@@ -79,8 +79,8 @@ SKILL_LOOP_MOMENTS: tuple[str, ...] = (
 
 SKILL_LOOP_RULE_TEXT = (
     "Skill Loop Protocol (8.6-8.11): check skills at 3 moments "
-    "(task_start via prepare_task, when_reusing via search_knowledge/get_artifact, "
-    "task_end via submit_episode/record_outcome). Search via search_knowledge before creating a new "
+    "(task_start via prepare_task, when_reusing via search_knowledge and get_artifact, "
+    "task_end via submit_episode and record_outcome). Search via search_knowledge before creating a new "
     "skill_draft; prefer skill_patch over duplicating an existing skill. Never write to harness skill "
     "folders or self-approve; submit changes via MCP and SP1 ChangeProposal review."
 )

@@ -10,9 +10,9 @@ Prepared in accordance with `skills/review-lens/SKILL.md` for independent re-ver
 
 1. **Invariant.** Any mutation derived from a broader-scope skill must fork into the caller's narrower repository scope without altering shared authority, and any revision patch must verify against live transactional state that its parent is active and still equals the serving head before committing a child revision.
 2. **Sibling sweep.**
-   - Checked `SkillService._prepare_skill_patch` and `SkillService._build_revision_effect` (`src/superbrain/application/skills.py`): fixed to always assign `SkillScope.PROJECT` when patching an `owner`-scoped parent, require `parent.status is SkillStatus.ACTIVE` and `parent.ref == head_ref`, and re-verify inside `KernelTx`.
-   - Checked `SkillService._prepare_skill_draft` `variant_of` path (`src/superbrain/application/skills.py`): verified `variant_of` target is `SkillStatus.ACTIVE` (and closed-ref/resource clean) and always forks into `SkillScope.PROJECT`.
-   - Checked `SkillStore.tx_create_revision` (`src/superbrain/storage/skills.py`) and `insert_revision_and_update_head` (`src/superbrain/storage/_skill_ops.py`): added `expected_base_ref` and `parent_scope` transactional check raising `REVISION_CONFLICT` if a concurrent writer moved the head, plus unique head fork verification.
+   - Checked `SkillService._prepare_skill_patch` and `SkillService._build_revision_effect` (`src/superbrain/application/skills.py`): fixed to always assign `SkillScope.PROJECT` when patching an `owner`-scoped parent, require `parent.status is SkillStatus.ACTIVE`, and enforce current serving head match in `_apply` -> `tx_create_revision` via `expected_base_head_ref`, `expected_base_scope`, and `expected_base_repo_key`.
+   - Checked `SkillService._prepare_skill_draft` `variant_of` path (`src/superbrain/application/skills.py`): verified `variant_of` target is `SkillStatus.ACTIVE` (and closed-ref/resource clean), always forks into `SkillScope.PROJECT`, and enforces transactional `expected_base_head_ref` + `expected_base_variant_key` head-match + unique variant creation uniformly across low-risk and high-risk paths.
+   - Checked `SkillStore.tx_create_revision` (`src/superbrain/storage/skills.py`) and `insert_revision_and_update_head` (`src/superbrain/storage/_skill_ops.py`): added `expected_base_head_ref`, `expected_base_scope`, `expected_base_repo_key`, and `expected_base_variant_key` transactional check raising `REVISION_CONFLICT` if a concurrent writer moved the head, plus derived fork/variant conflict verification.
    - Checked `SkillStore.create_and_activate_revision` (`src/superbrain/storage/skills.py`): administrative/test helper writes new root/head directly inside `KernelTx` (no client patch race).
    - Checked `activate_pending_in_tx` (`src/superbrain/storage/_skill_ops.py`, covered jointly under C5): re-checks `expected_base_ref` against `skill_heads` before advancing a pending revision to active head.
 3. **Lens table.**
@@ -389,3 +389,56 @@ Prepared in accordance with `skills/review-lens/SKILL.md` for independent re-ver
 | 1–9 | not applicable | Test suite improvements covering the production invariants fixed in C1–C5 and I1–I7. |
 | 10. Evidence and oracles | fixed here | All weakened/omitted oracles resolved; behavioral mutation check killed on DR-lock guard. |
 | 11. The document agrees with itself | holds | Tests assert exact schema, error codes, and spec contracts. |
+
+---
+
+## SP3-6 Re-Audit Findings (`c20c37a..68746c2` -> Next HEAD)
+
+### Re-Audit Important #1 — Stale `(11, 8)` / capability expectations & real restore/privacy regressions uncovered by full suite
+
+1. **Invariant.** Every verification oracle across the repository must assert the shipped `(store=12, policy=9)` schema versions and shipped SP3 capabilities cleanly, and SP3 lifecycle hooks must introduce zero spurious writes or `PrivacyFilter` false positives on clean paths.
+2. **Sibling sweep.**
+   - Updated the 5 modified sealed files (`tests/integration/test_apply_backup_mode.py`, `tests/integration/test_kernel_privacy_persistence.py`, `tests/integration/test_sp2_i2_wheel_compat.py`, `tests/storage/test_kernel_revocation.py`, `tests/support/crash_cases.py`) and 12 additional sealed files flagged in re-audit (`tests/integration/test_capture_mcp_coexistence.py`, `tests/integration/test_cli_init_and_authority.py`, `tests/integration/test_doctor_cli.py`, `tests/integration/test_i3_wheel_e2e.py`, `tests/integration/test_kernel_daemon.py`, `tests/integration/test_sp2_5_production_wiring.py`, `tests/integration/test_sp2_store_v7_migration.py`, `tests/integration/test_sp2_store_v7_shape_and_refs.py`, `tests/storage/test_i3_4_storage_regressions.py`, `tests/storage/test_kernel_jobs.py`, `tests/storage/test_policy_accounting.py`, `tests/storage/test_remediation_i2_t3_mirror_history.py`), plus 4 additional sibling sealed suites caught during the full repository sweep (`tests/storage/test_doctor_snapshot.py`, `tests/storage/test_kernel_identity.py`, `tests/integration/test_kernel_shim.py`, `tests/integration/test_kernel_transport.py`).
+   - Updated `tests/integration/test_kernel_daemon.py` (`test_get_job_uses_owner_scope`), `tests/integration/test_kernel_shim.py`, and `tests/integration/test_kernel_transport.py` so shipped SP3 tools (`search_knowledge` / `record_outcome`) run against live handlers while unimplemented SP5+ `request_improvement` asserts `capability_unavailable`.
+   - Fixed real SP3 restore regression uncovered by `test_kernel_revocation.py:3550`: `SkillRestoreStageHook.on_stage_store` (`src/superbrain/storage/_skill_restore.py`) now skips empty `BEGIN IMMEDIATE` / `DELETE` transactions when both stage and live `brain.db` have zero `skill_pins`/`skill_pin_losses` rows, preserving byte-exact snapshots.
+   - Fixed real SP3 privacy regression uncovered by `test_i3_wheel_e2e.py:821`: `SKILL_LOOP_RULE_TEXT` (`src/superbrain/adapters/harness_config/bootstrap_templates.py`) replaces slash-joined `search_knowledge/get_artifact` and `submit_episode/record_outcome` with `" and "` so bootstrap-staged `CLAUDE.md`/`AGENTS.md` CAS blobs do not trigger `PrivacyFilter` redaction during `privacy.rescan`.
+3. **Lens table.**
+
+| Lens | Status | Notes |
+|---|---|---|
+| 1. Crash between two durable steps | holds | No-op skip runs only when stage AND live databases both contain zero pin/loss rows. |
+| 2. Restore, rollback and migration rewind state | fixed here | Restoring a current-version snapshot without pins/losses preserves byte-for-byte `brain.db` identity. |
+| 3. Old binaries, old data, version fences | fixed here | Full migration and wheel-compat suites aligned with `(store=12, policy=9)`. |
+| 4. Every path to the same invariant | fixed here | Swept all remaining `tests/adapters/`, `tests/domain/`, `tests/mcp/`, `tests/composition/`, `tests/application/`, `tests/storage/`, and `tests/integration/` suites. |
+| 5. Concurrency, shutdown and cutoffs | holds | `on_stage_store` runs exclusively during offline/maintenance `restore_store` staging. |
+| 6. Authority, identity and scope | holds | Capability checks in `test_kernel_daemon.py` remain enforced (`request_improvement` -> `capability_unavailable`). |
+| 7. Fail closed at limits and on the unknown | fixed here | Corrupt live `brain.db` still fails `_live_pins_and_losses_empty` cleanly (`False`) and runs live-corrupt pin cleanup if stage has rows. |
+| 8. What actually left, and to whom | fixed here | Bootstrap templates pass `PrivacyFilter` with 0 redactions (`OK ZERO REDACTIONS`). |
+| 9. The world outside the daemon | holds | Installed wheel E2E `brain doctor` (`privacy.rescan`) passes cleanly end-to-end. |
+| 10. Evidence and oracles | fixed here | Verified full repo directories plus `test_kernel_revocation.py` and `test_i3_wheel_e2e.py`. |
+| 11. The document agrees with itself | holds | Matches SP3 version fence `(12, 9)` and §8.6-8.11 protocol docs. |
+
+---
+
+### Re-Audit Minor #1 — Pending `OWNER -> PROJECT` parent head validation & uniform `variant_of` conflict handling
+
+1. **Invariant.** Pending revisions and deterministic variants derived from an active parent must fail creation or activation with `REVISION_CONFLICT` whenever any referenced parent serving head has moved or the derived variant head already exists, regardless of risk level.
+2. **Sibling sweep.**
+   - Updated `insert_revision_and_update_head` (`src/superbrain/storage/_skill_ops.py`), `SkillStore.tx_create_revision` (`src/superbrain/storage/skills.py`), `SkillStorePort.tx_create_revision` (`src/superbrain/ports/_skill_ports.py`), and `SkillService._prepare_skill_draft` / `_build_revision_effect` (`src/superbrain/application/skills.py`) to propagate `expected_base_scope`, `expected_base_repo_key`, and `expected_base_variant_key` on `variant_of` drafts, failing closed with `REVISION_CONFLICT` for both low-risk and high-risk duplicate `variant_of` creations.
+   - Updated `activate_pending_in_tx` (`src/superbrain/storage/_skill_ops.py`) to verify not only the target `(rev.scope, rev.repo_key, rev.variant_key)` head, but also the parent `base_ref` status (`ACTIVE`) and serving head across `(base_rev.scope, base_rev.repo_key, base_rev.variant_key)` (closing the `OWNER -> PROJECT` pending fork race).
+   - Checked siblings (`skill_patch`, `prepare_skill_pin_op`, `after_head_commit_before_grant_end` idempotent replay): all preserve exact semantics.
+3. **Lens table.**
+
+| Lens | Status | Notes |
+|---|---|---|
+| 1. Crash between two durable steps | holds | `after_head_commit_before_grant_end` returns early once `rev.status is SkillStatus.ACTIVE` (via `intent_id` / active short-circuit). |
+| 2. Restore, rollback and migration rewind state | holds | Standard transactional `skill_revisions` / `skill_heads` state. |
+| 3. Old binaries, old data, version fences | holds | Uses default `expected_base_variant_key: str | None = None` compatible with callers. |
+| 4. Every path to the same invariant | fixed here | Low-risk and high-risk `variant_of`, plus low-risk and pending `OWNER -> PROJECT` forks, enforce identical head checks. |
+| 5. Concurrency, shutdown and cutoffs | fixed here | Concurrent parent advance between pending submission and `skill_activate` is rejected inside `KernelTx` with `REVISION_CONFLICT`. |
+| 6. Authority, identity and scope | holds | Derived forks/variants stay scoped to `SkillScope.PROJECT`. |
+| 7. Fail closed at limits and on the unknown | holds | Missing or inactive `base_ref` raises `REVISION_CONFLICT`. |
+| 8. What actually left, and to whom | holds | Conflicted revisions never become active heads. |
+| 9. The world outside the daemon | not applicable | Pure SQLite storage/application invariant. |
+| 10. Evidence and oracles | fixed here | Added duplicate low-risk `variant_of` and pending `OWNER -> PROJECT` race tests in `tests/integration/test_sp3_skill_submission.py`. |
+| 11. The document agrees with itself | holds | Matches spec §8.8 head-conflict guarantees. |

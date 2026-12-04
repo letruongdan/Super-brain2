@@ -250,6 +250,7 @@ class SkillStorePort(Protocol):
         expected_base_head_ref: SkillRef | None = None,
         expected_base_scope: SkillScope | None = None,
         expected_base_repo_key: str | None = None,
+        expected_base_variant_key: str | None = None,
     ) -> SkillRef: ...
 
     def activate_pending_revision(

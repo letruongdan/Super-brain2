@@ -1324,7 +1324,101 @@ def test_sp3_skill_activation_validation_daemon_startup_and_episode_replay_authz
 
     rt_chk = open_kernel_job_runtime(root_path, adapters, role="sp36-chk")
     try:
-        assert SkillStore(rt_chk.store, rt_chk.policy).get_status_by_ref(ref_d) is SkillStatus.ACTIVE
+        sk_chk = SkillStore(rt_chk.store, rt_chk.policy)
+        assert sk_chk.get_status_by_ref(ref_d) is SkillStatus.ACTIVE
         assert all(g.state == "ended" for g in rt_chk.policy.list_skill_activation_grants())
+
+        # Minor: duplicate variant_of (low-risk OR high-risk) conflicts uniformly with REVISION_CONFLICT
+        dom_c = build_default_handoff_domain(rt=rt_chk, clock=clock, writer_epoch=rt_chk.lease.epoch)
+        br_c = KernelBridge(
+            store=rt_chk.store, policy=rt_chk.policy, clock=clock, writer_epoch=rt_chk.lease.epoch, domain=dom_c
+        )
+        v1 = _call_submit(
+            br_c, rt_chk, cred, task_id=task_a, session_id="s1", scope=scope_a, idem_key=_k("sp36-var-1"),
+            extra={
+                "skill_draft": {
+                    "title": "Daemon Boot Stranded Activate Var",
+                    "when_to_use": "Variant 1",
+                    "procedure": "Use safe step.",
+                    "pitfalls": "None",
+                    "verification": "Echo",
+                    "variant_of": ref_d.to_dict(),
+                }
+            },
+        )
+        assert v1["skill_status"] == "stored"
+        v2_dup = _dispatch(
+            br_c, rt_chk, cred, "submit_episode",
+            {
+                "task_id": task_a,
+                "session_id": "s1",
+                "workspace_id": ws_a.repo_id,
+                "checkout_id": ws_a.checkout_id,
+                "evidence": [],
+                "idempotency_key": _k("sp36-var-2"),
+                "skill_draft": {
+                    "title": "Daemon Boot Stranded Activate Var Dup",
+                    "when_to_use": "Variant 2",
+                    "procedure": "Use another safe step.",
+                    "pitfalls": "None",
+                    "verification": "Echo",
+                    "variant_of": ref_d.to_dict(),
+                },
+            },
+            scope=scope_a,
+        )
+        assert v2_dup["ok"] is False and v2_dup["error"]["code"] == ErrorCode.REVISION_CONFLICT.value
+
+        # Minor: pending OWNER -> PROJECT fork fails activation if owner head moves before skill_activate
+        ow_b = (
+            b"# Owner Race\n\n## When to Use\nGlobal\n\n## Procedure\nStep 1\n"
+            b"\n## Pitfalls\nNone\n\n## Verification\nOk\n"
+        )
+        ow_r1 = SkillRef("sk-ow-race", 0, 1, digest_bytes(ow_b))
+        sk_chk.create_and_activate_revision(
+            ref=ow_r1, family_id="fam-ow-race", variant_key="default", owner_id="dan",
+            scope=SkillScope.OWNER, repo_key="owner", source=SkillSource.AGENT_REPORTED,
+            title="Owner Race", l0_summary="Race", skill_md_bytes=ow_b,
+            resources=(), tags=(), capabilities=(), principal_id=cred.principal.principal_id,
+            approval_id="apr-owr-1", now=clock.now(),
+        )
+        pend_fork = _call_submit(
+            br_c, rt_chk, cred, task_id=task_a, session_id="s1", scope=scope_a, idem_key=_k("sp36-ow-fork"),
+            extra={"skill_patch": {"base_ref": ow_r1.to_dict(), "procedure": "Run bash -c 'echo fork'"}},
+        )
+        assert pend_fork["skill_status"] == "pending_approval"
+        ref_pf = SkillRef.from_dict(pend_fork["skill_ref"])
+        subj_pf = str(pend_fork["proposal_ref"])
+        # Advance owner head from r1 -> r2 while project fork is still pending approval
+        ow_b2 = (
+            b"# Owner Race\n\n## When to Use\nGlobal\n\n## Procedure\nStep 2\n"
+            b"\n## Pitfalls\nNone\n\n## Verification\nOk\n"
+        )
+        ow_r2 = SkillRef(ow_r1.skill_id, 0, 2, digest_bytes(ow_b2))
+        sk_chk.create_and_activate_revision(
+            ref=ow_r2, family_id="fam-ow-race", variant_key="default", owner_id="dan",
+            scope=SkillScope.OWNER, repo_key="owner", source=SkillSource.AGENT_REPORTED,
+            title="Owner Race", l0_summary="Race v2", skill_md_bytes=ow_b2,
+            resources=(), tags=(), capabilities=(), principal_id=cred.principal.principal_id,
+            approval_id="apr-owr-2", now=clock.now(), base_ref=ow_r1,
+        )
+        n_pf = rt_chk.policy.issue_nonce(
+            action=ApprovalAction.SKILL_ACTIVATE, subject_id=subj_pf, risk_level=RiskLevel.HIGH
+        )
+        apr_pf = ApprovalMessage(
+            store_id=store_id, owner_id="dan", trust_generation=rt_chk.policy.trust_generation(),
+            action=ApprovalAction.SKILL_ACTIVATE, subject_id=subj_pf, subject_revision=1,
+            resource_digests=(
+                ResourceDigest("skill_closure", ref_pf.digest),
+                ResourceDigest("skill_scope", digest_bytes(f"project:{ws_a.repo_id}".encode())),
+                ResourceDigest("skill_base_ref", digest_bytes(canonical_json(ow_r1.to_dict()))),
+            ),
+            target_files=(), risk_level=RiskLevel.HIGH, risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.NONE, nonce=n_pf.nonce, expires_at=n_pf.expires_at,
+        )
+        svc_c = SkillService(skills=sk_chk, policy=rt_chk.policy, clock=clock)
+        with pytest.raises(BrainError) as exc_pf:
+            svc_c.activate_skill(ref=ref_pf, approval=apr_pf, signer_id=signer_id, channel=ApprovalChannel.SSH_KEY)
+        assert exc_pf.value.code is ErrorCode.REVISION_CONFLICT
     finally:
         rt_chk.close()

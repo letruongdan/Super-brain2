@@ -1626,8 +1626,8 @@ def test_shallow_health_bypasses_blocked_write_queue(
                 "ready": True,
                 "store_id": _daemon_template.store_id,
                 "writer_epoch": ready.endpoint.writer_epoch,
-                "schema_version": 11,
-                "policy_schema_version": 8,
+                "schema_version": 12,
+                "policy_schema_version": 9,
                 "degraded_codes": [],
             },
         }
@@ -2212,7 +2212,8 @@ def test_get_job_uses_owner_scope(
             ).result(timeout=BOUND_WAIT_S)
             assert denied == {"ok": False, "error": {"code": "not_found", "message": "not found"}}
 
-        # 3. Deep health succeeds in production mode; unimplemented SP3 business tools return capability_unavailable.
+        # 3. Deep health succeeds in production mode; unimplemented tools return capability_unavailable
+        # while SP3-4/5 search_knowledge and record_outcome are routed through HandoffKernelDomain.
         deep_health_res = loop.submit(
             ToolCommand(
                 "get_health",
@@ -2227,13 +2228,18 @@ def test_get_job_uses_owner_scope(
         assert "doctor_run_id" in deep_data and "job_id" in deep_data
         assert (deep_data["doctor_run_id"] is not None) or (deep_data["job_id"] is not None)
 
-        unsupported_calls: tuple[tuple[str, dict[str, JsonValue], Scope | None], ...] = (
-            (
+        sk_res = loop.submit(
+            ToolCommand(
                 "search_knowledge",
                 {"schema_version": "2.0", "workspace_id": ws_a.repo_id, "query": "bug"},
-                scope_a,
+                token=tok_dan,
+                selected_scope=scope_a,
             ),
-            (
+            dl_ns,
+        ).result(timeout=BOUND_WAIT_S)
+        assert sk_res["ok"] is True
+        ro_res = loop.submit(
+            ToolCommand(
                 "record_outcome",
                 {
                     "schema_version": "2.0",
@@ -2242,8 +2248,14 @@ def test_get_job_uses_owner_scope(
                     "outcome": "success",
                     "idempotency_key": "idem-cap-out-0001",
                 },
-                scope_a,
+                token=tok_dan,
+                selected_scope=scope_a,
             ),
+            dl_ns,
+        ).result(timeout=BOUND_WAIT_S)
+        assert ro_res == {"ok": False, "error": {"code": "not_found", "message": "not found"}}
+
+        unsupported_calls: tuple[tuple[str, dict[str, JsonValue], Scope | None], ...] = (
             (
                 "request_improvement",
                 {

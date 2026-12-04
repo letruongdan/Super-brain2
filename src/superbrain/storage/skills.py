@@ -297,7 +297,7 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin):
         fixed_revision: int | None = None,
         expected_base_head_ref: SkillRef | None = None,
         expected_base_scope: SkillScope | None = None,
-        expected_base_repo_key: str | None = None,
+        expected_base_repo_key: str | None = None, expected_base_variant_key: str | None = None,
     ) -> SkillRef:
         """Hold pre-staged CAS blobs inside ``tx`` and insert skill revision + head."""
         db = db_of(tx)
@@ -344,7 +344,7 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin):
             stamp=utc_timestamp(now),
             expected_base_head_ref=expected_base_head_ref,
             expected_base_scope=expected_base_scope,
-            expected_base_repo_key=expected_base_repo_key,
+            expected_base_repo_key=expected_base_repo_key, expected_base_variant_key=expected_base_variant_key,
         )
         return ref
 

@@ -245,7 +245,7 @@ def _seed_daemon_root(scratch: Path, label: str, *, frozen_i2: bool) -> _LiveWhe
     adapters = os_adapters(clock=clock)
 
     extensions, kinds = kernel_store_extensions()
-    store_version, policy_version = (4, 3) if frozen_i2 else (11, 8)
+    store_version, policy_version = (4, 3) if frozen_i2 else (12, 9)
     rt = open_cloned_runtime(
         data_root,
         adapters,

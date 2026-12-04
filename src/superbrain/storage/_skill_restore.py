@@ -102,6 +102,24 @@ def has_table(db: sqlite3.Connection, name: str) -> bool:
     return row is not None
 
 
+def _live_pins_and_losses_empty(live_db_path: Path) -> bool:
+    try:
+        db = open_readonly(live_db_path)
+    except (sqlite3.DatabaseError, BrainError):
+        return False
+    try:
+        has_pins = has_table(db, "skill_pins") and db.execute("SELECT 1 FROM skill_pins LIMIT 1").fetchone() is not None
+        has_losses = (
+            has_table(db, "skill_pin_losses")
+            and db.execute("SELECT 1 FROM skill_pin_losses LIMIT 1").fetchone() is not None
+        )
+        return not has_pins and not has_losses
+    except (sqlite3.DatabaseError, BrainError):
+        return False
+    finally:
+        db.close()
+
+
 class SkillRestoreStageHook:
     """Stage-store hook handling R1-R3 pin preservation and ``skill_pin_losses`` detection before swap."""
 
@@ -120,6 +138,15 @@ class SkillRestoreStageHook:
     ) -> None:
         _ = expired_holders
         if not (has_table(staged_db, "skill_pins") and has_table(staged_db, "skill_pin_losses")):
+            return
+        staged_has_rows = (
+            staged_db.execute("SELECT 1 FROM skill_pins LIMIT 1").fetchone() is not None
+            or staged_db.execute("SELECT 1 FROM skill_pin_losses LIMIT 1").fetchone() is not None
+        )
+        if live_db_path is None or not os.path.lexists(live_db_path):
+            if not staged_has_rows:
+                return
+        elif not staged_has_rows and _live_pins_and_losses_empty(live_db_path):
             return
         staged_db.execute("BEGIN IMMEDIATE")
         try:

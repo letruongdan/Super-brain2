@@ -1195,7 +1195,7 @@ def expect_crash_after_policy_swap(ctx: KernelCrashContext, seed: KernelSeed, ru
     resumes only the store, a repeat is a no-op, and neither run fires the hook again although its env stays set."""
     data_root, scratch = seed.data_root, ctx.case_dir / "ro-scratch"
     root = DataRoot.at(data_root)
-    assert schema_versions(data_root) == (8, 2)
+    assert schema_versions(data_root) == (9, 2)
     aside = sorted(p.name.split("-")[0] for p in data_root.iterdir() if p.name.startswith(("policy.", "store.")))
     assert aside == ["policy.replaced"], aside  # the store migration never started
     assert pair_rows(data_root, scratch) == seed.snapshot
@@ -1208,19 +1208,19 @@ def expect_crash_after_policy_swap(ctx: KernelCrashContext, seed: KernelSeed, ru
     )
     assert refused.result.stdout == "" and refused.ready is None
     assert not root.endpoint_path.exists() and endpoint_stages(data_root) == []
-    assert schema_versions(data_root) == (8, 2) and pair_rows(data_root, scratch) == seed.snapshot
+    assert schema_versions(data_root) == (9, 2) and pair_rows(data_root, scratch) == seed.snapshot
 
     hook_env = {"SUPERBRAIN_CRASHPOINT": run.result.hit or ""}
     migrate = ("migrate", "--offline", "--config", str(seed.config))
     resumed = _owner_envelope(run_installed_command(ctx.env, "brain", migrate, cwd=ctx.cwd, extra_env=hook_env))
-    assert resumed["policy"] == {"status": "skipped", "from_version": 8, "to_version": 8}, resumed
-    assert resumed["store"] == {"status": "migrated", "from_version": 2, "to_version": 11}, resumed
+    assert resumed["policy"] == {"status": "skipped", "from_version": 9, "to_version": 9}, resumed
+    assert resumed["store"] == {"status": "migrated", "from_version": 2, "to_version": 12}, resumed
     assert (resumed["store_id"], resumed["noop"]) == (seed.store_id, False), resumed
-    assert schema_versions(data_root) == (8, 11) and pair_rows(data_root, scratch) == seed.snapshot
+    assert schema_versions(data_root) == (9, 12) and pair_rows(data_root, scratch) == seed.snapshot
 
     repeat = _owner_envelope(run_installed_command(ctx.env, "brain", migrate, cwd=ctx.cwd, extra_env=hook_env))
-    assert repeat["policy"] == {"status": "skipped", "from_version": 8, "to_version": 8}, repeat
-    assert repeat["store"] == {"status": "skipped", "from_version": 11, "to_version": 11}, repeat
+    assert repeat["policy"] == {"status": "skipped", "from_version": 9, "to_version": 9}, repeat
+    assert repeat["store"] == {"status": "skipped", "from_version": 12, "to_version": 12}, repeat
     assert repeat["noop"] is True and pair_rows(data_root, scratch) == seed.snapshot
 
     def assert_recovered_owner_ready(current: Endpoint) -> None:
