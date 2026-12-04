@@ -670,7 +670,7 @@ def test_p2_2_startup_store_busy_with_timer_start_failure_still_completes(
         session = cast(Any, d.loop)._session
         assert session is not None and session.has_job_handlers is False
         assert schedule_failed.wait(timeout=BOUND_WAIT_S), "precondition: startup STORE_BUSY must fire"
-        assert _wait_until(lambda: bool(_doctor_runs(env.root)), 3.0), (
+        assert _wait_until(lambda: bool(_doctor_runs(env.root)), BOUND_WAIT_S), (
             f"P2.2: startup DoctorRun stranded after Timer.start RuntimeError: {_doctor_jobs(env.root)}"
         )
         runs = _doctor_runs(env.root)
@@ -709,7 +709,7 @@ def test_p2_3_periodic_24h_schedule_store_busy_with_timer_start_failure_recovers
         env.clock.advance(timedelta(hours=24, seconds=1))
         d.loop.run_owner_action(lambda: None).result(timeout=BOUND_WAIT_S)
         assert schedule_failed.wait(timeout=BOUND_WAIT_S), "precondition: periodic schedule STORE_BUSY must fire"
-        assert _wait_until(lambda: len(_doctor_runs(env.root)) == 2, 3.0), (
+        assert _wait_until(lambda: len(_doctor_runs(env.root)) == 2, BOUND_WAIT_S), (
             f"P2.3: periodic 24h DoctorRun stranded after STORE_BUSY + Timer.start failure: {_doctor_jobs(env.root)}"
         )
         runs = _doctor_runs(env.root)
@@ -799,8 +799,9 @@ def test_p2_4b_repeated_claim_deferrals_recover_while_firing_timer_thread_alive(
         env.clock.advance(DELAY + timedelta(milliseconds=1))
         d.loop.run_owner_action(lambda: None).result(timeout=BOUND_WAIT_S)
         try:
-            time.sleep(0.5)
-            assert rollbacks[0] >= 2, f"precondition: repeated deferrals did not occur ({rollbacks[0]})"
+            assert _wait_until(lambda: rollbacks[0] >= 2, BOUND_WAIT_S), (
+                f"precondition: repeated deferrals did not occur ({rollbacks[0]})"
+            )
             hold.clear()
         finally:
             release_timer.set()
@@ -832,7 +833,7 @@ def test_p2_5_sustained_store_busy_retries_with_bounded_cadence_and_recovers(
 
     monkeypatch.setattr(_daemon_doctor, "find_active_doctor_job", _sustained_busy)
     _patch_doctor_timers(monkeypatch, fail=True)
-    handlers: dict[str, JobHandler] | None = {"fixture.noop": lambda _spec, _ctx: ()} if has_handlers else None
+    handlers: dict[str, JobHandler] | None = {"fixture.noop": lambda _spec, _ctx: ()} if has_handlers else {}
 
     with _serve(env.cfg, os_=env.os_, clock=env.clock, mono=env.mono, job_handlers=handlers) as d:
         session = cast(Any, d.loop)._session
@@ -1570,6 +1571,9 @@ def test_p2_11_idle_periodic_retry_cadence_and_debounced_gc(
             )
             time.sleep(1.1)
             attempts_in_window = periodic_attempts[0]
+            assert _wait_until(lambda: len(_doctor_runs(root)) >= 1, BOUND_WAIT_S), (
+                f"P2.11: startup DoctorRun did not commit under STORE_BUSY: {_doctor_jobs(root)}"
+            )
             runs_during_fault = len(_doctor_runs(root))
             periodic_busy.clear()
 
@@ -2110,7 +2114,8 @@ def test_p2_12_periodic_schedule_dedup_backward_clock_and_restore_reset(
             _assert_backward_jump_defers_schedule(
                 clk, root, spies, wait_spy, due_utc=due_utc, interval_s=interval_s, label=case
             )
-            clk.resume(cap_utc=None)
+            # past due but short of the next period, so the oracle sees exactly this period under any load
+            clk.resume(cap_utc=due_utc + timedelta(seconds=interval_s / 2))
             _assert_periodic_schedule_settled(root, pokes, d, label=case)
         return
 
@@ -2195,7 +2200,8 @@ def test_p2_12_backward_clock_jump_slow_startup_uncommitted_and_due_boundary(
             _assert_backward_jump_defers_schedule(
                 clk, root, spies, wait_spy, due_utc=due_utc, interval_s=interval_s, label=edge_case
             )
-            clk.resume(cap_utc=None)
+            # past due but short of the next period, so the oracle sees exactly this period under any load
+            clk.resume(cap_utc=due_utc + timedelta(seconds=interval_s / 2))
             _assert_periodic_schedule_settled(root, pokes, d, label=edge_case)
         return
 

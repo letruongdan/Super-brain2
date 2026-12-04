@@ -92,6 +92,10 @@ Theo đặc tả §11.3 (mục "2. Quyền harness") và chi tiết hóa trong [
 *(Ghi chú đồng bộ I3: đặc tả §11.3 nêu 9 lệnh bắt đầu từ `brain review approve/reject` tới `brain workspace link`; Plan I3 tách `approve` / `reject` và bổ sung `brain init*`, gom thành 11 mẫu lệnh `ask` cụ thể ở bảng trên — adapter SP2-5 phải kiểm đủ cả 11 mẫu lệnh này.)*
 
 ### 3.2 Neo `NativeHostReceipt` & Quy tắc vô hiệu hóa kép
+
+Bootstrap Codex đưa `.codex/rules/super-brain-layer2.rules` vào cùng proposal rủi ro cao với cấu hình MCP và hook. Proposal dành riêng file này cho 11 quy tắc `prompt`. Các file rule khác do người dùng quản lý. Khi lập proposal mới, file dành riêng phải vắng hoặc còn đúng digest của bản đã apply.
+
+Digest cấu hình checkout của Codex bao gồm tên và SHA-256 nội dung của mọi file có đuôi `.rules` trong `.codex/rules/`, cùng cấu hình MCP và hook. Tập file được kiểm tối đa 256 entry và tổng nội dung rule tối đa 1 MiB. Khi không đọc đủ cấu hình, kết quả xác minh là `unknown`. Biên nhận native vẫn cần xác định project trust, profile, các lớp cấu hình quyền có hiệu lực, chế độ phê duyệt và hành vi hỏi rồi chặn quan sát được trên host thật.
 - Trạng thái lớp 2 trong `policy.db` (`harness_layer2_state`) khóa chính xác theo bộ ba:
   **`(harness_id, host_version, config_digest)`**.
 - **Hai tác động bắt buộc khi thiếu hoặc lệch bất kỳ phần nào của `(harness_id, host_version, config_digest)`:**
@@ -105,7 +109,7 @@ Theo đặc tả §11.3 (mục "2. Quyền harness") và chi tiết hóa trong [
 | Nhóm | Thông số / Quy tắc | Giá trị ghim cứng | Công thức & Oracle kiểm thử |
 | --- | --- | --- | --- |
 | **Hook đồng bộ (`hook_entry`)** | Ngân sách mục tiêu | `< 100 ms` | Đo thực thi `python -I` trên workload chuẩn (chỉ stdlib + `core` + `domain.capture`, 0 import SQLite/network/heavy libs) |
-| **Hook đồng bộ (`hook_entry`)** | Trần cứng (hard cap) | `2 s` (`2,000 ms`) | Quá `2 s` (khi I/O treo giả lập): thoát với mã thành công (`rc=0`) để không chặn harness, ghi `CaptureGap` và log chỉ chứa mã lỗi + tên pha (`0` payload thô) |
+| **Hook đồng bộ (`hook_entry`)** | Trần cứng (hard cap) | `2 s` (`2,000 ms`), tính từ lúc hệ điều hành tạo tiến trình (harness spawn); nơi hệ điều hành không cho biết thì tính từ dòng Python đầu tiên | Quá `2 s` (khi I/O chậm giả lập): thoát với mã thành công (`rc=0`) để không chặn harness; phần chính dừng ở `trần − 150 ms (watchdog) − dự trữ ≤ 300 ms` để `CaptureGap` ghi bền trước khi watchdog kết thúc tiến trình; log chỉ chứa mã lỗi + tên pha (`0` payload thô). I/O treo hẳn: chỉ còn log tĩnh |
 | **Outbox cục bộ** | Dung lượng trần mặc định mỗi harness | `100 MB` (`104,857,600` bytes) | Tổng byte outbox chạm/vượt `104,857,600 B` hoặc `ENOSPC`: từ chối/ghi `CaptureGap`, không âm thầm xóa/bỏ sự kiện chưa ACK; quyền owner-only; `fsync` mỗi lô; **tách riêng ACK `Event` và ACK `CaptureGap`:** bản ghi `Event` chỉ xóa khi `sequence <= contiguous_event_acked_through` hoặc `sequence in committed_event_sequences`; bản ghi `CaptureGap` do producer tự phát chỉ xóa khi `sequence in acked_producer_gap_sequences` (mục `4.1` — cấm xóa `Event` dựa vào đóng gap hay `high_seq`) |
 | **Lịch Worker làm mới sổ** | Ngưỡng đếm sự kiện | `20` events mới (chưa làm mới) | Qua `FakeClock` & owner queue: kích hoạt `continuity.refresh` ngay khi đạt event thứ `20` |
 | **Lịch Worker làm mới sổ** | Ngưỡng thời gian chờ | `60 s` kể từ event đầu tiên chưa làm mới | Qua `FakeClock` (`0` fixed sleeps): dù `< 20` event (hoặc phiên im lặng), chạm `+60 s` thì xếp tối đa `1` job; event đến trong lúc job đang chạy bật `dirty_flag` và xếp đúng `1` job kế tiếp sau khi commit xong |

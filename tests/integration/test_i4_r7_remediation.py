@@ -38,7 +38,13 @@ from superbrain.application._doctor_fix import ensure_no_links_in_tree, tighten_
 from superbrain.composition.operator_entry import _verified_ssh_scratch_dir
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.doctor import DoctorScanLimits, PrivacyCanaryProbeResult, PrivacyScannerPort
-from superbrain.ports.os import OsAdapters, PermissionProblem, PhysicalFsPort, PhysicalObjectId
+from superbrain.ports.os import (
+    OsAdapters,
+    PermissionProblem,
+    PhysicalFsPort,
+    PhysicalObjectId,
+    PinnedDirectoryCreator,
+)
 from superbrain.storage._doctor_probes import run_privacy_rescan
 from superbrain.storage._doctor_storage_probes import _collect_cas_digests
 from superbrain.storage.layout import DataRoot
@@ -271,6 +277,22 @@ class _WrapPhysicalPreStat:
 
     def same_volume(self, first: Path, second: Path) -> bool:
         return self._inner.same_volume(first, second)
+
+    def ensure_dir_on_volume(
+        self,
+        path: Path,
+        *,
+        expected_vol: str | None = None,
+        expected_parent_id: PhysicalObjectId,
+        mode: int = 0o700,
+    ) -> PhysicalObjectId:
+        if not isinstance(self._inner, PinnedDirectoryCreator):
+            raise BrainError(
+                ErrorCode.CAPABILITY_UNAVAILABLE, "physical filesystem adapter lacks pinned directory creator"
+            )
+        return self._inner.ensure_dir_on_volume(
+            path, expected_vol=expected_vol, expected_parent_id=expected_parent_id, mode=mode
+        )
 
 
 # ---------------------------------------------------------------------------

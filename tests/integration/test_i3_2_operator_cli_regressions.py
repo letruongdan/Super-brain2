@@ -170,6 +170,18 @@ def test_r05_cli_rejects_approval_file_on_list_show_and_enforces_owner_json_guar
         def check_ancestors(self, path: Path) -> list[PermissionProblem]:
             return self._inner.check_ancestors(path)
 
+        def file_mode(self, path: Path) -> int | None:
+            return self._inner.file_mode(path)
+
+        def restore_file_mode(self, path: Path, mode: int | None) -> None:
+            self._inner.restore_file_mode(path, mode)
+
+        def file_acl(self, path: Path) -> str | None:
+            return self._inner.file_acl(path)
+
+        def restore_file_acl(self, path: Path, acl: str | None) -> None:
+            self._inner.restore_file_acl(path, acl)
+
     bad_perm_os = OsAdapters(
         paths=os_.paths,
         permissions=_BadApprovalAcl(os_.permissions, appr),

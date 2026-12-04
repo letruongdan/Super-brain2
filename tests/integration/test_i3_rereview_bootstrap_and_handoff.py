@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -24,6 +24,7 @@ from superbrain.adapters.harness_config.bootstrap_templates import (
     plan_claude_bootstrap,
     plan_codex_bootstrap,
 )
+from superbrain.adapters.harness_config.json_hook_groups import is_managed_group
 from superbrain.adapters.harness_config.merger import SharedConfigMergerAdapter
 from superbrain.adapters.os import os_adapters
 from superbrain.application.approvals import OperatorService
@@ -53,6 +54,7 @@ from superbrain.core.proposals import (
     ProposalStatus,
     ProposalTarget,
 )
+from superbrain.ports.bootstrap import BootstrapPlanSpec
 from superbrain.ports.os import OsAdapters
 from superbrain.storage.proposals import PolicyApplyAuthority, StoreProposalAdapter
 from tests.support import rereview_1d666f5 as rr
@@ -317,6 +319,7 @@ def test_f2_handoff_rule_and_sp2_takeover_edit_gate_oracle(trusted_tmp: Path) ->
         _, _, _, p_b = ctx.setup("codex", co_b, "ws-f2-b", "b")
         ctx.apply(ctx.propose("claude-code", co_a, p_a).proposal_id)
         ctx.apply(ctx.propose("codex", co_b, p_b).proposal_id)
+        assert (co_b / ".codex" / "rules" / "super-brain-layer2.rules").is_file()
 
     for md_path in (co_a / "CLAUDE.md", co_b / "AGENTS.md"):
         txt = md_path.read_text(encoding="utf-8")
@@ -372,17 +375,77 @@ def test_f2_not_stored_policy_with_not_holder_ack_pair_decides_by_context() -> N
     rr.assert_not_stored_policy_not_holder_ack_pair()
 
 
+
+def _hook_strings(hooks: dict[str, Any]) -> list[str]:
+    """Every string a managed hook handler carries (exec-form args and command strings)."""
+    out: list[str] = []
+    for groups in hooks.values():
+        for group in groups if isinstance(groups, list) else []:
+            if not is_managed_group(group):
+                continue
+            for h in group["hooks"]:
+                out.extend(x for x in [h.get("command"), h.get("commandWindows"), *h.get("args", [])]
+                           if isinstance(x, str))
+    return out
+
+@pytest.mark.parametrize("managed_base", (False, True), ids=("late-create", "late-edit"))
+def test_codex_bootstrap_rejects_rules_ownership_change_between_plan_and_proposal(
+    trusted_tmp: Path, managed_base: bool,
+) -> None:
+    """§11.2-11.3: a proposal may not adopt a different base than the planner inspected."""
+    checkout = trusted_tmp / "checkout"
+    rules = checkout / ".codex" / "rules" / "super-brain-layer2.rules"
+    user_edit = b'# User-owned change\nprefix_rule(pattern=["echo"], decision="forbidden")\n'
+    with _open_ctx(trusted_tmp / "runtime", "rules-cas") as ctx:
+        ctx.mk(checkout)
+        _, _, _, profile = ctx.setup("codex", checkout, "ws-rules-cas", "x")
+        if managed_base:
+            ctx.apply(ctx.propose("codex", checkout, profile).proposal_id)
+            assert rules.is_file()
+        else:
+            assert not rules.exists()
+
+        class PlannerWithOwnerEdit(AdapterBootstrapPlanner):
+            def plan_bootstrap(
+                self,
+                *,
+                harness_id: str,
+                checkout_root: Path,
+                profile_path: Path,
+                expected_slice_digests: Mapping[tuple[str, str], str] | None = None,
+            ) -> BootstrapPlanSpec:
+                plan = super().plan_bootstrap(
+                    harness_id=harness_id,
+                    checkout_root=checkout_root,
+                    profile_path=profile_path,
+                    expected_slice_digests=expected_slice_digests,
+                )
+                assert any(target.rel_path == rules.relative_to(checkout).as_posix() for target in plan.targets)
+                rules.parent.mkdir(parents=True, exist_ok=True)
+                rules.write_bytes(user_edit)
+                return plan
+
+        ctx.planner = PlannerWithOwnerEdit()
+        with pytest.raises(BrainError) as exc:
+            ctx.propose("codex", checkout, profile)
+        assert exc.value.code is ErrorCode.REVISION_CONFLICT
+        assert rules.read_bytes() == user_edit
+
+
 def test_f4_manifest_driven_rebootstrap_preserves_u1_and_blocks_in_slice_tamper(trusted_tmp: Path) -> None:
     """F4: manifest-driven re-bootstrap updates across MD/JSON/TOML preserving U1, & blocks in-slice tamper."""
     with _open_ctx(trusted_tmp / "f4", "f4") as ctx:
         co_c, co_x = trusted_tmp / "co-c", trusted_tmp / "co-x"
-        ctx.mk(co_c, co_x, co_x / ".codex", co_c / ".claude")
+        ctx.mk(co_c, co_x, co_x / ".codex", co_x / ".codex" / "rules", co_c / ".claude")
         (co_c / "CLAUDE.md").write_text("# Claude Base\n", encoding="utf-8")
         (co_c / ".mcp.json").write_text('{"mcpServers": {"user-keep": {"command": "echo"}}}\n', encoding="utf-8")
         (co_c / ".claude" / "settings.local.json").write_text('{"theme": "dark"}\n', encoding="utf-8")
         (co_x / "AGENTS.md").write_text("# Codex Base\n", encoding="utf-8")
         (co_x / ".codex" / "config.toml").write_text("# Top user comment\n[profiles.dev]\nkeep = true\n", "utf-8")
         (co_x / ".codex" / "hooks.json").write_text('{"userTop": 1}\n', encoding="utf-8")
+        operator_rules = co_x / ".codex" / "rules" / "operator.rules"
+        operator_text = 'prefix_rule(pattern=["echo"], decision="forbidden")\n'
+        operator_rules.write_text(operator_text, encoding="utf-8")
 
         cli_p = seed_principal_and_credential(ctx.rt.policy, owner_id=OWNER, harness_id="cli", machine_id=MACHINE)
         _, ws_c, c_cred, c_prof1 = ctx.setup("claude-code", co_c, "ws-f4-c", "c1")
@@ -395,13 +458,16 @@ def test_f4_manifest_driven_rebootstrap_preserves_u1_and_blocks_in_slice_tamper(
         p1_c = plan_claude_bootstrap(checkout_root=co_c, profile_path=c_prof1, expected_slice_digests=None)
         assert {(t.rel_path, t.slice_id) for t in p1_c.targets} == {
             ("CLAUDE.md", "super-brain-layer1"), (".mcp.json", "mcpServers.super-brain"),
-            (".claude/settings.local.json", "permissions.ask,hooks.PreToolUse"),
+            (".claude/settings.local.json", "permissions.ask,hooks#super-brain"),
         }
         p1_x = plan_codex_bootstrap(checkout_root=co_x, profile_path=x_prof1, expected_slice_digests=None)
         assert {(t.rel_path, t.slice_id) for t in p1_x.targets} == {
             ("AGENTS.md", "super-brain-layer1"), (".codex/config.toml", "mcp_servers.super-brain"),
-            (".codex/hooks.json", "hooks.PreToolUse"),
+            (".codex/hooks.json", "hooks#super-brain"),
+            (".codex/rules/super-brain-layer2.rules", "super-brain-layer2"),
         }
+        rules_target = next(t for t in p1_x.targets if t.slice_id == "super-brain-layer2")
+        assert rules_target.managed_format is ManagedFormat.RAW
 
         ctx.apply(ctx.propose("claude-code", co_c, c_prof1).proposal_id)
         ctx.apply(_prop_id(op.handle(
@@ -423,10 +489,11 @@ def test_f4_manifest_driven_rebootstrap_preserves_u1_and_blocks_in_slice_tamper(
             o.update(userSibling="keep"), o["mcpServers"].update({"user-extra": {"command": "true"}})))
         _jedit(co_c / ".claude" / "settings.local.json", lambda o: (
             o["permissions"].update(allow=["Bash(git status *)"]),
-            o["hooks"].update(PostToolUse=[{"type": "user-post"}])))
+            o["hooks"].setdefault("PostToolUse", []).append({"type": "user-post"})))
         _append(co_x / "AGENTS.md", "\n## Agents Prose After\nKeep me.\n")
         _append(co_x / ".codex" / "config.toml", '\n# U1 post-apply comment\n[profiles.u1]\nowner = "keep"\n')
-        _jedit(co_x / ".codex" / "hooks.json", lambda o: o["hooks"].update(PostToolUse=[{"type": "codex-post"}]))
+        _jedit(co_x / ".codex" / "hooks.json",
+               lambda o: o["hooks"].setdefault("PostToolUse", []).append({"type": "codex-post"}))
         # Rotate to c_prof2 / x_prof2 -> re-bootstrap updates cleanly and preserves 100% of U1 edits & TOML comments!
         ctx.apply(ctx.propose("claude-code", co_c, c_prof2).proposal_id)
         ctx.apply(_prop_id(op.handle(
@@ -443,8 +510,8 @@ def test_f4_manifest_driven_rebootstrap_preserves_u1_and_blocks_in_slice_tamper(
         assert str(c_prof2) in mcp2["mcpServers"]["super-brain"]["args"]
         set2 = json.loads((co_c / ".claude" / "settings.local.json").read_text("utf-8"))
         assert set2["theme"] == "dark" and set2["permissions"]["allow"] == ["Bash(git status *)"]
-        assert set2["hooks"]["PostToolUse"] == [{"type": "user-post"}]
-        assert set2["hooks"]["PreToolUse"]["super_brain"]["profile"] == str(c_prof2)
+        assert [g for g in set2["hooks"]["PostToolUse"] if not is_managed_group(g)] == [{"type": "user-post"}]
+        assert str(c_prof2) in _hook_strings(set2["hooks"]) and str(c_prof1) not in _hook_strings(set2["hooks"])
 
         x_md2 = (co_x / "AGENTS.md").read_text("utf-8")
         assert "# Codex Base" in x_md2 and "## Agents Prose After" in x_md2
@@ -455,14 +522,19 @@ def test_f4_manifest_driven_rebootstrap_preserves_u1_and_blocks_in_slice_tamper(
         assert toml2["profiles"]["dev"]["keep"] is True and toml2["profiles"]["u1"]["owner"] == "keep"
         assert str(x_prof2) in toml2["mcp_servers"]["super-brain"]["args"]
         xhook2 = json.loads((co_x / ".codex" / "hooks.json").read_text("utf-8"))
-        assert xhook2["userTop"] == 1 and xhook2["hooks"]["PostToolUse"] == [{"type": "codex-post"}]
-        assert xhook2["hooks"]["PreToolUse"]["super_brain"]["profile"] == str(x_prof2)
+        assert xhook2["userTop"] == 1
+        assert [g for g in xhook2["hooks"]["PostToolUse"] if not is_managed_group(g)] == [{"type": "codex-post"}]
+        assert any(str(x_prof2) in s for s in _hook_strings(xhook2["hooks"]))
+        assert operator_rules.read_text("utf-8") == operator_text
+        assert (co_x / rules_target.rel_path).read_text("utf-8") == rules_target.preview_text
 
         def _mut_json(key1: str, key2: str, val: Any) -> Callable[[str], str]:
             def _fn(txt: str) -> str:
                 obj = json.loads(txt)
-                if key2 == "non_blocking":
-                    obj[key1]["PreToolUse"]["super_brain"][key2] = val
+                if key2 == "managed_timeout":
+                    for group in obj[key1]["PreToolUse"]:
+                        if is_managed_group(group):
+                            group["hooks"][0]["timeout"] = val
                 else:
                     obj[key1][key2] = val
                 return json.dumps(obj, indent=2) + "\n"
@@ -486,14 +558,15 @@ def test_f4_manifest_driven_rebootstrap_preserves_u1_and_blocks_in_slice_tamper(
             (co_c / "CLAUDE.md", lambda t: t.replace("Session Handoff Protocol", "Tampered Handoff Protocol")),
             (co_c / ".mcp.json", lambda t: t.replace(c_prof2.name, c_prof1.name)),
             (co_c / ".claude" / "settings.local.json", _mut_json("permissions", "ask", ["Bash(tampered *)"])),
-            (co_c / ".claude" / "settings.local.json", _mut_json("hooks", "non_blocking", False)),
+            (co_c / ".claude" / "settings.local.json", _mut_json("hooks", "managed_timeout", 99)),
         ):
             _check_tamper(path, mut_fn, co_c, lambda: ctx.propose("claude-code", co_c, c_prof1))
         body_x = {"harness": "codex", "checkout_root": str(co_x), "harness_profile_path": str(x_prof1)}
         for path, mut_fn in (
             (co_x / "AGENTS.md", lambda t: t.replace("Session Handoff Protocol", "Tampered Agents Handoff")),
             (co_x / ".codex" / "config.toml", lambda t: t.replace(x_prof2.name, x_prof1.name)),
-            (co_x / ".codex" / "hooks.json", lambda t: t.replace('"remind"', '"tampered"')),
+            (co_x / ".codex" / "hooks.json", lambda t: t.replace('"timeout": 10', '"timeout": 99', 1)),
+            (co_x / rules_target.rel_path, lambda t: t + "\n# user change to the managed file\n"),
         ):
             _check_tamper(
                 path, mut_fn, co_x,

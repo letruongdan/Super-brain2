@@ -321,7 +321,8 @@ def test_r7_03_generic_daemon_runner_settles_released_job_and_runs_valid_one(tru
     try:
         loop.start(env.cfg)
         done = _wait_until(
-            lambda: _durable(env, good)[0] == "succeeded" and _durable(env, bad)[0] not in ("queued",), BOUND_WAIT_S
+            lambda: _durable(env, good)[0] == "succeeded" and _durable(env, bad)[0] not in ("queued", "leased"),
+            BOUND_WAIT_S,
         )
         good_state, bad_state = _durable(env, good), _durable(env, bad)
     finally:
@@ -331,5 +332,6 @@ def test_r7_03_generic_daemon_runner_settles_released_job_and_runs_valid_one(tru
 
     assert done, f"jobs never progressed: good={good_state} bad={bad_state}"
     assert good_state[0] == "succeeded" and good_payload in ran, f"control: valid job must run: {good_state}"
+    assert bad_state == ("failed", 1, "invalid_payload"), f"released job must fail invalid_payload: {bad_state}"
     assert bad_payload not in ran, "the handler ran a job without payload evidence"
     assert bad_state == ("failed", 1, "invalid_payload"), f"released job must be failed/invalid_payload: {bad_state}"

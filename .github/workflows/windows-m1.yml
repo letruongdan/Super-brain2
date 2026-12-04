@@ -1,0 +1,162 @@
+name: Windows M1
+
+on:
+  push:
+    branches: [sp2-5-integration]
+  pull_request:
+    branches: [main, sp1-increment3, sp2-5-integration]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.event_name == 'push' || github.base_ref == 'sp2-5-integration' || (github.head_ref == 'sp2-5-integration' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: windows-2022
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.14"]
+    env:
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: "false"
+      SEAL: ${{ vars.SP2_M1_TEST_SEAL_SHA256 }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          git config core.autocrlf false
+          git checkout-index --force --all
+          python -c 'import os; from pathlib import Path; t=Path(os.environ["RUNNER_TEMP"]).resolve(); print("\n".join(f"{k}={t}" for k in ("TMPDIR","TEMP","TMP")))' >> "$GITHUB_ENV"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.15"
+      - name: Check reviewed seal before gate
+        run: |
+          mkdir -p "${{ runner.temp }}/m1"
+          python .verification/test_lock.py check --root . --manifest .verification/task9-seal.json --expected-digest "$SEAL" > "${{ runner.temp }}/m1/seal-before.json" 2> "${{ runner.temp }}/m1/seal-before.stderr.txt"
+      - run: uv sync --locked --python ${{ matrix.python }}
+      - name: Full Windows inventory and measured duration
+        run: uv run --locked --python ${{ matrix.python }} python scripts/gate.py --python ${{ matrix.python }} --windows-m1-hosted --evidence-dir "${{ runner.temp }}/m1/gate"
+      - name: Benchmark
+        run: uv run --locked --python ${{ matrix.python }} python -m tests.integration.test_kernel_performance --evidence-dir "${{ runner.temp }}/m1/benchmark"
+      - name: Check reviewed seal after gate
+        if: always()
+        run: python .verification/test_lock.py check --root . --manifest .verification/task9-seal.json --expected-digest "$SEAL" > "${{ runner.temp }}/m1/seal-after.json" 2> "${{ runner.temp }}/m1/seal-after.stderr.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-m1-${{ matrix.python }}
+          path: ${{ runner.temp }}/m1
+          if-no-files-found: error
+
+  scope:
+    if: github.event_name == 'push' || github.base_ref == 'sp2-5-integration' || (github.head_ref == 'sp2-5-integration' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: windows-2022
+    outputs:
+      portable: ${{ steps.diff.outputs.portable }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          BASE=""
+          if git rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
+            BASE=$(git merge-base origin/main HEAD || true)
+          fi
+          if [ -z "$BASE" ] && [ "$EVENT_NAME" = "pull_request" ]; then
+            BASE="$EVENT_BASE"
+          fi
+          portable=true
+          if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            git diff --no-renames --name-only "$BASE" HEAD > "$RUNNER_TEMP/changed.txt"
+            # Shared Python modules may delegate OS operations through ports.
+            if ! grep -Ei '^(src/|tests/|scripts/|\.github/|pyproject\.toml$|uv\.lock$)' "$RUNNER_TEMP/changed.txt" | grep -Eiv '(^|/)(windows|win32)([_. /-]|$)|/test_windows_' > /dev/null; then
+              portable=false
+            fi
+          fi
+          echo "portable=$portable" >> "$GITHUB_OUTPUT"
+
+  portability:
+    needs: scope
+    if: needs.scope.outputs.portable == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.15"
+      - name: Canonicalize temp directory
+        shell: bash
+        run: python3 -c 'import os; from pathlib import Path; t=Path(os.environ["RUNNER_TEMP"]).resolve(); print("\n".join(f"{k}={t}" for k in ("TMPDIR","TEMP","TMP")))' >> "$GITHUB_ENV"
+      - name: Check shared OS adapters and apply recovery
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          BASE=""
+          if git rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
+            BASE=$(git merge-base origin/main HEAD || true)
+          fi
+          if [ -z "$BASE" ] && [ "$EVENT_NAME" = "pull_request" ]; then
+            BASE="$EVENT_BASE"
+          fi
+          suites=(
+            tests/adapters
+            tests/integration/test_apply_backup_mode.py
+            tests/application/test_i3_2_journal_regressions.py
+            tests/application/test_i3_2_rollback_and_schema_regressions.py
+            tests/application/test_i3_3_review_regressions.py
+            tests/integration/test_apply_journal_crash_matrix.py
+            tests/integration/test_kernel_daemon.py
+            tests/storage/test_recovery_grant_and_turn_intent.py
+          )
+          if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            git diff --no-renames --name-only --diff-filter=AM -z "$BASE" HEAD -- tests > "$RUNNER_TEMP/test-diff"
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                tests/adapters/*|tests/integration/test_apply_backup_mode.py|\
+                tests/application/test_i3_2_journal_regressions.py|\
+                tests/application/test_i3_2_rollback_and_schema_regressions.py|\
+                tests/application/test_i3_3_review_regressions.py|\
+                tests/integration/test_apply_journal_crash_matrix.py|\
+                tests/integration/test_kernel_daemon.py|\
+                tests/storage/test_recovery_grant_and_turn_intent.py) ;;
+                tests/*/test_*.py|tests/test_*.py)
+                  seen=0
+                  for s in "${suites[@]}"; do
+                    [ "$s" = "$path" ] && seen=1 && break
+                  done
+                  [ "$seen" -eq 0 ] && suites+=("$path")
+                  ;;
+              esac
+            done < "$RUNNER_TEMP/test-diff"
+          else
+            # Fail safe without reliable git baseline: cover the full repository suite.
+            suites=(tests)
+          fi
+          uv run --locked --python 3.11 pytest -q "${suites[@]}" --junitxml=portability.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: portability-${{ matrix.os }}
+          path: portability.xml
+          if-no-files-found: error

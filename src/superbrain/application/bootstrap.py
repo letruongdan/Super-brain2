@@ -6,9 +6,9 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from superbrain.application.review_apply import ReviewApplyService, TargetWriteInput
+from superbrain.application.review_apply import ReviewApplyService, TargetBasePrecondition, TargetWriteInput
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.core.proposals import ChangeProposal
+from superbrain.core.proposals import ChangeProposal, ManagedFormat
 from superbrain.ports.bootstrap import BootstrapPlannerPort, HarnessProfileValidatorPort
 from superbrain.ports.os import OsAdapters
 
@@ -72,6 +72,12 @@ def create_bootstrap_proposal(
             managed_format=t.managed_format,
             slice_id=t.slice_id,
             managed_slice_digest=t.slice_digest,
+            # For a dedicated RAW file, the active whole-file manifest is the authorized base.
+            base_precondition=(
+                TargetBasePrecondition(expected_digests.get((t.rel_path, t.slice_id)))
+                if t.managed_format is ManagedFormat.RAW
+                else None
+            ),
         )
         for t in plan.targets
     )

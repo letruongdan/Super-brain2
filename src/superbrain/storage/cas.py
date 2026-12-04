@@ -2,6 +2,7 @@
 
 Every payload lives in ``store/cas/<aa>/<64 hex>``, named by the sha256 of its bytes; the ledger carries only the
 digest. ``ContentStore.put`` publishes a blob durably *before* anything refers to it: staging write (durable),
+explicit owner-only protection and a file flush,
 a re-hash of the staged file, then, for a new shard, create + secure it and make its entry in ``cas/`` durable,
 then an atomic rename into the shard (whose entry is made durable too). Only after ``put`` returns does
 ``Txn.hold`` record a holder, inside a write transaction that first re-checks the blob, so a crash in between
@@ -360,6 +361,9 @@ class ContentStore:
         try:
             try:
                 publisher.write_new(staging, data)
+                # Rename preserves the staged owner, which Windows can default to Administrators.
+                self._os.permissions.secure_file(staging)
+                publisher.flush_file(staging)
                 crashpoint("cas.after_staging_write")
                 if file_digest(staging) != digest:
                     raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"the staged bytes of {digest} do not match it")

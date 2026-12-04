@@ -49,7 +49,7 @@ KERNEL_PROPOSAL_KINDS: tuple[EntryKind, ...] = (
     ),
     EntryKind(
         "journal.recorded",
-        1,
+        4,
         {
             "journal_id": FieldType.UUID,
             "proposal_id": FieldType.OPAQUE_ID,
@@ -62,7 +62,7 @@ KERNEL_PROPOSAL_KINDS: tuple[EntryKind, ...] = (
     ),
     EntryKind(
         "journal.updated",
-        1,
+        4,
         {
             "journal_id": FieldType.UUID,
             "status": FieldType.ENUM,
@@ -118,7 +118,7 @@ class ProposalProjectionHandler:
     """Event-sourced ``p_proposals_*`` projection rebuilt deterministically by ``Store.rebuild_projections()``."""
 
     name = "proposals"
-    handler_version = 1
+    handler_version = 4
     kinds = frozenset(spec.kind for spec in KERNEL_PROPOSAL_KINDS)
 
     def create_tables(self, db: sqlite3.Connection, prefix: str) -> None:

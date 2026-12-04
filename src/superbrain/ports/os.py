@@ -1,10 +1,11 @@
 """OS-facing ports."""
 
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from superbrain.ports.clock import Clock, MonotonicClock
 
@@ -46,6 +47,22 @@ class PermissionGuard(Protocol):
         """Report ancestors of ``path`` where another account could rename, delete or replace entries."""
         ...
 
+    def file_mode(self, path: Path) -> int | None:
+        """Permission bits the user gave the file ``path``; ``None`` where access is an ACL (Windows)."""
+        ...
+
+    def restore_file_mode(self, path: Path, mode: int | None) -> None:
+        """Give the file ``path`` back the bits ``file_mode`` reported; ``None`` changes nothing."""
+        ...
+
+    def file_acl(self, path: Path) -> str | None:
+        """Platform ACL string the user gave ``path`` (Windows SDDL DACL); ``None`` on POSIX."""
+        ...
+
+    def restore_file_acl(self, path: Path, acl: str | None) -> None:
+        """Restore the platform ACL string ``file_acl`` reported; ``None`` changes nothing."""
+        ...
+
 
 class DurabilityTier(StrEnum):
     POWER_LOSS = "power_loss_durable"
@@ -76,6 +93,26 @@ class PhysicalObjectId:
     def token(self) -> str:
         """Stable serialized identity combining volume and object identifiers."""
         return f"{self.volume_id}:{self.object_id}"
+
+
+@runtime_checkable
+class PinnedDirectoryPermissionGuard(PermissionGuard, Protocol):
+    def pin_directory_identity(self, path: Path, expected_id: PhysicalObjectId) -> AbstractContextManager[None]:
+        """Bind subsequent ``secure_directory(path)`` to write ACL/mode only via a handle matching ``expected_id``."""
+        ...
+
+
+@runtime_checkable
+class PinnedFilePermissionGuard(PermissionGuard, Protocol):
+    def pin_file_identity(
+        self,
+        path: Path,
+        expected_id: str,
+        *,
+        expected_parent_id: str | None = None,
+    ) -> AbstractContextManager[None]:
+        """Bind subsequent ``restore_file_mode``/``restore_file_acl`` on ``path`` to an open handle matching ID."""
+        ...
 
 
 class DurablePublisher(Protocol):
@@ -117,6 +154,20 @@ class PhysicalFsPort(Protocol):
 
     def same_volume(self, first: Path, second: Path) -> bool:
         """Whether ``first`` and ``second`` reside on the same filesystem/volume."""
+        ...
+
+
+@runtime_checkable
+class PinnedDirectoryCreator(PhysicalFsPort, Protocol):
+    def ensure_dir_on_volume(
+        self,
+        path: Path,
+        *,
+        expected_vol: str | None = None,
+        expected_parent_id: PhysicalObjectId,
+        mode: int = 0o700,
+    ) -> PhysicalObjectId:
+        """Create/open ``path`` anchored to its verified parent handle on ``expected_vol``."""
         ...
 
 

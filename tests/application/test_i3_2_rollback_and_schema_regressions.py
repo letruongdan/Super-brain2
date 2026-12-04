@@ -30,7 +30,13 @@ from superbrain.core._kernel_approval import (
 )
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.proposals import ChangeProposal, ManagedFormat, ProposalStatus
-from superbrain.ports.os import NoReplacePublisher, OsAdapters, PhysicalFsPort, PhysicalObjectId
+from superbrain.ports.os import (
+    NoReplacePublisher,
+    OsAdapters,
+    PhysicalFsPort,
+    PhysicalObjectId,
+    PinnedDirectoryCreator,
+)
 from superbrain.storage.proposals import PolicyApplyAuthority, StoreProposalAdapter
 from superbrain.storage.runtime import Runtime
 from tests.support.clock import FakeClock
@@ -175,10 +181,23 @@ def test_r01_applied_rollback_rolling_back_fileexists_multi_volume_and_manifest(
         def same_volume(self, first: Path, second: Path) -> bool:
             def _in_root2(p: Path) -> bool:
                 rp = p.resolve()
-                rr2 = root2.resolve()
+                rr2 = root2_parent.resolve()
                 return rp == rr2 or rr2 in rp.parents
 
             return not (_in_root2(first) ^ _in_root2(second)) and phys_port.same_volume(first, second)
+
+        def ensure_dir_on_volume(
+            self,
+            path: Path,
+            *,
+            expected_vol: str | None = None,
+            expected_parent_id: PhysicalObjectId,
+            mode: int = 0o700,
+        ) -> PhysicalObjectId:
+            assert isinstance(phys_port, PinnedDirectoryCreator)
+            return phys_port.ensure_dir_on_volume(
+                path, expected_vol=expected_vol, expected_parent_id=expected_parent_id, mode=mode
+            )
 
     mv_os = OsAdapters(
         paths=rbctx.os_.paths,

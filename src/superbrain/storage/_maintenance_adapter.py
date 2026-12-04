@@ -36,6 +36,8 @@ from superbrain.storage.policy_store import PolicyStore
 from superbrain.storage.restore import (
     PolicyRestoreStageHook,
     RestoreStageHook,
+    check_policy_restore_fences,
+    check_store_restore_fences,
     preview_policy_restore,
     read_restore_epoch,
     restore_policy,
@@ -90,6 +92,33 @@ def _check_live_schema_ceilings(
     policy_ver = _check_ceiling(root.policy_db, policy_migrations, "policy")
     store_ver = _check_ceiling(root.store_db, store_migrations, "store")
     return policy_ver, store_ver
+
+
+def _check_restore_fences(
+    root: DataRoot,
+    *,
+    target: Literal["store", "policy"],
+    backup: Path,
+    store_id: str,
+    store_migrations: Sequence[Migration],
+    policy_migrations: Sequence[Migration],
+    policy_ver: int | None,
+) -> None:
+    if target == "store":
+        check_store_restore_fences(
+            root,
+            backup,
+            store_id=store_id,
+            policy_schema=policy_ver,
+            target=code_version(store_migrations),
+        )
+    else:
+        check_policy_restore_fences(
+            root,
+            store_id=store_id,
+            target=code_version(policy_migrations),
+            allow_corrupt_live=_read_live_trust_generation(root) is None,
+        )
 
 
 def _verify_target_backup(
@@ -339,8 +368,18 @@ class StorageMaintenanceAdapter(MaintenanceStoragePort):
         s_migs, p_migs = _store_migs(store_migrations), _policy_migs(policy_migrations)
         dr = cast(DataRoot, root)
         wl = cast(WriterLease, lease)
+        policy_ver, _ = _check_live_schema_ceilings(dr, store_migrations=s_migs, policy_migrations=p_migs)
         manifest = _verify_target_backup(
             backup, target=target, store_id=store_id, store_migrations=s_migs, policy_migrations=p_migs, os_=os_
+        )
+        _check_restore_fences(
+            dr,
+            target=target,
+            backup=backup,
+            store_id=store_id,
+            store_migrations=s_migs,
+            policy_migrations=p_migs,
+            policy_ver=policy_ver,
         )
         prev = _build_preview(
             dr,
@@ -368,9 +407,18 @@ class StorageMaintenanceAdapter(MaintenanceStoragePort):
     ) -> tuple[VerifiedBackupInfo, int | None]:
         s_migs, p_migs = _store_migs(store_migrations), _policy_migs(policy_migrations)
         root = verify_existing_data_root(root_path, os_)
-        _, store_ver = _check_live_schema_ceilings(root, store_migrations=s_migs, policy_migrations=p_migs)
+        policy_ver, store_ver = _check_live_schema_ceilings(root, store_migrations=s_migs, policy_migrations=p_migs)
         manifest = _verify_target_backup(
             backup, target=target, store_id=store_id, store_migrations=s_migs, policy_migrations=p_migs, os_=os_
+        )
+        _check_restore_fences(
+            root,
+            target=target,
+            backup=backup,
+            store_id=store_id,
+            store_migrations=s_migs,
+            policy_migrations=p_migs,
+            policy_ver=policy_ver,
         )
         return _to_info(manifest), store_ver
 
@@ -395,12 +443,27 @@ class StorageMaintenanceAdapter(MaintenanceStoragePort):
         policy_hooks: Sequence[object],
     ) -> RestoreOutcome:
         s_migs, p_migs = _store_migs(store_migrations), _policy_migs(policy_migrations)
+        target_ver = code_version(s_migs if target == "store" else p_migs)
+        if not manifest.logical_verified or manifest.schema_version > target_ver:
+            raise BrainError(
+                ErrorCode.UNSUPPORTED_VERSION,
+                f"backup {backup.name} schema {manifest.schema_version} exceeds code version {target_ver}",
+            )
         s_hooks = cast(Sequence[RestoreStageHook], store_hooks)
         p_hooks = cast(Sequence[PolicyRestoreStageHook], policy_hooks)
         root = verify_existing_data_root(root_path, os_)
-        _, store_ver = _check_live_schema_ceilings(root, store_migrations=s_migs, policy_migrations=p_migs)
         lease = acquire_writer_unbumped(root, os_)
         try:
+            policy_ver, store_ver = _check_live_schema_ceilings(root, store_migrations=s_migs, policy_migrations=p_migs)
+            _check_restore_fences(
+                root,
+                target=target,
+                backup=backup,
+                store_id=store_id,
+                store_migrations=s_migs,
+                policy_migrations=p_migs,
+                policy_ver=policy_ver,
+            )
             prev = _build_preview(
                 root,
                 lease,

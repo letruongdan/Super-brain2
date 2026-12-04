@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import os
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from superbrain.application._privacy_canary import KernelPrivacyScanner
 from superbrain.application.doctor import inspect_doctor_snapshot
@@ -17,6 +19,7 @@ from superbrain.composition._daemon_health import (
     health_status_fields,
     load_committed_doctor_run_dto,
 )
+from superbrain.composition._doctor_sp2_merge import merge_sp2_report
 from superbrain.core._json_parse import parse_json
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
@@ -31,6 +34,7 @@ from superbrain.core.kernel import (
     require_aware_utc,
     result_descriptor,
 )
+from superbrain.core.proposals import validate_journal_id
 from superbrain.ports.doctor import DoctorSnapshot
 from superbrain.ports.kernel import KernelTx
 from superbrain.ports.os import OsAdapters
@@ -40,7 +44,10 @@ from superbrain.storage.layout import DataRoot
 from superbrain.storage.policy_store import PolicyStore
 from superbrain.storage.restore import read_restore_epoch
 from superbrain.storage.retention import default_expiry
-from superbrain.storage.runtime import Runtime
+from superbrain.storage.runtime import Runtime, _preadmission_scratch
+
+if TYPE_CHECKING:
+    from superbrain.composition.doctor_probes_sp2_store import Sp2DoctorReport
 
 DOCTOR_ACTOR = "system:doctor"
 VALID_DOCTOR_TRIGGERS = frozenset({"startup", "schedule", "get_health", "cli", "fix", "manual"})
@@ -64,6 +71,7 @@ class _CompletedDoctorProbe:
     snapshot: DoctorSnapshot | None
     fences: DoctorFences
     transient: bool = False
+    sp2: Sp2DoctorReport | None = None
 
 
 def parse_doctor_payload(payload: bytes) -> tuple[str, Path | None]:
@@ -99,9 +107,12 @@ def commit_doctor_run_snapshot(
     tls_not_after: datetime,
     clock_untrusted: bool,
     is_stale_fn: Callable[[], bool],
+    sp2: Sp2DoctorReport | None = None,
 ) -> str:
     """Inspect ``snapshot``, hold bounded ``DoctorRun`` + descriptor blobs, and commit ``job.terminal`` atomically."""
     report = inspect_doctor_snapshot(snapshot, privacy_scanner=scanner)
+    if sp2 is not None:
+        report = merge_sp2_report(report, sp2)
     non_pass_codes = tuple(c.name for c in report.checks if c.status != "PASS")
     now_utc, now_str = require_aware_utc(now)
     _, degraded_codes = health_status_fields(
@@ -253,21 +264,24 @@ def capture_doctor_fences(rt: Runtime, adapters: OsAdapters) -> DoctorFences:
 DOCTOR_SNAPSHOT_PAIR_ATTEMPTS = 3
 
 
-def build_worker_db_snapshot(root: DataRoot, tag: str, adapters: OsAdapters) -> Path:
+@contextmanager
+def build_worker_db_snapshot(root: DataRoot, tag: str, adapters: OsAdapters) -> Iterator[Path]:
     """Worker thread: snapshot only what the reader takes from ``db_root`` (both databases and the store markers).
 
     CAS, logs and daemon state are read from the live root, so they are never copied. The two databases are copied
     as one consistent pair (``snapshot_live_db_pair``); after ``DOCTOR_SNAPSHOT_PAIR_ATTEMPTS`` pairs split by a
     concurrent commit this raises a retryable ``STORE_BUSY`` rather than report on two moments that never
-    coexisted. On failure the partial directory is removed before the error propagates.
+    coexisted. The temporary files are isolated from the live permission audit and removed on context exit.
     """
-    snap_dir = root.scratch_dir / f"doctor-snap-{tag}"
-    snap = DataRoot.at(snap_dir)
-    try:
-        snap_dir.mkdir(parents=True, exist_ok=False)
+    scratch_base = root.root.with_name(f".{root.root.name}.doctor")
+    with _preadmission_scratch(root.root, adapters, scratch_base) as private:
+        snap_dir = private / f"doctor-snap-{validate_journal_id(tag)}"
+        snap = DataRoot.at(snap_dir)
+        snap_dir.mkdir(mode=0o700, exist_ok=False)
         adapters.permissions.secure_directory(snap_dir)
         for dest_db in (snap.store_db, snap.policy_db):
-            dest_db.parent.mkdir()
+            dest_db.parent.mkdir(mode=0o700)
+            adapters.permissions.secure_directory(dest_db.parent)  # Windows: mode=0o700 sets its own DACL
         for _ in range(DOCTOR_SNAPSHOT_PAIR_ATTEMPTS):
             if snapshot_live_db_pair(root.store_db, root.policy_db, snap.store_db, snap.policy_db, adapters):
                 break
@@ -280,10 +294,9 @@ def build_worker_db_snapshot(root: DataRoot, tag: str, adapters: OsAdapters) -> 
             if os.path.lexists(marker):
                 # follow_symlinks=False: a link stays a link, so the reader rejects it as it would on the live root.
                 shutil.copyfile(marker, dest, follow_symlinks=False)
-    except BaseException:
-        shutil.rmtree(snap_dir, ignore_errors=True)
-        raise
-    return snap_dir
+                if not dest.is_symlink():  # chmod would follow a link to its target
+                    adapters.permissions.secure_file(dest)
+        yield snap_dir
 
 
 def verify_doctor_snapshot_fences(rt: Runtime, adapters: OsAdapters, fences: DoctorFences) -> bool:

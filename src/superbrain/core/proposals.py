@@ -343,6 +343,44 @@ class FileJournalEntry:
     backup_path: str | None
     replacement_physical_id: str | None = None
     parent_physical_id: str | None = None
+    original_mode: int | None = None
+    """Mode bits of the user's file before the change (POSIX), restored whenever the user's bytes go back."""
+    original_acl: str | None = None
+    """SDDL DACL of the user's file before backup (Windows), restored when the backup returns to target."""
+    replacement_acl: str | None = None
+    """SDDL DACL to restore onto a published rollback replacement (Windows), or ``None`` for staged owner-only ACL."""
+    legacy_missing_original_acl: bool = False
+    """True when decoded from a pre-R5 CAS journal blob whose JSON omitted ``original_acl``."""
+    legacy_missing_replacement_acl: bool = False
+    """True when decoded from a pre-Option-1 CAS journal blob whose JSON omitted ``replacement_acl``."""
+    base_acl: str | None = None
+    """Expected live SDDL DACL pinned at slice rollback planning time (Windows), verified before move."""
+    legacy_missing_base_acl: bool = False
+    """True when decoded from a pre-v3 journal JSON whose file entry omitted ``base_acl``."""
+    untouched: bool = False
+    """True when interrupted-apply rollback settled a ``PLANNED`` target without writing or changing it."""
+    hold_required: bool = False
+    """True once interrupted rollback settled a published replacement that must remain in ``rb-hold-*``."""
+    legacy_missing_hold_required: bool = False
+    """True when decoded from a pre-v4 journal JSON whose file entry omitted ``hold_required``."""
+
+    def __post_init__(self) -> None:
+        mode = self.original_mode
+        if mode is not None and (type(mode) is not int or not 0 <= mode <= 0o7777):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+        for acl in (self.original_acl, self.replacement_acl, self.base_acl):
+            if acl is not None and (not isinstance(acl, str) or not acl or "\x00" in acl):
+                raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+        if (
+            not isinstance(self.legacy_missing_original_acl, bool)
+            or not isinstance(self.legacy_missing_replacement_acl, bool)
+            or not isinstance(self.legacy_missing_base_acl, bool)
+            or not isinstance(self.untouched, bool)
+            or not isinstance(self.hold_required, bool)
+            or not isinstance(self.legacy_missing_hold_required, bool)
+            or (self.legacy_missing_hold_required and self.hold_required)
+        ):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
 
 
 _TURN_STATES: frozenset[str] = frozenset({"active", "applied", "rolled_back", "recovery_required", "ended"})

@@ -12,6 +12,7 @@ digests follow the same canonical-JSON rules as the rest of the code base.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import math
 import os
@@ -19,6 +20,7 @@ import platform as host_platform
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -40,7 +42,9 @@ from superbrain.adapters.os.environment import EnvironmentProbe as EnvironmentPr
 from superbrain.adapters.os.environment import OsEnvironmentProbe as OsEnvironmentProbe
 from superbrain.adapters.os.environment import PathFacts as PathFacts
 from superbrain.adapters.os.paths import default_data_root
+from superbrain.adapters.os.physical_fs import win_physical_id_from_handle
 from superbrain.core.canonical import canonical_json, digest_bytes
+from superbrain.core.errors import BrainError
 from superbrain.core.jsonvalue import JsonValue
 
 REQUIRED_PHASES = ("ruff", "mypy", "lint-imports", "pytest")
@@ -128,7 +132,7 @@ def assess_environment(facts: EnvironmentFacts) -> dict[str, JsonValue]:
 def _under(path: str, parent: Path) -> bool:
     try:
         return Path(path).resolve().is_relative_to(parent.resolve())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
         return False
 
 
@@ -273,12 +277,45 @@ def parse_collected(text: str) -> list[str]:
     return ids
 
 
+# Tests asserting wall-clock product deadlines (hook 2 s cap, request budgets, short doctor periods). Parallel
+# shards deselect them and one serial pytest runs them after the shards, inside the same test-job deadline, so a
+# loaded machine cannot fail them by contention. Deadlines and assertions in the tests stay unchanged.
+SERIAL_NODE_PREFIXES: tuple[str, ...] = (
+    "tests/integration/test_hook_deadline_gap.py",
+    "tests/integration/test_sp2_5_production_wiring.py::test_p1_finding2_bootstrap_and_installed_hook_adapters_end_to_end",
+    "tests/integration/test_sp2_5_production_wiring.py::test_r5_finding1_observed_host_payloads_consecutive_retry_and_ws_switch",
+    "tests/integration/test_sp2_5_production_wiring.py::test_r6_finding1_hook_binding_survives_pre_and_post_publish_crashes_and_post_ack_retry",
+    "tests/integration/test_sp2_5_production_wiring.py::test_r7_finding1_hook_dedup_survives_512_entries_and_fails_closed_at_cap",
+    "tests/integration/test_i4_a1_a2_job_lifecycle.py::test_p2_5_",
+    "tests/integration/test_i4_a1_a2_job_lifecycle.py::test_p2_10_",
+    "tests/integration/test_i4_a1_a2_job_lifecycle.py::test_p2_11_",
+    "tests/integration/test_i4_a1_a2_job_lifecycle.py::test_p2_12_",
+    "tests/integration/test_kernel_daemon.py::test_shutdown_report_metrics_and_shared_concurrent_stop_cutoff",
+    "tests/integration/test_kernel_daemon.py::test_cancelled_request_future_callback_does_not_delay_first_or_concurrent_stop_past_cutoff",
+    "tests/integration/test_kernel_daemon.py::test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arbiter_callback_blocks",
+    "tests/integration/test_kernel_daemon.py::test_notifier_thread_start_failure_during_overrun_preserves_shutdown_report_and_settles_requests_once",
+    "tests/integration/test_kernel_daemon.py::test_stop_callers_return_at_cutoff_without_waiting_on_burst_notifier_bootstrap",
+    "tests/integration/test_kernel_crash_recovery.py::test_crash_before_commit_leaves_no_effect_and_one_retry_applies",
+    "tests/integration/test_doctor_sp2_probes.py::test_m1_incomplete_journal_drift_permissions_deep_health_and_cross_owner_checkout_isolation",
+    "tests/integration/test_kernel_transport.py::TestTransportAdmission::test_active_connection_cap_includes_handshakes",
+    "tests/domain/test_capture_envelope_and_privacy.py::test_hook_entry_subprocess_enqueues_sanitized_stays_within_budget_and_imports_minimal",
+)
+
+
+def split_serial(collected_ids: Sequence[str]) -> tuple[list[str], list[str]]:
+    """``(parallel_ids, serial_ids)``: node IDs under ``SERIAL_NODE_PREFIXES`` run in the serial phase."""
+    serial = [nid for nid in collected_ids if nid.startswith(SERIAL_NODE_PREFIXES)]
+    chosen = set(serial)
+    return [nid for nid in collected_ids if nid not in chosen], serial
+
+
 _WHEEL_SETUP_COST_MS = 3_000
 _DEFAULT_CASE_COST_MS = 20
 _WHEEL_FIXTURE_FILES: frozenset[str] = frozenset(
     {
         "tests/contract/test_mcp_v2_schema.py",
         "tests/integration/test_apply_journal_crash_matrix.py",
+        "tests/integration/test_capture_ack_and_crash_matrix.py",
         "tests/integration/test_doctor_cli.py",
         "tests/integration/test_doctor_fix.py",
         "tests/integration/test_i3_wheel_e2e.py",
@@ -293,217 +330,243 @@ _WHEEL_FIXTURE_FILES: frozenset[str] = frozenset(
         "tests/integration/test_t9_benchmark_scratch.py",
     }
 )
-# Calibrated across all collected test files using measured Windows Python 3.14.3 4-shard JUnit timings
-# on 951b6b7 (plus _WHEEL_SETUP_COST_MS=3000) so wheel and non-wheel workloads stay within ~13 ms LPT spread
-# on both 4-shard local and 8-shard runs while preserving storage I/O staggering and 300s hosted defaults.
+# Calibrated across all 181 collected test files using hosted windows-2022 CI measurements
+# (run 44705523078 shard-0, baseline 035a4cd, and Azure 2.43x storage scaling for new/updated storage modules)
+# plus session wheel setup overhead across the two wheel shards. _WHEEL_SETUP_COST_MS=3000 and 300s budget intact.
+# Recalibrated on 2026-11-25 from Python 3.14 and 3.11 Windows 6-shard diagnostic runs
+# (diag-remediate-v11/py3.14 and py3.11 on commit 4ce42af) across all 194 collected test files.
+# Integration with main (SP1-I4): its doctor/I4 files keep main's measured weights.
 _HEAVY_FILE_COST_MS: dict[str, int] = {
-    "tests/integration/test_doctor_fix.py": 78365,
-    "tests/integration/test_doctor_cli.py": 65325,
-    "tests/integration/test_kernel_crash_recovery.py": 51973,
-    "tests/integration/test_i4_r3_remediation.py": 43434,
-    "tests/integration/test_apply_journal_crash_matrix.py": 42859,
-    "tests/integration/test_i4_f4_f8_remediation.py": 39295,
-    "tests/integration/test_sp2_i2_wheel_compat.py": 36834,
-    "tests/integration/test_kernel_daemon.py": 32351,
-    "tests/integration/test_kernel_native_receipt_contract.py": 29432,
-    "tests/integration/test_i4_r5_legacy_job_replay.py": 25171,
-    "tests/integration/test_i3_rereview_init_and_accounting.py": 24330,
-    "tests/architecture/test_gate_receipt.py": 23278,
-    "tests/integration/test_i3_wheel_e2e.py": 22626,
-    "tests/integration/test_i4_rereview_remediation.py": 20242,
-    "tests/integration/test_i4_a1_a2_job_lifecycle.py": 62300,
+    "tests/integration/test_kernel_crash_recovery.py": 70022,
+    "tests/integration/test_apply_backup_mode.py": 225000,
+    "tests/integration/test_apply_journal_crash_matrix.py": 63762,
+    "tests/integration/test_kernel_daemon.py": 48682,
+    "tests/integration/test_kernel_native_receipt_contract.py": 44594,
+    "tests/integration/test_i3_rereview_init_and_accounting.py": 39926,
+    "tests/integration/test_sp2_i2_wheel_compat.py": 38145,
+    "tests/integration/test_i3_wheel_e2e.py": 36243,
+    "tests/application/test_continuity_worker_scheduling.py": 34942,
+    "tests/storage/test_kernel_revocation.py": 30970,
+    "tests/integration/test_capture_ack_and_crash_matrix.py": 24254,
+    "tests/architecture/test_gate_receipt.py": 23730,
+    "tests/storage/test_restore.py": 20921,
+    "tests/integration/test_kernel_cli.py": 20442,
+    "tests/integration/test_restore_and_migration_i3.py": 19335,
+    "tests/domain/test_capture_envelope_and_privacy.py": 18810,
+    "tests/storage/test_kernel_migration.py": 18305,
+    "tests/storage/test_crash_matrix.py": 18197,
+    "tests/integration/test_i3_rereview_bootstrap_and_handoff.py": 16662,
+    "tests/integration/test_kernel_shim.py": 16085,
+    "tests/storage/test_backup.py": 15496,
+    "tests/storage/test_runtime.py": 15372,
+    "tests/storage/test_remediation_i2_t5.py": 14356,
+    "tests/integration/test_kernel_receipts.py": 13584,
+    "tests/application/test_t8_review_p01_r2_edge_globs.py": 13448,
+    "tests/integration/test_t9_signal_stop_conversion.py": 13198,
+    "tests/storage/test_ledger.py": 12102,
+    "tests/application/test_t8_review_p01_wrapped_paths.py": 11747,
+    "tests/storage/test_remediation_i2_t3_lineage.py": 11725,
+    "tests/integration/test_kernel_transport.py": 11442,
+    "tests/integration/test_sp2_daemon_leased_attempt_retry.py": 11260,
+    "tests/integration/test_sp2_store_v7_shape_and_refs.py": 11182,
+    "tests/storage/test_kernel_idempotency.py": 10279,
+    "tests/storage/test_cas.py": 10172,
+    "tests/integration/test_sp2_continuity_authority_read_errors.py": 9790,
+    "tests/contract/test_mcp_v2_schema.py": 9698,
+    "tests/application/test_kernel_send_attempts.py": 9316,
+    "tests/integration/test_kernel_privacy_persistence.py": 9274,
+    "tests/storage/test_outbox_durability_and_limits.py": 9017,
+    "tests/storage/test_recovery_grant_and_turn_intent.py": 8496,
+    "tests/integration/test_sp2_store_v7_migration.py": 8225,
+    "tests/storage/test_restore_epoch_and_expiry.py": 8163,
+    "tests/application/test_i3_5_bootstrap_doctor_regressions.py": 7741,
+    "tests/application/test_bootstrap_and_doctor.py": 7604,
+    "tests/storage/test_kernel_workspaces.py": 7508,
+    "tests/integration/test_t9_socket_readiness.py": 7497,
+    "tests/storage/test_remediation_i2_os01.py": 7436,
+    "tests/integration/test_kernel_performance.py": 7086,
+    "tests/integration/test_cli_init_and_authority.py": 7053,
+    "tests/storage/test_remediation_c02_r6_restore_marker.py": 6933,
+    "tests/support/test_bounded_worker.py": 6764,
+    "tests/integration/test_i2_close_01_canonical_compat.py": 6452,
+    "tests/architecture/test_t9_ci_checkout_bytes.py": 6404,
+    "tests/storage/test_migrate.py": 6054,
+    "tests/integration/test_i3_1_review_regressions.py": 5984,
+    "tests/storage/test_dual_store_session_binding.py": 5932,
+    "tests/storage/test_writer.py": 5766,
+    "tests/application/test_t8_review_p01_r3_spellings.py": 5317,
+    "tests/integration/test_apply_journal_e2e.py": 5046,
+    "tests/adapters/test_durable.py": 4994,
+    "tests/storage/test_kernel_identity.py": 4919,
+    "tests/storage/test_policy_accounting.py": 4770,
+    "tests/storage/test_remediation_i2_t3_mirror_history.py": 4754,
+    "tests/architecture/test_remediation_c06_gate_xpass.py": 4656,
+    "tests/storage/test_kernel_jobs.py": 4583,
+    "tests/integration/test_i2_close_01_transport_stdio.py": 4581,
+    "tests/application/test_i3_3_review_regressions.py": 4437,
+    "tests/integration/test_i2_close_01_wire_replay.py": 4232,
+    "tests/cli_api/test_schema_digest_handshake.py": 4197,
+    "tests/storage/test_policy_store.py": 4027,
+    "tests/application/test_kernel_job_worker.py": 3966,
+    "tests/architecture/test_imports.py": 3915,
+    "tests/storage/test_remediation_i2_t4a.py": 3839,
+    "tests/storage/test_remediation_c01_wal_admission.py": 3684,
+    "tests/application/test_kernel_deadlines.py": 3666,
+    "tests/integration/test_review_apply_cli_and_operator.py": 3617,
+    "tests/support/test_crash_harness.py": 3600,
+    "tests/application/test_i3_2_journal_regressions.py": 3540,
+    "tests/application/test_i3_2_rollback_and_schema_regressions.py": 3513,
+    "tests/integration/test_kernel_serve_signal_lifecycle.py": 3217,
+    "tests/integration/test_i3_4_restore_regressions.py": 3193,
+    "tests/storage/test_reconcile.py": 3111,
+    "tests/application/test_t8_review_p01_n04_short_spellings.py": 3033,
+    "tests/storage/test_i3_4_storage_regressions.py": 2978,
+    "tests/architecture/test_t8_review_w02_canonical_payload_source.py": 2919,
+    "tests/application/test_t8_review_p01_n01_linear.py": 2873,
+    "tests/storage/test_remediation_c04_r8_backup_files.py": 2808,
+    "tests/storage/test_remediation_c02_lost_main_db.py": 2751,
+    "tests/adapters/test_client_profile.py": 2708,
+    "tests/storage/test_swap.py": 2654,
+    "tests/integration/test_t9_signal_stop_guard.py": 2589,
+    "tests/integration/test_t9_r22_stop_completion.py": 2570,
+    "tests/application/test_remediation_i2_t4bc.py": 2535,
+    "tests/cli_api/test_review_web.py": 2488,
+    "tests/application/test_change_proposal_and_journal.py": 2465,
+    "tests/storage/test_signer_and_layer2_authority.py": 2424,
+    "tests/application/test_t8_review_p01_r4_oracle_fixes.py": 2390,
+    "tests/integration/test_t9_benchmark_scratch.py": 2375,
+    "tests/architecture/test_remediation_c08_r13_unavailable_drive.py": 2282,
+    "tests/storage/test_remediation_c04_cas_shard_boundary.py": 2131,
+    "tests/application/test_kernel_daemon_worker.py": 2094,
+    "tests/application/test_t8_review_p01_n03_r2_inner_literals.py": 2071,
+    "tests/application/test_t8_closure_privacy_r2.py": 2067,
+    "tests/storage/test_schema.py": 1903,
+    "tests/architecture/test_remediation_i2_os01.py": 1829,
+    "tests/application/test_t8_review_p01_n03_edge_cost.py": 1809,
+    "tests/application/test_t8_review_p01_n01_r2_edges.py": 1775,
+    "tests/integration/test_t9_startup_signal_latch.py": 1736,
+    "tests/storage/test_remediation_c04_r9_imported_backup_ancestors.py": 1734,
+    "tests/cli_api/test_t9_tcp_latency.py": 1732,
+    "tests/storage/test_remediation_c04_r6_backup_container_perms.py": 1648,
+    "tests/storage/test_remediation_c01_r4_reading_leftovers.py": 1647,
+    "tests/application/test_t8_review_w02_private_large_blocks.py": 1626,
+    "tests/support/test_inc2_process_cleanup.py": 1586,
+    "tests/architecture/test_remediation_c08_r11_raw_path_admission.py": 1552,
+    "tests/storage/test_remediation_c02_r8_restore_carryover.py": 1533,
+    "tests/application/test_t8_closure_privacy.py": 1523,
+    "tests/storage/test_t9_endpoint_casefold.py": 1458,
+    "tests/storage/test_errors.py": 1457,
+    "tests/storage/test_retention.py": 1445,
+    "tests/application/test_t8_review_w01_private_equivalence.py": 1405,
+    "tests/adapters/test_approval_verifiers.py": 1385,
+    "tests/storage/test_remediation_i2_t5_residual.py": 1330,
+    "tests/support/test_init_clone.py": 1314,
+    "tests/integration/test_i3_2_operator_cli_regressions.py": 1308,
+    "tests/storage/test_remediation_c04_r2_cas_siblings.py": 1283,
+    "tests/integration/test_t9_client_sighting.py": 1252,
+    "tests/storage/test_remediation_c01_r5_policy_wal_reader.py": 1252,
+    "tests/storage/test_remediation_c05_r2_resync.py": 1252,
+    "tests/application/test_t8_review_w01_canonical_reuse.py": 1251,
+    "tests/cli_api/test_i3_5_review_web_regressions.py": 1206,
+    "tests/application/test_remediation_i2_t5_worker.py": 1167,
+    "tests/cli_api/test_loopback_client.py": 1148,
+    "tests/storage/test_cas_gc.py": 1085,
+    "tests/integration/test_t9_r21_shutdown_wait.py": 1014,
+    "tests/application/test_i3_4_accounting_regressions.py": 938,
+    "tests/storage/test_remediation_c05_shard_parent_sync.py": 934,
+    "tests/core/test_faults.py": 859,
+    "tests/application/test_i3_3_r3_regressions.py": 852,
+    "tests/application/test_t8_privacy_performance_equivalence.py": 808,
+    "tests/architecture/test_t9_ci_seal.py": 807,
+    "tests/application/test_kernel_privacy.py": 753,
+    "tests/application/test_operator_service_and_verifiers_r2.py": 750,
+    "tests/adapters/test_physical_fs_and_no_replace.py": 705,
+    "tests/storage/test_flush_routing.py": 676,
+    "tests/mcp/test_stdio.py": 647,
+    "tests/core/test_ids.py": 638,
+    "tests/storage/test_remediation_c03_handler_downgrade.py": 616,
+    "tests/cli_api/test_loopback_frames.py": 576,
+    "tests/storage/test_remediation_c02_r4_intents_signal.py": 553,
+    "tests/cli_api/test_t8_closure_wire.py": 538,
+    "tests/storage/test_layout.py": 484,
+    "tests/storage/test_i3_3_authority_regressions.py": 428,
+    "tests/architecture/test_t9_gate_job_drain.py": 404,
+    "tests/application/test_t8_closure_privacy_r2_gates.py": 403,
+    "tests/architecture/test_remediation_c08_r8_root_links.py": 388,
+    "tests/storage/test_remediation_c02_r7_live_marker.py": 378,
+    "tests/architecture/test_t9_gate_environment_isolation.py": 339,
+    "tests/architecture/test_remediation_c08_r4_preflight_failures.py": 323,
+    "tests/storage/test_remediation_c04_r5_backup_cas_link.py": 304,
+    "tests/architecture/test_remediation_c08_r6_root_itself.py": 294,
+    "tests/storage/test_t9_reserved_sibling_casefold.py": 238,
+    "tests/architecture/test_remediation_c08_r9_missing_root_linked_parent.py": 184,
+    "tests/application/test_t9_privacy_non_retention.py": 151,
+    "tests/integration/test_t9_libproc_client_pid.py": 138,
+    "tests/adapters/test_permissions.py": 130,
+    "tests/adapters/test_paths.py": 129,
+    "tests/composition/test_client_scope.py": 126,
+    "tests/architecture/test_remediation_c08_r2_real_probe.py": 119,
+    "tests/application/test_t8_closure_privacy_r5_shapes.py": 108,
+    "tests/architecture/test_remediation_c08_gate_environment.py": 107,
+    "tests/adapters/test_i3_2_hygiene_regressions.py": 102,
+    "tests/application/test_t8_review_r01_path_enforcement.py": 101,
+    "tests/application/test_t8_closure_privacy_r5_paths.py": 98,
+    "tests/integration/test_t8_closure_perf_probe_r5.py": 91,
+    "tests/application/test_remediation_i2_t3_privacy.py": 83,
+    "tests/storage/test_kinds.py": 80,
+    "tests/integration/test_t9_process_sighting.py": 54,
+    "tests/adapters/test_shared_config_mergers.py": 39,
+    "tests/application/test_t8_closure_privacy_r4_literals.py": 35,
+    "tests/core/test_canonical.py": 33,
+    "tests/integration/test_t8_review_20261112_perf_replay.py": 28,
+    "tests/application/test_t8_review_p02_rule_gates.py": 26,
+    "tests/support/test_fs.py": 24,
+    "tests/application/test_t8_closure_prequeue.py": 21,
+    "tests/core/test_approval_message.py": 20,
+    "tests/domain/test_exposure_and_worker_rules.py": 20,
+    "tests/integration/test_t8_review_20261112_perf_attribution.py": 20,
+    "tests/core/test_t8_closure_normalize.py": 18,
+    "tests/application/test_t8_closure_privacy_r3_casefold.py": 16,
+    "tests/application/test_kernel_lineage.py": 15,
+    "tests/integration/test_t8_closure_perf_probe.py": 11,
+    "tests/storage/test_t9_checkout_spelling.py": 11,
+    "tests/application/test_t8_review_p02_r2_rule_discovery.py": 2,
+    "tests/integration/test_t9_linux_scan_budget.py": 0,
+    "tests/integration/test_handoff_lifecycle_and_takeover.py": 3560,
+    "tests/storage/test_handoff_restore_and_epochs.py": 1860,
+    "tests/domain/test_handoff_limits_and_budget.py": 100,
+    "tests/integration/test_sp2_5_production_wiring.py": 37000,
+    "tests/integration/test_capture_mcp_coexistence_r2.py": 2000,
+    "tests/integration/test_capture_mcp_coexistence.py": 1800,
+    "tests/storage/test_outbox_r9_ack_cursor_bounds.py": 1100,
+    "tests/integration/test_layer2_invalidation.py": 900,
+    "tests/storage/test_outbox_r8_migration_and_limits.py": 850,
+    "tests/adapters/test_claude_and_codex_capture_adapters.py": 350,
+    "tests/storage/test_outbox_r10_ack_durability.py": 1600,
+    # SP1-I4 files merged from main (main's calibration, 2026-11-28 integration)
+    "tests/integration/test_doctor_fix.py": 110000,
+    "tests/integration/test_doctor_cli.py": 85000,
+    "tests/integration/test_i4_r3_remediation.py": 60000,
+    "tests/integration/test_i4_f4_f8_remediation.py": 62000,
+    "tests/integration/test_i4_r5_legacy_job_replay.py": 39000,
+    "tests/integration/test_i4_rereview_remediation.py": 33000,
+    "tests/integration/test_i4_a1_a2_job_lifecycle.py": 72000,
     "tests/integration/test_i4_r6_maintenance_snapshot.py": 12000,
-    "tests/integration/test_i4_r4_remediation.py": 20018,
-    "tests/storage/test_kernel_revocation.py": 18657,
+    "tests/integration/test_i4_r4_remediation.py": 29000,
     "tests/integration/test_doctor_sp2_probes.py": 18137,
-    "tests/application/test_t8_review_p01_r2_edge_globs.py": 17806,
-    "tests/storage/test_crash_matrix.py": 17151,
-    "tests/application/test_t8_review_p01_wrapped_paths.py": 16449,
     "tests/integration/test_i4_r6_job_payload_holder.py": 15548,
-    "tests/integration/test_restore_and_migration_i3.py": 14802,
-    "tests/integration/test_kernel_cli.py": 13828,
-    "tests/storage/test_runtime.py": 13747,
-    "tests/integration/test_t9_signal_stop_conversion.py": 13529,
     "tests/integration/test_i4_r7_leased_payload_settlement.py": 13293,
-    "tests/storage/test_backup.py": 12649,
     "tests/storage/test_doctor_snapshot.py": 12530,
     "tests/integration/test_doctor_jobs.py": 12410,
-    "tests/integration/test_i3_rereview_bootstrap_and_handoff.py": 11973,
-    "tests/integration/test_kernel_shim.py": 11635,
-    "tests/storage/test_restore.py": 11316,
-    "tests/integration/test_kernel_receipts.py": 11111,
     "tests/integration/test_i4_r9_doctor_payload_fault_classification.py": 10786,
     "tests/integration/test_i4_r8_doctor_integrity_settle.py": 10567,
-    "tests/integration/test_kernel_transport.py": 9378,
     "tests/integration/test_i4_review_remediation.py": 9195,
-    "tests/storage/test_remediation_i2_t3_lineage.py": 8509,
-    "tests/storage/test_ledger.py": 8398,
     "tests/integration/test_i4_owner_thread_remediation.py": 8307,
-    "tests/storage/test_kernel_migration.py": 8131,
-    "tests/storage/test_remediation_i2_t5.py": 7511,
-    "tests/application/test_kernel_send_attempts.py": 7207,
     "tests/integration/test_i4_r8_blob_verify_transient.py": 6942,
-    "tests/integration/test_kernel_privacy_persistence.py": 6872,
-    "tests/integration/test_kernel_performance.py": 6633,
-    "tests/support/test_bounded_worker.py": 6474,
-    "tests/storage/test_cas.py": 6382,
-    "tests/application/test_bootstrap_and_doctor.py": 5938,
-    "tests/storage/test_reconcile.py": 5812,
-    "tests/storage/test_recovery_grant_and_turn_intent.py": 5773,
-    "tests/integration/test_t9_socket_readiness.py": 5690,
-    "tests/storage/test_kernel_idempotency.py": 5650,
-    "tests/application/test_i3_5_bootstrap_doctor_regressions.py": 5551,
-    "tests/integration/test_cli_init_and_authority.py": 5290,
-    "tests/integration/test_i3_1_review_regressions.py": 5122,
-    "tests/contract/test_mcp_v2_schema.py": 5053,
-    "tests/integration/test_i2_close_01_canonical_compat.py": 4934,
-    "tests/storage/test_writer.py": 4905,
-    "tests/storage/test_restore_epoch_and_expiry.py": 4751,
-    "tests/storage/test_remediation_i2_os01.py": 4705,
-    "tests/storage/test_kernel_workspaces.py": 4418,
-    "tests/storage/test_remediation_c02_r6_restore_marker.py": 4364,
-    "tests/storage/test_migrate.py": 4238,
-    "tests/architecture/test_t9_ci_checkout_bytes.py": 4135,
-    "tests/application/test_t8_review_p01_r3_spellings.py": 4052,
-    "tests/integration/test_i2_close_01_wire_replay.py": 4040,
-    "tests/adapters/test_durable.py": 3801,
-    "tests/integration/test_apply_journal_e2e.py": 3722,
-    "tests/storage/test_remediation_i2_t3_mirror_history.py": 3622,
-    "tests/integration/test_i2_close_01_transport_stdio.py": 3582,
     "tests/integration/test_i4_r10_claim_reconciliation.py": 3512,
-    "tests/support/test_crash_harness.py": 3407,
-    "tests/storage/test_remediation_c01_wal_admission.py": 3317,
-    "tests/application/test_i3_3_review_regressions.py": 3315,
-    "tests/architecture/test_remediation_c06_gate_xpass.py": 3266,
-    "tests/cli_api/test_schema_digest_handshake.py": 3250,
-    "tests/application/test_kernel_deadlines.py": 3143,
-    "tests/storage/test_kernel_identity.py": 3138,
-    "tests/storage/test_policy_store.py": 2999,
-    "tests/integration/test_t9_benchmark_scratch.py": 2845,
-    "tests/application/test_i3_2_journal_regressions.py": 2755,
-    "tests/architecture/test_imports.py": 2744,
-    "tests/application/test_t8_review_p01_n04_short_spellings.py": 2697,
-    "tests/storage/test_kernel_jobs.py": 2661,
-    "tests/integration/test_i3_4_restore_regressions.py": 2619,
-    "tests/application/test_t8_review_p01_n01_linear.py": 2508,
-    "tests/storage/test_i3_4_storage_regressions.py": 2496,
-    "tests/storage/test_remediation_i2_t4a.py": 2391,
-    "tests/integration/test_t9_signal_stop_guard.py": 2371,
-    "tests/integration/test_review_apply_cli_and_operator.py": 2325,
-    "tests/integration/test_kernel_serve_signal_lifecycle.py": 2279,
-    "tests/storage/test_policy_accounting.py": 2255,
-    "tests/application/test_t8_review_p01_r4_oracle_fixes.py": 2144,
-    "tests/cli_api/test_review_web.py": 2097,
-    "tests/adapters/test_client_profile.py": 2090,
-    "tests/integration/test_t9_r22_stop_completion.py": 2030,
-    "tests/storage/test_swap.py": 1955,
-    "tests/application/test_kernel_job_worker.py": 1932,
-    "tests/storage/test_schema.py": 1926,
-    "tests/application/test_change_proposal_and_journal.py": 1870,
-    "tests/application/test_t8_review_p01_n03_r2_inner_literals.py": 1762,
-    "tests/application/test_i3_2_rollback_and_schema_regressions.py": 1759,
-    "tests/application/test_kernel_daemon_worker.py": 1732,
-    "tests/application/test_t8_closure_privacy_r2.py": 1720,
-    "tests/storage/test_remediation_c02_lost_main_db.py": 1667,
-    "tests/storage/test_remediation_c04_r8_backup_files.py": 1649,
-    "tests/architecture/test_t8_review_w02_canonical_payload_source.py": 1645,
-    "tests/application/test_t8_review_p01_n01_r2_edges.py": 1621,
-    "tests/storage/test_remediation_c01_r4_reading_leftovers.py": 1606,
-    "tests/storage/test_remediation_c04_r9_imported_backup_ancestors.py": 1447,
-    "tests/storage/test_signer_and_layer2_authority.py": 1388,
-    "tests/application/test_remediation_i2_t4bc.py": 1378,
-    "tests/integration/test_t9_r21_shutdown_wait.py": 1371,
     "tests/integration/test_i4_vanished_entry_walk.py": 1350,
-    "tests/application/test_t8_review_p01_n03_edge_cost.py": 1332,
-    "tests/integration/test_i3_2_operator_cli_regressions.py": 1258,
-    "tests/architecture/test_remediation_i2_os01.py": 1239,
-    "tests/architecture/test_remediation_c08_r13_unavailable_drive.py": 1210,
-    "tests/application/test_t8_closure_privacy.py": 1197,
-    "tests/support/test_init_clone.py": 1184,
-    "tests/storage/test_remediation_c05_r2_resync.py": 1161,
-    "tests/architecture/test_remediation_c08_r11_raw_path_admission.py": 1150,
-    "tests/storage/test_remediation_c04_cas_shard_boundary.py": 1145,
-    "tests/integration/test_t9_startup_signal_latch.py": 1143,
-    "tests/storage/test_remediation_c02_r8_restore_carryover.py": 1118,
-    "tests/storage/test_remediation_c04_r6_backup_container_perms.py": 1099,
-    "tests/storage/test_errors.py": 1092,
-    "tests/application/test_t8_review_w01_private_equivalence.py": 999,
-    "tests/integration/test_t9_client_sighting.py": 985,
-    "tests/storage/test_cas_gc.py": 976,
-    "tests/storage/test_t9_endpoint_casefold.py": 956,
-    "tests/application/test_t8_review_w02_private_large_blocks.py": 942,
-    "tests/cli_api/test_loopback_client.py": 942,
-    "tests/storage/test_retention.py": 932,
-    "tests/storage/test_remediation_i2_t5_residual.py": 860,
-    "tests/adapters/test_approval_verifiers.py": 856,
-    "tests/application/test_i3_4_accounting_regressions.py": 830,
-    "tests/storage/test_remediation_c01_r5_policy_wal_reader.py": 820,
-    "tests/storage/test_flush_routing.py": 818,
-    "tests/storage/test_remediation_c04_r2_cas_siblings.py": 818,
-    "tests/cli_api/test_t9_tcp_latency.py": 780,
-    "tests/support/test_inc2_process_cleanup.py": 708,
     "tests/integration/test_i4_r7_remediation.py": 1500,
-    "tests/cli_api/test_i3_5_review_web_regressions.py": 679,
-    "tests/application/test_t8_privacy_performance_equivalence.py": 675,
-    "tests/application/test_t8_review_w01_canonical_reuse.py": 660,
-    "tests/application/test_i3_3_r3_regressions.py": 659,
-    "tests/core/test_faults.py": 627,
-    "tests/application/test_remediation_i2_t5_worker.py": 619,
-    "tests/application/test_operator_service_and_verifiers_r2.py": 540,
-    "tests/architecture/test_t9_ci_seal.py": 538,
-    "tests/application/test_kernel_privacy.py": 526,
-    "tests/application/test_t9_privacy_non_retention.py": 513,
-    "tests/storage/test_remediation_c02_r4_intents_signal.py": 466,
-    "tests/storage/test_remediation_c05_shard_parent_sync.py": 442,
-    "tests/architecture/test_t9_gate_job_drain.py": 441,
-    "tests/storage/test_layout.py": 435,
-    "tests/adapters/test_physical_fs_and_no_replace.py": 425,
-    "tests/mcp/test_stdio.py": 424,
-    "tests/storage/test_remediation_c03_handler_downgrade.py": 419,
-    "tests/cli_api/test_t8_closure_wire.py": 377,
-    "tests/storage/test_remediation_c02_r7_live_marker.py": 360,
-    "tests/cli_api/test_loopback_frames.py": 341,
-    "tests/storage/test_i3_3_authority_regressions.py": 313,
-    "tests/application/test_t8_closure_privacy_r2_gates.py": 309,
-    "tests/architecture/test_remediation_c08_r4_preflight_failures.py": 266,
-    "tests/core/test_ids.py": 263,
-    "tests/integration/test_t9_libproc_client_pid.py": 224,
-    "tests/storage/test_remediation_c04_r5_backup_cas_link.py": 183,
-    "tests/architecture/test_t9_gate_environment_isolation.py": 179,
-    "tests/architecture/test_remediation_c08_r8_root_links.py": 168,
-    "tests/architecture/test_remediation_c08_r6_root_itself.py": 143,
     "tests/architecture/test_gate_time_budget.py": 142,
-    "tests/storage/test_t9_reserved_sibling_casefold.py": 124,
-    "tests/adapters/test_paths.py": 87,
-    "tests/architecture/test_remediation_c08_r9_missing_root_linked_parent.py": 87,
-    "tests/application/test_t8_closure_privacy_r5_shapes.py": 83,
-    "tests/architecture/test_remediation_c08_gate_environment.py": 81,
-    "tests/application/test_t8_closure_privacy_r5_paths.py": 74,
-    "tests/adapters/test_permissions.py": 72,
-    "tests/storage/test_kinds.py": 67,
-    "tests/composition/test_client_scope.py": 62,
-    "tests/adapters/test_i3_2_hygiene_regressions.py": 59,
-    "tests/application/test_t8_review_r01_path_enforcement.py": 58,
-    "tests/integration/test_t8_closure_perf_probe_r5.py": 56,
-    "tests/application/test_remediation_i2_t3_privacy.py": 53,
-    "tests/architecture/test_remediation_c08_r2_real_probe.py": 49,
-    "tests/integration/test_t9_process_sighting.py": 38,
-    "tests/core/test_canonical.py": 33,
-    "tests/application/test_t8_closure_privacy_r4_literals.py": 31,
-    "tests/integration/test_t8_review_20261112_perf_replay.py": 21,
-    "tests/adapters/test_shared_config_mergers.py": 20,
-    "tests/application/test_kernel_lineage.py": 20,
-    "tests/application/test_t8_closure_prequeue.py": 20,
-    "tests/application/test_t8_closure_privacy_r3_casefold.py": 20,
-    "tests/application/test_t8_review_p02_r2_rule_discovery.py": 20,
-    "tests/application/test_t8_review_p02_rule_gates.py": 20,
-    "tests/core/test_approval_message.py": 20,
-    "tests/core/test_t8_closure_normalize.py": 20,
-    "tests/integration/test_t8_closure_perf_probe.py": 20,
-    "tests/integration/test_t8_review_20261112_perf_attribution.py": 20,
-    "tests/integration/test_t9_linux_scan_budget.py": 20,
-    "tests/storage/test_t9_checkout_spelling.py": 20,
-    "tests/support/test_fs.py": 20,
 }
 
 
@@ -539,6 +602,12 @@ def _order_bucket_for_io_stagger(shard_idx: int, group: list[str]) -> list[str]:
         return [*wheel, *non_storage, *storage]
     if shard_idx == 1:
         return [*storage, *non_storage, *wheel]
+    if shard_idx >= 3 and shard_idx % 2 == 1:
+        if len(non_storage) >= 2:
+            staggered_ns = [non_storage[1], non_storage[0], *reversed(non_storage[2:])]
+        else:
+            staggered_ns = list(non_storage)
+        return [*staggered_ns, *storage, *wheel]
     return [*non_storage, *storage, *wheel]
 
 
@@ -647,19 +716,98 @@ def _split_classname(classname: str, root: Path | None) -> tuple[str, list[str]]
     return "/".join(parts) + ".py", []
 
 
+_JUNIT_METADATA_TAGS = frozenset({"system-out", "system-err", "properties"})
+_JUNIT_OUTCOME_TAGS = frozenset({"failure", "error", "skipped"})
+
+
 def _outcome(case: ET.Element) -> str:
-    kinds = {child.tag for child in case if child.tag in ("failure", "error", "skipped")}
-    if "failure" in kinds:
+    unknown = [
+        child.tag for child in case if child.tag not in _JUNIT_OUTCOME_TAGS and child.tag not in _JUNIT_METADATA_TAGS
+    ]
+    if unknown:
+        raise ValueError(f"unsupported JUnit testcase child element(s): {unknown!r}")
+    outcome_els = [child for child in case if child.tag in _JUNIT_OUTCOME_TAGS]
+    if len(outcome_els) > 1:
+        raise ValueError(f"multiple JUnit outcome elements on testcase: {[el.tag for el in outcome_els]!r}")
+    if not outcome_els:
+        return "passed"
+    child = outcome_els[0]
+    if child.tag == "failure":
         return "failed"
-    if "error" in kinds:
+    if child.tag == "error":
         return "error"
-    if "skipped" in kinds:
-        skipped = case.find("skipped")
-        kind = (skipped.get("type") if skipped is not None else None) or ""
-        # pytest writes <skipped type="pytest.xfail"> for an expected failure and <skipped type="pytest.skip">
-        # for a skip; anything else is reported as a (counted, visible) skip.
-        return "xfailed" if kind == "pytest.xfail" else "skipped"
-    return "passed"
+    kind = child.get("type") or ""
+    # pytest writes <skipped type="pytest.xfail"> for an expected failure and <skipped type="pytest.skip">
+    # for a skip; anything else is reported as a (counted, visible) skip.
+    return "xfailed" if kind == "pytest.xfail" else "skipped"
+
+
+def _check_suite_attrs(el: ET.Element, counts: dict[str, int], *, label: str) -> None:
+    for attr, obs_val in counts.items():
+        raw = el.get(attr)
+        if raw is None:
+            continue
+        if not raw.isdigit():
+            raise ValueError(f"JUnit {label} has non-integer {attr}={raw!r}")
+        if int(raw) != obs_val:
+            raise ValueError(f"JUnit {label} {attr}={raw} disagrees with observed {obs_val}")
+
+
+MAX_JUNIT_SUITE_DEPTH = 64
+
+
+def _iter_validated_junit_cases(report: bytes) -> list[ET.Element]:
+    root = ET.fromstring(report)
+    top_suites = [root] if root.tag == "testsuite" else root.findall("testsuite") if root.tag == "testsuites" else []
+    all_cases: list[ET.Element] = []
+    root_counts = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
+    stack: list[tuple[str, ET.Element, int, dict[str, int], dict[str, int]]] = [
+        ("enter", suite, 1, {}, root_counts) for suite in reversed(top_suites)
+    ]
+    visited_suites = 0
+    suite_idx_counter = 0
+
+    while stack:
+        mode, ts, depth_or_idx, counts, parent_counts = stack.pop()
+        if mode == "enter":
+            if depth_or_idx > MAX_JUNIT_SUITE_DEPTH:
+                raise ValueError(
+                    f"JUnit testsuite nesting depth {depth_or_idx} exceeds limit {MAX_JUNIT_SUITE_DEPTH}"
+                )
+            idx = suite_idx_counter
+            suite_idx_counter += 1
+            cases = ts.findall("testcase")
+            local_counts = {"tests": len(cases), "failures": 0, "errors": 0, "skipped": 0}
+            for case in cases:
+                out = _outcome(case)
+                if out == "failed":
+                    local_counts["failures"] += 1
+                elif out == "error":
+                    local_counts["errors"] += 1
+                elif out in ("skipped", "xfailed"):
+                    local_counts["skipped"] += 1
+            all_cases.extend(cases)
+            stack.append(("exit", ts, idx, local_counts, parent_counts))
+            for child_ts in reversed(ts.findall("testsuite")):
+                stack.append(("enter", child_ts, depth_or_idx + 1, {}, local_counts))
+        else:
+            _check_suite_attrs(ts, counts, label=f"testsuite {depth_or_idx}")
+            for key in parent_counts:
+                parent_counts[key] += counts[key]
+            visited_suites += 1
+
+    if not visited_suites:
+        raise ValueError("JUnit XML contains no <testsuite>")
+    if root.tag == "testsuites":
+        _check_suite_attrs(root, root_counts, label="testsuites root")
+    total_cases = len(list(root.iter("testcase")))
+    total_suites = len(list(root.iter("testsuite")))
+    if total_cases != len(all_cases) or total_suites != visited_suites:
+        raise ValueError(
+            f"JUnit XML has {total_cases - len(all_cases)} orphan/nested testcase and "
+            f"{total_suites - visited_suites} orphan testsuite element(s)"
+        )
+    return all_cases
 
 
 _XPASS_PREFIX = "XPASS "
@@ -728,7 +876,7 @@ def _junit_nodeid(case: ET.Element, *, root: Path | None) -> str:
 def _parse_junit(report: bytes, *, root: Path | None) -> tuple[list[str], dict[str, str]]:
     ids: list[str] = []
     outcomes: dict[str, str] = {}
-    for case in ET.fromstring(report).iter("testcase"):
+    for case in _iter_validated_junit_cases(report):
         node_id = _junit_nodeid(case, root=root)
         if node_id in outcomes:
             raise ValueError(f"duplicate testcase in JUnit report: {node_id}")
@@ -1160,6 +1308,10 @@ def _host() -> dict[str, JsonValue]:
     }
 
 
+# Populate stdlib uname cache once at import so _host() never spawns `cmd /c ver` mid-observation.
+host_platform.uname()
+
+
 class EvidenceDirError(OSError):
     """The attempt dir under ``--evidence-dir`` could not be created: nothing has run yet."""
 
@@ -1256,11 +1408,15 @@ def run_gate(
         if not path.is_file():
             extra.append(f"{label}: pytest wrote no JUnit report")
             return [], {}
-        report = path.read_bytes()
+        try:
+            report = path.read_bytes()
+        except OSError as err:
+            extra.append(f"{label}: the report could not be read: {err}")
+            return [], {}
         ev.write(artifact, report)
         try:
             ids, observed = _parse_junit(report, root=worktree)
-        except (ValueError, LookupError, ET.ParseError) as err:
+        except (ValueError, LookupError, ET.ParseError, RecursionError) as err:
             extra.append(f"{label}: the report could not be parsed: {err}")
             ids, observed = [], {}
         xpassed, problems = parse_xpassed(output, observed)
@@ -1273,37 +1429,56 @@ def run_gate(
                 extra.append(f"{prefix}: {node} is XPASS in the terminal but {observed[node]} in JUnit")
         return ids, observed
 
-    def run_sharded_pytest(groups: list[list[str]], deadline: float) -> tuple[PhaseResult, float]:
+    def run_sharded_pytest(
+        groups: list[list[str]], deadline: float, serial_ids: Sequence[str] = ()
+    ) -> tuple[PhaseResult, float]:
         started = time.monotonic()
-        paths = [junit.with_name(f"{junit.stem}-shard-{index}.xml") for index in range(len(groups))]
+        parallel = len(groups)
+        serial_args = sorted({p for p in SERIAL_NODE_PREFIXES if any(n.startswith(p) for n in serial_ids)})
+        # shards deselect by prefix; the serial run names each node (pytest takes no partial node ID as a path)
+        all_groups = [*groups, sorted(serial_ids)] if serial_args else list(groups)
+        names = [f"pytest-shard-{i}" for i in range(parallel)] + (["pytest-serial"] if serial_args else [])
+        paths = [junit.with_name(f"{junit.stem}-{name.removeprefix('pytest-')}.xml") for name in names]
         junit_paths.extend(paths)
-        results: list[tuple[int | None, str, float, str | None] | None] = [None] * len(groups)
+        results: list[tuple[int | None, str, float, str | None] | None] = [None] * len(all_groups)
+        serial_set = set(serial_ids)
+        expected: list[set[str]] = [set() for _ in all_groups]
+        for node in target_ids:
+            if node in serial_set:
+                expected[-1].add(node)
+                continue
+            file = node.split("::", 1)[0]
+            expected[next(i for i in range(parallel) if file in groups[i])].add(node)
 
         def run_shard(index: int) -> None:
             timeout = min(max(PHASE_TIMEOUTS_S["pytest"], time_budget_s), deadline - time.monotonic())
             if timeout <= 0:
                 return
-            cmd = _uv(worktree, python, "pytest", f"--junitxml={paths[index]}", "-q", "-rfEX", *groups[index])
-            result = step(f"pytest-shard-{index}", cmd, worktree, timeout)
+            deselect = [] if index >= parallel else [
+                f"--deselect={p}" for p in serial_args if p.split("::", 1)[0] in groups[index]
+            ]
+            cmd = _uv(worktree, python, "pytest", f"--junitxml={paths[index]}", "-q", "-rfEX", *deselect,
+                      *all_groups[index])
+            result = step(names[index], cmd, worktree, timeout)
             with record_lock:
                 results[index] = result
 
         execution_failed = False
         try:
-            with ThreadPoolExecutor(max_workers=len(groups)) as pool:
-                for _ in pool.map(run_shard, range(len(groups))):
-                    pass
+            if parallel:
+                with ThreadPoolExecutor(max_workers=parallel) as pool:
+                    for _ in pool.map(run_shard, range(parallel)):
+                        pass
+            if serial_args:  # alone, after every shard: no contention for the wall-clock deadline tests
+                run_shard(parallel)
         except Exception as err:  # noqa: BLE001 - drained workers still have evidence to collect
             execution_failed = True
             extra.append(f"phase pytest shard launch or execution failed: {type(err).__name__}: {err}")
         ended = time.monotonic()
         codes: list[int | None] = []
         runner_error = execution_failed
-        expected: dict[str, set[str]] = {file: set() for group in groups for file in group}
-        for node in target_ids:
-            expected[node.split("::", 1)[0]].add(node)
         for index, result in enumerate(results):
-            name = f"pytest-shard-{index}"
+            name = names[index]
             if result is None:
                 reason = (
                     "shard execution failed"
@@ -1327,11 +1502,12 @@ def run_gate(
             if code != 0:
                 log.append(f"--- {name} (exit {code}) ---\n{output[-4000:]}")
             try:
-                ids, observed = read_report(paths[index], f"junit-shard-{index}.xml", output, shard=name)
+                evidence_name = f"junit-{name.removeprefix('pytest-')}.xml"
+                ids, observed = read_report(paths[index], evidence_name, output, shard=name)
             except OSError as err:
                 extra.append(f"junit {name}: the report could not be read: {err}")
                 continue
-            if set(ids) != set().union(*(expected[file] for file in groups[index])):
+            if set(ids) != expected[index]:
                 extra.append(f"inventory {name}: JUnit node IDs differ from this shard's collected IDs")
             duplicates = outcomes.keys() & observed.keys()
             if duplicates:
@@ -1361,7 +1537,9 @@ def run_gate(
             extra.append(f"source identity could not be read at start: {type(err).__name__}: {err}")
         if start is not None:
             code, output, _, error = step(
-                "uv-sync", ["uv", "sync", "--locked", "--project", str(worktree), "--python", python], worktree,
+                "uv-sync",
+                ["uv", "sync", "--locked", "--project", str(worktree), "--python", python],
+                worktree,
                 SYNC_TIMEOUT_S,
             )
             if code != 0:
@@ -1434,14 +1612,15 @@ def run_gate(
                     target_ids = [nid for nid in collected if nid.split("::", 1)[0] in selected_set]
                     ev.write("collected-full.json", canonical_json(sorted(collected)))
                     ev.write("collected-partition.json", canonical_json(sorted(target_ids)))
-                groups = shard_files(target_ids, shards)
+                parallel_ids, serial_ids = split_serial(target_ids) if shards > 1 else (target_ids, [])
+                groups = shard_files(parallel_ids, shards)
                 for name in REQUIRED_PHASES:
                     cap = PHASE_TIMEOUTS_S[name]
                     timeout = bounded(f"phase {name}", max(cap, time_budget_s) if name == "pytest" else cap)
                     if timeout is None:
                         continue
-                    if name == "pytest" and len(groups) > 1:
-                        phase, job_ended = run_sharded_pytest(groups, deadline)
+                    if name == "pytest" and (len(groups) > 1 or serial_ids):
+                        phase, job_ended = run_sharded_pytest(groups, deadline, serial_ids)
                         phases.append(phase)
                         continue
                     if name == "pytest" and partition is not None and not groups:
@@ -1555,13 +1734,788 @@ def run_gate(
     return receipt, "\n".join(log)
 
 
-def _is_finite_non_neg_number(val: object) -> bool:
+def _parse_finite_float(val: object) -> float | None:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    try:
+        parsed = float(val)
+    except OverflowError:
+        return None
+    if not math.isfinite(parsed):
+        return None
+    return parsed
+
+
+def _safe_is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
+def _stat_is_reparse_or_link(st: os.stat_result) -> bool:
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return stat.S_ISLNK(st.st_mode) or bool((getattr(st, "st_file_attributes", 0) or 0) & reparse_flag)
+
+
+def _is_final_path_within(candidate: Path, root: Path) -> bool:
+    """Return True iff ``candidate`` lies under ``root`` matching exact component casing."""
+    if not candidate.parts or not root.parts or len(candidate.parts) < len(root.parts):
+        return False
+    if sys.platform == "win32":
+        return (
+            os.path.normcase(candidate.parts[0]) == os.path.normcase(root.parts[0])
+            and candidate.parts[1 : len(root.parts)] == root.parts[1:]
+        )
+    return candidate.parts[: len(root.parts)] == root.parts
+
+
+def _is_final_path_child_of(candidate: Path, parent: Path, child_name: str) -> bool:
     return (
-        isinstance(val, (int, float))
-        and not isinstance(val, bool)
-        and math.isfinite(float(val))
-        and float(val) >= 0.0
+        len(candidate.parts) == len(parent.parts) + 1
+        and _is_final_path_within(candidate, parent)
+        and candidate.name == child_name
     )
+
+
+def _is_path_within(candidate: Path, root: Path) -> bool:
+    return _is_final_path_within(candidate, root)
+
+
+if sys.platform == "win32":
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    "".encode("utf-16-le")
+
+    _GATE_K32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _GATE_NTDLL = ctypes.WinDLL("ntdll")
+    _GATE_INVALID_HANDLE = ctypes.c_void_p(-1).value
+    _GATE_GENERIC_READ = 0x80000000
+    _GATE_FILE_LIST_DIRECTORY = 0x0001
+    _GATE_FILE_READ_ATTRIBUTES = 0x0080
+    _GATE_SYNCHRONIZE = 0x00100000
+    _GATE_DIR_PIN_ACCESS = _GATE_FILE_LIST_DIRECTORY | _GATE_FILE_READ_ATTRIBUTES | _GATE_SYNCHRONIZE
+    _GATE_FILE_LEAF_ACCESS = _GATE_GENERIC_READ | _GATE_SYNCHRONIZE
+    _GATE_SHARE_NO_DELETE = 0x1 | 0x2  # FILE_SHARE_READ | FILE_SHARE_WRITE (no FILE_SHARE_DELETE)
+    _GATE_OPEN_EXISTING = 3
+    _GATE_FILE_OPEN = 1
+    _GATE_FLAG_OPEN_REPARSE = 0x00200000
+    _GATE_FLAG_BACKUP_SEMANTICS = 0x02000000
+    _GATE_FILE_DIRECTORY_FILE = 0x00000001
+    _GATE_FILE_SYNCHRONOUS_IO_NONALERT = 0x00000020
+    _GATE_FILE_NON_DIRECTORY_FILE = 0x00000040
+    _GATE_FILE_OPEN_REPARSE_POINT = 0x00200000
+    _GATE_FILE_DIR_INFORMATION = 1
+    _GATE_FILE_ATTRIBUTE_DIRECTORY = 0x00000010
+    _GATE_FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
+    _GATE_FILE_TYPE_DISK = 1
+    _GATE_STATUS_BUFFER_OVERFLOW = 0x80000005
+    _GATE_STATUS_NO_MORE_FILES = 0x80000006
+    _GATE_STATUS_FILE_IS_A_DIRECTORY = 0xC00000BA
+    _GATE_STATUS_NOT_A_DIRECTORY = 0xC0000103
+
+    class _GateUnicodeString(ctypes.Structure):
+        _fields_ = [
+            ("Length", wintypes.USHORT),
+            ("MaximumLength", wintypes.USHORT),
+            ("Buffer", wintypes.LPWSTR),
+        ]
+
+    class _GateObjectAttributes(ctypes.Structure):
+        _fields_ = [
+            ("Length", wintypes.ULONG),
+            ("RootDirectory", wintypes.HANDLE),
+            ("ObjectName", ctypes.POINTER(_GateUnicodeString)),
+            ("Attributes", wintypes.ULONG),
+            ("SecurityDescriptor", ctypes.c_void_p),
+            ("SecurityQualityOfService", ctypes.c_void_p),
+        ]
+
+    class _GateIoStatusUnion(ctypes.Union):
+        _fields_ = [("Status", wintypes.LONG), ("Pointer", ctypes.c_void_p)]
+
+    class _GateIoStatusBlock(ctypes.Structure):
+        _anonymous_ = ("_u",)
+        _fields_ = [("_u", _GateIoStatusUnion), ("Information", ctypes.c_size_t)]
+
+    _GATE_CREATE_FILE_W = _GATE_K32.CreateFileW
+    _GATE_CREATE_FILE_W.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    _GATE_CREATE_FILE_W.restype = wintypes.HANDLE
+
+    _GATE_GET_FINAL_PATH = _GATE_K32.GetFinalPathNameByHandleW
+    _GATE_GET_FINAL_PATH.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+    _GATE_GET_FINAL_PATH.restype = wintypes.DWORD
+
+    _GATE_CLOSE_HANDLE = _GATE_K32.CloseHandle
+    _GATE_CLOSE_HANDLE.argtypes = [wintypes.HANDLE]
+    _GATE_CLOSE_HANDLE.restype = wintypes.BOOL
+
+    _GATE_GET_FILE_TYPE = _GATE_K32.GetFileType
+    _GATE_GET_FILE_TYPE.argtypes = [wintypes.HANDLE]
+    _GATE_GET_FILE_TYPE.restype = wintypes.DWORD
+
+    _GATE_NT_CREATE_FILE = _GATE_NTDLL.NtCreateFile
+    _GATE_NT_CREATE_FILE.argtypes = [
+        ctypes.POINTER(wintypes.HANDLE),
+        wintypes.ULONG,
+        ctypes.POINTER(_GateObjectAttributes),
+        ctypes.POINTER(_GateIoStatusBlock),
+        ctypes.c_void_p,
+        wintypes.ULONG,
+        wintypes.ULONG,
+        wintypes.ULONG,
+        wintypes.ULONG,
+        ctypes.c_void_p,
+        wintypes.ULONG,
+    ]
+    _GATE_NT_CREATE_FILE.restype = wintypes.ULONG
+
+    _GATE_NT_QUERY_DIR = _GATE_NTDLL.NtQueryDirectoryFile
+    _GATE_NT_QUERY_DIR.argtypes = [
+        wintypes.HANDLE,
+        wintypes.HANDLE,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(_GateIoStatusBlock),
+        ctypes.c_void_p,
+        wintypes.ULONG,
+        wintypes.ULONG,
+        wintypes.BOOLEAN,
+        ctypes.POINTER(_GateUnicodeString),
+        wintypes.BOOLEAN,
+    ]
+    _GATE_NT_QUERY_DIR.restype = wintypes.ULONG
+
+    _GATE_RTL_NTSTATUS_TO_DOS_ERROR = _GATE_NTDLL.RtlNtStatusToDosError
+    _GATE_RTL_NTSTATUS_TO_DOS_ERROR.argtypes = [wintypes.ULONG]
+    _GATE_RTL_NTSTATUS_TO_DOS_ERROR.restype = wintypes.ULONG
+
+
+def _win_final_path_from_handle(handle: int, path: Path) -> Path:
+    needed = int(_GATE_GET_FINAL_PATH(handle, None, 0, 0))
+    if needed == 0:
+        err = ctypes.get_last_error()
+        raise OSError(None, ctypes.FormatError(err), str(path), err)
+    buf = ctypes.create_unicode_buffer(needed + 1)
+    written = int(_GATE_GET_FINAL_PATH(handle, buf, needed + 1, 0))
+    if written == 0 or written >= needed + 1:
+        err = ctypes.get_last_error()
+        raise OSError(None, ctypes.FormatError(err), str(path), err)
+    raw = buf.value
+    if raw.startswith("\\\\?\\UNC\\"):
+        raw = "\\\\" + raw[8:]
+    elif raw.startswith("\\\\?\\"):
+        raw = raw[4:]
+    return Path(raw)
+
+
+def _win_oserror_from_ntstatus(status: int, path: Path) -> OSError:
+    st_u = int(status) & 0xFFFFFFFF
+    if st_u == _GATE_STATUS_FILE_IS_A_DIRECTORY:
+        return IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
+    if st_u == _GATE_STATUS_NOT_A_DIRECTORY:
+        return NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(path))
+    winerr = int(_GATE_RTL_NTSTATUS_TO_DOS_ERROR(st_u))
+    return OSError(None, ctypes.FormatError(winerr), str(path), winerr)
+
+
+def _win_nt_open_relative(
+    root_handle: int,
+    rel_name: str,
+    *,
+    access: int,
+    create_options: int,
+    path_for_err: Path,
+) -> int:
+    handle_out = wintypes.HANDLE()
+    io_sb = _GateIoStatusBlock()
+    raw_u16 = rel_name.encode("utf-16-le")
+    name_buf = (ctypes.c_wchar * (len(raw_u16) // 2 + 1)).from_buffer_copy(raw_u16 + b"\x00\x00")
+    u_name = _GateUnicodeString(
+        Length=len(raw_u16),
+        MaximumLength=len(raw_u16) + 2,
+        Buffer=ctypes.cast(name_buf, wintypes.LPWSTR),
+    )
+    oa = _GateObjectAttributes(
+        Length=ctypes.sizeof(_GateObjectAttributes),
+        RootDirectory=wintypes.HANDLE(root_handle),
+        ObjectName=ctypes.pointer(u_name),
+        Attributes=0,
+        SecurityDescriptor=None,
+        SecurityQualityOfService=None,
+    )
+    status = _GATE_NT_CREATE_FILE(
+        ctypes.byref(handle_out),
+        access,
+        ctypes.byref(oa),
+        ctypes.byref(io_sb),
+        None,
+        0,
+        _GATE_SHARE_NO_DELETE,
+        _GATE_FILE_OPEN,
+        create_options,
+        None,
+        0,
+    )
+    if (int(status) & 0xFFFFFFFF) != 0:
+        raise _win_oserror_from_ntstatus(int(status), path_for_err)
+    return int(handle_out.value or 0)
+
+
+def _validate_rel_segments(segments: Sequence[str], confined_root: Path, target_logical: Path) -> None:
+    if not segments:
+        raise OSError(errno.ELOOP, f"file escapes confined root {confined_root}: {target_logical}")
+    for seg in segments:
+        if not seg or seg in (".", "..") or "/" in seg or "\\" in seg or "\x00" in seg:
+            raise OSError(errno.ELOOP, f"file escapes confined root {confined_root}: {target_logical}")
+
+
+def _posix_verify_fd_identity(
+    fd_st: os.stat_result,
+    target_path: Path,
+    *,
+    expect_dir: bool,
+    link_msg: str,
+    expected_stat: os.stat_result | None = None,
+) -> None:
+    """Verify open POSIX fd matches the physical (st_dev, st_ino) object at target_path."""
+    path_st = os.lstat(target_path)
+    if _stat_is_reparse_or_link(path_st):
+        raise OSError(errno.ELOOP, link_msg)
+    if expect_dir:
+        if not stat.S_ISDIR(path_st.st_mode):
+            raise NotADirectoryError(errno.ENOTDIR, f"not a directory: {target_path}")
+    else:
+        if not stat.S_ISREG(path_st.st_mode):
+            if stat.S_ISDIR(path_st.st_mode):
+                raise IsADirectoryError(errno.EISDIR, f"expected regular file: {target_path}")
+            raise OSError(errno.ELOOP, link_msg)
+    if fd_st.st_ino == 0 or path_st.st_ino == 0:
+        raise OSError(errno.ELOOP, link_msg)
+    if (fd_st.st_dev, fd_st.st_ino) != (path_st.st_dev, path_st.st_ino):
+        raise OSError(errno.ELOOP, link_msg)
+    if expected_stat is not None:
+        if expected_stat.st_ino == 0 or (fd_st.st_dev, fd_st.st_ino) != (
+            expected_stat.st_dev,
+            expected_stat.st_ino,
+        ):
+            raise OSError(errno.ELOOP, link_msg)
+
+
+class _ConfinedDir:
+    """Pinned directory handle/fd supporting link-free child opens and directory listings."""
+
+    def __init__(
+        self,
+        *,
+        handle_or_fd: int,
+        logical_path: Path,
+        final_path: Path,
+        owned_ancestors: list[int] | None = None,
+    ) -> None:
+        self._id = int(handle_or_fd)
+        self._logical_path = logical_path
+        self._final_path = final_path
+        self._owned_ancestors: list[int] = list(owned_ancestors or [])
+        self._closed = False
+
+    @property
+    def final_path(self) -> Path:
+        return self._final_path
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        close_fn = _GATE_CLOSE_HANDLE if sys.platform == "win32" else os.close
+        for raw_id in reversed([*self._owned_ancestors, self._id]):
+            try:
+                close_fn(raw_id)
+            except OSError:
+                pass
+
+    def _open_direct_child_id(
+        self,
+        seg: str,
+        *,
+        child_path: Path,
+        link_msg: str,
+    ) -> tuple[int, Path]:
+        if sys.platform == "win32":
+            child_h = _win_nt_open_relative(
+                self._id,
+                seg,
+                access=_GATE_DIR_PIN_ACCESS,
+                create_options=_GATE_FILE_DIRECTORY_FILE
+                | _GATE_FILE_SYNCHRONOUS_IO_NONALERT
+                | _GATE_FILE_OPEN_REPARSE_POINT,
+                path_for_err=child_path,
+            )
+            ok = False
+            try:
+                if int(_GATE_GET_FILE_TYPE(child_h)) != _GATE_FILE_TYPE_DISK:
+                    raise OSError(errno.ELOOP, link_msg)
+                try:
+                    ident = win_physical_id_from_handle(child_h, child_path)
+                except BrainError as err:
+                    raise OSError(errno.EIO, str(err)) from err
+                if ident.is_link:
+                    raise OSError(errno.ELOOP, link_msg)
+                if not ident.is_dir:
+                    raise NotADirectoryError(errno.ENOTDIR, f"not a directory: {child_path}")
+                child_final = _win_final_path_from_handle(child_h, child_path)
+                if not _is_final_path_child_of(child_final, self._final_path, seg):
+                    raise OSError(errno.ELOOP, link_msg)
+                ok = True
+                return child_h, child_final
+            finally:
+                if not ok:
+                    _GATE_CLOSE_HANDLE(child_h)
+
+        dir_flags = (
+            os.O_RDONLY
+            | getattr(os, "O_DIRECTORY", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
+        try:
+            child_fd = os.open(seg, dir_flags, dir_fd=self._id)
+        except OSError as err:
+            if err.errno == errno.ELOOP:
+                raise OSError(errno.ELOOP, link_msg) from err
+            if err.errno == errno.ENOTDIR:
+                try:
+                    link_st: os.stat_result | None = os.lstat(seg, dir_fd=self._id)
+                except OSError:
+                    link_st = None
+                if link_st is not None and _stat_is_reparse_or_link(link_st):
+                    raise OSError(errno.ELOOP, link_msg) from err
+            raise OSError(err.errno, err.strerror, str(child_path)) from err
+        ok = False
+        try:
+            st = os.fstat(child_fd)
+            if _stat_is_reparse_or_link(st):
+                raise OSError(errno.ELOOP, link_msg)
+            if not stat.S_ISDIR(st.st_mode):
+                raise NotADirectoryError(errno.ENOTDIR, f"not a directory: {child_path}")
+            child_final = Path(os.path.realpath(child_path))
+            if not _is_final_path_child_of(child_final, self._final_path, seg):
+                raise OSError(errno.ELOOP, link_msg)
+            _posix_verify_fd_identity(st, child_final, expect_dir=True, link_msg=link_msg)
+            ok = True
+            return child_fd, child_final
+        finally:
+            if not ok:
+                os.close(child_fd)
+
+    def open_child_dir(self, seg: str, *, link_msg: str | None = None) -> _ConfinedDir:
+        child_path = self._logical_path / seg
+        msg = link_msg if link_msg is not None else f"refusing link or reparse point during walk: {child_path}"
+        _validate_rel_segments((seg,), self._final_path, child_path)
+        child_id, child_final = self._open_direct_child_id(seg, child_path=child_path, link_msg=msg)
+        return _ConfinedDir(handle_or_fd=child_id, logical_path=child_path, final_path=child_final)
+
+    def open_rel_dir(self, segments: Sequence[str], *, link_msg: str | None = None) -> _ConfinedDir:
+        target_path = self._logical_path.joinpath(*segments) if segments else self._logical_path
+        msg = link_msg if link_msg is not None else f"refusing link or reparse point during walk: {target_path}"
+        _validate_rel_segments(segments, self._final_path, target_path)
+        opened_ids: list[int] = []
+        cur = self
+        cur_path = self._logical_path
+        cur_final = self._final_path
+        ok = False
+        try:
+            for seg in segments:
+                cur_path = cur_path / seg
+                nxt_id, nxt_final = cur._open_direct_child_id(seg, child_path=cur_path, link_msg=msg)
+                opened_ids.append(nxt_id)
+                cur_final = nxt_final
+                cur = _ConfinedDir(handle_or_fd=nxt_id, logical_path=cur_path, final_path=nxt_final)
+            ok = True
+            leaf_id = opened_ids.pop()
+            return _ConfinedDir(
+                handle_or_fd=leaf_id,
+                logical_path=cur_path,
+                final_path=cur_final,
+                owned_ancestors=opened_ids,
+            )
+        finally:
+            if not ok:
+                close_fn = _GATE_CLOSE_HANDLE if sys.platform == "win32" else os.close
+                for raw_id in reversed(opened_ids):
+                    try:
+                        close_fn(raw_id)
+                    except OSError:
+                        pass
+
+    def list_entries(self) -> list[tuple[str, bool, bool]]:
+        if sys.platform == "win32":
+            entries: list[tuple[str, bool, bool]] = []
+            buf_size = 65536
+            restart = True
+            while True:
+                buf = ctypes.create_string_buffer(buf_size)
+                io_sb = _GateIoStatusBlock()
+                status = int(
+                    _GATE_NT_QUERY_DIR(
+                        self._id,
+                        None,
+                        None,
+                        None,
+                        ctypes.byref(io_sb),
+                        buf,
+                        buf_size,
+                        _GATE_FILE_DIR_INFORMATION,
+                        False,
+                        None,
+                        restart,
+                    )
+                ) & 0xFFFFFFFF
+                restart = False
+                if status == _GATE_STATUS_NO_MORE_FILES:
+                    break
+                if status == _GATE_STATUS_BUFFER_OVERFLOW and int(io_sb.Information) == 0:
+                    if buf_size >= 16 * 1024 * 1024:
+                        raise _win_oserror_from_ntstatus(status, self._logical_path)
+                    buf_size *= 2
+                    continue
+                if status != 0 and status != _GATE_STATUS_BUFFER_OVERFLOW:
+                    raise _win_oserror_from_ntstatus(status, self._logical_path)
+                written = int(io_sb.Information)
+                if written <= 0:
+                    break
+                raw_buf = buf.raw[:written]
+                off = 0
+                while off < written:
+                    next_off, _ = struct.unpack_from("<II", raw_buf, off)
+                    attrs, name_len = struct.unpack_from("<II", raw_buf, off + 56)
+                    name = raw_buf[off + 64 : off + 64 + name_len].decode("utf-16-le")
+                    if name not in (".", ".."):
+                        if attrs & _GATE_FILE_ATTRIBUTE_REPARSE_POINT:
+                            raise OSError(
+                                errno.ELOOP,
+                                f"refusing link or reparse point during walk: {self._logical_path / name}",
+                            )
+                        is_dir = bool(attrs & _GATE_FILE_ATTRIBUTE_DIRECTORY)
+                        entries.append((name, is_dir, not is_dir))
+                    if next_off == 0:
+                        break
+                    off += next_off
+                if status == _GATE_STATUS_BUFFER_OVERFLOW and buf_size < 16 * 1024 * 1024:
+                    buf_size *= 2
+            return entries
+
+        entries = []
+        with os.scandir(self._id) as it:
+            for entry in it:
+                st = entry.stat(follow_symlinks=False)
+                if _stat_is_reparse_or_link(st):
+                    raise OSError(
+                        errno.ELOOP,
+                        f"refusing link or reparse point during walk: {self._logical_path / entry.name}",
+                    )
+                entries.append((entry.name, stat.S_ISDIR(st.st_mode), stat.S_ISREG(st.st_mode)))
+        return entries
+
+    def read_rel_bytes(self, rel_parts: Sequence[str], *, logical_path: Path | None = None) -> bytes:
+        target_logical = logical_path if logical_path is not None else self._logical_path.joinpath(*rel_parts)
+        link_msg = f"file escapes confined root {self._final_path}: {target_logical}"
+        _validate_rel_segments(rel_parts, self._final_path, target_logical)
+        ancestors: list[_ConfinedDir] = []
+        cur = self
+        try:
+            for seg in rel_parts[:-1]:
+                cur = cur.open_child_dir(seg, link_msg=link_msg)
+                ancestors.append(cur)
+            leaf_name = rel_parts[-1]
+            if sys.platform == "win32":
+                handle = _win_nt_open_relative(
+                    cur._id,
+                    leaf_name,
+                    access=_GATE_FILE_LEAF_ACCESS,
+                    create_options=_GATE_FILE_SYNCHRONOUS_IO_NONALERT | _GATE_FILE_OPEN_REPARSE_POINT,
+                    path_for_err=target_logical,
+                )
+                transferred = False
+                try:
+                    if int(_GATE_GET_FILE_TYPE(handle)) != _GATE_FILE_TYPE_DISK:
+                        raise OSError(errno.ELOOP, link_msg)
+                    try:
+                        ident = win_physical_id_from_handle(handle, target_logical)
+                    except BrainError as err:
+                        raise OSError(errno.EIO, str(err)) from err
+                    if ident.is_link:
+                        raise OSError(errno.ELOOP, link_msg)
+                    if ident.is_dir:
+                        raise IsADirectoryError(errno.EISDIR, f"expected regular file: {target_logical}")
+                    leaf_final = _win_final_path_from_handle(handle, target_logical)
+                    if not _is_final_path_child_of(leaf_final, cur._final_path, leaf_name) or not _is_final_path_within(
+                        leaf_final, self._final_path
+                    ):
+                        raise OSError(errno.ELOOP, link_msg)
+                    fd = msvcrt.open_osfhandle(handle, os.O_RDONLY)
+                    transferred = True
+                finally:
+                    if not transferred:
+                        _GATE_CLOSE_HANDLE(handle)
+                try:
+                    fh = os.fdopen(fd, "rb")
+                except Exception:
+                    os.close(fd)
+                    raise
+                with fh:
+                    return fh.read()
+
+            file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            try:
+                leaf_fd = os.open(leaf_name, file_flags, dir_fd=cur._id)
+            except OSError as err:
+                if err.errno == errno.ELOOP:
+                    raise OSError(errno.ELOOP, link_msg) from err
+                raise OSError(err.errno, err.strerror, str(target_logical)) from err
+            try:
+                st = os.fstat(leaf_fd)
+                if _stat_is_reparse_or_link(st):
+                    raise OSError(errno.ELOOP, link_msg)
+                if not stat.S_ISREG(st.st_mode):
+                    if stat.S_ISDIR(st.st_mode):
+                        raise IsADirectoryError(errno.EISDIR, f"expected regular file: {target_logical}")
+                    raise OSError(errno.ELOOP, link_msg)
+                leaf_final = Path(os.path.realpath(target_logical))
+                if not _is_final_path_child_of(
+                    leaf_final, cur._final_path, leaf_name
+                ) or not _is_final_path_within(leaf_final, self._final_path):
+                    raise OSError(errno.ELOOP, link_msg)
+                _posix_verify_fd_identity(st, leaf_final, expect_dir=False, link_msg=link_msg)
+                fh = os.fdopen(leaf_fd, "rb")
+            except Exception:
+                os.close(leaf_fd)
+                raise
+            with fh:
+                return fh.read()
+        finally:
+            for anc in reversed(ancestors):
+                anc.close()
+
+
+def _open_confined_root(root_dir: Path, *, expected_resolved: Path | None = None) -> _ConfinedDir:
+    bound_root = expected_resolved if expected_resolved is not None else root_dir.resolve()
+    link_msg = f"refusing link or reparse point during walk: {root_dir}"
+    if sys.platform == "win32":
+        handle = _GATE_CREATE_FILE_W(
+            str(root_dir),
+            _GATE_DIR_PIN_ACCESS,
+            _GATE_SHARE_NO_DELETE,
+            None,
+            _GATE_OPEN_EXISTING,
+            _GATE_FLAG_BACKUP_SEMANTICS | _GATE_FLAG_OPEN_REPARSE,
+            None,
+        )
+        if handle == _GATE_INVALID_HANDLE or not handle:
+            err = ctypes.get_last_error()
+            raise OSError(None, ctypes.FormatError(err), str(root_dir), err)
+        ok = False
+        try:
+            if int(_GATE_GET_FILE_TYPE(int(handle))) != _GATE_FILE_TYPE_DISK:
+                raise OSError(errno.ELOOP, link_msg)
+            try:
+                ident = win_physical_id_from_handle(int(handle), root_dir)
+            except BrainError as err:
+                raise OSError(errno.EIO, str(err)) from err
+            if ident.is_link:
+                raise OSError(errno.ELOOP, link_msg)
+            if not ident.is_dir:
+                raise NotADirectoryError(errno.ENOTDIR, f"not a directory: {root_dir}")
+            root_final = _win_final_path_from_handle(int(handle), root_dir)
+            if not _is_final_path_within(root_final, bound_root) or not _is_final_path_within(bound_root, root_final):
+                raise OSError(errno.ELOOP, link_msg)
+            ok = True
+            return _ConfinedDir(handle_or_fd=int(handle), logical_path=root_dir, final_path=root_final)
+        finally:
+            if not ok:
+                _GATE_CLOSE_HANDLE(handle)
+
+    bound_st = os.lstat(bound_root)
+    if _stat_is_reparse_or_link(bound_st):
+        raise OSError(errno.ELOOP, link_msg)
+    if not stat.S_ISDIR(bound_st.st_mode):
+        raise NotADirectoryError(errno.ENOTDIR, f"not a directory: {root_dir}")
+    dir_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    try:
+        root_fd = os.open(root_dir, dir_flags)
+    except OSError as err:
+        if err.errno == errno.ELOOP:
+            raise OSError(errno.ELOOP, link_msg) from err
+        if err.errno == errno.ENOTDIR:
+            try:
+                root_link_st: os.stat_result | None = os.lstat(root_dir)
+            except OSError:
+                root_link_st = None
+            if root_link_st is not None and _stat_is_reparse_or_link(root_link_st):
+                raise OSError(errno.ELOOP, link_msg) from err
+        raise
+    ok = False
+    try:
+        st = os.fstat(root_fd)
+        if _stat_is_reparse_or_link(st):
+            raise OSError(errno.ELOOP, link_msg)
+        if not stat.S_ISDIR(st.st_mode):
+            raise NotADirectoryError(errno.ENOTDIR, f"not a directory: {root_dir}")
+        root_final = Path(os.path.realpath(root_dir))
+        if not _is_final_path_within(root_final, bound_root) or not _is_final_path_within(bound_root, root_final):
+            raise OSError(errno.ELOOP, link_msg)
+        _posix_verify_fd_identity(
+            st,
+            root_final,
+            expect_dir=True,
+            link_msg=link_msg,
+            expected_stat=bound_st,
+        )
+        ok = True
+        return _ConfinedDir(handle_or_fd=root_fd, logical_path=root_dir, final_path=root_final)
+    finally:
+        if not ok:
+            os.close(root_fd)
+
+
+def _list_confined_dir_entries(confined_dir: _ConfinedDir) -> list[tuple[str, bool, bool]]:
+    return confined_dir.list_entries()
+
+
+def _read_confined_rel_bytes(
+    confined_dir: _ConfinedDir,
+    rel_parts: Sequence[str],
+    *,
+    logical_path: Path | None = None,
+) -> bytes:
+    return confined_dir.read_rel_bytes(rel_parts, logical_path=logical_path)
+
+
+def _read_confined_bytes(path: Path, confined_root: Path) -> bytes:
+    """Open and read regular file ``path`` while pinning ancestors and handle within ``confined_root``."""
+    link_msg = f"file escapes confined root {confined_root}: {path}"
+    try:
+        rel_parts = path.absolute().relative_to(confined_root.absolute()).parts
+    except ValueError as err:
+        raise OSError(errno.ELOOP, link_msg) from err
+    root_dir = _open_confined_root(confined_root)
+    try:
+        return root_dir.read_rel_bytes(rel_parts, logical_path=path)
+    finally:
+        root_dir.close()
+
+
+def _walk_files_fail_closed(
+    root_dir: Path,
+    *,
+    confined_root: Path | None = None,
+    pinned_root: _ConfinedDir | None = None,
+) -> list[Path]:
+    """Iteratively list regular files under ``root_dir``, pinning each directory handle inside ``confined_root``."""
+    files: list[Path] = []
+    owns_root = pinned_root is None
+    cur_root = (
+        pinned_root
+        if pinned_root is not None
+        else _open_confined_root(root_dir, expected_resolved=confined_root)
+    )
+    try:
+        root_entries = cur_root.list_entries()
+        stack: list[tuple[Path, tuple[str, ...]]] = []
+        for name, is_dir, is_reg in root_entries:
+            child_path = root_dir / name
+            if is_dir:
+                stack.append((child_path, (name,)))
+            elif is_reg:
+                files.append(child_path)
+        while stack:
+            dir_path, rel_segs = stack.pop()
+            pinned_sub = cur_root.open_rel_dir(
+                rel_segs, link_msg=f"refusing link or reparse point during walk: {dir_path}"
+            )
+            try:
+                sub_entries = pinned_sub.list_entries()
+            finally:
+                pinned_sub.close()
+            for name, is_dir, is_reg in sub_entries:
+                child_path = dir_path / name
+                if is_dir:
+                    stack.append((child_path, (*rel_segs, name)))
+                elif is_reg:
+                    files.append(child_path)
+        return files
+    finally:
+        if owns_root:
+            cur_root.close()
+
+
+def _is_finite_non_neg_number(val: object) -> bool:
+    parsed = _parse_finite_float(val)
+    return parsed is not None and parsed >= 0.0
+
+
+def _validate_worker_fields(
+    w: dict[str, object], w_prefix: str
+) -> tuple[dict[str, str] | None, list[dict[str, object]] | None, float | None, list[str]]:
+    """Validate worker receipt manifest, phases, and test_job_seconds before consumption."""
+    field_reasons: list[str] = []
+
+    ev_sec = w.get("evidence")
+    raw_manifest = ev_sec.get("manifest") if isinstance(ev_sec, dict) else None
+    manifest_clean: dict[str, str] | None
+    if not isinstance(raw_manifest, dict) or not raw_manifest:
+        field_reasons.append(f"{w_prefix}: missing evidence manifest")
+        manifest_clean = None
+    elif not all(isinstance(k, str) and isinstance(v, str) and "\x00" not in k for k, v in raw_manifest.items()):
+        field_reasons.append(f"{w_prefix}: invalid evidence manifest entry")
+        manifest_clean = None
+    else:
+        manifest_clean = {k: v for k, v in raw_manifest.items() if isinstance(k, str) and isinstance(v, str)}
+
+    phases_raw = w.get("phases")
+    phases_clean: list[dict[str, object]] | None
+    if not isinstance(phases_raw, list):
+        field_reasons.append(f"{w_prefix}: missing required gate phases")
+        phases_clean = None
+    elif not all(isinstance(p, dict) and isinstance(p.get("name"), str) for p in phases_raw):
+        field_reasons.append(f"{w_prefix}: invalid gate phase entry")
+        phases_clean = None
+    else:
+        phase_dicts = [p for p in phases_raw if isinstance(p, dict)]
+        if sorted(str(p["name"]) for p in phase_dicts) != sorted(REQUIRED_PHASES):
+            field_reasons.append(f"{w_prefix}: missing or duplicate required gate phases")
+            phases_clean = None
+        else:
+            phases_clean = phase_dicts
+
+    w_time = w.get("test_job_seconds")
+    parsed_time = _parse_finite_float(w_time)
+    w_time_clean: float | None
+    if parsed_time is None:
+        field_reasons.append(f"{w_prefix}: non-numeric or non-finite test_job_seconds {w_time!r}")
+        w_time_clean = None
+    elif parsed_time < 0.0:
+        field_reasons.append(f"{w_prefix}: negative test_job_seconds {w_time!r}")
+        w_time_clean = None
+    else:
+        w_time_clean = parsed_time
+
+    return manifest_clean, phases_clean, w_time_clean, field_reasons
 
 
 def _worker_source_clean(identity: object) -> bool:
@@ -1573,16 +2527,26 @@ def _worker_source_clean(identity: object) -> bool:
 
 def _parse_junit_items(report: bytes) -> tuple[list[tuple[str, str]], float]:
     items: list[tuple[str, str]] = []
+    seen: set[str] = set()
     total_time = 0.0
-    for case in ET.fromstring(report).iter("testcase"):
+    for case in _iter_validated_junit_cases(report):
         node_id = _junit_nodeid(case, root=None)
+        if node_id in seen:
+            raise ValueError(f"duplicate testcase in JUnit report: {node_id}")
+        seen.add(node_id)
         items.append((node_id, _outcome(case)))
         raw_t = case.get("time")
         if raw_t is not None:
             try:
-                total_time += float(raw_t)
-            except ValueError:
-                pass
+                t_val = float(raw_t)
+            except ValueError as err:
+                raise ValueError(f"invalid JUnit testcase time {raw_t!r}") from err
+            if not math.isfinite(t_val) or t_val < 0.0:
+                raise ValueError(f"non-finite or negative JUnit testcase time {raw_t!r}")
+            next_total = total_time + t_val
+            if not math.isfinite(next_total):
+                raise ValueError("JUnit testcase time sum overflowed to non-finite float")
+            total_time = next_total
     return items, total_time
 
 
@@ -1608,215 +2572,296 @@ def aggregate_partition_receipts(
     if partition_count < 1:
         reasons.append(f"invalid partition_count {partition_count}")
 
-    receipt_paths = sorted(workers_dir.rglob("receipt.json")) if workers_dir.is_dir() else []
-    by_index: dict[int, tuple[Path, dict[str, object]]] = {}
-    for r_path in receipt_paths:
+    workers_root_resolved: Path | None = None
+    workers_root_pin: _ConfinedDir | None = None
+    receipt_paths: list[Path] = []
+    try:
         try:
-            raw_obj = json.loads(r_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as err:
-            reasons.append(f"unreadable worker receipt {r_path}: {type(err).__name__}: {err}")
-            continue
-        if not isinstance(raw_obj, dict):
-            reasons.append(f"worker receipt {r_path} is not a JSON object")
-            continue
-        stored_digest = raw_obj.get("receipt_digest")
-        computed_digest = digest_bytes(canonical_json({k: v for k, v in raw_obj.items() if k != "receipt_digest"}))
-        if not isinstance(stored_digest, str) or stored_digest != computed_digest:
-            reasons.append(f"worker receipt {r_path} has tampered or invalid receipt_digest")
-            continue
-        part = raw_obj.get("partition")
-        if not isinstance(part, dict):
-            reasons.append(f"worker receipt {r_path} missing partition metadata")
-            continue
-        idx = part.get("index")
-        cnt = part.get("count")
-        if type(idx) is not int or type(cnt) is not int or cnt != partition_count or idx < 0 or idx >= partition_count:
-            reasons.append(
-                f"worker receipt {r_path} has invalid partition ({idx}/{cnt}, expected count {partition_count})"
-            )
-            continue
-        if idx in by_index:
-            reasons.append(f"duplicate partition index {idx} among worker receipts")
-            continue
-        by_index[idx] = (r_path, raw_obj)
-
-    missing_parts = [i for i in range(partition_count) if i not in by_index]
-    if missing_parts:
-        reasons.append(f"missing partition(s): {missing_parts}")
-
-    all_outcomes: dict[str, str] = {}
-    dup_nodeids: list[str] = []
-    worker_times: list[float] = []
-    worker_summaries: list[JsonValue] = []
-    total_junit_s = 0.0
-    base_full: list[str] | None = None
-    ref_start: object = None
-    ref_end: object = None
-    ref_commit: object = None
-    ref_platform: object = None
-    ref_python: object = None
-    ref_impl: object = None
-    ref_env: object = None
-
-    for idx in sorted(by_index):
-        r_path, w = by_index[idx]
-        w_dir = r_path.parent
-        w_prefix = f"partition {idx}"
-
-        ev_sec = w.get("evidence")
-        manifest = ev_sec.get("manifest") if isinstance(ev_sec, dict) else None
-        if not isinstance(manifest, dict) or not manifest:
-            reasons.append(f"{w_prefix}: missing evidence manifest")
-        else:
-            w_root_resolved = w_dir.resolve()
-            for rel, exp_sha in manifest.items():
-                artifact = w_dir / str(rel)
-                if not artifact.resolve().is_relative_to(w_root_resolved) or not artifact.is_file():
-                    reasons.append(f"{w_prefix}: missing manifest artifact {rel}")
-                    continue
-                if digest_bytes(artifact.read_bytes()) != exp_sha:
-                    reasons.append(f"{w_prefix}: tampered artifact {rel}: manifest SHA-256 mismatch")
-            on_disk = {p.relative_to(w_dir).as_posix() for p in w_dir.rglob("*") if p.is_file()}
-            if on_disk - {r_path.name} != set(manifest):
-                reasons.append(f"{w_prefix}: unlisted or missing files relative to manifest")
-
-        if w.get("accepted") is not True:
-            w_rs = w.get("reasons")
-            reasons.append(f"{w_prefix}: worker did not pass (accepted={w.get('accepted')!r}, reasons={w_rs!r})")
-
-        phases_raw = w.get("phases")
-        phase_names = (
-            {p.get("name") for p in phases_raw if isinstance(p, dict)} if isinstance(phases_raw, list) else set()
-        )
-        if not isinstance(phases_raw, list) or phase_names != set(REQUIRED_PHASES):
-            reasons.append(f"{w_prefix}: missing required gate phases")
-        else:
-            for p_entry in phases_raw:
-                if not isinstance(p_entry, dict) or p_entry.get("exit_code") != 0:
-                    pname = p_entry.get("name") if isinstance(p_entry, dict) else "?"
-                    reasons.append(f"{w_prefix}: phase {pname} failed")
-
-        w_time = w.get("test_job_seconds")
-        if not isinstance(w_time, (int, float)) or isinstance(w_time, bool) or not math.isfinite(float(w_time)):
-            reasons.append(f"{w_prefix}: non-numeric or non-finite test_job_seconds {w_time!r}")
-            w_time_val: JsonValue = None
-        elif float(w_time) < 0.0:
-            reasons.append(f"{w_prefix}: negative test_job_seconds {w_time!r}")
-            w_time_val = None
-        else:
-            w_float = float(w_time)
-            w_time_val = w_float
-            worker_times.append(w_float)
-            if w_float >= TEST_JOB_BUDGET_S:
-                reasons.append(
-                    f"{w_prefix}: test_job_seconds {w_float:.3f}s exceeds {TEST_JOB_BUDGET_S:.1f}s budget"
+            if workers_dir.is_dir():
+                workers_root_resolved = workers_dir.resolve()
+                workers_root_pin = _open_confined_root(workers_dir, expected_resolved=workers_root_resolved)
+                receipt_paths = sorted(
+                    p
+                    for p in _walk_files_fail_closed(workers_dir, pinned_root=workers_root_pin)
+                    if os.path.normcase(p.name) == os.path.normcase("receipt.json")
                 )
-
-        w_req_py = w.get("requested_python")
-        if w_req_py != python:
-            reasons.append(f"{w_prefix}: requested_python {w_req_py!r} != {python!r}")
-        w_env = w.get("environment")
-        if not isinstance(w_env, dict) or w_env.get("accepted") is not True:
-            reasons.append(f"{w_prefix}: environment was not accepted")
-
-        w_start, w_end, w_commit = w.get("start"), w.get("end"), w.get("resolved_commit")
-        if not _worker_source_clean(w_start) or not _worker_source_clean(w_end) or w_start != w_end:
-            reasons.append(f"{w_prefix}: source identity unverified, dirty, or changed during run")
-        if ref_start is None:
-            ref_start, ref_end, ref_commit = w_start, w_end, w_commit
-            ref_platform = w.get("platform")
-            ref_python = w.get("python")
-            ref_impl = w.get("implementation")
-            ref_env = w_env
-        else:
-            if w_start != ref_start or w_end != ref_end or w_commit != ref_commit:
-                reasons.append(f"{w_prefix}: commit/source identity mismatch across partitions")
-            if (
-                w.get("platform") != ref_platform
-                or w.get("python") != ref_python
-                or w.get("implementation") != ref_impl
-            ):
-                reasons.append(f"{w_prefix}: interpreter/platform mismatch across partitions")
-        if expected_commit is not None and w_commit != expected_commit:
-            reasons.append(f"{w_prefix}: commit {w_commit!r} != expected {expected_commit!r}")
-
-        part_meta = w["partition"]
-        assert isinstance(part_meta, dict)
-        full_p = w_dir / "collected-full.json"
-        part_p = w_dir / "collected-partition.json"
-        if not isinstance(manifest, dict) or "collected-full.json" not in manifest or not full_p.is_file():
-            reasons.append(f"{w_prefix}: missing collected-full.json")
-        else:
+        except (OSError, RuntimeError, ValueError) as err:
+            reasons.append(f"unreadable workers directory {workers_dir}: {type(err).__name__}: {err}")
+        by_index: dict[int, tuple[Path, dict[str, object]]] = {}
+        for r_path in receipt_paths:
+            assert workers_root_pin is not None
             try:
-                w_full = json.loads(full_p.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as err:
-                reasons.append(f"{w_prefix}: invalid collected-full.json: {err}")
-                w_full = None
-            if not isinstance(w_full, list) or not all(isinstance(x, str) for x in w_full):
-                reasons.append(f"{w_prefix}: malformed collected-full.json")
-            else:
-                sorted_full = sorted(w_full)
-                exp_full_dig = part_meta.get("full_collected_digest")
-                exp_full_cnt = part_meta.get("full_collected_count")
-                if len(set(sorted_full)) != len(sorted_full):
-                    reasons.append(f"{w_prefix}: full collected inventory contains duplicates")
-                elif digest_bytes(canonical_json(sorted_full)) != exp_full_dig or len(sorted_full) != exp_full_cnt:
-                    reasons.append(f"{w_prefix}: full_collected_digest or count mismatch")
-                elif base_full is None:
-                    base_full = sorted_full
-                elif sorted_full != base_full:
-                    reasons.append(f"{w_prefix}: full test inventory mismatch across partitions")
-
-        w_part_ids: list[str] | None = None
-        if not isinstance(manifest, dict) or "collected-partition.json" not in manifest or not part_p.is_file():
-            reasons.append(f"{w_prefix}: missing collected-partition.json")
-        else:
-            try:
-                raw_part_ids = json.loads(part_p.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as err:
-                reasons.append(f"{w_prefix}: invalid collected-partition.json: {err}")
-                raw_part_ids = None
-            if isinstance(raw_part_ids, list) and all(isinstance(x, str) for x in raw_part_ids):
-                w_part_ids = sorted(raw_part_ids)
-            else:
-                reasons.append(f"{w_prefix}: malformed collected-partition.json")
-
-        w_junit_rels = sorted(
-            str(rel) for rel in (manifest or {}) if str(rel).startswith("junit") and str(rel).endswith(".xml")
-        )
-        if not w_junit_rels:
-            reasons.append(f"{w_prefix}: missing JUnit XML report in manifest")
-        worker_junit_ids: list[str] = []
-        raw_outcomes_obj = w.get("outcomes")
-        raw_w_outcomes: dict[object, object] = raw_outcomes_obj if isinstance(raw_outcomes_obj, dict) else {}
-        for jrel in w_junit_rels:
-            try:
-                items, jtime = _parse_junit_items((w_dir / jrel).read_bytes())
-            except (OSError, ET.ParseError, ValueError) as err:
-                reasons.append(f"{w_prefix}: invalid JUnit {jrel}: {err}")
+                r_rel_parts = r_path.relative_to(workers_dir).parts
+                raw_obj = json.loads(
+                    workers_root_pin.read_rel_bytes(r_rel_parts, logical_path=r_path).decode("utf-8")
+                )
+            except (OSError, RuntimeError, ValueError, RecursionError) as err:
+                reasons.append(f"unreadable worker receipt {r_path}: {type(err).__name__}: {err}")
                 continue
-            total_junit_s += jtime
-            for nid, outc in items:
-                worker_junit_ids.append(nid)
-                if outc == "passed" and raw_w_outcomes.get(nid) == "xpassed":
-                    outc = "xpassed"
-                if nid in all_outcomes:
-                    dup_nodeids.append(nid)
-                else:
-                    all_outcomes[nid] = outc
-        if w_part_ids is not None and sorted(worker_junit_ids) != w_part_ids:
-            reasons.append(f"{w_prefix}: JUnit nodeids do not match partition collected inventory")
+            if not isinstance(raw_obj, dict):
+                reasons.append(f"worker receipt {r_path} is not a JSON object")
+                continue
+            stored_digest = raw_obj.get("receipt_digest")
+            try:
+                computed_digest = digest_bytes(
+                    canonical_json({k: v for k, v in raw_obj.items() if k != "receipt_digest"})
+                )
+            except (ValueError, TypeError, UnicodeEncodeError, RecursionError) as err:
+                reasons.append(f"unreadable worker receipt {r_path}: non-canonical JSON: {type(err).__name__}: {err}")
+                continue
+            if not isinstance(stored_digest, str) or stored_digest != computed_digest:
+                reasons.append(f"worker receipt {r_path} has tampered or invalid receipt_digest")
+                continue
+            part = raw_obj.get("partition")
+            if not isinstance(part, dict):
+                reasons.append(f"worker receipt {r_path} missing partition metadata")
+                continue
+            idx = part.get("index")
+            cnt = part.get("count")
+            if (
+                type(idx) is not int
+                or type(cnt) is not int
+                or cnt != partition_count
+                or idx < 0
+                or idx >= partition_count
+            ):
+                reasons.append(
+                    f"worker receipt {r_path} has invalid partition ({idx}/{cnt}, expected count {partition_count})"
+                )
+                continue
+            if idx in by_index:
+                reasons.append(f"duplicate partition index {idx} among worker receipts")
+                continue
+            by_index[idx] = (r_path, raw_obj)
 
-        raw_digest = w.get("receipt_digest")
-        w_counts = w.get("counts")
-        worker_summaries.append({
-            "index": idx,
-            "accepted": bool(w.get("accepted")),
-            "test_job_seconds": w_time_val,
-            "receipt_digest": str(raw_digest) if isinstance(raw_digest, str) else None,
-            "counts": dict(w_counts) if isinstance(w_counts, dict) else None,
-            "attempt_dir": str(w_dir),
-        })
+        missing_parts = [i for i in range(partition_count) if i not in by_index]
+        if missing_parts:
+            reasons.append(f"missing partition(s): {missing_parts}")
+
+        all_outcomes: dict[str, str] = {}
+        dup_nodeids: list[str] = []
+        worker_times: list[float] = []
+        worker_summaries: list[JsonValue] = []
+        total_junit_s = 0.0
+        base_full: list[str] | None = None
+        ref_start: object = None
+        ref_end: object = None
+        ref_commit: object = None
+        ref_platform: object = None
+        ref_python: object = None
+        ref_impl: object = None
+        ref_env: object = None
+
+        for idx in sorted(by_index):
+            r_path, w = by_index[idx]
+            w_dir = r_path.parent
+            w_prefix = f"partition {idx}"
+
+            manifest_clean, phases_clean, w_time_val, field_reasons = _validate_worker_fields(w, w_prefix)
+            reasons.extend(field_reasons)
+
+            try:
+                w_root_resolved = w_dir.resolve()
+            except (OSError, RuntimeError, ValueError) as err:
+                reasons.append(f"{w_prefix}: could not resolve worker directory: {type(err).__name__}: {err}")
+                continue
+            if workers_root_resolved is None or workers_root_pin is None or not _is_final_path_within(
+                w_root_resolved, workers_root_resolved
+            ):
+                reasons.append(f"{w_prefix}: worker directory escapes workers root")
+                continue
+
+            try:
+                w_rel_parts = w_dir.relative_to(workers_dir).parts
+                owns_w_pin = bool(w_rel_parts)
+                w_pinned_dir = (
+                    workers_root_pin.open_rel_dir(
+                        w_rel_parts, link_msg=f"worker directory escapes workers root: {w_dir}"
+                    )
+                    if owns_w_pin
+                    else workers_root_pin
+                )
+            except (OSError, RuntimeError, ValueError):
+                reasons.append(f"{w_prefix}: worker directory escapes workers root")
+                continue
+
+            verified_artifacts: dict[str, bytes] = {}
+            try:
+                if (
+                    not _is_final_path_within(w_pinned_dir.final_path, workers_root_resolved)
+                    or not _is_final_path_within(w_root_resolved, w_pinned_dir.final_path)
+                    or not _is_final_path_within(w_pinned_dir.final_path, w_root_resolved)
+                ):
+                    reasons.append(f"{w_prefix}: worker directory escapes workers root")
+                    continue
+
+                if manifest_clean is not None:
+                    for rel, exp_sha in manifest_clean.items():
+                        artifact = w_dir / rel
+                        rel_path_obj = Path(rel)
+                        if rel_path_obj.is_absolute() or bool(rel_path_obj.drive) or bool(rel_path_obj.anchor):
+                            reasons.append(f"{w_prefix}: missing manifest artifact {rel}")
+                            continue
+                        try:
+                            raw_art = w_pinned_dir.read_rel_bytes(rel_path_obj.parts, logical_path=artifact)
+                        except FileNotFoundError:
+                            reasons.append(f"{w_prefix}: missing manifest artifact {rel}")
+                            continue
+                        except (OSError, RuntimeError, ValueError) as err:
+                            reasons.append(f"{w_prefix}: unreadable artifact {rel}: {err}")
+                            continue
+                        if digest_bytes(raw_art) != exp_sha:
+                            reasons.append(f"{w_prefix}: tampered artifact {rel}: manifest SHA-256 mismatch")
+                        else:
+                            verified_artifacts[rel] = raw_art
+                    try:
+                        on_disk = {
+                            p.relative_to(w_dir).as_posix()
+                            for p in _walk_files_fail_closed(w_dir, pinned_root=w_pinned_dir)
+                        }
+                    except (OSError, RuntimeError, ValueError) as err:
+                        reasons.append(f"{w_prefix}: unreadable worker directory: {err}")
+                    else:
+                        if on_disk - {r_path.name} != set(manifest_clean):
+                            reasons.append(f"{w_prefix}: unlisted or missing files relative to manifest")
+            finally:
+                if owns_w_pin:
+                    w_pinned_dir.close()
+
+            if w.get("accepted") is not True:
+                w_rs = w.get("reasons")
+                reasons.append(f"{w_prefix}: worker did not pass (accepted={w.get('accepted')!r}, reasons={w_rs!r})")
+
+            if phases_clean is not None:
+                for p_entry in phases_clean:
+                    if type(p_entry.get("exit_code")) is not int or p_entry.get("exit_code") != 0:
+                        reasons.append(f"{w_prefix}: phase {p_entry['name']} failed")
+
+            if w_time_val is not None:
+                worker_times.append(w_time_val)
+                if w_time_val >= TEST_JOB_BUDGET_S:
+                    reasons.append(
+                        f"{w_prefix}: test_job_seconds {w_time_val:.3f}s exceeds {TEST_JOB_BUDGET_S:.1f}s budget"
+                    )
+
+            w_req_py = w.get("requested_python")
+            if w_req_py != python:
+                reasons.append(f"{w_prefix}: requested_python {w_req_py!r} != {python!r}")
+            w_env = w.get("environment")
+            if not isinstance(w_env, dict) or w_env.get("accepted") is not True:
+                reasons.append(f"{w_prefix}: environment was not accepted")
+
+            w_start, w_end, w_commit = w.get("start"), w.get("end"), w.get("resolved_commit")
+            if not _worker_source_clean(w_start) or not _worker_source_clean(w_end) or w_start != w_end:
+                reasons.append(f"{w_prefix}: source identity unverified, dirty, or changed during run")
+            if ref_start is None:
+                ref_start, ref_end, ref_commit = w_start, w_end, w_commit
+                ref_platform = w.get("platform")
+                ref_python = w.get("python")
+                ref_impl = w.get("implementation")
+                ref_env = w_env
+            else:
+                if w_start != ref_start or w_end != ref_end or w_commit != ref_commit:
+                    reasons.append(f"{w_prefix}: commit/source identity mismatch across partitions")
+                if (
+                    w.get("platform") != ref_platform
+                    or w.get("python") != ref_python
+                    or w.get("implementation") != ref_impl
+                ):
+                    reasons.append(f"{w_prefix}: interpreter/platform mismatch across partitions")
+            if expected_commit is not None and w_commit != expected_commit:
+                reasons.append(f"{w_prefix}: commit {w_commit!r} != expected {expected_commit!r}")
+
+            part_meta = w["partition"]
+            assert isinstance(part_meta, dict)
+            if manifest_clean is None or "collected-full.json" not in manifest_clean:
+                reasons.append(f"{w_prefix}: missing collected-full.json")
+            elif "collected-full.json" in verified_artifacts:
+                try:
+                    w_full = json.loads(verified_artifacts["collected-full.json"].decode("utf-8"))
+                except (OSError, ValueError, RecursionError) as err:
+                    reasons.append(f"{w_prefix}: invalid collected-full.json: {err}")
+                else:
+                    if not isinstance(w_full, list) or not all(isinstance(x, str) for x in w_full):
+                        reasons.append(f"{w_prefix}: malformed collected-full.json")
+                    else:
+                        sorted_full = sorted(w_full)
+                        exp_full_dig = part_meta.get("full_collected_digest")
+                        exp_full_cnt = part_meta.get("full_collected_count")
+                        full_dig: str | None = None
+                        try:
+                            full_dig = digest_bytes(canonical_json(sorted_full))
+                        except (ValueError, UnicodeEncodeError) as err:
+                            reasons.append(f"{w_prefix}: non-canonical collected-full.json: {err}")
+                        if full_dig is not None:
+                            if len(set(sorted_full)) != len(sorted_full):
+                                reasons.append(f"{w_prefix}: full collected inventory contains duplicates")
+                            elif full_dig != exp_full_dig or len(sorted_full) != exp_full_cnt:
+                                reasons.append(f"{w_prefix}: full_collected_digest or count mismatch")
+                            elif base_full is None:
+                                base_full = sorted_full
+                            elif sorted_full != base_full:
+                                reasons.append(f"{w_prefix}: full test inventory mismatch across partitions")
+
+            w_part_ids: list[str] | None = None
+            if manifest_clean is None or "collected-partition.json" not in manifest_clean:
+                reasons.append(f"{w_prefix}: missing collected-partition.json")
+            elif "collected-partition.json" in verified_artifacts:
+                try:
+                    raw_part_ids = json.loads(verified_artifacts["collected-partition.json"].decode("utf-8"))
+                except (OSError, ValueError, RecursionError) as err:
+                    reasons.append(f"{w_prefix}: invalid collected-partition.json: {err}")
+                else:
+                    if isinstance(raw_part_ids, list) and all(isinstance(x, str) for x in raw_part_ids):
+                        w_part_ids = sorted(raw_part_ids)
+                    else:
+                        reasons.append(f"{w_prefix}: malformed collected-partition.json")
+
+            w_junit_rels = sorted(
+                rel for rel in (manifest_clean or {}) if rel.startswith("junit") and rel.endswith(".xml")
+            )
+            if not w_junit_rels:
+                reasons.append(f"{w_prefix}: missing JUnit XML report in manifest")
+            worker_junit_ids: list[str] = []
+            raw_outcomes_obj = w.get("outcomes")
+            raw_w_outcomes: dict[object, object] = raw_outcomes_obj if isinstance(raw_outcomes_obj, dict) else {}
+            for jrel in w_junit_rels:
+                if jrel not in verified_artifacts:
+                    continue
+                try:
+                    items, jtime = _parse_junit_items(verified_artifacts[jrel])
+                except (OSError, ET.ParseError, ValueError, LookupError, RecursionError) as err:
+                    reasons.append(f"{w_prefix}: invalid JUnit {jrel}: {err}")
+                    continue
+                next_junit_s = total_junit_s + jtime
+                if not math.isfinite(jtime) or not math.isfinite(next_junit_s):
+                    reasons.append(f"{w_prefix}: non-finite or overflowed JUnit total time in {jrel}")
+                else:
+                    total_junit_s = next_junit_s
+                for nid, outc in items:
+                    worker_junit_ids.append(nid)
+                    if outc == "passed" and raw_w_outcomes.get(nid) == "xpassed":
+                        outc = "xpassed"
+                    if nid in all_outcomes:
+                        dup_nodeids.append(nid)
+                    else:
+                        all_outcomes[nid] = outc
+            if w_part_ids is not None and sorted(worker_junit_ids) != w_part_ids:
+                reasons.append(f"{w_prefix}: JUnit nodeids do not match partition collected inventory")
+
+            raw_digest = w.get("receipt_digest")
+            w_counts = w.get("counts")
+            worker_summaries.append({
+                "index": idx,
+                "accepted": bool(w.get("accepted")),
+                "test_job_seconds": w_time_val,
+                "receipt_digest": str(raw_digest) if isinstance(raw_digest, str) else None,
+                "counts": dict(w_counts) if isinstance(w_counts, dict) else None,
+                "attempt_dir": str(w_dir),
+            })
+    finally:
+        if workers_root_pin is not None:
+            workers_root_pin.close()
 
     if dup_nodeids:
         sample = sorted(set(dup_nodeids))[:5]
@@ -1835,7 +2880,10 @@ def aggregate_partition_receipts(
     counted = Counter(v for v in all_outcomes.values() if v in TERMINAL_OUTCOMES)
     counts: dict[str, JsonValue] = {name: counted.get(name, 0) for name in sorted(TERMINAL_OUTCOMES)}
     agg_test_job_s = max(worker_times) if worker_times else None
-    worker_sum_s = sum(worker_times) if worker_times else None
+    worker_sum_s: float | None = sum(worker_times) if worker_times else None
+    if worker_sum_s is not None and not math.isfinite(worker_sum_s):
+        reasons.append("aggregate worker_sum_seconds overflowed to non-finite float")
+        worker_sum_s = None
     if agg_test_job_s is not None and agg_test_job_s >= TEST_JOB_BUDGET_S:
         if not any("budget" in r for r in reasons):
             reasons.append(
@@ -1963,6 +3011,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help=f"test-job budget in seconds (default {TEST_JOB_BUDGET_S:.0f}); only a plan-recorded local threshold",
     )
+    parser.add_argument("--windows-m1-hosted", action="store_true",
+                        help="Windows M1 hosted full inventory; record duration up to the CI job watchdog")
     args = parser.parse_args(argv_list)
     if args.shards < 1:
         print("gate refused: --shards must be at least 1", file=sys.stderr)
@@ -1979,6 +3029,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 2
         time_budget_s = args.time_budget_s
+    if args.windows_m1_hosted:
+        if (sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true"
+                or args.partition is not None or args.time_budget_s is not None):
+            print("gate refused: Windows M1 requires a full hosted Windows job", file=sys.stderr)
+            return 2
+        # The outer 60-minute job watchdog bounds infrastructure hangs. Keep actual test-job timing.
+        time_budget_s = 60 * 60
     partition: tuple[int, int] | None = None
     if args.partition is not None:
         try:

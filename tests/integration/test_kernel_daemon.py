@@ -137,6 +137,7 @@ from tests.support.inc2_fixture import (
     open_kernel_job_runtime,
     reopen_kernel_job_runtime,
 )
+from tests.support.inc2_transport import FakeMonotonicClock
 from tests.support.kernel_auth import (
     SeededCredential,
     make_bootstrap_auth,
@@ -1415,6 +1416,7 @@ def test_legacy_projection_and_pending_attempt_recovered_before_ready(
             before_bind=_before_bind,
         ),
         on_listener_bound=bound_listeners.append,
+        job_handlers={},
     )
     try:
         ready = loop.start(cfg)
@@ -1624,8 +1626,8 @@ def test_shallow_health_bypasses_blocked_write_queue(
                 "ready": True,
                 "store_id": _daemon_template.store_id,
                 "writer_epoch": ready.endpoint.writer_epoch,
-                "schema_version": 5,
-                "policy_schema_version": 4,
+                "schema_version": 11,
+                "policy_schema_version": 8,
                 "degraded_codes": [],
             },
         }
@@ -1684,16 +1686,87 @@ def test_tls_expiring_health_uses_clock_and_no_io(
     scope_a = Scope(ws_a.repo_id, ws_a.checkout_id)
     domain = _DaemonTestDomain(ws_a=ws_a)
 
-    sql_count = [0]
+    from superbrain.adapters.os import tls_material
+    from superbrain.composition._daemon_doctor import DaemonDoctorRunner
+    from superbrain.composition._daemon_session import _AdmittedOwnerSession
+
+    bg_local = threading.local()
+
+    def _in_bg() -> bool:
+        return getattr(bg_local, "depth", 0) > 0
+
+    @contextlib.contextmanager
+    def _bg_frame() -> Iterator[None]:
+        prev = getattr(bg_local, "depth", 0)
+        bg_local.depth = prev + 1
+        try:
+            yield
+        finally:
+            bg_local.depth = prev
+
+    bg_doctor_steps = [0]
+    bg_sql_count = [0]
+    request_sql_count = [0]
     arm_sql = [False]
 
+    orig_doctor_step = DaemonDoctorRunner.step
+    orig_doctor_worker = DaemonDoctorRunner._run_worker
+    orig_scan_continuity = _AdmittedOwnerSession._scan_continuity_if_due
+
+    def _traced_doctor_step(self_dr: DaemonDoctorRunner, *, allow_new_jobs: bool) -> bool:
+        with _bg_frame():
+            res = orig_doctor_step(self_dr, allow_new_jobs=allow_new_jobs)
+        if arm_sql[0] and res:
+            bg_doctor_steps[0] += 1
+        return res
+
+    def _traced_doctor_worker(self_dr: DaemonDoctorRunner, *args: Any, **kwargs: Any) -> None:
+        with _bg_frame():
+            orig_doctor_worker(self_dr, *args, **kwargs)
+
+    def _traced_scan_continuity(self_sess: _AdmittedOwnerSession) -> None:
+        with _bg_frame():
+            orig_scan_continuity(self_sess)
+
+    monkeypatch.setattr(DaemonDoctorRunner, "step", _traced_doctor_step)
+    monkeypatch.setattr(DaemonDoctorRunner, "_run_worker", _traced_doctor_worker)
+    monkeypatch.setattr(_AdmittedOwnerSession, "_scan_continuity_if_due", _traced_scan_continuity)
+
+    import sqlite3
+
+    traced_rts: list[Runtime] = []
+
     def _capture_sql_trace(rt: Runtime) -> None:
+        traced_rts.append(rt)
+
         def _trace(_sql: str) -> None:
-            if arm_sql[0]:
-                sql_count[0] += 1
+            if not arm_sql[0]:
+                return
+            if _in_bg():
+                bg_sql_count[0] += 1
+            else:
+                request_sql_count[0] += 1
 
         with rt.store.transaction() as txn:
             txn.db.set_trace_callback(_trace)
+        rt.policy._db.set_trace_callback(_trace)
+
+    orig_sqlite_connect = sqlite3.connect
+
+    def _spy_sqlite_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        conn = orig_sqlite_connect(*args, **kwargs)
+        if arm_sql[0] and not _in_bg():
+            request_sql_count[0] += 1
+        conn.set_trace_callback(lambda _sql: (
+            None if not arm_sql[0] else (
+                bg_sql_count.__setitem__(0, bg_sql_count[0] + 1)
+                if _in_bg()
+                else request_sql_count.__setitem__(0, request_sql_count[0] + 1)
+            )
+        ))
+        return cast(sqlite3.Connection, conn)
+
+    monkeypatch.setattr(sqlite3, "connect", _spy_sqlite_connect)
 
     loop = create_daemon_owner_loop(
         os_=adapters,
@@ -1701,6 +1774,7 @@ def test_tls_expiring_health_uses_clock_and_no_io(
         monotonic_clock=mono,
         domain=domain,
         hooks=DaemonTestHooks(before_bind=_capture_sql_trace),
+        job_handlers={},
     )
     try:
         ready = loop.start(cfg)
@@ -1708,24 +1782,32 @@ def test_tls_expiring_health_uses_clock_and_no_io(
         tok_a = _daemon_template.cred_a.token
         tok_b = _daemon_template.cred_b.token
 
-        # Arm SQLite statement counter + forbid cert file reads during shallow health & TLS-expired gate.
-        arm_sql[0] = True
-        from superbrain.adapters.os import tls_material
-
-        tls_reads = [0]
-        orig_read_tls = tls_material._read_owner_only_file
-
-        def _spy_read_tls(path: Path, os_: OsAdapters) -> bytes:
-            tls_reads[0] += 1
-            return orig_read_tls(path, os_)
-
-        monkeypatch.setattr(tls_material, "_read_owner_only_file", _spy_read_tls)
-
         def _shallow(token: str = tok_a) -> CallResult:
             return loop.submit(
                 ToolCommand("get_health", {"schema_version": "2.0"}, token=token),
                 mono.now + TOTAL_REQUEST_BUDGET_NS,
             ).result(timeout=1.0)
+
+        # Allow initial daemon loop startup to settle before arming zero-I/O gate
+        _shallow()
+        loop.run_owner_action(lambda: None).result(timeout=BOUND_WAIT_S)
+        bg_sql_count[0] = 0
+        request_sql_count[0] = 0
+
+        # Arm SQLite statement counter + forbid cert file reads during shallow health & TLS-expired gate.
+        arm_sql[0] = True
+        bg_tls_reads = [0]
+        request_tls_reads = [0]
+        orig_read_tls = tls_material._read_owner_only_file
+
+        def _spy_read_tls(path: Path, os_: OsAdapters) -> bytes:
+            if _in_bg():
+                bg_tls_reads[0] += 1
+            else:
+                request_tls_reads[0] += 1
+            return orig_read_tls(path, os_)
+
+        monkeypatch.setattr(tls_material, "_read_owner_only_file", _spy_read_tls)
 
         # 1. > 30 days remaining -> ready=True, degraded_codes=[].
         clock.set(not_after - dt.timedelta(days=30, seconds=1))
@@ -1763,7 +1845,7 @@ def test_tls_expiring_health_uses_clock_and_no_io(
                 "ok": False,
                 "error": {"code": "daemon_unavailable", "message": "daemon unavailable"},
             }
-        assert tls_reads[0] == 0 and sql_count[0] == 0
+        assert request_tls_reads[0] == 0 and request_sql_count[0] == 0
         arm_sql[0] = False
 
         # 4. C4 clock regression -> idempotency_clock_untrusted surfaces in RAM shallow health.
@@ -1823,6 +1905,190 @@ def test_tls_expiring_health_uses_clock_and_no_io(
             loop.stop()
 
 
+def test_tls_expiring_health_zero_request_io_while_periodic_doctor_due(
+    trusted_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _daemon_template: _DaemonTemplate,
+) -> None:
+    """R22-07: due periodic doctor/GC SQL runs cleanly between shallow health calls with zero request I/O."""
+    from superbrain.adapters.os import tls_material
+    from superbrain.composition._daemon_doctor import DaemonDoctorRunner
+    from superbrain.composition._daemon_session import _AdmittedOwnerSession
+
+    _, _, cfg = _instantiate_case(trusted_tmp, "tls-health-due-maint", _daemon_template)
+    clock = FakeClock(_daemon_template.base_time + dt.timedelta(minutes=5))
+    mono = _FakeMonotonicClock()
+    adapters = os_adapters(clock=clock, monotonic=mono)
+    ws_a = _daemon_template.ws_a
+    scope_a = Scope(ws_a.repo_id, ws_a.checkout_id)
+    domain = _DaemonTestDomain(ws_a=ws_a)
+
+    bg_local = threading.local()
+
+    def _in_bg() -> bool:
+        return getattr(bg_local, "depth", 0) > 0
+
+    @contextlib.contextmanager
+    def _bg_frame() -> Iterator[None]:
+        prev = getattr(bg_local, "depth", 0)
+        bg_local.depth = prev + 1
+        try:
+            yield
+        finally:
+            bg_local.depth = prev
+
+    bg_doctor_steps = [0]
+    bg_sql_count = [0]
+    request_sql_count = [0]
+    request_tls_reads = [0]
+    arm_sql = [False]
+
+    orig_doctor_step = DaemonDoctorRunner.step
+    orig_doctor_worker = DaemonDoctorRunner._run_worker
+    orig_scan_continuity = _AdmittedOwnerSession._scan_continuity_if_due
+    orig_read_tls = tls_material._read_owner_only_file
+
+    def _traced_doctor_step(self_dr: DaemonDoctorRunner, *, allow_new_jobs: bool) -> bool:
+        with _bg_frame():
+            res = orig_doctor_step(self_dr, allow_new_jobs=allow_new_jobs)
+        if arm_sql[0] and res:
+            bg_doctor_steps[0] += 1
+        return res
+
+    def _traced_doctor_worker(self_dr: DaemonDoctorRunner, *args: Any, **kwargs: Any) -> None:
+        with _bg_frame():
+            orig_doctor_worker(self_dr, *args, **kwargs)
+
+    def _traced_scan_continuity(self_sess: _AdmittedOwnerSession) -> None:
+        with _bg_frame():
+            orig_scan_continuity(self_sess)
+
+    def _spy_read_tls(path: Path, os_: OsAdapters) -> bytes:
+        if arm_sql[0] and not _in_bg():
+            request_tls_reads[0] += 1
+        return orig_read_tls(path, os_)
+
+    monkeypatch.setattr(DaemonDoctorRunner, "step", _traced_doctor_step)
+    monkeypatch.setattr(DaemonDoctorRunner, "_run_worker", _traced_doctor_worker)
+    monkeypatch.setattr(_AdmittedOwnerSession, "_scan_continuity_if_due", _traced_scan_continuity)
+    monkeypatch.setattr(tls_material, "_read_owner_only_file", _spy_read_tls)
+
+    import sqlite3
+
+    traced_rts: list[Runtime] = []
+
+    def _capture_sql_trace(rt: Runtime) -> None:
+        traced_rts.append(rt)
+
+        def _trace(_sql: str) -> None:
+            if not arm_sql[0]:
+                return
+            if _in_bg():
+                bg_sql_count[0] += 1
+            else:
+                request_sql_count[0] += 1
+
+        with rt.store.transaction() as txn:
+            txn.db.set_trace_callback(_trace)
+        rt.policy._db.set_trace_callback(_trace)
+
+    orig_sqlite_connect = sqlite3.connect
+
+    def _spy_sqlite_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        conn = orig_sqlite_connect(*args, **kwargs)
+        if arm_sql[0] and not _in_bg():
+            request_sql_count[0] += 1
+        conn.set_trace_callback(lambda _sql: (
+            None if not arm_sql[0] else (
+                bg_sql_count.__setitem__(0, bg_sql_count[0] + 1)
+                if _in_bg()
+                else request_sql_count.__setitem__(0, request_sql_count[0] + 1)
+            )
+        ))
+        return cast(sqlite3.Connection, conn)
+
+    monkeypatch.setattr(sqlite3, "connect", _spy_sqlite_connect)
+
+    loop = create_daemon_owner_loop(
+        os_=adapters,
+        clock=clock,
+        monotonic_clock=mono,
+        domain=domain,
+        hooks=DaemonTestHooks(before_bind=_capture_sql_trace),
+        job_handlers={},
+    )
+    try:
+        ready = loop.start(cfg)
+        not_after = ready.tls_not_after
+        tok_a = _daemon_template.cred_a.token
+        loop.run_owner_action(lambda: None).result(timeout=BOUND_WAIT_S)
+        arm_sql[0] = True
+
+        # Jump +335d so periodic 24h doctor/GC maintenance is guaranteed due between shallow requests.
+        clock.set(not_after - dt.timedelta(days=30))
+        h1 = loop.submit(
+            ToolCommand("get_health", {"schema_version": "2.0"}, token=tok_a),
+            mono.now + TOTAL_REQUEST_BUDGET_NS,
+        ).result(timeout=1.0)
+        assert h1["ok"] is True
+        assert cast(dict[str, JsonValue], h1["data"])["degraded_codes"] == ["tls_expiring"]
+
+        for _ in range(10):
+            if bg_doctor_steps[0] >= 1 and bg_sql_count[0] >= 1:
+                break
+            loop.run_owner_action(lambda: None).result(timeout=BOUND_WAIT_S)
+
+        clock.set(not_after + dt.timedelta(seconds=5))
+        h2 = loop.submit(
+            ToolCommand("get_health", {"schema_version": "2.0"}, token=tok_a),
+            mono.now + TOTAL_REQUEST_BUDGET_NS,
+        ).result(timeout=1.0)
+        assert h2["ok"] is True
+        assert cast(dict[str, JsonValue], h2["data"])["degraded_codes"] == ["tls_expired"]
+        blocked_call = loop.submit(
+            ToolCommand(
+                "submit_episode",
+                _episode_args(ws_a, "idem-blocked-due-maint"),
+                token=tok_a,
+                selected_scope=scope_a,
+            ),
+            mono.now + TOTAL_REQUEST_BUDGET_NS,
+        ).result(timeout=1.0)
+        assert blocked_call == {"ok": False, "error": {"code": "daemon_unavailable", "message": "daemon unavailable"}}
+
+        assert bg_doctor_steps[0] >= 1
+        assert bg_sql_count[0] >= 1
+        assert request_sql_count[0] == 0
+        assert request_tls_reads[0] == 0
+
+        # Oracle self-check (R22-07 R23): prove store DB, policy DB, standalone sqlite3.connect, and TLS read
+        # are all attributed to request counters outside _bg_frame().
+        assert traced_rts
+        rt_bound = traced_rts[0]
+
+        def _probe_store_and_policy() -> None:
+            with rt_bound.store.transaction() as txn:
+                txn.db.execute("SELECT 1").fetchall()
+            rt_bound.policy._db.execute("SELECT 1").fetchall()
+
+        prev_sql = request_sql_count[0]
+        loop.run_owner_action(_probe_store_and_policy).result(timeout=BOUND_WAIT_S)
+        assert request_sql_count[0] >= prev_sql + 2
+        prev_new = request_sql_count[0]
+        c_mem = sqlite3.connect(":memory:")
+        try:
+            c_mem.execute("SELECT 1").fetchall()
+        finally:
+            c_mem.close()
+        assert request_sql_count[0] > prev_new
+        tls_material._read_owner_only_file(cfg.cert_path, adapters)
+        assert request_tls_reads[0] >= 1
+        arm_sql[0] = False
+    finally:
+        with contextlib.suppress(BrainError):
+            loop.stop()
+
+
 def test_get_job_uses_owner_scope(
     trusted_tmp: Path,
     _daemon_template: _DaemonTemplate,
@@ -1835,7 +2101,7 @@ def test_get_job_uses_owner_scope(
     ws_a = _daemon_template.ws_a
     ws_b = _daemon_template.ws_b
 
-    assert dict(PRODUCTION_JOB_HANDLERS) == {}
+    assert set(PRODUCTION_JOB_HANDLERS) == {"continuity.refresh"}
 
     secret_global = b"secret-global-job-payload-9911"
     secret_scoped = b"secret-scoped-job-payload-9922"
@@ -1872,7 +2138,7 @@ def test_get_job_uses_owner_scope(
         rt_seed.close()
 
     # Start real production OwnerLoop (domain=None, job_handlers=None).
-    loop = create_daemon_owner_loop(os_=adapters, clock=clock, monotonic_clock=mono)
+    loop = create_daemon_owner_loop(os_=adapters, clock=clock, monotonic_clock=mono, job_handlers={})
     try:
         loop.start(cfg)
         dl_ns = mono.now + TOTAL_REQUEST_BUDGET_NS
@@ -1946,7 +2212,7 @@ def test_get_job_uses_owner_scope(
             ).result(timeout=BOUND_WAIT_S)
             assert denied == {"ok": False, "error": {"code": "not_found", "message": "not found"}}
 
-        # 3. Deep health succeeds in production mode while all 6 business tools return capability_unavailable.
+        # 3. Deep health succeeds in production mode; unimplemented SP3 business tools return capability_unavailable.
         deep_health_res = loop.submit(
             ToolCommand(
                 "get_health",
@@ -1963,23 +2229,10 @@ def test_get_job_uses_owner_scope(
 
         unsupported_calls: tuple[tuple[str, dict[str, JsonValue], Scope | None], ...] = (
             (
-                "prepare_task",
-                {
-                    "schema_version": "2.0",
-                    "workspace_id": ws_a.repo_id,
-                    "checkout_id": ws_a.checkout_id,
-                    "description": "task",
-                    "idempotency_key": "idem-cap-prep-0001",
-                },
-                scope_a,
-            ),
-            (
                 "search_knowledge",
                 {"schema_version": "2.0", "workspace_id": ws_a.repo_id, "query": "bug"},
                 scope_a,
             ),
-            ("get_artifact", _artifact_args(ws_a, "idem-cap-art-0001"), scope_a),
-            ("submit_episode", _episode_args(ws_a, "idem-cap-ep-0001"), scope_a),
             (
                 "record_outcome",
                 {
@@ -4260,13 +4513,16 @@ def test_stop_during_due_jobs_before_claim_commit_leaves_due_job_queued_at_attem
     close_returned = threading.Event()
     handler_ran = threading.Event()
 
-    orig_due_jobs = cast(Callable[[KernelTx, dt.datetime, int], tuple[JobRecord, ...]], tx_cls.due_jobs)
+    # the executor's claim query: every due job except system.doctor (the doctor runner owns those)
+    orig_due_jobs = cast(Callable[..., tuple[JobRecord, ...]], tx_cls.due_jobs_by_kinds)
     paused_due = False
 
-    def _due_jobs(tx: KernelTx, now: dt.datetime, limit: int) -> tuple[JobRecord, ...]:
+    def _due_jobs(
+        tx: KernelTx, now: dt.datetime, kinds: Sequence[str], limit: int, *, exclude: bool = False
+    ) -> tuple[JobRecord, ...]:
         nonlocal paused_due
-        rows = orig_due_jobs(tx, now, limit)
-        if not paused_due and rows and rows[0].job_id == due.job_id:
+        rows = orig_due_jobs(tx, now, kinds, limit, exclude=exclude)
+        if exclude and not paused_due and rows and rows[0].job_id == due.job_id:
             paused_due = True
             in_due_query.set()
             assert release_due_query.wait(BOUND_WAIT_S), "due_jobs barrier timed out"
@@ -4276,7 +4532,7 @@ def test_stop_during_due_jobs_before_claim_commit_leaves_due_job_queued_at_attem
         handler_ran.set()
         return ()
 
-    monkeypatch.setattr(tx_cls, "due_jobs", _due_jobs)
+    monkeypatch.setattr(tx_cls, "due_jobs_by_kinds", _due_jobs)
     _observe_executor_close(monkeypatch, close_entered, close_returned)
 
     loop = create_daemon_owner_loop(
@@ -4362,13 +4618,13 @@ def test_claim_admitted_before_stop_skips_handler_and_recovers_on_next_epoch(
     close_returned = threading.Event()
     handler_ran = threading.Event()
 
-    orig_lease_next = JobService.lease_next
+    orig_lease_next = JobService.lease_next_for_kinds  # the executor's claim (it excludes system.doctor)
     paused_claim = False
 
-    def _lease_next(service: JobService, epoch: int, now: dt.datetime) -> JobLease | None:
+    def _lease_next(service: JobService, epoch: int, now: dt.datetime, *a: Any, **kw: Any) -> JobLease | None:
         nonlocal paused_claim
-        lease = orig_lease_next(service, epoch, now)
-        if not paused_claim and lease is not None and lease.job_id == admitted.job_id:
+        lease = orig_lease_next(service, epoch, now, *a, **kw)
+        if kw.get("exclude") and not paused_claim and lease is not None and lease.job_id == admitted.job_id:
             paused_claim = True
             claim_admitted.set()
             assert release_after_claim.wait(BOUND_WAIT_S), "post-claim barrier timed out"
@@ -4378,7 +4634,7 @@ def test_claim_admitted_before_stop_skips_handler_and_recovers_on_next_epoch(
         handler_ran.set()
         return ()
 
-    monkeypatch.setattr(JobService, "lease_next", _lease_next)
+    monkeypatch.setattr(JobService, "lease_next_for_kinds", _lease_next)
     _observe_executor_close(monkeypatch, close_entered, close_returned)
 
     loop_1 = create_daemon_owner_loop(
@@ -4786,7 +5042,7 @@ def test_concurrent_future_cancel_and_unexpected_owner_exit_keep_loop_safe(
             return release_gate.wait(BOUND_WAIT_S)
 
         gate_fut = loop_a.run_owner_action(_gate)
-        assert gate_entered.wait(timeout=1.0), "owner did not enter gate action"
+        assert gate_entered.wait(timeout=BOUND_WAIT_S), "owner did not enter gate action"
         return gate_fut, release_gate
 
     def _assert_owner_alive(tag: str) -> None:
@@ -4809,7 +5065,7 @@ def test_concurrent_future_cancel_and_unexpected_owner_exit_keep_loop_safe(
         endpoint_path_a = DataRoot.at(root_a).endpoint_path
         assert ready_a.endpoint.port > 0
         assert endpoint_path_a.exists()
-        owner_thread = loop_a.run_owner_action(threading.current_thread).result(timeout=1.0)
+        owner_thread = loop_a.run_owner_action(threading.current_thread).result(timeout=BOUND_WAIT_S)
 
         # Subcase A1: apply_worker_command(WorkerUsage(...)) racing Future.cancel() on set_result.
         gate_1, release_1 = _hold_owner_gate()
@@ -4820,11 +5076,11 @@ def test_concurrent_future_cancel_and_unexpected_owner_exit_keep_loop_safe(
             armed_after=usage_committed,
         )
         release_1.set()
-        assert gate_1.result(timeout=1.0) is True
+        assert gate_1.result(timeout=BOUND_WAIT_S) is True
         assert usage_delivering.wait(timeout=2.0), "owner did not enter WorkerUsage Future delivery"
         assert usage_fut.cancel() is True
         usage_cancelled.set()
-        assert usage_delivered.wait(timeout=1.0), "WorkerUsage set_result was not attempted"
+        assert usage_delivered.wait(timeout=BOUND_WAIT_S), "WorkerUsage set_result was not attempted"
         _assert_owner_alive("after-usage-set-result")
 
         # Subcase A2: internal owner action racing Future.cancel() on set_exception.
@@ -4836,11 +5092,11 @@ def test_concurrent_future_cancel_and_unexpected_owner_exit_keep_loop_safe(
             armed_after=err_action_ran,
         )
         release_2.set()
-        assert gate_2.result(timeout=1.0) is True
+        assert gate_2.result(timeout=BOUND_WAIT_S) is True
         assert err_delivering.wait(timeout=2.0), "owner did not enter set_exception Future delivery"
         assert err_fut.cancel() is True
         err_cancelled.set()
-        assert err_delivered.wait(timeout=1.0), "owner action set_exception was not attempted"
+        assert err_delivered.wait(timeout=BOUND_WAIT_S), "owner action set_exception was not attempted"
         _assert_owner_alive("after-owner-set-exception")
 
         # Subcase A3: projected Future[CallResult] from loop.submit(...) racing Future.cancel() on set_result.
@@ -4856,11 +5112,11 @@ def test_concurrent_future_cancel_and_unexpected_owner_exit_keep_loop_safe(
             armed_after=get_job_ran,
         )
         release_3.set()
-        assert gate_3.result(timeout=1.0) is True
+        assert gate_3.result(timeout=BOUND_WAIT_S) is True
         assert call_delivering.wait(timeout=2.0), "owner did not enter submit() projected Future delivery"
         assert call_fut.cancel() is True
         call_cancelled.set()
-        assert call_delivered.wait(timeout=1.0), "submit() projected set_result was not attempted"
+        assert call_delivered.wait(timeout=BOUND_WAIT_S), "submit() projected set_result was not attempted"
         _assert_owner_alive("after-submit-project-cancel")
 
         # Subcase A4: Reservation Future[OwnerReply] from loop.submit_reply(...) racing Future.cancel() on set_result.
@@ -4876,11 +5132,11 @@ def test_concurrent_future_cancel_and_unexpected_owner_exit_keep_loop_safe(
             armed_after=get_job_ran,
         )
         release_4.set()
-        assert gate_4.result(timeout=1.0) is True
+        assert gate_4.result(timeout=BOUND_WAIT_S) is True
         assert reply_delivering.wait(timeout=2.0), "owner did not enter submit_reply() Future delivery"
         assert reply_fut.cancel() is True
         reply_cancelled.set()
-        assert reply_delivered.wait(timeout=1.0), "submit_reply() set_result was not attempted"
+        assert reply_delivered.wait(timeout=BOUND_WAIT_S), "submit_reply() set_result was not attempted"
         _assert_owner_alive("after-submit-reply-cancel")
 
         assert futures_logger_errors == []
@@ -4938,22 +5194,22 @@ def test_concurrent_future_cancel_and_unexpected_owner_exit_keep_loop_safe(
 
     step_entered = threading.Event()
     release_boom = threading.Event()
-    orig_lease_next = JobService.lease_next
+    orig_lease_next = JobService.lease_next_for_kinds  # the executor's claim (it excludes system.doctor)
     crashed_once = False
 
-    def _boom_lease_next(service: JobService, epoch: int, now: dt.datetime) -> JobLease | None:
+    def _boom_lease_next(service: JobService, epoch: int, now: dt.datetime, *a: Any, **kw: Any) -> JobLease | None:
         nonlocal crashed_once
-        if not crashed_once:
+        if kw.get("exclude") and not crashed_once:
             crashed_once = True
             step_entered.set()
             assert release_boom.wait(BOUND_WAIT_S), "unexpected-exit barrier timed out"
             raise RuntimeError("injected unexpected owner step failure")
-        return orig_lease_next(service, epoch, now)
+        return orig_lease_next(service, epoch, now, *a, **kw)
 
     def _noop_job_handler(_spec: JobSpec, _ctx: JobContext) -> tuple[ObjectRef, ...]:
         return ()
 
-    monkeypatch.setattr(JobService, "lease_next", _boom_lease_next)
+    monkeypatch.setattr(JobService, "lease_next_for_kinds", _boom_lease_next)
     loop_b = create_daemon_owner_loop(
         os_=adapters_b,
         clock=clock_b,
@@ -4964,7 +5220,7 @@ def test_concurrent_future_cancel_and_unexpected_owner_exit_keep_loop_safe(
         endpoint_path_b = DataRoot.at(root_b).endpoint_path
         assert ready_b.endpoint.port > 0
         assert endpoint_path_b.exists()
-        assert step_entered.wait(timeout=1.0), "owner did not reach step_owner_work barrier"
+        assert step_entered.wait(timeout=BOUND_WAIT_S), "owner did not reach step_owner_work barrier"
 
         queued_action_fut = loop_b.run_owner_action(lambda: "never-runs")
         queued_tool_fut = loop_b.submit(
@@ -5163,7 +5419,8 @@ def test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arb
     # Part A: Arbiter callback blocked past shared stop() cutoff -> bounded return + ShutdownState.OVERRUN.
     root_a, _, cfg_a = _instantiate_case(trusted_tmp, "r03-arbiter-join-overrun", _daemon_template)
     clock_a = FakeClock(base_now)
-    adapters_a = os_adapters(clock=clock_a)
+    mono_a = FakeMonotonicClock()
+    adapters_a = os_adapters(clock=clock_a, monotonic=mono_a)
 
     rt_seed_a = reopen_kernel_job_runtime(root_a, _daemon_template.store_id, adapters_a)
     try:
@@ -5195,7 +5452,7 @@ def test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arb
         owner_held_a.set()
         return release_owner_a.wait(BOUND_WAIT_S)
 
-    loop_a = create_daemon_owner_loop(os_=adapters_a, clock=clock_a)
+    loop_a = create_daemon_owner_loop(os_=adapters_a, clock=clock_a, monotonic_clock=mono_a)
     first_rep: ShutdownReport | None = None
     second_rep: ShutdownReport | None = None
     third_rep: ShutdownReport | None = None
@@ -5205,67 +5462,108 @@ def test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arb
     try:
         ready_a = loop_a.start(cfg_a)
         epoch_a = ready_a.identity.writer_epoch
-        owner_thread_a = loop_a.run_owner_action(threading.current_thread).result(timeout=1.0)
+        owner_thread_a = loop_a.run_owner_action(threading.current_thread).result(timeout=BOUND_WAIT_S)
 
         hold_fut_a = loop_a.run_owner_action(_hold_owner_a)
-        assert owner_held_a.wait(timeout=1.0), "owner did not enter hold barrier"
+        assert owner_held_a.wait(timeout=BOUND_WAIT_S), "owner did not enter hold barrier"
 
         expiring_fut_a = loop_a.submit(
             ToolCommand("get_job", {"schema_version": "2.0", "job_id": seeded_a.job_id}, token=tok_a),
             adapters_a.monotonic.monotonic_ns() + TOTAL_REQUEST_BUDGET_NS,
         )
         expiring_fut_a.add_done_callback(_on_arbiter_done_a)
+        mono_a.advance(TOTAL_REQUEST_BUDGET_NS + 1)
         assert arbiter_cb_entered.wait(timeout=2.5), "deadline arbiter did not settle expiring get_job"
         assert arbiter_cb_threads and all(arbiter_cb_threads[0] is not t for t in (caller_thread, owner_thread_a))
         assert arbiter_cb_envs[0]["ok"] is False
         assert cast(dict[str, JsonValue], arbiter_cb_envs[0]["error"])["code"] == ErrorCode.DEADLINE_EXCEEDED.value
 
         release_owner_a.set()
-        assert hold_fut_a.result(timeout=1.0) is True
+        assert hold_fut_a.result(timeout=BOUND_WAIT_S) is True
+
+        arbiter_thread_a = arbiter_cb_threads[0]
+        spy_lock = threading.Lock()
+        closed_wait_calls: list[tuple[int, float | None, float]] = []
+        owner_join_calls: list[tuple[int, float | None, float]] = []
+        arbiter_join_calls: list[tuple[int, float | None, float]] = []
+        observed_deadlines: list[float] = []
+        first_cutoff = 0.0
+
+        orig_closed_wait = loop_a._closed_done.wait
+        orig_owner_join = owner_thread_a.join
+        orig_arbiter_join = arbiter_thread_a.join
+
+        def _spy_closed_wait(timeout: float | None = None) -> bool:
+            called_at = time.perf_counter()
+            with spy_lock:
+                closed_wait_calls.append((threading.get_ident(), timeout, called_at))
+            return orig_closed_wait(timeout=timeout)
+
+        def _spy_owner_join(timeout: float | None = None) -> None:
+            called_at = time.perf_counter()
+            with spy_lock:
+                owner_join_calls.append((threading.get_ident(), timeout, called_at))
+            orig_owner_join(timeout=timeout)
+
+        def _spy_arbiter_join(timeout: float | None = None) -> None:
+            called_at = time.perf_counter()
+            with spy_lock:
+                arbiter_join_calls.append((threading.get_ident(), timeout, called_at))
+            orig_arbiter_join(timeout=timeout)
 
         with ThreadPoolExecutor(max_workers=3) as pool:
-            stop_started = time.monotonic()
-            first_stop_fut = pool.submit(loop_a.stop, grace_s=1.30)
-            _wait_until(lambda: loop_a.ready is None, desc="first stop caller to lock shared cutoff")
-            second_stop_fut = pool.submit(loop_a.stop, grace_s=3.0)
-            try:
-                pre_release_deadline = stop_started + 1.65
+            with monkeypatch.context() as hooks_a:
+                hooks_a.setattr(loop_a._closed_done, "wait", _spy_closed_wait)
+                hooks_a.setattr(owner_thread_a, "join", _spy_owner_join)
+                hooks_a.setattr(arbiter_thread_a, "join", _spy_arbiter_join)
+                stop_started = time.monotonic()
+                first_stop_fut = pool.submit(loop_a.stop, grace_s=0.55)
+                _wait_until(lambda: loop_a.ready is None, desc="first stop caller to lock shared cutoff")
+                first_cutoff = loop_a._stop_wall_deadline
+                second_stop_fut = pool.submit(loop_a.stop, grace_s=3.0)
                 try:
-                    first_rep = first_stop_fut.result(
-                        timeout=max(0.01, pre_release_deadline - time.monotonic())
-                    )
-                    first_returned_before_cb_release = (
-                        not cb_released_marker.is_set() and not arbiter_cb_exited.is_set()
-                    )
-                except TimeoutError:
-                    first_returned_before_cb_release = False
-                try:
-                    second_rep = second_stop_fut.result(
-                        timeout=max(0.01, pre_release_deadline - time.monotonic())
-                    )
-                    second_returned_before_cb_release = (
-                        not cb_released_marker.is_set() and not arbiter_cb_exited.is_set()
-                    )
-                except TimeoutError:
-                    second_returned_before_cb_release = False
-                if first_returned_before_cb_release and second_returned_before_cb_release:
-                    third_stop_fut = pool.submit(loop_a.stop, grace_s=0.5)
+                    pre_release_deadline = stop_started + 0.85
                     try:
-                        third_rep = third_stop_fut.result(timeout=0.35)
-                        third_returned_before_cb_release = (
+                        first_rep = first_stop_fut.result(
+                            timeout=max(0.01, pre_release_deadline - time.monotonic())
+                        )
+                        first_returned_before_cb_release = (
                             not cb_released_marker.is_set() and not arbiter_cb_exited.is_set()
                         )
                     except TimeoutError:
-                        third_returned_before_cb_release = False
-            finally:
-                cb_released_marker.set()
-                release_arbiter_cb.set()
+                        first_returned_before_cb_release = False
+                    try:
+                        second_rep = second_stop_fut.result(
+                            timeout=max(0.01, pre_release_deadline - time.monotonic())
+                        )
+                        second_returned_before_cb_release = (
+                            not cb_released_marker.is_set() and not arbiter_cb_exited.is_set()
+                        )
+                    except TimeoutError:
+                        second_returned_before_cb_release = False
+                    observed_deadlines.append(loop_a._stop_wall_deadline)
+                    if first_returned_before_cb_release and second_returned_before_cb_release:
+                        third_start_idx = len(closed_wait_calls)
+                        third_stop_fut = pool.submit(loop_a.stop, grace_s=0.5)
+                        try:
+                            third_rep = third_stop_fut.result(timeout=0.30)
+                            third_returned_before_cb_release = (
+                                not cb_released_marker.is_set() and not arbiter_cb_exited.is_set()
+                            )
+                        except TimeoutError:
+                            third_returned_before_cb_release = False
+                        observed_deadlines.append(loop_a._stop_wall_deadline)
+                    else:
+                        third_start_idx = len(closed_wait_calls)
+                finally:
+                    cb_released_marker.set()
+                    release_arbiter_cb.set()
 
             if first_rep is None:
                 first_rep = first_stop_fut.result(timeout=BOUND_WAIT_S)
             if second_rep is None:
                 second_rep = second_stop_fut.result(timeout=BOUND_WAIT_S)
-            assert arbiter_cb_exited.wait(timeout=1.0)
+            assert arbiter_cb_exited.wait(timeout=BOUND_WAIT_S)
             final_rep_a = loop_a.wait_closed(timeout=BOUND_WAIT_S)
     finally:
         cb_released_marker.set()
@@ -5278,6 +5576,17 @@ def test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arb
     assert first_returned_before_cb_release is True
     assert second_returned_before_cb_release is True
     assert third_returned_before_cb_release is True
+    assert observed_deadlines == [first_cutoff, first_cutoff]
+    assert len(closed_wait_calls) >= 3
+    for _tid, wait_to, called_at in closed_wait_calls:
+        assert wait_to is not None and 0.0 <= wait_to <= max(0.0, first_cutoff - called_at) + 0.02
+        assert wait_to <= 0.55 + 1e-6
+    third_waits = [wait_to for _tid, wait_to, _ts in closed_wait_calls[third_start_idx:]]
+    assert third_waits and all(w is not None and w <= 0.05 for w in third_waits)
+    assert arbiter_join_calls
+    for _tid, join_to, called_at in (*owner_join_calls, *arbiter_join_calls):
+        assert join_to is not None and join_to <= max(0.01, first_cutoff - called_at) + 0.02
+        assert join_to <= 0.55 + 0.02
     assert first_rep is not None
     assert (first_rep.state, first_rep.error_code) == (ShutdownState.OVERRUN, ErrorCode.DEADLINE_EXCEEDED)
     assert second_rep is not None
@@ -5301,7 +5610,8 @@ def test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arb
     # Part B: Positive control — arbiter callback releases within remaining shared cutoff -> ShutdownState.STOPPED.
     root_b, _, cfg_b = _instantiate_case(trusted_tmp, "r03-arbiter-join-stopped", _daemon_template)
     clock_b = FakeClock(base_now + dt.timedelta(minutes=1))
-    adapters_b = os_adapters(clock=clock_b)
+    mono_b = FakeMonotonicClock()
+    adapters_b = os_adapters(clock=clock_b, monotonic=mono_b)
 
     rt_seed_b = reopen_kernel_job_runtime(root_b, _daemon_template.store_id, adapters_b)
     try:
@@ -5330,23 +5640,24 @@ def test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arb
         owner_held_b.set()
         return release_owner_b.wait(BOUND_WAIT_S)
 
-    loop_b = create_daemon_owner_loop(os_=adapters_b, clock=clock_b)
+    loop_b = create_daemon_owner_loop(os_=adapters_b, clock=clock_b, monotonic_clock=mono_b)
     try:
         loop_b.start(cfg_b)
-        owner_thread_b = loop_b.run_owner_action(threading.current_thread).result(timeout=1.0)
+        owner_thread_b = loop_b.run_owner_action(threading.current_thread).result(timeout=BOUND_WAIT_S)
         hold_fut_b = loop_b.run_owner_action(_hold_owner_b)
-        assert owner_held_b.wait(timeout=1.0)
+        assert owner_held_b.wait(timeout=BOUND_WAIT_S)
 
         expiring_fut_b = loop_b.submit(
             ToolCommand("get_job", {"schema_version": "2.0", "job_id": seeded_b.job_id}, token=tok_a),
             adapters_b.monotonic.monotonic_ns() + TOTAL_REQUEST_BUDGET_NS,
         )
         expiring_fut_b.add_done_callback(_on_arbiter_done_b)
+        mono_b.advance(TOTAL_REQUEST_BUDGET_NS + 1)
         assert arbiter_cb_entered_b.wait(timeout=2.5), "Part B arbiter callback did not fire"
         assert arbiter_cb_threads_b and all(arbiter_cb_threads_b[0] is not t for t in (caller_thread, owner_thread_b))
 
         release_owner_b.set()
-        assert hold_fut_b.result(timeout=1.0) is True
+        assert hold_fut_b.result(timeout=BOUND_WAIT_S) is True
 
         arbiter_b = arbiter_cb_threads_b[0]
         original_join_b = arbiter_b.join
@@ -5369,7 +5680,7 @@ def test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arb
                 release_arbiter_cb_b.set()
             rep_b = stop_fut_b.result(timeout=1.5)
 
-        assert arbiter_cb_exited_b.wait(timeout=1.0)
+        assert arbiter_cb_exited_b.wait(timeout=BOUND_WAIT_S)
         assert (rep_b.state, rep_b.error_code) == (ShutdownState.STOPPED, None)
         assert rep_b.endpoint_removed is True
         assert loop_b.wait_closed(timeout=0.0) == rep_b
@@ -5383,7 +5694,8 @@ def test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arb
     # Part C: Foreground serve() waits for both owner & arbiter exit on OVERRUN and returns exit code 1.
     root_c, _, cfg_c = _instantiate_case(trusted_tmp, "r03-arbiter-serve-overrun", _daemon_template)
     clock_c = FakeClock(base_now + dt.timedelta(minutes=2))
-    adapters_c = os_adapters(clock=clock_c)
+    mono_c = FakeMonotonicClock()
+    adapters_c = os_adapters(clock=clock_c, monotonic=mono_c)
 
     rt_seed_c = reopen_kernel_job_runtime(root_c, _daemon_template.store_id, adapters_c)
     try:
@@ -5440,20 +5752,21 @@ def test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arb
     try:
         assert ready_ev_c.wait(timeout=BOUND_WAIT_S)
         lp_c = loop_c_ref[0]
-        owner_thread_c = lp_c.run_owner_action(threading.current_thread).result(timeout=1.0)
+        owner_thread_c = lp_c.run_owner_action(threading.current_thread).result(timeout=BOUND_WAIT_S)
         hold_fut_c = lp_c.run_owner_action(_hold_owner_c)
-        assert owner_held_c.wait(timeout=1.0)
+        assert owner_held_c.wait(timeout=BOUND_WAIT_S)
 
         expiring_fut_c = lp_c.submit(
             ToolCommand("get_job", {"schema_version": "2.0", "job_id": seeded_c.job_id}, token=tok_a),
             adapters_c.monotonic.monotonic_ns() + TOTAL_REQUEST_BUDGET_NS,
         )
         expiring_fut_c.add_done_callback(_on_arbiter_done_c)
+        mono_c.advance(TOTAL_REQUEST_BUDGET_NS + 1)
         assert arbiter_cb_entered_c.wait(timeout=2.5), "Part C arbiter callback did not fire"
         assert arbiter_cb_threads_c and all(arbiter_cb_threads_c[0] is not t for t in (caller_thread, owner_thread_c))
 
         release_owner_c.set()
-        assert hold_fut_c.result(timeout=1.0) is True
+        assert hold_fut_c.result(timeout=BOUND_WAIT_S) is True
 
         stop_ev_c.set()
         _wait_until(
@@ -5464,7 +5777,7 @@ def test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arb
         assert not serve_done_c.wait(timeout=0.10), "serve() returned while arbiter callback was still running"
         release_arbiter_cb_c.set()
         assert serve_done_c.wait(timeout=BOUND_WAIT_S)
-        assert arbiter_cb_exited_c.wait(timeout=1.0)
+        assert arbiter_cb_exited_c.wait(timeout=BOUND_WAIT_S)
         assert serve_rc_c == [1]
     finally:
         release_arbiter_cb_c.set()
@@ -5538,7 +5851,7 @@ def test_notifier_thread_start_failure_during_overrun_preserves_shutdown_report_
         try:
             loop.start(cfg)
             hold_fut = loop.run_owner_action(_hold_owner)
-            assert owner_entered.wait(timeout=1.0), "owner did not enter blocking action"
+            assert owner_entered.wait(timeout=BOUND_WAIT_S), "owner did not enter blocking action"
 
             queued_call_fut = loop.submit(
                 ToolCommand("get_job", {"schema_version": "2.0", "job_id": seeded_job.job_id}, token=tok_a),
@@ -5562,7 +5875,7 @@ def test_notifier_thread_start_failure_during_overrun_preserves_shutdown_report_
                         stop_raised = exc
 
                 release_owner.set()
-                _ = hold_fut.result(timeout=1.0)
+                _ = hold_fut.result(timeout=BOUND_WAIT_S)
                 final_rep = loop.wait_closed(timeout=BOUND_WAIT_S)
                 call_settled_in_time = settled_event.wait(timeout=1.0 if stop_raised is None else 0.05)
                 internal_settled_in_time = internal_settled_event.wait(
@@ -5723,7 +6036,7 @@ def test_stop_callers_return_at_cutoff_without_waiting_on_burst_notifier_bootstr
     try:
         loop.start(cfg)
         hold_fut = loop.run_owner_action(_hold_owner)
-        assert owner_entered.wait(timeout=1.0), "owner did not enter hold barrier"
+        assert owner_entered.wait(timeout=BOUND_WAIT_S), "owner did not enter hold barrier"
 
         first_fut = loop.submit(
             ToolCommand("get_job", {"schema_version": "2.0", "job_id": seeded_job.job_id}, token=tok_a),
@@ -5762,7 +6075,7 @@ def test_stop_callers_return_at_cutoff_without_waiting_on_burst_notifier_bootstr
             t_stop_1.join(timeout=BOUND_WAIT_S)
             t_stop_2.join(timeout=BOUND_WAIT_S)
             release_owner.set()
-            _ = hold_fut.result(timeout=1.0)
+            _ = hold_fut.result(timeout=BOUND_WAIT_S)
             assert first_cb_done.wait(timeout=1.5)
             assert second_cb_done.wait(timeout=1.5)
             assert internal_cb_done.wait(timeout=1.5)
@@ -5963,7 +6276,7 @@ def test_burst_start_failure_with_blocking_standby_callback_still_settles_siblin
     try:
         loop.start(cfg)
         hold_fut = loop.run_owner_action(_hold_owner)
-        assert owner_entered.wait(timeout=1.0), "owner did not enter hold barrier"
+        assert owner_entered.wait(timeout=BOUND_WAIT_S), "owner did not enter hold barrier"
 
         first_fut = loop.submit(
             ToolCommand("get_job", {"schema_version": "2.0", "job_id": seeded_job.job_id}, token=tok_a),
@@ -6047,7 +6360,7 @@ def test_burst_start_failure_with_blocking_standby_callback_still_settles_siblin
             t_stop_1.join(timeout=BOUND_WAIT_S)
             t_stop_2.join(timeout=BOUND_WAIT_S)
             release_owner.set()
-            _ = hold_fut.result(timeout=1.0)
+            _ = hold_fut.result(timeout=BOUND_WAIT_S)
             assert first_cb_exited.wait(timeout=1.5)
             assert sibling_submit_cb_done.wait(timeout=1.5)
             assert sibling_reply_cb_done.wait(timeout=1.5)
@@ -6227,7 +6540,7 @@ def test_stop_callers_never_run_callbacks_inline_when_owner_closes_notifier_befo
     try:
         loop.start(cfg)
         hold_fut = loop.run_owner_action(_hold_owner)
-        assert owner_entered.wait(timeout=1.0), "owner did not enter hold barrier"
+        assert owner_entered.wait(timeout=BOUND_WAIT_S), "owner did not enter hold barrier"
 
         queued_fut = loop.submit(
             ToolCommand("get_job", {"schema_version": "2.0", "job_id": seeded_job.job_id}, token=tok_a),
@@ -6284,7 +6597,7 @@ def test_stop_callers_never_run_callbacks_inline_when_owner_closes_notifier_befo
 
             # Let owner finish runtime teardown, remove endpoint.json, and close notifier BEFORE orig_submit runs.
             release_owner.set()
-            _ = hold_fut.result(timeout=1.0)
+            _ = hold_fut.result(timeout=BOUND_WAIT_S)
             _wait_until(
                 lambda: not DataRoot.at(root).endpoint_path.exists(),
                 timeout=1.5,
@@ -6524,7 +6837,7 @@ def test_multiple_done_callbacks_on_same_cancelled_future_run_sequentially_while
     try:
         loop.start(cfg)
         hold_fut = loop.run_owner_action(_hold_owner)
-        assert owner_entered.wait(timeout=1.0), "owner did not enter hold barrier"
+        assert owner_entered.wait(timeout=BOUND_WAIT_S), "owner did not enter hold barrier"
 
         fut_submit = loop.submit(
             ToolCommand("get_job", {"schema_version": "2.0", "job_id": seeded_job.job_id}, token=tok_a),
@@ -6579,7 +6892,7 @@ def test_multiple_done_callbacks_on_same_cancelled_future_run_sequentially_while
         assert cb_a_done.wait(timeout=1.5)
         assert cb_b_done.wait(timeout=1.5)
         release_owner.set()
-        _ = hold_fut.result(timeout=1.0)
+        _ = hold_fut.result(timeout=BOUND_WAIT_S)
         final_rep = loop.wait_closed(timeout=5.0)
     finally:
         sb_logger.removeHandler(log_handler)
@@ -6742,13 +7055,13 @@ def test_raising_future_callbacks_log_static_code_without_leaking_exception_text
 
         # Path A: Normal owner completion with pre-registered callbacks.
         gate_a_fut = loop.run_owner_action(_hold_gate_a)
-        assert gate_a_entered.wait(timeout=1.0)
+        assert gate_a_entered.wait(timeout=BOUND_WAIT_S)
         fut_ok = loop.run_owner_action(lambda: "done-ok")
         fut_ok.add_done_callback(_cb_a1)
         fut_ok.add_done_callback(_cb_a2)
         assert not fut_ok.done()
         release_gate_a.set()
-        assert gate_a_fut.result(timeout=1.0) is True
+        assert gate_a_fut.result(timeout=BOUND_WAIT_S) is True
         assert fut_ok.result(timeout=1.0) == "done-ok"
         assert path_a_done.wait(timeout=1.5)
 
@@ -6759,7 +7072,7 @@ def test_raising_future_callbacks_log_static_code_without_leaking_exception_text
 
         # Path C: Deferred shutdown overrun cancellation callbacks.
         hold_c_fut = loop.run_owner_action(_hold_owner_c)
-        assert owner_c_entered.wait(timeout=1.0)
+        assert owner_c_entered.wait(timeout=BOUND_WAIT_S)
         fut_cancel = loop.submit(
             ToolCommand("get_job", {"schema_version": "2.0", "job_id": seeded_job.job_id}, token=tok_a),
             adapters.monotonic.monotonic_ns() + 10 * TOTAL_REQUEST_BUDGET_NS,
@@ -6777,7 +7090,7 @@ def test_raising_future_callbacks_log_static_code_without_leaking_exception_text
         assert path_c_done.wait(timeout=1.5)
         assert sibling_done.wait(timeout=1.5)
         release_owner_c.set()
-        assert hold_c_fut.result(timeout=1.0) is True
+        assert hold_c_fut.result(timeout=BOUND_WAIT_S) is True
         final_rep = loop.wait_closed(timeout=5.0)
     finally:
         sb_logger.removeHandler(log_handler)

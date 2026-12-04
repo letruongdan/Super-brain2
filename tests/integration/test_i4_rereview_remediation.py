@@ -461,8 +461,8 @@ def test_r2_01_queued_store_action_not_run_after_credential_revoked(
 class _SnapshotBarrier:
     """Wraps ``storage.backup._snapshot_db``: after the first doctor scratch DB copy completes, block until released."""
 
-    def __init__(self, scratch: Path) -> None:
-        self._scratch = scratch
+    def __init__(self, test_root: Path) -> None:
+        self._test_root = test_root
         self._lock = threading.Lock()
         self.armed = False
         self.first_dest: Path | None = None
@@ -476,7 +476,8 @@ class _SnapshotBarrier:
         def _barrier(source: Any, dest: Path, os_arg: Any) -> None:
             orig(source, dest, os_arg)
             block = False
-            if bar.armed and _is_under(Path(dest), bar._scratch) and "doctor-snap-" in str(dest):
+            snapshot = dest.parent.parent
+            if bar.armed and snapshot.name.startswith("doctor-snap-") and _is_under(snapshot, bar._test_root):
                 with bar._lock:
                     if bar.first_dest is None:
                         bar.first_dest = Path(dest)
@@ -527,7 +528,7 @@ def _r202_run(trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, label: str, *,
     clock = FakeClock(_base_utc_now())
     mono = FakeMonotonicClock(1_000_000_000)
     _rep, cfg, _priv, ca_pem, _leaf, cli_token, os_ = _init_doctor_root(trusted_tmp / label, clock)
-    barrier = _SnapshotBarrier(DataRoot.at(cfg.data_root).scratch_dir)
+    barrier = _SnapshotBarrier(cfg.data_root.parent)
     barrier.install(monkeypatch)
     with _serve(cfg, os_=os_, clock=clock, mono=mono) as daemon:
         assert daemon.loop.wait_doctor_settled(timeout=BOUND_WAIT_S)
@@ -601,7 +602,7 @@ def test_r2_02_restore_between_copies_is_never_committed_as_fresh(
     finally:
         rt.close()
 
-    barrier = _SnapshotBarrier(root.scratch_dir)
+    barrier = _SnapshotBarrier(root.root.parent)
     barrier.install(monkeypatch)
     orig_read = StorageDoctorReader.read_snapshot
     tagged: list[str] = []

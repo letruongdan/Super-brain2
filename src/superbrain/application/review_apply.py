@@ -54,7 +54,7 @@ from superbrain.ports.proposals import (
     RollbackPlan,
 )
 
-__all__ = ["ReviewApplyService", "TargetWriteInput"]
+__all__ = ["ReviewApplyService", "TargetBasePrecondition", "TargetWriteInput"]
 
 
 def _invalid(message: str = "invalid input") -> BrainError:
@@ -66,6 +66,13 @@ def _conflict(message: str = "revision conflict") -> BrainError:
 
 
 @dataclass(frozen=True)
+class TargetBasePrecondition:
+    """Require a specific base digest, or require absence when the digest is None."""
+
+    digest: str | None
+
+
+@dataclass(frozen=True)
 class TargetWriteInput:
     root_path: Path
     rel_path: str
@@ -73,6 +80,7 @@ class TargetWriteInput:
     managed_format: ManagedFormat
     slice_id: str
     managed_slice_digest: str | None = None
+    base_precondition: TargetBasePrecondition | None = None
 
 
 class ReviewApplyService:
@@ -160,6 +168,9 @@ class ReviewApplyService:
             parent_id, tgt_id, _ = verify_target(item.root_path, norm_rel, self._os, allow_missing_parent=True)
             tgt = target_path(item.root_path, norm_rel)
             base_present = tgt_id is not None
+            expected_base = item.base_precondition
+            if expected_base is not None and base_present != (expected_base.digest is not None):
+                raise _conflict("bootstrap target changed since planning")
             if base_present:
                 try:
                     base_bytes = tgt.read_bytes()
@@ -170,6 +181,8 @@ class ReviewApplyService:
                 payloads[base_digest] = base_bytes
             else:
                 base_digest = None
+            if expected_base is not None and base_digest != expected_base.digest:
+                raise _conflict("bootstrap target changed since planning")
             base_phys = tgt_id.token() if tgt_id is not None else None
             rep_digest = digest_bytes(item.replacement_bytes)
             payloads[rep_digest] = item.replacement_bytes

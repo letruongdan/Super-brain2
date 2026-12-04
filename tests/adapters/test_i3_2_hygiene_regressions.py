@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import tomlkit
@@ -22,7 +22,13 @@ from superbrain.adapters.os.physical_fs import select_apply_staging_dir, stat_ph
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.core.proposals import assert_not_skill_or_internal_target, normalize_proposal_rel_path
-from superbrain.ports.os import OsAdapters, PermissionGuard, PermissionProblem
+from superbrain.ports.os import (
+    OsAdapters,
+    PermissionGuard,
+    PermissionProblem,
+    PhysicalObjectId,
+    PinnedDirectoryCreator,
+)
 from tests.support.platform import windows_only
 
 
@@ -42,6 +48,9 @@ class _NonOwnerParentPermissions:
         self._inner = inner
         self._shared_parent = shared_parent.resolve()
 
+    def pin_directory_identity(self, path: Path, expected_id: PhysicalObjectId) -> Any:
+        return cast(Any, self._inner).pin_directory_identity(path, expected_id)
+
     def secure_directory(self, path: Path) -> None:
         self._inner.secure_directory(path)
 
@@ -58,6 +67,18 @@ class _NonOwnerParentPermissions:
 
     def check_ancestors(self, path: Path) -> list[PermissionProblem]:
         return self._inner.check_ancestors(path)
+
+    def file_mode(self, path: Path) -> int | None:
+        return self._inner.file_mode(path)
+
+    def restore_file_mode(self, path: Path, mode: int | None) -> None:
+        self._inner.restore_file_mode(path, mode)
+
+    def file_acl(self, path: Path) -> str | None:
+        return self._inner.file_acl(path)
+
+    def restore_file_acl(self, path: Path, acl: str | None) -> None:
+        self._inner.restore_file_acl(path, acl)
 
 
 def test_r02_q25_ntfs_trailing_dot_space_reserved_devices_and_relative_root(trusted_tmp: Path) -> None:
@@ -167,6 +188,19 @@ def test_r03_staging_rejects_dotdot_journal_id_preexisting_file_and_allows_non07
 
         def same_volume(self, first: Path, second: Path) -> bool:
             return False
+
+        def ensure_dir_on_volume(
+            self,
+            path: Path,
+            *,
+            expected_vol: str | None = None,
+            expected_parent_id: PhysicalObjectId,
+            mode: int = 0o700,
+        ) -> PhysicalObjectId:
+            assert isinstance(os_.physical, PinnedDirectoryCreator)
+            return os_.physical.ensure_dir_on_volume(
+                path, expected_vol=expected_vol, expected_parent_id=expected_parent_id, mode=mode
+            )
 
     cross_perm_os = OsAdapters(
         paths=perm_os.paths,

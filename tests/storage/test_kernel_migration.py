@@ -19,9 +19,10 @@ from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.core.kernel import DaemonConfig
-from superbrain.ports.os import OsAdapters
+from superbrain.ports.os import OsAdapters, PermissionProblem
 from superbrain.ports.policy import IntentKind
-from superbrain.storage.backup import verify_backup
+from superbrain.storage import migrate as migration
+from superbrain.storage.backup import copy_database, verify_backup
 from superbrain.storage.cas import RetentionClass
 from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS
 from superbrain.storage.kinds import KindRegistry
@@ -52,6 +53,112 @@ def _loosen_file(path: Path) -> None:
         grant(path, "S-1-1-0", 0x120089)
     else:
         os.chmod(path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP)
+
+
+@pytest.mark.parametrize(
+    "denied_db", (None, "policy.db", "brain.db"), ids=("publish-both", "abort-policy", "abort-store")
+)
+def test_offline_migration_secures_each_staged_database_before_publish(
+    trusted_tmp: Path, os_: OsAdapters, monkeypatch: pytest.MonkeyPatch, denied_db: str | None
+) -> None:
+    """§5.4 and §5.9: copied databases need explicit ownership before the directory swap."""
+    root_path = trusted_tmp / "migration-owner"
+    handlers = (CounterProjection(),)
+    kinds = KindRegistry(DEMO_KINDS)
+    rt = open_cloned_runtime(
+        root_path, os_, role="migration-owner", handlers=handlers, kinds=kinds,
+        store_migrations=STORE_MIGRATIONS, policy_migrations=POLICY_MIGRATIONS,
+    )
+    payload = b"blob retained through migration"
+    quarantined = digest_bytes(b"blocked content retained through migration")
+    try:
+        store_id = rt.store.store_id
+        blob = rt.store.store_content(payload, "evidence", new_id(), RetentionClass.DURABLE, None)
+        with rt.store.transaction() as txn:
+            txn.append("demo.count", actor="user:cli", owner_id="dan", meta={"n": 7})
+        rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": quarantined})
+        assert rt.store.reconcile_policy() == 1
+    finally:
+        rt.close()
+
+    root = DataRoot.at(root_path)
+    paths = {"policy.db": root.policy_db, "brain.db": root.store_db}
+    cfg = DaemonConfig(
+        version=1, data_root=root_path, expected_store_id=store_id,
+        cert_path=trusted_tmp / "unused.pem", key_path=trusted_tmp / "unused.key",
+    )
+    perms = os_.permissions
+    secure_file = perms.secure_file
+    object_problems = perms.object_problems
+    rename_dir = os_.publisher.rename_dir
+    copied: dict[Path, Path] = {}
+    default_owned: set[tuple[int, int]] = set()
+    published: list[tuple[str, bool]] = []
+
+    def file_identity(path: Path) -> tuple[int, int] | None:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        return info.st_dev, info.st_ino
+
+    def copy_with_process_default_owner(src: Path, dst: Path, purpose: str) -> None:
+        copy_database(src, dst, purpose)
+        if src == paths.get(src.name):
+            identity = file_identity(dst)
+            assert identity is not None
+            default_owned.add(identity)
+            copied[dst.parent] = dst
+
+    def inspect(path: Path) -> list[PermissionProblem]:
+        if file_identity(path) in default_owned:
+            return [PermissionProblem(path, "fixture assigned the process-default owner")]
+        return object_problems(path)
+
+    def secure(path: Path) -> None:
+        identity = file_identity(path)
+        if identity in default_owned and path.name == denied_db:
+            raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "fixture refused setting the staged owner")
+        secure_file(path)
+        if identity is not None:
+            default_owned.discard(identity)
+
+    def observe_swap(src: Path, dst: Path) -> None:
+        database = copied.get(src)
+        if database is not None and dst == paths[database.name].parent:
+            published.append((database.name, not inspect(database)))
+        rename_dir(src, dst)
+
+    monkeypatch.setattr(migration, "copy_database", copy_with_process_default_owner)
+    monkeypatch.setattr(perms, "secure_file", secure)
+    monkeypatch.setattr(perms, "object_problems", inspect)
+    monkeypatch.setattr(os_.publisher, "rename_dir", observe_swap)
+
+    if denied_db is not None:
+        live = paths[denied_db].parent
+        before = digest_tree(live)
+        with pytest.raises(BrainError) as failed:
+            migrate_offline(cfg, os_)
+        assert failed.value.code is ErrorCode.INSECURE_PERMISSIONS
+        assert any(path.name == denied_db for path in copied.values())
+        assert published == ([("policy.db", True)] if denied_db == "brain.db" else [])
+        assert digest_tree(live) == before
+        return
+
+    report = migrate_offline(cfg, os_)
+    assert (report.policy_report.to_version, report.store_report.to_version) == (
+        code_version(KERNEL_POLICY_MIGRATIONS),
+        code_version(KERNEL_STORE_MIGRATIONS),
+    )
+    admitted = admit_existing_pair(root_path, store_id, os_, purpose="serve")
+    reopened = open_runtime_under_lease(admitted, handlers=handlers, kinds=kinds)
+    try:
+        assert published == [("policy.db", True), ("brain.db", True)]
+        assert reopened.store.cas.read(blob) == payload
+        assert counter(reopened.store) == 1
+        assert reopened.policy.is_quarantined(quarantined)
+    finally:
+        reopened.close()
 
 
 def test_two_schema_upgrade_restarts_between_swaps(trusted_tmp: Path, os_: OsAdapters, clock: FakeClock) -> None:
@@ -99,7 +206,7 @@ def test_two_schema_upgrade_restarts_between_swaps(trusted_tmp: Path, os_: OsAda
     data_root = DataRoot.at(root_path)
     policy_info = read_schema_info(data_root.policy_db)
     store_info = read_schema_info(data_root.store_db)
-    assert policy_info is not None and policy_info.schema_version == 4 and policy_info.min_reader_version == 4
+    assert policy_info is not None and policy_info.schema_version == 8 and policy_info.min_reader_version == 8
     assert store_info is not None and store_info.schema_version == 1
 
     # Serve admission refuses mixed (policy=4, store=1) with zero byte changes (including writer.lock byte 0..end).
@@ -114,12 +221,12 @@ def test_two_schema_upgrade_restarts_between_swaps(trusted_tmp: Path, os_: OsAda
     resumed = migrate_offline(cfg, os_)
     assert resumed.store_id == store_id
     assert resumed.policy_report.status == "skipped"
-    assert resumed.policy_report.from_version == 4 and resumed.policy_report.to_version == 4
+    assert resumed.policy_report.from_version == 8 and resumed.policy_report.to_version == 8
     assert resumed.store_report.status == "migrated"
-    assert resumed.store_report.from_version == 1 and resumed.store_report.to_version == 5
+    assert resumed.store_report.from_version == 1 and resumed.store_report.to_version == 11
     assert resumed.store_report.report is not None
     store_info = read_schema_info(data_root.store_db)
-    assert store_info is not None and store_info.schema_version == 5 and store_info.min_reader_version == 5
+    assert store_info is not None and store_info.schema_version == 11 and store_info.min_reader_version == 11
 
     # Pre-migration v1 backups taken for both policy and store remain verifiable with v1 migrations.
     backups = sorted(data_root.backups_dir.iterdir())
@@ -228,11 +335,11 @@ def test_two_target_orchestration_with_injected_sequences_and_noop(
     )
     assert not first.noop
     assert first.policy_report.status == "migrated"
-    assert first.policy_report.from_version == 1 and first.policy_report.to_version == 4
+    assert first.policy_report.from_version == 1 and first.policy_report.to_version == 8
     assert first.store_report.status == "migrated"
-    assert first.store_report.from_version == 1 and first.store_report.to_version == 5
-    assert code_version(KERNEL_POLICY_MIGRATIONS) == 4
-    assert code_version(KERNEL_STORE_MIGRATIONS) == 5
+    assert first.store_report.from_version == 1 and first.store_report.to_version == 11
+    assert code_version(KERNEL_POLICY_MIGRATIONS) == 8
+    assert code_version(KERNEL_STORE_MIGRATIONS) == 11
 
     # Re-running when both targets already match target tuple is a clean noop (no new backups or stage swaps).
     backups_before = sorted((root_path / "backups").iterdir())
@@ -244,8 +351,8 @@ def test_two_target_orchestration_with_injected_sequences_and_noop(
         store_migrations=KERNEL_STORE_MIGRATIONS,
     )
     assert second.noop
-    assert second.policy_report.status == "skipped" and second.policy_report.from_version == 4
-    assert second.store_report.status == "skipped" and second.store_report.from_version == 5
+    assert second.policy_report.status == "skipped" and second.policy_report.from_version == 8
+    assert second.store_report.status == "skipped" and second.store_report.from_version == 11
     assert sorted((root_path / "backups").iterdir()) == backups_before
 
     # Injected future store migration sequence (to_version = code_version + 1) upgrades store only and then noops.
@@ -269,9 +376,9 @@ def test_two_target_orchestration_with_injected_sequences_and_noop(
         store_migrations=injected_store,
     )
     assert not inj_first.noop
-    assert inj_first.policy_report.status == "skipped" and inj_first.policy_report.from_version == 4
+    assert inj_first.policy_report.status == "skipped" and inj_first.policy_report.from_version == 8
     assert inj_first.store_report.status == "migrated"
-    assert inj_first.store_report.from_version == 5 and inj_first.store_report.to_version == future_store_ver
+    assert inj_first.store_report.from_version == 11 and inj_first.store_report.to_version == future_store_ver
 
     backups_before_inj_noop = sorted((root_path / "backups").iterdir())
     clock.advance(timedelta(seconds=5))
@@ -282,22 +389,25 @@ def test_two_target_orchestration_with_injected_sequences_and_noop(
         store_migrations=injected_store,
     )
     assert inj_second.noop
-    assert inj_second.policy_report.status == "skipped" and inj_second.policy_report.from_version == 4
+    assert inj_second.policy_report.status == "skipped" and inj_second.policy_report.from_version == 8
     assert inj_second.store_report.status == "skipped" and inj_second.store_report.from_version == future_store_ver
     assert sorted((root_path / "backups").iterdir()) == backups_before_inj_noop
 
-    # Historical intermediate (2, 2), (2, 3), (3, 2), (3, 3) and (4, 2) pairs, the shipped I2 pair (4, 3) and the
-    # policy-first interrupted I3 pair (4, 4) all upgrade cleanly via migrate_offline to (store=5, policy=4).
+    # Historical (2, 2)..(4, 3), policy-first I3 (4, 4), I3 (5, 4), and SP2-2 (6, 4) upgrade to (store=6, policy=5).
     v2_policy_seq = KERNEL_POLICY_MIGRATIONS[:2]
     v3_policy_seq = KERNEL_POLICY_MIGRATIONS[:3]
+    v4_policy_seq = KERNEL_POLICY_MIGRATIONS[:4]
     v2_store_seq = KERNEL_STORE_MIGRATIONS[:2]
     v3_store_seq = KERNEL_STORE_MIGRATIONS[:3]
     v4_store_seq = KERNEL_STORE_MIGRATIONS[:4]
+    v5_store_seq = KERNEL_STORE_MIGRATIONS[:5]
     assert code_version(v2_policy_seq) == 2
     assert code_version(v3_policy_seq) == 3
+    assert code_version(v4_policy_seq) == 4
     assert code_version(v2_store_seq) == 2
     assert code_version(v3_store_seq) == 3
     assert code_version(v4_store_seq) == 4
+    assert code_version(v5_store_seq) == 5
 
     for case_name, seed_store_seq, seed_policy_seq in (
         ("inter-s2-p2", v2_store_seq, v2_policy_seq),
@@ -306,7 +416,11 @@ def test_two_target_orchestration_with_injected_sequences_and_noop(
         ("inter-s3-p3", v3_store_seq, v3_policy_seq),
         ("inter-s4-p2", v4_store_seq, v2_policy_seq),
         ("inter-s4-p3", v4_store_seq, v3_policy_seq),
-        ("inter-s4-p4", v4_store_seq, KERNEL_POLICY_MIGRATIONS),
+        ("inter-s4-p4", v4_store_seq, v4_policy_seq),
+        ("inter-s5-p4", v5_store_seq, v4_policy_seq),
+        ("inter-s6-p4", KERNEL_STORE_MIGRATIONS, v4_policy_seq),
+        ("inter-s4-p5", v4_store_seq, KERNEL_POLICY_MIGRATIONS),
+        ("inter-s5-p5", v5_store_seq, KERNEL_POLICY_MIGRATIONS),
     ):
         inter_root = trusted_tmp / case_name
         rt_inter = open_cloned_runtime(
@@ -339,9 +453,9 @@ def test_two_target_orchestration_with_injected_sequences_and_noop(
 
         seed_pol_ver = code_version(seed_policy_seq)
         seed_str_ver = code_version(seed_store_seq)
-        if seed_pol_ver < 4:
+        if seed_pol_ver < 8:
             assert inter_mig.policy_report.status == "migrated"
-            assert inter_mig.policy_report.from_version == seed_pol_ver and inter_mig.policy_report.to_version == 4
+            assert inter_mig.policy_report.from_version == seed_pol_ver and inter_mig.policy_report.to_version == 8
             assert inter_mig.policy_report.backup is not None
             verify_backup(
                 inter_mig.policy_report.backup,
@@ -352,11 +466,11 @@ def test_two_target_orchestration_with_injected_sequences_and_noop(
             )
         else:
             assert inter_mig.policy_report.status == "skipped"
-            assert inter_mig.policy_report.from_version == 4 and inter_mig.policy_report.to_version == 4
+            assert inter_mig.policy_report.from_version == 8 and inter_mig.policy_report.to_version == 8
 
-        if seed_str_ver < 5:
+        if seed_str_ver < 11:
             assert inter_mig.store_report.status == "migrated"
-            assert inter_mig.store_report.from_version == seed_str_ver and inter_mig.store_report.to_version == 5
+            assert inter_mig.store_report.from_version == seed_str_ver and inter_mig.store_report.to_version == 11
             assert inter_mig.store_report.backup is not None
             verify_backup(
                 inter_mig.store_report.backup,
@@ -367,10 +481,10 @@ def test_two_target_orchestration_with_injected_sequences_and_noop(
             )
         else:
             assert inter_mig.store_report.status == "skipped"
-            assert inter_mig.store_report.from_version == 5 and inter_mig.store_report.to_version == 5
+            assert inter_mig.store_report.from_version == 11 and inter_mig.store_report.to_version == 11
 
-        assert read_schema_info(DataRoot.at(inter_root).policy_db) == SchemaInfo(4, 4, inter_store_id)
-        assert read_schema_info(DataRoot.at(inter_root).store_db) == SchemaInfo(5, 5, inter_store_id)
+        assert read_schema_info(DataRoot.at(inter_root).policy_db) == SchemaInfo(8, 8, inter_store_id)
+        assert read_schema_info(DataRoot.at(inter_root).store_db) == SchemaInfo(11, 11, inter_store_id)
         admitted_inter = admit_existing_pair(inter_root, inter_store_id, os_, purpose="serve")
         rt_inter2 = open_runtime_under_lease(admitted_inter)
         rt_inter2.close()
@@ -608,16 +722,16 @@ def test_i2_pair_upgrades_to_i3_pair_preserving_authority_and_fencing_i2_binarie
     assert (report.policy_report.status, report.policy_report.from_version, report.policy_report.to_version) == (
         "migrated",
         3,
-        4,
+        8,
     )
     assert (report.store_report.status, report.store_report.from_version, report.store_report.to_version) == (
         "migrated",
         4,
-        5,
+        11,
     )
     data_root = DataRoot.at(root_path)
-    assert read_schema_info(data_root.policy_db) == SchemaInfo(4, 4, store_id)
-    assert read_schema_info(data_root.store_db) == SchemaInfo(5, 5, store_id)
+    assert read_schema_info(data_root.policy_db) == SchemaInfo(8, 8, store_id)
+    assert read_schema_info(data_root.store_db) == SchemaInfo(11, 11, store_id)
 
     admitted = admit_existing_pair(root_path, store_id, os_, purpose="serve")
     rt2 = open_runtime_under_lease(admitted)

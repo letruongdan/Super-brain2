@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from typing import Any
 
 from superbrain.core._kernel_approval import RiskLevel, RiskResource
 from superbrain.core._kernel_base import ResourceDigest
 from superbrain.core.canonical import canonical_json
+from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.proposals import (
     ApplyJournal,
@@ -123,6 +125,77 @@ def decode_proposal(
     )
 
 
+def _encode_acl_chunks(acl: str | None) -> JsonValue:
+    if acl is None:
+        return None
+    parts: list[JsonValue] = [acl[i : i + 7] for i in range(0, len(acl), 7)]
+    if len(parts) <= 1024:
+        return parts
+    return [parts[i : i + 1024] for i in range(0, len(parts), 1024)]
+
+
+def _decode_acl_chunks(raw: object) -> str | None:
+    if raw is None or isinstance(raw, str):
+        return raw
+    if isinstance(raw, list):
+        if all(isinstance(part, str) for part in raw):
+            return "".join(raw)
+        if all(isinstance(sub, list) and all(isinstance(p, str) for p in sub) for sub in raw):
+            return "".join("".join(sub) for sub in raw)
+    raise ValueError("invalid journal original_acl")
+
+
+def _encode_journal_file(f: FileJournalEntry) -> dict[str, JsonValue]:
+    out: dict[str, JsonValue] = {
+        "normalized_rel_path": f.normalized_rel_path,
+        "target_root": f.target_root,
+        "managed_format": f.managed_format.value,
+        "slice_id": f.slice_id,
+        "original": f.original.value,
+        "phase": f.phase.value,
+        "original_digest": f.original_digest,
+        "original_physical_id": f.original_physical_id,
+        "replacement_digest": f.replacement_digest,
+        "replacement_staging_path": f.replacement_staging_path,
+        "backup_path": f.backup_path,
+        "replacement_physical_id": f.replacement_physical_id,
+        "parent_physical_id": f.parent_physical_id,
+        "original_mode": f.original_mode,
+        "original_acl": _encode_acl_chunks(f.original_acl),
+        "replacement_acl": _encode_acl_chunks(f.replacement_acl),
+        "base_acl": _encode_acl_chunks(f.base_acl),
+    }
+    if f.legacy_missing_original_acl:
+        out["legacy_missing_original_acl"] = True
+    if f.legacy_missing_replacement_acl:
+        out["legacy_missing_replacement_acl"] = True
+    if f.legacy_missing_base_acl:
+        out["legacy_missing_base_acl"] = True
+    if f.untouched:
+        out["untouched"] = True
+    if f.legacy_missing_hold_required:
+        out["legacy_missing_hold_required"] = True
+    else:
+        out["hold_required"] = f.hold_required
+    return out
+
+
+def _strict_opt_bool(raw: Mapping[str, Any], key: str, default: bool) -> bool:
+    if key not in raw:
+        return default
+    val = raw[key]
+    if not isinstance(val, bool):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+    return val
+
+
+def _decode_legacy_missing_hold(raw: Mapping[str, Any]) -> bool:
+    leg = _strict_opt_bool(raw, "legacy_missing_hold_required", False)
+    if leg and "hold_required" in raw:
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+    return leg or ("hold_required" not in raw)
+
+
 def encode_journal(journal: ApplyJournal) -> bytes:
     payload: dict[str, JsonValue] = {
         "journal_id": journal.journal_id,
@@ -131,24 +204,7 @@ def encode_journal(journal: ApplyJournal) -> bytes:
         "status": journal.status.value,
         "grant_id": journal.grant_id,
         "staging_dir": journal.staging_dir,
-        "files": [
-            {
-                "normalized_rel_path": f.normalized_rel_path,
-                "target_root": f.target_root,
-                "managed_format": f.managed_format.value,
-                "slice_id": f.slice_id,
-                "original": f.original.value,
-                "phase": f.phase.value,
-                "original_digest": f.original_digest,
-                "original_physical_id": f.original_physical_id,
-                "replacement_digest": f.replacement_digest,
-                "replacement_staging_path": f.replacement_staging_path,
-                "backup_path": f.backup_path,
-                "replacement_physical_id": f.replacement_physical_id,
-                "parent_physical_id": f.parent_physical_id,
-            }
-            for f in journal.files
-        ],
+        "files": [_encode_journal_file(f) for f in journal.files],
         "created_at": journal.created_at,
         "updated_at": journal.updated_at,
     }
@@ -172,6 +228,24 @@ def decode_journal(raw_bytes: bytes) -> ApplyJournal:
             backup_path=f["backup_path"],
             replacement_physical_id=f.get("replacement_physical_id"),
             parent_physical_id=f.get("parent_physical_id"),
+            original_mode=f.get("original_mode"),
+            original_acl=_decode_acl_chunks(f.get("original_acl")),
+            replacement_acl=_decode_acl_chunks(f.get("replacement_acl")),
+            legacy_missing_original_acl=bool(f.get("legacy_missing_original_acl")) or ("original_acl" not in f),
+            legacy_missing_replacement_acl=bool(f.get("legacy_missing_replacement_acl"))
+            or ("replacement_acl" not in f),
+            base_acl=_decode_acl_chunks(f.get("base_acl")),
+            legacy_missing_base_acl=bool(f.get("legacy_missing_base_acl")) or ("base_acl" not in f),
+            untouched=_strict_opt_bool(
+                f,
+                "untouched",
+                "base_acl" not in f
+                and f.get("phase") == FileJournalPhase.RESTORED.value
+                and f.get("original") == FileOriginalState.PRESENT.value
+                and f.get("backup_path") is None,
+            ),
+            hold_required=_strict_opt_bool(f, "hold_required", False),
+            legacy_missing_hold_required=_decode_legacy_missing_hold(f),
         )
         for f in data["files"]
     )
