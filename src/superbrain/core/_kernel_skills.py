@@ -375,7 +375,7 @@ def _filter_when_candidates(lines: Sequence[str], w_indices: Sequence[int]) -> l
 
 
 def extract_sections_strict(md_text: str) -> dict[str, str]:
-    """Fail-closed O(N) legacy section parser preserving valid multi-line titles and closed fences."""
+    """Fail-closed O(N) legacy section parser locking first ``## When to Use`` and balanced body fences."""
     lines = md_text[:-1].split("\n") if md_text.endswith("\n") else md_text.split("\n")
     n = len(lines)
     if n < 3 or not lines[0].startswith("# "):
@@ -383,13 +383,29 @@ def extract_sections_strict(md_text: str) -> dict[str, str]:
             ErrorCode.REVISION_CONFLICT,
             "ambiguous legacy skill markdown; supply all content fields in skill_patch",
         )
-    raw_w = [idx for idx in range(2, n) if lines[idx] == "## When to Use" and lines[idx - 1] == ""]
-    w_candidates = _filter_when_candidates(lines, raw_w)
-    if not w_candidates:
+    w_0 = next((idx for idx in range(2, n) if lines[idx] == "## When to Use" and lines[idx - 1] == ""), None)
+    if w_0 is None or not _filter_when_candidates(lines, [w_0]):
         raise BrainError(
             ErrorCode.REVISION_CONFLICT,
             "ambiguous legacy skill markdown; supply all content fields in skill_patch",
         )
+    body_header_by_line = {hdr: key for key, hdr in _ORDERED_SECTION_HEADERS}
+    body_cands: dict[str, list[int]] = {key: [] for key in body_header_by_line.values()}
+    fence: tuple[str, int] | None = None
+    for idx in range(w_0 + 1, n):
+        line = lines[idx]
+        if fence is None and idx > w_0 + 1 and lines[idx - 1] == "":
+            key = body_header_by_line.get(line)
+            if key is not None:
+                body_cands[key].append(idx)
+                continue
+        fence = _strip_single_fence_marker(line, fence)
+    if fence is not None:
+        raise BrainError(
+            ErrorCode.REVISION_CONFLICT,
+            "ambiguous legacy skill markdown; supply all content fields in skill_patch",
+        )
+
     next_nz = [n] * (n + 1)
     cur_nz = n
     for idx in range(n - 1, -1, -1):
@@ -397,65 +413,46 @@ def extract_sections_strict(md_text: str) -> dict[str, str]:
             cur_nz = idx
         next_nz[idx] = cur_nz
 
-    body_header_by_line = {hdr: key for key, hdr in _ORDERED_SECTION_HEADERS if key != "when_to_use"}
-    total = 0
-    winner: tuple[int, int, int, int, int | None] | None = None
-    for w_i in w_candidates:
-        body_cands: dict[str, list[int]] = {key: [] for key in body_header_by_line.values()}
-        fence: tuple[str, int] | None = None
-        for idx in range(w_i + 1, n):
-            line = lines[idx]
-            if fence is None and idx > w_i + 1 and lines[idx - 1] == "":
-                key = body_header_by_line.get(line)
-                if key is not None:
-                    body_cands[key].append(idx)
-                    continue
-            fence = _strip_single_fence_marker(line, fence)
-        if fence is not None:
-            continue
+    hn_cnt: dict[int, int] = {idx: (1 if next_nz[idx + 1] < n else 0) for idx in body_cands["harness_notes"]}
+    hn_suf_cnt, hn_suf_first = _build_stage_suffix(hn_cnt, n)
 
-        hn_cnt: dict[int, int] = {idx: (1 if next_nz[idx + 1] < n else 0) for idx in body_cands["harness_notes"]}
-        hn_suf_cnt, hn_suf_first = _build_stage_suffix(hn_cnt, n)
+    ver_cnt: dict[int, int] = {}
+    ver_next_hn: dict[int, int | None] = {}
+    for v_i in body_cands["verification"]:
+        eof_c = 1 if next_nz[v_i + 1] < n else 0
+        min_h = next_nz[v_i + 1] + 2
+        h_c = hn_suf_cnt[min_h] if min_h < n else 0
+        tot_v = eof_c + h_c
+        ver_cnt[v_i] = 2 if tot_v >= 2 else tot_v
+        if ver_cnt[v_i] == 1:
+            ver_next_hn[v_i] = None if eof_c == 1 else hn_suf_first[min_h]
+    ver_suf_cnt, ver_suf_first = _build_stage_suffix(ver_cnt, n)
 
-        ver_cnt: dict[int, int] = {}
-        ver_next_hn: dict[int, int | None] = {}
-        for v_i in body_cands["verification"]:
-            eof_c = 1 if next_nz[v_i + 1] < n else 0
-            min_h = next_nz[v_i + 1] + 2
-            h_c = hn_suf_cnt[min_h] if min_h < n else 0
-            tot_v = eof_c + h_c
-            ver_cnt[v_i] = 2 if tot_v >= 2 else tot_v
-            if ver_cnt[v_i] == 1:
-                ver_next_hn[v_i] = None if eof_c == 1 else hn_suf_first[min_h]
-        ver_suf_cnt, ver_suf_first = _build_stage_suffix(ver_cnt, n)
-
-        pit_suf_cnt, pit_suf_first, pit_next_ver = _step_stage_dp(
-            body_cands["pitfalls"], next_nz, ver_suf_cnt, ver_suf_first, n
-        )
-        proc_suf_cnt, proc_suf_first, proc_next_pit = _step_stage_dp(
-            body_cands["procedure"], next_nz, pit_suf_cnt, pit_suf_first, n
-        )
-        min_pr = next_nz[w_i + 1] + 2
-        cnt_w = proc_suf_cnt[min_pr] if min_pr < n else 0
-        if cnt_w == 0:
-            continue
-        total += cnt_w
-        if total >= 2:
-            break
-        pr_i = proc_suf_first[min_pr]
-        pi_i = proc_next_pit[pr_i]
-        v_i = pit_next_ver[pi_i]
-        winner = (w_i, pr_i, pi_i, v_i, ver_next_hn[v_i])
-
-    if total != 1 or winner is None:
+    pit_suf_cnt, pit_suf_first, pit_next_ver = _step_stage_dp(
+        body_cands["pitfalls"], next_nz, ver_suf_cnt, ver_suf_first, n
+    )
+    proc_suf_cnt, proc_suf_first, proc_next_pit = _step_stage_dp(
+        body_cands["procedure"], next_nz, pit_suf_cnt, pit_suf_first, n
+    )
+    min_pr = next_nz[w_0 + 1] + 2
+    if min_pr >= n or proc_suf_cnt[min_pr] != 1:
         raise BrainError(
             ErrorCode.REVISION_CONFLICT,
             "ambiguous legacy skill markdown; supply all content fields in skill_patch",
         )
-    w_i, pr_i, pi_i, v_i, h_i = winner
+    extra_w = _filter_when_candidates(lines, body_cands["when_to_use"])
+    if any((m_k := next_nz[w_k + 1] + 2) < n and proc_suf_cnt[m_k] > 0 for w_k in extra_w):
+        raise BrainError(
+            ErrorCode.REVISION_CONFLICT,
+            "ambiguous legacy skill markdown; supply all content fields in skill_patch",
+        )
+    pr_i = proc_suf_first[min_pr]
+    pi_i = proc_next_pit[pr_i]
+    v_i = pit_next_ver[pi_i]
+    h_i = ver_next_hn[v_i]
     out: dict[str, str] = {
-        "title": "\n".join(lines[: w_i - 1])[2:].strip(),
-        "when_to_use": "\n".join(lines[w_i + 1 : pr_i - 1]),
+        "title": "\n".join(lines[: w_0 - 1])[2:].strip(),
+        "when_to_use": "\n".join(lines[w_0 + 1 : pr_i - 1]),
         "procedure": "\n".join(lines[pr_i + 1 : pi_i - 1]),
         "pitfalls": "\n".join(lines[pi_i + 1 : v_i - 1]),
     }

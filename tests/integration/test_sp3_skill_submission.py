@@ -2516,6 +2516,57 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                 _ext_strict(bad_sec_md)
             assert exc_sec.value.code is ErrorCode.REVISION_CONFLICT, sec_name
 
+        # Codex R8: Unclosed fence inside when_to_use followed by inner ## When to Use MUST NOT absorb body into
+        # title or recover via the inner heading (extract_sections_strict, SkillStore sections=None, partial patch),
+        # whereas closed-fence ## When to Use inside when_to_use recovers verbatim.
+        for f_tag, wtu_bad in (
+            ("tl", "W\n\n~~~text\n\n## When to Use\nX"),
+            ("bt", "W\n\n```text\n\n## When to Use\nX"),
+        ):
+            r8_bad_md = _rsm(title="T", when_to_use=wtu_bad, procedure="P", pitfalls="Q", verification="V")
+            with pytest.raises(BrainError) as exc_r8_w:
+                _ext_strict(r8_bad_md.decode("utf-8"))
+            assert exc_r8_w.value.code is ErrorCode.REVISION_CONFLICT, f_tag
+            r8_raw_ref = SkillRef(f"sk-r8-wtu-{f_tag}", 0, 1, _ccd(skill_md_bytes=r8_bad_md, resources=())[0])
+            skills.create_and_activate_revision(
+                ref=r8_raw_ref, family_id=f"fam-r8-w-{f_tag}", variant_key="default", owner_id="dan",
+                scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+                title="T", l0_summary="Bad fence wtu", skill_md_bytes=r8_bad_md, resources=(),
+                tags=(), capabilities=(), principal_id=prin.principal_id,
+                approval_id=f"apr-r8-w-{f_tag}", now=clock.now(),
+            )
+            r8_raw_rev = skills.read_revision_by_ref(r8_raw_ref)
+            assert r8_raw_rev is not None and r8_raw_rev.sections is None, f_tag
+            res_r8_p = _dispatch(
+                br, rt, cred, "submit_episode",
+                {
+                    "task_id": task_id, "session_id": f"s-r8-p-{f_tag}", "workspace_id": scope.repo_id,
+                    "checkout_id": scope.checkout_id, "evidence": [], "idempotency_key": _k(f"r8-wp-{f_tag}"),
+                    "skill_patch": {"base_ref": r8_raw_ref.to_dict(), "verification": "Updated V"},
+                },
+                scope=scope,
+            )
+            assert res_r8_p["ok"] is False and res_r8_p["error"]["code"] == ErrorCode.REVISION_CONFLICT.value
+
+        for cf_w_tag, cf_wtu in (
+            ("bt", "Intro\n\n```md\n\n## When to Use\nExample\n```"),
+            ("tl", "Intro\n\n~~~md\n\n## When to Use\nExample\n~~~"),
+        ):
+            cf_w_md = _rsm(title="Closed WTU", when_to_use=cf_wtu, procedure="P", pitfalls="Q", verification="V")
+            parsed_cf_w = _ext_strict(cf_w_md.decode("utf-8"))
+            assert parsed_cf_w["title"] == "Closed WTU" and parsed_cf_w["when_to_use"] == cf_wtu
+            cf_w_ref = SkillRef(f"sk-cf-wtu-{cf_w_tag}", 0, 1, _ccd(skill_md_bytes=cf_w_md, resources=())[0])
+            skills.create_and_activate_revision(
+                ref=cf_w_ref, family_id=f"fam-cf-w-{cf_w_tag}", variant_key="default", owner_id="dan",
+                scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+                title="Closed WTU", l0_summary="Closed fence wtu", skill_md_bytes=cf_w_md, resources=(),
+                tags=(), capabilities=(), principal_id=prin.principal_id,
+                approval_id=f"apr-cf-w-{cf_w_tag}", now=clock.now(),
+            )
+            cf_w_rev = skills.read_revision_by_ref(cf_w_ref)
+            assert cf_w_rev is not None and cf_w_rev.sections is not None
+            assert cf_w_rev.sections["when_to_use"] == cf_wtu
+
         # 2. Concurrent activation + rejection grants -> REJECTED skill closes activation grant with base_head_conflict
         p_conc = _call_submit(
             br, rt, cred, task_id=task_id, session_id="s-conc", scope=scope, idem_key=_k("r4-conc-sub"),

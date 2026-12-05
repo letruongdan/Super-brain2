@@ -1062,9 +1062,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/core/_kernel_skills.py": {
-    "mtime": 1796499034.7769475,
-    "seen": 1796499353.2346299,
-    "ast_hash": "50375a025546504723fb6a9c966158c6",
+    "mtime": 1796502257.2712505,
+    "seen": 1796502583.3705144,
+    "ast_hash": "f7904d09b162d6d7520ac976c20bb878",
     "semantic_hash": ""
   },
   "src/superbrain/core/_kernel_workspace.py": {
@@ -1512,9 +1512,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/storage/_maintenance_adapter.py": {
-    "mtime": 1796498957.0521636,
-    "seen": 1796499353.2347727,
-    "ast_hash": "aed6e5ba348d8c6d2023cfacad6c0367",
+    "mtime": 1796502043.3918848,
+    "seen": 1796502583.370699,
+    "ast_hash": "62168ed141d0436196c6968c8c9cc424",
     "semantic_hash": ""
   },
   "src/superbrain/storage/_outbox_acks.py": {
@@ -1836,9 +1836,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/storage/restore.py": {
-    "mtime": 1796499085.1515796,
-    "seen": 1796499353.2348826,
-    "ast_hash": "724db0c0cb6ab7d46dae938192eaa945",
+    "mtime": 1796502171.6438658,
+    "seen": 1796502583.3707988,
+    "ast_hash": "ee96f3f07ee7b74e35c111acfba51648",
     "semantic_hash": ""
   },
   "src/superbrain/storage/retention.py": {
@@ -2874,9 +2874,9 @@
     "semantic_hash": ""
   },
   "tests/integration/test_sp3_skill_submission.py": {
-    "mtime": 1796498127.8445551,
-    "seen": 1796499353.235221,
-    "ast_hash": "0d97b512d7b1e613cca7eb2c81301955",
+    "mtime": 1796501200.4358206,
+    "seen": 1796502583.3711154,
+    "ast_hash": "232ffe4832bdd148a793854bfddb6e66",
     "semantic_hash": ""
   },
   "tests/integration/test_sp3_skill_usage.py": {
@@ -3384,9 +3384,9 @@
     "semantic_hash": ""
   },
   "tests/storage/test_sp3_skill_restore.py": {
-    "mtime": 1796498722.2425501,
-    "seen": 1796499353.2353861,
-    "ast_hash": "35efc11a24e3700eb250ae52d4f7ef5b",
+    "mtime": 1796501850.2582877,
+    "seen": 1796502583.3713012,
+    "ast_hash": "a5248bcb72f77b959af6419f8e2baa13",
     "semantic_hash": ""
   },
   "tests/storage/test_swap.py": {
@@ -3732,9 +3732,9 @@
     "semantic_hash": ""
   },
   "docs/design/sp3-restore-and-crash-matrix.md": {
-    "mtime": 1796498369.4207373,
-    "seen": 1796499353.235494,
-    "ast_hash": "829b66bbf9044e3c04b76798de38e4de",
+    "mtime": 1796501417.6033902,
+    "seen": 1796502583.371419,
+    "ast_hash": "8957f7af4a9b03cde4d5353b1a3d1f0f",
     "semantic_hash": ""
   },
   "docs/notes/2026-10-29-extraction-analysis-draft.md": {
@@ -4188,9 +4188,15 @@
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-05-sp3-6-codex-r7-fix-note.md": {
-    "mtime": 1796499293.9681695,
-    "seen": 1796499353.2356107,
-    "ast_hash": "5bbce0ea1dcf0cdccf6468a657eeaece",
+    "mtime": 1796499389.078048,
+    "seen": 1796502583.3715312,
+    "ast_hash": "c33d622c1bb05db62504e84d79282524",
+    "semantic_hash": ""
+  },
+  "docs/reviews/2026-12-05-sp3-6-codex-r8-fix-note.md": {
+    "mtime": 1796502524.0178604,
+    "seen": 1796502583.3715336,
+    "ast_hash": "7861610d96f66dc0156a15ab28a21684",
     "semantic_hash": ""
   }
 }

@@ -359,8 +359,8 @@ class StorageMaintenanceAdapter(MaintenanceStoragePort):
         wl = cast(WriterLease, lease)
         pol = cast(PolicyStore, policy)
         store_id = pol.store_id
-        manifest = _verify_target_backup(
-            backup, target=target, store_id=store_id, store_migrations=s_migs, policy_migrations=p_migs, os_=os_
+        manifest, _ = _preflight_restore_fences(
+            dr, target=target, backup=backup, store_id=store_id, s_migs=s_migs, p_migs=p_migs, os_=os_
         )
         prev = _build_preview(
             dr,

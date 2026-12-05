@@ -230,16 +230,16 @@ def check_store_restore_fences(
         return
     except sqlite3.Error as exc:
         raise sqlite_error("cannot read the live data store before restoring it", exc) from exc
-    if store_info.store_id != store_id:
-        raise BrainError(
-            ErrorCode.INTEGRITY_FAILURE,
-            f"the live data store belongs to store {store_info.store_id!r}, expected {store_id!r}",
-        )
     if store_info.schema_version > target or store_info.min_reader_version > target:
         raise BrainError(
             ErrorCode.UNSUPPORTED_VERSION,
             f"the live data store has schema {store_info.schema_version} "
             f"(min_reader {store_info.min_reader_version}), which exceeds code version {target}",
+        )
+    if store_info.store_id != store_id:
+        raise BrainError(
+            ErrorCode.INTEGRITY_FAILURE,
+            f"the live data store belongs to store {store_info.store_id!r}, expected {store_id!r}",
         )
     if target < 3 and live_ws_hv is not None and live_ws_hv >= 2:
         raise BrainError(

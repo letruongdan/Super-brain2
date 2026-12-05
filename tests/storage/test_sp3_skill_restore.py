@@ -2173,32 +2173,64 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         )
         _stb_conn.commit()
     (staged_b / "store.restoring" / "READY").write_text("ready\n", encoding="utf-8")
-    # Also verify CLI serve and migrate on an interrupted READY stage reject UNSUPPORTED_VERSION BEFORE swap recovery
-    staged_b_cli = trusted_tmp / "bd4ef4b-interrupted-ready-cli"
-    shutil.copytree(staged_b, staged_b_cli)
-    stb_cli_lock = (staged_b_cli / "writer.lock").read_bytes()
-    stb_cli_cfg = trusted_tmp / "bd4ef4b-ready-cli.json"
-    stb_cli_cfg.write_text(
-        json.dumps({
-            "version": 1, "data_root": str(staged_b_cli), "expected_store_id": seed_store_id,
-            "cert_path": str(bd_cert), "key_path": str(bd_key),
-        }),
-        encoding="utf-8",
-    )
-    for st_c_args in (["serve", "--config", str(stb_cli_cfg)], ["migrate", "--offline", "--config", str(stb_cli_cfg)]):
-        st_c = subprocess.run(
-            [
-                sys.executable, "-c",
-                "import superbrain.cli.main as cm, superbrain.composition.owner_entry as oe\n"
-                f"assert oe.__file__.startswith({str(bd4ef4b_src)!r})\n"
-                f"mod, args = cm._parse_cli_args({st_c_args!r})\n"
-                "raise SystemExit(oe.main(args))\n",
-            ],
-            env=env_bd, capture_output=True, text=True, check=False,
+    # Also verify CLI serve, migrate, and restore on interrupted READY stages (store & policy, live present & moved)
+    # reject UNSUPPORTED_VERSION BEFORE swap recovery with full recursive tree + writer.lock preservation.
+    def _ready_tree_hashes(root_d: Path) -> list[tuple[str, str]]:
+        return sorted(
+            (str(p.relative_to(root_d)), hashlib.sha256(p.read_bytes()).hexdigest())
+            for p in root_d.rglob("*") if p.is_file() and p.name != "writer.lock"
         )
-        assert st_c.returncode == 1 and ErrorCode.UNSUPPORTED_VERSION.value in st_c.stderr, (st_c_args, st_c.stderr)
-        assert not (staged_b_cli / "store").exists() and (staged_b_cli / "store.restoring" / "READY").is_file()
-        assert (staged_b_cli / "writer.lock").read_bytes() == stb_cli_lock
+
+    for rdy_kind, rdy_live_moved in (
+        ("store", False),
+        ("store", True),
+        ("policy", False),
+        ("policy", True),
+    ):
+        staged_b_cli = trusted_tmp / f"bd4ef4b-rdy-{rdy_kind}-{'mv' if rdy_live_moved else 'live'}"
+        shutil.copytree(bd4ef4b_seed, staged_b_cli)
+        if rdy_live_moved:
+            shutil.move(str(staged_b_cli / rdy_kind), str(staged_b_cli / f"{rdy_kind}.replaced-1"))
+        shutil.copytree(bd4ef4b_seed / rdy_kind, staged_b_cli / f"{rdy_kind}.restoring")
+        (staged_b_cli / f"{rdy_kind}.restoring" / "READY").write_text("ready\n", encoding="utf-8")
+        stb_cli_lock = (staged_b_cli / "writer.lock").read_bytes()
+        stb_cli_tree = _ready_tree_hashes(staged_b_cli)
+        stb_cli_cfg = trusted_tmp / f"bd4ef4b-rdy-{rdy_kind}-{'mv' if rdy_live_moved else 'live'}.json"
+        stb_cli_cfg.write_text(
+            json.dumps({
+                "version": 1, "data_root": str(staged_b_cli), "expected_store_id": seed_store_id,
+                "cert_path": str(bd_cert), "key_path": str(bd_key),
+            }),
+            encoding="utf-8",
+        )
+        for st_c_args in (
+            ["serve", "--config", str(stb_cli_cfg)],
+            ["migrate", "--offline", "--config", str(stb_cli_cfg)],
+            ["restore", "--offline", "--preview", "--kind", "store",
+             "--backup", str(s_bkp_v11_str), "--config", str(stb_cli_cfg)],
+            ["restore", "--offline", "--kind", "store", "--backup", str(s_bkp_v11_str),
+             "--approval-file", str(apr_dummy_path), "--config", str(stb_cli_cfg)],
+            ["restore", "--offline", "--preview", "--kind", "policy",
+             "--backup", str(p_bkp_v8_str), "--config", str(stb_cli_cfg)],
+            ["restore", "--offline", "--kind", "policy", "--backup", str(p_bkp_v8_str),
+             "--approval-file", str(apr_dummy_path), "--config", str(stb_cli_cfg)],
+        ):
+            st_c = subprocess.run(
+                [
+                    sys.executable, "-c",
+                    "import superbrain.cli.main as cm, superbrain.composition.owner_entry as oe\n"
+                    f"assert oe.__file__.startswith({str(bd4ef4b_src)!r})\n"
+                    f"mod, args = cm._parse_cli_args({st_c_args!r})\n"
+                    "raise SystemExit(oe.main(args))\n",
+                ],
+                env=env_bd, capture_output=True, text=True, check=False,
+            )
+            assert st_c.returncode == 1 and ErrorCode.UNSUPPORTED_VERSION.value in st_c.stderr, (
+                rdy_kind, rdy_live_moved, st_c_args, st_c.stderr
+            )
+            assert (staged_b_cli / f"{rdy_kind}.restoring" / "READY").is_file()
+            assert _ready_tree_hashes(staged_b_cli) == stb_cli_tree
+            assert (staged_b_cli / "writer.lock").read_bytes() == stb_cli_lock
     retired_store_b = sorted(
         (str(p.relative_to(staged_b / "store.replaced-1")), hashlib.sha256(p.read_bytes()).hexdigest())
         for p in (staged_b / "store.replaced-1").rglob("*") if p.is_file()
@@ -2412,15 +2444,22 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     #            (3) matching-store_id min_reader_version=14 -> UNSUPPORTED_VERSION.
     # Positives: (4) missing store.db, (5) corrupt non-SQLite store.db, (6) valid v13 store.db w/ missing policy.db.
     from superbrain.storage.restore import check_policy_restore_fences as _check_pol_dr
+    from superbrain.storage.restore import check_store_restore_fences as _check_st_f
 
     dr_other_id = "01999999-8888-7777-8666-555555555555"
     dr_w13 = trusted_tmp / "dr-wrong-id-13"
     dr_w14 = trusted_tmp / "dr-wrong-id-14"
-    dr_m14 = trusted_tmp / "dr-minreader-14"
+    dr_s14_r13_same = trusted_tmp / "dr-s14-r13-same"
+    dr_s14_r13_other = trusted_tmp / "dr-s14-r13-other"
+    dr_s14_r14_same = trusted_tmp / "dr-s14-r14-same"
+    dr_s13_r14_inc = trusted_tmp / "dr-s13-r14-inconsistent"
     dr_miss_st = trusted_tmp / "dr-missing-store"
     dr_corr_st = trusted_tmp / "dr-corrupt-store"
     dr_ok_miss_pol = trusted_tmp / "dr-valid-v13-miss-pol"
-    for d_dr in (dr_w13, dr_w14, dr_m14, dr_miss_st, dr_corr_st, dr_ok_miss_pol):
+    for d_dr in (
+        dr_w13, dr_w14, dr_s14_r13_same, dr_s14_r13_other, dr_s14_r14_same,
+        dr_s13_r14_inc, dr_miss_st, dr_corr_st, dr_ok_miss_pol,
+    ):
         shutil.copytree(bd_lin_root, d_dr)
     with closing(sqlite3.connect(str(dr_w13 / "store" / "brain.db"))) as _cw13:
         _cw13.execute("UPDATE meta SET value = ? WHERE key = 'store_id'", (dr_other_id,))
@@ -2429,22 +2468,63 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         _cw14.execute("UPDATE meta SET value = ? WHERE key = 'store_id'", (dr_other_id,))
         _cw14.execute("UPDATE meta SET value = '14' WHERE key IN ('schema_version', 'min_reader_version')")
         _cw14.commit()
-    with closing(sqlite3.connect(str(dr_m14 / "store" / "brain.db"))) as _cm14:
-        _cm14.execute("UPDATE meta SET value = '14' WHERE key IN ('schema_version', 'min_reader_version')")
-        _cm14.commit()
+    with closing(sqlite3.connect(str(dr_s14_r13_same / "store" / "brain.db"))) as _cs14r13:
+        _cs14r13.execute("UPDATE meta SET value = '14' WHERE key = 'schema_version'")
+        _cs14r13.execute("UPDATE meta SET value = '13' WHERE key = 'min_reader_version'")
+        _cs14r13.commit()
+    with closing(sqlite3.connect(str(dr_s14_r13_other / "store" / "brain.db"))) as _cs14r13o:
+        _cs14r13o.execute("UPDATE meta SET value = ? WHERE key = 'store_id'", (dr_other_id,))
+        _cs14r13o.execute("UPDATE meta SET value = '14' WHERE key = 'schema_version'")
+        _cs14r13o.execute("UPDATE meta SET value = '13' WHERE key = 'min_reader_version'")
+        _cs14r13o.commit()
+    with closing(sqlite3.connect(str(dr_s14_r14_same / "store" / "brain.db"))) as _cs14r14:
+        _cs14r14.execute("UPDATE meta SET value = '14' WHERE key IN ('schema_version', 'min_reader_version')")
+        _cs14r14.commit()
+    with closing(sqlite3.connect(str(dr_s13_r14_inc / "store" / "brain.db"))) as _cs13r14:
+        _cs13r14.execute("UPDATE meta SET value = '13' WHERE key = 'schema_version'")
+        _cs13r14.execute("UPDATE meta SET value = '14' WHERE key = 'min_reader_version'")
+        _cs13r14.commit()
+    # Verify symmetric UNSUPPORTED_VERSION before store_id across BOTH check_store_restore_fences and
+    # check_policy_restore_fences (including separated schema=14/reader=13 vs schema=14/reader=14),
+    # plus inconsistent min_reader > schema_version -> INTEGRITY_FAILURE and target=12/9 reader fences.
+    for _sym_dir in (dr_s14_r13_same, dr_s14_r13_other, dr_s14_r14_same, dr_w14):
+        _sym_dr = _HeadDR.at(_sym_dir)
+        with pytest.raises(BrainError) as _ex_sf:
+            _check_st_f(_sym_dr, sb_v13, store_id=lin_sid, policy_schema=10, target=13)
+        assert _ex_sf.value.code is ErrorCode.UNSUPPORTED_VERSION, (_sym_dir.name, _ex_sf.value.code)
+        with pytest.raises(BrainError) as _ex_pf:
+            _check_pol_dr(_sym_dr, store_id=lin_sid, target=10, allow_corrupt_live=False)
+        assert _ex_pf.value.code is ErrorCode.UNSUPPORTED_VERSION, (_sym_dir.name, _ex_pf.value.code)
+    # Inconsistent meta (schema=13 < min_reader=14): _meta raises INTEGRITY_FAILURE;
+    # check_store_restore_fences(target>=3) tolerates corrupt target brain.db while
+    # check_policy_restore_fences(allow_corrupt_live=False) rejects with INTEGRITY_FAILURE.
+    _check_st_f(_HeadDR.at(dr_s13_r14_inc), sb_v13, store_id=lin_sid, policy_schema=10, target=13)
+    with pytest.raises(BrainError) as _ex_inc_pol:
+        _check_pol_dr(_HeadDR.at(dr_s13_r14_inc), store_id=lin_sid, target=10, allow_corrupt_live=False)
+    assert _ex_inc_pol.value.code is ErrorCode.INTEGRITY_FAILURE
+    with pytest.raises(BrainError) as _ex_t12:
+        _check_st_f(_HeadDR.at(dr_ok_miss_pol), sb_v13, store_id=lin_sid, policy_schema=9, target=12)
+    assert _ex_t12.value.code is ErrorCode.UNSUPPORTED_VERSION
+    with pytest.raises(BrainError) as _ex_t9:
+        _check_pol_dr(_HeadDR.at(dr_ok_miss_pol), store_id=lin_sid, target=9, allow_corrupt_live=False)
+    assert _ex_t9.value.code is ErrorCode.UNSUPPORTED_VERSION
     for p_rm in (dr_miss_st / "store").glob("brain.db*"):
         p_rm.unlink()
     for p_rm in (dr_corr_st / "store").glob("brain.db*-*"):
         p_rm.unlink()
     (dr_corr_st / "store" / "brain.db").write_bytes(b"NOT_A_VALID_SQLITE_FILE")
-    for dr_bad_dir in (dr_w13, dr_w14, dr_m14, dr_ok_miss_pol):
+    for dr_bad_dir in (
+        dr_w13, dr_w14, dr_s14_r13_same, dr_s14_r13_other, dr_s14_r14_same, dr_ok_miss_pol,
+    ):
         for p_rm in (dr_bad_dir / "policy").glob("policy.db*"):
             p_rm.unlink()
 
     for dr_neg_dir, exp_err in (
         (dr_w13, ErrorCode.INTEGRITY_FAILURE),
         (dr_w14, ErrorCode.UNSUPPORTED_VERSION),
-        (dr_m14, ErrorCode.UNSUPPORTED_VERSION),
+        (dr_s14_r13_same, ErrorCode.UNSUPPORTED_VERSION),
+        (dr_s14_r13_other, ErrorCode.UNSUPPORTED_VERSION),
+        (dr_s14_r14_same, ErrorCode.UNSUPPORTED_VERSION),
     ):
         dr_neg = _HeadDR.at(dr_neg_dir)
         with pytest.raises(BrainError) as exc_dr_n:
@@ -2504,6 +2584,83 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
                 migrations=KERNEL_POLICY_MIGRATIONS, allow_corrupt_live=True,
             )
             assert rep_p.trust_generation >= 1
+
+    # Codex R8: online_preview_with_challenge must enforce _preflight_restore_fences BEFORE pol.issue_nonce
+    # (0 approval_nonce rows written on failure across store v14, wrong store_id v13, and policy v11; +1 on valid).
+    from superbrain.storage._maintenance_adapter import StorageMaintenanceAdapter as _HeadSMA
+
+    _sma = _HeadSMA()
+
+    def _nonce_cnt(p_dir: Path) -> int:
+        with closing(sqlite3.connect(str(p_dir / "policy" / "policy.db"))) as _nc:
+            return int(_nc.execute("SELECT COUNT(*) FROM approval_nonce").fetchone()[0])
+
+    op_base_dir = trusted_tmp / "op-preview-base"
+    shutil.copytree(bd_lin_root, op_base_dir)
+    with closing(sqlite3.connect(str(op_base_dir / "policy" / "policy.db"))) as _obm:
+        _obm.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('owner_id', 'dan')")
+        _obm.commit()
+    op_ok_dir = trusted_tmp / "op-preview-ok"
+    shutil.copytree(op_base_dir, op_ok_dir)
+    op_ok_dr = _HeadDR.at(op_ok_dir)
+    for op_tgt, op_bkp in (("store", sb_v13), ("policy", pb_v10)):
+        before_nc = _nonce_cnt(op_ok_dir)
+        with _head_aw(op_ok_dr, adapters) as l_op_ok:
+            pol_op_ok = _HeadPS.open(op_ok_dr, l_op_ok, adapters, migrations=KERNEL_POLICY_MIGRATIONS)
+            try:
+                prev_ok, issued_ok = _sma.online_preview_with_challenge(
+                    op_ok_dr, l_op_ok, pol_op_ok, adapters,
+                    target=op_tgt, backup=op_bkp, now=clock.now(),
+                    store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS,
+                )
+                assert prev_ok.store_id == lin_sid and issued_ok.nonce
+            finally:
+                pol_op_ok.close()
+        assert _nonce_cnt(op_ok_dir) == before_nc + 1, op_tgt
+
+    for op_lbl, op_sql_target, op_sql, op_params, op_err in (
+        (
+            "store-v14", "store",
+            "UPDATE meta SET value = '14' WHERE key IN ('schema_version', 'min_reader_version')", (),
+            ErrorCode.UNSUPPORTED_VERSION,
+        ),
+        (
+            "wrong-store-id", "store",
+            "UPDATE meta SET value = ? WHERE key = 'store_id'", (dr_other_id,),
+            ErrorCode.INTEGRITY_FAILURE,
+        ),
+        (
+            "policy-v11", "policy",
+            "UPDATE meta SET value = '11' WHERE key IN ('schema_version', 'min_reader_version')", (),
+            ErrorCode.UNSUPPORTED_VERSION,
+        ),
+    ):
+        op_bad_dir = trusted_tmp / f"op-preview-{op_lbl}"
+        shutil.copytree(op_base_dir, op_bad_dir)
+        op_bad_dr = _HeadDR.at(op_bad_dir)
+        if op_sql_target == "store":
+            with closing(sqlite3.connect(str(op_bad_dir / "store" / "brain.db"))) as _ob:
+                _ob.execute(op_sql, op_params)
+                _ob.commit()
+        with _head_aw(op_bad_dr, adapters) as l_op_b:
+            pol_op_b = _HeadPS.open(op_bad_dr, l_op_b, adapters, migrations=KERNEL_POLICY_MIGRATIONS)
+            try:
+                if op_sql_target == "policy":
+                    pol_op_b._db.execute(op_sql, op_params)
+                    pol_op_b._db.commit()
+                for op_tgt, op_bkp in (("store", sb_v13), ("policy", pb_v10)):
+                    nc_before = int(pol_op_b._db.execute("SELECT COUNT(*) FROM approval_nonce").fetchone()[0])
+                    with pytest.raises(BrainError) as exc_op_b:
+                        _sma.online_preview_with_challenge(
+                            op_bad_dr, l_op_b, pol_op_b, adapters,
+                            target=op_tgt, backup=op_bkp, now=clock.now(),
+                            store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS,
+                        )
+                    assert exc_op_b.value.code is op_err, (op_lbl, op_tgt, exc_op_b.value.code)
+                    nc_after = int(pol_op_b._db.execute("SELECT COUNT(*) FROM approval_nonce").fetchone()[0])
+                    assert nc_after == nc_before, (op_lbl, op_tgt, nc_before, nc_after)
+            finally:
+                pol_op_b.close()
     _ = shutil
 
 
@@ -3518,38 +3675,58 @@ def test_r4_v12_r1_upgrade_to_v13_and_04e51fc_rejection_and_null_budget(trusted_
             assert r1_lock_now[1] >= r1_lock_before[lbl][1], (lbl, rc_args, r1_lock_before[lbl], r1_lock_now)
             assert r1_lock_now[2] >= r1_lock_before[lbl][2], (lbl, rc_args, r1_lock_before[lbl], r1_lock_now)
             r1_lock_before[lbl] = r1_lock_now
-    # Verify frozen 04e51fc CLI serve & migrate on interrupted READY stage reject BEFORE swap recovery
-    r1_ready_cli = trusted_tmp / "r1-04e-ready-cli"
-    shutil.copytree(r1_up_probe, r1_ready_cli)
-    shutil.move(str(r1_ready_cli / "store"), str(r1_ready_cli / "store.replaced-1"))
-    shutil.copytree(r1_up_probe / "store", r1_ready_cli / "store.restoring")
-    (r1_ready_cli / "store.restoring" / "READY").write_text("ready\n", encoding="utf-8")
-    r1_ready_lock = (r1_ready_cli / "writer.lock").read_bytes()
-    r1_ready_cfg = trusted_tmp / "r1-04e-ready-cli.json"
-    r1_ready_cfg.write_text(
-        json.dumps({
-            "version": 1, "data_root": str(r1_ready_cli), "expected_store_id": r1_sid,
-            "cert_path": str(r1_tls.cert_path), "key_path": str(r1_tls.key_path),
-        }),
-        encoding="utf-8",
-    )
-    for r_rc_args in (
-        ["serve", "--config", str(r1_ready_cfg)],
-        ["migrate", "--offline", "--config", str(r1_ready_cfg)],
+    # Verify frozen 04e51fc CLI serve, migrate, and restore on interrupted READY stages (store & policy,
+    # live present & moved) reject UNSUPPORTED_VERSION BEFORE swap recovery with full tree + lock preservation.
+    for r_rdy_kind, r_rdy_moved in (
+        ("store", False),
+        ("store", True),
+        ("policy", False),
+        ("policy", True),
     ):
-        r_rc = subprocess.run(
-            [
-                sys.executable, "-c",
-                "import superbrain.cli.main as cm, superbrain.composition.owner_entry as oe\n"
-                f"assert oe.__file__.startswith({str(src_04e)!r})\n"
-                f"mod, args = cm._parse_cli_args({r_rc_args!r})\n"
-                "raise SystemExit(oe.main(args))\n",
-            ],
-            env=env_04e, capture_output=True, text=True, check=False,
+        r1_ready_cli = trusted_tmp / f"r1-04e-rdy-{r_rdy_kind}-{'mv' if r_rdy_moved else 'live'}"
+        shutil.copytree(r1_up_probe, r1_ready_cli)
+        if r_rdy_moved:
+            shutil.move(str(r1_ready_cli / r_rdy_kind), str(r1_ready_cli / f"{r_rdy_kind}.replaced-1"))
+        shutil.copytree(r1_up_probe / r_rdy_kind, r1_ready_cli / f"{r_rdy_kind}.restoring")
+        (r1_ready_cli / f"{r_rdy_kind}.restoring" / "READY").write_text("ready\n", encoding="utf-8")
+        r1_ready_lock = (r1_ready_cli / "writer.lock").read_bytes()
+        r1_ready_tree = _cur_tree(r1_ready_cli)
+        r1_ready_cfg = trusted_tmp / f"r1-04e-rdy-{r_rdy_kind}-{'mv' if r_rdy_moved else 'live'}.json"
+        r1_ready_cfg.write_text(
+            json.dumps({
+                "version": 1, "data_root": str(r1_ready_cli), "expected_store_id": r1_sid,
+                "cert_path": str(r1_tls.cert_path), "key_path": str(r1_tls.key_path),
+            }),
+            encoding="utf-8",
         )
-        assert r_rc.returncode == 1 and ErrorCode.UNSUPPORTED_VERSION.value in r_rc.stderr, (r_rc_args, r_rc.stderr)
-        assert not (r1_ready_cli / "store").exists() and (r1_ready_cli / "store.restoring" / "READY").is_file()
-        assert (r1_ready_cli / "writer.lock").read_bytes() == r1_ready_lock
+        for r_rc_args in (
+            ["serve", "--config", str(r1_ready_cfg)],
+            ["migrate", "--offline", "--config", str(r1_ready_cfg)],
+            ["restore", "--offline", "--preview", "--kind", "store",
+             "--backup", str(s_bkp_12), "--config", str(r1_ready_cfg)],
+            ["restore", "--offline", "--kind", "store", "--backup", str(s_bkp_12),
+             "--approval-file", str(cur_apr), "--config", str(r1_ready_cfg)],
+            ["restore", "--offline", "--preview", "--kind", "policy",
+             "--backup", str(p_bkp_9), "--config", str(r1_ready_cfg)],
+            ["restore", "--offline", "--kind", "policy", "--backup", str(p_bkp_9),
+             "--approval-file", str(cur_apr), "--config", str(r1_ready_cfg)],
+        ):
+            r_rc = subprocess.run(
+                [
+                    sys.executable, "-c",
+                    "import superbrain.cli.main as cm, superbrain.composition.owner_entry as oe\n"
+                    f"assert oe.__file__.startswith({str(src_04e)!r})\n"
+                    f"mod, args = cm._parse_cli_args({r_rc_args!r})\n"
+                    "raise SystemExit(oe.main(args))\n",
+                ],
+                env=env_04e, capture_output=True, text=True, check=False,
+            )
+            assert r_rc.returncode == 1 and ErrorCode.UNSUPPORTED_VERSION.value in r_rc.stderr, (
+                r_rdy_kind, r_rdy_moved, r_rc_args, r_rc.stderr
+            )
+            assert (r1_ready_cli / f"{r_rdy_kind}.restoring" / "READY").is_file()
+            assert _cur_tree(r1_ready_cli) == r1_ready_tree
+            assert (r1_ready_cli / "writer.lock").read_bytes() == r1_ready_lock
     # Also verify open_runtime rejects mixed r1_m13_9 without altering store/schema
     rt_13_9_res = subprocess.run(
         [
