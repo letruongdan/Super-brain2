@@ -988,7 +988,14 @@ def test_codex_remediation_i7_i12(trusted_tmp: Path) -> None:
     import sqlite3
 
     from superbrain.composition._daemon_handoff_factory import build_default_handoff_domain
-    from superbrain.core.kernel import SkillScope, SkillSource, compute_skill_closure_digest, render_skill_md
+    from superbrain.core.errors import BrainError
+    from superbrain.core.kernel import (
+        SkillScope,
+        SkillSource,
+        StoredResult,
+        compute_skill_closure_digest,
+        render_skill_md,
+    )
     from superbrain.storage.skills import SkillStore
 
     clock = FakeClock(dt.datetime(2026, 12, 5, 12, 0, tzinfo=dt.UTC))
@@ -1151,9 +1158,34 @@ def test_codex_remediation_i7_i12(trusted_tmp: Path) -> None:
         finally:
             conn.close()
 
-        # I7: Replay record_outcome on DIFFERENT checkout_id (scope_2) -> NOT_FOUND; tampered same-scope -> conflict
+        # I7: Same key + switched selected_scope (scope_2) -> IDEMPOTENCY_CONFLICT (SP2-4 contract);
+        #     render_stored(outcome_result, scope_2) & fresh-key record_outcome from scope_2 -> NOT_FOUND!
         rep_wrong_chk = _dispatch(bridge, rt, cred, "record_outcome", out_args, scope=scope_2)
-        assert rep_wrong_chk["ok"] is False and rep_wrong_chk["error"]["code"] == ErrorCode.NOT_FOUND.value
+        assert rep_wrong_chk["ok"] is False and rep_wrong_chk["error"]["code"] == ErrorCode.IDEMPOTENCY_CONFLICT.value
+        out_res_obj = StoredResult(
+            result_id=str(res_out["outcome_id"]),
+            assignment_id=None,
+            refs=(
+                ObjectRef(
+                    kind="outcome_result",
+                    id=str(res_out["outcome_id"]),
+                    revision=1,
+                    digest=digest_bytes(b"o-render"),
+                ),
+            ),
+        )
+        with pytest.raises(BrainError) as exc_render_wrong:
+            domain.render_stored(out_res_obj, cred.principal, selected_scope=scope_2)
+        assert exc_render_wrong.value.code is ErrorCode.NOT_FOUND
+        fresh_wrong_chk = _dispatch(
+            bridge,
+            rt,
+            cred,
+            "record_outcome",
+            {**out_args, "idempotency_key": _k("i7-fresh-wrong-chk")},
+            scope=scope_2,
+        )
+        assert fresh_wrong_chk["ok"] is False and fresh_wrong_chk["error"]["code"] == ErrorCode.NOT_FOUND.value
         rep_tamper = _dispatch(
             bridge, rt, cred, "record_outcome", {**out_args, "outcome": "failure"}, scope=scope_1
         )
@@ -1177,7 +1209,19 @@ def test_codex_remediation_i7_i12(trusted_tmp: Path) -> None:
             )
         assert _call_ok(bridge, rt, cred, "record_outcome", out_args, scope=scope_1) == res_out
         rep_leg_wrong = _dispatch(bridge, rt, cred, "record_outcome", out_args, scope=scope_2)
-        assert rep_leg_wrong["ok"] is False and rep_leg_wrong["error"]["code"] == ErrorCode.NOT_FOUND.value
+        assert rep_leg_wrong["ok"] is False and rep_leg_wrong["error"]["code"] == ErrorCode.IDEMPOTENCY_CONFLICT.value
+        with pytest.raises(BrainError) as exc_leg_render:
+            domain.render_stored(out_res_obj, cred.principal, selected_scope=scope_2)
+        assert exc_leg_render.value.code is ErrorCode.NOT_FOUND
+        fresh_leg_wrong = _dispatch(
+            bridge,
+            rt,
+            cred,
+            "record_outcome",
+            {**out_args, "idempotency_key": _k("i7-leg-fresh-wrong-chk")},
+            scope=scope_2,
+        )
+        assert fresh_leg_wrong["ok"] is False and fresh_leg_wrong["error"]["code"] == ErrorCode.NOT_FOUND.value
 
         # I7 repo-level replay with Scope(repo_id, None):
         # 1) Legacy row WITHOUT _checkout_id and WITHOUT skill_usage (applied_refs=[]) -> NOT_FOUND on both scopes!
@@ -1205,12 +1249,9 @@ def test_codex_remediation_i7_i12(trusted_tmp: Path) -> None:
         rep_emp_chk = _dispatch(bridge, rt, cred, "record_outcome", empty_args, scope=scope_1)
         assert rep_emp_chk["ok"] is False and rep_emp_chk["error"]["code"] == ErrorCode.NOT_FOUND.value
         rep_emp_repo = _dispatch(bridge, rt, cred, "record_outcome", empty_args, scope=scope_repo)
-        assert rep_emp_repo["ok"] is False and rep_emp_repo["error"]["code"] == ErrorCode.NOT_FOUND.value
+        assert rep_emp_repo["ok"] is False and rep_emp_repo["error"]["code"] == ErrorCode.IDEMPOTENCY_CONFLICT.value
 
         # Also test repo-level commit + replay of empty-applied_refs legacy row via render_stored and dispatch
-        from superbrain.core.errors import BrainError
-        from superbrain.core.kernel import StoredResult
-
         empty_repo_args: dict[str, JsonValue] = {
             **empty_args,
             "idempotency_key": _k("i7-empty-repo-legacy"),
@@ -1437,18 +1478,29 @@ def test_i7_two_outcomes_same_delivery_immutable_checkout_provenance(trusted_tmp
                 (json.dumps(p1), f"outcome:{res_1['outcome_id']}"),
             )
 
-        # Outcome 1 STILL replays cleanly under scope_1, renders under scope_repo, and fails NOT_FOUND on scope_2!
+        # Outcome 1 STILL replays cleanly under scope_1, renders under scope_repo, fails NOT_FOUND on
+        # render_stored(scope_2) / fresh scope_2 dispatch, and conflicts IDEMPOTENCY_CONFLICT on key reuse in scope_2!
         assert _call_ok(bridge, rt, cred, "record_outcome", out_1_args, scope=scope_1) == res_1
         r1_ref = ObjectRef(
             kind="outcome_result", id=str(res_1["outcome_id"]), revision=1, digest=digest_bytes(b"x")
         )
-        assert domain.render_stored(
-            StoredResult(result_id=str(res_1["outcome_id"]), assignment_id=None, refs=(r1_ref,)),
-            cred.principal,
-            selected_scope=scope_repo,
-        )["outcome_id"] == res_1["outcome_id"]
+        r1_stored = StoredResult(result_id=str(res_1["outcome_id"]), assignment_id=None, refs=(r1_ref,))
+        rendered_r1 = domain.render_stored(r1_stored, cred.principal, selected_scope=scope_repo)
+        assert rendered_r1["outcome_id"] == res_1["outcome_id"]
+        with pytest.raises(BrainError) as exc_w1_render:
+            domain.render_stored(r1_stored, cred.principal, selected_scope=scope_2)
+        assert exc_w1_render.value.code is ErrorCode.NOT_FOUND
+        fresh_wrong_1 = _dispatch(
+            bridge,
+            rt,
+            cred,
+            "record_outcome",
+            {**out_1_args, "idempotency_key": "idem_i7_fresh_wrong_1_0001"},
+            scope=scope_2,
+        )
+        assert fresh_wrong_1["ok"] is False and fresh_wrong_1["error"]["code"] == ErrorCode.NOT_FOUND.value
         wrong_1 = _dispatch(bridge, rt, cred, "record_outcome", out_1_args, scope=scope_2)
-        assert wrong_1["ok"] is False and wrong_1["error"]["code"] == ErrorCode.NOT_FOUND.value
+        assert wrong_1["ok"] is False and wrong_1["error"]["code"] == ErrorCode.IDEMPOTENCY_CONFLICT.value
 
         # Revoking checkout causes NOT_FOUND on both record_outcome replay and render_stored for BOTH outcomes!
         with rt.policy._authority_tx() as pdb:

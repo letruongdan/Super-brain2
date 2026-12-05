@@ -335,17 +335,12 @@ class KernelDispatcher:
                 principal_id=row.principal_id,
                 resolve_send_attempt=resolver,
             ):
-                # Keep inaccessible episodes and outcomes indistinguishable from missing ones (§7.4).
-                if row.refs and row.refs[0].kind in {"episode_result", "skill_episode_result", "outcome_result"}:
-                    mask_scope = (
-                        submit_episode_scope(call, self._current_snapshot)
-                        if call.tool == "submit_episode"
-                        else call.selected_scope
-                    )
+                # Keep inaccessible episodes indistinguishable from missing ones (§7.4).
+                if row.refs and row.refs[0].kind in {"episode_result", "skill_episode_result"}:
                     self.render_current(
                         StoredResult(result_id=row.result_id, assignment_id=row.assignment_id, refs=row.refs),
                         principal,
-                        selected_scope=mask_scope,
+                        selected_scope=submit_episode_scope(call, self._current_snapshot),
                     )
                 raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "idempotency conflict")
             return True

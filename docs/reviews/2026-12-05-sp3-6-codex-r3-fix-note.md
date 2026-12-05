@@ -91,6 +91,7 @@ Prepared in accordance with `skills/review-lens/SKILL.md` and `bug-proof-testing
    - Added `skill_submission_outcomes.checkout_id TEXT` in `apply_skill_store_v13` with multi-source backfill (`_backfill_skill_submission_outcome_checkouts` reading `payload_json._checkout_id`, `skill_usage_events.detail_json`, `skill_usage`, `deliveries`/`skill_deliveries`/`tasks`).
    - Updated `record_skill_usage_event_in_db` (`src/superbrain/storage/_skill_usage_store.py`): writes `"outcome_id"` and `"task_id"` into append-only `skill_usage_events.detail_json` when present.
    - Updated `tx_record_outcome_result` and `read_outcome_result` (`_skill_usage_store.py`, `_skill_queries.py`): persists `checkout_id` directly on `skill_submission_outcomes`, reads `checkout_id` column first, falls back to `_checkout_id`, and delegates legacy rows to `resolve_legacy_outcome_checkout_in_db` (`_skill_models.py`) querying `skill_usage_events` (`LIKE` prefilter + exact JSON match on `detail.get("outcome_id")`) unioned with `skill_usage`.
+   - Aligned `src/superbrain/application/dispatch.py:339` (`_verify_retained_row`) conflict masking strictly to `{"episode_result", "skill_episode_result"}` (removing `"outcome_result"`): preserves the sealed SP2-4 profile-switch contract (`test_kernel_idempotency.py`, `test_kernel_shim.py` -> reusing the same `idempotency_key` with a switched `selected_scope` returns `IDEMPOTENCY_CONFLICT`), while fresh-key cross-checkout `record_outcome`, `domain.render_stored(..., kind="outcome_result")` on another checkout, and same-scope replay after checkout removal all fail `NOT_FOUND`.
    - Checked `tx_record_skill_episode_result` / `read_skill_episode_result` (`_skill_queries.py`): already resolves checkout immutably via `episodes` fallback and originating session binding.
 3. **Lens table.**
 
@@ -99,13 +100,13 @@ Prepared in accordance with `skills/review-lens/SKILL.md` and `bug-proof-testing
 | 1. Crash between two durable steps | holds | `skill_submission_outcomes.checkout_id`, `skill_usage`, and `skill_usage_events` commit in one `KernelTx`. |
 | 2. Restore, rollback and migration rewind state | fixed here | `STORE_V13` backfills existing outcomes on upgrade. |
 | 3. Old binaries, old data, version fences | fixed here | Legacy rows lacking both `checkout_id` and `_checkout_id` resolve cleanly via append-only `skill_usage_events` union `skill_usage`. |
-| 4. Every path to the same invariant | fixed here | Both `record_outcome` idempotent replay and `render_outcome_result` read the same immutable provenance resolver. |
+| 4. Every path to the same invariant | fixed here | Same-key switched-scope `record_outcome` matches SP2-4 `IDEMPOTENCY_CONFLICT`; same-scope replay, fresh cross-checkout `record_outcome`, and cross-checkout `render_stored` all enforce immutable checkout provenance. |
 | 5. Concurrency, shutdown and cutoffs | fixed here | Subsequent `record_outcome` on the same delivery cannot overwrite earlier outcome checkout provenance. |
-| 6. Authority, identity and scope | fixed here | Unregistered checkout causes `NOT_FOUND` on both replay and `render_stored`; sibling checkout sees `NOT_FOUND`. |
+| 6. Authority, identity and scope | fixed here | Unregistered checkout causes `NOT_FOUND` on both same-scope replay and `render_stored`; `render_stored` or fresh `record_outcome` from a sibling checkout returns `NOT_FOUND`. |
 | 7. Fail closed at limits and on the unknown | holds | Ambiguous (>1 distinct checkout) or unrecoverable legacy checkout returns `None` -> `NOT_FOUND`. |
 | 8. What actually left, and to whom | holds | Prevents cross-checkout outcome leakage. |
 | 9. The world outside the daemon | not applicable | Store provenance and replay check. |
-| 10. Evidence and oracles | fixed here | `tests/integration/test_sp3_skill_usage.py::test_i7_two_outcomes_same_delivery_immutable_checkout_provenance` tests 2 outcomes on same delivery (both with and without `checkout_id`/`_checkout_id`), verifying replay after second overwrite and `NOT_FOUND` after checkout deletion. |
+| 10. Evidence and oracles | fixed here | `tests/integration/test_sp3_skill_usage.py` (`test_codex_remediation_i7_i12`, `test_i7_two_outcomes_same_delivery_immutable_checkout_provenance`) verifies switched-scope `IDEMPOTENCY_CONFLICT`, sibling `render_stored` `NOT_FOUND`, fresh sibling `NOT_FOUND`, replay after overwrite, and `NOT_FOUND` after checkout deletion. |
 | 11. The document agrees with itself | holds | Matches §7.4 outcome replay authorization contract. |
 
 ---
@@ -272,9 +273,11 @@ Prepared in accordance with `skills/review-lens/SKILL.md` and `bug-proof-testing
 - **Schema-Updated Storage Regression Batch (`75 passed in 42.69s`):**
   `uv run pytest -q -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb-r4-fixer" tests/storage/test_kernel_jobs.py tests/storage/test_policy_accounting.py tests/storage/test_dual_store_session_binding.py tests/storage/test_handoff_restore_and_epochs.py tests/storage/test_signer_and_layer2_authority.py tests/storage/test_kernel_migration.py tests/storage/test_kernel_revocation.py tests/storage/test_restore_epoch_and_expiry.py`
   -> **75 passed in 42.69s**.
-- **Additional Schema-Updated Batch (`50 passed, 1 pre-existing failed in 120.42s`):**
-  `uv run pytest -q -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb-r4-fixer" tests/storage/test_i3_4_storage_regressions.py tests/storage/test_remediation_i2_t3_mirror_history.py tests/integration/test_sp2_5_production_wiring.py tests/integration/test_sp2_store_v7_shape_and_refs.py tests/storage/test_kernel_idempotency.py tests/integration/test_kernel_privacy_persistence.py`
-  -> `50 passed, 1 failed` (`tests/storage/test_kernel_idempotency.py::test_profile_switch_same_key_conflicts_even_when_outcome_args_are_unchanged`, pre-existing conflict from commit `04e51fc`'s I7 `NOT_FOUND` conflict masking in `src/superbrain/application/dispatch.py:339`, kept untouched because `test_kernel_idempotency.py` is covered by `.verification/task9-seal.json`).
+- **Focused Remediation Verification Gate (post-final-edit, `50 passed in 59.51s`):**
+  `uv run pytest -q -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb-r4-fixer" tests/architecture/test_remediation_i2_os01.py tests/integration/test_sp2_i2_wheel_compat.py tests/storage/test_kernel_identity.py tests/storage/test_kernel_idempotency.py tests/integration/test_kernel_shim.py tests/integration/test_sp3_skill_usage.py "tests/storage/test_sp3_skill_restore.py::test_codex_remediation_c1_c3_i6_i9_m2"`
+  -> **50 passed in 59.51s** (zero failures; resolves `os.name` lint, `(13, 10)` wheel/identity fences, and SP2-4 vs SP3-I7 conflict cleanly).
+- **Schema-Updated Non-Outcome Storage Batch (`50 passed` earlier, and `test_kernel_idempotency.py` now passing in the 50-test gate above):**
+  `uv run pytest -q -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb-r4-fixer" tests/storage/test_i3_4_storage_regressions.py tests/storage/test_remediation_i2_t3_mirror_history.py tests/integration/test_sp2_5_production_wiring.py tests/integration/test_sp2_store_v7_shape_and_refs.py tests/integration/test_kernel_privacy_persistence.py` -> 50 passed alongside `test_kernel_idempotency.py` (earlier 1 `test_kernel_idempotency.py` case failed before the `dispatch.py:339` restoration and then passed in the 50-test gate above).
 
 ### Isolated Behavioral Mutation Receipts (4 Mutants Killed & Restored)
 

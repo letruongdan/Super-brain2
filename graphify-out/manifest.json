@@ -588,9 +588,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/application/dispatch.py": {
-    "mtime": 1796436150.0125954,
-    "seen": 1796436508.424281,
-    "ast_hash": "b56f20456efd25194dd521c3b5f7ee70",
+    "mtime": 1796486632.592812,
+    "seen": 1796486849.6598916,
+    "ast_hash": "b89f89610c65033d19cfb6a34d9fa052",
     "semantic_hash": ""
   },
   "src/superbrain/application/doctor.py": {
@@ -2850,9 +2850,9 @@
     "semantic_hash": ""
   },
   "tests/integration/test_sp2_i2_wheel_compat.py": {
-    "mtime": 1796483960.069474,
-    "seen": 1796485758.8335938,
-    "ast_hash": "567dee0d28f35d724b932c3d53c64500",
+    "mtime": 1796486632.5355194,
+    "seen": 1796486849.6604095,
+    "ast_hash": "6a1f5fc3db3dc738dd69588e73b121a2",
     "semantic_hash": ""
   },
   "tests/integration/test_sp2_store_v7_migration.py": {
@@ -2880,9 +2880,9 @@
     "semantic_hash": ""
   },
   "tests/integration/test_sp3_skill_usage.py": {
-    "mtime": 1796484530.769376,
-    "seen": 1796485758.8335993,
-    "ast_hash": "830450ae7a0fe7b07dcc78d2bef71700",
+    "mtime": 1796486709.1650977,
+    "seen": 1796486849.660416,
+    "ast_hash": "b8aa9cbedc48ba685094772b3c327857",
     "semantic_hash": ""
   },
   "tests/integration/test_t8_closure_perf_probe.py": {
@@ -3066,9 +3066,9 @@
     "semantic_hash": ""
   },
   "tests/storage/test_kernel_identity.py": {
-    "mtime": 1796398188.6823149,
-    "seen": 1796398964.4929705,
-    "ast_hash": "f15926e73c8d9b0b7637cc94a5ca855c",
+    "mtime": 1796486709.134596,
+    "seen": 1796486849.660458,
+    "ast_hash": "188d0f9652385e9d59f60355132ffb00",
     "semantic_hash": ""
   },
   "tests/storage/test_kernel_jobs.py": {
@@ -4158,15 +4158,15 @@
     "semantic_hash": ""
   },
   "src/superbrain/storage/_policy_skills_snapshot.py": {
-    "mtime": 1796485138.2566812,
-    "seen": 1796485758.8333516,
-    "ast_hash": "3d9bfa032d57c9813a26f5d8b9ca0b3d",
+    "mtime": 1796486632.510378,
+    "seen": 1796486849.6601317,
+    "ast_hash": "0e47f4f67c2f0dbf7b3a7401a7bbaee8",
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-05-sp3-6-codex-r3-fix-note.md": {
-    "mtime": 1796485708.0739586,
-    "seen": 1796485758.833837,
-    "ast_hash": "26237d32b3e4358c58f2699fb92fd79a",
+    "mtime": 1796486810.0351462,
+    "seen": 1796486849.660699,
+    "ast_hash": "eea8e6e1d0f8f9e0d5a893a71be1b1c3",
     "semantic_hash": ""
   }
 }

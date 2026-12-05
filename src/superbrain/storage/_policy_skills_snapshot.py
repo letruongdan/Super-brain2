@@ -38,10 +38,9 @@ def _strict_canonical_db_match(candidate: Path, expected: Path) -> bool:
             # Reject directory symlinks or Windows junctions aliasing the store directory.
             if os.path.islink(candidate.parent) or os.path.islink(candidate.parent.parent):
                 return False
-            if os.name == "nt":
-                for p in (candidate, candidate.parent, candidate.parent.parent):
-                    if getattr(os.lstat(p), "st_file_attributes", 0) & _REPARSE_POINT:
-                        return False
+            for p in (candidate, candidate.parent, candidate.parent.parent):
+                if getattr(os.lstat(p), "st_file_attributes", 0) & _REPARSE_POINT:
+                    return False
         return True
     except OSError:
         return False
