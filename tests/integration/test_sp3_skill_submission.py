@@ -2249,6 +2249,106 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                 assert rev_full is not None and rev_full.sections is not None
                 assert rev_full.sections["procedure"] == "Full replace proc"
 
+        # 1b. Cross-section backtick & tilde fences + 50x-header O(N) strict bound + storage/skills.py raw-MD guard
+        import time as _t_i10
+
+        from superbrain.core._kernel_skills import extract_sections_strict as _ext_strict
+        from superbrain.core.kernel import compute_skill_closure_digest as _ccd
+        from superbrain.core.kernel import render_skill_md as _rsm
+
+        for f_tag, f_open, f_close in (("bt", "```python", "```"), ("tl", "~~~sh", "~~~")):
+            cross_draft: dict[str, JsonValue] = {
+                "title": f"Cross Fence {f_tag}",
+                "when_to_use": "When line",
+                "procedure": f"Step 1\n{f_open}",
+                "pitfalls": f"Real pitfall\n{f_close}\n\n## Pitfalls\nFake pitfall",
+                "verification": "Ver 1",
+            }
+            res_cf = _call_submit(
+                br, rt, cred, task_id=task_id, session_id=f"s-cf-{f_tag}", scope=scope,
+                idem_key=_k(f"cf-draft-{f_tag}"), extra={"skill_draft": cross_draft},
+            )
+            ref_cf = SkillRef.from_dict(res_cf["skill_ref"])
+            # With sections_json, partial patch preserves EVERY section verbatim!
+            res_cf_p = _call_submit(
+                br, rt, cred, task_id=task_id, session_id=f"s-cfp-{f_tag}", scope=scope,
+                idem_key=_k(f"cf-patch-{f_tag}"),
+                extra={"skill_patch": {"base_ref": ref_cf.to_dict(), "title": f"Patched Cross {f_tag}"}},
+            )
+            ref_cf_p = SkillRef.from_dict(res_cf_p["skill_ref"])
+            rev_cf_p = skills.read_revision_by_ref(ref_cf_p)
+            assert rev_cf_p is not None and rev_cf_p.sections is not None
+            assert rev_cf_p.sections["when_to_use"] == cross_draft["when_to_use"]
+            assert rev_cf_p.sections["procedure"] == cross_draft["procedure"]
+            assert rev_cf_p.sections["pitfalls"] == cross_draft["pitfalls"]
+            assert rev_cf_p.sections["verification"] == cross_draft["verification"]
+
+            # Legacy sections_json = NULL -> cross-section fence MUST NOT mask ## Procedure -> REVISION_CONFLICT!
+            with rt.store.transaction() as txn:
+                txn.db.execute(
+                    "UPDATE skill_revisions SET sections_json = NULL "
+                    "WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",
+                    (ref_cf_p.skill_id, ref_cf_p.revision_epoch, ref_cf_p.revision, ref_cf_p.digest),
+                )
+            res_cf_ambig = _dispatch(
+                br, rt, cred, "submit_episode",
+                {
+                    "task_id": task_id, "session_id": f"s-cfa-{f_tag}", "workspace_id": scope.repo_id,
+                    "checkout_id": scope.checkout_id, "evidence": [], "idempotency_key": _k(f"cf-amb-{f_tag}"),
+                    "skill_patch": {"base_ref": ref_cf_p.to_dict(), "title": "Should Conflict"},
+                },
+                scope=scope,
+            )
+            assert res_cf_ambig["ok"] is False
+            assert res_cf_ambig["error"]["code"] == ErrorCode.REVISION_CONFLICT.value
+
+            # storage/skills.py create_and_activate_revision(sections=None) on ambiguous raw MD stores NULL
+            raw_md = _rsm(
+                title=f"Raw Ambig {f_tag}",
+                when_to_use=str(cross_draft["when_to_use"]),
+                procedure=str(cross_draft["procedure"]),
+                pitfalls=str(cross_draft["pitfalls"]),
+                verification=str(cross_draft["verification"]),
+            )
+            raw_dig, _ = _ccd(skill_md_bytes=raw_md, resources=())
+            raw_ref = SkillRef(f"sk-raw-amb-{f_tag}", 0, 1, raw_dig)
+            skills.create_and_activate_revision(
+                ref=raw_ref, family_id=f"fam-raw-{f_tag}", variant_key="default", owner_id="dan",
+                scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+                title=f"Raw Ambig {f_tag}", l0_summary="Raw amb", skill_md_bytes=raw_md, resources=(),
+                tags=(), capabilities=(), principal_id=prin.principal_id,
+                approval_id=f"apr-raw-{f_tag}", now=clock.now(),
+            )
+            raw_rev = skills.read_revision_by_ref(raw_ref)
+            assert raw_rev is not None and raw_rev.sections is None
+
+        # Ambiguous ## When to Use split within MAX_SKILL_TITLE_CHARS -> REVISION_CONFLICT
+        amb_wtu_md = _rsm(
+            title="Short Title",
+            when_to_use="Line 1\n\n## When to Use\nNested wtu",
+            procedure="Proc",
+            pitfalls="Pit",
+            verification="Ver",
+        ).decode("utf-8")
+        with pytest.raises(BrainError) as exc_wtu:
+            _ext_strict(amb_wtu_md)
+        assert exc_wtu.value.code is ErrorCode.REVISION_CONFLICT
+
+        # 50x repeated header O(N) fast-fail check (< 0.2s)
+        rep_50_md = _rsm(
+            title="Perf 50 Headers",
+            when_to_use="When",
+            procedure="\n\n".join(["Line"] + ["## Procedure\nDup"] * 50),
+            pitfalls="\n\n".join(["Pit"] + ["## Pitfalls\nDup"] * 50),
+            verification="\n\n".join(["Ver"] + ["## Verification\nDup"] * 50),
+            harness_notes="\n\n".join(["Hn"] + ["## Harness Notes\nDup"] * 50),
+        ).decode("utf-8")
+        t0 = _t_i10.monotonic()
+        with pytest.raises(BrainError) as exc_50:
+            _ext_strict(rep_50_md)
+        elapsed_50 = _t_i10.monotonic() - t0
+        assert exc_50.value.code is ErrorCode.REVISION_CONFLICT and elapsed_50 < 0.2, elapsed_50
+
         # 2. Concurrent activation + rejection grants -> REJECTED skill closes activation grant with base_head_conflict
         p_conc = _call_submit(
             br, rt, cred, task_id=task_id, session_id="s-conc", scope=scope, idem_key=_k("r4-conc-sub"),

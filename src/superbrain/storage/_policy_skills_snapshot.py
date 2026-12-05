@@ -110,9 +110,12 @@ def extract_live_store_snapshot_from_conn(
     if ver_row is None:
         raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store missing valid schema_version")
     ver_raw = str(ver_row[0])
-    if not ver_raw.isascii() or not ver_raw.isdigit():
+    if not ver_raw.isascii() or not ver_raw.isdigit() or len(ver_raw) > 18:
         raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store missing valid schema_version")
-    sch_ver = int(ver_raw)
+    try:
+        sch_ver = int(ver_raw)
+    except ValueError as exc:
+        raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store missing valid schema_version") from exc
     if sch_ver <= 0:
         raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store missing valid schema_version")
     live_epoch = _resolve_epoch_from_root_or_dir(epoch_root, sch_ver=sch_ver)

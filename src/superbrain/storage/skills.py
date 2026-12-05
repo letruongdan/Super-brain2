@@ -7,7 +7,7 @@ import sqlite3
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 
-from superbrain.core._kernel_skills import extract_sections
+from superbrain.core._kernel_skills import extract_sections_strict
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.faults import crashpoint
@@ -63,6 +63,22 @@ from superbrain.storage.ledger import utc_timestamp
 from superbrain.storage.policy_store import PolicyStore
 from superbrain.storage.sqlite import open_readonly
 from superbrain.storage.store import Store
+
+
+def _derive_strict_sections_json(
+    skill_md_bytes: bytes,
+    sections: Mapping[str, str | None] | None,
+) -> str | None:
+    """Derive ``sections_json`` strictly when ``sections`` is omitted, returning ``None`` on ambiguity."""
+    if sections is not None:
+        return encode_sections_json(sections)
+    try:
+        parsed = extract_sections_strict(skill_md_bytes.decode("utf-8"))
+    except BrainError as exc:
+        if exc.code is ErrorCode.REVISION_CONFLICT:
+            return None
+        raise
+    return encode_sections_json(parsed)
 
 
 class SkillStore(SkillDeliveryMixin, SkillUsageMixin, SkillQueryMixin):
@@ -240,8 +256,7 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin, SkillQueryMixin):
         sections: Mapping[str, str | None] | None = None,
     ) -> None:
         stamp = utc_timestamp(now)
-        eff_sec = sections if sections is not None else extract_sections(skill_md_bytes.decode("utf-8"))
-        sections_json = encode_sections_json(eff_sec)
+        sections_json = _derive_strict_sections_json(skill_md_bytes, sections)
         self._store.cas.put(skill_md_bytes)
         l1_ref = digest_bytes(skill_md_bytes)
         l1_holder_id = new_id()
@@ -323,8 +338,7 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin, SkillQueryMixin):
     ) -> SkillRef:
         """Hold pre-staged CAS blobs inside ``tx`` and insert skill revision + head."""
         db = db_of(tx)
-        eff_sec = sections if sections is not None else extract_sections(skill_md_bytes.decode("utf-8"))
-        sections_json = encode_sections_json(eff_sec)
+        sections_json = _derive_strict_sections_json(skill_md_bytes, sections)
         l1_holder_id = new_id()
         l1_ref = tx.hold_blob(skill_md_bytes, holder_id=l1_holder_id, retention=RetentionClass.DURABLE)
         res_meta: list[dict[str, object]] = []

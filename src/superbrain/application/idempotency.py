@@ -166,6 +166,7 @@ def _verify_legacy_read_ack_hmac(
                 ("orig", "strip_legacy"),
                 ("strip_kind", "strip_legacy"),
                 ("strip_legacy", "add_kind"),
+                ("strip_kind", "add_kind"),
             )
             for has_mode, no_mode in group_specs:
                 group_choice: list[tuple[bool, object]] = []

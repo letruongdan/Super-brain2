@@ -1371,6 +1371,19 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
             )
         assert exc_junc.value.code is ErrorCode.IDENTITY_MISMATCH
 
+        # C1: >4300-digit main.meta.schema_version raises BrainError(IDENTITY_MISMATCH), never Python ValueError
+        overlong_conn = sqlite3.connect(str(root_path / "store" / "brain.db"), isolation_level=None)
+        try:
+            overlong_conn.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", ("9" * 4301,))
+            with pytest.raises(BrainError) as exc_over_sv:
+                from superbrain.storage._policy_skills_snapshot import extract_live_store_snapshot_from_conn as _ex_snap
+
+                _ex_snap(overlong_conn, expected_store_id=store_id, epoch_root=rt_dr.root)
+            assert exc_over_sv.value.code is ErrorCode.IDENTITY_MISMATCH
+        finally:
+            overlong_conn.execute("UPDATE meta SET value = '13' WHERE key = 'schema_version'")
+            overlong_conn.close()
+
         # C1: Concurrent uncommitted writer holding write lock on brain.db -> immediate REVISION_CONFLICT
         busy_conn = sqlite3.connect(str(root_path / "store" / "brain.db"), isolation_level=None)
         try:
@@ -2107,8 +2120,19 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     shutil.move(str(staged_b / "store"), str(staged_b / "store.replaced-1"))
     shutil.copytree(bd4ef4b_seed / "store", staged_b / "store.restoring")
     (staged_b / "store.restoring" / "READY").write_text("ready\n", encoding="utf-8")
-    staged_db_sha = hashlib.sha256((staged_b / "store.restoring" / "brain.db").read_bytes()).hexdigest()
-    pol_db_sha = hashlib.sha256((staged_b / "policy" / "policy.db").read_bytes()).hexdigest()
+    expected_store_b = sorted(
+        (str(p.relative_to(staged_b / "store.restoring")), hashlib.sha256(p.read_bytes()).hexdigest())
+        for p in (staged_b / "store.restoring").rglob("*")
+        if p.is_file() and p.name != "READY"
+    )
+    expected_other_b = sorted(
+        (str(p.relative_to(staged_b)), hashlib.sha256(p.read_bytes()).hexdigest())
+        for p in staged_b.rglob("*")
+        if p.is_file()
+        and p.name != "writer.lock"
+        and p.relative_to(staged_b).parts[0] != "store.restoring"
+    )
+    _, ep_b2_before = _read_lock_info(staged_b)
     stb_proc = subprocess.run(
         [
             sys.executable, "-c",
@@ -2126,9 +2150,21 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     )
     assert stb_proc.returncode == 0 and "OK:stage-b" in stb_proc.stdout, stb_proc.stderr + stb_proc.stdout
     assert not (staged_b / "store.restoring").exists() and (staged_b / "store").is_dir()
-    assert hashlib.sha256((staged_b / "store" / "brain.db").read_bytes()).hexdigest() == staged_db_sha
-    assert hashlib.sha256((staged_b / "policy" / "policy.db").read_bytes()).hexdigest() == pol_db_sha
-    _read_lock_info(staged_b)
+    actual_store_b = sorted(
+        (str(p.relative_to(staged_b / "store")), hashlib.sha256(p.read_bytes()).hexdigest())
+        for p in (staged_b / "store").rglob("*") if p.is_file() and p.name != "READY"
+    )
+    actual_other_b = sorted(
+        (str(p.relative_to(staged_b)), hashlib.sha256(p.read_bytes()).hexdigest())
+        for p in staged_b.rglob("*")
+        if p.is_file()
+        and p.name != "writer.lock"
+        and p.relative_to(staged_b).parts[0] != "store"
+    )
+    assert actual_store_b == expected_store_b
+    assert actual_other_b == expected_other_b
+    _, ep_b2_after = _read_lock_info(staged_b)
+    assert ep_b2_after >= ep_b2_before
 
     # Seed real bd4ef4b (11, 8) store WITH real bd4ef4b lineage rows -> migrate offline to (13, 10) -> query & rebuild!
     bd_lin_root = trusted_tmp / "bd4ef4b-lineage-seed"
@@ -2625,13 +2661,45 @@ def test_r4_v12_r1_upgrade_to_v13_and_04e51fc_rejection_and_null_budget(trusted_
         "        with open(dr.lock_path, 'rb') as lf:\n"
         "            lf.seek(1)\n"
         "            assert lf.read(512) == lb\n"
-        "for tgt_mix in (m139, m1210):\n"
+        "for mix_tag, tgt_mix in (('13_9', m139), ('12_10', m1210)):\n"
         "    try:\n"
         "        admit_existing_pair(tgt_mix, sid, adapters, purpose='serve', "
         "store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS)\n"
         "        raise AssertionError('expected UNSUPPORTED_VERSION on mixed pair')\n"
         "    except BrainError as exc:\n"
         "        assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
+        "    try:\n"
+        "        open_runtime(tgt_mix, adapters, handlers=h, kinds=k, "
+        "store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS)\n"
+        "        raise AssertionError('expected UNSUPPORTED_VERSION on mixed open_runtime')\n"
+        "    except BrainError as exc:\n"
+        "        assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
+        "    dr_mix = DataRoot.at(tgt_mix)\n"
+        "    with acquire_writer(dr_mix, adapters) as mix_lease:\n"
+        "        mix_fns = (\n"
+        "            (\n"
+        "                lambda: Store.open(dr_mix, mix_lease, adapters, policy=_P(), handlers=h, kinds=k, "
+        "migrations=KERNEL_STORE_MIGRATIONS),\n"
+        "                lambda: migrate_database(dr_mix, mix_lease, adapters, target='store', "
+        "migrations=KERNEL_STORE_MIGRATIONS, now=now),\n"
+        "                lambda: restore_store(dr_mix, mix_lease, adapters, sb, _P(), now=now, "
+        "migrations=KERNEL_STORE_MIGRATIONS),\n"
+        "            )\n"
+        "            if mix_tag == '13_9'\n"
+        "            else (\n"
+        "                lambda: PolicyStore.open(dr_mix, mix_lease, adapters, migrations=KERNEL_POLICY_MIGRATIONS),\n"
+        "                lambda: migrate_database(dr_mix, mix_lease, adapters, target='policy', "
+        "migrations=KERNEL_POLICY_MIGRATIONS, now=now),\n"
+        "                lambda: restore_policy(dr_mix, mix_lease, adapters, pb, store_id=sid, now=now, "
+        "migrations=KERNEL_POLICY_MIGRATIONS),\n"
+        "            )\n"
+        "        )\n"
+        "        for fn_mix in mix_fns:\n"
+        "            try:\n"
+        "                fn_mix()\n"
+        "                raise AssertionError(f'expected UNSUPPORTED_VERSION on mixed {mix_tag}')\n"
+        "            except BrainError as exc:\n"
+        "                assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
         "try:\n"
         "    open_runtime(root, adapters, handlers=h, kinds=k, "
         "store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS)\n"
@@ -2677,6 +2745,36 @@ def test_r4_v12_r1_upgrade_to_v13_and_04e51fc_rejection_and_null_budget(trusted_
         )
         assert c04.returncode == 1 and ErrorCode.UNSUPPORTED_VERSION.value in c04.stderr, (c_args, c04.stderr)
     assert _cur_tree(cur_root) == cur_hashes_before
+    for mix_tag, mix_dir in (("m13_9", cur_m13_9), ("m12_10", cur_m12_10)):
+        mix_cfg = trusted_tmp / f"cur-04e-{mix_tag}.json"
+        mix_cfg.write_text(
+            json.dumps({
+                "version": 1, "data_root": str(mix_dir), "expected_store_id": cur_sid,
+                "cert_path": str(cur_tls.cert_path), "key_path": str(cur_tls.key_path),
+            }),
+            encoding="utf-8",
+        )
+        for mc_args in (
+            ["serve", "--config", str(mix_cfg)],
+            ["migrate", "--offline", "--config", str(mix_cfg)],
+            [
+                "restore", "--offline", "--preview", "--kind", "store",
+                "--backup", str(s_bkp_13), "--config", str(mix_cfg),
+            ],
+        ):
+            cmix = subprocess.run(
+                [
+                    sys.executable, "-c",
+                    "import superbrain.cli.main as cm, superbrain.composition.owner_entry as oe\n"
+                    f"assert oe.__file__.startswith({str(src_04e)!r})\n"
+                    f"mod, args = cm._parse_cli_args({mc_args!r})\n"
+                    "raise SystemExit(oe.main(args))\n",
+                ],
+                env=env_04e, capture_output=True, text=True, check=False,
+            )
+            assert cmix.returncode == 1 and ErrorCode.UNSUPPORTED_VERSION.value in cmix.stderr, (
+                mix_tag, mc_args, cmix.stderr
+            )
     assert _cur_tree(cur_m13_9) == m13_9_before
     assert _cur_tree(cur_m12_10) == m12_10_before
     assert read_schema_info(cur_root / "store" / "brain.db") == SchemaInfo(13, 13, cur_sid)
@@ -2869,6 +2967,37 @@ def test_r4_v12_r1_upgrade_to_v13_and_04e51fc_rejection_and_null_budget(trusted_
     finally:
         _pol_c.close()
 
+    # Capture genuine 04e51fc-compatible (12, 9) store & policy backups from r1_root before upgrading to (13, 10)
+    r1_bkp_proc = subprocess.run(
+        [
+            sys.executable, "-c",
+            "import datetime as dt\n"
+            "from pathlib import Path\n"
+            "from superbrain.adapters.os import os_adapters\n"
+            "from superbrain.composition.kernel_projections import kernel_store_extensions\n"
+            "from superbrain.storage.backup import create_policy_backup, create_store_backup\n"
+            "from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS\n"
+            "from superbrain.storage.runtime import open_runtime\n"
+            "adapters = os_adapters()\n"
+            "h, k = kernel_store_extensions()\n"
+            f"rt = open_runtime(Path({str(r1_root)!r}), adapters, handlers=h, kinds=k, "
+            "store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS)\n"
+            "try:\n"
+            "    now = dt.datetime.now(dt.UTC)\n"
+            "    sb12 = create_store_backup(rt.store, adapters, now)\n"
+            "    pb9 = create_policy_backup(rt.policy, adapters, now)\n"
+            "    print(f'BKP12={sb12}')\n"
+            "    print(f'BKP9={pb9}')\n"
+            "finally:\n"
+            "    rt.close()\n",
+        ],
+        env=env_04e, capture_output=True, text=True, check=False,
+    )
+    assert r1_bkp_proc.returncode == 0, r1_bkp_proc.stderr + r1_bkp_proc.stdout
+    bkp_kv = dict(ln.split("=", 1) for ln in r1_bkp_proc.stdout.splitlines() if "=" in ln)
+    s_bkp_12 = Path(bkp_kv["BKP12"])
+    p_bkp_9 = Path(bkp_kv["BKP9"])
+
     # Migrate Round-1 (12, 9) pair -> (13, 10)
     r1_cert = trusted_tmp / "r1.pem"
     r1_key = trusted_tmp / "r1.key"
@@ -2879,6 +3008,8 @@ def test_r4_v12_r1_upgrade_to_v13_and_04e51fc_rejection_and_null_budget(trusted_
     assert (mig_r1.policy_report.from_version, mig_r1.policy_report.to_version) == (9, 10)
     assert read_schema_info(r1_root / "store" / "brain.db") == SchemaInfo(13, 13, r1_sid)
     assert read_schema_info(r1_root / "policy" / "policy.db") == SchemaInfo(10, 10, r1_sid)
+    r1_up_probe = trusted_tmp / "r1-up-04e-probe"
+    shutil.copytree(r1_root, r1_up_probe)
 
     rt_up = open_kernel_job_runtime(r1_root, adapters, role="r1-up-13-10")
     try:
@@ -2947,4 +3078,131 @@ def test_r4_v12_r1_upgrade_to_v13_and_04e51fc_rejection_and_null_budget(trusted_
         assert exc_missing_col.value.code is ErrorCode.INTEGRITY_FAILURE
     finally:
         rt_up.close()
+
+    # Verify frozen 04e51fc rejects live upgraded (13, 10) & mixed pairs even when supplied genuine (12, 9) backups!
+    r1_m13_9 = trusted_tmp / "r1-m-13-9"
+    r1_m12_10 = trusted_tmp / "r1-m-12-10"
+    shutil.copytree(r1_up_probe, r1_m13_9)
+    shutil.copytree(r1_up_probe, r1_m12_10)
+    with _closing_04(_sq_r1.connect(r1_m13_9 / "policy" / "policy.db")) as _rcp:
+        _rcp.execute("UPDATE meta SET value='9' WHERE key IN ('schema_version','min_reader_version')")
+        _rcp.commit()
+    with _closing_04(_sq_r1.connect(r1_m12_10 / "store" / "brain.db")) as _rcs:
+        _rcs.execute("UPDATE meta SET value='12' WHERE key IN ('schema_version','min_reader_version')")
+        _rcs.commit()
+    r1_probe_hashes = {
+        lbl: _cur_tree(d) for lbl, d in (("13_10", r1_up_probe), ("13_9", r1_m13_9), ("12_10", r1_m12_10))
+    }
+    r1_probe_res = subprocess.run(
+        [
+            sys.executable, "-c",
+            "import datetime as dt\n"
+            "from pathlib import Path\n"
+            "from superbrain.adapters.os import os_adapters\n"
+            "from superbrain.composition.kernel_projections import kernel_store_extensions\n"
+            "from superbrain.core.errors import BrainError, ErrorCode\n"
+            "from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS\n"
+            "from superbrain.storage.layout import DataRoot\n"
+            "from superbrain.storage.restore import restore_policy, restore_store\n"
+            "from superbrain.storage.runtime import open_runtime\n"
+            "from superbrain.storage.writer import acquire_writer\n"
+            f"sid = {r1_sid!r}\n"
+            f"sb12 = Path({str(s_bkp_12)!r})\n"
+            f"pb9 = Path({str(p_bkp_9)!r})\n"
+            "adapters = os_adapters()\n"
+            "h, k = kernel_store_extensions()\n"
+            "now = dt.datetime.now(dt.UTC)\n"
+            "class _P12:\n"
+            "    store_id = sid\n"
+            "    schema_version = 10\n"
+            f"for rlbl, rp in (('13_10', Path({str(r1_up_probe)!r})), ('13_9', Path({str(r1_m13_9)!r})), "
+            f"('12_10', Path({str(r1_m12_10)!r}))):\n"
+            "    dr = DataRoot.at(rp)\n"
+            "    with acquire_writer(dr, adapters) as lease:\n"
+            "        fns = []\n"
+            "        if rlbl in ('13_10', '13_9'):\n"
+            "            fns.append(lambda: restore_store(dr, lease, adapters, sb12, _P12(), now=now, "
+            "migrations=KERNEL_STORE_MIGRATIONS))\n"
+            "        if rlbl in ('13_10', '12_10'):\n"
+            "            fns.append(lambda: restore_policy(dr, lease, adapters, pb9, store_id=sid, now=now, "
+            "migrations=KERNEL_POLICY_MIGRATIONS))\n"
+            "        for fn in fns:\n"
+            "            try:\n"
+            "                fn()\n"
+            "                raise AssertionError('expected UNSUPPORTED_VERSION with 12/9 backup on live target')\n"
+            "            except BrainError as exc:\n"
+            "                assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
+            "    if rlbl != '13_9':\n"
+            "        try:\n"
+            "            open_runtime(rp, adapters, handlers=h, kinds=k, "
+            "store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS)\n"
+            "            raise AssertionError('expected UNSUPPORTED_VERSION on open_runtime')\n"
+            "        except BrainError as exc:\n"
+            "            assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
+            "print('OK:04e-12-9-backups-rejected')\n",
+        ],
+        env=env_04e, capture_output=True, text=True, check=False,
+    )
+    assert r1_probe_res.returncode == 0 and "OK:04e-12-9-backups-rejected" in r1_probe_res.stdout, (
+        r1_probe_res.stderr + r1_probe_res.stdout
+    )
+    for lbl_chk, rdir_chk in (("13_10", r1_up_probe), ("13_9", r1_m13_9), ("12_10", r1_m12_10)):
+        assert _cur_tree(rdir_chk) == r1_probe_hashes[lbl_chk], ("after_r1_probe_res", lbl_chk)
+    for lbl, rdir in (("13_10", r1_up_probe), ("13_9", r1_m13_9), ("12_10", r1_m12_10)):
+        rcfg = trusted_tmp / f"r1-04e-{lbl}.json"
+        rcfg.write_text(
+            json.dumps({
+                "version": 1, "data_root": str(rdir), "expected_store_id": r1_sid,
+                "cert_path": str(r1_cert), "key_path": str(r1_key),
+            }),
+            encoding="utf-8",
+        )
+        for rc_args in (
+            ["restore", "--offline", "--preview", "--kind", "store", "--backup", str(s_bkp_12), "--config", str(rcfg)],
+            ["restore", "--offline", "--kind", "store", "--backup", str(s_bkp_12),
+             "--approval-file", str(cur_apr), "--config", str(rcfg)],
+            ["restore", "--offline", "--preview", "--kind", "policy", "--backup", str(p_bkp_9), "--config", str(rcfg)],
+            ["restore", "--offline", "--kind", "policy", "--backup", str(p_bkp_9),
+             "--approval-file", str(cur_apr), "--config", str(rcfg)],
+        ):
+            rcli = subprocess.run(
+                [
+                    sys.executable, "-c",
+                    "import superbrain.cli.main as cm, superbrain.composition.owner_entry as oe\n"
+                    f"assert oe.__file__.startswith({str(src_04e)!r})\n"
+                    f"mod, args = cm._parse_cli_args({rc_args!r})\n"
+                    "raise SystemExit(oe.main(args))\n",
+                ],
+                env=env_04e, capture_output=True, text=True, check=False,
+            )
+            assert rcli.returncode == 1 and ErrorCode.UNSUPPORTED_VERSION.value in rcli.stderr, (
+                lbl, rc_args, rcli.stderr
+            )
+            assert _cur_tree(rdir) == r1_probe_hashes[lbl], ("after_rcli", lbl, rc_args)
+    # Also verify open_runtime rejects mixed r1_m13_9 without altering store/schema
+    rt_13_9_res = subprocess.run(
+        [
+            sys.executable, "-c",
+            "from pathlib import Path\n"
+            "from superbrain.adapters.os import os_adapters\n"
+            "from superbrain.composition.kernel_projections import kernel_store_extensions\n"
+            "from superbrain.core.errors import BrainError, ErrorCode\n"
+            "from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS\n"
+            "from superbrain.storage.runtime import open_runtime\n"
+            "h, k = kernel_store_extensions()\n"
+            "try:\n"
+            f"    open_runtime(Path({str(r1_m13_9)!r}), os_adapters(), handlers=h, kinds=k, "
+            "store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS)\n"
+            "    raise AssertionError('expected UNSUPPORTED_VERSION on r1_m13_9 open_runtime')\n"
+            "except BrainError as exc:\n"
+            "    assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
+            "print('OK:04e-r1-m13-9-rt')\n",
+        ],
+        env=env_04e, capture_output=True, text=True, check=False,
+    )
+    assert rt_13_9_res.returncode == 0 and "OK:04e-r1-m13-9-rt" in rt_13_9_res.stdout, (
+        rt_13_9_res.stderr + rt_13_9_res.stdout
+    )
+    assert read_schema_info(r1_m13_9 / "store" / "brain.db") == SchemaInfo(13, 13, r1_sid)
+    assert read_schema_info(r1_m13_9 / "policy" / "policy.db") == SchemaInfo(9, 9, r1_sid)
     _ = json, canonical_json

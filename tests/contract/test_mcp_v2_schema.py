@@ -1730,6 +1730,10 @@ def test_sp2_1_schema_and_normalizer_extensions() -> None:
         {"name": "\u017fkill.md", "encoding": "utf-8", "content": "x"},
         {"name": "S\u212aILL.md", "encoding": "utf-8", "content": "x"},
         {"name": "refs/raw.bin", "encoding": "base64", "content": "not-base64!"},
+        {"name": "refs/raw.bin", "encoding": "base64", "content": "YQ==\n"},
+        {"name": "refs/raw.bin", "encoding": "base64", "content": "YQ==\r"},
+        {"name": "refs/raw.bin", "encoding": "base64", "content": "YQ==\r\n"},
+        {"name": "refs/raw.bin", "encoding": "base64", "content": "YQ="},
     ):
         for mut_key, mut_payload in (
             ("skill_draft", {**valid_draft, "resources": [bad_res]}),
@@ -1740,14 +1744,22 @@ def test_sp2_1_schema_and_normalizer_extensions() -> None:
             with pytest.raises(BrainError) as exc_r:
                 normalize_call("submit_episode", bad_ep, principal, selected_scope=scope)
             assert exc_r.value.code in {ErrorCode.INVALID_INPUT, ErrorCode.UNSAFE_PATH}
-    for good_name in ("sub/.hidden.txt", "sub/..foo", "refs/notes.md", "a/b/c.py"):
-        good_res_item: JsonValue = {"name": good_name, "encoding": "utf-8", "content": "ok"}
+    for good_res_item in (
+        {"name": "sub/.hidden.txt", "encoding": "utf-8", "content": "ok"},
+        {"name": "sub/..foo", "encoding": "utf-8", "content": "ok"},
+        {"name": "refs/notes.md", "encoding": "utf-8", "content": "ok"},
+        {"name": "a/b/c.py", "encoding": "utf-8", "content": "ok"},
+        {"name": "refs/b64_pad2.bin", "encoding": "base64", "content": "YQ=="},
+        {"name": "refs/b64_pad1.bin", "encoding": "base64", "content": "YWI="},
+        {"name": "refs/b64_pad0.bin", "encoding": "base64", "content": "YWJj"},
+        {"name": "refs/b64_empty.bin", "encoding": "base64", "content": ""},
+    ):
         for mut_key, mut_payload in (
             ("skill_draft", {**valid_draft, "resources": [good_res_item]}),
             ("skill_patch", {"base_ref": sample_ref, "resources": [good_res_item]}),
         ):
             good_ep: dict[str, JsonValue] = {**base_ep, mut_key: mut_payload}
-            assert submit_in.is_valid(good_ep), (mut_key, good_name)
+            assert submit_in.is_valid(good_ep), (mut_key, good_res_item)
             normalize_call("submit_episode", good_ep, principal, selected_scope=scope)
     for blank_field in ("title", "when_to_use"):
         bad_blank_ep: dict[str, JsonValue] = {**base_ep, "skill_draft": {**valid_draft, blank_field: "   "}}

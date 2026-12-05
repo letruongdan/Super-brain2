@@ -4255,5 +4255,85 @@ def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
             key_bytes, ce_call, ce_dig,
             principal_id=seeded.principal.principal_id, resolve_send_attempt=send_store.read_attempt,
         ) is True
+
+        # Bidirectional (strip_kind, add_kind) swap at 8 ACKs (7 handoffs + 1 skill) and
+        # 1,024 ACKs (1,023 handoffs + 1 skill) across submit_episode & record_outcome (+ applied_refs + negatives)
+        for bidir_ho_count in (7, 1023):
+            bd_stored: list[JsonValue] = []
+            bd_retry: list[JsonValue] = []
+            for idx_bd in range(bidir_ho_count):
+                att_bd, rd_bd, aid_bd, rev_bd = (
+                    (att_h1, rd_h1, "task-i8-mix", 1) if idx_bd % 2 == 0 else (att_h2, rd_h2, "task-i8-mix-2", 2)
+                )
+                with_k: dict[str, JsonValue] = {
+                    "served_receipt_id": att_bd.served_receipt_id,
+                    "task_id": "task-i8-mix",
+                    "artifact_id": aid_bd,
+                    "revision_epoch": 0,
+                    "revision": rev_bd,
+                    "resource_digests": [rd_bd.to_dict()],
+                    "artifact_kind": "handoff",
+                }
+                without_k: dict[str, JsonValue] = {k: v for k, v in with_k.items() if k != "artifact_kind"}
+                if idx_bd % 2 == 0:
+                    # Subset A: stored has_kind, retry omits artifact_kind -> requires add_kind on no_kind!
+                    bd_stored.append(with_k)
+                    bd_retry.append(without_k)
+                else:
+                    # Subset B: stored no_kind, retry adds artifact_kind -> requires strip_kind on has_kind!
+                    bd_stored.append(without_k)
+                    bd_retry.append(with_k)
+            bd_stored.append(sk_ack)
+            bd_retry.append(sk_ack)
+            for bd_tool, bd_base, bd_old_ex, bd_new_ex in (
+                ("submit_episode", {**base_ep, "idempotency_key": f"idem_bidir_sub_{bidir_ho_count:04d}"}, {}, {}),
+                (
+                    "record_outcome",
+                    {**base_out, "idempotency_key": f"idem_bidir_out_{bidir_ho_count:04d}"},
+                    {"applied_refs": [skill_app_no_ep]},
+                    {"applied_refs": [skill_app_full]},
+                ),
+            ):
+                bd_dig = compute_canonical_payload_hmac(
+                    key_bytes,
+                    canonical_json({
+                        "tool": bd_tool,
+                        "selected_scope": scope.to_dict(),
+                        "arguments": {**bd_base, **bd_old_ex, "read_acks": bd_stored},
+                    }),
+                )
+                bd_call = normalize_call(
+                    bd_tool,
+                    {**bd_base, **bd_new_ex, "read_acks": bd_retry},
+                    seeded.principal,
+                    selected_scope=scope,
+                )
+                assert verify_request_hmac(
+                    key_bytes, bd_call, bd_dig,
+                    principal_id=seeded.principal.principal_id, resolve_send_attempt=send_store.read_attempt,
+                ) is True, (bidir_ho_count, bd_tool)
+                assert verify_request_hmac(
+                    key_bytes, bd_call, bd_dig,
+                    principal_id="01999999-9999-7999-8999-999999999999",
+                    resolve_send_attempt=send_store.read_attempt,
+                ) is False
+                bd_bad_ep = [
+                    (
+                        {**it, "revision_epoch": 55}
+                        if isinstance(it, dict) and it.get("artifact_kind") != "skill"
+                        else it
+                    )
+                    for it in bd_retry
+                ]
+                assert verify_request_hmac(
+                    key_bytes,
+                    normalize_call(
+                        bd_tool, {**bd_base, **bd_new_ex, "read_acks": bd_bad_ep},
+                        seeded.principal, selected_scope=scope,
+                    ),
+                    bd_dig,
+                    principal_id=seeded.principal.principal_id,
+                    resolve_send_attempt=send_store.read_attempt,
+                ) is False
     finally:
         rt.close()

@@ -304,66 +304,123 @@ def extract_sections(md_text: str) -> dict[str, str]:
     return sections
 
 
+def _build_stage_suffix(stage_cnt: Mapping[int, int], n: int) -> tuple[list[int], list[int]]:
+    """Build O(N) saturated ``{0, 1, 2}`` suffix counts and unique next-candidate pointers."""
+    suf_cnt = [0] * (n + 1)
+    suf_first = [-1] * (n + 1)
+    for idx in range(n - 1, -1, -1):
+        c_here = stage_cnt.get(idx, 0)
+        tot = c_here + suf_cnt[idx + 1]
+        if tot >= 2:
+            suf_cnt[idx] = 2
+        elif tot == 1:
+            suf_cnt[idx] = 1
+            suf_first[idx] = idx if c_here == 1 else suf_first[idx + 1]
+    return suf_cnt, suf_first
+
+
+def _step_stage_dp(
+    candidates_idx: Sequence[int],
+    next_nz: Sequence[int],
+    downstream_suf_cnt: Sequence[int],
+    downstream_suf_first: Sequence[int],
+    n: int,
+) -> tuple[list[int], list[int], dict[int, int]]:
+    """Propagate O(N) saturated split counts backward from one section stage to the preceding header."""
+    cnt: dict[int, int] = {}
+    next_pick: dict[int, int] = {}
+    for idx in candidates_idx:
+        min_next = next_nz[idx + 1] + 2
+        c = downstream_suf_cnt[min_next] if min_next < n else 0
+        cnt[idx] = c
+        if c == 1:
+            next_pick[idx] = downstream_suf_first[min_next]
+    suf_cnt, suf_first = _build_stage_suffix(cnt, n)
+    return suf_cnt, suf_first, next_pick
+
+
 def extract_sections_strict(md_text: str) -> dict[str, str]:
-    """Fail-closed legacy section parser rejecting unclosed fences and ambiguous splits with ``REVISION_CONFLICT``."""
+    """Fail-closed O(N) legacy section parser rejecting ambiguous splits with ``REVISION_CONFLICT``."""
     lines = md_text[:-1].split("\n") if md_text.endswith("\n") else md_text.split("\n")
-    if not lines or not lines[0].startswith("# ") or len(lines) < 3 or lines[1] != "" or lines[2] != "## When to Use":
+    n = len(lines)
+    if n < 3 or not lines[0].startswith("# "):
         raise BrainError(
             ErrorCode.REVISION_CONFLICT,
             "ambiguous legacy skill markdown; supply all content fields in skill_patch",
         )
-    title = lines[0][2:].strip()
     header_by_line = {hdr: key for key, hdr in _ORDERED_SECTION_HEADERS}
     candidates: dict[str, list[int]] = {key: [] for key, _ in _ORDERED_SECTION_HEADERS}
-    fence: tuple[str, int] | None = None
-    for idx in range(1, len(lines)):
-        line = lines[idx]
-        new_fence = _strip_single_fence_marker(line, fence)
-        if new_fence != fence:
-            fence = new_fence
-            continue
-        if fence is not None:
-            continue
-        key = header_by_line.get(line)
+    for idx in range(2, n):
+        key = header_by_line.get(lines[idx])
         if key is not None and lines[idx - 1] == "":
             candidates[key].append(idx)
-    if fence is not None:
-        raise BrainError(
-            ErrorCode.REVISION_CONFLICT,
-            "ambiguous legacy skill markdown (unclosed code fence); supply all content fields",
-        )
 
-    when_idx = 2
-    valid_splits: list[tuple[int, int, int, int, int | None]] = []
-    hn_choices: list[int | None] = [None, *candidates["harness_notes"]]
-    for proc_idx in candidates["procedure"]:
-        if proc_idx <= when_idx + 1 or not _has_non_empty_body(lines, when_idx + 1, proc_idx - 1):
-            continue
-        for pit_idx in candidates["pitfalls"]:
-            if pit_idx <= proc_idx + 1 or not _has_non_empty_body(lines, proc_idx + 1, pit_idx - 1):
-                continue
-            for ver_idx in candidates["verification"]:
-                if ver_idx <= pit_idx + 1 or not _has_non_empty_body(lines, pit_idx + 1, ver_idx - 1):
-                    continue
-                for hn_idx in hn_choices:
-                    if hn_idx is None:
-                        if _has_non_empty_body(lines, ver_idx + 1, len(lines)):
-                            valid_splits.append((when_idx, proc_idx, pit_idx, ver_idx, None))
-                    elif (
-                        hn_idx > ver_idx + 1
-                        and _has_non_empty_body(lines, ver_idx + 1, hn_idx - 1)
-                        and _has_non_empty_body(lines, hn_idx + 1, len(lines))
-                    ):
-                        valid_splits.append((when_idx, proc_idx, pit_idx, ver_idx, hn_idx))
+    w_candidates = [
+        idx
+        for idx in candidates["when_to_use"]
+        if 0 < len("\n".join(lines[: idx - 1])[2:].strip()) <= MAX_SKILL_TITLE_CHARS
+    ]
+    next_nz = [n] * (n + 1)
+    cur_nz = n
+    for idx in range(n - 1, -1, -1):
+        if lines[idx].strip():
+            cur_nz = idx
+        next_nz[idx] = cur_nz
 
-    if len(valid_splits) != 1:
+    hn_cnt: dict[int, int] = {idx: (1 if next_nz[idx + 1] < n else 0) for idx in candidates["harness_notes"]}
+    hn_suf_cnt, hn_suf_first = _build_stage_suffix(hn_cnt, n)
+
+    ver_cnt: dict[int, int] = {}
+    ver_next_hn: dict[int, int | None] = {}
+    for v_i in candidates["verification"]:
+        eof_c = 1 if next_nz[v_i + 1] < n else 0
+        min_h = next_nz[v_i + 1] + 2
+        h_c = hn_suf_cnt[min_h] if min_h < n else 0
+        tot_v = eof_c + h_c
+        ver_cnt[v_i] = 2 if tot_v >= 2 else tot_v
+        if ver_cnt[v_i] == 1:
+            ver_next_hn[v_i] = None if eof_c == 1 else hn_suf_first[min_h]
+    ver_suf_cnt, ver_suf_first = _build_stage_suffix(ver_cnt, n)
+
+    pit_suf_cnt, pit_suf_first, pit_next_ver = _step_stage_dp(
+        candidates["pitfalls"], next_nz, ver_suf_cnt, ver_suf_first, n
+    )
+    proc_suf_cnt, proc_suf_first, proc_next_pit = _step_stage_dp(
+        candidates["procedure"], next_nz, pit_suf_cnt, pit_suf_first, n
+    )
+    w_suf_cnt, w_suf_first, w_next_proc = _step_stage_dp(
+        w_candidates, next_nz, proc_suf_cnt, proc_suf_first, n
+    )
+
+    if w_suf_cnt[0] != 1:
         raise BrainError(
             ErrorCode.REVISION_CONFLICT,
             "ambiguous legacy skill markdown; supply all content fields in skill_patch",
         )
-    w_i, pr_i, pi_i, v_i, h_i = valid_splits[0]
+    w_i = w_suf_first[0]
+    pr_i = w_next_proc[w_i]
+    pi_i = proc_next_pit[pr_i]
+    v_i = pit_next_ver[pi_i]
+    h_i = ver_next_hn[v_i]
+    section_ranges = [
+        (w_i + 1, pr_i - 1),
+        (pr_i + 1, pi_i - 1),
+        (pi_i + 1, v_i - 1),
+        (v_i + 1, n if h_i is None else h_i - 1),
+    ]
+    if h_i is not None:
+        section_ranges.append((h_i + 1, n))
+    for sec_start, sec_end in section_ranges:
+        sec_fence: tuple[str, int] | None = None
+        for sec_line in lines[sec_start:sec_end]:
+            sec_fence = _strip_single_fence_marker(sec_line, sec_fence)
+        if sec_fence is not None:
+            raise BrainError(
+                ErrorCode.REVISION_CONFLICT,
+                "ambiguous legacy skill markdown (unclosed code fence); supply all content fields",
+            )
     out: dict[str, str] = {
-        "title": title,
+        "title": "\n".join(lines[: w_i - 1])[2:].strip(),
         "when_to_use": "\n".join(lines[w_i + 1 : pr_i - 1]),
         "procedure": "\n".join(lines[pr_i + 1 : pi_i - 1]),
         "pitfalls": "\n".join(lines[pi_i + 1 : v_i - 1]),
