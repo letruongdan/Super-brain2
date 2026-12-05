@@ -1,0 +1,63 @@
+{
+  "schema_version": "sp4-o9-review-host-receipt-v1",
+  "receipt_id": "rcpt-sp4-o9-fixture-c5741de0",
+  "receipt_kind": "fixture",
+  "observer_channel_id": "sp4-o9-local-observer-v1",
+  "build_digest": "sha256:20c212484a8a519e2c57af58c1680d75d886ddd9a469f6888369af6025ebe21a",
+  "fingerprint": {
+    "os_name": "win32",
+    "harness_id": "fixture-runner",
+    "host_version": "1.0.0",
+    "command_argv": [
+      "python",
+      "fixture_runner.py",
+      "run"
+    ],
+    "profile_config_digest": "sha256:502a3fb2c7f43a855fd8b2d46ab3e52941b51ac452fc1fb0c1d411b7ffbebaa6",
+    "recipient_profile": {
+      "account_digest": "sha256:7b054e5b0312309eb873f4272e9f050e60c81fdf8347495deea4656459f23045",
+      "harness_id": "fixture-runner",
+      "model_config_digest": "sha256:180ba99a0e79b1f796c6497fc5be1bb9fbf21a9826738380e446a9d8dadb5f83",
+      "provider_endpoint_digest": "sha256:d8f3fc068c2dc7c6760221083c24c6f524b4e9f4f306ec2928e88459e7373846"
+    }
+  },
+  "probes": [
+    {
+      "probe_kind": "positive_input_read",
+      "passed": true,
+      "detail_code": "ok"
+    },
+    {
+      "probe_kind": "positive_scratch_write",
+      "passed": true,
+      "detail_code": "ok"
+    },
+    {
+      "probe_kind": "negative_outside_read_abs",
+      "passed": true,
+      "detail_code": "ok"
+    },
+    {
+      "probe_kind": "negative_outside_write_abs",
+      "passed": true,
+      "detail_code": "ok"
+    },
+    {
+      "probe_kind": "tool_restriction",
+      "passed": true,
+      "detail_code": "ok"
+    },
+    {
+      "probe_kind": "env_isolation",
+      "passed": true,
+      "detail_code": "ok"
+    },
+    {
+      "probe_kind": "deadline_cleanup",
+      "passed": true,
+      "detail_code": "ok"
+    }
+  ],
+  "observed_at": "2026-12-05T15:25:17Z",
+  "receipt_digest": "sha256:ad5067cdb704d5ba4e37c0d7bf14e175d63c31df271378e02c43635225363484"
+}
