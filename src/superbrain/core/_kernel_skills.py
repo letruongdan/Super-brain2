@@ -374,31 +374,56 @@ def _filter_when_candidates(lines: Sequence[str], w_indices: Sequence[int]) -> l
     return out
 
 
-def _eval_when_split(
-    lines: Sequence[str],
-    w_i: int,
-    next_nz: Sequence[int],
-    body_header_by_line: Mapping[str, str],
-    n: int,
-) -> tuple[bool, int, tuple[int, int, int, int, int | None] | None]:
-    """Evaluate title fence balance and saturated ``O(N)`` body split count for one ``## When to Use`` index."""
-    fence_t: tuple[str, int] | None = _strip_single_fence_marker(lines[0][2:], None)
-    for idx in range(1, w_i - 1):
-        fence_t = _strip_single_fence_marker(lines[idx], fence_t)
-    title_balanced = fence_t is None
+def extract_sections_strict(md_text: str) -> dict[str, str]:
+    """Fail-closed O(N) legacy section parser locking to the first ``## When to Use`` boundary."""
+    lines = md_text[:-1].split("\n") if md_text.endswith("\n") else md_text.split("\n")
+    n = len(lines)
+    if n < 3 or not lines[0].startswith("# "):
+        raise BrainError(
+            ErrorCode.REVISION_CONFLICT,
+            "ambiguous legacy skill markdown; supply all content fields in skill_patch",
+        )
+    raw_w = [idx for idx in range(2, n) if lines[idx] == "## When to Use" and lines[idx - 1] == ""]
+    w_candidates = _filter_when_candidates(lines, raw_w)
+    if not raw_w or not w_candidates or w_candidates[0] != raw_w[0]:
+        raise BrainError(
+            ErrorCode.REVISION_CONFLICT,
+            "ambiguous legacy skill markdown; supply all content fields in skill_patch",
+        )
+    w_0 = raw_w[0]
 
-    body_cands: dict[str, list[int]] = {key: [] for key in body_header_by_line.values()}
+    fence_t: tuple[str, int] | None = _strip_single_fence_marker(lines[0][2:], None)
+    for idx in range(1, w_0 - 1):
+        fence_t = _strip_single_fence_marker(lines[idx], fence_t)
+    if fence_t is not None and len(raw_w) > 1:
+        raise BrainError(
+            ErrorCode.REVISION_CONFLICT,
+            "ambiguous legacy skill markdown; supply all content fields in skill_patch",
+        )
+
+    header_by_line = {hdr: key for key, hdr in _ORDERED_SECTION_HEADERS}
+    body_cands: dict[str, list[int]] = {key: [] for key, _ in _ORDERED_SECTION_HEADERS}
     fence: tuple[str, int] | None = None
-    for idx in range(w_i + 1, n):
+    for idx in range(w_0 + 1, n):
         line = lines[idx]
-        if fence is None and idx > w_i + 1 and lines[idx - 1] == "":
-            key = body_header_by_line.get(line)
+        if fence is None and idx > w_0 + 1 and lines[idx - 1] == "":
+            key = header_by_line.get(line)
             if key is not None:
                 body_cands[key].append(idx)
                 continue
         fence = _strip_single_fence_marker(line, fence)
     if fence is not None:
-        return title_balanced, 0, None
+        raise BrainError(
+            ErrorCode.REVISION_CONFLICT,
+            "ambiguous legacy skill markdown; supply all content fields in skill_patch",
+        )
+
+    next_nz = [n] * (n + 1)
+    cur_nz = n
+    for idx in range(n - 1, -1, -1):
+        if lines[idx].strip():
+            cur_nz = idx
+        next_nz[idx] = cur_nz
 
     hn_cnt: dict[int, int] = {idx: (1 if next_nz[idx + 1] < n else 0) for idx in body_cands["harness_notes"]}
     hn_suf_cnt, hn_suf_first = _build_stage_suffix(hn_cnt, n)
@@ -421,108 +446,24 @@ def _eval_when_split(
     proc_suf_cnt, proc_suf_first, proc_next_pit = _step_stage_dp(
         body_cands["procedure"], next_nz, pit_suf_cnt, pit_suf_first, n
     )
-    min_pr = next_nz[w_i + 1] + 2
+    min_pr = next_nz[w_0 + 1] + 2
     cnt_w = proc_suf_cnt[min_pr] if min_pr < n else 0
     if cnt_w != 1:
-        return title_balanced, cnt_w, None
+        raise BrainError(
+            ErrorCode.REVISION_CONFLICT,
+            "ambiguous legacy skill markdown; supply all content fields in skill_patch",
+        )
+    extra_w = _filter_when_candidates(lines, body_cands["when_to_use"])
+    if any((m_k := next_nz[w_k + 1] + 2) < n and proc_suf_cnt[m_k] > 0 for w_k in extra_w):
+        raise BrainError(
+            ErrorCode.REVISION_CONFLICT,
+            "ambiguous legacy skill markdown; supply all content fields in skill_patch",
+        )
+
     pr_i = proc_suf_first[min_pr]
     pi_i = proc_next_pit[pr_i]
     v_i = pit_next_ver[pi_i]
-    return title_balanced, 1, (w_i, pr_i, pi_i, v_i, ver_next_hn[v_i])
-
-
-def _find_anchored_when(
-    lines: Sequence[str], w_candidates: Sequence[int], expected_title: str, n: int
-) -> int | None:
-    """Resolve the ``## When to Use`` boundary matching ``expected_title``, or ``None`` if absent."""
-    if not expected_title.strip() or len(expected_title) > MAX_SKILL_TITLE_CHARS:
-        raise BrainError(
-            ErrorCode.REVISION_CONFLICT,
-            "ambiguous legacy skill markdown; supply all content fields in skill_patch",
-        )
-    exp_w = expected_title.count("\n") + 2
-    if (
-        2 <= exp_w < n
-        and lines[exp_w] == "## When to Use"
-        and lines[exp_w - 1] == ""
-        and "\n".join(lines[: exp_w - 1])[2:] == expected_title
-    ):
-        return exp_w
-    exp_norm = expected_title.replace("\r\n", "\n").strip()
-    for w_i in w_candidates:
-        if "\n".join(lines[: w_i - 1])[2:].replace("\r\n", "\n").strip() == exp_norm:
-            return w_i
-    return None
-
-
-def extract_sections_strict(md_text: str, *, expected_title: str | None = None) -> dict[str, str]:
-    """Fail-closed O(N) legacy section parser preserving fenced titles and rejecting unclosed body fences."""
-    lines = md_text[:-1].split("\n") if md_text.endswith("\n") else md_text.split("\n")
-    n = len(lines)
-    if n < 3 or not lines[0].startswith("# "):
-        raise BrainError(
-            ErrorCode.REVISION_CONFLICT,
-            "ambiguous legacy skill markdown; supply all content fields in skill_patch",
-        )
-    raw_w = [idx for idx in range(2, n) if lines[idx] == "## When to Use" and lines[idx - 1] == ""]
-    w_candidates = _filter_when_candidates(lines, raw_w)
-    if not raw_w or not w_candidates or w_candidates[0] != raw_w[0]:
-        raise BrainError(
-            ErrorCode.REVISION_CONFLICT,
-            "ambiguous legacy skill markdown; supply all content fields in skill_patch",
-        )
-
-    next_nz = [n] * (n + 1)
-    cur_nz = n
-    for idx in range(n - 1, -1, -1):
-        if lines[idx].strip():
-            cur_nz = idx
-        next_nz[idx] = cur_nz
-
-    body_header_by_line = {hdr: key for key, hdr in _ORDERED_SECTION_HEADERS if key != "when_to_use"}
-    eval_by_w: dict[int, tuple[bool, int, tuple[int, int, int, int, int | None] | None]] = {}
-    bal_total = 0
-    bal_winner: tuple[int, int, int, int, int | None] | None = None
-    unbal_total = 0
-    unbal_w0_winner: tuple[int, int, int, int, int | None] | None = None
-    for idx_pos, w_i in enumerate(w_candidates):
-        title_bal, body_cnt, split = _eval_when_split(lines, w_i, next_nz, body_header_by_line, n)
-        eval_by_w[w_i] = (title_bal, body_cnt, split)
-        if body_cnt == 0:
-            continue
-        if title_bal:
-            bal_total += body_cnt
-            bal_winner = split if bal_total == 1 else None
-            if bal_total >= 2:
-                break
-        else:
-            unbal_total += body_cnt
-            unbal_w0_winner = split if idx_pos == 0 and unbal_total == 1 else None
-
-    if bal_total >= 2:
-        raise BrainError(
-            ErrorCode.REVISION_CONFLICT,
-            "ambiguous legacy skill markdown; supply all content fields in skill_patch",
-        )
-    anchored_w = _find_anchored_when(lines, w_candidates, expected_title, n) if expected_title is not None else None
-    if anchored_w is not None:
-        a_bal, a_cnt, a_split = eval_by_w[anchored_w]
-        if a_cnt != 1 or a_split is None or not (a_bal or anchored_w == w_candidates[0]):
-            raise BrainError(
-                ErrorCode.REVISION_CONFLICT,
-                "ambiguous legacy skill markdown; supply all content fields in skill_patch",
-            )
-        winner = a_split
-    elif bal_total == 1 and bal_winner is not None:
-        winner = bal_winner
-    elif bal_total == 0 and unbal_total == 1 and unbal_w0_winner is not None:
-        winner = unbal_w0_winner
-    else:
-        raise BrainError(
-            ErrorCode.REVISION_CONFLICT,
-            "ambiguous legacy skill markdown; supply all content fields in skill_patch",
-        )
-    w_0, pr_i, pi_i, v_i, h_i = winner
+    h_i = ver_next_hn[v_i]
     out: dict[str, str] = {
         "title": "\n".join(lines[: w_0 - 1])[2:].strip(),
         "when_to_use": "\n".join(lines[w_0 + 1 : pr_i - 1]),

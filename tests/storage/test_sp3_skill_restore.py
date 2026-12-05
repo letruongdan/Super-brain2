@@ -123,16 +123,26 @@ def _snapshot_root_tree(
     exclude_top_exact: tuple[str, ...] = (),
 ) -> list[tuple[str, str | _UnreadableTarget]]:
     """Capture root entry type and full child tree paths, entry types, and file SHA-256 digests."""
-    entries: list[tuple[str, str | _UnreadableTarget]] = [(".", _classify_fs_entry(root_d))]
-    for p in root_d.rglob("*"):
-        rel = p.relative_to(root_d)
-        if exclude_root_lock and rel == Path("writer.lock"):
-            continue
-        if rel.parts:
-            top = rel.parts[0]
-            if top in exclude_top_exact or any(top.startswith(pref) for pref in exclude_top_prefixes):
-                continue
-        entries.append((rel.as_posix(), _classify_fs_entry(p)))
+    root_kind = _classify_fs_entry(root_d)
+    entries: list[tuple[str, str | _UnreadableTarget]] = [(".", root_kind)]
+    if root_kind != "dir":
+        return entries
+    stack: list[tuple[Path, tuple[str, ...]]] = [(root_d, ())]
+    while stack:
+        cur_dir, rel_parts = stack.pop()
+        with os.scandir(cur_dir) as it:
+            for child in it:
+                child_parts = (*rel_parts, child.name)
+                if exclude_root_lock and child_parts == ("writer.lock",):
+                    continue
+                top = child_parts[0]
+                if top in exclude_top_exact or any(top.startswith(pref) for pref in exclude_top_prefixes):
+                    continue
+                child_p = Path(child.path)
+                kind = _classify_fs_entry(child_p)
+                entries.append(("/".join(child_parts), kind))
+                if kind == "dir":
+                    stack.append((child_p, child_parts))
     return sorted(entries)
 
 
@@ -2216,9 +2226,32 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     assert _snapshot_root_tree(abandoned_dirs[0], exclude_root_lock=False) == staged_stage_a
     after_snap_a = _snapshot_root_tree(staged_root, exclude_top_prefixes=("store.restoring.abandoned-",))
     assert after_snap_a == live_snap_a
+    # Reopen Case A root a second time and verify identical quarantined/live trees and monotonic writer.lock.
     _, seq_st_after, ep_st_after, hwm_st_after = _read_lock_info(staged_root)
     _assert_lock_monotonic(
         (seq_st_before, ep_st_before, hwm_st_before), (seq_st_after, ep_st_after, hwm_st_after), "stage-a"
+    )
+    st_rep = subprocess.run(
+        [
+            sys.executable, "-c",
+            probe_header
+            + f"st_r = Path({str(staged_root)!r})\n"
+            + "try:\n"
+            + "    open_runtime(st_r, adapters, handlers=h, kinds=k, "
+            + "store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS)\n"
+            + "    raise AssertionError('expected UNSUPPORTED_VERSION on Case A reopen')\n"
+            + "except BrainError as exc:\n"
+            + "    assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
+            + "print('OK:stage-a-rep')\n",
+        ],
+        env=env_bd, capture_output=True, text=True, check=False,
+    )
+    assert st_rep.returncode == 0 and "OK:stage-a-rep" in st_rep.stdout, st_rep.stderr + st_rep.stdout
+    assert _snapshot_root_tree(abandoned_dirs[0], exclude_root_lock=False) == staged_stage_a
+    assert _snapshot_root_tree(staged_root, exclude_top_prefixes=("store.restoring.abandoned-",)) == live_snap_a
+    _, seq_st_rep, ep_st_rep, hwm_st_rep = _read_lock_info(staged_root)
+    _assert_lock_monotonic(
+        (seq_st_after, ep_st_after, hwm_st_after), (seq_st_rep, ep_st_rep, hwm_st_rep), "stage-a-rep"
     )
 
     # Interrupted staging Case B (live store/ moved aside + store.restoring with READY marker & distinct DB marker):
@@ -2945,6 +2978,65 @@ def test_snapshot_root_tree_root_entry_type_and_unreadable_reparse(
     monkeypatch.setattr(os, "readlink", lambda p: "reparse/dst" if Path(p).name == "j" else orig_readlink(p))
     snap_nm_read = _snapshot_root_tree(u_a)
     assert ("j", "reparse:0x80000018:reparse/dst") in snap_nm_read
+
+
+def test_snapshot_root_tree_enumeration_errors_fail_closed(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Standalone R12-02 oracle check: directory enumeration errors MUST fail closed instead of dropping children."""
+    orig_scandir = os.scandir
+
+    r_ok = trusted_tmp / "r12-enum-empty"
+    r_pop = trusted_tmp / "r12-enum-pop"
+    r_ok.mkdir()
+    (r_pop / "sub" / "deep").mkdir(parents=True)
+    (r_pop / "sub" / "deep" / "item.bin").write_bytes(b"payload")
+    assert _snapshot_root_tree(r_ok) == [(".", "dir")]
+    assert _snapshot_root_tree(r_ok) != _snapshot_root_tree(r_pop)
+
+    # 1) PermissionError at root (both single call and comparison pair)
+    def _deny_root(path: object = ".") -> object:
+        if Path(str(path)) in (r_ok, r_pop):
+            raise PermissionError("root scandir denied")
+        return orig_scandir(path)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "scandir", _deny_root)
+    with pytest.raises(PermissionError):
+        _snapshot_root_tree(r_ok)
+    with pytest.raises(PermissionError):
+        assert _snapshot_root_tree(r_ok) == _snapshot_root_tree(r_pop)
+    monkeypatch.undo()
+
+    # 2) PermissionError at subdirectory (one snapshot vs both snapshots)
+    def _deny_sub(path: object = ".") -> object:
+        if Path(str(path)).name == "sub":
+            raise PermissionError("sub scandir denied")
+        return orig_scandir(path)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "scandir", _deny_sub)
+    with pytest.raises(PermissionError):
+        _snapshot_root_tree(r_pop)
+    r_sub_other = trusted_tmp / "r12-enum-sub-other"
+    (r_sub_other / "sub").mkdir(parents=True)
+    with pytest.raises(PermissionError):
+        assert _snapshot_root_tree(r_pop) == _snapshot_root_tree(r_sub_other)
+    monkeypatch.undo()
+
+    # 3) Simulated Case A quarantined subtree & Case B published subtree fail closed on scandir denial
+    case_a_ab = trusted_tmp / "store.restoring.abandoned-1"
+    case_b_pub = trusted_tmp / "store"
+    (case_a_ab / "nested").mkdir(parents=True)
+    (case_b_pub / "nested").mkdir(parents=True)
+    for sub_root in (case_a_ab, case_b_pub):
+        monkeypatch.setattr(
+            os, "scandir",
+            lambda p=".", _sr=sub_root: (_ for _ in ()).throw(PermissionError("denied"))
+            if Path(str(p)) in (_sr, _sr / "nested")
+            else orig_scandir(p),
+        )
+        with pytest.raises(PermissionError):
+            _snapshot_root_tree(sub_root, exclude_root_lock=False)
+        monkeypatch.undo()
 
 
 def test_sp3_2_offline_migration_preserves_legacy_rows_epoch_and_refuses_mixed_pairs(

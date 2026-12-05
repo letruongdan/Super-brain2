@@ -250,7 +250,7 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
             raw_sections = (
                 {}
                 if all(v is not None for v in all_fields)
-                else extract_sections_strict(md_bytes.decode("utf-8"), expected_title=parent.title)
+                else extract_sections_strict(md_bytes.decode("utf-8"))
             )
 
         title = patch.title if patch.title is not None else parent.title

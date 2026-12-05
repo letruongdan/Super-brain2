@@ -666,9 +666,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/application/skills.py": {
-    "mtime": 1796507118.9069023,
-    "seen": 1796508005.3257735,
-    "ast_hash": "a6aabeacdcc3edaaff6ecc6e94e659c2",
+    "mtime": 1796512325.5850506,
+    "seen": 1796513045.963579,
+    "ast_hash": "f4665c8a1a988e690bc4c9b30d1ce616",
     "semantic_hash": ""
   },
   "src/superbrain/cli/__init__.py": {
@@ -1062,9 +1062,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/core/_kernel_skills.py": {
-    "mtime": 1796509920.3989341,
-    "seen": 1796510330.246578,
-    "ast_hash": "d7d6da20c39ffbefd2bb85da99d673ca",
+    "mtime": 1796512639.4412658,
+    "seen": 1796513045.9636903,
+    "ast_hash": "cd49f37b06318fdceb77edb2ccc59435",
     "semantic_hash": ""
   },
   "src/superbrain/core/_kernel_workspace.py": {
@@ -1872,9 +1872,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/storage/skills.py": {
-    "mtime": 1796507698.120747,
-    "seen": 1796508005.326269,
-    "ast_hash": "c6c36d539a42f10fadf1f592d5d627a2",
+    "mtime": 1796512325.5551345,
+    "seen": 1796513045.9639487,
+    "ast_hash": "04e26ecec858ef2aec9c66ee25bbd24f",
     "semantic_hash": ""
   },
   "src/superbrain/storage/sqlite.py": {
@@ -2874,9 +2874,9 @@
     "semantic_hash": ""
   },
   "tests/integration/test_sp3_skill_submission.py": {
-    "mtime": 1796509834.3710902,
-    "seen": 1796510330.2471042,
-    "ast_hash": "f24212d384378f453fdfe3371e4a6acb",
+    "mtime": 1796512709.4200263,
+    "seen": 1796513045.9642413,
+    "ast_hash": "aa4d7bab2bf1e683c0be7bdef1fa4ecf",
     "semantic_hash": ""
   },
   "tests/integration/test_sp3_skill_usage.py": {
@@ -3384,9 +3384,9 @@
     "semantic_hash": ""
   },
   "tests/storage/test_sp3_skill_restore.py": {
-    "mtime": 1796510023.4016812,
-    "seen": 1796510330.2472503,
-    "ast_hash": "1ce45577129b600e310201947089fac6",
+    "mtime": 1796512690.5670068,
+    "seen": 1796513045.964391,
+    "ast_hash": "62cf9d653d4adc24071f49c1d700c887",
     "semantic_hash": ""
   },
   "tests/storage/test_swap.py": {
@@ -4215,6 +4215,12 @@
     "mtime": 1796510272.4859807,
     "seen": 1796510330.2474456,
     "ast_hash": "196d344225d52bbae53fb9a0526f5b4c",
+    "semantic_hash": ""
+  },
+  "docs/reviews/2026-12-05-sp3-6-codex-r12-fix-note.md": {
+    "mtime": 1796512987.6328838,
+    "seen": 1796513045.9645948,
+    "ast_hash": "b9898c1bf147df69a5b64f8dfafc38e3",
     "semantic_hash": ""
   }
 }
