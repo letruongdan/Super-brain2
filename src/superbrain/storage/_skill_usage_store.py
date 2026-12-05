@@ -437,6 +437,8 @@ class SkillUsageMixin:
                 return None
             raw_chk = parsed.pop("_checkout_id", None)
             chk = None if raw_chk is None else str(raw_chk)
+            if chk is None:
+                chk = _resolve_legacy_outcome_checkout(conn, outcome_id=outcome_id)
             return (str(row[0]), chk, str(row[1]), parsed)
         finally:
             conn.close()
@@ -464,3 +466,31 @@ class SkillUsageMixin:
             )
         finally:
             conn.close()
+
+
+def _resolve_legacy_outcome_checkout(conn: sqlite3.Connection, *, outcome_id: str) -> str | None:
+    """Resolve ``checkout_id`` for pre-fix ``skill_submission_outcomes`` rows lacking ``_checkout_id``."""
+    deliv_ids: set[str] = set()
+    task_ids: set[str] = set()
+    if has_table(conn, "skill_usage"):
+        for r in conn.execute(
+            "SELECT delivery_id, task_id FROM skill_usage WHERE outcome_id = ?",
+            (outcome_id,),
+        ).fetchall():
+            if r[0]:
+                deliv_ids.add(str(r[0]))
+            if r[1]:
+                task_ids.add(str(r[1]))
+    found_checkouts: set[str] = set()
+    for did in sorted(deliv_ids):
+        for tbl in ("deliveries", "skill_deliveries"):
+            if has_table(conn, tbl):
+                row = conn.execute(f"SELECT checkout_id FROM {tbl} WHERE delivery_id = ?", (did,)).fetchone()
+                if row is not None and row[0]:
+                    found_checkouts.add(str(row[0]))
+    if not found_checkouts and task_ids and has_table(conn, "tasks"):
+        for tid in sorted(task_ids):
+            row = conn.execute("SELECT checkout_id FROM tasks WHERE task_id = ?", (tid,)).fetchone()
+            if row is not None and row[0]:
+                found_checkouts.add(str(row[0]))
+    return next(iter(found_checkouts)) if len(found_checkouts) == 1 else None

@@ -390,9 +390,11 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin, SkillQueryMixin):
                 intent_id=intent_id, expected_base_ref=expected_base_ref,
             )
 
-    def reject_pending_revision(self, *, ref: SkillRef, now: datetime) -> SkillRevisionRow:
+    def reject_pending_revision(
+        self, *, ref: SkillRef, now: datetime, intent_id: str | None = None
+    ) -> SkillRevisionRow:
         with self._store.transaction() as txn:
-            return reject_pending_in_tx(txn.db, ref=ref, stamp=utc_timestamp(now))
+            return reject_pending_in_tx(txn.db, ref=ref, stamp=utc_timestamp(now), intent_id=intent_id)
 
     def tx_is_intent_applied(self, tx: KernelTx, intent_id: str) -> bool:
         return is_intent_applied_in_tx(db_of(tx), intent_id)

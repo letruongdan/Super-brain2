@@ -1525,11 +1525,19 @@ def test_codex_remediation_c2_i1_i2_i3_i4_i7_i10(trusted_tmp: Path) -> None:
         assert prep_neg.get("ok") is True
         task_neg = str(prep_neg["data"]["task_id"])
 
-        # C2: capabilities secret, resource_names secret, non-UTF8 resource bytes -> INVALID_INPUT + 0 CAS/DB writes
+        # C2: Zero policy.db / brain.db / CAS mutations on failed skill privacy validation (including fresh session)
         skills = SkillStore(rt.store, rt.policy)
         cas_dir = root_path / "store" / "cas"
         revs_before = len(skills.list_all_refs())
         blobs_before = sorted(p.name for p in cas_dir.rglob("*") if p.is_file())
+        with rt.policy._read() as _pr:
+            pol_sessions_before = _pr.execute("SELECT COUNT(*) FROM session_ref_bindings").fetchone()[0]
+        c_store = sqlite3.connect(str(rt.store.root.store_db))
+        try:
+            br_sessions_before = c_store.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+            br_eps_before = c_store.execute("SELECT COUNT(*) FROM episodes").fetchone()[0]
+        finally:
+            c_store.close()
         c2_cases: list[dict[str, JsonValue]] = [
             {
                 "title": "Bad Cap",
@@ -1581,6 +1589,54 @@ def test_codex_remediation_c2_i1_i2_i3_i4_i7_i10(trusted_tmp: Path) -> None:
             assert res_c2["ok"] is False and res_c2["error"]["code"] == ErrorCode.INVALID_INPUT.value
         assert len(skills.list_all_refs()) == revs_before
         assert sorted(p.name for p in cas_dir.rglob("*") if p.is_file()) == blobs_before
+        with rt.policy._read() as _pr:
+            assert _pr.execute("SELECT COUNT(*) FROM session_ref_bindings").fetchone()[0] == pol_sessions_before
+        c_store_after = sqlite3.connect(str(rt.store.root.store_db))
+        try:
+            assert c_store_after.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == br_sessions_before
+            assert c_store_after.execute("SELECT COUNT(*) FROM episodes").fetchone()[0] == br_eps_before
+        finally:
+            c_store_after.close()
+
+        # I10: Title-only patch preserves ## Procedure in when_to_use + 4-backtick outer fence over 3-backtick inner
+        adv_sk = _call_submit(
+            bridge, rt, cred, task_id=task_a, session_id="s-i10-adv", scope=scope_a, idem_key=_k("i10-adv-base"),
+            extra={
+                "skill_draft": {
+                    "title": "Adv Section Orig",
+                    "when_to_use": "Note on step:\n\n## Procedure\nWait inside when_to_use",
+                    "procedure": (
+                        "Outer start\n\n"
+                        "````markdown\n"
+                        "```python\n"
+                        "## Pitfalls\n"
+                        "```\n"
+                        "Still inside 4-backtick block\n"
+                        "````\n\n"
+                        "Outer end"
+                    ),
+                    "pitfalls": "Real pitfalls intact",
+                    "verification": "Real verification intact",
+                    "harness_notes": "Real notes intact",
+                }
+            },
+        )
+        adv_patched = _call_submit(
+            bridge, rt, cred, task_id=task_a, session_id="s-i10-adv", scope=scope_a, idem_key=_k("i10-adv-patch"),
+            extra={
+                "skill_patch": {
+                    "base_ref": SkillRef.from_dict(adv_sk["skill_ref"]).to_dict(),
+                    "title": "Adv Renamed",
+                }
+            },
+        )
+        adv_md, _ = skills.read_revision_content(SkillRef.from_dict(adv_patched["skill_ref"]), now=clock.now())
+        adv_txt = adv_md.decode("utf-8")
+        assert "Wait inside when_to_use" in adv_txt
+        assert "Still inside 4-backtick block" in adv_txt
+        assert "## Pitfalls\nReal pitfalls intact" in adv_txt
+        assert "## Verification\nReal verification intact" in adv_txt
+        assert "## Harness Notes\nReal notes intact" in adv_txt
 
         # I10: Title-only patch preserves nested headers, fenced headers, repeated ## Procedure, Verification, Harness
         r_body = (
@@ -1915,5 +1971,100 @@ def test_codex_remediation_c2_i1_i2_i3_i4_i7_i10(trusted_tmp: Path) -> None:
         assert grants_by_id[g_applied.grant_id].end_reason == "reconciled"
         assert grants_by_id[g_unapplied.grant_id].state == "ended"
         assert grants_by_id[g_unapplied.grant_id].end_reason == "dr_lock_active"
+        with rt.policy._authority_tx() as pdb:
+            pdb.execute("DELETE FROM skill_block_reconcile_locks WHERE lock_id = 'dr-lock-i2'")
+
+        # I1/I2 & reject_skill_op crash recovery:
+        # a) Disabling manual_submission_enabled blocks activate_skill BEFORE consuming approval nonce!
+        p_dis = _call_submit(
+            bridge, rt, cred, task_id=task_pos, session_id="s-pol-dis", scope=scope_a, idem_key=_k("i1-poldis"),
+            extra={
+                "skill_draft": {
+                    "title": "Repo Policy Gated",
+                    "when_to_use": "Testing",
+                    "procedure": "Run bash -c 'true'",
+                    "pitfalls": "Careful",
+                    "verification": "Verify",
+                }
+            },
+        )
+        ref_pol_dis = SkillRef.from_dict(p_dis["skill_ref"])
+        rev_pol_dis = skills.read_revision_by_ref(ref_pol_dis)
+        assert rev_pol_dis is not None
+        subj_dis = f"skill_activate.{ref_pol_dis.skill_id}.{ref_pol_dis.revision_epoch}.{ref_pol_dis.revision}"
+        n_dis = rt.policy.issue_nonce(
+            action=ApprovalAction.SKILL_ACTIVATE, subject_id=subj_dis, risk_level=RiskLevel.HIGH
+        )
+        dig_dis = tuple(
+            ResourceDigest(k, v)
+            for k, v in (
+                ("skill_closure", ref_pol_dis.digest),
+                ("skill_scope", digest_bytes(f"project:{ws_a.repo_id}".encode())),
+            )
+        )
+        from superbrain.core.kernel import canonicalize_resource_digests as _crd
+        ord_dis, _ = _crd(dig_dis)
+        m_dis = ApprovalMessage(
+            store_id=store_id, owner_id="dan", trust_generation=rt.policy.trust_generation(),
+            action=ApprovalAction.SKILL_ACTIVATE, subject_id=subj_dis, subject_revision=ref_pol_dis.revision,
+            resource_digests=ord_dis, target_files=(), risk_level=RiskLevel.HIGH,
+            risk_policy_version=RISK_POLICY_VERSION, recovery_scope=RecoveryScope.NONE,
+            nonce=n_dis.nonce, expires_at=n_dis.expires_at,
+        )
+        rt.policy.set_repo_policy(ws_a.repo_id, manual_submission_enabled=False)
+        with pytest.raises(BrainError) as exc_dis:
+            svc.activate_skill(
+                ref=ref_pol_dis, approval=m_dis, signer_id=signer_id, channel=ApprovalChannel.SSH_KEY
+            )
+        assert exc_dis.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
+        # Nonce was NOT consumed -> re-enabling manual_submission_enabled succeeds with same approval!
+        rt.policy.set_repo_policy(ws_a.repo_id, manual_submission_enabled=True)
+        act_pol_ok = svc.activate_skill(
+            ref=ref_pol_dis, approval=m_dis, signer_id=signer_id, channel=ApprovalChannel.SSH_KEY
+        )
+        assert act_pol_ok.status is SkillStatus.ACTIVE
+
+        # b) Interrupted reject_skill grant (between policy.db grant and brain.db reject) reconciles cleanly!
+        p_rej2 = _call_submit(
+            bridge, rt, cred, task_id=task_pos, session_id="s-rej-cr", scope=scope_a, idem_key=_k("i2-rej-cr"),
+            extra={
+                "skill_draft": {
+                    "title": "Reject Crash Recovery",
+                    "when_to_use": "Testing",
+                    "procedure": "Run bash -c 'false'",
+                    "pitfalls": "Careful",
+                    "verification": "Verify",
+                }
+            },
+        )
+        ref_rej2 = SkillRef.from_dict(p_rej2["skill_ref"])
+        rev_rej2 = skills.read_revision_by_ref(ref_rej2)
+        assert rev_rej2 is not None
+        subj_r2 = f"skill_activate.{ref_rej2.skill_id}.{ref_rej2.revision_epoch}.{ref_rej2.revision}"
+        n_r2 = rt.policy.issue_nonce(action=ApprovalAction.REJECT, subject_id=subj_r2, risk_level=RiskLevel.HIGH)
+        ord_r2, _ = _crd(
+            (
+                ResourceDigest("skill_closure", ref_rej2.digest),
+                ResourceDigest("skill_scope", digest_bytes(f"project:{ws_a.repo_id}".encode())),
+            )
+        )
+        m_r2 = ApprovalMessage(
+            store_id=store_id, owner_id="dan", trust_generation=rt.policy.trust_generation(),
+            action=ApprovalAction.REJECT, subject_id=subj_r2, subject_revision=ref_rej2.revision,
+            resource_digests=ord_r2, target_files=(), risk_level=RiskLevel.HIGH,
+            risk_policy_version=RISK_POLICY_VERSION, recovery_scope=RecoveryScope.NONE,
+            nonce=n_r2.nonce, expires_at=n_r2.expires_at,
+        )
+        g_rej_cr = rt.policy.consume_approval_and_open_skill_activation_grant(
+            approval=m_r2, signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
+            ref=ref_rej2, family_id=rev_rej2.family_id, variant_key=rev_rej2.variant_key,
+            scope="project", repo_key=ws_a.repo_id, expected_restore_epoch=skills.current_restore_epoch(),
+            base_ref=None, intent_id="reject:crash-intent-01",
+        )
+        assert skills.get_status_by_ref(ref_rej2) is SkillStatus.PENDING_APPROVAL
+        svc.reconcile_pending_activations()
+        assert skills.get_status_by_ref(ref_rej2) is SkillStatus.REJECTED
+        g_after_r2 = {g.grant_id: g for g in rt.policy.list_skill_activation_grants()}[g_rej_cr.grant_id]
+        assert g_after_r2.state == "ended" and g_after_r2.end_reason == "reconciled"
     finally:
         rt.close()

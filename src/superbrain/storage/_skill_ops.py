@@ -300,11 +300,14 @@ def reject_pending_in_tx(
     *,
     ref: SkillRef,
     stamp: str,
+    intent_id: str | None = None,
 ) -> SkillRevisionRow:
     """Reject a ``pending_approval`` revision without disturbing the live active head or pins."""
     rev = read_revision_by_ref_in_tx(db, ref)
     if rev is None:
         raise BrainError(ErrorCode.NOT_FOUND, "skill revision not found")
+    if intent_id is not None and is_intent_applied_in_tx(db, intent_id) and rev.status is SkillStatus.REJECTED:
+        return rev
     if rev.status is not SkillStatus.PENDING_APPROVAL:
         raise BrainError(ErrorCode.REVISION_CONFLICT, f"cannot reject skill from status {rev.status.value}")
     db.execute(
@@ -312,6 +315,12 @@ def reject_pending_in_tx(
         "WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",
         (ref.skill_id, ref.revision_epoch, ref.revision, ref.digest),
     )
+    if intent_id is not None:
+        db.execute(
+            "INSERT INTO applied_intents (intent_id, applied_sequence) "
+            "SELECT ?, COALESCE(MAX(sequence), 0) FROM ledger WHERE true ON CONFLICT (intent_id) DO NOTHING",
+            (intent_id,),
+        )
     db.execute(
         "UPDATE skill_heads SET head_status = 'rejected', updated_at = ? "
         "WHERE family_id = ? AND variant_key = ? AND scope = ? AND repo_key = ? "

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from superbrain.application import handoff_service as _m
-from superbrain.core.canonical import digest_bytes
+from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     Principal,
     Scope,
 )
+from superbrain.domain.continuity.budget import utf8_byte_v1_tokens
 from superbrain.domain.continuity.handoff_model import HandoffFence
 from superbrain.domain.continuity.rendering import (
     render_handoff_l0,
@@ -202,6 +203,14 @@ def _render_delivery(
             degraded_codes.append("skill_revocation_history_unknown")
     else:
         skill_items = self._skills.read_delivered_l0_items(delivery_id, owner_id=principal.owner_id)
+    if continuity_items and rec.context_budget_tokens is not None:
+        skill_bytes = sum(len(canonical_json(item)) for item in skill_items)
+        cont_bytes = sum(len(canonical_json(item)) for item in continuity_items)
+        if (
+            utf8_byte_v1_tokens(cont_bytes) > rec.context_budget_tokens
+            or utf8_byte_v1_tokens(cont_bytes + skill_bytes) > rec.context_budget_tokens
+        ):
+            continuity_items = []
     return {
         "workspace_id": rec.repo_id,
         "checkout_id": rec.checkout_id,

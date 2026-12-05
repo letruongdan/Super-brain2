@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
@@ -19,7 +20,9 @@ from superbrain.core._kernel_skills import SkillRef
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
+from superbrain.storage._restore_epoch import read_restore_epoch
 from superbrain.storage.ledger import utc_timestamp
+from superbrain.storage.sqlite import open_readonly
 
 POLICY_V9_TABLES: frozenset[str] = frozenset(
     {
@@ -412,3 +415,107 @@ def list_skill_activation_grants_in_db(db: sqlite3.Connection) -> tuple[SkillAct
         return ()
     rows = db.execute(f"SELECT {_ACT_GRANT_COLS} FROM skill_activation_grants ORDER BY opened_at, grant_id").fetchall()
     return tuple(_decode_activation_grant(tuple(r)) for r in rows)
+
+
+def _same_db_path(candidate: Path, expected: Path) -> bool:
+    try:
+        if os.path.lexists(candidate) and os.path.lexists(expected):
+            return os.path.samefile(candidate, expected)
+    except OSError:
+        return False
+    return candidate.resolve() == expected.resolve()
+
+
+def _resolve_epoch_from_store_dir(store_dir: Path | None, *, sch_ver: int) -> int:
+    if store_dir is None:
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "cannot resolve restore_epoch without on-disk store root")
+    return read_restore_epoch(store_dir, schema_version=sch_ver)
+
+
+def read_live_store_snapshot_details(
+    store: object,
+    *,
+    expected_store_id: str,
+    expected_store_db: Path | None = None,
+) -> tuple[int, tuple[SkillRef, ...], dict[SkillRef, tuple[str, tuple[str, ...]]]]:
+    """Read live main-store epoch & 100% skill snapshot directly from the pinned live ``brain.db``."""
+    close_conn = False
+    conn: sqlite3.Connection
+    store_dir_or_root: object = None
+    explicit_ver: int | None = None
+    if isinstance(store, sqlite3.Connection):
+        if store.in_transaction:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "store connection has uncommitted transaction")
+        conn = store
+        main_file = ""
+        for _seq, name, filename in conn.execute("PRAGMA database_list").fetchall():
+            if str(name) == "main" and isinstance(filename, str):
+                main_file = filename
+                break
+        if not main_file:
+            raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store connection must target live on-disk brain.db")
+        cand_path = Path(main_file)
+        if expected_store_db is not None and not _same_db_path(cand_path, expected_store_db):
+            raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store connection does not target live brain.db")
+        store_dir_or_root = cand_path.parent
+    elif isinstance(store, Path):
+        if expected_store_db is not None and not _same_db_path(store, expected_store_db):
+            raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store path does not target live brain.db")
+        conn = open_readonly(store)
+        close_conn = True
+        store_dir_or_root = store.parent
+    else:
+        root = getattr(store, "root", None)
+        store_db_path = getattr(root, "store_db", None)
+        if not isinstance(store_db_path, Path):
+            raise BrainError(ErrorCode.INVALID_INPUT, "store must expose root.store_db, Path, or Connection")
+        if expected_store_db is not None and not _same_db_path(store_db_path, expected_store_db):
+            raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store object does not target live brain.db")
+        conn = open_readonly(store_db_path)
+        close_conn = True
+        store_dir_or_root = root if hasattr(root, "restore_epoch_path") else store_db_path.parent
+        explicit_ver = int(getattr(store, "schema_version", 12))
+    try:
+        has_meta = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone()
+        if has_meta is None:
+            raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store missing meta table")
+        sid_row = conn.execute("SELECT value FROM meta WHERE key = 'store_id'").fetchone()
+        if sid_row is None or str(sid_row[0]) != expected_store_id:
+            raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store_id mismatch")
+        if explicit_ver is None:
+            ver_row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+            explicit_ver = int(str(ver_row[0])) if ver_row is not None else 12
+        if hasattr(store_dir_or_root, "restore_epoch_path"):
+            live_epoch = read_restore_epoch(store_dir_or_root, schema_version=explicit_ver)  # type: ignore[arg-type]
+        else:
+            path_dir = store_dir_or_root if isinstance(store_dir_or_root, Path) else None
+            live_epoch = _resolve_epoch_from_store_dir(path_dir, sch_ver=explicit_ver)
+        has_tbl = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'skill_revisions'"
+        ).fetchone()
+        if has_tbl is None:
+            return live_epoch, (), {}
+        rows = conn.execute(
+            "SELECT skill_id, revision_epoch, revision, digest, l1_ref, resources_json FROM skill_revisions "
+            "ORDER BY skill_id, revision_epoch, revision, digest"
+        ).fetchall()
+        refs: list[SkillRef] = []
+        details: dict[SkillRef, tuple[str, tuple[str, ...]]] = {}
+        for r in rows:
+            ref = SkillRef(
+                skill_id=str(r[0]),
+                revision_epoch=int(str(r[1])),
+                revision=int(str(r[2])),
+                digest=str(r[3]),
+            )
+            res_digests = tuple(
+                str(item.get("digest", ""))
+                for item in json.loads(str(r[5]))
+                if isinstance(item, dict) and item.get("digest")
+            )
+            refs.append(ref)
+            details[ref] = (str(r[4]), res_digests)
+        return live_epoch, tuple(refs), details
+    finally:
+        if close_conn:
+            conn.close()

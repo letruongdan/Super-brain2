@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import sqlite3
 from collections.abc import Iterable
 from datetime import datetime
@@ -43,12 +42,11 @@ from superbrain.storage._policy_skills_schema import (
     query_dr_locks,
     query_skill_revocations,
     query_skill_revoked,
+    read_live_store_snapshot_details,
     stage_skill_dr_lock_if_needed,
 )
-from superbrain.storage._restore_epoch import read_restore_epoch
 from superbrain.storage.backup import BackupManifest
 from superbrain.storage.ledger import utc_timestamp
-from superbrain.storage.sqlite import open_readonly
 
 
 def compute_snapshot_skill_coverage_digest(refs: Iterable[SkillRef]) -> str:
@@ -92,86 +90,6 @@ def compute_skill_reconcile_manifest_digest(
         "confirmed_active_refs": _sort_refs(confirmed_active_refs),
     }
     return "sha256:" + hashlib.sha256(canonical_json(payload)).hexdigest()
-
-
-def _resolve_epoch_from_store_dir(conn: sqlite3.Connection, store_dir: Path | None, *, sch_ver: int) -> int:
-    if store_dir is None:
-        raise BrainError(ErrorCode.REVISION_CONFLICT, "cannot resolve restore_epoch without on-disk store root")
-    return read_restore_epoch(store_dir, schema_version=sch_ver)
-
-
-def _read_store_snapshot_details(
-    store: object, *, expected_store_id: str
-) -> tuple[int, tuple[SkillRef, ...], dict[SkillRef, tuple[str, tuple[str, ...]]]]:
-    close_conn = False
-    conn: sqlite3.Connection
-    store_dir_or_root: object = None
-    explicit_ver: int | None = None
-    if isinstance(store, sqlite3.Connection):
-        conn = store
-        for _seq, name, filename in conn.execute("PRAGMA database_list").fetchall():
-            if str(name) == "main" and isinstance(filename, str) and filename:
-                store_dir_or_root = Path(filename).parent
-                break
-    elif isinstance(store, Path):
-        conn = open_readonly(store)
-        close_conn = True
-        store_dir_or_root = store.parent
-    else:
-        root = getattr(store, "root", None)
-        store_db_path = getattr(root, "store_db", None)
-        if not isinstance(store_db_path, Path):
-            raise BrainError(ErrorCode.INVALID_INPUT, "store must expose root.store_db, Path, or Connection")
-        conn = open_readonly(store_db_path)
-        close_conn = True
-        store_dir_or_root = root if hasattr(root, "restore_epoch_path") else store_db_path.parent
-        explicit_ver = int(getattr(store, "schema_version", 12))
-    try:
-        has_meta = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'"
-        ).fetchone()
-        if has_meta is None:
-            raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store missing meta table")
-        sid_row = conn.execute("SELECT value FROM meta WHERE key = 'store_id'").fetchone()
-        if sid_row is None or str(sid_row[0]) != expected_store_id:
-            raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store_id mismatch")
-        if explicit_ver is None:
-            ver_row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
-            explicit_ver = int(str(ver_row[0])) if ver_row is not None else 12
-        if hasattr(store_dir_or_root, "restore_epoch_path"):
-            live_epoch = read_restore_epoch(store_dir_or_root, schema_version=explicit_ver)  # type: ignore[arg-type]
-        else:
-            path_dir = store_dir_or_root if isinstance(store_dir_or_root, Path) else None
-            live_epoch = _resolve_epoch_from_store_dir(conn, path_dir, sch_ver=explicit_ver)
-        has_tbl = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'skill_revisions'"
-        ).fetchone()
-        if has_tbl is None:
-            return live_epoch, (), {}
-        rows = conn.execute(
-            "SELECT skill_id, revision_epoch, revision, digest, l1_ref, resources_json FROM skill_revisions "
-            "ORDER BY skill_id, revision_epoch, revision, digest"
-        ).fetchall()
-        refs: list[SkillRef] = []
-        details: dict[SkillRef, tuple[str, tuple[str, ...]]] = {}
-        for r in rows:
-            ref = SkillRef(
-                skill_id=str(r[0]),
-                revision_epoch=int(str(r[1])),
-                revision=int(str(r[2])),
-                digest=str(r[3]),
-            )
-            res_digests = tuple(
-                str(item.get("digest", ""))
-                for item in json.loads(str(r[5]))
-                if isinstance(item, dict) and item.get("digest")
-            )
-            refs.append(ref)
-            details[ref] = (str(r[4]), res_digests)
-        return live_epoch, tuple(refs), details
-    finally:
-        if close_conn:
-            conn.close()
 
 
 def apply_reconcile_skill_blocks_in_tx(
@@ -392,8 +310,13 @@ class PolicySkillMixin:
         if base_policy_revision != self.policy_revision():  # type: ignore[attr-defined]
             raise BrainError(ErrorCode.REVISION_CONFLICT, "stale policy_revision")
         require_sha256_digest(snapshot_coverage_digest)
-        live_epoch, store_refs, digests_by_ref = _read_store_snapshot_details(
-            store, expected_store_id=self._store_id  # type: ignore[attr-defined]
+        policy_root = getattr(self, "_root", None)
+        expected_store_db = getattr(policy_root, "store_db", None)
+        expected_db_path = expected_store_db if isinstance(expected_store_db, Path) else None
+        live_epoch, store_refs, digests_by_ref = read_live_store_snapshot_details(
+            store,
+            expected_store_id=self._store_id,  # type: ignore[attr-defined]
+            expected_store_db=expected_db_path,
         )
         if base_restore_epoch != live_epoch:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "base_restore_epoch does not match live store")
@@ -456,6 +379,16 @@ class PolicySkillMixin:
             cur_rev = c_intents + c_signers + c_locks + (int(acct_row[0]) if acct_row is not None else 0)
             if cur_rev != base_policy_revision:
                 raise BrainError(ErrorCode.REVISION_CONFLICT, "stale policy_revision")
+            tx_epoch, tx_refs, tx_digests = read_live_store_snapshot_details(
+                store,
+                expected_store_id=self._store_id,  # type: ignore[attr-defined]
+                expected_store_db=expected_db_path,
+            )
+            if tx_epoch != live_epoch or tx_refs != store_refs or tx_digests != digests_by_ref:
+                raise BrainError(
+                    ErrorCode.REVISION_CONFLICT,
+                    "live store snapshot changed before skill DR reconcile commit",
+                )
             return apply_reconcile_skill_blocks_in_tx(
                 db,
                 store_refs=store_refs,

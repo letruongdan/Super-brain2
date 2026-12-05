@@ -1330,6 +1330,37 @@ def test_codex_remediation_c3_i5_i11(trusted_tmp: Path, monkeypatch: pytest.Monk
             scope=scope,
         )
         assert t_wide_rep["continuity"] == t_wide["continuity"]
-        _ = base64
+
+        # I11 replay after un-quarantine: quarantined continuity fitted small budget at prepare time (~25 tok),
+        # but un-quarantining before replay would expand L0 above budget -> replay drops continuity whole!
+        import json as _json
+
+        from superbrain.ports.policy import IntentKind as _IK
+
+        agent_dig = str(t_wide["continuity"][0]["digest"])
+        q_row = rt.policy.record_intent(_IK.QUARANTINE, {"digest": agent_dig})
+        replay_q_key = _k("i11-quar-lift")
+        t_q_prep = _call_ok(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws.repo_id, "checkout_id": ws.checkout_id,
+             "task_id": t_seed_c["task_id"], "description": "Budget replay after un-quarantine",
+             "context_budget_tokens": 30, "idempotency_key": replay_q_key},
+            scope=scope,
+        )
+        assert len(t_q_prep["continuity"]) == 1 and t_q_prep["continuity"][0]["status"] == "redacted"
+        # Lift quarantine cleanly from policy store and restore via policy backup without quarantine -> L0 expands
+        with rt.policy._authority_tx() as pdb:
+            pdb.execute("DELETE FROM quarantine WHERE intent_id = ?", (q_row.intent_id,))
+            pdb.execute("DELETE FROM intents WHERE intent_id = ?", (q_row.intent_id,))
+        rt.policy._quarantined_digests = None  # type: ignore[attr-defined]
+        t_q_rep = _call_ok(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws.repo_id, "checkout_id": ws.checkout_id,
+             "task_id": t_seed_c["task_id"], "description": "Budget replay after un-quarantine",
+             "context_budget_tokens": 30, "idempotency_key": replay_q_key},
+            scope=scope,
+        )
+        assert t_q_rep["continuity"] == []
+        _ = (base64, _json)
     finally:
         rt.close()

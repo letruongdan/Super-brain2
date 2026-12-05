@@ -192,6 +192,103 @@ def render_skill_md(
     return rendered
 
 
+_FENCE_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
+_ORDERED_SECTION_HEADERS: tuple[tuple[str, str], ...] = (
+    ("when_to_use", "## When to Use"),
+    ("procedure", "## Procedure"),
+    ("pitfalls", "## Pitfalls"),
+    ("verification", "## Verification"),
+    ("harness_notes", "## Harness Notes"),
+)
+
+
+def _strip_single_fence_marker(
+    line: str, active_fence: tuple[str, int] | None
+) -> tuple[str, int] | None:
+    match = _FENCE_RE.match(line)
+    if match is None:
+        return active_fence
+    marker, info = match.group(1), match.group(2)
+    ch, length = marker[0], len(marker)
+    if active_fence is None:
+        if ch == "`" and "`" in info:
+            return None
+        return (ch, length)
+    open_ch, open_len = active_fence
+    if ch == open_ch and length >= open_len and not info.strip(" \t"):
+        return None
+    return active_fence
+
+
+def _has_non_empty_body(lines: Sequence[str], start: int, end: int) -> bool:
+    return any(line.strip() for line in lines[start:end])
+
+
+def extract_sections(md_text: str) -> dict[str, str]:
+    """Parse canonical ``render_skill_md`` markdown preserving exact bodies, fences, and repeated subheadings."""
+    lines = md_text[:-1].split("\n") if md_text.endswith("\n") else md_text.split("\n")
+    title = ""
+    start_idx = 0
+    if lines and lines[0].startswith("# "):
+        title = lines[0][2:].strip()
+        start_idx = 1
+
+    header_by_line = {hdr: key for key, hdr in _ORDERED_SECTION_HEADERS}
+    candidates: dict[str, list[int]] = {key: [] for key, _ in _ORDERED_SECTION_HEADERS}
+    fence: tuple[str, int] | None = None
+    for idx in range(start_idx, len(lines)):
+        line = lines[idx]
+        new_fence = _strip_single_fence_marker(line, fence)
+        if new_fence != fence:
+            fence = new_fence
+            continue
+        if fence is not None:
+            continue
+        key = header_by_line.get(line)
+        if key is not None and (idx == start_idx or lines[idx - 1] == ""):
+            candidates[key].append(idx)
+
+    found_headers: list[tuple[str, int]] = []
+    when_cands = candidates["when_to_use"]
+    if when_cands:
+        when_idx = when_cands[0]
+        upper = len(lines)
+        hn_idx: int | None = None
+        for idx in reversed(candidates["harness_notes"]):
+            if idx > when_idx and _has_non_empty_body(lines, idx + 1, upper):
+                hn_idx = idx
+                upper = idx
+                break
+        tail: list[tuple[str, int]] = []
+        if hn_idx is not None:
+            tail.append(("harness_notes", hn_idx))
+        for key in ("verification", "pitfalls", "procedure"):
+            chosen: int | None = None
+            for idx in reversed(candidates[key]):
+                if idx > when_idx and idx < upper and _has_non_empty_body(lines, idx + 1, upper):
+                    chosen = idx
+                    upper = idx
+                    break
+            if chosen is not None:
+                tail.append((key, chosen))
+        if _has_non_empty_body(lines, when_idx + 1, upper):
+            found_headers = [("when_to_use", when_idx), *reversed(tail)]
+        else:
+            found_headers = list(reversed(tail))
+
+    sections: dict[str, str] = {"title": title}
+    for i, (key, hdr_idx) in enumerate(found_headers):
+        body_start = hdr_idx + 1
+        if i + 1 < len(found_headers):
+            body_end = found_headers[i + 1][1]
+            if body_end > body_start and lines[body_end - 1] == "":
+                body_end -= 1
+        else:
+            body_end = len(lines)
+        sections[key] = "\n".join(lines[body_start:body_end])
+    return sections
+
+
 def compute_skill_closure_digest(
     skill_md_bytes: bytes,
     resources: Sequence[tuple[str, bytes]],

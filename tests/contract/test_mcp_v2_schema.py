@@ -1694,3 +1694,34 @@ def test_sp2_1_schema_and_normalizer_extensions() -> None:
     assert submit_in.is_valid(good_skill_patch)
     normalize_call("submit_episode", good_skill_patch, principal, selected_scope=scope)
 
+    # SkillResourceInput & SkillDraftInput schema vs wire parity (M1: relpath, base64, blank strings)
+    valid_draft: dict[str, JsonValue] = {
+        "title": "Clean Draft",
+        "when_to_use": "Testing schema parity",
+        "procedure": "Run command cleanly.",
+        "pitfalls": "Avoid leaks.",
+        "verification": "Check exit code 0.",
+        "resources": [{"name": "refs/guide.txt", "encoding": "base64", "content": "aGVsbG8="}],
+    }
+    good_draft_ep: dict[str, JsonValue] = {**base_ep, "skill_draft": valid_draft}
+    assert submit_in.is_valid(good_draft_ep)
+    normalize_call("submit_episode", good_draft_ep, principal, selected_scope=scope)
+    for bad_res in (
+        {"name": "../ok.txt", "encoding": "utf-8", "content": "x"},
+        {"name": "refs\\a.txt", "encoding": "utf-8", "content": "x"},
+        {"name": "/abs.txt", "encoding": "utf-8", "content": "x"},
+        {"name": "SKILL.md", "encoding": "utf-8", "content": "x"},
+        {"name": "refs/raw.bin", "encoding": "base64", "content": "not-base64!"},
+    ):
+        bad_ep: dict[str, JsonValue] = {**base_ep, "skill_draft": {**valid_draft, "resources": [bad_res]}}
+        assert not submit_in.is_valid(bad_ep), bad_res
+        with pytest.raises(BrainError) as exc_r:
+            normalize_call("submit_episode", bad_ep, principal, selected_scope=scope)
+        assert exc_r.value.code in {ErrorCode.INVALID_INPUT, ErrorCode.UNSAFE_PATH}
+    for blank_field in ("title", "when_to_use"):
+        bad_blank_ep: dict[str, JsonValue] = {**base_ep, "skill_draft": {**valid_draft, blank_field: "   "}}
+        assert not submit_in.is_valid(bad_blank_ep)
+        with pytest.raises(BrainError) as exc_b:
+            normalize_call("submit_episode", bad_blank_ep, principal, selected_scope=scope)
+        assert exc_b.value.code is ErrorCode.INVALID_INPUT
+

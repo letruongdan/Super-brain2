@@ -476,11 +476,16 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["name", "encoding", "content"],
+      "description": "Skill resource file. Rejects traversal/backslash/control/SKILL.md names, invalid base64, Win32 reserved device names, and casefold-duplicate names in resources[].",
       "properties": {
         "name": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 256
+          "maxLength": 256,
+          "pattern": "^(?:[^/.\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.(?:[^./\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.[^/\\\\:\\x00-\\x1f\\x7f]+))(?:/(?:[^/.\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.(?:[^./\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.[^/\\\\:\\x00-\\x1f\\x7f]+)))*$",
+          "not": {
+            "pattern": "^[sS][kK][iI][lL][lL]\\.[mM][dD]$"
+          }
         },
         "encoding": {
           "type": "string",
@@ -491,7 +496,22 @@
           "type": "boolean",
           "default": false
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {"encoding": {"const": "base64"}},
+            "required": ["encoding"]
+          },
+          "then": {
+            "properties": {
+              "content": {
+                "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+              }
+            }
+          }
+        }
+      ]
     },
     "SkillDraftInput": {
       "type": "object",
@@ -501,12 +521,14 @@
         "title": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 128
+          "maxLength": 128,
+          "pattern": "\\S"
         },
         "when_to_use": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 2048
+          "maxLength": 2048,
+          "pattern": "\\S"
         },
         "procedure": {"$ref": "#/$defs/NonEmptyBoundedText"},
         "pitfalls": {"$ref": "#/$defs/NonEmptyBoundedText"},
@@ -531,6 +553,8 @@
         "resources": {
           "type": "array",
           "maxItems": 16,
+          "uniqueItems": true,
+          "description": "Resource list; server also rejects casefold-duplicate resource names (e.g. 'A.txt' vs 'a.txt').",
           "items": {"$ref": "#/$defs/SkillResourceInput"}
         },
         "variant_of": {"$ref": "#/$defs/SkillRef"},
@@ -565,12 +589,14 @@
         "title": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 128
+          "maxLength": 128,
+          "pattern": "\\S"
         },
         "when_to_use": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 2048
+          "maxLength": 2048,
+          "pattern": "\\S"
         },
         "procedure": {"$ref": "#/$defs/NonEmptyBoundedText"},
         "pitfalls": {"$ref": "#/$defs/NonEmptyBoundedText"},
@@ -595,6 +621,8 @@
         "resources": {
           "type": "array",
           "maxItems": 16,
+          "uniqueItems": true,
+          "description": "Resource list; server also rejects casefold-duplicate resource names (e.g. 'A.txt' vs 'a.txt').",
           "items": {"$ref": "#/$defs/SkillResourceInput"}
         },
         "adopt": {

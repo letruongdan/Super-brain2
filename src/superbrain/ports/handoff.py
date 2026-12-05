@@ -59,6 +59,7 @@ class DeliveryOutcomeRecord:
     handoff_served_epoch: int | None = None
     handoff_served_rev: int | None = None
     handoff_served_digest: str | None = None
+    context_budget_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -348,6 +349,7 @@ class HandoffStorePort(Protocol):
         now: datetime,
         task_id_provided: bool | None = None,
         omit_continuity: bool = False,
+        context_budget_tokens: int | None = None,
     ) -> CreateWorkTaskResult: ...
 
     def read_delivery_outcome(

@@ -144,6 +144,7 @@ _SOURCE_FIELDS: dict[str, FieldType] = {
     "source_id": FieldType.OPAQUE_ID,
     "source_revision": FieldType.INT,
     "source_digest": FieldType.DIGEST,
+    "source_revision_epoch": FieldType.INT,
 }
 
 KERNEL_WORKSPACE_KINDS: tuple[EntryKind, ...] = (
@@ -184,13 +185,22 @@ KERNEL_WORKSPACE_KINDS: tuple[EntryKind, ...] = (
         },
         nullable=frozenset({"assignment_id", "source_snapshot_id"}),
     ),
-    EntryKind("lineage.task_source_added", 1, {"task_id": FieldType.OPAQUE_ID, **_SOURCE_FIELDS}, {}),
+    EntryKind(
+        "lineage.task_source_added",
+        1,
+        {"task_id": FieldType.OPAQUE_ID, **_SOURCE_FIELDS},
+        {},
+        nullable=frozenset({"source_revision_epoch"}),
+        optional=frozenset({"source_revision_epoch"}),
+    ),
     EntryKind("lineage.task_unknown_marked", 1, {"task_id": FieldType.OPAQUE_ID}, {}),
     EntryKind(
         "lineage.field_source_added",
         1,
         {"task_id": FieldType.OPAQUE_ID, "field_path_digest": FieldType.DIGEST, **_SOURCE_FIELDS},
         {},
+        nullable=frozenset({"source_revision_epoch"}),
+        optional=frozenset({"source_revision_epoch"}),
     ),
     EntryKind(
         "lineage.field_unknown_marked",

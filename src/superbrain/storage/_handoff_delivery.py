@@ -66,6 +66,7 @@ def tx_record_work_delivery(
     now: datetime,
     task_id_provided: bool | None = None,
     omit_continuity: bool = False,
+    context_budget_tokens: int | None = None,
 ) -> CreateWorkTaskResult:
     live_epoch = _require_v8_ready(self._store, self._policy)
     require_opaque_id(delivery_id, label="delivery_id")
@@ -182,37 +183,74 @@ def tx_record_work_delivery(
         if hrow_dig is not None and hrow_dig[0] is not None:
             served_dig = str(hrow_dig[0])
 
-    db.execute(
-        "INSERT INTO deliveries ("
-        "delivery_id, task_id, owner_id, repo_id, checkout_id, principal_id, session_ref, "
-        "mode, source_snapshot_id, snapshot_status, assignment_id, "
-        "resume_artifact_id, resume_revision_epoch, resume_revision, resume_receipt_id, "
-        "exposure_evidence, degraded_codes_json, handoff_served_epoch, handoff_served_rev, "
-        "handoff_served_digest, created_at"
-        ") VALUES (?, ?, ?, ?, ?, ?, ?, 'work', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            delivery_id,
-            task_id,
-            owner_id,
-            repo_id,
-            checkout_id,
-            principal_id,
-            session_ref,
-            source_snapshot_id,
-            snapshot_status,
-            assignment_id,
-            res_art_id,
-            res_epoch,
-            res_rev,
-            res_receipt_id,
-            eff_exposure,
-            canonical_json(eff_degraded_codes).decode("utf-8"),
-            served_ep,
-            served_rev,
-            served_dig,
-            stamp,
-        ),
+    has_budget_col = any(
+        str(c[1]) == "context_budget_tokens" for c in db.execute("PRAGMA table_info(deliveries)").fetchall()
     )
+    if has_budget_col:
+        db.execute(
+            "INSERT INTO deliveries ("
+            "delivery_id, task_id, owner_id, repo_id, checkout_id, principal_id, session_ref, "
+            "mode, source_snapshot_id, snapshot_status, assignment_id, "
+            "resume_artifact_id, resume_revision_epoch, resume_revision, resume_receipt_id, "
+            "exposure_evidence, degraded_codes_json, handoff_served_epoch, handoff_served_rev, "
+            "handoff_served_digest, created_at, context_budget_tokens"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, 'work', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                delivery_id,
+                task_id,
+                owner_id,
+                repo_id,
+                checkout_id,
+                principal_id,
+                session_ref,
+                source_snapshot_id,
+                snapshot_status,
+                assignment_id,
+                res_art_id,
+                res_epoch,
+                res_rev,
+                res_receipt_id,
+                eff_exposure,
+                canonical_json(eff_degraded_codes).decode("utf-8"),
+                served_ep,
+                served_rev,
+                served_dig,
+                stamp,
+                context_budget_tokens,
+            ),
+        )
+    else:
+        db.execute(
+            "INSERT INTO deliveries ("
+            "delivery_id, task_id, owner_id, repo_id, checkout_id, principal_id, session_ref, "
+            "mode, source_snapshot_id, snapshot_status, assignment_id, "
+            "resume_artifact_id, resume_revision_epoch, resume_revision, resume_receipt_id, "
+            "exposure_evidence, degraded_codes_json, handoff_served_epoch, handoff_served_rev, "
+            "handoff_served_digest, created_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, 'work', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                delivery_id,
+                task_id,
+                owner_id,
+                repo_id,
+                checkout_id,
+                principal_id,
+                session_ref,
+                source_snapshot_id,
+                snapshot_status,
+                assignment_id,
+                res_art_id,
+                res_epoch,
+                res_rev,
+                res_receipt_id,
+                eff_exposure,
+                canonical_json(eff_degraded_codes).decode("utf-8"),
+                served_ep,
+                served_rev,
+                served_dig,
+                stamp,
+            ),
+        )
     for idx, ref in enumerate(seen_handoff_refs):
         db.execute(
             "INSERT INTO delivery_seen_handoffs "
@@ -297,11 +335,16 @@ def read_delivery_outcome(
     require_opaque_id(delivery_id, label="delivery_id")
     require_opaque_id(owner_id, label="owner_id")
     require_opaque_id(principal_id, label="principal_id")
+    has_budget_col = any(
+        str(c[1]) == "context_budget_tokens"
+        for c in self._store._db.execute("PRAGMA table_info(deliveries)").fetchall()
+    )
+    budget_expr = ", context_budget_tokens" if has_budget_col else ""
     row = self._store._db.execute(
         "SELECT delivery_id, task_id, owner_id, repo_id, checkout_id, principal_id, session_ref, "
         "source_snapshot_id, snapshot_status, assignment_id, exposure_evidence, degraded_codes_json, "
         "resume_artifact_id, resume_revision_epoch, resume_revision, resume_receipt_id, "
-        "handoff_served_epoch, handoff_served_rev, handoff_served_digest "
+        f"handoff_served_epoch, handoff_served_rev, handoff_served_digest{budget_expr} "
         "FROM deliveries WHERE delivery_id = ?",
         (delivery_id,),
     ).fetchone()
@@ -341,6 +384,9 @@ def read_delivery_outcome(
         handoff_served_epoch=None if row[16] is None else int(row[16]),
         handoff_served_rev=None if row[17] is None else int(row[17]),
         handoff_served_digest=None if row[18] is None else str(row[18]),
+        context_budget_tokens=(
+            None if (not has_budget_col or row[19] is None) else int(row[19])
+        ),
     )
 
 

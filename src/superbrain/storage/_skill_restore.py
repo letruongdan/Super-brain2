@@ -139,10 +139,19 @@ class SkillRestoreStageHook:
         _ = expired_holders
         if not (has_table(staged_db, "skill_pins") and has_table(staged_db, "skill_pin_losses")):
             return
-        staged_pins = [tuple(r) for r in staged_db.execute(f"SELECT {PIN_COLS} FROM skill_pins").fetchall()]
-        staged_losses = [
-            tuple(r) for r in staged_db.execute(f"SELECT {PIN_LOSS_COLS} FROM skill_pin_losses").fetchall()
-        ]
+        staged_pins = sorted(
+            [tuple(r) for r in staged_db.execute(
+                f"SELECT {PIN_COLS} FROM skill_pins ORDER BY repo_id, family_id"
+            ).fetchall()],
+            key=lambda row: (str(row[0]), str(row[1])),
+        )
+        staged_losses = sorted(
+            [tuple(r) for r in staged_db.execute(
+                f"SELECT {PIN_LOSS_COLS} FROM skill_pin_losses "
+                "ORDER BY repo_id, family_id, lost_skill_id, lost_revision_epoch, lost_revision, lost_digest"
+            ).fetchall()],
+            key=lambda row: (str(row[0]), str(row[1]), str(row[2]), int(str(row[3])), int(str(row[4])), str(row[5])),
+        )
         target_pins, target_losses = self._compute_target_stage_rows(
             stage_dir=stage_dir,
             staged_db=staged_db,
@@ -242,9 +251,16 @@ class SkillRestoreStageHook:
             try:
                 has_live_pins = has_table(live_db, "skill_pins")
                 has_live_losses = has_table(live_db, "skill_pin_losses")
-                live_pins = live_db.execute(f"SELECT {PIN_COLS} FROM skill_pins").fetchall() if has_live_pins else []
+                live_pins = (
+                    live_db.execute(f"SELECT {PIN_COLS} FROM skill_pins ORDER BY repo_id, family_id").fetchall()
+                    if has_live_pins
+                    else []
+                )
                 live_losses = (
-                    live_db.execute(f"SELECT {PIN_LOSS_COLS} FROM skill_pin_losses").fetchall()
+                    live_db.execute(
+                        f"SELECT {PIN_LOSS_COLS} FROM skill_pin_losses "
+                        "ORDER BY repo_id, family_id, lost_skill_id, lost_revision_epoch, lost_revision, lost_digest"
+                    ).fetchall()
                     if has_live_losses
                     else []
                 )
@@ -292,7 +308,9 @@ class SkillRestoreStageHook:
                         None,
                     )
 
-        return surviving_pins, list(loss_by_key.values())
+        sorted_pins = sorted(surviving_pins, key=lambda row: (str(row[0]), str(row[1])))
+        sorted_losses = [loss_by_key[k] for k in sorted(loss_by_key)]
+        return sorted_pins, sorted_losses
 
 
 def _check_brain_error_import() -> type[BrainError]:

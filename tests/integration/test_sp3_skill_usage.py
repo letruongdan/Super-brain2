@@ -1031,7 +1031,9 @@ def test_codex_remediation_i7_i12(trusted_tmp: Path) -> None:
             return ref
 
         ref_deliv = _seed("sk-i12-del", "fam-i12-del", "Delivered xyzdeliv Target", "xyzdeliv")
+        ref_nom_only = _seed("sk-i12-nomonly", "fam-i12-nomonly", "NominatedOnly xyzdeliv", "xyzdeliv")
         ref_exp = _seed("sk-i12-exp", "fam-i12-exp", "Explicit xyzexplicit Only", "xyzexplicit")
+        ref_exp_unacked = _seed("sk-i12-expu", "fam-i12-expu", "ExplicitUnacked xyzexpu", "xyzexpu")
         ref_other = _seed("sk-i12-oth", "fam-i12-oth", "OtherDelivery xyzotheronly", "xyzotheronly")
 
         # Deliver ONLY ref_other in w_other
@@ -1043,7 +1045,7 @@ def test_codex_remediation_i7_i12(trusted_tmp: Path) -> None:
         )
         assert any(s["id"] == ref_other.skill_id for s in w_other["skills"])
 
-        # Deliver ONLY ref_deliv in w_prov (neither ref_exp nor ref_other is in w_prov["skills"])
+        # Deliver ref_deliv + ref_nom_only in w_prov (ref_exp, ref_exp_unacked, ref_other NOT nominated)
         w_prov = _call_ok(
             bridge, rt, cred, "prepare_task",
             {"mode": "work", "workspace_id": ws_1.repo_id, "checkout_id": ws_1.checkout_id,
@@ -1051,13 +1053,33 @@ def test_codex_remediation_i7_i12(trusted_tmp: Path) -> None:
             scope=scope_1,
         )
         prov_ids = {s["id"] for s in w_prov["skills"]}
-        assert ref_deliv.skill_id in prov_ids
+        assert ref_deliv.skill_id in prov_ids and ref_nom_only.skill_id in prov_ids
         assert ref_exp.skill_id not in prov_ids
+        assert ref_exp_unacked.skill_id not in prov_ids
         assert ref_other.skill_id not in prov_ids
         d_prov = str(w_prov["delivery_id"])
         t_prov = str(w_prov["task_id"])
 
-        # Read ref_exp explicitly (and submit its read_ack so explicit read_ack is persisted for t_prov)
+        # Fetch + ACK ONLY ref_deliv via delivery mode; leave ref_nom_only nominated-only!
+        g_deliv = _call_ok(
+            bridge, rt, cred, "get_artifact",
+            {"kind": "skill", "workspace_id": ws_1.repo_id, "task_id": t_prov, "delivery_id": d_prov,
+             "skill_ref": ref_deliv.to_dict(), "level": "L1", "idempotency_key": _k("i12-gdeliv")},
+            scope=scope_1,
+        )
+        bridge.finalize_send_attempt(bridge.build_send_completion(str(g_deliv["served_receipt_id"])))
+        ack_deliv = {
+            "served_receipt_id": g_deliv["served_receipt_id"],
+            "task_id": t_prov,
+            "artifact_kind": "skill",
+            "artifact_id": ref_deliv.skill_id,
+            "revision_epoch": ref_deliv.revision_epoch,
+            "revision": ref_deliv.revision,
+            "artifact_digest": ref_deliv.digest,
+            "resource_digests": [{"name": r["name"], "digest": r["digest"]} for r in g_deliv["resources"]],
+        }
+
+        # Explicit get_artifact + ReadAck for ref_exp; explicit served_only WITHOUT ReadAck for ref_exp_unacked
         g_exp = _call_ok(
             bridge, rt, cred, "get_artifact",
             {"kind": "skill", "workspace_id": ws_1.repo_id, "task_id": t_prov,
@@ -1065,6 +1087,13 @@ def test_codex_remediation_i7_i12(trusted_tmp: Path) -> None:
             scope=scope_1,
         )
         bridge.finalize_send_attempt(bridge.build_send_completion(str(g_exp["served_receipt_id"])))
+        g_exp_u = _call_ok(
+            bridge, rt, cred, "get_artifact",
+            {"kind": "skill", "workspace_id": ws_1.repo_id, "task_id": t_prov,
+             "skill_ref": ref_exp_unacked.to_dict(), "level": "L1", "idempotency_key": _k("i12-gexpu")},
+            scope=scope_1,
+        )
+        bridge.finalize_send_attempt(bridge.build_send_completion(str(g_exp_u["served_receipt_id"])))
         ack_exp = {
             "served_receipt_id": g_exp["served_receipt_id"],
             "task_id": t_prov,
@@ -1087,8 +1116,10 @@ def test_codex_remediation_i7_i12(trusted_tmp: Path) -> None:
             "workspace_id": ws_1.repo_id,
             "delivery_id": d_prov,
             "outcome": "success",
-            "applied_refs": [_obj(ref_deliv), _obj(ref_exp), _obj(ref_other)],
-            "read_acks": [ack_exp],
+            "applied_refs": [
+                _obj(ref_deliv), _obj(ref_nom_only), _obj(ref_exp), _obj(ref_exp_unacked), _obj(ref_other)
+            ],
+            "read_acks": [ack_deliv, ack_exp],
             "idempotency_key": out_key,
         }
         res_out = _call_ok(bridge, rt, cred, "record_outcome", out_args, scope=scope_1)
@@ -1102,7 +1133,9 @@ def test_codex_remediation_i7_i12(trusted_tmp: Path) -> None:
             ).fetchall()
             u_by_id = {str(r[0]): (r[1], str(r[2])) for r in u_rows}
             assert u_by_id[ref_deliv.skill_id] == ("delivery", "declared_applied")
+            assert u_by_id[ref_nom_only.skill_id] == (None, "declared_applied")
             assert u_by_id[ref_exp.skill_id] == ("explicit", "declared_applied")
+            assert u_by_id[ref_exp_unacked.skill_id] == (None, "declared_applied")
             assert u_by_id[ref_other.skill_id] == (None, "declared_applied")
             ev_rows = conn.execute(
                 "SELECT skill_id, detail_json FROM skill_usage_events "
@@ -1111,7 +1144,9 @@ def test_codex_remediation_i7_i12(trusted_tmp: Path) -> None:
             ).fetchall()
             src_by_id = {str(r[0]): json.loads(str(r[1]))["applied_read_source"] for r in ev_rows}
             assert src_by_id[ref_deliv.skill_id] == "delivery"
+            assert src_by_id[ref_nom_only.skill_id] == "unserved"
             assert src_by_id[ref_exp.skill_id] == "explicit"
+            assert src_by_id[ref_exp_unacked.skill_id] == "unserved"
             assert src_by_id[ref_other.skill_id] == "unserved"
         finally:
             conn.close()
@@ -1125,5 +1160,23 @@ def test_codex_remediation_i7_i12(trusted_tmp: Path) -> None:
         assert rep_tamper["ok"] is False and rep_tamper["error"]["code"] == ErrorCode.IDEMPOTENCY_CONFLICT.value
         rep_ok = _call_ok(bridge, rt, cred, "record_outcome", out_args, scope=scope_1)
         assert rep_ok == res_out
+
+        # I7 legacy row upgrade check: remove _checkout_id from stored outcome payload_json ->
+        # fallback resolves checkout_id via skill_usage -> deliveries/tasks so valid replay works and wrong fails
+        with rt.store.transaction() as txn:
+            row_legacy = txn.db.execute(
+                "SELECT payload_json FROM skill_submission_outcomes WHERE episode_id = ?",
+                (f"outcome:{res_out['outcome_id']}",),
+            ).fetchone()
+            assert row_legacy is not None
+            legacy_payload = json.loads(str(row_legacy[0]))
+            legacy_payload.pop("_checkout_id", None)
+            txn.db.execute(
+                "UPDATE skill_submission_outcomes SET payload_json = ? WHERE episode_id = ?",
+                (json.dumps(legacy_payload), f"outcome:{res_out['outcome_id']}"),
+            )
+        assert _call_ok(bridge, rt, cred, "record_outcome", out_args, scope=scope_1) == res_out
+        rep_leg_wrong = _dispatch(bridge, rt, cred, "record_outcome", out_args, scope=scope_2)
+        assert rep_leg_wrong["ok"] is False and rep_leg_wrong["error"]["code"] == ErrorCode.NOT_FOUND.value
     finally:
         rt.close()

@@ -37,7 +37,13 @@ from superbrain.domain.skills.model import (
     SkillResourceInput,
     parse_skill_pin_change,
 )
-from superbrain.ports._skill_ports import SkillPolicyPort, SkillResourceMetaView, SkillRevisionView, SkillStorePort
+from superbrain.ports._skill_ports import (
+    SkillActivationGrantView,
+    SkillPolicyPort,
+    SkillResourceMetaView,
+    SkillRevisionView,
+    SkillStorePort,
+)
 from superbrain.ports.clock import Clock
 from superbrain.ports.kernel import KernelTx
 
@@ -108,61 +114,6 @@ def apply_skill_privacy_op(
             raise BrainError(ErrorCode.INVALID_INPUT, "privacy filter rejected secret material in skill resource")
 
 
-def _strip_single_fence_marker(line: str, active_fence: str | None) -> str | None:
-    stripped = line.lstrip()
-    for ch in ("`", "~"):
-        if stripped.startswith(ch * 3):
-            if active_fence is None:
-                return ch
-            if active_fence == ch:
-                return None
-    return active_fence
-
-
-def extract_sections(md_text: str) -> dict[str, str]:
-    """Parse canonical ``render_skill_md`` markdown preserving exact bodies, fences, and repeated subheadings."""
-    lines = md_text[:-1].split("\n") if md_text.endswith("\n") else md_text.split("\n")
-    title = ""
-    start_idx = 0
-    if lines and lines[0].startswith("# "):
-        title = lines[0][2:].strip()
-        start_idx = 1
-
-    ordered = [
-        ("when_to_use", "## When to Use"),
-        ("procedure", "## Procedure"),
-        ("pitfalls", "## Pitfalls"),
-        ("verification", "## Verification"),
-        ("harness_notes", "## Harness Notes"),
-    ]
-    found_headers: list[tuple[str, int]] = []
-    next_pos = 0
-    fence: str | None = None
-    for idx in range(start_idx, len(lines)):
-        line = lines[idx]
-        new_fence = _strip_single_fence_marker(line, fence)
-        if new_fence != fence:
-            fence = new_fence
-            continue
-        if fence is not None:
-            continue
-        if next_pos < len(ordered) and line == ordered[next_pos][1]:
-            found_headers.append((ordered[next_pos][0], idx))
-            next_pos += 1
-
-    sections: dict[str, str] = {"title": title}
-    for i, (key, hdr_idx) in enumerate(found_headers):
-        body_start = hdr_idx + 1
-        if i + 1 < len(found_headers):
-            body_end = found_headers[i + 1][1]
-            if body_end > body_start and lines[body_end - 1] == "":
-                body_end -= 1
-        else:
-            body_end = len(lines)
-        sections[key] = "\n".join(lines[body_start:body_end])
-    return sections
-
-
 def inherit_parent_resources(
     parent_resources: Sequence[SkillResourceMetaView],
     parent_res_map: Mapping[str, bytes],
@@ -227,6 +178,13 @@ def _validate_skill_activation_approval(
         raise BrainError(ErrorCode.REVISION_CONFLICT, "approval subject mismatch for skill_activate")
 
 
+def _is_project_repo_policy_active(policy: SkillPolicyPort, rev: SkillRevisionView) -> bool:
+    if rev.scope is not SkillScope.PROJECT:
+        return True
+    rpol = policy.snapshot().repo_policies.get(rev.repo_key)
+    return rpol is not None and rpol.owner_id == rev.owner_id and bool(rpol.manual_submission_enabled)
+
+
 def activate_skill_op(
     *,
     skills: SkillStorePort,
@@ -247,6 +205,8 @@ def activate_skill_op(
         raise BrainError(ErrorCode.NOT_FOUND, "skill revision not found")
     if rev.status is not SkillStatus.PENDING_APPROVAL:
         raise BrainError(ErrorCode.REVISION_CONFLICT, f"cannot activate skill from status {rev.status.value}")
+    if not _is_project_repo_policy_active(policy, rev):
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "skill activation blocked by repo policy")
     if policy.is_skill_revoked(
         skill_id=ref.skill_id, revision_epoch=ref.revision_epoch, revision=ref.revision, digest=ref.digest
     ) or is_closure_quarantined(
@@ -298,20 +258,75 @@ def reject_skill_op(
     channel: ApprovalChannel,
     new_sign_count: int | None = None,
 ) -> SkillRevisionView:
-    """Consume HIGH ``REJECT`` approval for a pending skill proposal without altering heads or pins."""
+    """Consume HIGH ``REJECT`` approval via durable grant, reject pending proposal, then end grant."""
+    live_epoch = skills.current_restore_epoch()
     rev = skills.read_revision_by_ref(ref)
     if rev is None:
         raise BrainError(ErrorCode.NOT_FOUND, "skill revision not found")
     if rev.status is not SkillStatus.PENDING_APPROVAL:
         raise BrainError(ErrorCode.REVISION_CONFLICT, f"cannot reject skill from status {rev.status.value}")
     _validate_skill_activation_approval(rev, approval, expected_action=ApprovalAction.REJECT, channel=channel)
-    policy.consume_approval(
-        approval,
+    intent_id = f"reject:{new_id()}"
+    grant = policy.consume_approval_and_open_skill_activation_grant(
+        approval=approval,
         signer_id=signer_id,
         channel=channel,
         new_sign_count=new_sign_count,
+        ref=ref,
+        family_id=rev.family_id,
+        variant_key=rev.variant_key,
+        scope=rev.scope.value,
+        repo_key=rev.repo_key,
+        expected_restore_epoch=live_epoch,
+        base_ref=rev.base_ref,
+        intent_id=intent_id,
     )
-    return skills.reject_pending_revision(ref=ref, now=clock.now())
+    rejected = skills.reject_pending_revision(
+        ref=ref, now=clock.now(), intent_id=grant.intent_id or intent_id
+    )
+    policy.end_skill_activation_grant(grant_id=grant.grant_id, reason="committed")
+    return rejected
+
+
+def _reconcile_reject_grant(
+    *,
+    skills: SkillStorePort,
+    policy: SkillPolicyPort,
+    grant: SkillActivationGrantView,
+    ref: SkillRef,
+    rev: SkillRevisionView | None,
+    live_epoch: int,
+    live_trust_gen: int,
+    signer_ok: bool,
+    now: datetime,
+) -> None:
+    g_id = grant.grant_id
+    g_epoch = grant.expected_restore_epoch
+    g_tgen = grant.trust_generation
+    g_intent = grant.intent_id
+    if (
+        g_epoch == live_epoch
+        and g_intent
+        and skills.is_intent_applied(g_intent)
+        and rev is not None
+        and rev.status is SkillStatus.REJECTED
+    ):
+        policy.end_skill_activation_grant(grant_id=g_id, reason="reconciled")
+        return
+    if g_tgen != live_trust_gen or g_epoch != live_epoch or not signer_ok or rev is None:
+        policy.end_skill_activation_grant(grant_id=g_id, reason="invalidated_by_fence")
+        return
+    if rev.status in {SkillStatus.PENDING_APPROVAL, SkillStatus.REJECTED}:
+        try:
+            skills.reject_pending_revision(ref=ref, now=now, intent_id=g_intent)
+        except BrainError as err:
+            if err.code in {ErrorCode.REVISION_CONFLICT, ErrorCode.NOT_FOUND}:
+                policy.end_skill_activation_grant(grant_id=g_id, reason="base_head_conflict")
+                return
+            raise
+        policy.end_skill_activation_grant(grant_id=g_id, reason="reconciled")
+        return
+    policy.end_skill_activation_grant(grant_id=g_id, reason="base_head_conflict")
 
 
 def reconcile_pending_activations_op(
@@ -320,13 +335,12 @@ def reconcile_pending_activations_op(
     policy: SkillPolicyPort,
     clock: Clock,
 ) -> int:
-    """Complete or invalidate interrupted ``skill_activate`` grants after crash between policy.db and brain.db."""
+    """Complete or invalidate interrupted ``skill_activate`` / ``reject`` grants between policy.db and brain.db."""
     live_epoch = skills.current_restore_epoch()
     dr_blocked = policy.is_skill_serving_blocked_by_dr_lock(live_epoch)
     reconciled = 0
     now = clock.now()
     live_trust_gen = policy.trust_generation()
-    snap = policy.snapshot()
     for grant in policy.list_skill_activation_grants():
         if grant.state != "active":
             continue
@@ -337,6 +351,21 @@ def reconcile_pending_activations_op(
             digest=grant.digest,
         )
         rev = skills.read_revision_by_ref(ref)
+        signer_ok = grant.signer_id is None or policy.is_signer_active(grant.signer_id)
+        if grant.intent_id.startswith("reject:"):
+            _reconcile_reject_grant(
+                skills=skills,
+                policy=policy,
+                grant=grant,
+                ref=ref,
+                rev=rev,
+                live_epoch=live_epoch,
+                live_trust_gen=live_trust_gen,
+                signer_ok=signer_ok,
+                now=now,
+            )
+            reconciled += 1
+            continue
         if (
             grant.expected_restore_epoch == live_epoch
             and grant.intent_id
@@ -351,11 +380,7 @@ def reconcile_pending_activations_op(
             policy.end_skill_activation_grant(grant_id=grant.grant_id, reason="dr_lock_active")
             reconciled += 1
             continue
-        signer_ok = grant.signer_id is None or policy.is_signer_active(grant.signer_id)
-        repo_ok = True
-        if rev is not None and rev.scope is SkillScope.PROJECT:
-            rpol = snap.repo_policies.get(rev.repo_key)
-            repo_ok = rpol is not None and rpol.owner_id == rev.owner_id and bool(rpol.manual_submission_enabled)
+        repo_ok = rev is not None and _is_project_repo_policy_active(policy, rev)
         fenced_bad = (
             grant.trust_generation != live_trust_gen
             or grant.expected_restore_epoch != live_epoch

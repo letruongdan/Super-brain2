@@ -7,7 +7,7 @@ from collections.abc import Collection
 
 from superbrain.core.errors import BrainError, ErrorCode
 
-_ALTERED_TABLES: tuple[str, ...] = ("artifact_send_attempt",)
+_ALTERED_TABLES: tuple[str, ...] = ("artifact_send_attempt", "deliveries")
 _NEW_V12_TABLES: tuple[str, ...] = (
     "skill_families",
     "skill_revisions",
@@ -29,6 +29,9 @@ _ALTER_STMTS: dict[str, tuple[str, ...]] = {
         "ALTER TABLE artifact_send_attempt ADD COLUMN read_mode TEXT",
         "ALTER TABLE artifact_send_attempt ADD COLUMN delivery_id TEXT",
         "ALTER TABLE artifact_send_attempt ADD COLUMN artifact_digest TEXT",
+    ),
+    "deliveries": (
+        "ALTER TABLE deliveries ADD COLUMN context_budget_tokens INTEGER",
     ),
 }
 
@@ -248,8 +251,36 @@ _INDEX_STMTS: tuple[str, ...] = (
 )
 
 
+def _upgrade_lineage_source_projection(db: sqlite3.Connection, table: str, *, key_col: str | None) -> None:
+    cols = [str(r[1]) for r in db.execute(f"PRAGMA table_info({table})")]
+    if not cols or "source_revision_epoch" in cols:
+        return
+    src_cols = "owner_id, repo_id, source_kind, source_id, source_revision, source_digest, source_revision_epoch"
+    prefix_def = f"task_id TEXT NOT NULL, {key_col} TEXT NOT NULL, " if key_col else "task_id TEXT NOT NULL, "
+    pk_prefix = f"task_id, {key_col}, " if key_col else "task_id, "
+    copy_cols = (
+        f"task_id, {key_col}, owner_id, repo_id, source_kind, source_id, source_revision, source_digest"
+        if key_col
+        else "task_id, owner_id, repo_id, source_kind, source_id, source_revision, source_digest"
+    )
+    tmp_name = f"{table}_v12_tmp"
+    db.execute(
+        f"CREATE TABLE {tmp_name} ({prefix_def}"
+        "owner_id TEXT NOT NULL, repo_id TEXT NOT NULL, source_kind TEXT NOT NULL, source_id TEXT NOT NULL, "
+        "source_revision INTEGER NOT NULL, source_digest TEXT NOT NULL, "
+        "source_revision_epoch INTEGER NOT NULL DEFAULT -1, sequence INTEGER NOT NULL, "
+        f"PRIMARY KEY ({pk_prefix}{src_cols}))"
+    )
+    db.execute(
+        f"INSERT INTO {tmp_name} ({pk_prefix}{src_cols}, sequence) "
+        f"SELECT {copy_cols}, -1, sequence FROM {table}"
+    )
+    db.execute(f"DROP TABLE {table}")
+    db.execute(f"ALTER TABLE {tmp_name} RENAME TO {table}")
+
+
 def apply_skill_store_v12(db: sqlite3.Connection) -> None:
-    """Create store v12 skill tables and extend ``artifact_send_attempt``."""
+    """Create store v12 skill tables, extend ``artifact_send_attempt``/``deliveries`` & epoch lineage."""
     existing_tables = {str(r[0]) for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     for required_base in _ALTERED_TABLES:
         if required_base not in existing_tables:
@@ -260,6 +291,10 @@ def apply_skill_store_v12(db: sqlite3.Connection) -> None:
             col_name = stmt.split("ADD COLUMN ", 1)[1].split(" ", 1)[0]
             if col_name not in cols:
                 db.execute(stmt)
+    if "p_task_lineage_sources" in existing_tables:
+        _upgrade_lineage_source_projection(db, "p_task_lineage_sources", key_col=None)
+    if "p_field_lineage_sources" in existing_tables:
+        _upgrade_lineage_source_projection(db, "p_field_lineage_sources", key_col="field_path_digest")
     for table in _NEW_V12_TABLES:
         if table not in existing_tables:
             db.execute(_NEW_TABLE_STMTS[table])

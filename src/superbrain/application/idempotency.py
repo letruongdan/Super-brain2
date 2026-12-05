@@ -87,15 +87,36 @@ def _verify_legacy_read_ack_hmac(
     raw_acks = call.arguments.get("read_acks")
     ack_variants: list[tuple[bool, object | None]] = [(False, raw_acks if "read_acks" in call.arguments else None)]
     if isinstance(raw_acks, list) and raw_acks and principal_id is not None and resolve_send_attempt is not None:
-        stripped_acks: list[dict[str, object]] = []
-        all_ack_dicts = True
+        strip_kind_only: list[dict[str, object]] = []
+        changed_kind_only = False
+        can_strip_kind = True
+        strip_legacy_all: list[dict[str, object]] = []
+        can_strip_legacy = True
         for r in raw_acks:
-            if not isinstance(r, Mapping) or "artifact_id" not in r or "revision_epoch" not in r:
-                all_ack_dicts = False
+            if not isinstance(r, Mapping) or "artifact_digest" in r:
+                can_strip_kind = False
+                can_strip_legacy = False
                 break
-            stripped_acks.append({str(k): v for k, v in r.items() if k not in {"artifact_id", "revision_epoch"}})
-        if all_ack_dicts:
-            ack_variants.append((True, stripped_acks))
+            kind_val = r.get("artifact_kind")
+            if kind_val is not None and kind_val != "handoff":
+                can_strip_kind = False
+                can_strip_legacy = False
+                break
+            if kind_val == "handoff":
+                changed_kind_only = True
+                strip_kind_only.append({str(k): v for k, v in r.items() if k != "artifact_kind"})
+            else:
+                strip_kind_only.append({str(k): v for k, v in r.items()})
+            if "artifact_id" not in r or "revision_epoch" not in r:
+                can_strip_legacy = False
+            else:
+                strip_legacy_all.append(
+                    {str(k): v for k, v in r.items() if k not in {"artifact_id", "revision_epoch", "artifact_kind"}}
+                )
+        if can_strip_kind and changed_kind_only:
+            ack_variants.append((True, strip_kind_only))
+        if can_strip_legacy:
+            ack_variants.append((True, strip_legacy_all))
 
     has_applied = call.tool == "record_outcome" and "applied_refs" in call.arguments
     raw_applied = call.arguments.get("applied_refs")
@@ -178,7 +199,7 @@ def _verify_legacy_read_ack_hmac(
     for receipt_id, task_id, artifact_id, rev_epoch, rev, ordered_digests in parsed_acks:
         # Store/policy lookup errors must propagate untouched instead of masquerading as payload conflicts.
         attempt = resolve_send_attempt(receipt_id)
-        if attempt is None or (
+        if attempt is None or attempt.artifact_kind != "handoff" or (
             attempt.principal_id,
             attempt.task_id,
             attempt.artifact_id,

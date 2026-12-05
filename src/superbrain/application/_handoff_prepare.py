@@ -89,14 +89,6 @@ def _prepare_submit_episode(
 
     flags = self._repo_flags(hdr.repo_id)
     fpolicy = filter_policy_for(flags)
-    session_ref = self._handoffs.bind_session_for_episode(
-        principal_id=ctx.principal.principal_id,
-        repo_id=hdr.repo_id,
-        checkout_id=hdr.checkout_id,
-        harness_id=ctx.principal.harness_id,
-        raw_session_id=raw_session_id,
-        now=now,
-    )
 
     raw_evidence = args.get("evidence", [])
     if not isinstance(raw_evidence, list):
@@ -146,6 +138,14 @@ def _prepare_submit_episode(
             else (frozenset(), False)
         )
         all_blobs = tuple(b for _, b in evidence_items) + skill_blobs
+        session_ref = self._handoffs.bind_session_for_episode(
+            principal_id=ctx.principal.principal_id,
+            repo_id=hdr.repo_id,
+            checkout_id=hdr.checkout_id,
+            harness_id=ctx.principal.harness_id,
+            raw_session_id=raw_session_id,
+            now=now,
+        )
 
         def _apply_skill(tx: KernelTx) -> StoredResult:
             _record_episode_acks(
@@ -238,6 +238,14 @@ def _prepare_submit_episode(
     blobs_list: list[bytes] = [b for _, b in evidence_items]
     if agent_bytes is not None:
         blobs_list.append(agent_bytes)
+    session_ref = self._handoffs.bind_session_for_episode(
+        principal_id=ctx.principal.principal_id,
+        repo_id=hdr.repo_id,
+        checkout_id=hdr.checkout_id,
+        harness_id=ctx.principal.harness_id,
+        raw_session_id=raw_session_id,
+        now=now,
+    )
 
     def _apply(tx: KernelTx) -> StoredResult:
         _record_episode_acks(
@@ -426,6 +434,7 @@ def _prepare_work_task(self: _m.HandoffKernelDomain, call: Call, ctx: CallContex
             degraded_codes=degraded_codes,
             now=now,
             omit_continuity=omit_continuity,
+            context_budget_tokens=budget_tokens,
         )
         if self._skills is not None and skill_nom is not None:
             self._skills.tx_record_work_delivery(

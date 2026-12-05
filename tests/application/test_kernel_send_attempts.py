@@ -3294,6 +3294,9 @@ def test_sp2_1_r1_historical_i2_read_ack_hmac_replay_and_tamper_rejection(
         rt.close()
 
 
+# --- 3. Rejections, corruption, upgrades, and legacy ReadAck replay -------------------------------------------------
+
+
 class _FailingReadAttemptPort:
     """Delegate ``KernelSendAttemptPort`` while raising injected storage/policy errors on ``read_attempt``."""
 
@@ -3691,5 +3694,171 @@ def test_sp2_1_r1_receipt_lookup_errors_propagate_and_malformed_acks_conflict(
             )
 
         assert probe_domain.prepare_calls == 0
+    finally:
+        rt.close()
+
+
+def test_i8_legacy_handoff_read_ack_hmac_with_artifact_kind(
+    trusted_tmp: Path, os_: OsAdapters, clock: FakeClock
+) -> None:
+    mono = FakeMonotonicClock()
+    rt = _open_fixture_runtime(trusted_tmp / "root-i8-ho", os_)
+    try:
+        seeded = seed_principal_and_credential(rt.policy)
+        ws = _register_ws(rt, clock, seeded, alias="ws-i8-ho", checkout_dir=trusted_tmp / "chk-i8-ho")
+        scope = Scope(ws.repo_id, ws.checkout_id)
+        send_store = KernelSendAttemptStore(rt.store, rt.policy, writer_epoch=rt.lease.epoch)
+        rd_ho = ResourceDigest(name="L1.md", digest=digest_bytes(b"handoff L1 body"))
+        rd_sk = ResourceDigest(name="SKILL.md", digest=digest_bytes(b"skill L1 body"))
+        att_ho = send_store.record_pending_attempt(
+            _kernel.ArtifactSendSpec(
+                logical_result_id=new_id(),
+                principal_id=seeded.principal.principal_id,
+                task_id="task-i8-ho",
+                artifact_id="task-i8-ho",
+                revision=1,
+                resource_digests=(rd_ho,),
+            )
+        )
+        att_ho = send_store.finalize_attempt(
+            SendAttemptCompletion(
+                send_attempt_id=att_ho.send_attempt_id,
+                logical_result_id=att_ho.logical_result_id,
+                principal_id=att_ho.principal_id,
+                task_id=att_ho.task_id,
+                artifact_id=att_ho.artifact_id,
+                revision=att_ho.revision,
+                resource_digests=att_ho.resource_digests,
+                identity=Identity(rt.store.store_id, rt.lease.epoch, "inst-i8-ho"),
+                level=att_ho.level,
+                revision_epoch=att_ho.revision_epoch,
+            ),
+            expected_identity=Identity(rt.store.store_id, rt.lease.epoch, "inst-i8-ho"),
+        )
+        att_sk = send_store.record_pending_attempt(
+            _kernel.ArtifactSendSpec(
+                logical_result_id=new_id(),
+                principal_id=seeded.principal.principal_id,
+                task_id="task-i8-ho",
+                artifact_id="sk-i8-01",
+                revision=1,
+                resource_digests=(rd_sk,),
+                artifact_kind="skill",
+                read_mode="explicit",
+                artifact_digest=rd_sk.digest,
+            )
+        )
+        att_sk = send_store.finalize_attempt(
+            SendAttemptCompletion(
+                send_attempt_id=att_sk.send_attempt_id,
+                logical_result_id=att_sk.logical_result_id,
+                principal_id=att_sk.principal_id,
+                task_id=att_sk.task_id,
+                artifact_id=att_sk.artifact_id,
+                revision=att_sk.revision,
+                resource_digests=att_sk.resource_digests,
+                identity=Identity(rt.store.store_id, rt.lease.epoch, "inst-i8-ho"),
+                level=att_sk.level,
+                revision_epoch=att_sk.revision_epoch,
+                artifact_kind=att_sk.artifact_kind,
+                read_mode=att_sk.read_mode,
+                artifact_digest=att_sk.artifact_digest,
+            ),
+            expected_identity=Identity(rt.store.store_id, rt.lease.epoch, "inst-i8-ho"),
+        )
+
+        _, key_bytes = rt.policy.request_digest_key()
+        ho_4key: dict[str, JsonValue] = {
+            "served_receipt_id": att_ho.served_receipt_id,
+            "task_id": "task-i8-ho",
+            "revision": 1,
+            "resource_digests": [rd_ho.to_dict()],
+        }
+        ho_6key: dict[str, JsonValue] = {**ho_4key, "artifact_id": "task-i8-ho", "revision_epoch": 0}
+        base_ep: dict[str, JsonValue] = {
+            "schema_version": "2.0",
+            "workspace_id": ws.repo_id,
+            "checkout_id": ws.checkout_id,
+            "task_id": "task-i8-ho",
+            "session_id": "sess-i8-ho",
+            "evidence": [],
+            "idempotency_key": "idem_i8_handoff_base",
+        }
+        for tag, ack_stored in (("4key", ho_4key), ("6key", ho_6key)):
+            hmac_dig = compute_canonical_payload_hmac(
+                key_bytes,
+                canonical_json(
+                    {
+                        "tool": "submit_episode",
+                        "selected_scope": scope.to_dict(),
+                        "arguments": {
+                            **base_ep,
+                            "idempotency_key": f"idem_i8_handoff_{tag}",
+                            "read_acks": [ack_stored],
+                        },
+                    }
+                ),
+            )
+            upgraded = normalize_call(
+                "submit_episode",
+                {
+                    **base_ep,
+                    "idempotency_key": f"idem_i8_handoff_{tag}",
+                    "read_acks": [{**ho_6key, "artifact_kind": "handoff"}],
+                },
+                seeded.principal,
+                selected_scope=scope,
+            )
+            assert (
+                verify_request_hmac(
+                    key_bytes,
+                    upgraded,
+                    hmac_dig,
+                    principal_id=seeded.principal.principal_id,
+                    resolve_send_attempt=send_store.read_attempt,
+                )
+                is True
+            )
+
+        # Negative twin: legacy handoff ACK shape (without artifact_kind) cannot cross-bind a skill attempt
+        sk_leg: dict[str, JsonValue] = {
+            "served_receipt_id": att_sk.served_receipt_id,
+            "task_id": "task-i8-ho",
+            "artifact_id": "sk-i8-01",
+            "revision_epoch": 0,
+            "revision": 1,
+            "resource_digests": [rd_sk.to_dict()],
+        }
+        sk_hmac = compute_canonical_payload_hmac(
+            key_bytes,
+            canonical_json(
+                {
+                    "tool": "submit_episode",
+                    "selected_scope": scope.to_dict(),
+                    "arguments": {**base_ep, "idempotency_key": "idem_i8_handoff_sk_leg", "read_acks": [sk_leg]},
+                }
+            ),
+        )
+        cross_call = normalize_call(
+            "submit_episode",
+            {
+                **base_ep,
+                "idempotency_key": "idem_i8_handoff_sk_leg",
+                "read_acks": [{**sk_leg, "artifact_kind": "handoff"}],
+            },
+            seeded.principal,
+            selected_scope=scope,
+        )
+        assert (
+            verify_request_hmac(
+                key_bytes,
+                cross_call,
+                sk_hmac,
+                principal_id=seeded.principal.principal_id,
+                resolve_send_attempt=send_store.read_attempt,
+            )
+            is False
+        )
+        _ = mono
     finally:
         rt.close()

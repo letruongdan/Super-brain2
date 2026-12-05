@@ -120,7 +120,8 @@ def read_applied_skill_read_source_in_db(
     principal_id: str,
     ref: SkillRef,
 ) -> str | None:
-    """Determine how ``ref`` was actually served/read for ``(delivery_id, task_id, principal_id)``."""
+    """Determine how ``ref`` was actually ACKed as read for ``(delivery_id, task_id, principal_id)``."""
+    has_acks = has_table(db, "artifact_read_ack") and has_table(db, "artifact_send_attempt")
     if has_table(db, "skill_delivery_items"):
         in_deliv = db.execute(
             "SELECT 1 FROM skill_delivery_items "
@@ -128,8 +129,38 @@ def read_applied_skill_read_source_in_db(
             (delivery_id, ref.skill_id, ref.revision_epoch, ref.revision, ref.digest),
         ).fetchone()
         if in_deliv is not None:
-            return "delivery"
-    if has_table(db, "artifact_read_ack") and has_table(db, "artifact_send_attempt"):
+            if has_acks:
+                deliv_ack = db.execute(
+                    "SELECT 1 FROM artifact_read_ack AS r "
+                    "JOIN artifact_send_attempt AS a ON a.id = r.served_receipt_id "
+                    "WHERE r.task_id = ? AND r.principal_id = ? "
+                    "AND a.delivery_id = ? AND a.artifact_kind = 'skill' AND a.read_mode = 'delivery' "
+                    "AND a.artifact_id = ? AND a.revision_epoch = ? AND a.revision = ? AND a.artifact_digest = ? "
+                    "LIMIT 1",
+                    (
+                        task_id,
+                        principal_id,
+                        delivery_id,
+                        ref.skill_id,
+                        ref.revision_epoch,
+                        ref.revision,
+                        ref.digest,
+                    ),
+                ).fetchone()
+                if deliv_ack is not None:
+                    return "delivery"
+            if has_table(db, "skill_usage_events"):
+                ev_deliv = db.execute(
+                    "SELECT detail_json FROM skill_usage_events "
+                    "WHERE level = 'read_ack' AND delivery_id = ? AND principal_id = ? "
+                    "AND skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",
+                    (delivery_id, principal_id, ref.skill_id, ref.revision_epoch, ref.revision, ref.digest),
+                ).fetchall()
+                for (raw_det,) in ev_deliv:
+                    det = json.loads(str(raw_det)) if raw_det else {}
+                    if not det.get("local_file_excluded") and det.get("read_mode") == "delivery":
+                        return "delivery"
+    if has_acks:
         exp_ack = db.execute(
             "SELECT 1 FROM artifact_read_ack AS r "
             "JOIN artifact_send_attempt AS a ON a.id = r.served_receipt_id "
@@ -139,16 +170,6 @@ def read_applied_skill_read_source_in_db(
             (task_id, principal_id, ref.skill_id, ref.revision_epoch, ref.revision, ref.digest),
         ).fetchone()
         if exp_ack is not None:
-            return "explicit"
-    if has_table(db, "artifact_send_attempt"):
-        exp_send = db.execute(
-            "SELECT 1 FROM artifact_send_attempt "
-            "WHERE task_id = ? AND principal_id = ? AND state = 'served_only' "
-            "AND artifact_kind = 'skill' AND read_mode = 'explicit' "
-            "AND artifact_id = ? AND revision_epoch = ? AND revision = ? AND artifact_digest = ? LIMIT 1",
-            (task_id, principal_id, ref.skill_id, ref.revision_epoch, ref.revision, ref.digest),
-        ).fetchone()
-        if exp_send is not None:
             return "explicit"
     if has_table(db, "skill_usage_events"):
         ev_rows = db.execute(
@@ -250,24 +271,25 @@ class SkillQueryMixin:
 
     def resolve_skill_source_for_egress(self, ref: LineageRef) -> bool:
         """``SourceResolver`` for ``source_kind == 'skill'`` (used by ``StoreSourceRestrictions``)."""
-        if ref.source.kind != "skill":
+        if ref.source.kind != "skill" or ref.source.revision_epoch is None:
+            return False
+        try:
+            from superbrain.storage._restore_epoch import read_restore_epoch
+
+            live_epoch = read_restore_epoch(self._store.root, schema_version=self._store.schema_version)
+            if self._policy.is_skill_serving_blocked_by_dr_lock(live_epoch):
+                return False
+        except BrainError:
             return False
         conn = self._read_conn()
         try:
             if not has_table(conn, "skill_revisions"):
                 return False
-            if ref.source.revision_epoch is not None:
-                rows = conn.execute(
-                    f"SELECT {REV_COLS} FROM skill_revisions "
-                    "WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",
-                    (ref.source.id, ref.source.revision_epoch, ref.source.revision, ref.source.digest),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    f"SELECT {REV_COLS} FROM skill_revisions "
-                    "WHERE skill_id = ? AND revision = ? AND digest = ?",
-                    (ref.source.id, ref.source.revision, ref.source.digest),
-                ).fetchall()
+            rows = conn.execute(
+                f"SELECT {REV_COLS} FROM skill_revisions "
+                "WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",
+                (ref.source.id, ref.source.revision_epoch, ref.source.revision, ref.source.digest),
+            ).fetchall()
             if len(rows) != 1:
                 return False
             rev = decode_revision_row(tuple(rows[0]))

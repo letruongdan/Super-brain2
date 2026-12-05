@@ -288,6 +288,7 @@ class SkillStorePort(Protocol):
         *,
         ref: SkillRef,
         now: datetime,
+        intent_id: str | None = None,
     ) -> SkillRevisionView: ...
 
     def is_revision_head(self, ref: SkillRef) -> bool: ...

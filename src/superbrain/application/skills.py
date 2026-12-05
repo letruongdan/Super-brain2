@@ -10,7 +10,6 @@ from typing import cast
 from superbrain.application._skills_activate import (
     activate_skill_op,
     apply_skill_privacy_op,
-    extract_sections,
     guess_mime,
     inherit_parent_resources,
     parse_skill_proposal_ref,
@@ -25,6 +24,7 @@ from superbrain.core._kernel_approval import (
     ApprovalChannel,
     ApprovalMessage,
 )
+from superbrain.core._kernel_skills import extract_sections
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
