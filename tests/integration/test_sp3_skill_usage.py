@@ -1178,5 +1178,130 @@ def test_codex_remediation_i7_i12(trusted_tmp: Path) -> None:
         assert _call_ok(bridge, rt, cred, "record_outcome", out_args, scope=scope_1) == res_out
         rep_leg_wrong = _dispatch(bridge, rt, cred, "record_outcome", out_args, scope=scope_2)
         assert rep_leg_wrong["ok"] is False and rep_leg_wrong["error"]["code"] == ErrorCode.NOT_FOUND.value
+
+        # I7 repo-level replay with Scope(repo_id, None):
+        # 1) Legacy row WITHOUT _checkout_id and WITHOUT skill_usage (applied_refs=[]) -> NOT_FOUND on both scopes!
+        empty_args: dict[str, JsonValue] = {
+            "workspace_id": ws_1.repo_id,
+            "delivery_id": d_prov,
+            "outcome": "success",
+            "applied_refs": [],
+            "idempotency_key": _k("i7-empty-legacy"),
+        }
+        res_empty = _call_ok(bridge, rt, cred, "record_outcome", empty_args, scope=scope_1)
+        with rt.store.transaction() as txn:
+            row_emp = txn.db.execute(
+                "SELECT payload_json FROM skill_submission_outcomes WHERE episode_id = ?",
+                (f"outcome:{res_empty['outcome_id']}",),
+            ).fetchone()
+            assert row_emp is not None
+            emp_payload = json.loads(str(row_emp[0]))
+            emp_payload.pop("_checkout_id", None)
+            txn.db.execute(
+                "UPDATE skill_submission_outcomes SET payload_json = ? WHERE episode_id = ?",
+                (json.dumps(emp_payload), f"outcome:{res_empty['outcome_id']}"),
+            )
+        scope_repo = Scope(ws_1.repo_id, None)
+        rep_emp_chk = _dispatch(bridge, rt, cred, "record_outcome", empty_args, scope=scope_1)
+        assert rep_emp_chk["ok"] is False and rep_emp_chk["error"]["code"] == ErrorCode.NOT_FOUND.value
+        rep_emp_repo = _dispatch(bridge, rt, cred, "record_outcome", empty_args, scope=scope_repo)
+        assert rep_emp_repo["ok"] is False and rep_emp_repo["error"]["code"] == ErrorCode.NOT_FOUND.value
+
+        # Also test repo-level commit + replay of empty-applied_refs legacy row via render_stored and dispatch
+        from superbrain.core.errors import BrainError
+        from superbrain.core.kernel import StoredResult
+
+        empty_repo_args: dict[str, JsonValue] = {
+            **empty_args,
+            "idempotency_key": _k("i7-empty-repo-legacy"),
+        }
+        res_empty_repo = _call_ok(bridge, rt, cred, "record_outcome", empty_repo_args, scope=scope_repo)
+        with rt.store.transaction() as txn:
+            r_er = txn.db.execute(
+                "SELECT payload_json FROM skill_submission_outcomes WHERE episode_id = ?",
+                (f"outcome:{res_empty_repo['outcome_id']}",),
+            ).fetchone()
+            assert r_er is not None
+            er_payload = json.loads(str(r_er[0]))
+            er_payload.pop("_checkout_id", None)
+            txn.db.execute(
+                "UPDATE skill_submission_outcomes SET payload_json = ? WHERE episode_id = ?",
+                (json.dumps(er_payload), f"outcome:{res_empty_repo['outcome_id']}"),
+            )
+        rep_er_repo = _dispatch(bridge, rt, cred, "record_outcome", empty_repo_args, scope=scope_repo)
+        assert rep_er_repo["ok"] is False and rep_er_repo["error"]["code"] == ErrorCode.NOT_FOUND.value
+        stored_out = StoredResult(
+            result_id=str(res_empty_repo["outcome_id"]),
+            assignment_id=None,
+            refs=(
+                ObjectRef(
+                    kind="outcome_result",
+                    id=str(res_empty_repo["outcome_id"]),
+                    revision=1,
+                    digest=digest_bytes(b"o"),
+                ),
+            ),
+        )
+        for sel_s in (scope_repo, None):
+            with pytest.raises(BrainError) as exc_out:
+                domain.render_stored(stored_out, cred.principal, selected_scope=sel_s)
+            assert exc_out.value.code is ErrorCode.NOT_FOUND
+
+        # 2) Sibling render_episode_outcome (StoredResult skill_episode_result) without checkout_id -> NOT_FOUND!
+        with rt.store.transaction() as txn:
+            txn.db.execute(
+                "INSERT INTO skill_submission_outcomes "
+                "(episode_id, owner_id, repo_id, principal_id, payload_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    "ep-legacy-no-chk",
+                    "dan",
+                    ws_1.repo_id,
+                    cred.principal.principal_id,
+                    json.dumps({"episode_id": "ep-legacy-no-chk", "skill_status": "stored"}),
+                    "2026-12-05T12:00:00.000000Z",
+                ),
+            )
+        stored_ep = StoredResult(
+            result_id="ep-legacy-no-chk",
+            assignment_id=None,
+            refs=(
+                ObjectRef(
+                    kind="skill_episode_result",
+                    id="ep-legacy-no-chk",
+                    revision=1,
+                    digest=digest_bytes(b"e"),
+                ),
+            ),
+        )
+        for sel_s in (scope_repo, None):
+            with pytest.raises(BrainError) as exc_ep:
+                domain.render_stored(stored_ep, cred.principal, selected_scope=sel_s)
+            assert exc_ep.value.code is ErrorCode.NOT_FOUND
+
+        # 3) Resolvable legacy record_outcome (with applied_refs) committed & replayed under Scope(repo_id, None):
+        #    succeeds while ws_1.checkout_id is active, then fails NOT_FOUND once ws_1.checkout_id is unregistered!
+        repo_res_args: dict[str, JsonValue] = {
+            **out_args,
+            "idempotency_key": _k("i7-res-repo-legacy"),
+        }
+        res_repo_leg = _call_ok(bridge, rt, cred, "record_outcome", repo_res_args, scope=scope_repo)
+        with rt.store.transaction() as txn:
+            r_rl = txn.db.execute(
+                "SELECT payload_json FROM skill_submission_outcomes WHERE episode_id = ?",
+                (f"outcome:{res_repo_leg['outcome_id']}",),
+            ).fetchone()
+            assert r_rl is not None
+            rl_payload = json.loads(str(r_rl[0]))
+            rl_payload.pop("_checkout_id", None)
+            txn.db.execute(
+                "UPDATE skill_submission_outcomes SET payload_json = ? WHERE episode_id = ?",
+                (json.dumps(rl_payload), f"outcome:{res_repo_leg['outcome_id']}"),
+            )
+        assert _call_ok(bridge, rt, cred, "record_outcome", repo_res_args, scope=scope_repo) == res_repo_leg
+        with rt.policy._authority_tx() as pdb:
+            pdb.execute("DELETE FROM workspace_checkout WHERE checkout_id = ?", (ws_1.checkout_id,))
+        rep_revoked_chk = _dispatch(bridge, rt, cred, "record_outcome", repo_res_args, scope=scope_repo)
+        assert rep_revoked_chk["ok"] is False and rep_revoked_chk["error"]["code"] == ErrorCode.NOT_FOUND.value
     finally:
         rt.close()

@@ -30,6 +30,29 @@ from superbrain.ports.kernel import KernelPolicyPort, KernelTx
 from superbrain.ports.skills import SkillUsageBreakdownDTO
 
 
+def authorize_stored_outcome_scope(
+    policy: SkillPolicyPort,
+    principal: Principal,
+    *,
+    row_repo_id: str,
+    row_checkout_id: str | None,
+    row_principal_id: str,
+    selected_scope: Scope | None,
+    action: str,
+    not_found_msg: str,
+) -> None:
+    """Require a recoverable originating checkout_id and verify policy access against it."""
+    if row_principal_id != principal.principal_id or not row_checkout_id:
+        raise BrainError(ErrorCode.NOT_FOUND, not_found_msg)
+    if selected_scope is not None:
+        if selected_scope.repo_id != row_repo_id:
+            raise BrainError(ErrorCode.NOT_FOUND, not_found_msg)
+        if selected_scope.checkout_id is not None and row_checkout_id != selected_scope.checkout_id:
+            raise BrainError(ErrorCode.NOT_FOUND, not_found_msg)
+    if not policy.allows(principal, Scope(row_repo_id, row_checkout_id), action=action):
+        raise BrainError(ErrorCode.NOT_FOUND, not_found_msg)
+
+
 class SkillUsageServiceMixin:
     """Service-layer SP3-5 usage tracking & outcome handlers mixed into ``SkillService``."""
 
@@ -168,17 +191,16 @@ class SkillUsageServiceMixin:
         if row is None:
             raise BrainError(ErrorCode.NOT_FOUND, "outcome result not found")
         row_repo_id, row_checkout_id, row_principal_id, raw = row
-        if row_principal_id != principal.principal_id:
-            raise BrainError(ErrorCode.NOT_FOUND, "outcome result not found")
-        if selected_scope is not None:
-            if selected_scope.repo_id != row_repo_id:
-                raise BrainError(ErrorCode.NOT_FOUND, "outcome result not found")
-            if selected_scope.checkout_id is not None and row_checkout_id != selected_scope.checkout_id:
-                raise BrainError(ErrorCode.NOT_FOUND, "outcome result not found")
-        eff_chk = row_checkout_id or (selected_scope.checkout_id if selected_scope is not None else None)
-        scope = Scope(row_repo_id, eff_chk)
-        if not self._policy.allows(principal, scope, action="record_outcome"):
-            raise BrainError(ErrorCode.NOT_FOUND, "outcome result not found")
+        authorize_stored_outcome_scope(
+            self._policy,
+            principal,
+            row_repo_id=row_repo_id,
+            row_checkout_id=row_checkout_id,
+            row_principal_id=row_principal_id,
+            selected_scope=selected_scope,
+            action="record_outcome",
+            not_found_msg="outcome result not found",
+        )
         return {
             "outcome_id": str(raw["outcome_id"]),
             "status": str(raw["status"]),

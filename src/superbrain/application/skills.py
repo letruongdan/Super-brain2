@@ -18,7 +18,7 @@ from superbrain.application._skills_activate import (
     reject_skill_op,
 )
 from superbrain.application._skills_delivery import SkillDeliveryServiceMixin
-from superbrain.application._skills_usage import SkillUsageServiceMixin
+from superbrain.application._skills_usage import SkillUsageServiceMixin, authorize_stored_outcome_scope
 from superbrain.application.privacy import PrivacyFilter, filter_policy_for
 from superbrain.core._kernel_approval import (
     ApprovalChannel,
@@ -478,17 +478,16 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
         if row is None:
             raise BrainError(ErrorCode.NOT_FOUND, "skill submission outcome not found")
         row_repo_id, row_checkout_id, row_principal_id, payload = row
-        if row_principal_id != principal.principal_id:
-            raise BrainError(ErrorCode.NOT_FOUND, "skill submission outcome not found")
-        if selected_scope is not None:
-            if selected_scope.repo_id != row_repo_id:
-                raise BrainError(ErrorCode.NOT_FOUND, "skill submission outcome not found")
-            if selected_scope.checkout_id is not None and row_checkout_id != selected_scope.checkout_id:
-                raise BrainError(ErrorCode.NOT_FOUND, "skill submission outcome not found")
-        eff_chk = row_checkout_id or (selected_scope.checkout_id if selected_scope is not None else None)
-        scope = Scope(row_repo_id, eff_chk)
-        if not self._policy.allows(principal, scope, action="submit_episode"):
-            raise BrainError(ErrorCode.NOT_FOUND, "skill submission outcome not found")
+        authorize_stored_outcome_scope(
+            self._policy,
+            principal,
+            row_repo_id=row_repo_id,
+            row_checkout_id=row_checkout_id,
+            row_principal_id=row_principal_id,
+            selected_scope=selected_scope,
+            action="submit_episode",
+            not_found_msg="skill submission outcome not found",
+        )
         return cast(dict[str, JsonValue], payload)
 
     def skill_lineage_for_submission(self, args: Mapping[str, JsonValue]) -> tuple[frozenset[LineageRef], bool]:

@@ -158,26 +158,27 @@ Prepared in accordance with `skills/review-lens/SKILL.md` and `bug-proof-testing
 
 ---
 
-### Important #5 (I7) — Checkout Authorization for Legacy `record_outcome` Rows
+### Important #5 (I7) — Checkout Authorization for Modern & Legacy `record_outcome` / `submit_episode` Replay
 
-1. **Invariant.** Replaying an idempotent outcome must verify the caller's checkout against persisted provenance and reject as `NOT_FOUND` whenever the originating checkout does not match or cannot be recovered unambiguously.
+1. **Invariant.** Replay of a checkout-scoped stored outcome must verify the originating checkout identity from durable provenance and fail closed as `NOT_FOUND` whenever that checkout cannot be recovered or is no longer authorized, regardless of caller-supplied scope granularity.
 2. **Sibling sweep.**
-   - Added `_resolve_legacy_outcome_checkout` (`src/superbrain/storage/_skill_usage_store.py`, positioned below `SkillUsageMixin.query_usage_breakdown` so `query_usage_breakdown` stays on `SkillUsageMixin`): for legacy `skill_submission_outcomes` rows lacking `_checkout_id` in `payload_json`, resolves `checkout_id` via `skill_usage(outcome_id)` -> `deliveries`/`skill_deliveries(delivery_id)` -> `tasks(task_id)`, returning a checkout only when uniquely resolved (`len == 1`), otherwise `None` (which `dispatch.py` masks as `NOT_FOUND`).
-   - Checked `read_skill_submission_outcome` (`src/superbrain/storage/_skill_queries.py`), `render_episode_outcome` (`src/superbrain/application/skills.py`), `render_outcome_result` (`src/superbrain/application/_skills_usage.py`), and `_verify_retained_row` (`src/superbrain/application/dispatch.py`): all enforce strict `checkout_id == selected_scope.checkout_id` on both replay and idempotency-conflict masking.
+   - Added `_resolve_legacy_outcome_checkout` (`src/superbrain/storage/_skill_usage_store.py`, positioned below `SkillUsageMixin.query_usage_breakdown` so `query_usage_breakdown` stays on `SkillUsageMixin`): for legacy `skill_submission_outcomes` rows lacking `_checkout_id` in `payload_json`, resolves `checkout_id` via `skill_usage(outcome_id)` -> `deliveries`/`skill_deliveries(delivery_id)` -> `tasks(task_id)`, returning a checkout only when uniquely resolved (`len == 1`), otherwise `None`.
+   - Added shared `authorize_stored_outcome_scope` (`src/superbrain/application/_skills_usage.py`) and wired both `render_outcome_result` (`src/superbrain/application/_skills_usage.py`) and sibling `render_episode_outcome` (`src/superbrain/application/skills.py`) to fail closed with `ErrorCode.NOT_FOUND` whenever `not row_checkout_id` (`None` or empty) — including under repo-level `Scope(repo_id, None)` or `selected_scope=None` — and to verify `policy.allows(principal, Scope(row_repo_id, row_checkout_id), ...)` against the recovered originating checkout rather than falling back to `selected_scope`.
+   - Checked `read_skill_submission_outcome` (`src/superbrain/storage/_skill_queries.py`), `_render_episode` (`src/superbrain/application/_handoff_render.py` + `src/superbrain/storage/_handoff_delivery.py::read_episode_outcome`), and `_verify_retained_row` (`src/superbrain/application/dispatch.py`): `_render_episode` already requires a non-null `ep.checkout_id` from `episodes` and passes `Scope(ep.repo_id, ep.checkout_id)` to `policy.allows`; `_verify_retained_row` masks conflicts via `render_current`.
 3. **Lens table.**
 
 | Lens | Status | Notes |
 |---|---|---|
-| 1. Crash between two durable steps | holds | `_checkout_id` and `skill_usage` rows commit atomically in `tx_record_skill_outcome_usage`. |
-| 2. Restore, rollback and migration rewind state | holds | Restored legacy snapshots lacking `_checkout_id` resolve via `skill_usage` -> `deliveries`/`tasks`. |
-| 3. Old binaries, old data, version fences | fixed here | Pre-fix rows without `_checkout_id` remain replayable from their true originating checkout. |
-| 4. Every path to the same invariant | fixed here | Covers both `deliveries` and `skill_deliveries` and `tasks` fallback, plus conflict masking in `dispatch.py`. |
+| 1. Crash between two durable steps | holds | `_checkout_id` and `skill_usage` rows commit atomically in `tx_record_skill_outcome_usage` / `tx_record_submission_outcome`. |
+| 2. Restore, rollback and migration rewind state | holds | Restored legacy snapshots lacking `_checkout_id` resolve via `skill_usage` -> `deliveries`/`tasks`, or fail closed (`NOT_FOUND`). |
+| 3. Old binaries, old data, version fences | fixed here | Pre-fix rows without `_checkout_id` replay from their true originating checkout if uniquely recoverable, and reject `NOT_FOUND` when unrecoverable even under `Scope(repo_id, None)`. |
+| 4. Every path to the same invariant | fixed here | `render_outcome_result` and `render_episode_outcome` share `authorize_stored_outcome_scope`; covers `Scope(repo_id, checkout_id)`, `Scope(repo_id, None)`, `selected_scope=None`, and conflict masking in `dispatch.py`. |
 | 5. Concurrency, shutdown and cutoffs | holds | Read-only provenance lookup inside replay verification. |
-| 6. Authority, identity and scope | fixed here | Sibling checkout in same `(owner_id, repo_id)` receives `NOT_FOUND` for both modern and legacy rows; ambiguous/unresolvable rows also return `NOT_FOUND`. |
-| 7. Fail closed at limits and on the unknown | fixed here | Multiple or zero resolved checkouts return `None` -> masked `NOT_FOUND`. |
-| 8. What actually left, and to whom | fixed here | No cross-checkout leakage of outcome results or `IDEMPOTENCY_CONFLICT` oracle. |
+| 6. Authority, identity and scope | fixed here | Sibling checkout, unregistered/revoked originating checkout under `Scope(repo_id, None)`, and unrecoverable legacy rows all return `NOT_FOUND`. |
+| 7. Fail closed at limits and on the unknown | fixed here | `row_checkout_id is None` (empty `applied_refs` or ambiguous/missing provenance) fails `NOT_FOUND` before calling `policy.allows`. |
+| 8. What actually left, and to whom | fixed here | No cross-checkout leakage or `IDEMPOTENCY_CONFLICT` oracle on repo-level replay of unrecoverable legacy rows. |
 | 9. The world outside the daemon | not applicable | Daemon RPC replay boundary. |
-| 10. Evidence and oracles | fixed here | `tests/integration/test_sp3_skill_usage.py::test_codex_remediation_i7_i12` strips `_checkout_id` from a stored outcome row and verifies valid checkout replay succeeds while sibling checkout fails `NOT_FOUND`. |
+| 10. Evidence and oracles | fixed here | `tests/integration/test_sp3_skill_usage.py::test_codex_remediation_i7_i12` observed RED (`idempotency_conflict != not_found` at line 1208) before fix and GREEN after fix across: empty-`applied_refs` legacy row under `scope_1`/`Scope(repo_id, None)`/`render_stored(..., None)`, `skill_episode_result` without checkout under `Scope(repo_id, None)`/`None`, and resolvable legacy row under `Scope(repo_id, None)` before/after `workspace_checkout` deletion. |
 | 11. The document agrees with itself | holds | Matches §7.4 idempotency scope masking contract. |
 
 ---
