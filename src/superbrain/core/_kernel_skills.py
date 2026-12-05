@@ -480,48 +480,48 @@ def extract_sections_strict(md_text: str, *, expected_title: str | None = None) 
         next_nz[idx] = cur_nz
 
     body_header_by_line = {hdr: key for key, hdr in _ORDERED_SECTION_HEADERS if key != "when_to_use"}
+    eval_by_w: dict[int, tuple[bool, int, tuple[int, int, int, int, int | None] | None]] = {}
+    bal_total = 0
+    bal_winner: tuple[int, int, int, int, int | None] | None = None
+    unbal_total = 0
+    unbal_w0_winner: tuple[int, int, int, int, int | None] | None = None
+    for idx_pos, w_i in enumerate(w_candidates):
+        title_bal, body_cnt, split = _eval_when_split(lines, w_i, next_nz, body_header_by_line, n)
+        eval_by_w[w_i] = (title_bal, body_cnt, split)
+        if body_cnt == 0:
+            continue
+        if title_bal:
+            bal_total += body_cnt
+            bal_winner = split if bal_total == 1 else None
+            if bal_total >= 2:
+                break
+        else:
+            unbal_total += body_cnt
+            unbal_w0_winner = split if idx_pos == 0 and unbal_total == 1 else None
+
+    if bal_total >= 2:
+        raise BrainError(
+            ErrorCode.REVISION_CONFLICT,
+            "ambiguous legacy skill markdown; supply all content fields in skill_patch",
+        )
     anchored_w = _find_anchored_when(lines, w_candidates, expected_title, n) if expected_title is not None else None
     if anchored_w is not None:
-        _, body_cnt, split = _eval_when_split(lines, anchored_w, next_nz, body_header_by_line, n)
-        if body_cnt != 1 or split is None:
+        a_bal, a_cnt, a_split = eval_by_w[anchored_w]
+        if a_cnt != 1 or a_split is None or not (a_bal or anchored_w == w_candidates[0]):
             raise BrainError(
                 ErrorCode.REVISION_CONFLICT,
                 "ambiguous legacy skill markdown; supply all content fields in skill_patch",
             )
-        winner = split
+        winner = a_split
+    elif bal_total == 1 and bal_winner is not None:
+        winner = bal_winner
+    elif bal_total == 0 and unbal_total == 1 and unbal_w0_winner is not None:
+        winner = unbal_w0_winner
     else:
-        eval_w = w_candidates[:1] if expected_title is not None and len(w_candidates) == 1 else (
-            () if expected_title is not None else w_candidates
+        raise BrainError(
+            ErrorCode.REVISION_CONFLICT,
+            "ambiguous legacy skill markdown; supply all content fields in skill_patch",
         )
-        bal_total = 0
-        bal_winner: tuple[int, int, int, int, int | None] | None = None
-        unbal_total = 0
-        unbal_w0_winner: tuple[int, int, int, int, int | None] | None = None
-        for idx_pos, w_i in enumerate(eval_w):
-            title_bal, body_cnt, split = _eval_when_split(lines, w_i, next_nz, body_header_by_line, n)
-            if body_cnt == 0:
-                continue
-            if title_bal:
-                bal_total += body_cnt
-                bal_winner = split if bal_total == 1 else None
-                if bal_total >= 2:
-                    break
-            else:
-                unbal_total += body_cnt
-                if idx_pos == 0 and unbal_total == 1:
-                    unbal_w0_winner = split
-                else:
-                    unbal_w0_winner = None
-
-        if bal_total == 1 and bal_winner is not None and (expected_title is None or unbal_total == 0):
-            winner = bal_winner
-        elif expected_title is None and bal_total == 0 and unbal_total == 1 and unbal_w0_winner is not None:
-            winner = unbal_w0_winner
-        else:
-            raise BrainError(
-                ErrorCode.REVISION_CONFLICT,
-                "ambiguous legacy skill markdown; supply all content fields in skill_patch",
-            )
     w_0, pr_i, pi_i, v_i, h_i = winner
     out: dict[str, str] = {
         "title": "\n".join(lines[: w_0 - 1])[2:].strip(),

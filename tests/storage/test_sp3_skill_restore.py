@@ -14,6 +14,7 @@ import os
 import shutil
 import stat
 import struct
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -58,35 +59,60 @@ from tests.support.inc2_transport import register_workspace_direct
 from tests.support.kernel_auth import seed_principal_and_credential
 
 
-def _is_junction_entry(p: Path) -> bool:
-    """Detect mount/junction reparse points across Python versions without OS-specific branching."""
-    is_j = getattr(p, "is_junction", None)
-    if callable(is_j) and bool(is_j()):
-        return True
-    try:
-        if p.is_symlink():
-            return False
-        st = os.lstat(p)
-    except OSError:
+@dataclass(frozen=True, eq=False)
+class _UnreadableTarget:
+    """Sentinel for link or reparse entries whose targets could not be read; never compares equal."""
+
+    kind: str
+    detail: str = ""
+
+    def __eq__(self, other: object) -> bool:
         return False
-    tag = getattr(st, "st_reparse_tag", 0)
-    mount_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
-    if tag == mount_tag:
-        return True
-    attrs = getattr(st, "st_file_attributes", 0)
-    reparse_attr = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
-    return bool(attrs & reparse_attr)
+
+    def __lt__(self, other: object) -> bool:
+        if isinstance(other, _UnreadableTarget):
+            return (self.kind, self.detail) < (other.kind, other.detail)
+        return str(self) < str(other)
 
 
-def _read_link_target(p: Path, *, fallback: str) -> str:
+def _read_link_or_unreadable(
+    p: Path, kind: str, *, detail: str = "", err_detail: str = ""
+) -> str | _UnreadableTarget:
     try:
-        return os.readlink(p)
+        target = os.readlink(p)
     except (OSError, NotImplementedError, TypeError):
+        try:
+            target = str(p.readlink())
+        except (OSError, NotImplementedError, TypeError):
+            return _UnreadableTarget(kind, err_detail or detail)
+    return f"{kind}:{detail}:{target}" if detail else f"{kind}:{target}"
+
+
+def _classify_fs_entry(p: Path) -> str | _UnreadableTarget:
+    """Classify any path (root or child) into symlink, junction, reparse, dir, file, or other without OS branching."""
+    if p.is_symlink():
+        return _read_link_or_unreadable(p, "symlink")
+    is_j = getattr(p, "is_junction", None)
+    has_j = callable(is_j) and bool(is_j())
+    tag = 0
+    attrs = 0
+    try:
+        st = os.lstat(p)
+        tag = int(getattr(st, "st_reparse_tag", 0))
+        attrs = int(getattr(st, "st_file_attributes", 0))
+    except OSError:
         pass
-    try:
-        return str(p.readlink())
-    except (OSError, NotImplementedError, TypeError):
-        return fallback
+    mount_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+    reparse_attr = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    if has_j or tag == mount_tag:
+        return _read_link_or_unreadable(p, "junction")
+    if (attrs & reparse_attr) or tag != 0:
+        return _read_link_or_unreadable(p, "reparse", detail=f"{tag:#x}", err_detail=f"tag={tag:#x}")
+    if p.is_dir():
+        return "dir"
+    if p.is_file():
+        return f"file:{hashlib.sha256(p.read_bytes()).hexdigest()}"
+    return "other"
 
 
 def _snapshot_root_tree(
@@ -95,9 +121,9 @@ def _snapshot_root_tree(
     exclude_root_lock: bool = True,
     exclude_top_prefixes: tuple[str, ...] = (),
     exclude_top_exact: tuple[str, ...] = (),
-) -> list[tuple[str, str]]:
-    """Capture full tree paths, entry types (symlink/junction/dir/file/other), and file SHA-256 digests."""
-    entries: list[tuple[str, str]] = []
+) -> list[tuple[str, str | _UnreadableTarget]]:
+    """Capture root entry type and full child tree paths, entry types, and file SHA-256 digests."""
+    entries: list[tuple[str, str | _UnreadableTarget]] = [(".", _classify_fs_entry(root_d))]
     for p in root_d.rglob("*"):
         rel = p.relative_to(root_d)
         if exclude_root_lock and rel == Path("writer.lock"):
@@ -106,17 +132,7 @@ def _snapshot_root_tree(
             top = rel.parts[0]
             if top in exclude_top_exact or any(top.startswith(pref) for pref in exclude_top_prefixes):
                 continue
-        rel_posix = rel.as_posix()
-        if p.is_symlink():
-            entries.append((rel_posix, f"symlink:{_read_link_target(p, fallback='<symlink>')}"))
-        elif _is_junction_entry(p):
-            entries.append((rel_posix, f"junction:{_read_link_target(p, fallback='<reparse>')}"))
-        elif p.is_dir():
-            entries.append((rel_posix, "dir"))
-        elif p.is_file():
-            entries.append((rel_posix, f"file:{hashlib.sha256(p.read_bytes()).hexdigest()}"))
-        else:
-            entries.append((rel_posix, "other"))
+        entries.append((rel.as_posix(), _classify_fs_entry(p)))
     return sorted(entries)
 
 
@@ -2789,7 +2805,7 @@ def test_snapshot_root_tree_junction_and_broken_symlink(
     j_root = trusted_tmp / "r10-junction-probe"
     j_dir = j_root / "junc_dir"
     j_dir.mkdir(parents=True)
-    assert _snapshot_root_tree(j_root) == [("junc_dir", "dir")]
+    assert _snapshot_root_tree(j_root) == [(".", "dir"), ("junc_dir", "dir")]
 
     orig_readlink = os.readlink
     orig_lstat = os.lstat
@@ -2797,12 +2813,12 @@ def test_snapshot_root_tree_junction_and_broken_symlink(
     monkeypatch.setattr(Path, "is_junction", lambda self: self.name == "junc_dir", raising=False)
     monkeypatch.setattr(os, "readlink", lambda p: cur_target if Path(p).name == "junc_dir" else orig_readlink(p))
     snap_ja = _snapshot_root_tree(j_root)
-    assert snap_ja == [("junc_dir", f"junction:{cur_target}")], snap_ja
-    assert snap_ja != [("junc_dir", "dir")]
+    assert snap_ja == [(".", "dir"), ("junc_dir", f"junction:{cur_target}")], snap_ja
+    assert snap_ja != [(".", "dir"), ("junc_dir", "dir")]
 
     cur_target = r"C:\target-b"
     snap_jb = _snapshot_root_tree(j_root)
-    assert snap_jb == [("junc_dir", f"junction:{cur_target}")], snap_jb
+    assert snap_jb == [(".", "dir"), ("junc_dir", f"junction:{cur_target}")], snap_jb
     assert snap_jb != snap_ja
 
     # Verify lstat reparse fallback path when Path.is_junction is unavailable
@@ -2815,7 +2831,7 @@ def test_snapshot_root_tree_junction_and_broken_symlink(
         os, "lstat",
         lambda p, *a, **kw: _FakeReparseStat() if Path(p).name == "junc_dir" else orig_lstat(p, *a, **kw),
     )
-    assert _snapshot_root_tree(j_root) == [("junc_dir", f"junction:{cur_target}")]
+    assert _snapshot_root_tree(j_root) == [(".", "dir"), ("junc_dir", f"junction:{cur_target}")]
 
     # Verify broken symlink classification (deterministic probe + real OS symlink when permitted)
     sym_root = trusted_tmp / "r10-broken-symlink"
@@ -2833,7 +2849,7 @@ def test_snapshot_root_tree_junction_and_broken_symlink(
         lambda p: "missing/target" if Path(p).name == "dangling_det" else orig_readlink(p),
     )
     snap_sym = _snapshot_root_tree(sym_root)
-    assert snap_sym == [("dangling_det", "symlink:missing/target")], snap_sym
+    assert snap_sym == [(".", "dir"), ("dangling_det", "symlink:missing/target")], snap_sym
 
     real_sym = sym_root / "real_dangling"
     missing_dst = sym_root / "does_not_exist"
@@ -2843,6 +2859,92 @@ def test_snapshot_root_tree_junction_and_broken_symlink(
         pass
     else:
         assert ("real_dangling", f"symlink:{missing_dst}") in _snapshot_root_tree(sym_root)
+
+
+def test_snapshot_root_tree_root_entry_type_and_unreadable_reparse(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Standalone R11-02 oracle check: detect root symlink/junction, unreadable targets, and non-mount reparse tags."""
+    import stat
+
+    # 1) Root directory itself vs symlink/junction with identical child tree
+    rt_a = trusted_tmp / "r11-root-a"
+    rt_b = trusted_tmp / "r11-root-b"
+    for r_d in (rt_a, rt_b):
+        r_d.mkdir()
+        (r_d / "marker.txt").write_bytes(b"identical")
+    snap_dir = _snapshot_root_tree(rt_a, exclude_root_lock=False)
+    assert (".", "dir") in snap_dir
+
+    orig_is_symlink = Path.is_symlink
+    orig_is_junction = getattr(Path, "is_junction", None)
+    orig_readlink = os.readlink
+    orig_lstat = os.lstat
+
+    monkeypatch.setattr(Path, "is_symlink", lambda self: self == rt_b or orig_is_symlink(self))
+    monkeypatch.setattr(
+        os, "readlink", lambda p: str(rt_a) if Path(p) == rt_b else orig_readlink(p)
+    )
+    snap_sym_root = _snapshot_root_tree(rt_b, exclude_root_lock=False)
+    assert (".", f"symlink:{rt_a}") in snap_sym_root
+    assert snap_sym_root != snap_dir
+
+    monkeypatch.setattr(Path, "is_symlink", orig_is_symlink)
+    monkeypatch.setattr(Path, "is_junction", lambda self: self == rt_b, raising=False)
+    snap_junc_root = _snapshot_root_tree(rt_b, exclude_root_lock=False)
+    assert (".", f"junction:{rt_a}") in snap_junc_root
+    assert snap_junc_root != snap_dir
+
+    # 2) Two unreadable junctions MUST NOT compare equal
+    u_a = trusted_tmp / "r11-unreadable-a"
+    u_b = trusted_tmp / "r11-unreadable-b"
+    (u_a / "j").mkdir(parents=True)
+    (u_b / "j").mkdir(parents=True)
+    monkeypatch.setattr(Path, "is_junction", lambda self: self.name == "j", raising=False)
+
+    def _raise_oserr(p: object) -> str:
+        if Path(str(p)).name == "j":
+            raise OSError("cannot read target")
+        return orig_readlink(p)  # type: ignore[arg-type]
+
+    orig_path_readlink = Path.readlink
+
+    def _raise_path_readlink(self: Path) -> Path:
+        if self.name == "j":
+            raise OSError("cannot read target")
+        return orig_path_readlink(self)
+
+    monkeypatch.setattr(os, "readlink", _raise_oserr)
+    monkeypatch.setattr(Path, "readlink", _raise_path_readlink)
+    snap_ua = _snapshot_root_tree(u_a)
+    snap_ub = _snapshot_root_tree(u_b)
+    assert snap_ua != snap_ub and not (snap_ua == snap_ub)
+
+    # 3) Non-mount reparse point (neither plain "dir" nor "junction:...") + unreadable comparison
+    class _NonMountReparseStat:
+        st_reparse_tag = 0x80000018
+        st_file_attributes = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+    if orig_is_junction is not None:
+        monkeypatch.setattr(Path, "is_junction", orig_is_junction, raising=False)
+    else:
+        monkeypatch.delattr(Path, "is_junction", raising=False)
+    monkeypatch.setattr(
+        os, "lstat",
+        lambda p, *a, **kw: _NonMountReparseStat() if Path(p).name == "j" else orig_lstat(p, *a, **kw),
+    )
+    snap_nm_unr_a = _snapshot_root_tree(u_a)
+    snap_nm_unr_b = _snapshot_root_tree(u_b)
+    assert snap_nm_unr_a != snap_nm_unr_b and not (snap_nm_unr_a == snap_nm_unr_b)
+    assert all(not (name == "j" and val == "dir") for name, val in snap_nm_unr_a)
+    assert all(
+        not (name == "j" and isinstance(val, str) and val.startswith("junction:"))
+        for name, val in snap_nm_unr_a
+    )
+
+    monkeypatch.setattr(os, "readlink", lambda p: "reparse/dst" if Path(p).name == "j" else orig_readlink(p))
+    snap_nm_read = _snapshot_root_tree(u_a)
+    assert ("j", "reparse:0x80000018:reparse/dst") in snap_nm_read
 
 
 def test_sp3_2_offline_migration_preserves_legacy_rows_epoch_and_refuses_mixed_pairs(

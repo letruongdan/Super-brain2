@@ -2720,6 +2720,106 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
             assert r10_ok_rev is not None and r10_ok_rev.sections is not None, r10_ok_tag
             assert r10_ok_rev.title == r10_ok_t and r10_ok_rev.sections["when_to_use"] == r10_ok_w
 
+        # Codex R11-01:
+        # 1) Mis-anchoring negative: metadata title matching a later body ## When to Use MUST fail closed
+        #    (bal_total >= 2 evaluated BEFORE anchored_w) across extract_sections_strict, both SkillStore
+        #    write paths, and legacy sections_json = NULL partial patch.
+        r11_mis_md = _rsm(
+            title="Head", when_to_use="W\n\n## When to Use\nX", procedure="P", pitfalls="Q", verification="V"
+        )
+        r11_mis_meta = "Head\n\n## When to Use\nW"
+        with pytest.raises(BrainError) as exc_r11_m:
+            _ext_strict(r11_mis_md.decode("utf-8"), expected_title=r11_mis_meta)
+        assert exc_r11_m.value.code is ErrorCode.REVISION_CONFLICT
+        r11_mis_dig, _ = _ccd_r9(skill_md_bytes=r11_mis_md, resources=())
+        r11_mis_act = SkillRef("sk-r11-mis-act", 0, 1, r11_mis_dig)
+        skills.create_and_activate_revision(
+            ref=r11_mis_act, family_id="fam-r11-mis-act", variant_key="default", owner_id="dan",
+            scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+            title=r11_mis_meta, l0_summary="R11 mis-anchor", skill_md_bytes=r11_mis_md, resources=(),
+            tags=(), capabilities=(), principal_id=prin.principal_id, approval_id="apr-r11-ma", now=clock.now(),
+        )
+        r11_mis_act_rev = skills.read_revision_by_ref(r11_mis_act)
+        assert r11_mis_act_rev is not None and r11_mis_act_rev.sections is None
+        r11_mis_dr = _kws_r9.transact(
+            lambda _tx11: skills.tx_create_revision(
+                _tx11,  # type: ignore[arg-type]
+                skill_id="sk-r11-mis-dr", family_id="fam-r11-mis-dr", variant_key="default", owner_id="dan",
+                scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+                status=_SkStR9.PENDING_APPROVAL, title=r11_mis_meta, l0_summary="R11 mis draft",
+                skill_md_bytes=r11_mis_md, resources=(), tags=(), capabilities=(), closure_digest=r11_mis_dig,
+                base_ref=None, high_risk=False, indirect_command=False,
+                principal_id=prin.principal_id, now=clock.now(),
+            )
+        )
+        r11_mis_dr_rev = skills.read_revision_by_ref(r11_mis_dr)
+        assert r11_mis_dr_rev is not None and r11_mis_dr_rev.sections is None
+        r11_mis_p = _dispatch(
+            br, rt, cred, "submit_episode",
+            {
+                "task_id": task_id, "session_id": "s-r11-mis-p", "workspace_id": scope.repo_id,
+                "checkout_id": scope.checkout_id, "evidence": [], "idempotency_key": _k("r11-mis-p"),
+                "skill_patch": {"base_ref": r11_mis_act.to_dict(), "verification": "Updated V"},
+            },
+            scope=scope,
+        )
+        assert r11_mis_p["ok"] is False and r11_mis_p["error"]["code"] == ErrorCode.REVISION_CONFLICT.value
+
+        # 2) Reverse regression + simple structure: promoted differing metadata title over Markdown whose
+        #    rendered title has a closed-fence ## When to Use MUST recover when_to_use cleanly across all paths.
+        for r11_ok_tag, r11_ren_t, r11_ok_w, r11_meta_t in (
+            ("prom-cf-t", "Head\n~~~md\n\n## When to Use\nEx\n~~~", "W", "Promoted title"),
+            ("simple-match", "Simple Head", "Simple W", "Simple Head"),
+            ("simple-prom", "Simple Head", "Simple W", "Promoted Simple"),
+        ):
+            r11_ok_md = _rsm(title=r11_ren_t, when_to_use=r11_ok_w, procedure="P", pitfalls="Q", verification="V")
+            r11_ok_parsed = _ext_strict(r11_ok_md.decode("utf-8"), expected_title=r11_meta_t)
+            assert r11_ok_parsed["title"] == r11_ren_t and r11_ok_parsed["when_to_use"] == r11_ok_w, r11_ok_tag
+            r11_ok_dig, _ = _ccd_r9(skill_md_bytes=r11_ok_md, resources=())
+            r11_ok_act = SkillRef(f"sk-r11-ok-{r11_ok_tag}", 0, 1, r11_ok_dig)
+            skills.create_and_activate_revision(
+                ref=r11_ok_act, family_id=f"fam-r11-ok-{r11_ok_tag}", variant_key="default", owner_id="dan",
+                scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+                title=r11_meta_t, l0_summary="R11 promoted control", skill_md_bytes=r11_ok_md, resources=(),
+                tags=(), capabilities=(), principal_id=prin.principal_id,
+                approval_id=f"apr-r11-ok-{r11_ok_tag}", now=clock.now(),
+            )
+            r11_ok_rev = skills.read_revision_by_ref(r11_ok_act)
+            assert r11_ok_rev is not None and r11_ok_rev.sections is not None, r11_ok_tag
+            assert r11_ok_rev.sections["when_to_use"] == r11_ok_w, r11_ok_tag
+
+            r11_ok_dr = _kws_r9.transact(
+                lambda _tx11ok, _t=r11_ok_tag, _mt=r11_meta_t, _md=r11_ok_md, _dg=r11_ok_dig: (
+                    skills.tx_create_revision(
+                        _tx11ok,  # type: ignore[arg-type]
+                        skill_id=f"sk-r11-ok-dr-{_t}", family_id=f"fam-r11-ok-dr-{_t}",
+                        variant_key="default", owner_id="dan", scope=SkillScope.PROJECT, repo_key=ws.repo_id,
+                        source=SkillSource.AGENT_REPORTED, status=_SkStR9.PENDING_APPROVAL, title=_mt,
+                        l0_summary="R11 promoted draft", skill_md_bytes=_md, resources=(), tags=(), capabilities=(),
+                        closure_digest=_dg, base_ref=None, high_risk=False, indirect_command=False,
+                        principal_id=prin.principal_id, now=clock.now(),
+                    )
+                )
+            )
+            r11_ok_dr_rev = skills.read_revision_by_ref(r11_ok_dr)
+            assert r11_ok_dr_rev is not None and r11_ok_dr_rev.sections is not None, r11_ok_tag
+            assert r11_ok_dr_rev.sections["when_to_use"] == r11_ok_w, r11_ok_tag
+
+            with rt.store.transaction() as _tx11n:
+                _tx11n.db.execute(
+                    "UPDATE skill_revisions SET sections_json = NULL "
+                    "WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",
+                    (r11_ok_act.skill_id, r11_ok_act.revision_epoch, r11_ok_act.revision, r11_ok_act.digest),
+                )
+            r11_ok_p = _call_submit(
+                br, rt, cred, task_id=task_id, session_id=f"s-r11-ok-{r11_ok_tag}", scope=scope,
+                idem_key=_k(f"r11-ok-p-{r11_ok_tag}"),
+                extra={"skill_patch": {"base_ref": r11_ok_act.to_dict(), "verification": f"Ver {r11_ok_tag}"}},
+            )
+            r11_ok_p_rev = skills.read_revision_by_ref(SkillRef.from_dict(r11_ok_p["skill_ref"]))
+            assert r11_ok_p_rev is not None and r11_ok_p_rev.sections is not None
+            assert r11_ok_p_rev.sections["when_to_use"] == r11_ok_w
+
         # 2. Concurrent activation + rejection grants -> REJECTED skill closes activation grant with base_head_conflict
         p_conc = _call_submit(
             br, rt, cred, task_id=task_id, session_id="s-conc", scope=scope, idem_key=_k("r4-conc-sub"),
