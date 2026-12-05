@@ -68,12 +68,14 @@ from superbrain.storage.store import Store
 def _derive_strict_sections_json(
     skill_md_bytes: bytes,
     sections: Mapping[str, str | None] | None,
+    *,
+    expected_title: str | None = None,
 ) -> str | None:
     """Derive ``sections_json`` strictly when ``sections`` is omitted, returning ``None`` on ambiguity."""
     if sections is not None:
         return encode_sections_json(sections)
     try:
-        parsed = extract_sections_strict(skill_md_bytes.decode("utf-8"))
+        parsed = extract_sections_strict(skill_md_bytes.decode("utf-8"), expected_title=expected_title)
     except BrainError as exc:
         if exc.code is ErrorCode.REVISION_CONFLICT:
             return None
@@ -256,7 +258,7 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin, SkillQueryMixin):
         sections: Mapping[str, str | None] | None = None,
     ) -> None:
         stamp = utc_timestamp(now)
-        sections_json = _derive_strict_sections_json(skill_md_bytes, sections)
+        sections_json = _derive_strict_sections_json(skill_md_bytes, sections, expected_title=title)
         self._store.cas.put(skill_md_bytes)
         l1_ref = digest_bytes(skill_md_bytes)
         l1_holder_id = new_id()
@@ -338,7 +340,7 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin, SkillQueryMixin):
     ) -> SkillRef:
         """Hold pre-staged CAS blobs inside ``tx`` and insert skill revision + head."""
         db = db_of(tx)
-        sections_json = _derive_strict_sections_json(skill_md_bytes, sections)
+        sections_json = _derive_strict_sections_json(skill_md_bytes, sections, expected_title=title)
         l1_holder_id = new_id()
         l1_ref = tx.hold_blob(skill_md_bytes, holder_id=l1_holder_id, retention=RetentionClass.DURABLE)
         res_meta: list[dict[str, object]] = []

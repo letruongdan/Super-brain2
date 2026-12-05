@@ -248,7 +248,9 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
                 patch.when_to_use, patch.procedure, patch.pitfalls, patch.verification, patch.harness_notes
             )
             raw_sections = (
-                {} if all(v is not None for v in all_fields) else extract_sections_strict(md_bytes.decode("utf-8"))
+                {}
+                if all(v is not None for v in all_fields)
+                else extract_sections_strict(md_bytes.decode("utf-8"), expected_title=parent.title)
             )
 
         title = patch.title if patch.title is not None else parent.title

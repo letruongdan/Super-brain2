@@ -12,6 +12,7 @@ import datetime as dt
 import hashlib
 import os
 import shutil
+import stat
 import struct
 from pathlib import Path
 
@@ -57,6 +58,37 @@ from tests.support.inc2_transport import register_workspace_direct
 from tests.support.kernel_auth import seed_principal_and_credential
 
 
+def _is_junction_entry(p: Path) -> bool:
+    """Detect mount/junction reparse points across Python versions without OS-specific branching."""
+    is_j = getattr(p, "is_junction", None)
+    if callable(is_j) and bool(is_j()):
+        return True
+    try:
+        if p.is_symlink():
+            return False
+        st = os.lstat(p)
+    except OSError:
+        return False
+    tag = getattr(st, "st_reparse_tag", 0)
+    mount_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+    if tag == mount_tag:
+        return True
+    attrs = getattr(st, "st_file_attributes", 0)
+    reparse_attr = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return bool(attrs & reparse_attr)
+
+
+def _read_link_target(p: Path, *, fallback: str) -> str:
+    try:
+        return os.readlink(p)
+    except (OSError, NotImplementedError, TypeError):
+        pass
+    try:
+        return str(p.readlink())
+    except (OSError, NotImplementedError, TypeError):
+        return fallback
+
+
 def _snapshot_root_tree(
     root_d: Path,
     *,
@@ -64,7 +96,7 @@ def _snapshot_root_tree(
     exclude_top_prefixes: tuple[str, ...] = (),
     exclude_top_exact: tuple[str, ...] = (),
 ) -> list[tuple[str, str]]:
-    """Capture full tree paths, entry types (dir/symlink/file), and file SHA-256 digests."""
+    """Capture full tree paths, entry types (symlink/junction/dir/file/other), and file SHA-256 digests."""
     entries: list[tuple[str, str]] = []
     for p in root_d.rglob("*"):
         rel = p.relative_to(root_d)
@@ -76,11 +108,15 @@ def _snapshot_root_tree(
                 continue
         rel_posix = rel.as_posix()
         if p.is_symlink():
-            entries.append((rel_posix, f"symlink:{os.readlink(p)}"))
+            entries.append((rel_posix, f"symlink:{_read_link_target(p, fallback='<symlink>')}"))
+        elif _is_junction_entry(p):
+            entries.append((rel_posix, f"junction:{_read_link_target(p, fallback='<reparse>')}"))
         elif p.is_dir():
             entries.append((rel_posix, "dir"))
         elif p.is_file():
             entries.append((rel_posix, f"file:{hashlib.sha256(p.read_bytes()).hexdigest()}"))
+        else:
+            entries.append((rel_posix, "other"))
     return sorted(entries)
 
 
@@ -2130,6 +2166,9 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     shutil.copytree(bd4ef4b_seed, staged_root)
     (staged_root / "store.restoring").mkdir()
     (staged_root / "store.restoring" / "partial.txt").write_bytes(b"leftover")
+    (staged_root / "store.restoring" / "nested-empty").mkdir()
+    staged_stage_a = _snapshot_root_tree(staged_root / "store.restoring", exclude_root_lock=False)
+    assert ("nested-empty", "dir") in staged_stage_a
     live_snap_a = _snapshot_root_tree(staged_root, exclude_top_exact=("store.restoring",))
     _, seq_st_before, ep_st_before, hwm_st_before = _read_lock_info(staged_root)
     st_proc = subprocess.run(
@@ -2152,6 +2191,13 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     abandoned_dirs = [p for p in staged_root.iterdir() if p.name.startswith("store.restoring.abandoned-")]
     assert len(abandoned_dirs) == 1
     assert (abandoned_dirs[0] / "partial.txt").read_bytes() == b"leftover"
+    assert _snapshot_root_tree(abandoned_dirs[0], exclude_root_lock=False) == staged_stage_a
+    # Negative oracle check on the quarantined Case A subtree: extra empty dir inside abandoned-* is detected.
+    _q_extra = abandoned_dirs[0] / "extra-empty-q"
+    _q_extra.mkdir()
+    assert _snapshot_root_tree(abandoned_dirs[0], exclude_root_lock=False) != staged_stage_a
+    _q_extra.rmdir()
+    assert _snapshot_root_tree(abandoned_dirs[0], exclude_root_lock=False) == staged_stage_a
     after_snap_a = _snapshot_root_tree(staged_root, exclude_top_prefixes=("store.restoring.abandoned-",))
     assert after_snap_a == live_snap_a
     _, seq_st_after, ep_st_after, hwm_st_after = _read_lock_info(staged_root)
@@ -2697,18 +2743,12 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
                 finally:
                     _ma_mod.acquire_writer_unbumped = _orig_acq_unbumped
 
-    # Codex R9-03: Tree snapshot oracle MUST detect empty directories and nested writer.lock files
-    # across live, *.restoring, and *.replaced-*, while ignoring only root-level writer.lock.
+    # Codex R9-03 / R10-02: Tree snapshot oracle MUST detect empty directories across live,
+    # *.restoring, and *.replaced-* (nested writer.lock & junctions are isolated in standalone tests below).
     r9_tree_probe = trusted_tmp / "r9-tree-oracle-probe"
     (r9_tree_probe / "store.restoring").mkdir(parents=True)
     (r9_tree_probe / "store.replaced-1").mkdir()
-    (r9_tree_probe / "writer.lock").write_bytes(b"root-lock-a")
     r9_base_snap = _snapshot_root_tree(r9_tree_probe)
-    (r9_tree_probe / "writer.lock").write_bytes(b"root-lock-b")
-    assert _snapshot_root_tree(r9_tree_probe) == r9_base_snap
-    assert _snapshot_root_tree(r9_tree_probe, exclude_root_lock=False) != _snapshot_root_tree(
-        r9_tree_probe, exclude_root_lock=True
-    )
     for empty_p in (
         r9_tree_probe / "store.restoring.abandoned-empty",
         r9_tree_probe / "store.restoring" / "empty-sub",
@@ -2721,12 +2761,88 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         assert _snapshot_root_tree(r9_tree_probe) != r9_base_snap
         renamed_p.rmdir()
         assert _snapshot_root_tree(r9_tree_probe) == r9_base_snap
-    (r9_tree_probe / "store.restoring" / "writer.lock").write_bytes(b"nested-lock")
-    assert _snapshot_root_tree(r9_tree_probe) != r9_base_snap, "oracle missed nested writer.lock"
-    assert ("store.restoring/writer.lock", f"file:{hashlib.sha256(b'nested-lock').hexdigest()}") in _snapshot_root_tree(
-        r9_tree_probe
-    )
     _ = shutil
+
+
+def test_snapshot_root_tree_nested_writer_lock_isolated(trusted_tmp: Path) -> None:
+    """Standalone R10-02 oracle check: ignore ONLY root writer.lock while hashing nested writer.lock."""
+    probe = trusted_tmp / "r10-nested-lock"
+    (probe / "store.restoring").mkdir(parents=True)
+    (probe / "store.restoring" / "marker.txt").write_bytes(b"ok")
+    (probe / "writer.lock").write_bytes(b"root-a")
+    base = _snapshot_root_tree(probe)
+    (probe / "writer.lock").write_bytes(b"root-b")
+    assert _snapshot_root_tree(probe) == base
+    assert _snapshot_root_tree(probe, exclude_root_lock=False) != _snapshot_root_tree(probe, exclude_root_lock=True)
+    (probe / "store.restoring" / "writer.lock").write_bytes(b"nested-lock")
+    after = _snapshot_root_tree(probe)
+    assert after != base, "oracle missed nested store.restoring/writer.lock"
+    assert ("store.restoring/writer.lock", f"file:{hashlib.sha256(b'nested-lock').hexdigest()}") in after
+
+
+def test_snapshot_root_tree_junction_and_broken_symlink(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Standalone R10-02 oracle check: distinguish Windows junctions & broken symlinks from plain dirs/files."""
+    import stat
+
+    j_root = trusted_tmp / "r10-junction-probe"
+    j_dir = j_root / "junc_dir"
+    j_dir.mkdir(parents=True)
+    assert _snapshot_root_tree(j_root) == [("junc_dir", "dir")]
+
+    orig_readlink = os.readlink
+    orig_lstat = os.lstat
+    cur_target = r"C:\target-a"
+    monkeypatch.setattr(Path, "is_junction", lambda self: self.name == "junc_dir", raising=False)
+    monkeypatch.setattr(os, "readlink", lambda p: cur_target if Path(p).name == "junc_dir" else orig_readlink(p))
+    snap_ja = _snapshot_root_tree(j_root)
+    assert snap_ja == [("junc_dir", f"junction:{cur_target}")], snap_ja
+    assert snap_ja != [("junc_dir", "dir")]
+
+    cur_target = r"C:\target-b"
+    snap_jb = _snapshot_root_tree(j_root)
+    assert snap_jb == [("junc_dir", f"junction:{cur_target}")], snap_jb
+    assert snap_jb != snap_ja
+
+    # Verify lstat reparse fallback path when Path.is_junction is unavailable
+    class _FakeReparseStat:
+        st_reparse_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+        st_file_attributes = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+    monkeypatch.setattr(Path, "is_junction", None, raising=False)
+    monkeypatch.setattr(
+        os, "lstat",
+        lambda p, *a, **kw: _FakeReparseStat() if Path(p).name == "junc_dir" else orig_lstat(p, *a, **kw),
+    )
+    assert _snapshot_root_tree(j_root) == [("junc_dir", f"junction:{cur_target}")]
+
+    # Verify broken symlink classification (deterministic probe + real OS symlink when permitted)
+    sym_root = trusted_tmp / "r10-broken-symlink"
+    sym_root.mkdir()
+    dangling = sym_root / "dangling_det"
+    dangling.write_bytes(b"placeholder")
+    orig_is_symlink = Path.is_symlink
+    orig_is_dir = Path.is_dir
+    orig_is_file = Path.is_file
+    monkeypatch.setattr(Path, "is_symlink", lambda self: self.name == "dangling_det" or orig_is_symlink(self))
+    monkeypatch.setattr(Path, "is_dir", lambda self: False if self.name == "dangling_det" else orig_is_dir(self))
+    monkeypatch.setattr(Path, "is_file", lambda self: False if self.name == "dangling_det" else orig_is_file(self))
+    monkeypatch.setattr(
+        os, "readlink",
+        lambda p: "missing/target" if Path(p).name == "dangling_det" else orig_readlink(p),
+    )
+    snap_sym = _snapshot_root_tree(sym_root)
+    assert snap_sym == [("dangling_det", "symlink:missing/target")], snap_sym
+
+    real_sym = sym_root / "real_dangling"
+    missing_dst = sym_root / "does_not_exist"
+    try:
+        os.symlink(str(missing_dst), str(real_sym))
+    except (OSError, NotImplementedError):
+        pass
+    else:
+        assert ("real_dangling", f"symlink:{missing_dst}") in _snapshot_root_tree(sym_root)
 
 
 def test_sp3_2_offline_migration_preserves_legacy_rows_epoch_and_refuses_mixed_pairs(

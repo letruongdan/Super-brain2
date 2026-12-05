@@ -2641,6 +2641,85 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
             _ext_strict(r9_unbal_both)
         assert exc_r9_both.value.code is ErrorCode.REVISION_CONFLICT
 
+        # Codex R10-01: Anchoring on known title preserves genuine unclosed-fence titles while rejecting
+        # same-marker / longer-marker / CRLF unclosed fences inside when_to_use across BOTH SkillStore
+        # write paths (create_and_activate_revision & tx_create_revision with sections=None) AND
+        # verification-only skill_patch on sections_json = NULL rows (never truncating when_to_use).
+        for r10_tag, r10_t, r10_w in (
+            ("same-tl", "Head\n~~~ notes", "W\n~~~\n\n## When to Use\nX"),
+            ("same-bt", "Head\n``` notes", "W\n```\n\n## When to Use\nX"),
+            ("long-tl", "Head\n~~~ notes", "W\n~~~~\n\n## When to Use\nX"),
+            ("long-bt", "Head\n``` notes", "W\n````\n\n## When to Use\nX"),
+            ("crlf-tl", "Head\r\n~~~ notes", "W\r\n~~~\r\n\n## When to Use\r\nX"),
+            ("crlf-bt", "Head\r\n``` notes", "W\r\n```\r\n\n## When to Use\r\nX"),
+        ):
+            r10_md = _rsm(title=r10_t, when_to_use=r10_w, procedure="P", pitfalls="Q", verification="V")
+            with pytest.raises(BrainError) as exc_r10_d:
+                _ext_strict(r10_md.decode("utf-8"), expected_title=r10_t)
+            assert exc_r10_d.value.code is ErrorCode.REVISION_CONFLICT, r10_tag
+            r10_dig, _ = _ccd_r9(skill_md_bytes=r10_md, resources=())
+            r10_act_ref = SkillRef(f"sk-r10-act-{r10_tag}", 0, 1, r10_dig)
+            skills.create_and_activate_revision(
+                ref=r10_act_ref, family_id=f"fam-r10-act-{r10_tag}", variant_key="default", owner_id="dan",
+                scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+                title=r10_t, l0_summary="R10 same-marker bad", skill_md_bytes=r10_md, resources=(),
+                tags=(), capabilities=(), principal_id=prin.principal_id,
+                approval_id=f"apr-r10-a-{r10_tag}", now=clock.now(),
+            )
+            r10_act_rev = skills.read_revision_by_ref(r10_act_ref)
+            assert r10_act_rev is not None and r10_act_rev.sections is None, (r10_tag, r10_act_rev)
+
+            r10_dr_ref = _kws_r9.transact(
+                lambda _tx10, _t=r10_tag, _tt=r10_t, _md=r10_md, _dg=r10_dig: skills.tx_create_revision(
+                    _tx10,  # type: ignore[arg-type]
+                    skill_id=f"sk-r10-dr-{_t}",
+                    family_id=f"fam-r10-dr-{_t}", variant_key="default", owner_id="dan",
+                    scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+                    status=_SkStR9.PENDING_APPROVAL, title=_tt, l0_summary="R10 same-marker draft",
+                    skill_md_bytes=_md, resources=(), tags=(), capabilities=(),
+                    closure_digest=_dg, base_ref=None, high_risk=False, indirect_command=False,
+                    principal_id=prin.principal_id, now=clock.now(),
+                )
+            )
+            r10_dr_rev = skills.read_revision_by_ref(r10_dr_ref)
+            assert r10_dr_rev is not None and r10_dr_rev.sections is None, (r10_tag, r10_dr_rev)
+
+            r10_p_res = _dispatch(
+                br, rt, cred, "submit_episode",
+                {
+                    "task_id": task_id, "session_id": f"s-r10-p-{r10_tag}", "workspace_id": scope.repo_id,
+                    "checkout_id": scope.checkout_id, "evidence": [], "idempotency_key": _k(f"r10-vp-{r10_tag}"),
+                    "skill_patch": {"base_ref": r10_act_ref.to_dict(), "verification": f"Ver {r10_tag}"},
+                },
+                scope=scope,
+            )
+            assert r10_p_res["ok"] is False and r10_p_res["error"]["code"] == ErrorCode.REVISION_CONFLICT.value, (
+                r10_tag, r10_p_res
+            )
+
+        for r10_ok_tag, r10_ok_t, r10_ok_w in (
+            ("unbal-t-bal-tl", "Head\n~~~ notes", "W\n~~~\n\n## When to Use\nX\n~~~"),
+            ("unbal-t-bal-bt", "Head\n``` notes", "W\n```\n\n## When to Use\nX\n```"),
+            ("unbal-t-bal-crlf", "Head\r\n~~~ notes", "W\r\n~~~\r\n\n## When to Use\r\nX\r\n~~~"),
+            ("cf-t-plain-w", "Head\n~~~md\n\n## When to Use\nExample\n~~~", "W"),
+            ("cf-t-fenced-w", "Head\n~~~md\n\n## When to Use\nExample\n~~~", "Intro\n~~~md\nsample\n~~~"),
+        ):
+            r10_ok_md = _rsm(title=r10_ok_t, when_to_use=r10_ok_w, procedure="P", pitfalls="Q", verification="V")
+            r10_ok_parsed = _ext_strict(r10_ok_md.decode("utf-8"), expected_title=r10_ok_t)
+            assert r10_ok_parsed["title"] == r10_ok_t and r10_ok_parsed["when_to_use"] == r10_ok_w, r10_ok_tag
+            r10_ok_dig, _ = _ccd_r9(skill_md_bytes=r10_ok_md, resources=())
+            r10_ok_ref = SkillRef(f"sk-r10-ok-{r10_ok_tag}", 0, 1, r10_ok_dig)
+            skills.create_and_activate_revision(
+                ref=r10_ok_ref, family_id=f"fam-r10-ok-{r10_ok_tag}", variant_key="default", owner_id="dan",
+                scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+                title=r10_ok_t, l0_summary="R10 ok control", skill_md_bytes=r10_ok_md, resources=(),
+                tags=(), capabilities=(), principal_id=prin.principal_id,
+                approval_id=f"apr-r10-ok-{r10_ok_tag}", now=clock.now(),
+            )
+            r10_ok_rev = skills.read_revision_by_ref(r10_ok_ref)
+            assert r10_ok_rev is not None and r10_ok_rev.sections is not None, r10_ok_tag
+            assert r10_ok_rev.title == r10_ok_t and r10_ok_rev.sections["when_to_use"] == r10_ok_w
+
         # 2. Concurrent activation + rejection grants -> REJECTED skill closes activation grant with base_head_conflict
         p_conc = _call_submit(
             br, rt, cred, task_id=task_id, session_id="s-conc", scope=scope, idem_key=_k("r4-conc-sub"),
