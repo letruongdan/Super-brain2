@@ -344,6 +344,8 @@ def _open_owner_session(
         session_box.append(session)
         owner_wake()
         if operator is not None:
+            from superbrain.composition._daemon_handoff_factory import build_default_skill_service
+
             review_apply = build_review_apply_service(
                 rt.store,
                 rt.policy,
@@ -365,6 +367,7 @@ def _open_owner_session(
                     review_apply=review_apply,
                     restore_handler=restore_handler,
                     doctor_handler=doctor_runner,
+                    skill_activation=build_default_skill_service(rt=rt, clock=resolved_clock),
                     expected_endpoint_path=rt.root.endpoint_path,
                     expected_leaf_cert_sha256=verified_tls.leaf_cert_sha256,
                     server_cert_path=verified_tls.cert_path,

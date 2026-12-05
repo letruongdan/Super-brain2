@@ -347,6 +347,7 @@ class HandoffStorePort(Protocol):
         degraded_codes: Sequence[str],
         now: datetime,
         task_id_provided: bool | None = None,
+        omit_continuity: bool = False,
     ) -> CreateWorkTaskResult: ...
 
     def read_delivery_outcome(

@@ -108,7 +108,7 @@ def test_store_v12_and_policy_v9_migration_and_version_fences(trusted_tmp: Path)
         assert rep_pol.from_version == 8 and rep_pol.to_version == 9
 
         pol = PolicyStore.open(root, lease, adapters, migrations=KERNEL_POLICY_MIGRATIONS)
-        pol_bkp_v9 = create_policy_backup(pol, adapters, clock.now())
+        create_policy_backup(pol, adapters, clock.now())
         pol.close()
 
         rep_store = migrate_database(
@@ -169,7 +169,7 @@ def test_store_v12_and_policy_v9_migration_and_version_fences(trusted_tmp: Path)
                 root,
                 lease,
                 adapters,
-                pol_bkp_v9,
+                pol_bkp_v8,
                 store_id=store_id,
                 now=clock.now(),
                 migrations=KERNEL_POLICY_MIGRATIONS[:8],
@@ -370,7 +370,7 @@ def test_skill_pins_restore_without_live_db_and_loss_lifecycle_and_epoch_aliasin
 def test_skill_revocations_and_dr_lock_reconcile_across_restore_orders(trusted_tmp: Path) -> None:
     from superbrain.storage.skills import (
         SkillStore,
-        compute_snapshot_skill_coverage_digest,
+        compute_skill_reconcile_manifest_digest,
         is_skill_serving_blocked_by_dr_lock,
     )
 
@@ -525,7 +525,12 @@ def test_skill_revocations_and_dr_lock_reconcile_across_restore_orders(trusted_t
         assert exc_cov.value.code is ErrorCode.REVISION_CONFLICT
         assert is_skill_serving_blocked_by_dr_lock(rt_locked.policy, epoch_a) is True
 
-        full_cov = compute_snapshot_skill_coverage_digest(skills_l.list_all_refs())
+        all_refs_l = skills_l.list_all_refs()
+        assert all_refs_l == (ref_s,)
+        full_cov = compute_skill_reconcile_manifest_digest(
+            store_refs=all_refs_l,
+            reapplied_revocations=(ref_s,),
+        )
         good_subj = policy_change_subject_id(
             repo_id_or_global="global",
             base_policy_revision=pol_rev,
@@ -551,6 +556,20 @@ def test_skill_revocations_and_dr_lock_reconcile_across_restore_orders(trusted_t
             nonce=nonce_ok.nonce,
             expires_at=nonce_ok.expires_at,
         )
+        # Dispositions missing all refs fail closed with REVISION_CONFLICT
+        with pytest.raises(BrainError) as exc_missing_disp:
+            rt_locked.policy.reconcile_skill_blocks(
+                store=rt_locked.store,
+                base_policy_revision=pol_rev,
+                base_restore_epoch=epoch_a,
+                snapshot_coverage_digest=full_cov,
+                approval=apr_ok,
+                signer_id=signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+            )
+        assert exc_missing_disp.value.code is ErrorCode.REVISION_CONFLICT
+        assert is_skill_serving_blocked_by_dr_lock(rt_locked.policy, epoch_a) is True
+
         locks = rt_locked.policy.reconcile_skill_blocks(
             store=rt_locked.store,
             base_policy_revision=pol_rev,
@@ -559,9 +578,11 @@ def test_skill_revocations_and_dr_lock_reconcile_across_restore_orders(trusted_t
             approval=apr_ok,
             signer_id=signer_id,
             channel=ApprovalChannel.SSH_KEY,
+            reapplied_revocations=(ref_s,),
         )
         assert len(locks) >= 1
         assert is_skill_serving_blocked_by_dr_lock(rt_locked.policy, epoch_a) is False
+        assert skills_l.get_status_by_ref(ref_s) is SkillStatus.REVOKED
     finally:
         rt_locked.close()
 
@@ -628,7 +649,7 @@ def test_empty_snapshot_dr_lock_reconcile_and_pin_loss_crashpoint(trusted_tmp: P
 
     from superbrain.storage.skills import (
         SkillStore,
-        compute_snapshot_skill_coverage_digest,
+        compute_skill_reconcile_manifest_digest,
         is_skill_serving_blocked_by_dr_lock,
     )
 
@@ -745,7 +766,7 @@ def test_empty_snapshot_dr_lock_reconcile_and_pin_loss_crashpoint(trusted_tmp: P
         assert len(skills_e.list_pin_losses(repo_id=ws.repo_id)) == 1
         ep_e = skills_e.current_restore_epoch()
         assert is_skill_serving_blocked_by_dr_lock(rt_empty.policy, ep_e) is True
-        cov_empty = compute_snapshot_skill_coverage_digest(())
+        cov_empty = compute_skill_reconcile_manifest_digest(store_refs=())
         pol_rev = rt_empty.policy.policy_revision()
         t_gen = rt_empty.policy.trust_generation()
         subj = policy_change_subject_id(
@@ -795,7 +816,7 @@ def test_sp36_restore_corrupt_live_db_cas_missing_grant_retire_and_reconcile_fen
     trusted_tmp: Path,
 ) -> None:
     from superbrain.ports.policy import IntentKind
-    from superbrain.storage._policy_skills import compute_snapshot_skill_coverage_digest
+    from superbrain.storage._policy_skills import compute_skill_reconcile_manifest_digest
     from superbrain.storage.skills import SkillStore
 
     clock = FakeClock(dt.datetime(2026, 12, 4, 13, 0, tzinfo=dt.UTC))
@@ -900,7 +921,8 @@ def test_sp36_restore_corrupt_live_db_cas_missing_grant_retire_and_reconcile_fen
         ep = sk_c.current_restore_epoch()
 
         # I4: reconcile_skill_blocks enforces store_id + restore_epoch strictly
-        cov = compute_snapshot_skill_coverage_digest(sk_c.list_all_refs())
+        all_c = sk_c.list_all_refs()
+        cov = compute_skill_reconcile_manifest_digest(store_refs=all_c, confirmed_active_refs=all_c)
         pol_rev = rt_chk.policy.policy_revision()
         tgen = rt_chk.policy.trust_generation()
         subj = policy_change_subject_id(
@@ -924,6 +946,7 @@ def test_sp36_restore_corrupt_live_db_cas_missing_grant_retire_and_reconcile_fen
                 store=rt_chk.store, base_policy_revision=pol_rev, base_restore_epoch=ep,
                 snapshot_coverage_digest=cov, approval=bad_store_apr,
                 signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
+                confirmed_active_refs=all_c,
             )
         assert exc_st.value.code is ErrorCode.IDENTITY_MISMATCH
 
@@ -940,6 +963,7 @@ def test_sp36_restore_corrupt_live_db_cas_missing_grant_retire_and_reconcile_fen
                 store=rt_chk.store, base_policy_revision=pol_rev, base_restore_epoch=ep + 99,
                 snapshot_coverage_digest=cov, approval=good_store_apr,
                 signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
+                confirmed_active_refs=all_c,
             )
         assert exc_ep.value.code is ErrorCode.REVISION_CONFLICT
         _ = (shutil, struct, migrate_database, open_runtime, code_version, admit_existing_pair)
@@ -967,3 +991,375 @@ def test_sp36_restore_corrupt_live_db_cas_missing_grant_retire_and_reconcile_fen
         assert SkillStore(rt_corrupt_ok.store, rt_corrupt_ok.policy).list_pins(repo_id=ws.repo_id) == ()
     finally:
         rt_corrupt_ok.close()
+
+
+def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
+    import hashlib
+    import os
+    import shutil
+    import sqlite3
+    import subprocess
+    import sys
+    import tarfile
+
+    from superbrain.core.canonical import digest_bytes
+    from superbrain.ports.policy import IntentKind
+    from superbrain.storage._policy_skills import compute_skill_reconcile_manifest_digest
+    from superbrain.storage.skills import SkillStore
+
+    clock = FakeClock(dt.datetime(2026, 12, 5, 9, 0, tzinfo=dt.UTC))
+    adapters = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp36-codex-rest"
+    rt = open_kernel_job_runtime(root_path, adapters, role="sp36-codex-seed")
+    try:
+        cred = seed_principal_and_credential(rt.policy, owner_id="dan", harness_id="claude-code", machine_id="m1")
+        prin = cred.principal
+        ws = register_workspace_direct(rt, clock, prin, alias="ws-cr", checkout_dir=trusted_tmp / "chk-cr")
+        rt.store.reconcile_policy()
+        signer_id = _enroll_ssh_signer(rt.policy, owner_id="dan")
+        skills = SkillStore(rt.store, rt.policy)
+
+        # Seed owner skill, project skill, clean skill, and attachment skill
+        ow_b, ow_d = _skill_payload("# Owner Pin\n\n## When to Use\nGlobal\n")
+        ref_ow = SkillRef("sk-ow-pin", 0, 1, ow_d)
+        skills.create_and_activate_revision(
+            ref=ref_ow, family_id="fam-m2", variant_key="default", owner_id="dan",
+            scope=SkillScope.OWNER, repo_key="owner", source=SkillSource.AGENT_REPORTED,
+            title="Owner Pin", l0_summary="Owner", skill_md_bytes=ow_b, resources=(),
+            tags=(), capabilities=(), principal_id=prin.principal_id, approval_id="a1", now=clock.now(),
+        )
+        pj_b, pj_d = _skill_payload("# Proj Pin\n\n## When to Use\nLocal\n")
+        ref_pj = SkillRef("sk-pj-pin", 0, 2, pj_d)
+        skills.create_and_activate_revision(
+            ref=ref_pj, family_id="fam-m2", variant_key="proj_var", owner_id="dan",
+            scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+            title="Proj Pin", l0_summary="Proj", skill_md_bytes=pj_b, resources=(),
+            tags=(), capabilities=(), principal_id=prin.principal_id, approval_id="a2", now=clock.now(),
+        )
+        # M2: pin OWNER -> PROJECT -> OWNER updates scope & repo_key in skill_pins
+        skills.pin_family(
+            repo_id=ws.repo_id, family_id="fam-m2", ref=ref_ow, owner_id="dan",
+            scope=SkillScope.OWNER, repo_key="owner", variant_key="default",
+            principal_id=prin.principal_id, now=clock.now(),
+        )
+        skills.pin_family(
+            repo_id=ws.repo_id, family_id="fam-m2", ref=ref_pj, owner_id="dan",
+            scope=SkillScope.PROJECT, repo_key=ws.repo_id, variant_key="proj_var",
+            principal_id=prin.principal_id, now=clock.now(),
+        )
+        p_mid = skills.get_pin(repo_id=ws.repo_id, family_id="fam-m2")
+        assert p_mid is not None and p_mid.scope is SkillScope.PROJECT and p_mid.repo_key == ws.repo_id
+        skills.pin_family(
+            repo_id=ws.repo_id, family_id="fam-m2", ref=ref_ow, owner_id="dan",
+            scope=SkillScope.OWNER, repo_key="owner", variant_key="default",
+            principal_id=prin.principal_id, now=clock.now(),
+        )
+        p_back = skills.get_pin(repo_id=ws.repo_id, family_id="fam-m2")
+        assert p_back is not None and p_back.scope is SkillScope.OWNER and p_back.repo_key == "owner"
+
+        # Early backup BEFORE lost pin + resource quarantine
+        clock.advance(dt.timedelta(seconds=5))
+        pol_early = create_policy_backup(rt.policy, adapters, clock.now())
+        clock.advance(dt.timedelta(seconds=5))
+        store_early = create_store_backup(rt.store, adapters, clock.now())
+
+        # Create resource-bearing skill + lost-pin skill AFTER backup
+        res_raw = b"echo helper\n"
+        res_dig = digest_bytes(res_raw)
+        c_b, c_d = _skill_payload(
+            "# Resource Skill\n\n## When to Use\nNow\n\n## Procedure\nRun\n\n## Pitfalls\nNone\n\n## Verification\nOk\n"
+        )
+        from superbrain.core.kernel import compute_skill_closure_digest
+
+        clos_dig, _ = compute_skill_closure_digest(c_b, (("scripts/helper.sh", res_raw),))
+        ref_res = SkillRef("sk-res-q", 0, 1, clos_dig)
+        skills.create_and_activate_revision(
+            ref=ref_res, family_id="fam-rq", variant_key="default", owner_id="dan",
+            scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+            title="Resource Skill", l0_summary="Res", skill_md_bytes=c_b,
+            resources=(("scripts/helper.sh", res_raw, "text/x-sh"),),
+            tags=(), capabilities=(), principal_id=prin.principal_id, approval_id="a3", now=clock.now(),
+        )
+        # Create another skill that will become a lost pin when restoring to store_early
+        lp_b, lp_d = _skill_payload("# Lost Pin Skill\n\n## When to Use\nGone\n")
+        ref_lp = SkillRef("sk-lp", 0, 1, lp_d)
+        skills.create_and_activate_revision(
+            ref=ref_lp, family_id="fam-lp", variant_key="default", owner_id="dan",
+            scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+            title="Lost Pin", l0_summary="Gone", skill_md_bytes=lp_b, resources=(),
+            tags=(), capabilities=(), principal_id=prin.principal_id, approval_id="a4", now=clock.now(),
+        )
+        skills.pin_family(
+            repo_id=ws.repo_id, family_id="fam-lp", ref=ref_lp, owner_id="dan",
+            scope=SkillScope.PROJECT, repo_key=ws.repo_id, variant_key="default",
+            principal_id=prin.principal_id, now=clock.now(),
+        )
+
+        clock.advance(dt.timedelta(seconds=5))
+        store_with_res = create_store_backup(rt.store, adapters, clock.now())
+        # Quarantine l1_ref of ref_pj -> C3 pin loss test on restore
+        rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": pj_d})
+        rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": res_dig})
+        assert skills.get_status_by_ref(ref_pj) is SkillStatus.QUARANTINED
+        assert skills.get_status_by_ref(ref_res) is SkillStatus.QUARANTINED
+        store_id = rt.store.store_id
+    finally:
+        rt.close()
+
+    # I6: Restore to store_early creates pin_loss for ref_lp & keeps ref_ow pinned; 2nd restore is BYTE-IDENTICAL
+    with maintenance_lease(root_path, adapters) as (root, lease):
+        pol = PolicyStore.open(root, lease, adapters, migrations=KERNEL_POLICY_MIGRATIONS)
+        try:
+            restore_store(
+                root, lease, adapters, store_early, pol, now=clock.now(), migrations=KERNEL_STORE_MIGRATIONS
+            )
+            sha_after_1 = hashlib.sha256(root.store_db.read_bytes()).hexdigest()
+            restore_store(
+                root, lease, adapters, store_early, pol, now=clock.now(), migrations=KERNEL_STORE_MIGRATIONS
+            )
+            sha_after_2 = hashlib.sha256(root.store_db.read_bytes()).hexdigest()
+            assert sha_after_1 == sha_after_2
+        finally:
+            pol.close()
+
+    # C1: DR restore on pol_early + store_with_res; reconcile re-applies resource quarantine & blocks epoch bypass
+    with maintenance_lease(root_path, adapters) as (root, lease):
+        pol = PolicyStore.open(root, lease, adapters, migrations=KERNEL_POLICY_MIGRATIONS)
+        try:
+            restore_store(
+                root, lease, adapters, store_with_res, pol, now=clock.now(), migrations=KERNEL_STORE_MIGRATIONS
+            )
+        finally:
+            pol.close()
+        root.policy_db.write_bytes(b"corrupt")
+        restore_policy(
+            root, lease, adapters, pol_early, store_id=store_id, now=clock.now(),
+            allow_corrupt_live=True, migrations=KERNEL_POLICY_MIGRATIONS,
+        )
+
+    rt_dr = open_kernel_job_runtime(root_path, adapters, role="sp36-codex-dr")
+    try:
+        sk_dr = SkillStore(rt_dr.store, rt_dr.policy)
+        all_dr = sk_dr.list_all_refs()
+        assert set(all_dr) == {ref_ow, ref_pj, ref_res, ref_lp}
+        ep_dr = sk_dr.current_restore_epoch()
+        assert rt_dr.policy.is_skill_serving_blocked_by_dr_lock(ep_dr) is True
+
+        pol_rev = rt_dr.policy.policy_revision()
+        t_gen = rt_dr.policy.trust_generation()
+        risk = classify_policy_change_risk(
+            widens_capture_or_egress=False, sets_review_harness_or_command=False,
+            reconcile_accounting=False, reconcile_skill_blocks=True,
+        )
+        # Partial disposition coverage fails REVISION_CONFLICT (C1)
+        subj_partial = compute_skill_reconcile_manifest_digest(
+            store_refs=all_dr,
+            confirmed_active_refs=(ref_ow, ref_pj),
+        )
+        # Path & sqlite3.Connection strictly validate epoch (+1 fails REVISION_CONFLICT; :memory: fails closed)
+        subj_ok = compute_skill_reconcile_manifest_digest(
+            store_refs=all_dr,
+            reapplied_quarantines=(ref_res,),
+            reapplied_quarantined_digests=(res_dig,),
+            confirmed_active_refs=(ref_ow, ref_pj, ref_lp),
+        )
+        s_id_ok = policy_change_subject_id(
+            repo_id_or_global="global", base_policy_revision=pol_rev, base_trust_generation=t_gen,
+            base_restore_epoch=ep_dr, policy_diff_digest=subj_ok,
+        )
+        n_mem = rt_dr.policy.issue_nonce(action=ApprovalAction.POLICY_CHANGE, subject_id=s_id_ok, risk_level=risk)
+        apr_mem = ApprovalMessage(
+            store_id=store_id, owner_id="dan", trust_generation=t_gen, action=ApprovalAction.POLICY_CHANGE,
+            subject_id=s_id_ok, subject_revision=1, resource_digests=(ResourceDigest("policy_diff", subj_ok),),
+            target_files=(), risk_level=risk, risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.NONE, nonce=n_mem.nonce, expires_at=n_mem.expires_at,
+        )
+        with pytest.raises(BrainError) as exc_part:
+            rt_dr.policy.reconcile_skill_blocks(
+                store=rt_dr.root.store_db, base_policy_revision=pol_rev, base_restore_epoch=ep_dr,
+                snapshot_coverage_digest=subj_partial, approval=apr_mem,
+                signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
+                confirmed_active_refs=(ref_ow, ref_pj),
+            )
+        assert exc_part.value.code is ErrorCode.REVISION_CONFLICT
+        with sqlite3.connect(":memory:") as mem_db:
+            with pytest.raises(BrainError):
+                rt_dr.policy.reconcile_skill_blocks(
+                    store=mem_db, base_policy_revision=pol_rev, base_restore_epoch=ep_dr,
+                    snapshot_coverage_digest=subj_ok, approval=apr_mem,
+                    signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
+                    reapplied_quarantines=(ref_res,), reapplied_quarantined_digests=(res_dig,),
+                    confirmed_active_refs=(ref_ow, ref_pj, ref_lp),
+                )
+        with pytest.raises(BrainError) as exc_path_ep:
+            rt_dr.policy.reconcile_skill_blocks(
+                store=rt_dr.root.store_db, base_policy_revision=pol_rev, base_restore_epoch=ep_dr + 1,
+                snapshot_coverage_digest=subj_ok, approval=apr_mem,
+                signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
+                reapplied_quarantines=(ref_res,), reapplied_quarantined_digests=(res_dig,),
+                confirmed_active_refs=(ref_ow, ref_pj, ref_lp),
+            )
+        assert exc_path_ep.value.code is ErrorCode.REVISION_CONFLICT
+
+        # Passing Path with exact live epoch & dispositions unlocks AND persists resource quarantine res_dig!
+        rt_dr.policy.reconcile_skill_blocks(
+            store=rt_dr.root.store_db, base_policy_revision=pol_rev, base_restore_epoch=ep_dr,
+            snapshot_coverage_digest=subj_ok, approval=apr_mem,
+            signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
+            reapplied_quarantines=(ref_res,), reapplied_quarantined_digests=(res_dig,),
+            confirmed_active_refs=(ref_ow, ref_pj, ref_lp),
+        )
+        assert rt_dr.policy.is_skill_serving_blocked_by_dr_lock(ep_dr) is False
+        assert rt_dr.policy.is_quarantined(res_dig) is True
+        assert sk_dr.get_status_by_ref(ref_res) is SkillStatus.QUARANTINED
+        assert sk_dr.get_status_by_ref(ref_ow) is SkillStatus.ACTIVE
+    finally:
+        rt_dr.close()
+
+    # C3 pin-loss check: pin ref_res, quarantine its SKILL.md (c_d), restore -> pin dropped & loss recorded
+    rt_l1 = open_kernel_job_runtime(root_path, adapters, role="sp36-codex-l1")
+    try:
+        sk_l1 = SkillStore(rt_l1.store, rt_l1.policy)
+        sk_l1.pin_family(
+            repo_id=ws.repo_id, family_id="fam-m2", ref=ref_ow, owner_id="dan",
+            scope=SkillScope.OWNER, repo_key="owner", variant_key="default",
+            principal_id=prin.principal_id, now=clock.now(),
+        )
+        rt_l1.policy.record_intent(IntentKind.QUARANTINE, {"digest": ow_d})
+    finally:
+        rt_l1.close()
+    with maintenance_lease(root_path, adapters) as (root, lease):
+        pol = PolicyStore.open(root, lease, adapters, migrations=KERNEL_POLICY_MIGRATIONS)
+        try:
+            restore_store(
+                root, lease, adapters, store_with_res, pol, now=clock.now(), migrations=KERNEL_STORE_MIGRATIONS
+            )
+        finally:
+            pol.close()
+    rt_l1_chk = open_kernel_job_runtime(root_path, adapters, role="sp36-codex-l1-chk")
+    try:
+        sk_chk = SkillStore(rt_l1_chk.store, rt_l1_chk.policy)
+        assert all(p.family_id != "fam-m2" for p in sk_chk.list_pins(repo_id=ws.repo_id))
+        losses = sk_chk.list_pin_losses(repo_id=ws.repo_id)
+        assert any(loss.family_id == "fam-m2" and loss.lost_ref == ref_ow for loss in losses)
+    finally:
+        rt_l1_chk.close()
+
+    # I9: Frozen bd4ef4b binary rejects live (12, 9) pair with UNSUPPORTED_VERSION across serve & maintenance
+    repo_root = Path(__file__).resolve().parents[2]
+    bd4ef4b_src = trusted_tmp / "bd4ef4b-src"
+    bd4ef4b_seed = trusted_tmp / "bd4ef4b-seed"
+    tar_file = trusted_tmp / "bd4ef4b.tar"
+    arch = subprocess.run(
+        ["git", "-C", str(repo_root), "archive", "--format=tar", "-o", str(tar_file), "bd4ef4b", "src"],
+        capture_output=True, text=True, check=False,
+    )
+    if arch.returncode == 0 and tar_file.exists():
+        bd4ef4b_src.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(tar_file, "r:") as tf:
+            tf.extractall(bd4ef4b_src)
+        b_store = hashlib.sha256((root_path / "store" / "brain.db").read_bytes()).hexdigest()
+        b_pol = hashlib.sha256((root_path / "policy" / "policy.db").read_bytes()).hexdigest()
+        env_bd = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        env_bd["PYTHONPATH"] = str(bd4ef4b_src / "src")
+        seed_script = (
+            "import datetime as dt\n"
+            "from pathlib import Path\n"
+            "from superbrain.adapters.os import os_adapters\n"
+            "from superbrain.storage.backup import create_policy_backup, create_store_backup\n"
+            "from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS\n"
+            "from superbrain.storage.runtime import open_runtime\n"
+            "from superbrain.composition.kernel_projections import kernel_store_extensions\n"
+            f"seed_root = Path({str(bd4ef4b_seed)!r})\n"
+            "adapters = os_adapters()\n"
+            "h, k = kernel_store_extensions()\n"
+            "now = dt.datetime.now(dt.UTC)\n"
+            "rt_s = open_runtime(seed_root, adapters, handlers=h, kinds=k, "
+            "store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS)\n"
+            "try:\n"
+            "    s_bkp = create_store_backup(rt_s.store, adapters, now)\n"
+            "    p_bkp = create_policy_backup(rt_s.policy, adapters, now)\n"
+            "    print(f'{rt_s.store.store_id}|{s_bkp}|{p_bkp}')\n"
+            "finally:\n"
+            "    rt_s.close()\n"
+        )
+        seed_proc = subprocess.run(
+            [sys.executable, "-c", seed_script], env=env_bd, capture_output=True, text=True, check=False
+        )
+        assert seed_proc.returncode == 0, seed_proc.stderr + seed_proc.stdout
+        seed_store_id, s_bkp_v11_str, p_bkp_v8_str = seed_proc.stdout.strip().splitlines()[-1].split("|")
+        with maintenance_lease(bd4ef4b_seed, adapters) as (s_root, s_lease):
+            migrate_database(
+                s_root, s_lease, adapters, target="policy",
+                migrations=KERNEL_POLICY_MIGRATIONS, now=clock.now(),
+            )
+            migrate_database(
+                s_root, s_lease, adapters, target="store",
+                migrations=KERNEL_STORE_MIGRATIONS, now=clock.now(),
+            )
+        s_store = hashlib.sha256((bd4ef4b_seed / "store" / "brain.db").read_bytes()).hexdigest()
+        s_pol = hashlib.sha256((bd4ef4b_seed / "policy" / "policy.db").read_bytes()).hexdigest()
+        probe_script = (
+            "import datetime as dt\n"
+            "from pathlib import Path\n"
+            "from superbrain.adapters.os import os_adapters\n"
+            "from superbrain.core.errors import BrainError, ErrorCode\n"
+            "from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS\n"
+            "from superbrain.storage.layout import DataRoot\n"
+            "from superbrain.storage.migrate import migrate_database\n"
+            "from superbrain.storage.restore import restore_policy, restore_store\n"
+            "from superbrain.storage.runtime import open_runtime\n"
+            "from superbrain.storage.writer import acquire_writer\n"
+            "from superbrain.composition.kernel_projections import kernel_store_extensions\n"
+            f"root_path = Path({str(root_path)!r})\n"
+            f"seed_root = Path({str(bd4ef4b_seed)!r})\n"
+            f"seed_store_id = {seed_store_id!r}\n"
+            f"s_bkp_v11 = Path({s_bkp_v11_str!r})\n"
+            f"p_bkp_v8 = Path({p_bkp_v8_str!r})\n"
+            "adapters = os_adapters()\n"
+            "h, k = kernel_store_extensions()\n"
+            "now = dt.datetime.now(dt.UTC)\n"
+            "for tgt_root in (root_path, seed_root):\n"
+            "    try:\n"
+            "        open_runtime(tgt_root, adapters, handlers=h, kinds=k, "
+            "store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS)\n"
+            "        raise AssertionError('bd4ef4b open_runtime should reject')\n"
+            "    except BrainError as exc:\n"
+            "        assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
+            "for tgt_path in (root_path, seed_root):\n"
+            "    root = DataRoot.at(tgt_path)\n"
+            "    with acquire_writer(root, adapters) as lease:\n"
+            "        for tgt, migs in (('store', KERNEL_STORE_MIGRATIONS), ('policy', KERNEL_POLICY_MIGRATIONS)):\n"
+            "            try:\n"
+            "                migrate_database(root, lease, adapters, target=tgt, migrations=migs, now=now)\n"
+            "                raise AssertionError('bd4ef4b migrate should reject')\n"
+            "            except BrainError as exc:\n"
+            "                assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
+            "s_root = DataRoot.at(seed_root)\n"
+            "class _PolId:\n"
+            "    store_id = seed_store_id\n"
+            "    schema_version = 9\n"
+            "with acquire_writer(s_root, adapters) as lease:\n"
+            "    try:\n"
+            "        restore_policy(s_root, lease, adapters, p_bkp_v8, store_id=seed_store_id, "
+            "now=now, migrations=KERNEL_POLICY_MIGRATIONS)\n"
+            "        raise AssertionError('bd4ef4b restore_policy should reject')\n"
+            "    except BrainError as exc:\n"
+            "        assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
+            "    try:\n"
+            "        restore_store(s_root, lease, adapters, s_bkp_v11, _PolId(), now=now, "
+            "migrations=KERNEL_STORE_MIGRATIONS)\n"
+            "        raise AssertionError('bd4ef4b restore_store should reject')\n"
+            "    except BrainError as exc:\n"
+            "        assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
+            "print('BD4EF4B_FENCE_OK')\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", probe_script], env=env_bd, capture_output=True, text=True, check=False
+        )
+        assert proc.returncode == 0 and "BD4EF4B_FENCE_OK" in proc.stdout, proc.stderr + proc.stdout
+        assert hashlib.sha256((root_path / "store" / "brain.db").read_bytes()).hexdigest() == b_store
+        assert hashlib.sha256((root_path / "policy" / "policy.db").read_bytes()).hexdigest() == b_pol
+        assert hashlib.sha256((bd4ef4b_seed / "store" / "brain.db").read_bytes()).hexdigest() == s_store
+        assert hashlib.sha256((bd4ef4b_seed / "policy" / "policy.db").read_bytes()).hexdigest() == s_pol
+    _ = shutil

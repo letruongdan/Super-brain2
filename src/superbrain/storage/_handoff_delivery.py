@@ -65,6 +65,7 @@ def tx_record_work_delivery(
     degraded_codes: Sequence[str],
     now: datetime,
     task_id_provided: bool | None = None,
+    omit_continuity: bool = False,
 ) -> CreateWorkTaskResult:
     live_epoch = _require_v8_ready(self._store, self._policy)
     require_opaque_id(delivery_id, label="delivery_id")
@@ -168,8 +169,8 @@ def tx_record_work_delivery(
     if observed_newer and _m._OBSERVED_NEWER_CODE not in eff_degraded_codes:
         eff_degraded_codes.append(_m._OBSERVED_NEWER_CODE)
 
-    served_ep = eff_live.revision_epoch
-    served_rev = eff_live.revision
+    served_ep = None if omit_continuity else eff_live.revision_epoch
+    served_rev = None if omit_continuity else eff_live.revision
     served_dig: str | None = None
     if served_rev is not None and served_ep is not None and not create_task:
         hrow_dig = db.execute(

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from superbrain.application.dispatch import KernelToolDomain
 from superbrain.ports.clock import Clock
 from superbrain.storage.runtime import Runtime
+
+if TYPE_CHECKING:
+    from superbrain.application.skills import SkillService
 
 
 def build_default_handoff_domain(
@@ -43,20 +46,27 @@ def build_default_handoff_domain(
     )
 
 
-def reconcile_skill_activations_for_runtime(*, rt: Runtime, clock: Clock) -> int:
-    """Reconcile any stranded SP3 ``skill_activation_grants`` at daemon startup or post-restore."""
+def build_default_skill_service(*, rt: Runtime, clock: Clock) -> SkillService | None:
+    """Build the production SP3 ``SkillService`` when store v12 and policy v9 are admitted."""
     if rt.store.schema_version < 12 or rt.policy.schema_version < 9:
-        return 0
+        return None
     from superbrain.application.skills import SkillService
     from superbrain.ports._skill_ports import SkillPolicyPort, SkillStorePort
     from superbrain.storage.skills import SkillStore
 
-    svc = SkillService(
+    return SkillService(
         skills=cast(SkillStorePort, SkillStore(rt.store, rt.policy)),
         policy=cast(SkillPolicyPort, rt.policy),
         clock=clock,
     )
-    return svc.reconcile_pending_activations()
+
+
+def reconcile_skill_activations_for_runtime(*, rt: Runtime, clock: Clock) -> int:
+    """Reconcile any stranded SP3 ``skill_activation_grants`` at daemon startup or post-restore."""
+    svc = build_default_skill_service(rt=rt, clock=clock)
+    if svc is None:
+        return 0
+    return int(svc.reconcile_pending_activations())
 
 
 def make_default_handoff_domain_factory(

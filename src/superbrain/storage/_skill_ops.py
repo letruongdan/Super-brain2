@@ -295,6 +295,44 @@ def activate_pending_in_tx(
     return decode_revision_row(tuple(updated))
 
 
+def reject_pending_in_tx(
+    db: sqlite3.Connection,
+    *,
+    ref: SkillRef,
+    stamp: str,
+) -> SkillRevisionRow:
+    """Reject a ``pending_approval`` revision without disturbing the live active head or pins."""
+    rev = read_revision_by_ref_in_tx(db, ref)
+    if rev is None:
+        raise BrainError(ErrorCode.NOT_FOUND, "skill revision not found")
+    if rev.status is not SkillStatus.PENDING_APPROVAL:
+        raise BrainError(ErrorCode.REVISION_CONFLICT, f"cannot reject skill from status {rev.status.value}")
+    db.execute(
+        "UPDATE skill_revisions SET status = 'rejected' "
+        "WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",
+        (ref.skill_id, ref.revision_epoch, ref.revision, ref.digest),
+    )
+    db.execute(
+        "UPDATE skill_heads SET head_status = 'rejected', updated_at = ? "
+        "WHERE family_id = ? AND variant_key = ? AND scope = ? AND repo_key = ? "
+        "AND head_skill_id = ? AND head_revision_epoch = ? AND head_revision = ? AND head_digest = ?",
+        (
+            stamp,
+            rev.family_id,
+            rev.variant_key,
+            rev.scope.value,
+            rev.repo_key,
+            ref.skill_id,
+            ref.revision_epoch,
+            ref.revision,
+            ref.digest,
+        ),
+    )
+    updated = read_revision_by_ref_in_tx(db, ref)
+    assert updated is not None
+    return updated
+
+
 def upsert_pin_in_tx(
     db: sqlite3.Connection,
     *,
@@ -311,6 +349,7 @@ def upsert_pin_in_tx(
     db.execute(
         f"INSERT INTO skill_pins ({PIN_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT (repo_id, family_id) DO UPDATE SET "
+        "owner_id = excluded.owner_id, scope = excluded.scope, repo_key = excluded.repo_key, "
         "variant_key = excluded.variant_key, skill_id = excluded.skill_id, "
         "revision_epoch = excluded.revision_epoch, revision = excluded.revision, "
         "digest = excluded.digest, pinned_at = excluded.pinned_at, "

@@ -12,6 +12,7 @@ from superbrain.core.kernel import ArtifactReadAck, SkillRef
 from superbrain.ports.kernel import KernelTx
 from superbrain.ports.skills import SkillUsageBreakdownDTO
 from superbrain.storage._skill_models import db_of
+from superbrain.storage._skill_queries import read_applied_skill_read_source_in_db
 from superbrain.storage._skill_restore import has_table
 from superbrain.storage.ledger import utc_timestamp
 
@@ -309,6 +310,7 @@ class SkillUsageMixin:
                     "read_mode": read_mode or "explicit",
                     "ack_id": ack.ack_id,
                     "served_receipt_id": ack.served_receipt_id,
+                    "task_id": task_id,
                 },
                 now=now,
             )
@@ -350,6 +352,7 @@ class SkillUsageMixin:
         task_id: str,
         owner_id: str,
         repo_id: str,
+        checkout_id: str = "",
         principal_id: str,
         harness_id: str,
         os_name: str = "",
@@ -373,6 +376,9 @@ class SkillUsageMixin:
             now=now,
         )
         for sref in applied_skill_refs:
+            actual_source = read_applied_skill_read_source_in_db(
+                db, delivery_id=delivery_id, task_id=task_id, principal_id=principal_id, ref=sref
+            )
             record_skill_usage_event_in_db(
                 db,
                 delivery_id=delivery_id,
@@ -384,13 +390,20 @@ class SkillUsageMixin:
                 task_id=task_id,
                 ref=sref,
                 level="declared_applied",
-                read_mode="delivery",
+                read_mode=actual_source,
                 served_receipt_id=None,
                 outcome_id=outcome_id,
                 local_file_excluded=False,
-                detail={"outcome": outcome, "task_id": task_id},
+                detail={
+                    "outcome": outcome,
+                    "task_id": task_id,
+                    "applied_read_source": actual_source or "unserved",
+                },
                 now=now,
             )
+        payload_out: dict[str, object] = {"outcome_id": outcome_id, "status": "declared"}
+        if checkout_id:
+            payload_out["_checkout_id"] = checkout_id
         db.execute(
             "INSERT INTO skill_submission_outcomes "
             "(episode_id, owner_id, repo_id, principal_id, payload_json, created_at) "
@@ -400,12 +413,14 @@ class SkillUsageMixin:
                 owner_id,
                 repo_id,
                 principal_id,
-                json.dumps({"outcome_id": outcome_id, "status": "declared"}),
+                json.dumps(payload_out),
                 utc_timestamp(now),
             ),
         )
 
-    def read_outcome_result(self, outcome_id: str, *, owner_id: str) -> tuple[str, str, dict[str, object]] | None:
+    def read_outcome_result(
+        self, outcome_id: str, *, owner_id: str
+    ) -> tuple[str, str | None, str, dict[str, object]] | None:
         conn = self._read_conn()
         try:
             if not has_table(conn, "skill_submission_outcomes"):
@@ -420,7 +435,9 @@ class SkillUsageMixin:
             parsed = json.loads(str(row[2]))
             if not isinstance(parsed, dict):
                 return None
-            return (str(row[0]), str(row[1]), parsed)
+            raw_chk = parsed.pop("_checkout_id", None)
+            chk = None if raw_chk is None else str(raw_chk)
+            return (str(row[0]), chk, str(row[1]), parsed)
         finally:
             conn.close()
 

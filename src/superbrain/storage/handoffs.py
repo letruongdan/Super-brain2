@@ -450,6 +450,7 @@ class HandoffStore(HandoffStorePort):
         degraded_codes: Sequence[str],
         now: datetime,
         task_id_provided: bool | None = None,
+        omit_continuity: bool = False,
     ) -> CreateWorkTaskResult:
         return _handoff_delivery.tx_record_work_delivery(
             self, tx, delivery_id=delivery_id, task_id=task_id, owner_id=owner_id, repo_id=repo_id,
@@ -457,7 +458,7 @@ class HandoffStore(HandoffStorePort):
             description_bytes=description_bytes, create_task=create_task, source_snapshot_id=source_snapshot_id,
             snapshot_status=snapshot_status, assignment_id=assignment_id, resume_ref=resume_ref,
             seen_handoff_refs=seen_handoff_refs, exposure_evidence=exposure_evidence, degraded_codes=degraded_codes,
-            now=now, task_id_provided=task_id_provided,
+            now=now, task_id_provided=task_id_provided, omit_continuity=omit_continuity,
         )
 
     def read_delivery_outcome(

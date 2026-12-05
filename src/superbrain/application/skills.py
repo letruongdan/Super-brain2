@@ -9,11 +9,14 @@ from typing import cast
 
 from superbrain.application._skills_activate import (
     activate_skill_op,
+    apply_skill_privacy_op,
     extract_sections,
     guess_mime,
     inherit_parent_resources,
+    parse_skill_proposal_ref,
     prepare_skill_pin_op,
     reconcile_pending_activations_op,
+    reject_skill_op,
 )
 from superbrain.application._skills_delivery import SkillDeliveryServiceMixin
 from superbrain.application._skills_usage import SkillUsageServiceMixin
@@ -27,6 +30,7 @@ from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     FilterPolicy,
+    LineageRef,
     Principal,
     RepoFlags,
     Scope,
@@ -79,53 +83,20 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
         self._clock = clock
         self._privacy = privacy_filter if privacy_filter is not None else PrivacyFilter()
 
-    def _apply_privacy(
-        self,
-        *,
-        title: str,
-        when_to_use: str,
-        procedure: str,
-        pitfalls: str,
-        verification: str,
-        harness_notes: str | None,
-        tags: tuple[str, ...],
-        resources: tuple[SkillResourceInput, ...],
-        fpolicy: FilterPolicy,
-    ) -> None:
-        payload: dict[str, JsonValue] = {
-            "title": title,
-            "when_to_use": when_to_use,
-            "procedure": procedure,
-            "pitfalls": pitfalls,
-            "verification": verification,
-            "harness_notes": harness_notes,
-            "tags": list(tags),
-        }
-        safe = self._privacy.apply(payload, fpolicy)
-        if safe.redacted_count > 0 or safe.stripped_keys_count > 0:
-            raise BrainError(ErrorCode.INVALID_INPUT, "privacy filter rejected secret material in skill")
-        for res in resources:
-            raw = res.decoded_bytes()
-            try:
-                text = raw.decode("utf-8")
-            except UnicodeDecodeError:
-                continue
-            res_safe = self._privacy.apply(text, fpolicy)
-            if res_safe.redacted_count > 0 or res_safe.stripped_keys_count > 0:
-                raise BrainError(ErrorCode.INVALID_INPUT, "privacy filter rejected secret material in skill resource")
+    def _apply_privacy(self, *, title: str, when_to_use: str, procedure: str, pitfalls: str,
+                       verification: str, harness_notes: str | None, tags: tuple[str, ...],
+                       capabilities: tuple[str, ...], resources: tuple[SkillResourceInput, ...],
+                       fpolicy: FilterPolicy) -> None:
+        apply_skill_privacy_op(
+            self._privacy, title=title, when_to_use=when_to_use, procedure=procedure,
+            pitfalls=pitfalls, verification=verification, harness_notes=harness_notes,
+            tags=tags, capabilities=capabilities, resources=resources, fpolicy=fpolicy,
+        )
 
     def prepare_skill_episode(
-        self,
-        *,
-        args: Mapping[str, JsonValue],
-        episode_id: str,
-        owner_id: str,
-        repo_id: str,
-        principal: Principal,
-        flags: RepoFlags,
-        workspace_identifiers: Sequence[str],
-        checkout_paths: Sequence[str],
-        now: datetime,
+        self, *, args: Mapping[str, JsonValue], episode_id: str, owner_id: str, repo_id: str,
+        checkout_id: str | None = None, principal: Principal, flags: RepoFlags,
+        workspace_identifiers: Sequence[str], checkout_paths: Sequence[str], now: datetime,
     ) -> tuple[tuple[bytes, ...], Callable[[KernelTx, tuple[str, ...]], None]]:
         """Validate and stage blobs for a ``submit_episode`` skill branch, returning CAS blobs + TX callback."""
         if not flags.manual_submission:
@@ -134,13 +105,9 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
             def _apply_disabled(tx: KernelTx, evidence_ids: tuple[str, ...]) -> None:
                 _ = evidence_ids
                 self._skills.tx_record_submission_outcome(
-                    tx,
-                    episode_id=episode_id,
-                    owner_id=owner_id,
-                    repo_id=repo_id,
-                    principal_id=principal.principal_id,
-                    payload_json=json.dumps(policy_res.to_dict()),
-                    now=now,
+                    tx, episode_id=episode_id, owner_id=owner_id, repo_id=repo_id,
+                    principal_id=principal.principal_id, payload_json=json.dumps(policy_res.to_dict()),
+                    now=now, checkout_id=checkout_id,
                 )
 
             return (), _apply_disabled
@@ -150,39 +117,27 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
 
         fpolicy = filter_policy_for(flags)
         if "skill_pin" in args:
-            return self._prepare_skill_pin(
-                raw_pin=args["skill_pin"],
-                episode_id=episode_id,
-                owner_id=owner_id,
-                repo_id=repo_id,
-                principal=principal,
-                now=now,
+            return prepare_skill_pin_op(
+                skills=self._skills,
+                require_readable_fn=lambda ref, oid, rid: self._require_readable_revision(
+                    ref, owner_id=oid, repo_id=rid
+                ),
+                raw_pin=args["skill_pin"], episode_id=episode_id, owner_id=owner_id,
+                repo_id=repo_id, checkout_id=checkout_id, principal=principal, now=now,
             )
 
         if "skill_draft" in args:
             return self._prepare_skill_draft(
-                raw_draft=args["skill_draft"],
-                episode_id=episode_id,
-                owner_id=owner_id,
-                repo_id=repo_id,
-                principal=principal,
-                fpolicy=fpolicy,
-                workspace_identifiers=workspace_identifiers,
-                checkout_paths=checkout_paths,
-                now=now,
+                raw_draft=args["skill_draft"], episode_id=episode_id, owner_id=owner_id, repo_id=repo_id,
+                checkout_id=checkout_id, principal=principal, fpolicy=fpolicy,
+                workspace_identifiers=workspace_identifiers, checkout_paths=checkout_paths, now=now,
             )
 
         if "skill_patch" in args:
             return self._prepare_skill_patch(
-                raw_patch=args["skill_patch"],
-                episode_id=episode_id,
-                owner_id=owner_id,
-                repo_id=repo_id,
-                principal=principal,
-                fpolicy=fpolicy,
-                workspace_identifiers=workspace_identifiers,
-                checkout_paths=checkout_paths,
-                now=now,
+                raw_patch=args["skill_patch"], episode_id=episode_id, owner_id=owner_id, repo_id=repo_id,
+                checkout_id=checkout_id, principal=principal, fpolicy=fpolicy,
+                workspace_identifiers=workspace_identifiers, checkout_paths=checkout_paths, now=now,
             )
 
         raise BrainError(ErrorCode.INVALID_INPUT, "expected skill submission payload")
@@ -194,6 +149,7 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
         episode_id: str,
         owner_id: str,
         repo_id: str,
+        checkout_id: str | None = None,
         principal: Principal,
         fpolicy: FilterPolicy,
         workspace_identifiers: Sequence[str],
@@ -211,6 +167,7 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
             verification=draft.verification,
             harness_notes=draft.harness_notes,
             tags=draft.tags,
+            capabilities=draft.capabilities,
             resources=draft.resources,
             fpolicy=fpolicy,
         )
@@ -237,6 +194,7 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
             episode_id=episode_id,
             owner_id=owner_id,
             repo_id=repo_id,
+            checkout_id=checkout_id,
             principal=principal,
             scope=SkillScope.PROJECT,
             family_id=family_id,
@@ -268,6 +226,7 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
         episode_id: str,
         owner_id: str,
         repo_id: str,
+        checkout_id: str | None = None,
         principal: Principal,
         fpolicy: FilterPolicy,
         workspace_identifiers: Sequence[str],
@@ -305,6 +264,7 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
             verification=verification,
             harness_notes=harness_notes,
             tags=tags,
+            capabilities=capabilities,
             resources=resources,
             fpolicy=fpolicy,
         )
@@ -312,6 +272,7 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
             episode_id=episode_id,
             owner_id=owner_id,
             repo_id=repo_id,
+            checkout_id=checkout_id,
             principal=principal,
             scope=SkillScope.PROJECT,
             family_id=parent.family_id,
@@ -341,6 +302,7 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
         episode_id: str,
         owner_id: str,
         repo_id: str,
+        checkout_id: str | None = None,
         principal: Principal,
         scope: SkillScope,
         family_id: str,
@@ -485,32 +447,10 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
                 principal_id=principal.principal_id,
                 payload_json=json.dumps(result.to_dict()),
                 now=now,
+                checkout_id=checkout_id,
             )
 
         return blobs, _apply
-
-    def _prepare_skill_pin(
-        self,
-        *,
-        raw_pin: JsonValue,
-        episode_id: str,
-        owner_id: str,
-        repo_id: str,
-        principal: Principal,
-        now: datetime,
-    ) -> tuple[tuple[bytes, ...], Callable[[KernelTx, tuple[str, ...]], None]]:
-        return prepare_skill_pin_op(
-            skills=self._skills,
-            require_readable_fn=lambda ref, oid, rid: self._require_readable_revision(
-                ref, owner_id=oid, repo_id=rid
-            ),
-            raw_pin=raw_pin,
-            episode_id=episode_id,
-            owner_id=owner_id,
-            repo_id=repo_id,
-            principal=principal,
-            now=now,
-        )
 
     def _require_readable_revision(
         self, ref: SkillRef, *, owner_id: str, repo_id: str
@@ -537,15 +477,43 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
         row = self._skills.read_submission_outcome(episode_id, owner_id=principal.owner_id)
         if row is None:
             raise BrainError(ErrorCode.NOT_FOUND, "skill submission outcome not found")
-        row_repo_id, row_principal_id, payload = row
+        row_repo_id, row_checkout_id, row_principal_id, payload = row
         if row_principal_id != principal.principal_id:
             raise BrainError(ErrorCode.NOT_FOUND, "skill submission outcome not found")
-        if selected_scope is not None and selected_scope.repo_id != row_repo_id:
-            raise BrainError(ErrorCode.NOT_FOUND, "skill submission outcome not found")
-        scope = Scope(row_repo_id, selected_scope.checkout_id if selected_scope is not None else None)
+        if selected_scope is not None:
+            if selected_scope.repo_id != row_repo_id:
+                raise BrainError(ErrorCode.NOT_FOUND, "skill submission outcome not found")
+            if selected_scope.checkout_id is not None and row_checkout_id != selected_scope.checkout_id:
+                raise BrainError(ErrorCode.NOT_FOUND, "skill submission outcome not found")
+        eff_chk = row_checkout_id or (selected_scope.checkout_id if selected_scope is not None else None)
+        scope = Scope(row_repo_id, eff_chk)
         if not self._policy.allows(principal, scope, action="submit_episode"):
             raise BrainError(ErrorCode.NOT_FOUND, "skill submission outcome not found")
         return cast(dict[str, JsonValue], payload)
+
+    def skill_lineage_for_submission(self, args: Mapping[str, JsonValue]) -> tuple[frozenset[LineageRef], bool]:
+        raw_patch = args.get("skill_patch")
+        if isinstance(raw_patch, Mapping) and isinstance(base_raw := raw_patch.get("base_ref"), Mapping):
+            return self._skills.skill_lineage_sources(SkillRef.from_dict(base_raw))
+        raw_draft = args.get("skill_draft")
+        if isinstance(raw_draft, Mapping) and isinstance(var_raw := raw_draft.get("variant_of"), Mapping):
+            return self._skills.skill_lineage_sources(SkillRef.from_dict(var_raw))
+        return frozenset(), False
+
+    def find_proposal_revision(self, proposal_ref: str, *, owner_id: str) -> SkillRevisionView | None:
+        parsed = parse_skill_proposal_ref(proposal_ref)
+        if parsed is None:
+            return None
+        sid, ep, rev_num = parsed
+        rev = self._skills.read_revision_by_epoch_num(
+            skill_id=sid, revision_epoch=ep, revision=rev_num, owner_id=owner_id
+        )
+        if rev is None:
+            raise BrainError(ErrorCode.NOT_FOUND, "skill proposal not found")
+        return rev
+
+    def list_pending_proposals(self, *, owner_id: str) -> tuple[SkillRevisionView, ...]:
+        return self._skills.list_pending_revisions(owner_id=owner_id)
 
     def activate_skill(
         self,
@@ -558,6 +526,27 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
     ) -> SkillRevisionView:
         """Consume HIGH ``SKILL_ACTIVATE`` approval, open grant, activate head, and close grant cleanly."""
         return activate_skill_op(
+            skills=self._skills,
+            policy=self._policy,
+            clock=self._clock,
+            ref=ref,
+            approval=approval,
+            signer_id=signer_id,
+            channel=channel,
+            new_sign_count=new_sign_count,
+        )
+
+    def reject_skill(
+        self,
+        *,
+        ref: SkillRef,
+        approval: ApprovalMessage,
+        signer_id: str | None,
+        channel: ApprovalChannel,
+        new_sign_count: int | None = None,
+    ) -> SkillRevisionView:
+        """Consume HIGH ``REJECT`` approval and mark pending skill ``REJECTED``."""
+        return reject_skill_op(
             skills=self._skills,
             policy=self._policy,
             clock=self._clock,

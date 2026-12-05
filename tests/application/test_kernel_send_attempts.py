@@ -3047,6 +3047,57 @@ def test_sp2_1_r1_historical_i2_read_ack_hmac_replay_and_tamper_rejection(
             None,
             ObjectRef(kind="episode_result", id="res-r1-ep-ep2", revision=1, digest=TREE_A),
         )
+        no_ack_out_idem = "idem_r1_out_no_ack"
+        no_ack_out_args: dict[str, JsonValue] = {
+            "schema_version": "2.0",
+            "workspace_id": ws.repo_id,
+            "delivery_id": "deliv-r1-01",
+            "outcome": "success",
+            "applied_refs": [{"kind": "skill", "id": "art-r1-01", "revision": 1, "digest": rd_l1.digest}],
+            "idempotency_key": no_ack_out_idem,
+        }
+        _seed_legacy_row(
+            "record_outcome",
+            no_ack_out_idem,
+            no_ack_out_args,
+            "res-r1-out-noack",
+            None,
+            ObjectRef(kind="outcome_result", id="res-r1-out-noack", revision=1, digest=TREE_A),
+        )
+        empty_ack_out_idem = "idem_r1_out_empty_ack"
+        empty_ack_out_args: dict[str, JsonValue] = {
+            **no_ack_out_args,
+            "read_acks": [],
+            "idempotency_key": empty_ack_out_idem,
+        }
+        _seed_legacy_row(
+            "record_outcome",
+            empty_ack_out_idem,
+            empty_ack_out_args,
+            "res-r1-out-empty",
+            None,
+            ObjectRef(kind="outcome_result", id="res-r1-out-empty", revision=1, digest=TREE_A),
+        )
+        mixed_out_idem = "idem_r1_out_mixed"
+        mixed_out_args: dict[str, JsonValue] = {
+            **no_ack_out_args,
+            "read_acks": [
+                {
+                    **legacy_ack_main,
+                    "artifact_id": "art-r1-01",
+                    "revision_epoch": 0,
+                }
+            ],
+            "idempotency_key": mixed_out_idem,
+        }
+        _seed_legacy_row(
+            "record_outcome",
+            mixed_out_idem,
+            mixed_out_args,
+            "res-r1-out-mixed",
+            None,
+            ObjectRef(kind="outcome_result", id="res-r1-out-mixed", revision=1, digest=TREE_A),
+        )
         with rt.store.transaction() as txn:
             advance_c4_hwm(txn.db, committed_at, current_hwm=None)
         clock.advance(dt.timedelta(minutes=1))
@@ -3198,6 +3249,43 @@ def test_sp2_1_r1_historical_i2_read_ack_hmac_replay_and_tamper_rejection(
             _expect_err(
                 "record_outcome",
                 dispatch(bad_out_call, _ctx(), auth=auth, dispatcher=dispatcher),
+                ErrorCode.IDEMPOTENCY_CONFLICT,
+            )
+
+        # Historical record_outcome variants (absent/empty/mixed read_acks + legacy applied_refs) + tamper reject
+        sp2_no_ack = {**no_ack_out_args, "applied_refs": sp2_applied_main}
+        call_no_ack = normalize_call("record_outcome", sp2_no_ack, seeded.principal, selected_scope=scope)
+        assert _expect_ok(
+            "record_outcome", dispatch(call_no_ack, _ctx(), auth=auth, dispatcher=dispatcher)
+        ) == {"outcome_id": "res-r1-out-noack", "status": "declared"}
+        sp2_empty_ack = {**empty_ack_out_args, "applied_refs": sp2_applied_main}
+        call_empty_ack = normalize_call("record_outcome", sp2_empty_ack, seeded.principal, selected_scope=scope)
+        assert _expect_ok(
+            "record_outcome", dispatch(call_empty_ack, _ctx(), auth=auth, dispatcher=dispatcher)
+        ) == {"outcome_id": "res-r1-out-empty", "status": "declared"}
+        assert _expect_ok(
+            "record_outcome",
+            dispatch(
+                normalize_call(
+                    "record_outcome",
+                    {**mixed_out_args, "applied_refs": sp2_applied_main},
+                    seeded.principal,
+                    selected_scope=scope,
+                ),
+                _ctx(),
+                auth=auth,
+                dispatcher=dispatcher,
+            ),
+        ) == {"outcome_id": "res-r1-out-mixed", "status": "declared"}
+        for bad_hist in (
+            {**no_ack_out_args, "applied_refs": [{**sp2_applied_main[0], "revision_epoch": 1}]},  # type: ignore[dict-item]
+            {**no_ack_out_args, "applied_refs": [{**sp2_applied_main[0], "digest": rd_alt.digest}]},  # type: ignore[dict-item]
+            {**sp2_no_ack, "outcome": "failure"},
+        ):
+            call_bad_hist = normalize_call("record_outcome", bad_hist, seeded.principal, selected_scope=scope)
+            _expect_err(
+                "record_outcome",
+                dispatch(call_bad_hist, _ctx(), auth=auth, dispatcher=dispatcher),
                 ErrorCode.IDEMPOTENCY_CONFLICT,
             )
 

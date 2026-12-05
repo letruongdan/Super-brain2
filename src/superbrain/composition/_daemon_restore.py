@@ -412,6 +412,7 @@ class DaemonRestoreHandler(RestoreHandler):
         self._session.rebind_after_restore(rt=rt, job_store=job_store, job_service=job_service, ready=new_ready)
         svc = self._operator.service()
         if svc is not None:
+            from superbrain.composition._daemon_handoff_factory import build_default_skill_service
             from superbrain.composition._layer2_live import reconcile_live_layer2_all
 
             if self._seen_configured_layer2 is not None:
@@ -425,6 +426,7 @@ class DaemonRestoreHandler(RestoreHandler):
                     self._adapters,
                     service_cls=self._review_apply_cls,
                 ),
+                skill_activation=build_default_skill_service(rt=rt, clock=self._clock),
                 live_layer2_check=lambda: reconcile_live_layer2_all(
                     self._session.rt.policy,
                     store=self._session.rt.store,

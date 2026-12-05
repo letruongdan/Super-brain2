@@ -1282,6 +1282,18 @@ def test_i2_to_sp2_daemon_upgrade_replays_read_acks_and_marks_store4_attempts_un
                 out_res_i2 = mcp_i2.call("record_outcome", out_args_i2)
                 assert out_res_i2["ok"] is True
                 i2_out_data = cast(dict[str, Any], out_res_i2["data"])
+
+                noack_out_args_i2: dict[str, Any] = {
+                    "schema_version": "2.0",
+                    "workspace_id": ws_a.repo_id,
+                    "delivery_id": delivery_id,
+                    "outcome": "success",
+                    "applied_refs": [{"kind": "skill", "id": "art-upg-l1-out", "revision": 1, "digest": digest_out}],
+                    "idempotency_key": "idem-upg-noack-1",
+                }
+                noack_res_i2 = mcp_i2.call("record_outcome", noack_out_args_i2)
+                assert noack_res_i2["ok"] is True
+                i2_noack_data = cast(dict[str, Any], noack_res_i2["data"])
         finally:
             i2_proc.close()
 
@@ -1335,7 +1347,17 @@ def test_i2_to_sp2_daemon_upgrade_replays_read_acks_and_marks_store4_attempts_un
                 assert out_replay["ok"] is True
                 assert out_replay["data"] == i2_out_data
 
+                noack_replay = mcp_sp2.call("record_outcome", {**noack_out_args_i2, "applied_refs": sp2_applied_out})
+                assert noack_replay["ok"] is True
+                assert noack_replay["data"] == i2_noack_data
                 tamper_dig = digest_bytes(b"tampered upgrade payload\n")
+                for bad_noack in (
+                    {**noack_out_args_i2, "applied_refs": [{**sp2_applied_out[0], "revision_epoch": 1}]},
+                    {**noack_out_args_i2, "applied_refs": [{**sp2_applied_out[0], "digest": tamper_dig}]},
+                ):
+                    err_na = mcp_sp2.call("record_outcome", bad_noack)
+                    assert err_na["ok"] is False
+                    assert cast(dict[str, Any], err_na["error"])["code"] == ErrorCode.IDEMPOTENCY_CONFLICT.value
                 ep_tampers = (
                     {**ep_args_i2, "read_acks": [{**sp2_ack_ep, "artifact_id": "art-wrong"}]},
                     {**ep_args_i2, "read_acks": [{**sp2_ack_ep, "revision_epoch": 1}]},

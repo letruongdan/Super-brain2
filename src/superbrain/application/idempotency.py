@@ -85,36 +85,58 @@ def _verify_legacy_read_ack_hmac(
     if call.tool not in {"submit_episode", "record_outcome"}:
         return False
     raw_acks = call.arguments.get("read_acks")
-    if not isinstance(raw_acks, list) or not raw_acks:
+    ack_variants: list[tuple[bool, object | None]] = [(False, raw_acks if "read_acks" in call.arguments else None)]
+    if isinstance(raw_acks, list) and raw_acks and principal_id is not None and resolve_send_attempt is not None:
+        stripped_acks: list[dict[str, object]] = []
+        all_ack_dicts = True
+        for r in raw_acks:
+            if not isinstance(r, Mapping) or "artifact_id" not in r or "revision_epoch" not in r:
+                all_ack_dicts = False
+                break
+            stripped_acks.append({str(k): v for k, v in r.items() if k not in {"artifact_id", "revision_epoch"}})
+        if all_ack_dicts:
+            ack_variants.append((True, stripped_acks))
+
+    has_applied = call.tool == "record_outcome" and "applied_refs" in call.arguments
+    raw_applied = call.arguments.get("applied_refs")
+    applied_variants: list[tuple[bool, object | None]] = [(False, raw_applied if has_applied else None)]
+    if has_applied and isinstance(raw_applied, list):
+        stripped_applied: list[object] = []
+        changed_applied = False
+        for item in raw_applied:
+            if isinstance(item, dict) and item.get("kind") == "skill" and item.get("revision_epoch") == 0:
+                stripped_applied.append({k: v for k, v in item.items() if k != "revision_epoch"})
+                changed_applied = True
+            else:
+                stripped_applied.append(item)
+        if changed_applied:
+            applied_variants.append((True, stripped_applied))
+
+    scope_dict = call.selected_scope.to_dict() if call.selected_scope is not None else None
+    matched = False
+    used_legacy_acks = False
+    for ack_stripped, ack_val in ack_variants:
+        for app_stripped, app_val in applied_variants:
+            if not ack_stripped and not app_stripped:
+                continue
+            cand_args: dict[str, object] = dict(call.arguments)
+            if ack_stripped:
+                cand_args["read_acks"] = ack_val
+            if app_stripped:
+                cand_args["applied_refs"] = app_val
+            cand_payload = canonical_json({"tool": call.tool, "selected_scope": scope_dict, "arguments": cand_args})
+            cand_digest = compute_canonical_payload_hmac(key_bytes, cand_payload)
+            if hmac.compare_digest(cand_digest.encode("ascii"), expected_digest.encode("ascii")):
+                matched = True
+                used_legacy_acks = ack_stripped
+                break
+        if matched:
+            break
+    if not matched:
         return False
-    if principal_id is None or resolve_send_attempt is None:
-        return False
-    legacy_acks: list[dict[str, object]] = []
-    for raw_ack in raw_acks:
-        if not isinstance(raw_ack, dict) or "artifact_id" not in raw_ack or "revision_epoch" not in raw_ack:
-            return False
-        legacy_acks.append({k: v for k, v in raw_ack.items() if k not in {"artifact_id", "revision_epoch"}})
-    legacy_args: dict[str, object] = {**call.arguments, "read_acks": legacy_acks}
-    if call.tool == "record_outcome":
-        raw_applied = call.arguments.get("applied_refs")
-        if isinstance(raw_applied, list):
-            legacy_applied: list[object] = []
-            for item in raw_applied:
-                if isinstance(item, dict) and item.get("kind") == "skill" and item.get("revision_epoch") == 0:
-                    legacy_applied.append({k: v for k, v in item.items() if k != "revision_epoch"})
-                else:
-                    legacy_applied.append(item)
-            legacy_args["applied_refs"] = legacy_applied
-    legacy_payload = canonical_json(
-        {
-            "tool": call.tool,
-            "selected_scope": call.selected_scope.to_dict() if call.selected_scope is not None else None,
-            "arguments": legacy_args,
-        }
-    )
-    legacy_actual = compute_canonical_payload_hmac(key_bytes, legacy_payload)
-    if not hmac.compare_digest(legacy_actual.encode("ascii"), expected_digest.encode("ascii")):
-        return False
+    if not used_legacy_acks:
+        return True
+    assert isinstance(raw_acks, list) and principal_id is not None and resolve_send_attempt is not None
     parsed_acks: list[tuple[str, str, str, int, int, tuple[ResourceDigest, ...]]] = []
     for raw_ack in raw_acks:
         assert isinstance(raw_ack, dict)

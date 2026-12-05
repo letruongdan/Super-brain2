@@ -10,6 +10,7 @@ from superbrain.core._kernel_approval import ApprovalChannel, ApprovalMessage
 from superbrain.core.kernel import (
     ArtifactReadAck,
     AuthSnapshot,
+    LineageRef,
     Principal,
     Scope,
     SkillRef,
@@ -57,6 +58,8 @@ class SkillRevisionView(Protocol):
     def title(self) -> str: ...
     @property
     def l0_summary(self) -> str: ...
+    @property
+    def l1_ref(self) -> str: ...
     @property
     def resources(self) -> tuple[SkillResourceMetaView, ...]: ...
     @property
@@ -198,6 +201,23 @@ class SkillPolicyPort(Protocol):
         self, *, grant_id: str, reason: str = "committed"
     ) -> SkillActivationGrantView: ...
 
+    def consume_approval_and_open_skill_activation_grant(
+        self,
+        *,
+        approval: ApprovalMessage,
+        signer_id: str | None,
+        channel: ApprovalChannel,
+        new_sign_count: int | None = None,
+        ref: SkillRef,
+        family_id: str,
+        variant_key: str,
+        scope: str,
+        repo_key: str,
+        expected_restore_epoch: int,
+        base_ref: SkillRef | None,
+        intent_id: str,
+    ) -> SkillActivationGrantView: ...
+
     def list_skill_activation_grants(self) -> tuple[SkillActivationGrantView, ...]: ...
 
     def is_signer_active(self, signer_id: str) -> bool: ...
@@ -263,6 +283,31 @@ class SkillStorePort(Protocol):
         expected_base_ref: SkillRef | None = None,
     ) -> SkillRevisionView: ...
 
+    def reject_pending_revision(
+        self,
+        *,
+        ref: SkillRef,
+        now: datetime,
+    ) -> SkillRevisionView: ...
+
+    def is_revision_head(self, ref: SkillRef) -> bool: ...
+
+    def tx_is_revision_head(self, tx: KernelTx, ref: SkillRef) -> bool: ...
+
+    def verify_revision_closure_intact(self, ref: SkillRef, *, now: datetime) -> bool: ...
+
+    def list_pending_revisions(self, *, owner_id: str) -> tuple[SkillRevisionView, ...]: ...
+
+    def read_revision_by_epoch_num(
+        self, *, skill_id: str, revision_epoch: int, revision: int, owner_id: str
+    ) -> SkillRevisionView | None: ...
+
+    def skill_lineage_sources(self, ref: SkillRef) -> tuple[frozenset[LineageRef], bool]: ...
+
+    def tx_is_intent_applied(self, tx: KernelTx, intent_id: str) -> bool: ...
+
+    def is_intent_applied(self, intent_id: str) -> bool: ...
+
     def tx_pin_family_for_repo(
         self,
         tx: KernelTx,
@@ -296,11 +341,12 @@ class SkillStorePort(Protocol):
         principal_id: str,
         payload_json: str,
         now: datetime,
+        checkout_id: str | None = None,
     ) -> None: ...
 
     def read_submission_outcome(
         self, episode_id: str, *, owner_id: str
-    ) -> tuple[str, str, dict[str, object]] | None: ...
+    ) -> tuple[str, str | None, str, dict[str, object]] | None: ...
 
     def list_active_candidates_in_scope(
         self, *, owner_id: str, repo_id: str
@@ -384,6 +430,7 @@ class SkillStorePort(Protocol):
         task_id: str,
         owner_id: str,
         repo_id: str,
+        checkout_id: str = "",
         principal_id: str,
         harness_id: str,
         os_name: str = "",
@@ -395,7 +442,7 @@ class SkillStorePort(Protocol):
 
     def read_outcome_result(
         self, outcome_id: str, *, owner_id: str
-    ) -> tuple[str, str, dict[str, object]] | None: ...
+    ) -> tuple[str, str | None, str, dict[str, object]] | None: ...
 
     def record_standalone_usage_event(
         self,

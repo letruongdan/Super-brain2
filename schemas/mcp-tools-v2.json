@@ -549,6 +549,17 @@
       "additionalProperties": false,
       "required": ["base_ref"],
       "minProperties": 2,
+      "anyOf": [
+        {"required": ["title"]},
+        {"required": ["when_to_use"]},
+        {"required": ["procedure"]},
+        {"required": ["pitfalls"]},
+        {"required": ["verification"]},
+        {"required": ["harness_notes"]},
+        {"required": ["tags"]},
+        {"required": ["capabilities"]},
+        {"required": ["resources"]}
+      ],
       "properties": {
         "base_ref": {"$ref": "#/$defs/SkillRef"},
         "title": {

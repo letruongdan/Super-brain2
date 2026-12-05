@@ -7,7 +7,7 @@ from datetime import datetime
 
 from superbrain.application import handoff_service as _m
 from superbrain.application.dispatch import PreparedEffect, submit_episode_scope
-from superbrain.application.lineage import admit_source_snapshot, resolve_binding
+from superbrain.application.lineage import admit_source_snapshot, record_task_lineage, resolve_binding
 from superbrain.application.privacy import filter_policy_for
 from superbrain.application.send_attempts import (
     ProjectedReadAck,
@@ -133,11 +133,17 @@ def _prepare_submit_episode(
             episode_id=episode_id,
             owner_id=ctx.principal.owner_id,
             repo_id=hdr.repo_id,
+            checkout_id=hdr.checkout_id,
             principal=ctx.principal,
             flags=flags,
             workspace_identifiers=ws_ids,
             checkout_paths=chk_paths,
             now=now,
+        )
+        parent_lineage, parent_unknown = (
+            self._skills.skill_lineage_for_submission(args)
+            if flags.manual_submission
+            else (frozenset(), False)
         )
         all_blobs = tuple(b for _, b in evidence_items) + skill_blobs
 
@@ -152,6 +158,8 @@ def _prepare_submit_episode(
                 projected_acks=projected_acks,
                 now=now,
             )
+            if parent_lineage or parent_unknown:
+                record_task_lineage(tx, task_id, parent_lineage, unknown=parent_unknown)
             mut_res = self._handoffs.tx_commit_handoff_mutation(
                 tx,
                 task_id=task_id,
@@ -333,6 +341,7 @@ def _prepare_work_task(self: _m.HandoffKernelDomain, call: Call, ctx: CallContex
     raw_budget = args.get("context_budget_tokens", _m._DEFAULT_BUDGET_TOKENS)
     budget_tokens = raw_budget if type(raw_budget) is int and raw_budget >= 1 else _m._DEFAULT_BUDGET_TOKENS
     continuity_tokens = 0
+    omit_continuity = False
     if (
         not create_task
         and existing is not None
@@ -368,7 +377,12 @@ def _prepare_work_task(self: _m.HandoffKernelDomain, call: Call, ctx: CallContex
                 "status": "ok",
             }
         )
-        continuity_tokens = utf8_byte_v1_tokens(len(canonical_json(cont_item)))
+        measured_cont = utf8_byte_v1_tokens(len(canonical_json(cont_item)))
+        if measured_cont > budget_tokens:
+            omit_continuity = True
+            continuity_tokens = 0
+        else:
+            continuity_tokens = measured_cont
     skill_budget_tokens = max(0, budget_tokens - continuity_tokens)
     skill_nom = None
     if self._skills is not None:
@@ -411,6 +425,7 @@ def _prepare_work_task(self: _m.HandoffKernelDomain, call: Call, ctx: CallContex
             exposure_evidence="none",
             degraded_codes=degraded_codes,
             now=now,
+            omit_continuity=omit_continuity,
         )
         if self._skills is not None and skill_nom is not None:
             self._skills.tx_record_work_delivery(

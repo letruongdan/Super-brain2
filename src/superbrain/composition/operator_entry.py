@@ -20,6 +20,7 @@ from superbrain.application.approvals import (
     OperatorService,
     PreparedOperatorCall,
     RestoreHandler,
+    SkillActivationOperatorPort,
 )
 from superbrain.application.owner_loop import OwnerLoop
 from superbrain.application.review_apply import ReviewApplyService
@@ -148,6 +149,7 @@ def build_operator_service(
     expected_leaf_cert_sha256: str | None = None,
     server_cert_path: Path | None = None,
     live_layer2_check: Callable[[], None] | None = None,
+    skill_activation: SkillActivationOperatorPort | None = None,
 ) -> OperatorService:
     """The operator service over ``policy`` with real SSH, localhost WebAuthn, and bootstrap wiring."""
     return OperatorService(
@@ -158,6 +160,7 @@ def build_operator_service(
         restore_handler=restore_handler,
         live_layer2_check=live_layer2_check,
         doctor_handler=doctor_handler,
+        skill_activation=skill_activation,
         bootstrap_handler=(
             bootstrap_handler
             if bootstrap_handler is not None

@@ -2,9 +2,22 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 from superbrain.ports.skills import SkillRef, SkillScope, SkillStatus
+
+
+def is_closure_quarantined(
+    *,
+    closure_digest: str,
+    l1_ref: str,
+    resource_digests: Iterable[str],
+    is_quarantined: Callable[[str], bool],
+) -> bool:
+    """Return True iff the closure manifest, ``SKILL.md`` blob (``l1_ref``), or any attachment is quarantined."""
+    if is_quarantined(closure_digest) or is_quarantined(l1_ref):
+        return True
+    return any(is_quarantined(d) for d in resource_digests)
 
 
 def is_readable_in_scope(

@@ -1072,3 +1072,264 @@ def test_sp36_remediation_same_variant_patch_unadopted_dr_replay_pin_change_caps
         assert len(full_sel.selected_revisions) >= 1 and tiny_sel.selected_revisions == ()
     finally:
         rt.close()
+
+
+def test_codex_remediation_c3_i5_i11(trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import base64
+
+    from superbrain.composition._daemon_handoff_factory import build_default_handoff_domain
+    from superbrain.core.kernel import compute_skill_closure_digest, render_skill_md
+    from superbrain.ports.policy import IntentKind
+    from superbrain.storage.skills import SkillStore
+
+    clock = FakeClock(dt.datetime(2026, 12, 5, 11, 0, tzinfo=dt.UTC))
+    adapters = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp36-codex-deliv"
+    chk = trusted_tmp / "chk-deliv-cr"
+    chk.mkdir()
+    rt = open_kernel_job_runtime(root_path, adapters, role="sp36-codex-deliv")
+    try:
+        cred = seed_principal_and_credential(rt.policy, owner_id="dan", harness_id="claude-code", machine_id="m1")
+        ws = register_workspace_direct(rt, clock, cred.principal, alias="ws-cd", checkout_dir=chk)
+        rt.store.reconcile_policy()
+        scope = Scope(ws.repo_id, ws.checkout_id)
+        domain = build_default_handoff_domain(rt=rt, clock=clock, writer_epoch=rt.lease.epoch)
+        assert domain is not None
+        bridge = KernelBridge(store=rt.store, policy=rt.policy, clock=clock, writer_epoch=rt.lease.epoch, domain=domain)
+        skills_st = SkillStore(rt.store, rt.policy)
+
+        # Seed resource-bearing skill so l1_ref != closure ref.digest (C3)
+        res_raw = b"echo helper-c3\n"
+        l1_md = render_skill_md(
+            title="Quarantine L1 Target xyzl1q",
+            when_to_use="When debugging xyzl1q failure mode",
+            procedure="Run scripts/l1.sh.",
+            pitfalls="None",
+            verification="Ok",
+        )
+        l1_dig = digest_bytes(l1_md)
+        clos_dig, _ = compute_skill_closure_digest(skill_md_bytes=l1_md, resources=(("scripts/l1.sh", res_raw),))
+        assert l1_dig != clos_dig
+        ref_l1q = SkillRef("sk-c3-l1q", 0, 1, clos_dig)
+        skills_st.create_and_activate_revision(
+            ref=ref_l1q, family_id="fam-c3-l1q", variant_key="default", owner_id="dan",
+            scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+            title="Quarantine L1 Target xyzl1q", l0_summary="When debugging xyzl1q failure mode",
+            skill_md_bytes=l1_md, resources=(("scripts/l1.sh", res_raw, "text/plain"),),
+            tags=("xyzl1q",), capabilities=(), base_ref=None,
+            principal_id=cred.principal.principal_id, approval_id="apr-l1q", now=clock.now(),
+        )
+
+        # Deliver before quarantine & verify L1 succeeds initially
+        t_c3 = _call_ok(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws.repo_id, "checkout_id": ws.checkout_id,
+             "description": "xyzl1q triage", "idempotency_key": _k("c3-p1")},
+            scope=scope,
+        )
+        assert any(s["id"] == ref_l1q.skill_id for s in t_c3["skills"])
+        get_c3_key = _k("c3-get-pre")
+        pre_got = _call_ok(
+            bridge, rt, cred, "get_artifact",
+            {"kind": "skill", "workspace_id": ws.repo_id, "task_id": t_c3["task_id"],
+             "delivery_id": t_c3["delivery_id"], "skill_ref": ref_l1q.to_dict(), "level": "L1",
+             "idempotency_key": get_c3_key},
+            scope=scope,
+        )
+        assert pre_got["status"] == "ok"
+
+        # Now quarantine ONLY l1_ref (l1_dig) + spy CAS reads -> 0 CAS reads on ALL read/search/prepare/replay paths
+        rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": l1_dig})
+        cas_reads: list[str] = []
+        orig_read = cas_mod.read_held_blob_or_none
+
+        def _spy_read(db: Any, cas_root: Any, root_obj: Any, dig: str, **kw: Any) -> bytes | None:
+            cas_reads.append(dig)
+            return orig_read(db, cas_root, root_obj, dig, **kw)
+
+        monkeypatch.setattr(cas_mod, "read_held_blob_or_none", _spy_read)
+
+        t_c3_post = _call_ok(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws.repo_id, "checkout_id": ws.checkout_id,
+             "description": "xyzl1q post quarantine", "idempotency_key": _k("c3-p2")},
+            scope=scope,
+        )
+        assert all(s["id"] != ref_l1q.skill_id for s in t_c3_post["skills"])
+        sr_c3 = _call_ok(
+            bridge, rt, cred, "search_knowledge",
+            {"workspace_id": ws.repo_id, "query": "xyzl1q"},
+            scope=scope,
+        )
+        assert all(item["id"] != ref_l1q.skill_id for item in sr_c3["items"])
+        for g_args in (
+            {"kind": "skill", "workspace_id": ws.repo_id, "task_id": t_c3["task_id"], "skill_ref": ref_l1q.to_dict(),
+             "level": "L0", "idempotency_key": _k("c3-g-l0")},
+            {"kind": "skill", "workspace_id": ws.repo_id, "task_id": t_c3["task_id"], "skill_ref": ref_l1q.to_dict(),
+             "level": "L1", "idempotency_key": _k("c3-g-l1")},
+            {"kind": "skill", "workspace_id": ws.repo_id, "task_id": t_c3["task_id"],
+             "delivery_id": t_c3["delivery_id"], "skill_ref": ref_l1q.to_dict(), "level": "L1",
+             "idempotency_key": get_c3_key},
+            {"kind": "skill", "workspace_id": ws.repo_id, "task_id": t_c3["task_id"],
+             "delivery_id": t_c3["delivery_id"], "skill_ref": ref_l1q.to_dict(), "level": "L2",
+             "idempotency_key": _k("c3-g-l2")},
+        ):
+            g_res = _call_ok(bridge, rt, cred, "get_artifact", g_args, scope=scope)
+            assert g_res["status"] == "redacted" and g_res["reason"] == "quarantined", g_res
+        assert cas_reads == []
+
+        # I5: Variant-scoped owner suppression & unpinned stale delivery head -> no_longer_eligible
+        ow_md = render_skill_md(
+            title="Walrus Cache Owner xyzwalrus",
+            when_to_use="Optimize xyzwalrus queries",
+            procedure="Use WAL cache.",
+            pitfalls="None",
+            verification="Ok",
+        )
+        ref_ow_i5 = SkillRef("sk-i5-ow", 0, 1, compute_skill_closure_digest(skill_md_bytes=ow_md, resources=())[0])
+        skills_st.create_and_activate_revision(
+            ref=ref_ow_i5, family_id="fam-i5-var", variant_key="default", owner_id="dan",
+            scope=SkillScope.OWNER, repo_key="owner", source=SkillSource.AGENT_REPORTED,
+            title="Walrus Cache Owner xyzwalrus", l0_summary="Optimize xyzwalrus queries",
+            skill_md_bytes=ow_md, resources=(), tags=("xyzwalrus",), capabilities=(),
+            principal_id=cred.principal.principal_id, approval_id="apr-i5-ow", now=clock.now(),
+        )
+        pj_md = render_skill_md(
+            title="Different Project Variant",
+            when_to_use="Windows-specific variant",
+            procedure="Run win tool.",
+            pitfalls="None",
+            verification="Ok",
+        )
+        ref_pj_i5 = SkillRef("sk-i5-pj", 0, 2, compute_skill_closure_digest(skill_md_bytes=pj_md, resources=())[0])
+        skills_st.create_and_activate_revision(
+            ref=ref_pj_i5, family_id="fam-i5-var", variant_key="win_special", owner_id="dan",
+            scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+            title="Different Project Variant", l0_summary="Windows-specific variant",
+            skill_md_bytes=pj_md, resources=(), tags=("win",), capabilities=(),
+            principal_id=cred.principal.principal_id, approval_id="apr-i5-pj", now=clock.now(),
+        )
+        t_i5_v = _call_ok(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws.repo_id, "checkout_id": ws.checkout_id,
+             "description": "Optimize xyzwalrus queries", "idempotency_key": _k("i5-var")},
+            scope=scope,
+        )
+        assert any(s["id"] == ref_ow_i5.skill_id for s in t_i5_v["skills"])
+
+        # Unpinned stale revision: deliver v1, supersede with v2 -> delivery get_artifact returns no_longer_eligible,
+        # explicit get_artifact returns ok
+        h1_md = render_skill_md(
+            title="Unpinned Head v1 xyzhead",
+            when_to_use="Handle xyzhead tasks",
+            procedure="Run v1.",
+            pitfalls="None",
+            verification="Ok",
+        )
+        ref_h1 = SkillRef("sk-i5-h1", 0, 1, compute_skill_closure_digest(skill_md_bytes=h1_md, resources=())[0])
+        skills_st.create_and_activate_revision(
+            ref=ref_h1, family_id="fam-i5-head", variant_key="default", owner_id="dan",
+            scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+            title="Unpinned Head v1 xyzhead", l0_summary="Handle xyzhead tasks",
+            skill_md_bytes=h1_md, resources=(), tags=("xyzhead",), capabilities=(),
+            principal_id=cred.principal.principal_id, approval_id="apr-i5-h1", now=clock.now(),
+        )
+        t_stale = _call_ok(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws.repo_id, "checkout_id": ws.checkout_id,
+             "description": "Handle xyzhead tasks", "idempotency_key": _k("i5-stale")},
+            scope=scope,
+        )
+        assert any(s["id"] == ref_h1.skill_id for s in t_stale["skills"])
+        h2_md = render_skill_md(
+            title="Unpinned Head v2 xyzhead",
+            when_to_use="Handle xyzhead tasks v2",
+            procedure="Run v2.",
+            pitfalls="None",
+            verification="Ok",
+        )
+        ref_h2 = SkillRef("sk-i5-h2", 0, 2, compute_skill_closure_digest(skill_md_bytes=h2_md, resources=())[0])
+        skills_st.create_and_activate_revision(
+            ref=ref_h2, family_id="fam-i5-head", variant_key="default", owner_id="dan",
+            scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+            title="Unpinned Head v2 xyzhead", l0_summary="Handle xyzhead tasks v2",
+            skill_md_bytes=h2_md, resources=(), tags=("xyzhead",), capabilities=(),
+            base_ref=ref_h1, principal_id=cred.principal.principal_id, approval_id="apr-i5-h2", now=clock.now(),
+        )
+        deliv_stale = _call_ok(
+            bridge, rt, cred, "get_artifact",
+            {"kind": "skill", "workspace_id": ws.repo_id, "task_id": t_stale["task_id"],
+             "delivery_id": t_stale["delivery_id"], "skill_ref": ref_h1.to_dict(), "level": "L1",
+             "idempotency_key": _k("i5-stale-g")},
+            scope=scope,
+        )
+        assert deliv_stale["status"] == "no_longer_eligible"
+        exp_stale = _call_ok(
+            bridge, rt, cred, "get_artifact",
+            {"kind": "skill", "workspace_id": ws.repo_id, "task_id": t_stale["task_id"],
+             "skill_ref": ref_h1.to_dict(), "level": "L1",
+             "idempotency_key": _k("i5-exp-g")},
+            scope=scope,
+        )
+        assert exp_stale["status"] == "ok"
+
+        # I11: context_budget_tokens drops over-budget continuity L0 whole (UTF-8 multi-byte) & replay matches
+        t_seed_c = _call_ok(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws.repo_id, "checkout_id": ws.checkout_id,
+             "description": "Seed continuity budget check", "idempotency_key": _k("i11-seed")},
+            scope=scope,
+        )
+        _call_ok(
+            bridge, rt, cred, "submit_episode",
+            {
+                "task_id": t_seed_c["task_id"], "session_id": "s-i11",
+                "workspace_id": ws.repo_id, "checkout_id": ws.checkout_id,
+                "evidence": [],
+                "base_revision": 0,
+                "fence": t_seed_c["handoff_live"]["fence"],
+                "handoff": {
+                    "working_goal": "Multi-byte continuity αβγδεζηθ " + "€" * 200,
+                },
+                "idempotency_key": _k("i11-ep"),
+            },
+            scope=scope,
+        )
+        tight_key = _k("i11-tight")
+        t_tight = _call_ok(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws.repo_id, "checkout_id": ws.checkout_id,
+             "task_id": t_seed_c["task_id"], "description": "Resume with tight budget",
+             "context_budget_tokens": 10, "idempotency_key": tight_key},
+            scope=scope,
+        )
+        assert t_tight["continuity"] == []
+        t_tight_rep = _call_ok(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws.repo_id, "checkout_id": ws.checkout_id,
+             "task_id": t_seed_c["task_id"], "description": "Resume with tight budget",
+             "context_budget_tokens": 10, "idempotency_key": tight_key},
+            scope=scope,
+        )
+        assert t_tight_rep["continuity"] == []
+
+        wide_key = _k("i11-wide")
+        t_wide = _call_ok(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws.repo_id, "checkout_id": ws.checkout_id,
+             "task_id": t_seed_c["task_id"], "description": "Resume with generous budget",
+             "context_budget_tokens": 4000, "idempotency_key": wide_key},
+            scope=scope,
+        )
+        assert len(t_wide["continuity"]) == 1
+        t_wide_rep = _call_ok(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws.repo_id, "checkout_id": ws.checkout_id,
+             "task_id": t_seed_c["task_id"], "description": "Resume with generous budget",
+             "context_budget_tokens": 4000, "idempotency_key": wide_key},
+            scope=scope,
+        )
+        assert t_wide_rep["continuity"] == t_wide["continuity"]
+        _ = base64
+    finally:
+        rt.close()

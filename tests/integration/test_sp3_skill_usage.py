@@ -982,3 +982,148 @@ def test_sp36_usage_read_acks_explicit_cross_deliv_monotonic_dedup_os_slice_and_
         _ = scope_b
     finally:
         rt.close()
+
+
+def test_codex_remediation_i7_i12(trusted_tmp: Path) -> None:
+    import sqlite3
+
+    from superbrain.composition._daemon_handoff_factory import build_default_handoff_domain
+    from superbrain.core.kernel import SkillScope, SkillSource, compute_skill_closure_digest, render_skill_md
+    from superbrain.storage.skills import SkillStore
+
+    clock = FakeClock(dt.datetime(2026, 12, 5, 12, 0, tzinfo=dt.UTC))
+    adapters = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp36-codex-usage"
+    chk_1 = trusted_tmp / "chk-u7-1"
+    chk_2 = trusted_tmp / "chk-u7-2"
+    chk_1.mkdir()
+    chk_2.mkdir()
+    rt = open_kernel_job_runtime(root_path, adapters, role="sp36-codex-usage")
+    try:
+        cred = seed_principal_and_credential(rt.policy, owner_id="dan", harness_id="claude-code", machine_id="m1")
+        ws_1 = register_workspace_direct(
+            rt, clock, cred.principal, alias="u-c1", checkout_dir=chk_1, remote="https://github.example/dan/u7.git"
+        )
+        ws_2 = register_workspace_direct(
+            rt, clock, cred.principal, alias="u-c2", checkout_dir=chk_2, remote="https://github.example/dan/u7.git"
+        )
+        assert ws_2.repo_id == ws_1.repo_id
+        rt.store.reconcile_policy()
+        scope_1 = Scope(ws_1.repo_id, ws_1.checkout_id)
+        scope_2 = Scope(ws_2.repo_id, ws_2.checkout_id)
+        domain = build_default_handoff_domain(rt=rt, clock=clock, writer_epoch=rt.lease.epoch)
+        bridge = KernelBridge(store=rt.store, policy=rt.policy, clock=clock, writer_epoch=rt.lease.epoch, domain=domain)
+        skills = SkillStore(rt.store, rt.policy)
+
+        def _seed(skill_id: str, fam: str, title: str, kw: str) -> SkillRef:
+            md = render_skill_md(
+                title=title, when_to_use=f"Handle {kw}", procedure=f"Run {kw}.", pitfalls="None", verification="Ok"
+            )
+            dig, _ = compute_skill_closure_digest(skill_md_bytes=md, resources=())
+            ref = SkillRef(skill_id, 0, 1, dig)
+            skills.create_and_activate_revision(
+                ref=ref, family_id=fam, variant_key="default", owner_id="dan",
+                scope=SkillScope.PROJECT, repo_key=ws_1.repo_id, source=SkillSource.AGENT_REPORTED,
+                title=title, l0_summary=f"Handle {kw}", skill_md_bytes=md, resources=(),
+                tags=(kw,), capabilities=(), principal_id=cred.principal.principal_id,
+                approval_id=f"apr-{skill_id}", now=clock.now(),
+            )
+            return ref
+
+        ref_deliv = _seed("sk-i12-del", "fam-i12-del", "Delivered xyzdeliv Target", "xyzdeliv")
+        ref_exp = _seed("sk-i12-exp", "fam-i12-exp", "Explicit xyzexplicit Only", "xyzexplicit")
+        ref_other = _seed("sk-i12-oth", "fam-i12-oth", "OtherDelivery xyzotheronly", "xyzotheronly")
+
+        # Deliver ONLY ref_other in w_other
+        w_other = _call_ok(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws_1.repo_id, "checkout_id": ws_1.checkout_id,
+             "description": "xyzotheronly unrelated", "idempotency_key": _k("i12-woth")},
+            scope=scope_1,
+        )
+        assert any(s["id"] == ref_other.skill_id for s in w_other["skills"])
+
+        # Deliver ONLY ref_deliv in w_prov (neither ref_exp nor ref_other is in w_prov["skills"])
+        w_prov = _call_ok(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws_1.repo_id, "checkout_id": ws_1.checkout_id,
+             "description": "xyzdeliv targeted work", "idempotency_key": _k("i12-wprov")},
+            scope=scope_1,
+        )
+        prov_ids = {s["id"] for s in w_prov["skills"]}
+        assert ref_deliv.skill_id in prov_ids
+        assert ref_exp.skill_id not in prov_ids
+        assert ref_other.skill_id not in prov_ids
+        d_prov = str(w_prov["delivery_id"])
+        t_prov = str(w_prov["task_id"])
+
+        # Read ref_exp explicitly (and submit its read_ack so explicit read_ack is persisted for t_prov)
+        g_exp = _call_ok(
+            bridge, rt, cred, "get_artifact",
+            {"kind": "skill", "workspace_id": ws_1.repo_id, "task_id": t_prov,
+             "skill_ref": ref_exp.to_dict(), "level": "L1", "idempotency_key": _k("i12-gexp")},
+            scope=scope_1,
+        )
+        bridge.finalize_send_attempt(bridge.build_send_completion(str(g_exp["served_receipt_id"])))
+        ack_exp = {
+            "served_receipt_id": g_exp["served_receipt_id"],
+            "task_id": t_prov,
+            "artifact_kind": "skill",
+            "artifact_id": ref_exp.skill_id,
+            "revision_epoch": ref_exp.revision_epoch,
+            "revision": ref_exp.revision,
+            "artifact_digest": ref_exp.digest,
+            "resource_digests": [{"name": r["name"], "digest": r["digest"]} for r in g_exp["resources"]],
+        }
+
+        def _obj(ref: SkillRef) -> dict[str, JsonValue]:
+            return {
+                "kind": "skill", "id": ref.skill_id,
+                "revision_epoch": ref.revision_epoch, "revision": ref.revision, "digest": ref.digest,
+            }
+
+        out_key = _k("i7-i12-out")
+        out_args: dict[str, JsonValue] = {
+            "workspace_id": ws_1.repo_id,
+            "delivery_id": d_prov,
+            "outcome": "success",
+            "applied_refs": [_obj(ref_deliv), _obj(ref_exp), _obj(ref_other)],
+            "read_acks": [ack_exp],
+            "idempotency_key": out_key,
+        }
+        res_out = _call_ok(bridge, rt, cred, "record_outcome", out_args, scope=scope_1)
+
+        # I12: Check declared_applied read_mode provenance in skill_usage & skill_usage_events for d_prov
+        conn = sqlite3.connect(str(rt.store.root.store_db))
+        try:
+            u_rows = conn.execute(
+                "SELECT skill_id, read_mode, level FROM skill_usage WHERE delivery_id = ?",
+                (d_prov,),
+            ).fetchall()
+            u_by_id = {str(r[0]): (r[1], str(r[2])) for r in u_rows}
+            assert u_by_id[ref_deliv.skill_id] == ("delivery", "declared_applied")
+            assert u_by_id[ref_exp.skill_id] == ("explicit", "declared_applied")
+            assert u_by_id[ref_other.skill_id] == (None, "declared_applied")
+            ev_rows = conn.execute(
+                "SELECT skill_id, detail_json FROM skill_usage_events "
+                "WHERE delivery_id = ? AND level = 'declared_applied'",
+                (d_prov,),
+            ).fetchall()
+            src_by_id = {str(r[0]): json.loads(str(r[1]))["applied_read_source"] for r in ev_rows}
+            assert src_by_id[ref_deliv.skill_id] == "delivery"
+            assert src_by_id[ref_exp.skill_id] == "explicit"
+            assert src_by_id[ref_other.skill_id] == "unserved"
+        finally:
+            conn.close()
+
+        # I7: Replay record_outcome on DIFFERENT checkout_id (scope_2) -> NOT_FOUND; tampered same-scope -> conflict
+        rep_wrong_chk = _dispatch(bridge, rt, cred, "record_outcome", out_args, scope=scope_2)
+        assert rep_wrong_chk["ok"] is False and rep_wrong_chk["error"]["code"] == ErrorCode.NOT_FOUND.value
+        rep_tamper = _dispatch(
+            bridge, rt, cred, "record_outcome", {**out_args, "outcome": "failure"}, scope=scope_1
+        )
+        assert rep_tamper["ok"] is False and rep_tamper["error"]["code"] == ErrorCode.IDEMPOTENCY_CONFLICT.value
+        rep_ok = _call_ok(bridge, rt, cred, "record_outcome", out_args, scope=scope_1)
+        assert rep_ok == res_out
+    finally:
+        rt.close()

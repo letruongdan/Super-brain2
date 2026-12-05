@@ -73,6 +73,10 @@ class SkillCandidateRow:
         return self.row.l0_summary
 
     @property
+    def l1_ref(self) -> str:
+        return self.row.l1_ref
+
+    @property
     def resources(self) -> tuple[StoredSkillResourceMeta, ...]:
         return self.row.resources
 

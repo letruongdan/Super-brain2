@@ -1,0 +1,395 @@
+"""Query, ancestor-lineage, closure-verification & delivery-source helpers for ``SkillStore``."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime
+
+from superbrain.core._kernel_skills import compute_skill_closure_digest
+from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.kernel import LineageRef, ObjectRef, SkillRef, SkillScope, SkillStatus
+from superbrain.ports.kernel import KernelTx
+from superbrain.storage._skill_models import (
+    REV_COLS,
+    SkillRevisionRow,
+    db_of,
+    decode_revision_row,
+)
+from superbrain.storage._skill_ops import read_head_row_in_tx, read_revision_by_ref_in_tx
+from superbrain.storage._skill_restore import (
+    PIN_LOSS_COLS,
+    SkillPinLossRecord,
+    decode_pin_loss,
+    has_table,
+)
+from superbrain.storage.kinds import RetentionClass
+from superbrain.storage.ledger import utc_timestamp
+from superbrain.storage.policy_store import PolicyStore
+from superbrain.storage.store import Store
+
+
+def verify_closure_blobs_in_tx(
+    txn: object,
+    *,
+    rev: SkillRevisionRow,
+    expected_digest: str,
+    now: datetime,
+) -> None:
+    """Verify live CAS held blobs for ``SKILL.md`` and every resource match ``expected_digest``."""
+    read_held = txn.read_held_blob  # type: ignore[attr-defined]
+    skill_md_bytes = read_held(rev.l1_ref, holder_kind="event", holder_id=rev.l1_holder_id, now=now)
+    if skill_md_bytes is None:
+        raise BrainError(ErrorCode.NOT_FOUND, "skill SKILL.md blob missing or redacted")
+    res_pairs: list[tuple[str, bytes]] = []
+    for res in rev.resources:
+        raw_res = read_held(res.digest, holder_kind="event", holder_id=res.holder_id, now=now)
+        if raw_res is None:
+            raise BrainError(ErrorCode.NOT_FOUND, "skill resource blob missing or redacted")
+        res_pairs.append((res.relpath, raw_res))
+    computed_digest, _ = compute_skill_closure_digest(skill_md_bytes, res_pairs)
+    if computed_digest != expected_digest:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "skill closure digest mismatch")
+
+
+def is_revision_head_in_db(db: sqlite3.Connection, ref: SkillRef) -> bool:
+    if not has_table(db, "skill_revisions") or not has_table(db, "skill_heads"):
+        return False
+    rev = read_revision_by_ref_in_tx(db, ref)
+    if rev is None or rev.status is not SkillStatus.ACTIVE:
+        return False
+    head = read_head_row_in_tx(
+        db, family_id=rev.family_id, variant_key=rev.variant_key, scope=rev.scope, repo_key=rev.repo_key
+    )
+    return head is not None and head.active_ref == ref
+
+
+def list_skill_ancestors_in_db(
+    db: sqlite3.Connection, ref: SkillRef
+) -> tuple[tuple[SkillRevisionRow, ...], bool]:
+    """Walk ``ref -> base_ref -> ...`` transitively; return ``(rows_oldest_to_parent_or_self, missing_ancestor)``."""
+    if not has_table(db, "skill_revisions"):
+        return (), True
+    chain: list[SkillRevisionRow] = []
+    seen: set[SkillRef] = set()
+    cur_ref: SkillRef | None = ref
+    while cur_ref is not None:
+        if cur_ref in seen:
+            return tuple(chain), True
+        seen.add(cur_ref)
+        row = read_revision_by_ref_in_tx(db, cur_ref)
+        if row is None:
+            return tuple(chain), True
+        chain.append(row)
+        cur_ref = row.base_ref
+    return tuple(chain), False
+
+
+def skill_lineage_sources_for_ref(
+    db: sqlite3.Connection, ref: SkillRef
+) -> tuple[frozenset[LineageRef], bool]:
+    """Resolve provenance ``LineageRef`` set for ``ref`` and all ancestors (Case 97)."""
+    chain, missing = list_skill_ancestors_in_db(db, ref)
+    if not chain:
+        return frozenset(), True
+    sources: set[LineageRef] = set()
+    unknown = missing
+    for anc in chain:
+        if anc.scope is SkillScope.PROJECT and anc.repo_key:
+            sources.add(
+                LineageRef(
+                    owner_id=anc.owner_id,
+                    repo_id=anc.repo_key,
+                    source=ObjectRef(
+                        kind="skill",
+                        id=anc.ref.skill_id,
+                        revision_epoch=anc.ref.revision_epoch,
+                        revision=anc.ref.revision,
+                        digest=anc.ref.digest,
+                    ),
+                )
+            )
+    return frozenset(sources), unknown
+
+
+def read_applied_skill_read_source_in_db(
+    db: sqlite3.Connection,
+    *,
+    delivery_id: str,
+    task_id: str,
+    principal_id: str,
+    ref: SkillRef,
+) -> str | None:
+    """Determine how ``ref`` was actually served/read for ``(delivery_id, task_id, principal_id)``."""
+    if has_table(db, "skill_delivery_items"):
+        in_deliv = db.execute(
+            "SELECT 1 FROM skill_delivery_items "
+            "WHERE delivery_id = ? AND skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ? LIMIT 1",
+            (delivery_id, ref.skill_id, ref.revision_epoch, ref.revision, ref.digest),
+        ).fetchone()
+        if in_deliv is not None:
+            return "delivery"
+    if has_table(db, "artifact_read_ack") and has_table(db, "artifact_send_attempt"):
+        exp_ack = db.execute(
+            "SELECT 1 FROM artifact_read_ack AS r "
+            "JOIN artifact_send_attempt AS a ON a.id = r.served_receipt_id "
+            "WHERE r.task_id = ? AND r.principal_id = ? "
+            "AND a.artifact_kind = 'skill' AND a.read_mode = 'explicit' "
+            "AND a.artifact_id = ? AND a.revision_epoch = ? AND a.revision = ? AND a.artifact_digest = ? LIMIT 1",
+            (task_id, principal_id, ref.skill_id, ref.revision_epoch, ref.revision, ref.digest),
+        ).fetchone()
+        if exp_ack is not None:
+            return "explicit"
+    if has_table(db, "artifact_send_attempt"):
+        exp_send = db.execute(
+            "SELECT 1 FROM artifact_send_attempt "
+            "WHERE task_id = ? AND principal_id = ? AND state = 'served_only' "
+            "AND artifact_kind = 'skill' AND read_mode = 'explicit' "
+            "AND artifact_id = ? AND revision_epoch = ? AND revision = ? AND artifact_digest = ? LIMIT 1",
+            (task_id, principal_id, ref.skill_id, ref.revision_epoch, ref.revision, ref.digest),
+        ).fetchone()
+        if exp_send is not None:
+            return "explicit"
+    if has_table(db, "skill_usage_events"):
+        ev_rows = db.execute(
+            "SELECT detail_json FROM skill_usage_events "
+            "WHERE level = 'read_ack' AND principal_id = ? "
+            "AND skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",
+            (principal_id, ref.skill_id, ref.revision_epoch, ref.revision, ref.digest),
+        ).fetchall()
+        for (raw_det,) in ev_rows:
+            det = json.loads(str(raw_det)) if raw_det else {}
+            if det.get("local_file_excluded"):
+                continue
+            if det.get("task_id") == task_id and det.get("read_mode") == "explicit":
+                return "explicit"
+    return None
+
+
+class SkillQueryMixin:
+    """Read/verification/lineage helpers mixed into ``SkillStore``."""
+
+    _store: Store
+    _policy: PolicyStore
+
+    def _read_conn(self) -> sqlite3.Connection:
+        raise NotImplementedError
+
+    def is_revision_head(self, ref: SkillRef) -> bool:
+        conn = self._read_conn()
+        try:
+            return is_revision_head_in_db(conn, ref)
+        finally:
+            conn.close()
+
+    def tx_is_revision_head(self, tx: KernelTx, ref: SkillRef) -> bool:
+        return is_revision_head_in_db(db_of(tx), ref)
+
+    def verify_revision_closure_intact(self, ref: SkillRef, *, now: datetime) -> bool:
+        with self._store.transaction() as txn:
+            rev = read_revision_by_ref_in_tx(txn.db, ref)
+            if rev is None:
+                return False
+            try:
+                verify_closure_blobs_in_tx(txn, rev=rev, expected_digest=ref.digest, now=now)
+                return True
+            except BrainError:
+                return False
+
+    def list_pending_revisions(self, *, owner_id: str) -> tuple[SkillRevisionRow, ...]:
+        conn = self._read_conn()
+        try:
+            if not has_table(conn, "skill_revisions"):
+                return ()
+            rows = conn.execute(
+                f"SELECT {REV_COLS} FROM skill_revisions "
+                "WHERE owner_id = ? AND status = 'pending_approval' "
+                "ORDER BY created_at ASC, skill_id ASC, revision_epoch ASC, revision ASC",
+                (owner_id,),
+            ).fetchall()
+            return tuple(decode_revision_row(tuple(r)) for r in rows)
+        finally:
+            conn.close()
+
+    def read_revision_by_epoch_num(
+        self, *, skill_id: str, revision_epoch: int, revision: int, owner_id: str
+    ) -> SkillRevisionRow | None:
+        conn = self._read_conn()
+        try:
+            if not has_table(conn, "skill_revisions"):
+                return None
+            row = conn.execute(
+                f"SELECT {REV_COLS} FROM skill_revisions "
+                "WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND owner_id = ?",
+                (skill_id, revision_epoch, revision, owner_id),
+            ).fetchone()
+            return None if row is None else decode_revision_row(tuple(row))
+        finally:
+            conn.close()
+
+    def list_skill_ancestors(self, ref: SkillRef) -> tuple[tuple[SkillRevisionRow, ...], bool]:
+        conn = self._read_conn()
+        try:
+            return list_skill_ancestors_in_db(conn, ref)
+        finally:
+            conn.close()
+
+    def skill_lineage_sources(self, ref: SkillRef) -> tuple[frozenset[LineageRef], bool]:
+        conn = self._read_conn()
+        try:
+            return skill_lineage_sources_for_ref(conn, ref)
+        finally:
+            conn.close()
+
+    def tx_read_applied_skill_read_source(
+        self, tx: KernelTx, *, delivery_id: str, task_id: str, principal_id: str, ref: SkillRef
+    ) -> str | None:
+        return read_applied_skill_read_source_in_db(
+            db_of(tx), delivery_id=delivery_id, task_id=task_id, principal_id=principal_id, ref=ref
+        )
+
+    def resolve_skill_source_for_egress(self, ref: LineageRef) -> bool:
+        """``SourceResolver`` for ``source_kind == 'skill'`` (used by ``StoreSourceRestrictions``)."""
+        if ref.source.kind != "skill":
+            return False
+        conn = self._read_conn()
+        try:
+            if not has_table(conn, "skill_revisions"):
+                return False
+            if ref.source.revision_epoch is not None:
+                rows = conn.execute(
+                    f"SELECT {REV_COLS} FROM skill_revisions "
+                    "WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",
+                    (ref.source.id, ref.source.revision_epoch, ref.source.revision, ref.source.digest),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    f"SELECT {REV_COLS} FROM skill_revisions "
+                    "WHERE skill_id = ? AND revision = ? AND digest = ?",
+                    (ref.source.id, ref.source.revision, ref.source.digest),
+                ).fetchall()
+            if len(rows) != 1:
+                return False
+            rev = decode_revision_row(tuple(rows[0]))
+            if rev.owner_id != ref.owner_id:
+                return False
+            if rev.scope is SkillScope.PROJECT and rev.repo_key != ref.repo_id:
+                return False
+            blocked = {
+                SkillStatus.REVOKED,
+                SkillStatus.QUARANTINED,
+                SkillStatus.PENDING_APPROVAL,
+                SkillStatus.REJECTED,
+            }
+            if rev.status in blocked:
+                return False
+            if self._policy.is_skill_revoked(
+                skill_id=rev.ref.skill_id, revision_epoch=rev.ref.revision_epoch,
+                revision=rev.ref.revision, digest=rev.ref.digest,
+            ):
+                return False
+            if self._policy.is_quarantined(rev.ref.digest) or self._policy.is_quarantined(rev.l1_ref):
+                return False
+            if any(self._policy.is_quarantined(r.digest) for r in rev.resources):
+                return False
+            if self._policy.is_tombstoned("event", rev.l1_holder_id):
+                return False
+            if any(self._policy.is_tombstoned("event", r.holder_id) for r in rev.resources):
+                return False
+            if not self._store.cas.blob_intact(rev.l1_ref):
+                return False
+            if any(not self._store.cas.blob_intact(r.digest) for r in rev.resources):
+                return False
+            _ = RetentionClass.DURABLE
+            return True
+        finally:
+            conn.close()
+
+    def list_pin_losses(
+        self, *, repo_id: str | None = None, include_resolved: bool = False
+    ) -> tuple[SkillPinLossRecord, ...]:
+        conn = self._read_conn()
+        try:
+            if not has_table(conn, "skill_pin_losses"):
+                return ()
+            where_parts: list[str] = []
+            params: list[object] = []
+            if repo_id is not None:
+                where_parts.append("repo_id = ?")
+                params.append(repo_id)
+            if not include_resolved:
+                where_parts.append("resolved_at IS NULL")
+            where_sql = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
+            rows = conn.execute(
+                f"SELECT {PIN_LOSS_COLS} FROM skill_pin_losses {where_sql} "
+                "ORDER BY repo_id, family_id, lost_skill_id, lost_revision_epoch, lost_revision",
+                tuple(params),
+            ).fetchall()
+            return tuple(decode_pin_loss(tuple(r)) for r in rows)
+        finally:
+            conn.close()
+
+    def resolve_pin_loss(
+        self,
+        *,
+        repo_id: str,
+        family_id: str,
+        lost_ref: SkillRef,
+        principal_id: str,
+        now: datetime,
+    ) -> None:
+        stamp = utc_timestamp(now)
+        with self._store.transaction() as txn:
+            cur = txn.db.execute(
+                "UPDATE skill_pin_losses SET resolved_at = ?, resolved_by_principal = ? "
+                "WHERE repo_id = ? AND family_id = ? AND lost_skill_id = ? "
+                "AND lost_revision_epoch = ? AND lost_revision = ? AND lost_digest = ? AND resolved_at IS NULL",
+                (
+                    stamp,
+                    principal_id,
+                    repo_id,
+                    family_id,
+                    lost_ref.skill_id,
+                    lost_ref.revision_epoch,
+                    lost_ref.revision,
+                    lost_ref.digest,
+                ),
+            )
+            if cur.rowcount != 1:
+                raise BrainError(ErrorCode.NOT_FOUND, "unresolved skill pin loss not found")
+
+    def tx_record_submission_outcome(
+        self, tx: KernelTx, *, episode_id: str, owner_id: str, repo_id: str,
+        principal_id: str, payload_json: str, now: datetime, checkout_id: str | None = None,
+    ) -> None:
+        raw_payload = json.loads(payload_json)
+        if isinstance(raw_payload, dict) and checkout_id is not None:
+            raw_payload = {**raw_payload, "_checkout_id": checkout_id}
+            payload_json = json.dumps(raw_payload)
+        db_of(tx).execute(
+            "INSERT INTO skill_submission_outcomes "
+            "(episode_id, owner_id, repo_id, principal_id, payload_json, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (episode_id, owner_id, repo_id, principal_id, payload_json, utc_timestamp(now)),
+        )
+
+    def read_submission_outcome(
+        self, episode_id: str, *, owner_id: str
+    ) -> tuple[str, str | None, str, dict[str, object]] | None:
+        conn = self._read_conn()
+        try:
+            if not has_table(conn, "skill_submission_outcomes"):
+                return None
+            row = conn.execute(
+                "SELECT s.repo_id, e.checkout_id, s.principal_id, s.payload_json "
+                "FROM skill_submission_outcomes AS s LEFT JOIN episodes AS e ON e.episode_id = s.episode_id "
+                "WHERE s.episode_id = ? AND s.owner_id = ?",
+                (episode_id, owner_id),
+            ).fetchone()
+            if row is None or not isinstance(parsed := json.loads(str(row[3])), dict):
+                return None
+            raw_chk = parsed.pop("_checkout_id", None)
+            chk = str(row[1]) if row[1] is not None else (None if raw_chk is None else str(raw_chk))
+            return (str(row[0]), chk, str(row[2]), parsed)
+        finally:
+            conn.close()

@@ -1677,3 +1677,20 @@ def test_sp2_1_schema_and_normalizer_extensions() -> None:
     assert not http_call_v.is_valid({k: v for k, v in valid_http.items() if k != "schema_digest"})
     assert not http_call_v.is_valid({**valid_http, "schema_digest": "sha256:bad"})
 
+    # 7. SkillPatchInput schema & wire validator parity (M1)
+    sample_ref = {"skill_id": "sk-1", "revision_epoch": 0, "revision": 1, "digest": "sha256:" + ("a" * 64)}
+    for bad_patch in (
+        {"base_ref": sample_ref},
+        {"base_ref": sample_ref, "adopt": True},
+        {"base_ref": sample_ref, "client_risk_hint": "low"},
+        {"base_ref": sample_ref, "adopt": False, "client_risk_hint": "high"},
+    ):
+        cand_patch: dict[str, JsonValue] = {**base_ep, "skill_patch": bad_patch}
+        assert not submit_in.is_valid(cand_patch)
+        with pytest.raises(BrainError) as exc_sp:
+            normalize_call("submit_episode", cand_patch, principal, selected_scope=scope)
+        assert exc_sp.value.code is ErrorCode.INVALID_INPUT
+    good_skill_patch: dict[str, JsonValue] = {**base_ep, "skill_patch": {"base_ref": sample_ref, "title": "Clean"}}
+    assert submit_in.is_valid(good_skill_patch)
+    normalize_call("submit_episode", good_skill_patch, principal, selected_scope=scope)
+

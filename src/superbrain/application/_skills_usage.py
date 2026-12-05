@@ -137,6 +137,7 @@ class SkillUsageServiceMixin:
                 task_id=task_id,
                 owner_id=ctx.principal.owner_id,
                 repo_id=repo_id,
+                checkout_id=checkout_id,
                 principal_id=ctx.principal.principal_id,
                 harness_id=ctx.principal.harness_id,
                 os_name=self._skills.os_name,
@@ -166,12 +167,16 @@ class SkillUsageServiceMixin:
         row = self._skills.read_outcome_result(outcome_id, owner_id=principal.owner_id)
         if row is None:
             raise BrainError(ErrorCode.NOT_FOUND, "outcome result not found")
-        row_repo_id, row_principal_id, raw = row
+        row_repo_id, row_checkout_id, row_principal_id, raw = row
         if row_principal_id != principal.principal_id:
             raise BrainError(ErrorCode.NOT_FOUND, "outcome result not found")
-        if selected_scope is not None and selected_scope.repo_id != row_repo_id:
-            raise BrainError(ErrorCode.NOT_FOUND, "outcome result not found")
-        scope = Scope(row_repo_id, selected_scope.checkout_id if selected_scope is not None else None)
+        if selected_scope is not None:
+            if selected_scope.repo_id != row_repo_id:
+                raise BrainError(ErrorCode.NOT_FOUND, "outcome result not found")
+            if selected_scope.checkout_id is not None and row_checkout_id != selected_scope.checkout_id:
+                raise BrainError(ErrorCode.NOT_FOUND, "outcome result not found")
+        eff_chk = row_checkout_id or (selected_scope.checkout_id if selected_scope is not None else None)
+        scope = Scope(row_repo_id, eff_chk)
         if not self._policy.allows(principal, scope, action="record_outcome"):
             raise BrainError(ErrorCode.NOT_FOUND, "outcome result not found")
         return {

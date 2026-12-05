@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol, TypeVar
 
+from superbrain.application._skills_activate import _expected_activation_digests
 from superbrain.application.review_apply import ReviewApplyService
 from superbrain.core._kernel_approval import (
     RISK_POLICY_VERSION,
@@ -17,14 +18,16 @@ from superbrain.core._kernel_approval import (
     ApprovalChannel,
     ApprovalMessage,
     RecoveryScope,
+    RiskLevel,
     SignerEnrollment,
     SignerRecord,
     strict_b64url_decode,
 )
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.core.kernel import Principal
+from superbrain.core.kernel import Principal, SkillRef
 from superbrain.core.proposals import ApplyJournal, ChangeProposal
+from superbrain.ports._skill_ports import SkillRevisionView
 from superbrain.ports.approval import ApprovalPolicyPort
 
 _R = TypeVar("_R")
@@ -119,8 +122,83 @@ class PendingApprovalCall:
     signer: SignerRecord | None
     raw_approval: Mapping[str, JsonValue]
     proposal_id: str | None = None
+    skill_ref: SkillRef | None = None
     restore_target: Literal["store", "policy"] | None = None
     restore_backup: Path | None = None
+
+
+class SkillActivationOperatorPort(Protocol):
+    """Sub-protocol of ``SkillService`` exposed to ``OperatorService`` for ``skill_activate.*`` proposals."""
+
+    def find_proposal_revision(self, proposal_ref: str, *, owner_id: str) -> SkillRevisionView | None: ...
+
+    def list_pending_proposals(self, *, owner_id: str) -> tuple[SkillRevisionView, ...]: ...
+
+    def activate_skill(
+        self,
+        *,
+        ref: SkillRef,
+        approval: ApprovalMessage,
+        signer_id: str | None,
+        channel: ApprovalChannel,
+        new_sign_count: int | None = None,
+    ) -> SkillRevisionView: ...
+
+    def reject_skill(
+        self,
+        *,
+        ref: SkillRef,
+        approval: ApprovalMessage,
+        signer_id: str | None,
+        channel: ApprovalChannel,
+        new_sign_count: int | None = None,
+    ) -> SkillRevisionView: ...
+
+
+def skill_proposal_json(rev: SkillRevisionView) -> dict[str, JsonValue]:
+    ref = rev.ref
+    return {
+        "proposal_id": f"skill_activate.{ref.skill_id}.{ref.revision_epoch}.{ref.revision}",
+        "owner_id": rev.owner_id,
+        "kind": "skill_activate",
+        "reason": rev.title,
+        "status": rev.status.value,
+        "subject_revision": 1,
+        "risk_level": RiskLevel.HIGH.value,
+        "skill_ref": ref.to_dict(),
+        "family_id": rev.family_id,
+        "variant_id": rev.variant_key,
+        "scope": rev.scope.value,
+        "repo_key": rev.repo_key,
+    }
+
+
+def prepare_skill_proposal_challenge(
+    policy: ApprovalPolicyPort,
+    rev: SkillRevisionView,
+    *,
+    proposal_id: str,
+    action: ApprovalAction,
+) -> PreparedOperatorCall:
+    """Issue HIGH-risk challenge bound to ``skill_activate.<id>.<epoch>.<rev>`` for approve or reject."""
+    eff_action = ApprovalAction.SKILL_ACTIVATE if action is ApprovalAction.APPROVE else action
+    issued = policy.issue_nonce(action=eff_action, subject_id=proposal_id, risk_level=RiskLevel.HIGH)
+    msg = ApprovalMessage(
+        store_id=policy.store_id,
+        owner_id=rev.owner_id,
+        trust_generation=issued.trust_generation,
+        action=eff_action,
+        subject_id=proposal_id,
+        subject_revision=1,
+        resource_digests=_expected_activation_digests(rev),
+        target_files=(),
+        risk_level=RiskLevel.HIGH,
+        risk_policy_version=RISK_POLICY_VERSION,
+        recovery_scope=RecoveryScope.NONE,
+        nonce=issued.nonce,
+        expires_at=issued.expires_at,
+    )
+    return PreparedOperatorCall(immediate={"challenge": msg.to_dict(), "proposal": skill_proposal_json(rev)})
 
 
 class RestoreHandler(Protocol):

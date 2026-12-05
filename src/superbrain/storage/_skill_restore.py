@@ -139,30 +139,36 @@ class SkillRestoreStageHook:
         _ = expired_holders
         if not (has_table(staged_db, "skill_pins") and has_table(staged_db, "skill_pin_losses")):
             return
-        staged_has_rows = (
-            staged_db.execute("SELECT 1 FROM skill_pins LIMIT 1").fetchone() is not None
-            or staged_db.execute("SELECT 1 FROM skill_pin_losses LIMIT 1").fetchone() is not None
+        staged_pins = [tuple(r) for r in staged_db.execute(f"SELECT {PIN_COLS} FROM skill_pins").fetchall()]
+        staged_losses = [
+            tuple(r) for r in staged_db.execute(f"SELECT {PIN_LOSS_COLS} FROM skill_pin_losses").fetchall()
+        ]
+        target_pins, target_losses = self._compute_target_stage_rows(
+            stage_dir=stage_dir,
+            staged_db=staged_db,
+            live_db_path=live_db_path,
+            now=now,
+            restore_epoch=restore_epoch,
         )
-        if live_db_path is None or not os.path.lexists(live_db_path):
-            if not staged_has_rows:
-                return
-        elif not staged_has_rows and _live_pins_and_losses_empty(live_db_path):
+        if staged_pins == target_pins and staged_losses == target_losses:
             return
         staged_db.execute("BEGIN IMMEDIATE")
         try:
-            if live_db_path is None or not os.path.lexists(live_db_path):
+            if staged_pins != target_pins:
                 staged_db.execute("DELETE FROM skill_pins")
+                for pin_row in target_pins:
+                    staged_db.execute(
+                        f"INSERT INTO skill_pins ({PIN_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        pin_row,
+                    )
+            if staged_losses != target_losses:
                 staged_db.execute("DELETE FROM skill_pin_losses")
-                staged_db.execute("COMMIT")
-            else:
-                self._reconcile_live_pins_into_stage(
-                    stage_dir=stage_dir,
-                    staged_db=staged_db,
-                    live_db_path=live_db_path,
-                    now=now,
-                    restore_epoch=restore_epoch,
-                )
-                staged_db.execute("COMMIT")
+                for loss_row in target_losses:
+                    staged_db.execute(
+                        f"INSERT INTO skill_pin_losses ({PIN_LOSS_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        loss_row,
+                    )
+            staged_db.execute("COMMIT")
         except BaseException:
             if staged_db.in_transaction:
                 staged_db.execute("ROLLBACK")
@@ -201,6 +207,8 @@ class SkillRestoreStageHook:
         if rev_row is None or str(rev_row[0]) != SkillStatus.ACTIVE.value:
             return False
         l1_ref = str(rev_row[1])
+        if self._policy.is_quarantined(l1_ref):
+            return False
         if l1_ref.startswith("sha256:"):
             hex_part = l1_ref[7:]
             blob_file = stage_dir / "cas" / hex_part[:2] / hex_part
@@ -218,15 +226,17 @@ class SkillRestoreStageHook:
                     return False
         return True
 
-    def _reconcile_live_pins_into_stage(
+    def _compute_target_stage_rows(
         self,
         *,
         stage_dir: Path,
         staged_db: sqlite3.Connection,
-        live_db_path: Path,
+        live_db_path: Path | None,
         now: datetime,
         restore_epoch: int,
-    ) -> None:
+    ) -> tuple[list[tuple[object, ...]], list[tuple[object, ...]]]:
+        if live_db_path is None or not os.path.lexists(live_db_path):
+            return [], []
         try:
             live_db = open_readonly(live_db_path)
             try:
@@ -241,9 +251,7 @@ class SkillRestoreStageHook:
             finally:
                 live_db.close()
         except (sqlite3.DatabaseError, BrainError):
-            staged_db.execute("DELETE FROM skill_pins")
-            staged_db.execute("DELETE FROM skill_pin_losses")
-            return
+            return [], []
 
         stamp = utc_timestamp(now)
         loss_by_key: dict[tuple[str, str, str, int, int, str], tuple[object, ...]] = {}
@@ -284,19 +292,7 @@ class SkillRestoreStageHook:
                         None,
                     )
 
-        staged_db.execute("DELETE FROM skill_pins")
-        for pin_row in surviving_pins:
-            staged_db.execute(
-                f"INSERT INTO skill_pins ({PIN_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                pin_row,
-            )
-
-        staged_db.execute("DELETE FROM skill_pin_losses")
-        for loss_row in loss_by_key.values():
-            staged_db.execute(
-                f"INSERT INTO skill_pin_losses ({PIN_LOSS_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                loss_row,
-            )
+        return surviving_pins, list(loss_by_key.values())
 
 
 def _check_brain_error_import() -> type[BrainError]:
