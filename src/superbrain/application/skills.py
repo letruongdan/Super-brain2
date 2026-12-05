@@ -242,14 +242,36 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
         if parent.status is not SkillStatus.ACTIVE:
             raise BrainError(ErrorCode.NOT_FOUND, "skill revision not active")
         md_bytes, parent_res_map = self._skills.read_revision_content(parent.ref, now=now)
-        sections = extract_sections(md_bytes.decode("utf-8"))
+        raw_sections: Mapping[str, str | None] | None = parent.sections
+        if raw_sections is None:
+            raw_sections = extract_sections(md_bytes.decode("utf-8"))
 
         title = patch.title if patch.title is not None else parent.title
-        when_to_use = patch.when_to_use if patch.when_to_use is not None else sections.get("when_to_use", "")
-        procedure = patch.procedure if patch.procedure is not None else sections.get("procedure", "")
-        pitfalls = patch.pitfalls if patch.pitfalls is not None else sections.get("pitfalls", "")
-        verification = patch.verification if patch.verification is not None else sections.get("verification", "")
-        harness_notes = patch.harness_notes if patch.harness_notes is not None else sections.get("harness_notes")
+        when_to_use = (
+            patch.when_to_use
+            if patch.when_to_use is not None
+            else str(raw_sections.get("when_to_use") or "")
+        )
+        procedure = (
+            patch.procedure
+            if patch.procedure is not None
+            else str(raw_sections.get("procedure") or "")
+        )
+        pitfalls = (
+            patch.pitfalls
+            if patch.pitfalls is not None
+            else str(raw_sections.get("pitfalls") or "")
+        )
+        verification = (
+            patch.verification
+            if patch.verification is not None
+            else str(raw_sections.get("verification") or "")
+        )
+        harness_notes = (
+            patch.harness_notes
+            if patch.harness_notes is not None
+            else raw_sections.get("harness_notes")
+        )
         tags = patch.tags if patch.tags is not None else parent.tags
         capabilities = patch.capabilities if patch.capabilities is not None else parent.capabilities
         resources = patch.resources if patch.resources is not None else inherit_parent_resources(
@@ -398,6 +420,13 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
                 expected_base_scope=expected_base_scope,
                 expected_base_repo_key=expected_base_repo_key,
                 expected_base_variant_key=expected_base_variant_key,
+                sections={
+                    "when_to_use": when_to_use,
+                    "procedure": procedure,
+                    "pitfalls": pitfalls,
+                    "verification": verification,
+                    "harness_notes": harness_notes,
+                },
             )
             proposal_ref = (
                 f"skill_activate.{ref.skill_id}.{ref.revision_epoch}.{ref.revision}" if needs_approval else None

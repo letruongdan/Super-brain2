@@ -88,6 +88,7 @@ def insert_revision_and_update_head(
     principal_id: str,
     approval_id: str | None,
     stamp: str,
+    sections_json: str | None = None,
     expected_base_head_ref: SkillRef | None = None,
     expected_base_scope: SkillScope | None = None,
     expected_base_repo_key: str | None = None,
@@ -139,9 +140,9 @@ def insert_revision_and_update_head(
         "source, status, title, l0_summary, l1_ref, l1_holder_id, l2_ref, resources_json, tags_json, "
         "capabilities_json, base_skill_id, base_revision_epoch, base_revision, base_digest, high_risk, "
         "indirect_command, created_at, created_by_principal, activated_at, activated_approval_id, "
-        "superseded_at, superseded_by_digest) "
+        "superseded_at, superseded_by_digest, sections_json) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, "
-        "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
+        "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)",
         (
             ref.skill_id,
             ref.revision_epoch,
@@ -171,6 +172,7 @@ def insert_revision_and_update_head(
             principal_id,
             stamp if status is SkillStatus.ACTIVE else None,
             approval_id if status is SkillStatus.ACTIVE else None,
+            sections_json,
         ),
     )
     act_sid = ref.skill_id if status is SkillStatus.ACTIVE else None

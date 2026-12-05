@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import itertools
 from collections.abc import Callable, Mapping
 from datetime import datetime
 
@@ -85,38 +86,69 @@ def _verify_legacy_read_ack_hmac(
     if call.tool not in {"submit_episode", "record_outcome"}:
         return False
     raw_acks = call.arguments.get("read_acks")
-    ack_variants: list[tuple[bool, object | None]] = [(False, raw_acks if "read_acks" in call.arguments else None)]
+    ack_candidates: list[tuple[tuple[int, ...], object | None]] = [
+        ((), raw_acks if "read_acks" in call.arguments else None)
+    ]
     if isinstance(raw_acks, list) and raw_acks and principal_id is not None and resolve_send_attempt is not None:
-        strip_kind_only: list[dict[str, object]] = []
-        changed_kind_only = False
-        can_strip_kind = True
-        strip_legacy_all: list[dict[str, object]] = []
-        can_strip_legacy = True
-        for r in raw_acks:
-            if not isinstance(r, Mapping) or "artifact_digest" in r:
-                can_strip_kind = False
-                can_strip_legacy = False
-                break
-            kind_val = r.get("artifact_kind")
-            if kind_val is not None and kind_val != "handoff":
-                can_strip_kind = False
-                can_strip_legacy = False
-                break
+        per_item_opts: list[list[tuple[bool, object]]] = []
+        convertible_count = 0
+        for item in raw_acks:
+            if not isinstance(item, Mapping):
+                per_item_opts.append([(False, item)])
+                continue
+            orig = {str(k): v for k, v in item.items()}
+            kind_val = item.get("artifact_kind")
+            is_non_handoff = "artifact_digest" in item or ("artifact_kind" in item and kind_val != "handoff")
+            if is_non_handoff:
+                per_item_opts.append([(False, orig)])
+                continue
+            opts: list[tuple[bool, object]] = [(False, orig)]
             if kind_val == "handoff":
-                changed_kind_only = True
-                strip_kind_only.append({str(k): v for k, v in r.items() if k != "artifact_kind"})
-            else:
-                strip_kind_only.append({str(k): v for k, v in r.items()})
-            if "artifact_id" not in r or "revision_epoch" not in r:
-                can_strip_legacy = False
-            else:
-                strip_legacy_all.append(
-                    {str(k): v for k, v in r.items() if k not in {"artifact_id", "revision_epoch", "artifact_kind"}}
+                opts.append((True, {str(k): v for k, v in item.items() if k != "artifact_kind"}))
+            if "artifact_id" in item and "revision_epoch" in item:
+                opts.append(
+                    (
+                        True,
+                        {
+                            str(k): v
+                            for k, v in item.items()
+                            if k not in {"artifact_id", "revision_epoch", "artifact_kind"}
+                        },
+                    )
                 )
-        if can_strip_kind and changed_kind_only:
-            ack_variants.append((True, strip_kind_only))
-        if can_strip_legacy:
-            ack_variants.append((True, strip_legacy_all))
+            if len(opts) > 1:
+                convertible_count += 1
+            per_item_opts.append(opts)
+
+        if convertible_count > 0:
+            seen_ack_payloads: set[bytes] = set()
+
+            def _add_ack_cand(choice: tuple[tuple[bool, object], ...]) -> None:
+                conv_idx = tuple(i for i, (converted, _val) in enumerate(choice) if converted)
+                if not conv_idx:
+                    return
+                cand_list = [val for _converted, val in choice]
+                key = canonical_json(cand_list)
+                if key not in seen_ack_payloads:
+                    seen_ack_payloads.add(key)
+                    ack_candidates.append((conv_idx, cand_list))
+
+            # Uniform conversions across all convertible handoff items
+            for mode in ("strip_kind", "strip_legacy"):
+                uniform_choice: list[tuple[bool, object]] = []
+                for item_opts in per_item_opts:
+                    if len(item_opts) == 1:
+                        uniform_choice.append(item_opts[0])
+                    elif mode == "strip_kind":
+                        uniform_choice.append(item_opts[1] if len(item_opts) >= 2 else item_opts[0])
+                    else:
+                        uniform_choice.append(item_opts[-1])
+                _add_ack_cand(tuple(uniform_choice))
+
+            # Exact per-item combinations when bounded (<= 5 convertible handoff items)
+            if convertible_count <= 5:
+                for combo in itertools.product(*per_item_opts):
+                    _add_ack_cand(combo)
 
     has_applied = call.tool == "record_outcome" and "applied_refs" in call.arguments
     raw_applied = call.arguments.get("applied_refs")
@@ -135,13 +167,13 @@ def _verify_legacy_read_ack_hmac(
 
     scope_dict = call.selected_scope.to_dict() if call.selected_scope is not None else None
     matched = False
-    used_legacy_acks = False
-    for ack_stripped, ack_val in ack_variants:
+    converted_indices: tuple[int, ...] = ()
+    for conv_idx, ack_val in ack_candidates:
         for app_stripped, app_val in applied_variants:
-            if not ack_stripped and not app_stripped:
+            if not conv_idx and not app_stripped:
                 continue
             cand_args: dict[str, object] = dict(call.arguments)
-            if ack_stripped:
+            if conv_idx:
                 cand_args["read_acks"] = ack_val
             if app_stripped:
                 cand_args["applied_refs"] = app_val
@@ -149,18 +181,20 @@ def _verify_legacy_read_ack_hmac(
             cand_digest = compute_canonical_payload_hmac(key_bytes, cand_payload)
             if hmac.compare_digest(cand_digest.encode("ascii"), expected_digest.encode("ascii")):
                 matched = True
-                used_legacy_acks = ack_stripped
+                converted_indices = conv_idx
                 break
         if matched:
             break
     if not matched:
         return False
-    if not used_legacy_acks:
+    if not converted_indices:
         return True
     assert isinstance(raw_acks, list) and principal_id is not None and resolve_send_attempt is not None
     parsed_acks: list[tuple[str, str, str, int, int, tuple[ResourceDigest, ...]]] = []
-    for raw_ack in raw_acks:
-        assert isinstance(raw_ack, dict)
+    for idx in converted_indices:
+        raw_ack = raw_acks[idx]
+        if not isinstance(raw_ack, Mapping):
+            return False
         receipt_id = raw_ack.get("served_receipt_id")
         task_id = raw_ack.get("task_id")
         artifact_id = raw_ack.get("artifact_id")

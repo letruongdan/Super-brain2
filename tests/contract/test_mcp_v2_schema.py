@@ -1708,16 +1708,42 @@ def test_sp2_1_schema_and_normalizer_extensions() -> None:
     normalize_call("submit_episode", good_draft_ep, principal, selected_scope=scope)
     for bad_res in (
         {"name": "../ok.txt", "encoding": "utf-8", "content": "x"},
+        {"name": ".", "encoding": "utf-8", "content": "x"},
+        {"name": "..", "encoding": "utf-8", "content": "x"},
+        {"name": "sub/.", "encoding": "utf-8", "content": "x"},
+        {"name": "sub/..", "encoding": "utf-8", "content": "x"},
+        {"name": "sub/../x.txt", "encoding": "utf-8", "content": "x"},
+        {"name": "..foo", "encoding": "utf-8", "content": "x"},
+        {"name": "..bar/baz.txt", "encoding": "utf-8", "content": "x"},
+        {"name": "CON", "encoding": "utf-8", "content": "x"},
+        {"name": "con.txt", "encoding": "utf-8", "content": "x"},
+        {"name": "sub/prn.md", "encoding": "utf-8", "content": "x"},
+        {"name": "COM1 .txt", "encoding": "utf-8", "content": "x"},
+        {"name": "lpt9/x.txt", "encoding": "utf-8", "content": "x"},
         {"name": "refs\\a.txt", "encoding": "utf-8", "content": "x"},
         {"name": "/abs.txt", "encoding": "utf-8", "content": "x"},
         {"name": "SKILL.md", "encoding": "utf-8", "content": "x"},
+        {"name": "skill.md", "encoding": "utf-8", "content": "x"},
         {"name": "refs/raw.bin", "encoding": "base64", "content": "not-base64!"},
     ):
-        bad_ep: dict[str, JsonValue] = {**base_ep, "skill_draft": {**valid_draft, "resources": [bad_res]}}
-        assert not submit_in.is_valid(bad_ep), bad_res
-        with pytest.raises(BrainError) as exc_r:
-            normalize_call("submit_episode", bad_ep, principal, selected_scope=scope)
-        assert exc_r.value.code in {ErrorCode.INVALID_INPUT, ErrorCode.UNSAFE_PATH}
+        for mut_key, mut_payload in (
+            ("skill_draft", {**valid_draft, "resources": [bad_res]}),
+            ("skill_patch", {"base_ref": sample_ref, "resources": [bad_res]}),
+        ):
+            bad_ep: dict[str, JsonValue] = {**base_ep, mut_key: mut_payload}
+            assert not submit_in.is_valid(bad_ep), (mut_key, bad_res)
+            with pytest.raises(BrainError) as exc_r:
+                normalize_call("submit_episode", bad_ep, principal, selected_scope=scope)
+            assert exc_r.value.code in {ErrorCode.INVALID_INPUT, ErrorCode.UNSAFE_PATH}
+    for good_name in ("sub/.hidden.txt", "sub/..foo", "refs/notes.md", "a/b/c.py"):
+        good_res_item: JsonValue = {"name": good_name, "encoding": "utf-8", "content": "ok"}
+        for mut_key, mut_payload in (
+            ("skill_draft", {**valid_draft, "resources": [good_res_item]}),
+            ("skill_patch", {"base_ref": sample_ref, "resources": [good_res_item]}),
+        ):
+            good_ep: dict[str, JsonValue] = {**base_ep, mut_key: mut_payload}
+            assert submit_in.is_valid(good_ep), (mut_key, good_name)
+            normalize_call("submit_episode", good_ep, principal, selected_scope=scope)
     for blank_field in ("title", "when_to_use"):
         bad_blank_ep: dict[str, JsonValue] = {**base_ep, "skill_draft": {**valid_draft, blank_field: "   "}}
         assert not submit_in.is_valid(bad_blank_ep)

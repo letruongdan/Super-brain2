@@ -476,16 +476,19 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["name", "encoding", "content"],
-      "description": "Skill resource file. Rejects traversal/backslash/control/SKILL.md names, invalid base64, Win32 reserved device names, and casefold-duplicate names in resources[].",
+      "description": "Skill resource file. Schema rejects traversal/backslash/control/SKILL.md and Win32 reserved device names; server additionally enforces 256 UTF-8 byte path limit, 32 KiB decoded / 128 KiB total closure caps, and Unicode casefold-duplicate names in resources[].",
       "properties": {
         "name": {
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "pattern": "^(?:[^/.\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.(?:[^./\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.[^/\\\\:\\x00-\\x1f\\x7f]+))(?:/(?:[^/.\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.(?:[^./\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.[^/\\\\:\\x00-\\x1f\\x7f]+)))*$",
-          "not": {
-            "pattern": "^[sS][kK][iI][lL][lL]\\.[mM][dD]$"
-          }
+          "pattern": "^(?:[^/\\\\:\\x00-\\x1f\\x7f]+)(?:/[^/\\\\:\\x00-\\x1f\\x7f]+)*$",
+          "allOf": [
+            {"not": {"pattern": "(?:^|/)\\.{1,2}(?:$|/)"}},
+            {"not": {"pattern": "^\\.\\."}},
+            {"not": {"pattern": "^[sS][kK][iI][lL][lL]\\.[mM][dD]$"}},
+            {"not": {"pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9]) *(?:\\.|/|$)"}}
+          ]
         },
         "encoding": {
           "type": "string",
@@ -554,7 +557,7 @@
           "type": "array",
           "maxItems": 16,
           "uniqueItems": true,
-          "description": "Resource list; server also rejects casefold-duplicate resource names (e.g. 'A.txt' vs 'a.txt').",
+          "description": "Resource list; server additionally enforces Unicode casefold-duplicate resource names (e.g. 'A.txt' vs 'a.txt'), 256 UTF-8 byte path limit, 32 KiB decoded resource limit, and 128 KiB total skill closure cap.",
           "items": {"$ref": "#/$defs/SkillResourceInput"}
         },
         "variant_of": {"$ref": "#/$defs/SkillRef"},
@@ -622,7 +625,7 @@
           "type": "array",
           "maxItems": 16,
           "uniqueItems": true,
-          "description": "Resource list; server also rejects casefold-duplicate resource names (e.g. 'A.txt' vs 'a.txt').",
+          "description": "Resource list; server additionally enforces Unicode casefold-duplicate resource names (e.g. 'A.txt' vs 'a.txt'), 256 UTF-8 byte path limit, 32 KiB decoded resource limit, and 128 KiB total skill closure cap.",
           "items": {"$ref": "#/$defs/SkillResourceInput"}
         },
         "adopt": {

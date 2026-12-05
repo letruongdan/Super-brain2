@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Mapping
 from dataclasses import dataclass
 
+from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.kernel import SkillRef, SkillScope, SkillSource, SkillStatus
 from superbrain.storage.ledger import Txn
@@ -14,7 +16,7 @@ REV_COLS = (
     "skill_id, revision_epoch, revision, digest, family_id, variant_key, owner_id, scope, repo_key, "
     "source, status, title, l0_summary, l1_ref, l1_holder_id, resources_json, tags_json, capabilities_json, "
     "base_skill_id, base_revision_epoch, base_revision, base_digest, high_risk, indirect_command, "
-    "created_at, created_by_principal, activated_at, activated_approval_id"
+    "created_at, created_by_principal, activated_at, activated_approval_id, sections_json"
 )
 
 HEAD_COLS = (
@@ -57,6 +59,7 @@ class SkillRevisionRow:
     created_by_principal: str
     activated_at: str | None
     activated_approval_id: str | None
+    sections: dict[str, str | None] | None = None
 
 
 @dataclass(frozen=True)
@@ -103,6 +106,14 @@ def decode_revision_row(row: tuple[object, ...]) -> SkillRevisionRow:
             revision=int(str(row[20])),
             digest=str(row[21]),
         )
+    sections: dict[str, str | None] | None = None
+    if len(row) > 28 and row[28] is not None:
+        raw_sec = json.loads(str(row[28]))
+        if isinstance(raw_sec, dict):
+            sections = {
+                str(k): (None if v is None else str(v))
+                for k, v in raw_sec.items()
+            }
     return SkillRevisionRow(
         ref=SkillRef(
             skill_id=str(row[0]),
@@ -131,6 +142,7 @@ def decode_revision_row(row: tuple[object, ...]) -> SkillRevisionRow:
         created_by_principal=str(row[25]),
         activated_at=None if row[26] is None else str(row[26]),
         activated_approval_id=None if row[27] is None else str(row[27]),
+        sections=sections,
     )
 
 
@@ -161,3 +173,71 @@ def decode_head_row(row: tuple[object, ...]) -> SkillHeadRow:
         active_ref=active_ref,
         updated_at=str(row[13]),
     )
+
+
+def encode_sections_json(sections: Mapping[str, str | None] | None) -> str | None:
+    """Canonical JSON encoding of the 5 structured ``SKILL.md`` sections."""
+    if sections is None:
+        return None
+    payload: dict[str, str | None] = {
+        "when_to_use": str(sections.get("when_to_use") or ""),
+        "procedure": str(sections.get("procedure") or ""),
+        "pitfalls": str(sections.get("pitfalls") or ""),
+        "verification": str(sections.get("verification") or ""),
+        "harness_notes": (
+            None if sections.get("harness_notes") is None else str(sections.get("harness_notes"))
+        ),
+    }
+    return canonical_json(payload).decode("utf-8")
+
+
+def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
+    return (
+        conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone()
+        is not None
+    )
+
+
+def resolve_legacy_outcome_checkout_in_db(conn: sqlite3.Connection, *, outcome_id: str) -> str | None:
+    """Resolve immutable ``checkout_id`` from ``skill_usage_events`` + ``skill_usage`` when outcome row lacks one."""
+    deliv_ids: set[str] = set()
+    task_ids: set[str] = set()
+    if _table_exists(conn, "skill_usage_events"):
+        escaped = outcome_id.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        for r in conn.execute(
+            "SELECT delivery_id, detail_json FROM skill_usage_events WHERE detail_json LIKE ? ESCAPE '\\'",
+            (f"%{escaped}%",),
+        ).fetchall():
+            try:
+                detail = json.loads(str(r[1]))
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(detail, dict) or detail.get("outcome_id") != outcome_id:
+                continue
+            if r[0]:
+                deliv_ids.add(str(r[0]))
+            tid = detail.get("task_id")
+            if isinstance(tid, str) and tid:
+                task_ids.add(tid)
+    if _table_exists(conn, "skill_usage"):
+        for r in conn.execute(
+            "SELECT delivery_id, task_id FROM skill_usage WHERE outcome_id = ?",
+            (outcome_id,),
+        ).fetchall():
+            if r[0]:
+                deliv_ids.add(str(r[0]))
+            if r[1]:
+                task_ids.add(str(r[1]))
+    found_checkouts: set[str] = set()
+    for did in sorted(deliv_ids):
+        for tbl in ("deliveries", "skill_deliveries"):
+            if _table_exists(conn, tbl):
+                row = conn.execute(f"SELECT checkout_id FROM {tbl} WHERE delivery_id = ?", (did,)).fetchone()
+                if row is not None and row[0]:
+                    found_checkouts.add(str(row[0]))
+    if not found_checkouts and task_ids and _table_exists(conn, "tasks"):
+        for tid in sorted(task_ids):
+            row = conn.execute("SELECT checkout_id FROM tasks WHERE task_id = ?", (tid,)).fetchone()
+            if row is not None and row[0]:
+                found_checkouts.add(str(row[0]))
+    return next(iter(found_checkouts)) if len(found_checkouts) == 1 else None

@@ -113,7 +113,7 @@ def test_registry_is_exactly_the_increment_1_names_plus_the_task_8_and_i3_names(
         and len(SP2_4_CRASHPOINTS) == 2
         and len(I4_4_CRASHPOINTS) == 2
         and len(SP3_2_CRASHPOINTS) == 1
-        and len(SP3_3_CRASHPOINTS) == 4
+        and len(SP3_3_CRASHPOINTS) == 6
     )
     assert {c.crashpoint for c in CRASH_CASES} == I1_CRASHPOINTS  # every I1 oracle stays, under its old node ID
     assert {c.crashpoint for c in KERNEL_CRASH_CASES} == T8_CRASHPOINTS
@@ -137,7 +137,7 @@ def test_registry_is_exactly_the_increment_1_names_plus_the_task_8_and_i3_names(
         | SP3_2_CRASHPOINTS
         | SP3_3_CRASHPOINTS
     )
-    assert len(KNOWN_CRASHPOINTS) == 53
+    assert len(KNOWN_CRASHPOINTS) == 55
 
 
 def test_kernel_cases_keep_operation_at_crashpoint_ids_and_all_run() -> None:

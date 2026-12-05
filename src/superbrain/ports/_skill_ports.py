@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Protocol
 
@@ -68,6 +68,8 @@ class SkillRevisionView(Protocol):
     def capabilities(self) -> tuple[str, ...]: ...
     @property
     def base_ref(self) -> SkillRef | None: ...
+    @property
+    def sections(self) -> Mapping[str, str | None] | None: ...
 
 
 class SkillCandidateRevisionView(SkillRevisionView, Protocol):
@@ -150,9 +152,13 @@ class SkillActivationGrantView(Protocol):
     @property
     def base_ref(self) -> SkillRef | None: ...
     @property
+    def sections(self) -> Mapping[str, str | None] | None: ...
+    @property
     def intent_id(self) -> str: ...
     @property
     def state(self) -> str: ...
+    @property
+    def grant_action(self) -> str: ...
 
 
 class SkillPolicyPort(Protocol):
@@ -195,6 +201,7 @@ class SkillPolicyPort(Protocol):
         signer_id: str | None,
         base_ref: SkillRef | None,
         intent_id: str,
+        grant_action: str = "skill_activate",
     ) -> SkillActivationGrantView: ...
 
     def end_skill_activation_grant(
@@ -216,6 +223,7 @@ class SkillPolicyPort(Protocol):
         expected_restore_epoch: int,
         base_ref: SkillRef | None,
         intent_id: str,
+        grant_action: str = "skill_activate",
     ) -> SkillActivationGrantView: ...
 
     def list_skill_activation_grants(self) -> tuple[SkillActivationGrantView, ...]: ...
@@ -271,6 +279,7 @@ class SkillStorePort(Protocol):
         expected_base_scope: SkillScope | None = None,
         expected_base_repo_key: str | None = None,
         expected_base_variant_key: str | None = None,
+        sections: Mapping[str, str | None] | None = None,
     ) -> SkillRef: ...
 
     def activate_pending_revision(

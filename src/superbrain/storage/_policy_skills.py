@@ -33,9 +33,12 @@ from superbrain.storage._policy_skills_schema import (
     SkillBlockReconcileLockRecord,
     SkillRevocationRecord,
     apply_policy_v9,
+    apply_policy_v10,
     carry_forward_skill_policy_from_live,
     check_dr_lock_rows,
     end_skill_activation_grant_in_tx,
+    extract_live_store_snapshot_from_conn,
+    hold_live_store_snapshot_lock,
     insert_skill_revocation,
     list_skill_activation_grants_in_db,
     open_skill_activation_grant_in_tx,
@@ -43,6 +46,7 @@ from superbrain.storage._policy_skills_schema import (
     query_skill_revocations,
     query_skill_revoked,
     read_live_store_snapshot_details,
+    resolve_canonical_live_store_db,
     stage_skill_dr_lock_if_needed,
 )
 from superbrain.storage.backup import BackupManifest
@@ -313,10 +317,13 @@ class PolicySkillMixin:
         policy_root = getattr(self, "_root", None)
         expected_store_db = getattr(policy_root, "store_db", None)
         expected_db_path = expected_store_db if isinstance(expected_store_db, Path) else None
+        expected_root = policy_root if hasattr(policy_root, "restore_epoch_path") else None
+        canon_db, explicit_ver = resolve_canonical_live_store_db(store, expected_store_db=expected_db_path)
         live_epoch, store_refs, digests_by_ref = read_live_store_snapshot_details(
             store,
             expected_store_id=self._store_id,  # type: ignore[attr-defined]
             expected_store_db=expected_db_path,
+            expected_root=expected_root,
         )
         if base_restore_epoch != live_epoch:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "base_restore_epoch does not match live store")
@@ -371,42 +378,45 @@ class PolicySkillMixin:
             or approval.subject_id != expected_subject
         ):
             raise BrainError(ErrorCode.REVISION_CONFLICT, "approval does not match skill DR reconcile subject")
-        with self._authority_tx() as db:  # type: ignore[attr-defined]
-            c_intents = int(db.execute("SELECT COUNT(*) FROM intents").fetchone()[0])
-            c_signers = int(db.execute("SELECT COUNT(*) FROM signer").fetchone()[0])
-            c_locks = int(db.execute("SELECT COUNT(*) FROM accounting_locks").fetchone()[0])
-            acct_row = db.execute("SELECT value FROM meta WHERE key = 'accounting_revision'").fetchone()
-            cur_rev = c_intents + c_signers + c_locks + (int(acct_row[0]) if acct_row is not None else 0)
-            if cur_rev != base_policy_revision:
-                raise BrainError(ErrorCode.REVISION_CONFLICT, "stale policy_revision")
-            tx_epoch, tx_refs, tx_digests = read_live_store_snapshot_details(
-                store,
-                expected_store_id=self._store_id,  # type: ignore[attr-defined]
-                expected_store_db=expected_db_path,
-            )
-            if tx_epoch != live_epoch or tx_refs != store_refs or tx_digests != digests_by_ref:
-                raise BrainError(
-                    ErrorCode.REVISION_CONFLICT,
-                    "live store snapshot changed before skill DR reconcile commit",
+        epoch_root = expected_root if expected_root is not None else canon_db.parent
+        with hold_live_store_snapshot_lock(canon_db) as snap_conn:
+            with self._authority_tx() as db:  # type: ignore[attr-defined]
+                c_intents = int(db.execute("SELECT COUNT(*) FROM intents").fetchone()[0])
+                c_signers = int(db.execute("SELECT COUNT(*) FROM signer").fetchone()[0])
+                c_locks = int(db.execute("SELECT COUNT(*) FROM accounting_locks").fetchone()[0])
+                acct_row = db.execute("SELECT value FROM meta WHERE key = 'accounting_revision'").fetchone()
+                cur_rev = c_intents + c_signers + c_locks + (int(acct_row[0]) if acct_row is not None else 0)
+                if cur_rev != base_policy_revision:
+                    raise BrainError(ErrorCode.REVISION_CONFLICT, "stale policy_revision")
+                tx_epoch, tx_refs, tx_digests = extract_live_store_snapshot_from_conn(
+                    snap_conn,
+                    expected_store_id=self._store_id,  # type: ignore[attr-defined]
+                    epoch_root=epoch_root,
+                    explicit_ver=explicit_ver,
                 )
-            return apply_reconcile_skill_blocks_in_tx(
-                db,
-                store_refs=store_refs,
-                digests_by_ref=digests_by_ref,
-                reapplied_revocations=rev_tup,
-                reapplied_quarantines=quar_tup,
-                reapplied_quarantined_digests=qdig_tup,
-                confirmed_active_refs=act_tup,
-                store_id=self._store_id,  # type: ignore[attr-defined]
-                trust_generation=trust_gen,
-                base_restore_epoch=base_restore_epoch,
-                snapshot_coverage_digest=snapshot_coverage_digest,
-                approval=approval,
-                signer_id=signer_id,
-                channel=channel,
-                now=self._now(),  # type: ignore[attr-defined]
-                new_sign_count=new_sign_count,
-            )
+                if tx_epoch != live_epoch or tx_refs != store_refs or tx_digests != digests_by_ref:
+                    raise BrainError(
+                        ErrorCode.REVISION_CONFLICT,
+                        "live store snapshot changed before skill DR reconcile commit",
+                    )
+                return apply_reconcile_skill_blocks_in_tx(
+                    db,
+                    store_refs=store_refs,
+                    digests_by_ref=digests_by_ref,
+                    reapplied_revocations=rev_tup,
+                    reapplied_quarantines=quar_tup,
+                    reapplied_quarantined_digests=qdig_tup,
+                    confirmed_active_refs=act_tup,
+                    store_id=self._store_id,  # type: ignore[attr-defined]
+                    trust_generation=trust_gen,
+                    base_restore_epoch=base_restore_epoch,
+                    snapshot_coverage_digest=snapshot_coverage_digest,
+                    approval=approval,
+                    signer_id=signer_id,
+                    channel=channel,
+                    now=self._now(),  # type: ignore[attr-defined]
+                    new_sign_count=new_sign_count,
+                )
 
     def consume_approval_and_open_skill_activation_grant(
         self: object,
@@ -423,7 +433,14 @@ class PolicySkillMixin:
         expected_restore_epoch: int,
         base_ref: SkillRef | None,
         intent_id: str,
+        grant_action: str = "skill_activate",
     ) -> SkillActivationGrantRecord:
+        if grant_action == "skill_activate" and approval.action is not ApprovalAction.SKILL_ACTIVATE:
+            raise BrainError(ErrorCode.INVALID_INPUT, "approval action does not match skill_activate grant")
+        if grant_action == "reject" and approval.action is not ApprovalAction.REJECT:
+            raise BrainError(ErrorCode.INVALID_INPUT, "approval action does not match reject grant")
+        if grant_action not in {"skill_activate", "reject"}:
+            raise BrainError(ErrorCode.INVALID_INPUT, "grant_action must be 'skill_activate' or 'reject'")
         with self._authority_tx() as db:  # type: ignore[attr-defined]
             now = self._now()  # type: ignore[attr-defined]
             receipt = approvals.consume_approval(
@@ -451,6 +468,7 @@ class PolicySkillMixin:
                 base_ref=base_ref,
                 intent_id=intent_id,
                 now=now,
+                grant_action=grant_action,
             )
 
     def open_skill_activation_grant(
@@ -466,6 +484,7 @@ class PolicySkillMixin:
         signer_id: str | None,
         base_ref: SkillRef | None,
         intent_id: str,
+        grant_action: str = "skill_activate",
     ) -> SkillActivationGrantRecord:
         with self._authority_tx() as db:  # type: ignore[attr-defined]
             return open_skill_activation_grant_in_tx(
@@ -482,6 +501,7 @@ class PolicySkillMixin:
                 base_ref=base_ref,
                 intent_id=intent_id,
                 now=self._now(),  # type: ignore[attr-defined]
+                grant_action=grant_action,
             )
 
     def end_skill_activation_grant(
@@ -510,6 +530,7 @@ __all__ = [
     "SkillBlockReconcileLockRecord",
     "SkillPolicyRestoreStageHook",
     "SkillRevocationRecord",
+    "apply_policy_v10",
     "apply_policy_v9",
     "apply_reconcile_skill_blocks_in_tx",
     "carry_forward_skill_policy_from_live",

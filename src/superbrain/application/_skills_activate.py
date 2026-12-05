@@ -233,6 +233,7 @@ def activate_skill_op(
         expected_restore_epoch=live_epoch,
         base_ref=rev.base_ref,
         intent_id=intent_id,
+        grant_action="skill_activate",
     )
     crashpoint("skill.activate.after_policy_before_head_commit")
     activated = skills.activate_pending_revision(
@@ -280,10 +281,13 @@ def reject_skill_op(
         expected_restore_epoch=live_epoch,
         base_ref=rev.base_ref,
         intent_id=intent_id,
+        grant_action="reject",
     )
+    crashpoint("skill.reject.after_policy_before_reject_commit")
     rejected = skills.reject_pending_revision(
         ref=ref, now=clock.now(), intent_id=grant.intent_id or intent_id
     )
+    crashpoint("skill.reject.after_reject_commit_before_grant_end")
     policy.end_skill_activation_grant(grant_id=grant.grant_id, reason="committed")
     return rejected
 
@@ -316,7 +320,7 @@ def _reconcile_reject_grant(
     if g_tgen != live_trust_gen or g_epoch != live_epoch or not signer_ok or rev is None:
         policy.end_skill_activation_grant(grant_id=g_id, reason="invalidated_by_fence")
         return
-    if rev.status in {SkillStatus.PENDING_APPROVAL, SkillStatus.REJECTED}:
+    if rev.status is SkillStatus.PENDING_APPROVAL:
         try:
             skills.reject_pending_revision(ref=ref, now=now, intent_id=g_intent)
         except BrainError as err:
@@ -352,7 +356,7 @@ def reconcile_pending_activations_op(
         )
         rev = skills.read_revision_by_ref(ref)
         signer_ok = grant.signer_id is None or policy.is_signer_active(grant.signer_id)
-        if grant.intent_id.startswith("reject:"):
+        if grant.grant_action == "reject":
             _reconcile_reject_grant(
                 skills=skills,
                 policy=policy,
@@ -366,6 +370,8 @@ def reconcile_pending_activations_op(
             )
             reconciled += 1
             continue
+        if grant.grant_action != "skill_activate":
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"unknown skill grant_action {grant.grant_action!r}")
         if (
             grant.expected_restore_epoch == live_epoch
             and grant.intent_id
@@ -406,25 +412,28 @@ def reconcile_pending_activations_op(
             policy.end_skill_activation_grant(grant_id=grant.grant_id, reason="closure_unavailable")
             reconciled += 1
             continue
-        if rev.status in {SkillStatus.PENDING_APPROVAL, SkillStatus.ACTIVE}:
-            try:
-                skills.activate_pending_revision(
-                    ref=ref,
-                    approval_id=grant.approval_id,
-                    now=now,
-                    intent_id=grant.intent_id or None,
-                    expected_base_ref=grant.base_ref,
-                )
-            except BrainError as err:
-                if err.code is ErrorCode.REVISION_CONFLICT:
-                    policy.end_skill_activation_grant(grant_id=grant.grant_id, reason="base_head_conflict")
-                    reconciled += 1
-                    continue
-                if err.code in {ErrorCode.NOT_FOUND, ErrorCode.INTEGRITY_FAILURE}:
-                    policy.end_skill_activation_grant(grant_id=grant.grant_id, reason="closure_unavailable")
-                    reconciled += 1
-                    continue
-                raise
+        if rev.status is not SkillStatus.PENDING_APPROVAL:
+            policy.end_skill_activation_grant(grant_id=grant.grant_id, reason="base_head_conflict")
+            reconciled += 1
+            continue
+        try:
+            skills.activate_pending_revision(
+                ref=ref,
+                approval_id=grant.approval_id,
+                now=now,
+                intent_id=grant.intent_id or None,
+                expected_base_ref=grant.base_ref,
+            )
+        except BrainError as err:
+            if err.code is ErrorCode.REVISION_CONFLICT:
+                policy.end_skill_activation_grant(grant_id=grant.grant_id, reason="base_head_conflict")
+                reconciled += 1
+                continue
+            if err.code in {ErrorCode.NOT_FOUND, ErrorCode.INTEGRITY_FAILURE}:
+                policy.end_skill_activation_grant(grant_id=grant.grant_id, reason="closure_unavailable")
+                reconciled += 1
+                continue
+            raise
         policy.end_skill_activation_grant(grant_id=grant.grant_id, reason="reconciled")
         reconciled += 1
     return reconciled

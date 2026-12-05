@@ -1,9 +1,8 @@
-"""Policy v9 skill DDL, dataclasses, queries, activation-grant & restore carry-forward helpers (SP3-2)."""
+"""Policy v9/v10 skill DDL, dataclasses, queries, activation-grant & restore carry-forward helpers (SP3-2)."""
 
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
@@ -20,9 +19,13 @@ from superbrain.core._kernel_skills import SkillRef
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
-from superbrain.storage._restore_epoch import read_restore_epoch
+from superbrain.storage._policy_skills_snapshot import (
+    extract_live_store_snapshot_from_conn,
+    hold_live_store_snapshot_lock,
+    read_live_store_snapshot_details,
+    resolve_canonical_live_store_db,
+)
 from superbrain.storage.ledger import utc_timestamp
-from superbrain.storage.sqlite import open_readonly
 
 POLICY_V9_TABLES: frozenset[str] = frozenset(
     {
@@ -43,7 +46,7 @@ DR_LOCK_COLS = (
 _ACT_GRANT_COLS = (
     "grant_id, approval_id, skill_id, revision_epoch, revision, digest, family_id, variant_key, "
     "scope, repo_key, trust_generation, expected_restore_epoch, signer_id, base_ref_json, intent_id, "
-    "state, end_reason, opened_at, ended_at"
+    "state, end_reason, opened_at, ended_at, grant_action"
 )
 
 
@@ -97,6 +100,7 @@ class SkillActivationGrantRecord:
     end_reason: str | None
     opened_at: str
     ended_at: str | None
+    grant_action: str = "skill_activate"
 
 
 def apply_policy_v9(db: sqlite3.Connection) -> None:
@@ -157,6 +161,21 @@ def apply_policy_v9(db: sqlite3.Connection) -> None:
         )
 
 
+def apply_policy_v10(db: sqlite3.Connection) -> None:
+    """Policy v10 upgrade: persist explicit ``grant_action`` fence on ``skill_activation_grants``."""
+    cols = {str(r[1]) for r in db.execute("PRAGMA table_info(skill_activation_grants)")}
+    if cols and "grant_action" not in cols:
+        db.execute(
+            "ALTER TABLE skill_activation_grants ADD COLUMN grant_action TEXT NOT NULL DEFAULT 'skill_activate' "
+            "CHECK (grant_action IN ('skill_activate', 'reject'))"
+        )
+    if cols:
+        db.execute(
+            "UPDATE skill_activation_grants SET grant_action = 'reject' "
+            "WHERE intent_id LIKE 'reject:%' AND grant_action = 'skill_activate'"
+        )
+
+
 def _decode_revocation(row: tuple[object, ...]) -> SkillRevocationRecord:
     return SkillRevocationRecord(
         revocation_id=str(row[0]),
@@ -211,6 +230,7 @@ def _decode_activation_grant(row: tuple[object, ...]) -> SkillActivationGrantRec
         end_reason=None if row[16] is None else str(row[16]),
         opened_at=str(row[17]),
         ended_at=None if row[18] is None else str(row[18]),
+        grant_action=str(row[19]) if len(row) > 19 else "skill_activate",
     )
 
 
@@ -356,8 +376,12 @@ def open_skill_activation_grant_in_tx(
     base_ref: SkillRef | None,
     intent_id: str,
     now: datetime,
+    grant_action: str = "skill_activate",
 ) -> SkillActivationGrantRecord:
+    if grant_action not in {"skill_activate", "reject"}:
+        raise BrainError(ErrorCode.INVALID_INPUT, "grant_action must be 'skill_activate' or 'reject'")
     apply_policy_v9(db)
+    apply_policy_v10(db)
     if db.execute("SELECT 1 FROM skill_activation_grants WHERE approval_id = ?", (approval_id,)).fetchone():
         raise BrainError(ErrorCode.REVISION_CONFLICT, "skill activation grant already exists for approval")
     grant_id = new_id()
@@ -365,7 +389,7 @@ def open_skill_activation_grant_in_tx(
     base_ref_json = None if base_ref is None else canonical_json(base_ref.to_dict()).decode("utf-8")
     db.execute(
         f"INSERT INTO skill_activation_grants ({_ACT_GRANT_COLS}) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', NULL, ?, NULL)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', NULL, ?, NULL, ?)",
         (
             grant_id,
             approval_id,
@@ -383,6 +407,7 @@ def open_skill_activation_grant_in_tx(
             base_ref_json,
             intent_id,
             stamp,
+            grant_action,
         ),
     )
     row = db.execute(
@@ -417,105 +442,26 @@ def list_skill_activation_grants_in_db(db: sqlite3.Connection) -> tuple[SkillAct
     return tuple(_decode_activation_grant(tuple(r)) for r in rows)
 
 
-def _same_db_path(candidate: Path, expected: Path) -> bool:
-    try:
-        if os.path.lexists(candidate) and os.path.lexists(expected):
-            return os.path.samefile(candidate, expected)
-    except OSError:
-        return False
-    return candidate.resolve() == expected.resolve()
-
-
-def _resolve_epoch_from_store_dir(store_dir: Path | None, *, sch_ver: int) -> int:
-    if store_dir is None:
-        raise BrainError(ErrorCode.REVISION_CONFLICT, "cannot resolve restore_epoch without on-disk store root")
-    return read_restore_epoch(store_dir, schema_version=sch_ver)
-
-
-def read_live_store_snapshot_details(
-    store: object,
-    *,
-    expected_store_id: str,
-    expected_store_db: Path | None = None,
-) -> tuple[int, tuple[SkillRef, ...], dict[SkillRef, tuple[str, tuple[str, ...]]]]:
-    """Read live main-store epoch & 100% skill snapshot directly from the pinned live ``brain.db``."""
-    close_conn = False
-    conn: sqlite3.Connection
-    store_dir_or_root: object = None
-    explicit_ver: int | None = None
-    if isinstance(store, sqlite3.Connection):
-        if store.in_transaction:
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "store connection has uncommitted transaction")
-        conn = store
-        main_file = ""
-        for _seq, name, filename in conn.execute("PRAGMA database_list").fetchall():
-            if str(name) == "main" and isinstance(filename, str):
-                main_file = filename
-                break
-        if not main_file:
-            raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store connection must target live on-disk brain.db")
-        cand_path = Path(main_file)
-        if expected_store_db is not None and not _same_db_path(cand_path, expected_store_db):
-            raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store connection does not target live brain.db")
-        store_dir_or_root = cand_path.parent
-    elif isinstance(store, Path):
-        if expected_store_db is not None and not _same_db_path(store, expected_store_db):
-            raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store path does not target live brain.db")
-        conn = open_readonly(store)
-        close_conn = True
-        store_dir_or_root = store.parent
-    else:
-        root = getattr(store, "root", None)
-        store_db_path = getattr(root, "store_db", None)
-        if not isinstance(store_db_path, Path):
-            raise BrainError(ErrorCode.INVALID_INPUT, "store must expose root.store_db, Path, or Connection")
-        if expected_store_db is not None and not _same_db_path(store_db_path, expected_store_db):
-            raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store object does not target live brain.db")
-        conn = open_readonly(store_db_path)
-        close_conn = True
-        store_dir_or_root = root if hasattr(root, "restore_epoch_path") else store_db_path.parent
-        explicit_ver = int(getattr(store, "schema_version", 12))
-    try:
-        has_meta = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone()
-        if has_meta is None:
-            raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store missing meta table")
-        sid_row = conn.execute("SELECT value FROM meta WHERE key = 'store_id'").fetchone()
-        if sid_row is None or str(sid_row[0]) != expected_store_id:
-            raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store_id mismatch")
-        if explicit_ver is None:
-            ver_row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
-            explicit_ver = int(str(ver_row[0])) if ver_row is not None else 12
-        if hasattr(store_dir_or_root, "restore_epoch_path"):
-            live_epoch = read_restore_epoch(store_dir_or_root, schema_version=explicit_ver)  # type: ignore[arg-type]
-        else:
-            path_dir = store_dir_or_root if isinstance(store_dir_or_root, Path) else None
-            live_epoch = _resolve_epoch_from_store_dir(path_dir, sch_ver=explicit_ver)
-        has_tbl = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'skill_revisions'"
-        ).fetchone()
-        if has_tbl is None:
-            return live_epoch, (), {}
-        rows = conn.execute(
-            "SELECT skill_id, revision_epoch, revision, digest, l1_ref, resources_json FROM skill_revisions "
-            "ORDER BY skill_id, revision_epoch, revision, digest"
-        ).fetchall()
-        refs: list[SkillRef] = []
-        details: dict[SkillRef, tuple[str, tuple[str, ...]]] = {}
-        for r in rows:
-            ref = SkillRef(
-                skill_id=str(r[0]),
-                revision_epoch=int(str(r[1])),
-                revision=int(str(r[2])),
-                digest=str(r[3]),
-            )
-            res_digests = tuple(
-                str(item.get("digest", ""))
-                for item in json.loads(str(r[5]))
-                if isinstance(item, dict) and item.get("digest")
-            )
-            refs.append(ref)
-            details[ref] = (str(r[4]), res_digests)
-        return live_epoch, tuple(refs), details
-    finally:
-        if close_conn:
-            conn.close()
+__all__ = [
+    "DR_LOCK_COLS",
+    "POLICY_V9_TABLES",
+    "SkillActivationGrantRecord",
+    "SkillBlockReconcileLockRecord",
+    "SkillRevocationRecord",
+    "apply_policy_v10",
+    "apply_policy_v9",
+    "carry_forward_skill_policy_from_live",
+    "check_dr_lock_rows",
+    "end_skill_activation_grant_in_tx",
+    "extract_live_store_snapshot_from_conn",
+    "hold_live_store_snapshot_lock",
+    "insert_skill_revocation",
+    "list_skill_activation_grants_in_db",
+    "open_skill_activation_grant_in_tx",
+    "query_dr_locks",
+    "query_skill_revocations",
+    "query_skill_revoked",
+    "read_live_store_snapshot_details",
+    "resolve_canonical_live_store_db",
+    "stage_skill_dr_lock_if_needed",
+]

@@ -142,8 +142,8 @@ def list_active_candidates_sql(
     ).fetchall()
     out: list[SkillCandidateRow] = []
     for idx, raw in enumerate(rows, start=1):
-        rev = decode_revision_row(tuple(raw[:28]))
-        is_head = bool(int(str(raw[28])))
+        rev = decode_revision_row(tuple(raw[:-1]))
+        is_head = bool(int(str(raw[-1])))
         out.append(
             SkillCandidateRow(
                 row=rev,

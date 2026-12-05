@@ -1316,7 +1316,7 @@ def test_i2_to_sp2_daemon_upgrade_replays_read_acks_and_marks_store4_attempts_un
         assert migration.returncode == 0, migration.stderr
         from superbrain.storage.schema import read_schema_info
 
-        for path, expected in ((db_path, 12), (data_root / "policy" / "policy.db", 9)):
+        for path, expected in ((db_path, 13), (data_root / "policy" / "policy.db", 10)):
             info = read_schema_info(path)
             assert info is not None and info.store_id == i2.store_id and info.schema_version == expected
 

@@ -5929,8 +5929,8 @@ def test_windows_real_fa5571d_upgrade_and_downgrade_base_acl_and_journal_v3(
                 assert props_k.get_proposal(pid_k).status is ProposalStatus.ROLLED_BACK
         finally:
             rt_k.close()
-        assert read_schema_info(dr_k.store_db) == SchemaInfo(12, 12, store_id)
-        assert read_schema_info(dr_k.policy_db) == SchemaInfo(9, 9, store_id)
+        assert read_schema_info(dr_k.store_db) == SchemaInfo(13, 13, store_id)
+        assert read_schema_info(dr_k.policy_db) == SchemaInfo(10, 10, store_id)
 
     assert sl_drift_path.read_bytes() == sl_drift_bytes
     assert _dacl_snapshot(sl_drift_path) == drifted_dacl
@@ -12503,8 +12503,8 @@ def test_r22_02_hold_required_codec_legacy_and_v11_v8_v4_fence(
         if k.kind in ("journal.recorded", "journal.updated")
     }
     assert j_kinds == {"journal.recorded": 4, "journal.updated": 4}
-    assert code_version(KERNEL_STORE_MIGRATIONS) == 12
-    assert code_version(KERNEL_POLICY_MIGRATIONS) == 9
+    assert code_version(KERNEL_STORE_MIGRATIONS) == 13
+    assert code_version(KERNEL_POLICY_MIGRATIONS) == 10
 
     bak_s11 = create_store_backup(e2e.rt.store, e2e.os_, e2e.clock.now())
     migs_s10 = KERNEL_STORE_MIGRATIONS[:10]

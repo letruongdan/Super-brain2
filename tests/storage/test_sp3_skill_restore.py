@@ -74,8 +74,8 @@ def _enroll_ssh_signer(policy: PolicyStore, *, owner_id: str) -> str:
 
 
 def test_store_v12_and_policy_v9_migration_and_version_fences(trusted_tmp: Path) -> None:
-    assert code_version(KERNEL_STORE_MIGRATIONS) == 12
-    assert code_version(KERNEL_POLICY_MIGRATIONS) == 9
+    assert code_version(KERNEL_STORE_MIGRATIONS) == 13
+    assert code_version(KERNEL_POLICY_MIGRATIONS) == 10
     assert "restoring.store.after_pin_loss_stage" in KNOWN_CRASHPOINTS
 
     clock = FakeClock(dt.datetime(2026, 12, 1, 9, 0, tzinfo=dt.UTC))
@@ -105,7 +105,7 @@ def test_store_v12_and_policy_v9_migration_and_version_fences(trusted_tmp: Path)
             migrations=KERNEL_POLICY_MIGRATIONS,
             now=clock.now(),
         )
-        assert rep_pol.from_version == 8 and rep_pol.to_version == 9
+        assert rep_pol.from_version == 8 and rep_pol.to_version == 10
 
         pol = PolicyStore.open(root, lease, adapters, migrations=KERNEL_POLICY_MIGRATIONS)
         create_policy_backup(pol, adapters, clock.now())
@@ -119,62 +119,66 @@ def test_store_v12_and_policy_v9_migration_and_version_fences(trusted_tmp: Path)
             migrations=KERNEL_STORE_MIGRATIONS,
             now=clock.now(),
         )
-        assert rep_store.from_version == 11 and rep_store.to_version == 12
+        assert rep_store.from_version == 11 and rep_store.to_version == 13
 
-    # Pre-v12 / pre-v9 binaries cannot admit the upgraded pair.
-    with pytest.raises(BrainError) as exc_old_store:
-        adm = admit_existing_pair(
-            root_path,
-            store_id,
-            adapters,
-            purpose="serve",
-            store_migrations=KERNEL_STORE_MIGRATIONS[:11],
-            policy_migrations=KERNEL_POLICY_MIGRATIONS,
-        )
-        adm.release()
-    assert exc_old_store.value.code is ErrorCode.UNSUPPORTED_VERSION
+    # Pre-v13 / pre-v10 binaries (both (11, 8) and (12, 9)) cannot admit the upgraded pair.
+    for old_s, old_p in ((11, 10), (12, 10)):
+        with pytest.raises(BrainError) as exc_old_store:
+            adm = admit_existing_pair(
+                root_path,
+                store_id,
+                adapters,
+                purpose="serve",
+                store_migrations=KERNEL_STORE_MIGRATIONS[:old_s],
+                policy_migrations=KERNEL_POLICY_MIGRATIONS[:old_p],
+            )
+            adm.release()
+        assert exc_old_store.value.code is ErrorCode.UNSUPPORTED_VERSION
 
-    with pytest.raises(BrainError) as exc_old_pol:
-        adm = admit_existing_pair(
-            root_path,
-            store_id,
-            adapters,
-            purpose="serve",
-            store_migrations=KERNEL_STORE_MIGRATIONS,
-            policy_migrations=KERNEL_POLICY_MIGRATIONS[:8],
-        )
-        adm.release()
-    assert exc_old_pol.value.code is ErrorCode.UNSUPPORTED_VERSION
+    for old_p in (8, 9):
+        with pytest.raises(BrainError) as exc_old_pol:
+            adm = admit_existing_pair(
+                root_path,
+                store_id,
+                adapters,
+                purpose="serve",
+                store_migrations=KERNEL_STORE_MIGRATIONS,
+                policy_migrations=KERNEL_POLICY_MIGRATIONS[:old_p],
+            )
+            adm.release()
+        assert exc_old_pol.value.code is ErrorCode.UNSUPPORTED_VERSION
 
     # Cross-store restore fences reject older binaries before mutating stage/live.
     with maintenance_lease(root_path, adapters) as (root, lease):
         pol = PolicyStore.open(root, lease, adapters, migrations=KERNEL_POLICY_MIGRATIONS)
         try:
-            with pytest.raises(BrainError) as exc_rf_store:
-                restore_store(
-                    root,
-                    lease,
-                    adapters,
-                    store_bkp,
-                    pol,
-                    now=clock.now(),
-                    migrations=KERNEL_STORE_MIGRATIONS[:11],
-                )
-            assert exc_rf_store.value.code is ErrorCode.UNSUPPORTED_VERSION
+            for old_s_lim in (11, 12):
+                with pytest.raises(BrainError) as exc_rf_store:
+                    restore_store(
+                        root,
+                        lease,
+                        adapters,
+                        store_bkp,
+                        pol,
+                        now=clock.now(),
+                        migrations=KERNEL_STORE_MIGRATIONS[:old_s_lim],
+                    )
+                assert exc_rf_store.value.code is ErrorCode.UNSUPPORTED_VERSION
         finally:
             pol.close()
 
-        with pytest.raises(BrainError) as exc_rf_pol:
-            restore_policy(
-                root,
-                lease,
-                adapters,
-                pol_bkp_v8,
-                store_id=store_id,
-                now=clock.now(),
-                migrations=KERNEL_POLICY_MIGRATIONS[:8],
-            )
-        assert exc_rf_pol.value.code is ErrorCode.UNSUPPORTED_VERSION
+        for old_p_lim in (8, 9):
+            with pytest.raises(BrainError) as exc_rf_pol:
+                restore_policy(
+                    root,
+                    lease,
+                    adapters,
+                    pol_bkp_v8,
+                    store_id=store_id,
+                    now=clock.now(),
+                    migrations=KERNEL_POLICY_MIGRATIONS[:old_p_lim],
+                )
+            assert exc_rf_pol.value.code is ErrorCode.UNSUPPORTED_VERSION
 
 
 def test_skill_pins_restore_without_live_db_and_loss_lifecycle_and_epoch_aliasing(trusted_tmp: Path) -> None:
@@ -995,14 +999,17 @@ def test_sp36_restore_corrupt_live_db_cas_missing_grant_retire_and_reconcile_fen
 
 def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     import hashlib
+    import json
     import os
     import shutil
     import sqlite3
     import subprocess
     import sys
     import tarfile
+    from contextlib import closing
 
     from superbrain.core.canonical import digest_bytes
+    from superbrain.core.kernel import DaemonConfig
     from superbrain.ports.policy import IntentKind
     from superbrain.storage._policy_skills import compute_skill_reconcile_manifest_digest
     from superbrain.storage.skills import SkillStore
@@ -1244,31 +1251,122 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
                 live_conn.execute("ROLLBACK")
             live_conn.close()
 
-        # C1: Live mid-tx mutation check -> if store snapshot changes before _authority_tx() commits,
-        # reconcile_skill_blocks must abort with REVISION_CONFLICT and keep the DR lock locked.
+        # C1: Temp-table shadowing on caller Connection -> MUST query main.*, ignore TEMP tables
+        temp_conn = sqlite3.connect(str(root_path / "store" / "brain.db"), isolation_level=None)
+        try:
+            temp_conn.execute("CREATE TEMP TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+            temp_conn.execute("INSERT INTO temp.meta(key, value) VALUES ('store_id', ?)", (store_id,))
+            temp_conn.execute("INSERT INTO temp.meta(key, value) VALUES ('schema_version', '13')")
+            temp_conn.execute(
+                "CREATE TEMP TABLE skill_revisions (skill_id TEXT, revision_epoch INTEGER, "
+                "revision INTEGER, digest TEXT, l1_ref TEXT, resources_json TEXT)"
+            )
+            fake_dig = digest_bytes(b"forged temp table skill")
+            temp_conn.execute(
+                "INSERT INTO temp.skill_revisions VALUES ('sk-temp', ?, 1, ?, ?, '[]')",
+                (ep_dr, fake_dig, fake_dig),
+            )
+            subj_forged = compute_skill_reconcile_manifest_digest(
+                store_refs=(SkillRef("sk-temp", ep_dr, 1, fake_dig),),
+                confirmed_active_refs=(SkillRef("sk-temp", ep_dr, 1, fake_dig),),
+            )
+            s_id_fg = policy_change_subject_id(
+                repo_id_or_global="global", base_policy_revision=pol_rev, base_trust_generation=t_gen,
+                base_restore_epoch=ep_dr, policy_diff_digest=subj_forged,
+            )
+            n_fg = rt_dr.policy.issue_nonce(action=ApprovalAction.POLICY_CHANGE, subject_id=s_id_fg, risk_level=risk)
+            apr_fg = ApprovalMessage(
+                store_id=store_id, owner_id="dan", trust_generation=t_gen, action=ApprovalAction.POLICY_CHANGE,
+                subject_id=s_id_fg, subject_revision=1, resource_digests=(ResourceDigest("policy_diff", subj_forged),),
+                target_files=(), risk_level=risk, risk_policy_version=RISK_POLICY_VERSION,
+                recovery_scope=RecoveryScope.NONE, nonce=n_fg.nonce, expires_at=n_fg.expires_at,
+            )
+            with pytest.raises(BrainError) as exc_temp:
+                rt_dr.policy.reconcile_skill_blocks(
+                    store=temp_conn, base_policy_revision=pol_rev, base_restore_epoch=ep_dr,
+                    snapshot_coverage_digest=subj_forged, approval=apr_fg,
+                    signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
+                    confirmed_active_refs=(SkillRef("sk-temp", ep_dr, 1, fake_dig),),
+                )
+            assert exc_temp.value.code is ErrorCode.REVISION_CONFLICT
+            assert rt_dr.policy.is_skill_serving_blocked_by_dr_lock(ep_dr) is True
+        finally:
+            temp_conn.close()
+
+        # C1: Hardlink / symlink alias brain.db in another directory with forged restore_epoch.json -> IDENTITY_MISMATCH
+        alias_store_dir = trusted_tmp / "alias-dir" / "store"
+        alias_store_dir.mkdir(parents=True)
+        forged_epoch_val = ep_dr + 7
+        (alias_store_dir / "restore_epoch.json").write_text(
+            json.dumps({"restore_epoch": forged_epoch_val}), encoding="utf-8"
+        )
+        alias_hardlink = alias_store_dir / "brain.db"
+        os.link(root_path / "store" / "brain.db", alias_hardlink)
+        alias_targets: list[Path] = [alias_hardlink]
+        alias_symlink = trusted_tmp / "alias-sym-dir" / "store" / "brain.db"
+        alias_symlink.parent.mkdir(parents=True)
+        try:
+            os.symlink(root_path / "store" / "brain.db", alias_symlink)
+            alias_targets.append(alias_symlink)
+        except OSError:
+            pass
+        for bad_alias in alias_targets:
+            with pytest.raises(BrainError) as exc_alias:
+                rt_dr.policy.reconcile_skill_blocks(
+                    store=bad_alias, base_policy_revision=pol_rev, base_restore_epoch=forged_epoch_val,
+                    snapshot_coverage_digest=subj_ok, approval=apr_mem,
+                    signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
+                    reapplied_quarantines=(ref_res,), reapplied_quarantined_digests=(res_dig,),
+                    confirmed_active_refs=(ref_ow, ref_pj, ref_lp),
+                )
+            assert exc_alias.value.code is ErrorCode.IDENTITY_MISMATCH
+
+        # C1: Concurrent uncommitted writer holding write lock on brain.db -> immediate REVISION_CONFLICT
+        busy_conn = sqlite3.connect(str(root_path / "store" / "brain.db"), isolation_level=None)
+        try:
+            busy_conn.execute("BEGIN IMMEDIATE")
+            with pytest.raises(BrainError) as exc_busy:
+                rt_dr.policy.reconcile_skill_blocks(
+                    store=rt_dr.root.store_db, base_policy_revision=pol_rev, base_restore_epoch=ep_dr,
+                    snapshot_coverage_digest=subj_ok, approval=apr_mem,
+                    signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
+                    reapplied_quarantines=(ref_res,), reapplied_quarantined_digests=(res_dig,),
+                    confirmed_active_refs=(ref_ow, ref_pj, ref_lp),
+                )
+            assert exc_busy.value.code is ErrorCode.REVISION_CONFLICT
+            assert rt_dr.policy.is_skill_serving_blocked_by_dr_lock(ep_dr) is True
+        finally:
+            if busy_conn.in_transaction:
+                busy_conn.execute("ROLLBACK")
+            busy_conn.close()
+
+        # C1: Live Phase 1 -> Phase 2 mutation check -> if store snapshot mutates before lock acquires,
+        # Phase 2 re-read under hold_live_store_snapshot_lock aborts REVISION_CONFLICT & keeps DR lock active.
         from contextlib import contextmanager as _cm
+
+        import superbrain.storage._policy_skills as _ps_mod
 
         mid_b, mid_d = _skill_payload("# Mid Tx Skill\n\n## When to Use\nMid tx\n")
         ref_mid = SkillRef("sk-mid-tx", ep_dr, 1, mid_d)
-        orig_auth_tx = rt_dr.policy._authority_tx
+        orig_hold_lock = _ps_mod.hold_live_store_snapshot_lock
         mutated_once = False
 
         @_cm
-        def _mutating_auth_tx():  # type: ignore[no-untyped-def]
+        def _mutating_hold_lock(canon_db: Path):  # type: ignore[no-untyped-def]
             nonlocal mutated_once
-            with orig_auth_tx() as db:
-                if not mutated_once:
-                    mutated_once = True
-                    sk_dr.create_and_activate_revision(
-                        ref=ref_mid, family_id="fam-mid-tx", variant_key="default", owner_id="dan",
-                        scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
-                        title="Mid Tx Skill", l0_summary="Mid", skill_md_bytes=mid_b, resources=(),
-                        tags=(), capabilities=(), principal_id=prin.principal_id, approval_id="a-mid",
-                        now=clock.now(),
-                    )
-                yield db
+            if not mutated_once:
+                mutated_once = True
+                sk_dr.create_and_activate_revision(
+                    ref=ref_mid, family_id="fam-mid-tx", variant_key="default", owner_id="dan",
+                    scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+                    title="Mid Tx Skill", l0_summary="Mid", skill_md_bytes=mid_b, resources=(),
+                    tags=(), capabilities=(), principal_id=prin.principal_id, approval_id="a-mid",
+                    now=clock.now(),
+                )
+            with orig_hold_lock(canon_db) as snap_conn:
+                yield snap_conn
 
-        rt_dr.policy._authority_tx = _mutating_auth_tx  # type: ignore[method-assign]
+        _ps_mod.hold_live_store_snapshot_lock = _mutating_hold_lock  # type: ignore[assignment]
         try:
             with pytest.raises(BrainError) as exc_mid:
                 rt_dr.policy.reconcile_skill_blocks(
@@ -1282,7 +1380,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
             assert mutated_once is True
             assert rt_dr.policy.is_skill_serving_blocked_by_dr_lock(ep_dr) is True
         finally:
-            rt_dr.policy._authority_tx = orig_auth_tx  # type: ignore[method-assign]
+            _ps_mod.hold_live_store_snapshot_lock = orig_hold_lock  # type: ignore[assignment]
 
         # Recompute manifest & approval over current live snapshot (including ref_mid), then unlock!
         all_dr_now = sk_dr.list_all_refs()
@@ -1401,58 +1499,133 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         assert restrictions.is_restricted(wrong_ep) is True
         assert sk_chk.resolve_skill_source_for_egress(wrong_ep) is False
 
-        # I6: Reordered skill_pins rows in SQLite do NOT trigger spurious DELETE/INSERT on equivalent restore stage
+        # I6: Real _compute_target_stage_rows oracle on live_db_path + stage_db (zero mocking!):
+        # 1) Reordered equivalent pins + unresolved losses -> 0 DB writes
+        # 2) Resolved (resolved_at IS NOT NULL) live loss removes unresolved stage loss
+        # 3) Single changed pin updates stage cleanly
         import sqlite3 as _sq
 
-        from superbrain.storage._skill_restore import PIN_COLS, SkillRestoreStageHook
+        from superbrain.storage._skill_restore import PIN_COLS, PIN_LOSS_COLS, SkillRestoreStageHook
 
-        stage_db = _sq.connect(str(trusted_tmp / "stage-order-check.db"))
+        _, alt_d = _skill_payload("# Alt Pin\n\n## When to Use\nAlt\n")
+        i6_stage_dir = trusted_tmp / "i6-stage-dir"
+        i6_cas = i6_stage_dir / "cas"
+        for dig_s in (ref_pj.digest, ref_lp.digest, alt_d):
+            hex_s = dig_s.split(":", 1)[1]
+            p_blob = i6_cas / hex_s[:2] / hex_s
+            p_blob.parent.mkdir(parents=True, exist_ok=True)
+            p_blob.write_bytes(b"blob-data")
+        i6_live_path = trusted_tmp / "i6-live.db"
+        i6_stage_path = trusted_tmp / "i6-stage.db"
+        for dbp in (i6_live_path, i6_stage_path):
+            c_init = _sq.connect(str(dbp))
+            try:
+                c_init.execute("PRAGMA journal_mode=WAL")
+                c_init.execute(
+                    "CREATE TABLE skill_pins (repo_id TEXT, family_id TEXT, owner_id TEXT, scope TEXT, "
+                    "repo_key TEXT, variant_key TEXT, skill_id TEXT, revision_epoch INTEGER, revision INTEGER, "
+                    "digest TEXT, pinned_at TEXT, pinned_by_principal TEXT, PRIMARY KEY (repo_id, family_id))"
+                )
+                c_init.execute(
+                    "CREATE TABLE skill_pin_losses (repo_id TEXT, family_id TEXT, lost_skill_id TEXT, "
+                    "lost_revision_epoch INTEGER, lost_revision INTEGER, lost_digest TEXT, "
+                    "reason TEXT, detected_at TEXT, detected_restore_epoch INTEGER, "
+                    "resolved_at TEXT, resolved_by_principal TEXT)"
+                )
+                c_init.execute(
+                    "CREATE TABLE skill_revisions (skill_id TEXT, revision_epoch INTEGER, "
+                    "revision INTEGER, digest TEXT, status TEXT, l1_ref TEXT, resources_json TEXT)"
+                )
+                for sr in (ref_pj, ref_lp, SkillRef("sk-alt", 0, 1, alt_d)):
+                    c_init.execute(
+                        "INSERT INTO skill_revisions VALUES (?, ?, ?, ?, 'active', ?, '[]')",
+                        (sr.skill_id, sr.revision_epoch, sr.revision, sr.digest, sr.digest),
+                    )
+                c_init.commit()
+            finally:
+                c_init.close()
+        p_a = (
+            ws.repo_id, "fam-b", "dan", "owner", "owner", "default",
+            ref_pj.skill_id, ref_pj.revision_epoch, ref_pj.revision, ref_pj.digest,
+            "2026-12-01T00:00:00Z", prin.principal_id,
+        )
+        p_b = (
+            ws.repo_id, "fam-a", "dan", "owner", "owner", "default",
+            ref_lp.skill_id, ref_lp.revision_epoch, ref_lp.revision, ref_lp.digest,
+            "2026-12-01T00:00:00Z", prin.principal_id,
+        )
+        l_1 = (
+            ws.repo_id, "fam-l1", "sk-lost-1", 0, 1, alt_d,
+            "lost_in_restore", "2026-12-01T00:00:00Z", 1, None, None,
+        )
+        l_2 = (
+            ws.repo_id, "fam-l2", "sk-lost-2", 0, 1, res_dig,
+            "lost_in_restore", "2026-12-01T00:00:00Z", 1, None, None,
+        )
+
+        live_conn_i6 = _sq.connect(str(i6_live_path))
+        stage_db = _sq.connect(str(i6_stage_path))
         try:
-            stage_db.execute(
-                "CREATE TABLE skill_pins (repo_id TEXT, family_id TEXT, owner_id TEXT, scope TEXT, "
-                "repo_key TEXT, variant_key TEXT, skill_id TEXT, revision_epoch INTEGER, revision INTEGER, "
-                "digest TEXT, pinned_at TEXT, pinned_by_principal TEXT)"
-            )
-            stage_db.execute(
-                "CREATE TABLE skill_pin_losses (repo_id TEXT, family_id TEXT, lost_skill_id TEXT, "
-                "lost_revision_epoch INTEGER, lost_revision INTEGER, lost_digest TEXT, "
-                "reason TEXT, detected_at TEXT, detected_restore_epoch INTEGER, "
-                "resolved_at TEXT, resolved_by_principal TEXT)"
-            )
-            stage_db.execute(
-                "CREATE TABLE skill_revisions (skill_id TEXT, revision_epoch INTEGER, "
-                "revision INTEGER, digest TEXT, status TEXT, l1_ref TEXT, resources_json TEXT)"
-            )
-            p_a = (
-                ws.repo_id, "fam-b", "dan", "owner", "owner", "default",
-                ref_pj.skill_id, ref_pj.revision_epoch, ref_pj.revision, ref_pj.digest,
-                "2026-12-01T00:00:00Z", prin.principal_id,
-            )
-            p_b = (
-                ws.repo_id, "fam-a", "dan", "owner", "owner", "default",
-                ref_lp.skill_id, ref_lp.revision_epoch, ref_lp.revision, ref_lp.digest,
-                "2026-12-01T00:00:00Z", prin.principal_id,
-            )
-            # Insert fam-b before fam-a (reverse of sorted repo_id, family_id order)
-            stage_db.execute(f"INSERT INTO skill_pins ({PIN_COLS}) VALUES ({','.join('?' * 12)})", p_a)
-            stage_db.execute(f"INSERT INTO skill_pins ({PIN_COLS}) VALUES ({','.join('?' * 12)})", p_b)
+            for p_row in (p_b, p_a):
+                live_conn_i6.execute(f"INSERT INTO skill_pins ({PIN_COLS}) VALUES ({','.join('?' * 12)})", p_row)
+            for l_row in (l_1, l_2):
+                live_conn_i6.execute(
+                    f"INSERT INTO skill_pin_losses ({PIN_LOSS_COLS}) VALUES ({','.join('?' * 11)})", l_row
+                )
+            live_conn_i6.commit()
+            # Reversed insertion order in stage_db
+            for p_row in (p_a, p_b):
+                stage_db.execute(f"INSERT INTO skill_pins ({PIN_COLS}) VALUES ({','.join('?' * 12)})", p_row)
+            for l_row in (l_2, l_1):
+                stage_db.execute(f"INSERT INTO skill_pin_losses ({PIN_LOSS_COLS}) VALUES ({','.join('?' * 11)})", l_row)
             stage_db.commit()
+
             hook = SkillRestoreStageHook(rt_l1_chk.policy)
-            # When live matches staged (even in reversed insertion order), on_stage_store skips write cleanly
-            orig_compute = hook._compute_target_stage_rows
-            hook._compute_target_stage_rows = lambda **kw: ([p_b, p_a], [])  # type: ignore[method-assign]
             before_chg = stage_db.total_changes
             hook.on_stage_store(
-                trusted_tmp, stage_db, now=clock.now(), restore_epoch=1, expired_holders=(), live_db_path=None
+                i6_stage_dir, stage_db, now=clock.now(), restore_epoch=1, expired_holders=(),
+                live_db_path=i6_live_path,
             )
             assert stage_db.total_changes == before_chg
-            _ = orig_compute
+
+            # Resolve l_2 in live_db -> unresolved l_2 in stage_db is removed cleanly
+            live_conn_i6.execute(
+                "UPDATE skill_pin_losses SET resolved_at = '2026-12-02T00:00:00Z', "
+                "resolved_by_principal = ? WHERE family_id = 'fam-l2'",
+                (prin.principal_id,),
+            )
+            live_conn_i6.commit()
+            before_res = stage_db.total_changes
+            hook.on_stage_store(
+                i6_stage_dir, stage_db, now=clock.now(), restore_epoch=1, expired_holders=(),
+                live_db_path=i6_live_path,
+            )
+            assert stage_db.total_changes > before_res
+            rem_losses = stage_db.execute("SELECT family_id FROM skill_pin_losses").fetchall()
+            assert [str(r[0]) for r in rem_losses] == ["fam-l1"]
+
+            # Single changed pin in live_db -> updates stage_db
+            live_conn_i6.execute(
+                "UPDATE skill_pins SET skill_id = 'sk-alt', revision_epoch = 0, revision = 1, digest = ? "
+                "WHERE family_id = 'fam-a'",
+                (alt_d,),
+            )
+            live_conn_i6.commit()
+            before_upd = stage_db.total_changes
+            hook.on_stage_store(
+                i6_stage_dir, stage_db, now=clock.now(), restore_epoch=1, expired_holders=(),
+                live_db_path=i6_live_path,
+            )
+            assert stage_db.total_changes > before_upd
+            pin_a_row = stage_db.execute("SELECT skill_id FROM skill_pins WHERE family_id = 'fam-a'").fetchone()
+            assert pin_a_row == ("sk-alt",)
         finally:
+            live_conn_i6.close()
             stage_db.close()
     finally:
         rt_l1_chk.close()
 
-    # I9: Frozen bd4ef4b binary rejects (12, 9) across open, migrate, restore, backup & gc
+    # I9: Frozen bd4ef4b binary rejects (13, 10) & mixed pairs across low-level APIs, open_runtime & CLI
     repo_root = Path(__file__).resolve().parents[2]
     bd4ef4b_src = trusted_tmp / "bd4ef4b-src"
     bd4ef4b_seed = trusted_tmp / "bd4ef4b-seed"
@@ -1503,31 +1676,88 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
             migrations=KERNEL_STORE_MIGRATIONS, now=clock.now(),
         )
 
+    def _read_lock_info(root_dir: Path) -> tuple[bytes, int]:
+        import zlib as _zl
+
+        raw = (root_dir / "writer.lock").read_bytes()
+        best_seq = -1
+        best_epoch = 0
+        for off in (1, 257):
+            slot = raw[off : off + 256]
+            if len(slot) < 256 or not any(slot):
+                continue
+            body, crc = slot[:252], slot[252:]
+            if _zl.crc32(body).to_bytes(4, "big") != crc:
+                continue
+            data = json.loads(body.decode("ascii"))
+            if int(data["seq"]) > best_seq:
+                best_seq = int(data["seq"])
+                best_epoch = int(data["writer_epoch"])
+        return raw, best_epoch
+
     def _snap_hashes() -> dict[str, object]:
-        def _dir_state(base: Path) -> list[tuple[str, str]]:
-            items: list[tuple[str, str]] = []
-            for p in sorted(base.iterdir()):
-                if p.name == "writer.lock":
-                    continue
-                if p.is_file():
-                    items.append((p.name, hashlib.sha256(p.read_bytes()).hexdigest()))
-                elif p.is_dir():
-                    sub = sorted(str(c.relative_to(base)) for c in p.rglob("*"))
-                    items.append((p.name, ",".join(sub)))
-            return items
+        def _rec_tree(base: Path) -> list[tuple[str, str]]:
+            return sorted(
+                (str(p.relative_to(base)), hashlib.sha256(p.read_bytes()).hexdigest())
+                for p in base.rglob("*")
+                if p.is_file() and p.name != "writer.lock"
+            )
 
         return {
-            "b_store": hashlib.sha256((root_path / "store" / "brain.db").read_bytes()).hexdigest(),
-            "b_pol": hashlib.sha256((root_path / "policy" / "policy.db").read_bytes()).hexdigest(),
-            "b_root": _dir_state(root_path),
-            "b_st_dir": _dir_state(root_path / "store"),
-            "b_pol_dir": _dir_state(root_path / "policy"),
-            "s_store": hashlib.sha256((bd4ef4b_seed / "store" / "brain.db").read_bytes()).hexdigest(),
-            "s_pol": hashlib.sha256((bd4ef4b_seed / "policy" / "policy.db").read_bytes()).hexdigest(),
-            "s_root": _dir_state(bd4ef4b_seed),
-            "s_st_dir": _dir_state(bd4ef4b_seed / "store"),
-            "s_pol_dir": _dir_state(bd4ef4b_seed / "policy"),
+            "b_tree": _rec_tree(root_path),
+            "s_tree": _rec_tree(bd4ef4b_seed),
         }
+
+    # Mixed pairs (13, 8) and (11, 10) for low-level bd4ef4b probing
+    mixed_13_8 = trusted_tmp / "bd4ef4b-mixed-13-8"
+    mixed_11_10 = trusted_tmp / "bd4ef4b-mixed-11-10"
+    shutil.copytree(bd4ef4b_seed, mixed_13_8)
+    shutil.copytree(bd4ef4b_seed, mixed_11_10)
+    with closing(sqlite3.connect(mixed_13_8 / "policy" / "policy.db")) as _mp:
+        _mp.execute("UPDATE meta SET value='8' WHERE key IN ('schema_version','min_reader_version')")
+        _mp.commit()
+    with closing(sqlite3.connect(mixed_11_10 / "store" / "brain.db")) as _ms:
+        _ms.execute("UPDATE meta SET value='11' WHERE key IN ('schema_version','min_reader_version')")
+        _ms.commit()
+    mixed_hashes_13_8 = sorted(
+        (str(p.relative_to(mixed_13_8)), hashlib.sha256(p.read_bytes()).hexdigest())
+        for p in mixed_13_8.rglob("*") if p.is_file() and p.name != "writer.lock"
+    )
+    mixed_hashes_11_10 = sorted(
+        (str(p.relative_to(mixed_11_10)), hashlib.sha256(p.read_bytes()).hexdigest())
+        for p in mixed_11_10.rglob("*") if p.is_file() and p.name != "writer.lock"
+    )
+
+    # Daemon config + CLI cert/key on bd4ef4b_seed for real CLI probes
+    from superbrain.adapters.os.tls_material import create_store_tls
+    from tests.support.kernel_auth import make_bootstrap_auth
+
+    bd_tls_dir = trusted_tmp / "bd4ef4b-cli-tls"
+    bd_auth = make_bootstrap_auth(
+        store_id=seed_store_id,
+        owner_id="dan",
+        action="provision_tls",
+        subject_id=seed_store_id,
+        trust_generation=1,
+        expires_at=clock.now() + dt.timedelta(hours=4),
+        destination=bd_tls_dir,
+    )
+    bd_tls = create_store_tls(seed_store_id, bd_tls_dir, bd_auth, clock, adapters)
+    bd_cert = bd_tls.cert_path
+    bd_key = bd_tls.key_path
+    bd_cfg_path = trusted_tmp / "bd4ef4b-cli-daemon.json"
+    bd_cfg_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "data_root": str(bd4ef4b_seed),
+                "expected_store_id": seed_store_id,
+                "cert_path": str(bd_cert),
+                "key_path": str(bd_key),
+            }
+        ),
+        encoding="utf-8",
+    )
 
     baseline_hashes = _snap_hashes()
     probe_header = (
@@ -1541,66 +1771,109 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         "from superbrain.storage.migrate import migrate_database\n"
         "from superbrain.storage.policy_store import PolicyStore\n"
         "from superbrain.storage.restore import restore_policy, restore_store\n"
-        "from superbrain.storage.runtime import open_runtime\n"
+        "from superbrain.storage.runtime import admit_existing_pair, open_runtime\n"
         "from superbrain.storage.store import Store\n"
         "from superbrain.storage.writer import acquire_writer\n"
         "from superbrain.composition.kernel_projections import kernel_store_extensions\n"
         f"root_path = Path({str(root_path)!r})\n"
         f"seed_root = Path({str(bd4ef4b_seed)!r})\n"
+        f"m_13_8 = Path({str(mixed_13_8)!r})\n"
+        f"m_11_10 = Path({str(mixed_11_10)!r})\n"
         f"seed_store_id = {seed_store_id!r}\n"
         f"s_bkp_v11 = Path({s_bkp_v11_str!r})\n"
         f"p_bkp_v8 = Path({p_bkp_v8_str!r})\n"
         "adapters = os_adapters()\n"
         "h, k = kernel_store_extensions()\n"
         "now = dt.datetime.now(dt.UTC)\n"
+        "def _lock_payload(lock_p: Path) -> bytes:\n"
+        "    with open(lock_p, 'rb') as _lf:\n"
+        "        _lf.seek(1)\n"
+        "        return _lf.read(512)\n"
         "class _PolId:\n"
         "    store_id = seed_store_id\n"
-        "    schema_version = 9\n"
+        "    schema_version = 10\n"
     )
-    probes: tuple[tuple[str, str], ...] = (
+    # 1) Low-level API probes (byte-identical writer.lock inside held lease & 0 writes across (13,10) & mixed pairs)
+    low_level_probes: tuple[tuple[str, str], ...] = (
         (
-            "open_runtime",
-            "for tgt_root in (root_path, seed_root):\n"
-            "    try:\n"
-            "        open_runtime(tgt_root, adapters, handlers=h, kinds=k, "
-            "store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS)\n"
-            "        raise AssertionError('bd4ef4b open_runtime should reject')\n"
-            "    except BrainError as exc:\n"
-            "        assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n",
+            "low_level_open_migrate_restore",
+            "root = DataRoot.at(seed_root)\n"
+            "with acquire_writer(root, adapters) as lease:\n"
+            "    lock_before = _lock_payload(root.lock_path)\n"
+            "    for fn in (\n"
+            "        lambda: Store.open(root, lease, adapters, policy=_PolId(), handlers=h, kinds=k,\n"
+            "            migrations=KERNEL_STORE_MIGRATIONS),\n"
+            "        lambda: PolicyStore.open(root, lease, adapters, migrations=KERNEL_POLICY_MIGRATIONS),\n"
+            "        lambda: migrate_database(root, lease, adapters, target='store',\n"
+            "            migrations=KERNEL_STORE_MIGRATIONS, now=now),\n"
+            "        lambda: migrate_database(root, lease, adapters, target='policy',\n"
+            "            migrations=KERNEL_POLICY_MIGRATIONS, now=now),\n"
+            "        lambda: restore_store(root, lease, adapters, s_bkp_v11, _PolId(), now=now,\n"
+            "            migrations=KERNEL_STORE_MIGRATIONS),\n"
+            "        lambda: restore_policy(root, lease, adapters, p_bkp_v8, store_id=seed_store_id,\n"
+            "            now=now, migrations=KERNEL_POLICY_MIGRATIONS),\n"
+            "    ):\n"
+            "        try:\n"
+            "            fn()\n"
+            "            raise AssertionError('expected UNSUPPORTED_VERSION on seed_root')\n"
+            "        except BrainError as exc:\n"
+            "            assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
+            "        assert _lock_payload(root.lock_path) == lock_before, 'writer.lock changed'\n"
+            "r13_8 = DataRoot.at(m_13_8)\n"
+            "lock_13_8 = r13_8.lock_path.read_bytes()\n"
+            "try:\n"
+            "    admit_existing_pair(m_13_8, seed_store_id, adapters, purpose='serve',\n"
+            "        store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS)\n"
+            "    raise AssertionError('expected UNSUPPORTED_VERSION admit on m_13_8')\n"
+            "except BrainError as exc:\n"
+            "    assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
+            "assert r13_8.lock_path.read_bytes() == lock_13_8\n"
+            "with acquire_writer(r13_8, adapters) as lease:\n"
+            "    lb = _lock_payload(r13_8.lock_path)\n"
+            "    for fn in (\n"
+            "        lambda: Store.open(r13_8, lease, adapters, policy=_PolId(), handlers=h, kinds=k,\n"
+            "            migrations=KERNEL_STORE_MIGRATIONS),\n"
+            "        lambda: migrate_database(r13_8, lease, adapters, target='store',\n"
+            "            migrations=KERNEL_STORE_MIGRATIONS, now=now),\n"
+            "        lambda: restore_store(r13_8, lease, adapters, s_bkp_v11, _PolId(), now=now,\n"
+            "            migrations=KERNEL_STORE_MIGRATIONS),\n"
+            "    ):\n"
+            "        try:\n"
+            "            fn()\n"
+            "            raise AssertionError('expected UNSUPPORTED_VERSION on m_13_8')\n"
+            "        except BrainError as exc:\n"
+            "            assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
+            "        assert _lock_payload(r13_8.lock_path) == lb, 'writer.lock changed on m_13_8'\n"
+            "r11_10 = DataRoot.at(m_11_10)\n"
+            "lock_11_10 = r11_10.lock_path.read_bytes()\n"
+            "try:\n"
+            "    admit_existing_pair(m_11_10, seed_store_id, adapters, purpose='serve',\n"
+            "        store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS)\n"
+            "    raise AssertionError('expected UNSUPPORTED_VERSION admit on m_11_10')\n"
+            "except BrainError as exc:\n"
+            "    assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
+            "assert r11_10.lock_path.read_bytes() == lock_11_10\n"
+            "with acquire_writer(r11_10, adapters) as lease:\n"
+            "    lb = _lock_payload(r11_10.lock_path)\n"
+            "    for fn in (\n"
+            "        lambda: PolicyStore.open(r11_10, lease, adapters, migrations=KERNEL_POLICY_MIGRATIONS),\n"
+            "        lambda: migrate_database(r11_10, lease, adapters, target='policy',\n"
+            "            migrations=KERNEL_POLICY_MIGRATIONS, now=now),\n"
+            "        lambda: restore_policy(r11_10, lease, adapters, p_bkp_v8, store_id=seed_store_id,\n"
+            "            now=now, migrations=KERNEL_POLICY_MIGRATIONS),\n"
+            "    ):\n"
+            "        try:\n"
+            "            fn()\n"
+            "            raise AssertionError('expected UNSUPPORTED_VERSION on m_11_10')\n"
+            "        except BrainError as exc:\n"
+            "            assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
+            "        assert _lock_payload(r11_10.lock_path) == lb, 'writer.lock changed on m_11_10'\n",
         ),
         (
-            "migrate",
-            "for tgt_path in (root_path, seed_root):\n"
-            "    root = DataRoot.at(tgt_path)\n"
-            "    with acquire_writer(root, adapters) as lease:\n"
-            "        for tgt, migs in (('store', KERNEL_STORE_MIGRATIONS), ('policy', KERNEL_POLICY_MIGRATIONS)):\n"
-            "            try:\n"
-            "                migrate_database(root, lease, adapters, target=tgt, migrations=migs, now=now)\n"
-            "                raise AssertionError('bd4ef4b migrate should reject')\n"
-            "            except BrainError as exc:\n"
-            "                assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n",
-        ),
-        (
-            "restore",
+            "backup_gc_low_level",
             "s_root = DataRoot.at(seed_root)\n"
             "with acquire_writer(s_root, adapters) as lease:\n"
-            "    try:\n"
-            "        restore_policy(s_root, lease, adapters, p_bkp_v8, store_id=seed_store_id, "
-            "now=now, migrations=KERNEL_POLICY_MIGRATIONS)\n"
-            "        raise AssertionError('bd4ef4b restore_policy should reject')\n"
-            "    except BrainError as exc:\n"
-            "        assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
-            "    try:\n"
-            "        restore_store(s_root, lease, adapters, s_bkp_v11, _PolId(), now=now, "
-            "migrations=KERNEL_STORE_MIGRATIONS)\n"
-            "        raise AssertionError('bd4ef4b restore_store should reject')\n"
-            "    except BrainError as exc:\n"
-            "        assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n",
-        ),
-        (
-            "backup",
-            "s_root = DataRoot.at(seed_root)\n"
-            "with acquire_writer(s_root, adapters) as lease:\n"
+            "    lock_before = _lock_payload(s_root.lock_path)\n"
             "    try:\n"
             "        pol = PolicyStore.open(s_root, lease, adapters, migrations=KERNEL_POLICY_MIGRATIONS)\n"
             "        create_policy_backup(pol, adapters, now)\n"
@@ -1609,32 +1882,175 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
             "        assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
             "    try:\n"
             "        st = Store.open(s_root, lease, adapters, policy=_PolId(), handlers=h, kinds=k,\n"
-            "                      migrations=KERNEL_STORE_MIGRATIONS)\n"
-            "        create_store_backup(st, adapters, now)\n"
-            "        raise AssertionError('bd4ef4b store backup should reject')\n"
-            "    except BrainError as exc:\n"
-            "        assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n",
-        ),
-        (
-            "gc",
-            "s_root = DataRoot.at(seed_root)\n"
-            "with acquire_writer(s_root, adapters) as lease:\n"
-            "    try:\n"
-            "        st = Store.open(s_root, lease, adapters, policy=_PolId(), handlers=h, kinds=k,\n"
-            "                      migrations=KERNEL_STORE_MIGRATIONS)\n"
+            "            migrations=KERNEL_STORE_MIGRATIONS)\n"
             "        st.cas.collect_garbage(now=now)\n"
             "        raise AssertionError('bd4ef4b gc should reject')\n"
             "    except BrainError as exc:\n"
-            "        assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n",
+            "        assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
+            "    assert _lock_payload(s_root.lock_path) == lock_before\n",
         ),
     )
-    for label, snippet in probes:
+    for label, snippet in low_level_probes:
         proc = subprocess.run(
             [sys.executable, "-c", probe_header + snippet + f"print('OK:{label}')\n"],
             env=env_bd, capture_output=True, text=True, check=False,
         )
         assert proc.returncode == 0 and f"OK:{label}" in proc.stdout, (label, proc.stderr + proc.stdout)
-        assert _snap_hashes() == baseline_hashes, f"bd4ef4b mutated DB or lock during {label}"
+        assert _snap_hashes() == baseline_hashes, f"bd4ef4b mutated DB/CAS during {label}"
+        assert sorted(
+            (str(p.relative_to(mixed_13_8)), hashlib.sha256(p.read_bytes()).hexdigest())
+            for p in mixed_13_8.rglob("*") if p.is_file() and p.name != "writer.lock"
+        ) == mixed_hashes_13_8
+        assert sorted(
+            (str(p.relative_to(mixed_11_10)), hashlib.sha256(p.read_bytes()).hexdigest())
+            for p in mixed_11_10.rglob("*") if p.is_file() and p.name != "writer.lock"
+        ) == mixed_hashes_11_10
+
+    # 2) open_runtime + interrupted staging + real bd4ef4b CLI probes (monotonic writer.lock, 0 DB/CAS writes)
+    _, ep_b_before = _read_lock_info(root_path)
+    _, ep_s_before = _read_lock_info(bd4ef4b_seed)
+    open_rt_snippet = (
+        "for tgt_root in (root_path, seed_root):\n"
+        "    try:\n"
+        "        open_runtime(tgt_root, adapters, handlers=h, kinds=k, "
+        "store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS)\n"
+        "        raise AssertionError('bd4ef4b open_runtime should reject')\n"
+        "    except BrainError as exc:\n"
+        "        assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
+    )
+    proc_rt = subprocess.run(
+        [sys.executable, "-c", probe_header + open_rt_snippet + "print('OK:open_runtime')\n"],
+        env=env_bd, capture_output=True, text=True, check=False,
+    )
+    assert proc_rt.returncode == 0 and "OK:open_runtime" in proc_rt.stdout, proc_rt.stderr + proc_rt.stdout
+    assert _snap_hashes() == baseline_hashes
+    _, ep_b_after = _read_lock_info(root_path)
+    _, ep_s_after = _read_lock_info(bd4ef4b_seed)
+    assert ep_b_after >= ep_b_before and ep_s_after >= ep_s_before
+    ep_s_before = ep_s_after
+
+    for cli_label, cli_args in (
+        ("cli_serve", ["serve", "--config", str(bd_cfg_path)]),
+        ("cli_migrate", ["migrate", "--offline", "--config", str(bd_cfg_path)]),
+        (
+            "cli_restore_store_preview",
+            [
+                "restore", "--offline", "--preview", "--kind", "store",
+                "--backup", str(s_bkp_v11_str), "--config", str(bd_cfg_path),
+            ],
+        ),
+        (
+            "cli_restore_policy_preview",
+            [
+                "restore", "--offline", "--preview", "--kind", "policy",
+                "--backup", str(p_bkp_v8_str), "--config", str(bd_cfg_path),
+            ],
+        ),
+    ):
+        cli_proc = subprocess.run(
+            [sys.executable, "-m", "superbrain.composition.owner_entry", *cli_args],
+            env=env_bd, capture_output=True, text=True, check=False,
+        )
+        assert cli_proc.returncode == 1 and ErrorCode.UNSUPPORTED_VERSION.value in cli_proc.stderr, (
+            cli_label, cli_proc.returncode, cli_proc.stderr + cli_proc.stdout
+        )
+        assert _snap_hashes() == baseline_hashes, f"bd4ef4b CLI mutated files on {cli_label}"
+        _, ep_s_now = _read_lock_info(bd4ef4b_seed)
+        assert ep_s_now >= ep_s_before, (cli_label, ep_s_before, ep_s_now)
+        ep_s_before = ep_s_now
+
+    # Interrupted staging dir alongside (13, 10) root -> bd4ef4b still rejects UNSUPPORTED_VERSION with 0 store writes
+    staged_root = trusted_tmp / "bd4ef4b-interrupted-stage"
+    shutil.copytree(bd4ef4b_seed, staged_root)
+    (staged_root / "store.restoring").mkdir()
+    (staged_root / "store.restoring" / "partial.txt").write_bytes(b"leftover")
+    st_store_snap = sorted(
+        (str(p.relative_to(staged_root)), hashlib.sha256(p.read_bytes()).hexdigest())
+        for p in staged_root.rglob("*")
+        if p.is_file() and p.name != "writer.lock" and "restoring" not in p.relative_to(staged_root).parts[0]
+    )
+    _, ep_st_before = _read_lock_info(staged_root)
+    st_proc = subprocess.run(
+        [
+            sys.executable, "-c",
+            probe_header
+            + f"st_r = Path({str(staged_root)!r})\n"
+            + "try:\n"
+            + "    open_runtime(st_r, adapters, handlers=h, kinds=k, "
+            + "store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS)\n"
+            + "    raise AssertionError('expected UNSUPPORTED_VERSION')\n"
+            + "except BrainError as exc:\n"
+            + "    assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
+            + "print('OK:stage')\n",
+        ],
+        env=env_bd, capture_output=True, text=True, check=False,
+    )
+    assert st_proc.returncode == 0 and "OK:stage" in st_proc.stdout, st_proc.stderr + st_proc.stdout
+    assert sorted(
+        (str(p.relative_to(staged_root)), hashlib.sha256(p.read_bytes()).hexdigest())
+        for p in staged_root.rglob("*")
+        if p.is_file() and p.name != "writer.lock" and "restoring" not in p.relative_to(staged_root).parts[0]
+    ) == st_store_snap
+    _, ep_st_after = _read_lock_info(staged_root)
+    assert ep_st_after >= ep_st_before
+
+    # Seed real bd4ef4b (11, 8) store WITH real bd4ef4b lineage rows -> migrate offline to (13, 10) -> query & rebuild!
+    bd_lin_root = trusted_tmp / "bd4ef4b-lineage-seed"
+    lin_seed_script = (
+        "import datetime as dt\n"
+        "from pathlib import Path\n"
+        "from superbrain.adapters.os import os_adapters\n"
+        "from superbrain.composition.kernel_projections import kernel_store_extensions\n"
+        "from superbrain.core.canonical import digest_bytes\n"
+        "from superbrain.core.kernel import KernelRecord\n"
+        "from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS\n"
+        "from superbrain.storage.runtime import open_runtime\n"
+        "from superbrain.storage.workspaces import KernelWorkspaceStore\n"
+        f"root_dir = Path({str(bd_lin_root)!r})\n"
+        "adapters = os_adapters()\n"
+        "h, k = kernel_store_extensions()\n"
+        "rt = open_runtime(root_dir, adapters, handlers=h, kinds=k, "
+        "store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS)\n"
+        "try:\n"
+        "    ws = KernelWorkspaceStore(rt.store, rt.policy)\n"
+        "    ws.transact(lambda tx: tx.append_record(KernelRecord('lineage.task_source_added', {\n"
+        "        'task_id': 't-lin-bd', 'owner_id': 'dan', 'repo_id': 'r-lin',\n"
+        "        'source_kind': 'lesson', 'source_id': 'les-1', 'source_revision': 1,\n"
+        "        'source_digest': digest_bytes(b'l1'),\n"
+        "    })))\n"
+        "    print(rt.store.store_id)\n"
+        "finally:\n"
+        "    rt.close()\n"
+    )
+    lin_proc = subprocess.run(
+        [sys.executable, "-c", lin_seed_script], env=env_bd, capture_output=True, text=True, check=False
+    )
+    assert lin_proc.returncode == 0, lin_proc.stderr + lin_proc.stdout
+    lin_sid = lin_proc.stdout.strip().splitlines()[-1]
+    from superbrain.composition.migrate_entry import migrate_offline as _mig_off
+
+    _mig_off(
+        DaemonConfig(1, bd_lin_root, lin_sid, bd_cert, bd_key),
+        adapters,
+    )
+    rt_lin = open_kernel_job_runtime(bd_lin_root, adapters, role="bd-lin-up")
+    try:
+        from superbrain.storage.workspaces import KernelWorkspaceStore as _KWS
+
+        kws_lin = _KWS(rt_lin.store, rt_lin.policy)
+        assert rt_lin.store.schema_version == 13 and rt_lin.policy.schema_version == 10
+        lin_set, _ = kws_lin.transact(lambda tx: tx.read_task_lineage("t-lin-bd"))
+        assert len(lin_set) == 1
+        assert rt_lin.store.rebuild_projections() is not None
+        lin_set_post, _ = kws_lin.transact(lambda tx: tx.read_task_lineage("t-lin-bd"))
+        assert len(lin_set_post) == 1
+        projs = rt_lin.store._db.execute(
+            "SELECT source_kind, source_id, source_revision, source_revision_epoch FROM p_task_lineage_sources"
+        ).fetchall()
+        assert len(projs) == 1 and projs[0] == ("lesson", "les-1", 1, -1)
+        _ = dt
+    finally:
+        rt_lin.close()
     _ = shutil
 
 
@@ -1759,14 +2175,14 @@ def test_sp3_2_offline_migration_preserves_legacy_rows_epoch_and_refuses_mixed_p
 
     report = migrate_offline(cfg, adapters)
     assert (report.store_report.status, report.store_report.from_version, report.store_report.to_version) == (
-        "migrated", 11, 12
+        "migrated", 11, 13
     )
     assert (report.policy_report.status, report.policy_report.from_version, report.policy_report.to_version) == (
-        "migrated", 8, 9
+        "migrated", 8, 10
     )
-    assert read_schema_info(root.store_db) == SchemaInfo(12, 12, cfg.expected_store_id)
-    assert read_schema_info(root.policy_db) == SchemaInfo(9, 9, cfg.expected_store_id)
-    assert read_restore_epoch(root, schema_version=12, os_=adapters) == restore_epoch
+    assert read_schema_info(root.store_db) == SchemaInfo(13, 13, cfg.expected_store_id)
+    assert read_schema_info(root.policy_db) == SchemaInfo(10, 10, cfg.expected_store_id)
+    assert read_restore_epoch(root, schema_version=13, os_=adapters) == restore_epoch
     assert _legacy_snap(root) == before_rows
 
     with closing(sqlite3.connect(root.store_db)) as sdb:
@@ -1805,9 +2221,9 @@ def test_sp3_2_offline_migration_preserves_legacy_rows_epoch_and_refuses_mixed_p
 
     no_op = migrate_offline(cfg, adapters)
     assert no_op.noop
-    assert (no_op.store_report.from_version, no_op.policy_report.from_version) == (12, 9)
+    assert (no_op.store_report.from_version, no_op.policy_report.from_version) == (13, 10)
     assert set(root.backups_dir.iterdir()) == backups
-    assert read_restore_epoch(root, schema_version=12, os_=adapters) == restore_epoch
+    assert read_restore_epoch(root, schema_version=13, os_=adapters) == restore_epoch
     assert _legacy_snap(root) == before_rows
 
     admitted = admit_existing_pair(cfg.data_root, cfg.expected_store_id, adapters, purpose="serve")
@@ -1829,7 +2245,7 @@ def test_sp3_2_offline_migration_preserves_legacy_rows_epoch_and_refuses_mixed_p
             rep = migrate_database(
                 m_adm.root, m_adm.lease, adapters, target=new_target, migrations=migs, now=adapters.clock.now()
             )
-            assert rep.to_version == (12 if new_target == "store" else 9)
+            assert rep.to_version == (13 if new_target == "store" else 10)
             assert read_schema_info(tgt_db) == SchemaInfo(rep.to_version, rep.to_version, m_cfg.expected_store_id)
         finally:
             m_adm.release()
@@ -1925,3 +2341,339 @@ def test_sp3_2_explicit_unpin_before_restore_does_not_resurrect_snapshot_pin(tru
         assert sk_end.list_pin_losses(repo_id=ws.repo_id, include_resolved=True) == ()
     finally:
         rt_end.close()
+
+
+def test_r4_v12_r1_upgrade_to_v13_and_04e51fc_rejection_and_null_budget(trusted_tmp: Path) -> None:
+    """I4/I11 + R1(04e51fc) v12->v13 upgrade, NULL budget replay & 04e51fc version/rejection fences."""
+    import json
+    import os
+    import subprocess
+    import sys
+    import tarfile
+
+    from superbrain.application.handoff_service import HandoffKernelDomain
+    from superbrain.composition.migrate_entry import migrate_offline
+    from superbrain.core.canonical import canonical_json, digest_bytes
+    from superbrain.core.ids import new_id as _nid
+    from superbrain.core.kernel import DaemonConfig, LineageRef, ObjectRef, Scope
+    from superbrain.storage.handoffs import HandoffStore
+    from superbrain.storage.schema import SchemaInfo, read_schema_info
+    from superbrain.storage.send_attempts import KernelSendAttemptStore
+    from superbrain.storage.sessions import SessionStore
+    from superbrain.storage.skills import SkillStore
+    from superbrain.storage.workspaces import KernelWorkspaceStore
+
+    clock = FakeClock(dt.datetime(2026, 12, 5, 14, 0, tzinfo=dt.UTC))
+    adapters = os_adapters(clock=clock)
+    repo_root = Path(__file__).resolve().parents[2]
+    arch_04e = trusted_tmp / "04e51fc.tar"
+    src_04e = trusted_tmp / "04e51fc-src"
+    arch_res = subprocess.run(
+        ["git", "-C", str(repo_root), "archive", "--format=tar", "-o", str(arch_04e), "04e51fc", "src"],
+        capture_output=True, text=True, check=False,
+    )
+    assert arch_res.returncode == 0 and arch_04e.exists(), arch_res.stderr + arch_res.stdout
+    src_04e.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(arch_04e, "r:") as tf:
+        tf.extractall(src_04e)
+    env_04e = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env_04e["PYTHONPATH"] = str(src_04e / "src")
+
+    # 1) Create a current (13, 10) root and verify frozen 04e51fc rejects it with UNSUPPORTED_VERSION
+    cur_root = trusted_tmp / "cur-13-10"
+    rt_cur = open_kernel_job_runtime(cur_root, adapters, role="cur-13-10")
+    cur_sid = rt_cur.store.store_id
+    rt_cur.close()
+    probe_04e = (
+        "from pathlib import Path\n"
+        "from superbrain.adapters.os import os_adapters\n"
+        "from superbrain.composition.kernel_projections import kernel_store_extensions\n"
+        "from superbrain.core.errors import BrainError, ErrorCode\n"
+        "from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS\n"
+        "from superbrain.storage.runtime import open_runtime\n"
+        f"root = Path({str(cur_root)!r})\n"
+        "adapters = os_adapters()\n"
+        "h, k = kernel_store_extensions()\n"
+        "try:\n"
+        "    open_runtime(root, adapters, handlers=h, kinds=k, "
+        "store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS)\n"
+        "    raise AssertionError('04e51fc should reject (13, 10)')\n"
+        "except BrainError as exc:\n"
+        "    assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
+        "print('OK:04e51fc-rejected-13-10')\n"
+    )
+    res_04e = subprocess.run(
+        [sys.executable, "-c", probe_04e], env=env_04e, capture_output=True, text=True, check=False
+    )
+    assert res_04e.returncode == 0 and "OK:04e51fc-rejected-13-10" in res_04e.stdout, res_04e.stderr + res_04e.stdout
+    assert read_schema_info(cur_root / "store" / "brain.db") == SchemaInfo(13, 13, cur_sid)
+
+    # 2) Build exact Round-1 (12, 9) DB pair lacking source_revision_epoch, context_budget_tokens & grant_action
+    import sqlite3 as _sq_r1
+
+    r1_root = trusted_tmp / "r1-v12-root"
+    rt_r1 = open_kernel_job_runtime(r1_root, adapters, role="r1-v12-seed")
+    try:
+        from superbrain.application.skills import SkillService
+        from superbrain.core.kernel import Call, CallContext, Identity
+
+        r1_sid = rt_r1.store.store_id
+        prin = seed_principal_and_credential(
+            rt_r1.policy, owner_id="dan", harness_id="claude-code", machine_id="m-r1"
+        ).principal
+        ws = register_workspace_direct(rt_r1, clock, prin, alias="ws-r1", checkout_dir=trusted_tmp / "chk-r1")
+        rt_r1.store.reconcile_policy()
+        SessionStore(rt_r1.store, rt_r1.policy).bind_session(
+            principal_id=prin.principal_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            harness_id="claude-code", raw_session_id="RAW_R1_SID", now=clock.now(),
+        )
+        sk_r1 = SkillStore(rt_r1.store, rt_r1.policy)
+        extra_refs: list[SkillRef] = []
+        for idx_s in range(30):
+            s_md, s_dig = _skill_payload(f"# Budget Skill {idx_s}\n\n## When to Use\nBudget {idx_s}\n")
+            s_ref = SkillRef(f"sk-r1-b-{idx_s:02d}", 0, 1, s_dig)
+            sk_r1.create_and_activate_revision(
+                ref=s_ref, family_id=f"fam-r1-b-{idx_s:02d}", variant_key="default", owner_id="dan",
+                scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+                title=f"Budget Skill {idx_s}", l0_summary="B" * 520, skill_md_bytes=s_md, resources=(),
+                tags=(), capabilities=(), principal_id=prin.principal_id, approval_id=f"a-r1-{idx_s}",
+                now=clock.now(),
+            )
+            extra_refs.append(s_ref)
+
+        ho_store = HandoffStore(rt_r1.store, rt_r1.policy)
+        domain_r1 = HandoffKernelDomain(
+            handoffs=ho_store,
+            policy=rt_r1.policy,
+            clock=clock,
+            send_attempts=KernelSendAttemptStore(rt_r1.store, rt_r1.policy, writer_epoch=rt_r1.lease.epoch),
+            skills=SkillService(skills=sk_r1, policy=rt_r1.policy, clock=clock),
+        )
+        kws_r1 = KernelWorkspaceStore(rt_r1.store, rt_r1.policy)
+        ctx_r1 = CallContext(
+            principal=prin,
+            identity=Identity(store_id=r1_sid, writer_epoch=rt_r1.lease.epoch, instance_id="inst-r1"),
+            deadline_ns=9_999_999_999_999,
+            selected_scope=Scope(ws.repo_id, ws.checkout_id),
+        )
+
+        def _exec_r1(tool: str, args: dict[str, object]) -> dict[str, object]:
+            eff = domain_r1.prepare_mutation(
+                Call(tool=tool, arguments=args, correlation_id=None, selected_scope=ctx_r1.selected_scope),
+                ctx_r1,
+                now=clock.now(),
+            )
+            for blob in eff.blobs:
+                rt_r1.store.cas.put(blob)
+            res = kws_r1.transact(lambda tx: eff.apply(tx))
+            return domain_r1.render_stored(res, prin, selected_scope=ctx_r1.selected_scope)
+
+        prep_init = _exec_r1(
+            "prepare_task",
+            {
+                "mode": "work", "workspace_id": ws.repo_id, "checkout_id": ws.checkout_id,
+                "description": "R1 NULL budget seed", "idempotency_key": "r1-null-seed-init-0001",
+            },
+        )
+        _exec_r1(
+            "submit_episode",
+            {
+                "task_id": prep_init["task_id"], "session_id": "RAW_R1_SID",
+                "workspace_id": ws.repo_id, "checkout_id": ws.checkout_id,
+                "evidence": [], "base_revision": 0, "fence": prep_init["handoff_live"]["fence"],
+                "handoff": {"working_goal": "Historical goal preserved before NULL budget replay"},
+                "idempotency_key": "r1-null-seed-ep-0002",
+            },
+        )
+        prep_null = _exec_r1(
+            "prepare_task",
+            {
+                "mode": "work", "workspace_id": ws.repo_id, "checkout_id": ws.checkout_id,
+                "task_id": prep_init["task_id"], "description": "R1 NULL budget delivery",
+                "context_budget_tokens": 4000, "idempotency_key": "r1-null-budget-deliv-0003",
+            },
+        )
+        d_null_id = str(prep_null["delivery_id"])
+        # Ensure all 30 large-L0 active skills belong to d_null_id so cont+skills > _DEFAULT_BUDGET_TOKENS (4000 tok)
+        with rt_r1.store.transaction() as txn:
+            existing_skill_ids = {
+                str(r[0])
+                for r in txn.db.execute(
+                    "SELECT skill_id FROM skill_delivery_items WHERE delivery_id = ?", (d_null_id,)
+                ).fetchall()
+            }
+            next_ord = len(existing_skill_ids)
+            for s_ref in extra_refs:
+                if s_ref.skill_id in existing_skill_ids:
+                    continue
+                txn.db.execute(
+                    "INSERT INTO skill_delivery_items "
+                    "(delivery_id, item_order, skill_id, revision_epoch, revision, digest, "
+                    "family_id, scope, status_at_delivery, read_mode) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, 'project', 'active', 'delivery')",
+                    (
+                        d_null_id, next_ord, s_ref.skill_id, s_ref.revision_epoch, s_ref.revision,
+                        s_ref.digest, f"fam-r1-b-{next_ord:02d}",
+                    ),
+                )
+                next_ord += 1
+        _ = _nid
+    finally:
+        rt_r1.close()
+
+    # Downgrade tables on r1_root to exact Round-1 (12, 9) shape (no source_revision_epoch/budget/grant_action)
+    _st_c = _sq_r1.connect(r1_root / "store" / "brain.db")
+    try:
+        _st_c.execute("DROP TABLE p_task_lineage_sources")
+        _st_c.execute(
+            "CREATE TABLE p_task_lineage_sources ("
+            "task_id TEXT NOT NULL, owner_id TEXT NOT NULL, repo_id TEXT NOT NULL, "
+            "source_kind TEXT NOT NULL, source_id TEXT NOT NULL, source_revision INTEGER NOT NULL, "
+            "source_digest TEXT NOT NULL, sequence INTEGER NOT NULL, "
+            "PRIMARY KEY (task_id, owner_id, repo_id, source_kind, source_id, "
+            "source_revision, source_digest))"
+        )
+        _st_c.execute("DROP TABLE p_field_lineage_sources")
+        _st_c.execute(
+            "CREATE TABLE p_field_lineage_sources ("
+            "task_id TEXT NOT NULL, field_path_digest TEXT NOT NULL, owner_id TEXT NOT NULL, "
+            "repo_id TEXT NOT NULL, source_kind TEXT NOT NULL, source_id TEXT NOT NULL, "
+            "source_revision INTEGER NOT NULL, source_digest TEXT NOT NULL, sequence INTEGER NOT NULL, "
+            "PRIMARY KEY (task_id, field_path_digest, owner_id, repo_id, source_kind, "
+            "source_id, source_revision, source_digest))"
+        )
+        r1_d = digest_bytes(b"r1-lineage")
+        _st_c.execute(
+            "INSERT INTO p_task_lineage_sources VALUES ('t-r1-lin', 'dan', ?, 'skill', 'sk-r1', 1, ?, 1)",
+            (ws.repo_id, r1_d),
+        )
+        _st_c.execute(
+            "INSERT INTO p_field_lineage_sources VALUES ('t-r1-lin', 'fpd-1', 'dan', ?, 'skill', 'sk-r1', 1, ?, 1)",
+            (ws.repo_id, r1_d),
+        )
+        _st_c.execute("ALTER TABLE deliveries DROP COLUMN context_budget_tokens")
+        _st_c.execute("ALTER TABLE skill_revisions DROP COLUMN sections_json")
+        _st_c.execute("ALTER TABLE skill_submission_outcomes DROP COLUMN checkout_id")
+        _st_c.execute("UPDATE meta SET value='12' WHERE key IN ('schema_version','min_reader_version')")
+        _st_c.commit()
+    finally:
+        _st_c.close()
+
+    _pol_c = _sq_r1.connect(r1_root / "policy" / "policy.db")
+    try:
+        _pol_c.execute("DROP TABLE skill_activation_grants")
+        _pol_c.execute(
+            "CREATE TABLE skill_activation_grants ("
+            "grant_id TEXT PRIMARY KEY, "
+            "approval_id TEXT NOT NULL UNIQUE, "
+            "skill_id TEXT NOT NULL, "
+            "revision_epoch INTEGER NOT NULL CHECK (revision_epoch >= 0), "
+            "revision INTEGER NOT NULL CHECK (revision >= 1), "
+            "digest TEXT NOT NULL, "
+            "family_id TEXT NOT NULL, "
+            "variant_key TEXT NOT NULL, "
+            "scope TEXT NOT NULL, "
+            "repo_key TEXT NOT NULL, "
+            "trust_generation INTEGER NOT NULL CHECK (trust_generation >= 1), "
+            "expected_restore_epoch INTEGER NOT NULL DEFAULT 0 CHECK (expected_restore_epoch >= 0), "
+            "signer_id TEXT, "
+            "base_ref_json TEXT, "
+            "intent_id TEXT NOT NULL DEFAULT '', "
+            "state TEXT NOT NULL CHECK (state IN ('active', 'ended')), "
+            "end_reason TEXT, "
+            "opened_at TEXT NOT NULL, "
+            "ended_at TEXT)"
+        )
+        _pol_c.execute(
+            "INSERT INTO skill_activation_grants "
+            "(grant_id, approval_id, skill_id, revision_epoch, revision, digest, family_id, variant_key, "
+            "scope, repo_key, trust_generation, expected_restore_epoch, signer_id, base_ref_json, intent_id, "
+            "state, end_reason, opened_at, ended_at) "
+            "VALUES ('g-r1-rej', 'apr-r1-rej', 'sk-r1-pend', 0, 1, ?, 'fam-r1', 'default', 'project', ?, 1, 0, "
+            "NULL, NULL, 'reject:r1-intent-1', 'active', NULL, '2026-12-05T14:00:00Z', NULL)",
+            (digest_bytes(b"r1-pend"), ws.repo_id),
+        )
+        _pol_c.execute("UPDATE meta SET value='9' WHERE key IN ('schema_version','min_reader_version')")
+        _pol_c.commit()
+    finally:
+        _pol_c.close()
+
+    # Migrate Round-1 (12, 9) pair -> (13, 10)
+    r1_cert = trusted_tmp / "r1.pem"
+    r1_key = trusted_tmp / "r1.key"
+    r1_cert.write_bytes(b"c")
+    r1_key.write_bytes(b"k")
+    mig_r1 = migrate_offline(DaemonConfig(1, r1_root, r1_sid, r1_cert, r1_key), adapters)
+    assert (mig_r1.store_report.from_version, mig_r1.store_report.to_version) == (12, 13)
+    assert (mig_r1.policy_report.from_version, mig_r1.policy_report.to_version) == (9, 10)
+    assert read_schema_info(r1_root / "store" / "brain.db") == SchemaInfo(13, 13, r1_sid)
+    assert read_schema_info(r1_root / "policy" / "policy.db") == SchemaInfo(10, 10, r1_sid)
+
+    rt_up = open_kernel_job_runtime(r1_root, adapters, role="r1-up-13-10")
+    try:
+        # Backfilled grant_action == 'reject'
+        r1_grants = {g.grant_id: g for g in rt_up.policy.list_skill_activation_grants()}
+        assert r1_grants["g-r1-rej"].grant_action == "reject"
+
+        # Lineage projection upgraded & same-ref-different-epoch distinction works cleanly
+        from superbrain.application._lineage_delivery import source_meta
+        from superbrain.core.kernel import KernelRecord
+
+        kws_up = KernelWorkspaceStore(rt_up.store, rt_up.policy)
+        d_same = digest_bytes(b"same-digest-diff-epoch")
+        ref_e0 = LineageRef(
+            owner_id="dan", repo_id=ws.repo_id,
+            source=ObjectRef(kind="skill", id="sk-r1-ep", revision_epoch=0, revision=2, digest=d_same),
+        )
+        ref_e1 = LineageRef(
+            owner_id="dan", repo_id=ws.repo_id,
+            source=ObjectRef(kind="skill", id="sk-r1-ep", revision_epoch=1, revision=2, digest=d_same),
+        )
+
+        def _rec_both(tx: object) -> None:
+            for _r in (ref_e0, ref_e1):
+                tx.append_record(KernelRecord("lineage.task_source_added", {"task_id": "t-r1-ep", **source_meta(_r)}))  # type: ignore[attr-defined]
+
+        kws_up.transact(_rec_both)
+        lin_before, _ = kws_up.transact(lambda tx: tx.read_task_lineage("t-r1-ep"))
+        assert {r.source.revision_epoch for r in lin_before} == {0, 1}
+        rt_up.store.rebuild_projections()
+        lin_after, _ = kws_up.transact(lambda tx: tx.read_task_lineage("t-r1-ep"))
+        assert {r.source.revision_epoch for r in lin_after} == {0, 1}
+
+        # NULL-budget historical delivery replay enforces _DEFAULT_BUDGET_TOKENS -> drops oversized continuity
+        domain_up = HandoffKernelDomain(
+            handoffs=HandoffStore(rt_up.store, rt_up.policy),
+            policy=rt_up.policy,
+            clock=clock,
+            send_attempts=KernelSendAttemptStore(rt_up.store, rt_up.policy, writer_epoch=rt_up.lease.epoch),
+            skills=SkillService(skills=SkillStore(rt_up.store, rt_up.policy), policy=rt_up.policy, clock=clock),
+        )
+        from superbrain.core.kernel import StoredResult
+
+        deliv_ref = ObjectRef(
+            kind="delivery_result", id=d_null_id, revision=1, digest=digest_bytes(b"d")
+        )
+        rendered = domain_up.render_stored(
+            StoredResult(
+                result_id=d_null_id,
+                assignment_id=None,
+                refs=(deliv_ref,),
+            ),
+            prin,
+            selected_scope=Scope(ws.repo_id, ws.checkout_id),
+        )
+        assert rendered["continuity"] == [] and len(rendered["skills"]) == 30  # type: ignore[arg-type]
+
+        # Tampered v13 store missing deliveries.context_budget_tokens fails closed with INTEGRITY_FAILURE
+        with rt_up.store.transaction() as txn:
+            txn.db.execute("ALTER TABLE deliveries DROP COLUMN context_budget_tokens")
+        with pytest.raises(BrainError) as exc_missing_col:
+            HandoffStore(rt_up.store, rt_up.policy).read_delivery_outcome(
+                d_null_id, owner_id="dan", principal_id=prin.principal_id,
+                selected_scope=Scope(ws.repo_id, ws.checkout_id),
+            )
+        assert exc_missing_col.value.code is ErrorCode.INTEGRITY_FAILURE
+    finally:
+        rt_up.close()
+    _ = json, canonical_json

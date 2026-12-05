@@ -155,8 +155,8 @@ def test_brain_init_bootstraps_store_tls_cli_principal_and_tofu_signer(
 ) -> None:
     request, report = _init(trusted_tmp, config_dir, init_os)
     data_root = request.data_root
-    assert read_schema_info(data_root / "policy" / "policy.db") == SchemaInfo(9, 9, report.store_id)
-    assert read_schema_info(data_root / "store" / "brain.db") == SchemaInfo(12, 12, report.store_id)
+    assert read_schema_info(data_root / "policy" / "policy.db") == SchemaInfo(10, 10, report.store_id)
+    assert read_schema_info(data_root / "store" / "brain.db") == SchemaInfo(13, 13, report.store_id)
 
     cfg = read_daemon_config(report.daemon_config_path, init_os)
     assert (cfg.data_root, cfg.expected_store_id) == (data_root, report.store_id)

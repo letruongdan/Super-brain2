@@ -454,6 +454,8 @@ def test_high_risk_classifier_skill_activate_and_proposals_guard(trusted_tmp: Pa
         "skill.after_commit_before_ack",
         "skill.activate.after_policy_before_head_commit",
         "skill.activate.after_head_commit_before_grant_end",
+        "skill.reject.after_policy_before_reject_commit",
+        "skill.reject.after_reject_commit_before_grant_end",
     } <= KNOWN_CRASHPOINTS
 
     clock = FakeClock(dt.datetime(2026, 12, 2, 10, 0, tzinfo=dt.UTC))
@@ -2059,12 +2061,379 @@ def test_codex_remediation_c2_i1_i2_i3_i4_i7_i10(trusted_tmp: Path) -> None:
             approval=m_r2, signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
             ref=ref_rej2, family_id=rev_rej2.family_id, variant_key=rev_rej2.variant_key,
             scope="project", repo_key=ws_a.repo_id, expected_restore_epoch=skills.current_restore_epoch(),
-            base_ref=None, intent_id="reject:crash-intent-01",
+            base_ref=None, intent_id="reject:crash-intent-01", grant_action="reject",
         )
         assert skills.get_status_by_ref(ref_rej2) is SkillStatus.PENDING_APPROVAL
         svc.reconcile_pending_activations()
         assert skills.get_status_by_ref(ref_rej2) is SkillStatus.REJECTED
         g_after_r2 = {g.grant_id: g for g in rt.policy.list_skill_activation_grants()}[g_rej_cr.grant_id]
         assert g_after_r2.state == "ended" and g_after_r2.end_reason == "reconciled"
+    finally:
+        rt.close()
+
+
+def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences(trusted_tmp: Path) -> None:
+    """I10 lossless partial patch (incl. legacy fallback), rejection crashpoints, concurrent activate+reject & I1/I2."""
+    import json
+    import os
+    import subprocess
+    import sys
+
+    from superbrain.application.skills import SkillService
+    from superbrain.composition._daemon_handoff_factory import build_default_handoff_domain
+    from superbrain.core.kernel import canonicalize_resource_digests as _crd
+    from superbrain.storage.skills import SkillStore
+
+    clock = FakeClock(dt.datetime(2026, 12, 5, 16, 0, tzinfo=dt.UTC))
+    adapters = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp3-r4-i10-rej"
+    rt = open_kernel_job_runtime(root_path, adapters, role="sp3-r4-i10")
+    chk_dir = trusted_tmp / "chk-r4-i10"
+    chk_dir.mkdir()
+    try:
+        cred = seed_principal_and_credential(rt.policy, owner_id="dan", harness_id="claude-code", machine_id="m-r4")
+        prin = cred.principal
+        ws = register_workspace_direct(rt, clock, prin, alias="ws-r4", checkout_dir=chk_dir)
+        signer_id = _enroll_signer(rt.policy, owner_id="dan")
+        rt.store.reconcile_policy()
+        skills = SkillStore(rt.store, rt.policy)
+        svc = SkillService(skills=skills, policy=rt.policy, clock=clock)
+        dom = build_default_handoff_domain(rt=rt, clock=clock, writer_epoch=rt.lease.epoch)
+        br = KernelBridge(store=rt.store, policy=rt.policy, clock=clock, writer_epoch=rt.lease.epoch, domain=dom)
+        scope = Scope(ws.repo_id, ws.checkout_id)
+        task_id = "task-r4-sub"
+        dom._handoffs.create_work_task(  # type: ignore[union-attr]
+            task_id=task_id, owner_id="dan", repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            principal_id=prin.principal_id, session_ref=None, description="R4 tests",
+            delivery_id="deliv-r4", now=clock.now(),
+        )
+
+        # 1. I10 lossless partial skill_patch (repeated headers, closed/unclosed fence, CRLF, +/- harness_notes)
+        i10_cases: tuple[tuple[str, dict[str, JsonValue]], ...] = (
+            (
+                "repeated_fenced_with_hn",
+                {
+                    "title": "I10 Repeated With HN",
+                    "when_to_use": "Case A",
+                    "procedure": "Step 1\n\n## Procedure\nNested repeated heading",
+                    "pitfalls": "Pitfall A",
+                    "verification": "```md\n## Harness Notes\nInside fence\n```\nAfter fence",
+                    "harness_notes": "Real harness notes",
+                },
+            ),
+            (
+                "unclosed_fence_no_hn",
+                {
+                    "title": "I10 Unclosed No HN",
+                    "when_to_use": "Case B",
+                    "procedure": "```python\ndef f():\n    return 1\n# unclosed fence!",
+                    "pitfalls": "Pitfall B",
+                    "verification": "Verify B",
+                },
+            ),
+            (
+                "crlf_headers_and_fence",
+                {
+                    "title": "I10 CRLF Skill",
+                    "when_to_use": "Case C",
+                    "procedure": "Line 1\r\n\r\n```sh\r\necho hi\r\n```\r\nLine 2",
+                    "pitfalls": "Pitfall C",
+                    "verification": "Verify C",
+                    "harness_notes": "CRLF notes",
+                },
+            ),
+        )
+        for idx, (tag, draft) in enumerate(i10_cases):
+            res_d = _call_submit(
+                br, rt, cred, task_id=task_id, session_id=f"s-i10-{idx}", scope=scope,
+                idem_key=_k(f"i10-draft-{tag}"), extra={"skill_draft": draft},
+            )
+            base_ref_d = SkillRef.from_dict(res_d["skill_ref"])
+            rev_d = skills.read_revision_by_ref(base_ref_d)
+            assert rev_d is not None and rev_d.sections is not None
+            assert rev_d.sections["procedure"] == draft["procedure"]
+            assert rev_d.sections["verification"] == draft["verification"]
+            assert rev_d.sections["harness_notes"] == draft.get("harness_notes")
+
+            # Partial skill_patch changing ONLY title -> omitted sections remain 100% verbatim!
+            res_p = _call_submit(
+                br, rt, cred, task_id=task_id, session_id=f"s-i10-p-{idx}", scope=scope,
+                idem_key=_k(f"i10-patch-{tag}"),
+                extra={"skill_patch": {"base_ref": base_ref_d.to_dict(), "title": f"Patched {tag}"}},
+            )
+            ref_p = SkillRef.from_dict(res_p["skill_ref"])
+            rev_p = skills.read_revision_by_ref(ref_p)
+            assert rev_p is not None and rev_p.sections is not None
+            assert rev_p.sections["when_to_use"] == draft["when_to_use"]
+            assert rev_p.sections["procedure"] == draft["procedure"]
+            assert rev_p.sections["pitfalls"] == draft["pitfalls"]
+            assert rev_p.sections["verification"] == draft["verification"]
+            assert rev_p.sections["harness_notes"] == draft.get("harness_notes")
+
+            # Legacy sections_json = NULL fallback check -> hardened extract_sections STILL preserves!
+            with rt.store.transaction() as txn:
+                txn.db.execute(
+                    "UPDATE skill_revisions SET sections_json = NULL "
+                    "WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",
+                    (ref_p.skill_id, ref_p.revision_epoch, ref_p.revision, ref_p.digest),
+                )
+            res_leg = _call_submit(
+                br, rt, cred, task_id=task_id, session_id=f"s-i10-leg-{idx}", scope=scope,
+                idem_key=_k(f"i10-leg-{tag}"),
+                extra={"skill_patch": {"base_ref": ref_p.to_dict(), "title": f"Legacy {tag}"}},
+            )
+            rev_leg = skills.read_revision_by_ref(SkillRef.from_dict(res_leg["skill_ref"]))
+            assert rev_leg is not None and rev_leg.sections is not None
+            norm_ver = str(draft["verification"]).replace("\r\n", "\n")
+            assert rev_leg.sections["verification"] == norm_ver
+            assert rev_leg.sections["harness_notes"] == draft.get("harness_notes")
+            if tag != "repeated_fenced_with_hn":
+                norm_proc = str(draft["procedure"]).replace("\r\n", "\n")
+                assert rev_leg.sections["procedure"] == norm_proc
+
+        # 2. Concurrent activation + rejection grants -> REJECTED skill closes activation grant with base_head_conflict
+        p_conc = _call_submit(
+            br, rt, cred, task_id=task_id, session_id="s-conc", scope=scope, idem_key=_k("r4-conc-sub"),
+            extra={
+                "skill_draft": {
+                    "title": "Concurrent Act Rej",
+                    "when_to_use": "Test",
+                    "procedure": "Run bash -c 'true'",
+                    "pitfalls": "P",
+                    "verification": "V",
+                }
+            },
+        )
+        ref_conc = SkillRef.from_dict(p_conc["skill_ref"])
+        rev_conc = skills.read_revision_by_ref(ref_conc)
+        assert rev_conc is not None
+        subj_conc = f"skill_activate.{ref_conc.skill_id}.{ref_conc.revision_epoch}.{ref_conc.revision}"
+        ord_conc, _ = _crd(
+            (
+                ResourceDigest("skill_closure", ref_conc.digest),
+                ResourceDigest("skill_scope", digest_bytes(f"project:{ws.repo_id}".encode())),
+            )
+        )
+        n_act = rt.policy.issue_nonce(
+            action=ApprovalAction.SKILL_ACTIVATE, subject_id=subj_conc, risk_level=RiskLevel.HIGH
+        )
+        m_act = ApprovalMessage(
+            store_id=rt.store.store_id, owner_id="dan", trust_generation=rt.policy.trust_generation(),
+            action=ApprovalAction.SKILL_ACTIVATE, subject_id=subj_conc, subject_revision=ref_conc.revision,
+            resource_digests=ord_conc, target_files=(), risk_level=RiskLevel.HIGH,
+            risk_policy_version=RISK_POLICY_VERSION, recovery_scope=RecoveryScope.NONE,
+            nonce=n_act.nonce, expires_at=n_act.expires_at,
+        )
+        # Mismatched grant_action vs approval.action rejected BEFORE consuming nonce
+        with pytest.raises(BrainError) as exc_mm:
+            rt.policy.consume_approval_and_open_skill_activation_grant(
+                approval=m_act, signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
+                ref=ref_conc, family_id=rev_conc.family_id, variant_key=rev_conc.variant_key,
+                scope="project", repo_key=ws.repo_id, expected_restore_epoch=skills.current_restore_epoch(),
+                base_ref=None, intent_id="mismatch-intent", grant_action="reject",
+            )
+        assert exc_mm.value.code is ErrorCode.INVALID_INPUT
+
+        g_act = rt.policy.consume_approval_and_open_skill_activation_grant(
+            approval=m_act, signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
+            ref=ref_conc, family_id=rev_conc.family_id, variant_key=rev_conc.variant_key,
+            scope="project", repo_key=ws.repo_id, expected_restore_epoch=skills.current_restore_epoch(),
+            base_ref=None, intent_id="conc-act-intent", grant_action="skill_activate",
+        )
+        # Meanwhile REJECT approval commits first
+        n_rej = rt.policy.issue_nonce(action=ApprovalAction.REJECT, subject_id=subj_conc, risk_level=RiskLevel.HIGH)
+        m_rej = ApprovalMessage(
+            store_id=rt.store.store_id, owner_id="dan", trust_generation=rt.policy.trust_generation(),
+            action=ApprovalAction.REJECT, subject_id=subj_conc, subject_revision=ref_conc.revision,
+            resource_digests=ord_conc, target_files=(), risk_level=RiskLevel.HIGH,
+            risk_policy_version=RISK_POLICY_VERSION, recovery_scope=RecoveryScope.NONE,
+            nonce=n_rej.nonce, expires_at=n_rej.expires_at,
+        )
+        rej_view = svc.reject_skill(ref=ref_conc, approval=m_rej, signer_id=signer_id, channel=ApprovalChannel.SSH_KEY)
+        assert rej_view.status is SkillStatus.REJECTED
+        # Replaying rejected approval nonce fails closed
+        with pytest.raises(BrainError):
+            svc.reject_skill(ref=ref_conc, approval=m_rej, signer_id=signer_id, channel=ApprovalChannel.SSH_KEY)
+        # Reconcile closes the stranded activation grant as base_head_conflict (NOT reconciled!), keeps REJECTED
+        assert svc.reconcile_pending_activations() == 1
+        assert svc.reconcile_pending_activations() == 0  # second recovery is a clean no-op
+        assert skills.get_status_by_ref(ref_conc) is SkillStatus.REJECTED
+        g_act_after = {g.grant_id: g for g in rt.policy.list_skill_activation_grants()}[g_act.grant_id]
+        assert g_act_after.state == "ended" and g_act_after.end_reason == "base_head_conflict"
+
+        # 3. I1/I2 recovery negative oracles: manual_submission_enabled=False and changed owner_id
+        for fence_tag in ("disabled_repo", "changed_owner"):
+            p_neg = _call_submit(
+                br, rt, cred, task_id=task_id, session_id=f"s-neg-{fence_tag}", scope=scope,
+                idem_key=_k(f"r4-neg-{fence_tag}"),
+                extra={
+                    "skill_draft": {
+                        "title": f"Fence {fence_tag}",
+                        "when_to_use": "Test",
+                        "procedure": "Run bash -c 'echo ok'",
+                        "pitfalls": "P",
+                        "verification": "V",
+                    }
+                },
+            )
+            ref_neg = SkillRef.from_dict(p_neg["skill_ref"])
+            rev_neg = skills.read_revision_by_ref(ref_neg)
+            assert rev_neg is not None
+            g_neg = rt.policy.open_skill_activation_grant(
+                approval_id=f"apr-neg-{fence_tag}", ref=ref_neg, family_id=rev_neg.family_id,
+                variant_key=rev_neg.variant_key, scope="project", repo_key=ws.repo_id,
+                expected_restore_epoch=skills.current_restore_epoch(), signer_id=signer_id,
+                base_ref=None, intent_id=f"int-neg-{fence_tag}", grant_action="skill_activate",
+            )
+            if fence_tag == "disabled_repo":
+                rt.policy.set_repo_policy(ws.repo_id, manual_submission_enabled=False)
+            else:
+                with rt.policy._authority_tx() as pdb:
+                    pdb.execute("UPDATE repo_policy SET owner_id = 'other-owner' WHERE repo_id = ?", (ws.repo_id,))
+            assert svc.reconcile_pending_activations() == 1
+            g_neg_end = {g.grant_id: g for g in rt.policy.list_skill_activation_grants()}[g_neg.grant_id]
+            assert g_neg_end.state == "ended" and g_neg_end.end_reason == "invalidated_by_fence"
+            assert skills.get_status_by_ref(ref_neg) is SkillStatus.PENDING_APPROVAL
+            if fence_tag == "disabled_repo":
+                rt.policy.set_repo_policy(ws.repo_id, manual_submission_enabled=True)
+            else:
+                with rt.policy._authority_tx() as pdb:
+                    pdb.execute("UPDATE repo_policy SET owner_id = 'dan' WHERE repo_id = ?", (ws.repo_id,))
+
+        # 4. Unknown grant_action in policy.db fails closed with INTEGRITY_FAILURE
+        p_unk = _call_submit(
+            br, rt, cred, task_id=task_id, session_id="s-unk", scope=scope, idem_key=_k("r4-unk-sub"),
+            extra={
+                "skill_draft": {
+                    "title": "Unknown Action Target",
+                    "when_to_use": "Test",
+                    "procedure": "Run bash -c 'true'",
+                    "pitfalls": "P",
+                    "verification": "V",
+                }
+            },
+        )
+        ref_unk = SkillRef.from_dict(p_unk["skill_ref"])
+        with rt.policy._authority_tx() as pdb:
+            pdb.execute("PRAGMA ignore_check_constraints = ON")
+            pdb.execute(
+                "INSERT INTO skill_activation_grants "
+                "(grant_id, approval_id, skill_id, revision_epoch, revision, digest, family_id, variant_key, "
+                "scope, repo_key, trust_generation, expected_restore_epoch, signer_id, base_ref_json, "
+                "intent_id, state, end_reason, opened_at, ended_at, grant_action) "
+                "VALUES ('g-unk', 'apr-unk', ?, ?, ?, ?, 'fam-unk', 'default', 'project', ?, ?, ?, NULL, NULL, "
+                "'unk-int', 'active', NULL, '2026-12-05T16:00:00Z', NULL, 'bogus_action')",
+                (
+                    ref_unk.skill_id, ref_unk.revision_epoch, ref_unk.revision, ref_unk.digest,
+                    ws.repo_id, rt.policy.trust_generation(), skills.current_restore_epoch(),
+                ),
+            )
+            pdb.execute("PRAGMA ignore_check_constraints = OFF")
+        with pytest.raises(BrainError) as exc_unk:
+            svc.reconcile_pending_activations()
+        assert exc_unk.value.code is ErrorCode.INTEGRITY_FAILURE
+        with rt.policy._authority_tx() as pdb:
+            pdb.execute("DELETE FROM skill_activation_grants WHERE grant_id = 'g-unk'")
+
+        # 5. Subprocess crash recovery for both new rejection crashpoints!
+        for cp_idx, cp_name in enumerate(
+            (
+                "skill.reject.after_policy_before_reject_commit",
+                "skill.reject.after_reject_commit_before_grant_end",
+            )
+        ):
+            p_rej_sub = _call_submit(
+                br, rt, cred, task_id=task_id, session_id=f"s-rej-cp-{cp_idx}", scope=scope,
+                idem_key=_k(f"r4-rej-cp-{cp_idx}"),
+                extra={
+                    "skill_draft": {
+                        "title": f"Reject CP {cp_idx}",
+                        "when_to_use": "Test",
+                        "procedure": "Run bash -c 'true'",
+                        "pitfalls": "P",
+                        "verification": "V",
+                    }
+                },
+            )
+            ref_rcp = SkillRef.from_dict(p_rej_sub["skill_ref"])
+            subj_rcp = str(p_rej_sub["proposal_ref"])
+            n_rcp = rt.policy.issue_nonce(action=ApprovalAction.REJECT, subject_id=subj_rcp, risk_level=RiskLevel.HIGH)
+            ord_rcp, _ = _crd(
+                (
+                    ResourceDigest("skill_closure", ref_rcp.digest),
+                    ResourceDigest("skill_scope", digest_bytes(f"project:{ws.repo_id}".encode())),
+                )
+            )
+            tgen_rcp = rt.policy.trust_generation()
+            sid_rcp = rt.store.store_id
+            n_val, n_exp = n_rcp.nonce, n_rcp.expires_at.isoformat()
+            rt.close()
+
+            scope_dig_rcp = digest_bytes(f"project:{ws.repo_id}".encode())
+            rej_script = "\n".join(
+                [
+                    "import datetime as dt",
+                    "from pathlib import Path",
+                    "from superbrain.adapters.os import os_adapters",
+                    "from superbrain.application.skills import SkillService",
+                    (
+                        "from superbrain.core._kernel_approval import ("
+                        "ApprovalAction, ApprovalChannel, ApprovalMessage, "
+                        "RISK_POLICY_VERSION, RecoveryScope, RiskLevel)"
+                    ),
+                    "from superbrain.core.kernel import ResourceDigest, SkillRef, canonicalize_resource_digests",
+                    "from superbrain.storage.skills import SkillStore",
+                    "from tests.storage.conftest import FakeClock",
+                    "from tests.support.inc2_fixture import reopen_kernel_job_runtime",
+                    (
+                        f"clock = FakeClock(dt.datetime.fromisoformat("
+                        f"{(clock.now() + dt.timedelta(minutes=1)).isoformat()!r}))"
+                    ),
+                    (
+                        f"rt = reopen_kernel_job_runtime("
+                        f"Path({str(root_path)!r}), {sid_rcp!r}, os_adapters(clock=clock))"
+                    ),
+                    "try:",
+                    f"    ref = SkillRef.from_dict({ref_rcp.to_dict()!r})",
+                    "    svc = SkillService(skills=SkillStore(rt.store, rt.policy), policy=rt.policy, clock=clock)",
+                    (
+                        "    digs, _ = canonicalize_resource_digests(("
+                        "ResourceDigest('skill_closure', ref.digest), "
+                        f"ResourceDigest('skill_scope', {scope_dig_rcp!r})))"
+                    ),
+                    (
+                        f"    msg = ApprovalMessage(store_id=rt.store.store_id, owner_id='dan', "
+                        f"trust_generation={tgen_rcp!r}, action=ApprovalAction.REJECT, "
+                        f"subject_id={subj_rcp!r}, subject_revision=ref.revision, "
+                        "resource_digests=digs, target_files=(), risk_level=RiskLevel.HIGH, "
+                        "risk_policy_version=RISK_POLICY_VERSION, recovery_scope=RecoveryScope.NONE, "
+                        f"nonce={n_val!r}, expires_at=dt.datetime.fromisoformat({n_exp!r}))"
+                    ),
+                    (
+                        f"    svc.reject_skill(ref=ref, approval=msg, signer_id={signer_id!r}, "
+                        "channel=ApprovalChannel.SSH_KEY)"
+                    ),
+                    "finally:",
+                    "    rt.close()",
+                ]
+            )
+            env_cp = dict(os.environ)
+            env_cp["SUPERBRAIN_CRASHPOINT"] = cp_name
+            proc_cp = subprocess.run(
+                [sys.executable, "-c", rej_script], env=env_cp, capture_output=True, text=True, check=False
+            )
+            assert proc_cp.returncode == 86 and f"CRASHPOINT_HIT {cp_name}" in proc_cp.stderr, (cp_name, proc_cp.stderr)
+
+            clock.advance(dt.timedelta(minutes=3))
+            rt = open_kernel_job_runtime(root_path, adapters, role=f"sp3-r4-rec-{cp_idx}")
+            skills = SkillStore(rt.store, rt.policy)
+            svc = SkillService(skills=skills, policy=rt.policy, clock=clock)
+            assert svc.reconcile_pending_activations() == 1
+            assert svc.reconcile_pending_activations() == 0
+            assert skills.get_status_by_ref(ref_rcp) is SkillStatus.REJECTED
+            assert all(g.state == "ended" for g in rt.policy.list_skill_activation_grants())
+            dom = build_default_handoff_domain(rt=rt, clock=clock, writer_epoch=rt.lease.epoch)
+            br = KernelBridge(store=rt.store, policy=rt.policy, clock=clock, writer_epoch=rt.lease.epoch, domain=dom)
+        _ = json
     finally:
         rt.close()

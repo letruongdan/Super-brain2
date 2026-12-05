@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 
+from superbrain.core._kernel_skills import extract_sections
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.faults import crashpoint
@@ -33,6 +34,7 @@ from superbrain.storage._skill_models import (
     db_of,
     decode_head_row,
     decode_revision_row,
+    encode_sections_json,
 )
 from superbrain.storage._skill_ops import (
     activate_pending_in_tx,
@@ -235,8 +237,11 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin, SkillQueryMixin):
         approval_id: str,
         now: datetime,
         base_ref: SkillRef | None = None,
+        sections: Mapping[str, str | None] | None = None,
     ) -> None:
         stamp = utc_timestamp(now)
+        eff_sec = sections if sections is not None else extract_sections(skill_md_bytes.decode("utf-8"))
+        sections_json = encode_sections_json(eff_sec)
         self._store.cas.put(skill_md_bytes)
         l1_ref = digest_bytes(skill_md_bytes)
         l1_holder_id = new_id()
@@ -283,6 +288,7 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin, SkillQueryMixin):
                 principal_id=principal_id,
                 approval_id=approval_id,
                 stamp=stamp,
+                sections_json=sections_json,
             )
 
     def tx_create_revision(
@@ -313,9 +319,12 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin, SkillQueryMixin):
         expected_base_head_ref: SkillRef | None = None,
         expected_base_scope: SkillScope | None = None,
         expected_base_repo_key: str | None = None, expected_base_variant_key: str | None = None,
+        sections: Mapping[str, str | None] | None = None,
     ) -> SkillRef:
         """Hold pre-staged CAS blobs inside ``tx`` and insert skill revision + head."""
         db = db_of(tx)
+        eff_sec = sections if sections is not None else extract_sections(skill_md_bytes.decode("utf-8"))
+        sections_json = encode_sections_json(eff_sec)
         l1_holder_id = new_id()
         l1_ref = tx.hold_blob(skill_md_bytes, holder_id=l1_holder_id, retention=RetentionClass.DURABLE)
         res_meta: list[dict[str, object]] = []
@@ -357,6 +366,7 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin, SkillQueryMixin):
             principal_id=principal_id,
             approval_id=None,
             stamp=utc_timestamp(now),
+            sections_json=sections_json,
             expected_base_head_ref=expected_base_head_ref,
             expected_base_scope=expected_base_scope,
             expected_base_repo_key=expected_base_repo_key, expected_base_variant_key=expected_base_variant_key,

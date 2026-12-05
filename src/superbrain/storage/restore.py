@@ -132,11 +132,12 @@ def check_store_restore_fences(
         or (target < 10 and policy_schema >= 7)
         or (target < 11 and policy_schema >= 8)
         or (target < 12 and policy_schema >= 9)
+        or (target < 13 and policy_schema >= 10)
     ):
         req_s = (
-            12
-            if policy_schema >= 9
-            else (11 if policy_schema >= 8 else (10 if policy_schema >= 7 else 9))
+            13
+            if policy_schema >= 10
+            else (12 if policy_schema >= 9 else (11 if policy_schema >= 8 else (10 if policy_schema >= 7 else 9)))
         )
         raise BrainError(
             ErrorCode.UNSUPPORTED_VERSION,
@@ -397,8 +398,8 @@ def _live_policy(root: DataRoot, *, store_id: str, target: int) -> tuple[int, bo
 
 
 def _check_live_store_fence(root: DataRoot, *, store_id: str, target: int) -> None:
-    """Refuse policy restore below v3/v6/v7/v8/v9 when the live ``store.db`` requires that policy fence."""
-    if target >= 9 or not os.path.lexists(root.store_db):
+    """Refuse policy restore below v3/v6/v7/v8/v9/v10 when the live ``store.db`` requires that policy fence."""
+    if target >= 10 or not os.path.lexists(root.store_db):
         return
     path = root.store_db
     try:
@@ -422,8 +423,13 @@ def _check_live_store_fence(root: DataRoot, *, store_id: str, target: int) -> No
                 or (target < 7 and max_sv >= 10)
                 or (target < 8 and max_sv >= 11)
                 or (target < 9 and max_sv >= 12)
+                or (target < 10 and max_sv >= 13)
             ):
-                req_p = 9 if max_sv >= 12 else (8 if max_sv >= 11 else (7 if max_sv >= 10 else 6))
+                req_p = (
+                    10
+                    if max_sv >= 13
+                    else (9 if max_sv >= 12 else (8 if max_sv >= 11 else (7 if max_sv >= 10 else 6)))
+                )
                 raise BrainError(
                     ErrorCode.UNSUPPORTED_VERSION,
                     f"the live data store has schema {store_info.schema_version} "

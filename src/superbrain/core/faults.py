@@ -66,6 +66,8 @@ KNOWN_CRASHPOINTS: frozenset[str] = frozenset({
     "skill.after_commit_before_ack",
     "skill.activate.after_policy_before_head_commit",
     "skill.activate.after_head_commit_before_grant_end",
+    "skill.reject.after_policy_before_reject_commit",
+    "skill.reject.after_reject_commit_before_grant_end",
 })
 
 KNOWN_PAUSEPOINTS: frozenset[str] = KNOWN_CRASHPOINTS | {"writer.held"}

@@ -1,11 +1,13 @@
-"""Store v12 append-only migration: skill loop tables & send_attempt v12 metadata (SP3-2)."""
+"""Store v12/v13 append-only migrations: skill loop tables & send_attempt v12 metadata (SP3-2 / SP3-6)."""
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Collection
 
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.storage._skill_models import resolve_legacy_outcome_checkout_in_db
 
 _ALTERED_TABLES: tuple[str, ...] = ("artifact_send_attempt", "deliveries")
 _NEW_V12_TABLES: tuple[str, ...] = (
@@ -310,8 +312,59 @@ def has_skill_store_v12_tables(tables: Collection[str]) -> bool:
     return STORE_V12_TABLES <= set(tables)
 
 
+def _backfill_skill_submission_outcome_checkouts(db: sqlite3.Connection) -> None:
+    existing_tables = {str(r[0]) for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    has_episodes = "episodes" in existing_tables
+    rows = db.execute(
+        "SELECT episode_id, payload_json FROM skill_submission_outcomes WHERE checkout_id IS NULL"
+    ).fetchall()
+    for raw_ep, raw_payload in rows:
+        ep_id = str(raw_ep)
+        resolved: str | None = None
+        try:
+            parsed = json.loads(str(raw_payload))
+        except (ValueError, TypeError):
+            parsed = None
+        if isinstance(parsed, dict) and parsed.get("_checkout_id"):
+            resolved = str(parsed["_checkout_id"])
+        if resolved is None and ep_id.startswith("outcome:"):
+            resolved = resolve_legacy_outcome_checkout_in_db(db, outcome_id=ep_id[len("outcome:") :])
+        if resolved is None and has_episodes:
+            ep_row = db.execute("SELECT checkout_id FROM episodes WHERE episode_id = ?", (ep_id,)).fetchone()
+            if ep_row is not None and ep_row[0]:
+                resolved = str(ep_row[0])
+        if resolved:
+            db.execute(
+                "UPDATE skill_submission_outcomes SET checkout_id = ? WHERE episode_id = ? AND checkout_id IS NULL",
+                (resolved, ep_id),
+            )
+
+
+def apply_skill_store_v13(db: sqlite3.Connection) -> None:
+    """Store v13 upgrade: deliveries budget col, v12 lineage repair, sections_json, outcome checkout_id."""
+    existing_tables = {str(r[0]) for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "deliveries" in existing_tables:
+        deliv_cols = {str(r[1]) for r in db.execute("PRAGMA table_info(deliveries)")}
+        if "context_budget_tokens" not in deliv_cols:
+            db.execute("ALTER TABLE deliveries ADD COLUMN context_budget_tokens INTEGER")
+    if "p_task_lineage_sources" in existing_tables:
+        _upgrade_lineage_source_projection(db, "p_task_lineage_sources", key_col=None)
+    if "p_field_lineage_sources" in existing_tables:
+        _upgrade_lineage_source_projection(db, "p_field_lineage_sources", key_col="field_path_digest")
+    if "skill_revisions" in existing_tables:
+        rev_cols = {str(r[1]) for r in db.execute("PRAGMA table_info(skill_revisions)")}
+        if "sections_json" not in rev_cols:
+            db.execute("ALTER TABLE skill_revisions ADD COLUMN sections_json TEXT")
+    if "skill_submission_outcomes" in existing_tables:
+        out_cols = {str(r[1]) for r in db.execute("PRAGMA table_info(skill_submission_outcomes)")}
+        if "checkout_id" not in out_cols:
+            db.execute("ALTER TABLE skill_submission_outcomes ADD COLUMN checkout_id TEXT")
+        _backfill_skill_submission_outcome_checkouts(db)
+
+
 __all__ = [
     "STORE_V12_TABLES",
     "apply_skill_store_v12",
+    "apply_skill_store_v13",
     "has_skill_store_v12_tables",
 ]

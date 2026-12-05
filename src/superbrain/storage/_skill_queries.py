@@ -390,9 +390,9 @@ class SkillQueryMixin:
             payload_json = json.dumps(raw_payload)
         db_of(tx).execute(
             "INSERT INTO skill_submission_outcomes "
-            "(episode_id, owner_id, repo_id, principal_id, payload_json, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (episode_id, owner_id, repo_id, principal_id, payload_json, utc_timestamp(now)),
+            "(episode_id, owner_id, repo_id, principal_id, payload_json, created_at, checkout_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (episode_id, owner_id, repo_id, principal_id, payload_json, utc_timestamp(now), checkout_id),
         )
 
     def read_submission_outcome(
@@ -403,7 +403,7 @@ class SkillQueryMixin:
             if not has_table(conn, "skill_submission_outcomes"):
                 return None
             row = conn.execute(
-                "SELECT s.repo_id, e.checkout_id, s.principal_id, s.payload_json "
+                "SELECT s.repo_id, COALESCE(e.checkout_id, s.checkout_id), s.principal_id, s.payload_json "
                 "FROM skill_submission_outcomes AS s LEFT JOIN episodes AS e ON e.episode_id = s.episode_id "
                 "WHERE s.episode_id = ? AND s.owner_id = ?",
                 (episode_id, owner_id),

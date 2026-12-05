@@ -203,12 +203,15 @@ def _render_delivery(
             degraded_codes.append("skill_revocation_history_unknown")
     else:
         skill_items = self._skills.read_delivered_l0_items(delivery_id, owner_id=principal.owner_id)
-    if continuity_items and rec.context_budget_tokens is not None:
+    if continuity_items:
+        effective_budget = (
+            rec.context_budget_tokens if rec.context_budget_tokens is not None else _m._DEFAULT_BUDGET_TOKENS
+        )
         skill_bytes = sum(len(canonical_json(item)) for item in skill_items)
         cont_bytes = sum(len(canonical_json(item)) for item in continuity_items)
         if (
-            utf8_byte_v1_tokens(cont_bytes) > rec.context_budget_tokens
-            or utf8_byte_v1_tokens(cont_bytes + skill_bytes) > rec.context_budget_tokens
+            utf8_byte_v1_tokens(cont_bytes) > effective_budget
+            or utf8_byte_v1_tokens(cont_bytes + skill_bytes) > effective_budget
         ):
             continuity_items = []
     return {

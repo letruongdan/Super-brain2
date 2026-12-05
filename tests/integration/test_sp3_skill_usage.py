@@ -1198,7 +1198,7 @@ def test_codex_remediation_i7_i12(trusted_tmp: Path) -> None:
             emp_payload = json.loads(str(row_emp[0]))
             emp_payload.pop("_checkout_id", None)
             txn.db.execute(
-                "UPDATE skill_submission_outcomes SET payload_json = ? WHERE episode_id = ?",
+                "UPDATE skill_submission_outcomes SET payload_json = ?, checkout_id = NULL WHERE episode_id = ?",
                 (json.dumps(emp_payload), f"outcome:{res_empty['outcome_id']}"),
             )
         scope_repo = Scope(ws_1.repo_id, None)
@@ -1225,7 +1225,7 @@ def test_codex_remediation_i7_i12(trusted_tmp: Path) -> None:
             er_payload = json.loads(str(r_er[0]))
             er_payload.pop("_checkout_id", None)
             txn.db.execute(
-                "UPDATE skill_submission_outcomes SET payload_json = ? WHERE episode_id = ?",
+                "UPDATE skill_submission_outcomes SET payload_json = ?, checkout_id = NULL WHERE episode_id = ?",
                 (json.dumps(er_payload), f"outcome:{res_empty_repo['outcome_id']}"),
             )
         rep_er_repo = _dispatch(bridge, rt, cred, "record_outcome", empty_repo_args, scope=scope_repo)
@@ -1295,7 +1295,7 @@ def test_codex_remediation_i7_i12(trusted_tmp: Path) -> None:
             rl_payload = json.loads(str(r_rl[0]))
             rl_payload.pop("_checkout_id", None)
             txn.db.execute(
-                "UPDATE skill_submission_outcomes SET payload_json = ? WHERE episode_id = ?",
+                "UPDATE skill_submission_outcomes SET payload_json = ?, checkout_id = NULL WHERE episode_id = ?",
                 (json.dumps(rl_payload), f"outcome:{res_repo_leg['outcome_id']}"),
             )
         assert _call_ok(bridge, rt, cred, "record_outcome", repo_res_args, scope=scope_repo) == res_repo_leg
@@ -1303,5 +1303,165 @@ def test_codex_remediation_i7_i12(trusted_tmp: Path) -> None:
             pdb.execute("DELETE FROM workspace_checkout WHERE checkout_id = ?", (ws_1.checkout_id,))
         rep_revoked_chk = _dispatch(bridge, rt, cred, "record_outcome", repo_res_args, scope=scope_repo)
         assert rep_revoked_chk["ok"] is False and rep_revoked_chk["error"]["code"] == ErrorCode.NOT_FOUND.value
+    finally:
+        rt.close()
+
+
+def test_i7_two_outcomes_same_delivery_immutable_checkout_provenance(trusted_tmp: Path) -> None:
+    """I7: Second record_outcome overwriting skill_usage.outcome_id MUST NOT break replay of first outcome."""
+    from superbrain.composition._daemon_handoff_factory import build_default_handoff_domain
+    from superbrain.core.errors import BrainError
+    from superbrain.core.kernel import (
+        SkillScope,
+        SkillSource,
+        StoredResult,
+        compute_skill_closure_digest,
+        render_skill_md,
+    )
+    from superbrain.storage.skills import SkillStore
+
+    clock = FakeClock(dt.datetime(2026, 12, 5, 13, 0, tzinfo=dt.UTC))
+    os_ = os_adapters(clock=clock)
+    rt = open_kernel_job_runtime(trusted_tmp / "sp35-i7-two-outcomes", os_, role="sp35-i7-two")
+    try:
+        cred = seed_principal_and_credential(rt.policy, owner_id="dan", harness_id="claude-code", machine_id="m-i7")
+        ws_1 = register_workspace_direct(
+            rt, clock, cred.principal, alias="ws-i7-1", checkout_dir=trusted_tmp / "c1",
+            remote="https://github.example/dan/i7-two.git",
+        )
+        ws_2 = register_workspace_direct(
+            rt, clock, cred.principal, alias="ws-i7-2", checkout_dir=trusted_tmp / "c2",
+            remote="https://github.example/dan/i7-two.git",
+        )
+        rt.store.reconcile_policy()
+        skills = SkillStore(rt.store, rt.policy)
+        domain = build_default_handoff_domain(rt=rt, clock=clock, writer_epoch=rt.lease.epoch)
+        bridge = KernelBridge(
+            store=rt.store, policy=rt.policy, clock=clock, writer_epoch=rt.lease.epoch, domain=domain
+        )
+        scope_1 = Scope(ws_1.repo_id, ws_1.checkout_id)
+        scope_2 = Scope(ws_2.repo_id, ws_2.checkout_id)
+        scope_repo = Scope(ws_1.repo_id, None)
+
+        def _seed(skill_id: str, fam: str, title: str, kw: str) -> tuple[SkillRef, str]:
+            md = render_skill_md(
+                title=title, when_to_use=f"Handle {kw}", procedure=f"Check {kw}.", pitfalls="None", verification="Ok"
+            )
+            dig, _ = compute_skill_closure_digest(skill_md_bytes=md, resources=())
+            ref = SkillRef(skill_id, 0, 1, dig)
+            skills.create_and_activate_revision(
+                ref=ref, family_id=fam, variant_key="default", owner_id="dan",
+                scope=SkillScope.PROJECT, repo_key=ws_1.repo_id, source=SkillSource.AGENT_REPORTED,
+                title=title, l0_summary=f"Handle {kw}", skill_md_bytes=md, resources=(),
+                tags=(kw,), capabilities=(), principal_id=cred.principal.principal_id,
+                approval_id=f"apr-{skill_id}", now=clock.now(),
+            )
+            return ref, digest_bytes(md)
+
+        ref_a, l1_a = _seed("sk-i7-two-a", "fam-i7-two-a", "Outcome Provenance A", "alphacheck")
+        ref_b, _ = _seed("sk-i7-two-b", "fam-i7-two-b", "Outcome Provenance B", "betacheck")
+        prep = _call_ok(
+            bridge, rt, cred, "prepare_task",
+            {
+                "mode": "work",
+                "workspace_id": ws_1.repo_id,
+                "checkout_id": ws_1.checkout_id,
+                "description": "alphacheck betacheck",
+                "idempotency_key": _k("i7-two-prep"),
+            },
+            scope=scope_1,
+        )
+        deliv_id = str(prep["delivery_id"])
+        task_id = str(prep["task_id"])
+        g_a = _call_ok(
+            bridge, rt, cred, "get_artifact",
+            {
+                "kind": "skill",
+                "workspace_id": ws_1.repo_id,
+                "task_id": task_id,
+                "delivery_id": deliv_id,
+                "skill_ref": ref_a.to_dict(),
+                "level": "L1",
+                "idempotency_key": _k("i7-two-ga"),
+            },
+            scope=scope_1,
+        )
+        bridge.finalize_send_attempt(bridge.build_send_completion(str(g_a["served_receipt_id"])))
+
+        def _obj(ref: SkillRef) -> dict[str, JsonValue]:
+            return {
+                "kind": "skill", "id": ref.skill_id,
+                "revision_epoch": ref.revision_epoch, "revision": ref.revision, "digest": ref.digest,
+            }
+
+        ack_a = {
+            "served_receipt_id": g_a["served_receipt_id"],
+            "task_id": task_id,
+            "artifact_kind": "skill",
+            "artifact_id": ref_a.skill_id,
+            "revision_epoch": ref_a.revision_epoch,
+            "revision": ref_a.revision,
+            "artifact_digest": ref_a.digest,
+            "resource_digests": [{"name": "SKILL.md", "digest": l1_a}],
+        }
+        out_1_args: dict[str, JsonValue] = {
+            "workspace_id": ws_1.repo_id,
+            "delivery_id": deliv_id,
+            "outcome": "success",
+            "applied_refs": [_obj(ref_a)],
+            "read_acks": [ack_a],
+            "idempotency_key": _k("i7-two-out-1"),
+        }
+        out_2_args: dict[str, JsonValue] = {
+            "workspace_id": ws_1.repo_id,
+            "delivery_id": deliv_id,
+            "outcome": "success",
+            "applied_refs": [_obj(ref_a), _obj(ref_b)],
+            "idempotency_key": _k("i7-two-out-2"),
+        }
+        res_1 = _call_ok(bridge, rt, cred, "record_outcome", out_1_args, scope=scope_1)
+        res_2 = _call_ok(bridge, rt, cred, "record_outcome", out_2_args, scope=scope_1)
+
+        # Simulate legacy row for Outcome 1 (checkout_id=NULL & no _checkout_id in payload_json)
+        # while skill_usage.outcome_id was already overwritten to res_2['outcome_id']!
+        with rt.store.transaction() as txn:
+            row_1 = txn.db.execute(
+                "SELECT payload_json, checkout_id FROM skill_submission_outcomes WHERE episode_id = ?",
+                (f"outcome:{res_1['outcome_id']}",),
+            ).fetchone()
+            assert row_1 is not None and row_1[1] == ws_1.checkout_id
+            p1 = json.loads(str(row_1[0]))
+            p1.pop("_checkout_id", None)
+            txn.db.execute(
+                "UPDATE skill_submission_outcomes SET payload_json = ?, checkout_id = NULL WHERE episode_id = ?",
+                (json.dumps(p1), f"outcome:{res_1['outcome_id']}"),
+            )
+
+        # Outcome 1 STILL replays cleanly under scope_1, renders under scope_repo, and fails NOT_FOUND on scope_2!
+        assert _call_ok(bridge, rt, cred, "record_outcome", out_1_args, scope=scope_1) == res_1
+        r1_ref = ObjectRef(
+            kind="outcome_result", id=str(res_1["outcome_id"]), revision=1, digest=digest_bytes(b"x")
+        )
+        assert domain.render_stored(
+            StoredResult(result_id=str(res_1["outcome_id"]), assignment_id=None, refs=(r1_ref,)),
+            cred.principal,
+            selected_scope=scope_repo,
+        )["outcome_id"] == res_1["outcome_id"]
+        wrong_1 = _dispatch(bridge, rt, cred, "record_outcome", out_1_args, scope=scope_2)
+        assert wrong_1["ok"] is False and wrong_1["error"]["code"] == ErrorCode.NOT_FOUND.value
+
+        # Revoking checkout causes NOT_FOUND on both record_outcome replay and render_stored for BOTH outcomes!
+        with rt.policy._authority_tx() as pdb:
+            pdb.execute("DELETE FROM workspace_checkout WHERE checkout_id = ?", (ws_1.checkout_id,))
+        for args_item, out_res in ((out_1_args, res_1), (out_2_args, res_2)):
+            rep_rev = _dispatch(bridge, rt, cred, "record_outcome", args_item, scope=scope_1)
+            assert rep_rev["ok"] is False and rep_rev["error"]["code"] == ErrorCode.NOT_FOUND.value
+            ref_out = ObjectRef(
+                kind="outcome_result", id=str(out_res["outcome_id"]), revision=1, digest=digest_bytes(b"x")
+            )
+            stored_o = StoredResult(result_id=str(out_res["outcome_id"]), assignment_id=None, refs=(ref_out,))
+            with pytest.raises(BrainError) as exc_ro:
+                domain.render_stored(stored_o, cred.principal, selected_scope=scope_repo)
+            assert exc_ro.value.code is ErrorCode.NOT_FOUND
     finally:
         rt.close()

@@ -30,7 +30,7 @@ def build_default_handoff_domain(
     from superbrain.storage.skills import SkillStore
 
     skills_svc: SkillService | None = None
-    if rt.store.schema_version >= 12 and rt.policy.schema_version >= 9:
+    if rt.store.schema_version >= 13 and rt.policy.schema_version >= 10:
         skills_svc = SkillService(
             skills=cast(SkillStorePort, SkillStore(rt.store, rt.policy)),
             policy=cast(SkillPolicyPort, rt.policy),
@@ -47,8 +47,8 @@ def build_default_handoff_domain(
 
 
 def build_default_skill_service(*, rt: Runtime, clock: Clock) -> SkillService | None:
-    """Build the production SP3 ``SkillService`` when store v12 and policy v9 are admitted."""
-    if rt.store.schema_version < 12 or rt.policy.schema_version < 9:
+    """Build the production SP3 ``SkillService`` when store v13 and policy v10 are admitted."""
+    if rt.store.schema_version < 13 or rt.policy.schema_version < 10:
         return None
     from superbrain.application.skills import SkillService
     from superbrain.ports._skill_ports import SkillPolicyPort, SkillStorePort

@@ -215,7 +215,7 @@ def _strip_single_fence_marker(
             return None
         return (ch, length)
     open_ch, open_len = active_fence
-    if ch == open_ch and length >= open_len and not info.strip(" \t"):
+    if ch == open_ch and length >= open_len and not info.strip(" \t\r"):
         return None
     return active_fence
 
@@ -226,7 +226,8 @@ def _has_non_empty_body(lines: Sequence[str], start: int, end: int) -> bool:
 
 def extract_sections(md_text: str) -> dict[str, str]:
     """Parse canonical ``render_skill_md`` markdown preserving exact bodies, fences, and repeated subheadings."""
-    lines = md_text[:-1].split("\n") if md_text.endswith("\n") else md_text.split("\n")
+    raw_lines = md_text[:-1].split("\n") if md_text.endswith("\n") else md_text.split("\n")
+    lines = [line.rstrip("\r") for line in raw_lines]
     title = ""
     start_idx = 0
     if lines and lines[0].startswith("# "):
@@ -234,19 +235,34 @@ def extract_sections(md_text: str) -> dict[str, str]:
         start_idx = 1
 
     header_by_line = {hdr: key for key, hdr in _ORDERED_SECTION_HEADERS}
-    candidates: dict[str, list[int]] = {key: [] for key, _ in _ORDERED_SECTION_HEADERS}
-    fence: tuple[str, int] | None = None
-    for idx in range(start_idx, len(lines)):
-        line = lines[idx]
-        new_fence = _strip_single_fence_marker(line, fence)
-        if new_fence != fence:
-            fence = new_fence
+    ignored_openers: set[int] = set()
+    while True:
+        candidates: dict[str, list[int]] = {key: [] for key, _ in _ORDERED_SECTION_HEADERS}
+        fence: tuple[str, int] | None = None
+        fence_open_idx: int | None = None
+        for idx in range(start_idx, len(lines)):
+            if idx in ignored_openers:
+                continue
+            line = lines[idx]
+            new_fence = _strip_single_fence_marker(line, fence)
+            if new_fence != fence:
+                if fence is None and new_fence is not None:
+                    fence_open_idx = idx
+                elif new_fence is None:
+                    fence_open_idx = None
+                fence = new_fence
+                continue
+            if fence is not None:
+                continue
+            key = header_by_line.get(line)
+            if key is not None and (idx == start_idx or lines[idx - 1] == ""):
+                candidates[key].append(idx)
+        if fence is not None and fence_open_idx is not None and fence_open_idx not in ignored_openers:
+            # An unclosed fence ran to EOF; treat that opener as plain text and re-scan so later
+            # closed fences still protect nested headings while subsequent sections recover cleanly.
+            ignored_openers.add(fence_open_idx)
             continue
-        if fence is not None:
-            continue
-        key = header_by_line.get(line)
-        if key is not None and (idx == start_idx or lines[idx - 1] == ""):
-            candidates[key].append(idx)
+        break
 
     found_headers: list[tuple[str, int]] = []
     when_cands = candidates["when_to_use"]

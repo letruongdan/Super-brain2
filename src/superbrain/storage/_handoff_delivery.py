@@ -186,6 +186,8 @@ def tx_record_work_delivery(
     has_budget_col = any(
         str(c[1]) == "context_budget_tokens" for c in db.execute("PRAGMA table_info(deliveries)").fetchall()
     )
+    if not has_budget_col and self._store.schema_version >= 12:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "deliveries.context_budget_tokens column missing")
     if has_budget_col:
         db.execute(
             "INSERT INTO deliveries ("
@@ -339,6 +341,8 @@ def read_delivery_outcome(
         str(c[1]) == "context_budget_tokens"
         for c in self._store._db.execute("PRAGMA table_info(deliveries)").fetchall()
     )
+    if not has_budget_col and self._store.schema_version >= 12:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "deliveries.context_budget_tokens column missing")
     budget_expr = ", context_budget_tokens" if has_budget_col else ""
     row = self._store._db.execute(
         "SELECT delivery_id, task_id, owner_id, repo_id, checkout_id, principal_id, session_ref, "

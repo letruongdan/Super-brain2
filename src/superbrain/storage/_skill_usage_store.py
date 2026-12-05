@@ -11,7 +11,7 @@ from superbrain.core.ids import new_id
 from superbrain.core.kernel import ArtifactReadAck, SkillRef
 from superbrain.ports.kernel import KernelTx
 from superbrain.ports.skills import SkillUsageBreakdownDTO
-from superbrain.storage._skill_models import db_of
+from superbrain.storage._skill_models import db_of, resolve_legacy_outcome_checkout_in_db
 from superbrain.storage._skill_queries import read_applied_skill_read_source_in_db
 from superbrain.storage._skill_restore import has_table
 from superbrain.storage.ledger import utc_timestamp
@@ -65,6 +65,11 @@ def record_skill_usage_event_in_db(
         if dup is not None:
             return
     stamp = utc_timestamp(now)
+    eff_detail = dict(detail)
+    if outcome_id is not None:
+        eff_detail.setdefault("outcome_id", outcome_id)
+        if task_id is not None:
+            eff_detail.setdefault("task_id", task_id)
     db.execute(
         "INSERT INTO skill_usage_events "
         "(event_id, delivery_id, principal_id, harness_id, os_name, repo_id, skill_id, revision_epoch, "
@@ -83,7 +88,7 @@ def record_skill_usage_event_in_db(
             ref.digest,
             level,
             served_receipt_id if not local_file_excluded else None,
-            json.dumps(detail),
+            json.dumps(eff_detail),
             stamp,
         ),
     )
@@ -406,8 +411,8 @@ class SkillUsageMixin:
             payload_out["_checkout_id"] = checkout_id
         db.execute(
             "INSERT INTO skill_submission_outcomes "
-            "(episode_id, owner_id, repo_id, principal_id, payload_json, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
+            "(episode_id, owner_id, repo_id, principal_id, payload_json, created_at, checkout_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
                 f"outcome:{outcome_id}",
                 owner_id,
@@ -415,6 +420,7 @@ class SkillUsageMixin:
                 principal_id,
                 json.dumps(payload_out),
                 utc_timestamp(now),
+                checkout_id or None,
             ),
         )
 
@@ -426,7 +432,7 @@ class SkillUsageMixin:
             if not has_table(conn, "skill_submission_outcomes"):
                 return None
             row = conn.execute(
-                "SELECT repo_id, principal_id, payload_json FROM skill_submission_outcomes "
+                "SELECT repo_id, principal_id, payload_json, checkout_id FROM skill_submission_outcomes "
                 "WHERE episode_id = ? AND owner_id = ?",
                 (f"outcome:{outcome_id}", owner_id),
             ).fetchone()
@@ -436,9 +442,13 @@ class SkillUsageMixin:
             if not isinstance(parsed, dict):
                 return None
             raw_chk = parsed.pop("_checkout_id", None)
-            chk = None if raw_chk is None else str(raw_chk)
+            chk = (
+                str(row[3])
+                if row[3] is not None and str(row[3])
+                else (None if raw_chk is None else str(raw_chk))
+            )
             if chk is None:
-                chk = _resolve_legacy_outcome_checkout(conn, outcome_id=outcome_id)
+                chk = resolve_legacy_outcome_checkout_in_db(conn, outcome_id=outcome_id)
             return (str(row[0]), chk, str(row[1]), parsed)
         finally:
             conn.close()
@@ -466,31 +476,3 @@ class SkillUsageMixin:
             )
         finally:
             conn.close()
-
-
-def _resolve_legacy_outcome_checkout(conn: sqlite3.Connection, *, outcome_id: str) -> str | None:
-    """Resolve ``checkout_id`` for pre-fix ``skill_submission_outcomes`` rows lacking ``_checkout_id``."""
-    deliv_ids: set[str] = set()
-    task_ids: set[str] = set()
-    if has_table(conn, "skill_usage"):
-        for r in conn.execute(
-            "SELECT delivery_id, task_id FROM skill_usage WHERE outcome_id = ?",
-            (outcome_id,),
-        ).fetchall():
-            if r[0]:
-                deliv_ids.add(str(r[0]))
-            if r[1]:
-                task_ids.add(str(r[1]))
-    found_checkouts: set[str] = set()
-    for did in sorted(deliv_ids):
-        for tbl in ("deliveries", "skill_deliveries"):
-            if has_table(conn, tbl):
-                row = conn.execute(f"SELECT checkout_id FROM {tbl} WHERE delivery_id = ?", (did,)).fetchone()
-                if row is not None and row[0]:
-                    found_checkouts.add(str(row[0]))
-    if not found_checkouts and task_ids and has_table(conn, "tasks"):
-        for tid in sorted(task_ids):
-            row = conn.execute("SELECT checkout_id FROM tasks WHERE task_id = ?", (tid,)).fetchone()
-            if row is not None and row[0]:
-                found_checkouts.add(str(row[0]))
-    return next(iter(found_checkouts)) if len(found_checkouts) == 1 else None

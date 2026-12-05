@@ -206,7 +206,7 @@ def test_two_schema_upgrade_restarts_between_swaps(trusted_tmp: Path, os_: OsAda
     data_root = DataRoot.at(root_path)
     policy_info = read_schema_info(data_root.policy_db)
     store_info = read_schema_info(data_root.store_db)
-    assert policy_info is not None and policy_info.schema_version == 9 and policy_info.min_reader_version == 9
+    assert policy_info is not None and policy_info.schema_version == 10 and policy_info.min_reader_version == 10
     assert store_info is not None and store_info.schema_version == 1
 
     # Serve admission refuses mixed (policy=4, store=1) with zero byte changes (including writer.lock byte 0..end).
@@ -221,12 +221,12 @@ def test_two_schema_upgrade_restarts_between_swaps(trusted_tmp: Path, os_: OsAda
     resumed = migrate_offline(cfg, os_)
     assert resumed.store_id == store_id
     assert resumed.policy_report.status == "skipped"
-    assert resumed.policy_report.from_version == 9 and resumed.policy_report.to_version == 9
+    assert resumed.policy_report.from_version == 10 and resumed.policy_report.to_version == 10
     assert resumed.store_report.status == "migrated"
-    assert resumed.store_report.from_version == 1 and resumed.store_report.to_version == 12
+    assert resumed.store_report.from_version == 1 and resumed.store_report.to_version == 13
     assert resumed.store_report.report is not None
     store_info = read_schema_info(data_root.store_db)
-    assert store_info is not None and store_info.schema_version == 12 and store_info.min_reader_version == 12
+    assert store_info is not None and store_info.schema_version == 13 and store_info.min_reader_version == 13
 
     # Pre-migration v1 backups taken for both policy and store remain verifiable with v1 migrations.
     backups = sorted(data_root.backups_dir.iterdir())
@@ -335,11 +335,11 @@ def test_two_target_orchestration_with_injected_sequences_and_noop(
     )
     assert not first.noop
     assert first.policy_report.status == "migrated"
-    assert first.policy_report.from_version == 1 and first.policy_report.to_version == 9
+    assert first.policy_report.from_version == 1 and first.policy_report.to_version == 10
     assert first.store_report.status == "migrated"
-    assert first.store_report.from_version == 1 and first.store_report.to_version == 12
-    assert code_version(KERNEL_POLICY_MIGRATIONS) == 9
-    assert code_version(KERNEL_STORE_MIGRATIONS) == 12
+    assert first.store_report.from_version == 1 and first.store_report.to_version == 13
+    assert code_version(KERNEL_POLICY_MIGRATIONS) == 10
+    assert code_version(KERNEL_STORE_MIGRATIONS) == 13
 
     # Re-running when both targets already match target tuple is a clean noop (no new backups or stage swaps).
     backups_before = sorted((root_path / "backups").iterdir())
@@ -351,8 +351,8 @@ def test_two_target_orchestration_with_injected_sequences_and_noop(
         store_migrations=KERNEL_STORE_MIGRATIONS,
     )
     assert second.noop
-    assert second.policy_report.status == "skipped" and second.policy_report.from_version == 9
-    assert second.store_report.status == "skipped" and second.store_report.from_version == 12
+    assert second.policy_report.status == "skipped" and second.policy_report.from_version == 10
+    assert second.store_report.status == "skipped" and second.store_report.from_version == 13
     assert sorted((root_path / "backups").iterdir()) == backups_before
 
     # Injected future store migration sequence (to_version = code_version + 1) upgrades store only and then noops.
@@ -376,9 +376,9 @@ def test_two_target_orchestration_with_injected_sequences_and_noop(
         store_migrations=injected_store,
     )
     assert not inj_first.noop
-    assert inj_first.policy_report.status == "skipped" and inj_first.policy_report.from_version == 9
+    assert inj_first.policy_report.status == "skipped" and inj_first.policy_report.from_version == 10
     assert inj_first.store_report.status == "migrated"
-    assert inj_first.store_report.from_version == 12 and inj_first.store_report.to_version == future_store_ver
+    assert inj_first.store_report.from_version == 13 and inj_first.store_report.to_version == future_store_ver
 
     backups_before_inj_noop = sorted((root_path / "backups").iterdir())
     clock.advance(timedelta(seconds=5))
@@ -389,7 +389,7 @@ def test_two_target_orchestration_with_injected_sequences_and_noop(
         store_migrations=injected_store,
     )
     assert inj_second.noop
-    assert inj_second.policy_report.status == "skipped" and inj_second.policy_report.from_version == 9
+    assert inj_second.policy_report.status == "skipped" and inj_second.policy_report.from_version == 10
     assert inj_second.store_report.status == "skipped" and inj_second.store_report.from_version == future_store_ver
     assert sorted((root_path / "backups").iterdir()) == backups_before_inj_noop
 
@@ -453,9 +453,9 @@ def test_two_target_orchestration_with_injected_sequences_and_noop(
 
         seed_pol_ver = code_version(seed_policy_seq)
         seed_str_ver = code_version(seed_store_seq)
-        if seed_pol_ver < 9:
+        if seed_pol_ver < 10:
             assert inter_mig.policy_report.status == "migrated"
-            assert inter_mig.policy_report.from_version == seed_pol_ver and inter_mig.policy_report.to_version == 9
+            assert inter_mig.policy_report.from_version == seed_pol_ver and inter_mig.policy_report.to_version == 10
             assert inter_mig.policy_report.backup is not None
             verify_backup(
                 inter_mig.policy_report.backup,
@@ -466,11 +466,11 @@ def test_two_target_orchestration_with_injected_sequences_and_noop(
             )
         else:
             assert inter_mig.policy_report.status == "skipped"
-            assert inter_mig.policy_report.from_version == 9 and inter_mig.policy_report.to_version == 9
+            assert inter_mig.policy_report.from_version == 10 and inter_mig.policy_report.to_version == 10
 
-        if seed_str_ver < 12:
+        if seed_str_ver < 13:
             assert inter_mig.store_report.status == "migrated"
-            assert inter_mig.store_report.from_version == seed_str_ver and inter_mig.store_report.to_version == 12
+            assert inter_mig.store_report.from_version == seed_str_ver and inter_mig.store_report.to_version == 13
             assert inter_mig.store_report.backup is not None
             verify_backup(
                 inter_mig.store_report.backup,
@@ -481,10 +481,10 @@ def test_two_target_orchestration_with_injected_sequences_and_noop(
             )
         else:
             assert inter_mig.store_report.status == "skipped"
-            assert inter_mig.store_report.from_version == 12 and inter_mig.store_report.to_version == 12
+            assert inter_mig.store_report.from_version == 13 and inter_mig.store_report.to_version == 13
 
-        assert read_schema_info(DataRoot.at(inter_root).policy_db) == SchemaInfo(9, 9, inter_store_id)
-        assert read_schema_info(DataRoot.at(inter_root).store_db) == SchemaInfo(12, 12, inter_store_id)
+        assert read_schema_info(DataRoot.at(inter_root).policy_db) == SchemaInfo(10, 10, inter_store_id)
+        assert read_schema_info(DataRoot.at(inter_root).store_db) == SchemaInfo(13, 13, inter_store_id)
         admitted_inter = admit_existing_pair(inter_root, inter_store_id, os_, purpose="serve")
         rt_inter2 = open_runtime_under_lease(admitted_inter)
         rt_inter2.close()
@@ -722,16 +722,16 @@ def test_i2_pair_upgrades_to_i3_pair_preserving_authority_and_fencing_i2_binarie
     assert (report.policy_report.status, report.policy_report.from_version, report.policy_report.to_version) == (
         "migrated",
         3,
-        9,
+        10,
     )
     assert (report.store_report.status, report.store_report.from_version, report.store_report.to_version) == (
         "migrated",
         4,
-        12,
+        13,
     )
     data_root = DataRoot.at(root_path)
-    assert read_schema_info(data_root.policy_db) == SchemaInfo(9, 9, store_id)
-    assert read_schema_info(data_root.store_db) == SchemaInfo(12, 12, store_id)
+    assert read_schema_info(data_root.policy_db) == SchemaInfo(10, 10, store_id)
+    assert read_schema_info(data_root.store_db) == SchemaInfo(13, 13, store_id)
 
     admitted = admit_existing_pair(root_path, store_id, os_, purpose="serve")
     rt2 = open_runtime_under_lease(admitted)
