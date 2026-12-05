@@ -24,7 +24,7 @@ from superbrain.core._kernel_approval import (
     ApprovalChannel,
     ApprovalMessage,
 )
-from superbrain.core._kernel_skills import extract_sections
+from superbrain.core._kernel_skills import extract_sections_strict
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
@@ -244,34 +244,20 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
         md_bytes, parent_res_map = self._skills.read_revision_content(parent.ref, now=now)
         raw_sections: Mapping[str, str | None] | None = parent.sections
         if raw_sections is None:
-            raw_sections = extract_sections(md_bytes.decode("utf-8"))
+            all_fields = (
+                patch.when_to_use, patch.procedure, patch.pitfalls, patch.verification, patch.harness_notes
+            )
+            raw_sections = (
+                {} if all(v is not None for v in all_fields) else extract_sections_strict(md_bytes.decode("utf-8"))
+            )
 
         title = patch.title if patch.title is not None else parent.title
-        when_to_use = (
-            patch.when_to_use
-            if patch.when_to_use is not None
-            else str(raw_sections.get("when_to_use") or "")
-        )
-        procedure = (
-            patch.procedure
-            if patch.procedure is not None
-            else str(raw_sections.get("procedure") or "")
-        )
-        pitfalls = (
-            patch.pitfalls
-            if patch.pitfalls is not None
-            else str(raw_sections.get("pitfalls") or "")
-        )
-        verification = (
-            patch.verification
-            if patch.verification is not None
-            else str(raw_sections.get("verification") or "")
-        )
-        harness_notes = (
-            patch.harness_notes
-            if patch.harness_notes is not None
-            else raw_sections.get("harness_notes")
-        )
+        when_to_use = patch.when_to_use if patch.when_to_use is not None else str(raw_sections.get("when_to_use") or "")
+        procedure = patch.procedure if patch.procedure is not None else str(raw_sections.get("procedure") or "")
+        pitfalls = patch.pitfalls if patch.pitfalls is not None else str(raw_sections.get("pitfalls") or "")
+        ver_raw = raw_sections.get("verification")
+        verification = patch.verification if patch.verification is not None else str(ver_raw or "")
+        harness_notes = patch.harness_notes if patch.harness_notes is not None else raw_sections.get("harness_notes")
         tags = patch.tags if patch.tags is not None else parent.tags
         capabilities = patch.capabilities if patch.capabilities is not None else parent.capabilities
         resources = patch.resources if patch.resources is not None else inherit_parent_resources(

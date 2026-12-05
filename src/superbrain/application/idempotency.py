@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import itertools
+import math
 from collections.abc import Callable, Mapping
 from datetime import datetime
 
@@ -90,24 +91,29 @@ def _verify_legacy_read_ack_hmac(
         ((), raw_acks if "read_acks" in call.arguments else None)
     ]
     if isinstance(raw_acks, list) and raw_acks and principal_id is not None and resolve_send_attempt is not None:
+        item_roles: list[tuple[str, dict[str, tuple[bool, object]]]] = []
         per_item_opts: list[list[tuple[bool, object]]] = []
-        convertible_count = 0
         for item in raw_acks:
             if not isinstance(item, Mapping):
-                per_item_opts.append([(False, item)])
+                fixed: list[tuple[bool, object]] = [(False, item)]
+                item_roles.append(("fixed", {"orig": fixed[0]}))
+                per_item_opts.append(fixed)
                 continue
             orig = {str(k): v for k, v in item.items()}
             kind_val = item.get("artifact_kind")
             is_non_handoff = "artifact_digest" in item or ("artifact_kind" in item and kind_val != "handoff")
             if is_non_handoff:
-                per_item_opts.append([(False, orig)])
+                fixed_nh: list[tuple[bool, object]] = [(False, orig)]
+                item_roles.append(("fixed", {"orig": fixed_nh[0]}))
+                per_item_opts.append(fixed_nh)
                 continue
-            opts: list[tuple[bool, object]] = [(False, orig)]
             if kind_val == "handoff":
-                opts.append((True, {str(k): v for k, v in item.items() if k != "artifact_kind"}))
-            if "artifact_id" in item and "revision_epoch" in item:
-                opts.append(
-                    (
+                forms: dict[str, tuple[bool, object]] = {
+                    "orig": (False, orig),
+                    "strip_kind": (True, {str(k): v for k, v in item.items() if k != "artifact_kind"}),
+                }
+                if "artifact_id" in item and "revision_epoch" in item:
+                    forms["strip_legacy"] = (
                         True,
                         {
                             str(k): v
@@ -115,12 +121,30 @@ def _verify_legacy_read_ack_hmac(
                             if k not in {"artifact_id", "revision_epoch", "artifact_kind"}
                         },
                     )
-                )
-            if len(opts) > 1:
-                convertible_count += 1
-            per_item_opts.append(opts)
+                item_roles.append(("has_kind", forms))
+                per_item_opts.append(list(forms.values()))
+            elif "artifact_id" in item and "revision_epoch" in item:
+                forms = {
+                    "orig": (False, orig),
+                    "add_kind": (True, {**orig, "artifact_kind": "handoff"}),
+                    "strip_legacy": (
+                        True,
+                        {
+                            str(k): v
+                            for k, v in item.items()
+                            if k not in {"artifact_id", "revision_epoch", "artifact_kind"}
+                        },
+                    ),
+                }
+                item_roles.append(("no_kind", forms))
+                per_item_opts.append(list(forms.values()))
+            else:
+                fixed_other: list[tuple[bool, object]] = [(False, orig)]
+                item_roles.append(("fixed", {"orig": fixed_other[0]}))
+                per_item_opts.append(fixed_other)
 
-        if convertible_count > 0:
+        combo_product = math.prod(len(opts) for opts in per_item_opts)
+        if combo_product > 1:
             seen_ack_payloads: set[bytes] = set()
 
             def _add_ack_cand(choice: tuple[tuple[bool, object], ...]) -> None:
@@ -133,20 +157,29 @@ def _verify_legacy_read_ack_hmac(
                     seen_ack_payloads.add(key)
                     ack_candidates.append((conv_idx, cand_list))
 
-            # Uniform conversions across all convertible handoff items
-            for mode in ("strip_kind", "strip_legacy"):
-                uniform_choice: list[tuple[bool, object]] = []
-                for item_opts in per_item_opts:
-                    if len(item_opts) == 1:
-                        uniform_choice.append(item_opts[0])
-                    elif mode == "strip_kind":
-                        uniform_choice.append(item_opts[1] if len(item_opts) >= 2 else item_opts[0])
+            # All O(N) whole-batch and cross-era 2-class group transforms (scales to 1,024 ACKs)
+            group_specs: tuple[tuple[str, str], ...] = (
+                ("strip_kind", "orig"),
+                ("orig", "add_kind"),
+                ("strip_legacy", "strip_legacy"),
+                ("strip_legacy", "orig"),
+                ("orig", "strip_legacy"),
+                ("strip_kind", "strip_legacy"),
+                ("strip_legacy", "add_kind"),
+            )
+            for has_mode, no_mode in group_specs:
+                group_choice: list[tuple[bool, object]] = []
+                for role, forms in item_roles:
+                    if role == "has_kind":
+                        group_choice.append(forms.get(has_mode, forms["orig"]))
+                    elif role == "no_kind":
+                        group_choice.append(forms.get(no_mode, forms["orig"]))
                     else:
-                        uniform_choice.append(item_opts[-1])
-                _add_ack_cand(tuple(uniform_choice))
+                        group_choice.append(forms["orig"])
+                _add_ack_cand(tuple(group_choice))
 
-            # Exact per-item combinations when bounded (<= 5 convertible handoff items)
-            if convertible_count <= 5:
+            # Exact per-item combinations whenever search space <= 1,024
+            if combo_product <= 1024:
                 for combo in itertools.product(*per_item_opts):
                     _add_ack_cand(combo)
 

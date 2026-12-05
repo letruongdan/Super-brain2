@@ -1517,3 +1517,173 @@ def test_i7_two_outcomes_same_delivery_immutable_checkout_provenance(trusted_tmp
             assert exc_ro.value.code is ErrorCode.NOT_FOUND
     finally:
         rt.close()
+
+
+def test_i7_authentic_c20c37a_legacy_shape_and_overwrites(trusted_tmp: Path) -> None:
+    """I7 authentic c20c37a-shape oracle: detail_json without outcome_id -> partial survive, full fail closed."""
+    from superbrain.composition._daemon_handoff_factory import build_default_handoff_domain
+    from superbrain.core.errors import BrainError
+    from superbrain.core.kernel import (
+        SkillScope,
+        SkillSource,
+        StoredResult,
+        compute_skill_closure_digest,
+        render_skill_md,
+    )
+    from superbrain.storage.skills import SkillStore
+
+    clock = FakeClock(dt.datetime(2026, 12, 5, 17, 0, tzinfo=dt.UTC))
+    adapters = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp36-i7-c20"
+    chk_1 = trusted_tmp / "chk-i7-c20-1"
+    chk_2 = trusted_tmp / "chk-i7-c20-2"
+    chk_1.mkdir()
+    chk_2.mkdir()
+    rt = open_kernel_job_runtime(root_path, adapters, role="sp36-i7-c20")
+    try:
+        cred = seed_principal_and_credential(rt.policy, owner_id="dan", harness_id="claude-code", machine_id="m1")
+        ws_1 = register_workspace_direct(
+            rt, clock, cred.principal, alias="c20-1", checkout_dir=chk_1, remote="https://github.example/dan/c20.git"
+        )
+        ws_2 = register_workspace_direct(
+            rt, clock, cred.principal, alias="c20-2", checkout_dir=chk_2, remote="https://github.example/dan/c20.git"
+        )
+        rt.store.reconcile_policy()
+        scope_1 = Scope(ws_1.repo_id, ws_1.checkout_id)
+        scope_repo = Scope(ws_1.repo_id, None)
+        domain = build_default_handoff_domain(rt=rt, clock=clock, writer_epoch=rt.lease.epoch)
+        bridge = KernelBridge(store=rt.store, policy=rt.policy, clock=clock, writer_epoch=rt.lease.epoch, domain=domain)
+        skills = SkillStore(rt.store, rt.policy)
+
+        def _seed(skill_id: str, fam: str, title: str) -> SkillRef:
+            md = render_skill_md(
+                title=title, when_to_use=f"Use {title}", procedure=f"Run {title}", pitfalls="None", verification="Ok"
+            )
+            dig, _ = compute_skill_closure_digest(skill_md_bytes=md, resources=())
+            ref = SkillRef(skill_id, 0, 1, dig)
+            skills.create_and_activate_revision(
+                ref=ref, family_id=fam, variant_key="default", owner_id="dan",
+                scope=SkillScope.PROJECT, repo_key=ws_1.repo_id, source=SkillSource.AGENT_REPORTED,
+                title=title, l0_summary=f"Summary {title}", skill_md_bytes=md, resources=(),
+                tags=(), capabilities=(), principal_id=cred.principal.principal_id,
+                approval_id=f"apr-{skill_id}", now=clock.now(),
+            )
+            return ref
+
+        ref_a = _seed("sk-c20-a", "fam-c20-a", "C20 Skill A")
+        ref_b = _seed("sk-c20-b", "fam-c20-b", "C20 Skill B")
+        prep = _call_ok(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws_1.repo_id, "checkout_id": ws_1.checkout_id,
+             "description": "C20 legacy task", "idempotency_key": _k("c20-prep")},
+            scope=scope_1,
+        )
+        d_id = str(prep["delivery_id"])
+        t_id = str(prep["task_id"])
+
+        def _obj(r: SkillRef) -> dict[str, JsonValue]:
+            return {
+                "kind": "skill", "id": r.skill_id, "revision_epoch": r.revision_epoch,
+                "revision": r.revision, "digest": r.digest,
+            }
+
+        def _scrub_to_c20c37a(outcome_id: str) -> None:
+            with rt.store.transaction() as txn:
+                row = txn.db.execute(
+                    "SELECT payload_json FROM skill_submission_outcomes WHERE episode_id = ?",
+                    (f"outcome:{outcome_id}",),
+                ).fetchone()
+                assert row is not None
+                pl = json.loads(str(row[0]))
+                pl.pop("_checkout_id", None)
+                txn.db.execute(
+                    "UPDATE skill_submission_outcomes SET payload_json = ?, checkout_id = NULL WHERE episode_id = ?",
+                    (json.dumps(pl), f"outcome:{outcome_id}"),
+                )
+                # Strip outcome_id from skill_usage_events.detail_json to match historical c20c37a writer format!
+                c20_detail = json.dumps({"outcome": "success", "task_id": t_id})
+                txn.db.execute(
+                    "UPDATE skill_usage_events SET detail_json = ? "
+                    "WHERE delivery_id = ? AND level = 'declared_applied'",
+                    (c20_detail, d_id),
+                )
+
+        # 1) Outcome 1 referencing [ref_a, ref_b] in exact c20c37a shape -> replays cleanly before overwrite
+        out1_args: dict[str, JsonValue] = {
+            "workspace_id": ws_1.repo_id, "delivery_id": d_id, "outcome": "success",
+            "applied_refs": [_obj(ref_a), _obj(ref_b)], "idempotency_key": _k("c20-out-1"),
+        }
+        res_1 = _call_ok(bridge, rt, cred, "record_outcome", out1_args, scope=scope_1)
+        _scrub_to_c20c37a(str(res_1["outcome_id"]))
+        assert _call_ok(bridge, rt, cred, "record_outcome", out1_args, scope=scope_1) == res_1
+
+        # 2) Partial overwrite: Outcome 2 references only [ref_a] -> ref_b still links Outcome 1 in skill_usage!
+        out2_args: dict[str, JsonValue] = {
+            "workspace_id": ws_1.repo_id, "delivery_id": d_id, "outcome": "success",
+            "applied_refs": [_obj(ref_a)], "idempotency_key": _k("c20-out-2"),
+        }
+        res_2 = _call_ok(bridge, rt, cred, "record_outcome", out2_args, scope=scope_1)
+        _scrub_to_c20c37a(str(res_2["outcome_id"]))
+        assert _call_ok(bridge, rt, cred, "record_outcome", out1_args, scope=scope_1) == res_1
+
+        # 3) Full overwrite: Outcome 3 references [ref_b] -> last skill_usage.outcome_id link for Outcome 1 gone!
+        out3_args: dict[str, JsonValue] = {
+            "workspace_id": ws_1.repo_id, "delivery_id": d_id, "outcome": "success",
+            "applied_refs": [_obj(ref_b)], "idempotency_key": _k("c20-out-3"),
+        }
+        res_3 = _call_ok(bridge, rt, cred, "record_outcome", out3_args, scope=scope_1)
+        _scrub_to_c20c37a(str(res_3["outcome_id"]))
+        rep_o1_lost = _dispatch(bridge, rt, cred, "record_outcome", out1_args, scope=scope_1)
+        assert rep_o1_lost["ok"] is False and rep_o1_lost["error"]["code"] == ErrorCode.NOT_FOUND.value
+        o1_stored = StoredResult(
+            result_id=str(res_1["outcome_id"]),
+            assignment_id=None,
+            refs=(
+                ObjectRef(
+                    kind="outcome_result", id=str(res_1["outcome_id"]), revision=1, digest=digest_bytes(b"o1")
+                ),
+            ),
+        )
+        with pytest.raises(BrainError) as exc_o1_r:
+            domain.render_stored(o1_stored, cred.principal, selected_scope=scope_repo)
+        assert exc_o1_r.value.code is ErrorCode.NOT_FOUND
+        # Outcome 2 (via ref_a) and Outcome 3 (via ref_b) STILL replay cleanly!
+        assert _call_ok(bridge, rt, cred, "record_outcome", out2_args, scope=scope_1) == res_2
+        assert _call_ok(bridge, rt, cred, "record_outcome", out3_args, scope=scope_1) == res_3
+
+        # 4) Ambiguous provenance (>1 distinct checkout) fails closed NOT_FOUND
+        prep2 = _call_ok(
+            bridge, rt, cred, "prepare_task",
+            {"mode": "work", "workspace_id": ws_2.repo_id, "checkout_id": ws_2.checkout_id,
+             "description": "C20 chk2", "idempotency_key": _k("c20-prep-2")},
+            scope=Scope(ws_2.repo_id, ws_2.checkout_id),
+        )
+        with rt.store.transaction() as txn:
+            cur_u = txn.db.execute(
+                "UPDATE skill_usage SET level = 'declared_applied', outcome_id = ? "
+                "WHERE delivery_id = ? AND skill_id = ?",
+                (str(res_2["outcome_id"]), str(prep2["delivery_id"]), ref_b.skill_id),
+            )
+            if cur_u.rowcount == 0:
+                txn.db.execute(
+                    "INSERT INTO skill_usage "
+                    "(usage_id, delivery_id, principal_id, owner_id, repo_id, harness_id, os_name, "
+                    "session_ref, task_id, skill_id, revision_epoch, revision, digest, level, "
+                    "read_mode, served_receipt_id, outcome_id, local_file_excluded, updated_at) "
+                    "VALUES ('u-ambig-c20', ?, ?, 'dan', ?, 'claude-code', 'linux', NULL, ?, ?, 0, 1, ?, "
+                    "'declared_applied', 'delivery', NULL, ?, 0, '2026-12-05T17:00:00Z')",
+                    (
+                        str(prep2["delivery_id"]), cred.principal.principal_id, ws_2.repo_id,
+                        str(prep2["task_id"]), ref_b.skill_id, ref_b.digest, str(res_2["outcome_id"]),
+                    ),
+                )
+        rep_ambig = _dispatch(bridge, rt, cred, "record_outcome", out2_args, scope=scope_1)
+        assert rep_ambig["ok"] is False and rep_ambig["error"]["code"] == ErrorCode.NOT_FOUND.value
+
+        # 5) Deleting ws_1 checkout causes Outcome 3 to fail closed NOT_FOUND
+        with rt.policy._authority_tx() as pdb:
+            pdb.execute("DELETE FROM workspace_checkout WHERE checkout_id = ?", (ws_1.checkout_id,))
+        rep_del = _dispatch(bridge, rt, cred, "record_outcome", out3_args, scope=scope_1)
+        assert rep_del["ok"] is False and rep_del["error"]["code"] == ErrorCode.NOT_FOUND.value
+    finally:
+        rt.close()

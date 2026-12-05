@@ -4084,5 +4084,176 @@ def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
                 )
                 is False
             )
+
+        # Scaled mixed batches (5, 6, and 1,023 handoffs + 1 skill ACK = 1,024 ACKs) across group transforms
+        for batch_ho_count in (5, 6, 1023):
+            stored_acks_sc: list[JsonValue] = []
+            retry_acks_sc: list[JsonValue] = []
+            for idx_b in range(batch_ho_count):
+                att_b, rd_b, tid_b, aid_b, rev_b = (
+                    (att_h1, rd_h1, "task-i8-mix", "task-i8-mix", 1)
+                    if idx_b % 2 == 0
+                    else (att_h2, rd_h2, "task-i8-mix", "task-i8-mix-2", 2)
+                )
+                full_b: dict[str, JsonValue] = {
+                    "served_receipt_id": att_b.served_receipt_id,
+                    "task_id": tid_b,
+                    "artifact_id": aid_b,
+                    "revision_epoch": 0,
+                    "revision": rev_b,
+                    "resource_digests": [rd_b.to_dict()],
+                    "artifact_kind": "handoff",
+                }
+                if idx_b % 2 == 0:
+                    # Stored as strip_kind (no artifact_kind), retry has artifact_kind='handoff'
+                    stored_acks_sc.append({k: v for k, v in full_b.items() if k != "artifact_kind"})
+                    retry_acks_sc.append(full_b)
+                else:
+                    # no_kind item kept untouched on both stored and retry -> exposes strip_kind bug at >= 6!
+                    stored_acks_sc.append({k: v for k, v in full_b.items() if k != "artifact_kind"})
+                    retry_acks_sc.append({k: v for k, v in full_b.items() if k != "artifact_kind"})
+            stored_acks_sc.append(sk_ack)
+            retry_acks_sc.append(sk_ack)
+
+            for sc_tool, sc_base, sc_old_ex, sc_new_ex in (
+                ("submit_episode", {**base_ep, "idempotency_key": f"idem_scaled_sub_{batch_ho_count:04d}"}, {}, {}),
+                (
+                    "record_outcome",
+                    {**base_out, "idempotency_key": f"idem_scaled_out_{batch_ho_count:04d}"},
+                    {"applied_refs": [skill_app_no_ep]},
+                    {"applied_refs": [skill_app_full]},
+                ),
+            ):
+                sc_dig = compute_canonical_payload_hmac(
+                    key_bytes,
+                    canonical_json(
+                        {
+                            "tool": sc_tool,
+                            "selected_scope": scope.to_dict(),
+                            "arguments": {**sc_base, **sc_old_ex, "read_acks": stored_acks_sc},
+                        }
+                    ),
+                )
+                sc_call = normalize_call(
+                    sc_tool,
+                    {**sc_base, **sc_new_ex, "read_acks": retry_acks_sc},
+                    seeded.principal,
+                    selected_scope=scope,
+                )
+                assert verify_request_hmac(
+                    key_bytes, sc_call, sc_dig,
+                    principal_id=seeded.principal.principal_id, resolve_send_attempt=send_store.read_attempt,
+                ) is True, (batch_ho_count, sc_tool)
+                # Negative twin: wrong principal -> False
+                assert verify_request_hmac(
+                    key_bytes, sc_call, sc_dig,
+                    principal_id="01999999-9999-7999-8999-999999999999",
+                    resolve_send_attempt=send_store.read_attempt,
+                ) is False
+                # Negative twin: wrong artifact_id or revision_epoch or skill receipt presented as handoff -> False
+                bad_aid = [
+                    (
+                        {**it, "artifact_id": "wrong-art"}
+                        if isinstance(it, dict) and it.get("artifact_kind") == "handoff"
+                        else it
+                    )
+                    for it in retry_acks_sc
+                ]
+                call_bad_aid = normalize_call(
+                    sc_tool,
+                    {**sc_base, **sc_new_ex, "read_acks": bad_aid},
+                    seeded.principal,
+                    selected_scope=scope,
+                )
+                assert verify_request_hmac(
+                    key_bytes, call_bad_aid, sc_dig,
+                    principal_id=seeded.principal.principal_id,
+                    resolve_send_attempt=send_store.read_attempt,
+                ) is False
+                bad_ep_ack = [
+                    (
+                        {**it, "revision_epoch": 77}
+                        if isinstance(it, dict) and it.get("artifact_kind") == "handoff"
+                        else it
+                    )
+                    for it in retry_acks_sc
+                ]
+                assert verify_request_hmac(
+                    key_bytes,
+                    normalize_call(
+                        sc_tool, {**sc_base, **sc_new_ex, "read_acks": bad_ep_ack},
+                        seeded.principal, selected_scope=scope,
+                    ),
+                    sc_dig,
+                    principal_id=seeded.principal.principal_id,
+                    resolve_send_attempt=send_store.read_attempt,
+                ) is False
+                bad_sk_ho = [
+                    (
+                        {**it, "served_receipt_id": att_sk.served_receipt_id}
+                        if isinstance(it, dict) and it.get("artifact_kind") == "handoff"
+                        else it
+                    )
+                    for it in retry_acks_sc
+                ]
+                assert verify_request_hmac(
+                    key_bytes,
+                    normalize_call(
+                        sc_tool, {**sc_base, **sc_new_ex, "read_acks": bad_sk_ho},
+                        seeded.principal, selected_scope=scope,
+                    ),
+                    sc_dig,
+                    principal_id=seeded.principal.principal_id,
+                    resolve_send_attempt=send_store.read_attempt,
+                ) is False
+
+        # Cross-era 2-class group transform on 6 handoffs + skill ACK:
+        # stored=[4-key legacy (0,2,4), 6-key no_kind (1,3,5), skill];
+        # retry=[7-key has_kind (0,2,4), 6-key no_kind (1,3,5), skill] -> matches via (strip_legacy, orig)!
+        ce_stored: list[JsonValue] = []
+        ce_retry: list[JsonValue] = []
+        for idx_c in range(6):
+            att_c, rd_c, aid_c, rev_c = (
+                (att_h1, rd_h1, "task-i8-mix", 1) if idx_c % 2 == 0 else (att_h2, rd_h2, "task-i8-mix-2", 2)
+            )
+            full_c: dict[str, JsonValue] = {
+                "served_receipt_id": att_c.served_receipt_id,
+                "task_id": "task-i8-mix",
+                "artifact_id": aid_c,
+                "revision_epoch": 0,
+                "revision": rev_c,
+                "resource_digests": [rd_c.to_dict()],
+                "artifact_kind": "handoff",
+            }
+            if idx_c % 2 == 0:
+                ce_stored.append({
+                    k: v for k, v in full_c.items()
+                    if k not in {"artifact_id", "revision_epoch", "artifact_kind"}
+                })
+                ce_retry.append(full_c)
+            else:
+                no_k = {k: v for k, v in full_c.items() if k != "artifact_kind"}
+                ce_stored.append(no_k)
+                ce_retry.append(no_k)
+        ce_stored.append(sk_ack)
+        ce_retry.append(sk_ack)
+        ce_dig = compute_canonical_payload_hmac(
+            key_bytes,
+            canonical_json({
+                "tool": "submit_episode",
+                "selected_scope": scope.to_dict(),
+                "arguments": {**base_ep, "idempotency_key": "idem_cross_era_6ho_0001", "read_acks": ce_stored},
+            }),
+        )
+        ce_call = normalize_call(
+            "submit_episode",
+            {**base_ep, "idempotency_key": "idem_cross_era_6ho_0001", "read_acks": ce_retry},
+            seeded.principal,
+            selected_scope=scope,
+        )
+        assert verify_request_hmac(
+            key_bytes, ce_call, ce_dig,
+            principal_id=seeded.principal.principal_id, resolve_send_attempt=send_store.read_attempt,
+        ) is True
     finally:
         rt.close()

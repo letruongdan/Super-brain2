@@ -1321,6 +1321,56 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
                 )
             assert exc_alias.value.code is ErrorCode.IDENTITY_MISMATCH
 
+        # C1: Spoofed Store-like object with schema_version=4 targeting v13 DataRoot lacking restore_epoch.json
+        # MUST read main.meta schema_version=13 (never trust caller store.schema_version) -> INTEGRITY_FAILURE!
+        spoof_ep_path = rt_dr.root.restore_epoch_path
+        spoof_ep_bak = spoof_ep_path.read_bytes()
+        spoof_ep_path.unlink()
+        try:
+            class _SpoofStore:
+                root = rt_dr.root
+                schema_version = 4
+
+            with pytest.raises(BrainError) as exc_spoof:
+                rt_dr.policy.reconcile_skill_blocks(
+                    store=_SpoofStore(), base_policy_revision=pol_rev, base_restore_epoch=ep_dr,
+                    snapshot_coverage_digest=subj_ok, approval=apr_mem,
+                    signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
+                    reapplied_quarantines=(ref_res,), reapplied_quarantined_digests=(res_dig,),
+                    confirmed_active_refs=(ref_ow, ref_pj, ref_lp),
+                )
+            assert exc_spoof.value.code is ErrorCode.INTEGRITY_FAILURE
+        finally:
+            spoof_ep_path.write_bytes(spoof_ep_bak)
+
+        # C1: Junction / directory symlink replacing store/ with same path spelling -> IDENTITY_MISMATCH!
+        junc_root = trusted_tmp / "c1-junc-root"
+        junc_root.mkdir()
+        junc_store = junc_root / "store"
+        junc_created = False
+        try:
+            os.symlink(root_path / "store", junc_store, target_is_directory=True)
+            junc_created = True
+        except OSError:
+            if sys.platform == "win32":
+                mk = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(junc_store), str(root_path / "store")],
+                    capture_output=True, text=True, check=False,
+                )
+                junc_created = mk.returncode == 0
+        assert junc_created, "failed to create test junction/symlink"
+        from superbrain.storage._policy_skills_snapshot import read_live_store_snapshot_details as _read_snap_det
+
+        junc_db = junc_store / "brain.db"
+        with pytest.raises(BrainError) as exc_junc:
+            _read_snap_det(
+                junc_db,
+                expected_store_id=store_id,
+                expected_store_db=junc_db,
+                expected_root=junc_root,
+            )
+        assert exc_junc.value.code is ErrorCode.IDENTITY_MISMATCH
+
         # C1: Concurrent uncommitted writer holding write lock on brain.db -> immediate REVISION_CONFLICT
         busy_conn = sqlite3.connect(str(root_path / "store" / "brain.db"), isolation_level=None)
         try:
@@ -1405,13 +1455,38 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
             recovery_scope=RecoveryScope.NONE, nonce=n_unlock.nonce, expires_at=n_unlock.expires_at,
         )
         # Passing Path with exact live epoch & dispositions unlocks AND persists resource quarantine res_dig!
-        rt_dr.policy.reconcile_skill_blocks(
-            store=rt_dr.root.store_db, base_policy_revision=pol_rev, base_restore_epoch=ep_dr,
-            snapshot_coverage_digest=subj_unlock, approval=apr_unlock,
-            signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
-            reapplied_quarantines=(ref_res,), reapplied_quarantined_digests=(res_dig,),
-            confirmed_active_refs=(ref_ow, ref_pj, ref_lp, ref_mid),
-        )
+        # Also inject mid-transaction concurrent writer race hook between Phase 2 read & policy.db commit:
+        # a second connection attempting BEGIN IMMEDIATE fails OperationalError ("locked") while reconcile succeeds!
+        orig_apply_reconcile = _ps_mod.apply_reconcile_skill_blocks_in_tx
+        race_checked = False
+
+        def _racing_apply_reconcile(*args: object, **kwargs: object) -> object:
+            nonlocal race_checked
+            race_conn = sqlite3.connect(str(root_path / "store" / "brain.db"), isolation_level=None)
+            try:
+                race_conn.execute("PRAGMA busy_timeout=50")
+                with pytest.raises(sqlite3.OperationalError) as exc_race:
+                    race_conn.execute("BEGIN IMMEDIATE")
+                assert "locked" in str(exc_race.value).lower() or "busy" in str(exc_race.value).lower()
+                race_checked = True
+            finally:
+                if race_conn.in_transaction:
+                    race_conn.execute("ROLLBACK")
+                race_conn.close()
+            return orig_apply_reconcile(*args, **kwargs)  # type: ignore[arg-type]
+
+        _ps_mod.apply_reconcile_skill_blocks_in_tx = _racing_apply_reconcile  # type: ignore[assignment]
+        try:
+            rt_dr.policy.reconcile_skill_blocks(
+                store=rt_dr.root.store_db, base_policy_revision=pol_rev, base_restore_epoch=ep_dr,
+                snapshot_coverage_digest=subj_unlock, approval=apr_unlock,
+                signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
+                reapplied_quarantines=(ref_res,), reapplied_quarantined_digests=(res_dig,),
+                confirmed_active_refs=(ref_ow, ref_pj, ref_lp, ref_mid),
+            )
+        finally:
+            _ps_mod.apply_reconcile_skill_blocks_in_tx = orig_apply_reconcile  # type: ignore[assignment]
+        assert race_checked is True
         assert rt_dr.policy.is_skill_serving_blocked_by_dr_lock(ep_dr) is False
         assert rt_dr.policy.is_quarantined(res_dig) is True
         assert sk_dr.get_status_by_ref(ref_res) is SkillStatus.QUARANTINED
@@ -1680,8 +1755,10 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         import zlib as _zl
 
         raw = (root_dir / "writer.lock").read_bytes()
+        assert len(raw) >= 513
         best_seq = -1
         best_epoch = 0
+        valid_slots = 0
         for off in (1, 257):
             slot = raw[off : off + 256]
             if len(slot) < 256 or not any(slot):
@@ -1690,9 +1767,14 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
             if _zl.crc32(body).to_bytes(4, "big") != crc:
                 continue
             data = json.loads(body.decode("ascii"))
+            assert isinstance(data, dict)
+            assert set(data.keys()) == {"seq", "writer_epoch", "trust_generation_hwm"}
+            assert all(type(data[k]) is int and data[k] >= 0 for k in data)
+            valid_slots += 1
             if int(data["seq"]) > best_seq:
                 best_seq = int(data["seq"])
                 best_epoch = int(data["writer_epoch"])
+        assert valid_slots >= 1
         return raw, best_epoch
 
     def _snap_hashes() -> dict[str, object]:
@@ -1929,6 +2011,8 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     assert ep_b_after >= ep_b_before and ep_s_after >= ep_s_before
     ep_s_before = ep_s_after
 
+    apr_dummy_path = trusted_tmp / "bd4ef4b-dummy-apr.json"
+    apr_dummy_path.write_text(json.dumps({"approval": {}}), encoding="utf-8")
     for cli_label, cli_args in (
         ("cli_serve", ["serve", "--config", str(bd_cfg_path)]),
         ("cli_migrate", ["migrate", "--offline", "--config", str(bd_cfg_path)]),
@@ -1946,9 +2030,23 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
                 "--backup", str(p_bkp_v8_str), "--config", str(bd_cfg_path),
             ],
         ),
+        (
+            "cli_restore_store_apply",
+            [
+                "restore", "--offline", "--kind", "store", "--backup", str(s_bkp_v11_str),
+                "--approval-file", str(apr_dummy_path), "--config", str(bd_cfg_path),
+            ],
+        ),
     ):
+        cli_runner = (
+            "import superbrain.cli.main as cm, superbrain.composition.owner_entry as oe\n"
+            f"assert oe.__file__.startswith({str(bd4ef4b_src)!r}), oe.__file__\n"
+            f"mod, args = cm._parse_cli_args({cli_args!r})\n"
+            "assert mod == 'superbrain.composition.owner_entry'\n"
+            "raise SystemExit(oe.main(args))\n"
+        )
         cli_proc = subprocess.run(
-            [sys.executable, "-m", "superbrain.composition.owner_entry", *cli_args],
+            [sys.executable, "-c", cli_runner],
             env=env_bd, capture_output=True, text=True, check=False,
         )
         assert cli_proc.returncode == 1 and ErrorCode.UNSUPPORTED_VERSION.value in cli_proc.stderr, (
@@ -1959,15 +2057,16 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         assert ep_s_now >= ep_s_before, (cli_label, ep_s_before, ep_s_now)
         ep_s_before = ep_s_now
 
-    # Interrupted staging dir alongside (13, 10) root -> bd4ef4b still rejects UNSUPPORTED_VERSION with 0 store writes
+    # Interrupted staging Case A (live present + store.restoring/partial.txt):
+    # bd4ef4b moves store.restoring -> store.restoring.abandoned-* without touching DB/CAS/epoch/backups, then refuses!
     staged_root = trusted_tmp / "bd4ef4b-interrupted-stage"
     shutil.copytree(bd4ef4b_seed, staged_root)
     (staged_root / "store.restoring").mkdir()
     (staged_root / "store.restoring" / "partial.txt").write_bytes(b"leftover")
-    st_store_snap = sorted(
+    live_snap_a = sorted(
         (str(p.relative_to(staged_root)), hashlib.sha256(p.read_bytes()).hexdigest())
         for p in staged_root.rglob("*")
-        if p.is_file() and p.name != "writer.lock" and "restoring" not in p.relative_to(staged_root).parts[0]
+        if p.is_file() and p.name != "writer.lock" and p.relative_to(staged_root).parts[0] != "store.restoring"
     )
     _, ep_st_before = _read_lock_info(staged_root)
     st_proc = subprocess.run(
@@ -1981,18 +2080,55 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
             + "    raise AssertionError('expected UNSUPPORTED_VERSION')\n"
             + "except BrainError as exc:\n"
             + "    assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
-            + "print('OK:stage')\n",
+            + "print('OK:stage-a')\n",
         ],
         env=env_bd, capture_output=True, text=True, check=False,
     )
-    assert st_proc.returncode == 0 and "OK:stage" in st_proc.stdout, st_proc.stderr + st_proc.stdout
-    assert sorted(
+    assert st_proc.returncode == 0 and "OK:stage-a" in st_proc.stdout, st_proc.stderr + st_proc.stdout
+    assert not (staged_root / "store.restoring").exists()
+    abandoned_dirs = [p for p in staged_root.iterdir() if p.name.startswith("store.restoring.abandoned-")]
+    assert len(abandoned_dirs) == 1
+    assert (abandoned_dirs[0] / "partial.txt").read_bytes() == b"leftover"
+    after_snap_a = sorted(
         (str(p.relative_to(staged_root)), hashlib.sha256(p.read_bytes()).hexdigest())
         for p in staged_root.rglob("*")
-        if p.is_file() and p.name != "writer.lock" and "restoring" not in p.relative_to(staged_root).parts[0]
-    ) == st_store_snap
+        if p.is_file()
+        and p.name != "writer.lock"
+        and not p.relative_to(staged_root).parts[0].startswith("store.restoring.abandoned-")
+    )
+    assert after_snap_a == live_snap_a
     _, ep_st_after = _read_lock_info(staged_root)
     assert ep_st_after >= ep_st_before
+
+    # Interrupted staging Case B (live store/ moved aside + store.restoring with READY marker):
+    # bd4ef4b recover_interrupted_swaps publishes store.restoring -> store/ (same DB hash) BEFORE UNSUPPORTED_VERSION!
+    staged_b = trusted_tmp / "bd4ef4b-interrupted-ready"
+    shutil.copytree(bd4ef4b_seed, staged_b)
+    shutil.move(str(staged_b / "store"), str(staged_b / "store.replaced-1"))
+    shutil.copytree(bd4ef4b_seed / "store", staged_b / "store.restoring")
+    (staged_b / "store.restoring" / "READY").write_text("ready\n", encoding="utf-8")
+    staged_db_sha = hashlib.sha256((staged_b / "store.restoring" / "brain.db").read_bytes()).hexdigest()
+    pol_db_sha = hashlib.sha256((staged_b / "policy" / "policy.db").read_bytes()).hexdigest()
+    stb_proc = subprocess.run(
+        [
+            sys.executable, "-c",
+            probe_header
+            + f"st_b = Path({str(staged_b)!r})\n"
+            + "try:\n"
+            + "    open_runtime(st_b, adapters, handlers=h, kinds=k, "
+            + "store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS)\n"
+            + "    raise AssertionError('expected UNSUPPORTED_VERSION')\n"
+            + "except BrainError as exc:\n"
+            + "    assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
+            + "print('OK:stage-b')\n",
+        ],
+        env=env_bd, capture_output=True, text=True, check=False,
+    )
+    assert stb_proc.returncode == 0 and "OK:stage-b" in stb_proc.stdout, stb_proc.stderr + stb_proc.stdout
+    assert not (staged_b / "store.restoring").exists() and (staged_b / "store").is_dir()
+    assert hashlib.sha256((staged_b / "store" / "brain.db").read_bytes()).hexdigest() == staged_db_sha
+    assert hashlib.sha256((staged_b / "policy" / "policy.db").read_bytes()).hexdigest() == pol_db_sha
+    _read_lock_info(staged_b)
 
     # Seed real bd4ef4b (11, 8) store WITH real bd4ef4b lineage rows -> migrate offline to (13, 10) -> query & rebuild!
     bd_lin_root = trusted_tmp / "bd4ef4b-lineage-seed"
@@ -2379,38 +2515,173 @@ def test_r4_v12_r1_upgrade_to_v13_and_04e51fc_rejection_and_null_budget(trusted_
     env_04e = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     env_04e["PYTHONPATH"] = str(src_04e / "src")
 
-    # 1) Create a current (13, 10) root and verify frozen 04e51fc rejects it with UNSUPPORTED_VERSION
+    # 1) Create a current (13, 10) root and verify frozen 04e51fc rejects it cleanly across
+    #    open_runtime, low-level Store/PolicyStore/migrate/restore/backup/gc, mixed pairs (13,9)/(12,10), and CLI!
+    import hashlib as _hl04
+    import sqlite3 as _sq_r1
+    from contextlib import closing as _closing_04
+
+    from superbrain.adapters.os.tls_material import create_store_tls as _mk_tls04
+    from tests.support.kernel_auth import make_bootstrap_auth as _mk_ba04
+
     cur_root = trusted_tmp / "cur-13-10"
     rt_cur = open_kernel_job_runtime(cur_root, adapters, role="cur-13-10")
     cur_sid = rt_cur.store.store_id
+    s_bkp_13 = create_store_backup(rt_cur.store, adapters, clock.now())
+    p_bkp_10 = create_policy_backup(rt_cur.policy, adapters, clock.now())
     rt_cur.close()
+
+    cur_tls_dir = trusted_tmp / "cur-04e-tls"
+    cur_tls = _mk_tls04(
+        cur_sid, cur_tls_dir,
+        _mk_ba04(
+            store_id=cur_sid, owner_id="dan", action="provision_tls", subject_id=cur_sid,
+            trust_generation=1, expires_at=clock.now() + dt.timedelta(hours=4), destination=cur_tls_dir,
+        ),
+        clock, adapters,
+    )
+    cur_cfg = trusted_tmp / "cur-04e-daemon.json"
+    cur_cfg.write_text(
+        json.dumps({
+            "version": 1, "data_root": str(cur_root), "expected_store_id": cur_sid,
+            "cert_path": str(cur_tls.cert_path), "key_path": str(cur_tls.key_path),
+        }),
+        encoding="utf-8",
+    )
+    cur_apr = trusted_tmp / "cur-04e-apr.json"
+    cur_apr.write_text(json.dumps({"approval": {}}), encoding="utf-8")
+
+    cur_m13_9 = trusted_tmp / "cur-m-13-9"
+    cur_m12_10 = trusted_tmp / "cur-m-12-10"
+    shutil.copytree(cur_root, cur_m13_9)
+    shutil.copytree(cur_root, cur_m12_10)
+    with _closing_04(_sq_r1.connect(cur_m13_9 / "policy" / "policy.db")) as _cp:
+        _cp.execute("UPDATE meta SET value='9' WHERE key IN ('schema_version','min_reader_version')")
+        _cp.commit()
+    with _closing_04(_sq_r1.connect(cur_m12_10 / "store" / "brain.db")) as _cs:
+        _cs.execute("UPDATE meta SET value='12' WHERE key IN ('schema_version','min_reader_version')")
+        _cs.commit()
+
+    def _cur_tree(d: Path) -> list[tuple[str, str]]:
+        return sorted(
+            (str(p.relative_to(d)), _hl04.sha256(p.read_bytes()).hexdigest())
+            for p in d.rglob("*") if p.is_file() and p.name != "writer.lock"
+        )
+
+    cur_hashes_before = _cur_tree(cur_root)
+    m13_9_before = _cur_tree(cur_m13_9)
+    m12_10_before = _cur_tree(cur_m12_10)
+
     probe_04e = (
+        "import datetime as dt\n"
         "from pathlib import Path\n"
         "from superbrain.adapters.os import os_adapters\n"
         "from superbrain.composition.kernel_projections import kernel_store_extensions\n"
         "from superbrain.core.errors import BrainError, ErrorCode\n"
+        "from superbrain.storage.backup import create_policy_backup, create_store_backup\n"
         "from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS\n"
-        "from superbrain.storage.runtime import open_runtime\n"
+        "from superbrain.storage.layout import DataRoot\n"
+        "from superbrain.storage.migrate import migrate_database\n"
+        "from superbrain.storage.policy_store import PolicyStore\n"
+        "from superbrain.storage.restore import restore_policy, restore_store\n"
+        "from superbrain.storage.runtime import admit_existing_pair, open_runtime\n"
+        "from superbrain.storage.store import Store\n"
+        "from superbrain.storage.writer import acquire_writer\n"
         f"root = Path({str(cur_root)!r})\n"
+        f"m139 = Path({str(cur_m13_9)!r})\n"
+        f"m1210 = Path({str(cur_m12_10)!r})\n"
+        f"sid = {cur_sid!r}\n"
+        f"sb = Path({str(s_bkp_13)!r})\n"
+        f"pb = Path({str(p_bkp_10)!r})\n"
         "adapters = os_adapters()\n"
         "h, k = kernel_store_extensions()\n"
+        "now = dt.datetime.now(dt.UTC)\n"
+        "class _P:\n"
+        "    store_id = sid\n"
+        "    schema_version = 10\n"
+        "dr = DataRoot.at(root)\n"
+        "with acquire_writer(dr, adapters) as lease:\n"
+        "    with open(dr.lock_path, 'rb') as lf:\n"
+        "        lf.seek(1)\n"
+        "        lb = lf.read(512)\n"
+        "    for fn in (\n"
+        "        lambda: Store.open(dr, lease, adapters, policy=_P(), handlers=h, kinds=k, "
+        "migrations=KERNEL_STORE_MIGRATIONS),\n"
+        "        lambda: PolicyStore.open(dr, lease, adapters, migrations=KERNEL_POLICY_MIGRATIONS),\n"
+        "        lambda: migrate_database(dr, lease, adapters, target='store', "
+        "migrations=KERNEL_STORE_MIGRATIONS, now=now),\n"
+        "        lambda: migrate_database(dr, lease, adapters, target='policy', "
+        "migrations=KERNEL_POLICY_MIGRATIONS, now=now),\n"
+        "        lambda: restore_store(dr, lease, adapters, sb, _P(), now=now, "
+        "migrations=KERNEL_STORE_MIGRATIONS),\n"
+        "        lambda: restore_policy(dr, lease, adapters, pb, store_id=sid, now=now, "
+        "migrations=KERNEL_POLICY_MIGRATIONS),\n"
+        "    ):\n"
+        "        try:\n"
+        "            fn()\n"
+        "            raise AssertionError('expected UNSUPPORTED_VERSION')\n"
+        "        except BrainError as exc:\n"
+        "            assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
+        "        with open(dr.lock_path, 'rb') as lf:\n"
+        "            lf.seek(1)\n"
+        "            assert lf.read(512) == lb\n"
+        "for tgt_mix in (m139, m1210):\n"
+        "    try:\n"
+        "        admit_existing_pair(tgt_mix, sid, adapters, purpose='serve', "
+        "store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS)\n"
+        "        raise AssertionError('expected UNSUPPORTED_VERSION on mixed pair')\n"
+        "    except BrainError as exc:\n"
+        "        assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
         "try:\n"
         "    open_runtime(root, adapters, handlers=h, kinds=k, "
         "store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS)\n"
         "    raise AssertionError('04e51fc should reject (13, 10)')\n"
         "except BrainError as exc:\n"
         "    assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
+        "with acquire_writer(dr, adapters) as lease:\n"
+        "    try:\n"
+        "        pol = PolicyStore.open(dr, lease, adapters, migrations=KERNEL_POLICY_MIGRATIONS)\n"
+        "        create_policy_backup(pol, adapters, now)\n"
+        "        raise AssertionError('04e51fc policy backup should reject')\n"
+        "    except BrainError as exc:\n"
+        "        assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
+        "    try:\n"
+        "        st = Store.open(dr, lease, adapters, policy=_P(), handlers=h, kinds=k, "
+        "migrations=KERNEL_STORE_MIGRATIONS)\n"
+        "        st.cas.collect_garbage(now=now)\n"
+        "        raise AssertionError('04e51fc gc should reject')\n"
+        "    except BrainError as exc:\n"
+        "        assert exc.code is ErrorCode.UNSUPPORTED_VERSION, exc.code\n"
         "print('OK:04e51fc-rejected-13-10')\n"
     )
     res_04e = subprocess.run(
         [sys.executable, "-c", probe_04e], env=env_04e, capture_output=True, text=True, check=False
     )
     assert res_04e.returncode == 0 and "OK:04e51fc-rejected-13-10" in res_04e.stdout, res_04e.stderr + res_04e.stdout
+    for c_args in (
+        ["serve", "--config", str(cur_cfg)],
+        ["migrate", "--offline", "--config", str(cur_cfg)],
+        ["restore", "--offline", "--preview", "--kind", "store", "--backup", str(s_bkp_13), "--config", str(cur_cfg)],
+        ["restore", "--offline", "--kind", "store", "--backup", str(s_bkp_13),
+         "--approval-file", str(cur_apr), "--config", str(cur_cfg)],
+    ):
+        c04 = subprocess.run(
+            [
+                sys.executable, "-c",
+                "import superbrain.cli.main as cm, superbrain.composition.owner_entry as oe\n"
+                f"assert oe.__file__.startswith({str(src_04e)!r})\n"
+                f"mod, args = cm._parse_cli_args({c_args!r})\n"
+                "raise SystemExit(oe.main(args))\n",
+            ],
+            env=env_04e, capture_output=True, text=True, check=False,
+        )
+        assert c04.returncode == 1 and ErrorCode.UNSUPPORTED_VERSION.value in c04.stderr, (c_args, c04.stderr)
+    assert _cur_tree(cur_root) == cur_hashes_before
+    assert _cur_tree(cur_m13_9) == m13_9_before
+    assert _cur_tree(cur_m12_10) == m12_10_before
     assert read_schema_info(cur_root / "store" / "brain.db") == SchemaInfo(13, 13, cur_sid)
 
     # 2) Build exact Round-1 (12, 9) DB pair lacking source_revision_epoch, context_budget_tokens & grant_action
-    import sqlite3 as _sq_r1
-
     r1_root = trusted_tmp / "r1-v12-root"
     rt_r1 = open_kernel_job_runtime(r1_root, adapters, role="r1-v12-seed")
     try:

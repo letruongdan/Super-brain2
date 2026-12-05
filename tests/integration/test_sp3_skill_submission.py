@@ -2132,14 +2132,34 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                 },
             ),
             (
+                "unfenced_hn_in_ver",
+                {
+                    "title": "I10 Unfenced HN",
+                    "when_to_use": "Case B2",
+                    "procedure": "Run cleanly",
+                    "pitfalls": "Pitfall B2",
+                    "verification": "Check 1\n\n## Harness Notes\nNested inside verification",
+                },
+            ),
+            (
                 "crlf_headers_and_fence",
                 {
-                    "title": "I10 CRLF Skill",
+                    "title": "I10 CRLF Unambiguous Skill",
                     "when_to_use": "Case C",
                     "procedure": "Line 1\r\n\r\n```sh\r\necho hi\r\n```\r\nLine 2",
                     "pitfalls": "Pitfall C",
-                    "verification": "Verify C",
-                    "harness_notes": "CRLF notes",
+                    "verification": "Verify Line A\r\nVerify Line B",
+                },
+            ),
+            (
+                "crlf_with_hn",
+                {
+                    "title": "I10 CRLF With HN",
+                    "when_to_use": "Case D",
+                    "procedure": "Step 1\r\nStep 2",
+                    "pitfalls": "Pitfall D",
+                    "verification": "Verify D",
+                    "harness_notes": "CRLF\r\nnotes",
                 },
             ),
         )
@@ -2170,26 +2190,64 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
             assert rev_p.sections["verification"] == draft["verification"]
             assert rev_p.sections["harness_notes"] == draft.get("harness_notes")
 
-            # Legacy sections_json = NULL fallback check -> hardened extract_sections STILL preserves!
+            # Legacy sections_json = NULL fallback check:
+            # - unambiguous CRLF + fenced markdown preserves verbatim \r\n bytes
+            # - ambiguous (unfenced duplicate ## Procedure, unfenced ## Harness Notes, unclosed fence) FAILS CLOSED
+            #   with REVISION_CONFLICT on partial patch, while full replacement patch SUCCEEDS!
             with rt.store.transaction() as txn:
                 txn.db.execute(
                     "UPDATE skill_revisions SET sections_json = NULL "
                     "WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",
                     (ref_p.skill_id, ref_p.revision_epoch, ref_p.revision, ref_p.digest),
                 )
-            res_leg = _call_submit(
-                br, rt, cred, task_id=task_id, session_id=f"s-i10-leg-{idx}", scope=scope,
-                idem_key=_k(f"i10-leg-{tag}"),
-                extra={"skill_patch": {"base_ref": ref_p.to_dict(), "title": f"Legacy {tag}"}},
-            )
-            rev_leg = skills.read_revision_by_ref(SkillRef.from_dict(res_leg["skill_ref"]))
-            assert rev_leg is not None and rev_leg.sections is not None
-            norm_ver = str(draft["verification"]).replace("\r\n", "\n")
-            assert rev_leg.sections["verification"] == norm_ver
-            assert rev_leg.sections["harness_notes"] == draft.get("harness_notes")
-            if tag != "repeated_fenced_with_hn":
-                norm_proc = str(draft["procedure"]).replace("\r\n", "\n")
-                assert rev_leg.sections["procedure"] == norm_proc
+            if tag == "crlf_headers_and_fence":
+                res_leg = _call_submit(
+                    br, rt, cred, task_id=task_id, session_id=f"s-i10-leg-{idx}", scope=scope,
+                    idem_key=_k(f"i10-leg-{tag}"),
+                    extra={"skill_patch": {"base_ref": ref_p.to_dict(), "title": f"Legacy {tag}"}},
+                )
+                rev_leg = skills.read_revision_by_ref(SkillRef.from_dict(res_leg["skill_ref"]))
+                assert rev_leg is not None and rev_leg.sections is not None
+                assert rev_leg.sections["verification"] == draft["verification"]
+                assert rev_leg.sections["procedure"] == draft["procedure"]
+                assert rev_leg.sections["harness_notes"] == draft.get("harness_notes")
+            else:
+                res_ambig_err = _dispatch(
+                    br,
+                    rt,
+                    cred,
+                    "submit_episode",
+                    {
+                        "task_id": task_id,
+                        "session_id": f"s-i10-amb-{idx}",
+                        "workspace_id": scope.repo_id,
+                        "checkout_id": scope.checkout_id,
+                        "evidence": [],
+                        "idempotency_key": _k(f"i10-amb-{tag}"),
+                        "skill_patch": {"base_ref": ref_p.to_dict(), "title": f"Ambig {tag}"},
+                    },
+                    scope=scope,
+                )
+                assert res_ambig_err["ok"] is False
+                assert res_ambig_err["error"]["code"] == ErrorCode.REVISION_CONFLICT.value
+                # Full replacement patch (all 5 content fields provided) succeeds without parsing legacy markdown!
+                full_patch = {
+                    "base_ref": ref_p.to_dict(),
+                    "title": f"Full {tag}",
+                    "when_to_use": "Full replace when",
+                    "procedure": "Full replace proc",
+                    "pitfalls": "Full replace pitfalls",
+                    "verification": "Full replace verify",
+                    "harness_notes": "Full replace notes",
+                }
+                res_full = _call_submit(
+                    br, rt, cred, task_id=task_id, session_id=f"s-i10-full-{idx}", scope=scope,
+                    idem_key=_k(f"i10-full-{tag}"),
+                    extra={"skill_patch": full_patch},
+                )
+                rev_full = skills.read_revision_by_ref(SkillRef.from_dict(res_full["skill_ref"]))
+                assert rev_full is not None and rev_full.sections is not None
+                assert rev_full.sections["procedure"] == "Full replace proc"
 
         # 2. Concurrent activation + rejection grants -> REJECTED skill closes activation grant with base_head_conflict
         p_conc = _call_submit(

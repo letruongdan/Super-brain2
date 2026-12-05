@@ -225,9 +225,8 @@ def _has_non_empty_body(lines: Sequence[str], start: int, end: int) -> bool:
 
 
 def extract_sections(md_text: str) -> dict[str, str]:
-    """Parse canonical ``render_skill_md`` markdown preserving exact bodies, fences, and repeated subheadings."""
-    raw_lines = md_text[:-1].split("\n") if md_text.endswith("\n") else md_text.split("\n")
-    lines = [line.rstrip("\r") for line in raw_lines]
+    """Parse canonical ``render_skill_md`` markdown preserving exact bodies (including ``\\r\\n``) and fences."""
+    lines = md_text[:-1].split("\n") if md_text.endswith("\n") else md_text.split("\n")
     title = ""
     start_idx = 0
     if lines and lines[0].startswith("# "):
@@ -303,6 +302,78 @@ def extract_sections(md_text: str) -> dict[str, str]:
             body_end = len(lines)
         sections[key] = "\n".join(lines[body_start:body_end])
     return sections
+
+
+def extract_sections_strict(md_text: str) -> dict[str, str]:
+    """Fail-closed legacy section parser rejecting unclosed fences and ambiguous splits with ``REVISION_CONFLICT``."""
+    lines = md_text[:-1].split("\n") if md_text.endswith("\n") else md_text.split("\n")
+    if not lines or not lines[0].startswith("# ") or len(lines) < 3 or lines[1] != "" or lines[2] != "## When to Use":
+        raise BrainError(
+            ErrorCode.REVISION_CONFLICT,
+            "ambiguous legacy skill markdown; supply all content fields in skill_patch",
+        )
+    title = lines[0][2:].strip()
+    header_by_line = {hdr: key for key, hdr in _ORDERED_SECTION_HEADERS}
+    candidates: dict[str, list[int]] = {key: [] for key, _ in _ORDERED_SECTION_HEADERS}
+    fence: tuple[str, int] | None = None
+    for idx in range(1, len(lines)):
+        line = lines[idx]
+        new_fence = _strip_single_fence_marker(line, fence)
+        if new_fence != fence:
+            fence = new_fence
+            continue
+        if fence is not None:
+            continue
+        key = header_by_line.get(line)
+        if key is not None and lines[idx - 1] == "":
+            candidates[key].append(idx)
+    if fence is not None:
+        raise BrainError(
+            ErrorCode.REVISION_CONFLICT,
+            "ambiguous legacy skill markdown (unclosed code fence); supply all content fields",
+        )
+
+    when_idx = 2
+    valid_splits: list[tuple[int, int, int, int, int | None]] = []
+    hn_choices: list[int | None] = [None, *candidates["harness_notes"]]
+    for proc_idx in candidates["procedure"]:
+        if proc_idx <= when_idx + 1 or not _has_non_empty_body(lines, when_idx + 1, proc_idx - 1):
+            continue
+        for pit_idx in candidates["pitfalls"]:
+            if pit_idx <= proc_idx + 1 or not _has_non_empty_body(lines, proc_idx + 1, pit_idx - 1):
+                continue
+            for ver_idx in candidates["verification"]:
+                if ver_idx <= pit_idx + 1 or not _has_non_empty_body(lines, pit_idx + 1, ver_idx - 1):
+                    continue
+                for hn_idx in hn_choices:
+                    if hn_idx is None:
+                        if _has_non_empty_body(lines, ver_idx + 1, len(lines)):
+                            valid_splits.append((when_idx, proc_idx, pit_idx, ver_idx, None))
+                    elif (
+                        hn_idx > ver_idx + 1
+                        and _has_non_empty_body(lines, ver_idx + 1, hn_idx - 1)
+                        and _has_non_empty_body(lines, hn_idx + 1, len(lines))
+                    ):
+                        valid_splits.append((when_idx, proc_idx, pit_idx, ver_idx, hn_idx))
+
+    if len(valid_splits) != 1:
+        raise BrainError(
+            ErrorCode.REVISION_CONFLICT,
+            "ambiguous legacy skill markdown; supply all content fields in skill_patch",
+        )
+    w_i, pr_i, pi_i, v_i, h_i = valid_splits[0]
+    out: dict[str, str] = {
+        "title": title,
+        "when_to_use": "\n".join(lines[w_i + 1 : pr_i - 1]),
+        "procedure": "\n".join(lines[pr_i + 1 : pi_i - 1]),
+        "pitfalls": "\n".join(lines[pi_i + 1 : v_i - 1]),
+    }
+    if h_i is None:
+        out["verification"] = "\n".join(lines[v_i + 1 : len(lines)])
+    else:
+        out["verification"] = "\n".join(lines[v_i + 1 : h_i - 1])
+        out["harness_notes"] = "\n".join(lines[h_i + 1 : len(lines)])
+    return out
 
 
 def compute_skill_closure_digest(

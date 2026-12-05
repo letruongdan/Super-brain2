@@ -1722,8 +1722,13 @@ def test_sp2_1_schema_and_normalizer_extensions() -> None:
         {"name": "lpt9/x.txt", "encoding": "utf-8", "content": "x"},
         {"name": "refs\\a.txt", "encoding": "utf-8", "content": "x"},
         {"name": "/abs.txt", "encoding": "utf-8", "content": "x"},
+        {"name": "refs/a.txt\n", "encoding": "utf-8", "content": "x"},
+        {"name": "refs/a\nb.txt", "encoding": "utf-8", "content": "x"},
+        {"name": "refs/a.txt\r", "encoding": "utf-8", "content": "x"},
         {"name": "SKILL.md", "encoding": "utf-8", "content": "x"},
         {"name": "skill.md", "encoding": "utf-8", "content": "x"},
+        {"name": "\u017fkill.md", "encoding": "utf-8", "content": "x"},
+        {"name": "S\u212aILL.md", "encoding": "utf-8", "content": "x"},
         {"name": "refs/raw.bin", "encoding": "base64", "content": "not-base64!"},
     ):
         for mut_key, mut_payload in (

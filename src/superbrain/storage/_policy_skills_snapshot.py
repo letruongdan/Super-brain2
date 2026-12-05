@@ -17,10 +17,23 @@ from superbrain.storage.sqlite import open_readonly
 _REPARSE_POINT = 0x400
 
 
+def _has_symlink_or_reparse_chain(db_path: Path) -> bool:
+    """Return True if ``db_path`` or its two ancestor directories use a symlink or reparse/junction point."""
+    try:
+        for p in (db_path, db_path.parent, db_path.parent.parent):
+            if os.path.islink(p):
+                return True
+            if getattr(os.lstat(p), "st_file_attributes", 0) & _REPARSE_POINT:
+                return True
+    except OSError:
+        return True
+    return False
+
+
 def _strict_canonical_db_match(candidate: Path, expected: Path) -> bool:
     """Return True only when ``candidate`` is the exact non-aliased on-disk canonical DB path."""
     try:
-        if os.path.islink(candidate) or os.path.islink(expected):
+        if _has_symlink_or_reparse_chain(candidate) or _has_symlink_or_reparse_chain(expected):
             return False
         if not (os.path.lexists(candidate) and os.path.lexists(expected)):
             return False
@@ -32,15 +45,6 @@ def _strict_canonical_db_match(candidate: Path, expected: Path) -> bool:
             return False
         if candidate.name != expected.name:
             return False
-        norm_cand = os.path.normcase(os.path.abspath(candidate))
-        norm_exp = os.path.normcase(os.path.abspath(expected))
-        if norm_cand != norm_exp:
-            # Reject directory symlinks or Windows junctions aliasing the store directory.
-            if os.path.islink(candidate.parent) or os.path.islink(candidate.parent.parent):
-                return False
-            for p in (candidate, candidate.parent, candidate.parent.parent):
-                if getattr(os.lstat(p), "st_file_attributes", 0) & _REPARSE_POINT:
-                    return False
         return True
     except OSError:
         return False
@@ -58,9 +62,8 @@ def resolve_canonical_live_store_db(
     store: object,
     *,
     expected_store_db: Path | None = None,
-) -> tuple[Path, int | None]:
-    """Validate caller ``store`` without querying it and return ``(canon_db, explicit_schema_version)``."""
-    explicit_ver: int | None = None
+) -> Path:
+    """Validate caller ``store`` without querying it and return canonical ``canon_db``."""
     if isinstance(store, sqlite3.Connection):
         if store.in_transaction:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "store connection has uncommitted transaction")
@@ -72,39 +75,22 @@ def resolve_canonical_live_store_db(
         if not main_file:
             raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store connection must target live on-disk brain.db")
         cand_path = Path(main_file)
-        if expected_store_db is not None:
-            if not _strict_canonical_db_match(cand_path, expected_store_db):
-                raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store connection does not target live brain.db")
-            canon_db = Path(os.path.realpath(expected_store_db))
-        else:
-            if os.path.islink(cand_path):
-                raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store connection targets a symlinked brain.db")
-            canon_db = Path(os.path.realpath(cand_path))
     elif isinstance(store, Path):
-        if expected_store_db is not None:
-            if not _strict_canonical_db_match(store, expected_store_db):
-                raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store path does not target live brain.db")
-            canon_db = Path(os.path.realpath(expected_store_db))
-        else:
-            if os.path.islink(store):
-                raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store path targets a symlinked brain.db")
-            canon_db = Path(os.path.realpath(store))
+        cand_path = store
     else:
         root = getattr(store, "root", None)
         store_db_path = getattr(root, "store_db", None)
         if not isinstance(store_db_path, Path):
             raise BrainError(ErrorCode.INVALID_INPUT, "store must expose root.store_db, Path, or Connection")
-        if expected_store_db is not None:
-            if not _strict_canonical_db_match(store_db_path, expected_store_db):
-                raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store object does not target live brain.db")
-            canon_db = Path(os.path.realpath(expected_store_db))
-        else:
-            if os.path.islink(store_db_path):
-                raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store object targets a symlinked brain.db")
-            canon_db = Path(os.path.realpath(store_db_path))
-        ver = getattr(store, "schema_version", None)
-        explicit_ver = int(ver) if ver is not None else 13
-    return canon_db, explicit_ver
+        cand_path = store_db_path
+
+    if expected_store_db is not None:
+        if not _strict_canonical_db_match(cand_path, expected_store_db):
+            raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store does not target canonical live brain.db")
+        return Path(os.path.realpath(expected_store_db))
+    if _has_symlink_or_reparse_chain(cand_path):
+        raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store targets a symlinked or junction-aliased brain.db")
+    return Path(os.path.realpath(cand_path))
 
 
 def extract_live_store_snapshot_from_conn(
@@ -112,7 +98,6 @@ def extract_live_store_snapshot_from_conn(
     *,
     expected_store_id: str,
     epoch_root: object,
-    explicit_ver: int | None = None,
 ) -> tuple[int, tuple[SkillRef, ...], dict[SkillRef, tuple[str, tuple[str, ...]]]]:
     """Read live epoch + 100% skill snapshot via ``main.*``-qualified queries on ``conn``."""
     has_meta = conn.execute("SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone()
@@ -121,10 +106,15 @@ def extract_live_store_snapshot_from_conn(
     sid_row = conn.execute("SELECT value FROM main.meta WHERE key = 'store_id'").fetchone()
     if sid_row is None or str(sid_row[0]) != expected_store_id:
         raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store_id mismatch")
-    sch_ver = explicit_ver
-    if sch_ver is None:
-        ver_row = conn.execute("SELECT value FROM main.meta WHERE key = 'schema_version'").fetchone()
-        sch_ver = int(str(ver_row[0])) if ver_row is not None else 13
+    ver_row = conn.execute("SELECT value FROM main.meta WHERE key = 'schema_version'").fetchone()
+    if ver_row is None:
+        raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store missing valid schema_version")
+    ver_raw = str(ver_row[0])
+    if not ver_raw.isascii() or not ver_raw.isdigit():
+        raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store missing valid schema_version")
+    sch_ver = int(ver_raw)
+    if sch_ver <= 0:
+        raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store missing valid schema_version")
     live_epoch = _resolve_epoch_from_root_or_dir(epoch_root, sch_ver=sch_ver)
     has_tbl = conn.execute(
         "SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = 'skill_revisions'"
@@ -162,7 +152,7 @@ def read_live_store_snapshot_details(
     expected_root: object = None,
 ) -> tuple[int, tuple[SkillRef, ...], dict[SkillRef, tuple[str, tuple[str, ...]]]]:
     """Read live main-store epoch & 100% skill snapshot strictly from the canonical on-disk ``brain.db``."""
-    canon_db, explicit_ver = resolve_canonical_live_store_db(store, expected_store_db=expected_store_db)
+    canon_db = resolve_canonical_live_store_db(store, expected_store_db=expected_store_db)
     epoch_root = expected_root if expected_root is not None else canon_db.parent
     conn = open_readonly(canon_db)
     try:
@@ -170,7 +160,6 @@ def read_live_store_snapshot_details(
             conn,
             expected_store_id=expected_store_id,
             epoch_root=epoch_root,
-            explicit_ver=explicit_ver,
         )
     finally:
         conn.close()
@@ -179,9 +168,11 @@ def read_live_store_snapshot_details(
 @contextmanager
 def hold_live_store_snapshot_lock(canon_db: Path) -> Iterator[sqlite3.Connection]:
     """Acquire and hold a SQLite ``BEGIN IMMEDIATE`` snapshot lock on canonical ``brain.db`` across commit."""
+    if _has_symlink_or_reparse_chain(canon_db):
+        raise BrainError(ErrorCode.IDENTITY_MISMATCH, "canonical live brain.db uses symlink or reparse point")
     real_db = Path(os.path.realpath(canon_db))
-    if not os.path.lexists(real_db):
-        raise BrainError(ErrorCode.IDENTITY_MISMATCH, "canonical live brain.db does not exist")
+    if not os.path.lexists(real_db) or _has_symlink_or_reparse_chain(real_db):
+        raise BrainError(ErrorCode.IDENTITY_MISMATCH, "canonical live brain.db does not exist cleanly")
     conn = sqlite3.connect(f"{real_db.absolute().as_uri()}?mode=rw", uri=True, isolation_level=None)
     try:
         conn.execute("PRAGMA busy_timeout=100")

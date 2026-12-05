@@ -318,7 +318,7 @@ class PolicySkillMixin:
         expected_store_db = getattr(policy_root, "store_db", None)
         expected_db_path = expected_store_db if isinstance(expected_store_db, Path) else None
         expected_root = policy_root if hasattr(policy_root, "restore_epoch_path") else None
-        canon_db, explicit_ver = resolve_canonical_live_store_db(store, expected_store_db=expected_db_path)
+        canon_db = resolve_canonical_live_store_db(store, expected_store_db=expected_db_path)
         live_epoch, store_refs, digests_by_ref = read_live_store_snapshot_details(
             store,
             expected_store_id=self._store_id,  # type: ignore[attr-defined]
@@ -392,7 +392,6 @@ class PolicySkillMixin:
                     snap_conn,
                     expected_store_id=self._store_id,  # type: ignore[attr-defined]
                     epoch_root=epoch_root,
-                    explicit_ver=explicit_ver,
                 )
                 if tx_epoch != live_epoch or tx_refs != store_refs or tx_digests != digests_by_ref:
                     raise BrainError(
