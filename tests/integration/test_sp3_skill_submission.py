@@ -2567,6 +2567,80 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
             assert cf_w_rev is not None and cf_w_rev.sections is not None
             assert cf_w_rev.sections["when_to_use"] == cf_wtu
 
+        # Codex R9-01: Closed-fence ## When to Use inside title (with plain, fenced, or CRLF when_to_use)
+        # MUST recover exact title and when_to_use across extract_sections_strict, both SkillStore write paths
+        # (create_and_activate_revision & create_draft_revision with sections=None), and legacy NULL skill_patch;
+        # genuine unclosed fence in title + fenced when_to_use recovers, while unclosed body fences reject.
+        from superbrain.core._kernel_skills import SkillStatus as _SkStR9
+        from superbrain.core._kernel_skills import compute_skill_closure_digest as _ccd_r9
+        from superbrain.storage.workspaces import KernelWorkspaceStore as _KWSR9
+
+        _kws_r9 = _KWSR9(rt.store, rt.policy)
+
+        for r9_tag, r9_title, r9_wtu in (
+            ("tl-plain", "Head\n~~~md\n\n## When to Use\nExample\n~~~", "W"),
+            ("bt-plain", "Head\n```md\n\n## When to Use\nExample\n```", "W"),
+            ("tl-fenced", "Head\n~~~md\n\n## When to Use\nExample\n~~~", "Intro\n~~~md\nsample\n~~~"),
+            ("bt-fenced", "Head\n```md\n\n## When to Use\nExample\n```", "Intro\n```md\nsample\n```"),
+            ("crlf-fenced", "Head\r\n~~~md\r\n\n## When to Use\r\nExample\r\n~~~", "Intro\r\n~~~md\r\nsample\r\n~~~"),
+            ("unbal-t-cf-w", "Multi-line title\n~~~ notes", "Intro\n```md\n\n## When to Use\nExample\n```"),
+        ):
+            r9_md = _rsm(title=r9_title, when_to_use=r9_wtu, procedure="P", pitfalls="Q", verification="V")
+            r9_parsed = _ext_strict(r9_md.decode("utf-8"))
+            assert r9_parsed["title"] == r9_title and r9_parsed["when_to_use"] == r9_wtu, (r9_tag, r9_parsed)
+            r9_dig, _ = _ccd_r9(skill_md_bytes=r9_md, resources=())
+            r9_act_ref = SkillRef(f"sk-r9-act-{r9_tag}", 0, 1, r9_dig)
+            skills.create_and_activate_revision(
+                ref=r9_act_ref, family_id=f"fam-r9-act-{r9_tag}", variant_key="default", owner_id="dan",
+                scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+                title=r9_title, l0_summary="R9 closed title fence", skill_md_bytes=r9_md, resources=(),
+                tags=(), capabilities=(), principal_id=prin.principal_id,
+                approval_id=f"apr-r9-a-{r9_tag}", now=clock.now(),
+            )
+            r9_act_rev = skills.read_revision_by_ref(r9_act_ref)
+            assert r9_act_rev is not None and r9_act_rev.sections is not None, r9_tag
+            assert r9_act_rev.title == r9_title and r9_act_rev.sections["when_to_use"] == r9_wtu
+
+            r9_dr_ref = _kws_r9.transact(
+                lambda _tx_d, _t=r9_tag, _tt=r9_title, _md=r9_md, _dg=r9_dig: skills.tx_create_revision(
+                    _tx_d,  # type: ignore[arg-type]
+                    skill_id=f"sk-r9-dr-{_t}",
+                    family_id=f"fam-r9-dr-{_t}", variant_key="default", owner_id="dan",
+                    scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+                    status=_SkStR9.PENDING_APPROVAL, title=_tt, l0_summary="R9 draft fence",
+                    skill_md_bytes=_md, resources=(), tags=(), capabilities=(),
+                    closure_digest=_dg, base_ref=None, high_risk=False, indirect_command=False,
+                    principal_id=prin.principal_id, now=clock.now(),
+                )
+            )
+            r9_dr_rev = skills.read_revision_by_ref(r9_dr_ref)
+            assert r9_dr_rev is not None and r9_dr_rev.sections is not None, r9_tag
+            assert r9_dr_rev.title == r9_title and r9_dr_rev.sections["when_to_use"] == r9_wtu
+
+            with rt.store.transaction() as _tx_null:
+                _tx_null.db.execute(
+                    "UPDATE skill_revisions SET sections_json = NULL "
+                    "WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",
+                    (r9_act_ref.skill_id, r9_act_ref.revision_epoch, r9_act_ref.revision, r9_act_ref.digest),
+                )
+            r9_p_res = _call_submit(
+                br, rt, cred, task_id=task_id, session_id=f"s-r9-p-{r9_tag}", scope=scope,
+                idem_key=_k(f"r9-p-{r9_tag}"),
+                extra={"skill_patch": {"base_ref": r9_act_ref.to_dict(), "verification": f"Ver {r9_tag}"}},
+            )
+            r9_p_rev = skills.read_revision_by_ref(SkillRef.from_dict(r9_p_res["skill_ref"]))
+            assert r9_p_rev is not None and r9_p_rev.sections is not None
+            assert r9_p_rev.title == r9_title and r9_p_rev.sections["when_to_use"] == r9_wtu
+
+        r9_unbal_both = _rsm(
+            title="Multi-line title\n~~~ notes",
+            when_to_use="W\n\n```text\n\n## When to Use\nX",
+            procedure="P", pitfalls="Q", verification="V",
+        ).decode("utf-8")
+        with pytest.raises(BrainError) as exc_r9_both:
+            _ext_strict(r9_unbal_both)
+        assert exc_r9_both.value.code is ErrorCode.REVISION_CONFLICT
+
         # 2. Concurrent activation + rejection grants -> REJECTED skill closes activation grant with base_head_conflict
         p_conc = _call_submit(
             br, rt, cred, task_id=task_id, session_id="s-conc", scope=scope, idem_key=_k("r4-conc-sub"),

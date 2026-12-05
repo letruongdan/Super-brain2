@@ -1062,9 +1062,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/core/_kernel_skills.py": {
-    "mtime": 1796502257.2712505,
-    "seen": 1796502583.3705144,
-    "ast_hash": "f7904d09b162d6d7520ac976c20bb878",
+    "mtime": 1796504815.2088256,
+    "seen": 1796505390.527377,
+    "ast_hash": "2340875c5e7f21d9d1848b1df6a6f70e",
     "semantic_hash": ""
   },
   "src/superbrain/core/_kernel_workspace.py": {
@@ -1512,9 +1512,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/storage/_maintenance_adapter.py": {
-    "mtime": 1796502043.3918848,
-    "seen": 1796502583.370699,
-    "ast_hash": "62168ed141d0436196c6968c8c9cc424",
+    "mtime": 1796504902.7664495,
+    "seen": 1796505390.5275857,
+    "ast_hash": "011098a59aed2c2a6db571fada504d5b",
     "semantic_hash": ""
   },
   "src/superbrain/storage/_outbox_acks.py": {
@@ -2874,9 +2874,9 @@
     "semantic_hash": ""
   },
   "tests/integration/test_sp3_skill_submission.py": {
-    "mtime": 1796501200.4358206,
-    "seen": 1796502583.3711154,
-    "ast_hash": "232ffe4832bdd148a793854bfddb6e66",
+    "mtime": 1796505074.5935738,
+    "seen": 1796505390.5281537,
+    "ast_hash": "737a5afff99144855862dcb03798e257",
     "semantic_hash": ""
   },
   "tests/integration/test_sp3_skill_usage.py": {
@@ -3384,9 +3384,9 @@
     "semantic_hash": ""
   },
   "tests/storage/test_sp3_skill_restore.py": {
-    "mtime": 1796501850.2582877,
-    "seen": 1796502583.3713012,
-    "ast_hash": "a5248bcb72f77b959af6419f8e2baa13",
+    "mtime": 1796505074.6791625,
+    "seen": 1796505390.5283382,
+    "ast_hash": "e999e74440c76aaf9365fbc4f77074ea",
     "semantic_hash": ""
   },
   "tests/storage/test_swap.py": {
@@ -4197,6 +4197,12 @@
     "mtime": 1796502524.0178604,
     "seen": 1796502583.3715336,
     "ast_hash": "7861610d96f66dc0156a15ab28a21684",
+    "semantic_hash": ""
+  },
+  "docs/reviews/2026-12-05-sp3-6-codex-r9-fix-note.md": {
+    "mtime": 1796505331.3356376,
+    "seen": 1796505390.5286453,
+    "ast_hash": "5974b1cfce8573474564d8b06849b680",
     "semantic_hash": ""
   }
 }

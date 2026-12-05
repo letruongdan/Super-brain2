@@ -279,11 +279,11 @@ class StorageMaintenanceAdapter(MaintenanceStoragePort):
     ) -> RestorePreview:
         s_migs, p_migs = _store_migs(store_migrations), _policy_migs(policy_migrations)
         root = verify_existing_data_root(root_path, os_)
-        manifest, _ = _preflight_restore_fences(
-            root, target=target, backup=backup, store_id=store_id, s_migs=s_migs, p_migs=p_migs, os_=os_
-        )
         lease = acquire_writer_unbumped(root, os_)
         try:
+            manifest, _ = _preflight_restore_fences(
+                root, target=target, backup=backup, store_id=store_id, s_migs=s_migs, p_migs=p_migs, os_=os_
+            )
             return _build_preview(
                 root,
                 lease,
@@ -312,11 +312,11 @@ class StorageMaintenanceAdapter(MaintenanceStoragePort):
     ) -> tuple[RestorePreview, IssuedNonce | None]:
         s_migs, p_migs = _store_migs(store_migrations), _policy_migs(policy_migrations)
         root = verify_existing_data_root(root_path, os_)
-        manifest, _ = _preflight_restore_fences(
-            root, target=target, backup=backup, store_id=store_id, s_migs=s_migs, p_migs=p_migs, os_=os_
-        )
         lease = acquire_writer_unbumped(root, os_)
         try:
+            manifest, _ = _preflight_restore_fences(
+                root, target=target, backup=backup, store_id=store_id, s_migs=s_migs, p_migs=p_migs, os_=os_
+            )
             prev = _build_preview(
                 root,
                 lease,

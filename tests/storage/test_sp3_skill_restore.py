@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import hashlib
+import os
 import shutil
 import struct
 from pathlib import Path
@@ -53,6 +55,33 @@ from tests.support.clock import FakeClock
 from tests.support.inc2_fixture import open_kernel_job_runtime
 from tests.support.inc2_transport import register_workspace_direct
 from tests.support.kernel_auth import seed_principal_and_credential
+
+
+def _snapshot_root_tree(
+    root_d: Path,
+    *,
+    exclude_root_lock: bool = True,
+    exclude_top_prefixes: tuple[str, ...] = (),
+    exclude_top_exact: tuple[str, ...] = (),
+) -> list[tuple[str, str]]:
+    """Capture full tree paths, entry types (dir/symlink/file), and file SHA-256 digests."""
+    entries: list[tuple[str, str]] = []
+    for p in root_d.rglob("*"):
+        rel = p.relative_to(root_d)
+        if exclude_root_lock and rel == Path("writer.lock"):
+            continue
+        if rel.parts:
+            top = rel.parts[0]
+            if top in exclude_top_exact or any(top.startswith(pref) for pref in exclude_top_prefixes):
+                continue
+        rel_posix = rel.as_posix()
+        if p.is_symlink():
+            entries.append((rel_posix, f"symlink:{os.readlink(p)}"))
+        elif p.is_dir():
+            entries.append((rel_posix, "dir"))
+        elif p.is_file():
+            entries.append((rel_posix, f"file:{hashlib.sha256(p.read_bytes()).hexdigest()}"))
+    return sorted(entries)
 
 
 def _skill_payload(body: str) -> tuple[bytes, str]:
@@ -1830,16 +1859,9 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     assert _read_lock_info(fb_lock_dir)[1:] == (5, 3, 2)
 
     def _snap_hashes() -> dict[str, object]:
-        def _rec_tree(base: Path) -> list[tuple[str, str]]:
-            return sorted(
-                (str(p.relative_to(base)), hashlib.sha256(p.read_bytes()).hexdigest())
-                for p in base.rglob("*")
-                if p.is_file() and p.name != "writer.lock"
-            )
-
         return {
-            "b_tree": _rec_tree(root_path),
-            "s_tree": _rec_tree(bd4ef4b_seed),
+            "b_tree": _snapshot_root_tree(root_path),
+            "s_tree": _snapshot_root_tree(bd4ef4b_seed),
         }
 
     # Mixed pairs (13, 8) and (11, 10) for low-level bd4ef4b probing
@@ -1853,14 +1875,8 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     with closing(sqlite3.connect(mixed_11_10 / "store" / "brain.db")) as _ms:
         _ms.execute("UPDATE meta SET value='11' WHERE key IN ('schema_version','min_reader_version')")
         _ms.commit()
-    mixed_hashes_13_8 = sorted(
-        (str(p.relative_to(mixed_13_8)), hashlib.sha256(p.read_bytes()).hexdigest())
-        for p in mixed_13_8.rglob("*") if p.is_file() and p.name != "writer.lock"
-    )
-    mixed_hashes_11_10 = sorted(
-        (str(p.relative_to(mixed_11_10)), hashlib.sha256(p.read_bytes()).hexdigest())
-        for p in mixed_11_10.rglob("*") if p.is_file() and p.name != "writer.lock"
-    )
+    mixed_hashes_13_8 = _snapshot_root_tree(mixed_13_8)
+    mixed_hashes_11_10 = _snapshot_root_tree(mixed_11_10)
 
     # Daemon config + CLI cert/key on bd4ef4b_seed for real CLI probes
     from superbrain.adapters.os.tls_material import create_store_tls
@@ -2031,14 +2047,8 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         )
         assert proc.returncode == 0 and f"OK:{label}" in proc.stdout, (label, proc.stderr + proc.stdout)
         assert _snap_hashes() == baseline_hashes, f"bd4ef4b mutated DB/CAS during {label}"
-        assert sorted(
-            (str(p.relative_to(mixed_13_8)), hashlib.sha256(p.read_bytes()).hexdigest())
-            for p in mixed_13_8.rglob("*") if p.is_file() and p.name != "writer.lock"
-        ) == mixed_hashes_13_8
-        assert sorted(
-            (str(p.relative_to(mixed_11_10)), hashlib.sha256(p.read_bytes()).hexdigest())
-            for p in mixed_11_10.rglob("*") if p.is_file() and p.name != "writer.lock"
-        ) == mixed_hashes_11_10
+        assert _snapshot_root_tree(mixed_13_8) == mixed_hashes_13_8
+        assert _snapshot_root_tree(mixed_11_10) == mixed_hashes_11_10
 
     # 2) open_runtime + interrupted staging + real bd4ef4b CLI probes (monotonic writer.lock, 0 DB/CAS writes)
     _, seq_b_before, ep_b_before, hwm_b_before = _read_lock_info(root_path)
@@ -2120,11 +2130,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     shutil.copytree(bd4ef4b_seed, staged_root)
     (staged_root / "store.restoring").mkdir()
     (staged_root / "store.restoring" / "partial.txt").write_bytes(b"leftover")
-    live_snap_a = sorted(
-        (str(p.relative_to(staged_root)), hashlib.sha256(p.read_bytes()).hexdigest())
-        for p in staged_root.rglob("*")
-        if p.is_file() and p.name != "writer.lock" and p.relative_to(staged_root).parts[0] != "store.restoring"
-    )
+    live_snap_a = _snapshot_root_tree(staged_root, exclude_top_exact=("store.restoring",))
     _, seq_st_before, ep_st_before, hwm_st_before = _read_lock_info(staged_root)
     st_proc = subprocess.run(
         [
@@ -2146,13 +2152,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     abandoned_dirs = [p for p in staged_root.iterdir() if p.name.startswith("store.restoring.abandoned-")]
     assert len(abandoned_dirs) == 1
     assert (abandoned_dirs[0] / "partial.txt").read_bytes() == b"leftover"
-    after_snap_a = sorted(
-        (str(p.relative_to(staged_root)), hashlib.sha256(p.read_bytes()).hexdigest())
-        for p in staged_root.rglob("*")
-        if p.is_file()
-        and p.name != "writer.lock"
-        and not p.relative_to(staged_root).parts[0].startswith("store.restoring.abandoned-")
-    )
+    after_snap_a = _snapshot_root_tree(staged_root, exclude_top_prefixes=("store.restoring.abandoned-",))
     assert after_snap_a == live_snap_a
     _, seq_st_after, ep_st_after, hwm_st_after = _read_lock_info(staged_root)
     _assert_lock_monotonic(
@@ -2176,10 +2176,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     # Also verify CLI serve, migrate, and restore on interrupted READY stages (store & policy, live present & moved)
     # reject UNSUPPORTED_VERSION BEFORE swap recovery with full recursive tree + writer.lock preservation.
     def _ready_tree_hashes(root_d: Path) -> list[tuple[str, str]]:
-        return sorted(
-            (str(p.relative_to(root_d)), hashlib.sha256(p.read_bytes()).hexdigest())
-            for p in root_d.rglob("*") if p.is_file() and p.name != "writer.lock"
-        )
+        return _snapshot_root_tree(root_d)
 
     for rdy_kind, rdy_live_moved in (
         ("store", False),
@@ -2231,23 +2228,10 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
             assert (staged_b_cli / f"{rdy_kind}.restoring" / "READY").is_file()
             assert _ready_tree_hashes(staged_b_cli) == stb_cli_tree
             assert (staged_b_cli / "writer.lock").read_bytes() == stb_cli_lock
-    retired_store_b = sorted(
-        (str(p.relative_to(staged_b / "store.replaced-1")), hashlib.sha256(p.read_bytes()).hexdigest())
-        for p in (staged_b / "store.replaced-1").rglob("*") if p.is_file()
-    )
-    expected_store_b = sorted(
-        (str(p.relative_to(staged_b / "store.restoring")), hashlib.sha256(p.read_bytes()).hexdigest())
-        for p in (staged_b / "store.restoring").rglob("*")
-        if p.is_file()
-    )
+    retired_store_b = _snapshot_root_tree(staged_b / "store.replaced-1", exclude_root_lock=False)
+    expected_store_b = _snapshot_root_tree(staged_b / "store.restoring", exclude_root_lock=False)
     assert expected_store_b != retired_store_b
-    expected_other_b = sorted(
-        (str(p.relative_to(staged_b)), hashlib.sha256(p.read_bytes()).hexdigest())
-        for p in staged_b.rglob("*")
-        if p.is_file()
-        and p.name != "writer.lock"
-        and p.relative_to(staged_b).parts[0] != "store.restoring"
-    )
+    expected_other_b = _snapshot_root_tree(staged_b, exclude_top_exact=("store.restoring",))
     _, seq_b2_before, ep_b2_before, hwm_b2_before = _read_lock_info(staged_b)
     stb_script = (
         probe_header
@@ -2267,17 +2251,8 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     assert stb_proc.returncode == 0 and "OK:stage-b" in stb_proc.stdout, stb_proc.stderr + stb_proc.stdout
     assert not (staged_b / "store.restoring").exists() and (staged_b / "store").is_dir()
     assert (staged_b / "store" / "READY").is_file()
-    actual_store_b = sorted(
-        (str(p.relative_to(staged_b / "store")), hashlib.sha256(p.read_bytes()).hexdigest())
-        for p in (staged_b / "store").rglob("*") if p.is_file()
-    )
-    actual_other_b = sorted(
-        (str(p.relative_to(staged_b)), hashlib.sha256(p.read_bytes()).hexdigest())
-        for p in staged_b.rglob("*")
-        if p.is_file()
-        and p.name != "writer.lock"
-        and p.relative_to(staged_b).parts[0] != "store"
-    )
+    actual_store_b = _snapshot_root_tree(staged_b / "store", exclude_root_lock=False)
+    actual_other_b = _snapshot_root_tree(staged_b, exclude_top_exact=("store",))
     assert actual_store_b == expected_store_b
     assert actual_store_b != retired_store_b
     assert actual_other_b == expected_other_b
@@ -2291,15 +2266,8 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         env=env_bd, capture_output=True, text=True, check=False,
     )
     assert stb_rep.returncode == 0 and "OK:stage-b" in stb_rep.stdout, stb_rep.stderr + stb_rep.stdout
-    assert sorted(
-        (str(p.relative_to(staged_b / "store")), hashlib.sha256(p.read_bytes()).hexdigest())
-        for p in (staged_b / "store").rglob("*") if p.is_file()
-    ) == expected_store_b
-    assert sorted(
-        (str(p.relative_to(staged_b)), hashlib.sha256(p.read_bytes()).hexdigest())
-        for p in staged_b.rglob("*")
-        if p.is_file() and p.name != "writer.lock" and p.relative_to(staged_b).parts[0] != "store"
-    ) == expected_other_b
+    assert _snapshot_root_tree(staged_b / "store", exclude_root_lock=False) == expected_store_b
+    assert _snapshot_root_tree(staged_b, exclude_top_exact=("store",)) == expected_other_b
     _, seq_b2_rep, ep_b2_rep, hwm_b2_rep = _read_lock_info(staged_b)
     _assert_lock_monotonic(
         (seq_b2_after, ep_b2_after, hwm_b2_after), (seq_b2_rep, ep_b2_rep, hwm_b2_rep), "stage-b-rep"
@@ -2395,10 +2363,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         _c11.commit()
 
     def _full_dir_snap(d: Path) -> list[tuple[str, str]]:
-        return sorted(
-            (str(p.relative_to(d)), hashlib.sha256(p.read_bytes()).hexdigest())
-            for p in d.rglob("*") if p.is_file() and p.name != "writer.lock"
-        )
+        return _snapshot_root_tree(d)
 
     def _lock_slots(lp: Path) -> bytes:
         with open(lp, "rb") as _lf:
@@ -2661,6 +2626,106 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
                     assert nc_after == nc_before, (op_lbl, op_tgt, nc_before, nc_after)
             finally:
                 pol_op_b.close()
+
+    # Codex R9-02: preview_restore and offline_preview_with_challenge MUST run preflight under held writer lease
+    # (mutations between entry and acquire_writer_unbumped must fail with +0 approval_nonce rows).
+    import superbrain.storage._maintenance_adapter as _ma_mod
+
+    _orig_acq_unbumped = _ma_mod.acquire_writer_unbumped
+    for off_tgt, off_bkp in (("store", sb_v13), ("policy", pb_v10)):
+        off_ok_dir = trusted_tmp / f"r9-off-ok-{off_tgt}"
+        shutil.copytree(op_base_dir, off_ok_dir)
+        nc_ok0 = _nonce_cnt(off_ok_dir)
+        prev_off = _sma.preview_restore(
+            off_ok_dir, adapters, target=off_tgt, backup=off_bkp, store_id=lin_sid, now=clock.now(),
+            store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS,
+        )
+        assert prev_off.store_id == lin_sid and _nonce_cnt(off_ok_dir) == nc_ok0
+        prev_oc, iss_oc = _sma.offline_preview_with_challenge(
+            off_ok_dir, adapters, target=off_tgt, backup=off_bkp, store_id=lin_sid, now=clock.now(),
+            store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS,
+        )
+        assert prev_oc.store_id == lin_sid and iss_oc is not None and iss_oc.nonce
+        assert _nonce_cnt(off_ok_dir) == nc_ok0 + 1
+
+        for mut_lbl, mut_rel, mut_sql, mut_args, mut_err in (
+            (
+                "store-v14", Path("store") / "brain.db",
+                "UPDATE meta SET value = '14' WHERE key IN ('schema_version', 'min_reader_version')", (),
+                ErrorCode.UNSUPPORTED_VERSION,
+            ),
+            (
+                "wrong-store-id", Path("store") / "brain.db",
+                "UPDATE meta SET value = ? WHERE key = 'store_id'", (dr_other_id,),
+                ErrorCode.INTEGRITY_FAILURE,
+            ),
+            (
+                "policy-v11", Path("policy") / "policy.db",
+                "UPDATE meta SET value = '11' WHERE key IN ('schema_version', 'min_reader_version')", (),
+                ErrorCode.UNSUPPORTED_VERSION,
+            ),
+        ):
+            for method_name in ("preview_restore", "offline_preview_with_challenge"):
+                m_dir = trusted_tmp / f"r9-off-{off_tgt}-{mut_lbl}-{method_name[:4]}"
+                shutil.copytree(op_base_dir, m_dir)
+                nc_before = _nonce_cnt(m_dir)
+
+                def _r9_race_acq(
+                    rt_arg: object, os_arg: object,
+                    *, _target_db: Path = m_dir / mut_rel, _sql: str = mut_sql, _args: tuple[object, ...] = mut_args,
+                ) -> object:
+                    with closing(sqlite3.connect(str(_target_db))) as _mc:
+                        _mc.execute(_sql, _args)
+                        _mc.commit()
+                    return _orig_acq_unbumped(rt_arg, os_arg)  # type: ignore[arg-type]
+
+                _ma_mod.acquire_writer_unbumped = _r9_race_acq  # type: ignore[assignment]
+                try:
+                    with pytest.raises(BrainError) as exc_off_m:
+                        if method_name == "preview_restore":
+                            _sma.preview_restore(
+                                m_dir, adapters, target=off_tgt, backup=off_bkp, store_id=lin_sid, now=clock.now(),
+                                store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS,
+                            )
+                        else:
+                            _sma.offline_preview_with_challenge(
+                                m_dir, adapters, target=off_tgt, backup=off_bkp, store_id=lin_sid, now=clock.now(),
+                                store_migrations=KERNEL_STORE_MIGRATIONS, policy_migrations=KERNEL_POLICY_MIGRATIONS,
+                            )
+                    assert exc_off_m.value.code is mut_err, (off_tgt, mut_lbl, method_name, exc_off_m.value.code)
+                    assert _nonce_cnt(m_dir) == nc_before, (off_tgt, mut_lbl, method_name)
+                finally:
+                    _ma_mod.acquire_writer_unbumped = _orig_acq_unbumped
+
+    # Codex R9-03: Tree snapshot oracle MUST detect empty directories and nested writer.lock files
+    # across live, *.restoring, and *.replaced-*, while ignoring only root-level writer.lock.
+    r9_tree_probe = trusted_tmp / "r9-tree-oracle-probe"
+    (r9_tree_probe / "store.restoring").mkdir(parents=True)
+    (r9_tree_probe / "store.replaced-1").mkdir()
+    (r9_tree_probe / "writer.lock").write_bytes(b"root-lock-a")
+    r9_base_snap = _snapshot_root_tree(r9_tree_probe)
+    (r9_tree_probe / "writer.lock").write_bytes(b"root-lock-b")
+    assert _snapshot_root_tree(r9_tree_probe) == r9_base_snap
+    assert _snapshot_root_tree(r9_tree_probe, exclude_root_lock=False) != _snapshot_root_tree(
+        r9_tree_probe, exclude_root_lock=True
+    )
+    for empty_p in (
+        r9_tree_probe / "store.restoring.abandoned-empty",
+        r9_tree_probe / "store.restoring" / "empty-sub",
+        r9_tree_probe / "store.replaced-1" / "empty-replaced",
+    ):
+        empty_p.mkdir()
+        assert _snapshot_root_tree(r9_tree_probe) != r9_base_snap, f"oracle missed empty dir {empty_p}"
+        renamed_p = empty_p.with_name(empty_p.name + "-ren")
+        empty_p.rename(renamed_p)
+        assert _snapshot_root_tree(r9_tree_probe) != r9_base_snap
+        renamed_p.rmdir()
+        assert _snapshot_root_tree(r9_tree_probe) == r9_base_snap
+    (r9_tree_probe / "store.restoring" / "writer.lock").write_bytes(b"nested-lock")
+    assert _snapshot_root_tree(r9_tree_probe) != r9_base_snap, "oracle missed nested writer.lock"
+    assert ("store.restoring/writer.lock", f"file:{hashlib.sha256(b'nested-lock').hexdigest()}") in _snapshot_root_tree(
+        r9_tree_probe
+    )
     _ = shutil
 
 
@@ -2991,7 +3056,6 @@ def test_r4_v12_r1_upgrade_to_v13_and_04e51fc_rejection_and_null_budget(trusted_
 
     # 1) Create a current (13, 10) root and verify frozen 04e51fc rejects it cleanly across
     #    open_runtime, low-level Store/PolicyStore/migrate/restore/backup/gc, mixed pairs (13,9)/(12,10), and CLI!
-    import hashlib as _hl04
     import sqlite3 as _sq_r1
     from contextlib import closing as _closing_04
 
@@ -3037,10 +3101,7 @@ def test_r4_v12_r1_upgrade_to_v13_and_04e51fc_rejection_and_null_budget(trusted_
         _cs.commit()
 
     def _cur_tree(d: Path) -> list[tuple[str, str]]:
-        return sorted(
-            (str(p.relative_to(d)), _hl04.sha256(p.read_bytes()).hexdigest())
-            for p in d.rglob("*") if p.is_file() and p.name != "writer.lock"
-        )
+        return _snapshot_root_tree(d)
 
     cur_hashes_before = _cur_tree(cur_root)
     m13_9_before = _cur_tree(cur_m13_9)
