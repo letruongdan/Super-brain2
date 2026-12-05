@@ -1636,3 +1636,292 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         assert proc.returncode == 0 and f"OK:{label}" in proc.stdout, (label, proc.stderr + proc.stdout)
         assert _snap_hashes() == baseline_hashes, f"bd4ef4b mutated DB or lock during {label}"
     _ = shutil
+
+
+def test_sp3_2_offline_migration_preserves_legacy_rows_epoch_and_refuses_mixed_pairs(
+    trusted_tmp: Path,
+) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from superbrain.composition.migrate_entry import migrate_offline
+    from superbrain.core.canonical import canonical_json, digest_bytes
+    from superbrain.core.kernel import DaemonConfig
+    from superbrain.ports.policy import IntentKind
+    from superbrain.storage._policy_skills_schema import POLICY_V9_TABLES
+    from superbrain.storage._restore_epoch import read_restore_epoch, write_restore_epoch
+    from superbrain.storage._skill_schema import STORE_V12_TABLES
+    from superbrain.storage.layout import DataRoot
+    from superbrain.storage.schema import SchemaInfo, read_schema_info
+    from superbrain.storage.sqlite import open_readonly
+    from tests.support.fs import digest_tree
+    from tests.support.inc2_fixture import open_cloned_runtime
+
+    sp2_store = tuple(m for m in KERNEL_STORE_MIGRATIONS if m.to_version <= 11)
+    sp2_policy = tuple(m for m in KERNEL_POLICY_MIGRATIONS if m.to_version <= 8)
+    restore_epoch = 7
+    artifact_epoch = 3
+
+    def _build_old_pair(root_dir: Path) -> tuple[DaemonConfig, str, object, int]:
+        rt = open_cloned_runtime(
+            root_dir, os_adapters(), role="sp3-migrate-1118",
+            store_migrations=sp2_store, policy_migrations=sp2_policy,
+        )
+        try:
+            gen = rt.policy.reset_signers_offline()
+            assert gen > 1
+            seeded = seed_principal_and_credential(rt.policy)
+            rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": digest_bytes(b"old blocked content")})
+            assert rt.store.reconcile_policy() >= 1
+            sid = rt.store.store_id
+            pid = seeded.principal.principal_id
+            digs = canonical_json([{"name": "L1", "digest": digest_bytes(b"old handoff")}]).decode("ascii")
+            with rt.store.transaction() as txn:
+                txn.db.execute(
+                    "INSERT INTO tasks(task_id, owner_id, repo_id, checkout_id, task_state, task_state_source, "
+                    "created_at, updated_at) VALUES ('migration-task', 'dan', 'migration-repo', "
+                    "'migration-checkout', 'in_progress', 'inferred', "
+                    "'2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+                )
+                txn.db.execute(
+                    "INSERT INTO task_handoffs(task_id, artifact_id, repo_id, checkout_id, current_revision, "
+                    "current_revision_epoch) VALUES ('migration-task', 'migration-artifact', 'migration-repo', "
+                    "'migration-checkout', 2, ?)",
+                    (artifact_epoch,),
+                )
+                txn.db.execute(
+                    "INSERT INTO artifact_send_attempt(id, logical_result_id, principal_id, task_id, artifact_id, "
+                    "revision, digests_json, state, level, revision_epoch) "
+                    "VALUES ('migration-receipt', 'migration-result', ?, "
+                    "'migration-task', 'migration-artifact', 2, ?, 'served_only', 'L1', ?)",
+                    (pid, digs, artifact_epoch),
+                )
+                txn.db.execute(
+                    "INSERT INTO artifact_read_ack(id, served_receipt_id, principal_id, task_id, revision, "
+                    "digests_json, artifact_id, revision_epoch) VALUES ('migration-ack', 'migration-receipt', ?, "
+                    "'migration-task', 2, ?, 'migration-artifact', ?)",
+                    (pid, digs, artifact_epoch),
+                )
+            write_restore_epoch(rt.root.store_dir, restore_epoch, os_adapters())
+        finally:
+            rt.close()
+        return DaemonConfig(1, root_dir, sid, trusted_tmp / "unused.cert", trusted_tmp / "unused.key"), (
+            seeded.token
+        ), seeded.principal, gen
+
+    def _legacy_snap(root: DataRoot) -> dict[str, list[tuple[object, ...]]]:
+        with closing(open_readonly(root.store_db)) as db:
+            rows = {
+                "intents": db.execute(
+                    "SELECT intent_id, applied_sequence FROM applied_intents ORDER BY intent_id"
+                ).fetchall(),
+                "handoff": db.execute(
+                    "SELECT task_id, artifact_id, repo_id, checkout_id, current_revision, current_revision_epoch "
+                    "FROM task_handoffs WHERE task_id = 'migration-task'"
+                ).fetchall(),
+                "attempt": db.execute(
+                    "SELECT id, logical_result_id, principal_id, task_id, artifact_id, revision_epoch, revision, "
+                    "digests_json, state, level FROM artifact_send_attempt WHERE id = 'migration-receipt'"
+                ).fetchall(),
+                "ack": db.execute(
+                    "SELECT id, served_receipt_id, principal_id, task_id, artifact_id, revision_epoch, revision, "
+                    "digests_json FROM artifact_read_ack WHERE id = 'migration-ack'"
+                ).fetchall(),
+            }
+        with closing(open_readonly(root.policy_db)) as db:
+            rows["trust"] = db.execute("SELECT id, generation FROM trust").fetchall()
+            rows["quarantine"] = db.execute("SELECT digest, intent_id FROM quarantine ORDER BY digest").fetchall()
+        assert all(rows.values())
+        return {k: [tuple(r) for r in v] for k, v in rows.items()}
+
+    def _refuse_old(cfg: DaemonConfig, adapters: object) -> None:
+        before = digest_tree(cfg.data_root)
+        with pytest.raises(BrainError) as exc_adm:
+            admit_existing_pair(
+                cfg.data_root, cfg.expected_store_id, os_adapters(), purpose="serve",
+                store_migrations=sp2_store, policy_migrations=sp2_policy,
+            ).release()
+        assert exc_adm.value.code is ErrorCode.UNSUPPORTED_VERSION
+        assert digest_tree(cfg.data_root) == before
+        with pytest.raises(BrainError) as exc_mig:
+            migrate_offline(cfg, os_adapters(), store_migrations=sp2_store, policy_migrations=sp2_policy)
+        assert exc_mig.value.code is ErrorCode.UNSUPPORTED_VERSION
+        assert digest_tree(cfg.data_root) == before
+        _ = adapters
+
+    adapters = os_adapters()
+    cfg, token, principal, generation = _build_old_pair(trusted_tmp / "forward-pair")
+    root = DataRoot.at(cfg.data_root)
+    assert read_schema_info(root.store_db) == SchemaInfo(11, 11, cfg.expected_store_id)
+    assert read_schema_info(root.policy_db) == SchemaInfo(8, 8, cfg.expected_store_id)
+    before_rows = _legacy_snap(root)
+    assert read_restore_epoch(root, schema_version=11, os_=adapters) == restore_epoch
+
+    report = migrate_offline(cfg, adapters)
+    assert (report.store_report.status, report.store_report.from_version, report.store_report.to_version) == (
+        "migrated", 11, 12
+    )
+    assert (report.policy_report.status, report.policy_report.from_version, report.policy_report.to_version) == (
+        "migrated", 8, 9
+    )
+    assert read_schema_info(root.store_db) == SchemaInfo(12, 12, cfg.expected_store_id)
+    assert read_schema_info(root.policy_db) == SchemaInfo(9, 9, cfg.expected_store_id)
+    assert read_restore_epoch(root, schema_version=12, os_=adapters) == restore_epoch
+    assert _legacy_snap(root) == before_rows
+
+    with closing(sqlite3.connect(root.store_db)) as sdb:
+        s_tables = {r[0] for r in sdb.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert STORE_V12_TABLES <= s_tables
+        assert sdb.execute(
+            "SELECT artifact_kind, read_mode, delivery_id, artifact_digest "
+            "FROM artifact_send_attempt WHERE id='migration-receipt'"
+        ).fetchone() == ("handoff", None, None, None)
+        shared_dig = digest_bytes(b"skill bytes shared across epochs")
+        for ep in (1, 3):
+            sdb.execute(
+                "INSERT INTO skill_revisions(skill_id, revision_epoch, revision, digest, family_id, variant_key, "
+                "owner_id, scope, repo_key, source, status, title, l0_summary, l1_ref, l1_holder_id, "
+                "resources_json, tags_json, capabilities_json, created_at, created_by_principal) "
+                "VALUES ('sk-multi-ep', ?, 5, ?, 'fam', 'default', 'dan', 'project', 'repo', "
+                "'agent_reported', 'active', 'T', 'L0', ?, 'hid', '[]', '[]', '[]', "
+                "'2026-12-05T08:00:00Z', 'prin')",
+                (ep, shared_dig, shared_dig),
+            )
+        assert sdb.execute(
+            "SELECT revision_epoch FROM skill_revisions WHERE skill_id='sk-multi-ep' AND revision=5 AND digest=? "
+            "ORDER BY revision_epoch",
+            (shared_dig,),
+        ).fetchall() == [(1,), (3,)]
+        sdb.execute("DELETE FROM skill_revisions WHERE skill_id='sk-multi-ep'")
+        sdb.commit()
+
+    with closing(sqlite3.connect(root.policy_db)) as pdb:
+        p_tables = {r[0] for r in pdb.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert POLICY_V9_TABLES <= p_tables
+
+    backups = set(root.backups_dir.iterdir())
+    assert report.store_report.backup in backups and report.policy_report.backup in backups
+    _refuse_old(cfg, adapters)
+
+    no_op = migrate_offline(cfg, adapters)
+    assert no_op.noop
+    assert (no_op.store_report.from_version, no_op.policy_report.from_version) == (12, 9)
+    assert set(root.backups_dir.iterdir()) == backups
+    assert read_restore_epoch(root, schema_version=12, os_=adapters) == restore_epoch
+    assert _legacy_snap(root) == before_rows
+
+    admitted = admit_existing_pair(cfg.data_root, cfg.expected_store_id, adapters, purpose="serve")
+    from superbrain.storage.runtime import open_runtime_under_lease
+
+    reopened_rt = open_runtime_under_lease(admitted)
+    try:
+        assert reopened_rt.policy.resolve_credential(token) == principal
+        assert reopened_rt.policy.trust_generation() == generation
+    finally:
+        reopened_rt.close()
+
+    for new_target in ("store", "policy"):
+        m_cfg, _, _, _ = _build_old_pair(trusted_tmp / f"mixed-{new_target}")
+        m_adm = admit_existing_pair(m_cfg.data_root, m_cfg.expected_store_id, adapters, purpose="migrate")
+        try:
+            migs = KERNEL_STORE_MIGRATIONS if new_target == "store" else KERNEL_POLICY_MIGRATIONS
+            tgt_db = m_adm.root.store_db if new_target == "store" else m_adm.root.policy_db
+            rep = migrate_database(
+                m_adm.root, m_adm.lease, adapters, target=new_target, migrations=migs, now=adapters.clock.now()
+            )
+            assert rep.to_version == (12 if new_target == "store" else 9)
+            assert read_schema_info(tgt_db) == SchemaInfo(rep.to_version, rep.to_version, m_cfg.expected_store_id)
+        finally:
+            m_adm.release()
+        _refuse_old(m_cfg, adapters)
+
+
+def test_sp3_2_explicit_unpin_before_restore_does_not_resurrect_snapshot_pin(trusted_tmp: Path) -> None:
+    from superbrain.storage.skills import SkillStore
+    from superbrain.storage.workspaces import KernelWorkspaceStore
+
+    clock = FakeClock(dt.datetime(2026, 12, 5, 11, 0, tzinfo=dt.UTC))
+    adapters = os_adapters(clock=clock)
+    root_path = trusted_tmp / "explicit-unpin-restore"
+    rt = open_kernel_job_runtime(root_path, adapters, role="sp32-unpin")
+    try:
+        prin = seed_principal_and_credential(
+            rt.policy, owner_id="dan", harness_id="claude-code", machine_id="m1"
+        ).principal
+        ws = register_workspace_direct(rt, clock, prin, alias="ws-unpin", checkout_dir=trusted_tmp / "chk-unpin")
+        rt.store.reconcile_policy()
+        skills = SkillStore(rt.store, rt.policy)
+
+        b1, d1 = _skill_payload("# Snap Pin\n\n## When to Use\nFirst\n")
+        ref_snap = SkillRef("sk-unpin-1", 0, 1, d1)
+        skills.create_and_activate_revision(
+            ref=ref_snap, family_id="fam-unpin", variant_key="default", owner_id="dan",
+            scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+            title="Snap Pin", l0_summary="First", skill_md_bytes=b1, resources=(),
+            tags=(), capabilities=(), principal_id=prin.principal_id, approval_id="apr-u1", now=clock.now(),
+        )
+        b2, d2 = _skill_payload("# Live Pin\n\n## When to Use\nSecond\n")
+        ref_live = SkillRef("sk-unpin-2", 0, 2, d2)
+        skills.create_and_activate_revision(
+            ref=ref_live, family_id="fam-unpin", variant_key="default", owner_id="dan",
+            scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+            title="Live Pin", l0_summary="Second", skill_md_bytes=b2, resources=(),
+            tags=(), capabilities=(), principal_id=prin.principal_id, approval_id="apr-u2", now=clock.now(),
+        )
+        skills.pin_family(
+            repo_id=ws.repo_id, family_id="fam-unpin", ref=ref_snap, owner_id="dan",
+            scope=SkillScope.PROJECT, repo_key=ws.repo_id, variant_key="default",
+            principal_id=prin.principal_id, now=clock.now(),
+        )
+        clock.advance(dt.timedelta(seconds=5))
+        snapshot = create_store_backup(rt.store, adapters, clock.now())
+
+        # Present live pin ref_live overrides snapshot pin ref_snap cleanly across restore.
+        skills.pin_family(
+            repo_id=ws.repo_id, family_id="fam-unpin", ref=ref_live, owner_id="dan",
+            scope=SkillScope.PROJECT, repo_key=ws.repo_id, variant_key="default",
+            principal_id=prin.principal_id, now=clock.now(),
+        )
+    finally:
+        rt.close()
+
+    with maintenance_lease(root_path, adapters) as (root, lease):
+        pol = PolicyStore.open(root, lease, adapters, migrations=KERNEL_POLICY_MIGRATIONS)
+        try:
+            restore_store(root, lease, adapters, snapshot, pol, now=clock.now(), migrations=KERNEL_STORE_MIGRATIONS)
+        finally:
+            pol.close()
+
+    rt_mid = open_kernel_job_runtime(root_path, adapters, role="sp32-unpin-mid")
+    try:
+        sk_mid = SkillStore(rt_mid.store, rt_mid.policy)
+        pins_mid = sk_mid.list_pins(repo_id=ws.repo_id)
+        assert len(pins_mid) == 1 and pins_mid[0].ref == ref_live
+        assert sk_mid.list_pin_losses(repo_id=ws.repo_id) == ()
+
+        # Explicit live unpin -> subsequent restore of snapshot MUST NOT resurrect ref_snap!
+        kstore = KernelWorkspaceStore(rt_mid.store, rt_mid.policy)
+        unpinned = kstore.transact(
+            lambda tx: sk_mid.tx_unpin_family_for_repo(
+                tx, repo_id=ws.repo_id, family_id="fam-unpin",
+                principal_id=prin.principal_id, now=clock.now(),
+            )
+        )
+        assert unpinned == ref_live
+    finally:
+        rt_mid.close()
+
+    with maintenance_lease(root_path, adapters) as (root, lease):
+        pol = PolicyStore.open(root, lease, adapters, migrations=KERNEL_POLICY_MIGRATIONS)
+        try:
+            restore_store(root, lease, adapters, snapshot, pol, now=clock.now(), migrations=KERNEL_STORE_MIGRATIONS)
+        finally:
+            pol.close()
+
+    rt_end = open_kernel_job_runtime(root_path, adapters, role="sp32-unpin-end")
+    try:
+        sk_end = SkillStore(rt_end.store, rt_end.policy)
+        assert sk_end.list_pins(repo_id=ws.repo_id) == ()
+        assert sk_end.list_pin_losses(repo_id=ws.repo_id, include_resolved=True) == ()
+    finally:
+        rt_end.close()

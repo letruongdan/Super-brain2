@@ -3384,9 +3384,9 @@
     "semantic_hash": ""
   },
   "tests/storage/test_sp3_skill_restore.py": {
-    "mtime": 1796472882.304585,
-    "seen": 1796472935.1616213,
-    "ast_hash": "728457e88c6b62020dc2d03420e97365",
+    "mtime": 1796475436.4602263,
+    "seen": 1796475531.1689677,
+    "ast_hash": "36778b583b2eceadf1f699608f1a2ae4",
     "semantic_hash": ""
   },
   "tests/storage/test_swap.py": {
@@ -4131,6 +4131,30 @@
     "mtime": 1796473668.8415217,
     "seen": 1796473723.4210157,
     "ast_hash": "09c43cd5ebcc6df5fe2567ee71156052",
+    "semantic_hash": ""
+  },
+  "docs/notes/sp3-0-fixtures/sp3-wire-skill-read-witnesses.json": {
+    "mtime": 1796466497.6928277,
+    "seen": 1796475531.167546,
+    "ast_hash": "ca34890366a7e7dbffe2bc0503f444d4",
+    "semantic_hash": ""
+  },
+  "docs/notes/2026-12-05-sp3-o11a-b-results.md": {
+    "mtime": 1796466393.2979515,
+    "seen": 1796475531.1691024,
+    "ast_hash": "1bb3a2f9d3285bcc12399d341f8529b4",
+    "semantic_hash": ""
+  },
+  "docs/notes/2026-12-05-sp3-o11c-super-brain2.md": {
+    "mtime": 1796464674.714156,
+    "seen": 1796475531.1691043,
+    "ast_hash": "fc95b1c7b54bbe4afc77c09c58eddfbf",
+    "semantic_hash": ""
+  },
+  "docs/reviews/2026-12-05-sp3-0-execution-fix-note.md": {
+    "mtime": 1796469343.4660988,
+    "seen": 1796475531.1692052,
+    "ast_hash": "5ac1edd789dd0cffbc78e12c94786b3f",
     "semantic_hash": ""
   }
 }

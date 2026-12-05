@@ -1,0 +1,514 @@
+{
+  "fixture_version": "sp3-1-get-artifact-witness-v2",
+  "status": "requirement_derived_pending_canonical_skill_result_schema",
+  "sources": [
+    "SP3 plan §SP3-1",
+    "O11 design §3.2 and §3.6",
+    "R8 O11 protocol fixture"
+  ],
+  "read_instructions": [
+    "Paths in remove and replace are dot-delimited. Apply each case to a fresh deep copy of its base.",
+    "Result witnesses are field projections. Populate other required fields from the canonical result after SP3-1 locks it.",
+    "A mismatched but well-formed Delivery or complete ref is a server binding check, not a shape check.",
+    "For the redacted resource case, insert a well-formed ArtifactResource in the resources array. Do not send content from real repositories.",
+    "A syntactically valid served_receipt_id is checked against the attempt that actually supplied the resources. Replay witnesses require real state changes and instrumentation, not schema validation alone."
+  ],
+  "result_schema_questions": [
+    "The proposal requires served_receipt_id on both skill ok modes and forbids it on blocked results. Other canonical outer fields still need to be populated from the locked SP3-1 result schema.",
+    "The legacy redacted result in the R8 fixture lacks skill_ref, read_mode and delivery_id; preserve it as historical evidence and use this overlay for the revised contract."
+  ],
+  "valid_requests": {
+    "explicit": {
+      "schema_version": "2.0",
+      "workspace_id": "ws-synth-x",
+      "task_id": "task-synth-01",
+      "skill_ref": {
+        "skill_id": "sk-migration-check-01",
+        "revision_epoch": 0,
+        "revision": 1,
+        "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "level": "L1",
+      "idempotency_key": "idem_explicit_read_0001"
+    },
+    "delivery": {
+      "schema_version": "2.0",
+      "workspace_id": "ws-synth-x",
+      "task_id": "task-synth-01",
+      "delivery_id": "del-synth-01",
+      "skill_ref": {
+        "skill_id": "sk-migration-check-01",
+        "revision_epoch": 0,
+        "revision": 1,
+        "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "level": "L1",
+      "idempotency_key": "idem_delivery_read_0001"
+    }
+  },
+  "valid_result_projections": [
+    {
+      "id": "explicit_ok",
+      "request": "explicit",
+      "preconditions": "The repository, principal, task and full ref are authorized.",
+      "expected_wire_valid": true,
+      "required_projection": {
+        "status": "ok",
+        "skill_ref": {
+          "skill_id": "sk-migration-check-01",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "read_mode": "explicit",
+        "served_receipt_id": "receipt-synth-explicit-01"
+      },
+      "forbidden_fields": [
+        "delivery_id"
+      ]
+    },
+    {
+      "id": "explicit_redacted",
+      "request": "explicit",
+      "preconditions": "The repository, principal, task and full ref are authorized. The revision is subsequently revoked.",
+      "expected_wire_valid": true,
+      "required_projection": {
+        "status": "redacted",
+        "skill_ref": {
+          "skill_id": "sk-migration-check-01",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "read_mode": "explicit",
+        "reason": "revoked",
+        "resources": []
+      },
+      "forbidden_fields": [
+        "delivery_id",
+        "served_receipt_id"
+      ]
+    },
+    {
+      "id": "delivery_ok",
+      "request": "delivery",
+      "preconditions": "The repository, principal, task and full ref are authorized.",
+      "expected_wire_valid": true,
+      "required_projection": {
+        "status": "ok",
+        "skill_ref": {
+          "skill_id": "sk-migration-check-01",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "read_mode": "delivery",
+        "delivery_id": "del-synth-01",
+        "served_receipt_id": "receipt-synth-delivery-01"
+      },
+      "forbidden_fields": []
+    },
+    {
+      "id": "delivery_redacted",
+      "request": "delivery",
+      "preconditions": "The repository, principal, task and full ref are authorized. The revision is subsequently revoked.",
+      "expected_wire_valid": true,
+      "required_projection": {
+        "status": "redacted",
+        "skill_ref": {
+          "skill_id": "sk-migration-check-01",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "read_mode": "delivery",
+        "delivery_id": "del-synth-01",
+        "reason": "revoked",
+        "resources": []
+      },
+      "forbidden_fields": [
+        "served_receipt_id"
+      ]
+    },
+    {
+      "id": "delivery_no_longer_eligible",
+      "request": "delivery",
+      "preconditions": "Binding and full ref remain authorized and active, but the current pin selects another full ref.",
+      "expected_wire_valid": true,
+      "required_projection": {
+        "status": "no_longer_eligible",
+        "delivery_id": "del-synth-01",
+        "skill_ref": {
+          "skill_id": "sk-migration-check-01",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "reason": "pin_changed"
+      },
+      "forbidden_fields": [
+        "served_receipt_id"
+      ]
+    }
+  ],
+  "invalid_request_mutations": [
+    {
+      "id": "no_ref_with_delivery",
+      "base": "delivery",
+      "remove": [
+        "skill_ref"
+      ],
+      "expected_wire_valid": false
+    },
+    {
+      "id": "explicit_missing_ref_skill_id",
+      "base": "explicit",
+      "remove": [
+        "skill_ref.skill_id"
+      ],
+      "expected_wire_valid": false
+    },
+    {
+      "id": "explicit_missing_ref_revision_epoch",
+      "base": "explicit",
+      "remove": [
+        "skill_ref.revision_epoch"
+      ],
+      "expected_wire_valid": false
+    },
+    {
+      "id": "explicit_missing_ref_revision",
+      "base": "explicit",
+      "remove": [
+        "skill_ref.revision"
+      ],
+      "expected_wire_valid": false
+    },
+    {
+      "id": "explicit_missing_ref_digest",
+      "base": "explicit",
+      "remove": [
+        "skill_ref.digest"
+      ],
+      "expected_wire_valid": false
+    },
+    {
+      "id": "delivery_missing_ref_skill_id",
+      "base": "delivery",
+      "remove": [
+        "skill_ref.skill_id"
+      ],
+      "expected_wire_valid": false
+    },
+    {
+      "id": "delivery_missing_ref_revision_epoch",
+      "base": "delivery",
+      "remove": [
+        "skill_ref.revision_epoch"
+      ],
+      "expected_wire_valid": false
+    },
+    {
+      "id": "delivery_missing_ref_revision",
+      "base": "delivery",
+      "remove": [
+        "skill_ref.revision"
+      ],
+      "expected_wire_valid": false
+    },
+    {
+      "id": "delivery_missing_ref_digest",
+      "base": "delivery",
+      "remove": [
+        "skill_ref.digest"
+      ],
+      "expected_wire_valid": false
+    }
+  ],
+  "invalid_result_mutations": [
+    {
+      "id": "explicit_ok_missing_skill_ref",
+      "base": "explicit_ok",
+      "remove": [
+        "skill_ref"
+      ],
+      "expected_wire_valid": false
+    },
+    {
+      "id": "explicit_ok_missing_skill_ref.revision_epoch",
+      "base": "explicit_ok",
+      "remove": [
+        "skill_ref.revision_epoch"
+      ],
+      "expected_wire_valid": false
+    },
+    {
+      "id": "explicit_ok_missing_read_mode",
+      "base": "explicit_ok",
+      "remove": [
+        "read_mode"
+      ],
+      "expected_wire_valid": false
+    },
+    {
+      "id": "explicit_redacted_missing_skill_ref",
+      "base": "explicit_redacted",
+      "remove": [
+        "skill_ref"
+      ],
+      "expected_wire_valid": false
+    },
+    {
+      "id": "explicit_redacted_missing_skill_ref.revision_epoch",
+      "base": "explicit_redacted",
+      "remove": [
+        "skill_ref.revision_epoch"
+      ],
+      "expected_wire_valid": false
+    },
+    {
+      "id": "explicit_redacted_missing_read_mode",
+      "base": "explicit_redacted",
+      "remove": [
+        "read_mode"
+      ],
+      "expected_wire_valid": false
+    },
+    {
+      "id": "delivery_ok_missing_skill_ref",
+      "base": "delivery_ok",
+      "remove": [
+        "skill_ref"
+      ],
+      "expected_wire_valid": false
+    },
+    {
+      "id": "delivery_ok_missing_skill_ref.revision_epoch",
+      "base": "delivery_ok",
+      "remove": [
+        "skill_ref.revision_epoch"
+      ],
+      "expected_wire_valid": false
+    },
+    {
+      "id": "delivery_ok_missing_read_mode",
+      "base": "delivery_ok",
+      "remove": [
+        "read_mode"
+      ],
+      "expected_wire_valid": false
+    },
+    {
+      "id": "delivery_redacted_missing_skill_ref",
+      "base": "delivery_redacted",
+      "remove": [
+        "skill_ref"
+      ],
+      "expected_wire_valid": false
+    },
+    {
+      "id": "delivery_redacted_missing_skill_ref.revision_epoch",
+      "base": "delivery_redacted",
+      "remove": [
+        "skill_ref.revision_epoch"
+      ],
+      "expected_wire_valid": false
+    },
+    {
+      "id": "delivery_redacted_missing_read_mode",
+      "base": "delivery_redacted",
+      "remove": [
+        "read_mode"
+      ],
+      "expected_wire_valid": false
+    },
+    {
+      "id": "explicit_with_delivery_id",
+      "base": "explicit_ok",
+      "replace": {
+        "delivery_id": "del-synth-01"
+      },
+      "expected_wire_valid": false
+    },
+    {
+      "id": "delivery_without_delivery_id",
+      "base": "delivery_ok",
+      "remove": [
+        "delivery_id"
+      ],
+      "expected_wire_valid": false
+    },
+    {
+      "id": "delivery_wrong_mode",
+      "base": "delivery_redacted",
+      "replace": {
+        "read_mode": "explicit"
+      },
+      "expected_wire_valid": false
+    },
+    {
+      "id": "explicit_unknown_mode",
+      "base": "explicit_redacted",
+      "replace": {
+        "read_mode": "implicit"
+      },
+      "expected_wire_valid": false
+    },
+    {
+      "id": "redacted_result_contains_resource",
+      "base": "delivery_redacted",
+      "replace": {
+        "resources": "one valid ArtifactResource in a list"
+      },
+      "expected_wire_valid": false
+    },
+    {
+      "id": "explicit_ok_missing_served_receipt_id",
+      "base": "explicit_ok",
+      "remove": [
+        "served_receipt_id"
+      ],
+      "expected_wire_valid": false
+    },
+    {
+      "id": "delivery_ok_missing_served_receipt_id",
+      "base": "delivery_ok",
+      "remove": [
+        "served_receipt_id"
+      ],
+      "expected_wire_valid": false
+    },
+    {
+      "id": "explicit_redacted_contains_prior_served_receipt_id",
+      "base": "explicit_redacted",
+      "replace": {
+        "served_receipt_id": "receipt-synth-explicit-01"
+      },
+      "expected_wire_valid": false
+    },
+    {
+      "id": "delivery_redacted_contains_prior_served_receipt_id",
+      "base": "delivery_redacted",
+      "replace": {
+        "served_receipt_id": "receipt-synth-delivery-01"
+      },
+      "expected_wire_valid": false
+    },
+    {
+      "id": "delivery_no_longer_eligible_contains_prior_served_receipt_id",
+      "base": "delivery_no_longer_eligible",
+      "replace": {
+        "served_receipt_id": "receipt-synth-delivery-01"
+      },
+      "expected_wire_valid": false
+    }
+  ],
+  "valid_request_server_rejections": [
+    {
+      "id": "other_delivery",
+      "base": "delivery",
+      "replace": {
+        "delivery_id": "del-synth-other"
+      },
+      "preconditions": "The named Delivery belongs to another principal or workspace.",
+      "expected_wire_valid": true,
+      "expected_server_error": "not_found",
+      "expected_skill_cas_reads": 0
+    },
+    {
+      "id": "ref_outside_delivery",
+      "base": "delivery",
+      "replace": {
+        "skill_ref.revision_epoch": 1
+      },
+      "preconditions": "The replacement full ref exists and is visible but was not nominated on this Delivery.",
+      "expected_wire_valid": true,
+      "expected_server_error": "not_found",
+      "expected_skill_cas_reads": 0
+    },
+    {
+      "id": "missing_ref_old_epoch",
+      "base": "explicit",
+      "replace": {
+        "skill_ref.revision_epoch": 1
+      },
+      "preconditions": "Only the otherwise identical epoch-0 ref exists after restore.",
+      "expected_wire_valid": true,
+      "expected_server_error": "not_found",
+      "expected_skill_cas_reads": 0
+    },
+    {
+      "id": "explicit_cross_repo_revoked",
+      "base": "explicit",
+      "replace": {
+        "workspace_id": "ws-synth-y"
+      },
+      "preconditions": "The revision is revoked and project-scoped to repo X. Caller only has repo Y access.",
+      "expected_wire_valid": true,
+      "expected_server_error": "not_found",
+      "expected_skill_cas_reads": 0
+    }
+  ],
+  "wire_valid_result_runtime_binding": [
+    {
+      "id": "delivery_ok_echoes_explicit_attempt_receipt",
+      "base": "delivery_ok",
+      "replace": {
+        "served_receipt_id": "receipt-synth-explicit-01"
+      },
+      "preconditions": "Both reads actually supplied identical bytes for the same principal, task and full ref.",
+      "expected_wire_valid": true,
+      "expected_runtime_binding_valid": false,
+      "assertion": "The returned receipt belongs to an explicit attempt, not the attempt that served the named Delivery."
+    },
+    {
+      "id": "explicit_ok_echoes_delivery_attempt_receipt",
+      "base": "explicit_ok",
+      "replace": {
+        "served_receipt_id": "receipt-synth-delivery-01"
+      },
+      "preconditions": "Both reads actually supplied identical bytes for the same principal, task and full ref.",
+      "expected_wire_valid": true,
+      "expected_runtime_binding_valid": false,
+      "assertion": "The returned receipt belongs to a Delivery attempt, not the attempt that served the explicit read."
+    }
+  ],
+  "runtime_replay_witnesses": [
+    {
+      "id": "explicit_ok_replay_after_revocation",
+      "request": "explicit",
+      "initial_result": "explicit_ok",
+      "intervening_state_change": "Revoke the full ref while retaining its repository, task and principal binding.",
+      "replay_request": "Reuse the byte-for-byte initial request including idempotency_key, task, principal and scope.",
+      "expected_replay_result": "explicit_redacted",
+      "expected_skill_cas_reads": 0,
+      "expected_new_content_served_receipts": 0,
+      "expected_new_usage_loads": 0,
+      "prior_receipt_assertion": "Keep historical receipt evidence for the original send, do not return it in the blocked replay or treat the replay as a fresh read authorization."
+    },
+    {
+      "id": "delivery_ok_replay_after_revocation",
+      "request": "delivery",
+      "initial_result": "delivery_ok",
+      "intervening_state_change": "Revoke the full ref while retaining the Delivery and ref binding.",
+      "replay_request": "Reuse the byte-for-byte initial request including idempotency_key, task, principal and scope.",
+      "expected_replay_result": "delivery_redacted",
+      "expected_skill_cas_reads": 0,
+      "expected_new_content_served_receipts": 0,
+      "expected_new_usage_loads": 0,
+      "prior_receipt_assertion": "Keep historical receipt evidence for the original send, do not return it in the blocked replay or treat the replay as a fresh read authorization."
+    },
+    {
+      "id": "delivery_ok_replay_after_pin_changes",
+      "request": "delivery",
+      "initial_result": "delivery_ok",
+      "intervening_state_change": "Pin another active full ref for this repo and family while keeping the original ref active and authorized.",
+      "replay_request": "Reuse the byte-for-byte initial request including idempotency_key, task, principal and scope.",
+      "expected_replay_result": "delivery_no_longer_eligible",
+      "expected_skill_cas_reads": 0,
+      "expected_new_content_served_receipts": 0,
+      "expected_new_usage_loads": 0,
+      "prior_receipt_assertion": "Keep historical receipt evidence for the original send, do not return it in the blocked replay or treat the replay as a fresh read authorization."
+    }
+  ]
+}
