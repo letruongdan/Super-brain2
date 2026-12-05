@@ -2462,6 +2462,60 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
         elapsed_50 = _t_i10.monotonic() - t0
         assert exc_50.value.code is ErrorCode.REVISION_CONFLICT and elapsed_50 < 0.2, elapsed_50
 
+        # Codex R7: Multi-line titles containing fence markers recover across all 3 paths,
+        # while unclosed fences inside ANY of the 5 section bodies fail closed with REVISION_CONFLICT.
+        for ml_tag, ml_title in (
+            ("ml_tilde", "Multi-line title\n~~~ notes"),
+            ("ml_bt", "Multi-line title\n```notes"),
+            ("ml_closed", "Head\n```md\nx\n```"),
+            ("ml_crlf", "Title\r\n~~~ notes"),
+        ):
+            ml_md = _rsm(
+                title=ml_title,
+                when_to_use="When ml",
+                procedure="Step 1",
+                pitfalls="Pit 1",
+                verification="Ver 1",
+            )
+            parsed_ml = _ext_strict(ml_md.decode("utf-8"))
+            assert parsed_ml["title"] == ml_title and parsed_ml["when_to_use"] == "When ml"
+            ml_dig, _ = _ccd(skill_md_bytes=ml_md, resources=())
+            ml_ref = SkillRef(f"sk-ml-{ml_tag}", 0, 1, ml_dig)
+            skills.create_and_activate_revision(
+                ref=ml_ref, family_id=f"fam-{ml_tag}", variant_key="default", owner_id="dan",
+                scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+                title=ml_title, l0_summary="Multi-line title", skill_md_bytes=ml_md, resources=(),
+                tags=(), capabilities=(), principal_id=prin.principal_id,
+                approval_id=f"apr-{ml_tag}", now=clock.now(),
+            )
+            ml_rev = skills.read_revision_by_ref(ml_ref)
+            assert ml_rev is not None and ml_rev.sections is not None
+            assert ml_rev.sections["when_to_use"] == "When ml"
+            with rt.store.transaction() as txn:
+                txn.db.execute(
+                    "UPDATE skill_revisions SET sections_json = NULL "
+                    "WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",
+                    (ml_ref.skill_id, ml_ref.revision_epoch, ml_ref.revision, ml_ref.digest),
+                )
+            res_ml_p = _call_submit(
+                br, rt, cred, task_id=task_id, session_id=f"s-{ml_tag}", scope=scope,
+                idem_key=_k(f"patch-{ml_tag}"),
+                extra={"skill_patch": {"base_ref": ml_ref.to_dict(), "verification": f"Ver {ml_tag}"}},
+            )
+            rev_ml_p = skills.read_revision_by_ref(SkillRef.from_dict(res_ml_p["skill_ref"]))
+            assert rev_ml_p is not None and rev_ml_p.title == ml_title
+            assert rev_ml_p.sections is not None and rev_ml_p.sections["when_to_use"] == "When ml"
+
+        for sec_name in ("when_to_use", "procedure", "pitfalls", "verification", "harness_notes"):
+            sec_kw: dict[str, str] = {
+                "when_to_use": "W", "procedure": "P", "pitfalls": "Q", "verification": "V",
+            }
+            sec_kw[sec_name] = "Body\n```python\nunclosed"
+            bad_sec_md = _rsm(title="Unclosed sec", **sec_kw).decode("utf-8")
+            with pytest.raises(BrainError) as exc_sec:
+                _ext_strict(bad_sec_md)
+            assert exc_sec.value.code is ErrorCode.REVISION_CONFLICT, sec_name
+
         # 2. Concurrent activation + rejection grants -> REJECTED skill closes activation grant with base_head_conflict
         p_conc = _call_submit(
             br, rt, cred, task_id=task_id, session_id="s-conc", scope=scope, idem_key=_k("r4-conc-sub"),

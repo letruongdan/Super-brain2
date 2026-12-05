@@ -64,6 +64,7 @@ from superbrain.core._kernel_base import (
     require_sha256_digest,
     require_workspace_alias,
     require_workspace_hint,
+    validate_nonneg_int_tuple,
 )
 from superbrain.core._kernel_daemon import (
     CAPTURE_GAPS_PRESENT_CODE,
@@ -216,6 +217,7 @@ class Call:
     arguments: dict[str, JsonValue]
     correlation_id: str | None
     selected_scope: Scope | None
+    explicit_handoff_ack_indices: tuple[int, ...] = field(default=(), repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.tool, str) or not self.tool:
@@ -227,6 +229,7 @@ class Call:
                 raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
         if self.selected_scope is not None and not isinstance(self.selected_scope, Scope):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+        validate_nonneg_int_tuple(self.explicit_handoff_ack_indices)
 
 
 @dataclass(frozen=True)

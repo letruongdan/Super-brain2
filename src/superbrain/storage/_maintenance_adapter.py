@@ -223,6 +223,32 @@ def _build_preview(
     )
 
 
+def _preflight_restore_fences(
+    root: DataRoot,
+    *,
+    target: Literal["store", "policy"],
+    backup: Path,
+    store_id: str,
+    s_migs: Sequence[Migration],
+    p_migs: Sequence[Migration],
+    os_: OsAdapters,
+) -> tuple[BackupManifest, int | None]:
+    policy_ver, store_ver = _check_live_schema_ceilings(root, store_migrations=s_migs, policy_migrations=p_migs)
+    manifest = _verify_target_backup(
+        backup, target=target, store_id=store_id, store_migrations=s_migs, policy_migrations=p_migs, os_=os_
+    )
+    _check_restore_fences(
+        root,
+        target=target,
+        backup=backup,
+        store_id=store_id,
+        store_migrations=s_migs,
+        policy_migrations=p_migs,
+        policy_ver=policy_ver,
+    )
+    return manifest, store_ver
+
+
 class StorageMaintenanceAdapter(MaintenanceStoragePort):
     """Concrete ``MaintenanceStoragePort`` backed by ``superbrain.storage``."""
 
@@ -253,9 +279,8 @@ class StorageMaintenanceAdapter(MaintenanceStoragePort):
     ) -> RestorePreview:
         s_migs, p_migs = _store_migs(store_migrations), _policy_migs(policy_migrations)
         root = verify_existing_data_root(root_path, os_)
-        _check_live_schema_ceilings(root, store_migrations=s_migs, policy_migrations=p_migs)
-        manifest = _verify_target_backup(
-            backup, target=target, store_id=store_id, store_migrations=s_migs, policy_migrations=p_migs, os_=os_
+        manifest, _ = _preflight_restore_fences(
+            root, target=target, backup=backup, store_id=store_id, s_migs=s_migs, p_migs=p_migs, os_=os_
         )
         lease = acquire_writer_unbumped(root, os_)
         try:
@@ -287,9 +312,8 @@ class StorageMaintenanceAdapter(MaintenanceStoragePort):
     ) -> tuple[RestorePreview, IssuedNonce | None]:
         s_migs, p_migs = _store_migs(store_migrations), _policy_migs(policy_migrations)
         root = verify_existing_data_root(root_path, os_)
-        _check_live_schema_ceilings(root, store_migrations=s_migs, policy_migrations=p_migs)
-        manifest = _verify_target_backup(
-            backup, target=target, store_id=store_id, store_migrations=s_migs, policy_migrations=p_migs, os_=os_
+        manifest, _ = _preflight_restore_fences(
+            root, target=target, backup=backup, store_id=store_id, s_migs=s_migs, p_migs=p_migs, os_=os_
         )
         lease = acquire_writer_unbumped(root, os_)
         try:
@@ -368,18 +392,8 @@ class StorageMaintenanceAdapter(MaintenanceStoragePort):
         s_migs, p_migs = _store_migs(store_migrations), _policy_migs(policy_migrations)
         dr = cast(DataRoot, root)
         wl = cast(WriterLease, lease)
-        policy_ver, _ = _check_live_schema_ceilings(dr, store_migrations=s_migs, policy_migrations=p_migs)
-        manifest = _verify_target_backup(
-            backup, target=target, store_id=store_id, store_migrations=s_migs, policy_migrations=p_migs, os_=os_
-        )
-        _check_restore_fences(
-            dr,
-            target=target,
-            backup=backup,
-            store_id=store_id,
-            store_migrations=s_migs,
-            policy_migrations=p_migs,
-            policy_ver=policy_ver,
+        manifest, _ = _preflight_restore_fences(
+            dr, target=target, backup=backup, store_id=store_id, s_migs=s_migs, p_migs=p_migs, os_=os_
         )
         prev = _build_preview(
             dr,
@@ -407,18 +421,8 @@ class StorageMaintenanceAdapter(MaintenanceStoragePort):
     ) -> tuple[VerifiedBackupInfo, int | None]:
         s_migs, p_migs = _store_migs(store_migrations), _policy_migs(policy_migrations)
         root = verify_existing_data_root(root_path, os_)
-        policy_ver, store_ver = _check_live_schema_ceilings(root, store_migrations=s_migs, policy_migrations=p_migs)
-        manifest = _verify_target_backup(
-            backup, target=target, store_id=store_id, store_migrations=s_migs, policy_migrations=p_migs, os_=os_
-        )
-        _check_restore_fences(
-            root,
-            target=target,
-            backup=backup,
-            store_id=store_id,
-            store_migrations=s_migs,
-            policy_migrations=p_migs,
-            policy_ver=policy_ver,
+        manifest, store_ver = _preflight_restore_fences(
+            root, target=target, backup=backup, store_id=store_id, s_migs=s_migs, p_migs=p_migs, os_=os_
         )
         return _to_info(manifest), store_ver
 

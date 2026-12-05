@@ -151,15 +151,18 @@ def _reject_nested_authority_keys(node: JsonValue) -> None:
             stack.extend(current)
 
 
-def _validate_read_acks(raw_acks: JsonValue) -> None:
+def _validate_read_acks(raw_acks: JsonValue) -> tuple[int, ...]:
     if not isinstance(raw_acks, list):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
-    for item in raw_acks:
+    explicit_indices: list[int] = []
+    for idx, item in enumerate(raw_acks):
         if not isinstance(item, dict):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
         ReadAckInput.from_dict(item)
         if item.get("artifact_kind") == "handoff":
+            explicit_indices.append(idx)
             item.pop("artifact_kind", None)
+    return tuple(explicit_indices)
 
 
 def _validate_workspace_selector(business: dict[str, JsonValue]) -> None:
@@ -227,6 +230,7 @@ def normalize_call(
         key: _clone_json(val) for key, val in args.items() if key not in _IDENTITY_FIELDS
     }
 
+    explicit_ack_indices: tuple[int, ...] = ()
     if tool == "prepare_task":
         _normalize_prepare_task(business)
     elif tool == "search_knowledge":
@@ -244,7 +248,7 @@ def normalize_call(
         normalize_get_artifact_args(business, require_idempotency_key=_require_idempotency_key)
         _require_idempotency_key(business["idempotency_key"])
     elif tool == "submit_episode":
-        _normalize_submit_episode(business)
+        explicit_ack_indices = _normalize_submit_episode(business)
     elif tool == "record_outcome":
         _check_keys(
             business,
@@ -267,7 +271,7 @@ def normalize_call(
             for ref_item in refs:
                 validate_applied_object_ref(ref_item)
         if "read_acks" in business:
-            _validate_read_acks(business["read_acks"])
+            explicit_ack_indices = _validate_read_acks(business["read_acks"])
         _require_idempotency_key(business["idempotency_key"])
     elif tool == "request_improvement":
         _check_keys(
@@ -308,6 +312,7 @@ def normalize_call(
         arguments=business,
         correlation_id=correlation_id,
         selected_scope=selected_scope,
+        explicit_handoff_ack_indices=explicit_ack_indices,
     )
 
 

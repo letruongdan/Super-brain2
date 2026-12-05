@@ -95,7 +95,7 @@ def _normalize_prepare_task(business: dict[str, JsonValue]) -> None:
     _m._require_idempotency_key(business["idempotency_key"])
 
 
-def _normalize_submit_episode(business: dict[str, JsonValue]) -> None:
+def _normalize_submit_episode(business: dict[str, JsonValue]) -> tuple[int, ...]:
     _m._check_keys(
         business,
         required=frozenset({"schema_version", "task_id", "session_id", "evidence", "idempotency_key"}),
@@ -182,9 +182,11 @@ def _normalize_submit_episode(business: dict[str, JsonValue]) -> None:
             for cond in conds:
                 _m._require_nonempty_text(cond)
 
+    explicit_indices: tuple[int, ...] = ()
     if "read_acks" in business:
-        _m._validate_read_acks(business["read_acks"])
+        explicit_indices = _m._validate_read_acks(business["read_acks"])
     _m._require_idempotency_key(business["idempotency_key"])
+    return explicit_indices
 
 # Imported last: the original module re-exports the names above, so it may import this module first.
 from superbrain.core import wire as _m  # noqa: E402

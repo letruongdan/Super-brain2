@@ -88,6 +88,17 @@ def _split_read_acks_envelope(
     return p0[:split_pos], p0[split_pos:]
 
 
+def _base_mode_for_item(
+    base_mode: str,
+    idx: int,
+    forms: Mapping[str, tuple[bool, object]],
+    exp_set: frozenset[int],
+) -> str:
+    if base_mode == "exp_verbatim":
+        return "add_kind" if idx in exp_set and "add_kind" in forms else "orig"
+    return base_mode if base_mode in forms else "orig"
+
+
 def _match_k1_read_ack_outlier(
     key_bytes: bytes,
     tool: str,
@@ -95,8 +106,10 @@ def _match_k1_read_ack_outlier(
     base_args: Mapping[str, object],
     item_roles: list[tuple[str, dict[str, tuple[bool, object]]]],
     expected_bytes: bytes,
+    *,
+    exp_set: frozenset[int] = frozenset(),
 ) -> tuple[int, ...] | None:
-    """Match a single-item encoding outlier (``k=1``) over uniform base forms using streaming ``hmac.copy()``."""
+    """Match a single-item encoding outlier (``k=1``) over uniform or explicit base forms via ``hmac.copy()``."""
     prefix, suffix = _split_read_acks_envelope(tool, scope_dict, base_args)
     item_json = [
         {mode: canonical_json(val) for mode, (_conv, val) in forms.items()}
@@ -104,15 +117,21 @@ def _match_k1_read_ack_outlier(
     ]
     n_items = len(item_roles)
     role_names = {role for role, _forms in item_roles}
-    base_modes: list[str] = ["orig", "add_kind", "strip_legacy"]
+    base_modes: list[str] = []
+    if exp_set:
+        base_modes.append("exp_verbatim")
+    base_modes.extend(("orig", "add_kind", "strip_legacy"))
     if "has_kind" in role_names:
         base_modes.append("strip_kind")
     for base_mode in base_modes:
-        if base_mode != "orig" and not any(base_mode in forms for _r, forms in item_roles):
+        if base_mode not in {"orig", "exp_verbatim"} and not any(base_mode in forms for _r, forms in item_roles):
             continue
-        base_choices = [forms.get(base_mode, forms["orig"]) for _r, forms in item_roles]
+        base_choices = [
+            item_roles[i][1][_base_mode_for_item(base_mode, i, item_roles[i][1], exp_set)]
+            for i in range(n_items)
+        ]
         base_bytes = [
-            item_json[i][base_mode if base_mode in item_roles[i][1] else "orig"]
+            item_json[i][_base_mode_for_item(base_mode, i, item_roles[i][1], exp_set)]
             for i in range(n_items)
         ]
         tail_mv = memoryview(b",".join(base_bytes) + suffix)
@@ -124,7 +143,7 @@ def _match_k1_read_ack_outlier(
                 mac_prefix.update(b",")
                 pos += 1
             _role, forms = item_roles[i]
-            eff_base = base_mode if base_mode in forms else "orig"
+            eff_base = _base_mode_for_item(base_mode, i, forms, exp_set)
             for alt_mode, (alt_conv, _alt_val) in forms.items():
                 if alt_mode == eff_base:
                     continue
@@ -156,6 +175,7 @@ def _verify_legacy_read_ack_hmac(
     ]
     item_roles: list[tuple[str, dict[str, tuple[bool, object]]]] = []
     combo_product = 1
+    exp_set: frozenset[int] = frozenset()
     if isinstance(raw_acks, list) and raw_acks and principal_id is not None and resolve_send_attempt is not None:
         per_item_opts: list[list[tuple[bool, object]]] = []
         for item in raw_acks:
@@ -249,6 +269,27 @@ def _verify_legacy_read_ack_hmac(
                 for combo in itertools.product(*per_item_opts):
                     _add_ack_cand(combo)
 
+            # Verbatim historical form + cross-era form preserving explicit_handoff_ack_indices in O(N)
+            if call.explicit_handoff_ack_indices:
+                exp_set = frozenset(
+                    i
+                    for i in call.explicit_handoff_ack_indices
+                    if 0 <= i < len(item_roles) and item_roles[i][0] == "no_kind" and "add_kind" in item_roles[i][1]
+                )
+                if exp_set:
+                    _add_ack_cand(
+                        tuple(
+                            forms["add_kind"] if i in exp_set else forms["orig"]
+                            for i, (_r, forms) in enumerate(item_roles)
+                        )
+                    )
+                    _add_ack_cand(
+                        tuple(
+                            forms["add_kind"] if i in exp_set else forms.get("strip_legacy", forms["orig"])
+                            for i, (_r, forms) in enumerate(item_roles)
+                        )
+                    )
+
     has_applied = call.tool == "record_outcome" and "applied_refs" in call.arguments
     raw_applied = call.arguments.get("applied_refs")
     applied_variants: list[tuple[bool, object | None]] = [(False, raw_applied if has_applied else None)]
@@ -291,7 +332,7 @@ def _verify_legacy_read_ack_hmac(
             if app_stripped:
                 cand_base["applied_refs"] = app_val
             k1_conv = _match_k1_read_ack_outlier(
-                key_bytes, call.tool, scope_dict, cand_base, item_roles, expected_bytes
+                key_bytes, call.tool, scope_dict, cand_base, item_roles, expected_bytes, exp_set=exp_set
             )
             if k1_conv is not None:
                 matched = True

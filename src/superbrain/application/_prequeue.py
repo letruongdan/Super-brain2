@@ -151,6 +151,7 @@ def reconstruct_queued_call(queued: QueuedKernelRequest) -> Call:
         arguments=arguments,
         correlation_id=queued.correlation_id,
         selected_scope=queued.selected_scope,
+        explicit_handoff_ack_indices=queued.explicit_handoff_ack_indices,
     )
     if canonical_request_payload(call) != queued.canonical_payload:
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "integrity failure")
@@ -295,4 +296,5 @@ def admit_prequeue_request(
         request_digest_key_id=request_digest_key_id,
         request_digest=request_digest,
         remaining_local_budget_ns=remaining_local_budget_ns,
+        explicit_handoff_ack_indices=call.explicit_handoff_ack_indices,
     )

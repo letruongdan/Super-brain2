@@ -45,6 +45,12 @@ def is_strict_int(value: object) -> bool:
     return type(value) is int
 
 
+def validate_nonneg_int_tuple(values: object) -> None:
+    """Validate that ``values`` is a ``tuple`` of non-negative strict integers."""
+    if not isinstance(values, tuple) or any(not is_strict_int(v) or v < 0 for v in values):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+
+
 def require_opaque_id(value: object, *, label: str = "id") -> str:
     if not isinstance(value, str) or not OPAQUE_ID_RE.fullmatch(value):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")

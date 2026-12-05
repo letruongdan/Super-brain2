@@ -11,6 +11,7 @@ from superbrain.core._kernel_base import (
     require_opaque_id,
     require_positive_int,
     require_sha256_digest,
+    validate_nonneg_int_tuple,
 )
 from superbrain.core._kernel_dispatch import PrivateRequestAuth
 from superbrain.core._kernel_workspace import COMMIT_RESERVE_NS, LOCAL_PHASE_BUDGET_NS
@@ -124,6 +125,7 @@ class QueuedKernelRequest:
     request_digest_key_id: str | None = None
     request_digest: str | None = None
     remaining_local_budget_ns: int = LOCAL_PHASE_BUDGET_NS
+    explicit_handoff_ack_indices: tuple[int, ...] = field(default=(), repr=False, compare=False)
 
     def __post_init__(self) -> None:
         require_opaque_id(self.store_id, label="store_id")
@@ -143,6 +145,7 @@ class QueuedKernelRequest:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
         if type(self.canonical_payload) is not bytes or not self.canonical_payload:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+        validate_nonneg_int_tuple(self.explicit_handoff_ack_indices)
         if self.scope_key is not None:
             if not isinstance(self.scope_key, ReservationScopeKey):
                 raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
