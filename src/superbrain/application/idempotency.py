@@ -76,6 +76,70 @@ def compute_request_hmac(key_bytes: bytes, call: Call, canonical_payload: bytes 
     return compute_canonical_payload_hmac(key_bytes, payload)
 
 
+def _split_read_acks_envelope(
+    tool: str,
+    scope_dict: Mapping[str, object] | None,
+    base_args: Mapping[str, object],
+) -> tuple[bytes, bytes]:
+    """Return exact canonical JSON ``(prefix, suffix)`` immediately enclosing ``read_acks`` elements."""
+    p0 = canonical_json({"tool": tool, "selected_scope": scope_dict, "arguments": {**base_args, "read_acks": []}})
+    p1 = canonical_json({"tool": tool, "selected_scope": scope_dict, "arguments": {**base_args, "read_acks": [1]}})
+    split_pos = next(i for i, (a, b) in enumerate(zip(p0, p1, strict=False)) if a != b)
+    return p0[:split_pos], p0[split_pos:]
+
+
+def _match_k1_read_ack_outlier(
+    key_bytes: bytes,
+    tool: str,
+    scope_dict: Mapping[str, object] | None,
+    base_args: Mapping[str, object],
+    item_roles: list[tuple[str, dict[str, tuple[bool, object]]]],
+    expected_bytes: bytes,
+) -> tuple[int, ...] | None:
+    """Match a single-item encoding outlier (``k=1``) over uniform base forms using streaming ``hmac.copy()``."""
+    prefix, suffix = _split_read_acks_envelope(tool, scope_dict, base_args)
+    item_json = [
+        {mode: canonical_json(val) for mode, (_conv, val) in forms.items()}
+        for _role, forms in item_roles
+    ]
+    n_items = len(item_roles)
+    role_names = {role for role, _forms in item_roles}
+    base_modes: list[str] = ["orig", "add_kind", "strip_legacy"]
+    if "has_kind" in role_names:
+        base_modes.append("strip_kind")
+    for base_mode in base_modes:
+        if base_mode != "orig" and not any(base_mode in forms for _r, forms in item_roles):
+            continue
+        base_choices = [forms.get(base_mode, forms["orig"]) for _r, forms in item_roles]
+        base_bytes = [
+            item_json[i][base_mode if base_mode in item_roles[i][1] else "orig"]
+            for i in range(n_items)
+        ]
+        tail_mv = memoryview(b",".join(base_bytes) + suffix)
+        mac_prefix = hmac.new(key_bytes, b"request-v1\0", hashlib.sha256)
+        mac_prefix.update(prefix)
+        pos = 0
+        for i in range(n_items):
+            if i > 0:
+                mac_prefix.update(b",")
+                pos += 1
+            _role, forms = item_roles[i]
+            eff_base = base_mode if base_mode in forms else "orig"
+            for alt_mode, (alt_conv, _alt_val) in forms.items():
+                if alt_mode == eff_base:
+                    continue
+                cand_mac = mac_prefix.copy()
+                cand_mac.update(item_json[i][alt_mode])
+                cand_mac.update(tail_mv[pos + len(base_bytes[i]) :])
+                if hmac.compare_digest(f"sha256:{cand_mac.hexdigest()}".encode("ascii"), expected_bytes):
+                    conv = tuple(j for j in range(n_items) if (alt_conv if j == i else base_choices[j][0]))
+                    if conv:
+                        return conv
+            mac_prefix.update(base_bytes[i])
+            pos += len(base_bytes[i])
+    return None
+
+
 def _verify_legacy_read_ack_hmac(
     key_bytes: bytes,
     call: Call,
@@ -90,8 +154,9 @@ def _verify_legacy_read_ack_hmac(
     ack_candidates: list[tuple[tuple[int, ...], object | None]] = [
         ((), raw_acks if "read_acks" in call.arguments else None)
     ]
+    item_roles: list[tuple[str, dict[str, tuple[bool, object]]]] = []
+    combo_product = 1
     if isinstance(raw_acks, list) and raw_acks and principal_id is not None and resolve_send_attempt is not None:
-        item_roles: list[tuple[str, dict[str, tuple[bool, object]]]] = []
         per_item_opts: list[list[tuple[bool, object]]] = []
         for item in raw_acks:
             if not isinstance(item, Mapping):
@@ -202,6 +267,7 @@ def _verify_legacy_read_ack_hmac(
     scope_dict = call.selected_scope.to_dict() if call.selected_scope is not None else None
     matched = False
     converted_indices: tuple[int, ...] = ()
+    expected_bytes = expected_digest.encode("ascii")
     for conv_idx, ack_val in ack_candidates:
         for app_stripped, app_val in applied_variants:
             if not conv_idx and not app_stripped:
@@ -213,12 +279,24 @@ def _verify_legacy_read_ack_hmac(
                 cand_args["applied_refs"] = app_val
             cand_payload = canonical_json({"tool": call.tool, "selected_scope": scope_dict, "arguments": cand_args})
             cand_digest = compute_canonical_payload_hmac(key_bytes, cand_payload)
-            if hmac.compare_digest(cand_digest.encode("ascii"), expected_digest.encode("ascii")):
+            if hmac.compare_digest(cand_digest.encode("ascii"), expected_bytes):
                 matched = True
                 converted_indices = conv_idx
                 break
         if matched:
             break
+    if not matched and combo_product > 1024 and isinstance(raw_acks, list) and len(raw_acks) <= 1024 and item_roles:
+        for app_stripped, app_val in applied_variants:
+            cand_base: dict[str, object] = dict(call.arguments)
+            if app_stripped:
+                cand_base["applied_refs"] = app_val
+            k1_conv = _match_k1_read_ack_outlier(
+                key_bytes, call.tool, scope_dict, cand_base, item_roles, expected_bytes
+            )
+            if k1_conv is not None:
+                matched = True
+                converted_indices = k1_conv
+                break
     if not matched:
         return False
     if not converted_indices:

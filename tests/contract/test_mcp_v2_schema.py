@@ -1734,6 +1734,12 @@ def test_sp2_1_schema_and_normalizer_extensions() -> None:
         {"name": "refs/raw.bin", "encoding": "base64", "content": "YQ==\r"},
         {"name": "refs/raw.bin", "encoding": "base64", "content": "YQ==\r\n"},
         {"name": "refs/raw.bin", "encoding": "base64", "content": "YQ="},
+        {"name": "refs/raw.bin", "encoding": "base64", "content": "YWJj="},
+        {"name": "refs/raw.bin", "encoding": "base64", "content": "YWJj=="},
+        {"name": "refs/raw.bin", "encoding": "base64", "content": "YWI=="},
+        {"name": "refs/raw.bin", "encoding": "base64", "content": "YQ=a"},
+        {"name": "refs/raw.bin", "encoding": "base64", "content": "YWJ=YWI="},
+        {"name": "refs/raw.bin", "encoding": "base64", "content": "===="},
     ):
         for mut_key, mut_payload in (
             ("skill_draft", {**valid_draft, "resources": [bad_res]}),

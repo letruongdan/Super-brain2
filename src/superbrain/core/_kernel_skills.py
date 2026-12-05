@@ -137,6 +137,9 @@ def validate_resource_relpath(name: object) -> str:
     return name
 
 
+_STRICT_BASE64_RE = re.compile(r"\A(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?\Z")
+
+
 def decode_skill_resource_bytes(encoding: object, content: object) -> bytes:
     """Decode ``utf-8`` or ``base64`` resource content and enforce the 32 KiB decoded size limit."""
     if not isinstance(encoding, str) or not isinstance(content, str):
@@ -147,6 +150,8 @@ def decode_skill_resource_bytes(encoding: object, content: object) -> bytes:
         except UnicodeEncodeError as err:
             raise BrainError(ErrorCode.INVALID_INPUT, "unpaired surrogate") from err
     elif encoding == "base64":
+        if _STRICT_BASE64_RE.fullmatch(content) is None:
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
         try:
             raw = base64.b64decode(content.encode("ascii"), validate=True)
         except (UnicodeEncodeError, binascii.Error, ValueError) as err:
@@ -339,8 +344,38 @@ def _step_stage_dp(
     return suf_cnt, suf_first, next_pick
 
 
+def _filter_when_candidates(lines: Sequence[str], w_indices: Sequence[int]) -> list[int]:
+    """Return ``when_to_use`` header indices whose stripped title prefix fits ``MAX_SKILL_TITLE_CHARS`` in O(N)."""
+    if not w_indices:
+        return []
+    w_set = set(w_indices)
+    max_w = w_indices[-1]
+    out: list[int] = []
+    pos = 0
+    first_nw = -1
+    last_nw = -1
+    for k in range(max_w):
+        seg = lines[0][2:] if k == 0 else lines[k]
+        if k > 0:
+            pos += 1
+        if seg:
+            lstripped = seg.lstrip()
+            if lstripped:
+                if first_nw < 0:
+                    first_nw = pos + (len(seg) - len(lstripped))
+                rstripped = seg.rstrip()
+                last_nw = pos + len(rstripped) - 1
+        pos += len(seg)
+        cand_idx = k + 2
+        if first_nw >= 0 and (last_nw - first_nw + 1) > MAX_SKILL_TITLE_CHARS:
+            break
+        if cand_idx in w_set and first_nw >= 0:
+            out.append(cand_idx)
+    return out
+
+
 def extract_sections_strict(md_text: str) -> dict[str, str]:
-    """Fail-closed O(N) legacy section parser rejecting ambiguous splits with ``REVISION_CONFLICT``."""
+    """Fail-closed O(N) legacy section parser rejecting unclosed fences and ambiguous splits."""
     lines = md_text[:-1].split("\n") if md_text.endswith("\n") else md_text.split("\n")
     n = len(lines)
     if n < 3 or not lines[0].startswith("# "):
@@ -350,16 +385,22 @@ def extract_sections_strict(md_text: str) -> dict[str, str]:
         )
     header_by_line = {hdr: key for key, hdr in _ORDERED_SECTION_HEADERS}
     candidates: dict[str, list[int]] = {key: [] for key, _ in _ORDERED_SECTION_HEADERS}
-    for idx in range(2, n):
-        key = header_by_line.get(lines[idx])
-        if key is not None and lines[idx - 1] == "":
-            candidates[key].append(idx)
+    fence: tuple[str, int] | None = None
+    for idx in range(1, n):
+        line = lines[idx]
+        if idx >= 2 and fence is None:
+            key = header_by_line.get(line)
+            if key is not None and lines[idx - 1] == "":
+                candidates[key].append(idx)
+                continue
+        fence = _strip_single_fence_marker(line, fence)
+    if fence is not None:
+        raise BrainError(
+            ErrorCode.REVISION_CONFLICT,
+            "ambiguous legacy skill markdown (unclosed code fence); supply all content fields",
+        )
 
-    w_candidates = [
-        idx
-        for idx in candidates["when_to_use"]
-        if 0 < len("\n".join(lines[: idx - 1])[2:].strip()) <= MAX_SKILL_TITLE_CHARS
-    ]
+    w_candidates = _filter_when_candidates(lines, candidates["when_to_use"])
     next_nz = [n] * (n + 1)
     cur_nz = n
     for idx in range(n - 1, -1, -1):
@@ -402,23 +443,6 @@ def extract_sections_strict(md_text: str) -> dict[str, str]:
     pi_i = proc_next_pit[pr_i]
     v_i = pit_next_ver[pi_i]
     h_i = ver_next_hn[v_i]
-    section_ranges = [
-        (w_i + 1, pr_i - 1),
-        (pr_i + 1, pi_i - 1),
-        (pi_i + 1, v_i - 1),
-        (v_i + 1, n if h_i is None else h_i - 1),
-    ]
-    if h_i is not None:
-        section_ranges.append((h_i + 1, n))
-    for sec_start, sec_end in section_ranges:
-        sec_fence: tuple[str, int] | None = None
-        for sec_line in lines[sec_start:sec_end]:
-            sec_fence = _strip_single_fence_marker(sec_line, sec_fence)
-        if sec_fence is not None:
-            raise BrainError(
-                ErrorCode.REVISION_CONFLICT,
-                "ambiguous legacy skill markdown (unclosed code fence); supply all content fields",
-            )
     out: dict[str, str] = {
         "title": "\n".join(lines[: w_i - 1])[2:].strip(),
         "when_to_use": "\n".join(lines[w_i + 1 : pr_i - 1]),

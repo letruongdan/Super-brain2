@@ -143,6 +143,32 @@ def check_store_restore_fences(
             ErrorCode.UNSUPPORTED_VERSION,
             f"the open policy store has schema {policy_schema}, requiring store schema >= {req_s}",
         )
+    if policy_schema is not None and target >= 13 and policy_schema > target - 3:
+        raise BrainError(
+            ErrorCode.UNSUPPORTED_VERSION,
+            f"the open policy store has schema {policy_schema}, requiring store schema >= {policy_schema + 3}",
+        )
+    if target >= 13 and os.path.lexists(root.policy_db):
+        try:
+            pdb = open_readonly(root.policy_db)
+            try:
+                p_info = _meta(pdb, root.policy_db)
+            finally:
+                pdb.close()
+        except sqlite3.Error as exc:
+            raise sqlite_error("cannot read the live policy store before restoring the data store", exc) from exc
+        if p_info.store_id != store_id:
+            raise BrainError(
+                ErrorCode.INTEGRITY_FAILURE,
+                f"the live policy store belongs to store {p_info.store_id!r}, expected {store_id!r}",
+            )
+        p_max = max(p_info.schema_version, p_info.min_reader_version)
+        if p_max > target - 3:
+            raise BrainError(
+                ErrorCode.UNSUPPORTED_VERSION,
+                f"the live policy store has schema {p_info.schema_version} "
+                f"(min_reader {p_info.min_reader_version}), requiring store schema >= {p_max + 3}",
+            )
     if target < 11:
         snapshot = backup / "brain.db"
         try:
@@ -398,8 +424,8 @@ def _live_policy(root: DataRoot, *, store_id: str, target: int) -> tuple[int, bo
 
 
 def _check_live_store_fence(root: DataRoot, *, store_id: str, target: int) -> None:
-    """Refuse policy restore below v3/v6/v7/v8/v9/v10 when the live ``store.db`` requires that policy fence."""
-    if target >= 10 or not os.path.lexists(root.store_db):
+    """Refuse policy restore below v3/v6..v10+ when the live ``store.db`` requires a newer policy fence."""
+    if not os.path.lexists(root.store_db):
         return
     path = root.store_db
     try:
@@ -424,11 +450,16 @@ def _check_live_store_fence(root: DataRoot, *, store_id: str, target: int) -> No
                 or (target < 8 and max_sv >= 11)
                 or (target < 9 and max_sv >= 12)
                 or (target < 10 and max_sv >= 13)
+                or (target >= 10 and max_sv > target + 3)
             ):
                 req_p = (
-                    10
-                    if max_sv >= 13
-                    else (9 if max_sv >= 12 else (8 if max_sv >= 11 else (7 if max_sv >= 10 else 6)))
+                    max_sv - 3
+                    if target >= 10
+                    else (
+                        10
+                        if max_sv >= 13
+                        else (9 if max_sv >= 12 else (8 if max_sv >= 11 else (7 if max_sv >= 10 else 6)))
+                    )
                 )
                 raise BrainError(
                     ErrorCode.UNSUPPORTED_VERSION,
@@ -436,7 +467,7 @@ def _check_live_store_fence(root: DataRoot, *, store_id: str, target: int) -> No
                     f"(min_reader {store_info.min_reader_version}), requiring policy schema >= {req_p}",
                 )
             ws_hv = _max_ledger_hv(db, ("policy.workspace_register",)) if target < 3 else None
-            j_hv = _max_ledger_hv(db, ("journal.recorded", "journal.updated"))
+            j_hv = _max_ledger_hv(db, ("journal.recorded", "journal.updated")) if target < 8 else None
         finally:
             db.close()
     except sqlite3.Error as exc:

@@ -110,7 +110,7 @@ def extract_live_store_snapshot_from_conn(
     if ver_row is None:
         raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store missing valid schema_version")
     ver_raw = str(ver_row[0])
-    if not ver_raw.isascii() or not ver_raw.isdigit() or len(ver_raw) > 18:
+    if len(ver_raw) > 18 or not ver_raw.isascii() or not ver_raw.isdigit():
         raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store missing valid schema_version")
     try:
         sch_ver = int(ver_raw)

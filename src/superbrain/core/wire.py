@@ -158,6 +158,8 @@ def _validate_read_acks(raw_acks: JsonValue) -> None:
         if not isinstance(item, dict):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
         ReadAckInput.from_dict(item)
+        if item.get("artifact_kind") == "handoff":
+            item.pop("artifact_kind", None)
 
 
 def _validate_workspace_selector(business: dict[str, JsonValue]) -> None:
