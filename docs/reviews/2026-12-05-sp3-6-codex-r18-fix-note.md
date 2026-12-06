@@ -6,7 +6,7 @@ Prepared in accordance with `skills/review-lens/SKILL.md` and `bug-proof-testing
 
 ## 1. R18-01 · P2 — Require Explicit Pre- and Post-Activation Status Assertions Across Auto-Activated and Approval-Gated Paths (`tests/integration/test_sp3_skill_submission.py`)
 
-1. **Invariant.** Test helpers and integration assertions that exercise an approval gate or an auto-activation path must assert the exact expected pre- and post-transition status rather than silently bypassing the step when the observed state already matches the target state.
+1. **Invariant.** Test helpers and integration assertions that exercise an approval gate or an auto-activation path must assert the exact expected pre- and post-transition status rather than silently skipping the step when the observed state already matches the target state.
 2. **Sibling sweep.**
    - Updated `tests/integration/test_sp3_skill_submission.py` inside `test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences`:
      - Tightened `_activate_sub` (`lines 2619-2652`): removed the early return when `_cur_rev.status is SkillStatus.ACTIVE` and instead asserted `sub_payload.get("skill_status") == "pending_approval"` and `_cur_rev.status is SkillStatus.PENDING_APPROVAL` before calling `svc.activate_skill(...)`, followed by `_act_rev.status is SkillStatus.ACTIVE` afterward.
@@ -23,7 +23,7 @@ Prepared in accordance with `skills/review-lens/SKILL.md` and `bug-proof-testing
 | 3. Old binaries, old data, version fences | holds | Covers legacy `sections is None` migration baselines without changing schema or `SkillRef` contracts. |
 | 4. Every path to the same invariant | fixed here | Both low-risk auto-activated chains (`_assert_full_and_partial_chain`) and high-risk approval-gated submissions (`_activate_sub`, `r12_appr_*`, `r12_draft_sub`) enforce their exact expected initial status. |
 | 5. Concurrency, shutdown and cutoffs | holds | Sequential test assertions preserve existing concurrency and approval-nonce checks. |
-| 6. Authority, identity and scope | fixed here | Removing the early-return prevents a low-risk path from masquerading as an approval-gated test or skipping `svc.activate_skill(...)` signature enforcement. |
+| 6. Authority, identity and scope | fixed here | Removing the early-return prevents a low-risk path from acting as an approval-gated test or skipping `svc.activate_skill(...)` signature enforcement. |
 | 7. Fail closed at limits and on the unknown | fixed here | Any unexpected status transition (`stored` where `pending_approval` is expected, or vice versa) now fails immediately inside `_activate_sub` or the caller assertions. |
 | 8. What actually left, and to whom | holds | Returned `skill_status` and persisted `SkillStatus` are asserted in lockstep for every submission and activation step. |
 | 9. The world outside the daemon | not applicable | In-process test harness assertions over `BridgeService` / `SkillStore` fixtures. |
@@ -36,7 +36,7 @@ Prepared in accordance with `skills/review-lens/SKILL.md` and `bug-proof-testing
 
 1. **Invariant.** Citation ranges in review documentation must map strictly to the exact span of the referenced log artifact and separate repository restore receipts from test-execution log ranges.
 2. **Sibling sweep.**
-   - Updated `docs/reviews/2026-12-05-sp3-6-codex-r14-fix-note.md` (`line 245`), `docs/reviews/2026-12-05-sp3-6-codex-r15-fix-note.md` (`lines 29, 66, 98`), and `docs/reviews/2026-12-05-sp3-6-codex-r16-fix-note.md` (`line 34`) so pytest-only log ranges are cited solely for pytest `GREEN` execution while `git checkout` / clean-status restoration steps are stated separately rather than folded into pytest-only line citations.
+   - Updated `docs/reviews/2026-12-05-sp3-6-codex-r14-fix-note.md` (`lines 245, 247`), `docs/reviews/2026-12-05-sp3-6-codex-r15-fix-note.md` (`lines 29, 46, 66, 98`), and `docs/reviews/2026-12-05-sp3-6-codex-r16-fix-note.md` (`lines 34, 96`) so pytest-only log ranges are cited solely for pytest `GREEN` execution while failure/diff citations exclude separate post-revert runs and `git checkout` / clean-status restoration steps are stated separately rather than folded into pytest-only line citations.
 3. **Lens table.**
 
 | Lens | Status | Notes |
@@ -85,13 +85,13 @@ Prepared in accordance with `skills/review-lens/SKILL.md` and `bug-proof-testing
 
 - **Static checks (`task-3494`):**
   - `git grep -n "\.sections\[" tests/` -> `GREP_RC=1` (zero matches).
-  - `uv run ruff check src/ tests/integration/test_sp3_skill_submission.py` -> passed.
-  - `uv run mypy src/` -> passed.
-  - `uv run lint-imports` -> passed.
+  - `uv run ruff check src/ tests/` -> exit `0` (`"All checks passed!"`).
+  - `uv run mypy src/` -> exit `0` (`"Success: no issues found in 300 source files"`).
+  - `uv run lint-imports` -> exit `0` (`"Analyzed 300 files, 2061 dependencies. Contracts: 2 kept, 0 broken."`).
   - `OVER600: []` across `src/**/*.py`.
   - `uv run graphify update .` -> executed prior to Commit 1.
-- **Integration suite (`task-3495`):**
-  - `tests/integration/test_sp3_skill_submission.py` -> `96 passed in 238.81s (0:03:58)`.
+- **Targeted 10-file pytest suite (`task-3495`):**
+  - `uv run pytest -q --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r19_pre" tests/architecture/test_remediation_i2_os01.py tests/storage/test_remediation_i2_os01.py tests/architecture/test_imports.py tests/contract/test_mcp_v2_schema.py tests/application/test_kernel_send_attempts.py tests/integration/test_sp3_skill_usage.py tests/integration/test_sp3_skill_submission.py tests/storage/test_sp3_skill_restore.py tests/integration/test_sp3_skill_delivery.py tests/integration/test_i2_close_01_wire_replay.py` -> `96 passed in 238.81s (0:03:58)`.
 
 ### 4.2 Isolated Detached-Worktree Behavioral Mutations (`mutants_r19.log`)
 
@@ -117,7 +117,7 @@ Archive path: `C:\Users\letru\.gemini\antigravity\brain\23376fef-903b-4c91-84ac-
     - Same `-vv` command with `--basetemp="C:\Users\letru\AppData\Local\Temp\sb2_r19_mut_a_ok"`.
     - `EXIT_CODE: 0` (`1 passed in 17.79s`).
 
-- **Mutant R18-01b — Bypass Approval Gate on `indirect_command` `skill_patch` (`stored` / `ACTIVE`):**
+- **Mutant R18-01b — Route `indirect_command` `skill_patch` Directly to `stored` / `ACTIVE`:**
   - **Target:** `src/superbrain/application/skills.py:367` (`index 9c1a1cc..7de029b 100644`, `MUTATED_SRC_BLOB: 7de029bf1a58415415b8f77cfc3ce51d6b07192a`, `ISO_STATUS_DURING_MUTATION:  M src/superbrain/application/skills.py`).
   - **Command & RED FAIL (`mutants_r19.log:75-115`):**
     - `"C:\Users\letru\.gemini\antigravity\worktrees\Super-brain2\execute_sprint_3_plan\.venv\Scripts\python.exe" -m pytest -vv --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="C:\Users\letru\AppData\Local\Temp\sb2_r19_mut_b" "tests/integration/test_sp3_skill_submission.py::test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences"`

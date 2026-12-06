@@ -43,7 +43,7 @@ Prepared in accordance with `skills/review-lens/SKILL.md` and `bug-proof-testing
 | Lens | Status | Notes |
 |---|---|---|
 | 1. Crash between two durable steps | holds | All Case A (`2a`, `2b1`, `2b2`, `2c`) crash-recovery assertions verified unchanged after restoration. |
-| 2. Restore, rollback and migration rewind state | holds | Complete Case A full-tree diffs recorded verbatim in `mutants_r16.log:145-924`. |
+| 2. Restore, rollback and migration rewind state | holds | Complete Case A full-tree diffs recorded verbatim in `mutants_r16.log:145-911`. |
 | 3. Old binaries, old data, version fences | holds | Applied on `bd4ef4b` `UNSUPPORTED_VERSION` Case A reopen checks. |
 | 4. Every path to the same invariant | fixed here | Same exact command + verbatim `git diff` + `-vv` raw log + post-revert GREEN standard applied across parser (`Mutant 1`), serialization (`Mutant R15-01`), and Case A tree checks (`2a`/`2b1`/`2b2`/`2c`). |
 | 5. Concurrency, shutdown and cutoffs | holds | Every mutant restored cleanly via `git checkout --` immediately after failure capture. |

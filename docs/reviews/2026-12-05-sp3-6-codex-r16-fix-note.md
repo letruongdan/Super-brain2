@@ -93,7 +93,7 @@ index 9c1a1cc..32fe050 100644
   Differing items:
   {'harness_notes': ''} != {'harness_notes': 'Notes same-tl-match'}
 ```
-- **Reverted & post-revert pytest (`mutants_r17.log:90-101`):** Ran `git checkout -- src/superbrain/application/skills.py` cleanly before running post-revert pytest (`mutants_r17.log:90-101` records the post-revert pytest command and `1 passed in 15.36s` output only):
+- **Post-revert pytest (`mutants_r17.log:90-101`):** Executed `git checkout -- src/superbrain/application/skills.py` cleanly prior to running post-revert pytest (`mutants_r17.log:90-101` records only the pytest command and `1 passed in 15.36s` output):
   `uv run pytest -vv --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r17_mut1_ok" "tests/integration/test_sp3_skill_submission.py::test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences"` -> Exit `0` (`1 passed in 15.36s`).
 
 ---
