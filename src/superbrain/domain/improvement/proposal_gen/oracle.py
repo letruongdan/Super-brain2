@@ -252,7 +252,7 @@ def issue_recovery_grant(
         raise BrainError(ErrorCode.REVISION_CONFLICT, "recovery grant requires an approved proposal")
     if not record.approval_receipt_id or record.approval_receipt_id != expected_phase2_receipt_id(record):
         raise BrainError(ErrorCode.UNAUTHENTICATED, "approved proposal lacks verified approval_receipt_id")
-    if len(live.policy.active_recovery_grants) > 1024:
+    if len(live.policy.active_recovery_grants) >= 1024:
         raise BrainError(ErrorCode.INVALID_INPUT, "recovery_grant_limit_exceeded")
     if any(g.journal_id == journal_id for g in live.policy.active_recovery_grants):
         raise BrainError(ErrorCode.REVISION_CONFLICT, "duplicate_recovery_grant_journal_id")
@@ -272,6 +272,8 @@ def issue_recovery_grant(
     p3_digs = expected_phase3_resource_digests(record)
     if p3_digs is None:
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid_c6_phase3_scope")
+    if record.change_proposal is not None and len(record.change_proposal.targets) > 1024:
+        raise BrainError(ErrorCode.INVALID_INPUT, "target_limit_exceeded")
     rcpt_pay = f"{record.proposal_id}:{apply_approval.nonce}".encode()
     receipt_id = f"apply-rcpt-{hashlib.sha256(rcpt_pay).hexdigest()[:32]}"
     targets = record.change_proposal.to_target_files() if record.change_proposal is not None else ()
@@ -290,6 +292,10 @@ def approve_proposal(
     channel: ApprovalChannel, signer_id: str | None, now: datetime, consumed_nonces: set[str],
 ) -> tuple[GeneratedProposalRecord | None, PhaseOutcome]:
     """Phase 2 gate: verify binding, channel/Layer-2, nonce/TTL, policy drift, and target drift."""
+    if type(channel) is not ApprovalChannel:
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid channel")
+    if not isinstance(approval, ApprovalMessage):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid approval")
     terminal_ok, _ = compute_terminal_eligibility(live.policy)
     allowed = tuple(
         sorted(required_channels(record.approval_action, record.risk_level, terminal_eligible=terminal_ok), key=str)
@@ -308,7 +314,7 @@ def approve_proposal(
         return None, fail(drift_code, drift_reason or "drift_detected", regen=regen, status="invalidated")
     if not matches_approval_message(
         record, live, approval, expected_action=record.approval_action,
-        expected_trust_generation=record.pinned_policy.trust_generation,
+        expected_trust_generation=record.pinned_policy.trust_generation, require_challenge_match=True,
     ):
         return None, fail(ErrorCode.REVISION_CONFLICT, "approval_message_subject_mismatch")
     if now >= approval.expires_at:
@@ -320,9 +326,9 @@ def approve_proposal(
     if channel is not ApprovalChannel.TERMINAL and not signer_id:
         return None, fail(ErrorCode.UNAUTHENTICATED, "signer_id_required")
     consumed_nonces.add(approval.nonce)
-    receipt_id = expected_phase2_receipt_id(replace(record, challenge_preview=approval))
+    receipt_id = expected_phase2_receipt_id(record)
     approved = replace(
-        record, status=ProposalStatus.APPROVED, challenge_preview=approval,
+        record, status=ProposalStatus.APPROVED, challenge_preview=record.challenge_preview,
         allowed_channels=allowed, terminal_eligible=terminal_ok, approval_receipt_id=receipt_id,
     )
     return approved, PhaseOutcome(

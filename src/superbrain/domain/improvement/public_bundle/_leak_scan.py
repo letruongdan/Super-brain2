@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 
+from superbrain.domain.improvement.public_bundle._guards import require_str_tokens
+
 _FORBIDDEN_JSON_KEYS: frozenset[str] = frozenset({
     "skill_id", "skillid", "revision_epoch", "revisionepoch", "internal_revision", "owner_id", "ownerid", "repo_id",
     "repoid", "checkout_id", "checkoutid", "task_id", "taskid", "episode_id", "episodeid", "evidence", "evidence_id",
@@ -180,7 +182,7 @@ def _scan_text_findings(text: str, *, context: str, forbidden_tokens: tuple[str,
 
 def scan_for_internal_leaks(payload: object, *, forbidden_tokens: Iterable[str] = ()) -> tuple[str, ...]:
     """Scan structured JSON, text, or bytes for internal refs, secrets, private blocks, or local paths."""
-    tokens = tuple(tok for tok in forbidden_tokens if isinstance(tok, str) and tok.strip())
+    tokens = tuple(tok for tok in require_str_tokens(forbidden_tokens) if tok.strip())
     findings: list[str] = []
 
     def visit(node: object, path: str) -> None:

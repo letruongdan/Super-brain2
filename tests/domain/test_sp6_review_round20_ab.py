@@ -51,12 +51,14 @@ def _obs(
     prep: ho.PrepareTaskMode = ho.PrepareTaskMode.WORK, deliv_seq: int | None = None,
     lifecycle: ho.LessonLifecycleState | None = None, excluded: bool = False,
     win: bool = True, rep: bool | None = None, usr: bool | None = None,
+    focal_strategy: ho.FocalSelectionStrategy | None = None,
 ) -> ho.HoldoutTrialObservation:
     return ho.HoldoutTrialObservation(
         tid, did, seed, pv, mode, ref, arm, delivered, s_prob, a_prob, exp, comp, out,
         repeat_error=rep, user_correction=usr, within_outcome_window=win,
         in_denominator=in_denom, is_excluded=excluded, candidate_kind=kind,
-        prepare_task_mode=prep, delivery_sequence=deliv_seq, lifecycle_state=lifecycle)
+        prepare_task_mode=prep, delivery_sequence=deliv_seq, lifecycle_state=lifecycle,
+        focal_strategy=focal_strategy)
 
 
 def _req(
@@ -364,18 +366,22 @@ def test_r20_b_p2_discover_handoff_lifecycle_post_window_and_sort_order() -> Non
     assert 0.0 <= ho.deterministic_unit_float(7, "pv-1", "dom", "k") < 1.0
 
     h_false = _obs("th-m", "dh1", ref, arm=ho.HoldoutArm.HOLDOUT, delivered=False,
-                   exp=ho.ExposureEvidence.UNKNOWN, deliv_seq=1)
+                   exp=ho.ExposureEvidence.UNKNOWN, deliv_seq=1,
+                   focal_strategy=ho.FocalSelectionStrategy.TOP_RANK_DETERMINISTIC)
     h_true = _obs("th-m", "dh2", ref, arm=ho.HoldoutArm.HOLDOUT, delivered=True,
-                  exp=ho.ExposureEvidence.UNKNOWN, deliv_seq=2)
+                  exp=ho.ExposureEvidence.UNKNOWN, deliv_seq=2,
+                  focal_strategy=ho.FocalSelectionStrategy.TOP_RANK_DETERMINISTIC)
     base_h = ho.simulate_trial_observations(
         seed=5, policy=ho.HoldoutPolicyConfig("pv-1", ho.HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, 0.5),
         lesson_ref=ref, num_tasks=80, baseline_success_rate=0.25, true_effect=0.5,
         read_ack_rate=0.9, served_only_rate=0.05)
     for clean_pair in (
         (_obs("th-c", "dc1", ref, arm=ho.HoldoutArm.HOLDOUT, delivered=False,
-              exp=ho.ExposureEvidence.UNKNOWN, deliv_seq=1),
+              exp=ho.ExposureEvidence.UNKNOWN, deliv_seq=1,
+              focal_strategy=ho.FocalSelectionStrategy.TOP_RANK_DETERMINISTIC),
          _obs("th-c", "dc2", ref, arm=ho.HoldoutArm.HOLDOUT, delivered=False,
-              exp=ho.ExposureEvidence.UNKNOWN, deliv_seq=2)),
+              exp=ho.ExposureEvidence.UNKNOWN, deliv_seq=2,
+              focal_strategy=ho.FocalSelectionStrategy.TOP_RANK_DETERMINISTIC)),
     ):
         ev_clean = ho.evaluate_holdout_batch((*base_h, *clean_pair), deployment_mode=ho.DeploymentMode.MULTI_USER)
         assert ev_clean.evaluations[0].exposure.holdout_leakage_count == 0

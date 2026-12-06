@@ -139,12 +139,15 @@ def test_option_i_vs_option_ii_comparison_and_canonical_dto() -> None:
         assert report.option_ii.max_holdouts_per_task >= 2 and report.option_ii.tasks_with_multiple_holdouts >= 1
         assert report.option_i.multi_delivery_consistent and report.option_ii.multi_delivery_consistent
         for m in (HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON):
+            sfx = "opt1" if m is HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK else "opt2"
+            pv = f"{cast(str, case['policy_version_prefix'])}-{sfx}"
             sm = HoldoutSimulator(seed=cast(int, case["seed"]), policy=HoldoutPolicyConfig(
-                "chk", m, cast(float, case["holdout_probability"]),
+                pv, m, cast(float, case["holdout_probability"]),
                 focal_strategy=FocalSelectionStrategy(cast(str, case["focal_strategy"]))))
             for rq in requests:
                 rc = sm.assign_delivery(rq)
                 for cand, a in zip(rq.candidates, rc.assignments, strict=True):
+                    assert a.policy_version == pv
                     if rq.mode is PrepareTaskMode.DISCOVER:
                         assert not rc.in_denominator and a.arm is HoldoutArm.OUT_OF_SCOPE_DISCOVER
                         assert not a.in_denominator and a.delivered is (
@@ -331,7 +334,7 @@ def test_fail_closed_validation_and_mutation_oracles() -> None:
     ev_mut = evaluate_holdout_batch(mutated, deployment_mode=DeploymentMode.MULTI_USER).evaluations[0]
     assert not ev_mut.pipeline_has_valid_assignments and not ev_mut.causal_claim_permitted
     assert ev_mut.evidence_label is EvidenceLabel.CORRELATIONAL
-    assert {"holdout_contamination", "pipeline_assignment_invalid"} <= set(ev_mut.failed_gate_codes)
+    assert set(ev_mut.failed_gate_codes) == {"holdout_contamination", "pipeline_assignment_invalid"}
 
 
 def test_option_i_cross_lesson_per_task_limit_positive_and_negative_twins() -> None:

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import fields
+from enum import StrEnum
 from typing import Protocol
 
 from superbrain.core.canonical import canonical_json, digest_bytes, validate_json
@@ -141,6 +143,10 @@ def validate_delivery_envelope(
     if mode_value == "discover" or policy_mode_value == "option_ii_independent_per_lesson":
         if focal_lesson_ref is not None or any(a.focal_selected for a in assignments):
             raise BrainError(ErrorCode.INVALID_INPUT, "focal_lesson_ref forbidden in discover or option_ii")
+        if policy_mode_value == "option_ii_independent_per_lesson" and any(
+            a.arm.value == "show" and not a.in_denominator for a in assignments
+        ):
+            raise BrainError(ErrorCode.INVALID_INPUT, "option_ii eligible show must be in_denominator")
         return
     denom_items = [a for a in assignments if a.in_denominator]
     holdout_items = [a for a in assignments if a.arm.value == "holdout"]
@@ -151,3 +157,53 @@ def validate_delivery_envelope(
         raise BrainError(ErrorCode.INVALID_INPUT, "option_i denominator assignment must be focal_selected")
     if focal_items and (focal_lesson_ref != focal_items[0].ref or not focal_items[0].in_denominator):
         raise BrainError(ErrorCode.INVALID_INPUT, "option_i focal_lesson_ref mismatch with focal_selected assignment")
+
+
+def validate_focal_strategy(focal_strategy: object, prepare_mode_value: str, policy_mode_value: str) -> None:
+    """Reject ``focal_strategy`` outside Option (i) work deliveries/observations."""
+    if focal_strategy is not None and (
+        prepare_mode_value == "discover" or policy_mode_value != "option_i_focal_per_task"
+    ):
+        raise BrainError(ErrorCode.INVALID_INPUT, "focal_strategy only valid in Option (i) work mode")
+
+
+def require_attrs(obj: object, validator: Callable[[object], object], *names: str) -> None:
+    for name in names:
+        validator(getattr(obj, name))
+
+
+def require_enums(*pairs: tuple[object, type[StrEnum]]) -> None:
+    for value, enum_cls in pairs:
+        if type(value) is not enum_cls:
+            raise BrainError(ErrorCode.INVALID_INPUT, f"invalid {enum_cls.__name__}")
+
+
+def to_json_value(value: object, *, round_floats: int | None = None) -> JsonValue:
+    """Recursively encode domain dataclasses, enums, and tuples into canonical ``JsonValue``s."""
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return round(value, round_floats) if round_floats is not None else value
+    if isinstance(value, StrEnum):
+        return value.value
+    if hasattr(value, "to_dict"):
+        return value.to_dict()  # type: ignore[no-any-return]
+    if isinstance(value, (tuple, list)):
+        return [to_json_value(item, round_floats=round_floats) for item in value]
+    if isinstance(value, Mapping):
+        return {str(k): to_json_value(v, round_floats=round_floats) for k, v in value.items()}
+    raise BrainError(ErrorCode.INVALID_INPUT, "unsupported type for JSON serialization")
+
+
+def dataclass_to_dict(
+    instance: object, *, exclude: frozenset[str] = frozenset(), rename: Mapping[str, str] | None = None,
+    round_floats: int | None = None,
+) -> dict[str, JsonValue]:
+    rn = rename or {}
+    return {rn.get(f.name, f.name): to_json_value(getattr(instance, f.name), round_floats=round_floats)
+            for f in fields(instance) if f.name not in exclude}  # type: ignore[arg-type]
+
+
+class _DictMixin:
+    def to_dict(self) -> dict[str, JsonValue]:
+        return dataclass_to_dict(self)

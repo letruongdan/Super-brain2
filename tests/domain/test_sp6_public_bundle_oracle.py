@@ -128,8 +128,6 @@ def _sign_rec(policy: pb.PolicyBundleState, subject_id: str, *, nonce: str) -> k
         policy.store_id, policy.owner_id, policy.trust_generation, ka.ApprovalAction.POLICY_CHANGE, subject_id,
         1, (), (), ka.RiskLevel.HIGH, policy.risk_policy_version, ka.RecoveryScope.NONE,
         nonce, NOW + timedelta(minutes=5))
-
-
 def _base_policy(owner_id: str = OWNER_ID) -> pb.PolicyBundleState:
     return pb.PolicyBundleState(
         STORE_ID, owner_id, 1, pb.O1LicensePolicy(pb.O1DecisionStatus.FIXTURE_PROVISIONAL, "Apache-2.0"),
@@ -143,8 +141,6 @@ def _assert_no_leaks(archive_text: str) -> None:
             '"lineage"', '"sp5_inventory_ref"', "sk-internal-secret-99", "chk-internal-01", "ev-internal-02",
             "own-alpha-1", "repo-public-ok")
     assert all(tok not in archive_text for tok in toks)
-
-
 def test_fixtures_pin_spec_and_open_decisions() -> None:
     expected_ids = {d.decision_id for d in app.DEFAULT_OPEN_POLICY_DECISIONS}
     assert len(expected_ids) == 5
@@ -165,6 +161,7 @@ def test_manifest_rights_matrix_and_fail_closed_twins() -> None:
         policy=_base_policy(), sp5_records=sp5,
         standalone_entries=[e for e in matrix.values() if e.sp5_inventory_ref is None])
     assert len(built) == report.total_resources and report.verified_count == 10
+    assert any(e.rights_status is pb.RightsStatus.DISALLOWED and not e.redistribution_permitted for e in built.values())
     assert report.to_json_bytes() == canonical_json(report.to_dict())
     assert report.to_json() == report.to_json_bytes().decode("utf-8")
     real_filter = app.make_privacy_public_filter()
@@ -179,6 +176,7 @@ def test_manifest_rights_matrix_and_fail_closed_twins() -> None:
         pol = pb.PolicyBundleState(STORE_ID, _s(case, "policy_owner_id"), 1, o1,
                                    repo_policies=repos, quarantined_digests=q_digs)
         cand = _cand(cspec, inputs, owner_id=_s(cspec, "owner_id"))
+        assert cand.skill_ref.digest == pb.compute_skill_source_digest(cand.resources)
         store = pb.MainStoreSkillSnapshot(1, {cand.skill_ref: cand},
                                           {r.source_digest: r.raw_bytes for r in cand.resources})
         staged, st_dto = app.stage_public_bundle_for_approval(
@@ -473,7 +471,8 @@ def test_case104_marker_restore_hwm_fence_and_reconcile_coverage() -> None:
     live_mark = pb.revoke_skill_id(pb.quarantine_digest(bkp_pol, q_dig), "sk-mark-1", revoked_at=COMPLETED_AT)
     rest, r_lock = pb.restore_policy_store(live_mark, pb.LockHwmState(), bkp_pol)
     assert rest.reconciliation_required is _b(s_mark, "expected_reconciliation_required")
-    assert q_dig in rest.quarantined_digests and "sk-mark-1" in rest.revoked_skill_ids
+    assert (q_dig in rest.quarantined_digests and "sk-mark-1" in rest.revoked_skill_ids) is _b(
+        s_mark, "expected_security_markers_preserved")
     rest2, r_lock2 = pb.restore_policy_store(rest, r_lock, bkp_pol)
     assert rest2.reconciliation_required and q_dig in rest2.quarantined_digests
     cold, cold_lock = pb.restore_policy_store(None, pb.LockHwmState(security_epoch_hwm=2), bkp_pol)

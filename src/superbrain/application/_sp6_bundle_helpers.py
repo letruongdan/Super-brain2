@@ -147,16 +147,17 @@ def sanitize_candidate_public_name(
 
 def safe_rejected_destination(
     destination: str | None, *, reject_code: RejectCode | None = None,
-    filter_policy: FilterPolicy | None = None,
+    filter_policy: FilterPolicy | None = None, forbidden_tokens: Sequence[str] = (),
 ) -> str | None:
     """Return ``destination`` only when valid, privacy-clean, and not rejected for privacy/leak reasons."""
+    _chk_str_seq(forbidden_tokens, "forbidden_tokens")
     if destination is None or reject_code in (RejectCode.INTERNAL_REF_LEAK, RejectCode.PRIVACY_FILTER_REJECTED):
         return None
     try:
         require_destination(destination)
     except (BrainError, PublicBundleError):
         return None
-    return destination if is_text_privacy_clean(destination, filter_policy) else None
+    return destination if is_text_privacy_clean(destination, filter_policy, forbidden_tokens=forbidden_tokens) else None
 
 
 def are_observed_manifests_privacy_clean(
@@ -225,6 +226,8 @@ def classify_publish_exception(
         return ("intent_commit_uncertain", pending, rej, err_c)
     state = committed if committed is not None else pending
     assert state is not None
+    if phase == "committed" and isinstance(err, (PublicBundleError, BrainError)):
+        return ("intent_committed_unemitted", state, rej, err.code.value)
     err_c = err.code.value if isinstance(err, (PublicBundleError, BrainError)) else "transport_error"
     return ("maybe_exported_after_crash", state, rej, err_c)
 
@@ -261,6 +264,8 @@ def match_known_export_records(
                 try:
                     res.raw_bytes.decode("utf-8")
                     f_bytes = eff(res.raw_bytes, res.rel_path)
+                    if type(f_bytes) is not bytes:
+                        raise BrainError(ErrorCode.INVALID_INPUT, "filter_fn must return bytes")
                     f_bytes.decode("utf-8")
                 except (BrainError, PublicBundleError, UnicodeDecodeError):
                     break

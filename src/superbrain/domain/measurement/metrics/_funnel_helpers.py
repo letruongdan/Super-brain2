@@ -30,6 +30,7 @@ class SliceAcc:
     ack_d: set[str] = field(default_factory=set)
     ack_t: set[str] = field(default_factory=set)
     ack_tp: set[tuple[str, str]] = field(default_factory=set)
+    ack_seqs: dict[tuple[str, str], list[int | None]] = field(default_factory=dict)
     clm_d: set[tuple[str, str]] = field(default_factory=set)
     clm_t: set[str] = field(default_factory=set)
     obs_d: set[str] = field(default_factory=set)
@@ -79,11 +80,12 @@ def patch_allowed_and_acked(
     p_ev: m.SkillPatchEventRecord,
     *,
     ack_tp: AbstractSet[tuple[str, str]],
+    ack_seqs: Mapping[tuple[str, str], Sequence[int | None]] | None = None,
     redacted_by_work_ctx: Mapping[WorkCtx, AbstractSet[str]],
     valid_nom_ctx_refs: AbstractSet[NomCtxKey],
     work_principals_by_slice: Mapping[SlicePKey, AbstractSet[str]],
 ) -> tuple[bool, bool]:
-    """Return ``(allowed, credited_after_read_ack)`` respecting principal and work-context redaction scope."""
+    """Return ``(allowed, credited_after_read_ack)`` respecting principal, redaction, and event_seq order."""
     pk = p_ev.base_ref.key()
     if p_ev.principal_id is not None:
         p_ctx: WorkCtx = (p_ev.task_id, p_ev.principal_id, p_ev.repo_id, p_ev.harness_id, p_ev.os_name)
@@ -91,7 +93,7 @@ def patch_allowed_and_acked(
         exempted = (p_ev.task_id, pk, p_ev.principal_id, p_ev.repo_id, p_ev.harness_id, p_ev.os_name) in (
             valid_nom_ctx_refs
         )
-        has_ack = (p_ev.task_id, p_ev.principal_id) in ack_tp
+        tp_key: tuple[str, str] | None = (p_ev.task_id, p_ev.principal_id)
     else:
         pids = work_principals_by_slice.get((p_ev.task_id, p_ev.repo_id, p_ev.harness_id, p_ev.os_name), frozenset())
         red_union: set[str] = set()
@@ -106,7 +108,11 @@ def patch_allowed_and_acked(
         exempted = only_pid is not None and (
             p_ev.task_id, pk, only_pid, p_ev.repo_id, p_ev.harness_id, p_ev.os_name
         ) in valid_nom_ctx_refs
-        has_ack = only_pid is not None and (p_ev.task_id, only_pid) in ack_tp
+        tp_key = (p_ev.task_id, only_pid) if only_pid is not None else None
+    has_ack = tp_key is not None and tp_key in ack_tp
+    seqs = (ack_seqs or {}).get(tp_key, ()) if tp_key is not None else ()
+    if has_ack and p_ev.event_seq is not None and any(s is not None for s in seqs):
+        has_ack = any(s is not None and s < p_ev.event_seq for s in seqs)
     if p_ev.target_ref.skill_id in red_t or (p_ev.base_ref.skill_id in red_t and not exempted):
         return False, False
     return True, has_ack

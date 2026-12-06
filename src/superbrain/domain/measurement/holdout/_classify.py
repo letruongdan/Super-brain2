@@ -15,6 +15,7 @@ from superbrain.domain.measurement.holdout._validate import (
 from superbrain.domain.measurement.holdout.models import (
     CandidateKind,
     ExposureEvidence,
+    FocalSelectionStrategy,
     HoldoutArm,
     HoldoutPolicyMode,
     HoldoutTrialObservation,
@@ -56,12 +57,14 @@ def normalize_task_trial(rows: Sequence[HoldoutTrialObservation]) -> tuple[Holdo
             r.carryover_detected, -1 if r.repeat_error is None else int(r.repeat_error),
             -1 if r.user_correction is None else int(r.user_correction),
             "" if r.lifecycle_state is None else r.lifecycle_state.value,
+            "" if r.focal_strategy is None else r.focal_strategy.value,
             r.consistent_with_prior_task_delivery,
         ),
     )
     violations: list[str] = []
     if (len({r.arm for r in ordered}) != 1 or len({r.policy_version for r in ordered}) != 1
-            or len({r.policy_mode for r in ordered}) != 1 or len({r.seed for r in ordered}) != 1):
+            or len({r.policy_mode for r in ordered}) != 1 or len({r.seed for r in ordered}) != 1
+            or len({r.focal_strategy for r in ordered}) != 1):
         violations.append("inconsistent_task_assignment")
     aps = [r.assignment_probability for r in ordered]
     sps = [r.selection_probability for r in ordered]
@@ -196,7 +199,9 @@ def audit_batch_delivery_consistency(
     classified: Sequence[tuple[HoldoutTrialObservation, str]],
 ) -> tuple[set[LessonRef], dict[LessonRef, list[str]], list[str]]:
     """Verify delivery envelope uniqueness, global task outcome consistency, and work-bucket compatibility."""
-    deliv_envelopes: dict[str, set[tuple[str, int, str, HoldoutPolicyMode, PrepareTaskMode, int | None]]] = {}
+    deliv_envelopes: dict[
+        str, set[tuple[str, int, str, HoldoutPolicyMode, PrepareTaskMode, int | None, FocalSelectionStrategy | None]]
+    ] = {}
     deliv_refs: dict[str, set[LessonRef]] = {}
     deliv_buckets: dict[tuple[LessonRef, str], set[str]] = {}
     deliv_holdout: set[tuple[LessonRef, str]] = set()
@@ -212,9 +217,10 @@ def audit_batch_delivery_consistency(
 
     for obs, bucket in classified:
         dkey = (obs.lesson_ref, obs.delivery_id)
-        deliv_envelopes.setdefault(obs.delivery_id, set()).add(
-            (obs.task_id, obs.seed, obs.policy_version, obs.policy_mode, obs.prepare_task_mode, obs.delivery_sequence)
-        )
+        deliv_envelopes.setdefault(obs.delivery_id, set()).add((
+            obs.task_id, obs.seed, obs.policy_version, obs.policy_mode, obs.prepare_task_mode,
+            obs.delivery_sequence, obs.focal_strategy,
+        ))
         deliv_refs.setdefault(obs.delivery_id, set()).add(obs.lesson_ref)
         if obs.delivery_sequence is not None:
             task_seq_delivs.setdefault((obs.task_id, obs.delivery_sequence), set()).add(obs.delivery_id)
@@ -336,7 +342,7 @@ _OBS_ALLOWED_KEYS = frozenset({
     "selection_probability", "assignment_probability", "exposure_evidence", "observation_completeness", "outcome",
     "repeat_error", "user_correction", "within_outcome_window", "carryover_detected", "in_denominator",
     "is_excluded", "prepare_task_mode", "candidate_kind", "consistent_with_prior_task_delivery",
-    "delivery_sequence", "lifecycle_state",
+    "delivery_sequence", "lifecycle_state", "focal_strategy",
 })
 
 
@@ -345,7 +351,7 @@ def parse_holdout_observation(raw: object, *, allow_legacy_omitted: bool = True)
     if not isinstance(raw, Mapping):
         raise BrainError(ErrorCode.INVALID_INPUT, "observation must be an object")
     if unknown := (set(raw) - _OBS_ALLOWED_KEYS):
-        raise BrainError(ErrorCode.INVALID_INPUT, f"unexpected observation fields: {sorted(unknown)}")
+        raise BrainError(ErrorCode.INVALID_INPUT, f"unexpected observation fields: {sorted(str(k) for k in unknown)}")
     def _str(k: str) -> str:
         val = raw.get(k)
         if not isinstance(val, str):
@@ -364,6 +370,17 @@ def parse_holdout_observation(raw: object, *, allow_legacy_omitted: bool = True)
         if not allow_legacy_omitted:
             raise BrainError(ErrorCode.INVALID_INPUT, "missing lifecycle_state")
         life = None
+    p_mode: HoldoutPolicyMode = _enum("policy_mode", HoldoutPolicyMode)  # type: ignore[assignment]
+    prep_mode: PrepareTaskMode = _enum("prepare_task_mode", PrepareTaskMode)  # type: ignore[assignment]
+    if "focal_strategy" in raw:
+        if raw["focal_strategy"] is None:
+            raise BrainError(ErrorCode.INVALID_INPUT, "explicit null focal_strategy rejected")
+        f_strat: FocalSelectionStrategy | None = _enum("focal_strategy", FocalSelectionStrategy)  # type: ignore[assignment]
+    else:
+        if (not allow_legacy_omitted and p_mode is HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK
+                and prep_mode is PrepareTaskMode.WORK):
+            raise BrainError(ErrorCode.INVALID_INPUT, "missing focal_strategy for Option (i) work observation")
+        f_strat = None
     if "consistent_with_prior_task_delivery" in raw:
         consistent = require_bool(
             raw["consistent_with_prior_task_delivery"], label="consistent_with_prior_task_delivery")
@@ -377,6 +394,8 @@ def parse_holdout_observation(raw: object, *, allow_legacy_omitted: bool = True)
     seq = raw.get("delivery_sequence")
     if "delivery_sequence" in raw and seq is None:
         raise BrainError(ErrorCode.INVALID_INPUT, "explicit null delivery_sequence rejected")
+    if not allow_legacy_omitted and "delivery_sequence" not in raw:
+        raise BrainError(ErrorCode.INVALID_INPUT, "missing delivery_sequence")
     if seq is not None and (not is_strict_int(seq) or not isinstance(seq, int)):
         raise BrainError(ErrorCode.INVALID_INPUT, "delivery_sequence must be strict int")
     lref_raw = raw.get("lesson_ref")
@@ -388,7 +407,7 @@ def parse_holdout_observation(raw: object, *, allow_legacy_omitted: bool = True)
         opt_b[bk] = None if bv is None else require_bool(bv, label=bk)
     return HoldoutTrialObservation(
         task_id=_str("task_id"), delivery_id=_str("delivery_id"), seed=seed, policy_version=_str("policy_version"),
-        policy_mode=_enum("policy_mode", HoldoutPolicyMode),  # type: ignore[arg-type]
+        policy_mode=p_mode,
         lesson_ref=LessonRef.from_dict(dict(lref_raw)),
         arm=_enum("arm", HoldoutArm), delivered=require_bool(raw.get("delivered"), label="delivered"),  # type: ignore[arg-type]
         selection_probability=require_finite_float(raw.get("selection_probability"), label="selection_probability"),
@@ -401,7 +420,8 @@ def parse_holdout_observation(raw: object, *, allow_legacy_omitted: bool = True)
         carryover_detected=require_bool(raw.get("carryover_detected"), label="carryover_detected"),
         in_denominator=require_bool(raw.get("in_denominator"), label="in_denominator"),
         is_excluded=require_bool(raw.get("is_excluded"), label="is_excluded"),
-        prepare_task_mode=_enum("prepare_task_mode", PrepareTaskMode),  # type: ignore[arg-type]
+        prepare_task_mode=prep_mode,
         candidate_kind=_enum("candidate_kind", CandidateKind),  # type: ignore[arg-type]
         consistent_with_prior_task_delivery=consistent, delivery_sequence=seq, lifecycle_state=life,
+        focal_strategy=f_strat,
     )

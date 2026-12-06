@@ -276,6 +276,7 @@ def compute_funnel(
         a.ack_d.add(rcpt.delivery_id)
         a.ack_t.add(rcpt.task_id)
         a.ack_tp.add((rcpt.task_id, rcpt.principal_id))
+        a.ack_seqs.setdefault((rcpt.task_id, rcpt.principal_id), []).append(ack.event_seq)
     by_bind: dict[_BindKey, list[m.SkillSendReceiptRecord]] = defaultdict(list)
     for rcpt in valid_rcpts.values():
         by_bind[(rcpt.delivery_id or "", rcpt.task_id, rcpt.principal_id,
@@ -296,9 +297,8 @@ def compute_funnel(
         o_ctx: WorkCtx = (obs.task_id, obs.principal_id, obs.repo_id, obs.harness_id, obs.os_name)
         ok_deliv = (not obs.local_only_without_delivery) and _is_nom_bound(
             obs.delivery_id, obs.task_id, obs.principal_id, obs.repo_id, obs.harness_id, obs.os_name, rk)
-        if obs.source_verification is not m.CaptureTier.VERIFIED_HOST or (not ok_deliv and (
-                _is_red(sid, o_ctx, None)
-                or (obs.delivery_id is not None and _is_red(sid, o_ctx, obs.delivery_id)))):
+        red_local = _is_red(sid, o_ctx, None) or (obs.delivery_id is not None and _is_red(sid, o_ctx, obs.delivery_id))
+        if obs.source_verification is not m.CaptureTier.VERIFIED_HOST or (not ok_deliv and red_local):
             unv_o += 1
             continue
         skey = _sk(obs.skill_ref, obs.repo_id, obs.harness_id, obs.os_name)
@@ -306,7 +306,7 @@ def compute_funnel(
         matched = [] if (not ok_deliv or not obs.resource_digests) else [
             r for r in by_bind.get(bkey, []) if _res_key(r.required_resources) == _res_key(obs.resource_digests)]
         if not matched:
-            if obs.resource_digests:
+            if obs.resource_digests and not red_local:
                 acc[skey].local_match, loc_tot = acc[skey].local_match + 1, loc_tot + 1
             else:
                 unv_o += 1
@@ -320,6 +320,7 @@ def compute_funnel(
         existing_acc = acc.get(skey)
         allowed, acked = patch_allowed_and_acked(
             p_ev, ack_tp=(existing_acc.ack_tp if existing_acc is not None else frozenset()),
+            ack_seqs=(existing_acc.ack_seqs if existing_acc is not None else {}),
             redacted_by_work_ctx=redacted_by_work_ctx,
             valid_nom_ctx_refs=valid_nom_ctx_refs, work_principals_by_slice=work_principals_by_slice)
         if allowed:

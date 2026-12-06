@@ -14,6 +14,7 @@ from superbrain.core._kernel_base import (
 )
 from superbrain.core._kernel_workspace import require_canonical_timestamp
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.domain.improvement.public_bundle._guards import require_schema_version
 from superbrain.domain.improvement.public_bundle._reconcile import _ZERO_DIGEST, validate_retained_intent_skills
 from superbrain.domain.improvement.public_bundle.models import (
     EXPORT_INTENT_SCHEMA_VERSION,
@@ -37,8 +38,7 @@ _E = TypeVar("_E", bound=Enum)
 
 
 def _req_v1_schema(raw: object, label: str) -> None:
-    if type(raw) is not int or raw != 1:
-        raise BrainError(ErrorCode.UNSUPPORTED_VERSION, f"expected {label} schema_version == 1 for migration")
+    require_schema_version(raw, 1, label=label)
 
 
 def _as_map(raw: object, label: str) -> Mapping[str, object]:
@@ -90,6 +90,7 @@ def _parse_pairs(raw: object, label: str) -> list[tuple[object, object]]:
 
 def _parse_o1(raw: object) -> O1LicensePolicy:
     if isinstance(raw, O1LicensePolicy):
+        raw.__post_init__()
         return raw
     m = _as_map(raw, "o1_policy")
     status = _req_enum(O1DecisionStatus, _req_key(m, "decision_status", "o1_policy"), "o1_policy.decision_status")
@@ -114,6 +115,7 @@ def _parse_repos(raw: object) -> dict[str, RepoExportPolicy]:
     for k, val in _as_map(raw, "repo_policies").items():
         ks = _req_str(k, "repo_policies key")
         if isinstance(val, RepoExportPolicy):
+            val.__post_init__()
             if val.repo_id != ks:
                 raise BrainError(ErrorCode.INVALID_INPUT, "repo_policies key mismatch")
             out[ks] = val

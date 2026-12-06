@@ -295,6 +295,8 @@ class SkillRevisionSpec:
         require_sha256_digest(self.digest)
         if not isinstance(self.target_scope, ProposalScope) or type(self.project_content_clean) is not bool:
             raise _invalid()
+        if not isinstance(self.resource_digests, tuple) or len(self.resource_digests) > 1024:
+            raise _invalid("resource_limit_exceeded")
         if any(d.name == RESERVED_SKILL_SCOPE_DIGEST_NAME for d in self.resource_digests):
             raise _invalid("reserved resource digest name")
 

@@ -62,24 +62,20 @@ class ClaimLabel(StrEnum):
     CAUSAL = "nhân quả"
     UNAVAILABLE = "unavailable"
 
-
 class MetricStatus(StrEnum):
     OK = "ok"
     UNAVAILABLE = "unavailable"
     UNKNOWN = "unknown"
     INSUFFICIENT_DATA = "insufficient_data"
 
-
 class CaptureTier(StrEnum):
     VERIFIED_HOST = "verified_host"
     UNVERIFIED = "unverified"
     UNAVAILABLE = "unavailable"
 
-
 class ReadMode(StrEnum):
     DELIVERY = "delivery"
     EXPLICIT = "explicit"
-
 
 class SendStatus(StrEnum):
     PENDING = "pending"
@@ -99,18 +95,15 @@ class ObservationCompleteness(StrEnum):
     PARTIAL = "partial"
     UNKNOWN = "unknown"
 
-
 class SkillAuthorKind(StrEnum):
     AGENT = "agent"
     POST_SESSION_REVIEW = "post_session_review"
     CATALOG_IMPORT = "catalog_import"
 
-
 class RehearsalOutcome(StrEnum):
     PASSED = "passed"
     FAILED = "failed"
     NOT_RUN = "not_run"
-
 
 @dataclass(frozen=True, slots=True)
 class SkillRef:
@@ -218,13 +211,15 @@ class SkillReadAckRecord:
     principal_id: str
     skill_ref: SkillRef
     resource_digests: tuple[_k.ResourceDigest, ...]
+    event_seq: int | None = None
 
     def __post_init__(self) -> None:
         _v((self.ack_id, self.served_receipt_id, self.task_id, self.principal_id))
+        if self.event_seq is not None:
+            _k.require_positive_int(self.event_seq)
         _chk(self.ack_id != self.served_receipt_id and isinstance(self.skill_ref, SkillRef))
         _tup(self.resource_digests, _k.ResourceDigest)
         _chk(bool(self.resource_digests) and len({r.name for r in self.resource_digests}) == len(self.resource_digests))
-
 @dataclass(frozen=True, slots=True)
 class AgentSkillClaimRecord:
     claim_id: str
@@ -263,7 +258,6 @@ class ObservedSkillUseRecord:
         _chk(isinstance(self.skill_ref, SkillRef))
         _tup(self.resource_digests, _k.ResourceDigest)
         _chk(len({r.name for r in self.resource_digests}) == len(self.resource_digests), "duplicate resource")
-
 @dataclass(frozen=True, slots=True)
 class SkillPatchEventRecord:
     patch_id: str
@@ -275,10 +269,13 @@ class SkillPatchEventRecord:
     target_ref: SkillRef
     actor_kind: SkillAuthorKind
     principal_id: str | None = None
+    event_seq: int | None = None
 
     def __post_init__(self) -> None:
         _v((self.patch_id, self.task_id, self.repo_id, self.harness_id, self.os_name), (self.principal_id,),
            enums=((self.actor_kind, SkillAuthorKind),))
+        if self.event_seq is not None:
+            _k.require_positive_int(self.event_seq)
         _chk(isinstance(self.base_ref, SkillRef) and isinstance(self.target_ref, SkillRef))
 
 @dataclass(frozen=True, slots=True)
@@ -327,7 +324,6 @@ class TaskObservationRecord:
         _chk(isinstance(self.handoff_takeover_staleness_s, tuple) and all(
             _k.is_strict_int(v) and v >= 0 for v in self.handoff_takeover_staleness_s))
 
-
 @dataclass(frozen=True, slots=True)
 class SessionTelemetryRecord:
     session_ref: str
@@ -344,7 +340,6 @@ class SessionTelemetryRecord:
         _k.require_sha256_digest(self.session_ref)
         _v((self.task_id, self.repo_id, self.harness_id, self.os_name, self.period_id),
            opt_nn=(self.turns, self.tokens, self.duration_ms))
-
 
 @dataclass(frozen=True, slots=True)
 class HandoffRehearsalRecord:
@@ -380,7 +375,6 @@ class JevInvocationRecord:
         for amt in (self.actual_amount, self.pinned_expected_amount):
             if amt is not None:
                 _k.require_decimal(amt)
-
 
 @dataclass(frozen=True, slots=True)
 class ApprovalAuditRecord:

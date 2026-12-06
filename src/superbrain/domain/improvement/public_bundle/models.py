@@ -20,6 +20,7 @@ from superbrain.core.canonical import canonical_json, digest_bytes, validate_jso
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.proposals import assert_not_skill_or_internal_target, normalize_proposal_rel_path
+from superbrain.domain.improvement.public_bundle._guards import no_surrogates, require_schema_version
 
 SPEC_PATH = "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md"
 SPEC_SHA256 = "46DC446FC0B7427EA2E14751AB10340E2A872400EE1F82753276CB12091DD344"
@@ -89,9 +90,6 @@ class RejectCode(StrEnum):
     )
     REVOCATION_LIST_STALE = "revocation_list_stale"
 
-def _no_surrogates(value: str) -> bool:
-    return not any("\ud800" <= ch <= "\udfff" for ch in value)
-
 def _check(condition: bool, message: str = "invalid input") -> None:
     if not condition:
         raise BrainError(ErrorCode.INVALID_INPUT, message)
@@ -101,7 +99,7 @@ def _req_bools(*flags: object) -> None:
 
 def _req_text(value: object, *, max_len: int = 1024) -> str:
     _check(isinstance(value, str) and bool(value) and len(value) <= max_len
-           and "\x00" not in value and _no_surrogates(value))
+           and "\x00" not in value and no_surrogates(value))
     return str(value)
 
 def _req_spdx(value: object) -> str:
@@ -125,7 +123,7 @@ def require_destination(value: object) -> str:
 
 def normalize_bundle_rel_path(rel_path: str) -> str:
     """Normalize a public-bundle-relative POSIX path, rejecting escapes, devices, and harness skill dirs."""
-    _check(isinstance(rel_path, str) and _no_surrogates(rel_path), "invalid path")
+    _check(isinstance(rel_path, str) and no_surrogates(rel_path), "invalid path")
     return assert_not_skill_or_internal_target(_VIRTUAL_TARGET_ROOT, normalize_proposal_rel_path(rel_path))
 
 _SP5_ORIGINS: Mapping[str, ResourceOrigin] = {
@@ -262,7 +260,7 @@ class O1LicensePolicy:
         _check(self.decision_status is O1DecisionStatus.UNRESOLVED or self.bundle_license_spdx is not None)
         _check(isinstance(self.compatible_resource_licenses, frozenset) and all(
             isinstance(lic, str) and _SPDX_RE.fullmatch(lic) is not None for lic in self.compatible_resource_licenses))
-        _check(isinstance(self.decision_note, str) and _no_surrogates(self.decision_note))
+        _check(isinstance(self.decision_note, str) and no_surrogates(self.decision_note))
         if self.bundle_license_spdx is not None:
             _req_spdx(self.bundle_license_spdx)
 @dataclass(frozen=True)
@@ -290,7 +288,7 @@ class SkillCandidate:
                and len({r.rel_path for r in self.resources}) == len(self.resources)
                and isinstance(self.lineage, frozenset) and all(isinstance(r, LineageRef) for r in self.lineage)
                and isinstance(self.internal_forbidden_tokens, tuple)
-               and all(isinstance(t, str) and _no_surrogates(t) for t in self.internal_forbidden_tokens))
+               and all(isinstance(t, str) and no_surrogates(t) for t in self.internal_forbidden_tokens))
         _req_bools(self.unknown_source)
 
 @dataclass(frozen=True)
@@ -322,7 +320,8 @@ class PublicManifestSkillEntry:
 
     def __post_init__(self) -> None:
         _check(isinstance(self.public_id, PublicSkillId) and isinstance(self.resources, tuple)
-               and all(isinstance(r, PublicManifestResourceEntry) for r in self.resources))
+               and bool(self.resources) and all(isinstance(r, PublicManifestResourceEntry) for r in self.resources))
+        self.public_id.__post_init__()
         _req_text(self.summary, max_len=1024)
         _req_spdx(self.license_spdx)
 
@@ -340,13 +339,13 @@ class PublicRevocationEntry:
 
     def __post_init__(self) -> None:
         _check(isinstance(self.public_id, PublicSkillId) and isinstance(self.reason_code, RevocationReasonCode))
+        self.public_id.__post_init__()
         require_canonical_timestamp(self.revoked_at)
 
     def to_dict(self) -> dict[str, JsonValue]:
         return {"public_id": self.public_id.canonical_id, "public_name": self.public_id.public_name,
                 "bundle_digest": self.public_id.bundle_digest,
                 "reason_code": self.reason_code.value, "revoked_at": self.revoked_at}
-
 @dataclass(frozen=True)
 class PublicBundleManifest:
     """Canonical public bundle manifest pinned by ``skill_publish`` approval (spec §§8.7, 11.3)."""
@@ -370,6 +369,11 @@ class PublicBundleManifest:
                and len({s.public_id.public_name for s in self.skills}) == len(self.skills)
                and isinstance(self.revocations, tuple)
                and all(isinstance(r, PublicRevocationEntry) for r in self.revocations))
+        for s in self.skills:
+            s.public_id.__post_init__()
+            _check(bool(s.resources))
+        for r in self.revocations:
+            r.public_id.__post_init__()
 
     def to_dict(self) -> dict[str, JsonValue]:
         skills = sorted(self.skills, key=lambda s: (s.public_id.public_name, s.public_id.bundle_digest))
@@ -385,7 +389,6 @@ class PublicBundleManifest:
 
     def manifest_digest(self) -> str:
         return digest_bytes(canonical_json(self.to_dict()))
-
 @dataclass(frozen=True)
 class PublicBundleFile:
     """Exact filtered bytes of one resource emitted inside the public bundle archive."""
@@ -395,7 +398,6 @@ class PublicBundleFile:
     def __post_init__(self) -> None:
         normalize_bundle_rel_path(self.bundle_path)
         _check(type(self.content_bytes) is bytes and len(self.content_bytes) <= MAX_RESOURCE_BYTES)
-
     @property
     def sha256(self) -> str:
         return digest_bytes(self.content_bytes)
@@ -419,7 +421,6 @@ class PublicBundleArchive:
             raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "unsupported archive version")
         _check(isinstance(self.manifest, PublicBundleManifest) and isinstance(self.files, tuple)
                and all(isinstance(f, PublicBundleFile) for f in self.files))
-
     def to_dict(self) -> dict[str, JsonValue]:
         payload: dict[str, JsonValue] = {
             "archive_version": self.archive_version, "manifest_digest": self.manifest.manifest_digest(),
@@ -430,7 +431,6 @@ class PublicBundleArchive:
 
     def archive_digest(self) -> str:
         return digest_bytes(canonical_json(self.to_dict()))
-
 @dataclass(frozen=True)
 class ResourceExportMapping:
     """Policy-store mapping from source CAS digest and filtered digest to exported bundle path (spec §8.7)."""
@@ -452,13 +452,12 @@ class ExportedSkillRecord:
 
     def __post_init__(self) -> None:
         _check(isinstance(self.source_skill_ref, SkillRef) and isinstance(self.public_id, PublicSkillId)
-               and isinstance(self.resource_mappings, tuple)
+               and isinstance(self.resource_mappings, tuple) and bool(self.resource_mappings)
                and all(isinstance(m, ResourceExportMapping) for m in self.resource_mappings))
         self.source_skill_ref.__post_init__()
         self.public_id.__post_init__()
         for m in self.resource_mappings:
             m.__post_init__()
-
 @dataclass(frozen=True)
 class ExportIntentRecord:
     """Durable export record stored in policy store BEFORE bundle dispatch (spec §8.7, case 104)."""
@@ -475,8 +474,7 @@ class ExportIntentRecord:
 
     def validate_header(self) -> None:
         """Validate version, IDs, destination, digests, skill records, revocations, and timestamps."""
-        if self.schema_version != EXPORT_INTENT_SCHEMA_VERSION:
-            raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "unsupported export intent schema version")
+        require_schema_version(self.schema_version, EXPORT_INTENT_SCHEMA_VERSION, label="export intent schema_version")
         require_opaque_id(self.export_id, label="export_id")
         require_positive_int(self.bundle_sequence)
         require_destination(self.destination)

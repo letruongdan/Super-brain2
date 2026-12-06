@@ -84,6 +84,8 @@ def _utf8_len(text: str, err_msg: str) -> int:
 
 def make_privacy_public_filter(filter_policy: FilterPolicy | None = None) -> PublicFilterFn:
     """Build a fail-closed ``PublicFilterFn`` wired to SP1 ``PrivacyFilter`` (rejects non-UTF-8)."""
+    if filter_policy is not None and not isinstance(filter_policy, FilterPolicy):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid filter_policy")
     policy, privacy = filter_policy if filter_policy is not None else FilterPolicy(), PrivacyFilter()
     path_policy = replace(policy, entropy_min_length=4096, entropy_min_bits=8.0)
 
@@ -365,6 +367,11 @@ def assert_manifest_privacy_clean(
 
 def assert_archive_privacy_clean(archive: PublicBundleArchive, filter_policy: FilterPolicy | None = None) -> None:
     """Enforce ``PrivacyFilter`` over all manifest metadata fields, paths, and archive files."""
+    if not isinstance(archive, PublicBundleArchive):
+        raise _fail("invalid public bundle archive")
+    if filter_policy is not None and not isinstance(filter_policy, FilterPolicy):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid filter_policy")
+    archive.__post_init__()
     policy, privacy = filter_policy if filter_policy is not None else FilterPolicy(), PrivacyFilter()
     path_policy = replace(policy, entropy_min_length=4096, entropy_min_bits=8.0)
     manifest = archive.manifest

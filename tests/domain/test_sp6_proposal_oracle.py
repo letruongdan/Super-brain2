@@ -26,6 +26,7 @@ from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.proposals import ManagedFormat
 from superbrain.domain.improvement import proposal_gen as pg
+from superbrain.domain.improvement.proposal_gen._drift import detect_policy_and_target_drift
 from superbrain.storage.proposals import PolicyApplyAuthority, StoreProposalAdapter
 from tests.support.clock import FakeClock
 from tests.support.fs import digest_tree
@@ -98,8 +99,6 @@ def _evidence_preset(name: str) -> tuple[EvidenceItem, ...]:
             _ev(i, channel=op, claim_type=ClaimType.TECHNICAL, source_verification="receipt_verified")
             for i in (1, 2)),
     }[name]
-
-
 def _target_preset(name: str | None, *, rel_override: str | None = None
                    ) -> tuple[tuple[TargetSpec, ...], tuple[TargetSnapshotEntry, ...]]:
     if rel_override is not None:
@@ -121,8 +120,6 @@ def _target_preset(name: str | None, *, rel_override: str | None = None
     return (TargetSpec(CHECKOUT_ROOT, rel, fmt, slice_id, D_B, present, bdig, bpid, "vol-1:dir-1",
                        managed_slice_digest=sdig, outside_guidance_block=outside, executable=exe),), (
         TargetSnapshotEntry(CHECKOUT_ROOT, rel, present, bdig, bpid, "vol-1:dir-1", managed_slice_digest=sdig),)
-
-
 def _skill_preset(name: str | None) -> tuple[SkillRevisionSpec | None, str | None]:
     if name is None:
         return None, None
@@ -142,13 +139,9 @@ def _skill_preset(name: str | None) -> tuple[SkillRevisionSpec | None, str | Non
         sid, 1, 2 if scripted else 1, D_B if scripted else D_A, f"{sid}@1:1:{D_A}", has_script=scripted,
         has_indirect_command_ref=scripted, resource_digests=res, project_content_clean=clean, target_scope=scope)
     return skill, skill.base_head_ref
-
-
 def _sb(v: Any) -> bool:
     assert type(v) is bool
     return v
-
-
 _ALLOWED_EXPECTED_KEYS = frozenset((
     "approval_action assurance_level bypassed challenge_issued checkout_mutated error_code error_reason "
     "final_accepted final_status outcome requires_change_proposal requires_regeneration "
@@ -168,8 +161,6 @@ _EXPECTED_AFFECTED_RESOURCES: dict[str, list[str]] = {
     "c8-static-plugin-hook-mcp": [
         ".mcp.json#mcpServers.super-brain", ".codex/hooks.json#hooks.PreToolUse", ".codex/config.toml"],
 }
-
-
 def _make_world(
     policy_cfg: dict[str, Any], snaps: tuple[TargetSnapshotEntry, ...], skill_head: str | None,
     mutation: dict[str, Any] | None = None, *, skill: SkillRevisionSpec | None = None,
@@ -395,6 +386,7 @@ def test_real_checkout_zero_mutation_q25_and_review_apply_parity(trusted_tmp: Pa
     consumed: set[str] = set()
     approved, app_phase = _app_term(timedelta(seconds=30), consumed)
     assert approved is not None and app_phase.accepted and digest_tree(checkout) == before_tree
+    assert not pg.compute_terminal_eligibility(replace(world.policy, connected_harnesses=()))[0]
     rep = _app_term(timedelta(seconds=35), consumed)[1]
     assert not rep.accepted and rep.error_reason == "approval_nonce_replayed"
     exp = _app_term(timedelta(minutes=11), set())[1]
@@ -476,8 +468,14 @@ def test_guard_mutations_and_limit_boundary_fail_closed() -> None:
     o_req = replace(p_req, scope=ProposalScope.OWNER, skill=replace(p_skill, target_scope=ProposalScope.OWNER))
     _, p_rec, _ = evaluate_proposal_generation(p_req, c6_w, now=BASE_TIME, proposal_id="prop-c6-same")
     _, o_rec, _ = evaluate_proposal_generation(o_req, c6_w, now=BASE_TIME, proposal_id="prop-c6-same")
-    assert p_rec is not None and o_rec is not None and any(
-        d.name == RESERVED_SKILL_SCOPE_DIGEST_NAME for d in p_rec.resource_digests)
+    assert p_rec is not None and o_rec is not None
+    bad_c6 = detect_policy_and_target_drift(p_rec, replace(c6_w, skill_head_ref=None))
+    assert bad_c6[1] == "target_drift:skill_head_changed"
+    sk_new = replace(p_skill, base_head_ref=None)
+    w_new = _make_world({"layer2_states": {"claude-code": "verified"}}, (), None, skill=sk_new)
+    r_new = evaluate_proposal_generation(replace(p_req, skill=sk_new), w_new, now=BASE_TIME)[1]
+    assert r_new is not None and detect_policy_and_target_drift(r_new, w_new) == (None, None, False)
+    assert any(d.name == RESERVED_SKILL_SCOPE_DIGEST_NAME for d in p_rec.resource_digests)
     assert p_rec.challenge_preview.canonical_bytes() != o_rec.challenge_preview.canonical_bytes()
     sk_kw: dict[str, Any] = {"channel": ApprovalChannel.SSH_SK, "signer_id": "sk1",
                              "now": BASE_TIME, "consumed_nonces": set()}

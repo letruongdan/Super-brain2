@@ -84,9 +84,9 @@ def _onum(obj: Mapping[str, JsonValue], key: str) -> float | None:
 
 
 def _en(obj: Mapping[str, JsonValue], key: str, cls: type[_E], default: _E | None = None) -> _E:
-    val = obj.get(key)
-    if val is None and default is not None:
+    if key not in obj and default is not None:
         return default
+    val = obj.get(key)
     if not isinstance(val, str):
         raise _bad(f"{key} must be {cls.__name__} string")
     try:
@@ -187,7 +187,7 @@ def parse_metrics_input(raw: Mapping[str, JsonValue]) -> m.MetricsOracleInput:
         )),
         read_acks=_seq(r, "read_acks", lambda o: m.SkillReadAckRecord(
             _s(o, "ack_id"), _s(o, "served_receipt_id"), _s(o, "task_id"), _s(o, "principal_id"),
-            _skill_ref(o.get("skill_ref")), _resources(o, "resource_digests"),
+            _skill_ref(o.get("skill_ref")), _resources(o, "resource_digests"), _oi(o, "event_seq"),
         )),
         agent_claims=_seq(r, "agent_claims", lambda o: m.AgentSkillClaimRecord(
             _s(o, "claim_id"), _s(o, "task_id"), _os(o, "delivery_id"), _s(o, "repo_id"), _s(o, "harness_id"),
@@ -202,7 +202,7 @@ def parse_metrics_input(raw: Mapping[str, JsonValue]) -> m.MetricsOracleInput:
         skill_patches=_seq(r, "skill_patches", lambda o: m.SkillPatchEventRecord(
             _s(o, "patch_id"), _s(o, "task_id"), _s(o, "repo_id"), _s(o, "harness_id"), _s(o, "os_name"),
             _skill_ref(o.get("base_ref")), _skill_ref(o.get("target_ref")), _en(o, "actor_kind", m.SkillAuthorKind),
-            _os(o, "principal_id"),
+            _os(o, "principal_id"), _oi(o, "event_seq"),
         )),
         tasks=_seq(r, "tasks", lambda o: m.TaskObservationRecord(
             _s(o, "task_id"), _s(o, "repo_id"), _s(o, "harness_id"), _s(o, "os_name"), _s(o, "task_kind"),

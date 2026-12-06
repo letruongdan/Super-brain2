@@ -185,7 +185,9 @@ class HoldoutSimulator:
             any(a.in_denominator for a in assign_tuple), focal_lesson_ref=focal_ref,
             consistent_with_prior_task_delivery=consistent,
             carryover_detected=any(a.carryover_detected for a in assign_tuple),
-            delivery_sequence=self._delivery_seq)
+            delivery_sequence=self._delivery_seq,
+            focal_strategy=(self.policy.focal_strategy
+                            if self.policy.mode is HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK else None))
 
     def assign_delivery(self, request: DeliveryRequest) -> DeliveryHoldoutRecord:
         """Assign holdout arms for one ``prepare_task`` request deterministically."""
@@ -239,6 +241,7 @@ class HoldoutSimulator:
             policy_version=self.policy.policy_version, policy_mode=self.policy.mode,
             prepare_task_mode=PrepareTaskMode.DISCOVER, assignments=assignments,
             request_digest=request.request_digest, idempotency_key=None, in_denominator=False,
+            focal_strategy=None,
         )
 
     def _assign_option_i(self, request: DeliveryRequest) -> DeliveryHoldoutRecord:
@@ -368,6 +371,8 @@ def run_policy_stream(
     *, seed: int, policy: HoldoutPolicyConfig, requests: Sequence[DeliveryRequest]
 ) -> PolicyExecutionSummary:
     """Execute ``requests`` sequentially on a fresh ``HoldoutSimulator`` and verify task consistency."""
+    if not isinstance(requests, Sequence) or isinstance(requests, (str, bytes, bytearray, memoryview)):
+        raise BrainError(ErrorCode.INVALID_INPUT, "requests must be a non-string Sequence")
     sim = HoldoutSimulator(seed=seed, policy=policy)
     records = tuple(sim.assign_delivery(req) for req in requests)
     task_lesson_arm: dict[tuple[str, LessonRef], HoldoutArm] = {}
@@ -489,5 +494,5 @@ def simulate_trial_observations(
             within_outcome_window=True, carryover_detected=carryover, in_denominator=item.in_denominator,
             is_excluded=False, prepare_task_mode=PrepareTaskMode.WORK, candidate_kind=CandidateKind.LESSON,
             consistent_with_prior_task_delivery=rec.consistent_with_prior_task_delivery,
-            delivery_sequence=rec.delivery_sequence))
+            delivery_sequence=rec.delivery_sequence, focal_strategy=rec.focal_strategy))
     return tuple(observations)

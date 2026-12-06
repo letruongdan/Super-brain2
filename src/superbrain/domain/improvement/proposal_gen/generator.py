@@ -119,6 +119,8 @@ def _check_q25_targets(
 def _check_targets_at_generation(
     targets: tuple[TargetSpec, ...], norm_paths: list[str], world: WorldSnapshot
 ) -> tuple[ErrorCode | None, str | None]:
+    if len(world.targets) > _MAX_TARGETS or len(targets) > _MAX_TARGETS:
+        return ErrorCode.INVALID_INPUT, "target_limit_exceeded"
     snap_map: dict[tuple[str, str], TargetSnapshotEntry] = {
         (e.target_root, e.normalized_rel_path): e for e in world.targets
     }

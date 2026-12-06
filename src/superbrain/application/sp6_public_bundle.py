@@ -59,6 +59,7 @@ from superbrain.application._sp6_bundle_helpers import (
 from superbrain.application._sp6_bundle_privacy import assert_archive_privacy_clean as assert_archive_privacy_clean
 from superbrain.application._sp6_bundle_privacy import make_privacy_public_filter as make_privacy_public_filter
 from superbrain.core._kernel_approval import ApprovalChannel, ApprovalMessage
+from superbrain.core._kernel_base import LineageRef
 from superbrain.core._kernel_workspace import FilterPolicy
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.domain.improvement import public_bundle as _pb
@@ -112,9 +113,18 @@ def inspect_public_bundle_readiness(
     _chk_cands(candidates, "candidates", validate_elements=False)
     if (not isinstance(policy, _pb.PolicyBundleState) or not isinstance(lock, _pb.LockHwmState)
             or (main_store is not None and not isinstance(main_store, _pb.MainStoreSkillSnapshot))
-            or (filter_fn is not None and not callable(filter_fn))):
+            or (filter_fn is not None and not callable(filter_fn))
+            or (filter_policy is not None and not isinstance(filter_policy, FilterPolicy))):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid readiness input")
     _chk_rights_map(rights_matrix)
+    for cand in candidates:
+        if (not isinstance(cand.public_name, str) or not isinstance(cand.skill_ref, _pb.SkillRef)
+                or not isinstance(cand.owner_id, str) or not isinstance(cand.lineage, frozenset)
+                or not isinstance(cand.internal_forbidden_tokens, tuple)
+                or not all(isinstance(r, LineageRef) for r in cand.lineage)
+                or not all(isinstance(t, str) for t in cand.internal_forbidden_tokens)):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid candidate structure")
+        cand.skill_ref.__post_init__()
     eff = filter_fn if filter_fn is not None else make_privacy_public_filter(filter_policy)
     eligible, blocked, eligible_cands = 0, list[tuple[str, str]](), list[_pb.SkillCandidate]()
     ordered = sorted(candidates, key=lambda c: c.public_name)
@@ -127,6 +137,7 @@ def inspect_public_bundle_readiness(
             blocked.append((s_name, "invalid_scope"))
             continue
         try:
+            cand.__post_init__()
             staged = _pb.stage_public_bundle(
                 [cand], policy=policy, lock=lock, rights_matrix=rights_matrix,
                 target_destination=target_destination, published_at=published_at,
@@ -162,13 +173,14 @@ def inspect_public_bundle_readiness(
 
 def _run_checked(
     fn: Callable[[], _T], *, destination: str | None, reconcile_flag: bool,
-    filter_policy: FilterPolicy | None = None,
+    filter_policy: FilterPolicy | None = None, forbidden_tokens: Sequence[str] = (),
 ) -> _T | PublicBundleOperationResult:
     try:
         return fn()
     except (_pb.PublicBundleError, BrainError) as err:
         rej = err.reject_code if isinstance(err, _pb.PublicBundleError) else None
-        safe_dest = safe_rejected_destination(destination, reject_code=rej, filter_policy=filter_policy)
+        safe_dest = safe_rejected_destination(
+            destination, reject_code=rej, filter_policy=filter_policy, forbidden_tokens=forbidden_tokens)
         return PublicBundleOperationResult("rejected", rej.value if rej else None, err.code.value, safe_dest,
                                            None, None, None, None, (), (), False, reconcile_flag, None)
 
@@ -193,8 +205,17 @@ def stage_public_bundle_for_approval(
     filter_policy: FilterPolicy | None = None,
 ) -> tuple[_pb.StagedPublicBundle | None, PublicBundleOperationResult]:
     """Run privacy filter + domain staging checks and return typed operation result."""
-    if not isinstance(policy, _pb.PolicyBundleState) or not isinstance(lock, _pb.LockHwmState):
+    if (not isinstance(policy, _pb.PolicyBundleState) or not isinstance(lock, _pb.LockHwmState)
+            or (filter_fn is not None and not callable(filter_fn))
+            or (filter_policy is not None and not isinstance(filter_policy, FilterPolicy))):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid policy or lock")
+    cand_tokens = (
+        collect_candidates_forbidden_tokens(candidates)
+        if (isinstance(candidates, Sequence)
+            and not isinstance(candidates, (str, bytes, bytearray, memoryview))
+            and all(isinstance(c, _pb.SkillCandidate) for c in candidates))
+        else ()
+    )
     eff = filter_fn if filter_fn is not None else make_privacy_public_filter(filter_policy)
     def _stage_and_filter() -> _pb.StagedPublicBundle:
         staged = _pb.stage_public_bundle(
@@ -205,7 +226,7 @@ def stage_public_bundle_for_approval(
         return staged
     rec_flag = is_export_reconcile_required(policy, lock)
     res = _run_checked(_stage_and_filter, destination=target_destination, reconcile_flag=rec_flag,
-                       filter_policy=filter_policy)
+                       filter_policy=filter_policy, forbidden_tokens=cand_tokens)
     if isinstance(res, PublicBundleOperationResult):
         return None, res
     leaks = _pb.scan_for_internal_leaks(res.archive.to_dict())
@@ -222,16 +243,24 @@ def publish_public_bundle_checked(
     crash_after_emit_before_complete: bool = False, filter_policy: FilterPolicy | None = None,
     on_intent_committed: Callable[[_pb.PolicyBundleState, _pb.LockHwmState], None] | None = None,
     on_export_completed: Callable[[_pb.PolicyBundleState], None] | None = None,
+    pre_emit_state_fn: Callable[
+        [], tuple[_pb.PolicyBundleState, Mapping[str, _pb.ResourceDistributionEntry], _pb.MainStoreSkillSnapshot | None]
+    ] | None = None,
 ) -> tuple[_pb.PublishLifecycleOutcome | None, PublicBundleOperationResult]:
     """Execute pre-publish verification, write-ahead intent commit, emission, and typed result DTO."""
     if (not isinstance(staged, _pb.StagedPublicBundle) or not isinstance(policy, _pb.PolicyBundleState)
-            or not isinstance(lock, _pb.LockHwmState)):
+            or not isinstance(lock, _pb.LockHwmState) or type(crash_after_emit_before_complete) is not bool
+            or (filter_fn is not None and not callable(filter_fn))
+            or (emit_fn is not None and not callable(emit_fn))
+            or (on_intent_committed is not None and not callable(on_intent_committed))
+            or (on_export_completed is not None and not callable(on_export_completed))
+            or (pre_emit_state_fn is not None and not callable(pre_emit_state_fn))
+            or (filter_policy is not None and not isinstance(filter_policy, FilterPolicy))):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid publish input")
     _chk_cands(current_candidates, "current_candidates")
     eff = filter_fn if filter_fn is not None else make_privacy_public_filter(filter_policy)
-    safe_eid = sanitize_public_text(
-        export_id, filter_policy, forbidden_tokens=collect_candidates_forbidden_tokens(current_candidates),
-    )
+    cand_tokens = collect_candidates_forbidden_tokens(current_candidates)
+    safe_eid = sanitize_public_text(export_id, filter_policy, forbidden_tokens=cand_tokens)
     emit_confirmed, phase = True, "pre_commit"
     pending: tuple[_pb.PolicyBundleState, _pb.LockHwmState] | None = None
     committed: tuple[_pb.PolicyBundleState, _pb.LockHwmState] | None = None
@@ -256,14 +285,16 @@ def publish_public_bundle_checked(
             crash_after_emit_before_complete=crash_after_emit_before_complete,
             on_intent_committed=(_commit_wrap if on_intent_committed is not None else None),
             on_export_completed=on_export_completed,
-            archive_check_fn=lambda arch: assert_archive_privacy_clean(arch, filter_policy))
+            archive_check_fn=lambda arch: assert_archive_privacy_clean(arch, filter_policy),
+            pre_emit_state_fn=pre_emit_state_fn)
     except Exception as err:  # noqa: BLE001 — fail closed to durable reconciliation state once commit started
         classified = classify_publish_exception(err, phase=phase, pending=pending, committed=committed)
         if classified is None:
             raise
         out_status, state_pair, rej_s, err_c = classified
         rej_obj = _pb.RejectCode(rej_s) if rej_s else None
-        safe_d = safe_rejected_destination(dest, reject_code=rej_obj, filter_policy=filter_policy)
+        safe_d = safe_rejected_destination(
+            dest, reject_code=rej_obj, filter_policy=filter_policy, forbidden_tokens=cand_tokens)
         if out_status == "rejected" or state_pair is None:
             return None, PublicBundleOperationResult(
                 "rejected", rej_s, err_c, safe_d, None, None, None, None, (), (),

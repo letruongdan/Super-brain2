@@ -130,23 +130,32 @@ def matches_approval_message(
     expected_action: ApprovalAction,
     expected_trust_generation: int,
     expected_resource_digests: tuple[ResourceDigest, ...] | None = None,
+    require_challenge_match: bool = False,
 ) -> bool:
     """Verify full subject, digest, target, policy, and generation binding for Phase-2/3 approvals."""
     exp_raw = record.resource_digests if expected_resource_digests is None else expected_resource_digests
-    exp_tgt_raw = record.change_proposal.to_target_files() if record.change_proposal is not None else ()
+    cp = record.change_proposal
     if (
         len(exp_raw) > _MAX_ITEMS
         or len(approval.resource_digests) > _MAX_ITEMS
-        or len(exp_tgt_raw) > _MAX_ITEMS
+        or (cp is not None and len(cp.targets) > _MAX_ITEMS)
         or len(approval.target_files) > _MAX_ITEMS
     ):
         return False
+    exp_tgt_raw = cp.to_target_files() if cp is not None else ()
     expected_digests = sorted(exp_raw, key=lambda d: d.name)
     actual_digests = sorted(approval.resource_digests, key=lambda d: d.name)
     expected_targets = sorted(exp_tgt_raw, key=lambda f: (f.root_path, f.normalized_rel_path))
     actual_targets = sorted(approval.target_files, key=lambda f: (f.root_path, f.normalized_rel_path))
+    challenge_ok = (
+        True if not require_challenge_match else (
+            approval.nonce == record.challenge_preview.nonce
+            and approval.expires_at == record.challenge_preview.expires_at
+        )
+    )
     return (
-        approval.store_id == record.pinned_policy.store_id
+        challenge_ok
+        and approval.store_id == record.pinned_policy.store_id
         and approval.store_id == live.policy.store_id
         and approval.owner_id == record.owner_id
         and approval.owner_id == live.policy.owner_id
@@ -175,6 +184,7 @@ def validate_apply_grant_binding(
         len(recovery_grant.resource_digests) > _MAX_ITEMS
         or len(recovery_grant.target_files) > _MAX_ITEMS
         or len(record.resource_digests) > _MAX_ITEMS
+        or (record.change_proposal is not None and len(record.change_proposal.targets) > _MAX_ITEMS)
         or len(live.policy.active_recovery_grants) > _MAX_ITEMS
     ):
         return ErrorCode.INVALID_INPUT, "recovery_grant_limit_exceeded"
@@ -241,6 +251,10 @@ def verify_apply_approval(
     consume_nonce: bool = True,
 ) -> tuple[ErrorCode, str] | None:
     """Verify Phase-3 apply approval binding, Phase-2 receipt origin, TTL, and nonce consumption."""
+    if type(channel) is not ApprovalChannel:
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid channel")
+    if not isinstance(apply_approval, ApprovalMessage):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid apply_approval")
     if channel not in allowed:
         return ErrorCode.UNAUTHENTICATED, "channel_forbidden_for_risk_or_layer2"
     if channel is not ApprovalChannel.TERMINAL and not signer_id:

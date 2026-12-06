@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, fields
+from collections.abc import Mapping
+from dataclasses import dataclass
 from enum import StrEnum
 
 from superbrain.core.errors import BrainError, ErrorCode
@@ -16,13 +16,26 @@ from superbrain.core.kernel import (
     require_sha256_digest,
 )
 from superbrain.domain.measurement.holdout._validate import (
+    _DictMixin as _DictMixin,
+)
+from superbrain.domain.measurement.holdout._validate import (
     compute_request_digest_for_fields,
     validate_candidate_arm_invariants,
     validate_delivery_envelope,
     validate_delivery_mode_arms,
+    validate_focal_strategy,
+)
+from superbrain.domain.measurement.holdout._validate import (
+    dataclass_to_dict as dataclass_to_dict,
+)
+from superbrain.domain.measurement.holdout._validate import (
+    require_attrs as _require_attrs,
 )
 from superbrain.domain.measurement.holdout._validate import (
     require_bool as require_bool,
+)
+from superbrain.domain.measurement.holdout._validate import (
+    require_enums as _require_enums,
 )
 from superbrain.domain.measurement.holdout._validate import (
     require_finite_float as require_finite_float,
@@ -32,6 +45,9 @@ from superbrain.domain.measurement.holdout._validate import (
 )
 from superbrain.domain.measurement.holdout._validate import (
     require_probability as require_probability,
+)
+from superbrain.domain.measurement.holdout._validate import (
+    to_json_value as to_json_value,
 )
 
 SPEC_PATH = "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md"
@@ -131,48 +147,6 @@ class CausalConclusion(StrEnum):
     CAUSAL_INCONCLUSIVE_NEUTRAL = "causal_inconclusive_neutral"
 
 
-def _require_attrs(obj: object, validator: Callable[[object], object], *names: str) -> None:
-    for name in names:
-        validator(getattr(obj, name))
-
-
-def _require_enums(*pairs: tuple[object, type[StrEnum]]) -> None:
-    for value, enum_cls in pairs:
-        if type(value) is not enum_cls:
-            raise BrainError(ErrorCode.INVALID_INPUT, f"invalid {enum_cls.__name__}")
-
-
-class _DictMixin:
-    def to_dict(self) -> dict[str, JsonValue]:
-        return dataclass_to_dict(self)
-
-
-def to_json_value(value: object, *, round_floats: int | None = None) -> JsonValue:
-    """Recursively encode domain dataclasses, enums, and tuples into canonical ``JsonValue``s."""
-    if value is None or isinstance(value, (bool, int, str)):
-        return value
-    if isinstance(value, float):
-        return round(value, round_floats) if round_floats is not None else value
-    if isinstance(value, StrEnum):
-        return value.value
-    if hasattr(value, "to_dict"):
-        return value.to_dict()  # type: ignore[no-any-return]
-    if isinstance(value, (tuple, list)):
-        return [to_json_value(item, round_floats=round_floats) for item in value]
-    if isinstance(value, Mapping):
-        return {str(k): to_json_value(v, round_floats=round_floats) for k, v in value.items()}
-    raise BrainError(ErrorCode.INVALID_INPUT, "unsupported type for JSON serialization")
-
-
-def dataclass_to_dict(
-    instance: object, *, exclude: frozenset[str] = frozenset(), rename: Mapping[str, str] | None = None,
-    round_floats: int | None = None,
-) -> dict[str, JsonValue]:
-    rn = rename or {}
-    return {rn.get(f.name, f.name): to_json_value(getattr(instance, f.name), round_floats=round_floats)
-            for f in fields(instance) if f.name not in exclude}  # type: ignore[arg-type]
-
-
 @dataclass(frozen=True)
 class LessonRef(_DictMixin):
     lesson_id: str
@@ -196,12 +170,9 @@ class LessonRef(_DictMixin):
     def from_dict(cls, raw: Mapping[str, JsonValue]) -> LessonRef:
         if not isinstance(raw, Mapping) or set(raw) != {"lesson_id", "revision_epoch", "revision", "digest"}:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid lesson_ref")
-        return cls(
-            lesson_id=require_opaque_id(raw["lesson_id"], label="lesson_id"),
-            revision_epoch=require_non_negative_int(raw["revision_epoch"]),
-            revision=require_positive_int(raw["revision"]),
-            digest=require_sha256_digest(raw["digest"]),
-        )
+        return cls(require_opaque_id(raw["lesson_id"], label="lesson_id"),
+                   require_non_negative_int(raw["revision_epoch"]),
+                   require_positive_int(raw["revision"]), require_sha256_digest(raw["digest"]))
 
 
 @dataclass(frozen=True)
@@ -317,10 +288,9 @@ class CandidateAssignment:
     def __post_init__(self) -> None:
         if not isinstance(self.ref, LessonRef):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid ref")
-        _require_enums(
-            (self.kind, CandidateKind), (self.arm, HoldoutArm), (self.exclusion_reason, LessonExclusionReason),
-            *((self.lifecycle_state, LessonLifecycleState),) if self.lifecycle_state is not None else (),
-        )
+        _require_enums((self.kind, CandidateKind), (self.arm, HoldoutArm),
+                       (self.exclusion_reason, LessonExclusionReason),
+                       *((self.lifecycle_state, LessonLifecycleState),) if self.lifecycle_state is not None else ())
         _require_attrs(self, require_bool, "delivered", "focal_selected", "in_denominator", "carryover_detected")
         for attr in ("selection_probability", "assignment_probability"):
             object.__setattr__(self, attr, require_probability(getattr(self, attr), label=attr))
@@ -328,8 +298,11 @@ class CandidateAssignment:
         validate_candidate_arm_invariants(
             self.arm.value, self.kind.value, self.delivered, self.in_denominator,
             self.exclusion_reason is LessonExclusionReason.NONE,
-            self.lifecycle_state.value if self.lifecycle_state is not None else None,
-        )
+            self.lifecycle_state.value if self.lifecycle_state is not None else None)
+        if self.in_denominator and not (
+            0.0 < self.assignment_probability < 1.0 and 0.0 < (1.0 - self.assignment_probability) < 1.0
+        ):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid denominator assignment_probability")
 
     def to_dict(self) -> dict[str, JsonValue]:
         return dataclass_to_dict(self, rename={"ref": "lesson_ref"})
@@ -354,6 +327,11 @@ class DeliveryHoldoutRecord(_DictMixin):
     consistent_with_prior_task_delivery: bool = True
     carryover_detected: bool = False
     delivery_sequence: int | None = None
+    focal_strategy: FocalSelectionStrategy | None = None
+
+    def to_dict(self) -> dict[str, JsonValue]:
+        drop = frozenset({"focal_strategy"}) if self.focal_strategy is None else frozenset()
+        return dataclass_to_dict(self, exclude=drop)
 
     def __post_init__(self) -> None:
         _require_attrs(self, require_opaque_id, "delivery_id", "task_id", "policy_version")
@@ -361,9 +339,12 @@ class DeliveryHoldoutRecord(_DictMixin):
             raise BrainError(ErrorCode.INVALID_INPUT, "seed must be an integer")
         if self.delivery_sequence is not None:
             require_positive_int(self.delivery_sequence)
-        _require_enums((self.policy_mode, HoldoutPolicyMode), (self.prepare_task_mode, PrepareTaskMode))
-        if (not isinstance(self.assignments, tuple)
-                or not all(isinstance(a, CandidateAssignment) for a in self.assignments)):
+        _require_enums((self.policy_mode, HoldoutPolicyMode), (self.prepare_task_mode, PrepareTaskMode),
+                       *((self.focal_strategy, FocalSelectionStrategy),) if self.focal_strategy is not None else ())
+        validate_focal_strategy(self.focal_strategy, self.prepare_task_mode.value, self.policy_mode.value)
+        if not isinstance(self.assignments, tuple) or not all(
+            isinstance(a, CandidateAssignment) for a in self.assignments
+        ):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid assignments")
         require_sha256_digest(self.request_digest)
         if self.idempotency_key is not None:
@@ -373,8 +354,12 @@ class DeliveryHoldoutRecord(_DictMixin):
         _require_attrs(self, require_bool, "in_denominator", "replayed_from_idempotency",
                        "consistent_with_prior_task_delivery", "carryover_detected")
         validate_delivery_mode_arms(
-            self.prepare_task_mode.value, self.in_denominator, [a.arm.value for a in self.assignments],
+            self.prepare_task_mode.value, self.in_denominator, [a.arm.value for a in self.assignments]
         )
+        if self.prepare_task_mode is PrepareTaskMode.WORK:
+            require_idempotency_key(self.idempotency_key)
+        elif self.idempotency_key is not None:
+            raise BrainError(ErrorCode.INVALID_INPUT, "discover mode forbids idempotency_key")
         validate_delivery_envelope(
             mode_value=self.prepare_task_mode.value, policy_mode_value=self.policy_mode.value,
             policy_version=self.policy_version, in_denominator=self.in_denominator,
@@ -411,6 +396,11 @@ class HoldoutTrialObservation(_DictMixin):
     consistent_with_prior_task_delivery: bool = True
     delivery_sequence: int | None = None
     lifecycle_state: LessonLifecycleState | None = None
+    focal_strategy: FocalSelectionStrategy | None = None
+
+    def to_dict(self) -> dict[str, JsonValue]:
+        return dataclass_to_dict(self, exclude=frozenset(
+            k for k in ("lifecycle_state", "delivery_sequence", "focal_strategy") if getattr(self, k) is None))
 
     def __post_init__(self) -> None:
         _require_attrs(self, require_opaque_id, "task_id", "delivery_id", "policy_version")
@@ -418,24 +408,23 @@ class HoldoutTrialObservation(_DictMixin):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid seed or lesson_ref")
         if self.delivery_sequence is not None:
             require_positive_int(self.delivery_sequence)
-        _require_enums(
-            (self.policy_mode, HoldoutPolicyMode), (self.arm, HoldoutArm),
-            (self.exposure_evidence, ExposureEvidence), (self.observation_completeness, ObservationCompleteness),
-            (self.outcome, TaskOutcomeValue), (self.prepare_task_mode, PrepareTaskMode),
-            (self.candidate_kind, CandidateKind),
-            *((self.lifecycle_state, LessonLifecycleState),) if self.lifecycle_state is not None else (),
-        )
+        _require_enums((self.policy_mode, HoldoutPolicyMode), (self.arm, HoldoutArm),
+                       (self.exposure_evidence, ExposureEvidence),
+                       (self.observation_completeness, ObservationCompleteness),
+                       (self.outcome, TaskOutcomeValue), (self.prepare_task_mode, PrepareTaskMode),
+                       (self.candidate_kind, CandidateKind),
+                       *((self.lifecycle_state, LessonLifecycleState),) if self.lifecycle_state is not None else (),
+                       *((self.focal_strategy, FocalSelectionStrategy),) if self.focal_strategy is not None else ())
+        validate_focal_strategy(self.focal_strategy, self.prepare_task_mode.value, self.policy_mode.value)
         for attr in ("selection_probability", "assignment_probability"):
             object.__setattr__(self, attr, require_probability(getattr(self, attr), label=attr))
         for opt_flag, lbl in ((self.repeat_error, "repeat_error"), (self.user_correction, "user_correction")):
             if opt_flag is not None:
                 require_bool(opt_flag, label=lbl)
         _require_attrs(self, require_bool, "delivered", "within_outcome_window",
-                       "carryover_detected", "in_denominator", "is_excluded",
-                       "consistent_with_prior_task_delivery")
+                       "carryover_detected", "in_denominator", "is_excluded", "consistent_with_prior_task_delivery")
         if (self.observation_completeness is ObservationCompleteness.COMPLETE) != (
-            self.outcome in (TaskOutcomeValue.SUCCESS, TaskOutcomeValue.FAILURE)
-        ):
+            self.outcome in (TaskOutcomeValue.SUCCESS, TaskOutcomeValue.FAILURE)):
             raise BrainError(ErrorCode.INVALID_INPUT, "observation_completeness/outcome state conflict")
 
 
@@ -448,15 +437,22 @@ class PeekingContext:
     planned_n_per_arm: int = MIN_RECORDS_PER_ARM_FLOOR
     stopped_early_on_significance: bool = False
     sequential_alpha_spent: bool = False
+    sequential_adjusted_alpha: float | None = None
 
     def __post_init__(self) -> None:
         for val in (self.peek_count, self.allowed_peeks, self.planned_n_per_arm):
             require_positive_int(val)
         _require_attrs(self, require_bool, "stopped_early_on_significance", "sequential_alpha_spent")
+        if self.sequential_adjusted_alpha is not None:
+            p = require_probability(self.sequential_adjusted_alpha, label="sequential_adjusted_alpha")
+            if not (0.0 < p < 1.0):
+                raise BrainError(ErrorCode.INVALID_INPUT, "sequential_adjusted_alpha must lie in (0, 1)")
+            object.__setattr__(self, "sequential_adjusted_alpha", p)
 
     @property
     def has_violation(self) -> bool:
-        unspent = self.peek_count > self.allowed_peeks and not self.sequential_alpha_spent
+        unspent = self.peek_count > self.allowed_peeks and not (
+            self.sequential_alpha_spent and self.sequential_adjusted_alpha is not None)
         return unspent or self.stopped_early_on_significance
 
 
@@ -484,9 +480,11 @@ class QualityGateConfig:
             prob = require_probability(self.expected_holdout_probability, label="expected_holdout_probability")
             if not (0.0 < prob < 1.0 and 0.0 < (1.0 - prob) < 1.0):
                 raise BrainError(ErrorCode.INVALID_INPUT, "expected_holdout_probability must lie in (0, 1)")
-        _require_attrs(self, require_probability, "max_srm_chi2_p_floor", "max_missing_rate",
-                       "max_differential_missingness", "min_show_read_ack_coverage",
-                       "max_holdout_exposure_leakage_rate", "max_carryover_violation_rate")
+        _require_attrs(
+            self, require_probability, "max_srm_chi2_p_floor", "max_missing_rate",
+            "max_differential_missingness", "min_show_read_ack_coverage",
+            "max_holdout_exposure_leakage_rate", "max_carryover_violation_rate",
+        )
         if self.max_holdout_exposure_leakage_rate != 0.0:
             raise BrainError(ErrorCode.INVALID_INPUT, "max_holdout_exposure_leakage_rate must be 0.0")
         require_bool(self.allow_uncorrected_peeking, label="allow_uncorrected_peeking")

@@ -252,6 +252,12 @@ def test_jev_cost_approvals_durability_lessons_and_trends() -> None:
     for lid, exp_l in le.items():
         assert (by_lesson[lid].status.value == exp_l["status"]
                 and by_lesson[lid].claim_label.value == exp_l["claim_label"])
+    raw_iso = copy.deepcopy(raw)
+    causal_ids = [lid for lid, exp_l in le.items() if exp_l["claim_label"] == "nhân quả"]
+    if len(causal_ids) >= 2:
+        cast(list[dict[str, JsonValue]], raw_iso["lesson_benefits"])[0]["control_n"] = 29
+        iso_by = {b.lesson_id: b for b in compute_metrics_oracle(parse_metrics_input(raw_iso)).lesson_benefits}
+        assert sum(b.claim_label is ClaimLabel.CAUSAL for b in iso_by.values()) == len(causal_ids) - 1
     assert res.trends_status.value == exp["trends_status"] and len(res.trends) == 2
     assert (res.trends[0].period_id, res.trends[0].delivery_read_acks, res.trends[0].jev_known_cost) == (
         "2026-W48", 1, "0.125")
