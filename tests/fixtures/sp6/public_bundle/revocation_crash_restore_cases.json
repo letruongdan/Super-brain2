@@ -1,0 +1,201 @@
+{
+  "fixture_version": "sp6-public-bundle-revocation-cases-v1",
+  "spec_path": "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md",
+  "spec_sha256": "46DC446FC0B7427EA2E14751AB10340E2A872400EE1F82753276CB12091DD344",
+  "base_commit": "ea38307d415a539d7c2194e62f6ecb25585cb760",
+  "open_policy_decisions": [
+    {
+      "decision_id": "O1",
+      "status": "open_before_first_github_public_release",
+      "summary": "Project and public bundle license must be approved by owner before release.",
+      "blocking_for_real_api": true
+    },
+    {
+      "decision_id": "O6",
+      "status": "open_until_sp5_local_skill_import",
+      "summary": "Local skill licenses (~70) stay unverified until SP5; unverified blocks export.",
+      "blocking_for_real_api": true
+    },
+    {
+      "decision_id": "SP6-PUBLIC-EGRESS-FLAG",
+      "status": "provisional_fail_closed",
+      "summary": "Checks provider_egress (\u00a714.2) and public_export_allowed; confirm 6th flag.",
+      "blocking_for_real_api": false
+    },
+    {
+      "decision_id": "SP6-REVOCATION-GRANULARITY",
+      "status": "provisional_dual_key",
+      "summary": "Supports skill_id, immutable SkillRef, and component digest revocation.",
+      "blocking_for_real_api": false
+    },
+    {
+      "decision_id": "SP6-BUNDLE-WIRE-PACKAGING",
+      "status": "provisional_canonical_json_archive",
+      "summary": "Domain emits JSON archive; release transport wraps archive+sig.",
+      "blocking_for_real_api": false
+    }
+  ],
+  "skills": {
+    "skill_r": {
+      "skill_id": "sk-rev-r-01",
+      "revision_epoch": 1,
+      "revision": 4,
+      "public_name": "skill-r",
+      "summary": "Public skill R sharing common helper module.",
+      "resource_keys": [
+        "res_clean_skill",
+        "res_shared_component"
+      ]
+    },
+    "skill_alpha": {
+      "skill_id": "sk-comp-alpha-02",
+      "revision_epoch": 1,
+      "revision": 2,
+      "public_name": "skill-alpha",
+      "summary": "Public skill alpha using shared helper blob.",
+      "resource_keys": [
+        "res_third_party_mit",
+        "res_shared_component"
+      ]
+    },
+    "skill_beta": {
+      "skill_id": "sk-comp-beta-03",
+      "revision_epoch": 1,
+      "revision": 5,
+      "public_name": "skill-beta",
+      "summary": "Public skill beta also referencing shared helper blob.",
+      "resource_keys": [
+        "res_sp5_verified",
+        "res_shared_component"
+      ]
+    },
+    "skill_clean": {
+      "skill_id": "sk-clean-next-04",
+      "revision_epoch": 2,
+      "revision": 1,
+      "public_name": "skill-clean-next",
+      "summary": "Independent clean skill staged after R export.",
+      "resource_keys": [
+        "res_third_party_mit"
+      ]
+    }
+  },
+  "scenarios": [
+    {
+      "scenario_id": "case104_crash_after_emit_before_complete",
+      "spec_ref": "\u00a78.7, \u00a720#104 (write-ahead export intent)",
+      "expected_status_on_crash": "maybe_exported",
+      "expected_next_bundle_sequence": 2,
+      "expected_revocation_reason_on_withdraw": "maybe_exported_withdrawn",
+      "expected_status_after_replay_complete": "exported",
+      "open_policy_decisions": [
+        {
+          "decision_id": "O1",
+          "status": "open_before_first_github_public_release",
+          "summary": "Project and public skill bundle license must be approved by owner before production export.",
+          "blocking_for_real_api": true
+        },
+        {
+          "decision_id": "SP6-REVOCATION-GRANULARITY",
+          "status": "provisional_dual_key",
+          "summary": "Supports skill_id, immutable SkillRef, and component digest revocation; owner confirms CLI default.",
+          "blocking_for_real_api": false
+        }
+      ]
+    },
+    {
+      "scenario_id": "case104_backup_main_export_quarantine_restore_main",
+      "spec_ref": "\u00a78.7, \u00a720#104 (main-store restore vs policy export ledger)",
+      "backup_restore_epoch": 1,
+      "restored_writer_epoch": 2,
+      "expected_reexport_reject_code": "skill_revoked",
+      "expected_next_manifest_lists_r": true,
+      "open_policy_decisions": [
+        {
+          "decision_id": "O1",
+          "status": "open_before_first_github_public_release",
+          "summary": "Project and public skill bundle license must be approved by owner before production export.",
+          "blocking_for_real_api": true
+        },
+        {
+          "decision_id": "SP6-REVOCATION-GRANULARITY",
+          "status": "provisional_dual_key",
+          "summary": "Supports skill_id, immutable SkillRef, and component digest revocation; owner confirms CLI default.",
+          "blocking_for_real_api": false
+        }
+      ]
+    },
+    {
+      "scenario_id": "case104_component_quarantine_restore_main",
+      "spec_ref": "\u00a78.7, \u00a720#104 (component resource digest index across restore)",
+      "quarantined_resource_key": "res_shared_component",
+      "affected_public_names": [
+        "skill-alpha",
+        "skill-beta"
+      ],
+      "expected_revocation_reason": "component_resource_quarantined",
+      "expected_restage_reject_code": "resource_quarantined",
+      "open_policy_decisions": [
+        {
+          "decision_id": "O1",
+          "status": "open_before_first_github_public_release",
+          "summary": "Project and public skill bundle license must be approved by owner before production export.",
+          "blocking_for_real_api": true
+        },
+        {
+          "decision_id": "SP6-REVOCATION-GRANULARITY",
+          "status": "provisional_dual_key",
+          "summary": "Supports skill_id, immutable SkillRef, and component digest revocation; owner confirms CLI default.",
+          "blocking_for_real_api": false
+        }
+      ]
+    },
+    {
+      "scenario_id": "case104_policy_restore_loses_export_history_and_repeats",
+      "spec_ref": "\u00a75.7, \u00a78.7, \u00a720#104 (policy restore reconciliation latch)",
+      "restore_iterations": 3,
+      "expected_trust_generations": [
+        2,
+        3,
+        4
+      ],
+      "expected_blocked_reject_code": "reconciliation_required",
+      "expected_pre_restore_approval_reject_code": "reconciliation_required",
+      "open_policy_decisions": [
+        {
+          "decision_id": "O1",
+          "status": "open_before_first_github_public_release",
+          "summary": "Project and public skill bundle license must be approved by owner before production export.",
+          "blocking_for_real_api": true
+        },
+        {
+          "decision_id": "SP6-REVOCATION-GRANULARITY",
+          "status": "provisional_dual_key",
+          "summary": "Supports skill_id, immutable SkillRef, and component digest revocation; owner confirms CLI default.",
+          "blocking_for_real_api": false
+        }
+      ]
+    },
+    {
+      "scenario_id": "case104_revoke_published_after_next_manifest_signed",
+      "spec_ref": "\u00a78.7, \u00a720#104 (stale signed manifest revocation check)",
+      "expected_stale_reject_code": "revocation_list_stale",
+      "expected_reused_sig_reject_code": "approval_subject_mismatch",
+      "expected_rebuilt_contains_r_revocation": true,
+      "open_policy_decisions": [
+        {
+          "decision_id": "O1",
+          "status": "open_before_first_github_public_release",
+          "summary": "Project and public skill bundle license must be approved by owner before production export.",
+          "blocking_for_real_api": true
+        },
+        {
+          "decision_id": "SP6-REVOCATION-GRANULARITY",
+          "status": "provisional_dual_key",
+          "summary": "Supports skill_id, immutable SkillRef, and component digest revocation; owner confirms CLI default.",
+          "blocking_for_real_api": false
+        }
+      ]
+    }
+  ]
+}
