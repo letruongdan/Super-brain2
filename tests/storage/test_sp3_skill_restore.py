@@ -89,30 +89,32 @@ def _read_link_or_unreadable(
 
 
 def _classify_fs_entry(p: Path) -> str | _UnreadableTarget:
-    """Classify any path (root or child) into symlink, junction, reparse, dir, file, or other without OS branching."""
+    """Classify any path (root or child) into symlink, junction, reparse, dir, file, or mode without OS branching."""
     if p.is_symlink():
         return _read_link_or_unreadable(p, "symlink")
     is_j = getattr(p, "is_junction", None)
     has_j = callable(is_j) and bool(is_j())
-    tag = 0
-    attrs = 0
-    try:
-        st = os.lstat(p)
-        tag = int(getattr(st, "st_reparse_tag", 0))
-        attrs = int(getattr(st, "st_file_attributes", 0))
-    except OSError:
-        pass
+    st = os.lstat(p)
+    tag = int(getattr(st, "st_reparse_tag", 0))
+    attrs = int(getattr(st, "st_file_attributes", 0))
     mount_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
     reparse_attr = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
     if has_j or tag == mount_tag:
         return _read_link_or_unreadable(p, "junction")
     if (attrs & reparse_attr) or tag != 0:
         return _read_link_or_unreadable(p, "reparse", detail=f"{tag:#x}", err_detail=f"tag={tag:#x}")
+    st_mode = getattr(st, "st_mode", None)
+    if isinstance(st_mode, int):
+        if stat.S_ISDIR(st_mode):
+            return "dir"
+        if stat.S_ISREG(st_mode):
+            return f"file:{hashlib.sha256(p.read_bytes()).hexdigest()}"
+        return f"mode:{stat.S_IFMT(st_mode):#o}"
     if p.is_dir():
         return "dir"
     if p.is_file():
         return f"file:{hashlib.sha256(p.read_bytes()).hexdigest()}"
-    return "other"
+    return _UnreadableTarget("other", str(p))
 
 
 def _snapshot_root_tree(
@@ -2226,7 +2228,18 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     assert _snapshot_root_tree(abandoned_dirs[0], exclude_root_lock=False) == staged_stage_a
     after_snap_a = _snapshot_root_tree(staged_root, exclude_top_prefixes=("store.restoring.abandoned-",))
     assert after_snap_a == live_snap_a
-    # Reopen Case A root a second time and verify identical quarantined/live trees and monotonic writer.lock.
+    # Codex R13-03: Capture full root tree including all quarantined store.restoring.abandoned-* directories.
+    post_stage_a_full = _snapshot_root_tree(staged_root)
+    _ab_extra_dir = staged_root / "store.restoring.abandoned-extra"
+    _ab_extra_dir.mkdir()
+    assert _snapshot_root_tree(staged_root) != post_stage_a_full
+    _ab_extra_dir.rmdir()
+    _ab_renamed = staged_root / "store.restoring.abandoned-renamed"
+    abandoned_dirs[0].rename(_ab_renamed)
+    assert _snapshot_root_tree(staged_root) != post_stage_a_full
+    _ab_renamed.rename(abandoned_dirs[0])
+    assert _snapshot_root_tree(staged_root) == post_stage_a_full
+    # Reopen Case A root a second time and verify identical full/quarantined/live trees and monotonic writer.lock.
     _, seq_st_after, ep_st_after, hwm_st_after = _read_lock_info(staged_root)
     _assert_lock_monotonic(
         (seq_st_before, ep_st_before, hwm_st_before), (seq_st_after, ep_st_after, hwm_st_after), "stage-a"
@@ -2249,6 +2262,10 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     assert st_rep.returncode == 0 and "OK:stage-a-rep" in st_rep.stdout, st_rep.stderr + st_rep.stdout
     assert _snapshot_root_tree(abandoned_dirs[0], exclude_root_lock=False) == staged_stage_a
     assert _snapshot_root_tree(staged_root, exclude_top_prefixes=("store.restoring.abandoned-",)) == live_snap_a
+    assert _snapshot_root_tree(staged_root) == post_stage_a_full
+    assert [p.name for p in staged_root.iterdir() if p.name.startswith("store.restoring.abandoned-")] == [
+        abandoned_dirs[0].name
+    ]
     _, seq_st_rep, ep_st_rep, hwm_st_rep = _read_lock_info(staged_root)
     _assert_lock_monotonic(
         (seq_st_after, ep_st_after, hwm_st_after), (seq_st_rep, ep_st_rep, hwm_st_rep), "stage-a-rep"
@@ -3037,6 +3054,97 @@ def test_snapshot_root_tree_enumeration_errors_fail_closed(
         with pytest.raises(PermissionError):
             _snapshot_root_tree(sub_root, exclude_root_lock=False)
         monkeypatch.undo()
+
+
+def test_snapshot_root_tree_lstat_and_vanished_entry_errors_fail_closed(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Standalone R13-02 oracle check: lstat/vanished/mid-scandir errors MUST fail closed instead of returning other."""
+    orig_lstat = os.lstat
+    orig_scandir = os.scandir
+
+    r_ok = trusted_tmp / "r13-lstat-empty"
+    r_sub = trusted_tmp / "r13-lstat-sub"
+    r_ok.mkdir()
+    (r_sub / "sub" / "nested").mkdir(parents=True)
+    (r_sub / "sub" / "nested" / "keep.bin").write_bytes(b"keep")
+    assert _snapshot_root_tree(r_ok) == [(".", "dir")]
+
+    # 1) os.lstat PermissionError at root AND at subdirectory MUST propagate immediately
+    def _deny_lstat_root(path: object, *args: object, **kwargs: object) -> os.stat_result:
+        if Path(str(path)) in (r_ok, r_sub):
+            raise PermissionError("root lstat denied")
+        return orig_lstat(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "lstat", _deny_lstat_root)
+    with pytest.raises(PermissionError):
+        _snapshot_root_tree(r_ok)
+    with pytest.raises(PermissionError):
+        assert _snapshot_root_tree(r_ok) == _snapshot_root_tree(r_sub)
+    monkeypatch.undo()
+
+    def _deny_lstat_sub(path: object, *args: object, **kwargs: object) -> os.stat_result:
+        if Path(str(path)).name == "sub":
+            raise PermissionError("sub lstat denied")
+        return orig_lstat(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "lstat", _deny_lstat_sub)
+    with pytest.raises(PermissionError):
+        _snapshot_root_tree(r_sub)
+    monkeypatch.undo()
+
+    # 2) Entry vanishing (FileNotFoundError) after os.scandir yields it MUST propagate immediately
+    def _vanish_lstat(path: object, *args: object, **kwargs: object) -> os.stat_result:
+        if Path(str(path)).name == "keep.bin":
+            raise FileNotFoundError("vanished after scandir")
+        return orig_lstat(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "lstat", _vanish_lstat)
+    with pytest.raises(FileNotFoundError):
+        _snapshot_root_tree(r_sub)
+    monkeypatch.undo()
+
+    # 3) Mid-os.scandir OSError raised after yielding an initial entry MUST propagate immediately
+    class _MidFailScan:
+        def __init__(self, real_ctx: object) -> None:
+            self._real_ctx = real_ctx
+
+        def __enter__(self) -> object:
+            inner = self._real_ctx.__enter__()  # type: ignore[attr-defined]
+            entries = list(inner)
+
+            def _gen() -> object:
+                if entries:
+                    yield entries[0]
+                raise OSError("mid-scandir io error")
+
+            return _gen()
+
+        def __exit__(self, *exc: object) -> object:
+            return self._real_ctx.__exit__(*exc)  # type: ignore[attr-defined]
+
+    def _mid_fail_scandir(path: object = ".") -> object:
+        ctx = orig_scandir(path)  # type: ignore[arg-type]
+        if Path(str(path)) == r_sub:
+            return _MidFailScan(ctx)
+        return ctx
+
+    monkeypatch.setattr(os, "scandir", _mid_fail_scandir)
+    with pytest.raises(OSError, match="mid-scandir io error"):
+        _snapshot_root_tree(r_sub)
+    monkeypatch.undo()
+
+    # 4) Excluded top-level subtrees skip child classification cleanly; readable empty dir still works
+    (r_sub / "excluded_top").mkdir()
+    monkeypatch.setattr(
+        os, "lstat",
+        lambda p, *a, **kw: (_ for _ in ()).throw(PermissionError("denied"))
+        if Path(str(p)).name == "excluded_top"
+        else orig_lstat(p, *a, **kw),
+    )
+    snap_ex = _snapshot_root_tree(r_sub, exclude_top_exact=("excluded_top",))
+    assert ("sub", "dir") in snap_ex
+    monkeypatch.undo()
 
 
 def test_sp3_2_offline_migration_preserves_legacy_rows_epoch_and_refuses_mixed_pairs(

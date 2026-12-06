@@ -2607,11 +2607,21 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
             ),
             ("unbal-t-bal-w", "Head\n~~~ notes", "W\n~~~\n\n## When to Use\nX\n~~~", "Head\n~~~ notes"),
             ("mis-anchor", "Head", "W\n\n## When to Use\nX", "Head\n\n## When to Use\nW"),
+            ("r13-tl", "Head", "~~~\n\n## When to Use\n~~~ md\n~~~", "Head"),
+            ("r13-bt", "Head", "```\n\n## When to Use\n``` md\n```", "Head"),
+            ("r13-tl4", "Head", "~~~~\n\n## When to Use\n~~~~ md\n~~~~", "Head"),
+            ("r13-bt4", "Head", "````\n\n## When to Use\n```` md\n````", "Head"),
+            ("r13-crlf", "Head", "~~~\r\n\n## When to Use\n~~~ md\r\n~~~", "Head"),
+            ("r13-b128", "Head", "~~~\n" + ("A" * 103) + "\n\n## When to Use\n~~~ md\n~~~", "Head"),
         ):
             r12_md = _rsm(title=r12_ren_t, when_to_use=r12_w, procedure="P", pitfalls="Q", verification="V")
             with pytest.raises(BrainError) as exc_r12_ext:
                 _ext_strict(r12_md.decode("utf-8"))
             assert exc_r12_ext.value.code is ErrorCode.REVISION_CONFLICT, r12_tag
+            if r12_tag == "r13-crlf":
+                with pytest.raises(BrainError) as exc_r13_crlf_doc:
+                    _ext_strict(r12_md.decode("utf-8").replace("\n", "\r\n"))
+                assert exc_r13_crlf_doc.value.code is ErrorCode.REVISION_CONFLICT
             r12_dig, _ = _ccd_r9(skill_md_bytes=r12_md, resources=())
             r12_act_ref = SkillRef(f"sk-r12-act-{r12_tag}", 0, 1, r12_dig)
             skills.create_and_activate_revision(
@@ -2716,6 +2726,50 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
         r12_sdp_rev = skills.read_revision_by_ref(SkillRef.from_dict(r12_sd_patch["skill_ref"]))
         assert r12_sdp_rev is not None and r12_sdp_rev.sections is not None
         assert r12_sdp_rev.title == r12_draft_title and r12_sdp_rev.sections["when_to_use"] == "W"
+
+        # Codex R13-01 129-char boundary positive control: prefix > MAX_SKILL_TITLE_CHARS leaves 1 valid split
+        r13_w129 = "~~~\n" + ("A" * 104) + "\n\n## When to Use\n~~~ md\n~~~"
+        r13_md129 = _rsm(title="Head", when_to_use=r13_w129, procedure="P", pitfalls="Q", verification="V")
+        assert _ext_strict(r13_md129.decode("utf-8"))["when_to_use"] == r13_w129
+        r13_d129, _ = _ccd_r9(skill_md_bytes=r13_md129, resources=())
+        r13_ref129 = SkillRef("sk-r13-b129", 0, 1, r13_d129)
+        skills.create_and_activate_revision(
+            ref=r13_ref129, family_id="fam-r13-b129", variant_key="default", owner_id="dan",
+            scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+            title="Head", l0_summary="R13 boundary 129", skill_md_bytes=r13_md129, resources=(),
+            tags=(), capabilities=(), principal_id=prin.principal_id,
+            approval_id="apr-r13-b129", now=clock.now(),
+        )
+        r13_rev129 = skills.read_revision_by_ref(r13_ref129)
+        assert r13_rev129 is not None and r13_rev129.sections is not None
+        assert r13_rev129.sections["when_to_use"] == r13_w129
+        r13_dr129 = _kws_r9.transact(
+            lambda _tx13: skills.tx_create_revision(
+                _tx13,  # type: ignore[arg-type]
+                skill_id="sk-r13-dr129", family_id="fam-r13-dr129", variant_key="default", owner_id="dan",
+                scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+                status=_SkStR9.PENDING_APPROVAL, title="Head", l0_summary="R13 boundary 129 draft",
+                skill_md_bytes=r13_md129, resources=(), tags=(), capabilities=(),
+                closure_digest=r13_d129, base_ref=None, high_risk=False, indirect_command=False,
+                principal_id=prin.principal_id, now=clock.now(),
+            )
+        )
+        r13_dr_rev129 = skills.read_revision_by_ref(r13_dr129)
+        assert r13_dr_rev129 is not None and r13_dr_rev129.sections is not None
+        assert r13_dr_rev129.sections["when_to_use"] == r13_w129
+        with rt.store.transaction() as _tx_n129:
+            _tx_n129.db.execute(
+                "UPDATE skill_revisions SET sections_json = NULL "
+                "WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",
+                (r13_ref129.skill_id, r13_ref129.revision_epoch, r13_ref129.revision, r13_ref129.digest),
+            )
+        r13_p129 = _call_submit(
+            br, rt, cred, task_id=task_id, session_id="s-r13-b129", scope=scope, idem_key=_k("r13-b129-p"),
+            extra={"skill_patch": {"base_ref": r13_ref129.to_dict(), "verification": "V129"}},
+        )
+        r13_pv129 = skills.read_revision_by_ref(SkillRef.from_dict(r13_p129["skill_ref"]))
+        assert r13_pv129 is not None and r13_pv129.sections is not None
+        assert r13_pv129.sections["when_to_use"] == r13_w129
 
         for r12_s_tag, r12_s_ren, r12_s_w, r12_s_meta in (
             ("simple-match", "Simple Head", "Simple W", "Simple Head"),
