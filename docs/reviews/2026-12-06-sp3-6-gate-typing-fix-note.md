@@ -75,7 +75,7 @@
    | 7. Fail closed at limits & unknown | holds | Unreadable reparse targets (`_UnreadableTarget`) remain non-equal across both unreadable roots. |
    | 8. What actually left, and to whom | not applicable | Local filesystem snapshot oracle test. |
    | 9. World outside the daemon | holds | Correctly exercises POSIX `Path.is_symlink()` and fallback `os.lstat()` paths. |
-   | 10. Evidence & oracles | fixed here | `test_sp3_skill_restore.py` passes cleanly on Py 3.11 & Py 3.14; negative reparse assertions remain intact. |
+   | 10. Evidence & oracles | fixed here | `test_sp3_skill_restore.py` passes cleanly locally on Windows Py 3.11 & Py 3.14; POSIX `AttributeError` closure verified directly in CPython 3.14 `Lib/posixpath.py` and awaits hosted Linux/macOS Py 3.14 CI confirmation; negative reparse assertions remain intact. |
    | 11. Document agrees with itself | holds | Test docstrings and reparse oracle match production expectation. |
 
 ---
