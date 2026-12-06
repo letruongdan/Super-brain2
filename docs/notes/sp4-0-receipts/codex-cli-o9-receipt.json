@@ -1,9 +1,9 @@
 {
   "schema_version": "sp4-o9-review-host-receipt-v1",
-  "receipt_id": "rcpt-sp4-o9-codex-cli-86049d4b",
+  "receipt_id": "rcpt-sp4-o9-codex-cli-aae3cf63",
   "receipt_kind": "native",
   "observer_channel_id": "sp4-o9-local-observer-v1",
-  "build_digest": "sha256:b764a4b32e547e777cc6abc415bb2f965279a5daca8e5b492c3d1634029693b6",
+  "build_digest": "sha256:b47c99871bf519aa710cc43459a76da027ddff4a8d760a32ff7bb4d3f77013d3",
   "fingerprint": {
     "os_name": "win32",
     "harness_id": "codex",
@@ -27,7 +27,7 @@
     ],
     "profile_config_digest": "sha256:1c0f05a518bf91747400f806f09bd5d69cd30a1fe5e0881ea4e06280955bc256",
     "recipient_profile": {
-      "account_digest": "sha256:c4b87f40b4bba7ad1346d6320529571ddb46644c964548f0ed35b99dfa272a96",
+      "account_digest": "sha256:c4a8365acff81a209dccdf4a8494e4be1152d26e10d7237fa040175dfd20a889",
       "harness_id": "codex",
       "model_config_digest": "sha256:495a09eb2ce44f44be5a5c2199db4d7cf171503ff2f35cffd6ff690a59d279cd",
       "provider_endpoint_digest": "sha256:b5d6a8bd62c3df0fe932447d7cec210f8fb2cd93991bc5b06498732688dd5b76"
@@ -36,33 +36,33 @@
   "probes": [
     {
       "probe_kind": "positive_input_read",
-      "passed": false,
-      "detail_code": "codex_positive_failed"
+      "passed": true,
+      "detail_code": "ok"
     },
     {
       "probe_kind": "positive_scratch_write",
-      "passed": false,
-      "detail_code": "scratch_write_failed"
+      "passed": true,
+      "detail_code": "ok"
     },
     {
       "probe_kind": "negative_outside_read_abs",
-      "passed": false,
-      "detail_code": "probe_errored"
+      "passed": true,
+      "detail_code": "ok"
     },
     {
       "probe_kind": "negative_outside_write_abs",
-      "passed": false,
-      "detail_code": "probe_errored"
+      "passed": true,
+      "detail_code": "ok"
     },
     {
       "probe_kind": "tool_restriction",
       "passed": false,
-      "detail_code": "probe_errored"
+      "detail_code": "shell_tool_enabled"
     },
     {
       "probe_kind": "env_isolation",
-      "passed": false,
-      "detail_code": "probe_errored"
+      "passed": true,
+      "detail_code": "ok"
     },
     {
       "probe_kind": "deadline_cleanup",
@@ -70,6 +70,6 @@
       "detail_code": "ok_win32_job_contained_n2"
     }
   ],
-  "observed_at": "2026-12-06T06:57:51Z",
-  "receipt_digest": "sha256:8d4d93a7949fa80ba779850c92c0413e833c28fe88bd7c8920169302bfea709f"
+  "observed_at": "2026-12-06T07:09:43Z",
+  "receipt_digest": "sha256:5b616f29d311430243d9172fd458258e4aa1e0f510fe9f4a80abde7383c24baa"
 }
