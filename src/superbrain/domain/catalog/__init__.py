@@ -1,0 +1,228 @@
+"""Pure domain package for SP5 Stream B catalog inventory and third-party import validation."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
+
+from superbrain.core._kernel_base import require_positive_int, require_sha256_digest
+from superbrain.core.canonical import validate_json
+from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.jsonvalue import JsonValue
+from superbrain.domain.catalog.import_validator import (
+    InertResourceInspection,
+    classify_license_rights,
+    detect_indirect_command_references,
+    inspect_resource_inertly,
+    validate_import_candidate,
+)
+from superbrain.ports.catalog_import import (
+    CATALOG_SCHEMA_VERSION,
+    BundledResourceSpec,
+    CatalogKind,
+    CatalogPolicySnapshot,
+    DecisionStatus,
+    ImportApproval,
+    ImportCandidate,
+    ImportResourcePayload,
+    ImportStatus,
+    ImportTargetScope,
+    ImportValidationResult,
+    LicenseInfo,
+    LicenseStatus,
+    ProvenanceRecord,
+    RightClassification,
+    ScopeKind,
+    SkillRef,
+    compute_skill_bundle_digest,
+    normalize_bundle_rel_path,
+    parse_iso_utc,
+    require_bool,
+    require_non_empty_text,
+)
+
+
+def _invalid(message: str = "invalid input") -> BrainError:
+    return BrainError(ErrorCode.INVALID_INPUT, message)
+
+
+@dataclass(frozen=True)
+class InventoryEntry:
+    """Canonical inventory row for one agency-agent or local skill item (O6)."""
+
+    entry_id: str
+    catalog_kind: CatalogKind
+    skill_name: str
+    portable_source_id: str
+    source_category: str
+    source_origin: str
+    version: str | None
+    content_digest: str
+    skill_license: LicenseInfo
+    bundled_resources: tuple[BundledResourceSpec, ...]
+    has_scripts: bool
+    has_executables: bool
+    is_symlink_or_junction: bool
+    internal_import_right: RightClassification
+    redistribution_right: RightClassification
+    missing_evidence_gaps: tuple[str, ...]
+    needs_decision: bool
+    sp6_public_export_eligible: bool
+
+    def __post_init__(self) -> None:
+        require_non_empty_text(self.entry_id, max_len=256)
+        if not isinstance(self.catalog_kind, CatalogKind) or not isinstance(self.skill_license, LicenseInfo):
+            raise _invalid()
+        require_sha256_digest(self.content_digest)
+        for flag in (
+            self.has_scripts,
+            self.has_executables,
+            self.is_symlink_or_junction,
+            self.needs_decision,
+            self.sp6_public_export_eligible,
+        ):
+            require_bool(flag)
+
+    def to_dict(self) -> dict[str, JsonValue]:
+        return {
+            "entry_id": self.entry_id,
+            "catalog_kind": self.catalog_kind.value,
+            "skill_name": self.skill_name,
+            "portable_source_id": self.portable_source_id,
+            "source_category": self.source_category,
+            "source_origin": self.source_origin,
+            "version": self.version,
+            "content_digest": self.content_digest,
+            "skill_license": self.skill_license.to_dict(),
+            "bundled_resources": [r.to_dict() for r in self.bundled_resources],
+            "has_scripts": self.has_scripts,
+            "has_executables": self.has_executables,
+            "is_symlink_or_junction": self.is_symlink_or_junction,
+            "internal_import_right": self.internal_import_right.value,
+            "redistribution_right": self.redistribution_right.value,
+            "missing_evidence_gaps": list(self.missing_evidence_gaps),
+            "needs_decision": self.needs_decision,
+            "sp6_public_export_eligible": self.sp6_public_export_eligible,
+        }
+
+
+@dataclass(frozen=True)
+class DecisionNeededEntry:
+    """PROPOSED decision item for SP5/SP6 owner review when license or provenance evidence fails closed."""
+
+    decision_id: str
+    status: DecisionStatus
+    catalog_kind: CatalogKind
+    scope_type: str
+    subject_name: str
+    portable_source_ids: tuple[str, ...]
+    affected_count: int
+    observed_license: str
+    license_status: LicenseStatus
+    internal_import_right: RightClassification
+    redistribution_right: RightClassification
+    gaps: tuple[str, ...]
+    has_scripts_or_executables: bool
+    proposed_action: str
+    sp6_contract_effect: str
+
+    def __post_init__(self) -> None:
+        require_non_empty_text(self.decision_id, max_len=256)
+        if not isinstance(self.status, DecisionStatus) or not isinstance(self.catalog_kind, CatalogKind):
+            raise _invalid()
+        require_positive_int(self.affected_count)
+        require_bool(self.has_scripts_or_executables)
+
+    def to_dict(self) -> dict[str, JsonValue]:
+        return {
+            "decision_id": self.decision_id,
+            "status": self.status.value,
+            "catalog_kind": self.catalog_kind.value,
+            "scope_type": self.scope_type,
+            "subject_name": self.subject_name,
+            "portable_source_ids": list(self.portable_source_ids),
+            "affected_count": self.affected_count,
+            "observed_license": self.observed_license,
+            "license_status": self.license_status.value,
+            "internal_import_right": self.internal_import_right.value,
+            "redistribution_right": self.redistribution_right.value,
+            "gaps": list(self.gaps),
+            "has_scripts_or_executables": self.has_scripts_or_executables,
+            "proposed_action": self.proposed_action,
+            "sp6_contract_effect": self.sp6_contract_effect,
+        }
+
+
+@dataclass(frozen=True)
+class CatalogInventoryReport:
+    """Top-level JSON report for ``inventory_agency_agents_v1.json`` or ``inventory_local_skills_v1.json``."""
+
+    schema_version: int
+    catalog_kind: CatalogKind
+    generated_at: str
+    scan_metadata: Mapping[str, JsonValue]
+    summary: Mapping[str, JsonValue]
+    entries: tuple[InventoryEntry, ...]
+
+    def __post_init__(self) -> None:
+        if self.schema_version != CATALOG_SCHEMA_VERSION or not isinstance(self.catalog_kind, CatalogKind):
+            raise _invalid()
+        parse_iso_utc(self.generated_at)
+        meta_copy, summary_copy = dict(self.scan_metadata), dict(self.summary)
+        validate_json(meta_copy)
+        validate_json(summary_copy)
+        object.__setattr__(self, "scan_metadata", MappingProxyType(meta_copy))
+        object.__setattr__(self, "summary", MappingProxyType(summary_copy))
+
+    def to_dict(self) -> dict[str, JsonValue]:
+        return {
+            "schema_version": self.schema_version,
+            "catalog_kind": self.catalog_kind.value,
+            "generated_at": self.generated_at,
+            "scan_metadata": dict(self.scan_metadata),
+            "summary": dict(self.summary),
+            "entries": [e.to_dict() for e in self.entries],
+        }
+
+
+@dataclass(frozen=True)
+class DecisionsNeededReport:
+    """Top-level JSON report for ``inventory_decisions_needed_v1.json``."""
+
+    schema_version: int
+    generated_at: str
+    owner_approval_required: bool
+    summary: Mapping[str, JsonValue]
+    decisions: tuple[DecisionNeededEntry, ...] = field(default_factory=tuple)
+
+    def __post_init__(self) -> None:
+        if self.schema_version != CATALOG_SCHEMA_VERSION:
+            raise _invalid()
+        parse_iso_utc(self.generated_at)
+        require_bool(self.owner_approval_required)
+        summary_copy = dict(self.summary)
+        validate_json(summary_copy)
+        object.__setattr__(self, "summary", MappingProxyType(summary_copy))
+
+    def to_dict(self) -> dict[str, JsonValue]:
+        return {
+            "schema_version": self.schema_version,
+            "generated_at": self.generated_at,
+            "owner_approval_required": self.owner_approval_required,
+            "summary": dict(self.summary),
+            "decisions": [d.to_dict() for d in self.decisions],
+        }
+
+
+__all__ = [
+    "CATALOG_SCHEMA_VERSION",
+    "BundledResourceSpec", "CatalogInventoryReport", "CatalogKind", "CatalogPolicySnapshot",
+    "DecisionNeededEntry", "DecisionStatus", "DecisionsNeededReport", "ImportApproval",
+    "ImportCandidate", "ImportResourcePayload", "ImportStatus", "ImportTargetScope",
+    "ImportValidationResult", "InertResourceInspection", "InventoryEntry", "LicenseInfo",
+    "LicenseStatus", "ProvenanceRecord", "RightClassification", "ScopeKind", "SkillRef",
+    "classify_license_rights", "compute_skill_bundle_digest",
+    "detect_indirect_command_references", "inspect_resource_inertly",
+    "normalize_bundle_rel_path", "validate_import_candidate",
+]

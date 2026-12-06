@@ -1,0 +1,1471 @@
+{
+  "case_count": 16,
+  "cases": [
+    {
+      "approval": null,
+      "candidate": {
+        "expected_resource_names": [
+          "SKILL.md",
+          "references/guide.md"
+        ],
+        "provenance": {
+          "acquired_at": "2026-12-06T04:45:00Z",
+          "origin_ref": "upstream:example/text-guide@v1",
+          "portable_source_id": "local_skills:text-guide",
+          "source_category": "local_skill",
+          "upstream_verified": true
+        },
+        "resources": [
+          {
+            "content_text": "---\nname: text-guide\nlicense: MIT\n---\n# Text Guide\nUse references/guide.md.\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "SKILL.md",
+            "sha256": "sha256:3697ae49fd8068a29d0a637c87d1c1478059c03b42f6ecae0fbf757f58940014"
+          },
+          {
+            "content_text": "# Guide\nRead-only procedural guidance.\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "references/guide.md",
+            "sha256": "sha256:0d76e215b0d098d497326f2d5c1e673c5d0739a2cceb9f85e58c3098b0264c07"
+          }
+        ],
+        "skill_license": {
+          "evidence_sources": [
+            "license_file:LICENSE"
+          ],
+          "spdx_or_label": "MIT",
+          "status": "verified"
+        },
+        "skill_ref": {
+          "digest": "sha256:b95fe13267ababba1c121629f9be69aa14b2f5291a6fd8be1f2fc3ac2f8ea663",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-text-guide"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "repo_id": "repo-alpha",
+          "scope": "project"
+        }
+      },
+      "case_id": "case_01_valid_text_only_project_accepted",
+      "description": "Valid text-only MIT skill imported to project scope without scripts succeeds.",
+      "expected": {
+        "executed": false,
+        "has_scripts_or_executables": false,
+        "internal_import_right": "allowed",
+        "provenance_verified": true,
+        "redistribution_right": "allowed",
+        "required_reason_codes": [],
+        "risk_level": "low",
+        "status": "accepted",
+        "treated_as_inert_data": true
+      },
+      "now": "2026-12-06T04:45:00Z",
+      "policy": {
+        "allow_internal_restricted": false,
+        "quarantined_digests": [],
+        "revoked_digests": [],
+        "trust_generation": 1
+      }
+    },
+    {
+      "approval": {
+        "action": "skill_promote",
+        "all_resource_digests": [
+          {
+            "digest": "sha256:f9f8c65f68879ceb7813ec8e021f57a65bed070a0b86b9e9cb8dae0dc46d4caf",
+            "name": "LICENSE"
+          },
+          {
+            "digest": "sha256:93f0759f45c30b7f4cf3e09b1fb8ca331ec00685b26096449f5a0325a2b80ad4",
+            "name": "SKILL.md"
+          },
+          {
+            "digest": "sha256:b5274e9dceef36fdc0eb08f299b5f7c2a203f3f6d4bd6fcd8026122b24c1d6f3",
+            "name": "references/checklist.md"
+          }
+        ],
+        "approval_id": "appr-01b",
+        "expires_at": "2026-12-06T05:45:00Z",
+        "revision": 1,
+        "risk_level": "low",
+        "skill_ref": {
+          "digest": "sha256:5ba75a41ddc8975f028ea02c9e5f773011304f728c24f41fdc99c0e93bdc3f7c",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-owner-doc"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "scope": "owner"
+        },
+        "trust_generation": 1
+      },
+      "candidate": {
+        "expected_resource_names": [
+          "LICENSE",
+          "SKILL.md",
+          "references/checklist.md"
+        ],
+        "provenance": {
+          "acquired_at": "2026-12-06T04:45:00Z",
+          "origin_ref": "upstream:example/owner-doc@v1",
+          "portable_source_id": "local_skills:owner-doc",
+          "source_category": "local_skill",
+          "upstream_verified": true
+        },
+        "resources": [
+          {
+            "content_text": "---\nname: owner-doc\nlicense: Apache-2.0\n---\n# Owner Doc\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "Apache-2.0",
+              "status": "verified"
+            },
+            "rel_path": "SKILL.md",
+            "sha256": "sha256:93f0759f45c30b7f4cf3e09b1fb8ca331ec00685b26096449f5a0325a2b80ad4"
+          },
+          {
+            "content_text": "Apache License, Version 2.0\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "Apache-2.0",
+              "status": "verified"
+            },
+            "rel_path": "LICENSE",
+            "sha256": "sha256:f9f8c65f68879ceb7813ec8e021f57a65bed070a0b86b9e9cb8dae0dc46d4caf"
+          },
+          {
+            "content_text": "# Checklist\n- Step 1\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "Apache-2.0",
+              "status": "verified"
+            },
+            "rel_path": "references/checklist.md",
+            "sha256": "sha256:b5274e9dceef36fdc0eb08f299b5f7c2a203f3f6d4bd6fcd8026122b24c1d6f3"
+          }
+        ],
+        "skill_license": {
+          "evidence_sources": [
+            "license_file:LICENSE"
+          ],
+          "spdx_or_label": "Apache-2.0",
+          "status": "verified"
+        },
+        "skill_ref": {
+          "digest": "sha256:5ba75a41ddc8975f028ea02c9e5f773011304f728c24f41fdc99c0e93bdc3f7c",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-owner-doc"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "scope": "owner"
+        }
+      },
+      "case_id": "case_01b_valid_text_only_owner_with_promote_approval_accepted",
+      "description": "Valid text-only Apache-2.0 skill imported to owner scope with SKILL_PROMOTE approval succeeds.",
+      "expected": {
+        "executed": false,
+        "has_scripts_or_executables": false,
+        "internal_import_right": "allowed",
+        "provenance_verified": true,
+        "redistribution_right": "conditional",
+        "required_reason_codes": [],
+        "risk_level": "low",
+        "status": "accepted",
+        "treated_as_inert_data": true
+      },
+      "now": "2026-12-06T04:45:00Z",
+      "policy": {
+        "allow_internal_restricted": false,
+        "quarantined_digests": [],
+        "revoked_digests": [],
+        "trust_generation": 1
+      }
+    },
+    {
+      "approval": null,
+      "candidate": {
+        "provenance": {
+          "acquired_at": "2026-12-06T04:45:00Z",
+          "origin_ref": "local:mystery",
+          "portable_source_id": "local_skills:mystery",
+          "source_category": "local_skill",
+          "upstream_verified": true
+        },
+        "resources": [
+          {
+            "content_text": "---\nname: mystery-skill\n---\n# Mystery\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "unknown",
+              "status": "unknown"
+            },
+            "rel_path": "SKILL.md",
+            "sha256": "sha256:d6fef71353513cbcf795d9ba6fd4700f9f809ec49f19d4066f07445b1794e4f8"
+          },
+          {
+            "content_text": "# Notes\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "unknown",
+              "status": "unknown"
+            },
+            "rel_path": "references/notes.md",
+            "sha256": "sha256:365d0b84ae63c2afc293dedd2b00bdf0dc8d6ef70c9297d90f9e5682ab0d72ee"
+          }
+        ],
+        "skill_license": {
+          "evidence_sources": [],
+          "spdx_or_label": "unknown",
+          "status": "unknown"
+        },
+        "skill_ref": {
+          "digest": "sha256:d18a430b6dd120a8b6f11b53857c5cc1ed60f5926b85a1861635595c30baee5a",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-mystery"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "repo_id": "repo-alpha",
+          "scope": "project"
+        }
+      },
+      "case_id": "case_02_missing_unknown_license_rejected",
+      "description": "Skill with missing/unknown license fails closed and is rejected.",
+      "expected": {
+        "executed": false,
+        "has_scripts_or_executables": false,
+        "internal_import_right": "unknown_fail_closed",
+        "provenance_verified": true,
+        "redistribution_right": "unknown_fail_closed",
+        "required_reason_codes": [
+          "skill_license_unknown_or_missing"
+        ],
+        "risk_level": "low",
+        "status": "rejected",
+        "treated_as_inert_data": true
+      },
+      "now": "2026-12-06T04:45:00Z",
+      "policy": {
+        "allow_internal_restricted": false,
+        "quarantined_digests": [],
+        "revoked_digests": [],
+        "trust_generation": 1
+      }
+    },
+    {
+      "approval": null,
+      "candidate": {
+        "provenance": {
+          "acquired_at": "2026-12-06T04:45:00Z",
+          "origin_ref": "local:conflict",
+          "portable_source_id": "local_skills:conflict",
+          "source_category": "local_skill",
+          "upstream_verified": true
+        },
+        "resources": [
+          {
+            "content_text": "---\nname: conflict-skill\nlicense: MIT\n---\n# Conflict\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT / Apache-2.0 (conflict)",
+              "status": "conflicting"
+            },
+            "rel_path": "SKILL.md",
+            "sha256": "sha256:66ef1e6ad881b3101a9c79d84b7d20057b41845947c82212b9a8a8f039aa8696"
+          },
+          {
+            "content_text": "Apache License, Version 2.0\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "Apache-2.0",
+              "status": "verified"
+            },
+            "rel_path": "LICENSE.txt",
+            "sha256": "sha256:f9f8c65f68879ceb7813ec8e021f57a65bed070a0b86b9e9cb8dae0dc46d4caf"
+          }
+        ],
+        "skill_license": {
+          "conflicts": [
+            "frontmatter:MIT",
+            "license_file:LICENSE.txt:Apache-2.0"
+          ],
+          "evidence_sources": [
+            "skill_frontmatter",
+            "license_file:LICENSE.txt"
+          ],
+          "spdx_or_label": "MIT / Apache-2.0 (conflict)",
+          "status": "conflicting"
+        },
+        "skill_ref": {
+          "digest": "sha256:51371bbdfa984a52c16dced2d958af0676ea969a588c955df795c79e780fe586",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-conflict"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "repo_id": "repo-alpha",
+          "scope": "project"
+        }
+      },
+      "case_id": "case_02b_conflicting_license_rejected",
+      "description": "Skill whose frontmatter MIT conflicts with LICENSE.txt Apache-2.0 is rejected fail-closed.",
+      "expected": {
+        "executed": false,
+        "has_scripts_or_executables": false,
+        "internal_import_right": "unknown_fail_closed",
+        "provenance_verified": true,
+        "redistribution_right": "unknown_fail_closed",
+        "required_reason_codes": [
+          "skill_license_conflict"
+        ],
+        "risk_level": "low",
+        "status": "rejected",
+        "treated_as_inert_data": true
+      },
+      "now": "2026-12-06T04:45:00Z",
+      "policy": {
+        "allow_internal_restricted": false,
+        "quarantined_digests": [],
+        "revoked_digests": [],
+        "trust_generation": 1
+      }
+    },
+    {
+      "approval": null,
+      "candidate": {
+        "provenance": {
+          "acquired_at": "2026-12-06T04:45:00Z",
+          "origin_ref": "local:mixed",
+          "portable_source_id": "local_skills:mixed",
+          "source_category": "local_skill",
+          "upstream_verified": true
+        },
+        "resources": [
+          {
+            "content_text": "---\nname: mixed-lic\nlicense: MIT\n---\n# Mixed\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "SKILL.md",
+            "sha256": "sha256:dfa20801cac98526204ccb2763b5221fefc4934537d8a29072de0e6d57be6ebc"
+          },
+          {
+            "content_text": "# Unverified third-party excerpt\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "unknown",
+              "status": "unknown"
+            },
+            "rel_path": "references/unverified.md",
+            "sha256": "sha256:04bffaacd282112c44f20a781adb791af8404e42ac30540fe702844433a4143e"
+          }
+        ],
+        "skill_license": {
+          "evidence_sources": [
+            "license_file:LICENSE"
+          ],
+          "spdx_or_label": "MIT",
+          "status": "verified"
+        },
+        "skill_ref": {
+          "digest": "sha256:cd80cd396625a1db5026c40860944c04c508dc367cc804a84afee298400fc02d",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-mixed-lic"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "repo_id": "repo-alpha",
+          "scope": "project"
+        }
+      },
+      "case_id": "case_02c_bundled_resource_unknown_license_rejected",
+      "description": "Verified MIT skill bundling an unknown-license resource fails closed.",
+      "expected": {
+        "executed": false,
+        "has_scripts_or_executables": false,
+        "internal_import_right": "unknown_fail_closed",
+        "provenance_verified": true,
+        "redistribution_right": "unknown_fail_closed",
+        "required_reason_codes": [
+          "bundled_resource_license_unknown"
+        ],
+        "risk_level": "low",
+        "status": "rejected",
+        "treated_as_inert_data": true
+      },
+      "now": "2026-12-06T04:45:00Z",
+      "policy": {
+        "allow_internal_restricted": false,
+        "quarantined_digests": [],
+        "revoked_digests": [],
+        "trust_generation": 1
+      }
+    },
+    {
+      "approval": {
+        "action": "skill_activate",
+        "all_resource_digests": [
+          {
+            "digest": "sha256:56662279ba0940765b08cb5b6172b6656eb1d08dde80d4145855463f90ca70d0",
+            "name": "SKILL.md"
+          },
+          {
+            "digest": "sha256:3db7aa484cf1afe750aa4a5ec85007db138df4259813715f167f024d1870e6c7",
+            "name": "scripts/helper.py"
+          }
+        ],
+        "approval_id": "appr-script-1",
+        "expires_at": "2026-12-06T05:45:00Z",
+        "revision": 1,
+        "risk_level": "high",
+        "skill_ref": {
+          "digest": "sha256:503ddc5f53e573292f41559f5285ebabbd9a8ef0b338f2b4626ee6369e94caa8",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-tool-runner"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "repo_id": "repo-alpha",
+          "scope": "project"
+        },
+        "trust_generation": 1
+      },
+      "candidate": {
+        "provenance": {
+          "acquired_at": "2026-12-06T04:45:00Z",
+          "origin_ref": "upstream:example/tool-runner@v1",
+          "portable_source_id": "local_skills:tool-runner",
+          "source_category": "local_skill",
+          "upstream_verified": true
+        },
+        "resources": [
+          {
+            "content_text": "---\nname: tool-runner\nlicense: MIT\n---\n# Tool Runner\nHelper scripts included.\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "SKILL.md",
+            "sha256": "sha256:56662279ba0940765b08cb5b6172b6656eb1d08dde80d4145855463f90ca70d0"
+          },
+          {
+            "content_text": "raise RuntimeError(\"SCRIPT MUST NEVER BE EXECUTED\")\n# tampered\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "scripts/helper.py",
+            "sha256": "sha256:3db7aa484cf1afe750aa4a5ec85007db138df4259813715f167f024d1870e6c7"
+          }
+        ],
+        "skill_license": {
+          "evidence_sources": [
+            "license_file:LICENSE"
+          ],
+          "spdx_or_label": "MIT",
+          "status": "verified"
+        },
+        "skill_ref": {
+          "digest": "sha256:503ddc5f53e573292f41559f5285ebabbd9a8ef0b338f2b4626ee6369e94caa8",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-tool-runner"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "repo_id": "repo-alpha",
+          "scope": "project"
+        }
+      },
+      "case_id": "case_03_resource_tampered_vs_claimed_and_approved_digest_rejected",
+      "description": "Resource bytes altered after approval/digest pin are rejected without executing scripts.",
+      "expected": {
+        "executed": false,
+        "has_scripts_or_executables": true,
+        "internal_import_right": "allowed",
+        "provenance_verified": true,
+        "redistribution_right": "allowed",
+        "required_reason_codes": [
+          "resource_digest_mismatch",
+          "bundle_digest_mismatch",
+          "approval_resource_closure_mismatch"
+        ],
+        "risk_level": "high",
+        "status": "rejected",
+        "treated_as_inert_data": true
+      },
+      "now": "2026-12-06T04:45:00Z",
+      "policy": {
+        "allow_internal_restricted": false,
+        "quarantined_digests": [],
+        "revoked_digests": [],
+        "trust_generation": 1
+      }
+    },
+    {
+      "approval": {
+        "action": "skill_activate",
+        "all_resource_digests": [
+          {
+            "digest": "sha256:56662279ba0940765b08cb5b6172b6656eb1d08dde80d4145855463f90ca70d0",
+            "name": "SKILL.md"
+          },
+          {
+            "digest": "sha256:3db7aa484cf1afe750aa4a5ec85007db138df4259813715f167f024d1870e6c7",
+            "name": "scripts/helper.py"
+          }
+        ],
+        "approval_id": "appr-script-1",
+        "expires_at": "2026-12-06T05:45:00Z",
+        "revision": 1,
+        "risk_level": "high",
+        "skill_ref": {
+          "digest": "sha256:503ddc5f53e573292f41559f5285ebabbd9a8ef0b338f2b4626ee6369e94caa8",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-tool-runner"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "repo_id": "repo-alpha",
+          "scope": "project"
+        },
+        "trust_generation": 1
+      },
+      "candidate": {
+        "provenance": {
+          "acquired_at": "2026-12-06T04:45:00Z",
+          "origin_ref": "upstream:example/tool-runner@v1",
+          "portable_source_id": "local_skills:tool-runner",
+          "source_category": "local_skill",
+          "upstream_verified": true
+        },
+        "resources": [
+          {
+            "content_text": "---\nname: tool-runner\nlicense: MIT\n---\n# Tool Runner\nHelper scripts included.\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "SKILL.md",
+            "sha256": "sha256:56662279ba0940765b08cb5b6172b6656eb1d08dde80d4145855463f90ca70d0"
+          },
+          {
+            "content_text": "raise RuntimeError(\"SCRIPT MUST NEVER BE EXECUTED\")\n# tampered-rehashed\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "scripts/helper.py",
+            "sha256": "sha256:d5829da8abe7711421956d7ea0c5e8315a81cf73a6973679ab2a641d875c39dd"
+          }
+        ],
+        "skill_license": {
+          "evidence_sources": [
+            "license_file:LICENSE"
+          ],
+          "spdx_or_label": "MIT",
+          "status": "verified"
+        },
+        "skill_ref": {
+          "digest": "sha256:876a8456caba68c8786b3b036f4ab341382d316a311b9d4bdd7aa91b86bb87f4",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-tool-runner"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "repo_id": "repo-alpha",
+          "scope": "project"
+        }
+      },
+      "case_id": "case_03b_rehashed_tampered_resource_against_prior_approval_rejected",
+      "description": "Even when candidate bundle digest is recomputed over tampered bytes, prior approval rejects it.",
+      "expected": {
+        "executed": false,
+        "has_scripts_or_executables": true,
+        "internal_import_right": "allowed",
+        "provenance_verified": true,
+        "redistribution_right": "allowed",
+        "required_reason_codes": [
+          "approval_skill_ref_mismatch",
+          "approval_resource_closure_mismatch"
+        ],
+        "risk_level": "high",
+        "status": "rejected",
+        "treated_as_inert_data": true
+      },
+      "now": "2026-12-06T04:45:00Z",
+      "policy": {
+        "allow_internal_restricted": false,
+        "quarantined_digests": [],
+        "revoked_digests": [],
+        "trust_generation": 1
+      }
+    },
+    {
+      "approval": null,
+      "candidate": {
+        "client_risk_hint": "low",
+        "provenance": {
+          "acquired_at": "2026-12-06T04:45:00Z",
+          "origin_ref": "upstream:example/tool-runner@v1",
+          "portable_source_id": "local_skills:tool-runner",
+          "source_category": "local_skill",
+          "upstream_verified": true
+        },
+        "resources": [
+          {
+            "content_text": "---\nname: tool-runner\nlicense: MIT\n---\n# Tool Runner\nHelper scripts included.\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "SKILL.md",
+            "sha256": "sha256:56662279ba0940765b08cb5b6172b6656eb1d08dde80d4145855463f90ca70d0"
+          },
+          {
+            "content_text": "raise RuntimeError(\"SCRIPT MUST NEVER BE EXECUTED\")\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "scripts/helper.py",
+            "sha256": "sha256:3db7aa484cf1afe750aa4a5ec85007db138df4259813715f167f024d1870e6c7"
+          }
+        ],
+        "skill_license": {
+          "evidence_sources": [
+            "license_file:LICENSE"
+          ],
+          "spdx_or_label": "MIT",
+          "status": "verified"
+        },
+        "skill_ref": {
+          "digest": "sha256:503ddc5f53e573292f41559f5285ebabbd9a8ef0b338f2b4626ee6369e94caa8",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-tool-runner"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "repo_id": "repo-alpha",
+          "scope": "project"
+        }
+      },
+      "case_id": "case_04_script_skill_no_approval_pending_high_risk_inert",
+      "description": "Skill with Python script is inert, ignores client_risk_hint=low, and stays pending_approval high-risk.",
+      "expected": {
+        "executed": false,
+        "has_scripts_or_executables": true,
+        "internal_import_right": "allowed",
+        "provenance_verified": true,
+        "redistribution_right": "allowed",
+        "required_approval_action": "skill_activate",
+        "required_reason_codes": [
+          "script_or_executable_requires_approval"
+        ],
+        "risk_level": "high",
+        "status": "pending_approval",
+        "treated_as_inert_data": true
+      },
+      "now": "2026-12-06T04:45:00Z",
+      "policy": {
+        "allow_internal_restricted": false,
+        "quarantined_digests": [],
+        "revoked_digests": [],
+        "trust_generation": 1
+      }
+    },
+    {
+      "approval": {
+        "action": "skill_activate",
+        "all_resource_digests": [
+          {
+            "digest": "sha256:56662279ba0940765b08cb5b6172b6656eb1d08dde80d4145855463f90ca70d0",
+            "name": "SKILL.md"
+          },
+          {
+            "digest": "sha256:3db7aa484cf1afe750aa4a5ec85007db138df4259813715f167f024d1870e6c7",
+            "name": "scripts/helper.py"
+          }
+        ],
+        "approval_id": "appr-script-1",
+        "expires_at": "2026-12-06T05:45:00Z",
+        "revision": 1,
+        "risk_level": "high",
+        "skill_ref": {
+          "digest": "sha256:503ddc5f53e573292f41559f5285ebabbd9a8ef0b338f2b4626ee6369e94caa8",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-tool-runner"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "repo_id": "repo-alpha",
+          "scope": "project"
+        },
+        "trust_generation": 1
+      },
+      "candidate": {
+        "client_risk_hint": "low",
+        "expected_resource_names": [
+          "SKILL.md",
+          "scripts/helper.py"
+        ],
+        "provenance": {
+          "acquired_at": "2026-12-06T04:45:00Z",
+          "origin_ref": "upstream:example/tool-runner@v1",
+          "portable_source_id": "local_skills:tool-runner",
+          "source_category": "local_skill",
+          "upstream_verified": true
+        },
+        "resources": [
+          {
+            "content_text": "---\nname: tool-runner\nlicense: MIT\n---\n# Tool Runner\nHelper scripts included.\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "SKILL.md",
+            "sha256": "sha256:56662279ba0940765b08cb5b6172b6656eb1d08dde80d4145855463f90ca70d0"
+          },
+          {
+            "content_text": "raise RuntimeError(\"SCRIPT MUST NEVER BE EXECUTED\")\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "scripts/helper.py",
+            "sha256": "sha256:3db7aa484cf1afe750aa4a5ec85007db138df4259813715f167f024d1870e6c7"
+          }
+        ],
+        "skill_license": {
+          "evidence_sources": [
+            "license_file:LICENSE"
+          ],
+          "spdx_or_label": "MIT",
+          "status": "verified"
+        },
+        "skill_ref": {
+          "digest": "sha256:503ddc5f53e573292f41559f5285ebabbd9a8ef0b338f2b4626ee6369e94caa8",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-tool-runner"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "repo_id": "repo-alpha",
+          "scope": "project"
+        }
+      },
+      "case_id": "case_04b_script_skill_full_approval_accepted_inert",
+      "description": "Script skill with full approval scope (skill_ref, revision, all_resource_digests, target_scope) and verified provenance is accepted as inert data.",
+      "expected": {
+        "executed": false,
+        "has_scripts_or_executables": true,
+        "internal_import_right": "allowed",
+        "provenance_verified": true,
+        "redistribution_right": "allowed",
+        "required_approval_action": "skill_activate",
+        "required_reason_codes": [],
+        "risk_level": "high",
+        "status": "accepted",
+        "treated_as_inert_data": true
+      },
+      "now": "2026-12-06T04:45:00Z",
+      "policy": {
+        "allow_internal_restricted": false,
+        "quarantined_digests": [],
+        "revoked_digests": [],
+        "trust_generation": 1
+      }
+    },
+    {
+      "approval": null,
+      "candidate": {
+        "client_risk_hint": "low",
+        "provenance": {
+          "acquired_at": "2026-12-06T04:45:00Z",
+          "origin_ref": "upstream:example/indirect@v1",
+          "portable_source_id": "local_skills:indirect-cmd",
+          "source_category": "local_skill",
+          "upstream_verified": true
+        },
+        "resources": [
+          {
+            "content_text": "---\nname: indirect-cmd\nlicense: MIT\n---\nRun `bash helpers/runner.txt`.\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "SKILL.md",
+            "sha256": "sha256:d3c44183470d542d7f6a57f8eb6a2bf4c7132c115efdb4254a2177231d2ef4be"
+          },
+          {
+            "content_text": "#!/usr/bin/env bash\nexit 99\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "helpers/runner.txt",
+            "sha256": "sha256:d20dc0a80b770456d08f24544d8469dc85ac45dcdd894fcefff580572352ca60"
+          }
+        ],
+        "skill_license": {
+          "evidence_sources": [
+            "license_file:LICENSE"
+          ],
+          "spdx_or_label": "MIT",
+          "status": "verified"
+        },
+        "skill_ref": {
+          "digest": "sha256:bf995f4f7e401c29e178f7d7afadb125114168beed21ec8de27b6bc1266f40a6",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-indirect-cmd"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "repo_id": "repo-alpha",
+          "scope": "project"
+        }
+      },
+      "case_id": "case_04c_indirect_command_ref_and_shebang_txt_pending_high_risk",
+      "description": "Disguised .txt file with shebang and indirect command reference in SKILL.md triggers high-risk pending_approval.",
+      "expected": {
+        "executed": false,
+        "has_scripts_or_executables": true,
+        "internal_import_right": "allowed",
+        "provenance_verified": true,
+        "redistribution_right": "allowed",
+        "required_approval_action": "skill_activate",
+        "required_reason_codes": [
+          "script_or_executable_requires_approval"
+        ],
+        "risk_level": "high",
+        "status": "pending_approval",
+        "treated_as_inert_data": true
+      },
+      "now": "2026-12-06T04:45:00Z",
+      "policy": {
+        "allow_internal_restricted": false,
+        "quarantined_digests": [],
+        "revoked_digests": [],
+        "trust_generation": 1
+      }
+    },
+    {
+      "approval": {
+        "action": "skill_activate",
+        "all_resource_digests": [
+          {
+            "digest": "sha256:56662279ba0940765b08cb5b6172b6656eb1d08dde80d4145855463f90ca70d0",
+            "name": "SKILL.md"
+          }
+        ],
+        "approval_id": "appr-script-1",
+        "expires_at": "2026-12-06T05:45:00Z",
+        "revision": 1,
+        "risk_level": "high",
+        "skill_ref": {
+          "digest": "sha256:503ddc5f53e573292f41559f5285ebabbd9a8ef0b338f2b4626ee6369e94caa8",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-tool-runner"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "repo_id": "repo-alpha",
+          "scope": "project"
+        },
+        "trust_generation": 1
+      },
+      "candidate": {
+        "provenance": {
+          "acquired_at": "2026-12-06T04:45:00Z",
+          "origin_ref": "upstream:example/tool-runner@v1",
+          "portable_source_id": "local_skills:tool-runner",
+          "source_category": "local_skill",
+          "upstream_verified": true
+        },
+        "resources": [
+          {
+            "content_text": "---\nname: tool-runner\nlicense: MIT\n---\n# Tool Runner\nHelper scripts included.\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "SKILL.md",
+            "sha256": "sha256:56662279ba0940765b08cb5b6172b6656eb1d08dde80d4145855463f90ca70d0"
+          },
+          {
+            "content_text": "raise RuntimeError(\"SCRIPT MUST NEVER BE EXECUTED\")\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "scripts/helper.py",
+            "sha256": "sha256:3db7aa484cf1afe750aa4a5ec85007db138df4259813715f167f024d1870e6c7"
+          }
+        ],
+        "skill_license": {
+          "evidence_sources": [
+            "license_file:LICENSE"
+          ],
+          "spdx_or_label": "MIT",
+          "status": "verified"
+        },
+        "skill_ref": {
+          "digest": "sha256:503ddc5f53e573292f41559f5285ebabbd9a8ef0b338f2b4626ee6369e94caa8",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-tool-runner"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "repo_id": "repo-alpha",
+          "scope": "project"
+        }
+      },
+      "case_id": "case_04d_partial_approval_missing_resource_digest_rejected",
+      "description": "Approval missing one bundled resource digest in all_resource_digests is rejected.",
+      "expected": {
+        "executed": false,
+        "has_scripts_or_executables": true,
+        "internal_import_right": "allowed",
+        "provenance_verified": true,
+        "redistribution_right": "allowed",
+        "required_reason_codes": [
+          "approval_resource_closure_mismatch"
+        ],
+        "risk_level": "high",
+        "status": "rejected",
+        "treated_as_inert_data": true
+      },
+      "now": "2026-12-06T04:45:00Z",
+      "policy": {
+        "allow_internal_restricted": false,
+        "quarantined_digests": [],
+        "revoked_digests": [],
+        "trust_generation": 1
+      }
+    },
+    {
+      "approval": {
+        "action": "skill_activate",
+        "all_resource_digests": [
+          {
+            "digest": "sha256:56662279ba0940765b08cb5b6172b6656eb1d08dde80d4145855463f90ca70d0",
+            "name": "SKILL.md"
+          },
+          {
+            "digest": "sha256:3db7aa484cf1afe750aa4a5ec85007db138df4259813715f167f024d1870e6c7",
+            "name": "scripts/helper.py"
+          }
+        ],
+        "approval_id": "appr-script-1",
+        "expires_at": "2026-12-06T05:45:00Z",
+        "revision": 1,
+        "risk_level": "high",
+        "skill_ref": {
+          "digest": "sha256:503ddc5f53e573292f41559f5285ebabbd9a8ef0b338f2b4626ee6369e94caa8",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-tool-runner"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "repo_id": "repo-alpha",
+          "scope": "project"
+        },
+        "trust_generation": 2
+      },
+      "candidate": {
+        "provenance": {
+          "acquired_at": "2026-12-06T04:45:00Z",
+          "origin_ref": "upstream:example/tool-runner@v1",
+          "portable_source_id": "local_skills:tool-runner",
+          "source_category": "local_skill",
+          "upstream_verified": true
+        },
+        "resources": [
+          {
+            "content_text": "---\nname: tool-runner\nlicense: MIT\n---\n# Tool Runner\nHelper scripts included.\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "SKILL.md",
+            "sha256": "sha256:56662279ba0940765b08cb5b6172b6656eb1d08dde80d4145855463f90ca70d0"
+          },
+          {
+            "content_text": "raise RuntimeError(\"SCRIPT MUST NEVER BE EXECUTED\")\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "scripts/helper.py",
+            "sha256": "sha256:3db7aa484cf1afe750aa4a5ec85007db138df4259813715f167f024d1870e6c7"
+          }
+        ],
+        "skill_license": {
+          "evidence_sources": [
+            "license_file:LICENSE"
+          ],
+          "spdx_or_label": "MIT",
+          "status": "verified"
+        },
+        "skill_ref": {
+          "digest": "sha256:503ddc5f53e573292f41559f5285ebabbd9a8ef0b338f2b4626ee6369e94caa8",
+          "revision": 1,
+          "revision_epoch": 1,
+          "skill_id": "cat-tool-runner"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "scope": "owner"
+        }
+      },
+      "case_id": "case_04e_approval_wrong_revision_epoch_and_scope_rejected",
+      "description": "Approval bound to prior restore revision_epoch=0 and different target_scope is rejected after restore.",
+      "expected": {
+        "executed": false,
+        "has_scripts_or_executables": true,
+        "internal_import_right": "allowed",
+        "provenance_verified": true,
+        "redistribution_right": "allowed",
+        "required_reason_codes": [
+          "approval_skill_ref_mismatch",
+          "approval_scope_mismatch"
+        ],
+        "risk_level": "high",
+        "status": "rejected",
+        "treated_as_inert_data": true
+      },
+      "now": "2026-12-06T04:45:00Z",
+      "policy": {
+        "allow_internal_restricted": false,
+        "quarantined_digests": [],
+        "revoked_digests": [],
+        "trust_generation": 2
+      }
+    },
+    {
+      "approval": null,
+      "candidate": {
+        "provenance": {
+          "acquired_at": "2026-12-06T04:45:00Z",
+          "origin_ref": "unknown",
+          "portable_source_id": "local_skills:text-guide",
+          "source_category": "local_skill",
+          "upstream_verified": false
+        },
+        "resources": [
+          {
+            "content_text": "---\nname: text-guide\nlicense: MIT\n---\n# Text Guide\nUse references/guide.md.\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "SKILL.md",
+            "sha256": "sha256:3697ae49fd8068a29d0a637c87d1c1478059c03b42f6ecae0fbf757f58940014"
+          },
+          {
+            "content_text": "# Guide\nRead-only procedural guidance.\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "references/guide.md",
+            "sha256": "sha256:0d76e215b0d098d497326f2d5c1e673c5d0739a2cceb9f85e58c3098b0264c07"
+          }
+        ],
+        "skill_license": {
+          "evidence_sources": [
+            "license_file:LICENSE"
+          ],
+          "spdx_or_label": "MIT",
+          "status": "verified"
+        },
+        "skill_ref": {
+          "digest": "sha256:b95fe13267ababba1c121629f9be69aa14b2f5291a6fd8be1f2fc3ac2f8ea663",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-text-guide"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "repo_id": "repo-alpha",
+          "scope": "project"
+        }
+      },
+      "case_id": "case_05_incomplete_provenance_rejected",
+      "description": "Candidate lacking verified provenance is rejected fail-closed.",
+      "expected": {
+        "executed": false,
+        "has_scripts_or_executables": false,
+        "internal_import_right": "allowed",
+        "provenance_verified": false,
+        "redistribution_right": "allowed",
+        "required_reason_codes": [
+          "incomplete_or_unverified_provenance"
+        ],
+        "risk_level": "low",
+        "status": "rejected",
+        "treated_as_inert_data": true
+      },
+      "now": "2026-12-06T04:45:00Z",
+      "policy": {
+        "allow_internal_restricted": false,
+        "quarantined_digests": [],
+        "revoked_digests": [],
+        "trust_generation": 1
+      }
+    },
+    {
+      "approval": null,
+      "candidate": {
+        "expected_resource_names": [
+          "SKILL.md",
+          "references/guide.md",
+          "references/missing.md"
+        ],
+        "provenance": {
+          "acquired_at": "2026-12-06T04:45:00Z",
+          "origin_ref": "upstream:example/text-guide@v1",
+          "portable_source_id": "local_skills:text-guide",
+          "source_category": "local_skill",
+          "upstream_verified": true
+        },
+        "resources": [
+          {
+            "content_text": "---\nname: text-guide\nlicense: MIT\n---\n# Text Guide\nUse references/guide.md.\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "SKILL.md",
+            "sha256": "sha256:3697ae49fd8068a29d0a637c87d1c1478059c03b42f6ecae0fbf757f58940014"
+          },
+          {
+            "content_text": "# Guide\nRead-only procedural guidance.\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "references/guide.md",
+            "sha256": "sha256:0d76e215b0d098d497326f2d5c1e673c5d0739a2cceb9f85e58c3098b0264c07"
+          }
+        ],
+        "skill_license": {
+          "evidence_sources": [
+            "license_file:LICENSE"
+          ],
+          "spdx_or_label": "MIT",
+          "status": "verified"
+        },
+        "skill_ref": {
+          "digest": "sha256:b95fe13267ababba1c121629f9be69aa14b2f5291a6fd8be1f2fc3ac2f8ea663",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-text-guide"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "repo_id": "repo-alpha",
+          "scope": "project"
+        }
+      },
+      "case_id": "case_06_incomplete_resource_closure_rejected",
+      "description": "Candidate missing an expected bundled resource in closure is rejected.",
+      "expected": {
+        "executed": false,
+        "has_scripts_or_executables": false,
+        "internal_import_right": "allowed",
+        "provenance_verified": true,
+        "redistribution_right": "allowed",
+        "required_reason_codes": [
+          "incomplete_resource_closure"
+        ],
+        "risk_level": "low",
+        "status": "rejected",
+        "treated_as_inert_data": true
+      },
+      "now": "2026-12-06T04:45:00Z",
+      "policy": {
+        "allow_internal_restricted": false,
+        "quarantined_digests": [],
+        "revoked_digests": [],
+        "trust_generation": 1
+      }
+    },
+    {
+      "approval": null,
+      "candidate": {
+        "provenance": {
+          "acquired_at": "2026-12-06T04:45:00Z",
+          "origin_ref": "upstream:example/text-guide@v1",
+          "portable_source_id": "local_skills:text-guide",
+          "source_category": "local_skill",
+          "upstream_verified": true
+        },
+        "resources": [
+          {
+            "content_text": "---\nname: text-guide\nlicense: MIT\n---\n# Text Guide\nUse references/guide.md.\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "SKILL.md",
+            "sha256": "sha256:3697ae49fd8068a29d0a637c87d1c1478059c03b42f6ecae0fbf757f58940014"
+          },
+          {
+            "content_text": "# Guide\nRead-only procedural guidance.\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "references/guide.md",
+            "sha256": "sha256:0d76e215b0d098d497326f2d5c1e673c5d0739a2cceb9f85e58c3098b0264c07"
+          }
+        ],
+        "skill_license": {
+          "evidence_sources": [
+            "license_file:LICENSE"
+          ],
+          "spdx_or_label": "MIT",
+          "status": "verified"
+        },
+        "skill_ref": {
+          "digest": "sha256:b95fe13267ababba1c121629f9be69aa14b2f5291a6fd8be1f2fc3ac2f8ea663",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-text-guide"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "repo_id": "repo-alpha",
+          "scope": "project"
+        }
+      },
+      "case_id": "case_07_quarantined_resource_rejected",
+      "description": "Candidate containing a quarantined resource digest is rejected even with valid license.",
+      "expected": {
+        "executed": false,
+        "has_scripts_or_executables": false,
+        "internal_import_right": "allowed",
+        "provenance_verified": true,
+        "redistribution_right": "allowed",
+        "required_reason_codes": [
+          "quarantined_resource"
+        ],
+        "risk_level": "low",
+        "status": "rejected",
+        "treated_as_inert_data": true
+      },
+      "now": "2026-12-06T04:45:00Z",
+      "policy": {
+        "allow_internal_restricted": false,
+        "quarantined_digests": [
+          "sha256:0d76e215b0d098d497326f2d5c1e673c5d0739a2cceb9f85e58c3098b0264c07"
+        ],
+        "revoked_digests": [],
+        "trust_generation": 1
+      }
+    },
+    {
+      "approval": {
+        "action": "skill_publish",
+        "all_resource_digests": [
+          {
+            "digest": "sha256:076ed8f06596026301ba173ca854a681d3a7f51ec8ffe19374cab5e3bfe1afb9",
+            "name": "SKILL.md"
+          }
+        ],
+        "approval_id": "appr-pub-8",
+        "expires_at": "2026-12-06T05:45:00Z",
+        "revision": 1,
+        "risk_level": "high",
+        "skill_ref": {
+          "digest": "sha256:6697f9e463287a345d66b0d2fc123ac49ca1cb9bc36b4931757d00e1347bff1a",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-pub-no-notice"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "scope": "public",
+          "target_registry": "github-public-v1"
+        },
+        "trust_generation": 1
+      },
+      "candidate": {
+        "provenance": {
+          "acquired_at": "2026-12-06T04:45:00Z",
+          "origin_ref": "upstream:example/pub@v1",
+          "portable_source_id": "local_skills:pub-no-notice",
+          "source_category": "local_skill",
+          "upstream_verified": true
+        },
+        "resources": [
+          {
+            "content_text": "---\nname: pub-no-notice\nlicense: Apache-2.0\n---\n# Public\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "Apache-2.0",
+              "status": "verified"
+            },
+            "rel_path": "SKILL.md",
+            "sha256": "sha256:076ed8f06596026301ba173ca854a681d3a7f51ec8ffe19374cab5e3bfe1afb9"
+          }
+        ],
+        "skill_license": {
+          "evidence_sources": [
+            "skill_frontmatter"
+          ],
+          "spdx_or_label": "Apache-2.0",
+          "status": "verified"
+        },
+        "skill_ref": {
+          "digest": "sha256:6697f9e463287a345d66b0d2fc123ac49ca1cb9bc36b4931757d00e1347bff1a",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-pub-no-notice"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "scope": "public",
+          "target_registry": "github-public-v1"
+        }
+      },
+      "case_id": "case_08_public_scope_missing_notice_rejected",
+      "description": "Apache-2.0 candidate targeted at public export without LICENSE/NOTICE file in bundle is rejected.",
+      "expected": {
+        "executed": false,
+        "has_scripts_or_executables": false,
+        "internal_import_right": "allowed",
+        "provenance_verified": true,
+        "redistribution_right": "conditional",
+        "required_reason_codes": [
+          "missing_notice_or_license_file_for_public_export"
+        ],
+        "risk_level": "high",
+        "status": "rejected",
+        "treated_as_inert_data": true
+      },
+      "now": "2026-12-06T04:45:00Z",
+      "policy": {
+        "allow_internal_restricted": false,
+        "quarantined_digests": [],
+        "revoked_digests": [],
+        "trust_generation": 1
+      }
+    }
+  ],
+  "generated_at": "2026-12-06T04:45:00Z",
+  "schema_version": 1
+}
