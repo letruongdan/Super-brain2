@@ -75,7 +75,7 @@ _ABS_WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s\"'`]+")
 _UNC_PATH_RE = re.compile(r"\\\\[A-Za-z0-9_.-]+[\\/][^\s\"'`]+")
 _ABS_POSIX_MULTI_RE = re.compile(r"(?<![A-Za-z0-9_.:/<-])/(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+")
 _ABS_POSIX_ROOT_RE = re.compile(
-    r"(?<![A-Za-z0-9_.:/<-])/(?:root|Users|home|var|etc|opt|srv|tmp|mnt|Volumes|data|workspace|app)(?:/[^\s\"'`]*)?(?![A-Za-z0-9_-])"
+    r"(?:^|(?<=[\s(\[\"'=,:]))/(?!/)[A-Za-z._-][A-Za-z0-9._-]*/?(?=$|[\s)\]}\"'.,;!?])"
 )
 
 
@@ -135,10 +135,13 @@ MANIFEST_FIELD_TAGS: Mapping[str, ManifestFieldSpec] = {
         "§11.3 ApprovalAction.SKILL_PROMOTE (shared by batch/default/merge until dedicated sub-actions lock in §19)",
     ),
     "envelope.risk_level": ManifestFieldSpec(
-        "envelope.risk_level", "spec_locked", "§11.3 server-classified risk (low for plain-text)"
+        "envelope.risk_level", "spec_locked", "§11.3 server-classified risk (low for plain-text c6)"
     ),
     "envelope.risk_policy_version": ManifestFieldSpec(
         "envelope.risk_policy_version", "spec_locked", "§11.3 ApprovalMessage.risk_policy_version"
+    ),
+    "envelope.subject_revision": ManifestFieldSpec(
+        "envelope.subject_revision", "spec_locked", "§11.3 ApprovalMessage.subject_revision"
     ),
     "envelope.trust_generation": ManifestFieldSpec(
         "envelope.trust_generation", "spec_locked", "§11.3 ApprovalMessage.trust_generation"
@@ -376,7 +379,7 @@ def build_promotion_approval_message(
         action=action,
         subject_id=digest,
         subject_revision=subject_revision,
-        resource_digests=tuple(flattened),
+        resource_digests=tuple(sorted(flattened, key=lambda d: d.name)),
         target_files=(),
         risk_level=risk,
         risk_policy_version=risk_policy_version,
@@ -406,35 +409,46 @@ def verify_ed25519_signature(private_key: Ed25519PrivateKey, message: ApprovalMe
         return False
 
 
+def _scan_text_for_paths_and_idents(
+    label: str, text: str, forbidden_identifiers: frozenset[str]
+) -> list[str]:
+    hits: list[str] = []
+    if (
+        _ABS_WIN_PATH_RE.search(text)
+        or _UNC_PATH_RE.search(text)
+        or _ABS_POSIX_MULTI_RE.search(text)
+        or _ABS_POSIX_ROOT_RE.search(text)
+    ):
+        hits.append(f"{label}:absolute_path")
+    lowered = text.casefold()
+    for ident in sorted(forbidden_identifiers):
+        if ident and re.search(rf"(?<![A-Za-z0-9_-]){re.escape(ident.casefold())}(?![A-Za-z0-9_-])", lowered):
+            hits.append(f"{label}:forbidden_identifier:{ident}")
+    return hits
+
+
 def check_project_content(
     resources: Sequence[SkillResource],
     *,
     forbidden_identifiers: frozenset[str] = frozenset(),
 ) -> tuple[str, ...]:
-    """Pattern-based project-content and PrivacyFilter check (§8.7, §14.2)."""
+    """Pattern-based project-content and PrivacyFilter check across resource names and bodies (§8.7, §14.2)."""
     hits: list[str] = []
     privacy = PrivacyFilter()
     payload_map: dict[str, JsonValue] = {}
+    name_map: dict[str, JsonValue] = {}
     for res in resources:
+        hits.extend(_scan_text_for_paths_and_idents(res.name, res.name, forbidden_identifiers))
+        name_map[res.name] = res.name
         try:
             text = res.content.decode("utf-8", errors="strict")
         except UnicodeDecodeError:
             hits.append(f"{res.name}:invalid_utf8")
             continue
         payload_map[res.name] = text
-        if (
-            _ABS_WIN_PATH_RE.search(text)
-            or _UNC_PATH_RE.search(text)
-            or _ABS_POSIX_MULTI_RE.search(text)
-            or _ABS_POSIX_ROOT_RE.search(text)
-        ):
-            hits.append(f"{res.name}:absolute_path")
-        lowered = text.casefold()
-        for ident in sorted(forbidden_identifiers):
-            if ident and re.search(rf"(?<![A-Za-z0-9_-]){re.escape(ident.casefold())}(?![A-Za-z0-9_-])", lowered):
-                hits.append(f"{res.name}:forbidden_identifier:{ident}")
+        hits.extend(_scan_text_for_paths_and_idents(res.name, text, forbidden_identifiers))
     try:
-        safe = privacy.apply({"resources": payload_map}, FilterPolicy())
+        safe = privacy.apply({"resources": payload_map, "resource_names": name_map}, FilterPolicy())
     except BrainError:
         hits.append("privacy_filter_rejected")
     else:
@@ -522,7 +536,7 @@ def build_variant_merge_approval_message(
         action=action,
         subject_id=digest,
         subject_revision=subject_revision,
-        resource_digests=tuple(res_digests),
+        resource_digests=tuple(sorted(res_digests, key=lambda d: d.name)),
         target_files=(),
         risk_level=classify_proposal_risk(risk_resources),
         risk_policy_version=risk_policy_version,
@@ -642,7 +656,7 @@ def build_default_switch_approval_message(
         action=action,
         subject_id=digest,
         subject_revision=subject_revision,
-        resource_digests=tuple(res_digests),
+        resource_digests=tuple(sorted(res_digests, key=lambda d: d.name)),
         target_files=(),
         risk_level=classify_proposal_risk((RiskResource("c6"),)),
         risk_policy_version=risk_policy_version,
@@ -710,8 +724,11 @@ class SkillStateRow:
     variant_id: str
     scope: SkillScope
     status: SkillStatus
+    resources: tuple[SkillResource, ...]
     closure_digests: tuple[ResourceDigest, ...]
     lineage: LineageSet
+    parent_refs: tuple[SkillRef, ...]
+    evidence_ids: tuple[str, ...]
     promoted: bool
 
 
@@ -728,6 +745,7 @@ class PromotionStateSnapshot:
     evidence_acl: Mapping[tuple[str, str], Literal["allowed", "not_found", "quarantined"]]
     quarantined_digests: frozenset[str]
     merge_proposals: Mapping[str, VariantMergeProposal]
+    usage_events: tuple[SkillUsageEvent, ...]
 
 
 class PromotionBackendProtocol(Protocol):
@@ -786,6 +804,7 @@ def assert_promotion_state_unchanged(
     assert after.quarantined_digests == before.quarantined_digests, "quarantined_digests changed unexpectedly"
     assert after.evidence_acl == before.evidence_acl, "evidence_acl changed unexpectedly"
     assert after.merge_proposals == before.merge_proposals, "merge_proposals changed unexpectedly"
+    assert after.usage_events == before.usage_events, "usage_events changed unexpectedly"
 
 
 def assert_batch_promotion_transition(
@@ -1068,7 +1087,11 @@ class FixturePromotionStore:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "approval_subject_mismatch")
         if approval.target_files != () or approval.recovery_scope is not RecoveryScope.NONE:
             raise BrainError(ErrorCode.INVALID_INPUT, "approval_targets_or_recovery_invalid")
-        if approval.resource_digests != expected_resource_digests or approval.risk_level is not expected_risk_level:
+        if (
+            sorted(approval.resource_digests, key=lambda d: d.name)
+            != sorted(expected_resource_digests, key=lambda d: d.name)
+            or approval.risk_level is not expected_risk_level
+        ):
             raise BrainError(ErrorCode.REVISION_CONFLICT, "approval_resource_closure_or_risk_mismatch")
         if approval.nonce in self.consumed_nonces:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "nonce_already_consumed")
@@ -1110,8 +1133,11 @@ class FixturePromotionStore:
                 variant_id=rec.variant_id,
                 scope=rec.scope,
                 status=rec.status,
+                resources=rec.resources,
                 closure_digests=rec.closure_digests(),
                 lineage=rec.lineage,
+                parent_refs=rec.parent_refs,
+                evidence_ids=rec.evidence_ids,
                 promoted=rec.promoted,
             )
             for ref, rec in self.skills.items()
@@ -1122,7 +1148,12 @@ class FixturePromotionStore:
                 try:
                     self.read_evidence(principal, rid, ev_id)
                 except BrainError as err:
-                    ev_acl[(ev_id, rid)] = "quarantined" if err.code is ErrorCode.QUARANTINED else "not_found"
+                    if err.code is ErrorCode.QUARANTINED:
+                        ev_acl[(ev_id, rid)] = "quarantined"
+                    elif err.code is ErrorCode.NOT_FOUND:
+                        ev_acl[(ev_id, rid)] = "not_found"
+                    else:
+                        raise
                 else:
                     ev_acl[(ev_id, rid)] = "allowed"
         return PromotionStateSnapshot(
@@ -1137,6 +1168,7 @@ class FixturePromotionStore:
             evidence_acl=ev_acl,
             quarantined_digests=frozenset(self.quarantined_digests),
             merge_proposals=dict(self.merge_proposals),
+            usage_events=tuple(self.usage_events),
         )
 
     def promotion_queue(self, owner_id: str, source_repo_id: str) -> list[SkillVersionRecord]:
@@ -1196,7 +1228,7 @@ class FixturePromotionStore:
             if o == owner_id and r == repo_id and g == group_id and ref in self.skills
         ]
         for rec in proj_candidates:
-            if rec.status is SkillStatus.ACTIVE and not self._is_quarantined(rec):
+            if rec.scope is SkillScope.PROJECT and rec.status is SkillStatus.ACTIVE and not self._is_quarantined(rec):
                 return PreparedSkillCandidate(
                     skill_ref=rec.ref,
                     group_id=rec.group_id,
@@ -1307,6 +1339,16 @@ class FixturePromotionStore:
                 or skill_ref not in nominated
             ):
                 raise BrainError(ErrorCode.NOT_FOUND, "not found")
+            if self._is_quarantined(rec):
+                return ReadSkillResult(
+                    status="redacted",
+                    skill_ref=skill_ref,
+                    scope=rec.scope,
+                    source_label=rec.source_label,
+                    promoted=rec.promoted,
+                    resources={},
+                    read_mode=read_mode,
+                )
             cur_pin = self.repo_pins.get((principal.owner_id, repo_id, rec.group_id))
             if cur_pin is not None and cur_pin != skill_ref:
                 return ReadSkillResult(
@@ -1448,6 +1490,9 @@ class FixturePromotionStore:
         for rec in validated:
             promoted_rec = replace(rec, scope=SkillScope.OWNER)
             self.skills[rec.ref] = promoted_rec
+            head_key = (manifest.owner_id, rec.source_repo_id, rec.group_id, rec.variant_id)
+            if self.project_heads.get(head_key) == rec.ref:
+                del self.project_heads[head_key]
             self.owner_heads[(manifest.owner_id, rec.group_id, rec.variant_id)] = rec.ref
             self.variant_activity[(manifest.owner_id, rec.group_id, rec.variant_id)] = now
             if (manifest.owner_id, rec.group_id) not in self.owner_defaults:
@@ -1476,8 +1521,52 @@ class FixturePromotionStore:
         if any(rec.ref.skill_id == new_skill_id for rec in self.skills.values()):
             raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_target_skill_id_already_exists")
 
+    def _validate_merge_sources(
+        self,
+        owner_id: str,
+        group_id: str,
+        ref_a: SkillRef,
+        ref_b: SkillRef,
+        *,
+        missing_as_not_found: bool,
+    ) -> tuple[SkillVersionRecord, SkillVersionRecord]:
+        var_a = self.skills.get(ref_a)
+        var_b = self.skills.get(ref_b)
+        if (
+            var_a is None
+            or var_b is None
+            or var_a.owner_id != owner_id
+            or var_b.owner_id != owner_id
+            or var_a.group_id != group_id
+            or var_b.group_id != group_id
+        ):
+            if missing_as_not_found:
+                raise BrainError(ErrorCode.NOT_FOUND, "merge source variant not found")
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_source_not_active_owner")
+        if (
+            var_a.scope is not SkillScope.OWNER
+            or var_b.scope is not SkillScope.OWNER
+            or var_a.status is not SkillStatus.ACTIVE
+            or var_b.status is not SkillStatus.ACTIVE
+        ):
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_source_not_active_owner")
+        if (
+            self.owner_heads.get((owner_id, group_id, var_a.variant_id)) != var_a.ref
+            or self.owner_heads.get((owner_id, group_id, var_b.variant_id)) != var_b.ref
+        ):
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_source_head_changed")
+        if (
+            self._is_quarantined(var_a)
+            or self._is_quarantined(var_b)
+            or self._has_restricted_lineage(var_a)
+            or self._has_restricted_lineage(var_b)
+        ):
+            raise BrainError(ErrorCode.QUARANTINED, "merge_source_quarantined_or_restricted")
+        return var_a, var_b
+
     def propose_variant_merge(
         self,
+        principal: Principal,
         *,
         proposal_id: str,
         owner_id: str,
@@ -1488,17 +1577,10 @@ class FixturePromotionStore:
         new_variant_id: str,
         merged_resources: Sequence[SkillResource],
     ) -> VariantMergeProposal:
-        var_a = self.skills.get(variant_a_ref)
-        var_b = self.skills.get(variant_b_ref)
-        if (
-            var_a is None
-            or var_b is None
-            or var_a.owner_id != owner_id
-            or var_b.owner_id != owner_id
-            or var_a.group_id != group_id
-            or var_b.group_id != group_id
-        ):
-            raise BrainError(ErrorCode.NOT_FOUND, "merge source variant not found")
+        self._require_operator(principal, owner_id)
+        var_a, var_b = self._validate_merge_sources(
+            owner_id, group_id, variant_a_ref, variant_b_ref, missing_as_not_found=True
+        )
         if var_a.variant_id == var_b.variant_id:
             raise BrainError(ErrorCode.INVALID_INPUT, "merge requires distinct variants")
         req_skill_id = require_opaque_id(new_skill_id, label="new_skill_id")
@@ -1571,33 +1653,9 @@ class FixturePromotionStore:
         )
 
         self._ensure_merge_target_unused(prop.owner_id, prop.group_id, prop.new_variant_id, prop.new_skill_id)
-        var_a = self.skills.get(prop.source_variant_a)
-        var_b = self.skills.get(prop.source_variant_b)
-        if (
-            var_a is None
-            or var_b is None
-            or var_a.owner_id != prop.owner_id
-            or var_b.owner_id != prop.owner_id
-            or var_a.group_id != prop.group_id
-            or var_b.group_id != prop.group_id
-            or var_a.scope is not SkillScope.OWNER
-            or var_b.scope is not SkillScope.OWNER
-            or var_a.status is not SkillStatus.ACTIVE
-            or var_b.status is not SkillStatus.ACTIVE
-        ):
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_source_not_active_owner")
-        if (
-            self.owner_heads.get((prop.owner_id, prop.group_id, var_a.variant_id)) != var_a.ref
-            or self.owner_heads.get((prop.owner_id, prop.group_id, var_b.variant_id)) != var_b.ref
-        ):
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_source_head_changed")
-        if (
-            self._is_quarantined(var_a)
-            or self._is_quarantined(var_b)
-            or self._has_restricted_lineage(var_a)
-            or self._has_restricted_lineage(var_b)
-        ):
-            raise BrainError(ErrorCode.QUARANTINED, "merge_source_quarantined_or_restricted")
+        var_a, var_b = self._validate_merge_sources(
+            prop.owner_id, prop.group_id, prop.source_variant_a, prop.source_variant_b, missing_as_not_found=False
+        )
         if any(r.executable or r.command_reference for r in prop.merged_resources):
             raise BrainError(ErrorCode.INVALID_INPUT, "unactivated_scripted_resource")
         if compute_skill_closure_digests(prop.merged_resources) != prop.closure_resource_digests:
@@ -1659,6 +1717,7 @@ class FixturePromotionStore:
         if self._is_quarantined(rec):
             return []
         seen_receipts: set[str] = set()
+        seen_acks: set[str] = set()
         valid: list[SkillUsageEvent] = []
         for ev in self.usage_events:
             if (
@@ -1670,15 +1729,17 @@ class FixturePromotionStore:
                 continue
             if (
                 ev.channel != "mcp_delivery"
+                or not ev.task_id
                 or not ev.has_served_receipt
                 or not ev.has_read_ack
                 or not ev.served_receipt_id
                 or not ev.read_ack_id
             ):
                 continue
-            if ev.served_receipt_id in seen_receipts:
+            if ev.served_receipt_id in seen_receipts or ev.read_ack_id in seen_acks:
                 continue
             seen_receipts.add(ev.served_receipt_id)
+            seen_acks.add(ev.read_ack_id)
             valid.append(ev)
         return valid
 
@@ -1748,6 +1809,8 @@ class FixturePromotionStore:
 
         if cand_rec is None or cand_rec.scope is not SkillScope.OWNER or cand_rec.status is not SkillStatus.ACTIVE:
             return _fail("candidate_not_active_owner")
+        if any(r.executable or r.command_reference for r in cand_rec.resources):
+            return _fail("unactivated_scripted_resource")
         if self._is_quarantined(cand_rec):
             return _fail("candidate_quarantined")
         if valid_count < config.min_read_acks:
@@ -1838,6 +1901,8 @@ class FixturePromotionStore:
         cand_rec = self.skills.get(proposal.candidate_ref)
         if cand_rec is None or cand_rec.scope is not SkillScope.OWNER or cand_rec.status is not SkillStatus.ACTIVE:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "candidate_not_active_owner")
+        if any(r.executable or r.command_reference for r in cand_rec.resources):
+            raise BrainError(ErrorCode.INVALID_INPUT, "unactivated_scripted_resource")
         if (
             cand_rec.closure_digests() != proposal.candidate_closure_digests
             or compute_skill_version_digest(cand_rec.ref.skill_id, cand_rec.resources) != cand_rec.ref.digest
