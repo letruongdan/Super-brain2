@@ -1,0 +1,1692 @@
+"""SP4-4 Skill Promotion Test Pack & Fixture (explicitly scoped ``fixture``).
+
+Scope notice:
+    Everything in this module carries ``SP4_PROMOTION_SCOPE = "fixture"``.
+    SP3 skill storage tables and SP4-4 production ``application/skill_promotion.py``
+    do not exist yet on baseline ``33f017f``. The protocols, canonical batch
+    manifest builder, dataset factory, fake atomic promotion/variant store, and
+    reusable before/after state assertion helpers here are designed so the same
+    oracle can run against SP3+SP4 real transaction APIs once SP3 lands.
+"""
+
+from __future__ import annotations
+
+import base64
+import difflib
+import re
+import struct
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+from typing import Literal, Protocol
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+from superbrain.application.privacy import PrivacyFilter
+from superbrain.core._kernel_approval import (
+    CLI_HARNESS_ID,
+    RISK_POLICY_VERSION,
+    ApprovalAction,
+    ApprovalChannel,
+    ApprovalMessage,
+    RecoveryScope,
+    RiskResource,
+    SignerEnrollment,
+    SignerRecord,
+    classify_proposal_risk,
+    required_channels,
+)
+from superbrain.core._kernel_send_attempts import canonicalize_resource_digests
+from superbrain.core._kernel_workspace import FilterPolicy
+from superbrain.core.canonical import canonical_digest, digest_bytes
+from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.jsonvalue import JsonValue
+from superbrain.core.kernel import (
+    LineageRef,
+    LineageSet,
+    ObjectRef,
+    Principal,
+    RepoPolicy,
+    ResourceDigest,
+    require_non_negative_int,
+    require_opaque_id,
+    require_positive_int,
+    require_sha256_digest,
+)
+
+SP4_PROMOTION_SCOPE: Literal["fixture"] = "fixture"
+
+DEFAULT_MIN_READ_ACKS = 5
+DEFAULT_MIN_DISTINCT_REPOS = 2
+DEFAULT_MIN_DISTINCT_TASKS_SINGLE_REPO = 3
+DEFAULT_DORMANT_IDLE_DAYS = 90
+PROMOTION_MANIFEST_SCHEMA_VERSION = 1
+
+_ABS_WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s\"'`]+")
+_UNC_PATH_RE = re.compile(r"\\\\[A-Za-z0-9_.-]+[\\/][^\s\"'`]+")
+_ABS_POSIX_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])/(?:Users|home|var|etc|opt|srv|tmp|mnt|Volumes)/[^\s\"'`]+"
+)
+
+
+class SkillScope(StrEnum):
+    PROJECT = "project"
+    OWNER = "owner"
+    PUBLIC = "public"
+
+
+class SkillStatus(StrEnum):
+    ACTIVE = "active"
+    PENDING_APPROVAL = "pending_approval"
+    DORMANT = "dormant"
+    REJECTED = "rejected"
+
+
+@dataclass(frozen=True)
+class ManifestFieldSpec:
+    """Documents whether a promotion manifest field is spec-locked or pending §19 sign-off."""
+
+    field_name: str
+    classification: Literal["spec_locked", "pending_§19"]
+    basis: str
+
+
+MANIFEST_FIELD_TAGS: Mapping[str, ManifestFieldSpec] = {
+    "schema_version": ManifestFieldSpec(
+        "schema_version", "pending_§19", "SP4-0 §3 #5 proposed canonical manifest schema_version=1"
+    ),
+    "store_id": ManifestFieldSpec("store_id", "spec_locked", "§11.3 ApprovalMessage.store_id"),
+    "owner_id": ManifestFieldSpec("owner_id", "spec_locked", "§8.7 & §11.3 ApprovalMessage.owner_id"),
+    "source_repo_id": ManifestFieldSpec(
+        "source_repo_id", "pending_§19", "SP4-0 §3 #5 proposed single source_repo_id binding per batch"
+    ),
+    "target_scope": ManifestFieldSpec("target_scope", "spec_locked", "§8.7 promotion target_scope='owner'"),
+    "items": ManifestFieldSpec(
+        "items", "spec_locked", "§8.7 batch subject of full SkillRefs (canonical sort order is pending_§19)"
+    ),
+    "item.skill_ref": ManifestFieldSpec(
+        "item.skill_ref", "spec_locked", "§8.7 & §8.8 full (skill_id, revision_epoch, revision, digest)"
+    ),
+    "item.group_id": ManifestFieldSpec("item.group_id", "spec_locked", "§8.8 head key (group, variant, scope, repo)"),
+    "item.variant_id": ManifestFieldSpec(
+        "item.variant_id", "spec_locked", "§8.8 head key (group, variant, scope, repo)"
+    ),
+    "item.closure_resource_digests": ManifestFieldSpec(
+        "item.closure_resource_digests", "spec_locked", "§11.3 digest of full accompanying resource closure"
+    ),
+    "item.expected_owner_head_ref": ManifestFieldSpec(
+        "item.expected_owner_head_ref",
+        "pending_§19",
+        "SP4-0 §3 #5 proposed optimistic concurrency precondition on owner head",
+    ),
+    "envelope.action": ManifestFieldSpec("envelope.action", "spec_locked", "§11.3 ApprovalAction.SKILL_PROMOTE"),
+    "envelope.risk_level": ManifestFieldSpec(
+        "envelope.risk_level", "spec_locked", "§11.3 server-classified risk (low for plain-text)"
+    ),
+    "envelope.trust_generation": ManifestFieldSpec(
+        "envelope.trust_generation", "spec_locked", "§11.3 ApprovalMessage.trust_generation"
+    ),
+    "envelope.nonce": ManifestFieldSpec("envelope.nonce", "spec_locked", "§11.3 single-use nonce"),
+    "envelope.expires_at": ManifestFieldSpec("envelope.expires_at", "spec_locked", "§11.3 approval expiry"),
+}
+
+
+@dataclass(frozen=True)
+class SkillRef:
+    """Full immutable 4-tuple skill revision reference (§8.8)."""
+
+    skill_id: str
+    revision_epoch: int
+    revision: int
+    digest: str
+
+    def __post_init__(self) -> None:
+        require_opaque_id(self.skill_id, label="skill_id")
+        require_non_negative_int(self.revision_epoch)
+        require_positive_int(self.revision)
+        require_sha256_digest(self.digest)
+
+    def as_tuple(self) -> tuple[str, int, int, str]:
+        return (self.skill_id, self.revision_epoch, self.revision, self.digest)
+
+    def sort_key(self) -> tuple[str, int, int, str]:
+        return self.as_tuple()
+
+    def to_dict(self) -> dict[str, JsonValue]:
+        return {
+            "skill_id": self.skill_id,
+            "revision_epoch": self.revision_epoch,
+            "revision": self.revision,
+            "digest": self.digest,
+        }
+
+
+@dataclass(frozen=True)
+class SkillResource:
+    """One named resource file inside a skill closure."""
+
+    name: str
+    content: bytes
+    executable: bool = False
+    command_reference: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name or "/" in self.name or "\\" in self.name:
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid resource name")
+        if not isinstance(self.content, bytes):
+            raise BrainError(ErrorCode.INVALID_INPUT, "resource content must be bytes")
+
+    @property
+    def digest(self) -> str:
+        return digest_bytes(self.content)
+
+    def to_resource_digest(self) -> ResourceDigest:
+        return ResourceDigest(name=self.name, digest=self.digest)
+
+
+def compute_skill_closure_digests(resources: Sequence[SkillResource]) -> tuple[ResourceDigest, ...]:
+    ordered, _ = canonicalize_resource_digests([r.to_resource_digest() for r in resources])
+    return ordered
+
+
+def compute_skill_version_digest(skill_id: str, resources: Sequence[SkillResource]) -> str:
+    closure = compute_skill_closure_digests(resources)
+    return canonical_digest(
+        "skill_version",
+        {
+            "skill_id": require_opaque_id(skill_id, label="skill_id"),
+            "resources": [item.to_dict() for item in closure],
+        },
+    )
+
+
+@dataclass(frozen=True)
+class EvidenceRecord:
+    """Private repo-scoped evidence item that must never cross repo ACLs on skill promotion."""
+
+    evidence_id: str
+    owner_id: str
+    repo_id: str
+    kind: str
+    content: bytes
+    digest: str
+
+    def to_lineage_ref(self) -> LineageRef:
+        return LineageRef(
+            owner_id=self.owner_id,
+            repo_id=self.repo_id,
+            source=ObjectRef(kind=self.kind, id=self.evidence_id, revision=1, digest=self.digest),
+        )
+
+
+@dataclass(frozen=True)
+class SkillVersionRecord:
+    ref: SkillRef
+    owner_id: str
+    source_repo_id: str
+    group_id: str
+    variant_id: str
+    scope: SkillScope
+    status: SkillStatus
+    resources: tuple[SkillResource, ...]
+    lineage: LineageSet
+    evidence_ids: tuple[str, ...] = ()
+    parent_refs: tuple[SkillRef, ...] = ()
+    reuse_read_ack_count: int = 0
+    source_label: str = "agent_reported"
+
+    @property
+    def promoted(self) -> bool:
+        return self.scope in (SkillScope.OWNER, SkillScope.PUBLIC)
+
+    def closure_digests(self) -> tuple[ResourceDigest, ...]:
+        return compute_skill_closure_digests(self.resources)
+
+
+@dataclass(frozen=True)
+class SkillPinRecord:
+    owner_id: str
+    repo_id: str
+    group_id: str
+    pinned_ref: SkillRef
+
+
+@dataclass(frozen=True)
+class CanonicalPromotionItem:
+    skill_ref: SkillRef
+    group_id: str
+    variant_id: str
+    closure_resource_digests: tuple[ResourceDigest, ...]
+    expected_owner_head_ref: SkillRef | None = None
+
+    def to_dict(self) -> dict[str, JsonValue]:
+        return {
+            "skill_ref": self.skill_ref.to_dict(),
+            "group_id": self.group_id,
+            "variant_id": self.variant_id,
+            "closure_resource_digests": [item.to_dict() for item in self.closure_resource_digests],
+            "expected_owner_head_ref": (
+                None if self.expected_owner_head_ref is None else self.expected_owner_head_ref.to_dict()
+            ),
+        }
+
+
+@dataclass(frozen=True)
+class CanonicalPromotionManifest:
+    schema_version: int
+    store_id: str
+    owner_id: str
+    source_repo_id: str
+    target_scope: SkillScope
+    items: tuple[CanonicalPromotionItem, ...]
+
+    def to_dict(self) -> dict[str, JsonValue]:
+        return {
+            "schema_version": self.schema_version,
+            "store_id": self.store_id,
+            "owner_id": self.owner_id,
+            "source_repo_id": self.source_repo_id,
+            "target_scope": self.target_scope.value,
+            "items": [item.to_dict() for item in self.items],
+        }
+
+    def manifest_digest(self) -> str:
+        return canonical_digest("skill_promote_batch", self.to_dict())
+
+
+def build_batch_promotion_manifest(
+    *,
+    store_id: str,
+    owner_id: str,
+    source_repo_id: str,
+    records: Sequence[SkillVersionRecord],
+    expected_owner_heads: Mapping[tuple[str, str], SkillRef | None] | None = None,
+    schema_version: int = PROMOTION_MANIFEST_SCHEMA_VERSION,
+    target_scope: SkillScope = SkillScope.OWNER,
+) -> CanonicalPromotionManifest:
+    heads = expected_owner_heads or {}
+    items = tuple(
+        sorted(
+            (
+                CanonicalPromotionItem(
+                    skill_ref=rec.ref,
+                    group_id=rec.group_id,
+                    variant_id=rec.variant_id,
+                    closure_resource_digests=rec.closure_digests(),
+                    expected_owner_head_ref=heads.get((rec.group_id, rec.variant_id)),
+                )
+                for rec in records
+            ),
+            key=lambda item: item.skill_ref.sort_key(),
+        )
+    )
+    return CanonicalPromotionManifest(
+        schema_version=schema_version,
+        store_id=store_id,
+        owner_id=owner_id,
+        source_repo_id=source_repo_id,
+        target_scope=target_scope,
+        items=items,
+    )
+
+
+def build_promotion_approval_message(
+    manifest: CanonicalPromotionManifest,
+    *,
+    trust_generation: int,
+    nonce: str,
+    expires_at: datetime,
+    action: ApprovalAction = ApprovalAction.SKILL_PROMOTE,
+    risk_resources: Sequence[RiskResource] = (RiskResource("c6"),),
+) -> ApprovalMessage:
+    digest = manifest.manifest_digest()
+    flattened: list[ResourceDigest] = [ResourceDigest("manifest", digest)]
+    for idx, item in enumerate(manifest.items):
+        for res in item.closure_resource_digests:
+            flattened.append(ResourceDigest(f"item:{idx}:{res.name}", res.digest))
+    risk = classify_proposal_risk(risk_resources)
+    return ApprovalMessage(
+        store_id=manifest.store_id,
+        owner_id=manifest.owner_id,
+        trust_generation=trust_generation,
+        action=action,
+        subject_id=digest,
+        subject_revision=1,
+        resource_digests=tuple(flattened),
+        target_files=(),
+        risk_level=risk,
+        risk_policy_version=RISK_POLICY_VERSION,
+        recovery_scope=RecoveryScope.NONE,
+        nonce=nonce,
+        expires_at=expires_at,
+    )
+
+
+def build_default_switch_approval_message(
+    store_id: str,
+    proposal: DefaultSwitchProposal,
+    candidate_ref: SkillRef,
+    *,
+    trust_generation: int,
+    nonce: str,
+    expires_at: datetime,
+) -> ApprovalMessage:
+    digest = proposal.proposal_digest()
+    return ApprovalMessage(
+        store_id=store_id,
+        owner_id=proposal.owner_id,
+        trust_generation=trust_generation,
+        action=ApprovalAction.SKILL_PROMOTE,
+        subject_id=digest,
+        subject_revision=1,
+        resource_digests=(
+            ResourceDigest("proposal", digest),
+            ResourceDigest("candidate_skill", candidate_ref.digest),
+        ),
+        target_files=(),
+        risk_level=classify_proposal_risk((RiskResource("c6"),)),
+        risk_policy_version=RISK_POLICY_VERSION,
+        recovery_scope=RecoveryScope.NONE,
+        nonce=nonce,
+        expires_at=expires_at,
+    )
+
+
+def enroll_ed25519_signer(owner_id: str, *, label: str = "sp4-4@fixture") -> tuple[SignerEnrollment, Ed25519PrivateKey]:
+    priv = Ed25519PrivateKey.generate()
+    raw = priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    blob = struct.pack(">I", 11) + b"ssh-ed25519" + struct.pack(">I", len(raw)) + raw
+    pub_line = "ssh-ed25519 " + base64.b64encode(blob).decode("ascii") + f" {label}"
+    return SignerEnrollment(owner_id=owner_id, channel=ApprovalChannel.SSH_KEY, public_key=pub_line), priv
+
+
+def sign_approval_message(message: ApprovalMessage, private_key: Ed25519PrivateKey) -> bytes:
+    return private_key.sign(message.canonical_bytes())
+
+
+def verify_ed25519_signature(private_key: Ed25519PrivateKey, message: ApprovalMessage, signature: bytes) -> bool:
+    try:
+        private_key.public_key().verify(signature, message.canonical_bytes())
+        return True
+    except InvalidSignature:
+        return False
+
+
+def check_project_content(
+    resources: Sequence[SkillResource],
+    *,
+    forbidden_identifiers: frozenset[str] = frozenset(),
+) -> tuple[str, ...]:
+    """Pattern-based project-content and PrivacyFilter check (§8.7, §14.2)."""
+    hits: list[str] = []
+    privacy = PrivacyFilter()
+    payload_map: dict[str, JsonValue] = {}
+    for res in resources:
+        try:
+            text = res.content.decode("utf-8", errors="strict")
+        except UnicodeDecodeError:
+            hits.append(f"{res.name}:invalid_utf8")
+            continue
+        payload_map[res.name] = text
+        if _ABS_WIN_PATH_RE.search(text) or _UNC_PATH_RE.search(text) or _ABS_POSIX_PATH_RE.search(text):
+            hits.append(f"{res.name}:absolute_path")
+        lowered = text.casefold()
+        for ident in sorted(forbidden_identifiers):
+            if ident and re.search(rf"(?<![A-Za-z0-9_-]){re.escape(ident.casefold())}(?![A-Za-z0-9_-])", lowered):
+                hits.append(f"{res.name}:forbidden_identifier:{ident}")
+    try:
+        safe = privacy.apply({"resources": payload_map}, FilterPolicy())
+    except BrainError:
+        hits.append("privacy_filter_rejected")
+    else:
+        if safe.redacted_count > 0 or safe.stripped_keys_count > 0:
+            hits.append("privacy_filter_redacted")
+    return tuple(hits)
+
+
+@dataclass(frozen=True)
+class VariantMergeProposal:
+    proposal_id: str
+    owner_id: str
+    group_id: str
+    source_variant_a: SkillRef
+    source_variant_b: SkillRef
+    merged_resources: tuple[SkillResource, ...]
+    diff_vs_a: str
+    diff_vs_b: str
+    merged_lineage: LineageSet
+    status: Literal["pending_review", "approved", "rejected"] = "pending_review"
+
+
+@dataclass(frozen=True)
+class SkillUsageEvent:
+    event_id: str
+    owner_id: str
+    repo_id: str
+    task_id: str
+    group_id: str
+    variant_id: str
+    skill_ref: SkillRef
+    channel: Literal["mcp_delivery", "mcp_explicit", "local_file"]
+    has_served_receipt: bool
+    has_read_ack: bool
+    task_succeeded: bool
+    observed_at: datetime
+    served_receipt_id: str | None = None
+    read_ack_id: str | None = None
+
+
+@dataclass(frozen=True)
+class DefaultThresholdConfig:
+    """Parameterized §19 threshold config (`pending_§19`, defaults: 5 ReadAcks, 2 repos / 3 tasks)."""
+
+    min_read_acks: int = DEFAULT_MIN_READ_ACKS
+    min_distinct_repos: int = DEFAULT_MIN_DISTINCT_REPOS
+    min_distinct_tasks_single_repo: int = DEFAULT_MIN_DISTINCT_TASKS_SINGLE_REPO
+    require_non_inferior_success_rate: bool = True
+
+
+@dataclass(frozen=True)
+class DefaultSwitchProposal:
+    proposal_id: str
+    owner_id: str
+    group_id: str
+    current_default_variant: str | None
+    candidate_variant: str
+    valid_read_ack_count: int
+    distinct_repos: int
+    distinct_tasks: int
+    candidate_success_rate: float
+    default_success_rate: float
+
+    def proposal_digest(self) -> str:
+        return canonical_digest(
+            "skill_default_switch",
+            {
+                "proposal_id": self.proposal_id,
+                "owner_id": self.owner_id,
+                "group_id": self.group_id,
+                "current_default_variant": self.current_default_variant,
+                "candidate_variant": self.candidate_variant,
+                "valid_read_ack_count": self.valid_read_ack_count,
+                "distinct_repos": self.distinct_repos,
+                "distinct_tasks": self.distinct_tasks,
+            },
+        )
+
+
+@dataclass(frozen=True)
+class DefaultSwitchEvaluation:
+    eligible: bool
+    reason: str
+    valid_read_ack_count: int
+    distinct_repos: int
+    distinct_tasks: int
+    ignored_served_only_count: int
+    ignored_local_file_count: int
+    ignored_explicit_read_count: int
+    proposal: DefaultSwitchProposal | None = None
+
+
+@dataclass(frozen=True)
+class DormantThresholdConfig:
+    """Parameterized §19 dormant idle threshold (`pending_§19`, default: 90 days)."""
+
+    idle_days: int = DEFAULT_DORMANT_IDLE_DAYS
+
+
+@dataclass(frozen=True)
+class PreparedSkillCandidate:
+    skill_ref: SkillRef
+    group_id: str
+    variant_id: str
+    scope: SkillScope
+    source_label: str
+    promoted: bool
+    degraded_codes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ReadSkillResult:
+    status: Literal["ok", "redacted", "no_longer_eligible"]
+    skill_ref: SkillRef
+    scope: SkillScope | None = None
+    source_label: str | None = None
+    promoted: bool | None = None
+    resources: Mapping[str, bytes] = field(default_factory=dict)
+    read_mode: Literal["delivery", "explicit"] = "explicit"
+
+
+@dataclass(frozen=True)
+class BatchPromotionResult:
+    manifest_digest: str
+    promoted_refs: tuple[SkillRef, ...]
+    owner_heads: Mapping[tuple[str, str], SkillRef]
+
+
+@dataclass(frozen=True)
+class SkillStateRow:
+    ref: SkillRef
+    owner_id: str
+    source_repo_id: str
+    group_id: str
+    variant_id: str
+    scope: SkillScope
+    status: SkillStatus
+    closure_digests: tuple[ResourceDigest, ...]
+    lineage: LineageSet
+    promoted: bool
+
+
+@dataclass(frozen=True)
+class PromotionStateSnapshot:
+    skills: Mapping[SkillRef, SkillStateRow]
+    owner_heads: Mapping[tuple[str, str, str], SkillRef]
+    owner_defaults: Mapping[tuple[str, str], str]
+    repo_pins: Mapping[tuple[str, str, str], SkillRef]
+    evidence_acl: Mapping[tuple[str, str], Literal["allowed", "not_found"]]
+    quarantined_digests: frozenset[str]
+    merge_proposals: Mapping[str, VariantMergeProposal]
+
+
+class PromotionBackendProtocol(Protocol):
+    """Reusable contract for both fixture store and future SP3+SP4 production service."""
+
+    def capture_state(self, *, repo_ids: Sequence[str]) -> PromotionStateSnapshot: ...
+
+    def commit_batch_promotion(
+        self,
+        principal: Principal,
+        manifest: CanonicalPromotionManifest,
+        approval: ApprovalMessage,
+        signer_id: str,
+        signature: bytes,
+        *,
+        now: datetime,
+    ) -> BatchPromotionResult: ...
+
+    def prepare_task(
+        self, principal: Principal, repo_id: str, *, group_id: str | None = None
+    ) -> list[PreparedSkillCandidate]: ...
+
+    def get_artifact(
+        self,
+        principal: Principal,
+        repo_id: str,
+        skill_ref: SkillRef,
+        *,
+        delivery_id: str | None = None,
+    ) -> ReadSkillResult: ...
+
+    def read_evidence(self, principal: Principal, repo_id: str, evidence_id: str) -> EvidenceRecord: ...
+
+
+def assert_promotion_state_unchanged(
+    before: PromotionStateSnapshot, after: PromotionStateSnapshot
+) -> None:
+    assert after.skills == before.skills, "skills table changed unexpectedly"
+    assert after.owner_heads == before.owner_heads, "owner_heads changed unexpectedly"
+    assert after.owner_defaults == before.owner_defaults, "owner_defaults changed unexpectedly"
+    assert after.repo_pins == before.repo_pins, "repo_pins changed unexpectedly"
+    assert after.evidence_acl == before.evidence_acl, "evidence_acl changed unexpectedly"
+    assert after.merge_proposals == before.merge_proposals, "merge_proposals changed unexpectedly"
+
+
+def assert_batch_promotion_transition(
+    before: PromotionStateSnapshot,
+    after: PromotionStateSnapshot,
+    *,
+    promoted_refs: Sequence[SkillRef],
+    owner_id: str,
+    source_repo_id: str,
+    reader_repo_id: str,
+    expected_unchanged_pins: Mapping[tuple[str, str, str], SkillRef],
+    private_evidence_ids: Sequence[str],
+) -> None:
+    promoted_set = set(promoted_refs)
+    for ref in promoted_refs:
+        b_row = before.skills[ref]
+        a_row = after.skills[ref]
+        assert b_row.scope is SkillScope.PROJECT
+        assert b_row.promoted is False
+        assert a_row.scope is SkillScope.OWNER
+        assert a_row.promoted is True
+        assert a_row.ref == b_row.ref
+        assert a_row.closure_digests == b_row.closure_digests
+        assert a_row.lineage == b_row.lineage
+        assert after.owner_heads[(owner_id, a_row.group_id, a_row.variant_id)] == ref
+
+    for ref, b_row in before.skills.items():
+        if ref not in promoted_set:
+            assert after.skills[ref] == b_row, f"unpromoted skill {ref} was modified"
+
+    for pin_key, expected_ref in expected_unchanged_pins.items():
+        assert after.repo_pins[pin_key] == expected_ref, f"pin {pin_key} shifted!"
+
+    for ev_id in private_evidence_ids:
+        assert before.evidence_acl[(ev_id, source_repo_id)] == "allowed"
+        assert after.evidence_acl[(ev_id, source_repo_id)] == "allowed"
+        assert before.evidence_acl[(ev_id, reader_repo_id)] == "not_found"
+        assert after.evidence_acl[(ev_id, reader_repo_id)] == "not_found"
+
+
+@dataclass
+class DatasetRefs:
+    store_id: str
+    owner_id: str
+    other_owner_id: str
+    repo_x: str
+    repo_y: str
+    repo_other: str
+    principal_x: Principal
+    principal_y: Principal
+    principal_other: Principal
+    operator_cli: Principal
+    signer: SignerRecord
+    signer_key: Ed25519PrivateKey
+    alpha_v1: SkillVersionRecord
+    alpha_v2: SkillVersionRecord
+    beta_v1: SkillVersionRecord
+    gamma_v1: SkillVersionRecord
+    ev_alpha_1: EvidenceRecord
+    ev_alpha_2: EvidenceRecord
+    ev_beta_1: EvidenceRecord
+    ev_gamma_1: EvidenceRecord
+    pin_x_alpha: SkillPinRecord
+
+
+def _render_resource_diff(source: SkillVersionRecord, merged: Sequence[SkillResource], label: str) -> str:
+    source_map = {r.name: r.content.decode("utf-8", errors="replace").splitlines() for r in source.resources}
+    merged_map = {r.name: r.content.decode("utf-8", errors="replace").splitlines() for r in merged}
+    chunks: list[str] = []
+    for name in sorted(set(source_map) | set(merged_map)):
+        diff_lines = difflib.unified_diff(
+            source_map.get(name, []),
+            merged_map.get(name, []),
+            fromfile=f"{label}/{name}",
+            tofile=f"merged/{name}",
+            lineterm="",
+        )
+        chunks.extend(diff_lines)
+    return "\n".join(chunks)
+
+
+class FixturePromotionStore:
+    """In-memory atomic batch promotion and variant store for SP4-4 oracle tests (``fixture``)."""
+
+    scope_label: Literal["fixture"] = SP4_PROMOTION_SCOPE
+
+    def __init__(
+        self,
+        *,
+        store_id: str,
+        owner_id: str,
+        trust_generation: int = 1,
+        restore_epoch: int = 1,
+        now: datetime | None = None,
+    ) -> None:
+        self.store_id = store_id
+        self.owner_id = owner_id
+        self.trust_generation = trust_generation
+        self.restore_epoch = restore_epoch
+        self.policy_locked = False
+        self.now = now or datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
+        self.repo_policies: dict[str, RepoPolicy] = {}
+        self.grants: set[tuple[str, str]] = set()
+        self.signers: dict[str, tuple[SignerRecord, Ed25519PrivateKey]] = {}
+        self.consumed_nonces: set[str] = set()
+        self.quarantined_digests: set[str] = set()
+        self.revoked_evidence_ids: set[str] = set()
+        self.skills: dict[SkillRef, SkillVersionRecord] = {}
+        self.project_heads: dict[tuple[str, str, str, str], SkillRef] = {}
+        self.owner_heads: dict[tuple[str, str, str], SkillRef] = {}
+        self.owner_defaults: dict[tuple[str, str], str] = {}
+        self.repo_pins: dict[tuple[str, str, str], SkillRef] = {}
+        self.evidences: dict[str, EvidenceRecord] = {}
+        self.merge_proposals: dict[str, VariantMergeProposal] = {}
+        self.usage_events: list[SkillUsageEvent] = []
+        self.deliveries: dict[str, tuple[str, str, str, tuple[SkillRef, ...]]] = {}
+        self.variant_activity: dict[tuple[str, str, str], datetime] = {}
+        self._delivery_seq = 0
+        self._merge_seq = 0
+
+    def register_repo(self, policy: RepoPolicy, *, principals: Sequence[Principal] = ()) -> None:
+        self.repo_policies[policy.repo_id] = policy
+        for p in principals:
+            if p.owner_id == policy.owner_id:
+                self.grants.add((p.principal_id, policy.repo_id))
+
+    def add_signer(
+        self, enrollment: SignerEnrollment, key: Ed25519PrivateKey, *, signer_id: str = "signer-1"
+    ) -> SignerRecord:
+        rec = SignerRecord(
+            signer_id=signer_id,
+            owner_id=enrollment.owner_id,
+            channel=enrollment.channel,
+            key_digest=enrollment.key_digest,
+            tofu=True,
+            revoked=False,
+            public_key=enrollment.public_key,
+            credential_id=enrollment.credential_id,
+        )
+        self.signers[signer_id] = (rec, key)
+        return rec
+
+    def revoke_signer(self, signer_id: str) -> None:
+        rec, key = self.signers[signer_id]
+        self.signers[signer_id] = (replace(rec, revoked=True), key)
+        self.trust_generation += 1
+
+    def add_evidence(self, ev: EvidenceRecord) -> None:
+        self.evidences[ev.evidence_id] = ev
+
+    def add_skill(
+        self, rec: SkillVersionRecord, *, set_project_head: bool = True, set_owner_head: bool = False
+    ) -> None:
+        self.skills[rec.ref] = rec
+        if set_project_head and rec.scope is SkillScope.PROJECT and rec.status is SkillStatus.ACTIVE:
+            self.project_heads[(rec.owner_id, rec.source_repo_id, rec.group_id, rec.variant_id)] = rec.ref
+        if set_owner_head and rec.scope is SkillScope.OWNER and rec.status is SkillStatus.ACTIVE:
+            self.owner_heads[(rec.owner_id, rec.group_id, rec.variant_id)] = rec.ref
+            self.variant_activity[(rec.owner_id, rec.group_id, rec.variant_id)] = self.now
+
+    def set_pin(self, pin: SkillPinRecord) -> None:
+        self.repo_pins[(pin.owner_id, pin.repo_id, pin.group_id)] = pin.pinned_ref
+
+    def set_owner_default(self, owner_id: str, group_id: str, variant_id: str) -> None:
+        self.owner_defaults[(owner_id, group_id)] = variant_id
+
+    def quarantine_digest(self, digest: str) -> None:
+        self.quarantined_digests.add(require_sha256_digest(digest))
+
+    def _authorize_repo(self, principal: Principal, repo_id: str) -> RepoPolicy:
+        rp = self.repo_policies.get(repo_id)
+        if rp is None or rp.owner_id != principal.owner_id or (principal.principal_id, repo_id) not in self.grants:
+            raise BrainError(ErrorCode.NOT_FOUND, "not found")
+        return rp
+
+    def _require_operator(self, principal: Principal, owner_id: str) -> None:
+        if principal.owner_id != owner_id:
+            raise BrainError(ErrorCode.NOT_FOUND, "not found")
+        if principal.harness_id != CLI_HARNESS_ID:
+            raise BrainError(ErrorCode.IDENTITY_MISMATCH, "identity mismatch")
+
+    def _has_quarantined_resource(self, rec: SkillVersionRecord) -> bool:
+        return any(res.digest in self.quarantined_digests for res in rec.resources)
+
+    def _has_restricted_lineage(self, rec: SkillVersionRecord) -> bool:
+        for lin in rec.lineage:
+            if lin.source.digest in self.quarantined_digests:
+                return True
+            if lin.source.kind == "evidence":
+                if lin.source.id in self.revoked_evidence_ids or lin.source.id not in self.evidences:
+                    return True
+            rp = self.repo_policies.get(lin.repo_id)
+            if rp is None or rp.owner_id != lin.owner_id:
+                return True
+        return False
+
+    def _is_visible_in_repo(self, rec: SkillVersionRecord, owner_id: str, repo_id: str) -> bool:
+        if rec.owner_id != owner_id or rec.status in (SkillStatus.PENDING_APPROVAL, SkillStatus.REJECTED):
+            return False
+        if rec.scope is SkillScope.OWNER:
+            return True
+        return rec.scope is SkillScope.PROJECT and rec.source_repo_id == repo_id
+
+    def _forbidden_identifiers(self, owner_id: str) -> frozenset[str]:
+        idents = set(self.repo_policies.keys())
+        idents.update(ev_id for ev_id, ev in self.evidences.items() if ev.owner_id == owner_id)
+        return frozenset(idents)
+
+    def _verify_signed_approval(
+        self,
+        *,
+        owner_id: str,
+        approval: ApprovalMessage,
+        expected_subject_id: str,
+        expected_action: ApprovalAction,
+        signer_id: str,
+        signature: bytes,
+        now: datetime,
+    ) -> None:
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise BrainError(ErrorCode.INVALID_INPUT, "aware UTC datetime required")
+        if (
+            approval.store_id != self.store_id
+            or approval.owner_id != owner_id
+            or approval.trust_generation != self.trust_generation
+            or approval.action is not expected_action
+            or approval.subject_id != expected_subject_id
+            or approval.target_files != ()
+            or approval.recovery_scope is not RecoveryScope.NONE
+        ):
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "approval message mismatch")
+        if approval.nonce in self.consumed_nonces:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "nonce already consumed")
+        if approval.expires_at < now:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "approval expired")
+        signer_entry = self.signers.get(signer_id)
+        if signer_entry is None:
+            raise BrainError(ErrorCode.UNAUTHENTICATED, "unknown signer")
+        signer, key = signer_entry
+        if signer.revoked or signer.owner_id != owner_id:
+            raise BrainError(ErrorCode.UNAUTHENTICATED, "signer revoked or unauthorized")
+        allowed_channels = required_channels(expected_action, approval.risk_level, terminal_eligible=False)
+        if signer.channel not in allowed_channels or not verify_ed25519_signature(key, approval, signature):
+            raise BrainError(ErrorCode.UNAUTHENTICATED, "invalid approval signature")
+
+    def capture_state(self, *, repo_ids: Sequence[str]) -> PromotionStateSnapshot:
+        skills_view = {
+            ref: SkillStateRow(
+                ref=rec.ref,
+                owner_id=rec.owner_id,
+                source_repo_id=rec.source_repo_id,
+                group_id=rec.group_id,
+                variant_id=rec.variant_id,
+                scope=rec.scope,
+                status=rec.status,
+                closure_digests=rec.closure_digests(),
+                lineage=rec.lineage,
+                promoted=rec.promoted,
+            )
+            for ref, rec in self.skills.items()
+        }
+        ev_acl: dict[tuple[str, str], Literal["allowed", "not_found"]] = {}
+        for ev_id, ev in self.evidences.items():
+            for rid in repo_ids:
+                rp = self.repo_policies.get(rid)
+                allowed = (
+                    ev_id not in self.revoked_evidence_ids
+                    and ev.digest not in self.quarantined_digests
+                    and rp is not None
+                    and rp.owner_id == ev.owner_id
+                    and ev.repo_id == rid
+                )
+                ev_acl[(ev_id, rid)] = "allowed" if allowed else "not_found"
+        return PromotionStateSnapshot(
+            skills=skills_view,
+            owner_heads=dict(self.owner_heads),
+            owner_defaults=dict(self.owner_defaults),
+            repo_pins=dict(self.repo_pins),
+            evidence_acl=ev_acl,
+            quarantined_digests=frozenset(self.quarantined_digests),
+            merge_proposals=dict(self.merge_proposals),
+        )
+
+    def promotion_queue(self, owner_id: str, source_repo_id: str) -> list[SkillVersionRecord]:
+        candidates = [
+            self.skills[ref]
+            for (o, r, _g, _v), ref in self.project_heads.items()
+            if o == owner_id and r == source_repo_id and ref in self.skills
+        ]
+        eligible = [
+            rec
+            for rec in candidates
+            if rec.scope is SkillScope.PROJECT
+            and rec.status is SkillStatus.ACTIVE
+            and not self._has_quarantined_resource(rec)
+        ]
+        return sorted(
+            eligible,
+            key=lambda rec: (-rec.reuse_read_ack_count, rec.ref.skill_id, rec.ref.revision_epoch, rec.ref.revision),
+        )
+
+    def _candidate_for_group(
+        self, owner_id: str, repo_id: str, group_id: str, *, include_dormant_pinned: bool
+    ) -> PreparedSkillCandidate | None:
+        pinned_ref = self.repo_pins.get((owner_id, repo_id, group_id))
+        if pinned_ref is not None:
+            rec = self.skills.get(pinned_ref)
+            if (
+                rec is None
+                or not self._is_visible_in_repo(rec, owner_id, repo_id)
+                or self._has_quarantined_resource(rec)
+            ):
+                return None
+            if rec.status is SkillStatus.DORMANT:
+                if not include_dormant_pinned:
+                    return None
+                return PreparedSkillCandidate(
+                    skill_ref=rec.ref,
+                    group_id=rec.group_id,
+                    variant_id=rec.variant_id,
+                    scope=rec.scope,
+                    source_label=rec.source_label,
+                    promoted=rec.promoted,
+                    degraded_codes=("pinned_variant_dormant",),
+                )
+            return PreparedSkillCandidate(
+                skill_ref=rec.ref,
+                group_id=rec.group_id,
+                variant_id=rec.variant_id,
+                scope=rec.scope,
+                source_label=rec.source_label,
+                promoted=rec.promoted,
+            )
+
+        proj_candidates = [
+            self.skills[ref]
+            for (o, r, g, _v), ref in sorted(self.project_heads.items())
+            if o == owner_id and r == repo_id and g == group_id and ref in self.skills
+        ]
+        for rec in proj_candidates:
+            if rec.status is SkillStatus.ACTIVE and not self._has_quarantined_resource(rec):
+                return PreparedSkillCandidate(
+                    skill_ref=rec.ref,
+                    group_id=rec.group_id,
+                    variant_id=rec.variant_id,
+                    scope=rec.scope,
+                    source_label=rec.source_label,
+                    promoted=rec.promoted,
+                )
+
+        default_var = self.owner_defaults.get((owner_id, group_id))
+        if default_var is not None:
+            head_ref = self.owner_heads.get((owner_id, group_id, default_var))
+            if head_ref is not None:
+                rec = self.skills.get(head_ref)
+                if (
+                    rec is not None
+                    and rec.scope is SkillScope.OWNER
+                    and rec.status is SkillStatus.ACTIVE
+                    and not self._has_quarantined_resource(rec)
+                ):
+                    return PreparedSkillCandidate(
+                        skill_ref=rec.ref,
+                        group_id=rec.group_id,
+                        variant_id=rec.variant_id,
+                        scope=rec.scope,
+                        source_label=rec.source_label,
+                        promoted=rec.promoted,
+                    )
+        return None
+
+    def prepare_task(
+        self, principal: Principal, repo_id: str, *, group_id: str | None = None
+    ) -> list[PreparedSkillCandidate]:
+        self._authorize_repo(principal, repo_id)
+        groups = (
+            [group_id]
+            if group_id is not None
+            else sorted({rec.group_id for rec in self.skills.values() if rec.owner_id == principal.owner_id})
+        )
+        out: list[PreparedSkillCandidate] = []
+        for grp in groups:
+            cand = self._candidate_for_group(principal.owner_id, repo_id, grp, include_dormant_pinned=True)
+            if cand is not None:
+                out.append(cand)
+        return out
+
+    def create_delivery(
+        self, principal: Principal, repo_id: str, task_id: str, skill_refs: Sequence[SkillRef]
+    ) -> str:
+        self._authorize_repo(principal, repo_id)
+        self._delivery_seq += 1
+        delivery_id = f"dlv-{self._delivery_seq}"
+        self.deliveries[delivery_id] = (principal.principal_id, repo_id, task_id, tuple(skill_refs))
+        return delivery_id
+
+    def search_knowledge(
+        self, principal: Principal, repo_id: str, query: str = ""
+    ) -> list[PreparedSkillCandidate]:
+        self._authorize_repo(principal, repo_id)
+        q = query.casefold()
+        out: list[PreparedSkillCandidate] = []
+        for rec in sorted(self.skills.values(), key=lambda r: r.ref.sort_key()):
+            if not self._is_visible_in_repo(rec, principal.owner_id, repo_id):
+                continue
+            if rec.status is not SkillStatus.ACTIVE or self._has_quarantined_resource(rec):
+                continue
+            if q:
+                text = b"".join(r.content for r in rec.resources).decode("utf-8", errors="replace").casefold()
+                if q not in rec.ref.skill_id.casefold() and q not in text:
+                    continue
+            out.append(
+                PreparedSkillCandidate(
+                    skill_ref=rec.ref,
+                    group_id=rec.group_id,
+                    variant_id=rec.variant_id,
+                    scope=rec.scope,
+                    source_label=rec.source_label,
+                    promoted=rec.promoted,
+                )
+            )
+        return out
+
+    def get_artifact(
+        self,
+        principal: Principal,
+        repo_id: str,
+        skill_ref: SkillRef,
+        *,
+        delivery_id: str | None = None,
+    ) -> ReadSkillResult:
+        self._authorize_repo(principal, repo_id)
+        rec = self.skills.get(skill_ref)
+        if rec is None or not self._is_visible_in_repo(rec, principal.owner_id, repo_id):
+            raise BrainError(ErrorCode.NOT_FOUND, "not found")
+        read_mode: Literal["delivery", "explicit"] = "delivery" if delivery_id is not None else "explicit"
+        if delivery_id is not None:
+            dlv = self.deliveries.get(delivery_id)
+            if dlv is None:
+                raise BrainError(ErrorCode.NOT_FOUND, "not found")
+            d_principal, d_repo, _d_task, nominated = dlv
+            if d_principal != principal.principal_id or d_repo != repo_id or skill_ref not in nominated:
+                raise BrainError(ErrorCode.NOT_FOUND, "not found")
+            cur_pin = self.repo_pins.get((principal.owner_id, repo_id, rec.group_id))
+            if cur_pin is not None and cur_pin != skill_ref:
+                return ReadSkillResult(
+                    status="no_longer_eligible",
+                    skill_ref=skill_ref,
+                    scope=rec.scope,
+                    source_label=rec.source_label,
+                    promoted=rec.promoted,
+                    resources={},
+                    read_mode=read_mode,
+                )
+        if self._has_quarantined_resource(rec):
+            return ReadSkillResult(
+                status="redacted",
+                skill_ref=skill_ref,
+                scope=rec.scope,
+                source_label=rec.source_label,
+                promoted=rec.promoted,
+                resources={},
+                read_mode=read_mode,
+            )
+        return ReadSkillResult(
+            status="ok",
+            skill_ref=skill_ref,
+            scope=rec.scope,
+            source_label=rec.source_label,
+            promoted=rec.promoted,
+            resources={r.name: r.content for r in rec.resources},
+            read_mode=read_mode,
+        )
+
+    def read_evidence(self, principal: Principal, repo_id: str, evidence_id: str) -> EvidenceRecord:
+        self._authorize_repo(principal, repo_id)
+        ev = self.evidences.get(evidence_id)
+        if ev is None or ev.owner_id != principal.owner_id or ev.repo_id != repo_id:
+            raise BrainError(ErrorCode.NOT_FOUND, "not found")
+        if evidence_id in self.revoked_evidence_ids or ev.digest in self.quarantined_digests:
+            raise BrainError(ErrorCode.QUARANTINED, "quarantined")
+        return ev
+
+    def _validate_promotion_item(
+        self,
+        item: CanonicalPromotionItem,
+        manifest: CanonicalPromotionManifest,
+        forbidden_idents: frozenset[str],
+    ) -> SkillVersionRecord:
+        rec = self.skills.get(item.skill_ref)
+        if rec is None:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "skill revision missing or epoch mismatch")
+        if rec.ref.revision_epoch != self.restore_epoch:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "revision epoch mismatch")
+        if rec.owner_id != manifest.owner_id:
+            raise BrainError(ErrorCode.NOT_FOUND, "wrong owner")
+        if rec.source_repo_id != manifest.source_repo_id:
+            raise BrainError(ErrorCode.INVALID_INPUT, "wrong source repo")
+        if rec.scope is not SkillScope.PROJECT:
+            raise BrainError(ErrorCode.INVALID_INPUT, "skill not in project scope")
+        if rec.status is not SkillStatus.ACTIVE:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "skill status not active")
+        if rec.group_id != item.group_id or rec.variant_id != item.variant_id:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "group or variant mismatch")
+        head_key = (rec.owner_id, rec.source_repo_id, rec.group_id, rec.variant_id)
+        if self.project_heads.get(head_key) != rec.ref:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "source head revision changed")
+        if any(r.executable or r.command_reference for r in rec.resources):
+            raise BrainError(ErrorCode.INVALID_INPUT, "unactivated scripted resource")
+        if rec.closure_digests() != item.closure_resource_digests:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "resource closure changed")
+        if compute_skill_version_digest(rec.ref.skill_id, rec.resources) != rec.ref.digest:
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "resource bytes modified")
+        if self._has_quarantined_resource(rec) or self._has_restricted_lineage(rec):
+            raise BrainError(ErrorCode.QUARANTINED, "resource quarantined or lineage restricted")
+        cur_owner_head = self.owner_heads.get((manifest.owner_id, item.group_id, item.variant_id))
+        if cur_owner_head != item.expected_owner_head_ref:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "owner head mismatch")
+        hits = check_project_content(rec.resources, forbidden_identifiers=forbidden_idents)
+        if hits:
+            raise BrainError(ErrorCode.INVALID_INPUT, f"project_content_rejected:{hits[0]}")
+        return rec
+
+    def commit_batch_promotion(
+        self,
+        principal: Principal,
+        manifest: CanonicalPromotionManifest,
+        approval: ApprovalMessage,
+        signer_id: str,
+        signature: bytes,
+        *,
+        now: datetime,
+    ) -> BatchPromotionResult:
+        self._require_operator(principal, manifest.owner_id)
+        if self.policy_locked:
+            raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "policy locked")
+        if manifest.schema_version != PROMOTION_MANIFEST_SCHEMA_VERSION:
+            raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "unsupported manifest schema version")
+        if manifest.target_scope is not SkillScope.OWNER or not manifest.items:
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid batch promotion manifest")
+        if len({item.skill_ref.skill_id for item in manifest.items}) != len(manifest.items):
+            raise BrainError(ErrorCode.INVALID_INPUT, "duplicate skill_id in batch")
+        if len({(item.group_id, item.variant_id) for item in manifest.items}) != len(manifest.items):
+            raise BrainError(ErrorCode.INVALID_INPUT, "duplicate group/variant in batch")
+
+        expected_msg = build_promotion_approval_message(
+            manifest,
+            trust_generation=self.trust_generation,
+            nonce=approval.nonce,
+            expires_at=approval.expires_at,
+        )
+        if (
+            approval.resource_digests != expected_msg.resource_digests
+            or approval.risk_level is not expected_msg.risk_level
+        ):
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "approval resource closure or risk mismatch")
+
+        self._verify_signed_approval(
+            owner_id=manifest.owner_id,
+            approval=approval,
+            expected_subject_id=manifest.manifest_digest(),
+            expected_action=ApprovalAction.SKILL_PROMOTE,
+            signer_id=signer_id,
+            signature=signature,
+            now=now,
+        )
+
+        rp = self.repo_policies.get(manifest.source_repo_id)
+        if rp is None or rp.owner_id != manifest.owner_id or not rp.manual_submission_enabled:
+            raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "policy rejected")
+
+        forbidden_idents = self._forbidden_identifiers(manifest.owner_id)
+        validated: list[SkillVersionRecord] = [
+            self._validate_promotion_item(item, manifest, forbidden_idents) for item in manifest.items
+        ]
+
+        # Atomic commit: all validations passed, now apply all mutations together.
+        self.consumed_nonces.add(approval.nonce)
+        promoted_refs: list[SkillRef] = []
+        updated_heads: dict[tuple[str, str], SkillRef] = {}
+        for rec in validated:
+            promoted_rec = replace(rec, scope=SkillScope.OWNER)
+            self.skills[rec.ref] = promoted_rec
+            self.owner_heads[(manifest.owner_id, rec.group_id, rec.variant_id)] = rec.ref
+            self.variant_activity[(manifest.owner_id, rec.group_id, rec.variant_id)] = now
+            if (manifest.owner_id, rec.group_id) not in self.owner_defaults:
+                self.owner_defaults[(manifest.owner_id, rec.group_id)] = rec.variant_id
+            promoted_refs.append(rec.ref)
+            updated_heads[(rec.group_id, rec.variant_id)] = rec.ref
+
+        return BatchPromotionResult(
+            manifest_digest=manifest.manifest_digest(),
+            promoted_refs=tuple(promoted_refs),
+            owner_heads=updated_heads,
+        )
+
+    def propose_variant_merge(
+        self,
+        *,
+        proposal_id: str,
+        owner_id: str,
+        group_id: str,
+        variant_a_ref: SkillRef,
+        variant_b_ref: SkillRef,
+        merged_resources: Sequence[SkillResource],
+    ) -> VariantMergeProposal:
+        var_a = self.skills.get(variant_a_ref)
+        var_b = self.skills.get(variant_b_ref)
+        if (
+            var_a is None
+            or var_b is None
+            or var_a.owner_id != owner_id
+            or var_b.owner_id != owner_id
+            or var_a.group_id != group_id
+            or var_b.group_id != group_id
+        ):
+            raise BrainError(ErrorCode.NOT_FOUND, "merge source variant not found")
+        if var_a.variant_id == var_b.variant_id:
+            raise BrainError(ErrorCode.INVALID_INPUT, "merge requires distinct variants")
+        if not merged_resources:
+            raise BrainError(ErrorCode.INVALID_INPUT, "empty merged resources")
+        hits = check_project_content(merged_resources, forbidden_identifiers=self._forbidden_identifiers(owner_id))
+        if hits:
+            raise BrainError(ErrorCode.INVALID_INPUT, f"project_content_rejected:{hits[0]}")
+
+        merged_tuple = tuple(merged_resources)
+        proposal = VariantMergeProposal(
+            proposal_id=proposal_id,
+            owner_id=owner_id,
+            group_id=group_id,
+            source_variant_a=variant_a_ref,
+            source_variant_b=variant_b_ref,
+            merged_resources=merged_tuple,
+            diff_vs_a=_render_resource_diff(var_a, merged_tuple, var_a.variant_id),
+            diff_vs_b=_render_resource_diff(var_b, merged_tuple, var_b.variant_id),
+            merged_lineage=frozenset(var_a.lineage | var_b.lineage),
+            status="pending_review",
+        )
+        self.merge_proposals[proposal_id] = proposal
+        return proposal
+
+    def approve_variant_merge(
+        self,
+        principal: Principal,
+        proposal_id: str,
+        *,
+        new_skill_id: str,
+        new_variant_id: str,
+    ) -> SkillVersionRecord:
+        prop = self.merge_proposals.get(proposal_id)
+        if prop is None or prop.owner_id != principal.owner_id:
+            raise BrainError(ErrorCode.NOT_FOUND, "not found")
+        self._require_operator(principal, prop.owner_id)
+        if prop.status != "pending_review":
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "merge proposal not pending")
+        self._merge_seq += 1
+        merged_ref = SkillRef(
+            skill_id=new_skill_id,
+            revision_epoch=self.restore_epoch,
+            revision=1,
+            digest=compute_skill_version_digest(new_skill_id, prop.merged_resources),
+        )
+        merged_rec = SkillVersionRecord(
+            ref=merged_ref,
+            owner_id=prop.owner_id,
+            source_repo_id=self.skills[prop.source_variant_a].source_repo_id,
+            group_id=prop.group_id,
+            variant_id=new_variant_id,
+            scope=SkillScope.OWNER,
+            status=SkillStatus.ACTIVE,
+            resources=prop.merged_resources,
+            lineage=prop.merged_lineage,
+            parent_refs=(prop.source_variant_a, prop.source_variant_b),
+        )
+        self.merge_proposals[proposal_id] = replace(prop, status="approved")
+        self.add_skill(merged_rec, set_project_head=False, set_owner_head=True)
+        return merged_rec
+
+    def record_usage(self, event: SkillUsageEvent) -> None:
+        self.usage_events.append(event)
+        if event.channel != "local_file" and (event.has_served_receipt or event.has_read_ack):
+            key = (event.owner_id, event.group_id, event.variant_id)
+            prev = self.variant_activity.get(key)
+            if prev is None or event.observed_at > prev:
+                self.variant_activity[key] = event.observed_at
+
+    def _valid_read_ack_events(self, owner_id: str, group_id: str, variant_id: str) -> list[SkillUsageEvent]:
+        seen_receipts: set[str] = set()
+        valid: list[SkillUsageEvent] = []
+        for ev in self.usage_events:
+            if ev.owner_id != owner_id or ev.group_id != group_id or ev.variant_id != variant_id:
+                continue
+            rec = self.skills.get(ev.skill_ref)
+            if rec is None or rec.scope is not SkillScope.OWNER or rec.status is not SkillStatus.ACTIVE:
+                continue
+            if self._has_quarantined_resource(rec):
+                continue
+            if (
+                ev.channel != "mcp_delivery"
+                or not ev.has_served_receipt
+                or not ev.has_read_ack
+                or not ev.served_receipt_id
+                or not ev.read_ack_id
+            ):
+                continue
+            if ev.served_receipt_id in seen_receipts:
+                continue
+            seen_receipts.add(ev.served_receipt_id)
+            valid.append(ev)
+        return valid
+
+    def evaluate_default_switch(
+        self,
+        owner_id: str,
+        group_id: str,
+        candidate_variant: str,
+        *,
+        config: DefaultThresholdConfig,
+    ) -> DefaultSwitchEvaluation:
+        ignored_served_only = 0
+        ignored_local_file = 0
+        ignored_explicit_read = 0
+        for ev in self.usage_events:
+            if ev.owner_id != owner_id or ev.group_id != group_id or ev.variant_id != candidate_variant:
+                continue
+            if ev.channel == "local_file":
+                ignored_local_file += 1
+            elif ev.channel == "mcp_explicit":
+                ignored_explicit_read += 1
+            elif ev.channel == "mcp_delivery" and ev.has_served_receipt and not ev.has_read_ack:
+                ignored_served_only += 1
+
+        valid_cand = self._valid_read_ack_events(owner_id, group_id, candidate_variant)
+        valid_count = len(valid_cand)
+        distinct_repos = len({ev.repo_id for ev in valid_cand})
+        distinct_tasks = len({(ev.repo_id, ev.task_id) for ev in valid_cand})
+
+        current_default = self.owner_defaults.get((owner_id, group_id))
+        default_rate = 0.0
+        if current_default is not None:
+            valid_def = self._valid_read_ack_events(owner_id, group_id, current_default)
+            if valid_def:
+                default_rate = sum(1 for ev in valid_def if ev.task_succeeded) / len(valid_def)
+        cand_rate = (sum(1 for ev in valid_cand if ev.task_succeeded) / valid_count) if valid_count > 0 else 0.0
+
+        def _fail(reason: str) -> DefaultSwitchEvaluation:
+            return DefaultSwitchEvaluation(
+                eligible=False,
+                reason=reason,
+                valid_read_ack_count=valid_count,
+                distinct_repos=distinct_repos,
+                distinct_tasks=distinct_tasks,
+                ignored_served_only_count=ignored_served_only,
+                ignored_local_file_count=ignored_local_file,
+                ignored_explicit_read_count=ignored_explicit_read,
+            )
+
+        if valid_count < config.min_read_acks:
+            return _fail("read_ack_count_below_threshold")
+        if distinct_repos < config.min_distinct_repos and distinct_tasks < config.min_distinct_tasks_single_repo:
+            return _fail("insufficient_repo_or_task_diversity")
+        if config.require_non_inferior_success_rate and cand_rate < default_rate:
+            return _fail("inferior_success_rate")
+
+        proposal = DefaultSwitchProposal(
+            proposal_id=f"def-switch-{group_id}-{candidate_variant}",
+            owner_id=owner_id,
+            group_id=group_id,
+            current_default_variant=current_default,
+            candidate_variant=candidate_variant,
+            valid_read_ack_count=valid_count,
+            distinct_repos=distinct_repos,
+            distinct_tasks=distinct_tasks,
+            candidate_success_rate=cand_rate,
+            default_success_rate=default_rate,
+        )
+        return DefaultSwitchEvaluation(
+            eligible=True,
+            reason="eligible",
+            valid_read_ack_count=valid_count,
+            distinct_repos=distinct_repos,
+            distinct_tasks=distinct_tasks,
+            ignored_served_only_count=ignored_served_only,
+            ignored_local_file_count=ignored_local_file,
+            ignored_explicit_read_count=ignored_explicit_read,
+            proposal=proposal,
+        )
+
+    def apply_default_switch(
+        self,
+        principal: Principal,
+        proposal: DefaultSwitchProposal,
+        approval: ApprovalMessage,
+        signer_id: str,
+        signature: bytes,
+        *,
+        now: datetime,
+    ) -> str:
+        self._require_operator(principal, proposal.owner_id)
+        head_ref = self.owner_heads.get((proposal.owner_id, proposal.group_id, proposal.candidate_variant))
+        if head_ref is None or self.skills[head_ref].status is not SkillStatus.ACTIVE:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "candidate variant not active")
+        self._verify_signed_approval(
+            owner_id=proposal.owner_id,
+            approval=approval,
+            expected_subject_id=proposal.proposal_digest(),
+            expected_action=ApprovalAction.SKILL_PROMOTE,
+            signer_id=signer_id,
+            signature=signature,
+            now=now,
+        )
+        if approval.resource_digests != (
+            ResourceDigest("proposal", proposal.proposal_digest()),
+            ResourceDigest("candidate_skill", head_ref.digest),
+        ):
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "default switch resource digest mismatch")
+        self.consumed_nonces.add(approval.nonce)
+        self.owner_defaults[(proposal.owner_id, proposal.group_id)] = proposal.candidate_variant
+        return proposal.candidate_variant
+
+    def sweep_dormant_variants(
+        self, owner_id: str, *, now: datetime, config: DormantThresholdConfig
+    ) -> tuple[SkillRef, ...]:
+        transitioned: list[SkillRef] = []
+        threshold = timedelta(days=config.idle_days)
+        for (o, g, v), head_ref in sorted(self.owner_heads.items()):
+            if o != owner_id:
+                continue
+            rec = self.skills.get(head_ref)
+            if rec is None or rec.status is not SkillStatus.ACTIVE:
+                continue
+            last_active = self.variant_activity.get((o, g, v), self.now)
+            if (now - last_active) >= threshold:
+                self.skills[head_ref] = replace(rec, status=SkillStatus.DORMANT)
+                transitioned.append(head_ref)
+        return tuple(transitioned)
+
+    def restore_dormant_variant(
+        self, principal: Principal, owner_id: str, group_id: str, variant_id: str, *, now: datetime
+    ) -> SkillVersionRecord:
+        self._require_operator(principal, owner_id)
+        head_ref = self.owner_heads.get((owner_id, group_id, variant_id))
+        if head_ref is None:
+            raise BrainError(ErrorCode.NOT_FOUND, "not found")
+        rec = self.skills[head_ref]
+        if rec.status is not SkillStatus.DORMANT:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "variant is not dormant")
+        restored = replace(rec, status=SkillStatus.ACTIVE)
+        self.skills[head_ref] = restored
+        self.variant_activity[(owner_id, group_id, variant_id)] = now
+        return restored
+
+
+def build_repo_xy_batch_dataset(
+    *,
+    now: datetime | None = None,
+    restore_epoch: int = 1,
+) -> tuple[FixturePromotionStore, DatasetRefs]:
+    """Construct the canonical synthetic Repo X / Repo Y 2-skill batch dataset (`fixture`)."""
+    base_now = now or datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
+    store_id = "store-sp4-4-fixture"
+    owner_id = "owner-dan"
+    other_owner_id = "owner-mallory"
+    repo_x = "repo-x"
+    repo_y = "repo-y"
+    repo_other = "repo-other"
+
+    principal_x = Principal("p-x-claude", owner_id, "claude-code", "mac-x")
+    principal_y = Principal("p-y-codex", owner_id, "codex", "mac-y")
+    principal_other = Principal("p-other-claude", other_owner_id, "claude-code", "mac-z")
+    operator_cli = Principal("user-cli", owner_id, CLI_HARNESS_ID, "mac-x")
+
+    store = FixturePromotionStore(store_id=store_id, owner_id=owner_id, restore_epoch=restore_epoch, now=base_now)
+    store.register_repo(RepoPolicy(repo_x, owner_id, provider_egress_enabled=True), principals=(principal_x,))
+    store.register_repo(RepoPolicy(repo_y, owner_id, provider_egress_enabled=True), principals=(principal_y,))
+    store.register_repo(
+        RepoPolicy(repo_other, other_owner_id, provider_egress_enabled=True), principals=(principal_other,)
+    )
+
+    enrollment, signer_key = enroll_ed25519_signer(owner_id)
+    signer = store.add_signer(enrollment, signer_key)
+
+    ev_alpha_1_bytes = b"PRIVATE_EVIDENCE_REPO_X_ALPHA_1"
+    ev_alpha_1 = EvidenceRecord(
+        "ev-alpha-1", owner_id, repo_x, "evidence", ev_alpha_1_bytes, digest_bytes(ev_alpha_1_bytes)
+    )
+    ev_alpha_2_bytes = b"PRIVATE_EVIDENCE_REPO_X_ALPHA_2"
+    ev_alpha_2 = EvidenceRecord(
+        "ev-alpha-2", owner_id, repo_x, "evidence", ev_alpha_2_bytes, digest_bytes(ev_alpha_2_bytes)
+    )
+    ev_beta_1_bytes = b"PRIVATE_EVIDENCE_REPO_X_BETA_1"
+    ev_beta_1 = EvidenceRecord(
+        "ev-beta-1", owner_id, repo_x, "evidence", ev_beta_1_bytes, digest_bytes(ev_beta_1_bytes)
+    )
+    ev_gamma_1_bytes = b"PRIVATE_EVIDENCE_REPO_X_GAMMA_1"
+    ev_gamma_1 = EvidenceRecord(
+        "ev-gamma-1", owner_id, repo_x, "evidence", ev_gamma_1_bytes, digest_bytes(ev_gamma_1_bytes)
+    )
+    for ev in (ev_alpha_1, ev_alpha_2, ev_beta_1, ev_gamma_1):
+        store.add_evidence(ev)
+
+    alpha_v1_res = (
+        SkillResource("SKILL.md", b"# Alpha Skill v1\nWhen: lint fails.\nSteps: check cache.\n"),
+        SkillResource("notes.md", b"Alpha v1 reference notes.\n"),
+    )
+    alpha_v1_ref = SkillRef("skill-alpha", restore_epoch, 1, compute_skill_version_digest("skill-alpha", alpha_v1_res))
+    alpha_v1 = SkillVersionRecord(
+        ref=alpha_v1_ref,
+        owner_id=owner_id,
+        source_repo_id=repo_x,
+        group_id="grp-alpha",
+        variant_id="var-alpha-main",
+        scope=SkillScope.PROJECT,
+        status=SkillStatus.ACTIVE,
+        resources=alpha_v1_res,
+        lineage=frozenset({ev_alpha_1.to_lineage_ref()}),
+        evidence_ids=("ev-alpha-1",),
+        reuse_read_ack_count=1,
+    )
+
+    alpha_v2_res = (
+        SkillResource("SKILL.md", b"# Alpha Skill v2\nWhen: lint fails.\nSteps: clear cache and re-run.\n"),
+        SkillResource("checklist.md", b"1. Verify clean lock\n2. Re-run checks\n"),
+    )
+    alpha_v2_ref = SkillRef("skill-alpha", restore_epoch, 2, compute_skill_version_digest("skill-alpha", alpha_v2_res))
+    alpha_v2 = SkillVersionRecord(
+        ref=alpha_v2_ref,
+        owner_id=owner_id,
+        source_repo_id=repo_x,
+        group_id="grp-alpha",
+        variant_id="var-alpha-main",
+        scope=SkillScope.PROJECT,
+        status=SkillStatus.ACTIVE,
+        resources=alpha_v2_res,
+        lineage=frozenset({ev_alpha_1.to_lineage_ref(), ev_alpha_2.to_lineage_ref()}),
+        evidence_ids=("ev-alpha-1", "ev-alpha-2"),
+        parent_refs=(alpha_v1_ref,),
+        reuse_read_ack_count=4,
+    )
+
+    beta_v1_res = (
+        SkillResource("SKILL.md", b"# Beta Skill v1\nWhen: schema drift.\nSteps: regenerate lock.\n"),
+        SkillResource("checklist.md", b"- Check schema digest\n"),
+        SkillResource("examples.md", b"Example clean command usage.\n"),
+    )
+    beta_v1_ref = SkillRef("skill-beta", restore_epoch, 1, compute_skill_version_digest("skill-beta", beta_v1_res))
+    beta_v1 = SkillVersionRecord(
+        ref=beta_v1_ref,
+        owner_id=owner_id,
+        source_repo_id=repo_x,
+        group_id="grp-beta",
+        variant_id="var-beta-main",
+        scope=SkillScope.PROJECT,
+        status=SkillStatus.ACTIVE,
+        resources=beta_v1_res,
+        lineage=frozenset({ev_beta_1.to_lineage_ref()}),
+        evidence_ids=("ev-beta-1",),
+        reuse_read_ack_count=2,
+    )
+
+    gamma_v1_res = (
+        SkillResource("SKILL.md", b"# Gamma Skill v1\nWhen: unused draft.\nSteps: verify output.\n"),
+    )
+    gamma_v1_ref = SkillRef("skill-gamma", restore_epoch, 1, compute_skill_version_digest("skill-gamma", gamma_v1_res))
+    gamma_v1 = SkillVersionRecord(
+        ref=gamma_v1_ref,
+        owner_id=owner_id,
+        source_repo_id=repo_x,
+        group_id="grp-gamma",
+        variant_id="var-gamma-main",
+        scope=SkillScope.PROJECT,
+        status=SkillStatus.ACTIVE,
+        resources=gamma_v1_res,
+        lineage=frozenset({ev_gamma_1.to_lineage_ref()}),
+        evidence_ids=("ev-gamma-1",),
+        reuse_read_ack_count=0,
+    )
+
+    store.add_skill(alpha_v1, set_project_head=False)
+    store.add_skill(alpha_v2, set_project_head=True)
+    store.add_skill(beta_v1, set_project_head=True)
+    store.add_skill(gamma_v1, set_project_head=True)
+
+    pin_x_alpha = SkillPinRecord(owner_id=owner_id, repo_id=repo_x, group_id="grp-alpha", pinned_ref=alpha_v1_ref)
+    store.set_pin(pin_x_alpha)
+
+    refs = DatasetRefs(
+        store_id=store_id,
+        owner_id=owner_id,
+        other_owner_id=other_owner_id,
+        repo_x=repo_x,
+        repo_y=repo_y,
+        repo_other=repo_other,
+        principal_x=principal_x,
+        principal_y=principal_y,
+        principal_other=principal_other,
+        operator_cli=operator_cli,
+        signer=signer,
+        signer_key=signer_key,
+        alpha_v1=alpha_v1,
+        alpha_v2=alpha_v2,
+        beta_v1=beta_v1,
+        gamma_v1=gamma_v1,
+        ev_alpha_1=ev_alpha_1,
+        ev_alpha_2=ev_alpha_2,
+        ev_beta_1=ev_beta_1,
+        ev_gamma_1=ev_gamma_1,
+        pin_x_alpha=pin_x_alpha,
+    )
+    return store, refs
+
+
+__all__ = [
+    "DEFAULT_DORMANT_IDLE_DAYS",
+    "DEFAULT_MIN_DISTINCT_REPOS",
+    "DEFAULT_MIN_DISTINCT_TASKS_SINGLE_REPO",
+    "DEFAULT_MIN_READ_ACKS",
+    "MANIFEST_FIELD_TAGS",
+    "PROMOTION_MANIFEST_SCHEMA_VERSION",
+    "SP4_PROMOTION_SCOPE",
+    "BatchPromotionResult",
+    "CanonicalPromotionItem",
+    "CanonicalPromotionManifest",
+    "DatasetRefs",
+    "DefaultSwitchEvaluation",
+    "DefaultSwitchProposal",
+    "DefaultThresholdConfig",
+    "DormantThresholdConfig",
+    "EvidenceRecord",
+    "FixturePromotionStore",
+    "ManifestFieldSpec",
+    "PreparedSkillCandidate",
+    "PromotionBackendProtocol",
+    "PromotionStateSnapshot",
+    "ReadSkillResult",
+    "SkillPinRecord",
+    "SkillRef",
+    "SkillResource",
+    "SkillScope",
+    "SkillStateRow",
+    "SkillStatus",
+    "SkillUsageEvent",
+    "SkillVersionRecord",
+    "VariantMergeProposal",
+    "assert_batch_promotion_transition",
+    "assert_promotion_state_unchanged",
+    "build_batch_promotion_manifest",
+    "build_default_switch_approval_message",
+    "build_promotion_approval_message",
+    "build_repo_xy_batch_dataset",
+    "check_project_content",
+    "compute_skill_closure_digests",
+    "compute_skill_version_digest",
+    "enroll_ed25519_signer",
+    "sign_approval_message",
+    "verify_ed25519_signature",
+]
