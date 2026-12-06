@@ -1,0 +1,451 @@
+{
+  "spec_path": "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md",
+  "spec_sha256": "46DC446FC0B7427EA2E14751AB10340E2A872400EE1F82753276CB12091DD344",
+  "base_commit": "ea38307d415a539d7c2194e62f6ecb25585cb760",
+  "description": "Local file with same digest without MCP Delivery (must NOT count as brain load) + positive MCP twin, pin change between deliveries (no_longer_eligible), restore epoch collision on identical (skill_id, revision), and cross-repo/cross-harness/patch metrics.",
+  "open_policy_decisions": [
+    {
+      "decision_id": "A-P2",
+      "policy": "Local files without matching MCP Delivery ServedReceipt increment unattributed_local_digest_match_count only and never count as observed."
+    }
+  ],
+  "oracle_input": {
+    "spec_path": "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md",
+    "spec_sha256": "46DC446FC0B7427EA2E14751AB10340E2A872400EE1F82753276CB12091DD344",
+    "base_commit": "ea38307d415a539d7c2194e62f6ecb25585cb760",
+    "repo_configs": [
+      {"repo_id": "repo-alpha", "automatic_capture": true},
+      {"repo_id": "repo-beta", "automatic_capture": true}
+    ],
+    "skill_versions": [
+      {
+        "ref": {
+          "skill_id": "skill-local",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "family_id": "fam-local",
+        "variant_id": "var-a",
+        "scope": "owner",
+        "origin_repo_id": "repo-alpha",
+        "origin_harness_id": "claude-code",
+        "author_kind": "post_session_review"
+      },
+      {
+        "ref": {
+          "skill_id": "skill-restored",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        "family_id": "fam-restored",
+        "variant_id": "var-pre-restore",
+        "scope": "owner",
+        "origin_repo_id": "repo-alpha",
+        "origin_harness_id": "claude-code",
+        "author_kind": "agent"
+      },
+      {
+        "ref": {
+          "skill_id": "skill-restored",
+          "revision_epoch": 1,
+          "revision": 1,
+          "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        },
+        "family_id": "fam-restored",
+        "variant_id": "var-post-restore",
+        "scope": "owner",
+        "origin_repo_id": "repo-alpha",
+        "origin_harness_id": "claude-code",
+        "author_kind": "agent"
+      }
+    ],
+    "deliveries": [
+      {
+        "delivery_id": "d-local-mcp",
+        "task_id": "t-local-mcp",
+        "mode": "work",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "windows",
+        "principal_id": "user-1",
+        "selector_path": "rules",
+        "nominated_skills": [
+          {
+            "skill_id": "skill-local",
+            "revision_epoch": 0,
+            "revision": 1,
+            "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        ]
+      },
+      {
+        "delivery_id": "d-pin-1",
+        "task_id": "t-pin",
+        "mode": "work",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "windows",
+        "principal_id": "user-1",
+        "selector_path": "rules",
+        "nominated_skills": [
+          {
+            "skill_id": "skill-pin",
+            "revision_epoch": 0,
+            "revision": 1,
+            "digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          }
+        ]
+      },
+      {
+        "delivery_id": "d-pin-2",
+        "task_id": "t-pin",
+        "mode": "work",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "windows",
+        "principal_id": "user-1",
+        "selector_path": "rules",
+        "nominated_skills": [
+          {
+            "skill_id": "skill-pin",
+            "revision_epoch": 0,
+            "revision": 1,
+            "digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          }
+        ]
+      },
+      {
+        "delivery_id": "d-epoch0",
+        "task_id": "t-ep0",
+        "mode": "work",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "linux",
+        "principal_id": "user-1",
+        "selector_path": "jev",
+        "nominated_skills": [
+          {
+            "skill_id": "skill-restored",
+            "revision_epoch": 0,
+            "revision": 1,
+            "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        ]
+      },
+      {
+        "delivery_id": "d-epoch1",
+        "task_id": "t-ep1",
+        "mode": "work",
+        "repo_id": "repo-beta",
+        "harness_id": "codex",
+        "os_name": "linux",
+        "principal_id": "user-1",
+        "selector_path": "jev",
+        "nominated_skills": [
+          {
+            "skill_id": "skill-restored",
+            "revision_epoch": 1,
+            "revision": 1,
+            "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        ]
+      }
+    ],
+    "send_receipts": [
+      {
+        "served_receipt_id": "r-local-mcp",
+        "delivery_id": "d-local-mcp",
+        "task_id": "t-local-mcp",
+        "principal_id": "user-1",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "windows",
+        "skill_ref": {
+          "skill_id": "skill-local",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "read_mode": "delivery",
+        "state": "served_only",
+        "required_resources": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+          }
+        ]
+      },
+      {
+        "served_receipt_id": "r-pin-1",
+        "delivery_id": "d-pin-1",
+        "task_id": "t-pin",
+        "principal_id": "user-1",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "windows",
+        "skill_ref": {
+          "skill_id": "skill-pin",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "read_mode": "delivery",
+        "state": "served_only",
+        "required_resources": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+          }
+        ]
+      },
+      {
+        "served_receipt_id": "r-pin-2-blocked",
+        "delivery_id": "d-pin-2",
+        "task_id": "t-pin",
+        "principal_id": "user-1",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "windows",
+        "skill_ref": {
+          "skill_id": "skill-pin",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "read_mode": "delivery",
+        "state": "no_longer_eligible",
+        "block_reason": "pin_changed_between_deliveries"
+      },
+      {
+        "served_receipt_id": "r-epoch0",
+        "delivery_id": "d-epoch0",
+        "task_id": "t-ep0",
+        "principal_id": "user-1",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "linux",
+        "skill_ref": {
+          "skill_id": "skill-restored",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        "read_mode": "delivery",
+        "state": "served_only",
+        "required_resources": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555"
+          }
+        ]
+      },
+      {
+        "served_receipt_id": "r-epoch1",
+        "delivery_id": "d-epoch1",
+        "task_id": "t-ep1",
+        "principal_id": "user-1",
+        "repo_id": "repo-beta",
+        "harness_id": "codex",
+        "os_name": "linux",
+        "skill_ref": {
+          "skill_id": "skill-restored",
+          "revision_epoch": 1,
+          "revision": 1,
+          "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        },
+        "read_mode": "delivery",
+        "state": "served_only",
+        "required_resources": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:6666666666666666666666666666666666666666666666666666666666666666"
+          }
+        ]
+      }
+    ],
+    "read_acks": [
+      {
+        "ack_id": "a-local-mcp",
+        "served_receipt_id": "r-local-mcp",
+        "task_id": "t-local-mcp",
+        "principal_id": "user-1",
+        "skill_ref": {
+          "skill_id": "skill-local",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "resource_digests": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+          }
+        ]
+      },
+      {
+        "ack_id": "a-pin-1",
+        "served_receipt_id": "r-pin-1",
+        "task_id": "t-pin",
+        "principal_id": "user-1",
+        "skill_ref": {
+          "skill_id": "skill-pin",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "resource_digests": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+          }
+        ]
+      },
+      {
+        "ack_id": "a-epoch0",
+        "served_receipt_id": "r-epoch0",
+        "task_id": "t-ep0",
+        "principal_id": "user-1",
+        "skill_ref": {
+          "skill_id": "skill-restored",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        "resource_digests": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555"
+          }
+        ]
+      },
+      {
+        "ack_id": "a-epoch1",
+        "served_receipt_id": "r-epoch1",
+        "task_id": "t-ep1",
+        "principal_id": "user-1",
+        "skill_ref": {
+          "skill_id": "skill-restored",
+          "revision_epoch": 1,
+          "revision": 1,
+          "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        },
+        "resource_digests": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:6666666666666666666666666666666666666666666666666666666666666666"
+          }
+        ]
+      }
+    ],
+    "agent_claims": [],
+    "observed_skill_uses": [
+      {
+        "observation_id": "obs-local-flag",
+        "task_id": "t-local-only-1",
+        "delivery_id": null,
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "windows",
+        "principal_id": "user-1",
+        "skill_ref": {
+          "skill_id": "skill-local",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "resource_digests": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+          }
+        ],
+        "source_verification": "verified_host",
+        "local_only_without_delivery": true
+      },
+      {
+        "observation_id": "obs-local-nodeliv",
+        "task_id": "t-local-only-2",
+        "delivery_id": null,
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "windows",
+        "principal_id": "user-1",
+        "skill_ref": {
+          "skill_id": "skill-local",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "resource_digests": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+          }
+        ],
+        "source_verification": "verified_host",
+        "local_only_without_delivery": false
+      },
+      {
+        "observation_id": "obs-local-mcp-ok",
+        "task_id": "t-local-mcp",
+        "delivery_id": "d-local-mcp",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "windows",
+        "principal_id": "user-1",
+        "skill_ref": {
+          "skill_id": "skill-local",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "resource_digests": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+          }
+        ],
+        "source_verification": "verified_host",
+        "local_only_without_delivery": false
+      }
+    ],
+    "skill_patches": [
+      {
+        "patch_id": "patch-epoch1",
+        "task_id": "t-ep1",
+        "repo_id": "repo-beta",
+        "harness_id": "codex",
+        "os_name": "linux",
+        "base_ref": {
+          "skill_id": "skill-restored",
+          "revision_epoch": 1,
+          "revision": 1,
+          "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        },
+        "target_ref": {
+          "skill_id": "skill-restored",
+          "revision_epoch": 1,
+          "revision": 2,
+          "digest": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        "actor_kind": "post_session_review"
+      }
+    ],
+    "tasks": [],
+    "sessions": [],
+    "rehearsals": [],
+    "invocations": [],
+    "approvals": [],
+    "durability": {"tier": "power_loss_durable", "reasons": ["fsync_dir_ok"]}
+  },
+  "expected": {
+    "slice_count": 4,
+    "audit_unattributed_local_digest_match_count": 2,
+    "audit_blocked_no_longer_eligible_count": 1,
+    "local_slice": {"selected": 1, "read_ack": 1, "observed": 1, "unattributed_local_digest_match_count": 2},
+    "pin_slice": {"selected": 2, "served": 1, "read_ack": 1, "blocked_no_longer_eligible_count": 1, "variant_id": "unregistered"},
+    "epoch1_slice": {"cross_repo_reuse_loads": 1, "cross_harness_reuse_loads": 1, "patches_after_read_ack": 1, "post_use_patch_rate": 1.0}
+  }
+}
