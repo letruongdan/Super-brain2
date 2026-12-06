@@ -62,7 +62,23 @@ _LGPL_RE = re.compile(r"(?<![a-z0-9])lgpl(?:v?[0-9]+(?:\.[0-9]+)*)?(?:-(?:only|o
 _GPL_RE = re.compile(r"(?<![a-z0-9])gpl(?:v?[0-9]+(?:\.[0-9]+)*)?(?:-(?:only|or-later))?(?![a-z0-9])")
 _GNU_GPL_RE = re.compile(r"(?<![a-z0-9])gnu\s+general\s+public\s+license(?![a-z0-9])")
 _PROPRIETARY_WORD_RE = re.compile(r"(?<![a-z0-9])proprietary(?![a-z0-9])")
-_STANDALONE_MIT_RE = re.compile(r"^\s*(?:the\s+)?mit\s+license(?:\s*\(mit\))?\s*$", re.MULTILINE)
+_HOST_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9])[A-Za-z]:[/\\]|\\\\[^\\\s]+\\[^\\\s]+|\bfile://"
+    r"|(?:^|[\s\"'=])/(?:users|home|root|var|tmp|etc|opt|mnt|volumes)(?:/|$)",
+    re.IGNORECASE,
+)
+
+
+def contains_host_path(value: str) -> bool:
+    """Return True when ``value`` contains a local OS path, UNC share, or ``file://`` URI."""
+    return bool(_HOST_PATH_RE.search(value))
+
+
+def _has_standalone_mit_line(folded: str) -> bool:
+    return any(
+        " ".join(line.split()) in ("mit license", "the mit license", "mit license (mit)", "the mit license (mit)")
+        for line in folded.splitlines()
+    )
 
 
 def is_restricted_license_label(spdx_or_label: str) -> bool:
@@ -100,24 +116,16 @@ def bound_license_label(label: str, *, suffix: str = "") -> str:
     max_base = 256 - len(suffix)
     if len(label) <= max_base:
         return f"{label}{suffix}"
-    if max_base <= 3:
-        return f"{label}{suffix}"[:256]
-    return f"{label[: max_base - 3]}...{suffix}"
+    return f"{label}{suffix}"[:256] if max_base <= 3 else f"{label[: max_base - 3]}...{suffix}"
 
 
 def make_bounded_license_info(
-    spdx_or_label: str,
-    status: LicenseStatus,
-    *,
-    evidence_sources: Sequence[str] = (),
-    obligations: Sequence[str] = (),
-    conflicts: Sequence[str] = (),
-    label_suffix: str = "",
+    spdx_or_label: str, status: LicenseStatus, *, evidence_sources: Sequence[str] = (),
+    obligations: Sequence[str] = (), conflicts: Sequence[str] = (), label_suffix: str = "",
 ) -> LicenseInfo:
     """Construct ``LicenseInfo`` with every string element capped safely at <= 256 chars."""
     return LicenseInfo(
-        spdx_or_label=bound_license_label(spdx_or_label, suffix=label_suffix),
-        status=status,
+        spdx_or_label=bound_license_label(spdx_or_label, suffix=label_suffix), status=status,
         evidence_sources=tuple(bound_license_label(src) for src in evidence_sources),
         obligations=tuple(bound_license_label(ob) for ob in obligations),
         conflicts=tuple(bound_license_label(c) for c in conflicts),
@@ -225,7 +233,7 @@ def extract_manifest_license_values(raw_bytes: bytes) -> tuple[str, ...]:
     """Extract normalized license labels from JSON manifests, keeping duplicate keys and explicit null."""
     try:
         parsed = json.loads(raw_bytes.decode("utf-8", errors="replace"), object_pairs_hook=_JsonPairs)
-    except (json.JSONDecodeError, RecursionError):
+    except (json.JSONDecodeError, RecursionError, ValueError):
         return (UNRECOGNIZED_LABEL,)
     if not isinstance(parsed, _JsonPairs):
         return (UNRECOGNIZED_LABEL,)
@@ -237,10 +245,12 @@ def extract_manifest_license_values(raw_bytes: bytes) -> tuple[str, ...]:
 
 
 def normalize_license_label(raw: str) -> str | None:
-    """Normalize known exact SPDX aliases while preserving compound or restricted strings untruncated."""
+    """Normalize known exact SPDX aliases while rejecting local paths and preserving expressions."""
     stripped = raw.strip()
     if not stripped:
         return None
+    if contains_host_path(stripped):
+        return UNRECOGNIZED_LABEL
     folded = stripped.casefold()
     if folded in SPDX_ALIAS_MAP:
         return SPDX_ALIAS_MAP[folded]
@@ -297,12 +307,23 @@ def extract_spdx_headers(text: str, *, is_markdown: bool = False) -> list[str]:
 def extract_markdown_body_restricted_labels(text: str, *, include_acronyms: bool = False) -> list[str]:
     """Detect explicit restricted clauses in non-fenced Markdown plus fail-closed fallback spans."""
     scan = scan_markdown_fences(text, strip_frontmatter=True)
-    parts: list[str] = [scan.frontmatter or ""]
+    hits: list[str] = []
+    if scan.frontmatter:
+        hits.extend(detect_body_restricted_labels(scan.frontmatter.casefold(), include_acronyms=include_acronyms))
+    fallback_folded = ""
     if scan.depth_exceeded:
-        parts.append(split_yaml_frontmatter(text)[1])
+        fallback_folded = split_yaml_frontmatter(text)[1].casefold()
     else:
-        parts.extend((scan.stripped_body, scan.ambiguous_tilde_text))
-    return detect_body_restricted_labels("\n".join(parts).casefold(), include_acronyms=include_acronyms)
+        hits.extend(detect_body_restricted_labels(scan.stripped_body.casefold(), include_acronyms=include_acronyms))
+        if scan.ambiguous_tilde_text:
+            fallback_folded = scan.ambiguous_tilde_text.casefold()
+    if fallback_folded:
+        hits.extend(detect_body_restricted_labels(fallback_folded, include_acronyms=True))
+        if _PROPRIETARY_WORD_RE.search(fallback_folded) or (
+            "all rights reserved" in fallback_folded or "all-rights-reserved" in fallback_folded
+        ):
+            hits.append("Proprietary")
+    return list(dict.fromkeys(hits))
 
 
 def detect_body_restricted_labels(folded: str, *, include_acronyms: bool = True) -> list[str]:
@@ -354,7 +375,7 @@ def extract_license_file_labels(
     if folded:
         if "apache license" in folded and "version 2.0" in folded:
             permissive.append("Apache-2.0")
-        if "permission is hereby granted, free of charge" in folded or _STANDALONE_MIT_RE.search(folded):
+        if "permission is hereby granted, free of charge" in folded or _has_standalone_mit_line(folded):
             permissive.append("MIT")
         if "redistribution and use in source and binary forms" in folded:
             permissive.append("BSD-3-Clause" if "neither the name of" in folded else "BSD-2-Clause")
@@ -400,17 +421,11 @@ def _has_admitted_mismatch(res_lic: LicenseInfo, skill_license: LicenseInfo) -> 
 
 
 def _record_contradiction(
-    labels: tuple[str, ...],
-    res_lic: LicenseInfo,
-    reasons: list[str],
-    gaps: list[str],
-    *,
-    is_notice: bool = False,
+    labels: tuple[str, ...], res_lic: LicenseInfo, reasons: list[str], gaps: list[str], *, is_notice: bool = False,
 ) -> tuple[RightClassification | None, RightClassification | None]:
     f_int: RightClassification | None = None
     f_red: RightClassification | None = None
-    has_rest = any(is_restricted_license_label(lbl) for lbl in labels)
-    if has_rest:
+    if any(is_restricted_license_label(lbl) for lbl in labels):
         f_red = RightClassification.RESTRICTED
         if res_lic.status is not LicenseStatus.RESTRICTED:
             reasons.extend(["license_metadata_contradicts_bytes", "restricted_or_proprietary_license"])
@@ -418,10 +433,7 @@ def _record_contradiction(
             f_int = RightClassification.RESTRICTED
         return f_int, f_red
     bad_shape = (
-        not labels
-        or len(labels) > 1
-        or UNRECOGNIZED_LABEL in labels
-        or labels[0] not in PERMISSIVE_SPDX_LICENSES
+        not labels or len(labels) > 1 or UNRECOGNIZED_LABEL in labels or labels[0] not in PERMISSIVE_SPDX_LICENSES
     )
     if bad_shape:
         if res_lic.status in _ADMITTED_PERMISSIVE_STATUSES:
@@ -436,19 +448,18 @@ def _record_contradiction(
     return None, None
 
 
+_RANK_ORDER = {
+    RightClassification.DENIED: 0, RightClassification.UNKNOWN_FAIL_CLOSED: 1,
+    RightClassification.RESTRICTED: 2, RightClassification.CONDITIONAL: 3, RightClassification.ALLOWED: 4,
+}
+
+
 def _narrow_opt(cur: RightClassification | None, inc: RightClassification | None) -> RightClassification | None:
     if inc is None:
         return cur
     if cur is None:
         return inc
-    rank = {
-        RightClassification.DENIED: 0,
-        RightClassification.UNKNOWN_FAIL_CLOSED: 1,
-        RightClassification.RESTRICTED: 2,
-        RightClassification.CONDITIONAL: 3,
-        RightClassification.ALLOWED: 4,
-    }
-    return cur if rank[cur] <= rank[inc] else inc
+    return cur if _RANK_ORDER[cur] <= _RANK_ORDER[inc] else inc
 
 
 def _reconcile_labels(

@@ -223,8 +223,10 @@ def merged_target_map(lesson: LessonRecord) -> dict[tuple[str, int], tuple[str, 
         epochs[(pid, prev)] = pepoch
     targets: dict[tuple[str, int], tuple[str, int]] = {}
     for pid, prev, pdigest in lesson.provenance.merged_from:
+        if (pid, prev) not in epochs:
+            raise invalid_lesson_input("missing merged parent epoch")
+        ep = epochs[(pid, prev)]
         cur = targets.get((pid, prev))
-        ep = epochs.get((pid, prev), 0)
         if cur is not None and cur != (pdigest, ep):
             raise invalid_lesson_input("conflicting merged parent digest")
         targets[(pid, prev)] = (pdigest, ep)

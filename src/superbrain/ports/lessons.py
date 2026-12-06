@@ -366,6 +366,8 @@ class LessonProvenance(LessonJsonMixin):
             if k not in merged_keys or (k in epochs and epochs[k] != ep):
                 raise _invalid("invalid or conflicting merged_from_epochs")
             epochs[k] = ep
+        if set(epochs) != merged_keys:
+            raise _invalid("merged_from_epochs must cover every merged_from parent")
         object.__setattr__(self, "merged_from_epochs", tuple(sorted((p, r, e) for (p, r), e in epochs.items())))
         _require_text(self.created_by, max_len=128)
         parse_utc_timestamp(self.created_at)

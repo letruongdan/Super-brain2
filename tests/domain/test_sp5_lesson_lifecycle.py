@@ -40,6 +40,7 @@ from superbrain.domain.lessons import (
     verify_lesson_proof,
 )
 from superbrain.domain.lessons._lifecycle_types import check_user_confirmed_admission
+from superbrain.domain.lessons.lifecycle import validate_approval_subject
 from superbrain.ports.lessons import (
     ApplicabilityCondition,
     ClaimType,
@@ -58,6 +59,7 @@ from superbrain.ports.lessons import (
     ProofTaxonomyKind,
     SourceVerification,
     compute_lesson_content_digest,
+    record_to_dict,
 )
 
 FIXTURE_PATH = (
@@ -945,7 +947,7 @@ def test_r10_inner_approval_subject_revision_epoch_and_peer_identity_key() -> No
         revision_epoch=3, approval=m_ep_appr, policy=policy,
     )
     assert (ep_active.lesson_id, ep_active.revision, 2) in m_res.merged_lesson.provenance.merged_from_epochs
-    spoof_prov = replace(m_res.merged_lesson.provenance, merged_from_epochs=(("r10-ep", 1, 1),))
+    spoof_prov = replace(m_res.merged_lesson.provenance, merged_from_epochs=(("r10-ep", 1, 1), ("r10-f4-b", 1, 0)))
     spoof_anc_m = replace(m_res.merged_lesson, provenance=spoof_prov)
     assert evaluate_serving_eligibility(
         spoof_anc_m, policy=policy, merge_approval=m_ep_appr,
@@ -1007,4 +1009,228 @@ def test_r10_inner_approval_subject_revision_epoch_and_peer_identity_key() -> No
         conflict_checker=_MutatingChecker(), policy_provider=lambda: policy,
     )
     assert cr_ok.passed is True and cr_ok_tr is not None and cr_ok_tr.lesson.state is LessonState.ACTIVE
+
+
+def test_r11_lesson_lifecycle_and_conflict_hardening() -> None:
+    scope = ApplicabilityCondition(topic="r11-topic", os_families=("windows",), languages=("python",))
+    policy = _policy()
+
+    # R11-3: reactivate_from_dormant validates the complete resulting proof lineage on PREFERENCE and TECHNICAL.
+    pref_d_src = _candidate_lesson(
+        lesson_id="r11-pdorm", claim_type=ClaimType.PREFERENCE,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, scope=scope,
+    )
+    ap_d1 = LessonApprovalEvidence(
+        approval_id="ap-r11-d1", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="lesson_confirm", lesson_id="r11-pdorm", lesson_revision=1, lesson_revision_epoch=0,
+        content_digest=pref_d_src.content_digest, channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    uc_d1 = normalize_evidence_submission(
+        proof_id="pr-d1", lesson_id="r11-pdorm", lesson_revision=1,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+        task_id="td1", session_ref=None, source_snapshot_id="sd1", claim_criterion="Agree 1",
+        conclusion_scope=scope, approval=ap_d1,
+    )
+    pref_d_act = evaluate_lesson_lifecycle_oracle(
+        replace(pref_d_src, proof_lineage=(uc_d1,)), active_lessons=(), policy=policy
+    ).final_lesson
+    pref_dorm = demote_to_dormant(
+        pref_d_act, actor="user:cli", reason_code="stale", recorded_at="2026-12-06T22:50:00Z", policy_epoch=1
+    ).lesson
+    uc_d2_ok = normalize_evidence_submission(
+        proof_id="pr-d2", lesson_id="r11-pdorm", lesson_revision=1,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+        task_id="td2", session_ref=None, source_snapshot_id="sd2", claim_criterion="Agree 2",
+        conclusion_scope=scope, approval=replace(ap_d1, approval_id="ap-r11-d2"),
+    )
+    for bad_old_ap in (
+        replace(ap_d1, content_digest=digest_bytes(b"corrupt-pref-dormant")),
+        replace(ap_d1, lesson_revision_epoch=9),
+    ):
+        corrupt_pref = replace(pref_dorm, proof_lineage=(replace(uc_d1, approval=bad_old_ap),))
+        with pytest.raises(BrainError) as exc_pref_dorm:
+            reactivate_from_dormant(corrupt_pref, uc_d2_ok, policy=policy)
+        assert exc_pref_dorm.value.code is ErrorCode.INVALID_INPUT
+        assert "dormant reactivation lineage invalid" in str(exc_pref_dorm.value)
+    # Stale trust_generation on existing proof in dormant lineage fails even with a fresh gen-2 new proof.
+    pol_g2 = replace(policy, trust_generation=2)
+    uc_d2_g2 = replace(uc_d2_ok, approval=replace(ap_d1, approval_id="ap-r11-d2-g2", trust_generation=2))
+    with pytest.raises(BrainError) as exc_pref_tg:
+        reactivate_from_dormant(pref_dorm, uc_d2_g2, policy=pol_g2)
+    assert exc_pref_tg.value.code is ErrorCode.INVALID_INPUT
+    assert "dormant reactivation lineage invalid" in str(exc_pref_tg.value)
+    assert (
+        reactivate_from_dormant(pref_dorm, uc_d2_ok, policy=policy).lesson.state is LessonState.PENDING_CONFLICT_CHECK
+    )
+
+    # Technical BUGFIX dormant with valid existing TOOL_OBSERVED + stale/corrupt USER_CONFIRMED fails closed too.
+    tp1 = _tool_proof(
+        proof_id="r11-tp1", lesson_id="r11-dorm", task_id="t1", session_ref="sha256:" + ("1" * 64), scope=scope
+    )
+    dorm_src = _candidate_lesson(lesson_id="r11-dorm", scope=scope, proofs=(tp1,))
+    ap_t1 = replace(ap_d1, approval_id="ap-r11-t1", lesson_id="r11-dorm", content_digest=dorm_src.content_digest)
+    uc_t1 = normalize_evidence_submission(
+        proof_id="pr-t1-uc", lesson_id="r11-dorm", lesson_revision=1,
+        taxonomy_kind=ProofTaxonomyKind.BUGFIX, channel=IngestionChannel.APPROVAL_GATE,
+        task_id="tt1-uc", session_ref=None, source_snapshot_id="st1", claim_criterion="Agree tech",
+        conclusion_scope=scope, approval=ap_t1,
+    )
+    dorm_act = evaluate_lesson_lifecycle_oracle(
+        replace(dorm_src, proof_lineage=(tp1, uc_t1)), active_lessons=(), policy=policy
+    ).final_lesson
+    dormant = demote_to_dormant(
+        dorm_act, actor="user:cli", reason_code="stale", recorded_at="2026-12-06T22:50:00Z", policy_epoch=1
+    ).lesson
+    tp2 = _tool_proof(
+        proof_id="r11-tp2", lesson_id="r11-dorm", task_id="t2", session_ref="sha256:" + ("2" * 64), scope=scope
+    )
+    with pytest.raises(BrainError) as exc_dorm:
+        reactivate_from_dormant(dormant, tp2, policy=pol_g2)
+    assert exc_dorm.value.code is ErrorCode.INVALID_INPUT
+    assert "dormant reactivation lineage invalid" in str(exc_dorm.value)
+    clean_dorm = demote_to_dormant(
+        evaluate_lesson_lifecycle_oracle(dorm_src, active_lessons=(), policy=policy).final_lesson,
+        actor="user:cli", reason_code="stale", recorded_at="2026-12-06T22:50:00Z", policy_epoch=1,
+    ).lesson
+    assert reactivate_from_dormant(clean_dorm, tp2, policy=pol_g2).lesson.state is LessonState.PENDING_CONFLICT_CHECK
+
+    # R11-4 serialization/digest proof: proof_digest changes with lesson_revision_epoch and record_to_dict preserves it.
+    uc_ep0 = uc_d1
+    uc_ep1 = replace(uc_d1, approval=replace(ap_d1, lesson_revision_epoch=1))
+    assert uc_ep0.proof_digest() != uc_ep1.proof_digest()
+    uc_dict = record_to_dict(uc_ep1)
+    uc_ap_dict = uc_dict["approval"]
+    assert isinstance(uc_ap_dict, dict) and uc_ap_dict["lesson_revision_epoch"] == 1
+    prov_ep = LessonProvenance(
+        origin_lesson_ids=("p1",), merged_from=(("p1", 1, dorm_src.content_digest),), merged_from_epochs=(("p1", 1, 2),)
+    )
+    assert record_to_dict(prov_ep)["merged_from_epochs"] == [["p1", 1, 2]]
+
+    # R11-4: validate_approval_subject requires expected_lesson_revision_epoch; partial merged_from_epochs rejected.
+    val_dig = compute_lesson_content_digest("R11 val", "R11 body", scope)
+    val_appr = LessonApprovalEvidence(
+        approval_id="ap-r11-val", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="lesson_confirm", lesson_id="r11-val", lesson_revision=1, lesson_revision_epoch=0,
+        content_digest=val_dig, channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    assert validate_approval_subject(
+        val_appr, expected_actions=("lesson_confirm", "approve"), expected_owner_id="owner-dan",
+        expected_lesson_id="r11-val", expected_lesson_revision=1, expected_content_digest=val_dig,
+        expected_store_id="store-sp5-main", expected_lesson_revision_epoch=None,
+    ) == "rejected_missing_lesson_revision_epoch"
+    assert validate_approval_subject(
+        val_appr, expected_actions=("lesson_confirm", "approve"), expected_owner_id="owner-dan",
+        expected_lesson_id="r11-val", expected_lesson_revision=1, expected_content_digest=val_dig,
+        expected_store_id="store-sp5-main", current_trust_generation=1, expected_lesson_revision_epoch=0,
+    ) is None
+    with pytest.raises(BrainError) as exc_part:
+        LessonProvenance(
+            origin_lesson_ids=("p1", "p2"),
+            merged_from=(("p1", 1, val_dig), ("p2", 1, val_dig)),
+            merged_from_epochs=(("p1", 1, 0),),
+        )
+    assert exc_part.value.code is ErrorCode.INVALID_INPUT
+
+    # R11-8a: direct UC multi-proof rejects mismatched digest on the 2nd proof even when the 1st proof matches.
+    pref_c = _candidate_lesson(
+        lesson_id="r11-uc2", claim_type=ClaimType.PREFERENCE,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, scope=scope,
+    )
+    ap_ok1 = LessonApprovalEvidence(
+        approval_id="ap-r11-u1", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="lesson_confirm", lesson_id="r11-uc2", lesson_revision=1, lesson_revision_epoch=0,
+        content_digest=pref_c.content_digest, channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    uc_p1 = normalize_evidence_submission(
+        proof_id="pr-u1", lesson_id="r11-uc2", lesson_revision=1,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+        task_id="tu1", session_ref=None, source_snapshot_id="s1", claim_criterion="Agree",
+        conclusion_scope=scope, approval=ap_ok1,
+    )
+    bad_uc_dig = digest_bytes(b"wrong-uc-digest")
+    uc_p2_bad = replace(
+        uc_p1, proof_id="pr-u2",
+        approval=replace(ap_ok1, approval_id="ap-r11-u2", content_digest=bad_uc_dig),
+    )
+    ver_u2 = verify_lesson_proof(
+        replace(pref_c, proof_lineage=(uc_p1, uc_p2_bad)),
+        (uc_p1, uc_p2_bad),
+        expected_store_id="store-sp5-main",
+        current_trust_generation=1,
+    )
+    assert ver_u2.verified is False and ver_u2.reason_code == "rejected_approval_digest_mismatch"
+
+    # R11-8b: run_conflict_review catches cur_pol mid-loop mutation, final_pol mutation, and epoch-only peer swap.
+    tp_rc = _tool_proof(
+        proof_id="r11-rc", lesson_id="r11-cand", task_id="trc", session_ref="sha256:" + ("3" * 64), scope=scope
+    )
+    cand_p = verify_and_queue_conflict_check(_candidate_lesson(lesson_id="r11-cand", scope=scope, proofs=(tp_rc,)))[1]
+    assert cand_p is not None
+    tp_p1 = _tool_proof(
+        proof_id="r11-p1", lesson_id="r11-peer-1", task_id="tp1", session_ref="sha256:" + ("4" * 64), scope=scope
+    )
+    tp_p2 = _tool_proof(
+        proof_id="r11-p2", lesson_id="r11-peer-2", task_id="tp2", session_ref="sha256:" + ("5" * 64), scope=scope
+    )
+    peer1 = evaluate_lesson_lifecycle_oracle(
+        _candidate_lesson(lesson_id="r11-peer-1", scope=scope, proofs=(tp_p1,)), active_lessons=(), policy=policy
+    ).final_lesson
+    peer2 = evaluate_lesson_lifecycle_oracle(
+        _candidate_lesson(lesson_id="r11-peer-2", scope=scope, proofs=(tp_p2,)), active_lessons=(), policy=policy
+    ).final_lesson
+
+    pol_jev = _policy(jev_enabled=True)
+    cur_box = [pol_jev]
+
+    class _StepMutChecker:
+        def __init__(self, mut_on_call: int, mutated: LessonEgressPolicy, box: list[LessonEgressPolicy]) -> None:
+            self._calls = 0
+            self._mut_on_call = mut_on_call
+            self._mutated = mutated
+            self._box = box
+
+        def check_conflict(self, payload: Any) -> JevConflictVerdict:
+            _ = payload
+            self._calls += 1
+            if self._calls == self._mut_on_call:
+                self._box[0] = self._mutated
+            return JevConflictVerdict(status="ok", conflicts=False, invocation_id=f"inv-{self._calls}")
+
+    mid_res, mid_tr = run_conflict_review(
+        cand_p.lesson, (peer1, peer2), policy=pol_jev,
+        conflict_checker=_StepMutChecker(1, replace(pol_jev, trust_generation=2), cur_box),
+        policy_provider=lambda: cur_box[0],
+    )
+    assert mid_tr is None and mid_res.jev_invocations == 1
+    assert mid_res.reason_code == "rules_overlap_trust_context_changed"
+
+    fin_box = [pol_jev]
+    fin_res, fin_tr = run_conflict_review(
+        cand_p.lesson, (peer1,), policy=pol_jev,
+        conflict_checker=_StepMutChecker(1, replace(pol_jev, trust_generation=2), fin_box),
+        policy_provider=lambda: fin_box[0],
+    )
+    assert fin_tr is None and fin_res.jev_invocations == 1
+    assert fin_res.reason_code == "rules_overlap_trust_context_changed"
+
+    # revision_epoch-only peer swap (same lesson_id & revision, distinct revision_epoch): caught via peer_identity_key
+    sw_e1_tp = _tool_proof(
+        proof_id="r11-sw1", lesson_id="r11-swap", task_id="ts1", session_ref="sha256:" + ("6" * 64), scope=scope
+    )
+    sw_e1 = replace(
+        evaluate_lesson_lifecycle_oracle(
+            _candidate_lesson(lesson_id="r11-swap", scope=scope, proofs=(sw_e1_tp,)), active_lessons=(), policy=policy
+        ).final_lesson,
+        revision_epoch=1,
+    )
+    sw_e2_dig = compute_lesson_content_digest("Swap epoch 2", "Body e2", scope)
+    sw_e2 = replace(sw_e1, l0_summary="Swap epoch 2", content="Body e2", content_digest=sw_e2_dig, revision_epoch=2)
+    pol_quar_e2 = replace(pol_jev, quarantined_digests=frozenset({sw_e2.content_digest}))
+    swap_box = [pol_quar_e2]
+    sw_res, sw_tr = run_conflict_review(
+        cand_p.lesson, (sw_e1, sw_e2), policy=pol_quar_e2,
+        conflict_checker=_StepMutChecker(1, pol_jev, swap_box),
+        policy_provider=lambda: swap_box[0],
+    )
+    assert sw_tr is None and sw_res.reason_code == "rules_overlap_policy_peers_changed"
 

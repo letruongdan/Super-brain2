@@ -216,6 +216,16 @@ class JevSelectionPolicyEngine:
                 return JevPolicyStopReason.CONCURRENCY_OR_QUEUE_FULL
         return JevPolicyStopReason.DEADLINE_EXCEEDED if self._clock.monotonic_ns() >= deadline_ns else None
 
+    def _live_snap_stop(self, expected: _p.JevPolicySnapshot, deadline_ns: int) -> JevPolicyStopReason | None:
+        snap = self._safe_snapshot()
+        if snap is None:
+            return JevPolicyStopReason.POLICY_UNAVAILABLE
+        if not snap.jev_enabled:
+            return JevPolicyStopReason.JEV_DISABLED
+        if snap != expected:
+            return JevPolicyStopReason.POLICY_EPOCH_CHANGED
+        return JevPolicyStopReason.DEADLINE_EXCEEDED if self._clock.monotonic_ns() >= deadline_ns else None
+
     def _finalize(
         self, task: SelectionTaskInput, *, path: _k.SelectorPath, reason: _k.SelectorReason,
         stop_reason: JevPolicyStopReason | None, policy_epoch: int, cache_hit: bool,
@@ -294,27 +304,33 @@ class JevSelectionPolicyEngine:
                     post_snap.pinned_model != payload.model or post_snap.pinned_price_per_million_usd != price
                 ):
                     return None, JevPolicyStopReason.POLICY_EPOCH_CHANGED
-                post_stop: JevPolicyStopReason | None = None
+                if self._clock.monotonic_ns() >= deadline_ns:
+                    return None, JevPolicyStopReason.DEADLINE_EXCEEDED
                 with self._concurrency_lock:
                     if len(self._in_flight) >= post_snap.max_concurrent:
-                        post_stop = JevPolicyStopReason.CONCURRENCY_OR_QUEUE_FULL
-                    elif post_snap.monthly_cap_usd is not None:
-                        post_stop = self._accounting.commit_budget_admission(
-                            inv_id, monthly_cap_usd=post_snap.monthly_cap_usd, is_background=is_background
-                        )
-                    if post_stop is None:
-                        self._in_flight.add(inv_id)
-                        slot_acquired = True
-                if post_stop is not None:
-                    return None, post_stop
+                        return None, JevPolicyStopReason.CONCURRENCY_OR_QUEUE_FULL
+                # Port calls run outside _concurrency_lock so accounting/restriction stalls cannot block completions.
+                if post_snap.monthly_cap_usd is not None:
+                    budget_stop = self._accounting.commit_budget_admission(
+                        inv_id, monthly_cap_usd=post_snap.monthly_cap_usd, is_background=is_background
+                    )
+                    if budget_stop is not None:
+                        return None, budget_stop
                 live_snap = self._safe_snapshot()
                 live_stop = self._policy_stop(live_snap, expected_epoch, source_checks)
                 if live_stop is None and live_snap != post_snap:
                     live_stop = JevPolicyStopReason.POLICY_EPOCH_CHANGED
-                if live_stop is None and self._clock.monotonic_ns() >= deadline_ns:
-                    live_stop = JevPolicyStopReason.DEADLINE_EXCEEDED
+                if live_stop is None:
+                    live_stop = self._live_snap_stop(post_snap, deadline_ns)
                 if live_stop is not None:
                     return None, live_stop
+                with self._concurrency_lock:
+                    if len(self._in_flight) >= post_snap.max_concurrent:
+                        return None, JevPolicyStopReason.CONCURRENCY_OR_QUEUE_FULL
+                    self._in_flight.add(inv_id)
+                    slot_acquired = True
+                if (dispatch_stop := self._live_snap_stop(post_snap, deadline_ns)) is not None:
+                    return None, dispatch_stop
                 self._invocation_delivery[inv_id] = (delivery_id, price)
                 if sent_candidate_ids is not None:
                     for cid in (

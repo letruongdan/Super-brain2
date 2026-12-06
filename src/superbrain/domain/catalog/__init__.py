@@ -10,7 +10,7 @@ from superbrain.core._kernel_base import is_strict_int, require_positive_int, re
 from superbrain.core.canonical import validate_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.domain.catalog._license_evidence import is_restricted_license_label
+from superbrain.domain.catalog._license_evidence import contains_host_path, is_restricted_license_label
 from superbrain.domain.catalog.import_validator import (
     InertResourceInspection,
     classify_license_rights,
@@ -82,6 +82,17 @@ class InventoryEntry:
             require_non_empty_text(self.version, max_len=128)
         if not isinstance(self.catalog_kind, CatalogKind) or not isinstance(self.skill_license, LicenseInfo):
             raise _invalid()
+        host_vals = [
+            self.skill_name,
+            self.portable_source_id,
+            self.source_origin,
+            self.skill_license.spdx_or_label,
+            *self.skill_license.evidence_sources,
+        ]
+        if self.version is not None:
+            host_vals.append(self.version)
+        if any(contains_host_path(val) for val in host_vals):
+            raise _invalid("host path prohibited in inventory entry")
         require_sha256_digest(self.content_digest)
         if not isinstance(self.bundled_resources, tuple) or not all(
             isinstance(r, BundledResourceSpec) for r in self.bundled_resources
@@ -162,6 +173,11 @@ class DecisionNeededEntry:
             raise _invalid()
         require_str_tuple(self.portable_source_ids, max_len=256)
         require_str_tuple(self.gaps, max_len=128)
+        if any(
+            contains_host_path(val)
+            for val in (self.subject_name, self.observed_license, *self.portable_source_ids)
+        ):
+            raise _invalid("host path prohibited in decision entry")
         require_positive_int(self.affected_count)
         if len(self.portable_source_ids) != self.affected_count:
             raise _invalid("affected_count must match portable_source_ids length")

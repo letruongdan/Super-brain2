@@ -153,6 +153,7 @@ def validate_approval_subject(
             approval.lesson_id != expected_lesson_id or approval.lesson_revision != expected_lesson_revision,
             "rejected_approval_subject_mismatch",
         ),
+        (expected_lesson_revision_epoch is None, "rejected_missing_lesson_revision_epoch"),
         (
             expected_lesson_revision_epoch is not None
             and approval.lesson_revision_epoch != expected_lesson_revision_epoch,
@@ -491,6 +492,12 @@ def reactivate_from_dormant(
     )
     if not ver.verified:
         raise _invalid(f"dormant reactivation proof invalid: {ver.reason_code}")
+    lin_ver = verify_lesson_proof(
+        lesson, (*lesson.proof_lineage, new_proof), expected_store_id=store_id, current_trust_generation=trust_gen,
+        allow_proposed_taxonomy=allow_proposed_taxonomy, merge_approval=merge_approval,
+    )
+    if not lin_ver.verified:
+        raise _invalid(f"dormant reactivation lineage invalid: {lin_ver.reason_code}")
     updated = replace(
         lesson, state=LessonState.PENDING_CONFLICT_CHECK, proof_lineage=(*lesson.proof_lineage, new_proof),
         conflict_review_passed=False, measured_effective=lesson.measured_effective or ver.measured_effective,

@@ -153,11 +153,8 @@ def run_conflict_review(
             )
             return res, _lc.LessonTransitionResult(conflicted, entry)
     final_pol = read_live_policy(init_pol, policy_provider)
-    if (
-        final_err := verify_live_review_guard(
-            init_pol, final_pol, candidate, overlapping, merge_approval=merge_approval
-        )
-    ) is not None:
+    final_err = verify_live_review_guard(init_pol, final_pol, candidate, overlapping, merge_approval=merge_approval)
+    if final_err is not None:
         return held_pending_result(overlap_ids, invocations, final_err)
     assert final_pol is not None
     final_overlap = admissible_overlapping(candidate, active_lessons, final_pol)
@@ -382,9 +379,11 @@ def _collect_subject_targets(parents: Sequence[LessonRecord]) -> dict[tuple[str,
     targets: dict[tuple[str, int], tuple[str, int]] = {}
     for parent in parents:
         anc_epochs = {(pid, prev): pep for pid, prev, pep in parent.provenance.merged_from_epochs}
+        if any((pid, prev) not in anc_epochs for pid, prev, _ in parent.provenance.merged_from):
+            raise _invalid("missing merged parent epoch")
         entries = (
             (parent.lesson_id, parent.revision, parent.content_digest, parent.revision_epoch),
-            *((pid, prev, pdig, anc_epochs.get((pid, prev), 0)) for pid, prev, pdig in parent.provenance.merged_from),
+            *((pid, prev, pdig, anc_epochs[(pid, prev)]) for pid, prev, pdig in parent.provenance.merged_from),
         )
         for pid, prev, pdigest, pepoch in entries:
             prev_val = targets.get((pid, prev))

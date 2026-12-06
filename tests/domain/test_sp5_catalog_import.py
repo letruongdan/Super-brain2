@@ -67,7 +67,9 @@ from superbrain.domain.catalog import (
 )
 from superbrain.domain.catalog._license_evidence import (
     UNRECOGNIZED_LABEL,
+    extract_license_file_labels,
     extract_manifest_license_values,
+    extract_markdown_body_restricted_labels,
     extract_spdx_headers,
     strip_markdown_fenced_blocks,
 )
@@ -1692,7 +1694,9 @@ def test_r5_scanner_commonmark_legal_files_parity_tamper_and_cross_process_lock(
     assert reader_errors == []
     assert not (proc_dir / ".inventory_sp5_catalog.lock").exists()
     _, final_loc, _, _ = load_verified_inventory_generation(proc_dir)
-    assert final_loc["summary"]["total_entries"] == 1
+    final_loc_summary = final_loc["summary"]
+    assert isinstance(final_loc_summary, dict)
+    assert final_loc_summary["total_entries"] == 1
 
 
 def test_r6_markdown_html_comment_see_license_and_entry_integrity_twins(tmp_path: Path) -> None:
@@ -2382,7 +2386,7 @@ def test_r10_tildes_nesting_frontmatter_manifests_scripts_and_loader_hardening(t
     deep_json = ('{"license": ' + ("[" * 1200) + '["MIT", "GPL-3.0-only"]' + ("]" * 1200) + "}").encode("utf-8")
     assert extract_manifest_license_values(deep_json) == ("MIT", "GPL-3.0-only")
     very_deep_json = ('{"license": ' + ("[" * 50000) + '"MIT"' + ("]" * 50000) + "}").encode("utf-8")
-    assert extract_manifest_license_values(very_deep_json) in (("MIT",), (UNRECOGNIZED_LABEL,))
+    assert extract_manifest_license_values(very_deep_json) == (UNRECOGNIZED_LABEL,)
 
     # Codex F3: SKILL.md with shebang sets has_scripts and has_executables
     (r10_pack / "skill-shebang").mkdir()
@@ -2469,17 +2473,25 @@ def test_r10_tildes_nesting_frontmatter_manifests_scripts_and_loader_hardening(t
 
     out_dup = tmp_path / "r10_dup_load"
     write_inventory_reports(out_dup, ag_r10, rep_r10, dec_r10)
-    assert len(load_verified_inventory_generation(out_dup)[0]["entries"]) >= 0
+    loaded_ag, loaded_loc, loaded_dec, loaded_digs = load_verified_inventory_generation(out_dup)
+    assert loaded_ag["entries"] == [e.to_dict() for e in ag_r10.entries]
+    assert loaded_loc["entries"] == [e.to_dict() for e in rep_r10.entries]
+    assert loaded_dec["decisions"] == [d.to_dict() for d in dec_r10.decisions]
+    assert len(loaded_digs) == 3
     loc_file = out_dup / "inventory_local_skills_v1.json"
     raw_txt = loc_file.read_text(encoding="utf-8")
     loc_file.write_text(raw_txt.replace('"entries":', '"entries": [], "entries":', 1), encoding="utf-8")
     with pytest.raises(BrainError) as exc_dup:
         load_verified_inventory_generation(out_dup)
     assert exc_dup.value.code is ErrorCode.INTEGRITY_FAILURE and "duplicate JSON key" in str(exc_dup.value)
-    loc_file.write_text('{"entries": ' + ("[" * 5000) + "1" + ("]" * 5000) + "}", encoding="utf-8")
+    nested_objs = ('{"schema_version": 1, "entries": ' + ('{"k": ' * 15000) + "1" + ("}" * 15000) + "}")
+    loc_file.write_text(nested_objs, encoding="utf-8")
     with pytest.raises(BrainError) as exc_rec:
         load_verified_inventory_generation(out_dup)
-    assert exc_rec.value.code is ErrorCode.INTEGRITY_FAILURE
+    assert (
+        exc_rec.value.code is ErrorCode.INTEGRITY_FAILURE
+        and "corrupt or truncated inventory report" in str(exc_rec.value)
+    )
 
     # Subagent F1 O(N) linear bound check: 8x deeper list markers remain bounded cleanly well below 1s.
     t_5k = time.perf_counter()
@@ -2490,5 +2502,175 @@ def test_r10_tildes_nesting_frontmatter_manifests_scripts_and_loader_hardening(t
     s40k = "---\nname: s40k\n---\n" + ("- " * 40000) + "SPDX-License-Identifier: GPL-3.0\n"
     assert extract_spdx_headers(s40k, is_markdown=True) == ["GPL-3.0"]
     assert (time.perf_counter() - t_40k) < max(0.5, dt_5k * 20.0)
+
+
+def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
+    # R11-1: Degraded Markdown body paths still detect restricted acronyms & proprietary phrases.
+    tilde_gpl = "---\nname: r11-tilde-gpl\nlicense: MIT\n---\n~~~foo~~~\nGPL-3.0-only\n"
+    tilde_arr = "---\nname: r11-tilde-arr\nlicense: MIT\n---\n~~~foo~~~\nAll rights reserved\n"
+    deep_prop = "---\nname: r11-deep-prop\nlicense: MIT\n---\n" + ("- " * 70) + "Proprietary\n"
+    assert "GPL-3.0" in extract_markdown_body_restricted_labels(tilde_gpl)
+    assert "proprietary" in [x.lower() for x in extract_markdown_body_restricted_labels(tilde_arr)]
+    assert "Proprietary" in [x for x in extract_markdown_body_restricted_labels(deep_prop)]
+    safe_fenced = "---\nname: r11-fenced-ok\nlicense: MIT\n---\n```text\nGPL-3.0-only\nAll rights reserved\n```\n"
+    assert extract_markdown_body_restricted_labels(safe_fenced) == []
+
+    r11_pack = tmp_path / "r11_pack"
+    r11_pack.mkdir()
+    for sname, content in (
+        ("tilde-gpl", tilde_gpl),
+        ("tilde-arr", tilde_arr),
+        ("deep-prop", deep_prop),
+        ("fenced-clean", safe_fenced + "SPDX-License-Identifier: MIT\n"),
+    ):
+        (r11_pack / sname).mkdir()
+        (r11_pack / sname / "SKILL.md").write_text(content, encoding="utf-8")
+        (r11_pack / sname / "LICENSE").write_text(
+            "MIT License\nPermission is hereby granted, free of charge.\n", encoding="utf-8"
+        )
+    (r11_pack / "asset-tilde-gpl").mkdir()
+    (r11_pack / "asset-tilde-gpl" / "SKILL.md").write_text(
+        "---\nname: asset-tilde-gpl\nlicense: MIT\n---\nSPDX-License-Identifier: MIT\n", encoding="utf-8"
+    )
+    (r11_pack / "asset-tilde-gpl" / "LICENSE").write_text(
+        "MIT License\nPermission is hereby granted, free of charge.\n", encoding="utf-8"
+    )
+    (r11_pack / "asset-tilde-gpl" / "references").mkdir()
+    (r11_pack / "asset-tilde-gpl" / "references" / "guide.md").write_text(
+        "~~~foo~~~\nAll rights reserved\nGPL-3.0-only\n", encoding="utf-8"
+    )
+
+    # R11-7: Host paths in frontmatter / names are scrubbed in entries and decisions; clean names pass intact.
+    (r11_pack / "win-leak").mkdir()
+    (r11_pack / "win-leak" / "SKILL.md").write_text(
+        "---\nname: C:\\Users\\alice\\secret-skill\nversion: /home/alice/v1.0\n---\n", encoding="utf-8"
+    )
+    (r11_pack / "clean-name").mkdir()
+    (r11_pack / "clean-name" / "SKILL.md").write_text(
+        "---\nname: clean-skill-v1\nversion: 1.2.3\n---\n", encoding="utf-8"
+    )
+
+    # R11-8: Frontmatter BOM, CRLF, trailing spaces, empty frontmatter, and unclosed frontmatter.
+    for edge_dir, raw_bytes in (
+        ("edge-bom", b"\xef\xbb\xbf---\nname: edge-bom\nlicense: MIT\n---\n"),
+        ("edge-crlf", b"---\r\nname: edge-crlf\r\nlicense: MIT\r\n---\r\n"),
+        ("edge-spaces", b"---   \nname: edge-spaces\nlicense: MIT\n---   \n"),
+        ("edge-empty", b"---\n---\n"),
+        ("edge-unclosed", b"---\nname: edge-unclosed\nlicense: MIT\n"),
+    ):
+        (r11_pack / edge_dir).mkdir()
+        (r11_pack / edge_dir / "SKILL.md").write_bytes(raw_bytes)
+        if edge_dir in ("edge-bom", "edge-crlf", "edge-spaces"):
+            (r11_pack / edge_dir / "LICENSE").write_text(
+                "MIT License\nPermission is hereby granted, free of charge.\n", encoding="utf-8"
+            )
+
+    _, r11_rep, r11_dec = scan_catalogs(
+        (SourceRootSpec("r11_p", CatalogKind.LOCAL_SKILLS, "local_skill", r11_pack),),
+        generated_at="2026-12-06T22:55:00Z",
+    )
+    by_rel = {e.portable_source_id.split(":", 1)[1]: e for e in r11_rep.entries}
+    for blocked_key in ("tilde-gpl", "tilde-arr", "deep-prop"):
+        assert by_rel[blocked_key].skill_license.status is not LicenseStatus.VERIFIED, blocked_key
+        assert by_rel[blocked_key].internal_import_right is not RightClassification.ALLOWED, blocked_key
+    asset_e = by_rel["asset-tilde-gpl"]
+    assert "bundled_resource_license_restricted" in asset_e.missing_evidence_gaps
+    assert asset_e.internal_import_right is RightClassification.RESTRICTED
+    assert asset_e.redistribution_right is RightClassification.RESTRICTED
+    assert asset_e.sp6_public_export_eligible is False
+    assert by_rel["fenced-clean"].skill_license.status is LicenseStatus.VERIFIED
+
+    # Importer parity for R11-1 degraded Markdown (tilde-gpl, deep-prop, bundled guide.md)
+    now_11 = datetime(2026, 12, 6, 22, 55, tzinfo=UTC)
+    pol_11 = CatalogPolicySnapshot(trust_generation=1)
+    prov_11 = ProvenanceRecord("local_skills:r11", "local_skill", "upstream:ex/r11@v1", True, "2026-12-06T22:50:00Z")
+    proj_11 = ImportTargetScope("owner-1", ScopeKind.PROJECT, repo_id="r1")
+    mit_v11 = LicenseInfo("MIT", LicenseStatus.VERIFIED, ("skill_md_spdx",))
+    for imp_id, res_tuple in (
+        ("r11-imp-tilde", (ImportResourcePayload("SKILL.md", tilde_gpl.encode("utf-8"), mit_v11),)),
+        ("r11-imp-deep", (ImportResourcePayload("SKILL.md", deep_prop.encode("utf-8"), mit_v11),)),
+        (
+            "r11-imp-asset",
+            (
+                ImportResourcePayload("SKILL.md", b"---\nname: ok\n---\nSPDX-License-Identifier: MIT\n", mit_v11),
+                ImportResourcePayload("references/guide.md", b"~~~foo~~~\nGPL-3.0-only\n", mit_v11),
+            ),
+        ),
+    ):
+        dig_tuple = tuple(ResourceDigest(r.rel_path, r.actual_digest()) for r in res_tuple)
+        cand_11 = ImportCandidate(
+            SkillRef(imp_id, 0, 1, compute_skill_bundle_digest(dig_tuple)), mit_v11, prov_11, proj_11, res_tuple
+        )
+        res_imp = validate_import_candidate(cand_11, policy=pol_11, now=now_11)
+        assert res_imp.status is ImportStatus.REJECTED, imp_id
+        assert res_imp.internal_import_right is RightClassification.RESTRICTED, imp_id
+        assert res_imp.redistribution_right is RightClassification.RESTRICTED, imp_id
+
+    leak_e = by_rel["win-leak"]
+    assert "C:\\" not in leak_e.skill_name and "alice" not in leak_e.skill_name
+    assert leak_e.version is None
+    for dec_item in r11_dec.decisions:
+        assert "C:\\" not in dec_item.subject_name and "/home/" not in dec_item.subject_name
+    clean_e = by_rel["clean-name"]
+    assert clean_e.skill_name == "clean-skill-v1" and clean_e.version == "1.2.3"
+
+    # Direct domain __post_init__ rejects Windows, UNC, POSIX, and file:// host paths across entries & decisions.
+    sample_dec = r11_dec.decisions[0]
+    for bad_path in ("C:\\Users\\alice\\skill", "\\\\srv\\share\\priv", "/home/alice/x", "file:///etc/passwd"):
+        with pytest.raises(BrainError) as exc_ip:
+            replace(clean_e, skill_name=bad_path)
+        assert exc_ip.value.code is ErrorCode.INVALID_INPUT
+        with pytest.raises(BrainError) as exc_ver:
+            replace(clean_e, version=bad_path)
+        assert exc_ver.value.code is ErrorCode.INVALID_INPUT
+        with pytest.raises(BrainError) as exc_pid:
+            replace(clean_e, portable_source_id=bad_path)
+        assert exc_pid.value.code is ErrorCode.INVALID_INPUT
+        with pytest.raises(BrainError) as exc_dp:
+            replace(sample_dec, subject_name=bad_path)
+        assert exc_dp.value.code is ErrorCode.INVALID_INPUT
+
+    for ok_edge in ("edge-bom", "edge-crlf", "edge-spaces"):
+        assert by_rel[ok_edge].skill_license.status is LicenseStatus.VERIFIED, ok_edge
+        assert by_rel[ok_edge].skill_license.spdx_or_label == "MIT", ok_edge
+    assert by_rel["edge-empty"].skill_license.status is LicenseStatus.UNKNOWN
+    assert by_rel["edge-unclosed"].skill_license.status is LicenseStatus.UNKNOWN
+    assert by_rel["edge-unclosed"].internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED
+
+    # R11-2: extract_license_file_labels O(N) linear bound (5x blank/space lines, no ReDoS) + MIT line semantics.
+    mit_tail = b"The MIT License (MIT)\nPermission is hereby granted, free of charge.\nMIT\n"
+    t20_start = time.perf_counter()
+    assert extract_license_file_labels((b"  \t  \n" * 20_000) + mit_tail) == ("MIT",)
+    dt_20 = time.perf_counter() - t20_start
+    t100_start = time.perf_counter()
+    assert extract_license_file_labels((b"  \t  \n" * 100_000) + mit_tail) == ("MIT",)
+    assert (time.perf_counter() - t100_start) < max(0.5, dt_20 * 12.0)
+    assert extract_license_file_labels(b"Submit or permit changes without warranty.\n") == ()
+    assert extract_license_file_labels(b"SPDX-License-Identifier: Apache-2.0\nSubmit or permit changes\n") == (
+        "Apache-2.0",
+    )
+    assert extract_license_file_labels(b"  The   MIT   License   (MIT)  \n") == ("MIT",)
+
+    # R11-6: Oversized integer string (>4300 digits) fails closed in manifest parser and inventory loader.
+    huge_int_manifest = b'{"n": ' + (b"9" * 4301) + b', "license": "MIT"}'
+    assert extract_manifest_license_values(huge_int_manifest) == (UNRECOGNIZED_LABEL,)
+    huge_dir = tmp_path / "r11_huge_int"
+    ag_11, loc_11, dec_11 = scan_catalogs(
+        (SourceRootSpec("r11_h", CatalogKind.LOCAL_SKILLS, "local_skill", r11_pack / "clean-name"),),
+        generated_at="2026-12-06T22:55:00Z",
+    )
+    write_inventory_reports(huge_dir, ag_11, loc_11, dec_11)
+    huge_file = huge_dir / "inventory_local_skills_v1.json"
+    huge_raw = huge_file.read_text(encoding="utf-8")
+    huge_file.write_text(
+        huge_raw.replace('"schema_version": 1', '"schema_version": 1, "extra_big": ' + ("9" * 4301), 1),
+        encoding="utf-8",
+    )
+    with pytest.raises(BrainError) as exc_huge:
+        load_verified_inventory_generation(huge_dir)
+    assert (
+        exc_huge.value.code is ErrorCode.INTEGRITY_FAILURE
+        and "corrupt or truncated inventory report" in str(exc_huge.value)
+    )
 
 

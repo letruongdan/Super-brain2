@@ -48,6 +48,7 @@ from superbrain.domain.catalog import (
 from superbrain.domain.catalog._license_evidence import (
     MANIFEST_FILENAMES,
     UNRECOGNIZED_LABEL,
+    contains_host_path,
     detect_body_restricted_labels,
     extract_license_file_labels,
     extract_manifest_license_values,
@@ -219,14 +220,22 @@ def _detect_skill_license(
         else:
             observations.append(("skill_frontmatter", fm_lbl))
     if skill_md_text:
+        clauses = extract_markdown_body_restricted_labels(skill_md_text, include_acronyms=False)
+        for clause in clauses:
+            observations.append(("skill_md_clause", clause))
+        has_rest_clause = any(is_restricted_license_label(c) for c in clauses)
         for hdr in extract_spdx_headers(skill_md_text, is_markdown=True):
+            if (
+                hdr == UNRECOGNIZED_LABEL
+                and has_rest_clause
+                and "spdx-license-identifier:" not in skill_md_text.casefold()
+            ):
+                continue
             if hdr == UNRECOGNIZED_LABEL:
                 gaps.append("unrecognized_license_file_text")
                 observations.append(("skill_md_spdx_unrecognized", UNRECOGNIZED_LABEL))
             else:
                 observations.append(("skill_md_spdx", hdr))
-        for clause in extract_markdown_body_restricted_labels(skill_md_text, include_acronyms=False):
-            observations.append(("skill_md_clause", clause))
 
     # 3. Local package/skill/plugin JSON inside skill_dir (prefer already-hashed bundle bytes)
     manifest_items: list[tuple[str, bytes]] = (
@@ -675,6 +684,15 @@ def _classify_bundled_resource_license(
     return skill_license, (), False
 
 
+def _sanitize_external_name(raw_name: str | None, fallback_rel: str) -> str:
+    if raw_name and not contains_host_path(raw_name):
+        return raw_name
+    leaf = Path(fallback_rel).name
+    if leaf and not contains_host_path(leaf):
+        return leaf
+    return f"skill_{hashlib.sha256(fallback_rel.encode('utf-8')).hexdigest()[:12]}"
+
+
 def _build_entry(
     skill_dir: Path,
     rel_posix: str,
@@ -682,14 +700,17 @@ def _build_entry(
     root_spec: SourceRootSpec,
 ) -> InventoryEntry:
     norm_rel = _normalize_rel_for_portable_id(rel_posix)
+    if contains_host_path(norm_rel):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "host path prohibited in portable_source_id")
     portable_id = f"{root_spec.alias}:{norm_rel}"
     files = _collect_bundle_files(skill_dir)
 
     skill_md_bytes = next(raw for name, raw, _ in files if name == "SKILL.md")
     skill_md_text = skill_md_bytes.decode("utf-8", errors="replace")
     fm = parse_frontmatter(skill_md_text)
-    skill_name = fm.get("name") or Path(rel_posix).name
-    version = fm.get("version")
+    skill_name = _sanitize_external_name(fm.get("name"), norm_rel)
+    raw_version = fm.get("version")
+    version = None if (raw_version is None or contains_host_path(raw_version)) else raw_version
 
     skill_license, skill_gaps = _detect_skill_license(
         skill_dir, root_spec, fm, skill_md_text=skill_md_text, bundle_files=files
@@ -1466,7 +1487,7 @@ def load_verified_inventory_generation(
             try:
                 raw = path.read_bytes()
                 doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_pairs_hook)
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError) as exc:
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"corrupt or truncated inventory report: {name}") from exc
             if not isinstance(doc, dict):
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"invalid inventory object: {name}")

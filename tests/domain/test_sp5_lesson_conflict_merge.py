@@ -1787,6 +1787,7 @@ def test_r5_conflict_review_guards_mixed_and_foreign_proofs_and_merge_approval_g
         provenance=LessonProvenance(
             origin_lesson_ids=("anc-uc", "r5-mix-bug"),
             merged_from=(("anc-uc", 1, "sha256:" + ("a" * 64)),),
+            merged_from_epochs=(("anc-uc", 1, 0),),
             merge_approval_id="ap-mix-bugfix",
             merge_rule_status="owner_approved",
         ),

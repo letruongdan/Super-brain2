@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -1435,10 +1436,12 @@ def test_r4_post_reservation_lookup_failure_and_atomic_concurrency_slot() -> Non
     class _BlockingTransport(StubJevTransport):
         def __init__(
             self, *, entered: threading.Event, release: threading.Event,
-            barrier: threading.Barrier | None = None, **kwargs: object,
+            barrier: threading.Barrier | None = None,
+            outcomes: Sequence[ScriptedJevOutcome] = (),
+            clock: StubMonotonicClock | None = None,
         ) -> None:
-            super().__init__(**kwargs)  # type: ignore[arg-type]
-            self._clock = kwargs["clock"]
+            super().__init__(outcomes=outcomes, clock=clock)
+            self._clock: StubMonotonicClock | None = clock
             self._entered = entered
             self._release = release
             self._send_barrier = barrier
@@ -1465,7 +1468,7 @@ def test_r4_post_reservation_lookup_failure_and_atomic_concurrency_slot() -> Non
                     if payload.request_kind is JevRequestKind.SELECT
                     else ScriptedJevOutcome(status=JevTransportStatus.OK, http_status=200, classification_label="ok")
                 )
-                return StubJevTransport(outcomes=[out], clock=self._clock).send(  # type: ignore[arg-type]
+                return StubJevTransport(outcomes=[out], clock=self._clock).send(
                     payload, invocation_id=invocation_id, deadline_ns=deadline_ns,
                 )
             finally:
@@ -1813,16 +1816,29 @@ def test_r10_denied_invocation_lifecycle_and_post_admission_policy_recheck() -> 
             self._on_commit()
             return res
 
-    for expected_stop, flip_fn in (
-        (JevPolicyStopReason.JEV_DISABLED, lambda p: p.set_jev_enabled(False)),
-        (JevPolicyStopReason.POLICY_EPOCH_CHANGED, lambda p: p.bump_policy_epoch()),
-    ):
+    def _disable_jev(store: InMemoryJevPolicyStore) -> None:
+        store.set_jev_enabled(False)
+
+    def _bump_epoch(store: InMemoryJevPolicyStore) -> None:
+        store.bump_policy_epoch()
+
+    flips: tuple[tuple[JevPolicyStopReason, Callable[[InMemoryJevPolicyStore], None]], ...] = (
+        (JevPolicyStopReason.JEV_DISABLED, _disable_jev),
+        (JevPolicyStopReason.POLICY_EPOCH_CHANGED, _bump_epoch),
+    )
+    for expected_stop, flip_fn in flips:
         clk = StubMonotonicClock(initial_ns=1_000)
         pol = InMemoryJevPolicyStore(
             jev_enabled=True, max_concurrent=1, monthly_cap_usd="0.05",
             repo_policies={"repo-ok": _policy("repo-ok", "owner-1", egress=True)},
         )
-        flip_acc = _FlippingAccountingStore(lambda store=pol, fn=flip_fn: fn(store))
+
+        def _do_flip(
+            store: InMemoryJevPolicyStore = pol, fn: Callable[[InMemoryJevPolicyStore], None] = flip_fn,
+        ) -> None:
+            fn(store)
+
+        flip_acc = _FlippingAccountingStore(_do_flip)
         tr = StubJevTransport(
             outcomes=[
                 ScriptedJevOutcome(
@@ -1839,4 +1855,165 @@ def test_r10_denied_invocation_lifecycle_and_post_admission_policy_recheck() -> 
         assert out.trace.stop_reason is expected_stop
         assert len(tr.calls) == 0 and len(eng._in_flight) == 0
         assert out.invocations[0].outcome == "cancelled_unsent"
+
+    # R11-5: port calls never hold _concurrency_lock; post-is_restricted & budget-deadline expiry fail closed.
+    ref_a = _ref("owner-1", "repo-ok", "doc", "src-a")
+    lin_a = frozenset({ref_a})
+    lin_b = frozenset({_ref("owner-1", "repo-ok", "doc", "src-b")})
+    p_cls_r11 = JevOutboundPayload(JevRequestKind.CLASSIFY_CORRECTION, JEV_PINNED_MODEL, filtered_user_message="r11-5")
+
+    class _CheckingAccountingStore(InMemoryJevAccountingStore):
+        def __init__(
+            self, engine_box: list[JevSelectionPolicyEngine], on_commit: Callable[[], None],
+        ) -> None:
+            super().__init__()
+            self._engine_box = engine_box
+            self._on_commit = on_commit
+
+        def commit_budget_admission(
+            self, invocation_id: str, *, monthly_cap_usd: str, is_background: bool,
+        ) -> JevPolicyStopReason | None:
+            acquired = self._engine_box[0]._concurrency_lock.acquire(blocking=False)
+            assert acquired, "commit_budget_admission must not hold _concurrency_lock"
+            self._engine_box[0]._concurrency_lock.release()
+            res = super().commit_budget_admission(
+                invocation_id, monthly_cap_usd=monthly_cap_usd, is_background=is_background
+            )
+            self._on_commit()
+            return res
+
+    class _FinalSourceMutPolicyStore(InMemoryJevPolicyStore):
+        def __init__(
+            self,
+            engine_box: list[JevSelectionPolicyEngine],
+            on_final_source: Callable[[InMemoryJevPolicyStore], None] | None,
+            *,
+            jev_enabled: bool = True,
+            max_concurrent: int = 1,
+            monthly_cap_usd: str | None = None,
+            repo_policies: dict[str, RepoPolicy] | None = None,
+        ) -> None:
+            super().__init__(
+                jev_enabled=jev_enabled,
+                max_concurrent=max_concurrent,
+                monthly_cap_usd=monthly_cap_usd,
+                repo_policies=repo_policies,
+            )
+            self._engine_box = engine_box
+            self._on_final_source = on_final_source
+            self._calls = 0
+
+        def is_restricted(self, ref: LineageRef) -> bool:
+            acquired = self._engine_box[0]._concurrency_lock.acquire(blocking=False)
+            assert acquired, "is_restricted must not hold _concurrency_lock"
+            self._engine_box[0]._concurrency_lock.release()
+            self._calls += 1
+            if self._calls == 4 and self._on_final_source is not None:
+                self._on_final_source(self)
+            return super().is_restricted(ref)
+
+    def _disable_jev_mut(store: InMemoryJevPolicyStore, _c: StubMonotonicClock) -> None:
+        store.set_jev_enabled(False)
+
+    def _bump_epoch_mut(store: InMemoryJevPolicyStore, _c: StubMonotonicClock) -> None:
+        store.bump_policy_epoch()
+
+    def _expire_clk(clk_ref: StubMonotonicClock) -> None:
+        clk_ref.advance(5_000)
+
+    def _expire_clk_mut(_s: InMemoryJevPolicyStore, clk_ref: StubMonotonicClock) -> None:
+        _expire_clk(clk_ref)
+
+    def _restrict_a_mut(store: InMemoryJevPolicyStore, _c: StubMonotonicClock) -> None:
+        store.restrict_ref(ref_a)
+
+    def _mutate_cap_same_epoch(store: InMemoryJevPolicyStore, _c: StubMonotonicClock) -> None:
+        store._snapshot = replace(store._snapshot, monthly_cap_usd="0.01")
+
+    r11_cases: tuple[
+        tuple[JevPolicyStopReason, Callable[[InMemoryJevPolicyStore, StubMonotonicClock], None]], ...
+    ] = (
+        (JevPolicyStopReason.JEV_DISABLED, _disable_jev_mut),
+        (JevPolicyStopReason.POLICY_EPOCH_CHANGED, _bump_epoch_mut),
+        (JevPolicyStopReason.DEADLINE_EXCEEDED, _expire_clk_mut),
+        (JevPolicyStopReason.POLICY_EPOCH_CHANGED, _restrict_a_mut),
+        (JevPolicyStopReason.POLICY_EPOCH_CHANGED, _mutate_cap_same_epoch),
+    )
+    for exp_r11, src_mut_fn in r11_cases:
+        clk_r11 = StubMonotonicClock(initial_ns=1_000)
+        box_r11: list[JevSelectionPolicyEngine] = []
+
+        def _invoke_mut(
+            st: InMemoryJevPolicyStore,
+            c: StubMonotonicClock = clk_r11,
+            fn: Callable[[InMemoryJevPolicyStore, StubMonotonicClock], None] = src_mut_fn,
+        ) -> None:
+            fn(st, c)
+
+        pol_r11 = _FinalSourceMutPolicyStore(
+            box_r11,
+            _invoke_mut,
+            jev_enabled=True, max_concurrent=1, monthly_cap_usd="0.05",
+            repo_policies={"repo-ok": _policy("repo-ok", "owner-1", egress=True)},
+        )
+        acc_r11 = _CheckingAccountingStore(box_r11, lambda: None)
+        tr_r11 = StubJevTransport(
+            outcomes=[ScriptedJevOutcome(status=JevTransportStatus.OK, http_status=200, classification_label="ok")],
+            clock=clk_r11,
+        )
+        eng_r11 = JevSelectionPolicyEngine(
+            policy_port=pol_r11, accounting_port=acc_r11, transport=tr_r11, clock=clk_r11
+        )
+        box_r11.append(eng_r11)
+        resp_r11, stop_r11, inv_r11 = eng_r11.send_allowlisted_request(
+            p_cls_r11, period_key=_PERIOD, deadline_ns=5_000,
+            sources=[(lin_a, False, False), (lin_b, False, False)],
+        )
+        assert resp_r11 is None and stop_r11 is exp_r11
+        assert len(tr_r11.calls) == 0 and len(eng_r11._in_flight) == 0
+        assert inv_r11[0].outcome == "cancelled_unsent"
+
+    # Budget admission deadline expiration aborts safely outside lock before dispatch.
+    clk_bd = StubMonotonicClock(initial_ns=1_000)
+    box_bd: list[JevSelectionPolicyEngine] = []
+    pol_bd = _FinalSourceMutPolicyStore(
+        box_bd, None, jev_enabled=True, max_concurrent=1, monthly_cap_usd="0.05",
+        repo_policies={"repo-ok": _policy("repo-ok", "owner-1", egress=True)},
+    )
+    acc_bd = _CheckingAccountingStore(box_bd, lambda: _expire_clk(clk_bd))
+    tr_bd = StubJevTransport(
+        outcomes=[ScriptedJevOutcome(status=JevTransportStatus.OK, http_status=200, classification_label="ok")],
+        clock=clk_bd,
+    )
+    eng_bd = JevSelectionPolicyEngine(policy_port=pol_bd, accounting_port=acc_bd, transport=tr_bd, clock=clk_bd)
+    box_bd.append(eng_bd)
+    resp_bd, stop_bd, inv_bd = eng_bd.send_allowlisted_request(
+        p_cls_r11, period_key=_PERIOD, deadline_ns=5_000, sources=[(lin_a, False, False), (lin_b, False, False)],
+    )
+    assert resp_bd is None and stop_bd is JevPolicyStopReason.DEADLINE_EXCEEDED
+    assert len(tr_bd.calls) == 0 and len(eng_bd._in_flight) == 0
+    assert inv_bd[0].outcome == "cancelled_unsent"
+
+    # Positive twin: 2 clean sources + budget cap, both port calls execute lock-free and dispatch succeeds.
+    clk_ok11 = StubMonotonicClock(initial_ns=1_000)
+    box_ok11: list[JevSelectionPolicyEngine] = []
+    pol_ok11 = _FinalSourceMutPolicyStore(
+        box_ok11, None, jev_enabled=True, max_concurrent=1, monthly_cap_usd="0.05",
+        repo_policies={"repo-ok": _policy("repo-ok", "owner-1", egress=True)},
+    )
+    acc_ok11 = _CheckingAccountingStore(box_ok11, lambda: None)
+    tr_ok11 = StubJevTransport(
+        outcomes=[ScriptedJevOutcome(status=JevTransportStatus.OK, http_status=200, classification_label="ok")],
+        clock=clk_ok11,
+    )
+    eng_ok11 = JevSelectionPolicyEngine(
+        policy_port=pol_ok11, accounting_port=acc_ok11, transport=tr_ok11, clock=clk_ok11
+    )
+    box_ok11.append(eng_ok11)
+    resp_ok11, stop_ok11, inv_ok11 = eng_ok11.send_allowlisted_request(
+        p_cls_r11, period_key=_PERIOD, deadline_ns=5_000, sources=[(lin_a, False, False), (lin_b, False, False)],
+    )
+    assert resp_ok11 is not None and stop_ok11 is None
+    assert len(tr_ok11.calls) == 1 and len(eng_ok11._in_flight) == 0
+    assert inv_ok11[0].outcome == "ok"
 
