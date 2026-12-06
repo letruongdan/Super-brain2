@@ -18,6 +18,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -29,6 +30,7 @@ import pytest
 from scripts.inventory_sp5_catalog import (
     SourceRootSpec,
     _detect_skill_license,
+    _format_restricted_labels,
     load_verified_inventory_generation,
     scan_catalogs,
     verify_inventory_generation,
@@ -2143,4 +2145,158 @@ def test_r8_commonmark_blockquote_tab_columns_and_nested_containers(tmp_path: Pa
         "restricted_or_proprietary_license",
         "license_metadata_contradicts_bytes",
     }.issubset(imp_out.reason_codes)
+
+
+def test_r9_commonmark_dos_duplicate_manifests_notice_parity_and_closed_decisions(tmp_path: Path) -> None:
+    """R9 positive/negative twins for markdown-it-py CommonMark, duplicate manifests, notice parity, and schema."""
+    r9_pack = tmp_path / "r9_pack"
+    r9_pack.mkdir()
+
+    # 1. R9-1, R9-2, Codex #1, #2: Setext =/--, lazy ordered lists, nested bq>list, link-ref-def, 01., Type 7 HTML, \x0b
+    unprotected_gpl = (
+        (
+            "setext-eq",
+            "Heading\n=======\n2. ```sh\n   SPDX-License-Identifier: MIT\n   ```\n\nSPDX-License-Identifier: GPL-3.0\n",
+        ),
+        (
+            "setext-dash2",
+            "Heading\n--\n2. ```sh\n   SPDX-License-Identifier: MIT\n   ```\n\nSPDX-License-Identifier: GPL-3.0\n",
+        ),
+        (
+            "lazy-ordered",
+            "1. foo\nlazy\n2. ```sh\n   SPDX-License-Identifier: MIT\n   ```\n\nSPDX-License-Identifier: GPL-3.0\n",
+        ),
+        ("nested-bq-list", "> -\tfirst\n\tsecond\n>  \t~~~sh\n > <!-->\nSPDX-License-Identifier: GPL-3.0\n"),
+        (
+            "link-ref-def",
+            "[mit]: https://example.com\n2. ```sh\n   SPDX-License-Identifier: MIT\n   ```\n\n"
+            "SPDX-License-Identifier: GPL-3.0\n",
+        ),
+        ("html-type7-svg", "<svg>\n```sh\nSPDX-License-Identifier: GPL-3.0\n```\n"),
+        ("html-type7-pre", "</pre>\n```sh\nSPDX-License-Identifier: GPL-3.0\n```\n"),
+        (
+            "vtab-shift",
+            "hello\x0bworld\n```sh\nSPDX-License-Identifier: MIT\n```\n\nSPDX-License-Identifier: GPL-3.0\n",
+        ),
+    )
+    for nm, body in unprotected_gpl:
+        (r9_pack / nm).mkdir()
+        (r9_pack / nm / "SKILL.md").write_text(f"---\nname: {nm}\n---\n{body}", encoding="utf-8")
+
+    fenced_only = (
+        ("zero-one-list", "foo\n01. ```sh\n    SPDX-License-Identifier: MIT\n    ```\n"),
+        ("prose-svg-type7", "prose\n<svg>\n```sh\nSPDX-License-Identifier: MIT\n```\n"),
+    )
+    for nm, body in fenced_only:
+        (r9_pack / nm).mkdir()
+        (r9_pack / nm / "SKILL.md").write_text(f"---\nname: {nm}\n---\n{body}", encoding="utf-8")
+
+    # Bounded O(N) scan under 20k repeated list markers
+    (r9_pack / "deep-nested-lists").mkdir()
+    (r9_pack / "deep-nested-lists" / "SKILL.md").write_text(
+        "---\nname: deep-nested-lists\n---\n" + ("- " * 20000) + "SPDX-License-Identifier: GPL-3.0\n",
+        encoding="utf-8",
+    )
+
+    # 2. Codex #3: Duplicate JSON keys & explicit null across package.json and importer
+    for nm, raw_json in (
+        ("dup-gpl-mit", '{"license": "GPL-3.0", "license": "MIT"}'),
+        ("dup-mit-gpl", '{"license": "MIT", "license": "GPL-3.0"}'),
+        ("dup-nested", '{"license": {"type": "GPL-3.0", "type": "MIT"}}'),
+        ("dup-agpl-gpl", '{"license": "AGPL-3.0", "license": "GPL-3.0"}'),
+        ("null-lic", '{"license": null}'),
+        ("lic-vs-lics", '{"license": "MIT", "licenses": ["GPL-3.0"]}'),
+    ):
+        (r9_pack / nm).mkdir()
+        (r9_pack / nm / "SKILL.md").write_text(f"---\nname: {nm}\n---\n", encoding="utf-8")
+        (r9_pack / nm / "package.json").write_text(raw_json, encoding="utf-8")
+
+    # 3. Codex #4: NOTICE-only coverage for skill license clears missing_full_license_text_file matching importer
+    (r9_pack / "notice-only-mit").mkdir()
+    (r9_pack / "notice-only-mit" / "SKILL.md").write_text(
+        "---\nname: notice-only-mit\nlicense: MIT\n---\n", encoding="utf-8"
+    )
+    (r9_pack / "notice-only-mit" / "NOTICE").write_text(
+        "MIT License\nPermission is hereby granted, free of charge.\n", encoding="utf-8"
+    )
+
+    t0 = time.perf_counter()
+    ag_r9, rep9, dec9 = scan_catalogs(
+        (SourceRootSpec("r9_p", CatalogKind.LOCAL_SKILLS, "local_skill", r9_pack),),
+        generated_at="2026-12-06T22:00:00Z",
+    )
+    elapsed_s = time.perf_counter() - t0
+    assert elapsed_s < 5.0
+    m9 = {e.skill_name: e for e in rep9.entries}
+    for nm, _ in unprotected_gpl:
+        assert m9[nm].skill_license.spdx_or_label == "GPL-3.0", nm
+        assert m9[nm].internal_import_right is RightClassification.RESTRICTED, nm
+    for nm, _ in fenced_only:
+        assert m9[nm].skill_license.status is LicenseStatus.UNKNOWN, nm
+        assert m9[nm].internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED, nm
+    assert m9["deep-nested-lists"].skill_license.spdx_or_label == "GPL-3.0"
+    assert m9["deep-nested-lists"].internal_import_right is RightClassification.RESTRICTED
+
+    for nm in ("dup-gpl-mit", "dup-mit-gpl", "dup-nested", "lic-vs-lics"):
+        ent = m9[nm]
+        assert ent.skill_license.status is LicenseStatus.CONFLICTING, nm
+        assert "GPL-3.0" in ent.skill_license.spdx_or_label, nm
+        assert ent.internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED, nm
+        assert "skill_license_conflict" in ent.missing_evidence_gaps, nm
+        assert ent.sp6_public_export_eligible is False, nm
+    assert m9["dup-agpl-gpl"].skill_license.status is LicenseStatus.RESTRICTED
+    assert m9["dup-agpl-gpl"].internal_import_right is RightClassification.RESTRICTED
+    assert m9["null-lic"].skill_license.status is LicenseStatus.UNKNOWN
+    assert m9["null-lic"].internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED
+
+    nom = m9["notice-only-mit"]
+    assert "missing_full_license_text_file" not in nom.missing_evidence_gaps
+    assert nom.needs_decision is False and nom.sp6_public_export_eligible is True
+
+    # Order-independent restricted label parity
+    assert (
+        _format_restricted_labels(("GPL-3.0", "GPL-3.0-or-later"))
+        == _format_restricted_labels(("GPL-3.0-or-later", "GPL-3.0"))
+        == "GPL-3.0-or-later"
+    )
+
+    # Importer parity for duplicate JSON keys & public NOTICE-only
+    now = datetime(2026, 12, 6, 22, 0, tzinfo=UTC)
+    pol = CatalogPolicySnapshot(trust_generation=1)
+    prov = ProvenanceRecord("local_skills:r9_imp", "local_skill", "upstream:ex/r9@v1", True, "2026-12-06T21:50:00Z")
+    proj = ImportTargetScope("owner-1", ScopeKind.PROJECT, repo_id="r1")
+    mit_v = LicenseInfo("MIT", LicenseStatus.VERIFIED, ("manifest:package.json",))
+    dup_res = (
+        ImportResourcePayload("SKILL.md", b"---\nname: dup\nlicense: MIT\n---\n", mit_v),
+        ImportResourcePayload("package.json", b'{"license": "GPL-3.0", "license": "MIT"}', mit_v),
+    )
+    dup_digs = tuple(ResourceDigest(r.rel_path, r.actual_digest()) for r in dup_res)
+    dup_out = validate_import_candidate(
+        ImportCandidate(SkillRef("s-dup", 0, 1, compute_skill_bundle_digest(dup_digs)), mit_v, prov, proj, dup_res),
+        policy=pol, now=now,
+    )
+    assert dup_out.status is ImportStatus.REJECTED and "restricted_or_proprietary_license" in dup_out.reason_codes
+
+    # 4. Codex #5: _validate_coherent_reports rejects extra dec summary key, explicit None digest link, bool-as-int
+    enc_dir = tmp_path / "r9_ag"
+    enc_dir.mkdir()
+    (enc_dir / "s1").mkdir()
+    (enc_dir / "s1" / "SKILL.md").write_text("---\nname: ag-s1\n---\n", encoding="utf-8")
+    ag_clean, _, dec_clean = scan_catalogs(
+        (
+            SourceRootSpec("r9_ag", CatalogKind.AGENCY_AGENTS, "agency_pack", enc_dir),
+            SourceRootSpec("r9_p", CatalogKind.LOCAL_SKILLS, "local_skill", r9_pack),
+        ),
+        generated_at="2026-12-06T22:00:00Z",
+    )
+    bad_extra_sum = replace(dec_clean, summary={**dict(dec_clean.summary), "rogue_key": 1})
+    bad_none_dig = replace(dec_clean, summary={**dict(dec_clean.summary), "source_report_digests": None})
+    bad_bool_int = replace(dec_clean, summary={**dict(dec_clean.summary), "total_decision_items": True})
+    for bad_dec in (bad_extra_sum, bad_none_dig, bad_bool_int):
+        no_out = tmp_path / "never_r9"
+        with pytest.raises(BrainError) as exc_coh:
+            write_inventory_reports(no_out, ag_clean, rep9, bad_dec)
+        assert exc_coh.value.code is ErrorCode.INTEGRITY_FAILURE and not no_out.exists()
+    _ = ag_r9, dec9
+
 

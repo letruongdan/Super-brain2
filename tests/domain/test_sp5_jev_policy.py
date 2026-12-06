@@ -44,6 +44,7 @@ from superbrain.ports.selection_eval import (
     JevAllowlistedSkillL1,
     JevInvocationAccountingRecord,
     JevOutboundPayload,
+    JevPeriodAccountingSummary,
     JevPolicySnapshot,
     JevPolicyStopReason,
     JevRequestKind,
@@ -1599,3 +1600,155 @@ def test_r4_post_reservation_lookup_failure_and_atomic_concurrency_slot() -> Non
     ok_next = eng_rel.select(_task(c1, delivery_id="r4-ok2"), deadline_ns=5_000)
     assert ok_next.delivery.selector_path is SelectorPath.JEV
     assert ok_next.trace.stop_reason is None
+
+
+def test_r9_concurrent_budget_cutoff_admission_and_shared_store_serialization() -> None:
+    """Codex #9 twins: atomic check+admission prevents concurrent requests crossing budget caps."""
+    c1 = _cand("cand-1", score=0.45)
+
+    class _BarrierAccountingStore(InMemoryJevAccountingStore):
+        def __init__(
+            self, pre_barrier: threading.Barrier, res_barrier: threading.Barrier, cancelled: threading.Event
+        ) -> None:
+            super().__init__()
+            self._pre_barrier = pre_barrier
+            self._res_barrier = res_barrier
+            self._cancelled = cancelled
+            self._pre_lock = threading.Lock()
+            self._pre_count = 0
+
+        def period_summary(self, period_key: str) -> JevPeriodAccountingSummary:
+            summary = super().period_summary(period_key)
+            wait_pre = False
+            with self._pre_lock:
+                if self._pre_count < 2:
+                    self._pre_count += 1
+                    wait_pre = True
+            if wait_pre:
+                self._pre_barrier.wait(timeout=2.0)
+            return summary
+
+        def reserve_invocation(
+            self, *, invocation_id: str, delivery_id: str | None, request_kind: JevRequestKind,
+            period_key: str, policy_epoch: int, max_reservation_usd: str, attempt_number: int = 1,
+        ) -> JevInvocationAccountingRecord:
+            rec = super().reserve_invocation(
+                invocation_id=invocation_id, delivery_id=delivery_id, request_kind=request_kind,
+                period_key=period_key, policy_epoch=policy_epoch, max_reservation_usd=max_reservation_usd,
+                attempt_number=attempt_number,
+            )
+            self._res_barrier.wait(timeout=2.0)
+            return rec
+
+        def cancel_unsent_reservation(self, invocation_id: str) -> JevInvocationAccountingRecord:
+            rec = super().cancel_unsent_reservation(invocation_id)
+            self._cancelled.set()
+            return rec
+
+    class _CountingTransport(StubJevTransport):
+        def __init__(self, *, entered: threading.Event, release: threading.Event, clock: StubMonotonicClock) -> None:
+            super().__init__(outcomes=[], clock=clock)
+            self._lock = threading.Lock()
+            self._entered = entered
+            self._release = release
+            self.dispatched_count = 0
+            self.peak_in_flight = 0
+            self._active = 0
+
+        def send(
+            self, payload: JevOutboundPayload, *, invocation_id: str, deadline_ns: int,
+        ) -> JevTransportResponse:
+            with self._lock:
+                self.dispatched_count += 1
+                self._active += 1
+                self.peak_in_flight = max(self.peak_in_flight, self._active)
+            try:
+                self._entered.set()
+                self._release.wait(timeout=2.0)
+                ok_out = ScriptedJevOutcome(
+                    status=JevTransportStatus.OK, http_status=200,
+                    selected_candidate_ids=("cand-1",), candidate_confidences={"cand-1": 0.9},
+                    need_skill=False, need_procedure=False, text_only_sufficient=False,
+                    usage=JevUsageReport(input_tokens=600, output_tokens=20),
+                )
+                return StubJevTransport(outcomes=[ok_out], clock=self._clock).send(
+                    payload, invocation_id=invocation_id, deadline_ns=deadline_ns,
+                )
+            finally:
+                with self._lock:
+                    self._active -= 1
+
+    # 1. Hard 100% cap ("0.0025" < "0.002688") & 80% background cutoff ("0.003" * 0.8 = "0.0024")
+    for cap_usd, is_bg, exp_stop in (
+        ("0.0025", False, JevPolicyStopReason.BUDGET_EXHAUSTED),
+        ("0.003", True, JevPolicyStopReason.BACKGROUND_CUTOFF_80PCT),
+    ):
+        clk = StubMonotonicClock(initial_ns=1_000)
+        pol = InMemoryJevPolicyStore(
+            jev_enabled=True, max_concurrent=2, monthly_cap_usd=cap_usd,
+            repo_policies={"repo-ok": _policy("repo-ok", "owner-1", egress=True)},
+        )
+        entered = threading.Event()
+        cancelled = threading.Event()
+        release = threading.Event()
+        acc = _BarrierAccountingStore(threading.Barrier(2), threading.Barrier(2), cancelled)
+        tr = _CountingTransport(entered=entered, release=release, clock=clk)
+        eng = JevSelectionPolicyEngine(policy_port=pol, accounting_port=acc, transport=tr, clock=clk)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(eng.select, _task(c1, delivery_id="bgt-1", is_background=is_bg), deadline_ns=5_000)
+            f2 = pool.submit(eng.select, _task(c1, delivery_id="bgt-2", is_background=is_bg), deadline_ns=5_000)
+            assert entered.wait(timeout=2.0)
+            assert cancelled.wait(timeout=2.0)
+            release.set()
+            o1, o2 = f1.result(timeout=2.0), f2.result(timeout=2.0)
+        stops = [o1.trace.stop_reason, o2.trace.stop_reason]
+        assert stops.count(None) == 1 and stops.count(exp_stop) == 1
+        assert tr.dispatched_count == 1
+        loser = o1 if o1.trace.stop_reason is exp_stop else o2
+        assert loser.invocations[0].outcome == "cancelled_unsent"
+
+    # 2. Two separate engines sharing one accounting store also serialize budget admission cleanly
+    clk_s = StubMonotonicClock(initial_ns=1_000)
+    pol_s = InMemoryJevPolicyStore(
+        jev_enabled=True, max_concurrent=2, monthly_cap_usd="0.0025",
+        repo_policies={"repo-ok": _policy("repo-ok", "owner-1", egress=True)},
+    )
+    entered_s = threading.Event()
+    cancelled_s = threading.Event()
+    release_s = threading.Event()
+    acc_shared = _BarrierAccountingStore(threading.Barrier(2), threading.Barrier(2), cancelled_s)
+    tr_s = _CountingTransport(entered=entered_s, release=release_s, clock=clk_s)
+    eng_a = JevSelectionPolicyEngine(policy_port=pol_s, accounting_port=acc_shared, transport=tr_s, clock=clk_s)
+    eng_b = JevSelectionPolicyEngine(policy_port=pol_s, accounting_port=acc_shared, transport=tr_s, clock=clk_s)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fa = pool.submit(eng_a.select, _task(c1, delivery_id="sh-1"), deadline_ns=5_000)
+        fb = pool.submit(eng_b.select, _task(c1, delivery_id="sh-2"), deadline_ns=5_000)
+        assert entered_s.wait(timeout=2.0)
+        assert cancelled_s.wait(timeout=2.0)
+        release_s.set()
+        oa, ob = fa.result(timeout=2.0), fb.result(timeout=2.0)
+    assert [oa.trace.stop_reason, ob.trace.stop_reason].count(JevPolicyStopReason.BUDGET_EXHAUSTED) == 1
+    assert tr_s.dispatched_count == 1
+
+    # 3. Positive twin: ample cap ("0.01") + max_concurrent=2 dispatches both concurrently
+    clk_ok = StubMonotonicClock(initial_ns=1_000)
+    pol_ok = InMemoryJevPolicyStore(
+        jev_enabled=True, max_concurrent=2, monthly_cap_usd="0.01",
+        repo_policies={"repo-ok": _policy("repo-ok", "owner-1", egress=True)},
+    )
+    release_ok = threading.Event()
+    release_ok.set()
+    tr_ok = _CountingTransport(entered=threading.Event(), release=release_ok, clock=clk_ok)
+    eng_ok = JevSelectionPolicyEngine(
+        policy_port=pol_ok, accounting_port=InMemoryJevAccountingStore(), transport=tr_ok, clock=clk_ok
+    )
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        p1 = pool.submit(
+            eng_ok.select, _task(c1, delivery_id="pos-1", description="Positive task 1"), deadline_ns=5_000
+        )
+        p2 = pool.submit(
+            eng_ok.select, _task(c1, delivery_id="pos-2", description="Positive task 2"), deadline_ns=5_000
+        )
+        r_ok1, r_ok2 = p1.result(timeout=2.0), p2.result(timeout=2.0)
+    assert r_ok1.trace.stop_reason is None and r_ok2.trace.stop_reason is None and tr_ok.dispatched_count == 2
+

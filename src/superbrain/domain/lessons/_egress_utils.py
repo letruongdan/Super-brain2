@@ -137,6 +137,20 @@ def intersect_conditions(a: ApplicabilityCondition, b: ApplicabilityCondition) -
     )
 
 
+def admissible_overlapping(
+    candidate: LessonRecord, active_lessons: Sequence[LessonRecord], policy: LessonEgressPolicy
+) -> tuple[LessonRecord, ...]:
+    """Return active peer lessons admissible under ``policy`` whose applicability overlaps ``candidate``."""
+    return tuple(
+        item
+        for item in active_lessons
+        if item.state is LessonState.ACTIVE
+        and item.lesson_id != candidate.lesson_id
+        and _lc.check_policy_admission(item, policy=policy, require_merge_approval=False) is None
+        and conditions_overlap(candidate.applicability, item.applicability)
+    )
+
+
 def check_lineage_egress(lesson: LessonRecord, policy: LessonEgressPolicy) -> tuple[bool, str, tuple[str, ...]]:
     """Verify current ``provider_egress`` and restriction status across every source in ``lesson.lineage``."""
     if lesson.owner_id != policy.owner_id:

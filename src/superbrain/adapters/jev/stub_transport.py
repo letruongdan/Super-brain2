@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -21,6 +22,8 @@ from superbrain.core.kernel import (
 )
 from superbrain.ports.clock import MonotonicClock
 from superbrain.ports.selection_eval import (
+    JEV_BUDGET_BACKGROUND_CUTOFF_RATIO,
+    JEV_BUDGET_HARD_CUTOFF_RATIO,
     JEV_INPUT_PRICE_PER_MILLION_USD,
     JEV_MAX_REQUEST_COST_USD,
     JevAccountingPort,
@@ -29,6 +32,7 @@ from superbrain.ports.selection_eval import (
     JevPeriodAccountingSummary,
     JevPolicySnapshot,
     JevPolicyStatePort,
+    JevPolicyStopReason,
     JevRequestKind,
     JevTransportPort,
     JevTransportResponse,
@@ -239,105 +243,26 @@ class InMemoryJevPolicyStore(JevPolicyStatePort):
 
 
 class InMemoryJevAccountingStore(JevAccountingPort):
-    """In-memory Jev accounting store enforcing pre-send max reservation and non-zero unknown holds."""
+    """In-memory Jev accounting store enforcing atomic pre-send reservations, cutoffs, and unknown holds."""
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self._records: dict[str, JevInvocationAccountingRecord] = {}
         self._order: list[str] = []
+        self._budget_denied: set[str] = set()
 
-    def reserve_invocation(
-        self, *, invocation_id: str, delivery_id: str | None, request_kind: JevRequestKind,
-        period_key: str, policy_epoch: int, max_reservation_usd: str, attempt_number: int = 1,
-    ) -> JevInvocationAccountingRecord:
-        if invocation_id in self._records or Decimal(require_decimal(max_reservation_usd)) <= Decimal("0"):
-            raise _invalid("invalid invocation reservation")
-        rec = JevInvocationAccountingRecord(
-            invocation_id=invocation_id, delivery_id=delivery_id, request_kind=request_kind, period_key=period_key,
-            policy_epoch=policy_epoch, state=InvocationState.RESERVED, reserved_cost_usd=max_reservation_usd,
-            settled_cost_usd=None, cost_status="reserved", input_tokens=None, output_tokens=None,
-            outcome="pending", attempt_number=attempt_number,
-        )
-        self._records[invocation_id] = rec
-        self._order.append(invocation_id)
-        return rec
-
-    def cancel_unsent_reservation(self, invocation_id: str) -> JevInvocationAccountingRecord:
-        cur = self._records.get(invocation_id)
-        if cur is None or cur.outcome != "pending":
-            raise _invalid("can only cancel pending unsent reservation")
-        rec = replace(
-            cur, state=InvocationState.SETTLED, reserved_cost_usd="0", settled_cost_usd="0",
-            cost_status="known", input_tokens=0, output_tokens=0, outcome="cancelled_unsent",
-        )
-        self._records[invocation_id] = rec
-        return rec
-
-    def settle_invocation(
-        self, invocation_id: str, *, outcome: Literal["ok", "failed"], usage: JevUsageReport | None,
-        pinned_price_per_million_usd: str, late: bool = False,
-    ) -> JevInvocationAccountingRecord:
-        cur = self._records.get(invocation_id)
-        if cur is None:
-            raise _invalid("unknown invocation_id")
-        if cur.state is InvocationState.SETTLED:
-            raise _invalid("cannot re-settle already settled invocation")
-        if usage is None or not usage.is_known:
-            kept_res = cur.reserved_cost_usd if Decimal(cur.reserved_cost_usd) > 0 else JEV_MAX_REQUEST_COST_USD
-            rec = replace(
-                cur, state=InvocationState.OUTCOME_UNKNOWN, reserved_cost_usd=kept_res, settled_cost_usd=None,
-                cost_status="unknown", input_tokens=None,
-                output_tokens=(None if usage is None else usage.output_tokens),
-                outcome=outcome, late_response_recorded=(cur.late_response_recorded or late),
-            )
-            self._records[invocation_id] = rec
-            return rec
-        assert usage.input_tokens is not None
-        computed = _compute_cost_usd(usage.input_tokens, pinned_price_per_million_usd)
-        drift = usage.reported_cost_usd is not None and Decimal(usage.reported_cost_usd) != Decimal(computed)
-        rec = replace(
-            cur, state=InvocationState.SETTLED, reserved_cost_usd="0", settled_cost_usd=computed, cost_status="known",
-            input_tokens=usage.input_tokens, output_tokens=usage.output_tokens, outcome=outcome,
-            late_response_recorded=(cur.late_response_recorded or late), price_drift_detected=drift,
-        )
-        self._records[invocation_id] = rec
-        return rec
-
-    def mark_outcome_unknown(self, invocation_id: str, *, late: bool = False) -> JevInvocationAccountingRecord:
-        cur = self._records.get(invocation_id)
-        if cur is None:
-            raise _invalid("unknown invocation_id")
-        if cur.state is InvocationState.SETTLED:
-            raise _invalid("cannot mark already settled invocation outcome_unknown")
-        kept_res = cur.reserved_cost_usd if Decimal(cur.reserved_cost_usd) > 0 else JEV_MAX_REQUEST_COST_USD
-        rec = replace(
-            cur, state=InvocationState.OUTCOME_UNKNOWN, reserved_cost_usd=kept_res, settled_cost_usd=None,
-            cost_status="unknown", input_tokens=None, output_tokens=None, outcome="outcome_unknown",
-            late_response_recorded=(cur.late_response_recorded or late),
-        )
-        self._records[invocation_id] = rec
-        return rec
-
-    def reconcile_invocation(
-        self, invocation_id: str, *, input_tokens: int, output_tokens: int = 0,
-        reported_cost_usd: str | None = None, pinned_price_per_million_usd: str = JEV_INPUT_PRICE_PER_MILLION_USD,
-    ) -> JevInvocationAccountingRecord:
-        cur = self._records.get(invocation_id)
-        if cur is None or cur.state is not InvocationState.OUTCOME_UNKNOWN:
-            raise _invalid("only outcome_unknown invocations can be reconciled")
-        usage = JevUsageReport(
-            input_tokens=input_tokens, output_tokens=output_tokens, reported_cost_usd=reported_cost_usd
-        )
-        return self.settle_invocation(
-            invocation_id, outcome=("failed" if cur.outcome == "failed" else "ok"),
-            usage=usage, pinned_price_per_million_usd=pinned_price_per_million_usd, late=cur.late_response_recorded,
-        )
-
-    def period_summary(self, period_key: str) -> JevPeriodAccountingSummary:
-        require_period_key(period_key)
+    def _period_summary_locked(
+        self, period_key: str, *, exclude_id: str | None = None
+    ) -> JevPeriodAccountingSummary:
         settled, reserved, count, unknown_cnt = Decimal("0"), Decimal("0"), 0, 0
         for iid in self._order:
             rec = self._records[iid]
-            if rec.period_key != period_key or rec.outcome == "cancelled_unsent":
+            if (
+                rec.period_key != period_key
+                or rec.outcome == "cancelled_unsent"
+                or iid in self._budget_denied
+                or iid == exclude_id
+            ):
                 continue
             count += 1
             if rec.settled_cost_usd is not None:
@@ -352,8 +277,129 @@ class InMemoryJevAccountingStore(JevAccountingPort):
             invocation_count=count, unknown_count=unknown_cnt,
         )
 
+    def reserve_invocation(
+        self, *, invocation_id: str, delivery_id: str | None, request_kind: JevRequestKind,
+        period_key: str, policy_epoch: int, max_reservation_usd: str, attempt_number: int = 1,
+    ) -> JevInvocationAccountingRecord:
+        with self._lock:
+            if invocation_id in self._records or Decimal(require_decimal(max_reservation_usd)) <= Decimal("0"):
+                raise _invalid("invalid invocation reservation")
+            rec = JevInvocationAccountingRecord(
+                invocation_id=invocation_id, delivery_id=delivery_id, request_kind=request_kind, period_key=period_key,
+                policy_epoch=policy_epoch, state=InvocationState.RESERVED, reserved_cost_usd=max_reservation_usd,
+                settled_cost_usd=None, cost_status="reserved", input_tokens=None, output_tokens=None,
+                outcome="pending", attempt_number=attempt_number,
+            )
+            self._records[invocation_id] = rec
+            self._order.append(invocation_id)
+            return rec
+
+    def cancel_unsent_reservation(self, invocation_id: str) -> JevInvocationAccountingRecord:
+        with self._lock:
+            cur = self._records.get(invocation_id)
+            if cur is None or cur.outcome != "pending":
+                raise _invalid("can only cancel pending unsent reservation")
+            rec = replace(
+                cur, state=InvocationState.SETTLED, reserved_cost_usd="0", settled_cost_usd="0",
+                cost_status="known", input_tokens=0, output_tokens=0, outcome="cancelled_unsent",
+            )
+            self._records[invocation_id] = rec
+            self._budget_denied.discard(invocation_id)
+            return rec
+
+    def settle_invocation(
+        self, invocation_id: str, *, outcome: Literal["ok", "failed"], usage: JevUsageReport | None,
+        pinned_price_per_million_usd: str, late: bool = False,
+    ) -> JevInvocationAccountingRecord:
+        with self._lock:
+            cur = self._records.get(invocation_id)
+            if cur is None:
+                raise _invalid("unknown invocation_id")
+            if cur.state is InvocationState.SETTLED:
+                raise _invalid("cannot re-settle already settled invocation")
+            if usage is None or not usage.is_known:
+                kept_res = cur.reserved_cost_usd if Decimal(cur.reserved_cost_usd) > 0 else JEV_MAX_REQUEST_COST_USD
+                rec = replace(
+                    cur, state=InvocationState.OUTCOME_UNKNOWN, reserved_cost_usd=kept_res, settled_cost_usd=None,
+                    cost_status="unknown", input_tokens=None,
+                    output_tokens=(None if usage is None else usage.output_tokens),
+                    outcome=outcome, late_response_recorded=(cur.late_response_recorded or late),
+                )
+                self._records[invocation_id] = rec
+                return rec
+            assert usage.input_tokens is not None
+            computed = _compute_cost_usd(usage.input_tokens, pinned_price_per_million_usd)
+            drift = usage.reported_cost_usd is not None and Decimal(usage.reported_cost_usd) != Decimal(computed)
+            rec = replace(
+                cur, state=InvocationState.SETTLED, reserved_cost_usd="0", settled_cost_usd=computed,
+                cost_status="known", input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
+                outcome=outcome, late_response_recorded=(cur.late_response_recorded or late),
+                price_drift_detected=drift,
+            )
+            self._records[invocation_id] = rec
+            return rec
+
+    def mark_outcome_unknown(self, invocation_id: str, *, late: bool = False) -> JevInvocationAccountingRecord:
+        with self._lock:
+            cur = self._records.get(invocation_id)
+            if cur is None:
+                raise _invalid("unknown invocation_id")
+            if cur.state is InvocationState.SETTLED:
+                raise _invalid("cannot mark already settled invocation outcome_unknown")
+            kept_res = cur.reserved_cost_usd if Decimal(cur.reserved_cost_usd) > 0 else JEV_MAX_REQUEST_COST_USD
+            rec = replace(
+                cur, state=InvocationState.OUTCOME_UNKNOWN, reserved_cost_usd=kept_res, settled_cost_usd=None,
+                cost_status="unknown", input_tokens=None, output_tokens=None, outcome="outcome_unknown",
+                late_response_recorded=(cur.late_response_recorded or late),
+            )
+            self._records[invocation_id] = rec
+            return rec
+
+    def reconcile_invocation(
+        self, invocation_id: str, *, input_tokens: int, output_tokens: int = 0,
+        reported_cost_usd: str | None = None, pinned_price_per_million_usd: str = JEV_INPUT_PRICE_PER_MILLION_USD,
+    ) -> JevInvocationAccountingRecord:
+        with self._lock:
+            cur = self._records.get(invocation_id)
+            if cur is None or cur.state is not InvocationState.OUTCOME_UNKNOWN:
+                raise _invalid("only outcome_unknown invocations can be reconciled")
+            outcome_val: Literal["ok", "failed"] = "failed" if cur.outcome == "failed" else "ok"
+            late_val = cur.late_response_recorded
+        usage = JevUsageReport(
+            input_tokens=input_tokens, output_tokens=output_tokens, reported_cost_usd=reported_cost_usd
+        )
+        return self.settle_invocation(
+            invocation_id, outcome=outcome_val,
+            usage=usage, pinned_price_per_million_usd=pinned_price_per_million_usd, late=late_val,
+        )
+
+    def period_summary(self, period_key: str) -> JevPeriodAccountingSummary:
+        require_period_key(period_key)
+        with self._lock:
+            return self._period_summary_locked(period_key)
+
     def list_invocations(self) -> tuple[JevInvocationAccountingRecord, ...]:
-        return tuple(self._records[iid] for iid in self._order)
+        with self._lock:
+            return tuple(self._records[iid] for iid in self._order)
+
+    def commit_budget_admission(
+        self, invocation_id: str, *, monthly_cap_usd: str, is_background: bool,
+    ) -> JevPolicyStopReason | None:
+        with self._lock:
+            rec = self._records.get(invocation_id)
+            if rec is None or rec.outcome != "pending":
+                raise _invalid("unknown invocation_id")
+            cap = Decimal(require_decimal(monthly_cap_usd))
+            other_committed = Decimal(
+                self._period_summary_locked(rec.period_key, exclude_id=invocation_id).committed_total_usd
+            )
+            if other_committed >= cap * JEV_BUDGET_HARD_CUTOFF_RATIO:
+                self._budget_denied.add(invocation_id)
+                return JevPolicyStopReason.BUDGET_EXHAUSTED
+            if is_background and other_committed >= cap * JEV_BUDGET_BACKGROUND_CUTOFF_RATIO:
+                self._budget_denied.add(invocation_id)
+                return JevPolicyStopReason.BACKGROUND_CUTOFF_80PCT
+            return None
 
 
 __all__ = [

@@ -21,6 +21,7 @@ from superbrain.core.kernel import LineageRef, ObjectRef, RepoPolicy
 from superbrain.domain.lessons import (
     TERMINAL_LESSON_STATES,
     TRANSITION_TABLE,
+    check_policy_admission,
     demote_to_dormant,
     evaluate_lesson_lifecycle_oracle,
     evaluate_serving_eligibility,
@@ -33,6 +34,7 @@ from superbrain.domain.lessons import (
     verify_and_queue_conflict_check,
     verify_lesson_proof,
 )
+from superbrain.domain.lessons._lifecycle_types import check_user_confirmed_admission
 from superbrain.ports.lessons import (
     ApplicabilityCondition,
     ClaimType,
@@ -50,6 +52,7 @@ from superbrain.ports.lessons import (
     LessonState,
     ProofTaxonomyKind,
     SourceVerification,
+    compute_lesson_content_digest,
 )
 
 FIXTURE_PATH = (
@@ -509,13 +512,15 @@ def test_dormant_suspended_revoked_superseded_and_forbidden_transitions() -> Non
         proof_id="p1-dup", lesson_id="lesson-life", task_id="t1", session_ref="sha256:" + ("a" * 64), scope=scope
     )
     with pytest.raises(BrainError):
-        reactivate_from_dormant(dormant, dup_proof)
+        reactivate_from_dormant(dormant, dup_proof, policy=policy)
 
     # Dormant with genuinely new independent proof routes through pending_conflict_check -> active
     p2 = _tool_proof(
         proof_id="p2", lesson_id="lesson-life", task_id="t2", session_ref="sha256:" + ("b" * 64), scope=scope
     )
-    requeued = reactivate_from_dormant(dormant, p2, policy_epoch=1, recorded_at="2026-12-06T12:05:00Z").lesson
+    requeued = reactivate_from_dormant(
+        dormant, p2, policy_epoch=1, recorded_at="2026-12-06T12:05:00Z", policy=policy
+    ).lesson
     assert requeued.state is LessonState.PENDING_CONFLICT_CHECK
     assert evaluate_serving_eligibility(requeued, policy=policy).eligible is False
     reactivated = evaluate_lesson_lifecycle_oracle(requeued, active_lessons=(), policy=policy).final_lesson
@@ -726,3 +731,76 @@ def test_r1_f6_dormant_reactivation_rejects_technical_user_confirmed_quarantine_
     # Quarantined candidate also blocked at verify_and_queue_conflict_check.
     q_res, q_tr = verify_and_queue_conflict_check(replace(tech_cand, quarantined=True))
     assert q_tr is None and q_res.verified is False and q_res.reason_code == "ineligible_quarantined"
+
+
+def test_r9_policy_none_fail_closed_and_foreign_user_confirmed_proofs() -> None:
+    """Codex #6 & #7 twins: policy=None fails closed and foreign USER_CONFIRMED never falls back."""
+    scope = ApplicabilityCondition(topic="pytest", languages=("python",))
+    policy = _policy()
+
+    # 1. Codex #6: evaluate_serving_eligibility, check_policy_admission, reactivate_from_dormant fail closed
+    cand = _candidate_lesson(
+        lesson_id="r9-life-1", claim_type=ClaimType.PREFERENCE,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, scope=scope,
+    )
+    appr = LessonApprovalEvidence(
+        approval_id="ap-r9-1", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="lesson_confirm", lesson_id="r9-life-1", lesson_revision=1, content_digest=cand.content_digest,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    uc_p1 = normalize_evidence_submission(
+        proof_id="p-r9-u1", lesson_id="r9-life-1", lesson_revision=1,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+        task_id="t-r9-1", session_ref=None, source_snapshot_id="s1", claim_criterion="Pref",
+        conclusion_scope=scope, approval=appr,
+    )
+    active = evaluate_lesson_lifecycle_oracle(
+        replace(cand, proof_lineage=(uc_p1,)), active_lessons=(), policy=policy
+    ).final_lesson
+    assert evaluate_serving_eligibility(active, policy=policy).eligible is True
+    srv_none = evaluate_serving_eligibility(active, policy=None)
+    assert srv_none.eligible is False and srv_none.reason_code == "ineligible_policy_unavailable"
+    assert check_policy_admission(active, policy=None) == ("ineligible_policy_unavailable", False)
+
+    dorm = demote_to_dormant(
+        active, actor="user:cli", reason_code="stale", recorded_at="2026-12-06T21:00:00Z", policy_epoch=1
+    ).lesson
+    uc_p2 = replace(uc_p1, proof_id="p-r9-u2", task_id="t-r9-2", approval=replace(appr, approval_id="ap-r9-2"))
+    with pytest.raises(BrainError) as exc_dorm_none:
+        reactivate_from_dormant(dorm, uc_p2, policy=None)
+    assert "ineligible_policy_unavailable" in str(exc_dorm_none.value)
+    assert reactivate_from_dormant(dorm, uc_p2, policy=policy).lesson.state is LessonState.PENDING_CONFLICT_CHECK
+
+    # 2. Codex #7: Unsuperseded foreign USER_CONFIRMED fails verify_lesson_proof & check_user_confirmed_admission
+    tool_lesson = _candidate_lesson(
+        lesson_id="r9-tool-1", claim_type=ClaimType.TECHNICAL, taxonomy_kind=ProofTaxonomyKind.BUGFIX, scope=scope
+    )
+    tp = _tool_proof(
+        proof_id="tp-r9", lesson_id="r9-tool-1", task_id="tk-r9", session_ref="sha256:" + ("c" * 64), scope=scope
+    )
+    foreign_appr = replace(
+        appr, lesson_id="other-lesson", content_digest=compute_lesson_content_digest("Other", "Other", scope)
+    )
+    foreign_uc = normalize_evidence_submission(
+        proof_id="p-r9-foreign", lesson_id="other-lesson", lesson_revision=1,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+        task_id="t-r9-f", session_ref=None, source_snapshot_id="sf", claim_criterion="Foreign",
+        conclusion_scope=scope, approval=foreign_appr,
+    )
+    ver_mix = verify_lesson_proof(replace(tool_lesson, proof_lineage=(tp, foreign_uc)), (tp, foreign_uc))
+    assert ver_mix.verified is False and ver_mix.reason_code == "rejected_approval_subject_mismatch"
+    assert verify_lesson_proof(tool_lesson, (tp,)).verified is True
+
+    # Live direct confirmation + foreign USER_CONFIRMED also fails closed in verify_lesson_proof and admission
+    assert (
+        verify_lesson_proof(
+            cand, (uc_p1, foreign_uc), expected_store_id="store-sp5-main", current_trust_generation=1
+        ).reason_code
+        == "rejected_approval_subject_mismatch"
+    )
+    bad_active = replace(active, proof_lineage=(uc_p1, foreign_uc))
+    assert (
+        check_user_confirmed_admission(bad_active, policy, None, validate_approval_tuple, validate_approval_tuple)
+        == ("rejected_approval_subject_mismatch", False)
+    )
+

@@ -46,19 +46,7 @@ NOTICE_FILENAMES: frozenset[str] = frozenset(
 UNRECOGNIZED_LABEL = "__UNRECOGNIZED__"
 _ADMITTED_PERMISSIVE_STATUSES = (LicenseStatus.VERIFIED, LicenseStatus.INHERITED_PACK)
 _NON_LEGAL_SUFFIXES: frozenset[str] = SCRIPT_EXTENSIONS | frozenset(
-    {
-        ".png",
-        ".jpg",
-        ".jpeg",
-        ".gif",
-        ".webp",
-        ".ico",
-        ".svg",
-        ".pdf",
-        ".zip",
-        ".tar",
-        ".gz",
-    }
+    {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".svg", ".pdf", ".zip", ".tar", ".gz"}
 )
 _LICENSE_NAME_RE = re.compile(r"^(?:licen[cs]e|copying)(?:[._-].*|v?\d.*)?$")
 _NOTICE_NAME_RE = re.compile(
@@ -229,6 +217,13 @@ def parse_frontmatter_license_values(text: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(out))
 
 
+class _JsonPairs:
+    __slots__ = ("pairs",)
+
+    def __init__(self, pairs: list[tuple[str, object]]) -> None:
+        self.pairs = tuple(pairs)
+
+
 def _walk_manifest_license(val: object, out: list[str]) -> None:
     if isinstance(val, str):
         cleaned = val.strip()
@@ -237,11 +232,11 @@ def _walk_manifest_license(val: object, out: list[str]) -> None:
         else:
             norm = normalize_license_label(cleaned)
             out.append(norm if norm is not None else UNRECOGNIZED_LABEL)
-    elif isinstance(val, dict):
+    elif isinstance(val, _JsonPairs):
         extracted = False
-        for key in ("type", "spdx", "id", "name", "license"):
-            if key in val and val[key] is not None:
-                _walk_manifest_license(val[key], out)
+        for key, sub_val in val.pairs:
+            if key in ("type", "spdx", "id", "name", "license"):
+                _walk_manifest_license(sub_val, out)
                 extracted = True
         if not extracted:
             out.append(UNRECOGNIZED_LABEL)
@@ -253,17 +248,17 @@ def _walk_manifest_license(val: object, out: list[str]) -> None:
 
 
 def extract_manifest_license_values(raw_bytes: bytes) -> tuple[str, ...]:
-    """Extract normalized license labels from JSON manifests, failing closed on structured/malformed fields."""
+    """Extract normalized license labels from JSON manifests, keeping duplicate keys and explicit null."""
     try:
-        parsed = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+        parsed = json.loads(raw_bytes.decode("utf-8", errors="replace"), object_pairs_hook=_JsonPairs)
     except json.JSONDecodeError:
         return (UNRECOGNIZED_LABEL,)
-    if not isinstance(parsed, dict):
+    if not isinstance(parsed, _JsonPairs):
         return (UNRECOGNIZED_LABEL,)
     out: list[str] = []
-    for key in ("license", "licenses"):
-        if key in parsed and parsed[key] is not None:
-            _walk_manifest_license(parsed[key], out)
+    for key, val in parsed.pairs:
+        if key in ("license", "licenses"):
+            _walk_manifest_license(val, out)
     return tuple(dict.fromkeys(out))
 
 

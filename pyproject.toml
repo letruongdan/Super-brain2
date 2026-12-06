@@ -9,6 +9,7 @@ description = "Super-brain2: local-first knowledge store with layered architectu
 requires-python = ">=3.11"
 dependencies = [
     "cryptography>=44,<51",
+    "markdown-it-py>=4,<5",
     "pywin32>=311; sys_platform == 'win32'",
     "tomlkit>=0.13,<1",
     "webauthn>=2.2,<3",

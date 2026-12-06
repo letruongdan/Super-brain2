@@ -343,13 +343,7 @@ def _detect_skill_license(
             tuple(gaps),
         )
     if all(lbl != UNRECOGNIZED_LABEL and is_restricted_license_label(lbl) for lbl in unique_labels):
-        sorted_rest = sorted(set(unique_labels), key=lambda s: (len(s), s))
-        longest = sorted_rest[-1]
-        chosen_restricted = (
-            longest
-            if all(lbl.casefold() in longest.casefold() for lbl in sorted_rest)
-            else " / ".join(sorted(set(unique_labels)))
-        )
+        chosen_restricted = _format_restricted_labels(unique_labels)
         gaps.append("restricted_or_proprietary_license")
         return (
             make_bounded_license_info(
@@ -507,7 +501,7 @@ def _resolve_resource_label_set(
     if any(is_restricted_license_label(lbl) for lbl in labels):
         return (
             make_bounded_license_info(
-                " / ".join(cleaned),
+                _format_restricted_labels(labels),
                 LicenseStatus.RESTRICTED,
                 evidence_sources=(ev_src,),
             ),
@@ -580,10 +574,9 @@ def _classify_bundled_resource_license(
     if is_notice_candidate:
         labels = extract_license_file_labels(raw, is_notice=True, is_markdown=is_md)
         if any(is_restricted_license_label(lbl) for lbl in labels):
-            cleaned = [lbl if lbl != UNRECOGNIZED_LABEL else "unrecognized" for lbl in labels]
             return (
                 make_bounded_license_info(
-                    " / ".join(cleaned),
+                    _format_restricted_labels(labels),
                     LicenseStatus.RESTRICTED,
                     evidence_sources=(f"notice_file:{name}",),
                 ),
@@ -800,6 +793,18 @@ def _build_entry(
             extra_gaps.append("bundled_resource_requires_license_review")
             break
     bundled = [bundled_map[name] for name, _, _ in files if name != "SKILL.md"]
+
+    if skill_license.status is LicenseStatus.VERIFIED and skill_license.spdx_or_label in verified_notice_labels:
+        skill_gaps = tuple(g for g in skill_gaps if g != "missing_full_license_text_file")
+        if "verify_copyright_and_license_text_for_sp6" in skill_license.obligations:
+            kept_obs = tuple(o for o in skill_license.obligations if o != "verify_copyright_and_license_text_for_sp6")
+            skill_license = make_bounded_license_info(
+                skill_license.spdx_or_label,
+                skill_license.status,
+                evidence_sources=skill_license.evidence_sources,
+                obligations=kept_obs,
+                conflicts=skill_license.conflicts,
+            )
 
     content_digest = compute_skill_bundle_digest(closure_digests)
     internal_right, redist_right, class_gaps = classify_license_rights(
@@ -1111,12 +1116,41 @@ def scan_catalogs(
     return agency_report, local_report, decisions_report
 
 
+def _format_restricted_labels(labels: Sequence[str]) -> str:
+    cleaned = [lbl if lbl != UNRECOGNIZED_LABEL else "unrecognized" for lbl in labels]
+    sorted_rest = sorted(set(cleaned), key=lambda s: (len(s), s))
+    longest = sorted_rest[-1]
+    return (
+        longest
+        if all(lbl.casefold() in longest.casefold() for lbl in sorted_rest)
+        else " / ".join(sorted(set(cleaned)))
+    )
+
+
 _PUBLISH_LOCKS_GUARD = threading.Lock()
 _PUBLISH_LOCKS: dict[str, threading.Lock] = {}
 
 
 def _serialize_report_bytes(report: CatalogInventoryReport | DecisionsNeededReport) -> bytes:
     return (json.dumps(report.to_dict(), ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
+_WIN_GENERIC_RW = 0x80000000 | 0x40000000
+_WIN_OPEN_ALWAYS = 4
+_WIN_LOCK_FLAGS = 0x00000080 | 0x04000000  # FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE
+_WIN_ERR_ACCESS_DENIED = 5
+_WIN_ERR_SHARING_VIOLATION = 32
+
+
+def _strict_json_equal(a: object, b: object) -> bool:
+    """Compare JSON-like structures without conflating bool and int (e.g. True == 1)."""
+    if isinstance(a, Mapping) and isinstance(b, Mapping):
+        if set(a.keys()) != set(b.keys()):
+            return False
+        return all(_strict_json_equal(a[k], b[k]) for k in a)
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(_strict_json_equal(x, y) for x, y in zip(a, b, strict=True))
+    return type(a) is type(b) and a == b
 
 
 @contextmanager
@@ -1149,26 +1183,28 @@ def _inventory_publish_lock(resolved_dir: Path) -> Iterator[None]:
             k32.CloseHandle.restype = wintypes.BOOL
             invalid_handle = ctypes.c_void_p(-1).value
             win_path = str(lock_file)
-            if len(win_path) >= 248 and not win_path.startswith("\\\\"):
-                win_path = "\\\\?\\" + win_path
+            if len(win_path) >= 248 and not win_path.startswith("\\\\?\\"):
+                win_path = (
+                    ("\\\\?\\UNC\\" + win_path[2:]) if win_path.startswith("\\\\") else ("\\\\?\\" + win_path)
+                )
             access_denied = 0
             while True:
                 win_handle = k32.CreateFileW(
                     win_path,
-                    0x80000000 | 0x40000000,
+                    _WIN_GENERIC_RW,
                     0,
                     None,
-                    4,
-                    0x00000080 | 0x04000000,
+                    _WIN_OPEN_ALWAYS,
+                    _WIN_LOCK_FLAGS,
                     None,
                 )
                 if win_handle != invalid_handle:
                     break
                 err = ctypes.get_last_error()
-                if err == 32:
+                if err == _WIN_ERR_SHARING_VIOLATION:
                     access_denied = 0
                     time.sleep(0.005)
-                elif err == 5 and access_denied < 200:
+                elif err == _WIN_ERR_ACCESS_DENIED and access_denied < 200:
                     access_denied += 1
                     time.sleep(0.005)
                 else:
@@ -1214,9 +1250,9 @@ def _validate_coherent_reports(
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "agency_report contains entry with mismatched catalog_kind")
     if any(e.catalog_kind is not CatalogKind.LOCAL_SKILLS for e in local_report.entries):
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "local_report contains entry with mismatched catalog_kind")
-    if dict(agency_report.summary) != _summarize_entries(list(agency_report.entries)):
+    if not _strict_json_equal(dict(agency_report.summary), _summarize_entries(list(agency_report.entries))):
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "agency_report summary diverges from entries")
-    if dict(local_report.summary) != _summarize_entries(list(local_report.entries)):
+    if not _strict_json_equal(dict(local_report.summary), _summarize_entries(list(local_report.entries))):
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "local_report summary diverges from entries")
     gens = (agency_report.generated_at, local_report.generated_at, decisions_report.generated_at)
     if len(set(gens)) != 1:
@@ -1235,14 +1271,14 @@ def _validate_coherent_reports(
             ErrorCode.INTEGRITY_FAILURE,
             "decisions_report does not match agency and local inventory reports",
         )
-    core_keys = (
-        "total_decision_items",
-        "total_affected_entries",
-        "all_status_proposed",
-        "agency_pack_decisions",
-        "local_skill_decisions",
-    )
-    if any(decisions_report.summary.get(k) != expected_decisions.summary.get(k) for k in core_keys):
+    expected_dec_keys = set(expected_decisions.summary.keys())
+    actual_dec_keys = set(decisions_report.summary.keys())
+    if actual_dec_keys not in (expected_dec_keys, expected_dec_keys | {"source_report_digests"}):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "decisions_report summary keys diverge from expected schema")
+    if any(
+        not _strict_json_equal(decisions_report.summary.get(k), exp_val)
+        for k, exp_val in expected_decisions.summary.items()
+    ):
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "decisions_report summary counts diverge from inventories")
 
     agency_raw = _serialize_report_bytes(agency_report)
@@ -1253,11 +1289,14 @@ def _validate_coherent_reports(
         "inventory_agency_agents_v1.json": agency_dig,
         "inventory_local_skills_v1.json": local_dig,
     }
-    linked_summary = dict(decisions_report.summary)
-    existing_linked = linked_summary.get("source_report_digests")
-    if existing_linked is not None and existing_linked != expected_linked:
+    if "source_report_digests" in decisions_report.summary and not _strict_json_equal(
+        decisions_report.summary["source_report_digests"], expected_linked
+    ):
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "decisions_report source_report_digests mismatch")
-    linked_summary["source_report_digests"] = expected_linked
+    linked_summary: dict[str, JsonValue] = {
+        **dict(expected_decisions.summary),
+        "source_report_digests": expected_linked,
+    }
     linked_decisions = DecisionsNeededReport(
         schema_version=decisions_report.schema_version,
         generated_at=decisions_report.generated_at,
@@ -1458,13 +1497,13 @@ def load_verified_inventory_generation(
         _parse_inventory_entry_from_dict(item, expected_catalog_kind=CatalogKind.LOCAL_SKILLS)
         for item in raw_loc_entries
     ]
-    if agency_doc.get("summary") != _summarize_entries(agency_entries):
+    if not _strict_json_equal(agency_doc.get("summary"), _summarize_entries(agency_entries)):
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "agency summary diverges from entries")
-    if local_doc.get("summary") != _summarize_entries(local_entries):
+    if not _strict_json_equal(local_doc.get("summary"), _summarize_entries(local_entries)):
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "local summary diverges from entries")
     expected_dec = _build_decisions_report(agency_entries, local_entries, gen_timestamps[0]).to_dict()
     cast(dict[str, JsonValue], expected_dec["summary"])["source_report_digests"] = expected_linked
-    if dec_doc != expected_dec:
+    if not _strict_json_equal(dec_doc, expected_dec):
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "decisions report fails derivation or schema verification")
     return agency_doc, local_doc, dec_doc, digests
 

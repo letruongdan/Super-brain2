@@ -19,6 +19,7 @@ from superbrain.domain.lessons._egress_utils import (
     LessonOracleAssessment,
     PolicyProvider,
     activate_checked,
+    admissible_overlapping,
     check_lineage_egress,
     conditions_overlap,
     evaluate_lesson_egress,
@@ -73,13 +74,7 @@ def run_conflict_review(
     )
     if not proof_res.verified:
         return not_run_result(candidate.state, f"not_run_proof_invalid:{proof_res.reason_code}"), None
-    overlapping = [
-        item for item in active_lessons
-        if item.state is LessonState.ACTIVE
-        and item.lesson_id != candidate.lesson_id
-        and _lc.check_policy_admission(item, policy=init_pol, require_merge_approval=False) is None
-        and conditions_overlap(candidate.applicability, item.applicability)
-    ]
+    overlapping = admissible_overlapping(candidate, active_lessons, init_pol)
     overlap_ids = tuple(item.lesson_id for item in overlapping)
     if not overlapping:
         zero_pol = read_live_policy(init_pol, policy_provider)
@@ -90,6 +85,10 @@ def run_conflict_review(
         ) is not None:
             return not_run_result(candidate.state, zero_err), None
         assert zero_pol is not None
+        if live_overlap := admissible_overlapping(candidate, active_lessons, zero_pol):
+            return held_pending_result(
+                tuple(x.lesson_id for x in live_overlap), 0, "rules_overlap_policy_peers_changed"
+            )
         return activate_checked(
             candidate, mode=ConflictReviewMode.RULES_NO_OVERLAP, overlap_ids=(), invocations=0,
             reason="rules_no_overlap", actor=actor, policy=zero_pol, recorded_at=recorded_at,
@@ -111,6 +110,11 @@ def run_conflict_review(
         ) is not None:
             return held_pending_result(overlap_ids, invocations, guard_err)
         assert cur_pol is not None
+        live_overlap = admissible_overlapping(candidate, active_lessons, cur_pol)
+        if {x.lesson_id for x in live_overlap} - set(overlap_ids):
+            return held_pending_result(
+                tuple(x.lesson_id for x in live_overlap), invocations, "rules_overlap_policy_peers_changed"
+            )
         forb = forbidden_lows((candidate, existing), cur_pol)
         if not validate_outbound_clean(candidate, forb) or not validate_outbound_clean(existing, forb):
             return held_pending_result(overlap_ids, invocations, "rules_overlap_egress_sanitization_blocked")
@@ -149,6 +153,11 @@ def run_conflict_review(
     ) is not None:
         return held_pending_result(overlap_ids, invocations, final_err)
     assert final_pol is not None
+    final_overlap = admissible_overlapping(candidate, active_lessons, final_pol)
+    if {x.lesson_id for x in final_overlap} - set(overlap_ids):
+        return held_pending_result(
+            tuple(x.lesson_id for x in final_overlap), invocations, "rules_overlap_policy_peers_changed"
+        )
     return activate_checked(
         candidate, mode=ConflictReviewMode.JEV_CLEARED, overlap_ids=overlap_ids, invocations=invocations,
         reason="jev_cleared", actor=actor, policy=final_pol, recorded_at=recorded_at,

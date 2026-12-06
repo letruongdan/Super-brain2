@@ -230,6 +230,18 @@ def check_user_confirmed_admission(
         return None
     if not uc_proofs:
         return "rejected_missing_approval", False
+    merged_targets: dict[tuple[str, int], str] = {}
+    for pid, prev, pdigest in lesson.provenance.merged_from:
+        prev_dig = merged_targets.get((pid, prev))
+        if prev_dig is not None and prev_dig != pdigest:
+            return "rejected_approval_subject_mismatch", False
+        merged_targets[(pid, prev)] = pdigest
+    if any(
+        (p.lesson_id, p.lesson_revision) != (lesson.lesson_id, lesson.revision)
+        and (p.lesson_id, p.lesson_revision) not in merged_targets
+        for p in uc_proofs
+    ):
+        return "rejected_approval_subject_mismatch", False
     has_live_direct = any(
         (p.lesson_id, p.lesson_revision) == (lesson.lesson_id, lesson.revision)
         and validate_tuple_fn(
@@ -244,12 +256,6 @@ def check_user_confirmed_admission(
     )
     if has_live_direct:
         return None
-    merged_targets: dict[tuple[str, int], str] = {}
-    for pid, prev, pdigest in lesson.provenance.merged_from:
-        prev_dig = merged_targets.get((pid, prev))
-        if prev_dig is not None and prev_dig != pdigest:
-            return "rejected_approval_subject_mismatch", False
-        merged_targets[(pid, prev)] = pdigest
     has_ancestor_uc = False
     for uc_p in uc_proofs:
         if (uc_p.lesson_id, uc_p.lesson_revision) == (lesson.lesson_id, lesson.revision):

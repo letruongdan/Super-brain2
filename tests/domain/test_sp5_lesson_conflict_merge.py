@@ -511,6 +511,7 @@ def test_merge_lineage_proof_dedupe_and_egress_revocation_with_positive_twin() -
         actor="user:cli",
         merged_at="2026-12-06T12:30:00Z",
         policy_epoch=1,
+        policy=_policy(),
     )
     assert merged_res.superseded_parents[0].lesson.state is LessonState.SUPERSEDED
     assert merged_res.superseded_parents[1].lesson.state is LessonState.SUPERSEDED
@@ -599,7 +600,8 @@ def test_merge_same_independence_key_never_double_counts_and_egress_fail_closed(
 
     merged = merge_lessons(
         la, lb, merged_lesson_id="lm", merged_l0="Combined safe rule", merged_content="Combined",
-        merged_applicability=cond, actor="user:cli", merged_at="2026-12-06T12:40:00Z", policy_epoch=1,
+        merged_applicability=cond, actor="user:cli", merged_at="2026-12-06T12:40:00Z",
+        policy_epoch=1, policy=_policy(),
     )
     # Different proof_ids sharing (task_id, session_ref, source) -> independent_proof_count == 1!
     assert merged.independent_proof_count == 1
@@ -610,9 +612,10 @@ def test_merge_same_independence_key_never_double_counts_and_egress_fail_closed(
     with pytest.raises(BrainError) as exc_dup:
         merge_lessons(
             la, lb_conflict, merged_lesson_id="lm2", merged_l0="Combined", merged_content="Combined",
-            merged_applicability=cond, actor="user:cli", merged_at="2026-12-06T12:40:00Z", policy_epoch=1,
+            merged_applicability=cond, actor="user:cli", merged_at="2026-12-06T12:40:00Z",
+            policy_epoch=1, policy=_policy(),
         )
-    assert exc_dup.value.code is ErrorCode.INVALID_INPUT
+    assert exc_dup.value.code is ErrorCode.INVALID_INPUT and "conflicting proof_id" in str(exc_dup.value)
 
     # Jev default OFF -> 0 calls to FakeEgressReceiver
     receiver = FakeEgressReceiver()
@@ -1219,27 +1222,34 @@ def test_r3_lifecycle_reassessment_per_branch_authority_and_diamond_merge() -> N
     ).lesson
     assert dorm_requeued.state is LessonState.PENDING_CONFLICT_CHECK
 
-    # 2. Isolated missing store_id / trust_generation fails closed; stale branch fails under gen=2.
+    # 2. Missing live policy fails closed on merge_lessons; missing store_id/trust_gen fails in verify_lesson_proof.
     no_ctx_dig = compute_lesson_content_digest("Pref M1", "A+B", scope)
     no_ctx_appr = LessonApprovalEvidence(
         approval_id="ap-r3-noctx", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
         action="approve", lesson_id="r3-no-ctx", lesson_revision=1, content_digest=no_ctx_dig,
         channel="passkey_uv", assurance="human_verified", actor="user:cli",
     )
-    with pytest.raises(BrainError) as exc_no_store:
+    with pytest.raises(BrainError) as exc_no_pol:
         merge_lessons(
             pa, pb, merged_lesson_id="r3-no-ctx", merged_l0="Pref M1", merged_content="A+B",
             merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T14:00:00Z",
-            policy_epoch=1, approval=no_ctx_appr, current_trust_generation=1,
+            policy_epoch=1, approval=no_ctx_appr, current_trust_generation=1, policy=None,
         )
-    assert "rejected_missing_store_id" in str(exc_no_store.value)
-    with pytest.raises(BrainError) as exc_no_gen:
-        merge_lessons(
-            pa, pb, merged_lesson_id="r3-no-ctx", merged_l0="Pref M1", merged_content="A+B",
-            merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T14:00:00Z",
-            policy_epoch=1, approval=no_ctx_appr, expected_store_id="store-sp5-main",
-        )
-    assert "rejected_missing_trust_generation" in str(exc_no_gen.value)
+    assert "ineligible_policy_unavailable" in str(exc_no_pol.value)
+    assert (
+        verify_lesson_proof(
+            cand_forged, cand_forged.proof_lineage, expected_store_id=None,
+            current_trust_generation=1, merge_approval=pm1_appr,
+        ).reason_code
+        == "rejected_missing_store_id"
+    )
+    assert (
+        verify_lesson_proof(
+            cand_forged, cand_forged.proof_lineage, expected_store_id="store-sp5-main",
+            current_trust_generation=None, merge_approval=pm1_appr,
+        ).reason_code
+        == "rejected_missing_trust_generation"
+    )
 
     pol_gen2 = replace(_policy(), trust_generation=2)
     pc_gen2 = _pref_leaf("r3-pc2", "ap-r3-c2", trust_gen=2)
@@ -1955,47 +1965,54 @@ def test_r6_resolve_conflicted_narrowing_rebinds_user_confirmed_proofs() -> None
                 policy=pol_g1, confirm_approval=bad_confirm,
             )
 
-    # Positive twin (with policy=pol_g1 and also policy=None + explicit store_id/trust_generation)
-    for use_pol, st_arg, tg_arg in ((pol_g1, None, None), (None, "store-sp5-main", 1)):
-        resolved_tr = resolve_conflicted_lesson(
+    # policy=None now fails closed; positive twin passes with live policy=pol_g1
+    with pytest.raises(BrainError) as exc_no_pol_res:
+        resolve_conflicted_lesson(
             uc_single, target_state=LessonState.ACTIVE, approval=res_appr,
             policy_epoch=1, recorded_at="2026-12-06T17:00:00Z", narrowed_applicability=narrow,
-            expected_store_id=st_arg, current_trust_generation=tg_arg,
-            policy=use_pol, confirm_approval=confirm_appr,
+            expected_store_id="store-sp5-main", current_trust_generation=1,
+            policy=None, confirm_approval=confirm_appr,
         )
-        resolved = resolved_tr.lesson
-        assert resolved.state is LessonState.ACTIVE and resolved.applicability == narrow
-        assert evaluate_serving_eligibility(resolved, policy=pol_g1).eligible is True
-        assert evaluate_lesson_egress(resolved, pol_g1).eligible is True
-        rec = FakeEgressReceiver()
-        assert send_egress_lesson_batch((resolved,), policy=pol_g1, receiver=rec).sent is True
-        re_susp = reactivate_from_suspended(
-            replace(resolved, state=LessonState.SUSPENDED), active_lessons=(),
-            approval=replace(res_appr, approval_id="ap-re-1"), policy_epoch=1,
-            recorded_at="2026-12-06T17:01:00Z", policy=pol_g1,
-        ).lesson
-        assert re_susp.state is LessonState.ACTIVE
-        oracle = evaluate_lesson_lifecycle_oracle(resolved, active_lessons=(), policy=pol_g1)
-        assert oracle.serving_eligibility.eligible is True and oracle.egress_eligibility.eligible is True
-        assert evaluate_serving_eligibility(resolved, policy=pol_g2).eligible is False
+    assert "ineligible_policy_unavailable" in str(exc_no_pol_res.value)
 
-        other_uc = replace(
-            _mk_uc("r6-uc-other", "ap-uo", "tk-uo", "Other rule"),
-            state=LessonState.ACTIVE,
-            conflict_review_passed=True,
-        )
-        other_dig = compute_lesson_content_digest("Combined narrow", "Merged body", narrow)
-        other_mappr = LessonApprovalEvidence(
-            approval_id="ap-m-narrow", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
-            action="approve", lesson_id="r6-m-narrow", lesson_revision=1, content_digest=other_dig,
-            channel="passkey_uv", assurance="human_verified", actor="user:cli",
-        )
-        merged_after = merge_lessons(
-            resolved, other_uc, merged_lesson_id="r6-m-narrow", merged_l0="Combined narrow",
-            merged_content="Merged body", merged_applicability=narrow, actor="user:cli",
-            merged_at="2026-12-06T17:02:00Z", policy_epoch=1, approval=other_mappr, policy=pol_g1,
-        ).merged_lesson
-        assert merged_after.state is LessonState.PENDING_CONFLICT_CHECK
+    resolved_tr = resolve_conflicted_lesson(
+        uc_single, target_state=LessonState.ACTIVE, approval=res_appr,
+        policy_epoch=1, recorded_at="2026-12-06T17:00:00Z", narrowed_applicability=narrow,
+        policy=pol_g1, confirm_approval=confirm_appr,
+    )
+    resolved = resolved_tr.lesson
+    assert resolved.state is LessonState.ACTIVE and resolved.applicability == narrow
+    assert evaluate_serving_eligibility(resolved, policy=pol_g1).eligible is True
+    assert evaluate_lesson_egress(resolved, pol_g1).eligible is True
+    rec = FakeEgressReceiver()
+    assert send_egress_lesson_batch((resolved,), policy=pol_g1, receiver=rec).sent is True
+    re_susp = reactivate_from_suspended(
+        replace(resolved, state=LessonState.SUSPENDED), active_lessons=(),
+        approval=replace(res_appr, approval_id="ap-re-1"), policy_epoch=1,
+        recorded_at="2026-12-06T17:01:00Z", policy=pol_g1,
+    ).lesson
+    assert re_susp.state is LessonState.ACTIVE
+    oracle = evaluate_lesson_lifecycle_oracle(resolved, active_lessons=(), policy=pol_g1)
+    assert oracle.serving_eligibility.eligible is True and oracle.egress_eligibility.eligible is True
+    assert evaluate_serving_eligibility(resolved, policy=pol_g2).eligible is False
+
+    other_uc = replace(
+        _mk_uc("r6-uc-other", "ap-uo", "tk-uo", "Other rule"),
+        state=LessonState.ACTIVE,
+        conflict_review_passed=True,
+    )
+    other_dig = compute_lesson_content_digest("Combined narrow", "Merged body", narrow)
+    other_mappr = LessonApprovalEvidence(
+        approval_id="ap-m-narrow", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="approve", lesson_id="r6-m-narrow", lesson_revision=1, content_digest=other_dig,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    merged_after = merge_lessons(
+        resolved, other_uc, merged_lesson_id="r6-m-narrow", merged_l0="Combined narrow",
+        merged_content="Merged body", merged_applicability=narrow, actor="user:cli",
+        merged_at="2026-12-06T17:02:00Z", policy_epoch=1, approval=other_mappr, policy=pol_g1,
+    ).merged_lesson
+    assert merged_after.state is LessonState.PENDING_CONFLICT_CHECK
 
     # 2. Merged USER_CONFIRMED lesson narrowed via resolve_conflicted_lesson
     pa = replace(_mk_uc("r6-ma", "ap-ma", "tk-ma", "Merge A"), state=LessonState.ACTIVE, conflict_review_passed=True)
@@ -2189,3 +2206,112 @@ def test_r7_resolve_conflicted_narrowing_post_quarantine_fail_closed() -> None:
         ).lesson.state
         is LessonState.ACTIVE
     )
+
+
+def test_r9_conflict_policy_none_and_dynamic_peer_recheck() -> None:
+    """Codex #6 & #8 twins: policy=None fails closed and run_conflict_review detects newly admissible peers."""
+    scope = ApplicabilityCondition(topic="pytest", os_families=("windows",))
+    base_pol = _policy(jev_enabled=True)
+
+    # 1. Codex #6: resolve_conflicted_lesson(..., ACTIVE, policy=None) & reactivate_from_suspended(..., policy=None)
+    t_proof = _tool_proof(
+        proof_id="tp-r9-cm", lesson_id="r9-cm-cand", task_id="tk-r9-cm",
+        session_ref="sha256:" + ("a" * 64), scope=scope,
+    )
+    cand = _make_lesson(
+        lesson_id="r9-cm-cand", repo_id="repo-alpha", l0="Clean pytest guidance",
+        scope=scope, proofs=(t_proof,), state=LessonState.CONFLICTED,
+    )
+    res_ap = LessonApprovalEvidence(
+        approval_id="ap-r9-res", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="approve", lesson_id="r9-cm-cand", lesson_revision=1, content_digest=cand.content_digest,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    with pytest.raises(BrainError) as exc_res_none:
+        resolve_conflicted_lesson(
+            cand, target_state=LessonState.ACTIVE, approval=res_ap, policy_epoch=1,
+            recorded_at="2026-12-06T22:00:00Z", expected_store_id="store-sp5-main",
+            current_trust_generation=1, policy=None,
+        )
+    assert "ineligible_policy_unavailable" in str(exc_res_none.value)
+    resolved = resolve_conflicted_lesson(
+        cand, target_state=LessonState.ACTIVE, approval=res_ap, policy_epoch=1,
+        recorded_at="2026-12-06T22:00:00Z", policy=base_pol,
+    ).lesson
+    assert resolved.state is LessonState.ACTIVE
+
+    susp = replace(resolved, state=LessonState.SUSPENDED)
+    with pytest.raises(BrainError) as exc_susp_none:
+        reactivate_from_suspended(
+            susp, active_lessons=(), approval=res_ap, policy_epoch=1,
+            recorded_at="2026-12-06T22:01:00Z", expected_store_id="store-sp5-main",
+            current_trust_generation=1, policy=None,
+        )
+    assert "ineligible_policy_unavailable" in str(exc_susp_none.value)
+    assert reactivate_from_suspended(
+        susp, active_lessons=(), approval=res_ap, policy_epoch=1,
+        recorded_at="2026-12-06T22:01:00Z", policy=base_pol,
+    ).lesson.state is LessonState.ACTIVE
+
+    # 2. Codex #8: peer quarantine/tombstone removed under fixed (epoch, store_id, trust_generation)
+    pending_cand = replace(cand, state=LessonState.PENDING_CONFLICT_CHECK, conflict_review_passed=False)
+    peer1_p = _tool_proof(
+        proof_id="tp-r9-p1", lesson_id="r9-peer-1", task_id="tk-p1", session_ref="sha256:" + ("b" * 64), scope=scope
+    )
+    peer1 = _make_lesson(
+        lesson_id="r9-peer-1", repo_id="repo-alpha", l0="Peer one guidance",
+        scope=scope, proofs=(peer1_p,), state=LessonState.ACTIVE, conflict_review_passed=True,
+    )
+    peer2_p = _tool_proof(
+        proof_id="tp-r9-p2", lesson_id="r9-peer-2", task_id="tk-p2", session_ref="sha256:" + ("c" * 64), scope=scope
+    )
+    peer2 = _make_lesson(
+        lesson_id="r9-peer-2", repo_id="repo-alpha", l0="Peer two guidance",
+        scope=scope, proofs=(peer2_p,), state=LessonState.ACTIVE, conflict_review_passed=True,
+    )
+
+    # (a) Zero-overlap branch: peer1 initially quarantined under init_pol, unquarantined on live_pol same epoch!
+    calls_zero = [0]
+
+    def _unquarantine_on_second() -> LessonEgressPolicy:
+        calls_zero[0] += 1
+        if calls_zero[0] == 1:
+            return replace(base_pol, quarantined_digests=frozenset({peer1.content_digest}))
+        return base_pol
+
+    zero_res, zero_tr = run_conflict_review(
+        pending_cand, (peer1,), policy=base_pol, policy_provider=_unquarantine_on_second
+    )
+    assert zero_tr is None and zero_res.passed is False
+    assert zero_res.reason_code == "rules_overlap_policy_peers_changed"
+    assert zero_res.overlapping_lesson_ids == ("r9-peer-1",)
+
+    # (b) Jev-cleared branch: peer2 initially tombstoned, tombstone removed right before final pre-activation check!
+    calls_jev = [0]
+
+    def _untombstone_before_final() -> LessonEgressPolicy:
+        calls_jev[0] += 1
+        if calls_jev[0] <= 2:
+            return replace(base_pol, tombstoned_holders=frozenset({("lesson", "r9-peer-2")}))
+        return base_pol
+
+    checker = FakeConflictChecker(
+        verdicts=[JevConflictVerdict(status="ok", conflicts=False, confidence=0.95, invocation_id="inv-p1")]
+    )
+    jev_res, jev_tr = run_conflict_review(
+        pending_cand, (peer1, peer2), policy=base_pol, conflict_checker=checker,
+        policy_provider=_untombstone_before_final,
+    )
+    assert jev_tr is None and jev_res.passed is False
+    assert jev_res.reason_code == "rules_overlap_policy_peers_changed"
+    assert set(jev_res.overlapping_lesson_ids) == {"r9-peer-1", "r9-peer-2"}
+
+    # Positive twin: static overlapping clear passes cleanly
+    ok_checker = FakeConflictChecker(
+        verdicts=[JevConflictVerdict(status="ok", conflicts=False, confidence=0.95, invocation_id="inv-ok")]
+    )
+    ok_res, ok_tr = run_conflict_review(
+        pending_cand, (peer1,), policy=base_pol, conflict_checker=ok_checker, policy_provider=lambda: base_pol
+    )
+    assert ok_tr is not None and ok_res.passed is True and ok_res.resulting_state is LessonState.ACTIVE
+

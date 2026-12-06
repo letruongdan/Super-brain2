@@ -299,7 +299,11 @@ class JevSelectionPolicyEngine:
                 with self._concurrency_lock:
                     if len(self._in_flight) >= post_snap.max_concurrent:
                         post_stop = JevPolicyStopReason.CONCURRENCY_OR_QUEUE_FULL
-                    else:
+                    elif post_snap.monthly_cap_usd is not None:
+                        post_stop = self._accounting.commit_budget_admission(
+                            inv_id, monthly_cap_usd=post_snap.monthly_cap_usd, is_background=is_background
+                        )
+                    if post_stop is None:
                         self._in_flight.add(inv_id)
                         slot_acquired = True
                 if post_stop is not None:

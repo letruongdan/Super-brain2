@@ -71,20 +71,21 @@ def check_policy_admission(
         return "ineligible_digest_mismatch", False
     if lesson.quarantined:
         return "ineligible_quarantined", True
-    if policy is not None:
-        if lesson.owner_id != policy.owner_id:
-            return "ineligible_owner_mismatch", False
-        if lesson.content_digest in policy.quarantined_digests:
-            return "ineligible_policy_quarantined", True
-        if ("lesson", lesson.lesson_id) in policy.tombstoned_holders:
-            return "ineligible_tombstoned", False
-        if (
-            uc_blocked := check_user_confirmed_admission(
-                lesson, policy, merge_approval, validate_approval_tuple, validate_approval_subject,
-                require_merge_approval=require_merge_approval,
-            )
-        ) is not None:
-            return uc_blocked
+    if policy is None:
+        return "ineligible_policy_unavailable", False
+    if lesson.owner_id != policy.owner_id:
+        return "ineligible_owner_mismatch", False
+    if lesson.content_digest in policy.quarantined_digests:
+        return "ineligible_policy_quarantined", True
+    if ("lesson", lesson.lesson_id) in policy.tombstoned_holders:
+        return "ineligible_tombstoned", False
+    if (
+        uc_blocked := check_user_confirmed_admission(
+            lesson, policy, merge_approval, validate_approval_tuple, validate_approval_subject,
+            require_merge_approval=require_merge_approval,
+        )
+    ) is not None:
+        return uc_blocked
     if requesting_owner_id is not None and lesson.owner_id != requesting_owner_id:
         return "ineligible_owner_mismatch", False
     return None
@@ -290,6 +291,10 @@ def verify_lesson_proof(
     if not has_valid_content_digest(lesson):
         return ProofVerificationResult(
             False, "rejected_lesson_digest_mismatch", 0, (), False, False, LessonState.CANDIDATE
+        )
+    if any(p.source is EvidenceSource.USER_CONFIRMED and not _proof_matches_subject(p, lesson) for p in proofs):
+        return ProofVerificationResult(
+            False, "rejected_approval_subject_mismatch", 0, (), False, False, LessonState.CANDIDATE
         )
 
     subject_proofs = [p for p in proofs if _proof_matches_subject(p, lesson)]
