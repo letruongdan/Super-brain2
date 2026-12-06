@@ -34,7 +34,6 @@ from superbrain.domain.improvement._review_models import (
     ReviewSourceKind,
     SelectedReviewItem,
     SkillReviewFallback,
-    blocked_policy_fallback,
     build_internal_metadata,
     candidate_pool,
     clone_json,
@@ -43,6 +42,7 @@ from superbrain.domain.improvement._review_models import (
     fingerprint_tokens,
     invalid_input,
     parse_utc,
+    policy_read_failed_fallback,
     profile_digests,
     req_ids,
     require_aware_utc,
@@ -584,6 +584,7 @@ def execute_prepared_review(
             fb = _fb(live, win_dig, res.fallback_reason or "runner_failed", True,
                      candidate_pool(job, fallback_candidates))
         except Exception:  # noqa: BLE001
-            fb = blocked_policy_fallback(live.task_id, live.session_ref, win_dig)
+            fb = policy_read_failed_fallback(live.task_id, live.session_ref, win_dig)
+            return ReviewSendExecutionOutcome(True, gate, res, fb, "post_run_policy_read_failed")
         return ReviewSendExecutionOutcome(True, gate, res, fb)
     return ReviewSendExecutionOutcome(True, gate, res, None)

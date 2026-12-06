@@ -24,6 +24,10 @@ from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import LineageRef, ObjectRef, Principal, RepoPolicy
+from superbrain.domain.improvement._review_models import (
+    build_internal_metadata,
+    dedup_event_refs,
+)
 from superbrain.domain.improvement.review_input import (
     ExclusionReason,
     NewRecipientApproval,
@@ -3369,7 +3373,8 @@ def test_stage2_round9_execution_accounting_empty_dedup_and_bool(tmp_path: Path)
             )
             assert out_f1.invoked is True and r_fail.invocation_count == 1
             assert out_f1.run_result is not None and check_res(out_f1.run_result)
-            assert out_f1.fallback is not None and out_f1.fallback.reason == "blocked_by_policy"
+            assert out_f1.diagnostic_code == "post_run_policy_read_failed"
+            assert out_f1.fallback is not None and out_f1.fallback.reason == "policy_read_failed"
             assert out_f1.fallback.material_refs is None
             assert "material_refs" not in out_f1.fallback.to_dict()
             assert out_f1.fallback.requires_agent_submission is False
@@ -3398,7 +3403,8 @@ def test_stage2_round9_execution_accounting_empty_dedup_and_bool(tmp_path: Path)
     )
     assert out_direct_err.invoked is True and out_direct_err.run_result is not None
     assert out_direct_err.run_result.timed_out is True and out_direct_err.fallback is not None
-    assert out_direct_err.fallback.reason == "blocked_by_policy"
+    assert out_direct_err.diagnostic_code == "post_run_policy_read_failed"
+    assert out_direct_err.fallback.reason == "policy_read_failed"
     assert out_direct_err.fallback.material_refs is None
 
     out_direct_ok = execute_prepared_review(
@@ -3408,7 +3414,8 @@ def test_stage2_round9_execution_accounting_empty_dedup_and_bool(tmp_path: Path)
         request_template=req,
         post_run_policy_view_factory=lambda: copy.deepcopy(store),
     )
-    assert out_direct_ok.invoked is True and out_direct_ok.fallback is not None
+    assert out_direct_ok.invoked is True and out_direct_ok.diagnostic_code is None
+    assert out_direct_ok.fallback is not None
     assert out_direct_ok.fallback.material_refs == (turn_cand.source_ref, obs_cand.source_ref)
 
     # M1: Empty selected_items=() validates meta.window_digest upfront against empty window
@@ -3497,3 +3504,139 @@ def test_stage2_round9_execution_accounting_empty_dedup_and_bool(tmp_path: Path)
     assert execute_prepared_review(
         job=prep.job, live=ctx, runner=r_m1, request_template=req
     ).run_result is not None and r_m1.calls[-1].captured_bytes == expected_bytes
+
+
+def test_stage2_round10_policy_read_diagnostic_unhashable_and_approval_bools(tmp_path: Path) -> None:
+    """Round-10 F1/M1/M2: policy_read_failed vs blocked_by_policy, unhashable refs, approval bool identity."""
+    ctx, store, items, expected_bytes = build_dataset_1_resend()
+    turn_cand = next(i for i in items if i.item_id == "turn-1")
+    obs_cand = next(i for i in items if i.item_id == "obs-2")
+    prep = prepare_review_job(live=ctx, candidates=items)
+    assert prep.job is not None
+    req = make_run_request(tmp_path)
+
+    # F1 controls: genuine manual_submission_enabled=False and missing RepoPolicy keep blocked_by_policy + None code
+    store_manual_off = copy.deepcopy(store)
+    store_manual_off.repo_policies[REPO_ID] = replace(
+        store_manual_off.repo_policies[REPO_ID], manual_submission_enabled=False
+    )
+    out_manual_off = execute_prepared_review(
+        job=prep.job,
+        live=ctx,
+        runner=FakeSendPointRunner(exit_code=1),
+        request_template=req,
+        post_run_policy_view_factory=lambda: store_manual_off,
+    )
+    assert out_manual_off.invoked is True and out_manual_off.run_result is not None
+    assert out_manual_off.diagnostic_code is None
+    assert out_manual_off.fallback is not None and out_manual_off.fallback.reason == "blocked_by_policy"
+    assert out_manual_off.fallback.material_refs is None and out_manual_off.fallback.requires_agent_submission is False
+
+    store_missing_repo = copy.deepcopy(store)
+    del store_missing_repo.repo_policies[REPO_ID]
+    out_missing_repo = execute_prepared_review(
+        job=prep.job,
+        live=ctx,
+        runner=FakeSendPointRunner(timed_out=True),
+        request_template=req,
+        post_run_policy_view_factory=lambda: store_missing_repo,
+    )
+    assert out_missing_repo.invoked is True and out_missing_repo.run_result is not None
+    assert out_missing_repo.diagnostic_code is None
+    assert out_missing_repo.fallback is not None and out_missing_repo.fallback.reason == "blocked_by_policy"
+    assert out_missing_repo.fallback.material_refs is None
+
+    # F1 additional read error in is_quarantined
+    class QuarantineErrStore(FakePolicyStore):
+        def is_quarantined(self, digest: str) -> bool:
+            raise sqlite3.OperationalError("quarantine table corrupt")
+
+    q_err_store = QuarantineErrStore(repo_policies=copy.deepcopy(store.repo_policies))
+    out_q_err = execute_prepared_review(
+        job=prep.job,
+        live=ctx,
+        runner=FakeSendPointRunner(exit_code=1),
+        request_template=req,
+        post_run_policy_view_factory=lambda: q_err_store,
+    )
+    assert out_q_err.invoked is True and out_q_err.run_result is not None and out_q_err.run_result.exit_code == 1
+    assert out_q_err.diagnostic_code == "post_run_policy_read_failed"
+    assert out_q_err.fallback is not None and out_q_err.fallback.reason == "policy_read_failed"
+    assert out_q_err.fallback.material_refs is None and "material_refs" not in out_q_err.fallback.to_dict()
+
+    # M1: Unhashable/malformed source_ref raises BrainError(INVALID_INPUT), never TypeError
+    assert dedup_event_refs([turn_cand.source_ref, turn_cand.source_ref, obs_cand.source_ref]) == (
+        turn_cand.source_ref,
+        obs_cand.source_ref,
+    )
+    for bad_ref in ({"kind": "event", "id": "bad"}, ["event", "bad"]):
+        with pytest.raises(BrainError) as exc_dd:
+            dedup_event_refs([bad_ref])  # type: ignore[list-item]
+        assert exc_dd.value.code is ErrorCode.INVALID_INPUT
+
+        bad_ref_cand = replace(turn_cand)
+        object.__setattr__(bad_ref_cand, "source_ref", bad_ref)
+        with pytest.raises(BrainError) as exc_meta_dd:
+            build_internal_metadata(
+                ctx, [SelectedReviewItem(bad_ref_cand, ReviewSendBranch.RESEND)], prep.window_digest
+            )
+        assert exc_meta_dd.value.code is ErrorCode.INVALID_INPUT
+
+        bad_ref_job = replace(prep.job, selected_items=(SelectedReviewItem(bad_ref_cand, ReviewSendBranch.RESEND),))
+        r_unh = FakeSendPointRunner()
+        for ctx_unh in (ctx, replace(ctx, quota_remaining=0)):
+            with pytest.raises(BrainError) as exc_rc_dd:
+                recheck_before_send(job=bad_ref_job, live=ctx_unh)
+            assert exc_rc_dd.value.code is ErrorCode.INVALID_INPUT
+            with pytest.raises(BrainError) as exc_ex_dd:
+                execute_prepared_review(job=bad_ref_job, live=ctx_unh, runner=r_unh, request_template=req)
+            assert exc_ex_dd.value.code is ErrorCode.INVALID_INPUT
+        assert r_unh.invocation_count == 0
+
+    # M2: Strict bool identity checks on appr.approved is not True & appr.revoked is not False
+    ctx2, store2, items2, expected2 = build_dataset_2_new_recipient()
+    p2_valid = prepare_review_job(live=ctx2, candidates=[items2[0]])
+    assert p2_valid.job is not None
+    job2 = p2_valid.job
+    mix_resend = make_candidate(
+        item_id="mix-resend-r10",
+        sequence=2,
+        recorded_at="2026-12-06T09:13:00Z",
+        source_kind=ReviewSourceKind.OBSERVED_HANDOFF_ITEM,
+        summary_kind="command_exit",
+        content={"command": "pytest -q", "exit_code": 0},
+        profile=ctx2.target_profile,
+        segment_id="seg-tgt-01",
+    )
+    expected_mix = expected_outbound_bytes([
+        {"content_kind": "observed_handoff_item", "summary_kind": "command_exit", "content": mix_resend.content}
+    ])
+
+    def check_approval_bypass(field_name: str, bad_val: object) -> None:
+        s_bad = copy.deepcopy(store2)
+        assert len(s_bad.approvals) == 1
+        object.__setattr__(s_bad.approvals[0], field_name, bad_val)
+        ctx_bad = replace(ctx2, policy_view=s_bad)
+        p_only = prepare_review_job(live=ctx_bad, candidates=[items2[0]])
+        assert p_only.job is None and p_only.blocked_reason == "no_eligible_recipient"
+        assert [(e.item_id, e.reason) for e in p_only.exclusions] == [
+            (items2[0].item_id, ExclusionReason.RECIPIENT_MISMATCH_UNAPPROVED)
+        ]
+        p_mix = prepare_review_job(live=ctx_bad, candidates=[items2[0], mix_resend])
+        assert p_mix.job is not None and p_mix.job.outbound_payload.canonical_bytes == expected_mix
+        assert [(e.item_id, e.reason) for e in p_mix.exclusions] == [
+            (items2[0].item_id, ExclusionReason.RECIPIENT_MISMATCH_UNAPPROVED)
+        ]
+        r_ap = FakeSendPointRunner()
+        ex_ap = execute_prepared_review(job=job2, live=ctx_bad, runner=r_ap, request_template=req)
+        assert ex_ap.invoked is False and ex_ap.gate_outcome.blocked_reason == "source_unavailable"
+        assert r_ap.invocation_count == 0
+
+    for bad_approved in ("yes", 1):
+        check_approval_bypass("approved", bad_approved)
+    for bad_revoked in (0, "", None):
+        check_approval_bypass("revoked", bad_revoked)
+
+    r_pos2 = FakeSendPointRunner()
+    ex_pos2 = execute_prepared_review(job=job2, live=ctx2, runner=r_pos2, request_template=req)
+    assert ex_pos2.invoked is True and ex_pos2.diagnostic_code is None and r_pos2.calls[0].captured_bytes == expected2

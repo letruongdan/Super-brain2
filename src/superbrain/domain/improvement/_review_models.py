@@ -140,8 +140,10 @@ def require_event_refs(refs: Sequence[kernel.ObjectRef]) -> None:
 
 
 def dedup_event_refs(refs: Iterable[kernel.ObjectRef]) -> tuple[kernel.ObjectRef, ...]:
-    """Return distinct ObjectRefs preserving first-seen deterministic order."""
-    return tuple(dict.fromkeys(refs))
+    """Validate and return distinct ``event`` ObjectRefs preserving deterministic order."""
+    items = tuple(refs)
+    require_event_refs(items)
+    return tuple(dict.fromkeys(items))
 
 
 def profile_digests(rp: continuity.RecipientProfile) -> tuple[str, ...]:
@@ -457,6 +459,7 @@ class ReviewSendExecutionOutcome:
     gate_outcome: ReviewSendGateOutcome
     run_result: skill_review.ReviewRunResult | None
     fallback: SkillReviewFallback | None
+    diagnostic_code: str | None = None
 
 
 def build_internal_metadata(
@@ -482,8 +485,8 @@ def candidate_pool(
     return (job.fallback_pool or tuple(s.candidate for s in job.selected_items)) if override is None else override
 
 
-def blocked_policy_fallback(task_id: str, session_ref: str, win_digest: str) -> SkillReviewFallback:
-    """Return fail-closed ``blocked_by_policy`` fallback omitting ``material_refs``."""
+def policy_read_failed_fallback(task_id: str, session_ref: str, win_digest: str) -> SkillReviewFallback:
+    """Return fail-closed ``policy_read_failed`` fallback omitting ``material_refs``."""
     return SkillReviewFallback(
-        "skill_review_pending", task_id, session_ref, win_digest, "blocked_by_policy", None, False
+        "skill_review_pending", task_id, session_ref, win_digest, "policy_read_failed", None, False
     )
