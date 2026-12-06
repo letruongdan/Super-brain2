@@ -72,9 +72,15 @@ def _onum(obj: Mapping[str, JsonValue], key: str) -> float | None:
     val = obj.get(key)
     if val is None:
         return None
-    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
         raise _bad(f"{key} must be finite float or null")
-    return float(val)
+    try:
+        out = float(val)
+    except OverflowError as exc:
+        raise _bad(f"{key} must be finite float or null") from exc
+    if not math.isfinite(out):
+        raise _bad(f"{key} must be finite float or null")
+    return out
 
 
 def _en(obj: Mapping[str, JsonValue], key: str, cls: type[_E], default: _E | None = None) -> _E:
@@ -233,8 +239,7 @@ def parse_metrics_input(raw: Mapping[str, JsonValue]) -> m.MetricsOracleInput:
             _s(o, "lesson_id"), _i(o, "revision_epoch"), _i(o, "revision"), _s(o, "digest"),
             _i(o, "control_n"), _i(o, "treatment_n"), _onum(o, "control_rate"), _onum(o, "treatment_rate"),
             _onum(o, "effect_estimate"), _onum(o, "ci_low"), _onum(o, "ci_high"),
-            _b(o, "quality_gates_passed"), _strs(o, "failure_reasons"),
-        )),
+            _b(o, "quality_gates_passed"), _strs(o, "failure_reasons"), _s(o, "deployment_mode", "single_user"))),
         cost_ceiling=_os(r, "cost_ceiling"),
         price_drift_tolerance_ratio=_s(r, "price_drift_tolerance_ratio", "0.05"),
         unresolved_accounting_locks_count=_i(r, "unresolved_accounting_locks_count", 0),
@@ -300,7 +305,7 @@ DEFAULT_OPEN_POLICY_DECISIONS: tuple[OpenPolicyDecision, ...] = (
                        "Split known, unknown, unreconciled_reservation; default drift ratio 0.05 vs pinned price."),
     OpenPolicyDecision("A-P5", "Claim labeling threshold",
                        "Passive/funnel/skill-loop/trends stay 'tương quan'; "
-                       "'nhân quả' requires gates + n>=30 per arm."),
+                       "'nhân quả' requires multi_user, gates, and n>=30 per arm."),
     OpenPolicyDecision("A-P6", "Trend windowing & cross-harness warning",
                        "Sort period_id buckets; warn when capture_tier or capture_gaps differ across harnesses."),
 )
@@ -473,28 +478,21 @@ def query_skill_usage(
 
 
 def query_passive_signals(
-    inp: m.MetricsOracleInput,
-    *,
-    repo_id: str | None = None,
-    harness_id: str | None = None,
-    task_kind: str | None = None,
+    inp: m.MetricsOracleInput, *, repo_id: str | None = None,
+    harness_id: str | None = None, task_kind: str | None = None,
 ) -> PassiveSignalsQueryResult:
     res = m.compute_metrics_oracle(inp)
-    filtered = tuple(
-        p for p in res.passive_slices
-        if (repo_id is None or p.repo_id == repo_id) and (harness_id is None or p.harness_id == harness_id)
-        and (task_kind is None or p.task_kind == task_kind)
-    )
+    filtered = tuple(p for p in res.passive_slices
+                     if (repo_id is None or p.repo_id == repo_id) and (harness_id is None or p.harness_id == harness_id)
+                     and (task_kind is None or p.task_kind == task_kind))
     st, cl = _passive_status(filtered)
     return PassiveSignalsQueryResult(
         ReportPinMetadata(inp.spec_path, inp.spec_sha256, inp.base_commit), filtered,
-        res.cross_harness_comparability_warning, res.comparability_reasons, st, cl,
-    )
+        res.cross_harness_comparability_warning, res.comparability_reasons, st, cl)
 
 
 def query_jev_cost(inp: m.MetricsOracleInput) -> JevCostQueryResult:
     res = m.compute_metrics_oracle(inp)
     return JevCostQueryResult(
         ReportPinMetadata(inp.spec_path, inp.spec_sha256, inp.base_commit),
-        res.jev_cost, m.MetricStatus.OK if res.jev_cost.invocation_count > 0 else m.MetricStatus.UNAVAILABLE,
-    )
+        res.jev_cost, m.MetricStatus.OK if res.jev_cost.invocation_count > 0 else m.MetricStatus.UNAVAILABLE)

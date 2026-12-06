@@ -403,6 +403,9 @@ class OptionComparisonReportDto(_CanonicalJsonDto):
     recommended_policy_mode: HoldoutPolicyMode
     open_decisions: tuple[OpenPolicyDecisionRef, ...]
 
+    def to_dict(self) -> dict[str, JsonValue]:
+        return dataclass_to_dict(self)
+
 
 def holdout_evaluation_to_dto(
     evaluation: HoldoutBatchEvaluation, *, open_decisions: Sequence[OpenPolicyDecisionRef] | None = None
@@ -436,7 +439,7 @@ def option_comparison_to_dto(
         report_kind="sp6_holdout_option_comparison_v1",
         spec=PinnedSpecMetadata(),
         seed=comparison.seed,
-        holdout_probability=round(comparison.holdout_probability, 6),
+        holdout_probability=comparison.holdout_probability,
         option_i=OptionComparisonPolicyDto.from_domain(comparison.option_i),
         option_ii=OptionComparisonPolicyDto.from_domain(comparison.option_ii),
         recommended_policy_mode=HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK,
@@ -447,7 +450,7 @@ def option_comparison_to_dto(
 def build_holdout_report(
     observations: Sequence[HoldoutTrialObservation],
     *,
-    deployment_mode: DeploymentMode = DeploymentMode.MULTI_USER,
+    deployment_mode: DeploymentMode = DeploymentMode.SINGLE_USER,
     gate_config: QualityGateConfig | None = None,
     peeking: PeekingContext | None = None,
     open_decisions: Sequence[OpenPolicyDecisionRef] | None = None,

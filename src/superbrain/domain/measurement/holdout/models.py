@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, fields
 from enum import StrEnum
@@ -10,12 +9,26 @@ from enum import StrEnum
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
-    IDEMPOTENCY_KEY_RE,
     is_strict_int,
     require_non_negative_int,
     require_opaque_id,
     require_positive_int,
     require_sha256_digest,
+)
+from superbrain.domain.measurement.holdout._validate import (
+    compute_request_digest_for_fields,
+)
+from superbrain.domain.measurement.holdout._validate import (
+    require_bool as require_bool,
+)
+from superbrain.domain.measurement.holdout._validate import (
+    require_finite_float as require_finite_float,
+)
+from superbrain.domain.measurement.holdout._validate import (
+    require_idempotency_key as require_idempotency_key,
+)
+from superbrain.domain.measurement.holdout._validate import (
+    require_probability as require_probability,
 )
 
 SPEC_PATH = "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md"
@@ -113,36 +126,6 @@ class CausalConclusion(StrEnum):
     CAUSAL_BENEFIT_SUPPORTED = "causal_benefit_supported"
     CAUSAL_HARM_DORMANT_RECOMMENDED = "causal_harm_dormant_recommended"
     CAUSAL_INCONCLUSIVE_NEUTRAL = "causal_inconclusive_neutral"
-
-
-def require_finite_float(value: object, *, label: str = "float") -> float:
-    """Validate that ``value`` is an int/float (excluding bool) and finite."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise BrainError(ErrorCode.INVALID_INPUT, f"invalid numeric {label}")
-    result = float(value)
-    if not math.isfinite(result):
-        raise BrainError(ErrorCode.INVALID_INPUT, f"non-finite {label}")
-    return result
-
-
-def require_probability(value: object, *, label: str = "probability") -> float:
-    """Validate a finite probability in ``[0.0, 1.0]``."""
-    prob = require_finite_float(value, label=label)
-    if not (0.0 <= prob <= 1.0):
-        raise BrainError(ErrorCode.INVALID_INPUT, f"out-of-range {label}")
-    return prob
-
-
-def require_bool(value: object, *, label: str = "bool") -> bool:
-    if type(value) is not bool:
-        raise BrainError(ErrorCode.INVALID_INPUT, f"invalid boolean {label}")
-    return value
-
-
-def require_idempotency_key(value: object) -> str:
-    if not isinstance(value, str) or IDEMPOTENCY_KEY_RE.fullmatch(value) is None:
-        raise BrainError(ErrorCode.INVALID_INPUT, "invalid idempotency_key")
-    return value
 
 
 def _require_attrs(obj: object, validator: Callable[[object], object], *names: str) -> None:
@@ -311,6 +294,16 @@ class DeliveryRequest:
         if len({c.ref for c in self.candidates}) != len(self.candidates):
             raise BrainError(ErrorCode.INVALID_INPUT, "duplicate candidate lesson_ref in delivery")
         require_sha256_digest(self.request_digest)
+        expected = compute_request_digest_for_fields(
+            mode_value=self.mode.value,
+            task_id=self.task_id,
+            principal_id=self.principal_id,
+            repo_id=self.repo_id,
+            checkout_id=self.checkout_id,
+            candidate_dicts=[c.to_dict() for c in self.candidates],
+        )
+        if self.request_digest != expected:
+            raise BrainError(ErrorCode.INVALID_INPUT, "request_digest mismatch")
 
 
 @dataclass(frozen=True)

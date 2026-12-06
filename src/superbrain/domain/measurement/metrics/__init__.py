@@ -222,7 +222,7 @@ METRIC_DICTIONARY: tuple[MetricDefinition, ...] = (
                      ("active_tier",), _C),
     MetricDefinition("lesson_benefit_holdout", "holdout", "Standalone lesson ITT benefit + CI",
                      "treatment - control", "enrolled tasks per arm", "(lesson_ref)", "task_id",
-                     "causal iff quality_gates_passed & n>=30/arm",
+                     "causal iff multi_user & quality_gates_passed & n>=30/arm",
                      ("control_n", "treatment_n", "quality_gates_passed"), ClaimLabel.CAUSAL),
     MetricDefinition("sp6_period_trends", "trends", "Period buckets for work deliveries, errors, Jev cost",
                      "period-scoped counts & sums", "period records", "period_id", "(period_id, entity_id)",
@@ -254,8 +254,8 @@ def _compute_lessons(items: Sequence[LessonBenefitInput]) -> tuple[tuple[LessonB
     rows: list[LessonBenefitSummary] = []
     for item in sorted(deduped.values(), key=lambda x: (x.lesson_id, x.revision_epoch, x.revision, x.digest)):
         has_est = item.effect_estimate is not None and item.ci_low is not None and item.ci_high is not None
-        causal_ok = (item.quality_gates_passed and item.control_n >= _MIN_CAUSAL_ARM_N
-                     and item.treatment_n >= _MIN_CAUSAL_ARM_N and has_est)
+        causal_ok = (item.deployment_mode == "multi_user" and item.quality_gates_passed
+                     and item.control_n >= _MIN_CAUSAL_ARM_N and item.treatment_n >= _MIN_CAUSAL_ARM_N and has_est)
         label = ClaimLabel.CAUSAL if causal_ok else (
             ClaimLabel.CORRELATIONAL if has_est else ClaimLabel.UNAVAILABLE
         )

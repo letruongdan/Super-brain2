@@ -297,13 +297,14 @@ def test_round13_p2_same_target_multi_collision_exact_cap_parity() -> None:
         _apply_strict(pf, d_esc, pol, "rejected")
     assert exc_esc.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
 
-    keys_513 = _eyj_eyk_keys(10, 513)
-    d513: dict[str, JsonValue] = {k: "clean" for k in keys_513}
-    assert _sp1_allows(pf, d513, pol)
-    _apply_strict(pf, d513, pol, "rejected")
+    keys_514 = _eyj_eyk_keys(10, 514)
+    d514: dict[str, JsonValue] = {k: "clean" for k in keys_514}
+    assert _sp1_allows(pf, d514, pol)
+    _apply_strict(pf, d514, pol, "rejected")
     for bad_val in ("<private>x</private>", float("nan"), 2**63, "sk-" + "a" * 20):
-        d513_bad = dict(d513)
-        d513_bad[keys_513[-1]] = bad_val
-        assert not _sp1_allows(pf, d513_bad, pol)
-        with pytest.raises(pb.PublicBundleError):
-            _apply_strict(pf, d513_bad, pol, "rejected")
+        d514_bad = dict(d514)
+        d514_bad[keys_514[-1]] = bad_val
+        assert not _sp1_allows(pf, d514_bad, pol)
+        with pytest.raises(pb.PublicBundleError) as exc_514:
+            _apply_strict(pf, d514_bad, pol, "rejected")
+        assert exc_514.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED

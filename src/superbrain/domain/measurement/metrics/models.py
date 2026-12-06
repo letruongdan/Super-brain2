@@ -22,15 +22,18 @@ def _chk(cond: bool, msg: str = "invalid input") -> None:
     if not cond:
         raise BrainError(ErrorCode.INVALID_INPUT, msg)
 
+def _is_fin(val: object) -> bool:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(val))
+    except OverflowError:
+        return False
 
 def _v(
-    oids: Sequence[str] = (),
-    opt_oids: Sequence[str | None] = (),
-    nn: Sequence[int] = (),
-    opt_nn: Sequence[int | None] = (),
-    bools: Sequence[bool] = (),
-    enums: Sequence[tuple[object, type[StrEnum]]] = (),
-    fin: Sequence[float | None] = (),
+    oids: Sequence[str] = (), opt_oids: Sequence[str | None] = (), nn: Sequence[int] = (),
+    opt_nn: Sequence[int | None] = (), bools: Sequence[bool] = (),
+    enums: Sequence[tuple[object, type[StrEnum]]] = (), fin: Sequence[float | None] = (),
 ) -> None:
     for s1 in oids:
         _k.require_opaque_id(s1)
@@ -42,14 +45,11 @@ def _v(
     for n2 in opt_nn:
         if n2 is not None:
             _k.require_non_negative_int(n2)
-    _chk(all(type(b) is bool for b in bools) and all(isinstance(e, c) for e, c in enums) and all(
-        f is None or (not isinstance(f, bool) and isinstance(f, (int, float)) and math.isfinite(f)) for f in fin
-    ))
-
+    _chk(all(type(b) is bool for b in bools) and all(isinstance(e, c) for e, c in enums)
+         and all(f is None or _is_fin(f) for f in fin))
 
 def _tup(vals: object, cls: type[object]) -> None:
     _chk(isinstance(vals, tuple) and all(isinstance(x, cls) for x in vals), f"expected tuple of {cls.__name__}")
-
 
 def _oid_tup(vals: object) -> None:
     _chk(isinstance(vals, tuple))
@@ -182,6 +182,8 @@ class SkillDeliveryRecord:
         _chk(self.mode in ("work", "discover"))
         _tup(self.nominated_skills, SkillRef)
         _oid_tup(self.redacted_skill_ids)
+        redacted = frozenset(self.redacted_skill_ids)
+        _chk(all(r.skill_id not in redacted for r in self.nominated_skills), "redacted skill in nominated_skills")
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,7 +225,6 @@ class SkillReadAckRecord:
         _tup(self.resource_digests, _k.ResourceDigest)
         _chk(bool(self.resource_digests) and len({r.name for r in self.resource_digests}) == len(self.resource_digests))
 
-
 @dataclass(frozen=True, slots=True)
 class AgentSkillClaimRecord:
     claim_id: str
@@ -263,7 +264,6 @@ class ObservedSkillUseRecord:
         _tup(self.resource_digests, _k.ResourceDigest)
         _chk(len({r.name for r in self.resource_digests}) == len(self.resource_digests), "duplicate resource")
 
-
 @dataclass(frozen=True, slots=True)
 class SkillPatchEventRecord:
     patch_id: str
@@ -279,7 +279,6 @@ class SkillPatchEventRecord:
         _v((self.patch_id, self.task_id, self.repo_id, self.harness_id, self.os_name),
            enums=((self.actor_kind, SkillAuthorKind),))
         _chk(isinstance(self.base_ref, SkillRef) and isinstance(self.target_ref, SkillRef))
-
 
 @dataclass(frozen=True, slots=True)
 class TaskObservationRecord:
@@ -393,10 +392,9 @@ class ApprovalAuditRecord:
     def __post_init__(self) -> None:
         _v((self.approval_id,), enums=((self.action, _ka.ApprovalAction), (self.channel, _ka.ApprovalChannel),
                                       (self.assurance, _ka.AssuranceLevel), (self.risk_level, _ka.RiskLevel)))
-        _chk(_ka.assurance_for(self.channel) is self.assurance, "assurance mismatch")
-        _chk(self.action not in _ka.ALWAYS_HIGH_ACTIONS or self.risk_level is _ka.RiskLevel.HIGH, "requires HIGH")
-        _chk(self.risk_level is not _ka.RiskLevel.HIGH or self.channel in _ka.SIGNER_CHANNELS, "requires signer")
-
+        _chk(_ka.assurance_for(self.channel) is self.assurance
+             and (self.action not in _ka.ALWAYS_HIGH_ACTIONS or self.risk_level is _ka.RiskLevel.HIGH)
+             and (self.risk_level is not _ka.RiskLevel.HIGH or self.channel in _ka.SIGNER_CHANNELS))
 
 @dataclass(frozen=True, slots=True)
 class DurabilityObservation:
@@ -406,7 +404,6 @@ class DurabilityObservation:
     def __post_init__(self) -> None:
         _chk(self.tier is None or isinstance(self.tier, DurabilityTier))
         _oid_tup(self.reasons)
-
 
 @dataclass(frozen=True, slots=True)
 class LessonBenefitInput:
@@ -423,6 +420,7 @@ class LessonBenefitInput:
     ci_high: float | None
     quality_gates_passed: bool
     failure_reasons: tuple[str, ...] = ()
+    deployment_mode: str = "single_user"
 
     def __post_init__(self) -> None:
         _v((self.lesson_id,), nn=(self.revision_epoch, self.control_n, self.treatment_n),
@@ -430,10 +428,11 @@ class LessonBenefitInput:
            fin=(self.control_rate, self.treatment_rate, self.effect_estimate, self.ci_low, self.ci_high))
         _k.require_positive_int(self.revision)
         _k.require_sha256_digest(self.digest)
-        _chk(all(r is None or 0.0 <= r <= 1.0 for r in (self.control_rate, self.treatment_rate)), "rate out of [0,1]")
-        _chk(self.ci_low is None or self.ci_high is None or self.ci_low <= self.ci_high, "ci_low exceeds ci_high")
-        _chk(self.effect_estimate is None or ((self.ci_low is None or self.ci_low <= self.effect_estimate)
-             and (self.ci_high is None or self.effect_estimate <= self.ci_high)), "effect outside CI")
+        _chk(all(r is None or 0.0 <= r <= 1.0 for r in (self.control_rate, self.treatment_rate))
+             and (self.ci_low is None or self.ci_high is None or self.ci_low <= self.ci_high)
+             and (self.effect_estimate is None or ((self.ci_low is None or self.ci_low <= self.effect_estimate)
+                  and (self.ci_high is None or self.effect_estimate <= self.ci_high)))
+             and self.deployment_mode in ("single_user", "multi_user"))
         _oid_tup(self.failure_reasons)
 
 
@@ -463,8 +462,7 @@ class MetricsOracleInput:
 
     def __post_init__(self) -> None:
         if (self.spec_path, self.spec_sha256, self.base_commit) != (
-            PINNED_SPEC_PATH, PINNED_SPEC_SHA256, PINNED_BASE_COMMIT,
-        ):
+            PINNED_SPEC_PATH, PINNED_SPEC_SHA256, PINNED_BASE_COMMIT):
             raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "spec pin mismatch")
         for val, typ in (
             (self.repo_configs, RepoObservationConfig), (self.skill_versions, SkillVersionMeta),
@@ -473,15 +471,13 @@ class MetricsOracleInput:
             (self.observed_skill_uses, ObservedSkillUseRecord), (self.skill_patches, SkillPatchEventRecord),
             (self.tasks, TaskObservationRecord), (self.sessions, SessionTelemetryRecord),
             (self.rehearsals, HandoffRehearsalRecord), (self.invocations, JevInvocationRecord),
-            (self.approvals, ApprovalAuditRecord), (self.lesson_benefits, LessonBenefitInput),
-        ):
+            (self.approvals, ApprovalAuditRecord), (self.lesson_benefits, LessonBenefitInput)):
             _tup(val, typ)
         _chk(isinstance(self.durability, DurabilityObservation))
         for amt in (self.cost_ceiling, self.price_drift_tolerance_ratio):
             if amt is not None:
                 _k.require_decimal(amt)
         _k.require_non_negative_int(self.unresolved_accounting_locks_count)
-
 
 @dataclass(frozen=True, slots=True)
 class FunnelAuditCounts:

@@ -34,7 +34,6 @@ class FunnelLevelCounts:
     observed: int
     observed_tasks: int
 
-
 @dataclass(frozen=True, slots=True)
 class SkillSliceUsage:
     skill_ref: m.SkillRef
@@ -208,16 +207,13 @@ def _res_key(items: tuple[ResourceDigest, ...]) -> tuple[tuple[str, str], ...]:
 def _mean(vals: Sequence[int]) -> float | None:
     return (sum(vals) / len(vals)) if vals else None
 
-
 def _sk(ref: m.SkillRef, repo: str, harness: str, os_name: str) -> _SliceKey:
     return (ref.key(), repo, harness, os_name)
-
 
 def outcome_known(t: m.TaskObservationRecord) -> bool:
     return (t.capture_tier is not m.CaptureTier.UNAVAILABLE
             and t.observation_completeness is m.ObservationCompleteness.COMPLETE
             and t.observed_outcome in (m.OutcomeValue.SUCCESS, m.OutcomeValue.FAILURE))
-
 
 def compute_funnel(
     inp: m.MetricsOracleInput,
@@ -225,22 +221,30 @@ def compute_funnel(
            tuple[SkillSliceUsage, ...], m.FunnelAuditCounts]:
     meta_by_ref, _ = dedup_by_key(inp.skill_versions, lambda x: x.ref.key(), "skill_version")
     all_d, deliv_rep = dedup_by_key(
-        [replace(d, replayed=False) for d in inp.deliveries], lambda d: d.delivery_id, "delivery_id",
-    )
+        [replace(d, replayed=False) for d in inp.deliveries], lambda d: d.delivery_id, "delivery_id")
     work_d = {k: v for k, v in all_d.items() if v.mode == "work"}
     rcpts, rcpt_rep = dedup_by_key(inp.send_receipts, lambda r: r.served_receipt_id, "served_receipt_id")
     acc: dict[_SliceKey, _SliceAcc] = defaultdict(_SliceAcc)
-    nom_pairs = {(d.delivery_id, r.key()) for d in work_d.values() for r in d.nominated_skills}
+    redacted_by_task: dict[str, set[str]] = defaultdict(set)
+    nom_pairs: set[tuple[str, tuple[str, int, int, str]]] = set()
     for d in work_d.values():
+        red = frozenset(d.redacted_skill_ids)
+        if red:
+            redacted_by_task[d.task_id].update(red)
         for ref in d.nominated_skills:
+            if ref.skill_id in red:
+                continue
+            nom_pairs.add((d.delivery_id, ref.key()))
             a = acc[_sk(ref, d.repo_id, d.harness_id, d.os_name)]
             a.sel_d.add(d.delivery_id)
             a.sel_t.add(d.task_id)
             (a.rules_d if d.selector_path is SelectorPath.RULES else a.jev_d).add(d.delivery_id)
-
     valid_rcpts: dict[str, m.SkillSendReceiptRecord] = {}
     inv_r = unv_s = exp_tot = blk_tot = 0
     for r in rcpts.values():
+        if r.skill_ref.skill_id in redacted_by_task.get(r.task_id, ()):
+            inv_r += 1
+            continue
         skey = _sk(r.skill_ref, r.repo_id, r.harness_id, r.os_name)
         if r.read_mode is m.ReadMode.EXPLICIT:
             if r.state is m.SendStatus.SERVED_ONLY:
@@ -259,11 +263,9 @@ def compute_funnel(
         elif r.state in (m.SendStatus.PENDING, m.SendStatus.UNKNOWN):
             unv_s += 1
         else:
-            valid_rcpts[r.served_receipt_id] = r
-            a = acc[skey]
+            valid_rcpts[r.served_receipt_id], a = r, acc[skey]
             a.srv_d.add(r.delivery_id)
             a.srv_t.add(r.task_id)
-
     valid_acks: dict[str, m.SkillReadAckRecord] = {}
     dup_a = inv_a = 0
     for ack in dedup_by_key(inp.read_acks, lambda x: x.ack_id, "ack_id")[0].values():
@@ -275,8 +277,7 @@ def compute_funnel(
             continue
         if (prev := valid_acks.get(ack.served_receipt_id)) is not None:
             if (prev.task_id, prev.principal_id, prev.skill_ref, _res_key(prev.resource_digests)) != (
-                ack.task_id, ack.principal_id, ack.skill_ref, _res_key(ack.resource_digests)
-            ):
+                ack.task_id, ack.principal_id, ack.skill_ref, _res_key(ack.resource_digests)):
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, "conflicting ReadAck for same served_receipt_id")
             dup_a += 1
             continue
@@ -285,13 +286,14 @@ def compute_funnel(
         a = acc[_sk(rcpt.skill_ref, rcpt.repo_id, rcpt.harness_id, rcpt.os_name)]
         a.ack_d.add(rcpt.delivery_id)
         a.ack_t.add(rcpt.task_id)
-
     by_bind: dict[_BindKey, list[m.SkillSendReceiptRecord]] = defaultdict(list)
     for rcpt in valid_rcpts.values():
         assert rcpt.delivery_id is not None
         by_bind[(rcpt.delivery_id, rcpt.task_id, rcpt.principal_id,
                  rcpt.repo_id, rcpt.harness_id, rcpt.os_name, rcpt.skill_ref.key())].append(rcpt)
     for c in dedup_by_key(inp.agent_claims, lambda x: x.claim_id, "claim_id")[0].values():
+        if c.skill_ref.skill_id in redacted_by_task.get(c.task_id, ()):
+            continue
         d_rec = work_d.get(c.delivery_id) if c.delivery_id is not None else None
         ok_deliv = (d_rec is not None and (c.delivery_id, c.skill_ref.key()) in nom_pairs
                     and (d_rec.task_id, d_rec.principal_id, d_rec.repo_id, d_rec.harness_id, d_rec.os_name)
@@ -303,15 +305,17 @@ def compute_funnel(
 
     loc_tot = unv_o = obs_no_ack = 0
     for obs in dedup_by_key(inp.observed_skill_uses, lambda o: o.observation_id, "observation_id")[0].values():
-        if obs.source_verification is not m.CaptureTier.VERIFIED_HOST:
+        d_obs = work_d.get(obs.delivery_id) if obs.delivery_id is not None else None
+        if (obs.source_verification is not m.CaptureTier.VERIFIED_HOST
+                or obs.skill_ref.skill_id in redacted_by_task.get(obs.task_id, ())
+                or (d_obs is not None and obs.skill_ref.skill_id in d_obs.redacted_skill_ids)):
             unv_o += 1
             continue
         skey = _sk(obs.skill_ref, obs.repo_id, obs.harness_id, obs.os_name)
         bkey = (obs.delivery_id or "", obs.task_id, obs.principal_id,
                 obs.repo_id, obs.harness_id, obs.os_name, obs.skill_ref.key())
         matched = [] if (obs.local_only_without_delivery or obs.delivery_id is None or not obs.resource_digests) else [
-            r for r in by_bind.get(bkey, []) if _res_key(r.required_resources) == _res_key(obs.resource_digests)
-        ]
+            r for r in by_bind.get(bkey, []) if _res_key(r.required_resources) == _res_key(obs.resource_digests)]
         if not matched:
             if obs.resource_digests:
                 acc[skey].local_match, loc_tot = acc[skey].local_match + 1, loc_tot + 1
@@ -324,6 +328,8 @@ def compute_funnel(
             a.obs_t.add(obs.task_id)
             obs_no_ack += int(not any(r.served_receipt_id in valid_acks for r in matched))
     for p_ev in dedup_by_key(inp.skill_patches, lambda x: x.patch_id, "patch_id")[0].values():
+        if p_ev.base_ref.skill_id in redacted_by_task.get(p_ev.task_id, ()):
+            continue
         a = acc[_sk(p_ev.base_ref, p_ev.repo_id, p_ev.harness_id, p_ev.os_name)]
         (a.p_ack if p_ev.task_id in a.ack_t else a.p_no).add(p_ev.task_id if p_ev.task_id in a.ack_t else p_ev.patch_id)
 
@@ -365,8 +371,7 @@ def compute_passive(
         s_grp[(s.repo_id, s.harness_id, st_t.task_kind if st_t is not None else "unknown")].append(s)
     keys = set(t_grp) | set(s_grp) | {
         (c.repo_id, "all", "all") for c in repo_cfg.values()
-        if not c.automatic_capture and not any(t.repo_id == c.repo_id for t in tasks_by_id.values())
-    }
+        if not c.automatic_capture and not any(t.repo_id == c.repo_id for t in tasks_by_id.values())}
     out: list[PassiveSliceMetrics] = []
     for rk in sorted(keys):
         repo_id, harness_id, task_kind = rk
@@ -378,14 +383,12 @@ def compute_passive(
         sl_obs = [] if (not auto_on or not obs_tl) else [
             s for s in sl if (raw_t := tasks_by_id.get(s.task_id)) is None
             or (raw_t.repo_id, raw_t.harness_id, raw_t.os_name) != (s.repo_id, s.harness_id, s.os_name)
-            or raw_t.capture_tier is not m.CaptureTier.UNAVAILABLE
-        ]
+            or raw_t.capture_tier is not m.CaptureTier.UNAVAILABLE]
         tiers = {t.capture_tier for t in tl_on}
         tier_s = next(iter(tiers)).value if len(tiers) == 1 else ("mixed" if tiers else m.CaptureTier.UNAVAILABLE.value)
         succ = sum(1 for t in obs_tl if outcome_known(t) and t.observed_outcome is m.OutcomeValue.SUCCESS)
         fail = sum(1 for t in obs_tl if outcome_known(t) and t.observed_outcome is m.OutcomeValue.FAILURE)
-        unk, obs_t = nt - succ - fail, len(obs_tl)
-        corr_ev = sum(t.user_correction_count for t in obs_tl)
+        unk, obs_t, corr_ev = nt - succ - fail, len(obs_tl), sum(t.user_correction_count for t in obs_tl)
         rep_vals = [t.repeat_error_after_lesson for t in obs_tl if t.repeat_error_after_lesson is not None]
         tc_s, tc_f = sum(t.tool_calls_success for t in obs_tl), sum(t.tool_calls_failed for t in obs_tl)
         ttg = [t.time_to_green_ms for t in obs_tl if t.time_to_green_ms is not None]
@@ -409,8 +412,7 @@ def compute_passive(
             sum(t.handoff_no_agent_takeovers for t in obs_tl), sum(t.user_constraint_change_proposals for t in obs_tl),
             ns, _mean(turns), ns - len(turns), _mean(toks), ns - len(toks), _mean(durs), ns - len(durs),
             tier_s, sum(t.capture_gaps_count for t in obs_tl), sum(t.capture_gaps_estimated_events for t in obs_tl),
-            nt, unk, nt - obs_t, claim,
-        ))
+            nt, unk, nt - obs_t, claim))
     reasons: list[str] = []
     if len(tiers_h) > 1:
         if len({frozenset(v) for v in tiers_h.values()}) > 1:
@@ -418,7 +420,6 @@ def compute_passive(
         if any(g > 0 for g in gaps_h.values()) and any(g == 0 for g in gaps_h.values()):
             reasons.append("capture_gaps_asymmetric_across_harnesses")
     return tuple(out), bool(reasons), tuple(reasons)
-
 
 def compute_skill_loop(
     repo_cfg: dict[str, m.RepoObservationConfig], tasks_by_id: dict[str, m.TaskObservationRecord],
@@ -443,15 +444,11 @@ def compute_skill_loop(
             for sig in t.error_signatures:
                 sk = (t.repo_id, t.harness_id, sig)
                 tt[sk], tr[sk] = tt[sk] + 1, tr[sk] + int(t.repeat_error_after_lesson is True)
-    sig_rows = tuple(
-        ErrorSignatureBeforeAfterRow(
-            sk[0], sk[1], sk[2], bef_t[sk], bef_r[sk], (bef_r[sk] / bef_t[sk]) if bef_t[sk] > 0 else None,
-            aft_t[sk], aft_r[sk], (aft_r[sk] / aft_t[sk]) if aft_t[sk] > 0 else None,
-            m.MetricStatus.OK if (bef_t[sk] > 0 and aft_t[sk] > 0) else m.MetricStatus.INSUFFICIENT_DATA,
-            m.ClaimLabel.CORRELATIONAL,
-        )
-        for sk in sorted(set(bef_t) | set(aft_t))
-    )
+    sig_rows = tuple(ErrorSignatureBeforeAfterRow(
+        sk[0], sk[1], sk[2], bef_t[sk], bef_r[sk], (bef_r[sk] / bef_t[sk]) if bef_t[sk] > 0 else None,
+        aft_t[sk], aft_r[sk], (aft_r[sk] / aft_t[sk]) if aft_t[sk] > 0 else None,
+        m.MetricStatus.OK if (bef_t[sk] > 0 and aft_t[sk] > 0) else m.MetricStatus.INSUFFICIENT_DATA,
+        m.ClaimLabel.CORRELATIONAL) for sk in sorted(set(bef_t) | set(aft_t)))
     reh = dedup_by_key(rehearsals, lambda r: r.rehearsal_id, "rehearsal_id")[0]
     nat = [r for r in reh.values() if r.evidence_kind == "native"]
     return SkillLoopAggregate(
@@ -459,9 +456,7 @@ def compute_skill_loop(
         m.MetricStatus.OK if mat > 0 else m.MetricStatus.INSUFFICIENT_DATA, len(reh),
         sum(r.outcome is m.RehearsalOutcome.PASSED for r in nat),
         sum(r.outcome is m.RehearsalOutcome.FAILED for r in nat),
-        sum(r.outcome is m.RehearsalOutcome.NOT_RUN for r in nat), len(reh) - len(nat), sig_rows,
-    )
-
+        sum(r.outcome is m.RehearsalOutcome.NOT_RUN for r in nat), len(reh) - len(nat), sig_rows)
 
 def compute_jev_cost(
     invocations: dict[str, m.JevInvocationRecord], tol_ratio: str, cost_ceiling: str | None, locks_count: int

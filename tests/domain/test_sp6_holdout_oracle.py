@@ -194,7 +194,7 @@ def test_retry_idempotency_multi_delivery_and_exclusions() -> None:
         d4 = sim.assign_delivery(requests[4])
         assert d4.assignments[0].arm is HoldoutArm.INELIGIBLE_INACTIVE
         assert d4.assignments[0].delivered is False
-        assert d4.consistent_with_prior_task_delivery is False
+        assert d4.consistent_with_prior_task_delivery is True
         if mode is HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK:
             assert all(a.arm is not HoldoutArm.HOLDOUT for a in d4.assignments)
             assert d4.focal_lesson_ref == d3.focal_lesson_ref
@@ -280,13 +280,13 @@ def test_edge_invariants_restore_epoch_dedup_and_bh_multiplicity() -> None:
     assert rep_excl.lessons == ()
 
     c_bh = cases["bh_multiplicity_controls_borderline_raw_p"]
-    rep_bh = build_holdout_report(_obs_for(c_bh))
+    rep_bh = build_holdout_report(_obs_for(c_bh), deployment_mode=DeploymentMode.MULTI_USER)
     assert rep_bh.num_hypotheses_tested == 5
     alpha_row = next(r for r in rep_bh.lessons if r.lesson_ref.lesson_id == "les-alpha")
     assert alpha_row.itt.raw_p_value is not None and alpha_row.itt.raw_p_value < 0.05
     assert alpha_row.itt.adjusted_p_value is not None and alpha_row.itt.adjusted_p_value > 0.05
-    assert alpha_row.causal_benefit_supported is False
-    assert alpha_row.conclusion is CausalConclusion.CAUSAL_INCONCLUSIVE_NEUTRAL
+    assert (alpha_row.causal_benefit_supported is False
+            and alpha_row.conclusion is CausalConclusion.CAUSAL_INCONCLUSIVE_NEUTRAL)
 
 
 def test_fail_closed_validation_and_mutation_oracles() -> None:
@@ -360,10 +360,8 @@ def test_option_i_cross_lesson_per_task_limit_positive_and_negative_twins() -> N
         _mk_obs("t-shared", "d-4", ref_a, arm=HoldoutArm.HOLDOUT, delivered=False, in_denom=True),
         _mk_obs("t-shared", "d-4", ref_b, arm=HoldoutArm.SHOW, delivered=True, in_denom=False),
     ))
-    assert pos_single_focal.pipeline_violations == ()
-    assert pos_single_focal.excluded_non_focal_count == 1
-    assert len(pos_single_focal.evaluations) == 1
-    assert pos_single_focal.evaluations[0].pipeline_has_valid_assignments is True
+    assert pos_single_focal.pipeline_violations == () and pos_single_focal.excluded_non_focal_count == 1
+    assert len(pos_single_focal.evaluations) == 1 and pos_single_focal.evaluations[0].pipeline_has_valid_assignments
 
 
 def test_out_of_scope_skill_excluded_and_denominator_fail_closed_twins() -> None:
@@ -385,24 +383,21 @@ def test_out_of_scope_skill_excluded_and_denominator_fail_closed_twins() -> None
     )
     for bad_obs, expected_codes in bad_cases:
         res = evaluate_holdout_batch((bad_obs,))
-        assert res.evaluations == ()
-        assert expected_codes <= set(res.pipeline_violations)
+        assert res.evaluations == () and expected_codes <= set(res.pipeline_violations)
 
     pos_clean = evaluate_holdout_batch((
         _mk_obs("t-ok-l", "d-ok-1", ref, arm=HoldoutArm.SHOW, delivered=True, in_denom=True),
         _mk_obs("t-ok-d", "d-ok-2", ref, prep_mode=PrepareTaskMode.DISCOVER, arm=HoldoutArm.OUT_OF_SCOPE_DISCOVER,
-                delivered=False, comp=ObservationCompleteness.MISSING, outcome=TaskOutcomeValue.UNKNOWN,
-                in_denom=False),
+                delivered=False, comp=ObservationCompleteness.MISSING,
+                outcome=TaskOutcomeValue.UNKNOWN, in_denom=False),
         _mk_obs("t-ok-h", "d-ok-3", ref, kind=CandidateKind.HANDOFF, arm=HoldoutArm.EXCLUDED_ALWAYS_SHOW,
                 delivered=True, excluded=True, in_denom=False),
         _mk_obs("t-ok-s", "d-ok-4", LessonRef("sk-1", 0, 1, DIGEST_B), kind=CandidateKind.SKILL,
                 arm=HoldoutArm.NOT_ELIGIBLE_SKILL, delivered=True, in_denom=False),
     ))
-    assert pos_clean.pipeline_violations == ()
-    assert pos_clean.excluded_discover_count == 1
-    assert pos_clean.excluded_safety_pref_handoff_count == 1
-    assert pos_clean.excluded_skill_count == 1
-    assert len(pos_clean.evaluations) == 1 and pos_clean.evaluations[0].pipeline_has_valid_assignments is True
+    assert pos_clean.pipeline_violations == () and (
+        pos_clean.excluded_discover_count, pos_clean.excluded_safety_pref_handoff_count, pos_clean.excluded_skill_count
+    ) == (1, 1, 1) and len(pos_clean.evaluations) == 1 and pos_clean.evaluations[0].pipeline_has_valid_assignments
 
 
 def _mk_req(
@@ -459,41 +454,46 @@ def test_multi_delivery_order_independence_and_option_i_delivery2_propensity() -
     )
     c_inact = tuple(
         dataclasses.replace(c, lifecycle_state=LessonLifecycleState.DORMANT) if c.ref == d_a.focal_lesson_ref else c
-        for c in c1
-    )
+        for c in c1)
     d_inact = sim.assign_delivery(_mk_req("del-i", "task-u", "prin-1", "sim-idem-u-00000005", c_inact))
-    assert not d_inact.consistent_with_prior_task_delivery
+    assert d_inact.consistent_with_prior_task_delivery
     assert all(a.arm is not HoldoutArm.HOLDOUT for a in d_inact.assignments)
     other = next(a for a in d_inact.assignments if a.ref != d_a.focal_lesson_ref)
     assert other.selection_probability == pytest.approx(1.0 / 3.0)
-    # Cross-principal task reuse or candidate arm flip marks consistent_with_prior_task_delivery=False.
-    d_c = sim.assign_delivery(_mk_req("del-c", "task-u", "prin-other", "sim-idem-u-00000003", c2))
-    assert d_c.consistent_with_prior_task_delivery is False
+    # Cross-principal task reuse fails closed BEFORE reading or mutating task state.
+    with pytest.raises(BrainError) as exc_ctx:
+        sim.assign_delivery(_mk_req("del-c", "task-u", "prin-other", "sim-idem-u-00000003", c2))
+    assert exc_ctx.value.code is ErrorCode.IDENTITY_MISMATCH
 
 
 def test_dto_doc_fixture_open_decision_parity_and_carryover_cooldown() -> None:
-    dto_decisions = {d.decision_id: d.status for d in default_open_policy_decisions()}
-    assert set(dto_decisions) == {f"D-H{i}" for i in range(1, 11)}
+    dto_list = default_open_policy_decisions()
+    dto_decisions = {d.decision_id: d.status for d in dto_list}
+    assert len(dto_list) == 10 and set(dto_decisions) == {f"D-H{i}" for i in range(1, 11)}
     doc_text = (REPO_ROOT / "docs" / "design" / "sp6-holdout-design.md").read_text(encoding="utf-8")
     doc_rows = re.findall(r"^\|\s*\*\*(D-H\d+)\*\*\s*\|\s*[^|]+\|\s*`([^`]+)`\s*\|", doc_text, flags=re.MULTILINE)
-    assert {did: st for did, st in doc_rows} == dto_decisions
-    for fname in ("option_comparison_multi_lesson_multi_delivery.json",
-                  "causal_gates_positive_and_negative_twins.json",
-                  "edge_invariants_restore_epoch_and_dedup.json"):
+    assert len(doc_rows) == 10 and {did: st for did, st in doc_rows} == dto_decisions
+    for fname, exp_ids in (
+        ("option_comparison_multi_lesson_multi_delivery.json", {"D-H1", "D-H2", "D-H3"}),
+        ("causal_gates_positive_and_negative_twins.json", {"D-H6", "D-H8", "D-H9", "D-H10"}),
+        ("edge_invariants_restore_epoch_and_dedup.json", {"D-H4", "D-H8"}),
+    ):
         raw = _load_fixture(fname)
-        for item in cast(list[dict[str, str]], raw["open_policy_decisions"]):
-            assert dto_decisions[item["decision_id"]] == item["status"]
-
+        items = cast(list[dict[str, str]], raw["open_policy_decisions"])
+        ids = [i["decision_id"] for i in items]
+        assert len(ids) == len(set(ids)) and set(ids) == exp_ids
+        assert all(dto_decisions[k] == i["status"] for k, i in zip(ids, items, strict=True))
+        for c in cast(list[dict[str, object]], raw["cases"]):
+            c_ids = cast(list[str], c["open_policy_decisions"])
+            assert c_ids and len(c_ids) == len(set(c_ids)) and set(c_ids) <= set(dto_decisions)
     ref = LessonRef("les-cool", 0, 1, DIGEST_A)
     p_cool = HoldoutPolicyConfig("v-cool", HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, 0.5, carryover_cooldown_tasks=2)
     p_zero = HoldoutPolicyConfig("v-zero", HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, 0.5, carryover_cooldown_tasks=0)
     obs_cool = simulate_trial_observations(seed=11, policy=p_cool, lesson_ref=ref, num_tasks=80,
-                                           baseline_success_rate=0.4, true_effect=0.4,
-                                           read_ack_rate=0.9, served_only_rate=0.05)
+        baseline_success_rate=0.4, true_effect=0.4, read_ack_rate=0.9, served_only_rate=0.05)
     obs_zero = simulate_trial_observations(seed=11, policy=p_zero, lesson_ref=ref, num_tasks=80,
-                                           baseline_success_rate=0.4, true_effect=0.4,
-                                           read_ack_rate=0.9, served_only_rate=0.05)
+        baseline_success_rate=0.4, true_effect=0.4, read_ack_rate=0.9, served_only_rate=0.05)
     ev_cool = evaluate_holdout_batch(obs_cool, deployment_mode=DeploymentMode.MULTI_USER).evaluations[0]
     ev_zero = evaluate_holdout_batch(obs_zero, deployment_mode=DeploymentMode.MULTI_USER).evaluations[0]
-    assert "carryover_violation" in ev_cool.failed_gate_codes and ev_cool.causal_claim_permitted is False
-    assert ev_zero.causal_claim_permitted is True and ev_zero.conclusion is CausalConclusion.CAUSAL_BENEFIT_SUPPORTED
+    assert "carryover_violation" in ev_cool.failed_gate_codes and not ev_cool.causal_claim_permitted
+    assert ev_zero.causal_claim_permitted and ev_zero.conclusion is CausalConclusion.CAUSAL_BENEFIT_SUPPORTED

@@ -256,7 +256,8 @@
         "effect_estimate": -0.25,
         "ci_low": -0.4,
         "ci_high": -0.1,
-        "quality_gates_passed": true
+        "quality_gates_passed": true,
+        "deployment_mode": "multi_user"
       },
       {
         "lesson_id": "lesson-small-n",
@@ -271,6 +272,7 @@
         "ci_low": -0.35,
         "ci_high": -0.05,
         "quality_gates_passed": true,
+        "deployment_mode": "multi_user",
         "failure_reasons": ["control_n_below_30"]
       },
       {
@@ -286,7 +288,8 @@
         "ci_low": -0.3,
         "ci_high": 0.0,
         "quality_gates_passed": false,
-        "failure_reasons": ["multiple_testing_bh_failed"]
+        "deployment_mode": "multi_user",
+        "failure_reasons": ["arm_imbalance_srm"]
       }
     ],
     "cost_ceiling": "10",

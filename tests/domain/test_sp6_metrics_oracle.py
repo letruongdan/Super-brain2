@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
@@ -11,6 +12,7 @@ from typing import cast
 import pytest
 
 from superbrain.application.sp6_report import (
+    DEFAULT_OPEN_POLICY_DECISIONS,
     PINNED_BASE_COMMIT,
     PINNED_SPEC_PATH,
     PINNED_SPEC_SHA256,
@@ -55,16 +57,33 @@ def _oracle_dict(fixture: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
     return raw
 
 
+_EXPECTED_DECISIONS = {
+    "funnel_retries_and_dups.json": {"A-P1"},
+    "local_file_pin_restore_epochs.json": {"A-P2"},
+    "passive_missing_capture_flags.json": {"A-P3", "A-P6"},
+    "jev_cost_approvals_durability.json": {"A-P4", "A-P5", "A-P6"},
+}
+
+
 @pytest.mark.parametrize("fixture_name", _FIXTURES)
 def test_fixtures_pin_spec_base_commit_and_open_decisions(fixture_name: str) -> None:
     fx = _load_fixture(fixture_name)
     assert fx["spec_path"] == PINNED_SPEC_PATH
     assert fx["spec_sha256"] == PINNED_SPEC_SHA256
     assert fx["base_commit"] == PINNED_BASE_COMMIT
-    decisions = fx["open_policy_decisions"]
-    assert isinstance(decisions, list) and len(decisions) >= 1
+    dto_map = {d.decision_id: d.status for d in DEFAULT_OPEN_POLICY_DECISIONS}
+    assert len(DEFAULT_OPEN_POLICY_DECISIONS) == 6 and set(dto_map) == {f"A-P{i}" for i in range(1, 7)}
+    doc_text = (Path(__file__).resolve().parents[2] / "docs" / "design" / "sp6-metrics-report-oracle.md").read_text(
+        encoding="utf-8")
+    doc_rows = re.findall(r"^\|\s*`(A-P\d+)`\s*\|\s*[^|]+\|\s*[^|]+\|\s*`([^`]+)`\s*\|", doc_text, flags=re.MULTILINE)
+    assert len(doc_rows) == 6 and {did: st for did, st in doc_rows} == dto_map
+    assert {did for s in _EXPECTED_DECISIONS.values() for did in s} == set(dto_map)
+    decisions = cast(list[dict[str, str]], fx["open_policy_decisions"])
+    fx_ids = [d["decision_id"] for d in decisions]
+    assert len(fx_ids) == len(set(fx_ids)) and set(fx_ids) == _EXPECTED_DECISIONS[fixture_name]
     report = build_sp6_metrics_report_from_dict(_oracle_dict(fx))
     assert isinstance(report, Sp6MetricsReport)
+    assert report.open_policy_decisions == DEFAULT_OPEN_POLICY_DECISIONS
     parsed = json.loads(report.to_json())
     assert parsed["pins"] == {
         "spec_path": PINNED_SPEC_PATH,

@@ -42,8 +42,9 @@ def normalize_task_trial(rows: Sequence[HoldoutTrialObservation]) -> tuple[Holdo
     if (len({r.arm for r in ordered}) != 1 or len({r.policy_version for r in ordered}) != 1
             or len({r.policy_mode for r in ordered}) != 1 or len({r.seed for r in ordered}) != 1):
         violations.append("inconsistent_task_assignment")
-    if (len({round(r.assignment_probability, 6) for r in ordered}) != 1
-            or len({round(r.selection_probability, 6) for r in ordered}) != 1):
+    aps = [r.assignment_probability for r in ordered]
+    sps = [r.selection_probability for r in ordered]
+    if (max(aps) - min(aps) > 1e-12) or (max(sps) - min(sps) > 1e-12):
         violations.append("inconsistent_task_propensity")
     if any(r.arm is HoldoutArm.HOLDOUT and r.delivered for r in ordered):
         violations.append("holdout_item_delivered")
@@ -94,6 +95,8 @@ def classify_observation(obs: HoldoutTrialObservation) -> tuple[str, list[str]]:
             viols.append("inactive_lesson_delivered")
         if obs.in_denominator:
             viols.append("inactive_lesson_in_denominator")
+        if obs.exposure_evidence is not ExposureEvidence.UNKNOWN:
+            viols.append("inactive_lesson_exposure_recorded")
         return "inactive", viols
     if obs.is_excluded or obs.candidate_kind is CandidateKind.HANDOFF or obs.arm is HoldoutArm.EXCLUDED_ALWAYS_SHOW:
         if not obs.is_excluded and obs.candidate_kind is not CandidateKind.HANDOFF:
