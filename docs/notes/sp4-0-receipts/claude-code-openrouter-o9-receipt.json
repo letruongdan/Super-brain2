@@ -1,9 +1,9 @@
 {
   "schema_version": "sp4-o9-review-host-receipt-v1",
-  "receipt_id": "rcpt-sp4-o9-claude-openrouter-99203f87",
+  "receipt_id": "rcpt-sp4-o9-claude-openrouter-08c512e7",
   "receipt_kind": "native",
   "observer_channel_id": "sp4-o9-local-observer-v1",
-  "build_digest": "sha256:7f4465a09392ffbdc072300229f2fc835969e11d833df35434bfee28a9f61609",
+  "build_digest": "sha256:c52f80c2ac3397e402f637816fbc2cdf59f4fab821bdecfeea66a15bf289b2d8",
   "fingerprint": {
     "os_name": "win32",
     "harness_id": "claude-code",
@@ -71,6 +71,6 @@
       "detail_code": "ok_win32_job_contained_n2"
     }
   ],
-  "observed_at": "2026-12-06T04:59:16Z",
-  "receipt_digest": "sha256:05ba0d362bddf057e613d233cfb69b80add9b311e406f9b32f97d628ff6177f8"
+  "observed_at": "2026-12-06T05:08:39Z",
+  "receipt_digest": "sha256:541ef1248a749cb80f93b3b0067d2b805608ff27cbb7442869a2f0a72f047c23"
 }
