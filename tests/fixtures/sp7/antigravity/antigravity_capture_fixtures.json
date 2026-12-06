@@ -91,7 +91,7 @@
       "assertions": {
         "must_reject_forbidden_keys": false,
         "must_preserve_watermark": true,
-        "must_open_new_segment": true,
+        "must_open_new_segment": false,
         "must_not_delete_unacked_event": true,
         "expected_contiguous_event_acked_through": 1,
         "expected_committed_event_sequences": [
@@ -191,7 +191,7 @@
       "assertions": {
         "must_reject_forbidden_keys": false,
         "must_preserve_watermark": true,
-        "must_open_new_segment": true,
+        "must_open_new_segment": false,
         "must_not_delete_unacked_event": true,
         "expected_contiguous_event_acked_through": 1,
         "expected_committed_event_sequences": [
@@ -453,7 +453,7 @@
       "assertions": {
         "must_reject_forbidden_keys": false,
         "must_preserve_watermark": true,
-        "must_open_new_segment": true,
+        "must_open_new_segment": false,
         "must_not_delete_unacked_event": true,
         "expected_contiguous_event_acked_through": 1,
         "expected_committed_event_sequences": [
@@ -561,7 +561,7 @@
       "assertions": {
         "must_reject_forbidden_keys": false,
         "must_preserve_watermark": true,
-        "must_open_new_segment": true,
+        "must_open_new_segment": false,
         "must_not_delete_unacked_event": true,
         "expected_contiguous_event_acked_through": 1,
         "expected_committed_event_sequences": [
@@ -669,7 +669,7 @@
       "assertions": {
         "must_reject_forbidden_keys": false,
         "must_preserve_watermark": true,
-        "must_open_new_segment": true,
+        "must_open_new_segment": false,
         "must_not_delete_unacked_event": true,
         "expected_contiguous_event_acked_through": 1,
         "expected_committed_event_sequences": [
@@ -939,7 +939,7 @@
       "assertions": {
         "must_reject_forbidden_keys": false,
         "must_preserve_watermark": true,
-        "must_open_new_segment": true,
+        "must_open_new_segment": false,
         "must_not_delete_unacked_event": true,
         "expected_contiguous_event_acked_through": 1,
         "expected_committed_event_sequences": [

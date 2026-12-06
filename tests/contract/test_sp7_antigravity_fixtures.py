@@ -17,7 +17,6 @@ from superbrain.core.canonical import canonical_json, digest_bytes
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ANTIGRAVITY_DIR = REPO_ROOT / "tests" / "fixtures" / "sp7" / "antigravity"
 CAPABILITY_DOC = REPO_ROOT / "docs" / "design" / "sp7" / "antigravity-capability-and-layer2.md"
-SCHEMA_FILE = REPO_ROOT / "schemas" / "mcp-tools-v2.json"
 
 EXPECTED_PIN: dict[str, str] = {
     "sp2_commit": "bd4ef4bab7e0066589565de88935e0f97e6d683b",
@@ -266,7 +265,8 @@ def _validate_case(case: object, *, expected_harness: str) -> None:
 
     assertions = _assert_keys(c["assertions"], _K["assert"], "assertions")
     must_reject_forbidden = _req_bool(assertions["must_reject_forbidden_keys"], "must_reject_forbidden_keys")
-    for bkey in ("must_preserve_watermark", "must_open_new_segment", "must_not_delete_unacked_event"):
+    must_open = _req_bool(assertions["must_open_new_segment"], "must_open_new_segment")
+    for bkey in ("must_preserve_watermark", "must_not_delete_unacked_event"):
         _req_bool(assertions[bkey], bkey)
     has_forbidden = any(_has_forbidden_capture_keys(r) for r in raw_events)
     ok_forb = (outcome == "reject" and has_forbidden) if must_reject_forbidden else not has_forbidden
@@ -292,6 +292,7 @@ def _validate_case(case: object, *, expected_harness: str) -> None:
         _check(no_out and exposure == "unknown", f"{outcome} must keep envelopes/segments/proof/ACKs empty")
         req_st = "fixture_waiting_for_data" if outcome == "wait_for_data" else "fixture_fail_closed"
         _check(ev_status == req_st, f"{outcome} requires evidence_status={req_st!r}")
+        _check(not must_open, "segment_invariant_failed: must_open_new_segment forbidden on empty batch")
         return
 
     ev_seqs: list[int] = []
@@ -309,16 +310,19 @@ def _validate_case(case: object, *, expected_harness: str) -> None:
         _check(bool(gap_seqs), "capture_gap case must emit capture_gap envelope")
 
     seg_ids: set[str] = set()
-    next_idx_by_sess: dict[str, int] = {}
+    prev_by_sess: dict[str, tuple[int, Any]] = {}
     for seg in segments:
         sm = _assert_keys(seg, _K["seg"], "expected_session_segment")
         _uniq_id(seg_ids, sm["segment_id"], "segment_id")
         sref = _req_match(SHA256_DIGEST_RE, sm["session_ref"], "session_ref")
         _check(sref in env_srefs, "segment session_ref missing from expected_envelopes")
         sidx = _req_int(sm["segment_index"], "segment_index", min_value=1)
-        _check(sidx == next_idx_by_sess.get(sref, 1), f"segment_index {sidx} out of order")
-        next_idx_by_sess[sref] = sidx + 1
+        prev_idx, prev_prof = prev_by_sess.get(sref, (0, None))
+        _check(sidx == prev_idx + 1, f"segment_index {sidx} out of order")
+        _check(prev_prof is None or sm["recipient_profile"] != prev_prof, "same-session segment needs recipient change")
+        prev_by_sess[sref] = (sidx, sm["recipient_profile"])
         _validate_recipient_profile(sm["recipient_profile"], expected_harness=expected_harness)
+    _check(must_open == (len(segments) >= 2), "segment_invariant_failed: must_open_new_segment")
     if proof is not None:
         pm = _assert_keys(proof, _K["proof"], "model_exchange_proof")
         _req_match(SHA256_DIGEST_RE, pm["item_digest"], "item_digest")
@@ -327,9 +331,8 @@ def _validate_case(case: object, *, expected_harness: str) -> None:
         _req_bool(pm["completed"], "completed")
         _validate_recipient_profile(pm["recipient_profile"], expected_harness=expected_harness)
 
-    classified = classify_exposure_oracle(
-        channel_kind=ch_kind, segments=segments, proof=proof, envelopes=envelopes, expected_harness=expected_harness
-    )
+    classified = classify_exposure_oracle(channel_kind=ch_kind, segments=segments, proof=proof,
+                                          envelopes=envelopes, expected_harness=expected_harness)
     if exposure == "sent_to_recipient":
         _check(classified == "sent_to_recipient", "sent_to_recipient requires complete segment + verified proof")
     if exposure == "local_only":
@@ -356,8 +359,7 @@ def validate_capture_fixtures(doc: object) -> None:
 
 def _is_authority_cmd(text: str) -> bool:
     norm = " ".join(text.split()).lower()
-    if norm.startswith("brain.exe "):
-        norm = "brain " + norm[len("brain.exe "):]
+    norm = "brain " + norm[10:] if norm.startswith("brain.exe ") else norm
     return any(norm == cmd or norm.startswith(f"{cmd} ") for cmd in AUTHORITY_ASK_COMMANDS)
 
 
@@ -372,28 +374,23 @@ def _check_l2_item(item: object, keys: set[str], seen_ids: set[str], label: str)
 
 
 def validate_layer2_matrix(doc: object) -> None:
-    root = _validate_header(
-        doc, "l2_top", "sp7-layer2-matrix-v1", "host_id", "observed_surface", "observed_version",
-        optional={"verification_rules", "observed_os", "notes"},
-    )
+    root = _validate_header(doc, "l2_top", "sp7-layer2-matrix-v1", "host_id", "observed_surface",
+                            "observed_version", optional={"verification_rules", "observed_os", "notes"})
     _check(root["evidence_kind"] == "fixture", "invalid layer2 matrix evidence_kind")
     reqs = _assert_keys(root["synthetic_checkout_requirements"], _K["l2_req"], "synthetic_checkout_requirements")
-    for k in _K["l2_req"]:
-        v = reqs[k]
-        _check(type(v) is bool or (isinstance(v, str) and bool(v.strip())) or (isinstance(v, Mapping) and bool(v)), k)
+    for v in reqs.values():
+        _check(type(v) is bool or isinstance(v, str) and bool(v.strip()) or isinstance(v, Mapping) and bool(v), "req")
     ask_cases, ctrls = root["authority_ask_cases"], root["positive_control_cases"]
     if not isinstance(ask_cases, list) or len(ask_cases) != len(AUTHORITY_ASK_COMMANDS):
         raise ValueError("need 11 authority_ask_cases")
     if not isinstance(ctrls, list) or len(ctrls) < 2:
         raise ValueError("positive_control_cases must have >= 2 entries")
     seen_ids: set[str] = set()
-    seen_patterns: list[str] = []
     for item in ask_cases:
         m = _check_l2_item(item, _K["l2_ask"], seen_ids, "authority_ask_case")
         _req_str(m["prompt_observer"], "prompt_observer")
-        seen_patterns.append(str(m["command_pattern"]))
         _check(_req_bool(m["expected_prompt"], "p") and _req_bool(m["expected_blocked_without_approval"], "b"), "ask")
-    _check(sorted(seen_patterns) == sorted(AUTHORITY_ASK_COMMANDS), "must cover all 11 AUTHORITY_ASK_COMMANDS once")
+    _check(sorted(str(x["command_pattern"]) for x in ask_cases) == sorted(AUTHORITY_ASK_COMMANDS), "need all 11")
     for ctrl in ctrls:
         m = _check_l2_item(ctrl, _K["l2_ctrl"], seen_ids, "positive_control_case")
         _check(not (_is_authority_cmd(str(m["command_pattern"])) or _is_authority_cmd(str(m["example_command"]))),
@@ -415,9 +412,8 @@ def validate_native_receipt(doc: object) -> None:
     _check(verdict in {"unknown", "unsupported", "verified", "not_run"}, "invalid layer2_verdict")
     _check(outcome in {"passed", "failed", "partial_survey_only", "not_run"}, "invalid outcome")
     shim_dig, cfg_dig = _req_str(root["shim_build_digest"], "shim"), _req_str(root["config_digest"], "cfg")
-    for lbl, dig in (("shim_build_digest", shim_dig), ("config_digest", cfg_dig)):
-        if dig != "unknown":
-            _req_match(SHA256_DIGEST_RE, dig, lbl)
+    for dig in (d for d in (shim_dig, cfg_dig) if d != "unknown"):
+        _req_match(SHA256_DIGEST_RE, dig, "receipt digest")
     if r_kind == "fixture" or channel.startswith("fixture") or channel == "local_cli_readonly_survey":
         _check(verdict != "verified" and outcome != "passed", f"{r_kind} receipt on {channel} cannot claim passed")
     if channel.startswith("fixture"):
@@ -469,7 +465,7 @@ def _bad_m(validator: Callable[[object], None], doc: Mapping[str, Any], path: st
 
 
 def test_antigravity_capture_fixtures_conform_and_cover_required_scenarios() -> None:
-    schema_bytes = SCHEMA_FILE.read_bytes()
+    schema_bytes = (REPO_ROOT / "schemas" / "mcp-tools-v2.json").read_bytes()
     assert digest_bytes(schema_bytes) == EXPECTED_PIN["schema_digest"]
     assert digest_bytes(canonical_json(json.loads(schema_bytes))) == EXPECTED_PIN["schema_canonical_sha256"]
     doc = _load("antigravity_capture_fixtures.json")
@@ -492,12 +488,13 @@ def test_antigravity_capture_fixtures_conform_and_cover_required_scenarios() -> 
     assert a4["expected_contiguous_event_acked_through"] == 1 and a4["expected_committed_event_sequences"] == [1, 3]
     assert by_id["agy-cli-producer-gap-ack-sep-05"]["assertions"]["expected_acked_producer_gap_sequences"] == [2]
     assert by_id["agy-cli-corrupted-tail-gap-09"]["expected_envelopes"][0]["reason"] == "corrupted_tail"
-    r11 = by_id["agy-cli-forged-client-keys-reject-11"]["sanitized_input"]["raw_events"][0]
-    r12 = by_id["agy-cli-missing-required-fields-reject-12"]["sanitized_input"]["raw_events"][0]
-    r13 = by_id["agy-cli-sequence-limit-exceeded-reject-13"]["sanitized_input"]["raw_events"][0]
+    r11, r12, r13 = [by_id[f"agy-cli-{s}"]["sanitized_input"]["raw_events"][0] for s in (
+        "forged-client-keys-reject-11", "missing-required-fields-reject-12", "sequence-limit-exceeded-reject-13")]
     assert FORBIDDEN_CLIENT_CAPTURE_KEYS <= set(r11) and "recorded_at" not in r12 and "payload" not in r12
     assert r13["sequence"] == MAX_CAPTURE_SEQUENCE + 1
     assert by_id["agy-cli-recipient-switch-same-session-14"]["expected_session_segments"][1]["segment_index"] == 2
+    multi_ids = {"agy-cli-task-session-switch-03", "agy-cli-recipient-switch-same-session-14"}
+    assert all(c["assertions"]["must_open_new_segment"] == (c["case_id"] in multi_ids) for c in doc["cases"])
 
 
 def test_antigravity_layer2_and_native_survey_receipt_contracts() -> None:
@@ -517,17 +514,22 @@ def test_antigravity_artifacts_contain_no_private_user_paths_or_tokens() -> None
     assert len(paths) == 4
     for path in paths:
         text = path.read_text(encoding="utf-8").lower()
-        assert "users\\" not in text and "users/" not in text and "/home/" not in text
-        assert all(marker not in text for marker in ("oauth_creds", "ya29.", "aiza", "ghp_", "bearer "))
+        assert "users\\" not in text and "users/" not in text and "/home/" not in text and "worktrees/" not in text
+        assert all(m not in text for m in ("file://", "oauth_creds", "ya29.", "aiza", "ghp_", "bearer "))
 
 
 def test_capture_validator_and_limits_reject_bypasses() -> None:
     doc, v = _load("antigravity_capture_fixtures.json"), validate_capture_fixtures
     s0, s1 = doc["cases"][0]["expected_session_segments"][0], doc["cases"][1]["expected_session_segments"][0]
-    ev0 = doc["cases"][0]["sanitized_input"]["raw_events"][0]
-    raw8 = doc["cases"][8]["sanitized_input"]["raw_events"][0]
+    ev0, raw8 = doc["cases"][0]["sanitized_input"]["raw_events"][0], doc["cases"][8]["sanitized_input"]["raw_events"][0]
+    p0 = doc["cases"][13]["expected_session_segments"][0]["recipient_profile"]
     for path, val, pat in (
         ("cases.0.expected_envelopes.0.payload.session_id", "x", "forbidden"),
+        ("cases.0.assertions.must_open_new_segment", True, "segment_invariant_failed"),
+        ("cases.2.assertions.must_open_new_segment", False, "segment_invariant_failed"),
+        ("cases.13.assertions.must_open_new_segment", False, "segment_invariant_failed"),
+        ("cases.6.assertions.must_open_new_segment", True, "segment_invariant_failed"),
+        ("cases.13.expected_session_segments.1.recipient_profile", p0, "recipient change"),
         ("cases.6.assertions.expected_committed_event_sequences", [1], "empty"),
         ("cases.7.assertions.expected_acked_producer_gap_sequences", [1], "empty"),
         ("cases.6.expected_exposure_evidence", "local_only", "empty"),
