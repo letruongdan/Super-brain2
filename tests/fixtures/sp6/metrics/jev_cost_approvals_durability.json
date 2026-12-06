@@ -1,0 +1,324 @@
+{
+  "spec_path": "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md",
+  "spec_sha256": "46DC446FC0B7427EA2E14751AB10340E2A872400EE1F82753276CB12091DD344",
+  "base_commit": "ea38307d415a539d7c2194e62f6ecb25585cb760",
+  "description": "Jev cost split (known / unknown / unreconciled_reservation + price drift warning), skill_review separation, approval assurance levels (ssh_key high-risk visibility vs confirm_only), durability tier publication, standalone lesson causal quality gate (n>=30 & quality_gates_passed), and multi-period trend buckets.",
+  "open_policy_decisions": [
+    {
+      "decision_id": "A-P4",
+      "policy": "Jev cost split isolates known, unknown (settled without actual_amount), and unreconciled_reservation (reserved + outcome_unknown), flagging drift beyond 0.05 vs pinned_expected_amount."
+    },
+    {
+      "decision_id": "A-P5",
+      "policy": "Standalone lesson benefit claims are 'nhân quả' iff quality_gates_passed==true, control_n>=30, treatment_n>=30, and finite estimate/CI are present; otherwise 'tương quan' / insufficient_data."
+    },
+    {
+      "decision_id": "A-P6",
+      "policy": "Trends aggregate sorted caller-provided period_id buckets and mark insufficient_data if <2 periods."
+    }
+  ],
+  "oracle_input": {
+    "spec_path": "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md",
+    "spec_sha256": "46DC446FC0B7427EA2E14751AB10340E2A872400EE1F82753276CB12091DD344",
+    "base_commit": "ea38307d415a539d7c2194e62f6ecb25585cb760",
+    "repo_configs": [{"repo_id": "repo-alpha", "automatic_capture": true}],
+    "skill_versions": [],
+    "deliveries": [
+      {
+        "delivery_id": "d-w48",
+        "task_id": "t-w48",
+        "mode": "work",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "windows",
+        "principal_id": "user-1",
+        "selector_path": "rules",
+        "nominated_skills": [
+          {
+            "skill_id": "skill-verify",
+            "revision_epoch": 0,
+            "revision": 1,
+            "digest": "sha256:abababababababababababababababababababababababababababababababab"
+          }
+        ],
+        "period_id": "2026-W48"
+      },
+      {
+        "delivery_id": "d-w49",
+        "task_id": "t-w49",
+        "mode": "work",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "windows",
+        "principal_id": "user-1",
+        "selector_path": "jev",
+        "nominated_skills": [
+          {
+            "skill_id": "skill-verify",
+            "revision_epoch": 0,
+            "revision": 1,
+            "digest": "sha256:abababababababababababababababababababababababababababababababab"
+          }
+        ],
+        "period_id": "2026-W49"
+      }
+    ],
+    "send_receipts": [
+      {
+        "served_receipt_id": "r-w48",
+        "delivery_id": "d-w48",
+        "task_id": "t-w48",
+        "principal_id": "user-1",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "windows",
+        "skill_ref": {
+          "skill_id": "skill-verify",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:abababababababababababababababababababababababababababababababab"
+        },
+        "read_mode": "delivery",
+        "state": "served_only",
+        "required_resources": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+          }
+        ]
+      },
+      {
+        "served_receipt_id": "r-w49",
+        "delivery_id": "d-w49",
+        "task_id": "t-w49",
+        "principal_id": "user-1",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "windows",
+        "skill_ref": {
+          "skill_id": "skill-verify",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:abababababababababababababababababababababababababababababababab"
+        },
+        "read_mode": "delivery",
+        "state": "served_only",
+        "required_resources": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+          }
+        ]
+      }
+    ],
+    "read_acks": [
+      {
+        "ack_id": "a-w48",
+        "served_receipt_id": "r-w48",
+        "task_id": "t-w48",
+        "principal_id": "user-1",
+        "skill_ref": {
+          "skill_id": "skill-verify",
+          "revision_epoch": 0,
+          "revision": 1,
+          "digest": "sha256:abababababababababababababababababababababababababababababababab"
+        },
+        "resource_digests": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+          }
+        ]
+      }
+    ],
+    "agent_claims": [],
+    "observed_skill_uses": [],
+    "skill_patches": [],
+    "tasks": [
+      {
+        "task_id": "t-w48",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "windows",
+        "task_kind": "review",
+        "period_id": "2026-W48",
+        "capture_tier": "verified_host",
+        "observed_outcome": "success",
+        "tool_calls_success": 4,
+        "tool_calls_failed": 1
+      },
+      {
+        "task_id": "t-w49",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "windows",
+        "task_kind": "review",
+        "period_id": "2026-W49",
+        "capture_tier": "verified_host",
+        "observed_outcome": null,
+        "user_correction_count": 1,
+        "tool_calls_success": 3,
+        "tool_calls_failed": 0
+      }
+    ],
+    "sessions": [],
+    "rehearsals": [],
+    "invocations": [
+      {
+        "invocation_id": "inv-known-ok",
+        "invocation_kind": "jev",
+        "state": "settled",
+        "reserved_max_amount": "0.2",
+        "actual_amount": "0.125",
+        "input_tokens": 1000,
+        "output_tokens": 250,
+        "pinned_expected_amount": "0.125",
+        "period_id": "2026-W48"
+      },
+      {
+        "invocation_id": "inv-known-drift",
+        "invocation_kind": "jev",
+        "state": "settled",
+        "reserved_max_amount": "0.35",
+        "actual_amount": "0.3",
+        "input_tokens": 2000,
+        "output_tokens": 500,
+        "pinned_expected_amount": "0.2",
+        "period_id": "2026-W49"
+      },
+      {
+        "invocation_id": "inv-unknown-cost",
+        "invocation_kind": "jev",
+        "state": "settled",
+        "reserved_max_amount": "0.5",
+        "actual_amount": null,
+        "period_id": "2026-W49"
+      },
+      {
+        "invocation_id": "inv-reserved",
+        "invocation_kind": "jev",
+        "state": "reserved",
+        "reserved_max_amount": "0.4",
+        "actual_amount": null,
+        "period_id": "2026-W49"
+      },
+      {
+        "invocation_id": "inv-outcome-unknown",
+        "invocation_kind": "jev",
+        "state": "outcome_unknown",
+        "reserved_max_amount": "0.25",
+        "actual_amount": null,
+        "period_id": "2026-W49"
+      },
+      {
+        "invocation_id": "inv-skill-review",
+        "invocation_kind": "skill_review",
+        "state": "settled",
+        "reserved_max_amount": "0.1",
+        "actual_amount": "0.08",
+        "period_id": "2026-W49"
+      }
+    ],
+    "approvals": [
+      {
+        "approval_id": "app-ssh",
+        "action": "apply",
+        "channel": "ssh_key",
+        "assurance": "key_authorization",
+        "risk_level": "high"
+      },
+      {
+        "approval_id": "app-term",
+        "action": "skill_promote",
+        "channel": "terminal",
+        "assurance": "confirm_only",
+        "risk_level": "low"
+      },
+      {
+        "approval_id": "app-passkey",
+        "action": "skill_publish",
+        "channel": "passkey_uv",
+        "assurance": "human_verified",
+        "risk_level": "low"
+      }
+    ],
+    "durability": {"tier": "process_crash_durable", "reasons": ["windows_fsync_dir_unverified"]},
+    "lesson_benefits": [
+      {
+        "lesson_id": "lesson-causal-pass",
+        "revision_epoch": 0,
+        "revision": 1,
+        "digest": "sha256:1010101010101010101010101010101010101010101010101010101010101010",
+        "control_n": 35,
+        "treatment_n": 38,
+        "control_rate": 0.4,
+        "treatment_rate": 0.15,
+        "effect_estimate": -0.25,
+        "ci_low": -0.4,
+        "ci_high": -0.1,
+        "quality_gates_passed": true
+      },
+      {
+        "lesson_id": "lesson-small-n",
+        "revision_epoch": 0,
+        "revision": 1,
+        "digest": "sha256:2020202020202020202020202020202020202020202020202020202020202020",
+        "control_n": 29,
+        "treatment_n": 40,
+        "control_rate": 0.4,
+        "treatment_rate": 0.2,
+        "effect_estimate": -0.2,
+        "ci_low": -0.35,
+        "ci_high": -0.05,
+        "quality_gates_passed": true,
+        "failure_reasons": ["control_n_below_30"]
+      },
+      {
+        "lesson_id": "lesson-failed-gate",
+        "revision_epoch": 0,
+        "revision": 1,
+        "digest": "sha256:3030303030303030303030303030303030303030303030303030303030303030",
+        "control_n": 50,
+        "treatment_n": 50,
+        "control_rate": 0.3,
+        "treatment_rate": 0.15,
+        "effect_estimate": -0.15,
+        "ci_low": -0.3,
+        "ci_high": 0.0,
+        "quality_gates_passed": false,
+        "failure_reasons": ["multiple_testing_bh_failed"]
+      }
+    ],
+    "cost_ceiling": "10",
+    "price_drift_tolerance_ratio": "0.05",
+    "unresolved_accounting_locks_count": 2
+  },
+  "expected": {
+    "jev_cost": {
+      "invocation_count": 5,
+      "settled_count": 2,
+      "known_cost": "0.425",
+      "unknown_cost_count": 1,
+      "unknown_cost_reserved_exposure": "0.5",
+      "reserved_count": 1,
+      "reserved_amount": "0.4",
+      "outcome_unknown_count": 1,
+      "outcome_unknown_amount": "0.25",
+      "unreconciled_reservation_count": 2,
+      "unreconciled_reservation_amount": "0.65",
+      "conservative_total_exposure": "1.575",
+      "price_drift_warning": true,
+      "price_drift_invocation_ids": ["inv-known-drift"],
+      "unresolved_accounting_locks_count": 2,
+      "skill_review_invocation_count": 1
+    },
+    "approvals": {"total": 3, "high_risk_key_authorization_count": 1, "confirm_only_count": 1},
+    "durability": {"active_tier": "process_crash_durable", "power_loss_claim_allowed": false},
+    "lessons": {
+      "lesson-causal-pass": {"status": "ok", "claim_label": "nhân quả"},
+      "lesson-small-n": {"status": "insufficient_data", "claim_label": "tương quan"},
+      "lesson-failed-gate": {"status": "insufficient_data", "claim_label": "tương quan"}
+    },
+    "trends_status": "ok"
+  }
+}

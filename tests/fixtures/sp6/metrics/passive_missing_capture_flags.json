@@ -1,0 +1,269 @@
+{
+  "spec_path": "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md",
+  "spec_sha256": "46DC446FC0B7427EA2E14751AB10340E2A872400EE1F82753276CB12091DD344",
+  "base_commit": "ea38307d415a539d7c2194e62f6ecb25585cb760",
+  "description": "Passive telemetry with automatic_capture on/off, unlisted repo policy fail-closed, missing/partial/unknown outcomes never defaulted to no error, tool_calls_unknown excluded from denominator, nullable session turns/tokens/duration, cross-harness capture tier & gap comparability warning, skill authoring split, and native vs fixture handoff rehearsals.",
+  "open_policy_decisions": [
+    {
+      "decision_id": "A-P3",
+      "policy": "Missing outcomes and incomplete/unavailable capture remain explicit unknown/unavailable; automatic_capture=false suppresses numeric rates to null with status=unavailable."
+    },
+    {
+      "decision_id": "A-P6",
+      "policy": "Emit cross_harness_comparability_warning whenever capture tiers or capture_gaps presence diverge across active harnesses."
+    }
+  ],
+  "oracle_input": {
+    "spec_path": "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md",
+    "spec_sha256": "46DC446FC0B7427EA2E14751AB10340E2A872400EE1F82753276CB12091DD344",
+    "base_commit": "ea38307d415a539d7c2194e62f6ecb25585cb760",
+    "repo_configs": [
+      {"repo_id": "repo-active", "automatic_capture": true, "manual_submission": true, "provider_egress": true},
+      {"repo_id": "repo-disabled", "automatic_capture": false, "manual_submission": true, "provider_egress": false}
+    ],
+    "skill_versions": [],
+    "deliveries": [],
+    "send_receipts": [],
+    "read_acks": [],
+    "agent_claims": [],
+    "observed_skill_uses": [],
+    "skill_patches": [],
+    "tasks": [
+      {
+        "task_id": "task-a1",
+        "repo_id": "repo-active",
+        "harness_id": "claude-code",
+        "os_name": "windows",
+        "task_kind": "bugfix",
+        "period_id": "2026-W49",
+        "capture_tier": "verified_host",
+        "declared_outcome": "success",
+        "observed_outcome": "success",
+        "observation_completeness": "complete",
+        "user_correction_count": 1,
+        "repeat_error_after_lesson": false,
+        "error_signatures": ["sig-type-err"],
+        "related_skill_refs": [
+          {
+            "skill_id": "skill-verify",
+            "revision_epoch": 1,
+            "revision": 1,
+            "digest": "sha256:1212121212121212121212121212121212121212121212121212121212121212"
+          }
+        ],
+        "has_skill_material": true,
+        "skill_authored_by": "agent",
+        "tool_calls_success": 4,
+        "tool_calls_failed": 1,
+        "tool_calls_unknown": 3,
+        "time_to_green_ms": 1200,
+        "handoff_agent_updates": 2,
+        "handoff_worker_refreshes": 1,
+        "handoff_takeover_staleness_s": [10, 20],
+        "handoff_no_agent_takeovers": 0,
+        "user_constraint_change_proposals": 1
+      },
+      {
+        "task_id": "task-a2-missing-outcome",
+        "repo_id": "repo-active",
+        "harness_id": "claude-code",
+        "os_name": "windows",
+        "task_kind": "bugfix",
+        "period_id": "2026-W49",
+        "capture_tier": "verified_host",
+        "declared_outcome": "success",
+        "observed_outcome": null,
+        "observation_completeness": "complete",
+        "user_correction_count": 0,
+        "repeat_error_after_lesson": true,
+        "error_signatures": ["sig-type-err"],
+        "related_skill_refs": [],
+        "has_skill_material": true,
+        "skill_authored_by": "post_session_review",
+        "tool_calls_success": 2,
+        "tool_calls_failed": 1,
+        "tool_calls_unknown": 1,
+        "time_to_green_ms": null,
+        "handoff_agent_updates": 0,
+        "handoff_worker_refreshes": 1,
+        "handoff_takeover_staleness_s": [],
+        "handoff_no_agent_takeovers": 1,
+        "user_constraint_change_proposals": 0
+      },
+      {
+        "task_id": "task-a3-partial",
+        "repo_id": "repo-active",
+        "harness_id": "claude-code",
+        "os_name": "windows",
+        "task_kind": "bugfix",
+        "period_id": "2026-W49",
+        "capture_tier": "verified_host",
+        "declared_outcome": "success",
+        "observed_outcome": "success",
+        "observation_completeness": "partial",
+        "user_correction_count": 0,
+        "repeat_error_after_lesson": null,
+        "error_signatures": [],
+        "has_skill_material": false,
+        "tool_calls_success": 0,
+        "tool_calls_failed": 0,
+        "tool_calls_unknown": 2,
+        "time_to_green_ms": null
+      },
+      {
+        "task_id": "task-c1-unverified",
+        "repo_id": "repo-active",
+        "harness_id": "codex",
+        "os_name": "linux",
+        "task_kind": "bugfix",
+        "period_id": "2026-W49",
+        "capture_tier": "unverified",
+        "capture_gaps_count": 2,
+        "capture_gaps_estimated_events": 5,
+        "observed_outcome": "failure",
+        "observation_completeness": "complete",
+        "user_correction_count": 0,
+        "repeat_error_after_lesson": null,
+        "has_skill_material": false,
+        "tool_calls_success": 3,
+        "tool_calls_failed": 1,
+        "tool_calls_unknown": 0
+      },
+      {
+        "task_id": "task-disabled-leak-check",
+        "repo_id": "repo-disabled",
+        "harness_id": "claude-code",
+        "os_name": "windows",
+        "task_kind": "bugfix",
+        "period_id": "2026-W49",
+        "capture_tier": "verified_host",
+        "observed_outcome": "success",
+        "observation_completeness": "complete",
+        "user_correction_count": 2,
+        "has_skill_material": true,
+        "skill_authored_by": "agent",
+        "tool_calls_success": 5,
+        "tool_calls_failed": 0
+      },
+      {
+        "task_id": "task-unlisted-repo",
+        "repo_id": "repo-unlisted",
+        "harness_id": "claude-code",
+        "os_name": "windows",
+        "task_kind": "bugfix",
+        "period_id": "2026-W49",
+        "capture_tier": "verified_host",
+        "observed_outcome": "success",
+        "observation_completeness": "complete"
+      }
+    ],
+    "sessions": [
+      {
+        "session_ref": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+        "task_id": "task-a1",
+        "repo_id": "repo-active",
+        "harness_id": "claude-code",
+        "os_name": "windows",
+        "period_id": "2026-W49",
+        "turns": 6,
+        "tokens": 1200,
+        "duration_ms": 5000
+      },
+      {
+        "session_ref": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+        "task_id": "task-a2-missing-outcome",
+        "repo_id": "repo-active",
+        "harness_id": "claude-code",
+        "os_name": "windows",
+        "period_id": "2026-W49",
+        "turns": null,
+        "tokens": 800,
+        "duration_ms": null
+      },
+      {
+        "session_ref": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+        "task_id": "task-disabled-leak-check",
+        "repo_id": "repo-disabled",
+        "harness_id": "claude-code",
+        "os_name": "windows",
+        "period_id": "2026-W49",
+        "turns": 10,
+        "tokens": 900,
+        "duration_ms": 3000
+      }
+    ],
+    "rehearsals": [
+      {
+        "rehearsal_id": "reh-fwd-ok",
+        "direction": "forward",
+        "outcome": "passed",
+        "evidence_kind": "native",
+        "from_harness": "claude-code",
+        "to_harness": "codex"
+      },
+      {
+        "rehearsal_id": "reh-rev-fail",
+        "direction": "reverse",
+        "outcome": "failed",
+        "evidence_kind": "native",
+        "from_harness": "codex",
+        "to_harness": "claude-code"
+      },
+      {
+        "rehearsal_id": "reh-fixture-ok",
+        "direction": "forward",
+        "outcome": "passed",
+        "evidence_kind": "fixture",
+        "from_harness": "claude-code",
+        "to_harness": "gemini-cli"
+      }
+    ],
+    "invocations": [],
+    "approvals": [],
+    "durability": {"tier": null, "reasons": ["probe_unavailable"]}
+  },
+  "expected": {
+    "comparability_warning": true,
+    "comparability_reasons": [
+      "capture_tier_differs_across_harnesses",
+      "capture_gaps_asymmetric_across_harnesses"
+    ],
+    "active_claude_slice": {
+      "status": "ok",
+      "claim_label": "tương quan",
+      "task_count": 3,
+      "known_outcome_count": 1,
+      "unknown_outcome_count": 2,
+      "success_count": 1,
+      "failure_count": 0,
+      "user_correction_rate": 0.3333333333333333,
+      "tool_error_rate": 0.25,
+      "tool_calls_unknown": 6,
+      "turns_mean": 6.0,
+      "turns_unavailable_count": 1,
+      "tokens_mean": 1000.0,
+      "tokens_unavailable_count": 0,
+      "duration_unavailable_count": 1,
+      "handoff_staleness_mean_s": 15.0,
+      "handoff_no_agent_takeovers": 1,
+      "user_constraint_change_proposals": 1
+    },
+    "active_codex_slice": {
+      "capture_tier": "unverified",
+      "capture_gaps_count": 2,
+      "capture_gaps_estimated_events": 5,
+      "failure_count": 1
+    },
+    "disabled_slice": {"status": "unavailable", "reason": "automatic_capture_disabled", "claim_label": "unavailable"},
+    "unlisted_slice": {"status": "unavailable", "reason": "repo_policy_missing", "claim_label": "unavailable"},
+    "skill_loop": {
+      "material_task_count": 2,
+      "agent_authored_count": 1,
+      "review_authored_count": 1,
+      "rehearsal_native_passed": 1,
+      "rehearsal_native_failed": 1,
+      "rehearsal_fixture_count": 1
+    },
+    "durability": {"active_tier": "unknown", "power_loss_claim_allowed": false}
+  }
+}

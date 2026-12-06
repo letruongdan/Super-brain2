@@ -1,0 +1,469 @@
+{
+  "spec_path": "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md",
+  "spec_sha256": "46DC446FC0B7427EA2E14751AB10340E2A872400EE1F82753276CB12091DD344",
+  "base_commit": "ea38307d415a539d7c2194e62f6ecb25585cb760",
+  "description": "Funnel level separation, retries, duplicate ReadAcks, served_only, explicit reads, pending, invalid ACKs, discover exclusion, agent claims, and verified_host vs unverified observations.",
+  "open_policy_decisions": [
+    {
+      "decision_id": "A-P1",
+      "policy": "Deliveries deduped by delivery_id ignoring replayed; work funnel unit (delivery_id, skill_ref) alongside task_id; mode=discover excluded from all 5 levels."
+    }
+  ],
+  "oracle_input": {
+    "spec_path": "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md",
+    "spec_sha256": "46DC446FC0B7427EA2E14751AB10340E2A872400EE1F82753276CB12091DD344",
+    "base_commit": "ea38307d415a539d7c2194e62f6ecb25585cb760",
+    "repo_configs": [{"repo_id": "repo-alpha", "automatic_capture": true}],
+    "skill_versions": [
+      {
+        "ref": {
+          "skill_id": "skill-verify",
+          "revision_epoch": 1,
+          "revision": 2,
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "family_id": "fam-verify",
+        "variant_id": "var-strict",
+        "scope": "owner",
+        "origin_repo_id": "repo-alpha",
+        "origin_harness_id": "claude-code",
+        "author_kind": "agent"
+      }
+    ],
+    "deliveries": [
+      {
+        "delivery_id": "deliv-1",
+        "task_id": "task-1",
+        "mode": "work",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "linux",
+        "principal_id": "user-1",
+        "selector_path": "rules",
+        "nominated_skills": [
+          {
+            "skill_id": "skill-verify",
+            "revision_epoch": 1,
+            "revision": 2,
+            "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "redacted_skill_ids": ["skill-secret"],
+        "replayed": false,
+        "period_id": "2026-W49"
+      },
+      {
+        "delivery_id": "deliv-1",
+        "task_id": "task-1",
+        "mode": "work",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "linux",
+        "principal_id": "user-1",
+        "selector_path": "rules",
+        "nominated_skills": [
+          {
+            "skill_id": "skill-verify",
+            "revision_epoch": 1,
+            "revision": 2,
+            "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "redacted_skill_ids": ["skill-secret"],
+        "replayed": true,
+        "period_id": "2026-W49"
+      },
+      {
+        "delivery_id": "deliv-2",
+        "task_id": "task-1",
+        "mode": "work",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "linux",
+        "principal_id": "user-1",
+        "selector_path": "jev",
+        "nominated_skills": [
+          {
+            "skill_id": "skill-verify",
+            "revision_epoch": 1,
+            "revision": 2,
+            "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "redacted_skill_ids": ["skill-secret-2"],
+        "replayed": false,
+        "period_id": "2026-W49"
+      },
+      {
+        "delivery_id": "deliv-3",
+        "task_id": "task-2",
+        "mode": "work",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "linux",
+        "principal_id": "user-1",
+        "selector_path": "rules",
+        "nominated_skills": [
+          {
+            "skill_id": "skill-verify",
+            "revision_epoch": 1,
+            "revision": 2,
+            "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "replayed": false,
+        "period_id": "2026-W49"
+      },
+      {
+        "delivery_id": "deliv-4",
+        "task_id": "task-3",
+        "mode": "work",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "linux",
+        "principal_id": "user-1",
+        "selector_path": "jev",
+        "nominated_skills": [
+          {
+            "skill_id": "skill-verify",
+            "revision_epoch": 1,
+            "revision": 2,
+            "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "replayed": false,
+        "period_id": "2026-W49"
+      },
+      {
+        "delivery_id": "deliv-disc",
+        "task_id": "task-disc",
+        "mode": "discover",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "linux",
+        "principal_id": "user-1",
+        "selector_path": "rules",
+        "nominated_skills": [
+          {
+            "skill_id": "skill-verify",
+            "revision_epoch": 1,
+            "revision": 2,
+            "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "replayed": false,
+        "period_id": "2026-W49"
+      }
+    ],
+    "send_receipts": [
+      {
+        "served_receipt_id": "rcpt-1",
+        "delivery_id": "deliv-1",
+        "task_id": "task-1",
+        "principal_id": "user-1",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "linux",
+        "skill_ref": {
+          "skill_id": "skill-verify",
+          "revision_epoch": 1,
+          "revision": 2,
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "read_mode": "delivery",
+        "state": "served_only",
+        "required_resources": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        ]
+      },
+      {
+        "served_receipt_id": "rcpt-1",
+        "delivery_id": "deliv-1",
+        "task_id": "task-1",
+        "principal_id": "user-1",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "linux",
+        "skill_ref": {
+          "skill_id": "skill-verify",
+          "revision_epoch": 1,
+          "revision": 2,
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "read_mode": "delivery",
+        "state": "served_only",
+        "required_resources": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        ]
+      },
+      {
+        "served_receipt_id": "rcpt-2",
+        "delivery_id": "deliv-2",
+        "task_id": "task-1",
+        "principal_id": "user-1",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "linux",
+        "skill_ref": {
+          "skill_id": "skill-verify",
+          "revision_epoch": 1,
+          "revision": 2,
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "read_mode": "delivery",
+        "state": "served_only",
+        "required_resources": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        ]
+      },
+      {
+        "served_receipt_id": "rcpt-3",
+        "delivery_id": "deliv-3",
+        "task_id": "task-2",
+        "principal_id": "user-1",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "linux",
+        "skill_ref": {
+          "skill_id": "skill-verify",
+          "revision_epoch": 1,
+          "revision": 2,
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "read_mode": "delivery",
+        "state": "served_only",
+        "required_resources": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        ]
+      },
+      {
+        "served_receipt_id": "rcpt-4-pend",
+        "delivery_id": "deliv-4",
+        "task_id": "task-3",
+        "principal_id": "user-1",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "linux",
+        "skill_ref": {
+          "skill_id": "skill-verify",
+          "revision_epoch": 1,
+          "revision": 2,
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "read_mode": "delivery",
+        "state": "pending",
+        "required_resources": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        ]
+      },
+      {
+        "served_receipt_id": "rcpt-exp",
+        "delivery_id": null,
+        "task_id": "task-exp",
+        "principal_id": "user-1",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "linux",
+        "skill_ref": {
+          "skill_id": "skill-verify",
+          "revision_epoch": 1,
+          "revision": 2,
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "read_mode": "explicit",
+        "state": "served_only",
+        "required_resources": []
+      }
+    ],
+    "read_acks": [
+      {
+        "ack_id": "ack-1",
+        "served_receipt_id": "rcpt-1",
+        "task_id": "task-1",
+        "principal_id": "user-1",
+        "skill_ref": {
+          "skill_id": "skill-verify",
+          "revision_epoch": 1,
+          "revision": 2,
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "resource_digests": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        ]
+      },
+      {
+        "ack_id": "ack-1-dup",
+        "served_receipt_id": "rcpt-1",
+        "task_id": "task-1",
+        "principal_id": "user-1",
+        "skill_ref": {
+          "skill_id": "skill-verify",
+          "revision_epoch": 1,
+          "revision": 2,
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "resource_digests": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        ]
+      },
+      {
+        "ack_id": "ack-bad-digest",
+        "served_receipt_id": "rcpt-3",
+        "task_id": "task-2",
+        "principal_id": "user-1",
+        "skill_ref": {
+          "skill_id": "skill-verify",
+          "revision_epoch": 1,
+          "revision": 2,
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "resource_digests": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+          }
+        ]
+      }
+    ],
+    "agent_claims": [
+      {
+        "claim_id": "claim-1",
+        "task_id": "task-1",
+        "delivery_id": "deliv-1",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "linux",
+        "principal_id": "user-1",
+        "skill_ref": {
+          "skill_id": "skill-verify",
+          "revision_epoch": 1,
+          "revision": 2,
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      {
+        "claim_id": "claim-2-no-ack",
+        "task_id": "task-2",
+        "delivery_id": "deliv-3",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "linux",
+        "principal_id": "user-1",
+        "skill_ref": {
+          "skill_id": "skill-verify",
+          "revision_epoch": 1,
+          "revision": 2,
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    ],
+    "observed_skill_uses": [
+      {
+        "observation_id": "obs-1",
+        "task_id": "task-1",
+        "delivery_id": "deliv-1",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "linux",
+        "principal_id": "user-1",
+        "skill_ref": {
+          "skill_id": "skill-verify",
+          "revision_epoch": 1,
+          "revision": 2,
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "resource_digests": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        ],
+        "source_verification": "verified_host",
+        "local_only_without_delivery": false
+      },
+      {
+        "observation_id": "obs-unv",
+        "task_id": "task-1",
+        "delivery_id": "deliv-2",
+        "repo_id": "repo-alpha",
+        "harness_id": "claude-code",
+        "os_name": "linux",
+        "principal_id": "user-1",
+        "skill_ref": {
+          "skill_id": "skill-verify",
+          "revision_epoch": 1,
+          "revision": 2,
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "resource_digests": [
+          {
+            "name": "SKILL.md",
+            "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        ],
+        "source_verification": "unverified",
+        "local_only_without_delivery": false
+      }
+    ],
+    "skill_patches": [],
+    "tasks": [],
+    "sessions": [],
+    "rehearsals": [],
+    "invocations": [],
+    "approvals": [],
+    "durability": {"tier": "process_crash_durable", "reasons": ["probe_ok"]}
+  },
+  "expected": {
+    "slice_count": 1,
+    "levels": {
+      "selected": 4,
+      "selected_tasks": 3,
+      "served": 3,
+      "served_tasks": 2,
+      "read_ack": 1,
+      "read_ack_tasks": 1,
+      "served_only": 2,
+      "served_only_tasks": 1,
+      "agent_claimed": 2,
+      "agent_claimed_tasks": 2,
+      "observed": 1,
+      "observed_tasks": 1
+    },
+    "rules_selected": 2,
+    "jev_selected": 2,
+    "explicit_served_count": 1,
+    "audit": {
+      "excluded_discover_count": 1,
+      "deduped_delivery_replay_count": 1,
+      "deduped_receipt_replay_count": 1,
+      "duplicate_read_ack_ignored_count": 1,
+      "invalid_send_receipt_count": 0,
+      "invalid_read_ack_count": 1,
+      "unverified_send_attempt_count": 1,
+      "explicit_served_count": 1,
+      "unverified_observed_count": 1,
+      "redacted_delivery_items_count": 2
+    }
+  }
+}
