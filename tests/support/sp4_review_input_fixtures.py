@@ -155,6 +155,7 @@ class FakePolicyStore(ReviewPolicyStoreView):
     denied_acl_checkouts: set[tuple[str, str]] = field(default_factory=set)
     expired_digests: set[str] = field(default_factory=set)
     approvals: list[NewRecipientApproval] = field(default_factory=list)
+    unfiltered_approval_override: NewRecipientApproval | None = None
 
     def get_repo_policy(self, repo_id: str) -> RepoPolicy | None:
         return self.repo_policies.get(repo_id)
@@ -192,6 +193,8 @@ class FakePolicyStore(ReviewPolicyStoreView):
         repo_id: str,
         target_profile: RecipientProfile,
     ) -> NewRecipientApproval | None:
+        if self.unfiltered_approval_override is not None:
+            return self.unfiltered_approval_override
         target_key = target_profile.segment_key()
         for approval in self.approvals:
             if (
@@ -286,6 +289,7 @@ def make_candidate(
     model_call_id: str = "mcall-001",
     lineage_repo_id: str | None = None,
     extra_lineage: tuple[LineageRef, ...] = (),
+    lineage_override: frozenset[LineageRef] | None = None,
     unknown_lineage: bool = False,
     declared_exposure: ExposureEvidence | None = ExposureEvidence.SENT_TO_RECIPIENT,
     internal_receipt_ids: tuple[str, ...] = ("served-rcpt-001",),
@@ -324,10 +328,14 @@ def make_candidate(
     )
 
     base_lineage_repo = repo_id if lineage_repo_id is None else lineage_repo_id
-    lineage = frozenset(
-        (
-            LineageRef(owner_id=owner_id, repo_id=base_lineage_repo, source=source_ref),
-            *extra_lineage,
+    lineage = (
+        lineage_override
+        if lineage_override is not None
+        else frozenset(
+            (
+                LineageRef(owner_id=owner_id, repo_id=base_lineage_repo, source=source_ref),
+                *extra_lineage,
+            )
         )
     )
     return ReviewCandidateItem(

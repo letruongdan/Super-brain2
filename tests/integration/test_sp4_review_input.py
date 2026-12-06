@@ -16,14 +16,16 @@ from datetime import timedelta
 from pathlib import Path
 
 from superbrain.core.canonical import digest_bytes
-from superbrain.core.kernel import RepoPolicy
+from superbrain.core.kernel import LineageRef, ObjectRef, RepoPolicy
 from superbrain.domain.improvement.review_input import (
     MAX_REVIEW_OUTBOUND_BYTES,
     ExclusionReason,
     NewRecipientApproval,
     ReviewSendBranch,
     ReviewSourceKind,
+    SelectedReviewItem,
     build_skill_review_fallback,
+    compute_review_window_digest,
     execute_prepared_review,
     prepare_review_job,
     recheck_before_send,
@@ -36,6 +38,7 @@ from tests.support.sp4_review_input_fixtures import (
     BASE_TIME,
     CHECKOUT_ID,
     FIXTURE_SCOPE_LABEL,
+    MODEL_ALT,
     OTHER_CHECKOUT_ID,
     OTHER_OWNER_ID,
     OTHER_REPO_ID,
@@ -242,22 +245,23 @@ def test_approved_new_recipient_filters_each_source_lineage(tmp_path: Path) -> N
         ("eligible-turn", ExclusionReason.RECIPIENT_MISMATCH_UNAPPROVED)
     ]
 
-    # Expired or revoked approval for exact target is rejected fail-closed.
-    store.approvals.clear()
-    store.approvals.append(
-        NewRecipientApproval(
-            approval_id="appr-expired",
-            owner_id=OWNER_ID,
-            repo_id=REPO_ID,
-            target_profile=ctx.target_profile,
-            approved=True,
-            revoked=False,
-            expires_at=(BASE_TIME - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    # Expired (including exact expiry boundary now == expires_at) or revoked approval fails closed.
+    for exp_delta in (timedelta(seconds=0), timedelta(seconds=-1)):
+        store.approvals.clear()
+        store.approvals.append(
+            NewRecipientApproval(
+                approval_id="appr-expired",
+                owner_id=OWNER_ID,
+                repo_id=REPO_ID,
+                target_profile=ctx.target_profile,
+                approved=True,
+                revoked=False,
+                expires_at=(BASE_TIME + exp_delta).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            )
         )
-    )
-    prep_expired_appr = prepare_review_job(live=ctx, candidates=[items[0]])
-    assert prep_expired_appr.job is None
-    assert prep_expired_appr.exclusions[0].reason is ExclusionReason.RECIPIENT_MISMATCH_UNAPPROVED
+        prep_expired_appr = prepare_review_job(live=ctx, candidates=[items[0]])
+        assert prep_expired_appr.job is None
+        assert prep_expired_appr.exclusions[0].reason is ExclusionReason.RECIPIENT_MISMATCH_UNAPPROVED
 
 
 def test_exclusion_matrix_and_positive_twin_capture_exact_bytes(tmp_path: Path) -> None:
@@ -550,13 +554,30 @@ def test_runner_drift_before_send_does_not_spawn(tmp_path: Path) -> None:
     assert first_try.invoked is True
     assert retry_runner.invocation_count == 1
 
-    # Revoke approval AND disable provider_egress before retry attempt 2
+    # Revoke approval before retry attempt 2 -> 0 retry spawns.
     store2.approvals[0] = replace(store2.approvals[0], revoked=True)
     second_try = execute_prepared_review(job=prep2.job, live=ctx2, runner=retry_runner, request_template=req)
     assert second_try.invoked is False
     assert retry_runner.invocation_count == 1
     assert second_try.fallback is not None
     assert second_try.fallback.reason == "source_unavailable"
+
+    # M4: Disable lineage provider_egress_enabled (with active approval) before retry attempt 2 -> 0 retry spawns.
+    ctx2_egress, store2_egress, items2_egress, _ = build_dataset_2_new_recipient()
+    prep2_egress = prepare_review_job(live=ctx2_egress, candidates=items2_egress)
+    assert prep2_egress.job is not None
+    egress_retry_runner = FakeSendPointRunner(exit_code=1)
+    assert execute_prepared_review(
+        job=prep2_egress.job, live=ctx2_egress, runner=egress_retry_runner, request_template=req
+    ).invoked is True
+    store2_egress.repo_policies[REPO_ID] = replace(store2_egress.repo_policies[REPO_ID], provider_egress_enabled=False)
+    second_try_egress = execute_prepared_review(
+        job=prep2_egress.job, live=ctx2_egress, runner=egress_retry_runner, request_template=req
+    )
+    assert second_try_egress.invoked is False
+    assert egress_retry_runner.invocation_count == 1
+    assert second_try_egress.fallback is not None
+    assert second_try_egress.fallback.reason == "source_unavailable"
 
 
 def test_missing_target_profile_and_zero_eligible_fallback_contract(tmp_path: Path) -> None:
@@ -678,3 +699,327 @@ def test_missing_target_profile_and_zero_eligible_fallback_contract(tmp_path: Pa
 
     # Check expected outbound helper sanity
     assert expected_outbound_bytes([]) != b""
+
+
+def test_model_exchange_binding_checked_at_prepare_and_retry(tmp_path: Path) -> None:
+    """F1 (Lens 8 + Lens 10): ModelExchangeProof must match source segment_id and full recipient segment_key."""
+    ctx, _store, base_items, expected_bytes = build_dataset_1_resend()
+    primary = ctx.target_profile
+    bad_items = [
+        make_candidate(
+            item_id="mx-other-seg",
+            sequence=6,
+            recorded_at="2026-12-06T09:21:00Z",
+            source_kind=ReviewSourceKind.FILTERED_TURN,
+            summary_kind="user",
+            content={"text": "FORBIDDEN_MX_OTHER_SEG"},
+            profile=primary,
+            segment_id="seg-01",
+            exchange_segment_id="seg-other-09",
+        ),
+        make_candidate(
+            item_id="mx-diff-acct",
+            sequence=7,
+            recorded_at="2026-12-06T09:22:00Z",
+            source_kind=ReviewSourceKind.FILTERED_TURN,
+            summary_kind="user",
+            content={"text": "FORBIDDEN_MX_DIFF_ACCT"},
+            profile=primary,
+            segment_id="seg-01",
+            exchange_profile=make_profile(account_digest=ACCOUNT_SECONDARY),
+        ),
+        make_candidate(
+            item_id="mx-diff-model",
+            sequence=8,
+            recorded_at="2026-12-06T09:23:00Z",
+            source_kind=ReviewSourceKind.FILTERED_TURN,
+            summary_kind="user",
+            content={"text": "FORBIDDEN_MX_DIFF_MODEL"},
+            profile=primary,
+            segment_id="seg-01",
+            exchange_profile=make_profile(model_config_digest=MODEL_ALT),
+        ),
+        make_candidate(
+            item_id="mx-incomplete",
+            sequence=9,
+            recorded_at="2026-12-06T09:24:00Z",
+            source_kind=ReviewSourceKind.FILTERED_TURN,
+            summary_kind="user",
+            content={"text": "FORBIDDEN_MX_INCOMPLETE"},
+            profile=primary,
+            segment_id="seg-01",
+            exchange_profile=make_profile(account_digest="unknown"),
+        ),
+    ]
+    prep = prepare_review_job(live=ctx, candidates=[*base_items, *bad_items])
+    assert prep.job is not None
+    assert [(e.item_id, e.reason) for e in prep.exclusions] == [
+        ("mx-other-seg", ExclusionReason.UNKNOWN_EXPOSURE),
+        ("mx-diff-acct", ExclusionReason.UNKNOWN_EXPOSURE),
+        ("mx-diff-model", ExclusionReason.UNKNOWN_EXPOSURE),
+        ("mx-incomplete", ExclusionReason.UNKNOWN_EXPOSURE),
+    ]
+    runner = FakeSendPointRunner()
+    req = make_run_request(tmp_path)
+    assert execute_prepared_review(job=prep.job, live=ctx, runner=runner, request_template=req).invoked is True
+    assert runner.calls[0].captured_bytes == expected_bytes
+
+    # Retry/recheck_before_send also refuses each malformed proof with 0 spawns and source_unavailable.
+    for bad in bad_items:
+        single_prep = prepare_review_job(live=ctx, candidates=[base_items[0]])
+        assert single_prep.job is not None
+        assert bad.model_exchange is not None
+        tampered_cand = replace(single_prep.job.selected_items[0].candidate, model_exchange=bad.model_exchange)
+        tampered_job = replace(
+            single_prep.job,
+            selected_items=(SelectedReviewItem(tampered_cand, ReviewSendBranch.RESEND),),
+        )
+        gate_out = execute_prepared_review(job=tampered_job, live=ctx, runner=runner, request_template=req)
+        assert gate_out.invoked is False
+        assert gate_out.fallback is not None
+        assert gate_out.fallback.reason == "source_unavailable"
+    assert runner.invocation_count == 1
+
+
+def test_discard_authority_and_lineage_acl_guards_unshadowed(tmp_path: Path) -> None:
+    """F2 (Lens 6 + 10): discard gates, mismatched approval, cross-owner lineage repo, and lineage ACL."""
+    ctx, store, items, expected_bytes = build_dataset_1_resend()
+    prep_ok = prepare_review_job(live=ctx, candidates=items)
+    assert prep_ok.job is not None
+    runner = FakeSendPointRunner()
+    req = make_run_request(tmp_path)
+
+    # 1. has_review_material=False -> discarded ("no_review_material") at both prepare and retry
+    ctx_no_mat = replace(ctx, has_review_material=False)
+    prep_no_mat = prepare_review_job(live=ctx_no_mat, candidates=items)
+    assert (prep_no_mat.job, prep_no_mat.blocked_reason, prep_no_mat.fallback) == (None, "no_review_material", None)
+    retry_no_mat = execute_prepared_review(job=prep_ok.job, live=ctx_no_mat, runner=runner, request_template=req)
+    assert (retry_no_mat.invoked, retry_no_mat.gate_outcome.discarded, retry_no_mat.gate_outcome.blocked_reason) == (
+        False, True, "no_review_material"
+    )
+
+    # 2. history_unknown_marker_set=True -> discarded ("skill_review_history_unknown") at both prepare and retry
+    ctx_hist_unk = replace(ctx, history_unknown_marker_set=True)
+    prep_hist_unk = prepare_review_job(live=ctx_hist_unk, candidates=items)
+    assert (prep_hist_unk.job, prep_hist_unk.blocked_reason, prep_hist_unk.fallback) == (
+        None, "skill_review_history_unknown", None
+    )
+    retry_hist_unk = execute_prepared_review(job=prep_ok.job, live=ctx_hist_unk, runner=runner, request_template=req)
+    assert (retry_hist_unk.invoked, retry_hist_unk.gate_outcome.discarded,
+            retry_hist_unk.gate_outcome.blocked_reason) == (False, True, "skill_review_history_unknown")
+
+    # 3. SessionRecord binding/principal mismatch -> discarded ("binding_mismatch") at prepare and retry
+    for sr_override in (
+        replace(ctx.session_record, session_ref=SESSION_REF_A),
+        replace(ctx.session_record, repo_id=OTHER_REPO_ID),
+        replace(ctx.session_record, checkout_id=OTHER_CHECKOUT_ID),
+        replace(ctx.session_record, principal_id="prin-foreign-99"),
+    ):
+        ctx_sr_bad = replace(ctx, session_record=sr_override)
+        prep_sr = prepare_review_job(live=ctx_sr_bad, candidates=items)
+        assert (prep_sr.job, prep_sr.blocked_reason, prep_sr.fallback) == (None, "binding_mismatch", None)
+        retry_sr = execute_prepared_review(job=prep_ok.job, live=ctx_sr_bad, runner=runner, request_template=req)
+        assert (retry_sr.invoked, retry_sr.gate_outcome.discarded, retry_sr.gate_outcome.blocked_reason) == (
+            False, True, "binding_mismatch"
+        )
+
+    # 4. Unfiltered approval store returning wrong-owner or wrong-repo approval is rejected at prepare and retry
+    ctx2, store2, items2, _ = build_dataset_2_new_recipient()
+    prep2 = prepare_review_job(live=ctx2, candidates=items2)
+    assert prep2.job is not None
+    for bad_appr in (
+        NewRecipientApproval("appr-wrong-owner", OTHER_OWNER_ID, REPO_ID, ctx2.target_profile),
+        NewRecipientApproval("appr-wrong-repo", OWNER_ID, OTHER_REPO_ID, ctx2.target_profile),
+    ):
+        store2.unfiltered_approval_override = bad_appr
+        prep_bad_appr = prepare_review_job(live=ctx2, candidates=[items2[0]])
+        assert [(e.item_id, e.reason) for e in prep_bad_appr.exclusions] == [
+            ("eligible-turn", ExclusionReason.RECIPIENT_MISMATCH_UNAPPROVED)
+        ]
+        retry_bad_appr = execute_prepared_review(job=prep2.job, live=ctx2, runner=runner, request_template=req)
+        assert (retry_bad_appr.invoked, retry_bad_appr.fallback.reason if retry_bad_appr.fallback else None) == (
+            False, "source_unavailable"
+        )
+    store2.unfiltered_approval_override = None
+
+    # 5. Cross-owner lineage repo (ACL passes for OWNER_ID, RepoPolicy owner_id is OTHER_OWNER_ID, egress=True)
+    foreign_egress_repo = "repo-owner-mismatch-egress-on"
+    store2.repo_policies[foreign_egress_repo] = RepoPolicy(
+        repo_id=foreign_egress_repo,
+        owner_id=OTHER_OWNER_ID,
+        provider_egress_enabled=True,
+    )
+    cross_owner_ref = ObjectRef(kind="lesson", id="lesson-cross-owner", revision=1, digest=digest_bytes(b"co"))
+    cross_owner_item = make_candidate(
+        item_id="cross-owner-lineage",
+        sequence=5,
+        recorded_at="2026-12-06T09:19:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        content={"text": "CROSS_OWNER_LINEAGE_EXCLUDED"},
+        profile=items2[0].source_segment.profile if items2[0].source_segment else ctx2.target_profile,
+        segment_id="seg-src-01",
+        extra_lineage=(LineageRef(owner_id=OWNER_ID, repo_id=foreign_egress_repo, source=cross_owner_ref),),
+    )
+    prep_cross = prepare_review_job(live=ctx2, candidates=[items2[0], cross_owner_item])
+    assert prep_cross.job is not None
+    assert {e.item_id: e.reason for e in prep_cross.exclusions} == {
+        "cross-owner-lineage": ExclusionReason.FORBIDDEN_LINEAGE_SOURCE
+    }
+    prep_cross_only = prepare_review_job(live=ctx2, candidates=[cross_owner_item])
+    assert prep_cross_only.job is None
+    # Also test cross-owner lineage fail on retry when repo owner changes after prepare
+    prep_retry_owner = prepare_review_job(live=ctx2, candidates=[items2[0]])
+    assert prep_retry_owner.job is not None
+    store2.repo_policies[REPO_ID] = replace(store2.repo_policies[REPO_ID], owner_id=OTHER_OWNER_ID)
+    retry_owner = execute_prepared_review(job=prep_retry_owner.job, live=ctx2, runner=runner, request_template=req)
+    assert retry_owner.invoked is False
+    store2.repo_policies[REPO_ID] = replace(store2.repo_policies[REPO_ID], owner_id=OWNER_ID)
+
+    # 6. Per-lineage-source read ACL denied while primary item ACL is allowed -> READ_ACL_DENIED & 0 spawns on retry
+    denied_lin_ref = ObjectRef(kind="lesson", id="lesson-acl-denied", revision=1, digest=digest_bytes(b"la"))
+    lin_acl_item = make_candidate(
+        item_id="lin-acl-denied-item",
+        sequence=8,
+        recorded_at="2026-12-06T09:21:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        content={"text": "FORBIDDEN_LINEAGE_ACL_ITEM"},
+        profile=ctx.target_profile,
+        segment_id="seg-01",
+        extra_lineage=(LineageRef(owner_id=OWNER_ID, repo_id=REPO_ID, source=denied_lin_ref),),
+    )
+    store.denied_acl_sources.add((ctx.principal.principal_id, "lesson-acl-denied"))
+    prep_lin_acl = prepare_review_job(live=ctx, candidates=[*items, lin_acl_item])
+    assert prep_lin_acl.job is not None
+    assert [(e.item_id, e.reason) for e in prep_lin_acl.exclusions] == [
+        ("lin-acl-denied-item", ExclusionReason.READ_ACL_DENIED)
+    ]
+    # Positive twin still sends clean bytes while lineage-denied sibling is excluded;
+    # retry after revoking lineage ACL blocks.
+    store.denied_acl_sources.clear()
+    prep_lin_retry = prepare_review_job(live=ctx, candidates=[lin_acl_item])
+    assert prep_lin_retry.job is not None
+    store.denied_acl_sources.add((ctx.principal.principal_id, "lesson-acl-denied"))
+    retry_lin_acl = execute_prepared_review(job=prep_lin_retry.job, live=ctx, runner=runner, request_template=req)
+    assert (retry_lin_acl.invoked, retry_lin_acl.fallback.reason if retry_lin_acl.fallback else None) == (
+        False, "source_unavailable"
+    )
+    store.denied_acl_sources.clear()
+    assert runner.invocation_count == 0
+
+    # Verify positive twin runs cleanly when guards pass
+    assert execute_prepared_review(job=prep_lin_acl.job, live=ctx, runner=runner, request_template=req).invoked is True
+    assert runner.calls[0].captured_bytes == expected_bytes
+
+
+def test_summary_kind_resend_lineage_default_pool_and_digest_consistency(tmp_path: Path) -> None:
+    """M1, M2, M3, M5: fallback digest consistency, default fallback_pool, summary_kind scan, resend unknown_lineage."""
+    ctx, store, items, expected_bytes = build_dataset_1_resend()
+    runner = FakeSendPointRunner()
+    req = make_run_request(tmp_path)
+
+    # M3 + M5: summary_kind leaking internal token/key AND RESEND with unknown_lineage / empty lineage excluded
+    leak_summary_key = make_candidate(
+        item_id="leak-summary-key",
+        sequence=6,
+        recorded_at="2026-12-06T09:21:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="source_ref",
+        content={"text": "Clean text but summary_kind is forbidden key"},
+        profile=ctx.target_profile,
+        segment_id="seg-01",
+    )
+    leak_summary_tok = make_candidate(
+        item_id="leak-summary-tok",
+        sequence=7,
+        recorded_at="2026-12-06T09:22:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind=f"note-{TASK_ID}",
+        content={"text": "Clean text but summary_kind embeds task_id"},
+        profile=ctx.target_profile,
+        segment_id="seg-01",
+    )
+    resend_unknown_lin = make_candidate(
+        item_id="resend-unknown-lineage",
+        sequence=8,
+        recorded_at="2026-12-06T09:23:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        content={"text": "Resend unknown lineage must fail closed"},
+        profile=ctx.target_profile,
+        segment_id="seg-01",
+        unknown_lineage=True,
+    )
+    resend_empty_lin = make_candidate(
+        item_id="resend-empty-lineage",
+        sequence=9,
+        recorded_at="2026-12-06T09:24:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        content={"text": "Resend empty lineage must fail closed"},
+        profile=ctx.target_profile,
+        segment_id="seg-01",
+        lineage_override=frozenset(),
+    )
+    prep_m35 = prepare_review_job(
+        live=ctx,
+        candidates=[*items, leak_summary_key, leak_summary_tok, resend_unknown_lin, resend_empty_lin],
+    )
+    assert prep_m35.job is not None
+    assert [(e.item_id, e.reason) for e in prep_m35.exclusions] == [
+        ("leak-summary-key", ExclusionReason.DERIVED_FIELD_CARRYING_REF),
+        ("leak-summary-tok", ExclusionReason.DERIVED_FIELD_CARRYING_REF),
+        ("resend-unknown-lineage", ExclusionReason.FORBIDDEN_LINEAGE_SOURCE),
+        ("resend-empty-lineage", ExclusionReason.FORBIDDEN_LINEAGE_SOURCE),
+    ]
+    assert prep_m35.job.outbound_payload.canonical_bytes == expected_bytes
+
+    # M2: Default fallback pool (without passing fallback_candidates) preserves unselected readable local items
+    local_readable = make_candidate(
+        item_id="local-readable-extra",
+        sequence=20,
+        recorded_at="2026-12-06T09:25:00Z",
+        source_kind=ReviewSourceKind.OBSERVED_HANDOFF_ITEM,
+        summary_kind="command_exit",
+        content={"command": "echo local", "exit_code": 0},
+        channel_kind="local_capture",
+        attach_exchange=False,
+        declared_exposure=ExposureEvidence.LOCAL_ONLY,
+    )
+    prep_with_local = prepare_review_job(live=ctx, candidates=[*items, local_readable])
+    assert prep_with_local.job is not None
+    assert prep_with_local.job.outbound_payload.canonical_bytes == expected_bytes
+    drifted_fp = replace(ctx.current_fingerprint, profile_config_digest=digest_bytes(b"drift-m2"))
+    out_default_pool = execute_prepared_review(
+        job=prep_with_local.job,
+        live=replace(ctx, current_fingerprint=drifted_fp),
+        runner=runner,
+        request_template=req,
+    )
+    assert out_default_pool.invoked is False
+    assert out_default_pool.fallback is not None
+    assert out_default_pool.fallback.material_refs == (
+        items[1].source_ref,
+        items[0].source_ref,
+        local_readable.source_ref,
+    )
+
+    # M1: Prepare-fail and send-fail emit consistent window_digest over readable binding refs when job selection matches
+    prep_ok = prepare_review_job(live=ctx, candidates=items)
+    assert prep_ok.job is not None
+    store.repo_policies[REPO_ID] = replace(store.repo_policies[REPO_ID], post_session_review_enabled=False)
+    prep_fail_digest = prepare_review_job(live=ctx, candidates=items)
+    send_fail_digest = recheck_before_send(job=prep_ok.job, live=ctx)
+    assert prep_fail_digest.fallback is not None and send_fail_digest.fallback is not None
+    assert prep_fail_digest.fallback.source_window_digest == send_fail_digest.fallback.source_window_digest
+    # Tampered/disallowed items in Exclusion Matrix never enter pre-job fallback window_digest
+    ctx_m, store_m, items_m, _ = build_exclusion_matrix_dataset()
+    store_m.repo_policies[REPO_ID] = replace(store_m.repo_policies[REPO_ID], post_session_review_enabled=False)
+    prep_m_blocked = prepare_review_job(live=ctx_m, candidates=items_m)
+    assert prep_m_blocked.fallback is not None and prep_m_blocked.fallback.material_refs is not None
+    expected_mat_digest = compute_review_window_digest(
+        task_id=TASK_ID, session_ref=SESSION_REF_B, source_refs=prep_m_blocked.fallback.material_refs
+    )
+    assert prep_m_blocked.window_digest == expected_mat_digest
+    assert runner.invocation_count == 0
