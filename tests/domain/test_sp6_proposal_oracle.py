@@ -112,14 +112,11 @@ def _evidence_preset(name: str) -> tuple[EvidenceItem, ...]:
         "cross_repo_evidence": (_ev(1, repo_id="repo-other"), _ev(2)),
         "two_user_confirmed_preference": (
             _ev(1, channel=op, claim_type=ClaimType.PREFERENCE, source_verification="receipt_verified"),
-            _ev(2, channel=op, claim_type=ClaimType.PREFERENCE, source_verification="receipt_verified"),
-        ),
+            _ev(2, channel=op, claim_type=ClaimType.PREFERENCE, source_verification="receipt_verified")),
         "two_user_confirmed_technical": (
             _ev(1, channel=op, claim_type=ClaimType.TECHNICAL, source_verification="receipt_verified"),
-            _ev(2, channel=op, claim_type=ClaimType.TECHNICAL, source_verification="receipt_verified"),
-        ),
+            _ev(2, channel=op, claim_type=ClaimType.TECHNICAL, source_verification="receipt_verified")),
     }[name]
-
 
 def _target_preset(
     name: str | None, *, rel_override: str | None = None
@@ -128,8 +125,7 @@ def _target_preset(
         return (TargetSpec(
             target_root=CHECKOUT_ROOT, rel_path=rel_override, managed_format=ManagedFormat.RAW, slice_id="s1",
             replacement_digest=D_B, base_present=True, base_digest=D_A, base_physical_id="vol-1:file-1",
-            parent_physical_id="vol-1:dir-1",
-        ),), ()
+            parent_physical_id="vol-1:dir-1"),), ()
     if name is None:
         return (), ()
     rel, fmt, slice_id, present, outside, exe = {
@@ -223,49 +219,38 @@ def _run_fixture_case(raw: dict[str, Any]) -> ProposalEvaluationDto:
         component=ComponentId(req_raw["component"]), scope=ProposalScope(req_raw["scope"]),
         reason=req_raw["reason"], evidence=_evidence_preset(req_raw["evidence_preset"]), targets=specs,
         skill=skill, client_risk_hint=req_raw.get("client_risk_hint"), delivery_channel_override=ch_ov,
-        from_post_session_review=bool(req_raw.get("from_post_session_review", False)),
-    )
+        from_post_session_review=bool(req_raw.get("from_post_session_review", False)))
     gen_world = _make_world(raw["generate_policy"], snaps, skill_head, skill=skill)
     app_mut, fin_mut = raw.get("approve_mutation"), raw.get("apply_mutation")
     app_world = _make_world(raw["generate_policy"], snaps, skill_head, app_mut, skill=skill) if app_mut else gen_world
-    fin_world = (
-        _make_world(raw["generate_policy"], snaps, skill_head, {**(app_mut or {}), **fin_mut}, skill=skill)
-        if fin_mut else app_world
-    )
+    fin_world = (_make_world(raw["generate_policy"], snaps, skill_head, {**(app_mut or {}), **fin_mut}, skill=skill)
+                 if fin_mut else app_world)
     dto = evaluate_proposal_to_dto(
         request, gen_world, case_id=raw["case_id"], title=raw["title"],
         expected_passed=bool(raw["expected"]["final_accepted"]), end_phase=LifecyclePhase(raw["end_phase"]),
         approve_world=app_world, apply_world=fin_world, approval_channel=ApprovalChannel(raw["approval_channel"]),
         signer_id=raw["signer_id"], now=BASE_TIME, approve_at=BASE_TIME + timedelta(minutes=1),
-        open_decision_ids=tuple(raw.get("open_decision_ids", ())),
-    )
+        open_decision_ids=tuple(raw.get("open_decision_ids", ())))
     exp, last = raw["expected"], dto.stages[-1]
     assert dto.matched_oracle and dto.outcome == exp["outcome"], (raw["case_id"], dto)
     approve_st = next((s for s in dto.stages if s.phase == "approve"), None)
     assurance = approve_st.assurance_level if approve_st is not None else last.assurance_level
-    assert all(
-        (k not in exp or actual == exp[k])
-        for k, actual in {
-            "server_risk_level": last.risk_level, "approval_action": last.approval_action,
-            "terminal_eligible": last.terminal_eligible, "assurance_level": assurance,
-            "final_status": last.proposal_status, "checkout_mutated": last.checkout_mutated,
-            "requires_regeneration": last.requires_regeneration, "skill_head_updated": last.skill_head_updated,
-            "bypassed": last.bypassed, "challenge_issued": last.challenge_issued,
-            "risk_policy_version": last.risk_policy_version,
-            "error_code": last.error_code, "error_reason": last.error_reason,
-        }.items()
-    ), raw["case_id"]
+    assert all((k not in exp or actual == exp[k]) for k, actual in {
+        "server_risk_level": last.risk_level, "approval_action": last.approval_action,
+        "terminal_eligible": last.terminal_eligible, "assurance_level": assurance, "final_status": last.proposal_status,
+        "checkout_mutated": last.checkout_mutated, "requires_regeneration": last.requires_regeneration,
+        "skill_head_updated": last.skill_head_updated, "bypassed": last.bypassed,
+        "challenge_issued": last.challenge_issued, "risk_policy_version": last.risk_policy_version,
+        "error_code": last.error_code, "error_reason": last.error_reason}.items()), raw["case_id"]
     phase_world = fin_world if last.phase == "apply" else (app_world if last.phase == "approve" else gen_world)
     assert last.risk_policy_version == phase_world.policy.risk_policy_version and (
         "requires_change_proposal" not in exp or dto.requires_change_proposal is exp["requires_change_proposal"])
     return dto
 
-
 def _ssh_pub() -> str:
     raw = Ed25519PrivateKey.generate().public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
     blob = struct.pack(">I", 11) + b"ssh-ed25519" + struct.pack(">I", len(raw)) + raw
     return "ssh-ed25519 " + base64.b64encode(blob).decode("ascii") + " sp6-oracle@dev"
-
 
 def test_spec_pin_doc_alignment_and_canonical_matrix_dto() -> None:
     """Lens #11: domain, application DTOs, design doc, and JSON fixtures agree on pins, matrix, and twins."""
@@ -283,6 +268,8 @@ def test_spec_pin_doc_alignment_and_canonical_matrix_dto() -> None:
              "open_decision_ids", "q25_constraint", "required_evidence")
     for raw_row, dto_row in zip(fx_mat["matrix_rows"], matrix_dto.matrix, strict=True):
         assert "public_bundle:manifest" not in raw_row["affected_resources"]
+        if raw_row["row_id"] == "c6-dynamic-publish-public":
+            assert raw_row["affected_resources"] == ["store:skill_public_publish_candidate"]
         for attr in attrs:
             exp_val = getattr(dto_row, attr)
             assert raw_row[attr] == (list(exp_val) if isinstance(exp_val, tuple) else exp_val), raw_row["row_id"]
@@ -305,6 +292,8 @@ def test_spec_pin_doc_alignment_and_canonical_matrix_dto() -> None:
             assert raw_row["expected_channels"] == [] and raw_row["terminal_requires_layer2_verified"] is False
     fx_ids = [fd["decision_id"] for fd in fx_mat["open_decisions"]]
     assert len(fx_ids) == len(set(fx_ids)) and set(fx_ids) == {d.decision_id for d in OPEN_POLICY_DECISIONS}
+    assert {fd["decision_id"]: fd["deadline"] for fd in fx_mat["open_decisions"]} == {
+        d.decision_id: d.deadline for d in OPEN_POLICY_DECISIONS}
     doc_decs = re.findall(r"^\|\s*`(DEC-SP6-P\d+)`\s*\|\s*[^|]+\|\s*([^|]+?)\s*\|", doc_text, flags=re.MULTILINE)
     assert [i for i, _ in doc_decs] == [d.decision_id for d in OPEN_POLICY_DECISIONS] and (
         {i: dl for i, dl in doc_decs} == {d.decision_id: d.deadline for d in OPEN_POLICY_DECISIONS})
@@ -326,23 +315,41 @@ def test_all_fixture_cases_and_positive_twins_with_canonical_report() -> None:
         all_raw.extend(payload["cases"])
     assert len({c["case_id"] for c in all_raw}) == len(all_raw) == 61
     by_id, valid_dec_ids = {c["case_id"]: c for c in all_raw}, {d.decision_id for d in OPEN_POLICY_DECISIONS}
+    no_dec = {"neg_c6_checkout_scope_rejected", "neg_c6_skill_scope_mismatch", "neg_c1_static_owner_scope_rejected",
+              "neg_c2_wrong_signal_for_component_rejected", "neg_c1_dynamic_override_rejected",
+              "neg_c6_static_override_q25_rejected", "neg_target_drift_target_symlink"} | {
+        k for k in by_id if k.startswith("neg_q25_")}
+    p2_only = {"pos_user_confirmed_preference_c1", "neg_user_confirmed_technical_c2_rejected"}
+    p5_only = {"neg_c2_high_risk_terminal_rejected", "neg_layer2_degraded_terminal_rejected",
+               "pos_layer2_degraded_ssh_key_still_accepted"}
+    p6_ids = {k for k in by_id if "project_bypass" in k or k == "pos_c6_project_text_only_bypasses_proposal"}
+    p4_ids = {k for k in by_id if "target_drift_" in k and k != "neg_target_drift_target_symlink"}
+    p3_ids = ({"pos_c6_publish_public_clean_high_risk", "neg_c6_publish_public_unclean",
+               "pos_stable_policy_and_target_approve_apply", "neg_apply_phase_trust_generation_drift"}
+              | {k for k in by_id if "policy_drift_" in k or "non_strict_flag_drift_" in k})
     seen_decs: set[str] = set()
     for c in all_raw:
-        c_decs = c.get("open_decision_ids", ())
-        assert set(c_decs) <= valid_dec_ids and c["twin_of"] in by_id and (
-            c["expected"]["final_accepted"] or by_id[c["twin_of"]]["expected"]["final_accepted"])
-        assert not c["case_id"].startswith("pos_") or c_decs
+        cid, c_decs = c["case_id"], tuple(c.get("open_decision_ids", ()))
+        exp_decs = (
+            () if cid in no_dec else ("DEC-SP6-P02",) if cid in p2_only else ("DEC-SP6-P03",) if cid in p3_ids
+            else ("DEC-SP6-P04",) if cid in p4_ids else ("DEC-SP6-P05",) if cid in p5_only
+            else ("DEC-SP6-P06",) if cid in p6_ids
+            else ("DEC-SP6-P01", "DEC-SP6-P02") if cid == "pos_c4_low_risk_generate_only_checkout_unchanged"
+            else ("DEC-SP6-P01", "DEC-SP6-P05") if cid in {
+                "pos_c1_low_risk_terminal_l2_verified", "pos_c6_promote_owner_text_only_low_risk"}
+            else ("DEC-SP6-P01",))
+        assert c_decs == exp_decs and set(c_decs) <= valid_dec_ids and c["twin_of"] in by_id and cid != c["twin_of"]
+        assert c["expected"]["final_accepted"] or (
+            by_id[c["twin_of"]]["expected"]["final_accepted"] and c["expected"] != by_id[c["twin_of"]]["expected"])
+        assert not cid.startswith("pos_") or c_decs
         seen_decs.update(c_decs)
     assert seen_decs == valid_dec_ids and sum(1 for c in all_raw if c.get("open_decision_ids")) == 51
-    assert by_id["pos_c6_publish_public_clean_high_risk"]["open_decision_ids"] == ["DEC-SP6-P03"]
-    assert by_id["neg_c6_publish_public_unclean"]["open_decision_ids"] == ["DEC-SP6-P03"]
     dtos = tuple(_run_fixture_case(c) for c in all_raw)
-    assert all(
-        dto.open_decision_ids == tuple(c.get("open_decision_ids", ())) for dto, c in zip(dtos, all_raw, strict=True))
+    assert all(dto.open_decision_ids == tuple(c.get("open_decision_ids", ()))
+               for dto, c in zip(dtos, all_raw, strict=True))
     report = build_proposal_oracle_report(dtos)
     assert report.total_cases == 61 and report.matched_cases == 61 and report.mismatched_cases == 0
     assert report.to_canonical_bytes() == canonical_json(report.to_dict())
-
 
 def test_real_checkout_zero_mutation_q25_and_review_apply_parity(trusted_tmp: Path) -> None:
     """Lens #9/#10: verify real checkout tree unchanged on generate/Q25/drift and parity with ReviewApplyService."""
@@ -412,13 +419,11 @@ def test_real_checkout_zero_mutation_q25_and_review_apply_parity(trusted_tmp: Pa
         assert q25_exc.value.code is ErrorCode.UNSAFE_PATH
         prop = svc.create_proposal(
             owner_id="dan", kind="improvement", reason="c2 guardrail", resources=(RiskResource("c2"),),
-            client_risk_hint="low",
-            targets=(TargetWriteInput(checkout, "CLAUDE.md", b"# X\n", ManagedFormat.MARKDOWN, "s1", D_C),))
+            client_risk_hint="low", targets=(TargetWriteInput(
+                checkout, "CLAUDE.md", b"# X\n", ManagedFormat.MARKDOWN, "s1", D_C),))
         assert prop.risk_level is RiskLevel.HIGH and digest_tree(checkout) == before_tree
     finally:
         rt.close()
-
-
 def test_guard_mutations_and_limit_boundary_fail_closed() -> None:
     """Lens #7/#10: verify limit+1 (>1024 targets), tampered apply approval, and scope binding fail closed."""
     specs, snaps = _target_preset("claude_md_managed_block")

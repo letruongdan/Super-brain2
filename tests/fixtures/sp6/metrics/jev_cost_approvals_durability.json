@@ -10,7 +10,7 @@
     },
     {
       "decision_id": "A-P5",
-      "policy": "Standalone lesson benefit claims are 'nhân quả' iff deployment_mode=='multi_user', quality_gates_passed==true (with empty failure_reasons), control_n>=30, treatment_n>=30, and finite estimate/CI are present; otherwise 'tương quan' / insufficient_data when finite estimates exist, or 'tương quan' / unavailable when estimate/CI is missing (fixture lesson-small-n sets quality_gates_passed=true with empty failure_reasons to isolate the n>=30 floor)."
+      "policy": "Standalone lesson benefit claims are 'nhân quả' iff deployment_mode=='multi_user', quality_gates_passed==true (with empty failure_reasons), control_n>=30, treatment_n>=30, and finite estimate/CI bounds are present; otherwise 'tương quan' / insufficient_data when finite estimates+CI exist, or 'unavailable' / unavailable when estimate or either CI bound is missing (fixture lesson-small-n sets quality_gates_passed=true with empty failure_reasons to isolate control_n=29 < 30)."
     },
     {
       "decision_id": "A-P6",

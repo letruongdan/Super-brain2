@@ -17,8 +17,6 @@ _T = TypeVar("_T")
 _K = TypeVar("_K")
 _SliceKey = tuple[tuple[str, int, int, str], str, str, str]
 _BindKey = tuple[str, str, str, str, str, str, tuple[str, int, int, str]]
-
-
 @dataclass(frozen=True, slots=True)
 class FunnelLevelCounts:
     selected: int
@@ -221,7 +219,7 @@ def compute_funnel(
     all_d, deliv_rep = dedup_by_key(
         [replace(d, replayed=False) for d in inp.deliveries], lambda d: d.delivery_id, "delivery_id")
     work_d = {k: v for k, v in all_d.items() if v.mode == "work"}
-    disc_only_tasks = {d.task_id for d in all_d.values() if d.mode == "discover"} - {d.task_id for d in work_d.values()}
+    work_ctx = {(d.task_id, d.principal_id, d.repo_id, d.harness_id, d.os_name) for d in work_d.values()}
     rcpts, rcpt_rep = dedup_by_key(inp.send_receipts, lambda r: r.served_receipt_id, "served_receipt_id")
     acc: dict[_SliceKey, _SliceAcc] = defaultdict(_SliceAcc)
     redacted_by_delivery = {
@@ -301,8 +299,9 @@ def compute_funnel(
         by_bind[(rcpt.delivery_id or "", rcpt.task_id, rcpt.principal_id,
                  rcpt.repo_id, rcpt.harness_id, rcpt.os_name, rcpt.skill_ref.key())].append(rcpt)
     for c in dedup_by_key(inp.agent_claims, lambda x: x.claim_id, "claim_id")[0].values():
-        ok = (not _is_redacted(c.skill_ref.skill_id, c.task_id, None)
-              and c.task_id not in disc_only_tasks) if c.delivery_id is None else _is_nom_bound(
+        ok = (not _is_redacted(c.skill_ref.skill_id, c.task_id, None) and (
+            c.task_id, c.principal_id, c.repo_id, c.harness_id, c.os_name) in work_ctx) if (
+            c.delivery_id is None) else _is_nom_bound(
             c.delivery_id, c.task_id, c.principal_id, c.repo_id, c.harness_id, c.os_name, c.skill_ref.key())
         if ok:
             a = acc[_sk(c.skill_ref, c.repo_id, c.harness_id, c.os_name)]

@@ -17,6 +17,8 @@ from superbrain.core.kernel import (
 )
 from superbrain.domain.measurement.holdout._validate import (
     compute_request_digest_for_fields,
+    validate_candidate_arm_invariants,
+    validate_delivery_mode_arms,
 )
 from superbrain.domain.measurement.holdout._validate import (
     require_bool as require_bool,
@@ -324,24 +326,11 @@ class CandidateAssignment:
         _require_attrs(self, require_bool, "delivered", "focal_selected", "in_denominator", "carryover_detected")
         _require_attrs(self, require_probability, "selection_probability", "assignment_probability")
         require_opaque_id(self.policy_version, label="policy_version")
-        none_excl = self.exclusion_reason is LessonExclusionReason.NONE
-        is_lesson = self.kind is CandidateKind.LESSON
-        arm_checks: dict[HoldoutArm, bool] = {
-            HoldoutArm.SHOW: self.delivered and is_lesson and none_excl,
-            HoldoutArm.HOLDOUT: not self.delivered and is_lesson and none_excl and self.in_denominator,
-            HoldoutArm.EXCLUDED_ALWAYS_SHOW: (
-                self.delivered and not self.in_denominator and (self.kind is CandidateKind.HANDOFF or not none_excl)
-            ),
-            HoldoutArm.NOT_ELIGIBLE_SKILL: (
-                self.kind is CandidateKind.SKILL and self.delivered and none_excl and not self.in_denominator
-            ),
-            HoldoutArm.INELIGIBLE_INACTIVE: not self.delivered and not self.in_denominator,
-            HoldoutArm.OUT_OF_SCOPE_DISCOVER: (
-                not self.in_denominator and (self.kind is CandidateKind.HANDOFF or not self.delivered)
-            ),
-        }
-        if not arm_checks[self.arm]:
-            raise BrainError(ErrorCode.INVALID_INPUT, f"invalid {self.arm.value} arm invariants")
+        validate_candidate_arm_invariants(
+            self.arm.value, self.kind.value, self.delivered, self.in_denominator,
+            self.exclusion_reason is LessonExclusionReason.NONE,
+            self.lifecycle_state.value if self.lifecycle_state is not None else None,
+        )
 
     def to_dict(self) -> dict[str, JsonValue]:
         return dataclass_to_dict(self, rename={"ref": "lesson_ref"})
@@ -380,8 +369,9 @@ class DeliveryHoldoutRecord(_DictMixin):
         require_sha256_digest(self.request_digest)
         _require_attrs(self, require_bool, "in_denominator", "replayed_from_idempotency",
                        "consistent_with_prior_task_delivery", "carryover_detected")
-        if self.prepare_task_mode is PrepareTaskMode.DISCOVER and self.in_denominator:
-            raise BrainError(ErrorCode.INVALID_INPUT, "discover delivery cannot be in denominator")
+        validate_delivery_mode_arms(
+            self.prepare_task_mode.value, self.in_denominator, [a.arm.value for a in self.assignments],
+        )
 
 
 @dataclass(frozen=True)

@@ -148,8 +148,9 @@ def test_cd_p1_1_revoked_public_id_blocked_in_staging_and_pre_publish() -> None:
     out2, pub_dto = pb_app.publish_public_bundle_checked(
         st2, export_id="exp-v2", approval=_sign_pub(st2, pol2, nonce="n3"), current_candidates=[cand2],
         policy=pol2, lock=lock, rights_matrix=mat2, now=_NOW, completed_at=_TS,
-        emit_fn=lambda _a: pub_steps.append("emit"), on_intent_committed=lambda _p, _l: pub_steps.append("commit"))
-    assert out2 is not None and pub_dto.outcome == "published" and pub_steps == ["commit", "emit"]
+        emit_fn=lambda _a: pub_steps.append("emit"), on_intent_committed=lambda _p, _l: pub_steps.append("commit"),
+        on_export_completed=lambda _p: pub_steps.append("done"))
+    assert out2 is not None and pub_dto.outcome == "published" and pub_steps == ["commit", "emit", "done"]
 
 
 def test_cd_p1_2_cold_restore_unverified_markers_fail_closed() -> None:
@@ -160,8 +161,9 @@ def test_cd_p1_2_cold_restore_unverified_markers_fail_closed() -> None:
     cold0_2, clock0_2 = pb.restore_policy_store(None, clock0, pol)
     assert cold0_2.security_markers_unverified and clock0_2.security_markers_unverified
 
-    sub_empty = pb.reconcile_subject_id(store_id=cold0_2.store_id, trust_generation=cold0_2.trust_generation,
-                                        observed_manifests=[])
+    sub_empty = pb.reconcile_subject_id(
+        store_id=cold0_2.store_id, trust_generation=cold0_2.trust_generation, observed_manifests=[],
+        repo_policies=cold0_2.repo_policies, o1_policy=cold0_2.o1_policy)
     with pytest.raises(BrainError) as e_cold0:
         pb.reconcile_policy_exports(
             cold0_2, clock0_2, observed_manifests=[], channel=ka.ApprovalChannel.PASSKEY_UV,
@@ -175,14 +177,17 @@ def test_cd_p1_2_cold_restore_unverified_markers_fail_closed() -> None:
     pub1 = pb.publish_approved_bundle(
         st1, export_id="e1", approval=_sign_pub(st1, pol, nonce="n1"),
         current_candidates=[cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS,
-        emit_fn=lambda _a: steps1.append("emit"), on_intent_committed=lambda _p, _l: steps1.append("commit"))
-    assert steps1 == ["commit", "emit"]
+        emit_fn=lambda _a: steps1.append("emit"), on_intent_committed=lambda _p, _l: steps1.append("commit"),
+        on_export_completed=lambda _p: steps1.append("done"), archive_check_fn=pb_app.assert_archive_privacy_clean)
+    assert steps1 == ["commit", "emit", "done"]
     lost_lock = dataclasses.replace(pub1.lock, security_epoch_hwm=3)
     cold1, clock1 = pb.restore_policy_store(None, lost_lock, pol)
     assert cold1.security_markers_unverified and clock1.security_markers_unverified
     k_recs1 = pb_app.match_known_export_records([pub1.archive.manifest], [cand])
-    sub_m1 = pb.reconcile_subject_id(store_id=cold1.store_id, trust_generation=cold1.trust_generation,
-                                     observed_manifests=[pub1.archive.manifest], known_records=k_recs1)
+    sub_m1 = pb.reconcile_subject_id(
+        store_id=cold1.store_id, trust_generation=cold1.trust_generation,
+        observed_manifests=[pub1.archive.manifest], known_records=k_recs1,
+        repo_policies=cold1.repo_policies, o1_policy=cold1.o1_policy)
     with pytest.raises(BrainError) as e_cold1:
         pb.reconcile_policy_exports(
             cold1, clock1, observed_manifests=[pub1.archive.manifest], channel=ka.ApprovalChannel.PASSKEY_UV,
@@ -194,7 +199,8 @@ def test_cd_p1_2_cold_restore_unverified_markers_fail_closed() -> None:
     # Recovering only 1 marker for 3 lost epochs fails closed; recovering >=3 distinct markers opens egress.
     sub_one = pb.reconcile_subject_id(
         store_id=cold1.store_id, trust_generation=cold1.trust_generation, observed_manifests=[pub1.archive.manifest],
-        known_records=k_recs1, restored_quarantined_digests=(res_dig,), security_markers_reverified=True)
+        known_records=k_recs1, restored_quarantined_digests=(res_dig,), security_markers_reverified=True,
+        repo_policies=cold1.repo_policies, o1_policy=cold1.o1_policy)
     with pytest.raises(BrainError, match="recovered markers insufficient"):
         pb_app.reconcile_public_bundle_history(
             cold1, clock1, observed_manifests=[pub1.archive.manifest], channel=ka.ApprovalChannel.PASSKEY_UV,
@@ -203,7 +209,8 @@ def test_cd_p1_2_cold_restore_unverified_markers_fail_closed() -> None:
     sub_rec = pb.reconcile_subject_id(
         store_id=cold1.store_id, trust_generation=cold1.trust_generation, observed_manifests=[pub1.archive.manifest],
         known_records=k_recs1, restored_quarantined_digests=(res_dig,), restored_revoked_rights_digests=(_D2,),
-        restored_revoked_skill_ids=("sk-lost-1",), security_markers_reverified=True)
+        restored_revoked_skill_ids=("sk-lost-1",), security_markers_reverified=True,
+        repo_policies=cold1.repo_policies, o1_policy=cold1.o1_policy)
     rec_pol, rec_lock, rec_dto = pb_app.reconcile_public_bundle_history(
         cold1, clock1, observed_manifests=[pub1.archive.manifest], channel=ka.ApprovalChannel.PASSKEY_UV,
         approval=_sign_msg(cold1, ka.ApprovalAction.POLICY_CHANGE, sub_rec, nonce="rc-ok"), now=_NOW,

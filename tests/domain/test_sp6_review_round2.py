@@ -277,7 +277,10 @@ def test_round2_stream_d_evidence_apply_and_e2e() -> None:
     assert pg.apply_proposal(
         ap_rec, world, grant_trust_generation=world.policy.trust_generation,
     )[1].error_reason == "apply_approval_or_grant_required"
-    grant_r2 = pg.issue_recovery_grant(ap_rec, journal_id="j-r2")
+    grant_r2 = pg.issue_recovery_grant(
+        ap_rec, world, journal_id="j-r2", apply_approval=pg.build_apply_challenge(ap_rec, nonce="apply-r2", now=NOW),
+        channel=ka.ApprovalChannel.SSH_KEY, signer_id="s1", now=NOW, consumed_nonces=set(),
+    )
     unreg = pg.apply_proposal(ap_rec, world, recovery_grant=grant_r2)[1]
     assert unreg.error_reason == "recovery_grant_inactive_or_stale"
     w_r2 = replace(world, policy=replace(world.policy, active_recovery_grants=(grant_r2,)))

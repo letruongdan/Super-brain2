@@ -94,17 +94,23 @@ def test_round4_p1_deep_benign_paths_and_d6_negative_twins() -> None:
         assert staged is not None and stage_op.outcome == "staged"
         app.assert_archive_privacy_clean(staged.archive)
         committed: list[pb.PolicyBundleState] = []
+        done_pols: list[pb.PolicyBundleState] = []
         emitted: list[pb.PublicBundleArchive] = []
 
         def _rec_ok(p: pb.PolicyBundleState, _l: pb.LockHwmState, dst: list[pb.PolicyBundleState] = committed) -> None:
             dst.append(p)
 
+        def _done_ok(p: pb.PolicyBundleState, dst: list[pb.PolicyBundleState] = done_pols) -> None:
+            dst.append(p)
+
         outcome, pub_op = app.publish_public_bundle_checked(
             staged, export_id=f"exp-{idx}", approval=_sign(staged, pol, (cand.skill_ref,), dest),
             current_candidates=[cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
-            now=NOW, completed_at=DONE_TS, emit_fn=emitted.append, on_intent_committed=_rec_ok,
+            now=NOW, completed_at=DONE_TS, emit_fn=emitted.append,
+            on_intent_committed=_rec_ok, on_export_completed=_done_ok,
         )
-        assert outcome is not None and pub_op.outcome == "published" and len(committed) == 1 and len(emitted) == 1
+        assert (outcome is not None and pub_op.outcome == "published"
+                and len(committed) == 1 and len(done_pols) == 1 and len(emitted) == 1)
 
     d6_secret_cases = (
         ("references/AKIA/IOSF/ODNN/7EXA/MPLE.md", None),
@@ -166,7 +172,7 @@ def test_round4_p1_deep_benign_paths_and_d6_negative_twins() -> None:
             raw_staged, export_id="exp-bad", approval=_sign(raw_staged, pol, (cand.skill_ref,), DEST),
             current_candidates=[cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
             now=NOW, completed_at=DONE_TS, filter_policy=custom_policy,
-            emit_fn=bad_emitted.append, on_intent_committed=_rec_bad,
+            emit_fn=bad_emitted.append, on_intent_committed=_rec_bad, on_export_completed=lambda _p: None,
         )
         assert pub_out is None and pub_op.outcome == "rejected" and not bad_committed and not bad_emitted
         assert pub_op.reject_code == pb.RejectCode.PRIVACY_FILTER_REJECTED.value

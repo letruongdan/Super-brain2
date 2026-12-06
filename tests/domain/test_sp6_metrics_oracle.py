@@ -81,6 +81,12 @@ def test_fixtures_pin_spec_base_commit_and_open_decisions(fixture_name: str) -> 
     decisions = cast(list[dict[str, str]], fx["open_policy_decisions"])
     fx_ids = [d["decision_id"] for d in decisions]
     assert len(fx_ids) == len(set(fx_ids)) and set(fx_ids) == _EXPECTED_DECISIONS[fixture_name]
+    if fixture_name == "jev_cost_approvals_durability.json":
+        ap5 = next(d for d in decisions if d["decision_id"] == "A-P5")
+        assert "'unavailable' / unavailable when estimate or either CI bound is missing" in ap5["policy"]
+    lb_row = next(r for r in get_metric_dictionary().entries if r.metric_id == "lesson_benefit_holdout")
+    assert ("no failure_reasons" in lb_row.filter_conditions
+            and "finite estimate+CI" in lb_row.filter_conditions)
     report = build_sp6_metrics_report_from_dict(_oracle_dict(fx))
     assert isinstance(report, Sp6MetricsReport)
     assert report.open_policy_decisions == DEFAULT_OPEN_POLICY_DECISIONS
@@ -131,30 +137,27 @@ def test_funnel_retries_dups_served_only_explicit_and_discover() -> None:
 
 def test_local_file_without_delivery_pin_change_and_restore_epochs() -> None:
     fx = _load_fixture("local_file_pin_restore_epochs.json")
-    raw = _oracle_dict(fx)
+    exp, raw = cast(dict[str, JsonValue], fx["expected"]), _oracle_dict(fx)
     res = compute_metrics_oracle(parse_metrics_input(raw))
-    assert len(res.skill_slices) == 4
-    assert res.funnel_audit.unattributed_local_digest_match_count == 2
-    assert res.funnel_audit.blocked_no_longer_eligible_count == 1
-
+    assert len(res.skill_slices) == exp["slice_count"] == 4
+    assert res.funnel_audit.unattributed_local_digest_match_count == exp["audit_unattributed_local_digest_match_count"]
+    assert res.funnel_audit.blocked_no_longer_eligible_count == exp["audit_blocked_no_longer_eligible_count"]
     by_key = {(s.skill_ref.skill_id, s.skill_ref.revision_epoch, s.repo_id): s for s in res.skill_slices}
-    loc = by_key[("skill-local", 0, "repo-alpha")]
-    assert (loc.levels.selected, loc.levels.read_ack, loc.levels.observed) == (1, 1, 1)
-    assert loc.unattributed_local_digest_match_count == 2
-
-    pin = by_key[("skill-pin", 0, "repo-alpha")]
-    assert (pin.levels.selected, pin.levels.served, pin.levels.read_ack) == (2, 1, 1)
-    assert pin.blocked_no_longer_eligible_count == 1
-    assert pin.variant_id == "unregistered"
-
+    loc, ls = by_key[("skill-local", 0, "repo-alpha")], cast(dict[str, int], exp["local_slice"])
+    assert (loc.levels.selected, loc.levels.read_ack,
+            loc.levels.observed, loc.unattributed_local_digest_match_count) == (
+        ls["selected"], ls["read_ack"], ls["observed"], ls["unattributed_local_digest_match_count"])
+    pin, ps = by_key[("skill-pin", 0, "repo-alpha")], cast(dict[str, JsonValue], exp["pin_slice"])
+    assert (pin.levels.selected, pin.levels.served, pin.levels.read_ack, pin.blocked_no_longer_eligible_count,
+            pin.variant_id) == (ps["selected"], ps["served"], ps["read_ack"], ps["blocked_no_longer_eligible_count"],
+                                ps["variant_id"])
     ep0 = by_key[("skill-restored", 0, "repo-alpha")]
-    ep1 = by_key[("skill-restored", 1, "repo-beta")]
-    assert ep0.skill_ref.digest != ep1.skill_ref.digest
-    assert (ep0.variant_id, ep1.variant_id) == ("var-pre-restore", "var-post-restore")
-    assert (ep0.cross_repo_reuse_loads, ep0.cross_harness_reuse_loads) == (0, 0)
-    assert (ep1.cross_repo_reuse_loads, ep1.cross_harness_reuse_loads) == (1, 1)
-    assert ep1.patches_after_read_ack == 1
-    assert ep1.post_use_patch_rate == pytest.approx(1.0)
+    ep1, es = by_key[("skill-restored", 1, "repo-beta")], cast(dict[str, JsonValue], exp["epoch1_slice"])
+    assert ep0.skill_ref.digest != ep1.skill_ref.digest and (ep0.variant_id, ep1.variant_id) == (
+        "var-pre-restore", "var-post-restore") and (ep0.cross_repo_reuse_loads, ep0.cross_harness_reuse_loads) == (0, 0)
+    assert (ep1.cross_repo_reuse_loads, ep1.cross_harness_reuse_loads, ep1.patches_after_read_ack) == (
+        es["cross_repo_reuse_loads"], es["cross_harness_reuse_loads"], es["patches_after_read_ack"])
+    assert ep1.post_use_patch_rate == pytest.approx(es["post_use_patch_rate"])
 
     # Mutation negative check: drop the MCP delivery/receipt/obs for skill-local, keeping ONLY local-only rows.
     raw_neg = _oracle_dict(fx)
@@ -174,90 +177,78 @@ def test_local_file_without_delivery_pin_change_and_restore_epochs() -> None:
 
 def test_passive_missing_outcomes_capture_off_and_comparability() -> None:
     fx = _load_fixture("passive_missing_capture_flags.json")
-    raw = _oracle_dict(fx)
+    exp, raw = cast(dict[str, JsonValue], fx["expected"]), _oracle_dict(fx)
     res = compute_metrics_oracle(parse_metrics_input(raw))
-    assert res.cross_harness_comparability_warning is True
-    assert res.comparability_reasons == (
-        "capture_tier_differs_across_harnesses",
-        "capture_gaps_asymmetric_across_harnesses",
-    )
-
+    assert res.cross_harness_comparability_warning is exp["comparability_warning"]
+    assert res.comparability_reasons == tuple(cast(list[str], exp["comparability_reasons"]))
     by_repo = {(p.repo_id, p.harness_id, p.task_kind): p for p in res.passive_slices}
-    cl = by_repo[("repo-active", "claude-code", "bugfix")]
-    assert cl.status is MetricStatus.OK and cl.claim_label is ClaimLabel.CORRELATIONAL
-    assert (cl.task_count, cl.known_outcome_count, cl.unknown_outcome_count, cl.success_count, cl.failure_count) == (
-        3, 1, 2, 1, 0,
-    )
-    assert cl.user_correction_rate == pytest.approx(1 / 3)
-    assert cl.tool_error_rate == pytest.approx(0.25)
-    assert (cl.tool_calls_success, cl.tool_calls_failed, cl.tool_calls_unknown) == (6, 2, 6)
-    assert cl.turns_mean == pytest.approx(6.0)
-    assert cl.tokens_mean == pytest.approx(1000.0)
-    assert (cl.turns_unavailable_count, cl.duration_unavailable_count) == (1, 1)
-    assert cl.handoff_staleness_mean_s == pytest.approx(15.0)
-    assert (cl.handoff_no_agent_takeovers, cl.user_constraint_change_proposals) == (1, 1)
-
-    cx = by_repo[("repo-active", "codex", "bugfix")]
+    cl, ac = by_repo[("repo-active", "claude-code", "bugfix")], cast(dict[str, JsonValue], exp["active_claude_slice"])
+    assert cl.status.value == ac["status"] and cl.claim_label.value == ac["claim_label"]
+    assert (cl.task_count, cl.known_outcome_count, cl.unknown_outcome_count, cl.success_count,
+            cl.failure_count) == (ac["task_count"], ac["known_outcome_count"], ac["unknown_outcome_count"],
+                                   ac["success_count"], ac["failure_count"])
+    assert cl.user_correction_rate == pytest.approx(ac["user_correction_rate"])
+    assert cl.tool_error_rate == pytest.approx(ac["tool_error_rate"])
+    assert (cl.tool_calls_success, cl.tool_calls_failed, cl.tool_calls_unknown) == (6, 2, ac["tool_calls_unknown"])
+    assert cl.turns_mean == pytest.approx(ac["turns_mean"]) and cl.tokens_mean == pytest.approx(ac["tokens_mean"])
+    assert (cl.turns_unavailable_count, cl.tokens_unavailable_count, cl.duration_unavailable_count) == (
+        ac["turns_unavailable_count"], ac["tokens_unavailable_count"], ac["duration_unavailable_count"])
+    assert cl.handoff_staleness_mean_s == pytest.approx(ac["handoff_staleness_mean_s"])
+    assert (cl.handoff_no_agent_takeovers, cl.user_constraint_change_proposals) == (
+        ac["handoff_no_agent_takeovers"], ac["user_constraint_change_proposals"])
+    cx, ax = by_repo[("repo-active", "codex", "bugfix")], cast(dict[str, JsonValue], exp["active_codex_slice"])
     assert (cx.capture_tier, cx.capture_gaps_count, cx.capture_gaps_estimated_events, cx.failure_count) == (
-        "unverified", 2, 5, 1,
-    )
-
-    dis = by_repo[("repo-disabled", "claude-code", "bugfix")]
-    assert dis.status is MetricStatus.UNAVAILABLE and dis.reason == "automatic_capture_disabled"
-    assert dis.claim_label is ClaimLabel.UNAVAILABLE
+        ax["capture_tier"], ax["capture_gaps_count"], ax["capture_gaps_estimated_events"], ax["failure_count"])
+    dis, ds = by_repo[("repo-disabled", "claude-code", "bugfix")], cast(dict[str, str], exp["disabled_slice"])
+    assert (dis.status.value, dis.reason, dis.claim_label.value) == (ds["status"], ds["reason"], ds["claim_label"])
     assert (dis.user_correction_rate, dis.tool_error_rate, dis.turns_mean) == (None, None, None)
-
-    unl = by_repo[("repo-unlisted", "claude-code", "bugfix")]
-    assert unl.status is MetricStatus.UNAVAILABLE and unl.reason == "repo_policy_missing"
-
-    sl = res.skill_loop
-    assert (sl.material_task_count, sl.agent_authored_count, sl.review_authored_count) == (2, 1, 1)
-    assert (sl.rehearsal_native_passed, sl.rehearsal_native_failed, sl.rehearsal_fixture_count) == (1, 1, 1)
-    assert sl.claim_label is ClaimLabel.CORRELATIONAL
+    unl, us = by_repo[("repo-unlisted", "claude-code", "bugfix")], cast(dict[str, str], exp["unlisted_slice"])
+    assert (unl.status.value, unl.reason, unl.claim_label.value) == (us["status"], us["reason"], us["claim_label"])
+    sl, sle = res.skill_loop, cast(dict[str, int], exp["skill_loop"])
+    assert (sl.material_task_count, sl.agent_authored_count, sl.review_authored_count, sl.rehearsal_native_passed,
+            sl.rehearsal_native_failed, sl.rehearsal_fixture_count) == (
+        sle["material_task_count"], sle["agent_authored_count"], sle["review_authored_count"],
+        sle["rehearsal_native_passed"], sle["rehearsal_native_failed"], sle["rehearsal_fixture_count"])
+    dur_e = cast(dict[str, JsonValue], exp["durability"])
+    assert sl.claim_label is ClaimLabel.CORRELATIONAL and res.durability.active_tier == dur_e["active_tier"]
+    assert res.durability.power_loss_claim_allowed is dur_e["power_loss_claim_allowed"]
     assert len(sl.error_before_after) == 1 and sl.error_before_after[0].before_repeat_rate == pytest.approx(1.0)
-    assert res.durability.active_tier == "unknown" and res.durability.power_loss_claim_allowed is False
 
 
 def test_jev_cost_approvals_durability_lessons_and_trends() -> None:
     fx = _load_fixture("jev_cost_approvals_durability.json")
-    raw = _oracle_dict(fx)
-    inp = parse_metrics_input(raw)
-    res = compute_metrics_oracle(inp)
-    jc = res.jev_cost
-    assert (jc.invocation_count, jc.settled_count, jc.known_cost) == (5, 2, "0.425")
-    assert (jc.unknown_cost_count, jc.unknown_cost_reserved_exposure) == (1, "0.5")
+    exp, raw = cast(dict[str, JsonValue], fx["expected"]), _oracle_dict(fx)
+    res = compute_metrics_oracle(parse_metrics_input(raw))
+    jc, je = res.jev_cost, cast(dict[str, JsonValue], exp["jev_cost"])
+    assert (jc.invocation_count, jc.settled_count, jc.known_cost) == (
+        je["invocation_count"], je["settled_count"], je["known_cost"])
+    assert (jc.unknown_cost_count, jc.unknown_cost_reserved_exposure) == (
+        je["unknown_cost_count"], je["unknown_cost_reserved_exposure"])
     assert (jc.reserved_count, jc.reserved_amount, jc.outcome_unknown_count, jc.outcome_unknown_amount) == (
-        1, "0.4", 1, "0.25",
-    )
+        je["reserved_count"], je["reserved_amount"], je["outcome_unknown_count"], je["outcome_unknown_amount"])
     assert (jc.unreconciled_reservation_count, jc.unreconciled_reservation_amount, jc.conservative_total_exposure) == (
-        2, "0.65", "1.575",
-    )
-    assert jc.price_drift_warning is True and jc.price_drift_invocation_ids == ("inv-known-drift",)
-    assert (jc.unresolved_accounting_locks_count, jc.skill_review_invocation_count) == (2, 1)
-
-    ap = res.approval_assurance
-    assert (ap.total_approvals, ap.high_risk_key_authorization_count, ap.confirm_only_count) == (3, 1, 1)
-    assert res.durability.active_tier == "process_crash_durable"
-    assert res.durability.power_loss_claim_allowed is False
-
-    # Positive twin for power_loss_durable.
+        je["unreconciled_reservation_count"], je["unreconciled_reservation_amount"], je["conservative_total_exposure"])
+    assert jc.price_drift_warning is je["price_drift_warning"] and jc.price_drift_invocation_ids == tuple(
+        cast(list[str], je["price_drift_invocation_ids"]))
+    assert (jc.unresolved_accounting_locks_count, jc.skill_review_invocation_count) == (
+        je["unresolved_accounting_locks_count"], je["skill_review_invocation_count"])
+    ap, ape = res.approval_assurance, cast(dict[str, int], exp["approvals"])
+    assert (ap.total_approvals, ap.high_risk_key_authorization_count, ap.confirm_only_count) == (
+        ape["total"], ape["high_risk_key_authorization_count"], ape["confirm_only_count"])
+    de = cast(dict[str, JsonValue], exp["durability"])
+    assert (res.durability.active_tier == de["active_tier"]
+            and res.durability.power_loss_claim_allowed is de["power_loss_claim_allowed"])
     raw_pl = _oracle_dict(fx)
     cast(dict[str, JsonValue], raw_pl["durability"])["tier"] = "power_loss_durable"
     pl_res = compute_metrics_oracle(parse_metrics_input(raw_pl))
     assert pl_res.durability.active_tier == "power_loss_durable" and pl_res.durability.power_loss_claim_allowed is True
-
-    by_lesson = {b.lesson_id: b for b in res.lesson_benefits}
-    assert by_lesson["lesson-causal-pass"].claim_label is ClaimLabel.CAUSAL
-    assert by_lesson["lesson-causal-pass"].status is MetricStatus.OK
-    assert by_lesson["lesson-small-n"].claim_label is ClaimLabel.CORRELATIONAL
-    assert by_lesson["lesson-small-n"].status is MetricStatus.INSUFFICIENT_DATA
-    assert by_lesson["lesson-failed-gate"].claim_label is ClaimLabel.CORRELATIONAL
-    assert by_lesson["lesson-failed-gate"].status is MetricStatus.INSUFFICIENT_DATA
-
-    assert res.trends_status is MetricStatus.OK and len(res.trends) == 2
+    by_lesson, le = {b.lesson_id: b for b in res.lesson_benefits}, cast(dict[str, dict[str, str]], exp["lessons"])
+    for lid, exp_l in le.items():
+        assert (by_lesson[lid].status.value == exp_l["status"]
+                and by_lesson[lid].claim_label.value == exp_l["claim_label"])
+    assert res.trends_status.value == exp["trends_status"] and len(res.trends) == 2
     assert (res.trends[0].period_id, res.trends[0].delivery_read_acks, res.trends[0].jev_known_cost) == (
-        "2026-W48", 1, "0.125",
-    )
+        "2026-W48", 1, "0.125")
     assert (res.trends[1].period_id, res.trends[1].served_only, res.trends[1].jev_known_cost,
             res.trends[1].jev_unreconciled_or_unknown) == ("2026-W49", 1, "0.3", 3)
 

@@ -49,6 +49,7 @@ from superbrain.domain.measurement.holdout import (
     evaluate_holdout_batch,
     simulate_trial_observations,
 )
+from superbrain.domain.measurement.holdout._validate import require_bool
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURE_DIR = REPO_ROOT / "tests" / "fixtures" / "sp6" / "holdout"
@@ -104,9 +105,11 @@ def _parse_observation(raw: dict[str, object]) -> HoldoutTrialObservation:
         prepare_task_mode=PrepareTaskMode(cast(str, raw["prepare_task_mode"])),
         candidate_kind=CandidateKind(cast(str, raw["candidate_kind"])),
         delivery_sequence=cast(int | None, raw.get("delivery_sequence")),
-        consistent_with_prior_task_delivery=bool(raw.get("consistent_with_prior_task_delivery", True)),
-        lifecycle_state=LessonLifecycleState(cast(str, raw["lifecycle_state"]))
-        if "lifecycle_state" in raw else LessonLifecycleState.ACTIVE,
+        consistent_with_prior_task_delivery=(
+            require_bool(raw["consistent_with_prior_task_delivery"])
+            if "consistent_with_prior_task_delivery" in raw else True),
+        lifecycle_state=(
+            None if raw.get("lifecycle_state") is None else LessonLifecycleState(cast(str, raw["lifecycle_state"]))),
     )
 
 
@@ -159,11 +162,17 @@ def test_option_i_vs_option_ii_comparison_and_canonical_dto() -> None:
         assert report.option_ii.max_holdouts_per_task >= 2 and report.option_ii.tasks_with_multiple_holdouts >= 1
         assert report.option_i.multi_delivery_consistent and report.option_ii.multi_delivery_consistent
         inv = cast(dict[str, bool] | None, expected.get("invariants"))
+        if case["case_id"] == "top_rank_focal_vs_independent":
+            assert inv is not None
         if inv is not None:
+            eoi = cast(dict[str, int], expected["option_i"])
             assert inv["option_i_max_holdouts_per_task_le_1"] is (report.option_i.max_holdouts_per_task <= 1)
             assert inv["option_ii_has_multi_holdout_tasks"] is (report.option_ii.tasks_with_multiple_holdouts >= 1)
             assert inv["both_multi_delivery_consistent"] is (
                 report.option_i.multi_delivery_consistent and report.option_ii.multi_delivery_consistent)
+            assert inv["excluded_and_skills_never_held_out"] is (
+                report.option_i.excluded_always_show_count == eoi["excluded_always_show_count"] > 0
+                and report.option_i.skills_never_held_out_count == eoi["skills_never_held_out_count"] > 0)
         encoded = report.to_json()
         assert encoded.encode("utf-8") == canonical_json(report.to_dict())
         parsed = json.loads(encoded)
@@ -252,70 +261,65 @@ def test_causal_quality_gates_positive_and_negative_twins() -> None:
         assert row.exposure.is_primary_itt is False
         assert any("served_only" in msg for msg in row.exposure.proxy_assumptions)
         if case["case_id"] == "negative_critical_low_read_ack_high_served_only":
-            # Verify served_only (70%) is NEVER merged with read_ack (20%).
             assert row.exposure.read_ack.coverage_within_show == pytest.approx(0.20)
             assert row.exposure.served_only.coverage_within_show == pytest.approx(0.70)
 
 
 def test_edge_invariants_restore_epoch_dedup_and_bh_multiplicity() -> None:
-    fixture = _load_fixture("edge_invariants_restore_epoch_and_dedup.json")
-    raw_cases = cast(list[dict[str, object]], fixture["cases"])
+    raw_cases = cast(list[dict[str, object]], _load_fixture("edge_invariants_restore_epoch_and_dedup.json")["cases"])
     cids = [cast(str, c["case_id"]) for c in raw_cases]
     assert len(cids) == len(set(cids)) == 4
     cases = {cast(str, c["case_id"]): c for c in raw_cases}
-    def _mode(c: dict[str, object]) -> DeploymentMode:
-        return DeploymentMode(cast(str, c["deployment_mode"]))
-
     c_iso = cases["restore_epoch_isolation_dedup_oow_exclusions"]
-    rep_iso = build_holdout_report(_obs_for(c_iso), deployment_mode=_mode(c_iso))
-    assert rep_iso.num_hypotheses_tested == 2
-    by_epoch = {row.lesson_ref.revision_epoch: row for row in rep_iso.lessons}
-    assert set(by_epoch) == {0, 1} and by_epoch[0].deduplicated_delivery_rows == 1 and (
-        by_epoch[0].itt.show_assigned_total, by_epoch[0].itt.show_complete_count, by_epoch[0].itt.show_incomplete_count
-    ) == (2, 1, 1) and (rep_iso.exclusions.discover_out_of_scope, rep_iso.exclusions.excluded_always_show,
-                       rep_iso.exclusions.skills_not_eligible) == (1, 1, 1)
-
-    c_flip = cases["negative_inconsistent_task_arm_across_deliveries"]
-    rep_flip = build_holdout_report(_obs_for(c_flip), deployment_mode=_mode(c_flip))
-    assert rep_flip.lessons[0].pipeline_has_valid_assignments is False and (
-        rep_flip.lessons[0].conclusion is CausalConclusion.PIPELINE_INVALID_ASSIGNMENTS
-    ) and rep_flip.lessons[0].evidence_label is EvidenceLabel.CORRELATIONAL
-
-    c_excl = cases["negative_excluded_lesson_put_in_holdout"]
-    rep_excl = build_holdout_report(_obs_for(c_excl), deployment_mode=_mode(c_excl))
-    assert rep_excl.pipeline_violations == ("excluded_lesson_held_out",) and rep_excl.lessons == ()
-
+    ei = cast(dict[str, JsonValue], c_iso["expected"])
+    ri = build_holdout_report(_obs_for(c_iso), deployment_mode=DeploymentMode(cast(str, c_iso["deployment_mode"])))
+    assert ri.num_hypotheses_tested == ei["num_hypotheses_tested"]
+    bep = {row.lesson_ref.revision_epoch: row for row in ri.lessons}
+    assert set(bep) == {0, 1} and bep[0].deduplicated_delivery_rows == ei["e0_deduplicated_delivery_rows"]
+    assert (bep[0].itt.show_assigned_total, bep[0].itt.show_complete_count, bep[0].itt.show_incomplete_count) == (
+        ei["e0_show_assigned_total"], ei["e0_show_complete_count"], ei["e0_show_incomplete_count"])
+    ex = cast(dict[str, int], ei["excluded_counts"])
+    assert (ri.exclusions.discover_out_of_scope, ri.exclusions.excluded_always_show,
+            ri.exclusions.skills_not_eligible) == (
+        ex["discover_out_of_scope"], ex["excluded_always_show"], ex["skills_not_eligible"])
+    c_fl = cases["negative_inconsistent_task_arm_across_deliveries"]
+    ef = cast(dict[str, JsonValue], c_fl["expected"])
+    rf = build_holdout_report(
+        _obs_for(c_fl), deployment_mode=DeploymentMode(cast(str, c_fl["deployment_mode"]))).lessons[0]
+    assert (rf.pipeline_has_valid_assignments is ef["pipeline_has_valid_assignments"]
+            and rf.conclusion.value == ef["conclusion"] and rf.evidence_label.value == ef["evidence_label"])
+    c_ex = cases["negative_excluded_lesson_put_in_holdout"]
+    rex = build_holdout_report(_obs_for(c_ex), deployment_mode=DeploymentMode(cast(str, c_ex["deployment_mode"])))
+    assert list(rex.pipeline_violations) == cast(dict[str, JsonValue], c_ex["expected"])["pipeline_violations"]
+    assert rex.lessons == ()
     c_bh = cases["bh_multiplicity_controls_borderline_raw_p"]
-    rep_bh = build_holdout_report(_obs_for(c_bh), deployment_mode=_mode(c_bh))
-    assert rep_bh.num_hypotheses_tested == 5
-    alpha_row = next(r for r in rep_bh.lessons if r.lesson_ref.lesson_id == "les-alpha")
-    assert alpha_row.itt.raw_p_value is not None and alpha_row.itt.raw_p_value < 0.05
-    assert alpha_row.itt.adjusted_p_value is not None and alpha_row.itt.adjusted_p_value > 0.05
-    assert (alpha_row.causal_benefit_supported is False
-            and alpha_row.conclusion is CausalConclusion.CAUSAL_INCONCLUSIVE_NEUTRAL)
+    eb = cast(dict[str, JsonValue], c_bh["expected"])
+    rbh = build_holdout_report(_obs_for(c_bh), deployment_mode=DeploymentMode(cast(str, c_bh["deployment_mode"])))
+    assert rbh.num_hypotheses_tested == eb["num_hypotheses_tested"]
+    al = next(r for r in rbh.lessons if r.lesson_ref.lesson_id == "les-alpha")
+    assert (al.itt.raw_p_value is not None and al.itt.raw_p_value < 0.05) is eb["les_alpha_raw_p_lt_0_05"]
+    adj_gt = al.itt.adjusted_p_value is not None and al.itt.adjusted_p_value > 0.05
+    assert adj_gt is eb["les_alpha_adjusted_p_gt_0_05"]
+    assert (al.causal_benefit_supported is eb["les_alpha_causal_benefit_supported"]
+            and al.conclusion.value == eb["les_alpha_conclusion"])
 
 
 def test_fail_closed_validation_and_mutation_oracles() -> None:
     ref = LessonRef("les-fail", 0, 1, DIGEST_A)
-    # Empty batch never produces causal claim.
     empty_report = build_holdout_report(())
-    assert empty_report.num_hypotheses_tested == 0
-    assert empty_report.lessons == ()
-
+    assert empty_report.num_hypotheses_tested == 0 and empty_report.lessons == ()
     # Missing outcome cannot masquerade as success or complete; skill holdout disabled in rev 17; floor >= 30.
-    with pytest.raises(BrainError):
-        HoldoutTrialObservation("t-1", "d-1", 1, "p-v1", HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, ref,
-                                HoldoutArm.SHOW, True, 1.0, 0.5, ExposureEvidence.READ_ACK,
-                                ObservationCompleteness.MISSING, TaskOutcomeValue.SUCCESS)
-    with pytest.raises(BrainError):
-        HoldoutTrialObservation("t-2", "d-2", 1, "p-v1", HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, ref,
-                                HoldoutArm.SHOW, True, 1.0, 0.5, ExposureEvidence.READ_ACK,
-                                ObservationCompleteness.COMPLETE, TaskOutcomeValue.UNKNOWN)
-    for bad_comp in (ObservationCompleteness.PARTIAL, ObservationCompleteness.PENDING):
-        for bad_out in (TaskOutcomeValue.SUCCESS, TaskOutcomeValue.FAILURE):
-            with pytest.raises(BrainError):
-                HoldoutTrialObservation("t-inc", "d-inc", 1, "p-v1", HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, ref,
-                                        HoldoutArm.SHOW, True, 1.0, 0.5, ExposureEvidence.READ_ACK, bad_comp, bad_out)
+    for comp_bad, out_bad in (
+        (ObservationCompleteness.MISSING, TaskOutcomeValue.SUCCESS),
+        (ObservationCompleteness.COMPLETE, TaskOutcomeValue.UNKNOWN),
+        (ObservationCompleteness.PARTIAL, TaskOutcomeValue.SUCCESS),
+        (ObservationCompleteness.PARTIAL, TaskOutcomeValue.FAILURE),
+        (ObservationCompleteness.PENDING, TaskOutcomeValue.SUCCESS),
+        (ObservationCompleteness.PENDING, TaskOutcomeValue.FAILURE),
+    ):
+        with pytest.raises(BrainError):
+            HoldoutTrialObservation("t-b", "d-b", 1, "p-v1", HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, ref,
+                                    HoldoutArm.SHOW, True, 1.0, 0.5, ExposureEvidence.READ_ACK, comp_bad, out_bad)
     with pytest.raises(BrainError):
         HoldoutPolicyConfig("p-v1", HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, 0.25, skill_holdout_enabled=True)
     with pytest.raises(BrainError):
@@ -416,9 +420,9 @@ def test_multi_delivery_order_independence_and_option_i_delivery2_propensity() -
     r_succ = _mk_obs("t-md", "d-2", ref, comp=ObservationCompleteness.COMPLETE, outcome=TaskOutcomeValue.SUCCESS)
     for bad_pair in ((r_comp, r_succ), (r_succ, r_comp)):
         bad_ev = evaluate_holdout_batch(bad_pair).evaluations[0]
-        assert bad_ev.pipeline_has_valid_assignments is False
-        assert bad_ev.conclusion is CausalConclusion.PIPELINE_INVALID_ASSIGNMENTS
-        assert "conflicting_task_outcomes" in bad_ev.quality_checks[0].observed
+        assert not bad_ev.pipeline_has_valid_assignments and (
+            bad_ev.conclusion is CausalConclusion.PIPELINE_INVALID_ASSIGNMENTS
+        ) and "conflicting_task_outcomes" in bad_ev.quality_checks[0].observed
 
     drift_ev = evaluate_holdout_batch((r_comp, _mk_obs("t-md", "d-2", ref, p_sel=0.25))).evaluations[0]
     assert drift_ev.pipeline_has_valid_assignments is False
@@ -471,7 +475,7 @@ def test_dto_doc_fixture_open_decision_parity_and_carryover_cooldown() -> None:
     for fname, exp_ids in (
         ("option_comparison_multi_lesson_multi_delivery.json", {"D-H1", "D-H2", "D-H3"}),
         ("causal_gates_positive_and_negative_twins.json", {"D-H6", "D-H8", "D-H9", "D-H10"}),
-        ("edge_invariants_restore_epoch_and_dedup.json", {"D-H4", "D-H8"}),
+        ("edge_invariants_restore_epoch_and_dedup.json", {"D-H2", "D-H3", "D-H4", "D-H8"}),
     ):
         raw = _load_fixture(fname)
         items = cast(list[dict[str, str]], raw["open_policy_decisions"])
@@ -480,7 +484,7 @@ def test_dto_doc_fixture_open_decision_parity_and_carryover_cooldown() -> None:
         assert all(dto_decisions[k] == i["status"] for k, i in zip(ids, items, strict=True))
         for c in cast(list[dict[str, object]], raw["cases"]):
             c_ids = cast(list[str], c["open_policy_decisions"])
-            assert c_ids and len(c_ids) == len(set(c_ids)) and set(c_ids) <= set(dto_decisions)
+            assert c_ids and len(c_ids) == len(set(c_ids)) and set(c_ids) <= set(ids)
     ref = LessonRef("les-cool", 0, 1, DIGEST_A)
     p_cool = HoldoutPolicyConfig("v-cool", HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, 0.5, carryover_cooldown_tasks=2)
     p_zero = HoldoutPolicyConfig("v-zero", HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, 0.5, carryover_cooldown_tasks=0)

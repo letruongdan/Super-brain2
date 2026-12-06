@@ -65,7 +65,7 @@ class O1DecisionStatus(StrEnum):
 
 class ExportIntentStatus(StrEnum):
     """Durable write-ahead status of a public bundle export intent in policy store (spec §8.7)."""
-    MAYBE_EXPORTED, EXPORTED = "maybe_exported", "exported"
+    MAYBE_EXPORTED, EXPORTED, UNEMITTED_WITHDRAWN = "maybe_exported", "exported", "unemitted_withdrawn"
 
 
 class RevocationReasonCode(StrEnum):
@@ -494,3 +494,7 @@ class ExportIntentRecord:
         require_canonical_timestamp(self.created_at)
         if self.completed_at is not None:
             require_canonical_timestamp(self.completed_at)
+        if self.status is ExportIntentStatus.UNEMITTED_WITHDRAWN and (
+            self.completed_at is not None or bool(self.skills)
+        ):
+            raise BrainError(ErrorCode.INVALID_INPUT, "unemitted withdrawn intent cannot carry completed_at or skills")

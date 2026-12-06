@@ -117,6 +117,8 @@ def validate_apply_grant_binding(
     grant_trust_generation: int | None,
 ) -> tuple[ErrorCode, str] | None:
     """Validate scoped ``RecoveryGrant`` binding against proposal, payload, receipt, and live policy authority."""
+    if len(recovery_grant.resource_digests) > 1024 or len(recovery_grant.target_files) > 1024:
+        return ErrorCode.INVALID_INPUT, "recovery_grant_limit_exceeded"
     exp_action = ApprovalAction.APPLY if record.change_proposal is not None else record.approval_action
     exp_scopes = (
         (RecoveryScope.CONTINUE, RecoveryScope.CONTINUE_OR_ROLLBACK)
@@ -146,15 +148,20 @@ def validate_apply_grant_binding(
         or grant_digests != expected_digests
         or grant_targets != expected_targets
         or record.approval_receipt_id is None
-        or recovery_grant.approval_receipt_id != record.approval_receipt_id
+        or not record.approval_receipt_id.startswith("apr-rcpt-")
+        or not recovery_grant.approval_receipt_id.startswith("apply-rcpt-")
+        or recovery_grant.approval_receipt_id == record.approval_receipt_id
     ):
         return ErrorCode.UNAUTHENTICATED, "recovery_grant_scope_mismatch"
+    same_j = [g for g in live.policy.active_recovery_grants if g.journal_id == recovery_grant.journal_id]
     if (
         not recovery_grant.active
         or not grant_active
         or recovery_grant.trust_generation != live.policy.trust_generation
         or (grant_trust_generation is not None and grant_trust_generation != live.policy.trust_generation)
-        or recovery_grant not in live.policy.active_recovery_grants
+        or len(same_j) != 1
+        or same_j[0] != recovery_grant
+        or not same_j[0].active
     ):
         return ErrorCode.UNAUTHENTICATED, "recovery_grant_inactive_or_stale"
     return None

@@ -79,8 +79,16 @@ def test_r20_ab_p1_1_lesson_benefit_contradiction_and_fixture_durability() -> No
     # Defense-in-depth inside _compute_lessons even if post-init were bypassed via object.__setattr__.
     bypassed = mt.LessonBenefitInput("les-byp", 0, 1, _D1, 35, 35, 0.2, 0.4, 0.3, 0.1, 0.5, True, (), "multi_user")
     object.__setattr__(bypassed, "failure_reasons", ("tampered_gate",))
-    res_byp = mt.compute_metrics_oracle(_m_inp((), lessons=(bypassed,)))
-    assert res_byp.lesson_benefits[0].claim_label is mt.ClaimLabel.CORRELATIONAL
+    for fn in (
+        lambda: mt.compute_metrics_oracle(_m_inp((), lessons=(bypassed,))),
+        lambda: m_app.build_sp6_metrics_report(_m_inp((), lessons=(bypassed,))),
+    ):
+        with pytest.raises(BrainError) as exc_byp:
+            fn()
+        assert exc_byp.value.code is ErrorCode.INVALID_INPUT
+    neut = mt.LessonBenefitInput("les-n", 0, 1, _D1, 35, 35, 0.2, 0.2, 0.0, -0.1, 0.0, True, (), "multi_user")
+    neut_row = m_app.build_sp6_metrics_report(_m_inp((), lessons=(neut,))).lesson_benefits[0]
+    assert neut_row.claim_label == "nhân quả" and neut_row.status == "ok"
 
     # JEV/cost fixture lesson-small-n isolates control_n=29 < 30 without contradictory failure_reasons.
     fix = json.loads((_REPO_ROOT / "tests" / "fixtures" / "sp6" / "metrics" / "jev_cost_approvals_durability.json")
@@ -223,12 +231,14 @@ def test_r20_b_p1_inactive_chronology_dup_seq_and_work_partial_conflict() -> Non
             _obs("t-spl", "d-spl", ref_b, mode=ho.HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON,
                  deliv_seq=bad_s)))
         assert "inconsistent_task_assignment" in split_ev.pipeline_violations
+        assert {e.lesson_ref for e in split_ev.evaluations} == {ref_a, ref_b}
         assert all(not e.pipeline_has_valid_assignments
                    and "inconsistent_task_assignment" in e.quality_checks[0].observed for e in split_ev.evaluations)
     ok_opt2 = ho.evaluate_holdout_batch((
         _obs("t-spl", "d-spl", ref_a, mode=ho.HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON, deliv_seq=1),
         _obs("t-spl", "d-spl", ref_b, mode=ho.HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON, deliv_seq=1)))
-    assert ok_opt2.pipeline_violations == () and all(e.pipeline_has_valid_assignments for e in ok_opt2.evaluations)
+    assert ok_opt2.pipeline_violations == () and {e.lesson_ref for e in ok_opt2.evaluations} == {ref_a, ref_b}
+    assert all(e.pipeline_has_valid_assignments for e in ok_opt2.evaluations)
 
     # 3. Conflicting WORK COMPLETE outcomes flag ALL WORK refs on task_id incl. non-COMPLETE-only cohorts.
     ref_c, ref_d = ho.LessonRef("les-c", 0, 1, _D3), ho.LessonRef("les-d", 0, 1, _D4)
@@ -311,14 +321,20 @@ def test_r20_b_p2_discover_handoff_lifecycle_post_window_and_sort_order() -> Non
                 prep=ho.PrepareTaskMode.DISCOVER, lifecycle=ho.LessonLifecycleState.ACTIVE)
     assert ho.evaluate_holdout_batch((h_ok,)).pipeline_violations == ()
 
-    # Post-window COMPLETE row + different repeat_error does not poison in-window trial or conflict check.
+    # Post-window row does not erase valid in-window COMPLETE/SUCCESS or secondary flags; late-only stays MISSING.
     r_in = _obs("tw", "dw", ref, comp=ho.ObservationCompleteness.COMPLETE, out=ho.TaskOutcomeValue.SUCCESS,
                 win=True, rep=True, deliv_seq=1)
     r_late = _obs("tw", "dw2", ref, comp=ho.ObservationCompleteness.COMPLETE, out=ho.TaskOutcomeValue.FAILURE,
                   win=False, rep=False, deliv_seq=2)
-    merged, viols = normalize_task_trial((r_in, r_late))
-    assert viols == [] and not merged.within_outcome_window and merged.repeat_error is None
-    assert merged.observation_completeness is ho.ObservationCompleteness.MISSING
+    for pair in ((r_in, r_late), (r_late, r_in)):
+        merged, viols = normalize_task_trial(pair)
+        assert viols == [] and merged.within_outcome_window and merged.repeat_error is True
+        assert (merged.observation_completeness, merged.outcome) == (
+            ho.ObservationCompleteness.COMPLETE, ho.TaskOutcomeValue.SUCCESS)
+    late_only, late_viols = normalize_task_trial((r_late,))
+    assert late_viols == [] and not late_only.within_outcome_window and late_only.repeat_error is None
+    assert (late_only.observation_completeness, late_only.outcome) == (
+        ho.ObservationCompleteness.MISSING, ho.TaskOutcomeValue.UNKNOWN)
 
     # Permutation invariance when delivery_id/sequence match across conflicting arm/delivered/pv/mode/seed.
     v1 = _obs("tp", "dp", ref, arm=ho.HoldoutArm.SHOW, delivered=True, pv="pv-a", seed=1, deliv_seq=1)

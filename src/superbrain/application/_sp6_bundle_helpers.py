@@ -22,6 +22,7 @@ from superbrain.domain.improvement.public_bundle import (
     PublicBundleError,
     PublicBundleManifest,
     PublicFilterFn,
+    PublicRevocationEntry,
     PublicSkillId,
     RejectCode,
     ResourceExportMapping,
@@ -68,6 +69,19 @@ def sanitize_public_text(
     return text if is_text_privacy_clean(text, filter_policy) else placeholder
 
 
+def sanitize_candidate_public_name(candidate: SkillCandidate, filter_policy: FilterPolicy | None = None) -> str:
+    """Return ``candidate.public_name`` iff privacy-clean and free of candidate-specific internal tokens."""
+    if not is_text_privacy_clean(candidate.public_name, filter_policy):
+        return "<redacted-skill>"
+    tokens: list[str] = [candidate.skill_ref.skill_id, candidate.owner_id, *candidate.internal_forbidden_tokens]
+    for ref in candidate.lineage:
+        tokens.extend((ref.owner_id, ref.repo_id, ref.source.id))
+    uniq = tuple(dict.fromkeys(tok for tok in tokens if tok))
+    if scan_for_internal_leaks({"public_name": candidate.public_name}, forbidden_tokens=uniq):
+        return "<redacted-skill>"
+    return candidate.public_name
+
+
 def safe_rejected_destination(
     destination: str | None, *, reject_code: RejectCode | None = None,
     filter_policy: FilterPolicy | None = None,
@@ -85,6 +99,7 @@ def safe_rejected_destination(
 def are_observed_manifests_privacy_clean(
     observed_manifests: Sequence[PublicBundleManifest], filter_policy: FilterPolicy | None = None,
     additional_revoked_public_ids: Sequence[PublicSkillId] = (),
+    revocation_entries: Sequence[PublicRevocationEntry] = (),
 ) -> bool:
     """Validate observed manifests and external revocation IDs with full archive-level privacy parity."""
     policy, privacy = filter_policy if filter_policy is not None else FilterPolicy(), PrivacyFilter()
@@ -125,12 +140,26 @@ def are_observed_manifests_privacy_clean(
                     "bundle_digest": rev.public_id.bundle_digest,
                 }
                 _apply_strict(privacy, rev_meta, policy, "bad manifest revocation")
+                _check_public_path_privacy(
+                    privacy, rev.public_id.public_name, policy, path_policy, "bad manifest revocation name",
+                )
                 _apply_strict(privacy, rev.revoked_at, path_policy, "bad manifest revocation timestamp")
         for pid in additional_revoked_public_ids:
             p_meta: JsonValue = {"public_name": pid.public_name, "bundle_digest": pid.bundle_digest}
             if scan_for_internal_leaks(p_meta):
                 return False
             _apply_strict(privacy, p_meta, policy, "bad additional revocation")
+            _check_public_path_privacy(privacy, pid.public_name, policy, path_policy, "bad additional revocation")
+        for rev in revocation_entries:
+            c_meta: JsonValue = {"public_name": rev.public_id.public_name, "reason_code": rev.reason_code.value,
+                                 "bundle_digest": rev.public_id.bundle_digest}
+            if scan_for_internal_leaks(c_meta) or scan_for_internal_leaks(rev.revoked_at):
+                return False
+            _apply_strict(privacy, c_meta, policy, "bad computed revocation")
+            _check_public_path_privacy(
+                privacy, rev.public_id.public_name, policy, path_policy, "bad computed revocation name",
+            )
+            _apply_strict(privacy, rev.revoked_at, path_policy, "bad computed revocation timestamp")
     except (BrainError, PublicBundleError):
         return False
     return True

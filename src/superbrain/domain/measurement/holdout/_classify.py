@@ -49,6 +49,8 @@ def normalize_task_trial(rows: Sequence[HoldoutTrialObservation]) -> tuple[Holdo
             r.exposure_evidence.value, r.observation_completeness.value, r.outcome.value,
             r.carryover_detected, -1 if r.repeat_error is None else int(r.repeat_error),
             -1 if r.user_correction is None else int(r.user_correction),
+            "" if r.lifecycle_state is None else r.lifecycle_state.value,
+            r.consistent_with_prior_task_delivery,
         ),
     )
     violations: list[str] = []
@@ -71,14 +73,14 @@ def normalize_task_trial(rows: Sequence[HoldoutTrialObservation]) -> tuple[Holdo
         violations.append("holdout_item_delivered")
     if any(r.arm is HoldoutArm.SHOW and not r.delivered for r in ordered):
         violations.append("show_item_not_delivered")
-    within_window = all(r.within_outcome_window for r in ordered)
     in_win_rows = [r for r in ordered if r.within_outcome_window]
+    within_window = bool(in_win_rows)
     complete_rows = [r for r in in_win_rows if r.observation_completeness is ObservationCompleteness.COMPLETE]
     complete_outcomes = {r.outcome for r in complete_rows}
     if len(complete_outcomes) > 1:
         violations.append("conflicting_task_outcomes")
         comp, outcome = ObservationCompleteness.MISSING, TaskOutcomeValue.UNKNOWN
-    elif not within_window:
+    elif not in_win_rows:
         comp, outcome = ObservationCompleteness.MISSING, TaskOutcomeValue.UNKNOWN
     elif complete_rows:
         comp, outcome = ObservationCompleteness.COMPLETE, complete_rows[0].outcome
@@ -154,6 +156,9 @@ def classify_observation(obs: HoldoutTrialObservation) -> tuple[str, list[str]]:
         elif obs.arm is not HoldoutArm.NOT_ELIGIBLE_SKILL:
             viols.append("skill_wrong_arm")
         return "skill", viols
+    if (obs.arm in (HoldoutArm.SHOW, HoldoutArm.HOLDOUT) and obs.lifecycle_state is not None
+            and obs.lifecycle_state is not LessonLifecycleState.ACTIVE):
+        viols.append("inactive_lesson_in_randomized_arm")
     if not obs.in_denominator:
         if obs.arm is HoldoutArm.HOLDOUT:
             viols.append("holdout_excluded_from_denominator")
@@ -287,3 +292,21 @@ def format_probability_or_rate(val: float, *, decimals: int = 4) -> str:
         s = f"{val:.12g}"
         return f"{val:.17g}" if (s == "1" or float(s) == 1.0) else s
     return f"{val:.{decimals}f}"
+
+
+def _arm_summary(trials: Sequence[HoldoutTrialObservation]) -> tuple[int, int, int, int, float, float | None]:
+    total = len(trials)
+    complete = [
+        t for t in trials if t.observation_completeness is ObservationCompleteness.COMPLETE
+        and t.outcome in (TaskOutcomeValue.SUCCESS, TaskOutcomeValue.FAILURE)
+    ]
+    n_comp = len(complete)
+    succ = sum(1 for t in complete if t.outcome is TaskOutcomeValue.SUCCESS)
+    inc = total - n_comp
+    miss = (inc / float(total)) if total > 0 else 1.0
+    return total, n_comp, succ, inc, miss, (succ / float(n_comp)) if n_comp else None
+
+
+def _flag_rate(trials: Sequence[HoldoutTrialObservation], attr: str) -> tuple[int, float | None]:
+    vals = [getattr(t, attr) for t in trials if getattr(t, attr) is not None]
+    return (len(vals), sum(int(bool(v)) for v in vals) / float(len(vals))) if vals else (0, None)

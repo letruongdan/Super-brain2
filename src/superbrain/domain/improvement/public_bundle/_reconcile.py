@@ -23,6 +23,7 @@ from superbrain.domain.improvement.public_bundle.models import (
     ExportedSkillRecord,
     ExportIntentRecord,
     ExportIntentStatus,
+    O1LicensePolicy,
     PublicBundleManifest,
     PublicSkillId,
     RepoExportPolicy,
@@ -67,6 +68,36 @@ def repo_policies_regressed(
         ):
             return True
     return any(rid not in backup_policies for rid in live_policies)
+
+
+def o1_policy_regressed(live_o1: O1LicensePolicy, backup_o1: O1LicensePolicy) -> bool:
+    """Return True if warm restore backup O1 licensing state diverges from or weakens live O1 policy."""
+    return live_o1 != backup_o1
+
+
+def validate_intent_skills_closure(
+    manifest: PublicBundleManifest, skills: Sequence[ExportedSkillRecord],
+) -> None:
+    """Verify 1-to-1 bijection between manifest skill entries/resources and internal ``ExportedSkillRecord`` closure."""
+    if len(skills) != len(manifest.skills):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "skills closure mismatch with manifest")
+    by_pid: dict[PublicSkillId, ExportedSkillRecord] = {}
+    seen_refs: set[SkillRef] = set()
+    for rec in skills:
+        if not isinstance(rec, ExportedSkillRecord) or rec.public_id in by_pid or rec.source_skill_ref in seen_refs:
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "skills closure mismatch with manifest")
+        by_pid[rec.public_id] = rec
+        seen_refs.add(rec.source_skill_ref)
+    for entry in manifest.skills:
+        matched = by_pid.get(entry.public_id)
+        if matched is None or len(matched.resource_mappings) != len(entry.resources):
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "skills closure mismatch with manifest")
+        if len({m.bundle_path for m in matched.resource_mappings}) != len(matched.resource_mappings):
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "skills closure mismatch with manifest")
+        exp_res = sorted((r.bundle_path, r.sha256) for r in entry.resources)
+        got_res = sorted((m.bundle_path, m.filtered_digest) for m in matched.resource_mappings)
+        if exp_res != got_res:
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "skills closure mismatch with manifest")
 
 
 def validate_recovery_markers(
@@ -149,6 +180,8 @@ def reconcile_subject_id(
     restored_quarantined_digests: Sequence[str] = (), restored_revoked_rights_digests: Sequence[str] = (),
     restored_revoked_skill_ids: Sequence[str] = (), restored_revoked_skill_refs: Sequence[SkillRef] = (),
     security_markers_reverified: bool = False,
+    repo_policies: Mapping[str, RepoExportPolicy] | None = None,
+    o1_policy: O1LicensePolicy | None = None,
 ) -> str:
     """Compute canonical ``policy_change`` subject ID for reconciling lost policy export history."""
     require_opaque_id(store_id, label="store_id")
@@ -183,6 +216,17 @@ def reconcile_subject_id(
         payload["restored_revoked_skill_ids"] = list(s_ids)
         payload["restored_revoked_skill_refs"] = [r.to_dict() for r in s_refs]
         payload["security_markers_reverified"] = security_markers_reverified
+    if repo_policies is not None:
+        payload["repo_policies"] = [
+            {"repo_id": p.repo_id, "owner_id": p.owner_id,
+             "provider_egress": p.provider_egress, "public_export_allowed": p.public_export_allowed}
+            for p in sorted(repo_policies.values(), key=lambda x: x.repo_id)
+        ]
+    if o1_policy is not None:
+        payload["o1_policy"] = {
+            "decision_status": o1_policy.decision_status.value,
+            "bundle_license_spdx": o1_policy.bundle_license_spdx,
+        }
     validate_json(payload, reject_floats=True)
     return "sha256:" + hashlib.sha256(canonical_json(payload)).hexdigest()
 
@@ -273,8 +317,20 @@ def collect_manifest_reconciliation(
             raise BrainError(ErrorCode.INTEGRITY_FAILURE, "observed manifest sequence exceeds export HWM")
         existing = by_seq.get(manifest.bundle_sequence)
         if existing is not None:
-            if existing.manifest_digest != manifest.manifest_digest():
-                raise BrainError(ErrorCode.INTEGRITY_FAILURE, "observed manifest conflicts with retained export record")
+            if existing.status is ExportIntentStatus.UNEMITTED_WITHDRAWN:
+                eff_map = dict(by_pid)
+                eff_map.update(by_seq_pid.get(manifest.bundle_sequence, {}))
+                rec = reconcile_manifest_entry(manifest, by_public_id=eff_map, revoked_public_ids=known_rev_pids)
+                if rec.export_id in reconciled_intents and rec.export_id != existing.export_id:
+                    raise BrainError(ErrorCode.INTEGRITY_FAILURE, "reconciled export_id collision")
+                reconciled_intents.pop(existing.export_id)
+                reconciled_intents[rec.export_id], by_seq[manifest.bundle_sequence] = rec, rec
+            else:
+                if existing.manifest_digest != manifest.manifest_digest():
+                    raise BrainError(
+                        ErrorCode.INTEGRITY_FAILURE, "observed manifest conflicts with retained export record",
+                    )
+                validate_intent_skills_closure(manifest, existing.skills)
         else:
             eff_map = dict(by_pid)
             eff_map.update(by_seq_pid.get(manifest.bundle_sequence, {}))
@@ -285,10 +341,15 @@ def collect_manifest_reconciliation(
         for rev in manifest.revocations:
             reconciled_revs.setdefault(rev.public_id, (rev.reason_code, rev.revoked_at))
         max_seq = max(max_seq, manifest.bundle_sequence)
+    observed_seqs = {m.bundle_sequence for m in observed_manifests}
     for u_seq in unemitted:
         if expected_hwm > 0 and u_seq > expected_hwm:
             raise BrainError(ErrorCode.INTEGRITY_FAILURE, "unemitted sequence exceeds export HWM")
-        if u_seq in by_seq:
+        prev_u = by_seq.get(u_seq)
+        if prev_u is not None:
+            if prev_u.status is ExportIntentStatus.UNEMITTED_WITHDRAWN and u_seq not in observed_seqs:
+                max_seq = max(max_seq, u_seq)
+                continue
             raise BrainError(ErrorCode.INTEGRITY_FAILURE,
                              "unemitted sequence conflicts with observed or retained export")
         u_id = f"reconciled-unemitted-seq-{u_seq}"
@@ -296,7 +357,7 @@ def collect_manifest_reconciliation(
             raise BrainError(ErrorCode.INTEGRITY_FAILURE, "reconciled export_id collision")
         u_rec = ExportIntentRecord(
             export_id=u_id, bundle_sequence=u_seq, destination=_UNEMITTED_DEST, manifest_digest=_ZERO_DIGEST,
-            status=ExportIntentStatus.MAYBE_EXPORTED, skills=(), revocations_included=(),
+            status=ExportIntentStatus.UNEMITTED_WITHDRAWN, skills=(), revocations_included=(),
             created_at=_DEFAULT_EPOCH_TS, completed_at=None)
         reconciled_intents[u_id], by_seq[u_seq] = u_rec, u_rec
         max_seq = max(max_seq, u_seq)

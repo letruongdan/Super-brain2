@@ -5,6 +5,16 @@
   "fixture_id": "edge_invariants_restore_epoch_and_dedup",
   "open_policy_decisions": [
     {
+      "decision_id": "D-H2",
+      "question": "Skill (c6) holdout policy in rev 17",
+      "status": "open_owner_signoff"
+    },
+    {
+      "decision_id": "D-H3",
+      "question": "Focal lesson invalidated before Delivery 2 of same task",
+      "status": "recommended_pending_signoff"
+    },
+    {
       "decision_id": "D-H4",
       "question": "Out-of-window outcome handling",
       "status": "recommended_pending_signoff"

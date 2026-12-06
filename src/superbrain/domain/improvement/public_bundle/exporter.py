@@ -381,6 +381,7 @@ def verify_pre_publish(
     staged: StagedPublicBundle, *, approval: SkillPublishApproval, current_candidates: Sequence[SkillCandidate],
     policy: PolicyBundleState, lock: LockHwmState, rights_matrix: Mapping[str, ResourceDistributionEntry],
     now: datetime, filter_fn: PublicFilterFn = default_public_filter, main_store: MainStoreSkillSnapshot | None = None,
+    archive_check_fn: Callable[[PublicBundleArchive], None] | None = None,
 ) -> None:
     """Fail-closed pre-publish gate verifying approval, byte immutability, policy, and fresh revocations."""
     bundle_license = _require_export_ready(policy, lock)
@@ -448,6 +449,8 @@ def verify_pre_publish(
         raise reject(RejectCode.REVOCATION_LIST_STALE)
     if scan_for_internal_leaks(staged.archive.to_dict(), forbidden_tokens=all_tokens):
         raise reject(RejectCode.INTERNAL_REF_LEAK)
+    if archive_check_fn is not None:
+        archive_check_fn(staged.archive)
 
 
 @dataclass(frozen=True)
@@ -468,14 +471,18 @@ def publish_approved_bundle(
     emit_fn: Callable[[PublicBundleArchive], bool | None] | None = None, crash_after_emit_before_complete: bool = False,
     on_intent_committed: Callable[[PolicyBundleState, LockHwmState], None] | None = None,
     on_export_completed: Callable[[PolicyBundleState], None] | None = None,
+    archive_check_fn: Callable[[PublicBundleArchive], None] | None = None,
 ) -> PublishLifecycleOutcome:
     """Execute crash-safe publish: verify -> durable intent persistence -> optional emit -> completion."""
     require_opaque_id(export_id, label="export_id")
     require_canonical_timestamp(completed_at)
     if emit_fn is not None and on_intent_committed is None:
         raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "on_intent_committed persistence hook required before emit_fn")
+    if emit_fn is not None and archive_check_fn is None:
+        raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "archive_check_fn privacy gate required before emit_fn")
     verify_pre_publish(staged, approval=approval, current_candidates=current_candidates, policy=policy, lock=lock,
-                       rights_matrix=rights_matrix, now=now, filter_fn=filter_fn, main_store=main_store)
+                       rights_matrix=rights_matrix, now=now, filter_fn=filter_fn, main_store=main_store,
+                       archive_check_fn=archive_check_fn)
     p_intent, lock_after = commit_export_intent(policy, lock, export_id=export_id, manifest=staged.manifest,
                                                 skills=staged.skill_records, nonce=approval.message.nonce)
     if on_intent_committed is not None:
@@ -483,12 +490,11 @@ def publish_approved_bundle(
     if emit_fn is None:
         return PublishLifecycleOutcome(export_id, p_intent, lock_after, staged.archive, False)
     confirmed = emit_fn(staged.archive)
-    if crash_after_emit_before_complete or confirmed is False:
+    if crash_after_emit_before_complete or confirmed is False or on_export_completed is None:
         return PublishLifecycleOutcome(export_id, p_intent, lock_after, staged.archive, False)
     p_done = record_export_completed(p_intent, export_id=export_id, completed_at=completed_at)
-    if on_export_completed is not None:
-        try:
-            on_export_completed(p_done)
-        except Exception:  # noqa: BLE001 — fail closed to MAYBE_EXPORTED on any post-emit callback error
-            return PublishLifecycleOutcome(export_id, p_intent, lock_after, staged.archive, False)
+    try:
+        on_export_completed(p_done)
+    except Exception:  # noqa: BLE001 — fail closed to MAYBE_EXPORTED on any post-emit callback error
+        return PublishLifecycleOutcome(export_id, p_intent, lock_after, staged.archive, False)
     return PublishLifecycleOutcome(export_id, p_done, lock_after, staged.archive, True)

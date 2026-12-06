@@ -357,8 +357,11 @@ class PolicySnapshot:
         ):
             if not isinstance(flag, bool):
                 raise _invalid()
-        if not isinstance(self.active_recovery_grants, tuple) or any(
-            not isinstance(g, RecoveryGrant) for g in self.active_recovery_grants
+        if (
+            not isinstance(self.active_recovery_grants, tuple)
+            or any(not isinstance(g, RecoveryGrant) for g in self.active_recovery_grants)
+            or len(self.active_recovery_grants) > 1024
+            or len({g.journal_id for g in self.active_recovery_grants}) != len(self.active_recovery_grants)
         ):
             raise _invalid()
 

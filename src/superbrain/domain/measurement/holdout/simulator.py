@@ -112,40 +112,38 @@ class HoldoutSimulator:
         self._task_prior_arms: dict[str, dict[LessonRef, HoldoutArm]] = {}
         self._task_inactive_refs: set[tuple[str, LessonRef]] = set()
         self._task_inconsistent_refs: set[tuple[str, LessonRef]] = set()
-        self._checkout_task_counter: dict[tuple[str, str, str], int] = {}
         self._checkout_delivery_counter: dict[tuple[str, str, str], int] = {}
-        self._task_seq_by_checkout: dict[tuple[tuple[str, str, str], str], int] = {}
+        self._lesson_visit_counter: dict[tuple[tuple[str, str, str], LessonRef], int] = {}
+        self._lesson_task_visit_seq: dict[tuple[tuple[str, str, str], str, LessonRef], int] = {}
         self._lesson_task_first_eval: dict[tuple[tuple[str, str, str], str, LessonRef], int] = {}
         self._lesson_task_first_show: dict[tuple[tuple[str, str, str], LessonRef], dict[str, tuple[int, int]]] = {}
 
-    def _checkout_and_task_seq(self, request: DeliveryRequest) -> tuple[tuple[str, str, str], int, int]:
+    def _next_checkout_deliv(self, request: DeliveryRequest) -> tuple[tuple[str, str, str], int]:
         checkout_key = (request.principal_id, request.repo_id, request.checkout_id)
         deliv_seq = self._checkout_delivery_counter.get(checkout_key, 0) + 1
         self._checkout_delivery_counter[checkout_key] = deliv_seq
-        seq = self._task_seq_by_checkout.get((checkout_key, request.task_id))
-        if seq is None:
-            seq = self._checkout_task_counter.get(checkout_key, 0) + 1
-            self._checkout_task_counter[checkout_key] = seq
-            self._task_seq_by_checkout[(checkout_key, request.task_id)] = seq
-        return checkout_key, seq, deliv_seq
+        return checkout_key, deliv_seq
 
     def _has_cooldown_carryover(
-        self, checkout_key: tuple[str, str, str], task_id: str, task_seq: int, cur_deliv: int, ref: LessonRef,
+        self, checkout_key: tuple[str, str, str], task_id: str, cur_deliv: int, ref: LessonRef,
     ) -> bool:
+        vkey = (checkout_key, task_id, ref)
+        if (v_seq := self._lesson_task_visit_seq.get(vkey)) is None:
+            v_seq = self._lesson_visit_counter.get((checkout_key, ref), 0) + 1
+            self._lesson_visit_counter[(checkout_key, ref)] = v_seq
+            self._lesson_task_visit_seq[vkey] = v_seq
+        first_eval = self._lesson_task_first_eval.setdefault(vkey, cur_deliv)
         cooldown = self.policy.carryover_cooldown_tasks
-        if cooldown <= 0:
-            return False
-        first_eval = self._lesson_task_first_eval.setdefault((checkout_key, task_id, ref), cur_deliv)
         shows = self._lesson_task_first_show.get((checkout_key, ref))
-        if not shows:
+        if cooldown <= 0 or not shows:
             return False
         return any(
-            s_tid != task_id and s_deliv < first_eval and 0 < (task_seq - s_tseq) <= cooldown
-            for s_tid, (s_deliv, s_tseq) in shows.items()
+            s_tid != task_id and s_deliv < first_eval and 0 < (v_seq - s_vseq) <= cooldown
+            for s_tid, (s_deliv, s_vseq) in shows.items()
         )
 
     def _finalize_work_record(
-        self, request: DeliveryRequest, checkout_key: tuple[str, str, str], task_seq: int,
+        self, request: DeliveryRequest, checkout_key: tuple[str, str, str],
         assignments: Sequence[CandidateAssignment], *, focal_ref: LessonRef | None,
         reactivated: set[LessonRef] | None = None,
     ) -> DeliveryHoldoutRecord:
@@ -164,8 +162,9 @@ class HoldoutSimulator:
                 prev = prior_arms.get(a.ref)
                 if prev is None or prev is a.arm:
                     return True
-                return (prev in (HoldoutArm.SHOW, HoldoutArm.HOLDOUT) and a.arm is HoldoutArm.INELIGIBLE_INACTIVE
-                        and not a.delivered and not a.in_denominator)
+                return (prev in (HoldoutArm.SHOW, HoldoutArm.HOLDOUT, HoldoutArm.EXCLUDED_ALWAYS_SHOW,
+                                 HoldoutArm.NOT_ELIGIBLE_SKILL)
+                        and a.arm is HoldoutArm.INELIGIBLE_INACTIVE and not a.delivered and not a.in_denominator)
             consistent = (self._task_context[request.task_id] == req_ctx) and all(_arm_ok(a) for a in assignments)
             for a in assignments:
                 if not _arm_ok(a):
@@ -175,9 +174,10 @@ class HoldoutSimulator:
         for a in assignments:
             if a.arm is HoldoutArm.INELIGIBLE_INACTIVE:
                 self._task_inactive_refs.add((request.task_id, a.ref))
-            if a.delivered:
+            if a.arm is HoldoutArm.SHOW and a.delivered:
+                v_seq = self._lesson_task_visit_seq[(checkout_key, request.task_id, a.ref)]
                 self._lesson_task_first_show.setdefault((checkout_key, a.ref), {}).setdefault(
-                    request.task_id, (deliv_seq, task_seq))
+                    request.task_id, (deliv_seq, v_seq))
         assign_tuple = tuple(assignments)
         return DeliveryHoldoutRecord(
             request.delivery_id, request.task_id, self.seed, self.policy.policy_version, self.policy.mode,
@@ -242,7 +242,7 @@ class HoldoutSimulator:
         )
 
     def _assign_option_i(self, request: DeliveryRequest) -> DeliveryHoldoutRecord:
-        checkout_key, task_seq, deliv_seq = self._checkout_and_task_seq(request)
+        checkout_key, deliv_seq = self._next_checkout_deliv(request)
         eligible = sorted(
             (c for c in request.candidates if c.is_holdout_eligible
              and (request.task_id, c.ref) not in self._task_inactive_refs),
@@ -266,7 +266,6 @@ class HoldoutSimulator:
             p_select = 0.0
         assignments, reactivated, p_hold = [], set[LessonRef](), self.policy.holdout_probability
         for candidate in request.candidates:
-            carryover = self._has_cooldown_carryover(checkout_key, request.task_id, task_seq, deliv_seq, candidate.ref)
             if (request.task_id, candidate.ref) in self._task_inactive_refs:
                 if candidate.lifecycle_state is LessonLifecycleState.ACTIVE:
                     reactivated.add(candidate.ref)
@@ -275,11 +274,12 @@ class HoldoutSimulator:
                     assignment_probability=0.0, focal_selected=False, policy_version=self.policy.policy_version,
                     in_denominator=False, carryover_detected=False))
                 continue
-            static_decision = _non_eligible_assignment(
-                candidate, policy_version=self.policy.policy_version, carryover_detected=carryover)
+            static_decision = _non_eligible_assignment(candidate, policy_version=self.policy.policy_version)
             if static_decision is not None:
                 assignments.append(static_decision)
-            elif focal_ref is not None and candidate.ref == focal_ref and focal_arm is not None:
+                continue
+            carryover = self._has_cooldown_carryover(checkout_key, request.task_id, deliv_seq, candidate.ref)
+            if focal_ref is not None and candidate.ref == focal_ref and focal_arm is not None:
                 p_assign = p_hold if focal_arm is HoldoutArm.HOLDOUT else 1.0 - p_hold
                 assignments.append(_make_assignment(
                     candidate, arm=focal_arm, delivered=(focal_arm is HoldoutArm.SHOW),
@@ -291,14 +291,13 @@ class HoldoutSimulator:
                     selection_probability=p_select if uniform else 0.0, assignment_probability=1.0,
                     focal_selected=False, policy_version=self.policy.policy_version, in_denominator=False,
                     carryover_detected=carryover))
-        return self._finalize_work_record(request, checkout_key, task_seq, assignments,
-                                         focal_ref=focal_ref, reactivated=reactivated)
+        return self._finalize_work_record(
+            request, checkout_key, assignments, focal_ref=focal_ref, reactivated=reactivated)
 
     def _assign_option_ii(self, request: DeliveryRequest) -> DeliveryHoldoutRecord:
-        checkout_key, task_seq, deliv_seq = self._checkout_and_task_seq(request)
+        checkout_key, deliv_seq = self._next_checkout_deliv(request)
         assignments, reactivated, p_hold = [], set[LessonRef](), self.policy.holdout_probability
         for candidate in request.candidates:
-            carryover = self._has_cooldown_carryover(checkout_key, request.task_id, task_seq, deliv_seq, candidate.ref)
             if (request.task_id, candidate.ref) in self._task_inactive_refs:
                 if candidate.lifecycle_state is LessonLifecycleState.ACTIVE:
                     reactivated.add(candidate.ref)
@@ -307,11 +306,11 @@ class HoldoutSimulator:
                     assignment_probability=0.0, focal_selected=False, policy_version=self.policy.policy_version,
                     in_denominator=False, carryover_detected=False))
                 continue
-            static_decision = _non_eligible_assignment(
-                candidate, policy_version=self.policy.policy_version, carryover_detected=carryover)
+            static_decision = _non_eligible_assignment(candidate, policy_version=self.policy.policy_version)
             if static_decision is not None:
                 assignments.append(static_decision)
                 continue
+            carryover = self._has_cooldown_carryover(checkout_key, request.task_id, deliv_seq, candidate.ref)
             key = (request.task_id, candidate.ref)
             arm = self._task_lesson_arms.get(key)
             if arm is None:
@@ -324,8 +323,7 @@ class HoldoutSimulator:
                 candidate, arm=arm, delivered=(arm is HoldoutArm.SHOW), selection_probability=1.0,
                 assignment_probability=p_assign, focal_selected=False,
                 policy_version=self.policy.policy_version, in_denominator=True, carryover_detected=carryover))
-        return self._finalize_work_record(request, checkout_key, task_seq, assignments,
-                                         focal_ref=None, reactivated=reactivated)
+        return self._finalize_work_record(request, checkout_key, assignments, focal_ref=None, reactivated=reactivated)
 
 
 @dataclass(frozen=True)

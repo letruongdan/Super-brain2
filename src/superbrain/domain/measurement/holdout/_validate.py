@@ -66,3 +66,36 @@ def compute_request_digest_for_fields(
     }
     validate_json(payload)
     return digest_bytes(canonical_json(payload))
+
+
+def validate_candidate_arm_invariants(
+    arm_value: str, kind_value: str, delivered: bool, in_denominator: bool,
+    excl_none: bool, lifecycle_value: str | None,
+) -> None:
+    """Validate arm, delivery, denominator, exclusion, and lifecycle invariants on ``CandidateAssignment``."""
+    is_lesson = kind_value == "lesson"
+    ok_map = {
+        "show": delivered and is_lesson and excl_none and lifecycle_value in (None, "active"),
+        "holdout": (not delivered) and is_lesson and excl_none and in_denominator
+                   and lifecycle_value in (None, "active"),
+        "excluded_always_show": delivered and not in_denominator and (kind_value == "handoff" or not excl_none),
+        "not_eligible_skill": kind_value == "skill" and delivered and excl_none and not in_denominator,
+        "ineligible_inactive": not delivered and not in_denominator,
+        "out_of_scope_discover": (
+            not in_denominator
+            and ((not delivered) or (kind_value == "handoff" and lifecycle_value == "active"))
+        ),
+    }
+    if not ok_map.get(arm_value, False):
+        raise BrainError(ErrorCode.INVALID_INPUT, f"invalid {arm_value} arm invariants")
+
+
+def validate_delivery_mode_arms(
+    mode_value: str, in_denominator: bool, arm_values: Sequence[str]
+) -> None:
+    """Validate consistency between ``prepare_task_mode``, ``in_denominator``, and assignment arms."""
+    if mode_value == "discover":
+        if in_denominator or any(av != "out_of_scope_discover" for av in arm_values):
+            raise BrainError(ErrorCode.INVALID_INPUT, "discover delivery invalid denominator or arm")
+    elif any(av == "out_of_scope_discover" for av in arm_values):
+        raise BrainError(ErrorCode.INVALID_INPUT, "work delivery cannot contain out_of_scope_discover arm")

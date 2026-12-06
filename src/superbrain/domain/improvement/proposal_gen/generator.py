@@ -230,6 +230,11 @@ def _generate_c6_skill(
             ComponentId.C6, DeliveryChannel.DYNAMIC, EligibilityOutcome.REJECT_INVALID_REQUEST,
             ErrorCode.INVALID_INPUT, "owner_text_only_skill_requires_promote_signal", policy, ("§8.6", "§8.7"),
         )
+    if len(skill.resource_digests) + 1 > _MAX_RESOURCES:
+        return _reject(
+            ComponentId.C6, DeliveryChannel.DYNAMIC, EligibilityOutcome.REJECT_INVALID_REQUEST,
+            ErrorCode.INVALID_INPUT, "resource_limit_exceeded", policy, ("§11.3",),
+        )
     base_resources = _expected_skill_resources(skill)
     scope_digest = ResourceDigest(
         RESERVED_SKILL_SCOPE_DIGEST_NAME,
@@ -276,7 +281,7 @@ def _generate_static(
         )
         for t in request.targets
     )
-    if len(resources) > _MAX_RESOURCES:
+    if len(resources) + 1 > _MAX_RESOURCES:
         return _reject(
             request.component, DeliveryChannel.STATIC, EligibilityOutcome.REJECT_INVALID_REQUEST,
             ErrorCode.INVALID_INPUT, "resource_limit_exceeded", policy, ("§11.3",),
@@ -391,6 +396,8 @@ def evaluate_proposal_generation(
             return fail(r_pol, ErrorCode.QUARANTINED, "skill_quarantined_or_revoked", "§8.7", "§8.11")
         if world.skill_head_ref != skill.base_head_ref:
             return fail(r_inv, ErrorCode.REVISION_CONFLICT, "skill_base_head_conflict", "§8.6", "§8.8")
+        if len(skill.resource_digests) + 1 > _MAX_RESOURCES or len(world.skill_resource_digests) + 1 > _MAX_RESOURCES:
+            return fail(r_inv, ErrorCode.INVALID_INPUT, "resource_limit_exceeded", "§11.3")
         exp_res = sorted(_expected_skill_resources(skill), key=lambda d: d.name)
         if sorted(world.skill_resource_digests, key=lambda d: d.name) != exp_res:
             return fail(r_inv, ErrorCode.REVISION_CONFLICT, "skill_resources_mismatch", "§8.6", "§8.8")

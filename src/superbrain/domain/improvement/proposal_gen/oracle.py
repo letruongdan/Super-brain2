@@ -239,30 +239,60 @@ def _reject_phase(
     )
 
 
+def _verify_apply_approval(
+    record: GeneratedProposalRecord, live: WorldSnapshot, *, apply_approval: ApprovalMessage,
+    channel: ApprovalChannel, signer_id: str | None, now: datetime, consumed_nonces: set[str],
+    allowed: tuple[ApprovalChannel, ...],
+) -> tuple[ErrorCode, str] | None:
+    if channel not in allowed:
+        return ErrorCode.UNAUTHENTICATED, "channel_forbidden_for_risk_or_layer2"
+    if channel is not ApprovalChannel.TERMINAL and not signer_id:
+        return ErrorCode.UNAUTHENTICATED, "signer_id_required"
+    is_s = record.change_proposal is not None
+    exp_act = ApprovalAction.APPLY if is_s else record.approval_action
+    scopes: tuple[RecoveryScope, ...] = (RecoveryScope.CONTINUE, RecoveryScope.CONTINUE_OR_ROLLBACK) if is_s else (
+        RecoveryScope.NONE,)
+    if apply_approval.recovery_scope not in scopes or not matches_approval_message(
+        record, live, apply_approval, expected_action=exp_act,
+        expected_trust_generation=live.policy.trust_generation,
+    ):
+        return ErrorCode.REVISION_CONFLICT, "apply_approval_mismatch"
+    if now >= apply_approval.expires_at:
+        return ErrorCode.UNAUTHENTICATED, "approval_expired"
+    if apply_approval.nonce in consumed_nonces:
+        return ErrorCode.UNAUTHENTICATED, "approval_nonce_replayed"
+    consumed_nonces.add(apply_approval.nonce)
+    return None
+
 def issue_recovery_grant(
-    record: GeneratedProposalRecord, *, journal_id: str, action: ApprovalAction | None = None,
-    recovery_scope: RecoveryScope | None = None, trust_generation: int | None = None,
-    approval_receipt_id: str | None = None, active: bool = True,
+    record: GeneratedProposalRecord, live: WorldSnapshot, *, journal_id: str,
+    apply_approval: ApprovalMessage, channel: ApprovalChannel, signer_id: str | None,
+    now: datetime, consumed_nonces: set[str], active: bool = True,
 ) -> RecoveryGrant:
-    """Create a scoped Phase-3 ``RecoveryGrant`` bound to an approved proposal, receipt, and payload."""
+    """Create a Phase-3 ``RecoveryGrant`` bound to a verified Phase-3 ``apply_approval`` and live snapshot."""
     if record.status is not ProposalStatus.APPROVED:
         raise BrainError(ErrorCode.REVISION_CONFLICT, "recovery grant requires an approved proposal")
-    rcpt_id = record.approval_receipt_id if approval_receipt_id is None else approval_receipt_id
-    if not rcpt_id:
+    if not record.approval_receipt_id or not record.approval_receipt_id.startswith("apr-rcpt-"):
         raise BrainError(ErrorCode.UNAUTHENTICATED, "approved proposal lacks verified approval_receipt_id")
-    is_static = record.change_proposal is not None
-    eff_action = (ApprovalAction.APPLY if is_static else record.approval_action) if action is None else action
-    eff_scope = ((RecoveryScope.CONTINUE_OR_ROLLBACK if is_static else RecoveryScope.NONE)
-                 if recovery_scope is None else recovery_scope)
-    eff_gen = record.pinned_policy.trust_generation if trust_generation is None else trust_generation
+    drift_code, drift_reason, _ = detect_policy_and_target_drift(record, live)
+    if drift_code is not None:
+        raise BrainError(drift_code, drift_reason or "drift_detected")
+    term_ok, _ = compute_terminal_eligibility(live.policy)
+    allowed = tuple(
+        sorted(required_channels(record.approval_action, record.risk_level, terminal_eligible=term_ok), key=str)
+    )
+    err = _verify_apply_approval(record, live, apply_approval=apply_approval, channel=channel, signer_id=signer_id,
+                                 now=now, consumed_nonces=consumed_nonces, allowed=allowed)
+    if err is not None:
+        raise BrainError(err[0], err[1])
+    receipt_id = f"apply-rcpt-{hashlib.sha256(apply_approval.nonce.encode('utf-8')).hexdigest()[:32]}"
     targets = record.change_proposal.to_target_files() if record.change_proposal is not None else ()
     return RecoveryGrant(
         journal_id=journal_id, proposal_id=record.proposal_id, subject_id=record.subject_id,
-        action=eff_action, trust_generation=eff_gen, recovery_scope=eff_scope,
-        store_id=record.pinned_policy.store_id, owner_id=record.owner_id,
+        action=apply_approval.action, trust_generation=live.policy.trust_generation,
+        recovery_scope=apply_approval.recovery_scope, store_id=live.policy.store_id, owner_id=record.owner_id,
         subject_revision=record.subject_revision, resource_digests=record.resource_digests,
-        target_files=targets, approval_receipt_id=rcpt_id, active=active,
-    )
+        target_files=targets, approval_receipt_id=receipt_id, active=active)
 
 
 def approve_proposal(
@@ -354,26 +384,12 @@ def apply_proposal(
     if apply_approval is not None:
         if now is None or consumed_nonces is None or apply_channel is None:
             return None, fail(ErrorCode.UNAUTHENTICATED, "apply_approval_metadata_required", status="approved")
-        if apply_channel not in allowed:
-            return None, fail(ErrorCode.UNAUTHENTICATED, "channel_forbidden_for_risk_or_layer2", status="approved")
-        if apply_channel is not ApprovalChannel.TERMINAL and not apply_signer_id:
-            return None, fail(ErrorCode.UNAUTHENTICATED, "signer_id_required", status="approved")
-        if record.change_proposal is not None:
-            expected_action = ApprovalAction.APPLY
-            valid_scopes: tuple[RecoveryScope, ...] = (RecoveryScope.CONTINUE, RecoveryScope.CONTINUE_OR_ROLLBACK)
-        else:
-            expected_action = record.approval_action
-            valid_scopes = (RecoveryScope.NONE,)
-        if apply_approval.recovery_scope not in valid_scopes or not matches_approval_message(
-            record, live, apply_approval, expected_action=expected_action,
-            expected_trust_generation=live.policy.trust_generation,
-        ):
-            return None, fail(ErrorCode.REVISION_CONFLICT, "apply_approval_mismatch", status="approved")
-        if now >= apply_approval.expires_at:
-            return None, fail(ErrorCode.UNAUTHENTICATED, "approval_expired", status="approved")
-        if apply_approval.nonce in consumed_nonces:
-            return None, fail(ErrorCode.UNAUTHENTICATED, "approval_nonce_replayed", status="approved")
-        consumed_nonces.add(apply_approval.nonce)
+        err = _verify_apply_approval(
+            record, live, apply_approval=apply_approval, channel=apply_channel, signer_id=apply_signer_id,
+            now=now, consumed_nonces=consumed_nonces, allowed=allowed,
+        )
+        if err is not None:
+            return None, fail(err[0], err[1], status="approved")
 
     is_static = record.change_proposal is not None
     cp = record.change_proposal
@@ -438,16 +454,18 @@ def evaluate_end_to_end_oracle(
             apply_channel=approval_channel, apply_signer_id=signer_id, now=app_time, consumed_nonces=consumed,
         )
     else:
+        apply_msg = (build_apply_challenge(
+            approved_rec, nonce=f"apply-{approved_rec.challenge_preview.nonce}", now=app_time)
+            if approved_rec.change_proposal is not None else replace(
+                approved_rec.challenge_preview, nonce=f"apply-{approved_rec.challenge_preview.nonce}",
+                expires_at=app_time + timedelta(minutes=10)))
         grant = issue_recovery_grant(
-            approved_rec, journal_id=f"journal-{approved_rec.proposal_id}",
-            trust_generation=(approved_rec.pinned_policy.trust_generation
-                              if grant_trust_generation is None else grant_trust_generation),
-            active=grant_active,
-        )
-        _, fin_phase = apply_proposal(
-            approved_rec, fin_world, grant_active=grant_active,
-            grant_trust_generation=grant_trust_generation, recovery_grant=grant,
-        )
+            approved_rec, app_world, journal_id=f"journal-{approved_rec.proposal_id}", apply_approval=apply_msg,
+            channel=approval_channel, signer_id=signer_id, now=app_time, consumed_nonces=consumed, active=grant_active)
+        if grant_trust_generation is not None and grant_trust_generation != grant.trust_generation:
+            grant = replace(grant, trust_generation=grant_trust_generation)
+        _, fin_phase = apply_proposal(approved_rec, fin_world, grant_active=grant_active,
+                                      grant_trust_generation=grant_trust_generation, recovery_grant=grant)
     stages.append(fin_phase)
     return decision, tuple(stages)
 

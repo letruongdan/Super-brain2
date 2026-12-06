@@ -75,7 +75,8 @@ def test_r20_c_p1_1_2_restore_multi_marker_epoch_and_repo_policy_regression() ->
     cold, clock = pb.restore_policy_store(None, pb.LockHwmState(security_epoch_hwm=3), pol)
     sub_2 = pb.reconcile_subject_id(
         store_id=cold.store_id, trust_generation=cold.trust_generation, observed_manifests=[],
-        restored_quarantined_digests=(d_q,), restored_revoked_rights_digests=(_D2,), security_markers_reverified=True)
+        restored_quarantined_digests=(d_q,), restored_revoked_rights_digests=(_D2,),
+        security_markers_reverified=True, repo_policies=cold.repo_policies, o1_policy=cold.o1_policy)
     with pytest.raises(BrainError, match="recovered markers insufficient"):
         pb.reconcile_policy_exports(
             cold, clock, observed_manifests=[], channel=ka.ApprovalChannel.PASSKEY_UV,
@@ -86,7 +87,8 @@ def test_r20_c_p1_1_2_restore_multi_marker_epoch_and_repo_policy_regression() ->
     sub_3 = pb.reconcile_subject_id(
         store_id=cold.store_id, trust_generation=cold.trust_generation, observed_manifests=[],
         restored_quarantined_digests=(d_q,), restored_revoked_rights_digests=(_D2,),
-        restored_revoked_skill_ids=("sk-lost",), security_markers_reverified=True)
+        restored_revoked_skill_ids=("sk-lost",), security_markers_reverified=True,
+        repo_policies=cold.repo_policies, o1_policy=cold.o1_policy)
     rec_pol, rec_lock = pb.reconcile_policy_exports(
         cold, clock, observed_manifests=[], channel=ka.ApprovalChannel.PASSKEY_UV,
         approval=_sign_pol(cold, sub_3, nonce="m3"), now=_NOW,
@@ -124,17 +126,19 @@ def test_r20_c_p1_3_4_sequence_disambiguation_dup_seq_unemitted_and_digest_check
     pub1 = pb.publish_approved_bundle(
         st1, export_id="e-1", approval=_sign_pub(st1, p1, nonce="s1"), current_candidates=[ca], policy=p1,
         lock=pb.LockHwmState(), rights_matrix=mat_a, now=_NOW, completed_at=_TS,
-        emit_fn=lambda _a: None, on_intent_committed=lambda _p, _l: None)
+        emit_fn=lambda _a: None, on_intent_committed=lambda _p, _l: None,
+        on_export_completed=lambda _p: None, archive_check_fn=pb_app.assert_archive_privacy_clean)
     # Stage & unemitted commit seq=2, then publish seq=3 with cb sharing identical PublicSkillId!
     p2, l2 = pb.commit_export_intent(pub1.policy, pub1.lock, export_id="e-unemitted",
                                      manifest=dataclasses.replace(pub1.archive.manifest, bundle_sequence=2),
-                                     skills=(), nonce="un-2")
+                                     skills=st1.skill_records, nonce="un-2")
     st3 = pb.stage_public_bundle([cb], policy=p2, lock=l2, rights_matrix=mat_a,
                                  target_destination=_DEST, published_at=_TS)
     pub3 = pb.publish_approved_bundle(
         st3, export_id="e-3", approval=_sign_pub(st3, p2, nonce="s3"), current_candidates=[cb], policy=p2,
         lock=l2, rights_matrix=mat_a, now=_NOW, completed_at=_TS,
-        emit_fn=lambda _a: None, on_intent_committed=lambda _p, _l: None)
+        emit_fn=lambda _a: None, on_intent_committed=lambda _p, _l: None,
+        on_export_completed=lambda _p: None, archive_check_fn=pb_app.assert_archive_privacy_clean)
     assert pub1.archive.manifest.skills[0].public_id == pub3.archive.manifest.skills[0].public_id
 
     cold, clock = pb.restore_policy_store(None, dataclasses.replace(pub3.lock, security_epoch_hwm=0), p1)
@@ -151,7 +155,8 @@ def test_r20_c_p1_3_4_sequence_disambiguation_dup_seq_unemitted_and_digest_check
     k_seq = pb_app.match_known_export_records_by_sequence(obs, {1: [ca], 3: [cb]})
     sub_u = pb.reconcile_subject_id(
         store_id=cold.store_id, trust_generation=cold.trust_generation, observed_manifests=obs,
-        known_records_by_sequence=k_seq, unemitted_sequences=(2,), security_markers_reverified=True)
+        known_records_by_sequence=k_seq, unemitted_sequences=(2,), security_markers_reverified=True,
+        repo_policies=cold.repo_policies, o1_policy=cold.o1_policy)
     with pytest.raises(BrainError, match="duplicate bundle_sequence"):
         pb.reconcile_policy_exports(
             bad_pol, clock, observed_manifests=obs, approval=_sign_pol(bad_pol, sub_u, nonce="dup"),
@@ -159,11 +164,17 @@ def test_r20_c_p1_3_4_sequence_disambiguation_dup_seq_unemitted_and_digest_check
             unemitted_sequences=(2,), security_markers_reverified=True)
 
     # Conflicting / out-of-range unemitted_sequences rejected; valid (2,) reconciles distinct SkillRefs per seq.
-    with pytest.raises(BrainError):
-        pb_app.reconcile_public_bundle_history(
-            cold, clock, observed_manifests=obs, approval=_sign_pol(cold, sub_u, nonce="c1"),
-            channel=ka.ApprovalChannel.PASSKEY_UV, now=_NOW, known_candidates_by_sequence={1: [ca], 3: [cb]},
-            unemitted_sequences=(1,), security_markers_reverified=True)
+    for bad_un in ((1,), (99,)):
+        sub_bad = pb.reconcile_subject_id(
+            store_id=cold.store_id, trust_generation=cold.trust_generation, observed_manifests=obs,
+            known_records_by_sequence=k_seq, unemitted_sequences=bad_un, security_markers_reverified=True,
+            repo_policies=cold.repo_policies, o1_policy=cold.o1_policy)
+        with pytest.raises(BrainError) as exc_bad:
+            pb_app.reconcile_public_bundle_history(
+                cold, clock, observed_manifests=obs, approval=_sign_pol(cold, sub_bad, nonce=f"c-{bad_un[0]}"),
+                channel=ka.ApprovalChannel.PASSKEY_UV, now=_NOW, known_candidates_by_sequence={1: [ca], 3: [cb]},
+                unemitted_sequences=bad_un, security_markers_reverified=True)
+        assert exc_bad.value.code is ErrorCode.INTEGRITY_FAILURE
     rec_p, rec_l, _ = pb_app.reconcile_public_bundle_history(
         cold, clock, observed_manifests=obs, approval=_sign_pol(cold, sub_u, nonce="ok"),
         channel=ka.ApprovalChannel.PASSKEY_UV, now=_NOW, known_candidates_by_sequence={1: [ca], 3: [cb]},
@@ -259,9 +270,10 @@ def test_r20_c_p1_5_p2_emit_unconfirmed_hwm_skew_and_privacy_surfaces() -> None:
     # Reconcile clears BOTH public_skill_ids and revoked_public_ids on privacy leak; ledger sanitizes secrets.
     bad_man = dataclasses.replace(st.manifest, target_destination="github.com/org/sk-1234567890abcdef1234")
     cold, clk = pb.restore_policy_store(None, pb.LockHwmState(export_sequence_hwm=1), pol)
-    sub_b = pb.reconcile_subject_id(store_id=cold.store_id, trust_generation=cold.trust_generation,
-                                    observed_manifests=[bad_man], additional_revoked_public_ids=(secret_pid,),
-                                    known_records=st.skill_records, security_markers_reverified=True)
+    sub_b = pb.reconcile_subject_id(
+        store_id=cold.store_id, trust_generation=cold.trust_generation, observed_manifests=[bad_man],
+        additional_revoked_public_ids=(secret_pid,), known_records=st.skill_records,
+        security_markers_reverified=True, repo_policies=cold.repo_policies, o1_policy=cold.o1_policy)
     # reconcile_policy_exports needs authoritative match (replace target_dest on record or via additional_revoked).
     rec_p, rec_l, rec_dto = pb_app.reconcile_public_bundle_history(
         cold, clk, observed_manifests=[bad_man], approval=_sign_pol(cold, sub_b, nonce="rec-l"),
@@ -297,11 +309,15 @@ def test_r20_d_p1_1_recovery_grant_authority_and_full_payload_binding() -> None:
     _, rec, _ = pg.evaluate_proposal_generation(req, w_s, now=_NOW)
     assert rec is not None
     with pytest.raises(BrainError):
-        pg.issue_recovery_grant(rec, journal_id="j-fail")
+        pg.issue_recovery_grant(
+            rec, w_s, journal_id="j-fail", apply_approval=pg.build_apply_challenge(rec, nonce="ap-fail", now=_NOW),
+            channel=ka.ApprovalChannel.SSH_KEY, signer_id="s1", now=_NOW, consumed_nonces=set())
     app, _ = pg.approve_proposal(rec, w_s, approval=rec.challenge_preview, channel=ka.ApprovalChannel.SSH_KEY,
                                  signer_id="s1", now=_NOW, consumed_nonces=set())
     assert app is not None and app.approval_receipt_id is not None
-    grant = pg.issue_recovery_grant(app, journal_id="j-1")
+    grant = pg.issue_recovery_grant(
+        app, w_s, journal_id="j-1", apply_approval=pg.build_apply_challenge(app, nonce="apply-j1", now=_NOW),
+        channel=ka.ApprovalChannel.SSH_KEY, signer_id="s1", now=_NOW, consumed_nonces=set())
     # Unregistered grant must fail closed.
     assert pg.apply_proposal(app, w_s, recovery_grant=grant)[1].error_reason == "recovery_grant_inactive_or_stale"
 

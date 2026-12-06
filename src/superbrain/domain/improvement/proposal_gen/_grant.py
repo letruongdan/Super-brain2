@@ -8,6 +8,8 @@ from superbrain.core._kernel_approval import ApprovalAction, RecoveryScope, Targ
 from superbrain.core._kernel_base import ResourceDigest, require_opaque_id, require_positive_int
 from superbrain.core.errors import BrainError, ErrorCode
 
+_MAX_GRANT_ITEMS = 1024
+
 
 @dataclass(frozen=True)
 class RecoveryGrant:
@@ -48,6 +50,8 @@ class RecoveryGrant:
             not isinstance(t, TargetFile) for t in self.target_files
         ):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid recovery grant target_files")
+        if len(self.resource_digests) > _MAX_GRANT_ITEMS or len(self.target_files) > _MAX_GRANT_ITEMS:
+            raise BrainError(ErrorCode.INVALID_INPUT, "recovery grant closure limit exceeded")
         require_opaque_id(self.approval_receipt_id, label="approval_receipt_id")
         if type(self.active) is not bool:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid active flag")

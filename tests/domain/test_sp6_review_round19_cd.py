@@ -82,8 +82,9 @@ def test_cd_r19_p1_1_cold_restore_zero_hwm_latch_sync_lock_and_new_marker_eviden
     # 1. Cold restore at zero HWM still sets security_markers_unverified and blocks unverified empty reconcile.
     c_zero, l_zero = pb.restore_policy_store(None, pb.LockHwmState(), pol)
     assert c_zero.security_markers_unverified and l_zero.security_markers_unverified
-    sub0 = pb.reconcile_subject_id(store_id=pol.store_id, trust_generation=c_zero.trust_generation,
-                                   observed_manifests=())
+    sub0 = pb.reconcile_subject_id(
+        store_id=pol.store_id, trust_generation=c_zero.trust_generation, observed_manifests=(),
+        repo_policies=c_zero.repo_policies, o1_policy=c_zero.o1_policy)
     with pytest.raises(BrainError, match="cold restore"):
         pb.reconcile_policy_exports(
             c_zero, l_zero, observed_manifests=(), channel=ka.ApprovalChannel.PASSKEY_UV,
@@ -98,7 +99,8 @@ def test_cd_r19_p1_1_cold_restore_zero_hwm_latch_sync_lock_and_new_marker_eviden
         {"restored_quarantined_digests": (res_dig,), "security_markers_reverified": True},
     ):
         sub_noop = pb.reconcile_subject_id(
-            store_id=c_lost.store_id, trust_generation=c_lost.trust_generation, observed_manifests=(), **kw)
+            store_id=c_lost.store_id, trust_generation=c_lost.trust_generation, observed_manifests=(),
+            repo_policies=c_lost.repo_policies, o1_policy=c_lost.o1_policy, **kw)
         with pytest.raises(BrainError) as exc_noop:
             pb.reconcile_policy_exports(
                 c_lost, l_lost, observed_manifests=(), channel=ka.ApprovalChannel.PASSKEY_UV,
@@ -109,7 +111,8 @@ def test_cd_r19_p1_1_cold_restore_zero_hwm_latch_sync_lock_and_new_marker_eviden
     # Positive twin: supplying the genuinely missing marker _D2 opens egress with both res_dig & _D2 quarantined.
     sub_ok = pb.reconcile_subject_id(
         store_id=c_lost.store_id, trust_generation=c_lost.trust_generation, observed_manifests=(),
-        restored_quarantined_digests=(_D2,), security_markers_reverified=True)
+        restored_quarantined_digests=(_D2,), security_markers_reverified=True,
+        repo_policies=c_lost.repo_policies, o1_policy=c_lost.o1_policy)
     ok_pol, ok_lock = pb.reconcile_policy_exports(
         c_lost, l_lost, observed_manifests=(), channel=ka.ApprovalChannel.PASSKEY_UV,
         approval=_sign_msg(c_lost, ka.ApprovalAction.POLICY_CHANGE, sub_ok, nonce="rc-ok"),
@@ -119,7 +122,7 @@ def test_cd_r19_p1_1_cold_restore_zero_hwm_latch_sync_lock_and_new_marker_eviden
     # Clean zero-HWM cold restore with signed explicit owner attestation (security_markers_reverified=True) unlocks.
     sub_clean = pb.reconcile_subject_id(
         store_id=c_zero.store_id, trust_generation=c_zero.trust_generation, observed_manifests=(),
-        security_markers_reverified=True)
+        security_markers_reverified=True, repo_policies=c_zero.repo_policies, o1_policy=c_zero.o1_policy)
     ok_z, ok_lz = pb.reconcile_policy_exports(
         c_zero, l_zero, observed_manifests=(), channel=ka.ApprovalChannel.PASSKEY_UV,
         approval=_sign_msg(c_zero, ka.ApprovalAction.POLICY_CHANGE, sub_clean, nonce="rc-zok"),
@@ -148,7 +151,7 @@ def test_cd_r19_p1_1_cold_restore_zero_hwm_latch_sync_lock_and_new_marker_eviden
             store_id=c2w_p.store_id, trust_generation=c2w_p.trust_generation, observed_manifests=(),
             restored_revoked_rights_digests=r_digs, restored_revoked_skill_ids=s_ids,
             restored_revoked_skill_refs=s_refs, additional_revoked_public_ids=p_ids,
-            security_markers_reverified=True)
+            security_markers_reverified=True, repo_policies=c2w_p.repo_policies, o1_policy=c2w_p.o1_policy)
         rp, rl = pb.reconcile_policy_exports(
             c2w_p, c2w_l, observed_manifests=(), channel=ka.ApprovalChannel.PASSKEY_UV,
             approval=_sign_msg(c2w_p, ka.ApprovalAction.POLICY_CHANGE, sub_r, nonce=f"rc-m{idx}"),
@@ -169,7 +172,8 @@ def test_cd_r19_p1_2_reconcile_binds_known_records_rejects_unmapped_ambiguity_an
     pub = pb.publish_approved_bundle(
         st, export_id="exp-1", approval=_sign_pub(st, pol, nonce="p1"), current_candidates=[cand1],
         policy=pol, lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS,
-        emit_fn=lambda _a: None, on_intent_committed=lambda _p, _l: None)
+        emit_fn=lambda _a: None, on_intent_committed=lambda _p, _l: None,
+        on_export_completed=lambda _p: None, archive_check_fn=pb_app.assert_archive_privacy_clean)
 
     cold, clock = pb.restore_policy_store(None, pub.lock, pol)
     obs = [pub.archive.manifest]
@@ -184,7 +188,7 @@ def test_cd_r19_p1_2_reconcile_binds_known_records_rejects_unmapped_ambiguity_an
     # 2. Unmapped unrevoked exported skill fails closed with INTEGRITY_FAILURE.
     sub_unmapped = pb.reconcile_subject_id(
         store_id=cold.store_id, trust_generation=cold.trust_generation, observed_manifests=obs,
-        security_markers_reverified=True)
+        security_markers_reverified=True, repo_policies=cold.repo_policies, o1_policy=cold.o1_policy)
     with pytest.raises(BrainError) as e_unmap:
         pb.reconcile_policy_exports(
             cold, clock, observed_manifests=obs, approval=_sign_msg(cold, ka.ApprovalAction.POLICY_CHANGE,
@@ -195,7 +199,8 @@ def test_cd_r19_p1_2_reconcile_binds_known_records_rejects_unmapped_ambiguity_an
     # 3. Signed subject for cand1 rejects substituting cand2 known_records without re-signing.
     sub_c1 = pb.reconcile_subject_id(
         store_id=cold.store_id, trust_generation=cold.trust_generation, observed_manifests=obs,
-        known_records=k_recs, security_markers_reverified=True)
+        known_records=k_recs, security_markers_reverified=True,
+        repo_policies=cold.repo_policies, o1_policy=cold.o1_policy)
     with pytest.raises(pb.PublicBundleError) as e_swap:
         pb_app.reconcile_public_bundle_history(
             cold, clock, observed_manifests=obs, approval=_sign_msg(cold, ka.ApprovalAction.POLICY_CHANGE,
@@ -287,7 +292,10 @@ def test_cd_r19_p1_4_scoped_recovery_grant_and_bypass_closure() -> None:
 
     # Static bare grant_trust_generation bypass is rejected.
     assert pg.apply_proposal(app_s, w_s, grant_trust_generation=2)[1].error_reason == "apply_approval_or_grant_required"
-    g_ok = pg.issue_recovery_grant(app_s, journal_id="j-s1")
+    g_ok = pg.issue_recovery_grant(
+        app_s, w_s, journal_id="j-s1",
+        apply_approval=pg.build_apply_challenge(app_s, nonce="apply-js1", now=_NOW),
+        channel=ka.ApprovalChannel.SSH_KEY, signer_id="s1", now=_NOW, consumed_nonces=set())
     for bad_g, exp_reason in (
         (dataclasses.replace(g_ok, proposal_id="other-prop"), "recovery_grant_scope_mismatch"),
         (dataclasses.replace(g_ok, subject_id="other-sub"), "recovery_grant_scope_mismatch"),
@@ -314,7 +322,9 @@ def test_cd_r19_p1_4_scoped_recovery_grant_and_bypass_closure() -> None:
                                    signer_id="s1", now=_NOW, consumed_nonces=set())
     assert app_d is not None
     assert pg.apply_proposal(app_d, w_d)[1].error_reason == "apply_approval_or_grant_required"
-    gd_ok = pg.issue_recovery_grant(app_d, journal_id="j-d1")
+    gd_ok = pg.issue_recovery_grant(
+        app_d, w_d, journal_id="j-d1", apply_approval=dataclasses.replace(app_d.challenge_preview, nonce="apply-jd1"),
+        channel=ka.ApprovalChannel.SSH_KEY, signer_id="s1", now=_NOW, consumed_nonces=set())
     assert pg.apply_proposal(app_d, w_d, recovery_grant=gd_ok)[1].error_reason == "recovery_grant_inactive_or_stale"
     w_d_reg = dataclasses.replace(w_d, policy=dataclasses.replace(pol_s, active_recovery_grants=(gd_ok,)))
     assert pg.apply_proposal(app_d, w_d_reg, recovery_grant=dataclasses.replace(
@@ -373,7 +383,8 @@ def test_cd_r19_p2_readiness_bundle_privacy_dto_redaction_and_direct_vs_derived_
     pub_a = pb.publish_approved_bundle(
         st_a, export_id="exp-der-1", approval=_sign_pub(st_a, pol_d, nonce="pder"), current_candidates=[ca_d],
         policy=pol_d, lock=pb.LockHwmState(), rights_matrix=m_d, now=_NOW, completed_at=_TS,
-        emit_fn=lambda _a: None, on_intent_committed=lambda _p, _l: None)
+        emit_fn=lambda _a: None, on_intent_committed=lambda _p, _l: None,
+        on_export_completed=lambda _p: None, archive_check_fn=pb_app.assert_archive_privacy_clean)
     st_b = pb.stage_public_bundle([cb_d], policy=pub_a.policy, lock=pub_a.lock, rights_matrix=m_d,
                                   target_destination=_DEST, published_at=_TS)
     derived_pol = pb.revoke_skill_id(pub_a.policy, "sk-orig-d", revoked_at=_TS)

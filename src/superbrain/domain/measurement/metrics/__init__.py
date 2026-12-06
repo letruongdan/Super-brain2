@@ -222,7 +222,8 @@ METRIC_DICTIONARY: tuple[MetricDefinition, ...] = (
                      ("active_tier",), _C),
     MetricDefinition("lesson_benefit_holdout", "holdout", "Standalone lesson ITT benefit + CI",
                      "treatment - control", "enrolled tasks per arm", "(lesson_ref)", "task_id",
-                     "causal iff multi_user & quality_gates_passed & n>=30/arm",
+                     ("causal iff multi_user & quality_gates_passed & no failure_reasons"
+                      " & n>=30/arm & finite estimate+CI"),
                      ("control_n", "treatment_n", "quality_gates_passed"), ClaimLabel.CAUSAL),
     MetricDefinition("sp6_period_trends", "trends", "Period buckets for work deliveries, errors, Jev cost",
                      "period-scoped counts & sums", "period records", "period_id", "(period_id, entity_id)",
@@ -253,6 +254,9 @@ def _compute_lessons(items: Sequence[LessonBenefitInput]) -> tuple[tuple[LessonB
         return (), MetricStatus.UNAVAILABLE
     rows: list[LessonBenefitSummary] = []
     for item in sorted(deduped.values(), key=lambda x: (x.lesson_id, x.revision_epoch, x.revision, x.digest)):
+        if item.quality_gates_passed and item.failure_reasons:
+            raise BrainError(ErrorCode.INVALID_INPUT,
+                             "quality_gates_passed cannot be True when failure_reasons is non-empty")
         has_est = item.effect_estimate is not None and item.ci_low is not None and item.ci_high is not None
         causal_ok = (item.deployment_mode == "multi_user" and item.quality_gates_passed
                      and not item.failure_reasons
