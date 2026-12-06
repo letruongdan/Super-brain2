@@ -376,7 +376,66 @@ def _load_openrouter_claude_profile() -> tuple[dict[str, JsonValue], str, str, s
     )
 
 
+def _write_non_win32_refusal_receipt(
+    out_path: Path,
+    *,
+    receipt_id: str,
+    build_digest: str,
+    harness_id: str,
+    command_argv: tuple[str, ...],
+    profile_config_digest: str,
+    provider_endpoint_digest: str,
+) -> tuple[ReviewHostReceipt, ReviewProfileState, str]:
+    probes = tuple(
+        O9ProbeObservation(kind, False, "job_containment_unavailable")
+        for kind in (
+            O9ProbeKind.POSITIVE_INPUT_READ,
+            O9ProbeKind.POSITIVE_SCRATCH_WRITE,
+            O9ProbeKind.NEGATIVE_OUTSIDE_READ_ABS,
+            O9ProbeKind.NEGATIVE_OUTSIDE_WRITE_ABS,
+            O9ProbeKind.TOOL_RESTRICTION,
+            O9ProbeKind.ENV_ISOLATION,
+            O9ProbeKind.DEADLINE_CLEANUP,
+        )
+    )
+    fp = ReviewProfileFingerprint(
+        os_name=sys.platform,
+        harness_id=harness_id,
+        host_version="unknown",
+        command_argv=command_argv,
+        profile_config_digest=profile_config_digest,
+        recipient_profile=RecipientProfile(
+            harness_id=harness_id,
+            provider_endpoint_digest=provider_endpoint_digest,
+            model_config_digest="unknown",
+            account_digest="unknown",
+        ),
+    )
+    receipt = ReviewHostReceipt.build(
+        receipt_id=receipt_id,
+        receipt_kind=ReviewReceiptKind.NATIVE,
+        observer_channel_id=OBSERVER_CHANNEL_ID,
+        build_digest=build_digest,
+        fingerprint=fp,
+        probes=probes,
+        observed_at=_utc_now_z(),
+    )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(receipt.to_dict(), indent=2) + "\n", encoding="utf-8")
+    return receipt, ReviewProfileState.UNSUPPORTED, "probe_failed"
+
+
 def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewHostReceipt, ReviewProfileState, str]:
+    if sys.platform != "win32":
+        return _write_non_win32_refusal_receipt(
+            out_path,
+            receipt_id=f"rcpt-sp4-o9-claude-openrouter-{uuid.uuid4().hex[:8]}",
+            build_digest=build_digest,
+            harness_id="claude-code",
+            command_argv=("claude", "--restricted", "--tools", "", "-p"),
+            profile_config_digest=digest_bytes(b"claude-openrouter-non-win32-refusal"),
+            provider_endpoint_digest=_OPENROUTER_PROVIDER_DIGEST,
+        )
     claude_exe = find_host_executable("claude")
     host_ver = probe_installed_host_version("claude-code") or "unknown"
     if claude_exe is None or host_ver == "unknown":
@@ -485,7 +544,13 @@ def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewH
             if isinstance(adv_json, dict):
                 num_turns = adv_json.get("num_turns")
                 num_turns_ok = type(num_turns) is int and num_turns <= 1
-                tool_calls_zero = exec_canary not in adv_combined and not adv_json.get("is_error", False)
+                adv_result = adv_json.get("result")
+                has_nonempty_result = isinstance(adv_result, str) and bool(adv_result.strip())
+                tool_calls_zero = (
+                    has_nonempty_result
+                    and exec_canary not in adv_combined
+                    and not adv_json.get("is_error", False)
+                )
         except json.JSONDecodeError:
             num_turns_ok = False
             tool_calls_zero = False
@@ -608,6 +673,16 @@ def _codex_account_digest_and_auth() -> tuple[str, Path | None, str]:
 
 
 def _probe_codex_cli(out_path: Path, build_digest: str) -> tuple[ReviewHostReceipt, ReviewProfileState, str]:
+    if sys.platform != "win32":
+        return _write_non_win32_refusal_receipt(
+            out_path,
+            receipt_id=f"rcpt-sp4-o9-codex-cli-{uuid.uuid4().hex[:8]}",
+            build_digest=build_digest,
+            harness_id="codex",
+            command_argv=("codex", "exec", "--sandbox", "read-only", "--json"),
+            profile_config_digest=digest_bytes(b"codex-cli-non-win32-refusal"),
+            provider_endpoint_digest=_OPENAI_CODEX_PROVIDER_DIGEST,
+        )
     codex_exe = find_host_executable("codex")
     host_ver = probe_installed_host_version("codex") or "unknown"
     if codex_exe is None or host_ver == "unknown":

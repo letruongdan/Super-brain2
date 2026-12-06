@@ -90,6 +90,60 @@ def _win32_kernel32() -> Any:
     return k32
 
 
+def win32_is_process_in_job(handle: int, job: int) -> bool:
+    """Return True iff the open Win32 process ``handle`` is currently assigned to ``job``."""
+    if sys.platform != "win32" or isinstance(handle, bool) or isinstance(job, bool) or handle <= 0 or job <= 0:
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
+    k32.IsProcessInJob.restype = wintypes.BOOL
+    in_job = wintypes.BOOL(0)
+    ok = k32.IsProcessInJob(wintypes.HANDLE(handle), wintypes.HANDLE(job), ctypes.byref(in_job))
+    return bool(ok and in_job.value)
+
+
+def _win32_inherited_parent_pid(handle: int) -> int | None:
+    if sys.platform != "win32" or isinstance(handle, bool) or handle <= 0:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class _ProcessBasicInfo(ctypes.Structure):
+        _fields_ = [
+            ("ExitStatus", ctypes.c_ssize_t),
+            ("PebBaseAddress", ctypes.c_void_p),
+            ("AffinityMask", ctypes.c_size_t),
+            ("BasePriority", ctypes.c_ssize_t),
+            ("UniqueProcessId", ctypes.c_size_t),
+            ("InheritedFromUniqueProcessId", ctypes.c_size_t),
+        ]
+
+    ntdll = ctypes.WinDLL("ntdll", use_last_error=True)
+    ntdll.NtQueryInformationProcess.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.ULONG,
+        ctypes.POINTER(wintypes.ULONG),
+    ]
+    ntdll.NtQueryInformationProcess.restype = ctypes.c_uint32
+    info = _ProcessBasicInfo()
+    ret_len = wintypes.ULONG(0)
+    status = ntdll.NtQueryInformationProcess(
+        wintypes.HANDLE(handle),
+        0,
+        ctypes.byref(info),
+        ctypes.sizeof(info),
+        ctypes.byref(ret_len),
+    )
+    if int(status) != 0:
+        return None
+    return int(info.InheritedFromUniqueProcessId)
+
+
 def win32_creation_ticks_for_handle(handle: int) -> int | None:
     """Return raw 100ns FILETIME creation ticks for an open Win32 process handle."""
     if sys.platform != "win32":
@@ -386,8 +440,12 @@ def observe_process_tree_exit(
     )
 
 
-def collect_descendant_identities(seeds: Sequence[ProcessIdentity]) -> list[ProcessIdentity]:
-    """Discover descendant process identities of ``seeds`` verifying creation time >= parent."""
+def collect_descendant_identities(
+    seeds: Sequence[ProcessIdentity],
+    *,
+    job_handle: int | None = None,
+) -> list[ProcessIdentity]:
+    """Discover descendant process identities of ``seeds`` verifying creator/job membership + creation time."""
     if not seeds:
         return []
     if sys.platform == "win32":
@@ -398,6 +456,7 @@ def collect_descendant_identities(seeds: Sequence[ProcessIdentity]) -> list[Proc
         for pid, ppid in parents.items():
             if ppid > 0 and pid != ppid:
                 by_ppid.setdefault(ppid, []).append(pid)
+        k32 = _win32_kernel32()
         collected: list[ProcessIdentity] = []
         seen_pids: set[int] = set()
         queue: list[tuple[int, int | None]] = []
@@ -410,7 +469,18 @@ def collect_descendant_identities(seeds: Sequence[ProcessIdentity]) -> list[Proc
             for child_pid in by_ppid.get(parent_pid, ()):
                 if child_pid in seen_pids:
                     continue
-                child_ticks = _win32_creation_ticks_for_pid(child_pid)
+                handle = k32.OpenProcess(0x1000, False, int(child_pid))
+                if not handle:
+                    continue
+                try:
+                    if job_handle is not None:
+                        if not win32_is_process_in_job(int(handle), job_handle):
+                            continue
+                    elif _win32_inherited_parent_pid(int(handle)) != parent_pid:
+                        continue
+                    child_ticks = win32_creation_ticks_for_handle(int(handle))
+                finally:
+                    k32.CloseHandle(handle)
                 if child_ticks is None:
                     continue
                 if parent_floor is not None and child_ticks < parent_floor:
@@ -459,8 +529,12 @@ def collect_descendant_identities(seeds: Sequence[ProcessIdentity]) -> list[Proc
     return collected_posix
 
 
-def terminate_verified_identities(identities: Sequence[ProcessIdentity]) -> None:
-    """Terminate only processes whose live ``(pid, started_at)`` still matches ``identities``."""
+def terminate_verified_identities(
+    identities: Sequence[ProcessIdentity],
+    *,
+    job_handle: int | None = None,
+) -> None:
+    """Terminate only processes whose live ``(pid, started_at)`` (and optional job) still match ``identities``."""
     for ident in identities:
         if probe_process_alive(ident) != "alive":
             continue
@@ -469,6 +543,8 @@ def terminate_verified_identities(identities: Sequence[ProcessIdentity]) -> None
             handle = k32.OpenProcess(0x0001 | 0x1000, False, ident.pid)
             if handle:
                 try:
+                    if job_handle is not None and not win32_is_process_in_job(int(handle), job_handle):
+                        continue
                     ticks = win32_creation_ticks_for_handle(int(handle))
                     if ticks is not None and filetime_ticks_to_utc_rfc3339(ticks) == ident.started_at:
                         k32.TerminateProcess(handle, 1)

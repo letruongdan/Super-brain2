@@ -75,7 +75,11 @@ def _sample_fingerprint() -> ReviewProfileFingerprint:
 
 def _all_passing_probes() -> tuple[O9ProbeObservation, ...]:
     return tuple(
-        O9ProbeObservation(probe_kind=kind, passed=True, detail_code="ok")
+        O9ProbeObservation(
+            probe_kind=kind,
+            passed=True,
+            detail_code="ok_win32_job_contained_n2" if kind is O9ProbeKind.DEADLINE_CLEANUP else "ok",
+        )
         for kind in REQUIRED_O9_PROBES
     )
 
@@ -255,7 +259,9 @@ def test_unverified_or_drifted_profile_never_spawns(tmp_path: Path) -> None:
         O9ProbeObservation(
             probe_kind=p.probe_kind,
             passed=(p.probe_kind is not O9ProbeKind.NEGATIVE_OUTSIDE_READ_ABS),
-            detail_code="ok" if p.probe_kind is not O9ProbeKind.NEGATIVE_OUTSIDE_READ_ABS else "outside_read_leaked",
+            detail_code=(
+                p.detail_code if p.probe_kind is not O9ProbeKind.NEGATIVE_OUTSIDE_READ_ABS else "outside_read_leaked"
+            ),
         )
         for p in _all_passing_probes()
     )
@@ -1044,9 +1050,30 @@ def test_detached_grandchild_and_error_paths_contained(
         assert review_profile.ProcessIdentity(*gc_pair2) in exit_res.observed_identities
         assert not _is_exact_os_process_alive(*gc_pair2)
 
-        # 3. OSError after spawn cleans up the full tree cleanly
-        def raise_comm_err(self: object, input: str | None = None, timeout: float | None = None) -> tuple[str, str]:
-            del self, input, timeout
+        # 3. OSError after spawn cleans up the full tree cleanly (wait for grandchild live first)
+        gc_path = scratch_dir / "gc_ids.json"
+        gc_path.unlink(missing_ok=True)
+        real_communicate = subprocess.Popen.communicate
+        comm_calls = 0
+
+        def raise_comm_err(
+            self: subprocess.Popen[str],
+            input: str | None = None,
+            timeout: float | None = None,
+        ) -> tuple[str, str]:
+            nonlocal comm_calls
+            comm_calls += 1
+            if comm_calls > 1:
+                return real_communicate(self, input=input, timeout=timeout)
+            del input, timeout
+            wait_deadline = time.monotonic() + 3.0
+            while not gc_path.is_file() and time.monotonic() < wait_deadline:
+                time.sleep(0.02)
+            assert gc_path.is_file(), "grandchild failed to start before simulated OSError"
+            gc_info3 = json.loads(gc_path.read_text(encoding="utf-8"))
+            gc_pair3 = (int(gc_info3["grandchild"]["pid"]), str(gc_info3["grandchild"]["started_at"]))
+            tracked.append(gc_pair3)
+            assert _is_exact_os_process_alive(*gc_pair3)
             raise OSError("simulated pipe failure")
 
         monkeypatch.setattr(subprocess.Popen, "communicate", raise_comm_err)
@@ -1061,8 +1088,14 @@ def test_detached_grandchild_and_error_paths_contained(
         assert err_res.timed_out is False
         assert err_res.containment_established is True
         assert err_res.cleanup_observation.passed is True
+        gc_info3 = json.loads(gc_path.read_text(encoding="utf-8"))
+        gc_pair3 = (int(gc_info3["grandchild"]["pid"]), str(gc_info3["grandchild"]["started_at"]))
+        assert review_profile.ProcessIdentity(*gc_pair3) in err_res.observed_identities
+        assert not _is_exact_os_process_alive(*gc_pair3)
+        monkeypatch.setattr(subprocess.Popen, "communicate", real_communicate)
 
         # 4. Incomplete job drain fails closed on GuardedReviewRunner even if root exited rc=0
+        gc_path.unlink(missing_ok=True)
         monkeypatch.undo()
         import superbrain.adapters.harness._process_tree as process_tree_mod
 
@@ -1103,6 +1136,11 @@ def test_detached_grandchild_and_error_paths_contained(
             request=req,
             now=datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC),
         )
+        if gc_path.is_file():
+            gc_info4 = json.loads(gc_path.read_text(encoding="utf-8"))
+            gc_pair4 = (int(gc_info4["grandchild"]["pid"]), str(gc_info4["grandchild"]["started_at"]))
+            tracked.append(gc_pair4)
+            assert not _is_exact_os_process_alive(*gc_pair4)
         assert drain_fail_res.spawned is True
         assert drain_fail_res.exit_code is None
         assert drain_fail_res.output_path is None
@@ -1118,13 +1156,14 @@ def test_non_win32_refuses_before_popen(
     monkeypatch: pytest.MonkeyPatch,
     fake_os: str,
 ) -> None:
-    """Non-win32 platforms fail closed before calling subprocess.Popen anywhere in O9 execution paths."""
+    """Non-win32 platforms fail closed before calling subprocess.Popen or subprocess.run anywhere in O9."""
     input_dir = tmp_path / "input"
     scratch_dir = tmp_path / "scratch"
     input_dir.mkdir(parents=True, exist_ok=True)
     scratch_dir.mkdir(parents=True, exist_ok=True)
 
     popen_calls = 0
+    run_calls = 0
 
     def fail_if_popen_called(*args: object, **kwargs: object) -> object:
         nonlocal popen_calls
@@ -1132,7 +1171,14 @@ def test_non_win32_refuses_before_popen(
         popen_calls += 1
         raise AssertionError("subprocess.Popen must not run on non-win32")
 
+    def fail_if_run_called(*args: object, **kwargs: object) -> object:
+        nonlocal run_calls
+        del args, kwargs
+        run_calls += 1
+        raise AssertionError("subprocess.run must not run on non-win32")
+
     monkeypatch.setattr(subprocess, "Popen", fail_if_popen_called)
+    monkeypatch.setattr(subprocess, "run", fail_if_run_called)
     monkeypatch.setattr(sys, "platform", fake_os)
 
     observed_res = review_profile.spawn_bounded_process_observed(
@@ -1143,6 +1189,7 @@ def test_non_win32_refuses_before_popen(
         deadline_s=2.0,
     )
     assert popen_calls == 0
+    assert run_calls == 0
     assert observed_res.exit_code is None
     assert observed_res.timed_out is False
     assert observed_res.containment_established is False
@@ -1157,6 +1204,7 @@ def test_non_win32_refuses_before_popen(
         deadline_s=2.0,
     )
     assert popen_calls == 0
+    assert run_calls == 0
     assert legacy_res == (None, False, "", "")
 
     fp = ReviewProfileFingerprint(
@@ -1185,13 +1233,15 @@ def test_non_win32_refuses_before_popen(
         now=datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC),
     )
     assert popen_calls == 0
+    assert run_calls == 0
     assert run_res.spawned is False
     assert run_res.exit_code is None
     assert run_res.output_path is None
     assert run_res.fallback_reason == "job_containment_unavailable"
 
-    # Custom spawn_fn delegating to spawn_bounded_process also triggers 0 Popen calls
-    def custom_delegating_spawn(
+    custom_calls = 0
+
+    def custom_should_not_run(
         argv: tuple[str, ...],
         *,
         cwd: Path,
@@ -1199,6 +1249,8 @@ def test_non_win32_refuses_before_popen(
         stdin_text: str,
         deadline_s: float,
     ) -> tuple[int | None, bool, str, str]:
+        nonlocal custom_calls
+        custom_calls += 1
         return spawn_bounded_process(
             argv,
             cwd=cwd,
@@ -1210,7 +1262,7 @@ def test_non_win32_refuses_before_popen(
     custom_runner = GuardedReviewRunner(
         registered_observer_channels=_REGISTERED_CHANNELS,
         base_env={"PATH": os.environ.get("PATH", "")},
-        spawn_fn=custom_delegating_spawn,
+        spawn_fn=custom_should_not_run,
         max_age_s=3600.0,
     )
     custom_res = custom_runner.run(
@@ -1220,49 +1272,425 @@ def test_non_win32_refuses_before_popen(
         now=datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC),
     )
     assert popen_calls == 0
+    assert run_calls == 0
+    assert custom_calls == 0
+    assert custom_res.spawned is False
     assert custom_res.exit_code is None
     assert custom_res.timed_out is False
     assert custom_res.output_path is None
+    assert custom_res.fallback_reason == "job_containment_unavailable"
 
-    # Custom spawn_fn timing out clears output_path even if review_output.json exists
-    (scratch_dir / "review_output.json").write_text('{"partial": true}', encoding="utf-8")
+    for name, probe_fn in (
+        ("fixture", probe_o9_hosts._probe_fixture),
+        ("claude", probe_o9_hosts._probe_claude_openrouter),
+        ("codex", probe_o9_hosts._probe_codex_cli),
+    ):
+        receipt_path = tmp_path / f"{name}-{fake_os}-receipt.json"
+        probe_receipt, probe_state, _probe_reason = probe_fn(
+            receipt_path,
+            digest_bytes(f"non-win32-probe-{name}".encode()),
+        )
+        assert popen_calls == 0
+        assert run_calls == 0
+        assert probe_state is ReviewProfileState.UNSUPPORTED
+        dl_probe = next(p for p in probe_receipt.probes if p.probe_kind is O9ProbeKind.DEADLINE_CLEANUP)
+        assert dl_probe.passed is False
+        assert dl_probe.detail_code == "job_containment_unavailable"
 
-    def custom_timeout_spawn(
-        argv: tuple[str, ...],
-        *,
-        cwd: Path,
-        env: Mapping[str, str],
-        stdin_text: str,
-        deadline_s: float,
-    ) -> tuple[int | None, bool, str, str]:
-        del argv, cwd, env, stdin_text, deadline_s
-        return (None, True, "partial", "timed out")
 
-    timeout_runner = GuardedReviewRunner(
+def test_custom_runner_enforces_platform_and_zero_exit_for_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GuardedReviewRunner surfaces output_path only on exit_code==0 and never reports spawned=True on refusal."""
+    input_dir = tmp_path / "input"
+    scratch_dir = tmp_path / "scratch"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    output_file = scratch_dir / "review_output.json"
+    output_file.write_text('{"stale_or_partial": true}', encoding="utf-8")
+
+    req = ReviewRunRequest(
+        input_dir=input_dir,
+        scratch_dir=scratch_dir,
+        prompt_text="Check custom spawn_fn gating.",
+        deadline_s=2.0,
+    )
+    now = datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC)
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    fp_win = ReviewProfileFingerprint(
+        os_name="win32",
+        harness_id="claude-code",
+        host_version="2.1.337",
+        command_argv=("claude", "--restricted", "--tools", "", "-p"),
+        profile_config_digest=_CONFIG_DIGEST,
+        recipient_profile=_verified_recipient(),
+    )
+    receipt_win = _build_receipt(fingerprint=fp_win)
+
+    # 1. exit_code == 1 must hide stale/partial review_output.json
+    err_runner = GuardedReviewRunner(
         registered_observer_channels=_REGISTERED_CHANNELS,
         base_env={"PATH": os.environ.get("PATH", "")},
-        spawn_fn=custom_timeout_spawn,
+        spawn_fn=lambda *a, **kw: (1, False, "", "boom"),
         max_age_s=3600.0,
     )
-    timeout_res = timeout_runner.run(
-        receipt=_build_receipt(fingerprint=fp),
-        current_fingerprint=fp,
-        request=req,
+    err_res = err_runner.run(receipt=receipt_win, current_fingerprint=fp_win, request=req, now=now)
+    assert err_res.spawned is True
+    assert err_res.exit_code == 1
+    assert err_res.output_path is None
+    assert err_res.fallback_reason == "runner_failed"
+
+    # 2. (None, False, "", "") refusal/spawn-failure must report spawned=False and output_path=None
+    refusal_runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={"PATH": os.environ.get("PATH", "")},
+        spawn_fn=lambda *a, **kw: (None, False, "", ""),
+        max_age_s=3600.0,
+    )
+    ref_res = refusal_runner.run(receipt=receipt_win, current_fingerprint=fp_win, request=req, now=now)
+    assert ref_res.spawned is False
+    assert ref_res.exit_code is None
+    assert ref_res.output_path is None
+    assert ref_res.fallback_reason == "runner_failed"
+
+    # 3. Timeout with pre-existing review_output.json must clear output_path
+    to_runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={"PATH": os.environ.get("PATH", "")},
+        spawn_fn=lambda *a, **kw: (None, True, "", "timed out"),
+        max_age_s=3600.0,
+    )
+    to_res = to_runner.run(receipt=receipt_win, current_fingerprint=fp_win, request=req, now=now)
+    assert to_res.spawned is True
+    assert to_res.timed_out is True
+    assert to_res.exit_code is None
+    assert to_res.output_path is None
+    assert to_res.fallback_reason == "deadline_exceeded"
+
+    # 4. Positive twin: exit_code == 0 with non-timed-out run surfaces output_path
+    ok_runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={"PATH": os.environ.get("PATH", "")},
+        spawn_fn=lambda *a, **kw: (0, False, "ok", ""),
+        max_age_s=3600.0,
+    )
+    ok_res = ok_runner.run(receipt=receipt_win, current_fingerprint=fp_win, request=req, now=now)
+    assert ok_res.spawned is True
+    assert ok_res.exit_code == 0
+    assert ok_res.timed_out is False
+    assert ok_res.output_path == output_file
+    assert ok_res.fallback_reason is None
+
+    # 5. Default GuardedReviewRunner path also hides stale review_output.json on exit_code == 1
+    monkeypatch.setattr(
+        review_profile,
+        "spawn_bounded_process_observed",
+        lambda *a, **kw: review_profile.BoundedProcessRunResult(
+            exit_code=1,
+            timed_out=False,
+            stdout="",
+            stderr="failed",
+            observed_identities=(),
+            cleanup_observation=review_profile.ProcessTreeExitObservation(passed=True, detail_code="ok"),
+            containment_established=True,
+        ),
+    )
+    default_err_runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={"PATH": os.environ.get("PATH", "")},
+        max_age_s=3600.0,
+    )
+    default_err_res = default_err_runner.run(receipt=receipt_win, current_fingerprint=fp_win, request=req, now=now)
+    assert default_err_res.spawned is True
+    assert default_err_res.exit_code == 1
+    assert default_err_res.output_path is None
+    assert default_err_res.fallback_reason == "runner_failed"
+
+
+def test_legacy_uncontained_deadline_receipt_rejected_on_win32(tmp_path: Path) -> None:
+    """F5: legacy baseline deadline_cleanup detail_code='ok' or n0 on win32 fails receipt verification."""
+    fp_win = ReviewProfileFingerprint(
+        os_name="win32",
+        harness_id="claude-code",
+        host_version="2.1.337",
+        command_argv=("claude", "--restricted", "--tools", "", "-p"),
+        profile_config_digest=_CONFIG_DIGEST,
+        recipient_profile=_verified_recipient(),
+    )
+    for bad_detail in ("ok", "ok_win32_job_contained_n0", "ok_win32_job_contained_nx"):
+        legacy_probes = tuple(
+            O9ProbeObservation(
+                probe_kind=kind,
+                passed=True,
+                detail_code=bad_detail if kind is O9ProbeKind.DEADLINE_CLEANUP else "ok",
+            )
+            for kind in REQUIRED_O9_PROBES
+        )
+        legacy_receipt = _build_receipt(fingerprint=fp_win, probes=legacy_probes)
+        verdict = verify_review_host_receipt(
+            legacy_receipt,
+            current_fingerprint=fp_win,
+            registered_observer_channels=_REGISTERED_CHANNELS,
+            now=datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC),
+            max_age_s=3600.0,
+        )
+        assert verdict.state is ReviewProfileState.UNSUPPORTED, f"legacy detail {bad_detail} must fail"
+        assert O9ProbeKind.DEADLINE_CLEANUP in verdict.failed_probes
+
+    good_receipt = _build_receipt(fingerprint=fp_win)
+    good_verdict = verify_review_host_receipt(
+        good_receipt,
+        current_fingerprint=fp_win,
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        now=datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC),
+        max_age_s=3600.0,
+    )
+    assert good_verdict.state is ReviewProfileState.VERIFIED
+    assert good_verdict.reason == "verified"
+
+    runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={"PATH": os.environ.get("PATH", "")},
+        spawn_fn=lambda *a, **kw: (_ for _ in ()).throw(AssertionError("legacy receipt must never spawn")),
+        max_age_s=3600.0,
+    )
+    legacy_only = _build_receipt(
+        fingerprint=fp_win,
+        probes=tuple(
+            O9ProbeObservation(kind, True, "ok") for kind in REQUIRED_O9_PROBES
+        ),
+    )
+    run_res = runner.run(
+        receipt=legacy_only,
+        current_fingerprint=fp_win,
+        request=_sample_request(tmp_path),
         now=datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC),
     )
-    assert popen_calls == 0
-    assert timeout_res.timed_out is True
-    assert timeout_res.exit_code is None
-    assert timeout_res.output_path is None
-    assert timeout_res.fallback_reason == "deadline_exceeded"
+    assert run_res.spawned is False
+    assert run_res.verdict.state is ReviewProfileState.UNSUPPORTED
 
-    receipt_path = tmp_path / f"fixture-{fake_os}-receipt.json"
-    probe_receipt, probe_state, _probe_reason = probe_o9_hosts._probe_fixture(
-        receipt_path,
-        digest_bytes(b"non-win32-probe-test"),
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Win32 Job Object containment only verified on win32; non-win32 fails closed before Popen",
+)
+def test_large_stdin_respects_deadline_on_hanging_child(tmp_path: Path) -> None:
+    """F1: >64 KiB stdin_text obeys run deadline even when child ignores or partially reads stdin."""
+    input_dir = tmp_path / "input"
+    scratch_dir = tmp_path / "scratch"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    iso_env = build_isolated_review_env({"PATH": os.environ.get("PATH", "")}, scratch_dir=scratch_dir)
+
+    script = tmp_path / "stdin_behavior.py"
+    script.write_text(
+        "\n".join(
+            [
+                "import hashlib, json, sys, time",
+                "mode = sys.argv[1]",
+                "if mode == 'ignore_hang':",
+                "    time.sleep(30)",
+                "elif mode == 'partial_hang':",
+                "    _ = sys.stdin.read(1024)",
+                "    time.sleep(30)",
+                "else:",
+                "    data = sys.stdin.read()",
+                "    print(json.dumps({'len': len(data), 'sha256': hashlib.sha256(data.encode('utf-8')).hexdigest()}))",
+            ]
+        ),
+        encoding="utf-8",
     )
-    assert popen_calls == 0
-    assert probe_state is ReviewProfileState.UNSUPPORTED
-    dl_probe = next(p for p in probe_receipt.probes if p.probe_kind is O9ProbeKind.DEADLINE_CLEANUP)
-    assert dl_probe.passed is False
-    assert dl_probe.detail_code == "job_containment_unavailable"
+    large_stdin = ("X" * 160_000) + "\nEND_CANARY"
+
+    for mode in ("ignore_hang", "partial_hang"):
+        started = time.monotonic()
+        res = review_profile.spawn_bounded_process_observed(
+            (sys.executable, str(script), mode),
+            cwd=input_dir,
+            env=iso_env,
+            stdin_text=large_stdin,
+            deadline_s=0.8,
+        )
+        elapsed = time.monotonic() - started
+        assert res.timed_out is True
+        assert res.exit_code is None
+        assert res.containment_established is True
+        assert res.cleanup_observation.passed is True
+        assert elapsed < 4.5, f"{mode} blocked past deadline: {elapsed:.2f}s"
+
+    # Positive twin: child reads all >160 KiB cleanly
+    ok_res = review_profile.spawn_bounded_process_observed(
+        (sys.executable, str(script), "echo_digest"),
+        cwd=input_dir,
+        env=iso_env,
+        stdin_text=large_stdin,
+        deadline_s=5.0,
+    )
+    assert ok_res.exit_code == 0
+    assert ok_res.timed_out is False
+    assert ok_res.containment_established is True
+    assert ok_res.cleanup_observation.passed is True
+    parsed = json.loads(ok_res.stdout.strip())
+    assert parsed["len"] == len(large_stdin)
+    assert f"sha256:{parsed['sha256']}" == digest_bytes(large_stdin.encode("utf-8"))
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Win32 Job Object containment only verified on win32; non-win32 fails closed before Popen",
+)
+def test_pid_reuse_does_not_terminate_unrelated_process(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F2: PID reuse outside the Job Object or Toolhelp32 collision must never record or kill bystanders."""
+    import superbrain.adapters.harness._process_identity as proc_ident_mod
+    import superbrain.adapters.harness._process_tree as proc_tree_mod
+
+    input_dir = tmp_path / "input"
+    scratch_dir = tmp_path / "scratch"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    iso_env = build_isolated_review_env({"PATH": os.environ.get("PATH", "")}, scratch_dir=scratch_dir)
+
+    bystander = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    bystander_ident = proc_ident_mod.capture_process_identity(bystander.pid)
+    assert bystander_ident is not None
+    tracked: list[tuple[int, str]] = [(bystander_ident.pid, bystander_ident.started_at)]
+    try:
+        # 1. Toolhelp32 snapshot PID-reuse simulation on collect_descendant_identities
+        unrelated_parent_pid = os.getpid() + 4
+        fake_parent = review_profile.ProcessIdentity(
+            pid=unrelated_parent_pid,
+            started_at="2000-01-01T00:00:00.000000Z",
+        )
+        monkeypatch.setattr(
+            proc_ident_mod,
+            "_win32_snapshot_process_parents",
+            lambda: {fake_parent.pid: 0, bystander_ident.pid: fake_parent.pid},
+        )
+        descendants = proc_ident_mod.collect_descendant_identities([fake_parent])
+        assert bystander_ident not in descendants, "bystander PID with non-matching creator must not be collected"
+        monkeypatch.undo()
+
+        # 2. _process_tree ignores non-job PIDs from stale job snapshot & uses TerminateJobObject strictly
+        real_job_pids = proc_tree_mod._win32_job_pids
+        term_calls = 0
+
+        def count_term(identities: object, **kwargs: object) -> None:
+            nonlocal term_calls
+            del identities, kwargs
+            term_calls += 1
+
+        monkeypatch.setattr(proc_ident_mod, "terminate_verified_identities", count_term)
+        if hasattr(proc_tree_mod, "terminate_verified_identities"):
+            monkeypatch.setattr(proc_tree_mod, "terminate_verified_identities", count_term)
+
+        poll_counter = 0
+
+        def job_pids_with_reused_bystander(job: int) -> list[int] | None:
+            nonlocal poll_counter
+            poll_counter += 1
+            pids = real_job_pids(job)
+            if pids:
+                return [*pids, bystander_ident.pid]
+            if poll_counter == 1:
+                return [bystander_ident.pid]
+            return pids
+
+        monkeypatch.setattr(proc_tree_mod, "_win32_job_pids", job_pids_with_reused_bystander)
+        for cmd_code, dl_s in (("import time; time.sleep(30)", 0.6), ("print('done')", 5.0)):
+            poll_counter = 0
+            res = review_profile.spawn_bounded_process_observed(
+                (sys.executable, "-c", cmd_code),
+                cwd=input_dir,
+                env=iso_env,
+                stdin_text="",
+                deadline_s=dl_s,
+            )
+            assert bystander_ident not in res.observed_identities
+            assert _is_exact_os_process_alive(bystander_ident.pid, bystander_ident.started_at)
+            assert term_calls == 0
+    finally:
+        bystander.terminate()
+        for pid, started_at in tracked:
+            _force_kill_test_process(pid, started_at)
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Win32 Job Object containment only verified on win32; non-win32 fails closed before Popen",
+)
+def test_pre_job_fault_kills_and_reaps_suspended_process(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F6: any fault or interrupt after Popen and before job assignment must kill and reap the suspended process."""
+    import superbrain.adapters.harness._process_tree as proc_tree_mod
+
+    input_dir = tmp_path / "input"
+    scratch_dir = tmp_path / "scratch"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    iso_env = build_isolated_review_env({"PATH": os.environ.get("PATH", "")}, scratch_dir=scratch_dir)
+
+    real_popen = subprocess.Popen
+    tracked: list[tuple[int, str]] = []
+    spawned: list[tuple[int, str]] = []
+
+    def tracking_popen_via_pid(*args: object, **kwargs: object) -> object:
+        proc = real_popen(*args, **kwargs)  # type: ignore[call-overload]
+        ident = review_profile.capture_process_identity(proc.pid)
+        assert ident is not None
+        pair = (ident.pid, ident.started_at)
+        spawned.append(pair)
+        tracked.append(pair)
+        return proc
+
+    try:
+        # 1. RuntimeError during _capture_popen_root_identity (before win_job exists)
+        monkeypatch.setattr(subprocess, "Popen", tracking_popen_via_pid)
+        monkeypatch.setattr(
+            proc_tree_mod,
+            "_capture_popen_root_identity",
+            lambda _proc: (_ for _ in ()).throw(RuntimeError("fault in root capture")),
+        )
+        with pytest.raises(RuntimeError, match="fault in root capture"):
+            review_profile.spawn_bounded_process_observed(
+                (sys.executable, "-c", "import time; time.sleep(30)"),
+                cwd=input_dir,
+                env=iso_env,
+                stdin_text="",
+                deadline_s=2.0,
+            )
+        assert len(spawned) == 1
+        assert not _is_exact_os_process_alive(*spawned[-1]), "suspended orphan survived _capture fault"
+
+        # 2. KeyboardInterrupt during _assign_win32_kill_job
+        monkeypatch.undo()
+        monkeypatch.setattr(subprocess, "Popen", tracking_popen_via_pid)
+        monkeypatch.setattr(
+            proc_tree_mod,
+            "_assign_win32_kill_job",
+            lambda _proc: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c before job")),
+        )
+        with pytest.raises(KeyboardInterrupt):
+            review_profile.spawn_bounded_process_observed(
+                (sys.executable, "-c", "import time; time.sleep(30)"),
+                cwd=input_dir,
+                env=iso_env,
+                stdin_text="",
+                deadline_s=2.0,
+            )
+        assert len(spawned) == 2
+        assert not _is_exact_os_process_alive(*spawned[-1]), "suspended orphan survived KeyboardInterrupt"
+    finally:
+        for pid, started_at in tracked:
+            _force_kill_test_process(pid, started_at)

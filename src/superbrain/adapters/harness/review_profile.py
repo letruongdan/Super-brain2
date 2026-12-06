@@ -80,6 +80,14 @@ def _parse_utc_iso(value: str) -> datetime | None:
     return parsed.astimezone(UTC)
 
 
+def _is_valid_win32_deadline_detail(detail_code: str) -> bool:
+    prefix = "ok_win32_job_contained_n"
+    if not detail_code.startswith(prefix):
+        return False
+    suffix = detail_code[len(prefix) :]
+    return suffix.isdigit() and int(suffix) >= 1
+
+
 def verify_review_host_receipt(
     receipt: ReviewHostReceipt | None,
     *,
@@ -150,7 +158,16 @@ def verify_review_host_receipt(
             missing_probes=missing,
         )
 
-    failed = tuple(kind for kind in REQUIRED_O9_PROBES if not by_kind[kind].passed)
+    failed = tuple(
+        kind
+        for kind in REQUIRED_O9_PROBES
+        if not by_kind[kind].passed
+        or (
+            kind is O9ProbeKind.DEADLINE_CLEANUP
+            and rfp.os_name == "win32"
+            and not _is_valid_win32_deadline_detail(by_kind[kind].detail_code)
+        )
+    )
     if failed:
         return ReviewProfileVerdict(
             ReviewProfileState.UNSUPPORTED,
@@ -251,6 +268,16 @@ class GuardedReviewRunner:
                 fallback_reason="profile_unverified",
             )
 
+        if sys.platform != "win32":
+            return ReviewRunResult(
+                spawned=False,
+                verdict=verdict,
+                exit_code=None,
+                timed_out=False,
+                output_path=None,
+                fallback_reason="job_containment_unavailable",
+            )
+
         isolated_env = build_isolated_review_env(
             self._base_env,
             scratch_dir=request.scratch_dir,
@@ -296,8 +323,17 @@ class GuardedReviewRunner:
                 stdin_text=request.prompt_text,
                 deadline_s=request.deadline_s,
             )
+            if exit_code is None and not timed_out:
+                return ReviewRunResult(
+                    spawned=False,
+                    verdict=verdict,
+                    exit_code=None,
+                    timed_out=False,
+                    output_path=None,
+                    fallback_reason="runner_failed",
+                )
 
-        output_path = None if timed_out else (candidate_output if candidate_output.is_file() else None)
+        output_path = candidate_output if (not timed_out and exit_code == 0 and candidate_output.is_file()) else None
         fallback_reason: str | None = None
         if timed_out:
             fallback_reason = "deadline_exceeded"

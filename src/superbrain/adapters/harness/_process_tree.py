@@ -6,21 +6,22 @@ import contextlib
 import math
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import IO
 
 from superbrain.adapters.harness._process_identity import (
     ProcessIdentity,
     ProcessTreeExitObservation,
     capture_process_identity,
-    collect_descendant_identities,
     filetime_ticks_to_utc_rfc3339,
     observe_process_tree_exit,
     probe_process_alive,
-    terminate_verified_identities,
     win32_creation_ticks_for_handle,
+    win32_is_process_in_job,
 )
 from superbrain.core.errors import BrainError, ErrorCode
 
@@ -210,8 +211,30 @@ def _win32_job_pids(job: int) -> list[int] | None:
         return [int(info.ids[idx]) for idx in range(info.count) if 0 < int(info.ids[idx]) <= 0xFFFFFFFF]
 
 
-def _snapshot_tree_identities(
-    proc: subprocess.Popen[str],
+def _prepare_stdin_source(
+    stdin_text: str,
+    env: Mapping[str, str],
+) -> tuple[int | IO[bytes], IO[bytes] | None]:
+    if stdin_text == "":
+        return subprocess.DEVNULL, None
+    temp_dir: str | None = None
+    for key in ("TMP", "TEMP", "TMPDIR"):
+        cand = env.get(key)
+        if cand and Path(cand).is_dir():
+            temp_dir = cand
+            break
+    fh = tempfile.TemporaryFile(mode="w+b", dir=temp_dir)
+    try:
+        fh.write(stdin_text.encode("utf-8"))
+        fh.flush()
+        fh.seek(0)
+    except BaseException:
+        fh.close()
+        raise
+    return fh, fh
+
+
+def _snapshot_job_identities(
     root_identity: ProcessIdentity | None,
     win_job: int | None,
 ) -> list[ProcessIdentity]:
@@ -227,12 +250,28 @@ def _snapshot_tree_identities(
             seeds.append(ident)
 
     _add(root_identity)
-    _add(capture_process_identity(proc.pid))
-    if sys.platform == "win32" and win_job is not None:
-        for jpid in _win32_job_pids(win_job) or ():
-            _add(capture_process_identity(jpid))
-    for desc in collect_descendant_identities(seeds):
-        _add(desc)
+    if sys.platform != "win32" or win_job is None:
+        return seeds
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.CloseHandle.restype = wintypes.BOOL
+    for jpid in _win32_job_pids(win_job) or ():
+        handle = k32.OpenProcess(0x1000, False, jpid)
+        if not handle:
+            continue
+        try:
+            if not win32_is_process_in_job(int(handle), win_job):
+                continue
+            ticks = win32_creation_ticks_for_handle(int(handle))
+            if ticks is not None:
+                _add(ProcessIdentity(pid=jpid, started_at=filetime_ticks_to_utc_rfc3339(ticks)))
+        finally:
+            k32.CloseHandle(handle)
     return seeds
 
 
@@ -266,17 +305,22 @@ def _close_win32_job(job: int | None, *, terminate: bool, collected: list[Proces
                 if terminate and not terminated and not kernel32.TerminateJobObject(wintypes.HANDLE(job), 1):
                     return False
                 return True
-            if collected is not None:
-                for pid in pids:
-                    ident = capture_process_identity(pid)
-                    if ident is not None and ident not in collected:
-                        collected.append(ident)
             batch: list[int] = []
             for pid in pids:
-                handle = kernel32.OpenProcess(0x00100000, False, pid)
-                if handle:
-                    batch.append(int(handle))
-                    handles.append(int(handle))
+                handle = kernel32.OpenProcess(0x00100000 | 0x1000, False, pid)
+                if not handle:
+                    continue
+                if not win32_is_process_in_job(int(handle), job):
+                    kernel32.CloseHandle(handle)
+                    continue
+                if collected is not None:
+                    ticks = win32_creation_ticks_for_handle(int(handle))
+                    if ticks is not None:
+                        ident = ProcessIdentity(pid=pid, started_at=filetime_ticks_to_utc_rfc3339(ticks))
+                        if ident not in collected:
+                            collected.append(ident)
+                batch.append(int(handle))
+                handles.append(int(handle))
             if not terminated:
                 if not kernel32.TerminateJobObject(wintypes.HANDLE(job), 1):
                     return False
@@ -297,13 +341,11 @@ def _close_win32_job(job: int | None, *, terminate: bool, collected: list[Proces
 def _kill_process_tree(
     proc: subprocess.Popen[str],
     win_job: int | None,
-    identities: Sequence[ProcessIdentity] = (),
     collected: list[ProcessIdentity] | None = None,
 ) -> bool:
     if sys.platform != "win32":
         return False
     drained = _close_win32_job(win_job, terminate=True, collected=collected) if win_job is not None else False
-    terminate_verified_identities(identities)
     with contextlib.suppress(OSError):
         proc.kill()
     return drained
@@ -398,13 +440,13 @@ def spawn_bounded_process_observed(
         | _WIN32_CREATE_SUSPENDED
     )
 
-    win_job: int | None = None
+    stdin_arg, stdin_handle = _prepare_stdin_source(stdin_text, env)
     try:
         proc = subprocess.Popen(
             list(argv),
             cwd=str(cwd),
             env=dict(env),
-            stdin=subprocess.PIPE,
+            stdin=stdin_arg,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -414,6 +456,9 @@ def spawn_bounded_process_observed(
             creationflags=win_flags,
         )
     except (OSError, subprocess.SubprocessError):
+        if stdin_handle is not None:
+            with contextlib.suppress(OSError):
+                stdin_handle.close()
         return BoundedProcessRunResult(
             exit_code=None,
             timed_out=False,
@@ -424,10 +469,12 @@ def spawn_bounded_process_observed(
             containment_established=False,
         )
 
-    root_identity = _capture_popen_root_identity(proc)
-    collected: list[ProcessIdentity] = [root_identity] if root_identity is not None else []
+    win_job: int | None = None
+    cleanup_completed = False
     containment_established = False
     try:
+        root_identity = _capture_popen_root_identity(proc)
+        collected: list[ProcessIdentity] = [root_identity] if root_identity is not None else []
         win_job = _assign_win32_kill_job(proc)
         resumed = _resume_win32_process(proc.pid) if win_job is not None else False
         if win_job is None or not resumed:
@@ -437,6 +484,7 @@ def spawn_bounded_process_observed(
             with contextlib.suppress(OSError):
                 proc.kill()
             _drain_terminated_popen(proc)
+            cleanup_completed = True
             cleanup_obs, _ = _finalize_cleanup_observation(
                 collected, containment_established=False, drained_empty=False, timeout_s=0.5
             )
@@ -451,16 +499,15 @@ def spawn_bounded_process_observed(
             )
         containment_established = True
 
-        stdout_text, stderr_text = proc.communicate(input=stdin_text, timeout=deadline_s)
+        stdout_text, stderr_text = proc.communicate(timeout=deadline_s)
         rc: int | None = int(proc.returncode)
-        collected = _snapshot_tree_identities(proc, root_identity, win_job)
+        collected = _snapshot_job_identities(root_identity, win_job)
         job_pids = _win32_job_pids(win_job)
-        lingering = [ident for ident in collected if probe_process_alive(ident) == "alive"]
+        lingering = any(probe_process_alive(ident) == "alive" for ident in collected)
         should_terminate = bool(job_pids is None or job_pids or lingering)
         drained_empty = _close_win32_job(win_job, terminate=should_terminate, collected=collected)
         win_job = None
-        if lingering:
-            terminate_verified_identities(lingering)
+        cleanup_completed = True
         cleanup_obs, full_contained = _finalize_cleanup_observation(
             collected, containment_established=containment_established, drained_empty=drained_empty, timeout_s=0.5
         )
@@ -474,10 +521,11 @@ def spawn_bounded_process_observed(
             containment_established=full_contained,
         )
     except subprocess.TimeoutExpired:
-        collected = _snapshot_tree_identities(proc, root_identity, win_job)
-        drained_empty = _kill_process_tree(proc, win_job, collected, collected)
+        collected = _snapshot_job_identities(root_identity, win_job)
+        drained_empty = _kill_process_tree(proc, win_job, collected)
         win_job = None
         _drain_terminated_popen(proc)
+        cleanup_completed = True
         cleanup_obs, full_contained = _finalize_cleanup_observation(
             collected, containment_established=containment_established, drained_empty=drained_empty, timeout_s=1.0
         )
@@ -491,10 +539,11 @@ def spawn_bounded_process_observed(
             containment_established=full_contained,
         )
     except (OSError, subprocess.SubprocessError):
-        collected = _snapshot_tree_identities(proc, root_identity, win_job)
-        drained_empty = _kill_process_tree(proc, win_job, collected, collected)
+        collected = _snapshot_job_identities(root_identity, win_job)
+        drained_empty = _kill_process_tree(proc, win_job, collected)
         win_job = None
         _drain_terminated_popen(proc)
+        cleanup_completed = True
         cleanup_obs, full_contained = _finalize_cleanup_observation(
             collected, containment_established=containment_established, drained_empty=drained_empty, timeout_s=1.0
         )
@@ -511,8 +560,13 @@ def spawn_bounded_process_observed(
         if win_job is not None:
             _close_win32_job(win_job, terminate=True)
             win_job = None
-            with contextlib.suppress(OSError):
+        if not cleanup_completed:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
                 proc.kill()
+            _drain_terminated_popen(proc)
+        if stdin_handle is not None:
+            with contextlib.suppress(OSError):
+                stdin_handle.close()
 
 
 def spawn_bounded_process(
