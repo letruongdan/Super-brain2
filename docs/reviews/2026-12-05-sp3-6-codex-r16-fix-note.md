@@ -31,7 +31,7 @@ Prepared in accordance with `skills/review-lens/SKILL.md` and `bug-proof-testing
 | 7. Fail closed at limits and on the unknown | fixed here | Asserts both `leg_rev.sections is None` at chain entry and exact 5-key equality + `type(...) is str` after full replacement and partial patch. |
 | 8. What actually left, and to whom | holds | Prevents unverified fields (`when_to_use`, `pitfalls`, `harness_notes`) from drifting silently across updates. |
 | 9. The world outside the daemon | not applicable | Store-backed section persistence and patch read-back tests. |
-| 10. Evidence and oracles | fixed here | Isolated `Mutant R16-01` (blanking `Notes *` `harness_notes` only when `parent.sections is None`) failed specifically at `_assert_full_and_partial_chain:2682` (`mutants_r17.log:1-88`) and restored cleanly (`mutants_r17.log:90-101`). |
+| 10. Evidence and oracles | fixed here | Isolated `Mutant R16-01` (blanking `Notes *` `harness_notes` only when `parent.sections is None`) failed specifically at `_assert_full_and_partial_chain:2682` (`mutants_r17.log:1-88`); restored cleanly via `git checkout -- src/superbrain/application/skills.py` prior to post-revert pytest GREEN (`mutants_r17.log:90-101` records the post-revert pytest run only). |
 | 11. The document agrees with itself | fixed here | Test assertions match exact 5-key semantics and independent legacy-root behavior described in fix notes. |
 
 ---

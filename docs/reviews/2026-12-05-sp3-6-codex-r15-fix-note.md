@@ -26,7 +26,7 @@ Prepared in accordance with `skills/review-lens/SKILL.md` and `bug-proof-testing
 | 7. Fail closed at limits and on the unknown | fixed here | Explicit `type(...) is str` and `dict(rev.sections) == {...}` fail if empty `harness_notes` flips to `None` or any field corrupts. |
 | 8. What actually left, and to whom | holds | Prevents silent truncation or field drift on full replacement or partial patch. |
 | 9. The world outside the daemon | not applicable | Store-backed section JSON serialization and read-back verification. |
-| 10. Evidence and oracles | fixed here | Isolated `Mutant R15-01` (`encode_sections_json` empty `harness_notes` -> `None`) failed specifically on `{'harness_notes': None} != {'harness_notes': ''}` with `-vv` un-elided diff (`mutants_r16.log:47-143`). |
+| 10. Evidence and oracles | fixed here | Isolated `Mutant R15-01` (`encode_sections_json` empty `harness_notes` -> `None`) failed specifically on `{'harness_notes': None} != {'harness_notes': ''}` with `-vv` un-elided diff (`mutants_r16.log:47-130`); restored cleanly via `git checkout -- src/superbrain/storage/_skill_models.py` prior to post-revert pytest GREEN (`mutants_r16.log:132-143` records the post-revert pytest run only). |
 | 11. The document agrees with itself | fixed here | Test assertions match the exact 5-key `sections` contract documented in fix notes. |
 
 ---
@@ -63,7 +63,7 @@ Raw archive: `C:\Users\letru\.gemini\antigravity\brain\23376fef-903b-4c91-84ac-1
 ### 3.1 `Mutant 1` (`R14-01` — `src/superbrain/core/_kernel_skills.py:470` `w_candidates[1:]` -> `w_candidates[1:2]`)
 
 - **Command:** `uv run pytest -vv --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r16_mut1" "tests/integration/test_sp3_skill_submission.py::test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences"`
-- **Diff:** `- w_candidates[1:]` / `+ w_candidates[1:2]` (`mutants_r16.log:1-45`).
+- **Diff:** `- w_candidates[1:]` / `+ w_candidates[1:2]` (`mutants_r16.log:1-33`).
 - **Result:** Exit `1` (`9.97s`) at `tests\integration\test_sp3_skill_submission.py:2918` (`E   Failed: DID NOT RAISE BrainError`, un-elided).
 - **Post-revert pytest (`mutants_r16.log:34-45`):** After running `git checkout -- src/superbrain/core/_kernel_skills.py` cleanly (`mutants_r16.log:34-45` records the post-revert pytest command and output only):
   `uv run pytest -vv --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r16_mut1_ok" "tests/integration/test_sp3_skill_submission.py::test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences"` -> Exit `0` (`1 passed in 13.42s`).
@@ -95,7 +95,7 @@ E     {'harness_notes': None} != {'harness_notes': ''}
 - **Post-revert pytest (`mutants_r16.log:132-143`):** After running `git checkout -- src/superbrain/storage/_skill_models.py` cleanly (`mutants_r16.log:132-143` records the post-revert pytest command and output only):
   `uv run pytest -vv --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r16_mut_r15_01_ok" "tests/integration/test_sp3_skill_submission.py::test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences"` -> Exit `0` (`1 passed in 14.96s`).
 
-### 3.3 Case A `Mutant 2a`, `2b1`, `2b2`, `2c` & Post-Revert GREEN (`mutants_r16.log:145-924`)
+### 3.3 Case A `Mutant 2a`, `2b1`, `2b2`, `2c` (`mutants_r16.log:145-911`) & Post-Revert Pytest GREEN (`mutants_r16.log:913-924`)
 
 - **Mutant 2a (`:2232 + :2235` `exclude_top_prefixes`):**
   `uv run pytest -vv --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r16_mut2a" "tests/storage/test_sp3_skill_restore.py::test_codex_remediation_c1_c3_i6_i9_m2"` -> Exit `1` (`18.22s`) at `:2235` (`mutants_r16.log:145-182`).

@@ -2618,10 +2618,9 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
 
         def _activate_sub(sub_payload: dict[str, JsonValue], *, base_ref: SkillRef | None = None) -> SkillRef:
             _sub_ref = SkillRef.from_dict(sub_payload["skill_ref"])  # type: ignore[arg-type]
+            assert sub_payload.get("skill_status") == "pending_approval", sub_payload
             _cur_rev = skills.read_revision_by_ref(_sub_ref)
-            assert _cur_rev is not None
-            if _cur_rev.status is SkillStatus.ACTIVE:
-                return _sub_ref
+            assert _cur_rev is not None and _cur_rev.status is SkillStatus.PENDING_APPROVAL, _cur_rev
             _subj = str(
                 sub_payload.get("proposal_ref")
                 or f"skill_activate.{_sub_ref.skill_id}.{_sub_ref.revision_epoch}.{_sub_ref.revision}"
@@ -2648,6 +2647,8 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                 nonce=_nonce.nonce, expires_at=_nonce.expires_at,
             )
             svc.activate_skill(ref=_sub_ref, approval=_msg, signer_id=signer_id, channel=ApprovalChannel.SSH_KEY)
+            _act_rev = skills.read_revision_by_ref(_sub_ref)
+            assert _act_rev is not None and _act_rev.status is SkillStatus.ACTIVE, _act_rev
             return _sub_ref
 
         def _assert_full_and_partial_chain(
@@ -2677,8 +2678,11 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                         }
                     },
                 )
-                full_rev = skills.read_revision_by_ref(SkillRef.from_dict(full_sub["skill_ref"]))
-                assert full_rev is not None and full_rev.sections is not None
+                assert full_sub.get("skill_status") == "stored", full_sub
+                act_full = SkillRef.from_dict(full_sub["skill_ref"])
+                full_rev = skills.read_revision_by_ref(act_full)
+                assert full_rev is not None and full_rev.status is SkillStatus.ACTIVE, full_rev
+                assert full_rev.sections is not None
                 assert dict(full_rev.sections) == {
                     "when_to_use": w_text,
                     "procedure": "P",
@@ -2687,7 +2691,6 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                     "harness_notes": hn_val,
                 }
                 assert type(full_rev.sections.get("harness_notes")) is str
-                act_full = _activate_sub(full_sub, base_ref=leg_ref)
                 part_sub = _call_submit(
                     br, rt, cred, task_id=task_id, session_id=f"s-{prefix}-{tag}-{step_tag}-p", scope=scope,
                     idem_key=_k(f"{prefix}-{tag}-{step_tag}-part"),
@@ -2698,8 +2701,11 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                         }
                     },
                 )
-                part_rev = skills.read_revision_by_ref(SkillRef.from_dict(part_sub["skill_ref"]))
-                assert part_rev is not None and part_rev.sections is not None
+                assert part_sub.get("skill_status") == "stored", part_sub
+                act_emp_part = SkillRef.from_dict(part_sub["skill_ref"])
+                part_rev = skills.read_revision_by_ref(act_emp_part)
+                assert part_rev is not None and part_rev.status is SkillStatus.ACTIVE, part_rev
+                assert part_rev.sections is not None
                 assert dict(part_rev.sections) == {
                     "when_to_use": w_text,
                     "procedure": "P",
@@ -2709,17 +2715,6 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                 }
                 assert type(part_rev.sections.get("harness_notes")) is str
                 if step_tag == "emp":
-                    act_emp_part = _activate_sub(part_sub, base_ref=act_full)
-                    act_emp_row = skills.read_revision_by_ref(act_emp_part)
-                    assert act_emp_row is not None and act_emp_row.sections is not None
-                    assert dict(act_emp_row.sections) == {
-                        "when_to_use": w_text,
-                        "procedure": "P",
-                        "pitfalls": "Q",
-                        "verification": f"Part-{step_tag}-{tag}",
-                        "harness_notes": "",
-                    }
-                    assert type(act_emp_row.sections.get("harness_notes")) is str
                     pop_sub = _call_submit(
                         br, rt, cred, task_id=task_id, session_id=f"s-{prefix}-{tag}-pop", scope=scope,
                         idem_key=_k(f"{prefix}-{tag}-pop-full"),
@@ -2734,8 +2729,11 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                             }
                         },
                     )
-                    pop_rev = skills.read_revision_by_ref(SkillRef.from_dict(pop_sub["skill_ref"]))
-                    assert pop_rev is not None and pop_rev.sections is not None
+                    assert pop_sub.get("skill_status") == "stored", pop_sub
+                    act_pop = SkillRef.from_dict(pop_sub["skill_ref"])
+                    pop_rev = skills.read_revision_by_ref(act_pop)
+                    assert pop_rev is not None and pop_rev.status is SkillStatus.ACTIVE, pop_rev
+                    assert pop_rev.sections is not None
                     assert dict(pop_rev.sections) == {
                         "when_to_use": w_text,
                         "procedure": "P",
@@ -2744,7 +2742,6 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                         "harness_notes": f"PopNotes {tag}",
                     }
                     assert type(pop_rev.sections.get("harness_notes")) is str
-                    act_pop = _activate_sub(pop_sub, base_ref=act_emp_part)
                     pop_part_sub = _call_submit(
                         br, rt, cred, task_id=task_id, session_id=f"s-{prefix}-{tag}-popp", scope=scope,
                         idem_key=_k(f"{prefix}-{tag}-pop-part"),
@@ -2755,8 +2752,10 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                             }
                         },
                     )
+                    assert pop_part_sub.get("skill_status") == "stored", pop_part_sub
                     pop_part_rev = skills.read_revision_by_ref(SkillRef.from_dict(pop_part_sub["skill_ref"]))
-                    assert pop_part_rev is not None and pop_part_rev.sections is not None
+                    assert pop_part_rev is not None and pop_part_rev.status is SkillStatus.ACTIVE, pop_part_rev
+                    assert pop_part_rev.sections is not None
                     assert dict(pop_part_rev.sections) == {
                         "when_to_use": w_text,
                         "procedure": "P",
@@ -2950,9 +2949,12 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
             },
         )
         assert r12_appr_pop_sub["skill_status"] == "pending_approval"
+        r12_appr_pop_pre = skills.read_revision_by_ref(SkillRef.from_dict(r12_appr_pop_sub["skill_ref"]))
+        assert r12_appr_pop_pre is not None and r12_appr_pop_pre.status is SkillStatus.PENDING_APPROVAL
         r12_appr_pop_ref = _activate_sub(r12_appr_pop_sub, base_ref=r12_appr_ref)
         r12_appr_pop_rev = skills.read_revision_by_ref(r12_appr_pop_ref)
-        assert r12_appr_pop_rev is not None and r12_appr_pop_rev.sections is not None
+        assert r12_appr_pop_rev is not None and r12_appr_pop_rev.status is SkillStatus.ACTIVE
+        assert r12_appr_pop_rev.sections is not None
         assert dict(r12_appr_pop_rev.sections) == {
             "when_to_use": "W",
             "procedure": "Run bash -c 'true'",
@@ -2960,13 +2962,26 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
             "verification": "V2",
             "harness_notes": "PopNotes approval",
         }
+        assert type(r12_appr_pop_rev.sections.get("harness_notes")) is str
         r12_appr_part_sub = _call_submit(
             br, rt, cred, task_id=task_id, session_id="s-r12-app", scope=scope, idem_key=_k("r12-app"),
             extra={"skill_patch": {"base_ref": r12_appr_pop_ref.to_dict(), "verification": "V3"}},
         )
         assert r12_appr_part_sub["skill_status"] == "pending_approval"
-        r12_appr_part_rev = skills.read_revision_by_ref(SkillRef.from_dict(r12_appr_part_sub["skill_ref"]))
-        assert r12_appr_part_rev is not None and r12_appr_part_rev.sections is not None
+        r12_appr_part_pre = skills.read_revision_by_ref(SkillRef.from_dict(r12_appr_part_sub["skill_ref"]))
+        assert r12_appr_part_pre is not None and r12_appr_part_pre.status is SkillStatus.PENDING_APPROVAL
+        assert r12_appr_part_pre.sections is not None
+        assert dict(r12_appr_part_pre.sections) == {
+            "when_to_use": "W",
+            "procedure": "Run bash -c 'true'",
+            "pitfalls": "Q",
+            "verification": "V3",
+            "harness_notes": "PopNotes approval",
+        }
+        r12_appr_part_ref = _activate_sub(r12_appr_part_sub, base_ref=r12_appr_pop_ref)
+        r12_appr_part_rev = skills.read_revision_by_ref(r12_appr_part_ref)
+        assert r12_appr_part_rev is not None and r12_appr_part_rev.status is SkillStatus.ACTIVE
+        assert r12_appr_part_rev.sections is not None
         assert dict(r12_appr_part_rev.sections) == {
             "when_to_use": "W",
             "procedure": "Run bash -c 'true'",
@@ -2974,6 +2989,7 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
             "verification": "V3",
             "harness_notes": "PopNotes approval",
         }
+        assert type(r12_appr_part_rev.sections.get("harness_notes")) is str
 
         # Codex R13-01 129-char boundary positive control: prefix > MAX_SKILL_TITLE_CHARS leaves 1 valid split
         r13_w129 = "~~~\n" + ("A" * 104) + "\n\n## When to Use\n~~~ md\n~~~"

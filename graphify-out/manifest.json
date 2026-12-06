@@ -2874,9 +2874,9 @@
     "semantic_hash": ""
   },
   "tests/integration/test_sp3_skill_submission.py": {
-    "mtime": 1796523619.5380857,
-    "seen": 1796524009.626886,
-    "ast_hash": "75fa0a0ba83e65ecc06c83afec58da41",
+    "mtime": 1796526467.647426,
+    "seen": 1796526553.8292787,
+    "ast_hash": "eb4becbd6f03bf5497ec27600de5fdea",
     "semantic_hash": ""
   },
   "tests/integration/test_sp3_skill_usage.py": {
@@ -4230,27 +4230,27 @@
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-05-sp3-6-codex-r14-fix-note.md": {
-    "mtime": 1796523632.6305609,
-    "seen": 1796524009.6271658,
-    "ast_hash": "3f27d34e366c1d581769424a68feb66e",
+    "mtime": 1796526468.101042,
+    "seen": 1796526553.8296902,
+    "ast_hash": "4c4a02b3863756466f0292ef56d6ed26",
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-05-sp3-6-codex-r15-fix-note.md": {
-    "mtime": 1796523632.4838102,
-    "seen": 1796524009.627167,
-    "ast_hash": "35c93665b7ed6ca2f6b3d8f2f49b82b5",
+    "mtime": 1796526467.9458716,
+    "seen": 1796526553.8296924,
+    "ast_hash": "74bee895702f6f587f0f140e35c01140",
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-05-sp3-6-codex-r16-fix-note.md": {
-    "mtime": 1796523632.276476,
-    "seen": 1796524009.6271684,
-    "ast_hash": "ee073c82cebab753ba58ddecb286e5cd",
+    "mtime": 1796526467.7665222,
+    "seen": 1796526553.8296943,
+    "ast_hash": "9a1d33bce3b39dc3fccce39a8f2d4a5c",
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-05-sp3-6-codex-r17-fix-note.md": {
-    "mtime": 1796523964.189658,
-    "seen": 1796524009.6271703,
-    "ast_hash": "8f4f595835f3ad0cd86fdd70c30e7a2b",
+    "mtime": 1796524973.095884,
+    "seen": 1796526553.8296964,
+    "ast_hash": "e42db78f149a9d72841a7ae4043824ba",
     "semantic_hash": ""
   }
 }

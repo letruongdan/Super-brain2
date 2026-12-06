@@ -242,7 +242,7 @@ index b6c4a56..a43c8a4 100644
      ]
 ```
 
-**Exact command:** `uv run pytest -q --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r15_mut2c" "tests/storage/test_sp3_skill_restore.py::test_codex_remediation_c1_c3_i6_i9_m2"` *(re-verified un-elided with `-vv` in `mutants_r16.log:570-924`)*
+**Exact command:** `uv run pytest -q --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r15_mut2c" "tests/storage/test_sp3_skill_restore.py::test_codex_remediation_c1_c3_i6_i9_m2"` *(re-verified un-elided with `-vv` in `mutants_r16.log:570-911`)*
 
 **Elided pytest excerpt (`task-3106`, `sb2_r15_mut2c`; see `mutants_r16.log:570-924` for complete `-vv` diff):**
 ```text
