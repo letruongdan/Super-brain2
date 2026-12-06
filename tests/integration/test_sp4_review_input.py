@@ -691,7 +691,6 @@ def test_missing_target_profile_and_zero_eligible_fallback_contract(tmp_path: Pa
         checkout_id=CHECKOUT_ID,
         task_id=TASK_ID,
         session_ref=SESSION_REF_B,
-        source_window_digest=digest_bytes(b"window"),
         reason="profile_unverified",
         manual_submission_enabled=False,
         principal=ctx_ok.principal,
@@ -699,6 +698,9 @@ def test_missing_target_profile_and_zero_eligible_fallback_contract(tmp_path: Pa
         policy_view=store_unk,
     )
     assert fb_manual_off.reason == "blocked_by_policy"
+    assert fb_manual_off.source_window_digest == compute_review_window_digest(
+        task_id=TASK_ID, session_ref=SESSION_REF_B, source_refs=(candidates[0].source_ref,)
+    )
     assert fb_manual_off.material_refs is None
     assert json.loads(json.dumps(fb_manual_off.to_dict())).get("material_refs") is None
     assert "material_refs" not in fb_manual_off.to_dict()
@@ -1347,7 +1349,6 @@ def test_stage2_live_sibling_tokens_quota_fallback_policy_and_digest_atomicity(t
             checkout_id=CHECKOUT_ID,
             task_id=TASK_ID,
             session_ref=SESSION_REF_B,
-            source_window_digest=digest_bytes(b"w-f5"),
             reason="profile_unverified",
             manual_submission_enabled=True,
             principal=ctx.principal,
@@ -1366,7 +1367,6 @@ def test_stage2_live_sibling_tokens_quota_fallback_policy_and_digest_atomicity(t
         checkout_id=CHECKOUT_ID,
         task_id=TASK_ID,
         session_ref=SESSION_REF_B,
-        source_window_digest=digest_bytes(b"w-f5"),
         reason="profile_unverified",
         manual_submission_enabled=True,
         principal=ctx.principal,
@@ -1375,6 +1375,9 @@ def test_stage2_live_sibling_tokens_quota_fallback_policy_and_digest_atomicity(t
     )
     assert fb_pos.reason == "profile_unverified" and fb_pos.requires_agent_submission is True
     assert fb_pos.material_refs == (items[1].source_ref, items[0].source_ref)
+    assert fb_pos.source_window_digest == compute_review_window_digest(
+        task_id=TASK_ID, session_ref=SESSION_REF_B, source_refs=fb_pos.material_refs
+    )
 
     # M1: prepare_review_job computes _readable_binding_refs ONCE so window_digest & material_refs never diverge
     class FlappingAclPolicyView(ReviewPolicyStoreView):
@@ -1474,7 +1477,7 @@ def test_stage2_round3_codex_boundaries_metadata_cutoffs_and_policy_invariants(t
             source_refs=(leaking_cand.source_ref,),
             lineage=leaking_cand.lineage,
             branch=ReviewSendBranch.RESEND,
-            internal_receipt_ids=(),
+            internal_receipt_ids=leaking_cand.internal_receipt_ids,
             window_digest=win_leak,
         ),
         selected_items=(SelectedReviewItem(leaking_cand, ReviewSendBranch.RESEND),),
@@ -1493,6 +1496,8 @@ def test_stage2_round3_codex_boundaries_metadata_cutoffs_and_policy_invariants(t
             job=job_f1_leak, live=ctx_hi, runner=runner, request_template=req, fallback_candidates=override_fc
         )
         assert exec_fc.invoked is False
+        assert exec_fc.fallback is not None and exec_fc.fallback.reason == "source_unavailable"
+    assert runner.invocation_count == 0
     # Clean positive job with fallback_candidates=[] still sends
     assert recheck_before_send(job=prep_f1_pool.job, live=ctx_hi, fallback_candidates=[]).allowed_to_send is True
 
@@ -1608,8 +1613,11 @@ def test_stage2_round3_codex_boundaries_metadata_cutoffs_and_policy_invariants(t
 
     # F6: Live manual_submission_enabled revocation during _readable_binding_refs suppresses material_refs
     class RevokingDuringRefsPolicyView(ReviewPolicyStoreView):
-        def __init__(self, inner: FakePolicyStore) -> None:
+        def __init__(self, inner: FakePolicyStore, *, revoke_on_call: int = 1, post_review: bool = True) -> None:
             self._inner = inner
+            self._revoke_on_call = revoke_on_call
+            self._post_review = post_review
+            self._acl_calls = 0
 
         def get_repo_policy(self, repo_id: str) -> RepoPolicy | None:
             return self._inner.get_repo_policy(repo_id)
@@ -1623,10 +1631,12 @@ def test_stage2_round3_codex_boundaries_metadata_cutoffs_and_policy_invariants(t
         def has_read_acl(
             self, principal: Principal, *, owner_id: str, repo_id: str, checkout_id: str | None, source_ref: ObjectRef
         ) -> bool:
-            # Flip manual_submission_enabled=False mid-collection!
-            if REPO_ID in self._inner.repo_policies:
+            self._acl_calls += 1
+            if self._acl_calls >= self._revoke_on_call and REPO_ID in self._inner.repo_policies:
                 self._inner.repo_policies[REPO_ID] = replace(
-                    self._inner.repo_policies[REPO_ID], manual_submission_enabled=False
+                    self._inner.repo_policies[REPO_ID],
+                    manual_submission_enabled=False,
+                    post_session_review_enabled=self._post_review,
                 )
             return self._inner.has_read_acl(
                 principal, owner_id=owner_id, repo_id=repo_id, checkout_id=checkout_id, source_ref=source_ref
@@ -1642,26 +1652,33 @@ def test_stage2_round3_codex_boundaries_metadata_cutoffs_and_policy_invariants(t
                 owner_id=owner_id, repo_id=repo_id, target_profile=target_profile
             )
 
-    revoking_proxy = RevokingDuringRefsPolicyView(store)
     # (1) gate_reason path (post_session_review_enabled=False) + manual revoked during prelim collection
     store.repo_policies[REPO_ID] = replace(
         store.repo_policies[REPO_ID], post_session_review_enabled=False, manual_submission_enabled=True
     )
-    p_rev_gate = prepare_review_job(live=replace(ctx, policy_view=revoking_proxy), candidates=items)
+    p_rev_gate = prepare_review_job(
+        live=replace(ctx, policy_view=RevokingDuringRefsPolicyView(store, revoke_on_call=1, post_review=False)),
+        candidates=items,
+    )
     assert p_rev_gate.fallback is not None and p_rev_gate.fallback.reason == "blocked_by_policy"
     assert p_rev_gate.fallback.material_refs is None and p_rev_gate.blocked_reason == "blocked_by_policy"
-    # (2) zero-eligible path (all unapproved) + manual revoked during prelim collection
+    # (2) zero-eligible path (all unapproved with matching receipt) + manual revoked during prelim collection
     store.repo_policies[REPO_ID] = replace(
         store.repo_policies[REPO_ID], post_session_review_enabled=True, manual_submission_enabled=True
     )
     diff_acc = make_profile(account_digest=ACCOUNT_SECONDARY)
+    fp_unapp = make_fingerprint(profile=diff_acc)
     ctx_unapp = replace(
-        ctx, target_profile=diff_acc, current_fingerprint=make_fingerprint(profile=diff_acc), policy_view=revoking_proxy
+        ctx,
+        target_profile=diff_acc,
+        current_fingerprint=fp_unapp,
+        host_receipt=make_host_receipt(fingerprint=fp_unapp, receipt_id="rcpt-unapp-f6"),
+        policy_view=RevokingDuringRefsPolicyView(store, revoke_on_call=5),
     )
     p_rev_zero = prepare_review_job(live=ctx_unapp, candidates=items)
     assert p_rev_zero.fallback is not None and p_rev_zero.fallback.reason == "blocked_by_policy"
     assert p_rev_zero.fallback.material_refs is None and p_rev_zero.blocked_reason == "blocked_by_policy"
-    # (3) input_too_large path + manual revoked during _readable_binding_refs
+    # (3) input_too_large path + manual revoked during _fb's _readable_binding_refs pass (after _evaluate_candidate)
     store.repo_policies[REPO_ID] = replace(
         store.repo_policies[REPO_ID], post_session_review_enabled=True, manual_submission_enabled=True
     )
@@ -1675,7 +1692,10 @@ def test_stage2_round3_codex_boundaries_metadata_cutoffs_and_policy_invariants(t
         profile=ctx.target_profile,
         segment_id="seg-01",
     )
-    p_rev_big = prepare_review_job(live=replace(ctx, policy_view=revoking_proxy), candidates=[big_cand_rev])
+    p_rev_big = prepare_review_job(
+        live=replace(ctx, policy_view=RevokingDuringRefsPolicyView(store, revoke_on_call=3)),
+        candidates=[big_cand_rev],
+    )
     assert p_rev_big.fallback is not None and p_rev_big.fallback.reason == "blocked_by_policy"
     assert p_rev_big.fallback.material_refs is None and p_rev_big.blocked_reason == "blocked_by_policy"
     # (4) direct build_skill_review_fallback with manual revoked during _readable_binding_refs
@@ -1686,14 +1706,24 @@ def test_stage2_round3_codex_boundaries_metadata_cutoffs_and_policy_invariants(t
         checkout_id=CHECKOUT_ID,
         task_id=TASK_ID,
         session_ref=SESSION_REF_B,
-        source_window_digest=digest_bytes(b"rev-direct"),
         reason="profile_unverified",
         manual_submission_enabled=True,
         principal=ctx.principal,
         candidates=items,
-        policy_view=revoking_proxy,
+        policy_view=RevokingDuringRefsPolicyView(store, revoke_on_call=1),
     )
     assert fb_rev_direct.reason == "blocked_by_policy" and fb_rev_direct.material_refs is None
+    # (5) execute_prepared_review post-spawn failure _fb with manual revoked during _readable_binding_refs
+    store.repo_policies[REPO_ID] = replace(store.repo_policies[REPO_ID], manual_submission_enabled=True)
+    fail_runner_f6 = FakeSendPointRunner(exit_code=1)
+    post_rev_out = execute_prepared_review(
+        job=prep_meta.job,
+        live=replace(ctx, policy_view=RevokingDuringRefsPolicyView(store, revoke_on_call=5)),
+        runner=fail_runner_f6,
+        request_template=req,
+    )
+    assert post_rev_out.invoked is True and post_rev_out.fallback is not None
+    assert post_rev_out.fallback.reason == "blocked_by_policy" and post_rev_out.fallback.material_refs is None
     store.repo_policies[REPO_ID] = replace(store.repo_policies[REPO_ID], manual_submission_enabled=True)
 
     # F7: Mismatched RepoPolicy.repo_id (same owner_id, wrong repo_id) fails closed on manual & lineage checks
@@ -1707,7 +1737,6 @@ def test_stage2_round3_codex_boundaries_metadata_cutoffs_and_policy_invariants(t
         checkout_id=CHECKOUT_ID,
         task_id=TASK_ID,
         session_ref=SESSION_REF_B,
-        source_window_digest=digest_bytes(b"wrong-rp"),
         reason="profile_unverified",
         manual_submission_enabled=True,
         principal=ctx.principal,
@@ -1780,3 +1809,228 @@ def test_stage2_round3_codex_boundaries_metadata_cutoffs_and_policy_invariants(t
     prep_over_32k = prepare_review_job(live=ctx, candidates=[over_cand])
     assert prep_over_32k.job is None and prep_over_32k.blocked_reason == "input_too_large"
     assert runner.invocation_count == 0
+
+
+def test_stage2_round4_policy_toctou_lineage_tokens_job_id_and_ttl_overflow(tmp_path: Path) -> None:
+    """Round-4 F1-F3 + M4: mid-eval policy revocation, lineage owner/repo tokens, job_id binding, huge TTL int."""
+    ctx, store, items, expected_bytes = build_dataset_1_resend()
+    req = make_run_request(tmp_path)
+    runner = FakeSendPointRunner()
+    prep_valid = prepare_review_job(live=ctx, candidates=items)
+    assert prep_valid.job is not None
+
+    # F1: Policy revocation during candidate evaluation (_evaluate_candidate) blocks BOTH prepare & recheck
+    class MidEvalRevokingPolicyView(ReviewPolicyStoreView):
+        def __init__(self, inner: FakePolicyStore, *, manual_enabled: bool, post_review: bool) -> None:
+            self._inner = inner
+            self._manual = manual_enabled
+            self._post_review = post_review
+
+        def get_repo_policy(self, repo_id: str) -> RepoPolicy | None:
+            return self._inner.get_repo_policy(repo_id)
+
+        def is_quarantined(self, digest: str) -> bool:
+            return self._inner.is_quarantined(digest)
+
+        def is_tombstoned(self, holder_kind: str, holder_id: str) -> bool:
+            return self._inner.is_tombstoned(holder_kind, holder_id)
+
+        def has_read_acl(
+            self, principal: Principal, *, owner_id: str, repo_id: str, checkout_id: str | None, source_ref: ObjectRef
+        ) -> bool:
+            if REPO_ID in self._inner.repo_policies:
+                self._inner.repo_policies[REPO_ID] = replace(
+                    self._inner.repo_policies[REPO_ID],
+                    manual_submission_enabled=self._manual,
+                    post_session_review_enabled=self._post_review,
+                )
+            return self._inner.has_read_acl(
+                principal, owner_id=owner_id, repo_id=repo_id, checkout_id=checkout_id, source_ref=source_ref
+            )
+
+        def is_source_expired(self, source_ref: ObjectRef) -> bool:
+            return self._inner.is_source_expired(source_ref)
+
+        def find_new_recipient_approval(
+            self, *, owner_id: str, repo_id: str, target_profile: RecipientProfile
+        ) -> NewRecipientApproval | None:
+            return self._inner.find_new_recipient_approval(
+                owner_id=owner_id, repo_id=repo_id, target_profile=target_profile
+            )
+
+    for desc, man_val, post_val, expected_reason in (
+        ("post_review_off_mid_eval", True, False, "post_session_review_disabled"),
+        ("manual_off_mid_eval", False, True, "blocked_by_policy"),
+    ):
+        store.repo_policies[REPO_ID] = replace(
+            store.repo_policies[REPO_ID], manual_submission_enabled=True, post_session_review_enabled=True
+        )
+        p_mid = prepare_review_job(
+            live=replace(
+                ctx, policy_view=MidEvalRevokingPolicyView(store, manual_enabled=man_val, post_review=post_val)
+            ),
+            candidates=items,
+        )
+        assert p_mid.job is None, desc
+        assert p_mid.blocked_reason == expected_reason, desc
+        assert p_mid.fallback is not None and p_mid.fallback.reason == expected_reason, desc
+        if not man_val:
+            assert p_mid.fallback.material_refs is None, desc
+        else:
+            assert p_mid.fallback.material_refs is not None, desc
+
+        store.repo_policies[REPO_ID] = replace(
+            store.repo_policies[REPO_ID], manual_submission_enabled=True, post_session_review_enabled=True
+        )
+        out_mid = execute_prepared_review(
+            job=prep_valid.job,
+            live=replace(
+                ctx, policy_view=MidEvalRevokingPolicyView(store, manual_enabled=man_val, post_review=post_val)
+            ),
+            runner=runner,
+            request_template=req,
+        )
+        assert out_mid.invoked is False, desc
+        assert out_mid.gate_outcome.blocked_reason == expected_reason, desc
+        assert out_mid.fallback is not None and out_mid.fallback.reason == expected_reason, desc
+        assert runner.invocation_count == 0, desc
+
+    store.repo_policies[REPO_ID] = replace(
+        store.repo_policies[REPO_ID], manual_submission_enabled=True, post_session_review_enabled=True
+    )
+
+    # F2: Inherited LineageRef owner_id and repo_id excluded from outbound keys/values/summary_kind on both branches
+    inh_owner = "owner-inherited-77"
+    inh_repo = "repo-inherited-77"
+    store.repo_policies[inh_repo] = RepoPolicy(inh_repo, OWNER_ID, provider_egress_enabled=True)
+    inh_ref = ObjectRef(kind="lesson", id="lesson-inh-77", revision=1, digest=digest_bytes(b"inh-77"))
+    sib_inh_host = make_candidate(
+        item_id="sib-inh-host",
+        sequence=3,
+        recorded_at="2026-12-06T09:12:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="assistant",
+        content={"text": "Clean sibling carrying inherited lineage repo"},
+        profile=ctx.target_profile,
+        segment_id="seg-01",
+        extra_lineage=(LineageRef(owner_id=OWNER_ID, repo_id=inh_repo, source=inh_ref),),
+    )
+    sib_foreign_lin = make_candidate(
+        item_id="sib-foreign-lin",
+        sequence=4,
+        recorded_at="2026-12-06T09:13:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="assistant",
+        content={"text": "Sibling carrying cross-owner lineage"},
+        profile=ctx.target_profile,
+        segment_id="seg-01",
+        extra_lineage=(LineageRef(owner_id=inh_owner, repo_id=inh_repo, source=inh_ref),),
+    )
+    smug_inh_items = [
+        make_candidate(
+            item_id="smug-inh-owner-val",
+            sequence=6,
+            recorded_at="2026-12-06T09:18:00Z",
+            source_kind=ReviewSourceKind.FILTERED_TURN,
+            summary_kind="user",
+            content={"note": f"from {inh_owner}"},
+            profile=ctx.target_profile,
+            segment_id="seg-01",
+        ),
+        make_candidate(
+            item_id="smug-inh-repo-key",
+            sequence=7,
+            recorded_at="2026-12-06T09:19:00Z",
+            source_kind=ReviewSourceKind.FILTERED_TURN,
+            summary_kind="user",
+            content={inh_repo: "leaked"},
+            profile=ctx.target_profile,
+            segment_id="seg-01",
+        ),
+    ]
+    prep_inh_resend = prepare_review_job(live=ctx, candidates=[*items, sib_inh_host, sib_foreign_lin, *smug_inh_items])
+    assert prep_inh_resend.job is not None
+    assert [(e.item_id, e.reason) for e in prep_inh_resend.exclusions] == [
+        ("sib-foreign-lin", ExclusionReason.READ_ACL_DENIED),
+        ("smug-inh-owner-val", ExclusionReason.DERIVED_FIELD_CARRYING_REF),
+        ("smug-inh-repo-key", ExclusionReason.DERIVED_FIELD_CARRYING_REF),
+    ]
+    # Also test self-lineage leak on APPROVED_NEW_RECIPIENT
+    ctx2, store2, items2, expected2 = build_dataset_2_new_recipient()
+    store2.repo_policies[inh_repo] = RepoPolicy(inh_repo, OWNER_ID, provider_egress_enabled=True)
+    src_prof2 = items2[0].source_segment.profile if items2[0].source_segment else ctx2.target_profile
+    new_rec_inh_leak = make_candidate(
+        item_id="new-rec-inh-leak",
+        sequence=5,
+        recorded_at="2026-12-06T09:17:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        content={"repo": inh_repo},
+        profile=src_prof2,
+        segment_id="seg-src-01",
+        extra_lineage=(LineageRef(owner_id=OWNER_ID, repo_id=inh_repo, source=inh_ref),),
+    )
+    prep_inh_new = prepare_review_job(live=ctx2, candidates=[items2[0], new_rec_inh_leak])
+    assert prep_inh_new.job is not None
+    assert [(e.item_id, e.reason) for e in prep_inh_new.exclusions] == [
+        ("new-rec-inh-leak", ExclusionReason.DERIVED_FIELD_CARRYING_REF)
+    ]
+    assert prep_inh_new.job.outbound_payload.canonical_bytes == expected2
+    # And at recheck_before_send even when fallback_candidates=[]
+    raw_inh = expected_outbound_bytes([
+        {"content_kind": "filtered_turn", "summary_kind": "user", "content": smug_inh_items[1].content}
+    ])
+    win_inh = compute_review_window_digest(
+        task_id=TASK_ID, session_ref=SESSION_REF_B, source_refs=(smug_inh_items[1].source_ref,)
+    )
+    job_inh_recheck = replace(
+        prep_inh_resend.job,
+        internal_metadata=replace(
+            prep_inh_resend.job.internal_metadata,
+            source_refs=(smug_inh_items[1].source_ref,),
+            lineage=smug_inh_items[1].lineage,
+            branch=ReviewSendBranch.RESEND,
+            internal_receipt_ids=smug_inh_items[1].internal_receipt_ids,
+            window_digest=win_inh,
+        ),
+        selected_items=(SelectedReviewItem(smug_inh_items[1], ReviewSendBranch.RESEND),),
+        outbound_payload=replace(
+            prep_inh_resend.job.outbound_payload,
+            items=(OutboundReviewItem("filtered_turn", "user", smug_inh_items[1].content),),
+            canonical_bytes=raw_inh,
+            payload_digest=digest_bytes(raw_inh),
+        ),
+    )
+    gate_inh = recheck_before_send(job=job_inh_recheck, live=ctx, fallback_candidates=[])
+    assert gate_inh.allowed_to_send is False and gate_inh.blocked_reason == "source_unavailable"
+
+    # F3: Mismatched job_id fails closed with binding_mismatch & 0 spawns
+    gate_job_mismatch = recheck_before_send(job=prep_valid.job, live=replace(ctx, job_id="job-sp4-other"))
+    assert (gate_job_mismatch.allowed_to_send, gate_job_mismatch.blocked_reason,
+            gate_job_mismatch.discarded, gate_job_mismatch.fallback) == (False, "binding_mismatch", True, None)
+    out_job_mismatch = execute_prepared_review(
+        job=prep_valid.job, live=replace(ctx, job_id="job-sp4-other"), runner=runner, request_template=req
+    )
+    assert out_job_mismatch.invoked is False and runner.invocation_count == 0
+
+    # M4: Huge ints like +/-10**400 fail closed as receipt_expired / profile_unverified without OverflowError
+    assert ctx.host_receipt is not None
+    for huge_ttl in (10**400, -(10**400)):
+        ver = verify_review_profile_receipt(
+            ctx.host_receipt,
+            current_fingerprint=ctx.current_fingerprint,
+            registered_observer_channels=ctx.registered_observer_channels,
+            now=ctx.now,
+            max_age_s=huge_ttl,
+        )
+        assert ver.state is ReviewProfileState.UNKNOWN and ver.reason == "receipt_expired"
+        p_huge = prepare_review_job(live=replace(ctx, max_receipt_age_s=huge_ttl), candidates=items)
+        assert p_huge.job is None and p_huge.blocked_reason == "profile_unverified"
+        out_huge = execute_prepared_review(
+            job=prep_valid.job, live=replace(ctx, max_receipt_age_s=huge_ttl), runner=runner, request_template=req
+        )
+        assert out_huge.invoked is False and out_huge.gate_outcome.blocked_reason == "profile_unverified"
+    assert runner.invocation_count == 0
+    # Positive twin runs cleanly
+    pos_r4 = execute_prepared_review(job=prep_valid.job, live=ctx, runner=runner, request_template=req)
+    assert pos_r4.invoked is True and runner.calls[0].captured_bytes == expected_bytes

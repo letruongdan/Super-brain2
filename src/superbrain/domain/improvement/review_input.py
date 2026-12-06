@@ -93,19 +93,23 @@ def verify_review_profile_receipt(
         (receipt.observer_channel_id not in registered_observer_channels, "observer_channel_unregistered"),
         (not rp.is_complete or not cp.is_complete, "incomplete_recipient_profile"),
         (rp.segment_key() != cp.segment_key(), "recipient_profile_changed"),
-        (rfp.os_name != cfp.os_name, "os_changed"),
-        (rfp.harness_id != cfp.harness_id, "harness_changed"),
+        (rfp.os_name != cfp.os_name, "os_changed"), (rfp.harness_id != cfp.harness_id, "harness_changed"),
         (rfp.host_version != cfp.host_version, "host_version_changed"),
         (rfp.command_argv != cfp.command_argv, "command_argv_changed"),
         (rfp.profile_config_digest != cfp.profile_config_digest, "profile_config_digest_changed"),
     )
     if bad := next((msg for cond, msg in checks if cond), None):
         return verdict(unk, bad)
-    if (max_age_s is None or isinstance(max_age_s, bool)
-            or not isinstance(max_age_s, (int, float)) or not math.isfinite(max_age_s) or max_age_s <= 0):
+    if max_age_s is None or isinstance(max_age_s, bool) or not isinstance(max_age_s, (int, float)):
+        return verdict(unk, "receipt_expired")
+    try:
+        limit_s = float(max_age_s)
+    except OverflowError:
+        return verdict(unk, "receipt_expired")
+    if not math.isfinite(limit_s) or limit_s <= 0:
         return verdict(unk, "receipt_expired")
     age = (now_dt - parse_utc(receipt.observed_at)).total_seconds()
-    if age < -60.0 or age > max_age_s:
+    if age < -60.0 or age > limit_s:
         return verdict(unk, "receipt_expired")
     by_kind = {p.probe_kind: p for p in receipt.probes}
     if len(by_kind) != len(receipt.probes):
@@ -119,11 +123,9 @@ def verify_review_profile_receipt(
 
 def _item_internal_tokens(item: ReviewCandidateItem) -> tuple[str, ...]:
     raw = (
-        item.source_ref.id,
-        item.source_ref.digest,
-        item.session_ref,
-        *item.internal_receipt_ids,
-        *(tok for ref in item.lineage for tok in (ref.source.id, ref.source.digest)),
+        item.owner_id, item.repo_id, item.checkout_id, item.task_id, item.holder_id or "",
+        item.source_ref.id, item.source_ref.digest, item.session_ref, *item.internal_receipt_ids,
+        *(tok for r in item.lineage for tok in (r.owner_id, r.repo_id, r.source.id, r.source.digest)),
         item.source_segment.segment_id if item.source_segment else "",
         item.model_exchange.segment_id if item.model_exchange else "",
         item.model_exchange.completed_model_call_id if item.model_exchange else "",
@@ -253,32 +255,19 @@ def _evaluate_candidate(
         item, _live_internal_tokens(live) | frozenset(extra_tokens)
     )
     early_checks = (
-        (
-            (item.owner_id, item.repo_id, item.checkout_id, item.task_id)
-            != (live.owner_id, live.repo_id, live.checkout_id, live.task_id),
-            ExclusionReason.WRONG_BINDING,
-        ),
-        (
-            item.session_ref != live.session_ref or (seg is not None and seg.session_ref != live.session_ref),
-            ExclusionReason.CROSS_SESSION_EVENT,
-        ),
+        ((item.owner_id, item.repo_id, item.checkout_id, item.task_id)
+         != (live.owner_id, live.repo_id, live.checkout_id, live.task_id), ExclusionReason.WRONG_BINDING),
+        (item.session_ref != live.session_ref or (seg is not None and seg.session_ref != live.session_ref),
+         ExclusionReason.CROSS_SESSION_EVENT),
         (sk is ReviewSourceKind.HANDOFF_AGENT_PATCH, ExclusionReason.BRAIN_ONLY_HANDOFF_PATCH),
         (has_ref, ExclusionReason.DERIVED_FIELD_CARRYING_REF),
-        (
-            sk.value not in ALLOWED_SOURCE_KINDS or item.summary_kind not in ALLOWED_SUMMARY_KINDS,
-            ExclusionReason.DISALLOWED_CONTENT_KIND,
-        ),
-        (
-            item.content_digest != actual
-            or item.source_ref.digest != actual
-            or (mx is not None and mx.item_digest != actual),
-            ExclusionReason.DIGEST_MISMATCH,
-        ),
+        (sk.value not in ALLOWED_SOURCE_KINDS or item.summary_kind not in ALLOWED_SUMMARY_KINDS,
+         ExclusionReason.DISALLOWED_CONTENT_KIND),
+        (item.content_digest != actual or item.source_ref.digest != actual
+         or (mx is not None and mx.item_digest != actual), ExclusionReason.DIGEST_MISMATCH),
         (after, ExclusionReason.AFTER_LAST_VERIFIED_MODEL_CALL),
-        (
-            item.channel_kind == "local_capture" or exp is continuity.ExposureEvidence.LOCAL_ONLY,
-            ExclusionReason.LOCAL_ONLY_EXPOSURE,
-        ),
+        (item.channel_kind == "local_capture" or exp is continuity.ExposureEvidence.LOCAL_ONLY,
+         ExclusionReason.LOCAL_ONLY_EXPOSURE),
     )
     if early := next((reason for cond, reason in early_checks if cond), None):
         return None, early
@@ -286,15 +275,9 @@ def _evaluate_candidate(
         return None, ExclusionReason.UNKNOWN_EXPOSURE
     if not seg.profile.is_complete:
         return None, ExclusionReason.INCOMPLETE_SOURCE_PROFILE
-    if (
-        item.channel_kind != "model_io"
-        or mx is None
-        or not mx.completed
-        or mx.segment_id != seg.segment_id
-        or not mx.recipient_profile.is_complete
-        or mx.recipient_profile.segment_key() != seg.profile.segment_key()
-        or exp is continuity.ExposureEvidence.UNKNOWN
-    ):
+    if (item.channel_kind != "model_io" or mx is None or not mx.completed or mx.segment_id != seg.segment_id
+            or not mx.recipient_profile.is_complete or mx.recipient_profile.segment_key() != seg.profile.segment_key()
+            or exp is continuity.ExposureEvidence.UNKNOWN):
         return None, ExclusionReason.UNKNOWN_EXPOSURE
     if err := _source_access_error(item, live.principal, live.policy_view):
         return None, err
@@ -307,24 +290,17 @@ def _evaluate_candidate(
 
 
 def _readable_binding_refs(
-    bind: tuple[str, str, str, str, str],
-    candidates: Sequence[ReviewCandidateItem],
-    principal: kernel.Principal,
-    policy_view: ReviewPolicyStoreView,
+    bind: tuple[str, str, str, str, str], candidates: Sequence[ReviewCandidateItem],
+    principal: kernel.Principal, policy_view: ReviewPolicyStoreView,
 ) -> tuple[kernel.ObjectRef, ...]:
     refs: dict[tuple[str, str, int, str], kernel.ObjectRef] = {}
     for item in sorted(candidates, key=lambda c: (c.sequence, c.source_ref.id, c.item_id)):
-        if (
-            (item.owner_id, item.repo_id, item.checkout_id, item.task_id, item.session_ref) == bind
-            and (item.source_segment is None or item.source_segment.session_ref == bind[4])
-            and item.source_kind.value in ALLOWED_SOURCE_KINDS
-        ):
+        if ((item.owner_id, item.repo_id, item.checkout_id, item.task_id, item.session_ref) == bind
+                and (item.source_segment is None or item.source_segment.session_ref == bind[4])
+                and item.source_kind.value in ALLOWED_SOURCE_KINDS):
             actual = canonical.digest_bytes(canonical.canonical_json(item.content))
-            if (
-                item.content_digest == actual
-                and item.source_ref.digest == actual
-                and _source_access_error(item, principal, policy_view) is None
-            ):
+            if (item.content_digest == actual and item.source_ref.digest == actual
+                    and _source_access_error(item, principal, policy_view) is None):
                 ref = item.source_ref
                 refs.setdefault((ref.kind, ref.id, ref.revision, ref.digest), ref)
     return tuple(refs.values())
@@ -352,27 +328,34 @@ def _build_fallback_from_refs(
 
 def build_skill_review_fallback(
     *, owner_id: str, repo_id: str, checkout_id: str, task_id: str, session_ref: str,
-    source_window_digest: str, reason: str, manual_submission_enabled: bool,
-    principal: kernel.Principal, candidates: Sequence[ReviewCandidateItem], policy_view: ReviewPolicyStoreView,
+    reason: str, manual_submission_enabled: bool, principal: kernel.Principal,
+    candidates: Sequence[ReviewCandidateItem], policy_view: ReviewPolicyStoreView,
+    source_window_digest: str | None = None,
 ) -> SkillReviewFallback:
     """Build ``skill_review_pending`` or ``blocked_by_policy`` (material_refs absent) fallback (§8.10)."""
     req_ids(owner_id, repo_id, checkout_id, task_id)
     kernel.require_sha256_digest(session_ref)
-    kernel.require_sha256_digest(source_window_digest)
+    if source_window_digest is not None:
+        kernel.require_sha256_digest(source_window_digest)
     _, pre_manual = _manual_allowed_for(owner_id, repo_id, policy_view)
     manual_allowed = manual_submission_enabled and pre_manual
     refs = (
         _readable_binding_refs(
             (owner_id, repo_id, checkout_id, task_id, session_ref), candidates, principal, policy_view
         )
-        if manual_allowed
+        if manual_allowed or source_window_digest is None
         else ()
     )
     if manual_allowed:
         _, post_manual = _manual_allowed_for(owner_id, repo_id, policy_view)
         manual_allowed = post_manual
+    dig = (
+        source_window_digest
+        if source_window_digest is not None
+        else compute_review_window_digest(task_id=task_id, session_ref=session_ref, source_refs=refs)
+    )
     return _build_fallback_from_refs(
-        task_id=task_id, session_ref=session_ref, source_window_digest=source_window_digest,
+        task_id=task_id, session_ref=session_ref, source_window_digest=dig,
         reason=reason, manual_allowed=manual_allowed, refs=refs,
     )
 
@@ -387,12 +370,10 @@ def _check_live_execution_gates(
     )
     active_ok = sr.state in (continuity.SessionState.ENDED, continuity.SessionState.IN_PROGRESS_UNKNOWN)
     discard_checks = (
-        (bad_bind, "binding_mismatch"),
-        (live.agent_submitted_skill, "agent_already_submitted_skill"),
+        (bad_bind, "binding_mismatch"), (live.agent_submitted_skill, "agent_already_submitted_skill"),
         (live.review_success_marker_set, "review_success_marker_set"),
         (live.history_unknown_marker_set, "skill_review_history_unknown"),
-        (not active_ok, "session_still_active"),
-        (not live.has_review_material, "no_review_material"),
+        (not active_ok, "session_still_active"), (not live.has_review_material, "no_review_material"),
     )
     if discard := next((code for flag, code in discard_checks if flag), None):
         return discard, True, manual
@@ -404,8 +385,7 @@ def _check_live_execution_gates(
     quota_bad = live.quota_remaining is None or type(live.quota_remaining) is not int or live.quota_remaining <= 0
     block_checks = (
         (not policy.post_session_review_enabled, "post_session_review_disabled"),
-        (live.accounting_locked, "accounting_locked"),
-        (quota_bad, "quota_exhausted"),
+        (live.accounting_locked, "accounting_locked"), (quota_bad, "quota_exhausted"),
         (prof_bad or (pinned_fingerprint is not None and fp != pinned_fingerprint), "profile_unverified"),
     )
     if block := next((reason for cond, reason in block_checks if cond), None):
@@ -463,6 +443,13 @@ def _build_internal_metadata(
     )
 
 
+def _post_eval_policy_block(live: ReviewLiveContext) -> str | None:
+    policy, manual = _manual_allowed_for(live.owner_id, live.repo_id, live.policy_view)
+    if not manual or policy is None:
+        return "blocked_by_policy"
+    return None if policy.post_session_review_enabled else "post_session_review_disabled"
+
+
 def _pool(job: PreparedReviewJob, override: Sequence[ReviewCandidateItem] | None) -> Sequence[ReviewCandidateItem]:
     return (job.fallback_pool or tuple(s.candidate for s in job.selected_items)) if override is None else override
 
@@ -470,7 +457,11 @@ def _pool(job: PreparedReviewJob, override: Sequence[ReviewCandidateItem] | None
 def prepare_review_job(
     *, live: ReviewLiveContext, candidates: Sequence[ReviewCandidateItem]
 ) -> ReviewPreparationOutcome:
-    """Filter candidates, verify O9 + policy gates, and build outbound payload + internal Job metadata."""
+    """Filter candidates, verify O9 + policy gates, and build outbound payload + internal Job metadata.
+
+    SP4-1/SP4-3 runtime must rehydrate authoritative ``CaptureEventRecord``, ``ModelExchangeProof``,
+    and server ``LineageSet`` provenance from live SQLite stores before invoking preparation.
+    """
     ordered = tuple(sorted(candidates, key=lambda c: (c.sequence, c.source_ref.id, c.item_id)))
     bind = (live.owner_id, live.repo_id, live.checkout_id, live.task_id, live.session_ref)
     gate_reason, discarded, manual = _check_live_execution_gates(live)
@@ -505,6 +496,8 @@ def prepare_review_job(
     if not selected:
         unapproved = any(e.reason is ExclusionReason.RECIPIENT_MISMATCH_UNAPPROVED for e in excl_t)
         return fail_with_prelim(excl_t, "no_eligible_recipient" if unapproved else "no_eligible_material")
+    if post_block := _post_eval_policy_block(live):
+        return fail_with_prelim(excl_t, post_block)
     sel_refs = tuple(s.candidate.source_ref for s in selected)
     win_digest = compute_review_window_digest(task_id=live.task_id, session_ref=live.session_ref, source_refs=sel_refs)
     outbound = _build_outbound_payload(selected)
@@ -518,20 +511,21 @@ def prepare_review_job(
 
 
 def recheck_before_send(
-    *,
-    job: PreparedReviewJob,
-    live: ReviewLiveContext,
-    fallback_candidates: Sequence[ReviewCandidateItem] | None = None,
+    *, job: PreparedReviewJob, live: ReviewLiveContext, fallback_candidates: Sequence[ReviewCandidateItem] | None = None
 ) -> ReviewSendGateOutcome:
-    """Re-verify policy flags, O9 profile/receipt, ACL/quarantine, and payload integrity before send/retry."""
+    """Re-verify policy, O9 receipt, ACL/quarantine, and payload/metadata before send/retry.
+
+    SP4-1/SP4-3 callers must rehydrate candidate provenance and ``ModelExchangeProof`` state
+    from authoritative SQLite stores prior to recheck on every send/retry attempt.
+    """
     meta, pool = job.internal_metadata, _pool(job, fallback_candidates)
 
     def fail(reason_code: str, disc: bool = False) -> ReviewSendGateOutcome:
         fb = None if disc else _fb(live, meta.window_digest, reason_code, manual, pool)
         return ReviewSendGateOutcome(False, None, fb.reason if fb is not None else reason_code, disc, fb)
 
-    if (live.owner_id, live.repo_id, live.checkout_id, live.task_id, live.session_ref) != (
-        meta.owner_id, meta.repo_id, meta.checkout_id, meta.task_id, meta.session_ref
+    if (live.job_id, live.owner_id, live.repo_id, live.checkout_id, live.task_id, live.session_ref) != (
+        meta.job_id, meta.owner_id, meta.repo_id, meta.checkout_id, meta.task_id, meta.session_ref
     ):
         return ReviewSendGateOutcome(False, None, "binding_mismatch", True, None)
     reason, discarded, manual = _check_live_execution_gates(live, pinned_fingerprint=meta.pinned_fingerprint)
@@ -565,6 +559,8 @@ def recheck_before_send(
         != (exp_meta.source_refs, exp_meta.branch, exp_meta.lineage, exp_meta.internal_receipt_ids)
     ):
         raise invalid_input("prepared outbound payload or internal metadata tampered")
+    if post_block := _post_eval_policy_block(live):
+        return fail(post_block)
     return ReviewSendGateOutcome(True, expected.canonical_bytes, None, False, None)
 
 
