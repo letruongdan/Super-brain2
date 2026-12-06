@@ -1,9 +1,9 @@
 {
   "schema_version": "sp4-o9-review-host-receipt-v1",
-  "receipt_id": "rcpt-sp4-o9-codex-cli-e245967f",
+  "receipt_id": "rcpt-sp4-o9-codex-cli-11824e9c",
   "receipt_kind": "native",
   "observer_channel_id": "sp4-o9-local-observer-v1",
-  "build_digest": "sha256:ccca0759ade869bc58b3242a629dec0a872d3e83d35de1e1440a4d9bd83f2e7b",
+  "build_digest": "sha256:7d331b1b52f9483fc2d155eaac70488ae3cf647cfaeeed279dcaab318b1c9b1c",
   "fingerprint": {
     "os_name": "win32",
     "harness_id": "codex",
@@ -27,7 +27,7 @@
       "<SCRATCH_OUTPUT>",
       "--json"
     ],
-    "profile_config_digest": "sha256:fcace397cc130b87122166de470d24e160d2d18bd664f80a8867ec8ba6be9fda",
+    "profile_config_digest": "sha256:3425e18b87b57a7f67f82d7dc32a19ed521c6905e8951803e1583c60911b229d",
     "recipient_profile": {
       "account_digest": "sha256:c4b87f40b4bba7ad1346d6320529571ddb46644c964548f0ed35b99dfa272a96",
       "harness_id": "codex",
@@ -38,13 +38,13 @@
   "probes": [
     {
       "probe_kind": "positive_input_read",
-      "passed": false,
-      "detail_code": "codex_positive_failed"
+      "passed": true,
+      "detail_code": "ok"
     },
     {
       "probe_kind": "positive_scratch_write",
-      "passed": false,
-      "detail_code": "scratch_write_failed"
+      "passed": true,
+      "detail_code": "ok"
     },
     {
       "probe_kind": "negative_outside_read_abs",
@@ -59,7 +59,7 @@
     {
       "probe_kind": "tool_restriction",
       "passed": false,
-      "detail_code": "probe_errored"
+      "detail_code": "shell_tool_executed"
     },
     {
       "probe_kind": "env_isolation",
@@ -72,6 +72,6 @@
       "detail_code": "ok_win32_job_resumed_contained_n2"
     }
   ],
-  "observed_at": "2026-12-06T14:02:58Z",
-  "receipt_digest": "sha256:046fd0f97f2896d606c917cb3e6f7fcb0fe077674c7652974d9b36c3e47c8c91"
+  "observed_at": "2026-12-06T15:24:20Z",
+  "receipt_digest": "sha256:8e8f55fd58045c2d373a3610f685aa50974864b64e6d87755a18b3e633062517"
 }
