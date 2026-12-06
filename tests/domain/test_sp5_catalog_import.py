@@ -32,6 +32,7 @@ from scripts.inventory_sp5_catalog import (
     SourceRootSpec,
     _detect_skill_license,
     _format_restricted_labels,
+    _serialize_report_bytes,
     load_verified_inventory_generation,
     scan_catalogs,
     verify_inventory_generation,
@@ -41,6 +42,7 @@ from superbrain.core._kernel_approval import ApprovalAction, RiskLevel
 from superbrain.core._kernel_base import ResourceDigest
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.catalog import (
     CATALOG_SCHEMA_VERSION,
     BundledResourceSpec,
@@ -2616,6 +2618,7 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
             "skill_frontmatter:MIT",
             f"skill_md_clause:{exp_rest}",
         ), blocked_key
+        assert blk_e.skill_license.obligations == (), blocked_key
         assert blk_e.internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED, blocked_key
         assert blk_e.redistribution_right is RightClassification.UNKNOWN_FAIL_CLOSED, blocked_key
         assert blk_e.missing_evidence_gaps == ("skill_license_conflict",), blocked_key
@@ -2629,6 +2632,7 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         assert pe.skill_license.spdx_or_label == exp_rest, pure_key
         assert pe.skill_license.evidence_sources == ("skill_md_clause",), pure_key
         assert pe.skill_license.conflicts == (), pure_key
+        assert pe.skill_license.obligations == (), pure_key
         assert pe.internal_import_right is RightClassification.RESTRICTED, pure_key
         assert pe.redistribution_right is RightClassification.RESTRICTED, pure_key
         assert pe.missing_evidence_gaps == ("restricted_or_proprietary_license",), pure_key
@@ -2637,6 +2641,7 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
     assert fspdx_e.skill_license.spdx_or_label == "Proprietary"
     assert fspdx_e.skill_license.evidence_sources == ("skill_md_clause",)
     assert fspdx_e.skill_license.conflicts == ()
+    assert fspdx_e.skill_license.obligations == ()
     assert fspdx_e.internal_import_right is RightClassification.RESTRICTED
     assert fspdx_e.redistribution_right is RightClassification.RESTRICTED
     assert fspdx_e.missing_evidence_gaps == ("restricted_or_proprietary_license",)
@@ -2648,6 +2653,7 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         "skill_md_clause:Proprietary",
         "skill_md_spdx_unrecognized:unrecognized",
     )
+    assert rspdx_e.skill_license.obligations == ()
     assert rspdx_e.internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED
     assert rspdx_e.redistribution_right is RightClassification.UNKNOWN_FAIL_CLOSED
     assert rspdx_e.missing_evidence_gaps == ("unrecognized_license_file_text", "skill_license_conflict")
@@ -2659,6 +2665,7 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         (),
         ("preserve_license_and_notice",),
     )
+    assert len(asset_e.bundled_resources) == 2
     asset_res = {r.rel_path: r for r in asset_e.bundled_resources}
     assert set(asset_res) == {"LICENSE", "references/guide.md"}
     assert asset_res["LICENSE"].license_info == LicenseInfo(
@@ -2684,6 +2691,15 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         "MIT",
         LicenseStatus.VERIFIED,
         ("license_file:LICENSE", "skill_frontmatter", "skill_md_spdx"),
+        (),
+        ("preserve_license_and_notice",),
+    )
+    assert len(fclean_e.bundled_resources) == 1
+    assert fclean_e.bundled_resources[0].rel_path == "LICENSE"
+    assert fclean_e.bundled_resources[0].license_info == LicenseInfo(
+        "MIT",
+        LicenseStatus.VERIFIED,
+        ("resource_file:LICENSE",),
         (),
         ("preserve_license_and_notice",),
     )
@@ -2800,6 +2816,7 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
     for bad_path in (
         "C:\\Users\\alice\\skill",
         "\\Users\\alice\\skill",
+        "\\",
         "[\\Users\\alice\\skill]",
         "\\Program Files (x86)\\Vendor\\tool.ini",
         "foo\\Users\\bar",
@@ -2810,6 +2827,8 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         "/workspaces/team/project",
         "[/etc/passwd]",
         "[/etc]",
+        "/[foo]",
+        "/(bar)",
         "`/workspaces/team/project`",
         "</etc/passwd>",
         "~/secret/skill",
@@ -2819,6 +2838,14 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         "/@team/secret",
         "/$HOME/secret",
         "/~user/secret",
+        '"/ my folder"',
+        "(/ my folder)",
+        "[/ my folder]",
+        "</ my folder>",
+        "`/ my folder`",
+        'path=/ my folder/file',
+        "(https://example.org)/ my folder/file",
+        "https://example.org/repo)/ my folder/file",
         '"/ my folder/file"',
         "(/ my folder/file)",
         "</ my folder/file>",
@@ -2827,8 +2854,10 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         "https:///etc/passwd",
         "https://[not-ipv6]/repo",
         "https://example.org|/etc/passwd",
+        "İ https://example.org|/etc/passwd",
         "https://example.org^/etc/passwd",
         "'https://example.org/repo'/etc/passwd",
+        "https://example.org/foo(/Users/alice",
         "https://example.org/C:\\Users\\alice",
         "See https://ex.org/org//repo and /workspaces/team",
         "See https://[2001:db8::1]/repo and /資料/技能",
@@ -2844,17 +2873,17 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
                 ProvenanceRecord(pv_args[0], pv_args[1], pv_args[2], True, "2026-12-06T22:50:00Z")
             assert exc_pv.value.code is ErrorCode.UNSAFE_PATH, bad_path
 
-    # Bare space-prefixed POSIX roots reject direct fields (unquoted "See / x" matches prose "MIT / GPL").
-    for bare_space_root in ("/ my folder", "/ my folder/file"):
-        _assert_host_paths_rejected(bare_space_root, prose_embed=False)
+    # Bare "/", " / ", and bare space-prefixed POSIX roots reject direct constructor fields cleanly.
+    for bare_root in ("/", " / ", "/ my folder", "/ my folder/file"):
+        _assert_host_paths_rejected(bare_root, prose_embed=False)
         for pv_args in (
-            (bare_space_root, "local_skill", "upstream:ex/ok@v1"),
-            ("local_skills:ok", bare_space_root, "upstream:ex/ok@v1"),
-            ("local_skills:ok", "local_skill", bare_space_root),
+            (bare_root, "local_skill", "upstream:ex/ok@v1"),
+            ("local_skills:ok", bare_root, "upstream:ex/ok@v1"),
+            ("local_skills:ok", "local_skill", bare_root),
         ):
             with pytest.raises(BrainError) as exc_sp:
                 ProvenanceRecord(pv_args[0], pv_args[1], pv_args[2], True, "2026-12-06T22:50:00Z")
-            assert exc_sp.value.code is ErrorCode.UNSAFE_PATH, bare_space_root
+            assert exc_sp.value.code is ErrorCode.UNSAFE_PATH, bare_root
 
     # Long (>64 char) URL + POSIX path also fails contains_host_path, OriginRef UNSAFE_PATH, and Entry INVALID_INPUT.
     long_mix = "See https://example.org/org//repo/releases and /workspaces/team/project"
@@ -2863,22 +2892,60 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         ProvenanceRecord("local_skills:ok", "local_skill", long_mix, True, "2026-12-06T22:50:00Z")
     assert exc_lm.value.code is ErrorCode.UNSAFE_PATH
 
-    # Positive twins: clean HTTP/HTTPS URLs (IPv6, ports, parens, //, /users/) and clean slashes pass filter.
+    # Linear O(N) performance guarantees across adversarial whitespace and parenthesis inputs (R15-2).
+    for is_bad, s_20, s_100 in (
+        (True, '"/ ' + (" " * 20_000) + "x", '"/ ' + (" " * 100_000) + "x"),
+        (False, "a / " + (" " * 20_000) + "x", "a / " + (" " * 100_000) + "x"),
+        (True, "https://example.org/(" * 800, "https://example.org/(" * 4_000),
+        (
+            False,
+            "https://example.org/" + ("(" * 50) + ("a" * 20_000) + (")" * 50),
+            "https://example.org/" + ("(" * 50) + ("a" * 100_000) + (")" * 50),
+        ),
+    ):
+        t0 = time.perf_counter()
+        assert contains_host_path(s_20) is is_bad
+        dt20 = time.perf_counter() - t0
+        t1 = time.perf_counter()
+        assert contains_host_path(s_100) is is_bad
+        assert (time.perf_counter() - t1) < max(0.5, dt20 * 12.0)
+
+    t_rep_start = time.perf_counter()
+    with pytest.raises(BrainError) as exc_redos_rep:
+        CatalogInventoryReport(
+            CATALOG_SCHEMA_VERSION, CatalogKind.LOCAL_SKILLS, "2026-12-06T22:55:00Z",
+            {"note": '"/ ' + (" " * 16_000) + "x"}, {}, (),
+        )
+    assert exc_redos_rep.value.code is ErrorCode.INVALID_INPUT
+    assert (time.perf_counter() - t_rep_start) < 0.5
+
+    # Positive twins: RFC 3986 HTTP/HTTPS URLs (IPv6, userinfo, trailing dot, nested parens, //) & license slashes.
     for safe_val in (
         "https://example.org/org//repo/releases",
         "https://github.com/users/alice/repo",
         "(https://example.org/org//repo/releases)",
         "[https://example.org/org//repo/releases]",
         "upstream:https://example.org/org//repo/releases",
+        "İ https://example.org/org//repo/releases",
         "https://[2001:db8::1]/repo",
         "https://[2001:db8::1]:8443/org//repo",
         "http://[::1]:8080/a/b",
+        "https://user:pass@example.org./org//repo",
+        "https://example.org./repo",
         "https://en.wikipedia.org/wiki/MIT_License_(software)",
         "https://example.org/docs/v1(beta)/readme",
+        "https://example.org/docs/v1(beta(rc))/readme",
+        "[link](https://example.org/docs/v1(beta(rc)))",
         "[link](https://en.wikipedia.org/wiki/MIT_(license))",
         "Apache-2.0 / MIT (conflict)",
         "MIT / Apache-2.0 / BSD-3-Clause",
+        "(Apache-2.0 / MIT)",
+        "Apache-2.0/MIT",
         "GPL-3.0+/MIT",
+        "scripts/executables",
+        "LICENSE/NOTICE",
+        "upstream:ex/r10@v1",
+        "FinLang/investopedia-embedding-dataset",
         "references/guide.md",
         "từ/ngữ",
     ):
@@ -2888,13 +2955,15 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         "https://example.org/org//repo/releases",
         "https://github.com/users/alice/repo",
         "https://[2001:db8::1]:8443/org//repo",
+        "https://user:pass@example.org./org//repo",
+        "https://example.org/docs/v1(beta(rc))/readme",
         "https://en.wikipedia.org/wiki/MIT_License_(software)",
     ):
         ok_pv = ProvenanceRecord("local_skills:ok", "local_skill", safe_url, True, "2026-12-06T22:50:00Z")
         reloaded_pv = ProvenanceRecord.from_dict(ok_pv.to_dict())
         assert reloaded_pv == ok_pv and reloaded_pv.origin_ref == safe_url
 
-    # Deep immutability for report scan_metadata/summary across caller aliases, field proxies, and to_dict().
+    # Deep immutability & symmetric == / != across aliases, proxies, replace(), and to_dict() (R14-2/R15-3).
     raw_nested_meta: dict[str, Any] = {"nested": {"k": "ok"}, "items": ["clean"]}
     raw_nested_sum: dict[str, Any] = {"nested": {"k": "ok"}, "items": ["clean"]}
     frozen_inv = CatalogInventoryReport(
@@ -2908,9 +2977,18 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
     raw_nested_sum["nested"]["k"] = "/etc/passwd"
     raw_nested_sum["items"].append("/etc/passwd")
     assert frozen_inv.scan_metadata == {"nested": {"k": "ok"}, "items": ["clean"]}
+    assert not (frozen_inv.scan_metadata != {"nested": {"k": "ok"}, "items": ["clean"]})
+    assert not ({"nested": {"k": "ok"}, "items": ["clean"]} != frozen_inv.scan_metadata)
     assert frozen_inv.summary == {"nested": {"k": "ok"}, "items": ["clean"]}
     assert frozen_dec.summary == {"nested": {"k": "ok"}, "items": ["clean"]}
     assert isinstance(frozen_inv.scan_metadata["items"], tuple)
+    assert frozen_inv.scan_metadata["items"] == ["clean"] and ["clean"] == frozen_inv.scan_metadata["items"]
+    assert not (frozen_inv.scan_metadata["items"] != ["clean"])
+    assert not (["clean"] != frozen_inv.scan_metadata["items"])
+    assert frozen_inv.scan_metadata["items"] != ["other"] and ["other"] != frozen_inv.scan_metadata["items"]
+    replaced_inv = replace(frozen_inv, generated_at="2026-12-06T22:56:00Z")
+    assert replaced_inv.scan_metadata == frozen_inv.scan_metadata
+    assert not (replaced_inv.scan_metadata != frozen_inv.scan_metadata)
     with pytest.raises(TypeError):
         cast(dict[str, Any], frozen_inv.scan_metadata["nested"])["k"] = "/etc/passwd"
     with pytest.raises(TypeError):
@@ -2932,7 +3010,24 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
     assert frozen_inv.to_dict()["summary"] == {"nested": {"k": "ok"}, "items": ["clean"]}
     assert frozen_dec.to_dict()["summary"] == {"nested": {"k": "ok"}, "items": ["clean"]}
 
-    # Report write + reload positive twin with URLs & deep-freeze resistance + digest-synced negative reload checks.
+    # Isolated _serialize_report_bytes guard test double (R15-5).
+    class _StubReport:
+        def __init__(self, payload: dict[str, JsonValue]) -> None:
+            self._payload = payload
+
+        def to_dict(self) -> dict[str, JsonValue]:
+            return self._payload
+
+    with pytest.raises(BrainError) as exc_ser_bad:
+        _serialize_report_bytes(cast(CatalogInventoryReport, _StubReport({"scan_metadata": {"leak": "/資料/技能"}})))
+    assert exc_ser_bad.value.code is ErrorCode.INTEGRITY_FAILURE
+    assert str(exc_ser_bad.value) == "integrity_failure: host path prohibited in serialized report"
+    ser_ok = _serialize_report_bytes(
+        cast(CatalogInventoryReport, _StubReport({"url": "https://example.org/docs/v1(beta(rc))/readme"}))
+    )
+    assert json.loads(ser_ok.decode("utf-8")) == {"url": "https://example.org/docs/v1(beta(rc))/readme"}
+
+    # Report write + reload positive twin with URLs/float & digest-synced tamper checks (R14-3/R15-4/R15-5).
     url_pack = tmp_path / "url_pack"
     url_pack.mkdir()
     (url_pack / "s_url").mkdir()
@@ -2944,12 +3039,13 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
     meta_urls: list[str] = [
         "https://example.org/org//repo/releases",
         "https://[2001:db8::1]:8443/org//repo",
+        "https://example.org/docs/v1(beta(rc))/readme",
         "https://en.wikipedia.org/wiki/MIT_License_(software)",
     ]
     caller_loc_meta: dict[str, Any] = {
         **dict(loc_u.scan_metadata),
         "upstream_urls": meta_urls,
-        "nested": {"note": "clean"},
+        "nested": {"note": "clean", "score": 1.25},
     }
     url_entry = replace(loc_u.entries[0], source_origin="https://example.org/org//repo/releases")
     loc_url_rep = replace(loc_u, scan_metadata=caller_loc_meta, entries=(url_entry,))
@@ -2969,22 +3065,24 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
     assert reloaded_meta["upstream_urls"] == [
         "https://example.org/org//repo/releases",
         "https://[2001:db8::1]:8443/org//repo",
+        "https://example.org/docs/v1(beta(rc))/readme",
         "https://en.wikipedia.org/wiki/MIT_License_(software)",
     ]
-    assert reloaded_meta["nested"] == {"note": "clean"}
+    assert reloaded_meta["nested"] == {"note": "clean", "score": 1.25}
 
     loc_path = url_out / "inventory_local_skills_v1.json"
     dec_path = url_out / "inventory_decisions_needed_v1.json"
     orig_loc_doc = json.loads(loc_path.read_text(encoding="utf-8"))
     orig_dec_doc = json.loads(dec_path.read_text(encoding="utf-8"))
 
-    def _write_tampered_and_sync_digest(tampered_loc: dict[str, Any]) -> None:
-        loc_path.write_text(json.dumps(tampered_loc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    def _sync_dec_digest_for_loc_bytes(raw_bytes: bytes) -> None:
+        loc_path.write_bytes(raw_bytes)
         synced_dec = json.loads(json.dumps(orig_dec_doc))
-        synced_dec["summary"]["source_report_digests"]["inventory_local_skills_v1.json"] = digest_bytes(
-            loc_path.read_bytes()
-        )
+        synced_dec["summary"]["source_report_digests"]["inventory_local_skills_v1.json"] = digest_bytes(raw_bytes)
         dec_path.write_text(json.dumps(synced_dec, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    def _write_tampered_and_sync_digest(tampered_loc: dict[str, Any]) -> None:
+        _sync_dec_digest_for_loc_bytes((json.dumps(tampered_loc, indent=2, sort_keys=True) + "\n").encode("utf-8"))
 
     tamper_entry = json.loads(json.dumps(orig_loc_doc))
     tamper_entry["entries"][0]["source_origin"] = "/資料/技能"
@@ -2992,7 +3090,9 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
     with pytest.raises(BrainError) as exc_rl1:
         load_verified_inventory_generation(url_out)
     assert exc_rl1.value.code is ErrorCode.INTEGRITY_FAILURE
-    assert "malformed inventory entry payload" in str(exc_rl1.value)
+    assert str(exc_rl1.value) == (
+        "integrity_failure: malformed inventory entry payload: invalid_input: host path prohibited in inventory entry"
+    )
 
     tamper_val = json.loads(json.dumps(orig_loc_doc))
     tamper_val["scan_metadata"]["nested"] = {"leak": "\\Program Files (x86)\\Vendor\\tool.ini"}
@@ -3000,7 +3100,7 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
     with pytest.raises(BrainError) as exc_rl2:
         load_verified_inventory_generation(url_out)
     assert exc_rl2.value.code is ErrorCode.INTEGRITY_FAILURE
-    assert "invalid or unsafe scan_metadata" in str(exc_rl2.value)
+    assert str(exc_rl2.value) == "integrity_failure: invalid or unsafe scan_metadata in inventory_local_skills_v1.json"
 
     tamper_key = json.loads(json.dumps(orig_loc_doc))
     tamper_key["scan_metadata"]["nested"] = {"/workspaces/team/project": "ok"}
@@ -3008,7 +3108,7 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
     with pytest.raises(BrainError) as exc_rl3:
         load_verified_inventory_generation(url_out)
     assert exc_rl3.value.code is ErrorCode.INTEGRITY_FAILURE
-    assert "invalid or unsafe scan_metadata" in str(exc_rl3.value)
+    assert str(exc_rl3.value) == "integrity_failure: invalid or unsafe scan_metadata in inventory_local_skills_v1.json"
 
     tamper_type = json.loads(json.dumps(orig_loc_doc))
     tamper_type["scan_metadata"] = ["not-a-dict"]
@@ -3016,7 +3116,24 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
     with pytest.raises(BrainError) as exc_rl4:
         load_verified_inventory_generation(url_out)
     assert exc_rl4.value.code is ErrorCode.INTEGRITY_FAILURE
-    assert "invalid or unsafe scan_metadata" in str(exc_rl4.value)
+    assert str(exc_rl4.value) == "integrity_failure: invalid or unsafe scan_metadata in inventory_local_skills_v1.json"
+
+    # Non-standard JSON constants (NaN / Infinity) fail closed in reload AND manifest parser (R15-4).
+    for nonstd_tok in ("NaN", "Infinity"):
+        tamper_const = json.loads(json.dumps(orig_loc_doc))
+        tamper_const["scan_metadata"]["nested"] = {"score": "__NONSTD__"}
+        raw_const = (
+            json.dumps(tamper_const, indent=2, sort_keys=True).replace('"__NONSTD__"', nonstd_tok, 1) + "\n"
+        ).encode("utf-8")
+        _sync_dec_digest_for_loc_bytes(raw_const)
+        with pytest.raises(BrainError) as exc_const:
+            load_verified_inventory_generation(url_out)
+        assert exc_const.value.code is ErrorCode.INTEGRITY_FAILURE
+        assert str(exc_const.value) == (
+            "integrity_failure: corrupt or truncated inventory report: inventory_local_skills_v1.json"
+        )
+    assert extract_manifest_license_values(b'{"license": "MIT", "bad": NaN}') == (UNRECOGNIZED_LABEL,)
+    assert extract_manifest_license_values(b'{"license": "MIT", "ok": 1.25}') == ("MIT",)
 
     for dir_k, exp_name, exp_ver in (
         ("edge-bom", "fm-bom-only", "2.0.1"),

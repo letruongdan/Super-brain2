@@ -25,6 +25,7 @@ from superbrain.core.canonical import canonical_digest, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.proposals import normalize_proposal_rel_path
+from superbrain.ports._host_path import contains_host_path
 
 CATALOG_SCHEMA_VERSION = 1
 MAX_IMPORT_RESOURCES = 1024
@@ -113,24 +114,6 @@ def require_non_empty_text(value: object, *, max_len: int = 512) -> str:
 
 def is_unknown_marker(value: str) -> bool:
     return value.strip().casefold() in UNKNOWN_MARKERS
-
-
-_HTTP_URL_RE = re.compile(
-    r"\bhttps?://(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::\d+)?"
-    r"(?:[/?#](?:[A-Za-z0-9._~:/?#@!$&*+,;=%-]|\([A-Za-z0-9._~:/?#@!$&*+,;=%-]*\))*)?",
-    re.IGNORECASE,
-)
-_HOST_PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9])[A-Za-z]:[/\\]|\bfile://|//|\\[^\s<>\"'`()\[\]{}]"
-    r"|(?<![\w.+%-])/[^\s/<>\"'`()\[\]{}]+|^\s*/\s+\S"
-    r"|(?:^|[\"'`<(\[{,;:|])/\s+[^\r\n/]*\S/[^\s<>\"'`()\[\]{}]",
-    re.IGNORECASE,
-)
-
-
-def contains_host_path(value: str) -> bool:
-    """Return True when ``value`` contains a local OS path, UNC share, or ``file://`` URI."""
-    return bool(_HOST_PATH_RE.search(_HTTP_URL_RE.sub(" ", value)))
 
 
 def _require_enum(raw: object, enum_cls: type[_EnumT]) -> _EnumT:

@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import cast
 
 from superbrain.core._kernel_base import ResourceDigest
-from superbrain.core.canonical import digest_bytes
+from superbrain.core.canonical import digest_bytes, validate_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.catalog import (
@@ -1455,6 +1455,11 @@ def _parse_inventory_entry_from_dict(raw: object, *, expected_catalog_kind: Cata
 _INVENTORY_REPORT_KEYS = frozenset(
     {"schema_version", "catalog_kind", "generated_at", "scan_metadata", "summary", "entries"}
 )
+MAX_INVENTORY_REPORT_BYTES = 32 * 1024 * 1024
+
+
+def _reject_json_constant(token: str) -> object:
+    raise ValueError(f"non-standard JSON constant: {token}")
 
 
 def _no_duplicate_pairs_hook(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -1490,9 +1495,15 @@ def load_verified_inventory_generation(
             path = resolved_dir / name
             if not path.is_file():
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"missing inventory report: {name}")
+            if path.stat().st_size > MAX_INVENTORY_REPORT_BYTES:
+                raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"oversized inventory report: {name}")
             try:
                 raw = path.read_bytes()
-                doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_pairs_hook)
+                doc = json.loads(
+                    raw.decode("utf-8"),
+                    object_pairs_hook=_no_duplicate_pairs_hook,
+                    parse_constant=_reject_json_constant,
+                )
             except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError) as exc:
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"corrupt or truncated inventory report: {name}") from exc
             if not isinstance(doc, dict):
@@ -1507,6 +1518,10 @@ def load_verified_inventory_generation(
                 scan_meta = doc.get("scan_metadata")
                 if not isinstance(scan_meta, dict) or has_host_path_in_json(scan_meta):
                     raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"invalid or unsafe scan_metadata in {name}")
+                try:
+                    validate_json(scan_meta)
+                except BrainError as exc:
+                    raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"invalid or unsafe scan_metadata in {name}") from exc
             gen_val = doc.get("generated_at")
             if not isinstance(gen_val, str):
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"invalid generated_at type in {name}")

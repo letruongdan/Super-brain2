@@ -21,9 +21,7 @@ from superbrain.ports.catalog_import import (
     RightClassification,
     normalize_bundle_rel_path,
 )
-from superbrain.ports.catalog_import import (
-    contains_host_path as contains_host_path,
-)
+from superbrain.ports.catalog_import import contains_host_path as contains_host_path
 
 LICENSE_FILENAMES: frozenset[str] = frozenset({
     "license", "license.txt", "license.md", "licence", "licence.txt", "licence.md",
@@ -230,8 +228,12 @@ def _walk_manifest_license(val: object, out: list[str]) -> None:
 
 def extract_manifest_license_values(raw_bytes: bytes) -> tuple[str, ...]:
     """Extract normalized license labels from JSON manifests, keeping duplicate keys and explicit null."""
+    def _reject_const(token: str) -> object:
+        raise ValueError(token)
+
     try:
-        parsed = json.loads(raw_bytes.decode("utf-8", errors="replace"), object_pairs_hook=_JsonPairs)
+        raw_txt = raw_bytes.decode("utf-8", errors="replace")
+        parsed = json.loads(raw_txt, object_pairs_hook=_JsonPairs, parse_constant=_reject_const)
     except (json.JSONDecodeError, RecursionError, ValueError):
         return (UNRECOGNIZED_LABEL,)
     if not isinstance(parsed, _JsonPairs):

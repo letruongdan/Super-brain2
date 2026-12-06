@@ -61,6 +61,10 @@ class _FrozenJsonList(tuple[object, ...]):
             return len(self) == len(other) and all(a == b for a, b in zip(self, other, strict=True))
         return super().__eq__(other)
 
+    def __ne__(self, other: object) -> bool:
+        eq = self.__eq__(other)
+        return NotImplemented if eq is NotImplemented else not eq
+
 
 def _thaw_json_value(value: object) -> object:
     if isinstance(value, (MappingProxyType, dict)):
