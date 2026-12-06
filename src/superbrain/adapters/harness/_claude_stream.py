@@ -6,6 +6,7 @@ import json
 import os
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 from superbrain.adapters.harness._scratch_pin import (
@@ -13,7 +14,9 @@ from superbrain.adapters.harness._scratch_pin import (
     PinnedScratchDir,
     is_reparse_or_symlink,
 )
+from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError
+from superbrain.ports.os import PhysicalObjectId
 
 _CLAUDE_FORBIDDEN_BLOCK_TYPES = frozenset({"tool_use", "server_tool_use", "mcp_tool_use", "tool_result"})
 _ALLOWED_CLAUDE_TOP_TYPES = frozenset({"system", "assistant", "result"})
@@ -67,7 +70,7 @@ def parse_claude_stream_json_response(
             return None
         try:
             evt = json.loads(line)
-        except json.JSONDecodeError:
+        except ValueError:
             return None
         if not isinstance(evt, dict):
             return None
@@ -149,6 +152,26 @@ def parse_claude_stream_json_response(
     return loaded
 
 
+@dataclass(frozen=True)
+class PersistedClaudeStreamOutput:
+    """Verified scratch-pinned Claude ``stream-json`` persistence receipt."""
+
+    result_text: str
+    payload_bytes: bytes
+    payload_sha256: str
+    file_physical_id: PhysicalObjectId
+
+
+def _write_all_bytes(fd: int, payload: bytes) -> None:
+    view = memoryview(payload)
+    written = 0
+    while written < len(payload):
+        step = os.write(fd, view[written:])
+        if step <= 0:
+            raise OSError("short os.write on review_output.json")
+        written += step
+
+
 def persist_claude_stream_output_under_pin(
     raw_stdout: str,
     rc: int | None,
@@ -157,8 +180,8 @@ def persist_claude_stream_output_under_pin(
     scratch_pin: PinnedScratchDir,
     candidate_output: Path,
     expected_model: str | None = None,
-) -> tuple[bool, str | None]:
-    """Validate Claude ``stream-json`` stdout and persist ``review_output.json`` inside ``scratch_pin``."""
+) -> PersistedClaudeStreamOutput | None:
+    """Validate Claude ``stream-json`` stdout, persist exclusively, and verify read-back parity."""
     parsed = parse_claude_stream_json_response(
         raw_stdout,
         rc,
@@ -166,30 +189,41 @@ def persist_claude_stream_output_under_pin(
         expected_model=expected_model,
     )
     if parsed is None:
-        return False, None
+        return None
     result_text = str(parsed["result"])
     payload_bytes = json.dumps({"result": result_text}, ensure_ascii=False).encode("utf-8")
     if len(payload_bytes) > MAX_REVIEW_OUTPUT_BYTES:
-        return False, None
+        return None
     if (
         candidate_output.name != "review_output.json"
         or not scratch_pin.verify_path_matches(candidate_output.parent)
         or is_reparse_or_symlink(candidate_output)
     ):
-        return False, None
+        return None
+    expected_sha = digest_bytes(payload_bytes)
     try:
         fd = os.open(candidate_output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
-            os.write(fd, payload_bytes)
+            _write_all_bytes(fd, payload_bytes)
         finally:
             os.close(fd)
-        scratch_pin.read_regular_child_verified("review_output.json", candidate_output)
+        file_phys, read_back = scratch_pin.read_regular_child_verified("review_output.json", candidate_output)
     except (OSError, BrainError):
-        return False, None
-    return True, result_text
+        scratch_pin.delete_regular_child("review_output.json")
+        return None
+    if read_back != payload_bytes or digest_bytes(read_back) != expected_sha:
+        scratch_pin.delete_regular_child("review_output.json")
+        return None
+    return PersistedClaudeStreamOutput(
+        result_text=result_text,
+        payload_bytes=payload_bytes,
+        payload_sha256=expected_sha,
+        file_physical_id=file_phys,
+    )
 
 
 __all__ = [
+    "PersistedClaudeStreamOutput",
     "parse_claude_stream_json_response",
     "persist_claude_stream_output_under_pin",
 ]

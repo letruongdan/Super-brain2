@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import threading
 import weakref
@@ -16,6 +17,7 @@ from superbrain.adapters.harness._env_isolation import (
     _is_profile_bound_env_key,
     _validate_env_key,
     assemble_isolated_review_env,
+    build_scratch_isolated_home_env,
 )
 from superbrain.adapters.harness._process_identity import (
     ProcessIdentity,
@@ -54,6 +56,9 @@ from superbrain.adapters.harness._receipt_verify import (
 )
 from superbrain.adapters.harness._receipt_verify import (
     verify_review_host_receipt as verify_review_host_receipt,
+)
+from superbrain.adapters.harness._scratch_pin import (
+    PinnedScratchDir,
 )
 from superbrain.adapters.harness._scratch_pin import (
     is_reparse_or_symlink as is_reparse_or_symlink,
@@ -259,6 +264,9 @@ class GuardedReviewRunner:
             profile_binding=self._profile_binding,
             is_custom_spawn=self._custom_spawn_fn is not None,
             receipt=receipt,
+            use_isolated_home_placeholders=(
+                self._profile_binding is not None and self._profile_binding.isolate_scratch_home
+            ),
         )
         if binding_err is not None:
             return ReviewRunResult(
@@ -281,12 +289,47 @@ class GuardedReviewRunner:
                     fallback_reason="scratch_dir_busy",
                 )
             pinned_scratch = scratch_pin.resolved_path
+            pre_existing_iso_home = (pinned_scratch / "isolated_home").exists() or is_reparse_or_symlink(
+                pinned_scratch / "isolated_home"
+            )
+            scratch_iso_root, scratch_iso_env = build_scratch_isolated_home_env(
+                pinned_scratch,
+                harness_id=current_fingerprint.harness_id,
+            )
+            try:
+                return self._run_inside_pinned_scratch(
+                    scratch_pin=scratch_pin,
+                    pinned_scratch=pinned_scratch,
+                    scratch_iso_root=scratch_iso_root,
+                    scratch_iso_env=scratch_iso_env,
+                    verdict=verdict,
+                    receipt=receipt,
+                    current_fingerprint=current_fingerprint,
+                    request=request,
+                )
+            finally:
+                if not pre_existing_iso_home:
+                    shutil.rmtree(scratch_iso_root, ignore_errors=True)
+
+    def _run_inside_pinned_scratch(
+        self,
+        *,
+        scratch_pin: PinnedScratchDir,
+        pinned_scratch: Path,
+        scratch_iso_root: Path,
+        scratch_iso_env: dict[str, str],
+        verdict: ReviewProfileVerdict,
+        receipt: ReviewHostReceipt | None,
+        current_fingerprint: ReviewProfileFingerprint,
+        request: ReviewRunRequest,
+    ) -> ReviewRunResult:
 
             isolated_env = build_isolated_review_env(
                 self._base_env,
                 scratch_dir=pinned_scratch,
                 allowed_keys=request.allowed_env_keys,
                 extra_env=request.extra_env,
+                isolated_home_env=scratch_iso_env,
             )
             if self._authorized_env:
                 for auth_key, auth_val in self._authorized_env.items():
@@ -329,6 +372,8 @@ class GuardedReviewRunner:
                 profile_binding=self._profile_binding,
                 is_custom_spawn=self._custom_spawn_fn is not None,
                 receipt=receipt,
+                isolated_home_env=scratch_iso_env,
+                isolated_home_root=scratch_iso_root,
             )
             if pre_spawn_bind_err is not None:
                 return ReviewRunResult(
@@ -348,6 +393,8 @@ class GuardedReviewRunner:
                         self._profile_binding,
                         current_fingerprint,
                         authorized_env=self._authorized_env,
+                        isolated_home_env=scratch_iso_env,
+                        isolated_home_root=scratch_iso_root,
                     ):
                         spawn_entered = True
                         run_res = spawn_bounded_process_observed(
@@ -432,6 +479,7 @@ class GuardedReviewRunner:
                     and "stream-json" in cli_flag_values(current_fingerprint.command_argv, ("--output-format",))
                 )
                 child_state = scratch_pin.inspect_regular_child("review_output.json", candidate_output)
+                persisted_out = None
                 if is_claude_stream_json and child_state != "missing":
                     if child_state == "valid":
                         scratch_pin.delete_regular_child("review_output.json")
@@ -446,7 +494,7 @@ class GuardedReviewRunner:
                         current_fingerprint.command_argv,
                         self._authorized_env,
                     )
-                    persisted_ok, _ = persist_claude_stream_output_under_pin(
+                    persisted_out = persist_claude_stream_output_under_pin(
                         stdout_text,
                         exit_code,
                         timed_out,
@@ -454,7 +502,7 @@ class GuardedReviewRunner:
                         candidate_output=candidate_output,
                         expected_model=expected_model,
                     )
-                    if persisted_ok:
+                    if persisted_out is not None:
                         child_state = scratch_pin.inspect_regular_child("review_output.json", candidate_output)
                     else:
                         fallback_reason = "runner_failed"
@@ -468,14 +516,22 @@ class GuardedReviewRunner:
                     except BrainError:
                         fallback_reason = "unsafe_output_path"
                     else:
-                        output_path = candidate_output
-                        verified_rec = VerifiedReviewOutput(
-                            output_path=candidate_output,
-                            output_sha256=digest_bytes(raw_out),
-                            dir_physical_id=scratch_pin.physical_id,
-                            file_physical_id=file_phys,
-                            content_bytes=raw_out,
-                        )
+                        if persisted_out is not None and (
+                            file_phys != persisted_out.file_physical_id
+                            or raw_out != persisted_out.payload_bytes
+                            or digest_bytes(raw_out) != persisted_out.payload_sha256
+                        ):
+                            scratch_pin.delete_regular_child("review_output.json")
+                            fallback_reason = "unsafe_output_path"
+                        else:
+                            output_path = candidate_output
+                            verified_rec = VerifiedReviewOutput(
+                                output_path=candidate_output,
+                                output_sha256=digest_bytes(raw_out),
+                                dir_physical_id=scratch_pin.physical_id,
+                                file_physical_id=file_phys,
+                                content_bytes=raw_out,
+                            )
 
             final_result = ReviewRunResult(
                 spawned=True,

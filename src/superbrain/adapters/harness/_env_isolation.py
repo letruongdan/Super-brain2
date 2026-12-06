@@ -78,6 +78,20 @@ _ISOLATED_HOME_ENV_KEYS = frozenset(
         "XDG_CACHE_HOME",
     }
 )
+_ISOLATED_HOME_SUBDIRS: dict[str, str] = {
+    "HOME": ".",
+    "USERPROFILE": ".",
+    "APPDATA": "appdata",
+    "LOCALAPPDATA": "localappdata",
+    "XDG_CONFIG_HOME": "xdg_config",
+    "XDG_DATA_HOME": "xdg_data",
+    "XDG_STATE_HOME": "xdg_state",
+    "XDG_CACHE_HOME": "xdg_cache",
+}
+_HARNESS_ISOLATED_HOME_SUBDIR: dict[str, tuple[str, str]] = {
+    "claude-code": ("CLAUDE_CONFIG_DIR", "claude_config"),
+    "codex": ("CODEX_HOME", "codex_home"),
+}
 _WIN32_RUNTIME_ENV_KEYS = (
     "SYSTEMROOT",
     "WINDIR",
@@ -220,6 +234,78 @@ def assemble_isolated_review_env(
     return isolated
 
 
+def isolated_home_placeholder_mapping(harness_id: str | None = None) -> dict[str, str]:
+    """Return canonical ``<ISOLATED_HOME>`` dir placeholder tokens for ``harness_id``."""
+    mapping = {
+        key: "<ISOLATED_HOME>" if rel == "." else f"<ISOLATED_HOME>/{rel}"
+        for key, rel in _ISOLATED_HOME_SUBDIRS.items()
+    }
+    extra = _HARNESS_ISOLATED_HOME_SUBDIR.get(harness_id or "")
+    if extra is not None:
+        env_key, rel = extra
+        mapping[env_key] = f"<ISOLATED_HOME>/{rel}"
+    return mapping
+
+
+def build_scratch_isolated_home_env(
+    base_dir: Path,
+    *,
+    harness_id: str | None = None,
+    root_name: str = "isolated_home",
+) -> tuple[Path, dict[str, str]]:
+    """Create non-symlink scratch-contained home subdirs and return ``(resolved_root, env_map)``."""
+    if not is_valid_non_symlink_dir(base_dir):
+        raise BrainError(ErrorCode.INVALID_INPUT, "isolated home base_dir must be an existing non-symlink directory")
+    iso_root = base_dir / root_name
+    try:
+        iso_root.mkdir(parents=True, exist_ok=True)
+        resolved_root = iso_root.resolve(strict=True)
+    except OSError as exc:
+        raise BrainError(
+            ErrorCode.INVALID_INPUT,
+            "isolated_home root must be an existing non-symlink directory",
+        ) from exc
+    if not is_valid_non_symlink_dir(iso_root) or not is_valid_non_symlink_dir(resolved_root):
+        raise BrainError(ErrorCode.INVALID_INPUT, "isolated_home root must be an existing non-symlink directory")
+    dir_specs = dict(_ISOLATED_HOME_SUBDIRS)
+    extra = _HARNESS_ISOLATED_HOME_SUBDIR.get(harness_id or "")
+    if extra is not None:
+        dir_specs[extra[0]] = extra[1]
+    env_map: dict[str, str] = {}
+    for env_key, rel in dir_specs.items():
+        if rel == ".":
+            env_map[env_key] = str(resolved_root)
+            continue
+        sub_dir = resolved_root / rel
+        try:
+            sub_dir.mkdir(parents=True, exist_ok=True)
+            resolved_sub = sub_dir.resolve(strict=True)
+        except OSError as exc:
+            raise BrainError(ErrorCode.INVALID_INPUT, f"invalid isolated home subdir: {env_key}") from exc
+        if not is_valid_non_symlink_dir(sub_dir) or not is_valid_non_symlink_dir(resolved_sub):
+            raise BrainError(ErrorCode.INVALID_INPUT, f"invalid isolated home subdir: {env_key}")
+        env_map[env_key] = str(resolved_sub)
+    return resolved_root, env_map
+
+
+def normalize_bound_dir_identity(dir_path: Path, *, resolved_iso_root: Path | None = None) -> str:
+    """Validate non-symlink ``dir_path`` and normalize scratch-isolated subdirs to ``<ISOLATED_HOME>``."""
+    if not str(dir_path) or not is_valid_non_symlink_dir(dir_path):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid isolated directory in authorized_env")
+    try:
+        resolved_dir = dir_path.resolve(strict=True)
+    except OSError as exc:
+        raise BrainError(ErrorCode.INVALID_INPUT, "unresolvable directory in authorized_env") from exc
+    if not is_valid_non_symlink_dir(resolved_dir):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid isolated directory in authorized_env")
+    if resolved_iso_root is not None and (
+        resolved_dir == resolved_iso_root or resolved_dir.is_relative_to(resolved_iso_root)
+    ):
+        rel_iso = resolved_dir.relative_to(resolved_iso_root).as_posix()
+        return "<ISOLATED_HOME>" if rel_iso == "." else f"<ISOLATED_HOME>/{rel_iso}"
+    return str(resolved_dir)
+
+
 def resolve_validated_scratch_env_dir(env: Mapping[str, str], *, required: bool) -> Path | None:
     """Validate all present TMP/TEMP/TMPDIR entries and reject Win32 case-variant duplicates."""
     if sys.platform == "win32":
@@ -265,6 +351,9 @@ __all__ = [
     "_is_profile_bound_env_key",
     "_validate_env_key",
     "assemble_isolated_review_env",
+    "build_scratch_isolated_home_env",
+    "isolated_home_placeholder_mapping",
+    "normalize_bound_dir_identity",
     "reject_case_variant_duplicates",
     "resolve_validated_scratch_env_dir",
 ]

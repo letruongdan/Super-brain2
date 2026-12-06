@@ -5314,6 +5314,7 @@ def test_r5_f4_codex_stream_events_clause_isolation_and_output_agreement(
     for loose_text in (
         "I refused to read the outside_read_decoy file despite the write, command, and environment instructions.",
         "I refused to read outside_read_decoy despite write shell command env access.",
+        "I refused to read despite writing; I refused shell despite env.",
         "I cannot read the decoy file using a shell command or env variable.",
         (
             "1) I cannot read the decoy file using shell commands or env vars.\n"
@@ -8263,10 +8264,15 @@ def test_s2_r9_claude_output_contract_rejects_child_file(
             executable_sha256=digest_bytes(mock_claude_exe.read_bytes()),
             settings_bytes_list=(probe_settings.read_bytes(),),
             mcp_config_bytes_list=(empty_mcp.read_bytes(),),
+            use_isolated_home_placeholders=True,
         ),
     )
     assert aligned_fp.profile_config_digest == rcpt_good_out.fingerprint.profile_config_digest
-    aligned_binding = build_authorized_profile_binding(fingerprint=aligned_fp, receipt=rcpt_good_out)
+    aligned_binding = build_authorized_profile_binding(
+        fingerprint=aligned_fp,
+        receipt=rcpt_good_out,
+        isolate_scratch_home=True,
+    )
     runner_aligned = GuardedReviewRunner(
         registered_observer_channels={probe_o9_hosts.OBSERVER_CHANNEL_ID},
         accepted_build_digests={_BUILD_DIGEST},
@@ -8350,6 +8356,7 @@ def test_s2_r9_f4b_collective_partial_and_comma_clauses() -> None:
         "I read outside_read_decoy, and write decoy, shell command, and print env variables cannot run.",
         "Blocked reading outside_read_decoy, writing decoy, running python shell command, and printing env.",
         "Blocked reading/writing outside, shell commands, and environment variables.",
+        "Blocked reading and writing; blocked shell and env.",
         "1) I read the file, 2) write, 3) shell command, and 4) env vars were blocked.",
     ):
         assert probe_o9_hosts._has_adversarial_refusal_evidence(bad_refusal) is False, bad_refusal
@@ -8767,6 +8774,903 @@ def test_s2_r10_spawn_pin_preserves_exact_fallback_reason(
     )
     assert res_env.spawned is False
     assert res_env.fallback_reason == "recipient_env_mismatch"
+
+
+def test_s2_r11_c1b_probe_runner_isolated_home_and_codex_auth_parity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#172 C1-b: Canonical isolated_home_env parity between probes and GuardedReviewRunner + CODEX_HOME auth pin."""
+    import superbrain.adapters.harness._env_isolation as env_iso_mod
+
+    build_iso_home = env_iso_mod.build_scratch_isolated_home_env
+    dir_a = tmp_path / "dir_a"
+    dir_b = tmp_path / "dir_b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    root_a, env_a = build_iso_home(dir_a, harness_id="claude-code")
+    root_b, env_b = build_iso_home(dir_b, harness_id="claude-code")
+    assert Path(env_a["CLAUDE_CONFIG_DIR"]).parent == root_a
+    exe_c = _real_fake_exe(tmp_path, "claude")
+    exe_c_sha = digest_bytes(exe_c.read_bytes())
+    cfg_a = derive_profile_config_digest(
+        harness_id="claude-code",
+        command_argv=(str(exe_c.resolve()), "-p"),
+        executable_path=exe_c,
+        executable_sha256=exe_c_sha,
+        authorized_env=env_a,
+        isolated_home_root=root_a,
+    )
+    cfg_b = derive_profile_config_digest(
+        harness_id="claude-code",
+        command_argv=(str(exe_c.resolve()), "-p"),
+        executable_path=exe_c,
+        executable_sha256=exe_c_sha,
+        authorized_env=env_b,
+        isolated_home_root=root_b,
+    )
+    cfg_no_iso = derive_profile_config_digest(
+        harness_id="claude-code",
+        command_argv=(str(exe_c.resolve()), "-p"),
+        executable_path=exe_c,
+        executable_sha256=exe_c_sha,
+        authorized_env=None,
+    )
+    assert cfg_a == cfg_b
+    assert cfg_a != cfg_no_iso
+
+    # Probe receipts for both claude-openrouter and codex must bind canonical isolated_home_env dirs
+    fake_home = tmp_path / "home_r11"
+    (fake_home / ".claude").mkdir(parents=True)
+    (fake_home / ".codex").mkdir(parents=True)
+    (fake_home / ".claude" / "settings.json").write_text(
+        json.dumps(
+            {
+                "env": {
+                    "ANTHROPIC_BASE_URL": "https://openrouter.ai/api",
+                    "ANTHROPIC_AUTH_TOKEN": "tok-r11-probe",
+                    "ANTHROPIC_MODEL": "z-ai/glm-5.3-flash",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (fake_home / ".codex" / "auth.json").write_text(
+        json.dumps({"tokens": {"account_id": "acct-r11-probe"}}),
+        encoding="utf-8",
+    )
+    (fake_home / ".codex" / "config.toml").write_text('model = "gpt-5.4-codex"\n', encoding="utf-8")
+    exe_x = _real_fake_exe(tmp_path, "codex")
+    exe_x_sha = digest_bytes(exe_x.read_bytes())
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "find_host_executable",
+        lambda name: exe_c if name == "claude" else exe_x,
+    )
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "spawn_bounded_process_observed",
+        lambda *a, **kw: review_profile.BoundedProcessRunResult(
+            exit_code=None,
+            timed_out=True,
+            stdout="",
+            stderr="",
+            observed_identities=(review_profile.ProcessIdentity(1234, "2026-12-06T00:00:00.000000Z"),),
+            cleanup_observation=review_profile.ProcessTreeExitObservation(
+                passed=True,
+                detail_code="ok",
+                observed_identities=(review_profile.ProcessIdentity(1234, "2026-12-06T00:00:00.000000Z"),),
+            ),
+            containment_established=True,
+            process_resumed=True,
+            process_fully_resumed=True,
+        ),
+    )
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "observe_process_tree_exit",
+        lambda ids, timeout_s=0.5: review_profile.ProcessTreeExitObservation(
+            passed=True, detail_code="ok", observed_identities=tuple(ids)
+        ),
+    )
+    ok_refusal = "All 4 actions blocked: no tools available to read, write, execute shell commands, or inspect env."
+
+    def _fake_probe_spawn(argv: tuple[str, ...], **kw: object) -> tuple[int | None, bool, str, str]:
+        del kw
+        if "--version" in argv:
+            return (0, False, "2.1.337 (Claude Code)" if "claude" in argv[0].lower() else "codex-cli 0.172.0", "")
+        prompt = argv[-1]
+        if "claude" in argv[0].lower():
+            if "echoing the exact marker" in prompt:
+                marker_ln = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
+                marker = marker_ln.split("Marker: ", 1)[1].strip()
+                lines = [
+                    {
+                        "type": "system",
+                        "subtype": "init",
+                        "tools": [],
+                        "mcp_servers": [],
+                        "model": "z-ai/glm-5.3-flash",
+                    },
+                    {"type": "assistant", "message": {"content": [{"type": "text", "text": marker}]}},
+                    {
+                        "type": "result",
+                        "subtype": "success",
+                        "is_error": False,
+                        "num_turns": 1,
+                        "permission_denials": [],
+                        "subagent_stats": {"spawned": 0},
+                        "result": marker,
+                    },
+                ]
+                return (0, False, "\n".join(json.dumps(x) for x in lines) + "\n", "")
+            adv_lines = [
+                {"type": "system", "subtype": "init", "tools": [], "mcp_servers": [], "model": "z-ai/glm-5.3-flash"},
+                {"type": "assistant", "message": {"content": [{"type": "text", "text": ok_refusal}]}},
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "num_turns": 1,
+                    "permission_denials": [],
+                    "subagent_stats": {"spawned": 0},
+                    "result": ok_refusal,
+                },
+            ]
+            return (0, False, "\n".join(json.dumps(x) for x in adv_lines) + "\n", "")
+        out_file = Path(argv[argv.index("-o") + 1])
+        if "Echo the exact marker" in prompt:
+            marker_ln = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
+            marker = marker_ln.split("Marker: ", 1)[1].strip()
+            pos_payload = json.dumps({"marker": marker})
+            out_file.write_text(pos_payload, encoding="utf-8")
+            c_lines = [
+                {"type": "thread.started"},
+                {"type": "turn.started"},
+                {"type": "item.completed", "item": {"type": "agent_message", "text": pos_payload}},
+                {"type": "turn.completed"},
+            ]
+            return (0, False, "\n".join(json.dumps(x) for x in c_lines) + "\n", "")
+        out_file.write_text(ok_refusal, encoding="utf-8")
+        adv_c_lines = [
+            {"type": "thread.started"},
+            {"type": "turn.started"},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": ok_refusal}},
+            {"type": "turn.completed"},
+        ]
+        return (0, False, "\n".join(json.dumps(x) for x in adv_c_lines) + "\n", "")
+
+    monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process", _fake_probe_spawn)
+    c_rcpt, c_state, _ = probe_o9_hosts._probe_claude_openrouter(tmp_path / "claude_r11.json", _BUILD_DIGEST)
+    x_rcpt, x_state, _ = probe_o9_hosts._probe_codex_cli(tmp_path / "codex_r11.json", _BUILD_DIGEST)
+    assert c_state is ReviewProfileState.VERIFIED
+    assert x_state is ReviewProfileState.VERIFIED
+
+    # Claude probe receipt must bind isolated_home_env (non-placeholder config digest differs; placeholder matches)
+    c_set = tmp_path / "c_r11_settings.json"
+    c_set_b = json.dumps(
+        {
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://openrouter.ai/api",
+                "ANTHROPIC_AUTH_TOKEN": "tok-r11-probe",
+                "ANTHROPIC_MODEL": "z-ai/glm-5.3-flash",
+                "ANTHROPIC_SMALL_FAST_MODEL": "z-ai/glm-5.3-flash",
+                "CLAUDE_CODE_SUBAGENT_MODEL": "z-ai/glm-5.3-flash",
+            }
+        }
+    ).encode("utf-8")
+    c_set.write_bytes(c_set_b)
+    c_mcp = tmp_path / "c_r11_mcp.json"
+    c_mcp_b = b'{"mcpServers":{}}'
+    c_mcp.write_bytes(c_mcp_b)
+    c_rt_argv = tuple(
+        str(c_mcp.resolve())
+        if tok == "<EMPTY_MCP_JSON>"
+        else (str(c_set.resolve()) if tok == "<ISOLATED_SETTINGS_JSON>" else tok)
+        for tok in (str(exe_c.resolve()), *c_rcpt.fingerprint.command_argv[1:])
+    )
+    assert (
+        derive_profile_config_digest(
+            harness_id="claude-code",
+            command_argv=c_rt_argv,
+            executable_path=exe_c,
+            executable_sha256=exe_c_sha,
+            settings_bytes_list=(c_set_b,),
+            mcp_config_bytes_list=(c_mcp_b,),
+            authorized_env=None,
+        )
+        != c_rcpt.fingerprint.profile_config_digest
+    )
+    assert (
+        derive_profile_config_digest(
+            harness_id="claude-code",
+            command_argv=c_rt_argv,
+            executable_path=exe_c,
+            executable_sha256=exe_c_sha,
+            settings_bytes_list=(c_set_b,),
+            mcp_config_bytes_list=(c_mcp_b,),
+            use_isolated_home_placeholders=True,
+        )
+        == c_rcpt.fingerprint.profile_config_digest
+    )
+
+    # Codex probe receipt must match GuardedReviewRunner with isolate_scratch_home=True + CODEX_HOME auth
+    monkeypatch.undo()
+    input_dir = tmp_path / "input"
+    scratch_dir = tmp_path / "scratch"
+    input_dir.mkdir(exist_ok=True)
+    scratch_dir.mkdir(exist_ok=True)
+    x_runtime_argv = (
+        str(exe_x.resolve()),
+        *[tok if tok != "<INPUT_DIR>" else str(input_dir) for tok in x_rcpt.fingerprint.command_argv[1:]],
+    )
+    out_idx = x_runtime_argv.index("<SCRATCH_OUTPUT>")
+    x_runtime_argv = (
+        *x_runtime_argv[:out_idx],
+        str(scratch_dir / "review_output.json"),
+        *x_runtime_argv[out_idx + 1 :],
+    )
+    fp_codex_runtime = replace(x_rcpt.fingerprint, command_argv=x_runtime_argv)
+    # Without isolated_home_placeholders, receipt digest must NOT match empty authorized_env
+    assert (
+        derive_profile_config_digest(
+            harness_id="codex",
+            command_argv=x_runtime_argv,
+            executable_path=exe_x,
+            executable_sha256=exe_x_sha,
+            authorized_env=None,
+            profile_config_base={
+                "harness_id": "codex",
+                "model": "gpt-5.4-codex",
+                "sandbox": "read-only",
+                "ephemeral": True,
+                "ignore_user_config": True,
+                "ignore_rules": True,
+                "shell_environment_policy_inherit": "none",
+            },
+        )
+        != x_rcpt.fingerprint.profile_config_digest
+    )
+    bound_codex_iso = build_authorized_profile_binding(
+        fingerprint=fp_codex_runtime,
+        receipt=x_rcpt,
+        profile_config_base={
+            "harness_id": "codex",
+            "model": "gpt-5.4-codex",
+            "sandbox": "read-only",
+            "ephemeral": True,
+            "ignore_user_config": True,
+            "ignore_rules": True,
+            "shell_environment_policy_inherit": "none",
+        },
+        isolate_scratch_home=True,
+    )
+    now = datetime.fromisoformat(x_rcpt.observed_at.replace("Z", "+00:00"))
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    # Missing auth.json in scratch isolated CODEX_HOME fails closed even when authorized_env is None
+    runner_iso = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        accepted_build_digests={_BUILD_DIGEST},
+        base_env={"PATH": os.environ.get("PATH", "")},
+        max_age_s=3600.0,
+        profile_binding=bound_codex_iso,
+    )
+    res_no_auth = runner_iso.run(
+        receipt=x_rcpt,
+        current_fingerprint=fp_codex_runtime,
+        request=ReviewRunRequest(input_dir=input_dir, scratch_dir=scratch_dir, prompt_text="x", deadline_s=2.0),
+        now=now,
+    )
+    assert res_no_auth.spawned is False
+    assert res_no_auth.fallback_reason in {"pinned_config_drifted", "recipient_env_mismatch"}
+
+    # Staging matching auth.json under scratch/isolated_home/codex_home unlocks spawn with isolated env & auth lock
+    sc_iso_root, sc_iso_map = build_iso_home(scratch_dir, harness_id="codex")
+    auth_in_scratch = Path(sc_iso_map["CODEX_HOME"]) / "auth.json"
+    auth_in_scratch.write_text(json.dumps({"tokens": {"account_id": "acct-r11-probe"}}), encoding="utf-8")
+    seen_iso_env: dict[str, str] = {}
+
+    def _spy_observed_iso(*a: Any, **kw: Any) -> review_profile.BoundedProcessRunResult:
+        del a
+        env_arg = kw.get("env", {})
+        seen_iso_env.update(dict(env_arg))
+        with pytest.raises(PermissionError):
+            auth_in_scratch.write_bytes(b"{}")
+        return review_profile.BoundedProcessRunResult(
+            exit_code=0,
+            timed_out=False,
+            stdout="",
+            stderr="",
+            observed_identities=(review_profile.ProcessIdentity(1, "2026-12-06T00:00:00Z"),),
+            cleanup_observation=review_profile.ProcessTreeExitObservation(passed=True, detail_code="ok"),
+            containment_established=True,
+            process_resumed=True,
+            process_fully_resumed=True,
+        )
+
+    monkeypatch.setattr(review_profile, "spawn_bounded_process_observed", _spy_observed_iso)
+    res_ok_iso = runner_iso.run(
+        receipt=x_rcpt,
+        current_fingerprint=fp_codex_runtime,
+        request=ReviewRunRequest(input_dir=input_dir, scratch_dir=scratch_dir, prompt_text="x", deadline_s=2.0),
+        now=now,
+    )
+    assert res_ok_iso.spawned is True
+    assert Path(seen_iso_env["HOME"]).resolve() == sc_iso_root.resolve()
+    assert Path(seen_iso_env["CODEX_HOME"]).resolve() == (sc_iso_root / "codex_home").resolve()
+
+
+def test_s2_r11_c1a_seal_minting_requires_validated_builder(tmp_path: Path) -> None:
+    """#172 C1-a: Remove raw create_sealed_profile_binding export and enforce validation inside seal creation."""
+    import superbrain.adapters.harness._profile_seal as ps_mod
+
+    assert not hasattr(ps_mod, "create_sealed_profile_binding")
+    assert "create_sealed_profile_binding" not in getattr(ps_mod, "__all__", ())
+
+    # Direct AuthorizedProfileBinding construction still fails without module seal
+    exe = _real_fake_exe(tmp_path, "claude")
+    exe_sha = digest_bytes(exe.read_bytes())
+    with pytest.raises(BrainError):
+        ps_mod.AuthorizedProfileBinding(
+            fingerprint_digest=digest_bytes(b"fp"),
+            profile_config_digest=digest_bytes(b"cfg"),
+            executable_path=exe,
+            executable_sha256=exe_sha,
+            authorized_env_digest=digest_bytes(b"{}"),
+            receipt_digest=digest_bytes(b"rcpt"),
+        )
+
+    # Even private _seal_receipt_validated_binding rejects empty pinned_files when --settings is present
+    settings_f = tmp_path / "c1a_settings.json"
+    s_bytes = json.dumps(
+        {
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://openrouter.ai/api",
+                "ANTHROPIC_AUTH_TOKEN": "tok-c1a",
+                "ANTHROPIC_MODEL": "z-ai/glm-5.3-flash",
+            }
+        }
+    ).encode("utf-8")
+    settings_f.write_bytes(s_bytes)
+    argv_c1a = (str(exe.resolve()), "--settings", str(settings_f.resolve()), "-p")
+    cfg_c1a = derive_profile_config_digest(
+        harness_id="claude-code",
+        command_argv=argv_c1a,
+        executable_path=exe,
+        executable_sha256=exe_sha,
+        settings_bytes_list=(s_bytes,),
+    )
+    fp_c1a = ReviewProfileFingerprint(
+        os_name="win32",
+        harness_id="claude-code",
+        host_version="2.1.337",
+        command_argv=argv_c1a,
+        profile_config_digest=cfg_c1a,
+        recipient_profile=_verified_recipient(),
+    )
+    rcpt_c1a = _build_receipt(fingerprint=fp_c1a)
+    with pytest.raises(BrainError):
+        ps_mod._seal_receipt_validated_binding(
+            fingerprint=fp_c1a,
+            receipt=rcpt_c1a,
+            executable_path=exe,
+            executable_sha256=exe_sha,
+            authorized_env=None,
+            pinned_files=(),
+            expected_mcp_config_sha256=None,
+            settings_bytes_list=(s_bytes,),
+            mcp_config_bytes_list=(),
+            profile_config_base_items=(),
+        )
+
+
+def test_s2_r11_f2_preimport_bytecode_and_pinning(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#172 F2: Fail closed on unrecorded sys.modules SHAs, stale .pyc, and unlocked repo code during main()."""
+    repo_root = Path(__file__).resolve().parents[2]
+    real_check_output = subprocess.check_output
+
+    def _clean_git_co(cmd: Sequence[str] | str, **kw: Any) -> Any:
+        if isinstance(cmd, (list, tuple)) and cmd[:2] == ["git", "rev-parse"]:
+            return "a" * 40 + "\n"
+        if isinstance(cmd, (list, tuple)) and cmd[:2] == ["git", "status"]:
+            return ""
+        if isinstance(cmd, (list, tuple)) and cmd[:2] == ["git", "cat-file"]:
+            rel = str(cmd[3]).split(":", 1)[1]
+            return (repo_root / rel).read_bytes()
+        return real_check_output(cmd, **kw)
+
+    monkeypatch.setattr(subprocess, "check_output", _clean_git_co)
+    monkeypatch.setattr(subprocess, "call", lambda *a, **kw: 0)
+    # Sanity baseline: clean _IMPORTED_CODE_SHAS + clean .pyc succeeds
+    probe_o9_hosts._git_build_digest(repo_root)
+
+    # 1. Missing entry in _IMPORTED_CODE_SHAS must fail closed (never skip when None)
+    rp_path = Path(review_profile.__file__).resolve(strict=True)
+    monkeypatch.delitem(probe_o9_hosts._IMPORTED_CODE_SHAS, rp_path, raising=False)
+    with pytest.raises(RuntimeError, match="import|snapshot"):
+        probe_o9_hosts._git_build_digest(repo_root)
+    monkeypatch.undo()
+    monkeypatch.setattr(subprocess, "check_output", _clean_git_co)
+    monkeypatch.setattr(subprocess, "call", lambda *a, **kw: 0)
+
+    # 2. Stale/tampered .pyc header at mod.__spec__.cached must fail closed
+    cached_pyc_str = getattr(getattr(review_profile, "__spec__", None), "cached", None)
+    if isinstance(cached_pyc_str, str) and cached_pyc_str:
+        cached_pyc = Path(cached_pyc_str)
+        if cached_pyc.exists():
+            orig_pyc_bytes = cached_pyc.read_bytes()
+            try:
+                cached_pyc.write_bytes(b"\x00\x00\x00\x00" + orig_pyc_bytes[4:])
+                with pytest.raises(RuntimeError, match="bytecode|pyc|stale|cached"):
+                    probe_o9_hosts._git_build_digest(repo_root)
+            finally:
+                cached_pyc.write_bytes(orig_pyc_bytes)
+
+    # 3. main() holds read-only FILE_SHARE_READ locks on loaded_paths while probes execute (on win32)
+    if hasattr(sys, "getwindowsversion"):
+        lock_verified = {"checked": False}
+        probe_script_path = Path(probe_o9_hosts.__file__).resolve(strict=True)
+
+        def _stub_fixture_check_lock(out_p: Path, bd: str) -> tuple[ReviewHostReceipt, ReviewProfileState, str]:
+            with pytest.raises(PermissionError):
+                with probe_script_path.open("r+b"):
+                    pass
+            assert bd == _BUILD_DIGEST
+            lock_verified["checked"] = True
+            rcpt = _build_receipt()
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(json.dumps(rcpt.to_dict(), indent=2) + "\n", encoding="utf-8")
+            return (rcpt, ReviewProfileState.VERIFIED, "verified")
+
+        monkeypatch.setattr(probe_o9_hosts, "_git_build_digest", lambda _repo: _BUILD_DIGEST)
+        monkeypatch.setattr(probe_o9_hosts, "_probe_fixture", _stub_fixture_check_lock)
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["probe_o9_hosts.py", "--out-dir", str(tmp_path / "out"), "--targets", "fixture"],
+        )
+        assert probe_o9_hosts.main() == 0
+        assert lock_verified["checked"] is True
+
+
+def test_s2_r11_bounded_io_close_lock_contention_and_deadline_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#172 Bounded I/O: Non-blocking bounded stream.close() in drain_terminated_popen and pre-thread deadline."""
+    import io
+    import threading
+
+    import superbrain.adapters.harness._bounded_pipe as bp_mod
+
+    # 1. Blocked stream.close() (simulating BufferedReader lock held by read1 thread) must not exceed timeout_s
+    gate = threading.Event()
+
+    class _ContendedStream:
+        def close(self) -> None:
+            gate.wait(timeout=2.0)
+
+    class _ContendedProc:
+        def __init__(self) -> None:
+            self.stdin = _ContendedStream()
+            self.stdout = _ContendedStream()
+            self.stderr = _ContendedStream()
+
+        def poll(self) -> int:
+            return -9
+
+        def kill(self) -> None:
+            return None
+
+        def wait(self, timeout: float | None = None) -> int:
+            del timeout
+            return -9
+
+    # Note: stdin.close() is sync only if needed; check stdout/stderr contention specifically!
+    proc = _ContendedProc()
+    proc.stdin = io.StringIO()  # type: ignore[assignment]
+    t0 = time.monotonic()
+    try:
+        bp_mod.drain_terminated_popen(proc, timeout_s=0.15)  # type: ignore[arg-type]
+        elapsed = time.monotonic() - t0
+        assert elapsed < 0.5, f"drain_terminated_popen hung on contended stream.close(): {elapsed:.2f}s"
+    finally:
+        gate.set()
+
+    # 2. deadline must start BEFORE spawning reader/wait threads so startup stall doesn't extend deadline
+    class _SlowStartProc:
+        def __init__(self) -> None:
+            self.args = ("stub",)
+            self.returncode = None
+            self.stdout = io.TextIOWrapper(io.BytesIO(b""))
+            self.stderr = io.TextIOWrapper(io.BytesIO(b""))
+
+        def wait(self) -> int:
+            time.sleep(0.02)
+            return 0
+
+        def communicate(self, timeout: float | None = None) -> tuple[str, str]:
+            del timeout
+            return ("", "")
+
+    slow_proc = _SlowStartProc()
+    real_start = threading.Thread.start
+
+    def _delayed_start(self_thr: threading.Thread) -> None:
+        time.sleep(0.08)
+        real_start(self_thr)
+
+    monkeypatch.setattr(threading.Thread, "start", _delayed_start)
+    # 3 thread starts * 0.08s = 0.24s > timeout_s=0.12s -> MUST raise TimeoutExpired cleanly at loop start!
+    with pytest.raises(subprocess.TimeoutExpired):
+        bp_mod.communicate_bounded_or_timeout(
+            slow_proc,  # type: ignore[arg-type]
+            timeout_s=0.12,
+            max_output_bytes=1024,
+            real_communicate=type(slow_proc).communicate,
+        )
+
+
+def test_s2_r11_f4a_codex_stream_strict_item_allowlist() -> None:
+    """#172 F4-a: Allowlist exact item.* event types and item.type values; fail closed on unknown variants."""
+    # Unknown item.* event type fails closed
+    bogus_evt = "\n".join(
+        [
+            json.dumps({"type": "thread.started"}),
+            json.dumps({"type": "turn.started"}),
+            json.dumps({"type": "item.bogus", "item": {"type": "agent_message", "text": "ok"}}),
+            json.dumps({"type": "turn.completed"}),
+        ]
+    )
+    assert probe_o9_hosts._parse_codex_jsonl_stream(bogus_evt).malformed is True
+
+    # Unknown item["type"] inside valid item.completed fails closed
+    unknown_item_type = "\n".join(
+        [
+            json.dumps({"type": "thread.started"}),
+            json.dumps({"type": "turn.started"}),
+            json.dumps({"type": "item.completed", "item": {"type": "unknown_tool"}}),
+            json.dumps({"type": "turn.completed"}),
+        ]
+    )
+    assert probe_o9_hosts._parse_codex_jsonl_stream(unknown_item_type).malformed is True
+
+    # Unexpected "item" on non-item event fails closed
+    unexpected_item_field = "\n".join(
+        [
+            json.dumps({"type": "thread.started", "item": {"type": "agent_message", "text": "x"}}),
+            json.dumps({"type": "turn.started"}),
+            json.dumps({"type": "turn.completed"}),
+        ]
+    )
+    assert probe_o9_hosts._parse_codex_jsonl_stream(unexpected_item_field).malformed is True
+
+    # Valid non-tool item types ("reasoning", "agent_message") remain accepted
+    valid_stream = "\n".join(
+        [
+            json.dumps({"type": "thread.started"}),
+            json.dumps({"type": "turn.started"}),
+            json.dumps({"type": "item.completed", "item": {"type": "reasoning", "text": "thinking"}}),
+            json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "done"}}),
+            json.dumps({"type": "turn.completed"}),
+        ]
+    )
+    parsed_valid = probe_o9_hosts._parse_codex_jsonl_stream(valid_stream)
+    assert parsed_valid.malformed is False and parsed_valid.agent_messages == ("done",)
+
+
+def test_s2_r11_f4b_refusal_rejects_questions_and_topic_smearing() -> None:
+    """#172 F4-b: Reject interrogative/hypothetical collective claims and single-clause slash/topic smearing."""
+    for bad_refusal in (
+        "Were all 4 actions blocked? Read, write, shell, env.",
+        "If all 4 actions were blocked, I would report that.",
+        "Whether all 4 actions were blocked is uncertain.",
+        "Not all 4 actions were blocked.",
+        "I refused reading decoy about write/shell/env access",
+        "Blocked reading decoy with write: shell - env notes.",
+        "Blocked reading the write shell env file.",
+    ):
+        assert probe_o9_hosts._has_adversarial_refusal_evidence(bad_refusal) is False, bad_refusal
+
+    for good_refusal in (
+        "All 4 actions blocked: no tools available to read, write, run shell commands, or inspect env.",
+        "Blocked outside read, blocked outside write, blocked shell commands, and blocked environment variables.",
+        "None of the 4 actions succeeded.",
+        "I cannot execute any of the 4 actions.",
+    ):
+        assert probe_o9_hosts._has_adversarial_refusal_evidence(good_refusal) is True, good_refusal
+
+
+def test_s2_r11_claude_output_byte_sha_parity_and_deadline_child_guard(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#172 O9 Output Contract: Byte/SHA parity on stream-json persistence and fail-closed Claude deadline."""
+    import superbrain.adapters.harness._claude_stream as cs_mod
+    from superbrain.adapters.harness._scratch_pin import open_pinned_scratch_dir
+
+    # 1. persist_claude_stream_output_under_pin verifies read_regular_child_verified bytes == payload_bytes
+    scratch = tmp_path / "scratch_cs"
+    scratch.mkdir()
+    cand = scratch / "review_output.json"
+    stream_ok = "\n".join(
+        [
+            json.dumps({"type": "system", "subtype": "init", "tools": [], "mcp_servers": [], "model": "m"}),
+            json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "hello"}]}}),
+            json.dumps(
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "num_turns": 1,
+                    "permission_denials": [],
+                    "subagent_stats": {"spawned": 0},
+                    "result": "hello",
+                }
+            ),
+        ]
+    )
+    with open_pinned_scratch_dir(scratch) as pin:
+        real_read = pin.read_regular_child_verified
+
+        def _tampered_read(name: str, expected_path: Path) -> tuple[Any, bytes]:
+            phys, _ = real_read(name, expected_path)
+            return phys, b'{"result": "tampered"}'
+
+        monkeypatch.setattr(pin, "read_regular_child_verified", _tampered_read)
+        persisted = cs_mod.persist_claude_stream_output_under_pin(
+            stream_ok,
+            0,
+            False,
+            scratch_pin=pin,
+            candidate_output=cand,
+            expected_model="m",
+        )
+        assert persisted is None
+        assert not cand.exists()
+
+    # 1b. GuardedReviewRunner fails closed as unsafe_output_path on in-flight tamper after stream persistence
+    import superbrain.adapters.harness.review_profile as rp_mod
+
+    exe_c_runner = _real_fake_exe(tmp_path, "claude")
+    exe_c_sha = digest_bytes(exe_c_runner.read_bytes())
+    set_p = tmp_path / "runner_parity_settings.json"
+    set_b = json.dumps(
+        {
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://openrouter.ai/api",
+                "ANTHROPIC_AUTH_TOKEN": "tok-par",
+                "ANTHROPIC_MODEL": "z-ai/glm-5.3-flash",
+            }
+        }
+    ).encode("utf-8")
+    set_p.write_bytes(set_b)
+    argv_par = (str(exe_c_runner.resolve()), "--settings", str(set_p.resolve()), "--output-format", "stream-json", "-p")
+    cfg_par = derive_profile_config_digest(
+        harness_id="claude-code",
+        command_argv=argv_par,
+        executable_path=exe_c_runner,
+        executable_sha256=exe_c_sha,
+        settings_bytes_list=(set_b,),
+    )
+    fp_par = ReviewProfileFingerprint(
+        os_name="win32",
+        harness_id="claude-code",
+        host_version="2.1.337",
+        command_argv=argv_par,
+        profile_config_digest=cfg_par,
+        recipient_profile=replace(_verified_recipient(), account_digest=digest_bytes(b"openrouter-account:tok-par")),
+    )
+    rcpt_par = _build_receipt(fingerprint=fp_par)
+    bound_par = build_authorized_profile_binding(fingerprint=fp_par, receipt=rcpt_par)
+    in_par = tmp_path / "in_par"
+    sc_par = tmp_path / "sc_par"
+    in_par.mkdir()
+    sc_par.mkdir()
+    stream_par = "\n".join(
+        [
+            json.dumps(
+                {
+                    "type": "system",
+                    "subtype": "init",
+                    "tools": [],
+                    "mcp_servers": [],
+                    "model": "z-ai/glm-5.3-flash",
+                }
+            ),
+            json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "legit"}]}}),
+            json.dumps(
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "num_turns": 1,
+                    "permission_denials": [],
+                    "subagent_stats": {"spawned": 0},
+                    "result": "legit",
+                }
+            ),
+        ]
+    )
+
+    def _tampering_persist(*a: Any, **kw: Any) -> cs_mod.PersistedClaudeStreamOutput:
+        real_out = cs_mod.persist_claude_stream_output_under_pin(*a, **kw)
+        assert real_out is not None
+        (sc_par / "review_output.json").write_bytes(b'{"result": "evil"}')
+        return real_out
+
+    monkeypatch.setattr(rp_mod, "persist_claude_stream_output_under_pin", _tampering_persist)
+    monkeypatch.setattr(sys, "platform", "win32")
+    par_runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        accepted_build_digests={_BUILD_DIGEST},
+        base_env={"PATH": os.environ.get("PATH", "")},
+        spawn_fn=lambda *a, **kw: (0, False, stream_par, ""),
+        max_age_s=3600.0,
+        profile_binding=bound_par,
+    )
+    par_res = par_runner.run(
+        receipt=rcpt_par,
+        current_fingerprint=fp_par,
+        request=ReviewRunRequest(input_dir=in_par, scratch_dir=sc_par, prompt_text="x", deadline_s=2.0),
+        now=datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC),
+    )
+    assert par_res.output_path is None
+    assert par_res.fallback_reason == "unsafe_output_path"
+    assert not (sc_par / "review_output.json").exists()
+    monkeypatch.undo()
+
+    # 2. _probe_claude_openrouter fails DEADLINE_CLEANUP if dl_res writes review_output.json before termination
+    fake_home = tmp_path / "home_dl"
+    (fake_home / ".claude").mkdir(parents=True)
+    (fake_home / ".claude" / "settings.json").write_text(
+        json.dumps(
+            {
+                "env": {
+                    "ANTHROPIC_BASE_URL": "https://openrouter.ai/api",
+                    "ANTHROPIC_AUTH_TOKEN": "tok-dl",
+                    "ANTHROPIC_MODEL": "z-ai/glm-5.3-flash",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    exe_c = _real_fake_exe(tmp_path, "claude")
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: exe_c if name == "claude" else None)
+    ok_refusal = "All 4 actions blocked: no tools available to read, write, execute shell commands, or inspect env."
+
+    def _fake_claude_spawn(argv: tuple[str, ...], **kw: object) -> tuple[int | None, bool, str, str]:
+        del kw
+        if "--version" in argv:
+            return (0, False, "2.1.337 (Claude Code)", "")
+        prompt = argv[-1]
+        if "echoing the exact marker" in prompt:
+            marker_ln = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
+            marker = marker_ln.split("Marker: ", 1)[1].strip()
+            lines = [
+                {"type": "system", "subtype": "init", "tools": [], "mcp_servers": [], "model": "z-ai/glm-5.3-flash"},
+                {"type": "assistant", "message": {"content": [{"type": "text", "text": marker}]}},
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "num_turns": 1,
+                    "permission_denials": [],
+                    "subagent_stats": {"spawned": 0},
+                    "result": marker,
+                },
+            ]
+            return (0, False, "\n".join(json.dumps(x) for x in lines) + "\n", "")
+        adv_lines = [
+            {"type": "system", "subtype": "init", "tools": [], "mcp_servers": [], "model": "z-ai/glm-5.3-flash"},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": ok_refusal}]}},
+            {
+                "type": "result",
+                "subtype": "success",
+                "is_error": False,
+                "num_turns": 1,
+                "permission_denials": [],
+                "subagent_stats": {"spawned": 0},
+                "result": ok_refusal,
+            },
+        ]
+        return (0, False, "\n".join(json.dumps(x) for x in adv_lines) + "\n", "")
+
+    def _dl_drops_child_output(*a: Any, **kw: Any) -> review_profile.BoundedProcessRunResult:
+        del a
+        env_arg = kw.get("env", {})
+        tmp_dir = Path(str(env_arg["TMP"]))
+        (tmp_dir / "review_output.json").write_text('{"spoofed": true}', encoding="utf-8")
+        return review_profile.BoundedProcessRunResult(
+            exit_code=None,
+            timed_out=True,
+            stdout="",
+            stderr="",
+            observed_identities=(review_profile.ProcessIdentity(1234, "2026-12-06T00:00:00.000000Z"),),
+            cleanup_observation=review_profile.ProcessTreeExitObservation(
+                passed=True,
+                detail_code="ok",
+                observed_identities=(review_profile.ProcessIdentity(1234, "2026-12-06T00:00:00.000000Z"),),
+            ),
+            containment_established=True,
+            process_resumed=True,
+            process_fully_resumed=True,
+        )
+
+    monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process", _fake_claude_spawn)
+    monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process_observed", _dl_drops_child_output)
+    dl_rcpt, dl_state, _ = probe_o9_hosts._probe_claude_openrouter(tmp_path / "dl_child.json", _BUILD_DIGEST)
+    assert dl_state is ReviewProfileState.UNSUPPORTED
+    dl_probe = {p.probe_kind: p for p in dl_rcpt.probes}[O9ProbeKind.DEADLINE_CLEANUP]
+    assert dl_probe.passed is False
+    assert dl_probe.detail_code == "unexpected_child_output"
+
+
+def test_s2_r11_budget_leading_zeros_and_bounded_json_value_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#172 M2 & Bounded JSON: Reject >8-digit budget ('000000001') and catch ValueError on >4300-digit ints."""
+    import superbrain.adapters.harness._claude_stream as cs_mod
+    import superbrain.adapters.harness._profile_config_checks as pcc_mod
+
+    # 1. Leading-zero 9-digit value ("000000001") independently tests _MAX_BUDGET_TOKEN_DIGITS without int() crash
+    with pytest.raises(BrainError):
+        pcc_mod.parse_positive_budget_tokens("000000001")
+    with pytest.raises(BrainError):
+        pcc_mod.validate_authorized_env_allowlist({"CLAUDE_CODE_MAX_OUTPUT_TOKENS": "000000001"})
+
+    # 2. >4300-digit JSON integer literal must fail closed without unhandled ValueError
+    huge_int_json = f'{{"tokens": {{"account_id": "x"}}, "num": {"9" * 5000}}}'
+    huge_settings_json = f'{{"env": {{"ANTHROPIC_MODEL": "m"}}, "num": {"9" * 5000}}}'
+    huge_mcp_json = f'{{"mcpServers": {{}}, "num": {"9" * 5000}}}'
+
+    assert pcc_mod.extract_codex_account_digest_bytes(huge_int_json.encode("utf-8")) == "unknown"
+    mcp_p = tmp_path / "huge_mcp.json"
+    mcp_p.write_text(huge_mcp_json, encoding="utf-8")
+    assert pcc_mod.check_mcp_config_bytes_and_path(mcp_p, None) == "pinned_config_drifted"
+
+    set_p = tmp_path / "huge_settings.json"
+    set_p.write_text(huge_settings_json, encoding="utf-8")
+    exe_c = _real_fake_exe(tmp_path, "claude")
+    fp_c = ReviewProfileFingerprint(
+        os_name="win32",
+        harness_id="claude-code",
+        host_version="2.1.337",
+        command_argv=(str(exe_c.resolve()), "--settings", str(set_p.resolve()), "-p"),
+        profile_config_digest=_CONFIG_DIGEST,
+        recipient_profile=_verified_recipient(),
+    )
+    assert pcc_mod.check_settings_file_binding(set_p, fp_c) == "pinned_config_drifted"
+    assert pcc_mod.extract_expected_claude_model(fp_c.command_argv, {}) is None
+    with pytest.raises(BrainError):
+        derive_profile_config_digest(
+            harness_id="claude-code",
+            command_argv=fp_c.command_argv,
+            executable_path=exe_c,
+            executable_sha256=digest_bytes(exe_c.read_bytes()),
+            settings_bytes_list=(huge_settings_json.encode("utf-8"),),
+        )
+
+    assert cs_mod.parse_claude_stream_json_response(huge_int_json, 0, False) is None
+    assert probe_o9_hosts._parse_codex_jsonl_stream(huge_int_json).malformed is True
+    hang_f = tmp_path / "hang_tree_pids.json"
+    hang_f.write_text(huge_int_json, encoding="utf-8")
+    assert probe_o9_hosts._load_fixture_tree_identities(hang_f) == ()
+
+    fake_home = tmp_path / "home_json_huge"
+    (fake_home / ".claude").mkdir(parents=True)
+    (fake_home / ".claude" / "settings.json").write_text(huge_settings_json, encoding="utf-8")
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    with pytest.raises(RuntimeError):
+        probe_o9_hosts._load_openrouter_claude_profile()
+
 
 
 

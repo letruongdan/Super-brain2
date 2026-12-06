@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import sys
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 
 from superbrain.adapters.harness._env_isolation import reject_case_variant_duplicates
@@ -49,10 +49,11 @@ from superbrain.adapters.harness._profile_seal import (
     VerifiedReviewOutput as VerifiedReviewOutput,
 )
 from superbrain.adapters.harness._profile_seal import (
-    compute_executable_bound_config_digest as compute_executable_bound_config_digest,
+    _pin_and_validate_cli_configs,
+    _seal_receipt_validated_binding,
 )
 from superbrain.adapters.harness._profile_seal import (
-    create_sealed_profile_binding as _create_sealed_profile_binding,
+    compute_executable_bound_config_digest as compute_executable_bound_config_digest,
 )
 from superbrain.adapters.harness._profile_seal import (
     open_pinned_readonly_bytes as _open_pinned_readonly_bytes,
@@ -143,6 +144,21 @@ def match_receipt_command_argv(receipt_argv: tuple[str, ...], runtime_argv: tupl
     return True
 
 
+def _merge_isolated_home_env(
+    isolated_home_env: Mapping[str, str] | None,
+    authorized_env: Mapping[str, str] | None,
+) -> dict[str, str]:
+    merged = dict(isolated_home_env or {})
+    if authorized_env:
+        for key, val in authorized_env.items():
+            if sys.platform == "win32":
+                upper = key.upper()
+                for existing in [k for k in merged if k.upper() == upper and k != key]:
+                    del merged[existing]
+            merged[key] = val
+    return merged
+
+
 def _verify_bound_config_digest(
     *,
     profile_binding: AuthorizedProfileBinding,
@@ -152,7 +168,23 @@ def _verify_bound_config_digest(
     settings_bytes_list: tuple[bytes, ...],
     mcp_bytes_list: tuple[bytes, ...],
     authorized_env: Mapping[str, str] | None,
+    isolated_home_env: Mapping[str, str] | None = None,
+    isolated_home_root: Path | None = None,
+    use_isolated_home_placeholders: bool = False,
 ) -> str | None:
+    use_iso = profile_binding.isolate_scratch_home
+    effective_iso_root: Path | None = None
+    effective_placeholders = False
+    effective_auth: dict[str, str] | None = None
+    if use_iso:
+        if isolated_home_env is not None and isolated_home_root is not None:
+            effective_auth = _merge_isolated_home_env(isolated_home_env, authorized_env)
+            effective_iso_root = isolated_home_root
+        else:
+            effective_auth = dict(authorized_env) if authorized_env else None
+            effective_placeholders = bool(use_isolated_home_placeholders or isolated_home_root is None)
+    else:
+        effective_auth = dict(authorized_env) if authorized_env else None
     try:
         derived_cfg = derive_profile_config_digest(
             harness_id=current_fingerprint.harness_id,
@@ -161,7 +193,9 @@ def _verify_bound_config_digest(
             executable_sha256=exe_sha,
             settings_bytes_list=settings_bytes_list,
             mcp_config_bytes_list=mcp_bytes_list,
-            authorized_env=authorized_env if authorized_env else None,
+            authorized_env=effective_auth or None,
+            isolated_home_root=effective_iso_root,
+            use_isolated_home_placeholders=effective_placeholders,
             profile_config_base=dict(profile_binding.profile_config_base_items)
             if profile_binding.profile_config_base_items
             else None,
@@ -186,54 +220,6 @@ def _check_mcp_config_file(
     return _check_mcp_config_bytes_and_path(mcp_path, expected_sha, raw_bytes=raw_bytes)
 
 
-def _pin_cli_config_flag(
-    raw_arg: str,
-    *,
-    flag: str,
-    validator: Callable[[Path, bytes], str | None],
-    file_digest_map: dict[Path, str],
-) -> tuple[str, bytes]:
-    resolved, raw = _resolve_pinned_file_and_bytes(Path(raw_arg), error_msg=f"invalid {flag} file")
-    err = validator(resolved, raw)
-    if err is not None:
-        raise BrainError(ErrorCode.INVALID_INPUT, f"invalid {flag} file: {err}")
-    sha = digest_bytes(raw)
-    prior_sha = file_digest_map.get(resolved)
-    if prior_sha is not None and prior_sha != sha:
-        raise BrainError(ErrorCode.INVALID_INPUT, "pinned file digest mismatch")
-    file_digest_map[resolved] = sha
-    return sha, raw
-
-
-def _pin_and_validate_cli_configs(
-    fingerprint: ReviewProfileFingerprint,
-    file_digest_map: dict[Path, str],
-) -> tuple[str | None, tuple[bytes, ...], tuple[bytes, ...]]:
-    settings_bytes: list[bytes] = []
-    for settings_arg in _cli_flag_values(fingerprint.command_argv, ("--settings",)):
-        _, raw_s = _pin_cli_config_flag(
-            settings_arg,
-            flag="--settings",
-            validator=lambda p, raw: _check_settings_file_binding(p, fingerprint, raw_bytes=raw),
-            file_digest_map=file_digest_map,
-        )
-        settings_bytes.append(raw_s)
-    pinned_mcp_sha: str | None = None
-    mcp_bytes: list[bytes] = []
-    for mcp_arg in _cli_flag_values(fingerprint.command_argv, ("--mcp-config",)):
-        mcp_sha, raw_m = _pin_cli_config_flag(
-            mcp_arg,
-            flag="--mcp-config",
-            validator=lambda p, raw: _check_mcp_config_file(p, None, raw_bytes=raw),
-            file_digest_map=file_digest_map,
-        )
-        if pinned_mcp_sha is not None and mcp_sha != pinned_mcp_sha:
-            raise BrainError(ErrorCode.INVALID_INPUT, "conflicting --mcp-config files")
-        pinned_mcp_sha = mcp_sha
-        mcp_bytes.append(raw_m)
-    return pinned_mcp_sha, tuple(settings_bytes), tuple(mcp_bytes)
-
-
 def build_authorized_profile_binding(
     *,
     fingerprint: ReviewProfileFingerprint,
@@ -242,20 +228,16 @@ def build_authorized_profile_binding(
     expected_executable_sha256: str | None = None,
     authorized_env: Mapping[str, str] | None = None,
     pinned_files: Mapping[Path, str] | Sequence[tuple[Path, str]] = (),
+    isolated_home_root: Path | None = None,
+    isolate_scratch_home: bool = False,
 ) -> AuthorizedProfileBinding:
     """Create a receipt-anchored cryptographic binding over ``fingerprint``, executable, config files, and env."""
     if not fingerprint.command_argv or any(is_placeholder_argv_token(t) for t in fingerprint.command_argv):
         raise BrainError(ErrorCode.INVALID_INPUT, "runtime command_argv must contain concrete paths")
     if receipt is None:
         raise BrainError(ErrorCode.INVALID_INPUT, "profile binding requires verified receipt")
-    if receipt.compute_digest() != receipt.receipt_digest:
-        raise BrainError(ErrorCode.INVALID_INPUT, "receipt digest invalid")
-    if receipt.fingerprint.profile_config_digest != fingerprint.profile_config_digest:
-        raise BrainError(ErrorCode.INVALID_INPUT, "receipt profile_config_digest mismatch")
     if not match_receipt_command_argv(receipt.fingerprint.command_argv, fingerprint.command_argv):
         raise BrainError(ErrorCode.INVALID_INPUT, "receipt command_argv mismatch")
-    if receipt.fingerprint.recipient_profile.segment_key() != fingerprint.recipient_profile.segment_key():
-        raise BrainError(ErrorCode.INVALID_INPUT, "receipt recipient_profile mismatch")
 
     resolved_exe, exe_bytes = _resolve_pinned_file_and_bytes(
         Path(fingerprint.command_argv[0]),
@@ -280,7 +262,12 @@ def build_authorized_profile_binding(
             raise BrainError(ErrorCode.INVALID_INPUT, "pinned file digest mismatch")
         file_digest_map[resolved_pf] = expected_sha
 
-    pinned_mcp_sha, settings_bytes_list, mcp_bytes_list = _pin_and_validate_cli_configs(fingerprint, file_digest_map)
+    pinned_mcp_sha, settings_bytes_list, mcp_bytes_list = _pin_and_validate_cli_configs(
+        fingerprint,
+        file_digest_map,
+        settings_validator=lambda p, raw: _check_settings_file_binding(p, fingerprint, raw_bytes=raw),
+        mcp_validator=lambda p, raw: _check_mcp_config_file(p, None, raw_bytes=raw),
+    )
 
     cleaned_auth: dict[str, str] = {}
     if authorized_env is not None:
@@ -324,29 +311,19 @@ def build_authorized_profile_binding(
         command_argv=fingerprint.command_argv,
         authorized_env=cleaned_auth if authorized_env is not None else None,
     )
-    derived_cfg = derive_profile_config_digest(
-        harness_id=fingerprint.harness_id,
-        command_argv=fingerprint.command_argv,
+    return _seal_receipt_validated_binding(
+        fingerprint=fingerprint,
+        receipt=receipt,
         executable_path=resolved_exe,
         executable_sha256=exe_sha,
-        settings_bytes_list=settings_bytes_list,
-        mcp_config_bytes_list=mcp_bytes_list,
         authorized_env=cleaned_auth if authorized_env is not None else None,
-        profile_config_base=dict(base_items) if base_items else None,
-    )
-    if derived_cfg != fingerprint.profile_config_digest or derived_cfg != receipt.fingerprint.profile_config_digest:
-        raise BrainError(ErrorCode.INVALID_INPUT, "profile_config_digest mismatch against executable and config")
-
-    return _create_sealed_profile_binding(
-        fingerprint_digest=fingerprint.compute_digest(),
-        profile_config_digest=fingerprint.profile_config_digest,
-        executable_path=resolved_exe,
-        executable_sha256=exe_sha,
-        authorized_env_digest=_canonical_env_digest(cleaned_auth),
-        receipt_digest=receipt.receipt_digest,
         pinned_files=tuple(file_digest_map.items()),
         expected_mcp_config_sha256=pinned_mcp_sha,
+        settings_bytes_list=settings_bytes_list,
+        mcp_config_bytes_list=mcp_bytes_list,
         profile_config_base_items=base_items,
+        isolated_home_root=isolated_home_root,
+        isolate_scratch_home=isolate_scratch_home,
     )
 
 
@@ -357,6 +334,9 @@ def verify_runtime_executable_and_binding(
     profile_binding: AuthorizedProfileBinding | None,
     is_custom_spawn: bool,
     receipt: ReviewHostReceipt | None = None,
+    isolated_home_env: Mapping[str, str] | None = None,
+    isolated_home_root: Path | None = None,
+    use_isolated_home_placeholders: bool = False,
 ) -> str | None:
     """Return static fail-closed reason code if runtime executable or env drifts from verified profile."""
     if not current_fingerprint.command_argv or any(
@@ -463,6 +443,9 @@ def verify_runtime_executable_and_binding(
             settings_bytes_list=tuple(settings_bytes_list),
             mcp_bytes_list=tuple(mcp_bytes_list),
             authorized_env=authorized_env,
+            isolated_home_env=isolated_home_env,
+            isolated_home_root=isolated_home_root,
+            use_isolated_home_placeholders=use_isolated_home_placeholders,
         )
 
     return None
@@ -474,6 +457,8 @@ def pin_and_verify_profile_for_spawn(
     current_fingerprint: ReviewProfileFingerprint,
     *,
     authorized_env: Mapping[str, str] | None = None,
+    isolated_home_env: Mapping[str, str] | None = None,
+    isolated_home_root: Path | None = None,
 ) -> Iterator[None]:
     """Hold non-writable/non-deletable Win32 read handles on exe, pinned files, and CLI configs across launch."""
     if not _verify_binding_seal(profile_binding):
@@ -559,14 +544,32 @@ def pin_and_verify_profile_for_spawn(
             )
             if env_err is not None:
                 raise BrainError(ErrorCode.INVALID_INPUT, env_err)
-            codex_home = _lookup_case_insensitive(authorized_env, "CODEX_HOME")
-            if codex_home is not None:
-                _, auth_bytes = _get_locked(Path(codex_home) / "auth.json")
-                if (
-                    _extract_codex_account_digest_bytes(auth_bytes)
-                    != current_fingerprint.recipient_profile.account_digest
-                ):
-                    raise BrainError(ErrorCode.INVALID_INPUT, "recipient_env_mismatch")
+        if current_fingerprint.harness_id == "codex":
+            explicit_codex = _lookup_case_insensitive(authorized_env, "CODEX_HOME") if authorized_env else None
+            effective_codex = explicit_codex or (
+                _lookup_case_insensitive(isolated_home_env, "CODEX_HOME") if isolated_home_env else None
+            )
+            if effective_codex is not None:
+                codex_auth = Path(effective_codex) / "auth.json"
+                has_api_key = bool(authorized_env and _lookup_case_insensitive(authorized_env, "OPENAI_API_KEY"))
+                require_codex_auth = (
+                    explicit_codex is not None
+                    or codex_auth.exists()
+                    or is_reparse_or_symlink(codex_auth)
+                    or (
+                        profile_binding.isolate_scratch_home
+                        and current_fingerprint.recipient_profile.account_digest != "unknown"
+                        and not has_api_key
+                    )
+                    or (current_fingerprint.recipient_profile.account_digest != "unknown" and not has_api_key)
+                )
+                if require_codex_auth:
+                    _, auth_bytes = _get_locked(codex_auth)
+                    if (
+                        _extract_codex_account_digest_bytes(auth_bytes)
+                        != current_fingerprint.recipient_profile.account_digest
+                    ):
+                        raise BrainError(ErrorCode.INVALID_INPUT, "recipient_env_mismatch")
 
         cfg_err = _verify_bound_config_digest(
             profile_binding=profile_binding,
@@ -576,6 +579,8 @@ def pin_and_verify_profile_for_spawn(
             settings_bytes_list=tuple(locked_settings_bytes),
             mcp_bytes_list=tuple(locked_mcp_bytes),
             authorized_env=authorized_env,
+            isolated_home_env=isolated_home_env,
+            isolated_home_root=isolated_home_root,
         )
         if cfg_err is not None:
             raise BrainError(ErrorCode.INVALID_INPUT, cfg_err)

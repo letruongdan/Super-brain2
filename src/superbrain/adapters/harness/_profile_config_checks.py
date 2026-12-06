@@ -6,7 +6,11 @@ import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from superbrain.adapters.harness._env_isolation import reject_case_variant_duplicates
+from superbrain.adapters.harness._env_isolation import (
+    isolated_home_placeholder_mapping,
+    normalize_bound_dir_identity,
+    reject_case_variant_duplicates,
+)
 from superbrain.adapters.harness._scratch_pin import is_reparse_or_symlink, is_valid_non_symlink_dir
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
@@ -126,7 +130,7 @@ def extract_codex_account_digest_bytes(raw_bytes: bytes) -> str:
     """Extract canonical Codex account SHA-256 digest from raw ``auth.json`` bytes."""
     try:
         raw = json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (UnicodeDecodeError, ValueError):
         return "unknown"
     if not isinstance(raw, Mapping):
         return "unknown"
@@ -173,7 +177,7 @@ def check_mcp_config_bytes_and_path(
     try:
         raw = raw_bytes if raw_bytes is not None else mcp_path.read_bytes()
         parsed = json.loads(raw.decode("utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, ValueError):
         return "pinned_config_drifted"
     if not isinstance(parsed, Mapping) or set(parsed) != {"mcpServers"} or parsed["mcpServers"] != {}:
         return "pinned_config_drifted"
@@ -194,7 +198,7 @@ def check_settings_file_binding(
     try:
         raw = raw_bytes if raw_bytes is not None else settings_path.read_bytes()
         parsed = json.loads(raw.decode("utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, ValueError):
         return "pinned_config_drifted"
     if not isinstance(parsed, Mapping) or set(parsed) != {"env"}:
         return "pinned_config_drifted"
@@ -444,6 +448,8 @@ def derive_profile_config_digest(
     settings_bytes_list: Sequence[bytes] = (),
     mcp_config_bytes_list: Sequence[bytes] = (),
     authorized_env: Mapping[str, str] | None = None,
+    isolated_home_root: Path | None = None,
+    use_isolated_home_placeholders: bool = False,
     profile_config_base: Mapping[str, JsonValue] | None = None,
 ) -> str:
     """Derive canonical ``profile_config_digest`` over exe, flags, non-secret settings/budgets, dirs, and MCP SHAs."""
@@ -451,6 +457,16 @@ def derive_profile_config_digest(
         resolved_exe = executable_path.resolve(strict=True)
     except OSError as exc:
         raise BrainError(ErrorCode.INVALID_INPUT, "executable not found for config digest") from exc
+    resolved_iso_root: Path | None = None
+    if isolated_home_root is not None:
+        if not is_valid_non_symlink_dir(isolated_home_root):
+            raise BrainError(ErrorCode.INVALID_INPUT, "isolated_home_root must be a non-symlink directory")
+        try:
+            resolved_iso_root = isolated_home_root.resolve(strict=True)
+        except OSError as exc:
+            raise BrainError(ErrorCode.INVALID_INPUT, "unresolvable isolated_home_root") from exc
+        if not is_valid_non_symlink_dir(resolved_iso_root):
+            raise BrainError(ErrorCode.INVALID_INPUT, "isolated_home_root must be a non-symlink directory")
     if len(settings_bytes_list) != len(cli_flag_values(command_argv, ("--settings",))):
         raise BrainError(ErrorCode.INVALID_INPUT, "missing --settings bytes for profile_config_digest")
     if len(mcp_config_bytes_list) != len(cli_flag_values(command_argv, ("--mcp-config",))):
@@ -461,7 +477,7 @@ def derive_profile_config_digest(
     for raw_s in settings_bytes_list:
         try:
             parsed = json.loads(raw_s.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (UnicodeDecodeError, ValueError) as exc:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid --settings json") from exc
         if not isinstance(parsed, Mapping) or set(parsed) != {"env"} or not isinstance(parsed.get("env"), Mapping):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid --settings json structure")
@@ -481,16 +497,15 @@ def derive_profile_config_digest(
         for raw_k, raw_v in sorted(cleaned_auth.items()):
             upper_k = raw_k.upper()
             if upper_k in _DIR_ENV_BIND_KEYS:
-                dir_path = Path(raw_v)
-                if not raw_v or not is_valid_non_symlink_dir(dir_path):
+                if not raw_v:
                     raise BrainError(ErrorCode.INVALID_INPUT, "invalid isolated directory in authorized_env")
-                try:
-                    resolved_dir = dir_path.resolve(strict=True)
-                except OSError as exc:
-                    raise BrainError(ErrorCode.INVALID_INPUT, "unresolvable directory in authorized_env") from exc
-                auth_dir_sha256s[upper_k] = digest_bytes(str(resolved_dir).encode("utf-8"))
+                dir_id = normalize_bound_dir_identity(Path(raw_v), resolved_iso_root=resolved_iso_root)
+                auth_dir_sha256s[upper_k] = digest_bytes(dir_id.encode("utf-8"))
             elif upper_k not in _SECRET_ENV_KEYS:
                 auth_non_secret[raw_k] = raw_v.strip()
+    if use_isolated_home_placeholders:
+        for iso_k, iso_tok in sorted(isolated_home_placeholder_mapping(harness_id).items()):
+            auth_dir_sha256s.setdefault(iso_k, digest_bytes(iso_tok.encode("utf-8")))
 
     base_items = validate_profile_config_base(
         profile_config_base,
@@ -530,7 +545,7 @@ def extract_expected_claude_model(
                     val = lookup_case_insensitive({str(k): str(v) for k, v in env_sec.items()}, key)
                     if val and val.strip():
                         return val.strip()
-        except (BrainError, UnicodeDecodeError, json.JSONDecodeError):
+        except (BrainError, UnicodeDecodeError, ValueError):
             continue
     for key in claude_primary:
         val = lookup_case_insensitive(authorized_env, key)

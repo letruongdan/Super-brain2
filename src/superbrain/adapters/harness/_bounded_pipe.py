@@ -123,11 +123,10 @@ def communicate_bounded_or_timeout(
         daemon=True,
     )
     t_wait = threading.Thread(target=_wait_proc_done, args=(proc, exit_slot, proc_done_event, wake_event), daemon=True)
+    deadline = time.monotonic() + max(0.0, timeout_s)
     t_out.start()
     t_err.start()
     t_wait.start()
-
-    deadline = time.monotonic() + max(0.0, timeout_s)
     while not proc_done_event.is_set() and not overflow_flag[0]:
         rem = deadline - time.monotonic()
         if rem <= 0:
@@ -185,6 +184,11 @@ def finalize_cleanup_observation(
     return obs, obs.passed
 
 
+def _safe_close_stream(stream: IO[str]) -> None:
+    with contextlib.suppress(OSError, ValueError):
+        stream.close()
+
+
 def drain_terminated_popen(proc: subprocess.Popen[str], *, timeout_s: float = 1.0) -> None:
     """Drain or kill terminated ``Popen`` within ``timeout_s`` without blocking on inherited pipes."""
     remaining_s = max(0.0, float(timeout_s))
@@ -226,10 +230,17 @@ def drain_terminated_popen(proc: subprocess.Popen[str], *, timeout_s: float = 1.
                 k32.WaitForSingleObject.restype = wintypes.DWORD
                 k32.WaitForSingleObject(wintypes.HANDLE(handle_int), wintypes.DWORD(wait_ms))
     if proc.poll() is not None:
+        close_threads: list[threading.Thread] = []
         for stream in (proc.stdout, proc.stderr):
-            if stream is not None:
-                with contextlib.suppress(OSError):
-                    stream.close()
+            if stream is not None and drain_deadline - time.monotonic() > 0:
+                t_close = threading.Thread(target=_safe_close_stream, args=(stream,), daemon=True)
+                t_close.start()
+                close_threads.append(t_close)
+        for t_close in close_threads:
+            rem_close = drain_deadline - time.monotonic()
+            if rem_close <= 0:
+                break
+            t_close.join(timeout=rem_close)
 
 
 __all__ = ["communicate_bounded_or_timeout", "drain_terminated_popen", "finalize_cleanup_observation"]
