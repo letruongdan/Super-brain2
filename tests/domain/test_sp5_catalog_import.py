@@ -13,8 +13,11 @@ from __future__ import annotations
 
 import builtins
 import json
+import os
 import re
 import subprocess
+import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -25,6 +28,7 @@ import pytest
 
 from scripts.inventory_sp5_catalog import (
     SourceRootSpec,
+    _detect_skill_license,
     load_verified_inventory_generation,
     scan_catalogs,
     verify_inventory_generation,
@@ -1379,3 +1383,306 @@ def test_r4_catalog_filename_variants_commonmark_fences_inherited_pack_notices_a
             f.result(timeout=5.0)
     _, _, _, final_digs = load_verified_inventory_generation(conc_dir)
     assert verify_inventory_generation(conc_dir) == final_digs
+
+
+def test_r5_scanner_commonmark_legal_files_parity_tamper_and_cross_process_lock(tmp_path: Path) -> None:
+    """R5 twins covering scanner/importer legal parsing, parity, tamper checks, and 2-proc lock."""
+    # 1. R5-1 & Subagent F1: CommonMark fence/comment/nested-list stripping, versioned filenames,
+    #    NOTICE.*.json legal scan, duplicate/list frontmatter, and structured manifest license/licenses.
+    r5_root = tmp_path / "r5_catalog"
+
+    # (a) Nested-list dedent: fenced example inside nested list, then real unfenced GPL SPDX after dedent.
+    (r5_root / "dedent-gpl").mkdir(parents=True)
+    (r5_root / "dedent-gpl" / "SKILL.md").write_text(
+        "---\nname: dedent-gpl\n---\n"
+        "- outer\n"
+        "  - inner\n"
+        "    ```text\n"
+        "    SPDX-License-Identifier: Apache-2.0\n"
+        "    ```\n"
+        "- after-dedent\n"
+        "SPDX-License-Identifier: GPL-3.0\n",
+        encoding="utf-8",
+    )
+
+    # (b) Positive & negative twins for HTML comments, blockquote fence depth, and list-tab fences:
+    #     - Unclosed backtick fence inside <!-- ... --> cannot eat real SPDX-License-Identifier AFTER -->.
+    #     - Blockquote `> ```` ` inside root ` ```` ` and nested `> > ```` ` inside `> ```` ` do not close outer fences.
+    #     - Tab-indented fence inside list (`  \t```sh`) expands tab to col 4 (<= list col 2 + 3).
+    (r5_root / "comment-unclosed-gpl").mkdir(parents=True)
+    (r5_root / "comment-unclosed-gpl" / "SKILL.md").write_text(
+        "---\nname: comment-unclosed-gpl\n---\n"
+        "<!--\n```\nexample marker inside comment\n-->\n"
+        "SPDX-License-Identifier: GPL-3.0\n",
+        encoding="utf-8",
+    )
+
+    (r5_root / "fenced-mit-v2").mkdir(parents=True)
+    (r5_root / "fenced-mit-v2" / "SKILL.md").write_text(
+        "---\nname: fenced-mit-v2\nlicense: Complete terms in LICENSEv2\n---\n"
+        "<!--\n```\n-->\n"
+        "````markdown\n"
+        "> ````\n"
+        "SPDX-License-Identifier: GPL-3.0\n"
+        "````\n"
+        "> ````markdown\n"
+        "> > ````\n"
+        "> SPDX-License-Identifier: GPL-3.0\n"
+        "> ````\n"
+        "- item\n"
+        "  \t```sh\n"
+        "  \t# SPDX-License-Identifier: AGPL-3.0\n"
+        "  \t```\n",
+        encoding="utf-8",
+    )
+    (r5_root / "fenced-mit-v2" / "LICENSEv2").write_text(
+        "MIT License\nPermission is hereby granted, free of charge, ...\n", encoding="utf-8"
+    )
+
+    # (c) COPYINGv3 + NOTICE.vendor.json with GPL clause + structured package.json licenses array.
+    (r5_root / "copyingv3-skill").mkdir(parents=True)
+    (r5_root / "copyingv3-skill" / "SKILL.md").write_text("---\nname: copyingv3-skill\n---\n# Body\n", encoding="utf-8")
+    (r5_root / "copyingv3-skill" / "COPYINGv3").write_text("GNU GENERAL PUBLIC LICENSE\nVersion 3\n", encoding="utf-8")
+
+    (r5_root / "notice-json-gpl").mkdir(parents=True)
+    (r5_root / "notice-json-gpl" / "SKILL.md").write_text(
+        "---\nname: notice-json-gpl\nlicense: MIT\n---\n# Clean\n", encoding="utf-8"
+    )
+    (r5_root / "notice-json-gpl" / "NOTICE.vendor.json").write_text(
+        '{"third_party": "GNU General Public License v3 applies to vendor helper"}', encoding="utf-8"
+    )
+
+    (r5_root / "dup-fm").mkdir(parents=True)
+    (r5_root / "dup-fm" / "SKILL.md").write_text(
+        "---\nname: dup-fm\nlicense: MIT\nlicense: Apache-2.0\n---\n", encoding="utf-8"
+    )
+
+    (r5_root / "manifest-arr").mkdir(parents=True)
+    (r5_root / "manifest-arr" / "SKILL.md").write_text("---\nname: manifest-arr\n---\n", encoding="utf-8")
+    (r5_root / "manifest-arr" / "package.json").write_text(
+        '{"name": "manifest-arr", "licenses": [{"type": "MIT"}, {"spdx": "GPL-3.0"}]}', encoding="utf-8"
+    )
+    (r5_root / "manifest-gpl").mkdir(parents=True)
+    (r5_root / "manifest-gpl" / "SKILL.md").write_text("---\nname: manifest-gpl\n---\n", encoding="utf-8")
+    (r5_root / "manifest-gpl" / "package.json").write_text(
+        '{"name": "manifest-gpl", "license": {"type": "GPL-3.0"}}', encoding="utf-8"
+    )
+
+    # (d) R5-2: 0BSD skill + Apache-2.0 bundled asset WITHOUT vs WITH NOTICE-apache.txt (exact parity twin)
+    (r5_root / "zbsd-no-notice").mkdir(parents=True)
+    (r5_root / "zbsd-no-notice" / "SKILL.md").write_text(
+        "---\nname: zbsd-no-notice\nlicense: 0BSD\n---\n", encoding="utf-8"
+    )
+    (r5_root / "zbsd-no-notice" / "LICENSE").write_text("SPDX-License-Identifier: 0BSD\n", encoding="utf-8")
+    (r5_root / "zbsd-no-notice" / "guide.md").write_text(
+        "<!-- SPDX-License-Identifier: Apache-2.0 -->\n", encoding="utf-8"
+    )
+
+    (r5_root / "zbsd-with-notice").mkdir(parents=True)
+    (r5_root / "zbsd-with-notice" / "SKILL.md").write_text(
+        "---\nname: zbsd-with-notice\nlicense: 0BSD\n---\n", encoding="utf-8"
+    )
+    (r5_root / "zbsd-with-notice" / "LICENSE").write_text("SPDX-License-Identifier: 0BSD\n", encoding="utf-8")
+    (r5_root / "zbsd-with-notice" / "guide.md").write_text(
+        "<!-- SPDX-License-Identifier: Apache-2.0 -->\n", encoding="utf-8"
+    )
+    (r5_root / "zbsd-with-notice" / "NOTICE-apache.txt").write_text(
+        "Apache License, Version 2.0\nLicensed under the Apache License, Version 2.0\n", encoding="utf-8"
+    )
+
+    # (e) Subagent F2: 3+ mixed restricted labels order-independent superstring selection
+    (r5_root / "multi-res-a").mkdir(parents=True)
+    (r5_root / "multi-res-a" / "SKILL.md").write_text(
+        "---\nname: multi-res-a\nlicense: [CC-BY-NC-4.0, GPL-3.0, GPL-3.0-or-later]\n---\n", encoding="utf-8"
+    )
+    (r5_root / "multi-res-b").mkdir(parents=True)
+    (r5_root / "multi-res-b" / "SKILL.md").write_text(
+        "---\nname: multi-res-b\nlicense: [GPL-3.0-or-later, GPL-3.0, CC-BY-NC-4.0]\n---\n", encoding="utf-8"
+    )
+
+    a_r5, local_r5, dec_r5 = scan_catalogs(
+        (SourceRootSpec("r5_loc", CatalogKind.LOCAL_SKILLS, "local_skill", r5_root),),
+        generated_at="2026-12-06T12:00:00Z",
+    )
+    by_name = {e.skill_name: e for e in local_r5.entries}
+    assert by_name["dedent-gpl"].internal_import_right is RightClassification.RESTRICTED
+    assert by_name["dedent-gpl"].skill_license.spdx_or_label == "GPL-3.0"
+    assert by_name["comment-unclosed-gpl"].internal_import_right is RightClassification.RESTRICTED
+    assert by_name["comment-unclosed-gpl"].skill_license.spdx_or_label == "GPL-3.0"
+    assert by_name["fenced-mit-v2"].skill_license.spdx_or_label == "MIT"
+    assert by_name["fenced-mit-v2"].internal_import_right is RightClassification.ALLOWED
+    assert by_name["copyingv3-skill"].skill_license.spdx_or_label == "GPL-3.0"
+    assert by_name["copyingv3-skill"].internal_import_right is RightClassification.RESTRICTED
+    assert by_name["notice-json-gpl"].internal_import_right is RightClassification.RESTRICTED
+    assert by_name["dup-fm"].skill_license.status is LicenseStatus.CONFLICTING
+    assert by_name["dup-fm"].internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED
+    assert by_name["manifest-arr"].skill_license.status is LicenseStatus.CONFLICTING
+    assert "GPL-3.0" in by_name["manifest-arr"].skill_license.spdx_or_label
+    assert by_name["manifest-arr"].internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED
+    assert by_name["manifest-gpl"].internal_import_right is RightClassification.RESTRICTED
+    assert by_name["zbsd-no-notice"].internal_import_right is RightClassification.ALLOWED
+    assert "bundled_resource_requires_license_review" in by_name["zbsd-no-notice"].missing_evidence_gaps
+    assert by_name["zbsd-no-notice"].sp6_public_export_eligible is False
+    assert by_name["zbsd-with-notice"].internal_import_right is RightClassification.ALLOWED
+    assert "bundled_resource_requires_license_review" not in by_name["zbsd-with-notice"].missing_evidence_gaps
+    assert by_name["zbsd-with-notice"].sp6_public_export_eligible is True
+    assert by_name["multi-res-a"].skill_license.spdx_or_label == by_name["multi-res-b"].skill_license.spdx_or_label
+
+    # bundle_files TOCTOU parity: _detect_skill_license reads supplied bundle_files, not stale disk LICENSE.
+    stale_dir = tmp_path / "stale_disk_lic"
+    stale_dir.mkdir()
+    (stale_dir / "LICENSE").write_text(
+        "MIT License\nPermission is hereby granted, free of charge, ...\n", encoding="utf-8"
+    )
+    bundle_lic, _ = _detect_skill_license(
+        stale_dir,
+        SourceRootSpec("r5_loc", CatalogKind.LOCAL_SKILLS, "local_skill", r5_root),
+        {},
+        "---\nname: stale\n---\n",
+        bundle_files=[
+            ("SKILL.md", b"---\nname: stale\n---\n", False),
+            ("LICENSE", b"GNU GENERAL PUBLIC LICENSE\nVersion 3\n", False),
+        ],
+    )
+    assert bundle_lic.spdx_or_label == "GPL-3.0"
+
+    # Domain importer parity for NOTICE.vendor.json GPL rejection, fenced MIT, and 0BSD+Apache+NOTICE-apache.txt
+    now = datetime(2026, 12, 6, 5, 0, tzinfo=UTC)
+    pol = CatalogPolicySnapshot(trust_generation=1)
+    prov = ProvenanceRecord("local_skills:r5_imp", "local_skill", "upstream:ex/r5@v1", True, "2026-12-06T04:50:00Z")
+    pub_scope = ImportTargetScope("owner-1", ScopeKind.PUBLIC, target_registry="public")
+    mit_lic = LicenseInfo("MIT", LicenseStatus.VERIFIED, ("license_file:LICENSE",))
+    z_lic = LicenseInfo("0BSD", LicenseStatus.VERIFIED, ("license_file:LICENSE",))
+    ap_lic = LicenseInfo("Apache-2.0", LicenseStatus.VERIFIED, ("spdx_header:guide.md",))
+
+    bad_notice_res = (
+        ImportResourcePayload("SKILL.md", b"---\nname: n\nlicense: MIT\n---\n", mit_lic),
+        ImportResourcePayload("LICENSE", b"MIT License\nPermission is hereby granted, free of charge.\n", mit_lic),
+        ImportResourcePayload(
+            "NOTICE.vendor.json", b'{"notice": "GNU General Public License v3"}',
+            LicenseInfo("MIT", LicenseStatus.VERIFIED, ("notice_file:NOTICE.vendor.json",)),
+        ),
+    )
+    bad_digs = tuple(ResourceDigest(r.rel_path, r.actual_digest()) for r in bad_notice_res)
+    bad_ref = SkillRef("s-nj", 0, 1, compute_skill_bundle_digest(bad_digs))
+    bad_appr = ImportApproval(
+        "appr-nj", ApprovalAction.SKILL_PUBLISH, bad_ref, 1, bad_digs, pub_scope, RiskLevel.HIGH, 1,
+        "2026-12-06T06:00:00Z",
+    )
+    bad_res = validate_import_candidate(
+        ImportCandidate(bad_ref, mit_lic, prov, pub_scope, bad_notice_res),
+        policy=pol, approval=bad_appr, now=now,
+    )
+    assert bad_res.status is ImportStatus.REJECTED
+    assert "license_metadata_contradicts_bytes" in bad_res.reason_codes
+
+    zbsd_ok_res = (
+        ImportResourcePayload("SKILL.md", b"---\nname: ok\nlicense: 0BSD\n---\n", z_lic),
+        ImportResourcePayload("LICENSE", b"SPDX-License-Identifier: 0BSD\n", z_lic),
+        ImportResourcePayload("guide.md", b"<!-- SPDX-License-Identifier: Apache-2.0 -->\n", ap_lic),
+        ImportResourcePayload(
+            "NOTICE-apache.txt",
+            b"Apache License, Version 2.0\nLicensed under the Apache License, Version 2.0\n",
+            ap_lic,
+        ),
+    )
+    zbsd_digs = tuple(ResourceDigest(r.rel_path, r.actual_digest()) for r in zbsd_ok_res)
+    zbsd_ref = SkillRef("s-zbsd", 0, 1, compute_skill_bundle_digest(zbsd_digs))
+    zbsd_appr = ImportApproval(
+        "appr-zbsd", ApprovalAction.SKILL_PUBLISH, zbsd_ref, 1, zbsd_digs, pub_scope, RiskLevel.HIGH, 1,
+        "2026-12-06T06:00:00Z",
+    )
+    zbsd_out = validate_import_candidate(
+        ImportCandidate(zbsd_ref, z_lic, prov, pub_scope, zbsd_ok_res),
+        policy=pol, approval=zbsd_appr, now=now,
+    )
+    assert zbsd_out.status is ImportStatus.ACCEPTED
+    assert zbsd_out.redistribution_right is RightClassification.CONDITIONAL
+
+    # 2. Subagent F3: write_inventory_reports rejects swapped/wrong catalog_kind before touching disk.
+    empty_out = tmp_path / "wrong_kind_out"
+    agency_rep, _, _ = scan_catalogs(
+        (SourceRootSpec("r5_ag", CatalogKind.AGENCY_AGENTS, "agency_pack", r5_root),),
+        generated_at="2026-12-06T12:00:00Z",
+    )
+    with pytest.raises(BrainError) as exc_kind:
+        write_inventory_reports(empty_out, local_r5, agency_rep, dec_r5)
+    assert exc_kind.value.code is ErrorCode.INTEGRITY_FAILURE
+    assert not any(empty_out.iterdir()) if empty_out.exists() else True
+
+    # 3. R5-6: Recomputed source_report_digests still fails on mutated entry/summary/decisions.
+    tamper_dir = tmp_path / "r5_tamper"
+    write_inventory_reports(tamper_dir, a_r5, local_r5, dec_r5)
+    dec_path = tamper_dir / "inventory_decisions_needed_v1.json"
+    loc_path = tamper_dir / "inventory_local_skills_v1.json"
+    orig_loc_bytes = loc_path.read_bytes()
+    mut_loc = json.loads(orig_loc_bytes.decode("utf-8"))
+    mut_loc["summary"]["total_entries"] = 999
+    mut_loc_bytes = (json.dumps(mut_loc, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    loc_path.write_bytes(mut_loc_bytes)
+    mut_dec = json.loads(dec_path.read_text(encoding="utf-8"))
+    mut_dec["summary"]["source_report_digests"]["inventory_local_skills_v1.json"] = digest_bytes(mut_loc_bytes)
+    dec_path.write_text(json.dumps(mut_dec, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    with pytest.raises(BrainError) as exc_recomp:
+        load_verified_inventory_generation(tamper_dir)
+    assert exc_recomp.value.code is ErrorCode.INTEGRITY_FAILURE
+
+    # Clean sibling positive twin passes full entry+summary+decisions check.
+    loc_path.write_bytes(orig_loc_bytes)
+    orig_dec = dict(mut_dec)
+    orig_dec["summary"]["source_report_digests"]["inventory_local_skills_v1.json"] = digest_bytes(orig_loc_bytes)
+    dec_path.write_text(json.dumps(orig_dec, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    _, verified_loc_dict, _, _ = load_verified_inventory_generation(tamper_dir)
+    assert verified_loc_dict["summary"] == local_r5.summary
+
+    # 4. R5-7: Two real OS subprocesses with DIFFERENT TEMP/TMP + concurrent verified reader thread.
+    proc_dir = tmp_path / "r5_proc_lock"
+    root_a = tmp_path / "proc_a"
+    root_b = tmp_path / "proc_b"
+    for rt, nm in ((root_a, "proc-skill-a"), (root_b, "proc-skill-b")):
+        (rt / nm).mkdir(parents=True)
+        (rt / nm / "SKILL.md").write_text(f"---\nname: {nm}\nlicense: MIT\n---\n", encoding="utf-8")
+    child_code = (
+        "import sys; from pathlib import Path; sys.path.insert(0, 'scripts'); "
+        "from inventory_sp5_catalog import CatalogKind, SourceRootSpec, scan_catalogs, write_inventory_reports; "
+        "out, rt, alias, ts = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]; "
+        "a, l, d = scan_catalogs((SourceRootSpec(alias, CatalogKind.LOCAL_SKILLS, 'local_skill', rt),), "
+        "generated_at=ts); "
+        "write_inventory_reports(out, a, l, d)"
+    )
+    reader_stop = threading.Event()
+    reader_errors: list[str] = []
+
+    def _reader() -> None:
+        while not reader_stop.is_set():
+            if (proc_dir / "inventory_decisions_needed_v1.json").exists():
+                try:
+                    load_verified_inventory_generation(proc_dir)
+                except Exception as exc:  # noqa: BLE001
+                    reader_errors.append(f"{type(exc).__name__}: {exc}")
+
+    rt_thread = threading.Thread(target=_reader, daemon=True)
+    rt_thread.start()
+    try:
+        tmp_1, tmp_2 = tmp_path / "env_tmp_1", tmp_path / "env_tmp_2"
+        tmp_1.mkdir()
+        tmp_2.mkdir()
+        env1 = {**os.environ, "TMP": str(tmp_1), "TEMP": str(tmp_1)}
+        env2 = {**os.environ, "TMP": str(tmp_2), "TEMP": str(tmp_2)}
+        p1 = subprocess.Popen(
+            [sys.executable, "-c", child_code, str(proc_dir), str(root_a), "pa", "2026-12-06T13:01:00Z"],
+            env=env1,
+        )
+        p2 = subprocess.Popen(
+            [sys.executable, "-c", child_code, str(proc_dir), str(root_b), "pb", "2026-12-06T13:02:00Z"],
+            env=env2,
+        )
+        assert p1.wait(timeout=15) == 0
+        assert p2.wait(timeout=15) == 0
+    finally:
+        reader_stop.set()
+        rt_thread.join(timeout=5)
+    assert reader_errors == []
+    assert not (proc_dir / ".inventory_sp5_catalog.lock").exists()
+    _, final_loc, _, _ = load_verified_inventory_generation(proc_dir)
+    assert final_loc["summary"]["total_entries"] == 1

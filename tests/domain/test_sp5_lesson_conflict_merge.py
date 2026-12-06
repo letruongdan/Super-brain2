@@ -1412,6 +1412,26 @@ def test_r4_lifecycle_reassessment_mixed_lineage_and_live_egress_recheck() -> No
 
     no_receipt_active = evaluate_lesson_lifecycle_oracle(pm1_active, active_lessons=(), policy=pol_g1)
     assert no_receipt_active.proof_verification.reason_code == "rejected_missing_merge_approval"
+    assert no_receipt_active.serving_eligibility.eligible is False
+    assert no_receipt_active.serving_eligibility.reason_code == "rejected_missing_merge_approval"
+    assert no_receipt_active.egress_eligibility.eligible is False
+    assert no_receipt_active.egress_eligibility.reason_code == "rejected_missing_merge_approval"
+
+    with_receipt_active = evaluate_lesson_lifecycle_oracle(
+        pm1_active, active_lessons=(), policy=pol_g1, merge_approval=pm1_appr,
+    )
+    assert with_receipt_active.serving_eligibility.eligible is True
+    assert with_receipt_active.egress_eligibility.eligible is True
+
+    # send_egress_lesson_batch enforces merge_approvals per merged USER_CONFIRMED item.
+    uc_rec = FakeEgressReceiver()
+    uc_batch_ok = send_egress_lesson_batch(
+        (pm1_active,), policy=pol_g1, receiver=uc_rec, merge_approvals={pm1_active.lesson_id: pm1_appr},
+    )
+    assert uc_batch_ok.sent is True and uc_batch_ok.included_lesson_ids == (pm1_active.lesson_id,)
+    uc_batch_no_appr = send_egress_lesson_batch((pm1_active,), policy=pol_g1, receiver=FakeEgressReceiver())
+    assert uc_batch_no_appr.sent is False
+    assert uc_batch_no_appr.excluded_reasons[pm1_active.lesson_id] == "rejected_missing_merge_approval"
 
     # Active gen-1 USER_CONFIRMED merge is blocked from serving & batch egress under gen-2 while L3 still sends.
     assert evaluate_serving_eligibility(pm1_active, policy=pol_g2).eligible is False
@@ -1635,3 +1655,252 @@ def test_r4_lifecycle_reassessment_mixed_lineage_and_live_egress_recheck() -> No
     err_batch = send_egress_lesson_batch((l3_ok,), policy=pol_g1, receiver=rec_err, policy_provider=_err_provider)
     assert err_batch.sent is False and err_batch.excluded_reasons["r4-l3"] == "policy_unavailable"
     assert len(rec_err.sent_batches) == 0
+
+
+def test_r5_conflict_review_guards_mixed_and_foreign_proofs_and_merge_approval_gates() -> None:
+    """R5 twins covering Codex R5-3, R5-4, and R5-5 across conflict review, merge, and activation."""
+    scope = ApplicabilityCondition(topic="r5_guards", os_families=("windows",))
+    pol_g1 = _policy(policy_epoch=1, jev_enabled=True)
+
+    # 1. Codex R5-3: unverified TOOL_OBSERVED fails Conflict Review even with 0 overlaps; positive twin activates.
+    verified_tp = _tool_proof(
+        proof_id="p-r5-ok", lesson_id="r5-cand", task_id="tk-r5", session_ref="sha256:" + ("1" * 64), scope=scope
+    )
+    unverified_tp = replace(verified_tp, source_verification=SourceVerification.UNVERIFIED)
+    bad_cand = _make_lesson(
+        lesson_id="r5-cand", repo_id="repo-alpha", l0="Rule R5", scope=scope, proofs=(unverified_tp,)
+    )
+    cr_unv, tr_unv = run_conflict_review(bad_cand, (), policy=pol_g1)
+    assert tr_unv is None and cr_unv.outcome is ConflictReviewOutcome.NOT_RUN_UNVERIFIED
+    assert cr_unv.reason_code == "not_run_proof_invalid:rejected_unverified_host"
+
+    good_cand = replace(bad_cand, proof_lineage=(verified_tp,))
+    cr_ok, tr_ok = run_conflict_review(good_cand, (), policy=pol_g1)
+    assert tr_ok is not None and cr_ok.passed is True
+
+    # Zero-overlap live policy mutation (epoch bump, same-epoch trust_generation/store_id/quarantine) fails closed.
+    zero_muts = (
+        replace(pol_g1, policy_epoch=2),
+        replace(pol_g1, trust_generation=2),
+        replace(pol_g1, store_id="other-store"),
+        replace(pol_g1, quarantined_digests=frozenset({good_cand.content_digest})),
+    )
+    for mutated_zero in zero_muts:
+        z_calls = [0]
+
+        def _zero_prov(target: LessonEgressPolicy = mutated_zero, box: list[int] = z_calls) -> LessonEgressPolicy:
+            box[0] += 1
+            return pol_g1 if box[0] == 1 else target
+
+        z_res, z_tr = run_conflict_review(good_cand, (), policy=pol_g1, policy_provider=_zero_prov)
+        assert z_tr is None and z_res.outcome is ConflictReviewOutcome.NOT_RUN_UNVERIFIED
+
+    # Same-epoch trust_generation change stops overlap loop mid-flight; final pre-activation check catches peer #1
+    # quarantine applied during peer #2 check_conflict.
+    p1_proof = _tool_proof(
+        proof_id="pp1", lesson_id="r5-p1", task_id="tp1", session_ref="sha256:" + ("2" * 64), scope=scope
+    )
+    peer1 = _make_lesson(
+        lesson_id="r5-p1", repo_id="repo-alpha", l0="Peer 1", scope=scope,
+        proofs=(p1_proof,), state=LessonState.ACTIVE, conflict_review_passed=True,
+    )
+    p2_proof = _tool_proof(
+        proof_id="pp2", lesson_id="r5-p2", task_id="tp2", session_ref="sha256:" + ("3" * 64), scope=scope
+    )
+    peer2 = _make_lesson(
+        lesson_id="r5-p2", repo_id="repo-beta", l0="Peer 2", scope=scope,
+        proofs=(p2_proof,), state=LessonState.ACTIVE, conflict_review_passed=True,
+    )
+
+    class _CbChecker(FakeConflictChecker):
+        def __init__(self, on_call: Callable[[int], None]) -> None:
+            super().__init__()
+            self._cb = on_call
+
+        def check_conflict(self, payload: JevConflictPayload) -> JevConflictVerdict:
+            res = super().check_conflict(payload)
+            self._cb(len(self.received_payloads))
+            return res
+
+    tg_box = [pol_g1]
+    tg_chk = _CbChecker(lambda n: tg_box.__setitem__(0, replace(pol_g1, trust_generation=2)))
+    tg_res, tg_tr = run_conflict_review(
+        good_cand, (peer1, peer2), policy=pol_g1, conflict_checker=tg_chk, policy_provider=lambda: tg_box[0]
+    )
+    assert tg_tr is None and tg_res.jev_invocations == 1 and tg_res.reason_code == "rules_overlap_trust_context_changed"
+
+    p1_rev_box = [pol_g1]
+    p1_chk = _CbChecker(
+        lambda n: p1_rev_box.__setitem__(0, replace(pol_g1, quarantined_digests=frozenset({peer1.content_digest})))
+        if n == 2
+        else None
+    )
+    p1_res, p1_tr = run_conflict_review(
+        good_cand, (peer1, peer2), policy=pol_g1, conflict_checker=p1_chk, policy_provider=lambda: p1_rev_box[0]
+    )
+    assert (
+        p1_tr is None and p1_res.jev_invocations == 2 and p1_res.reason_code == "rules_overlap_policy_admission_blocked"
+    )
+
+    # 2. Codex R5-4: mixed BUGFIX/WORLD lessons fail closed on stale/unapproved USER_CONFIRMED ancestor before
+    #    empirical fallback, and merge_lessons rejects foreign-branch USER_CONFIRMED and empirical proofs.
+    stale_uc_appr = LessonApprovalEvidence(
+        approval_id="ap-stale-uc", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="lesson_confirm", lesson_id="anc-uc", lesson_revision=1, content_digest="sha256:" + ("a" * 64),
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    anc_uc_proof = normalize_evidence_submission(
+        proof_id="pr-anc-uc", lesson_id="anc-uc", lesson_revision=1,
+        taxonomy_kind=ProofTaxonomyKind.BUGFIX, channel=IngestionChannel.APPROVAL_GATE,
+        task_id="tk-anc", session_ref=None, source_snapshot_id="snap-a",
+        claim_criterion="Anc", conclusion_scope=scope, approval=stale_uc_appr,
+    )
+    mix_dig = compute_lesson_content_digest("Mixed bugfix", "Mixed content", scope)
+    mix_appr = LessonApprovalEvidence(
+        approval_id="ap-mix-bugfix", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=2,
+        action="approve", lesson_id="r5-mix-bug", lesson_revision=1, content_digest=mix_dig,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    mix_bug = replace(
+        _make_lesson(
+            lesson_id="r5-mix-bug", repo_id="repo-alpha", l0="Mixed bugfix", scope=scope,
+            proofs=(
+                _tool_proof(
+                    proof_id="pr-mt1", lesson_id="r5-mix-bug", task_id="tm1",
+                    session_ref="sha256:" + ("4" * 64), scope=scope,
+                ),
+                anc_uc_proof,
+            ),
+        ),
+        content="Mixed content",
+        content_digest=mix_dig,
+        provenance=LessonProvenance(
+            origin_lesson_ids=("anc-uc", "r5-mix-bug"),
+            merged_from=(("anc-uc", 1, "sha256:" + ("a" * 64)),),
+            merge_approval_id="ap-mix-bugfix",
+            merge_rule_status="owner_approved",
+        ),
+    )
+    ver_mix_stale = verify_lesson_proof(
+        mix_bug, mix_bug.proof_lineage, expected_store_id="store-sp5-main",
+        current_trust_generation=2, merge_approval=mix_appr,
+    )
+    assert ver_mix_stale.verified is False and ver_mix_stale.reason_code == "rejected_stale_trust_generation"
+
+    ok_mix_appr = replace(mix_appr, trust_generation=1)
+    ver_mix_ok = verify_lesson_proof(
+        mix_bug, mix_bug.proof_lineage, expected_store_id="store-sp5-main",
+        current_trust_generation=1, merge_approval=ok_mix_appr,
+    )
+    assert ver_mix_ok.verified is True
+
+    foreign_uc_p = replace(anc_uc_proof, lesson_id="foreign-uc-branch")
+    bad_parent_uc = replace(peer1, proof_lineage=(*peer1.proof_lineage, foreign_uc_p))
+    with pytest.raises(BrainError) as exc_for_uc:
+        merge_lessons(
+            bad_parent_uc, peer2, merged_lesson_id="m-for-1", merged_l0="M1", merged_content="C",
+            merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T16:00:00Z",
+            policy_epoch=1, policy=pol_g1,
+        )
+    assert "rejected_approval_subject_mismatch" in str(exc_for_uc.value) or "rejected_foreign_branch_proof" in str(
+        exc_for_uc.value
+    )
+
+    bad_dorm_uc = replace(bad_parent_uc, state=LessonState.DORMANT, conflict_review_passed=False)
+    with pytest.raises(BrainError) as exc_for_dorm_uc:
+        merge_lessons(
+            bad_dorm_uc, peer2, merged_lesson_id="m-for-1b", merged_l0="M1b", merged_content="C",
+            merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T16:00:00Z",
+            policy_epoch=1, policy=pol_g1,
+        )
+    assert "rejected_foreign_branch_proof" in str(exc_for_dorm_uc.value)
+
+    foreign_tool_p = _tool_proof(
+        proof_id="pr-for-t", lesson_id="foreign-tool-branch", task_id="tf",
+        session_ref="sha256:" + ("5" * 64), scope=scope,
+    )
+    bad_parent_tool = replace(peer1, proof_lineage=(*peer1.proof_lineage, foreign_tool_p))
+    with pytest.raises(BrainError) as exc_for_tool:
+        merge_lessons(
+            bad_parent_tool, peer2, merged_lesson_id="m-for-2", merged_l0="M2", merged_content="C",
+            merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T16:00:00Z",
+            policy_epoch=1, policy=pol_g1,
+        )
+    assert "rejected_foreign_branch_proof" in str(exc_for_tool.value)
+
+    # 3. Codex R5-5: resolve_conflicted_lesson & reactivate_from_suspended enforce merge_approval on merged UC.
+    uc_base = replace(
+        _make_lesson(lesson_id="r5-uc-p1", repo_id="repo-alpha", l0="UC P1", scope=scope, proofs=()),
+        claim_type=ClaimType.PREFERENCE, taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION,
+    )
+    uc_ap1 = LessonApprovalEvidence(
+        approval_id="ap-r5-u1", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="lesson_confirm", lesson_id="r5-uc-p1", lesson_revision=1, content_digest=uc_base.content_digest,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    uc_p1 = replace(
+        uc_base, state=LessonState.ACTIVE, source=EvidenceSource.USER_CONFIRMED, conflict_review_passed=True,
+        proof_lineage=(
+            normalize_evidence_submission(
+                proof_id="pr-u1", lesson_id="r5-uc-p1", lesson_revision=1,
+                taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+                task_id="tu1", session_ref=None, source_snapshot_id="s1", claim_criterion="Pref",
+                conclusion_scope=scope, approval=uc_ap1,
+            ),
+        ),
+    )
+    uc_base2 = replace(
+        _make_lesson(lesson_id="r5-uc-p2", repo_id="repo-beta", l0="UC P2", scope=scope, proofs=()),
+        claim_type=ClaimType.PREFERENCE, taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION,
+    )
+    uc_ap2 = LessonApprovalEvidence(
+        approval_id="ap-r5-u2", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="lesson_confirm", lesson_id="r5-uc-p2", lesson_revision=1, content_digest=uc_base2.content_digest,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    uc_p2 = replace(
+        uc_base2, state=LessonState.ACTIVE, source=EvidenceSource.USER_CONFIRMED, conflict_review_passed=True,
+        proof_lineage=(
+            normalize_evidence_submission(
+                proof_id="pr-u2", lesson_id="r5-uc-p2", lesson_revision=1,
+                taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+                task_id="tu2", session_ref=None, source_snapshot_id="s2", claim_criterion="Pref",
+                conclusion_scope=scope, approval=uc_ap2,
+            ),
+        ),
+    )
+    m_uc_dig = compute_lesson_content_digest("Merged UC", "Combined UC", scope)
+    m_uc_appr = LessonApprovalEvidence(
+        approval_id="ap-r5-muc", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="approve", lesson_id="r5-muc", lesson_revision=1, content_digest=m_uc_dig,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    m_uc = merge_lessons(
+        uc_p1, uc_p2, merged_lesson_id="r5-muc", merged_l0="Merged UC", merged_content="Combined UC",
+        merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T16:10:00Z",
+        policy_epoch=1, approval=m_uc_appr, policy=pol_g1,
+    ).merged_lesson
+    m_conf = replace(m_uc, state=LessonState.CONFLICTED)
+    res_appr = replace(m_uc_appr, approval_id="ap-r5-resolve")
+    with pytest.raises(BrainError):
+        resolve_conflicted_lesson(
+            m_conf, target_state=LessonState.ACTIVE, approval=res_appr,
+            policy_epoch=1, recorded_at="2026-12-06T16:12:00Z", policy=pol_g1,
+        )
+    resolved_uc = resolve_conflicted_lesson(
+        m_conf, target_state=LessonState.ACTIVE, approval=res_appr,
+        policy_epoch=1, recorded_at="2026-12-06T16:12:00Z", policy=pol_g1, merge_approval=m_uc_appr,
+    ).lesson
+    assert resolved_uc.state is LessonState.ACTIVE
+
+    m_susp = replace(resolved_uc, state=LessonState.SUSPENDED)
+    with pytest.raises(BrainError):
+        reactivate_from_suspended(
+            m_susp, active_lessons=(), approval=res_appr,
+            policy_epoch=1, recorded_at="2026-12-06T16:14:00Z", policy=pol_g1,
+        )
+    react_uc = reactivate_from_suspended(
+        m_susp, active_lessons=(), approval=res_appr,
+        policy_epoch=1, recorded_at="2026-12-06T16:14:00Z", policy=pol_g1, merge_approval=m_uc_appr,
+    ).lesson
+    assert react_uc.state is LessonState.ACTIVE

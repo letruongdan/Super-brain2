@@ -1432,31 +1432,50 @@ def test_r4_post_reservation_lookup_failure_and_atomic_concurrency_slot() -> Non
 
     # 2. Concurrent senders racing for max_concurrent=1: atomic check-and-add guarantees <= 1 active dispatch.
     class _BlockingTransport(StubJevTransport):
-        def __init__(self, *, entered: threading.Event, release: threading.Event, **kwargs: object) -> None:
+        def __init__(
+            self, *, entered: threading.Event, release: threading.Event,
+            barrier: threading.Barrier | None = None, **kwargs: object,
+        ) -> None:
             super().__init__(**kwargs)  # type: ignore[arg-type]
+            self._clock = kwargs["clock"]
             self._entered = entered
             self._release = release
+            self._send_barrier = barrier
+            self._lock = threading.Lock()
+            self._active = 0
+            self.peak_in_flight = 0
             self.dispatched_count = 0
 
         def send(
             self, payload: JevOutboundPayload, *, invocation_id: str, deadline_ns: int,
         ) -> JevTransportResponse:
-            self.dispatched_count += 1
-            self._entered.set()
-            self._release.wait(timeout=2.0)
-            out = (
-                _ok(("cand-1",), {"cand-1": 0.9})
-                if payload.request_kind is JevRequestKind.SELECT
-                else ScriptedJevOutcome(status=JevTransportStatus.OK, http_status=200, classification_label="ok")
-            )
-            return StubJevTransport(outcomes=[out], clock=clock_c).send(
-                payload, invocation_id=invocation_id, deadline_ns=deadline_ns,
-            )
+            with self._lock:
+                self.dispatched_count += 1
+                self._active += 1
+                if self._active > self.peak_in_flight:
+                    self.peak_in_flight = self._active
+            try:
+                self._entered.set()
+                if self._send_barrier is not None:
+                    self._send_barrier.wait(timeout=2.0)
+                self._release.wait(timeout=2.0)
+                out = (
+                    _ok(("cand-1",), {"cand-1": 0.9})
+                    if payload.request_kind is JevRequestKind.SELECT
+                    else ScriptedJevOutcome(status=JevTransportStatus.OK, http_status=200, classification_label="ok")
+                )
+                return StubJevTransport(outcomes=[out], clock=self._clock).send(  # type: ignore[arg-type]
+                    payload, invocation_id=invocation_id, deadline_ns=deadline_ns,
+                )
+            finally:
+                with self._lock:
+                    self._active -= 1
 
     class _BarrierAccountingStore(InMemoryJevAccountingStore):
-        def __init__(self, barrier: threading.Barrier) -> None:
+        def __init__(self, barrier: threading.Barrier, cancelled: threading.Event) -> None:
             super().__init__()
             self._barrier = barrier
+            self._cancelled = cancelled
 
         def reserve_invocation(
             self, *, invocation_id: str, delivery_id: str | None, request_kind: JevRequestKind,
@@ -1470,14 +1489,20 @@ def test_r4_post_reservation_lookup_failure_and_atomic_concurrency_slot() -> Non
             self._barrier.wait(timeout=2.0)
             return rec
 
+        def cancel_unsent_reservation(self, invocation_id: str) -> JevInvocationAccountingRecord:
+            rec = super().cancel_unsent_reservation(invocation_id)
+            self._cancelled.set()
+            return rec
+
     for race_mode in ("direct_vs_direct", "queued_vs_allowlisted"):
         clock_c = StubMonotonicClock(initial_ns=1_000)
         pol_c = InMemoryJevPolicyStore(
             jev_enabled=True, max_concurrent=1, repo_policies={"repo-ok": _policy("repo-ok", "owner-1", egress=True)},
         )
         entered = threading.Event()
+        cancelled = threading.Event()
         release = threading.Event()
-        acc_c = _BarrierAccountingStore(threading.Barrier(2))
+        acc_c = _BarrierAccountingStore(threading.Barrier(2), cancelled)
         tr_c = _BlockingTransport(entered=entered, release=release, clock=clock_c, outcomes=[])
         eng_c = JevSelectionPolicyEngine(policy_port=pol_c, accounting_port=acc_c, transport=tr_c, clock=clock_c)
         if race_mode == "direct_vs_direct":
@@ -1485,8 +1510,7 @@ def test_r4_post_reservation_lookup_failure_and_atomic_concurrency_slot() -> Non
                 f1 = pool.submit(eng_c.select, _task(c1, delivery_id="r4-d1"), deadline_ns=5_000)
                 f2 = pool.submit(eng_c.select, _task(c1, delivery_id="r4-d2"), deadline_ns=5_000)
                 assert entered.wait(timeout=2.0)
-                # Hold transport open long enough for the losing thread to fail slot acquisition first.
-                threading.Event().wait(0.05)
+                assert cancelled.wait(timeout=2.0)
                 release.set()
                 o1, o2 = f1.result(timeout=2.0), f2.result(timeout=2.0)
             stops = [o1.trace.stop_reason, o2.trace.stop_reason]
@@ -1495,6 +1519,7 @@ def test_r4_post_reservation_lookup_failure_and_atomic_concurrency_slot() -> Non
             assert loser.trace.jev_sent_candidate_ids == ()
             assert loser.invocations[0].outcome == "cancelled_unsent"
             assert tr_c.dispatched_count == 1
+            assert tr_c.peak_in_flight == 1
             assert len(acc_c.list_invocations()) == 2
         else:
             q_item = eng_c.enqueue_select(_task(c1, delivery_id="r4-qa"), deadline_ns=5_000)
@@ -1508,7 +1533,7 @@ def test_r4_post_reservation_lookup_failure_and_atomic_concurrency_slot() -> Non
                     deadline_ns=5_000, sources=[(lin_ok, False, False)],
                 )
                 assert entered.wait(timeout=2.0)
-                threading.Event().wait(0.05)
+                assert cancelled.wait(timeout=2.0)
                 release.set()
                 oq = fq.result(timeout=2.0)
                 _, stop_a, inv_a = fa.result(timeout=2.0)
@@ -1520,7 +1545,29 @@ def test_r4_post_reservation_lookup_failure_and_atomic_concurrency_slot() -> Non
             else:
                 assert inv_a[0].outcome == "cancelled_unsent"
             assert tr_c.dispatched_count == 1
+            assert tr_c.peak_in_flight == 1
             assert len(acc_c.list_invocations()) == 2
+
+    # Positive twin for max_concurrent=2: two concurrent callers overlap in flight without spurious cap rejection.
+    clock_p2 = StubMonotonicClock(initial_ns=1_000)
+    pol_p2 = InMemoryJevPolicyStore(
+        jev_enabled=True, max_concurrent=2, repo_policies={"repo-ok": _policy("repo-ok", "owner-1", egress=True)},
+    )
+    entered_p2 = threading.Event()
+    release_p2 = threading.Event()
+    release_p2.set()
+    tr_p2 = _BlockingTransport(
+        entered=entered_p2, release=release_p2, barrier=threading.Barrier(2), clock=clock_p2, outcomes=[],
+    )
+    eng_p2 = JevSelectionPolicyEngine(
+        policy_port=pol_p2, accounting_port=InMemoryJevAccountingStore(), transport=tr_p2, clock=clock_p2,
+    )
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fp1 = pool.submit(eng_p2.select, _task(c1, delivery_id="r5-p2-1"), deadline_ns=5_000)
+        fp2 = pool.submit(eng_p2.select, _task(c1, delivery_id="r5-p2-2"), deadline_ns=5_000)
+        op1, op2 = fp1.result(timeout=2.0), fp2.result(timeout=2.0)
+    assert op1.trace.stop_reason is None and op2.trace.stop_reason is None
+    assert tr_p2.dispatched_count == 2 and tr_p2.peak_in_flight == 2
 
     # 3. Transport error releases the in-flight slot cleanly so next dispatch succeeds (positive twin).
     clock_rel = StubMonotonicClock(initial_ns=1_000)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -14,6 +14,7 @@ from superbrain.ports.lessons import (
     IngestionChannel,
     InterveningChange,
     LessonApprovalEvidence,
+    LessonEgressPolicy,
     LessonJsonMixin,
     LessonLedgerEntry,
     LessonProofRecord,
@@ -210,3 +211,89 @@ def normalize_evidence_submission(
         approval=approval,
         observation_summary=observation_summary,
     )
+
+
+def check_user_confirmed_admission(
+    lesson: LessonRecord,
+    policy: LessonEgressPolicy,
+    merge_approval: LessonApprovalEvidence | None,
+    validate_tuple_fn: Callable[..., str | None],
+    validate_subject_fn: Callable[..., str | None],
+    *,
+    require_merge_approval: bool = True,
+) -> tuple[str, bool] | None:
+    """Enforce live owner/store/trust-generation binding and merge approval for USER_CONFIRMED admission."""
+    uc_proofs = [p for p in lesson.proof_lineage if p.source is EvidenceSource.USER_CONFIRMED]
+    if lesson.state in (LessonState.CANDIDATE, LessonState.DORMANT):
+        return None
+    if lesson.source is not EvidenceSource.USER_CONFIRMED and not uc_proofs:
+        return None
+    if not uc_proofs:
+        return "rejected_missing_approval", False
+    has_live_direct = any(
+        (p.lesson_id, p.lesson_revision) == (lesson.lesson_id, lesson.revision)
+        and validate_tuple_fn(
+            p.approval,
+            expected_actions=("lesson_confirm",),
+            lesson=lesson,
+            expected_store_id=policy.store_id,
+            current_trust_generation=policy.trust_generation,
+        )
+        is None
+        for p in uc_proofs
+    )
+    if has_live_direct:
+        return None
+    merged_targets: dict[tuple[str, int], str] = {}
+    for pid, prev, pdigest in lesson.provenance.merged_from:
+        prev_dig = merged_targets.get((pid, prev))
+        if prev_dig is not None and prev_dig != pdigest:
+            return "rejected_approval_subject_mismatch", False
+        merged_targets[(pid, prev)] = pdigest
+    has_ancestor_uc = False
+    for uc_p in uc_proofs:
+        if (uc_p.lesson_id, uc_p.lesson_revision) == (lesson.lesson_id, lesson.revision):
+            err = validate_tuple_fn(
+                uc_p.approval,
+                expected_actions=("lesson_confirm",),
+                lesson=lesson,
+                expected_store_id=policy.store_id,
+                current_trust_generation=policy.trust_generation,
+            )
+            if err is not None:
+                return err, False
+        else:
+            has_ancestor_uc = True
+            target_digest = merged_targets.get((uc_p.lesson_id, uc_p.lesson_revision))
+            if target_digest is None:
+                return "rejected_approval_subject_mismatch", False
+            err = validate_subject_fn(
+                uc_p.approval,
+                expected_actions=("lesson_confirm",),
+                expected_owner_id=lesson.owner_id,
+                expected_lesson_id=uc_p.lesson_id,
+                expected_lesson_revision=uc_p.lesson_revision,
+                expected_content_digest=target_digest,
+                expected_store_id=policy.store_id,
+                current_trust_generation=policy.trust_generation,
+            )
+            if err is not None:
+                return err, False
+    if has_ancestor_uc:
+        if lesson.provenance.merge_rule_status != "owner_approved" or lesson.provenance.merge_approval_id is None:
+            return "rejected_missing_merge_approval", False
+        if require_merge_approval:
+            if merge_approval is None:
+                return "rejected_missing_merge_approval", False
+            m_err = validate_tuple_fn(
+                merge_approval,
+                expected_actions=("approve",),
+                lesson=lesson,
+                expected_store_id=policy.store_id,
+                current_trust_generation=policy.trust_generation,
+            )
+            if m_err is not None:
+                return m_err, False
+            if merge_approval.approval_id != lesson.provenance.merge_approval_id:
+                return "rejected_merge_approval_id_mismatch", False
+    return None

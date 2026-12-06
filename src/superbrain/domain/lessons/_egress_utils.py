@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from types import MappingProxyType
 
+from superbrain.core.errors import BrainError
 from superbrain.domain.lessons import lifecycle as _lc
 from superbrain.domain.lessons._lifecycle_types import invalid_lesson_input as _invalid
 from superbrain.ports import lessons as _lp
@@ -159,11 +160,16 @@ def check_lineage_egress(lesson: LessonRecord, policy: LessonEgressPolicy) -> tu
     return True, "egress_allowed", ()
 
 
-def evaluate_lesson_egress(lesson: LessonRecord, policy: LessonEgressPolicy) -> EgressEligibilityResult:
+def evaluate_lesson_egress(
+    lesson: LessonRecord,
+    policy: LessonEgressPolicy,
+    *,
+    merge_approval: _lp.LessonApprovalEvidence | None = None,
+) -> EgressEligibilityResult:
     """Check current ``provider_egress`` across EVERY source in ``lesson.lineage`` (§9, §14.2)."""
     if not isinstance(lesson, LessonRecord) or not isinstance(policy, LessonEgressPolicy):
         raise _invalid()
-    serving = _lc.evaluate_serving_eligibility(lesson, policy=policy)
+    serving = _lc.evaluate_serving_eligibility(lesson, policy=policy, merge_approval=merge_approval)
     if not serving.eligible:
         return EgressEligibilityResult(False, serving.reason_code, policy.policy_epoch)
     ok, reason, blocked = check_lineage_egress(lesson, policy)
@@ -231,12 +237,60 @@ def held_pending_result(
     ), None
 
 
+PolicyProvider = Callable[[], LessonEgressPolicy]
+
+
+def read_live_policy(
+    fallback: LessonEgressPolicy, provider: PolicyProvider | None
+) -> LessonEgressPolicy | None:
+    """Read current live policy from ``provider`` when given, failing closed on error or invalid type."""
+    if provider is None:
+        return fallback
+    try:
+        current = provider()
+    except (BrainError, RuntimeError, LookupError, OSError):
+        return None
+    return current if isinstance(current, LessonEgressPolicy) else None
+
+
+def verify_live_review_guard(
+    init_pol: LessonEgressPolicy,
+    cur_pol: LessonEgressPolicy | None,
+    candidate: LessonRecord,
+    peers: Sequence[LessonRecord],
+    *,
+    merge_approval: _lp.LessonApprovalEvidence | None = None,
+    require_jev_egress: bool = True,
+) -> str | None:
+    """Re-verify live policy epoch, trust context, admission, and optional Jev egress before side effects."""
+    if cur_pol is None:
+        return "rules_overlap_policy_unavailable" if require_jev_egress else "not_run_policy_unavailable"
+    if cur_pol.policy_epoch != init_pol.policy_epoch:
+        return "rules_overlap_policy_epoch_changed" if require_jev_egress else "not_run_policy_epoch_changed"
+    if cur_pol.store_id != init_pol.store_id or cur_pol.trust_generation != init_pol.trust_generation:
+        return "rules_overlap_trust_context_changed" if require_jev_egress else "not_run_trust_context_changed"
+    if require_jev_egress and not cur_pol.jev_enabled:
+        return "rules_overlap_jev_disabled"
+    if (
+        _lc.check_policy_admission(candidate, policy=cur_pol, merge_approval=merge_approval) is not None
+        or any(_lc.check_policy_admission(p, policy=cur_pol, require_merge_approval=False) is not None for p in peers)
+    ):
+        return "rules_overlap_policy_admission_blocked" if require_jev_egress else "not_run_policy_admission_blocked"
+    if require_jev_egress and (
+        not check_lineage_egress(candidate, cur_pol)[0]
+        or any(not check_lineage_egress(p, cur_pol)[0] for p in peers)
+    ):
+        return "rules_overlap_egress_denied"
+    return None
+
+
 def activate_checked(
     candidate: LessonRecord, *, mode: ConflictReviewMode, overlap_ids: tuple[str, ...], invocations: int,
     reason: str, actor: str, policy: LessonEgressPolicy, recorded_at: str,
+    merge_approval: _lp.LessonApprovalEvidence | None = None,
 ) -> tuple[ConflictReviewResult, _lc.LessonTransitionResult]:
     """Enforce admission and transition ``pending_conflict_check -> active``."""
-    blocked = _lc.check_policy_admission(candidate, policy=policy)
+    blocked = _lc.check_policy_admission(candidate, policy=policy, merge_approval=merge_approval)
     if blocked is not None:
         raise _invalid(blocked[0])
     spec = _lc.require_transition(LessonState.PENDING_CONFLICT_CHECK, LessonState.ACTIVE, actor)
@@ -251,3 +305,42 @@ def activate_checked(
         ConflictReviewOutcome.PASSED, True, mode, overlap_ids, (), LessonState.ACTIVE, invocations, reason
     )
     return res, _lc.LessonTransitionResult(activated, entry)
+
+
+def filter_egress_batch(
+    lessons: Sequence[LessonRecord],
+    active_pol: LessonEgressPolicy,
+    request_kind: str,
+    merge_approvals: Mapping[str, _lp.LessonApprovalEvidence] | None = None,
+) -> tuple[tuple[str, ...], tuple[str, ...], dict[str, str], _lp.OutboundEgressBatch | None]:
+    """Filter outbound egress batch items against live serving, Jev, lineage egress, and sanitization."""
+    included_ids, local_only_ids = [], []
+    excluded_reasons: dict[str, str] = {}
+    outbound_items: list[_lp.OutboundEgressLessonItem] = []
+    for lesson in lessons:
+        m_appr = None if merge_approvals is None else merge_approvals.get(lesson.lesson_id)
+        serving = _lc.evaluate_serving_eligibility(lesson, policy=active_pol, merge_approval=m_appr)
+        if not serving.eligible:
+            excluded_reasons[lesson.lesson_id] = serving.reason_code
+            continue
+        if not active_pol.jev_enabled:
+            local_only_ids.append(lesson.lesson_id)
+            excluded_reasons[lesson.lesson_id] = "jev_disabled"
+            continue
+        egress = evaluate_lesson_egress(lesson, active_pol, merge_approval=m_appr)
+        if not egress.eligible:
+            local_only_ids.append(lesson.lesson_id)
+            excluded_reasons[lesson.lesson_id] = egress.reason_code
+            continue
+        if not validate_outbound_clean(lesson, forbidden_lows((lesson,), active_pol)):
+            local_only_ids.append(lesson.lesson_id)
+            excluded_reasons[lesson.lesson_id] = "outbound_privacy_or_ref_leak"
+            continue
+        cand_ref = f"cand-{len(outbound_items)}"
+        outbound_items.append(_lp.OutboundEgressLessonItem(cand_ref, lesson.l0_summary, lesson.applicability))
+        included_ids.append(lesson.lesson_id)
+    batch = (
+        _lp.OutboundEgressBatch(active_pol.policy_epoch, tuple(outbound_items), request_kind)
+        if active_pol.jev_enabled and outbound_items else None
+    )
+    return tuple(included_ids), tuple(local_only_ids), excluded_reasons, batch

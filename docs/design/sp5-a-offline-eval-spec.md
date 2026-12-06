@@ -72,7 +72,7 @@ Both selectors (`baseline` vs `candidate`) run on identical blinded `EvalTaskPro
 
 ### 3.3 Evaluator Self-Verification
 - **Fixture:** [eval_synthetic_rankings_v1.json](../notes/sp5-fixtures/eval_synthetic_rankings_v1.json) (`schema_version = "sp5-eval-synthetic-v1"`, `target_evaluator_version = "offline-eval-v1"`).
-- **Coverage:** 4 synthetic tasks exercising `never_served_by_legacy`, `no_match` false positive vs abstention, `multi_candidate_same_topic` with `context_token_budget` truncation (`300` tokens), and `standard_served`, verified against hand-computed `expected_metrics` to `< 1e-9` tolerance by `verify_evaluator_against_synthetic`.
+- **Coverage:** 4 synthetic tasks exercising `never_served_by_legacy`, `no_match` false positive vs abstention, `multi_candidate_same_topic` with `context_token_budget` truncation (`300` tokens), and `standard_served`, verified against hand-computed `expected_metrics` to `< 1e-9` tolerance by `verify_evaluator_against_synthetic`. Deterministic concurrency verification avoids timing sleeps, synchronizing directly on reservation/cancellation/release events and asserting `max_concurrent` slot contention alongside a positive parallel twin.
 
 ---
 
@@ -97,7 +97,7 @@ Both selectors (`baseline` vs `candidate`) run on identical blinded `EvalTaskPro
 - Local-only candidates are excluded from `JevOutboundPayload`, scored locally by rules (`local_score >= confidence_threshold`), merged into final ranked delivery within cap & token budget, and recorded in `SelectionTrace.local_only_candidate_ids` as **IDs only** (zero titles/L0/L1/prose).
 
 ### 4.4 Retry, Policy Epoch, Accounting & Late Responses
-- **429 / 529 Retry:** Retries `RATE_LIMITED` (429) and `OVERLOADED` (529) with exponential backoff inside shared `deadline_ns`. Before every attempt and after backoff sleep, re-checks `jev_enabled`, `policy_epoch`, live egress lineage, budget cap, concurrency cap, and `deadline_ns`; never sleeps or sends past `deadline_ns`.
+- **429 / 529 Retry:** Retries `RATE_LIMITED` (429) and `OVERLOADED` (529) with exponential backoff inside shared `deadline_ns`. Before every attempt and after backoff sleep, re-checks `jev_enabled`, `policy_epoch`, live egress lineage, budget cap, concurrency cap (`_in_flight` atomic check-and-add bounded by `max_concurrent`), and `deadline_ns`; never sleeps or sends past `deadline_ns`.
 - **`policy_epoch` Invalidation:** Cache keys bind `(model, selector_version, prompt_schema_version, policy_epoch, state_digest, candidates_digest)`. Any policy/restriction mutation bumps `policy_epoch`, invalidating cached entries and blocking queued/unsent calls (`POLICY_EPOCH_CHANGED`, 0 transport calls).
 - **Pre-Send Accounting & Unknown Usage:** Each outbound call reserves `JEV_MAX_REQUEST_COST_USD = "0.002688"` (`64,000 * $0.042 / 1,000,000`) BEFORE sending. Missing/unknown usage transitions to `InvocationState.OUTCOME_UNKNOWN` (`cost_status = "unknown"`, `settled_cost_usd = None`) and **retains `"0.002688"` reservation (never `0`)** until reconciled. Monthly caps block background calls at `>= 80%` and all Jev calls at `>= 100%`.
 - **Late Responses:** Finalized `SelectionDelivery` snapshots are immutable and keyed by `delivery_id` with `delivery_digest`. `on_late_response` settles the `ProviderInvocation` (retaining `"0.002688"` if late usage is still unknown), never mutates the finalized `SelectionDelivery`, and never writes to the selection cache.

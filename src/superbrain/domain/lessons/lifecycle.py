@@ -14,6 +14,7 @@ from superbrain.domain.lessons._lifecycle_types import (
     ProofVerificationResult,
     ServingEligibilityResult,
     TransitionSpec,
+    check_user_confirmed_admission,
     normalize_evidence_submission,
 )
 from superbrain.domain.lessons._lifecycle_types import (
@@ -58,7 +59,12 @@ def has_valid_content_digest(lesson: LessonRecord) -> bool:
 
 
 def check_policy_admission(
-    lesson: LessonRecord, *, policy: LessonEgressPolicy | None = None, requesting_owner_id: str | None = None
+    lesson: LessonRecord,
+    *,
+    policy: LessonEgressPolicy | None = None,
+    requesting_owner_id: str | None = None,
+    merge_approval: LessonApprovalEvidence | None = None,
+    require_merge_approval: bool = True,
 ) -> tuple[str, bool] | None:
     """Return ``(reason_code, quarantined_flag)`` if policy, ownership, quarantine, tombstone, or digest blocks."""
     if not has_valid_content_digest(lesson):
@@ -73,27 +79,12 @@ def check_policy_admission(
         if ("lesson", lesson.lesson_id) in policy.tombstoned_holders:
             return "ineligible_tombstoned", False
         if (
-            lesson.source is EvidenceSource.USER_CONFIRMED
-            and lesson.state not in (LessonState.CANDIDATE, LessonState.DORMANT)
-        ):
-            uc_proofs = [p for p in lesson.proof_lineage if p.source is EvidenceSource.USER_CONFIRMED]
-            if not uc_proofs:
-                return "rejected_missing_approval", False
-            has_live_direct = any(
-                (p.lesson_id, p.lesson_revision) == (lesson.lesson_id, lesson.revision)
-                and p.approval is not None
-                and p.approval.store_id == policy.store_id
-                and p.approval.trust_generation == policy.trust_generation
-                for p in uc_proofs
+            uc_blocked := check_user_confirmed_admission(
+                lesson, policy, merge_approval, validate_approval_tuple, validate_approval_subject,
+                require_merge_approval=require_merge_approval,
             )
-            if not has_live_direct:
-                for uc_p in uc_proofs:
-                    if uc_p.approval is None:
-                        return "rejected_missing_approval", False
-                    if uc_p.approval.store_id != policy.store_id:
-                        return "rejected_approval_store_mismatch", False
-                    if uc_p.approval.trust_generation != policy.trust_generation:
-                        return "rejected_stale_trust_generation", False
+        ) is not None:
+            return uc_blocked
     if requesting_owner_id is not None and lesson.owner_id != requesting_owner_id:
         return "ineligible_owner_mismatch", False
     return None
@@ -364,8 +355,8 @@ def verify_lesson_proof(
         else:
             failures.append(err)
 
-    if user_confirmed_valid and not direct_uc_valid and uc_failures:
-        user_confirmed_valid = False
+    if not direct_uc_valid and uc_failures:
+        return ProofVerificationResult(False, uc_failures[0], 0, (), False, False, LessonState.CANDIDATE)
 
     sorted_keys = tuple(sorted(qualifying_keys))
     if is_proposed:
@@ -566,12 +557,18 @@ def revoke_lesson(
 
 
 def evaluate_serving_eligibility(
-    lesson: LessonRecord, *, policy: LessonEgressPolicy | None = None, requesting_owner_id: str | None = None
+    lesson: LessonRecord,
+    *,
+    policy: LessonEgressPolicy | None = None,
+    requesting_owner_id: str | None = None,
+    merge_approval: LessonApprovalEvidence | None = None,
 ) -> ServingEligibilityResult:
     """Assertion (3): pure local serving eligibility check (independent of proof & egress checks)."""
     if not isinstance(lesson, LessonRecord):
         raise _invalid()
-    blocked = check_policy_admission(lesson, policy=policy, requesting_owner_id=requesting_owner_id)
+    blocked = check_policy_admission(
+        lesson, policy=policy, requesting_owner_id=requesting_owner_id, merge_approval=merge_approval
+    )
     if blocked is not None:
         return ServingEligibilityResult(False, blocked[0], lesson.state, lesson.conflict_review_passed, blocked[1])
     if lesson.state is not LessonState.ACTIVE:

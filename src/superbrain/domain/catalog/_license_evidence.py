@@ -7,6 +7,7 @@ import re
 from collections.abc import Sequence
 from pathlib import Path
 
+from superbrain.domain.catalog._markdown_fence import strip_markdown_fenced_blocks as strip_markdown_fenced_blocks
 from superbrain.ports.catalog_import import (
     PERMISSIVE_SPDX_LICENSES,
     RESTRICTED_SPDX_LABELS,
@@ -46,12 +47,6 @@ UNRECOGNIZED_LABEL = "__UNRECOGNIZED__"
 _ADMITTED_PERMISSIVE_STATUSES = (LicenseStatus.VERIFIED, LicenseStatus.INHERITED_PACK)
 _NON_LEGAL_SUFFIXES: frozenset[str] = SCRIPT_EXTENSIONS | frozenset(
     {
-        ".json",
-        ".yaml",
-        ".yml",
-        ".toml",
-        ".xml",
-        ".csv",
         ".png",
         ".jpg",
         ".jpeg",
@@ -65,9 +60,9 @@ _NON_LEGAL_SUFFIXES: frozenset[str] = SCRIPT_EXTENSIONS | frozenset(
         ".gz",
     }
 )
-_LICENSE_NAME_RE = re.compile(r"^(?:licen[cs]e|copying)(?:[._-].+)?$")
+_LICENSE_NAME_RE = re.compile(r"^(?:licen[cs]e|copying)(?:[._-].*|v?\d.*)?$")
 _NOTICE_NAME_RE = re.compile(
-    r"^(?:notice|notices|attribution|attributions|third[_-]?party(?:[._-].*)?)(?:[._-].+)?$"
+    r"^(?:notice|notices|attribution|attributions|third[_-]?party(?:[._-].*)?)(?:[._-].*|\d.*)?$"
 )
 
 SPDX_ALIAS_MAP: dict[str, str] = {
@@ -88,7 +83,7 @@ SPDX_ALIAS_MAP: dict[str, str] = {
     "ofl-1.1": "OFL-1.1",
 }
 _SEE_LICENSE_FILE_HINTS = (
-    "complete terms in license.txt",
+    "complete terms in license",
     "license.txt has complete terms",
     "see license",
 )
@@ -103,9 +98,6 @@ _GPL_RE = re.compile(r"(?<![a-z0-9])gpl(?:v?[0-9]+(?:\.[0-9]+)*)?(?:-(?:only|or-
 _GNU_GPL_RE = re.compile(r"(?<![a-z0-9])gnu\s+general\s+public\s+license(?![a-z0-9])")
 _PROPRIETARY_WORD_RE = re.compile(r"(?<![a-z0-9])proprietary(?![a-z0-9])")
 _STANDALONE_MIT_RE = re.compile(r"^\s*(?:the\s+)?mit\s+license(?:\s*\(mit\))?\s*$", re.MULTILINE)
-_BQ_PREFIX_RE = re.compile(r"^(?:[ ]{0,3}>[ ]?)*")
-_LIST_PREFIX_RE = re.compile(r"^([ ]{0,3}(?:[-*+]|\d{1,9}[.)])[ ]+)")
-_FENCE_CAND_RE = re.compile(r"^([ ]*)(`{3,}|~{3,})(.*)$")
 
 
 def is_restricted_license_label(spdx_or_label: str) -> bool:
@@ -133,6 +125,84 @@ def parse_frontmatter(text: str) -> dict[str, str]:
     return out
 
 
+def parse_frontmatter_license_values(text: str) -> tuple[str, ...]:
+    """Extract all YAML frontmatter ``license`` declarations without overwriting duplicates."""
+    match = _FRONTMATTER_RE.match(text)
+    if not match:
+        return ()
+    out: list[str] = []
+    in_lic_block = False
+    for line in match.group(1).splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if not line.startswith((" ", "\t", "-")):
+            in_lic_block = False
+            if ":" not in line:
+                continue
+            key, val = line.split(":", 1)
+            if key.strip() != "license":
+                continue
+            raw_v = val.split(" #", 1)[0].strip()
+            if raw_v.startswith("[") and raw_v.endswith("]"):
+                for part in raw_v[1:-1].split(","):
+                    cleaned = part.strip().strip("\"'").strip()
+                    if not cleaned:
+                        out.append(UNRECOGNIZED_LABEL)
+                    elif (norm := normalize_license_label(cleaned)) is not None:
+                        out.append(norm)
+            elif raw_v in ("|", ">", "|-", ">-", ""):
+                in_lic_block = True
+            else:
+                cleaned = raw_v.strip("\"'").strip()
+                if cleaned and (norm := normalize_license_label(cleaned)) is not None:
+                    out.append(norm)
+        elif in_lic_block:
+            item = stripped[1:].strip() if stripped.startswith("-") else stripped
+            cleaned = item.split(" #", 1)[0].strip().strip("\"'").strip()
+            if cleaned and (norm := normalize_license_label(cleaned)) is not None:
+                out.append(norm)
+    return tuple(dict.fromkeys(out))
+
+
+def _walk_manifest_license(val: object, out: list[str]) -> None:
+    if isinstance(val, str):
+        cleaned = val.strip()
+        if not cleaned:
+            out.append(UNRECOGNIZED_LABEL)
+        else:
+            norm = normalize_license_label(cleaned)
+            out.append(norm if norm is not None else UNRECOGNIZED_LABEL)
+    elif isinstance(val, dict):
+        extracted = False
+        for key in ("type", "spdx", "id", "name", "license"):
+            if key in val and val[key] is not None:
+                _walk_manifest_license(val[key], out)
+                extracted = True
+        if not extracted:
+            out.append(UNRECOGNIZED_LABEL)
+    elif isinstance(val, list) and val:
+        for item in val:
+            _walk_manifest_license(item, out)
+    else:
+        out.append(UNRECOGNIZED_LABEL)
+
+
+def extract_manifest_license_values(raw_bytes: bytes) -> tuple[str, ...]:
+    """Extract normalized license labels from JSON manifests, failing closed on structured/malformed fields."""
+    try:
+        parsed = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+    except json.JSONDecodeError:
+        return (UNRECOGNIZED_LABEL,)
+    if not isinstance(parsed, dict):
+        return (UNRECOGNIZED_LABEL,)
+    out: list[str] = []
+    for key in ("license", "licenses"):
+        if key in parsed and parsed[key] is not None:
+            _walk_manifest_license(parsed[key], out)
+    return tuple(dict.fromkeys(out))
+
+
 def normalize_license_label(raw: str) -> str | None:
     """Normalize known exact SPDX aliases while preserving compound or restricted strings untruncated."""
     stripped = raw.strip()
@@ -152,79 +222,6 @@ def normalize_license_label(raw: str) -> str | None:
             return stripped
         return None
     return stripped
-
-
-def strip_markdown_fenced_blocks(text: str) -> str:
-    """Strip CommonMark fenced markdown code blocks so sample snippets are not mistaken for file license headers."""
-    kept: list[str] = []
-    fence_char: str | None = None
-    fence_len = 0
-    fence_bq_depth = 0
-    fence_min_indent = 0
-    prev_bq_depth = 0
-    list_col = 0
-    lines = text.splitlines(keepends=True)
-    idx = 0
-    while idx < len(lines):
-        line = lines[idx]
-        bq_m = _BQ_PREFIX_RE.match(line)
-        bq_prefix = bq_m.group(0) if bq_m is not None else ""
-        bq_depth = bq_prefix.count(">")
-        rest = line[len(bq_prefix):]
-        is_blank = not rest.strip()
-        leading_spaces = len(rest) - len(rest.lstrip(" "))
-
-        if fence_char is not None:
-            if bq_depth < fence_bq_depth or (
-                fence_min_indent > 0 and not is_blank and leading_spaces < fence_min_indent
-            ):
-                fence_char, fence_len, fence_bq_depth, fence_min_indent = None, 0, 0, 0
-                continue
-            close_m = _FENCE_CAND_RE.match(rest.rstrip("\r\n"))
-            if (
-                close_m is not None
-                and len(close_m.group(1)) <= fence_min_indent + 3
-                and close_m.group(2)[0] == fence_char
-                and len(close_m.group(2)) >= fence_len
-                and not close_m.group(3).strip()
-            ):
-                fence_char, fence_len, fence_bq_depth, fence_min_indent = None, 0, 0, 0
-            idx += 1
-            continue
-
-        if bq_depth != prev_bq_depth:
-            list_col = 0
-        prev_bq_depth = bq_depth
-        eval_rest = rest
-        active_list_indent = 0
-        if not is_blank:
-            if leading_spaces < list_col:
-                list_col = 0
-            list_m = _LIST_PREFIX_RE.match(rest)
-            if list_m is not None:
-                list_col = len(list_m.group(1))
-                eval_rest = rest[list_col:]
-                active_list_indent = list_col
-            else:
-                active_list_indent = list_col
-
-        open_m = _FENCE_CAND_RE.match(eval_rest.rstrip("\r\n"))
-        if open_m is not None:
-            indent_len = len(open_m.group(1))
-            marker = open_m.group(2)
-            info = open_m.group(3)
-            # Inside a list continuation, fence must sit at [list_col, list_col + 3]; else [0, 3].
-            min_ok = 0 if (active_list_indent == 0 or eval_rest is not rest) else active_list_indent
-            valid_indent = min_ok <= indent_len <= min_ok + 3
-            # Reject backtick or tilde inline spans (e.g. ```foo```, ~~~foo~~~) where marker char recurs in info string.
-            if valid_indent and marker[0] not in info:
-                fence_char, fence_len = marker[0], len(marker)
-                fence_bq_depth, fence_min_indent = bq_depth, active_list_indent
-                idx += 1
-                continue
-        kept.append(line)
-        idx += 1
-    return "".join(kept)
 
 
 def extract_spdx_headers(text: str, *, is_markdown: bool = False) -> list[str]:
@@ -401,11 +398,8 @@ def reconcile_bundle_license_bytes(
         is_md = Path(norm).suffix.lower() in {".md", ".markdown"}
         if norm == "SKILL.md":
             text = res.raw_bytes.decode("utf-8", errors="replace")
-            fm_raw = parse_frontmatter(text).get("license")
-            fm_labels: list[str] = []
-            if fm_raw and (fm_lbl := normalize_license_label(fm_raw)) is not None:
-                fm_labels.append(fm_lbl)
-                skill_evidence.append(fm_lbl)
+            fm_labels = parse_frontmatter_license_values(text)
+            skill_evidence.extend(fm_labels)
             hdrs = extract_spdx_headers(text, is_markdown=True)
             body_res = detect_body_restricted_labels(
                 strip_markdown_fenced_blocks(text).casefold(), include_acronyms=False
@@ -451,18 +445,18 @@ def reconcile_bundle_license_bytes(
                     (res.license_info, labels[0], is_clean_perm and res.license_info.status is LicenseStatus.VERIFIED)
                 )
         elif norm in MANIFEST_FILENAMES:
-            try:
-                parsed = json.loads(res.raw_bytes.decode("utf-8", errors="replace"))
-            except json.JSONDecodeError:
-                parsed = {}
-            if isinstance(parsed, dict) and isinstance(parsed.get("license"), str):
-                ml = normalize_license_label(parsed["license"])
-                ml_t = (ml,) if ml is not None else (UNRECOGNIZED_LABEL,)
-                skill_evidence.extend(ml_t)
-                ci, cr = _record_contradiction(ml_t, res.license_info, reasons, gaps)
+            ml_vals = extract_manifest_license_values(res.raw_bytes)
+            if ml_vals:
+                skill_evidence.extend(ml_vals)
+                ci, cr = _record_contradiction(ml_vals, res.license_info, reasons, gaps)
                 f_int, f_red = _narrow_opt(f_int, ci), _narrow_opt(f_red, cr)
-                if ci is None and ml is not None and ml in PERMISSIVE_SPDX_LICENSES:
-                    non_notice_permissive_labels.add(ml)
+                if (
+                    ci is None
+                    and len(ml_vals) == 1
+                    and ml_vals[0] in PERMISSIVE_SPDX_LICENSES
+                    and res.license_info.status in _ADMITTED_PERMISSIVE_STATUSES
+                ):
+                    non_notice_permissive_labels.add(ml_vals[0])
             elif _has_admitted_mismatch(res.license_info, skill_license):
                 reasons.append("license_metadata_contradicts_bytes")
                 gaps.append("skill_license_conflict")

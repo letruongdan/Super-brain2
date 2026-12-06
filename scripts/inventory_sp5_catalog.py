@@ -7,18 +7,21 @@ transcripts, or host usernames/absolute user paths into portable inventory artif
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
 import sys
 import tempfile
 import threading
+import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 
 from superbrain.core._kernel_base import ResourceDigest
 from superbrain.core.canonical import digest_bytes
@@ -44,16 +47,18 @@ from superbrain.domain.catalog import (
     normalize_bundle_rel_path,
 )
 from superbrain.domain.catalog._license_evidence import (
+    MANIFEST_FILENAMES,
     UNRECOGNIZED_LABEL,
     detect_body_restricted_labels,
     extract_license_file_labels,
+    extract_manifest_license_values,
     extract_spdx_headers,
     is_license_filename,
     is_notice_candidate_name,
-    normalize_license_label,
     parse_frontmatter,
-    strip_markdown_fenced_blocks,
+    parse_frontmatter_license_values,
 )
+from superbrain.domain.catalog._markdown_fence import strip_markdown_fenced_blocks
 from superbrain.ports.catalog_import import (
     ATTRIBUTION_OR_NOTICE_LICENSES,
     CATALOG_SCHEMA_VERSION,
@@ -168,34 +173,50 @@ def _detect_skill_license(
     root_spec: SourceRootSpec,
     frontmatter: dict[str, str],
     skill_md_text: str = "",
+    *,
+    bundle_files: Sequence[tuple[str, bytes, bool]] | None = None,
 ) -> tuple[LicenseInfo, tuple[str, ...]]:
     """Determine skill license strictly from observed files, SKILL.md SPDX/clauses, frontmatter, and spec cross-refs."""
+    _ = frontmatter
     gaps: list[str] = []
     observations: list[tuple[str, str]] = []  # (source_tag, normalized_label)
 
-    # 1. Local LICENSE* files inside skill_dir
+    # 1. Local LICENSE* files inside skill_dir (prefer already-hashed bundle bytes to prevent TOCTOU drift).
     local_license_texts = False
-    for child in sorted(skill_dir.iterdir(), key=lambda p: p.name.casefold()):
-        if child.is_file() and is_license_filename(child.name):
-            is_md = child.suffix.lower() in {".md", ".markdown"}
-            labels = extract_license_file_labels(child.read_bytes(), is_notice=False, is_markdown=is_md)
-            if not labels:
-                gaps.append("unrecognized_license_file_text")
-                observations.append((f"license_file_unrecognized:{child.name}", UNRECOGNIZED_LABEL))
-            else:
-                local_license_texts = True
-                for lbl in labels:
-                    if lbl == UNRECOGNIZED_LABEL:
-                        gaps.append("unrecognized_license_file_text")
-                        observations.append((f"license_file_unrecognized:{child.name}", UNRECOGNIZED_LABEL))
-                    else:
-                        observations.append((f"license_file:{child.name}", lbl))
+    local_lic_items: list[tuple[str, bytes]] = (
+        sorted(
+            ((name, raw) for name, raw, _ in bundle_files if "/" not in name and is_license_filename(name)),
+            key=lambda item: item[0].casefold(),
+        )
+        if bundle_files is not None
+        else [
+            (child.name, child.read_bytes())
+            for child in sorted(skill_dir.iterdir(), key=lambda p: p.name.casefold())
+            if child.is_file() and is_license_filename(child.name)
+        ]
+    )
+    for fname, raw_lic in local_lic_items:
+        is_md = Path(fname).suffix.lower() in {".md", ".markdown"}
+        labels = extract_license_file_labels(raw_lic, is_notice=False, is_markdown=is_md)
+        if not labels:
+            gaps.append("unrecognized_license_file_text")
+            observations.append((f"license_file_unrecognized:{fname}", UNRECOGNIZED_LABEL))
+        else:
+            local_license_texts = True
+            for lbl in labels:
+                if lbl == UNRECOGNIZED_LABEL:
+                    gaps.append("unrecognized_license_file_text")
+                    observations.append((f"license_file_unrecognized:{fname}", UNRECOGNIZED_LABEL))
+                else:
+                    observations.append((f"license_file:{fname}", lbl))
 
-    # 2. Frontmatter license declaration + non-fenced SKILL.md SPDX / copyleft body clauses
-    fm_license_raw = frontmatter.get("license")
-    fm_license = normalize_license_label(fm_license_raw) if fm_license_raw else None
-    if fm_license is not None:
-        observations.append(("skill_frontmatter", fm_license))
+    # 2. Frontmatter license declaration(s) + non-fenced SKILL.md SPDX / copyleft body clauses
+    for fm_lbl in parse_frontmatter_license_values(skill_md_text):
+        if fm_lbl == UNRECOGNIZED_LABEL:
+            gaps.append("unrecognized_license_file_text")
+            observations.append(("skill_frontmatter_unrecognized", UNRECOGNIZED_LABEL))
+        else:
+            observations.append(("skill_frontmatter", fm_lbl))
     if skill_md_text:
         for hdr in extract_spdx_headers(skill_md_text, is_markdown=True):
             if hdr == UNRECOGNIZED_LABEL:
@@ -208,18 +229,26 @@ def _detect_skill_license(
         ):
             observations.append(("skill_md_clause", clause))
 
-    # 3. Local package/skill/plugin JSON inside skill_dir
-    for manifest_rel in ("skill.json", "package.json", ".claude-plugin/plugin.json"):
-        mpath = skill_dir / manifest_rel
-        if mpath.is_file():
-            try:
-                parsed = json.loads(mpath.read_text(encoding="utf-8", errors="replace"))
-            except json.JSONDecodeError:
-                parsed = {}
-            if isinstance(parsed, dict) and isinstance(parsed.get("license"), str):
-                ml = normalize_license_label(parsed["license"])
-                if ml is not None:
-                    observations.append((f"manifest:{manifest_rel}", ml))
+    # 3. Local package/skill/plugin JSON inside skill_dir (prefer already-hashed bundle bytes)
+    manifest_items: list[tuple[str, bytes]] = (
+        sorted(
+            ((name, raw) for name, raw, _ in bundle_files if name in MANIFEST_FILENAMES),
+            key=lambda item: item[0],
+        )
+        if bundle_files is not None
+        else [
+            (manifest_rel, (skill_dir / manifest_rel).read_bytes())
+            for manifest_rel in sorted(MANIFEST_FILENAMES)
+            if (skill_dir / manifest_rel).is_file()
+        ]
+    )
+    for manifest_rel, mraw in manifest_items:
+        for ml in extract_manifest_license_values(mraw):
+            if ml == UNRECOGNIZED_LABEL:
+                gaps.append("unrecognized_license_file_text")
+                observations.append((f"manifest_unrecognized:{manifest_rel}", UNRECOGNIZED_LABEL))
+            else:
+                observations.append((f"manifest:{manifest_rel}", ml))
 
     # 4. Agency-agents spec §3 cross-reference handling only when no explicit local evidence exists
     if root_spec.catalog_kind is CatalogKind.AGENCY_AGENTS and not observations:
@@ -308,13 +337,12 @@ def _detect_skill_license(
             tuple(gaps),
         )
     if all(lbl != UNRECOGNIZED_LABEL and is_restricted_license_label(lbl) for lbl in unique_labels):
+        sorted_rest = sorted(set(unique_labels), key=lambda s: (len(s), s))
+        longest = sorted_rest[-1]
         chosen_restricted = (
-            max(unique_labels, key=lambda s: (len(s), s))
-            if all(
-                lbl.casefold() in unique_labels[0].casefold() or unique_labels[0].casefold() in lbl.casefold()
-                for lbl in unique_labels
-            )
-            else " / ".join(unique_labels)
+            longest
+            if all(lbl.casefold() in longest.casefold() for lbl in sorted_rest)
+            else " / ".join(sorted(set(unique_labels)))
         )
         gaps.append("restricted_or_proprietary_license")
         return (
@@ -620,9 +648,7 @@ def _classify_bundled_resource_license(
             evidence_sources=(ev_src,),
             obligations=obs,
         )
-        if skill_license.status is LicenseStatus.VERIFIED and lbl == skill_license.spdx_or_label:
-            return res_lic, (), False
-        return res_lic, ("bundled_resource_requires_license_review",), False
+        return res_lic, (), False
 
     if skill_license.status is LicenseStatus.VERIFIED:
         return (
@@ -654,7 +680,9 @@ def _build_entry(
     skill_name = fm.get("name") or Path(rel_posix).name
     version = fm.get("version")
 
-    skill_license, skill_gaps = _detect_skill_license(skill_dir, root_spec, fm, skill_md_text=skill_md_text)
+    skill_license, skill_gaps = _detect_skill_license(
+        skill_dir, root_spec, fm, skill_md_text=skill_md_text, bundle_files=files
+    )
 
     payloads = [
         ImportResourcePayload(
@@ -678,6 +706,7 @@ def _build_entry(
     ):
         declared_non_notice_labels.add(skill_license.spdx_or_label)
     notice_queue: list[tuple[str, bytes, InertResourceInspection]] = []
+    differing_verified_assets: set[str] = set()
     extra_gaps: list[str] = []
     for name, raw, exec_flag in files:
         insp = inspect_resource_inertly(
@@ -710,6 +739,10 @@ def _build_entry(
             res_license.spdx_or_label in PERMISSIVE_SPDX_LICENSES
         ):
             declared_non_notice_labels.add(res_license.spdx_or_label)
+        if res_license.status is LicenseStatus.VERIFIED and not is_lic_file and (
+            res_license.spdx_or_label != skill_license.spdx_or_label
+        ):
+            differing_verified_assets.add(res_license.spdx_or_label)
         if res_notice:
             verified_notice_labels.add(res_license.spdx_or_label)
         bundled_map[name] = BundledResourceSpec(
@@ -743,6 +776,12 @@ def _build_entry(
             is_executable=insp.is_executable,
             command_reference=insp.command_reference,
         )
+    for diff_lbl in sorted(differing_verified_assets):
+        if skill_license.status is not LicenseStatus.VERIFIED or (
+            diff_lbl in ATTRIBUTION_OR_NOTICE_LICENSES and diff_lbl not in verified_notice_labels
+        ):
+            extra_gaps.append("bundled_resource_requires_license_review")
+            break
     bundled = [bundled_map[name] for name, _, _ in files if name != "SKILL.md"]
 
     content_digest = compute_skill_bundle_digest(closure_digests)
@@ -1064,28 +1103,24 @@ def _serialize_report_bytes(report: CatalogInventoryReport | DecisionsNeededRepo
 
 
 @contextmanager
-def _inventory_publish_lock(output_dir: Path) -> Iterator[None]:
-    """Serialize inventory writes and verified reads per output_dir across threads and processes."""
-    import errno
-    import time
-
-    key = str(output_dir.resolve()).casefold()
+def _inventory_publish_lock(resolved_dir: Path) -> Iterator[None]:
+    """Serialize inventory writes and verified reads per resolved output directory across threads and processes."""
+    key = str(resolved_dir).casefold()
     with _PUBLISH_LOCKS_GUARD:
         tlock = _PUBLISH_LOCKS.get(key)
         if tlock is None:
             tlock = threading.Lock()
             _PUBLISH_LOCKS[key] = tlock
-    digest_key = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
-    lock_file = Path(tempfile.gettempdir()) / f"superbrain-sp5-inv-{digest_key}.lock"
+    lock_file = resolved_dir / ".inventory_sp5_catalog.lock"
     with tlock:
-        with lock_file.open("a+b") as handle:
-            if handle.seek(0, os.SEEK_END) == 0:
-                handle.write(b"\0")
-                handle.flush()
-            handle.seek(0)
-            if sys.platform == "win32":
-                import msvcrt
+        if sys.platform == "win32":
+            import msvcrt
 
+            with lock_file.open("a+b") as handle:
+                if handle.seek(0, os.SEEK_END) == 0:
+                    handle.write(b"\0")
+                    handle.flush()
+                handle.seek(0)
                 while True:
                     try:
                         msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
@@ -1099,14 +1134,32 @@ def _inventory_publish_lock(output_dir: Path) -> Iterator[None]:
                 finally:
                     handle.seek(0)
                     msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl  # type: ignore[import-not-found,unused-ignore]
+            try:
+                lock_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+        else:
+            import fcntl  # type: ignore[import-not-found,unused-ignore]
 
+            while True:
+                handle = lock_file.open("a+b")
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
                 try:
-                    yield
-                finally:
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                    if lock_file.exists() and os.fstat(handle.fileno()).st_ino == os.stat(lock_file).st_ino:
+                        break
+                except OSError:
+                    pass
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                handle.close()
+            try:
+                yield
+            finally:
+                try:
+                    lock_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                handle.close()
 
 
 def _validate_coherent_reports(
@@ -1114,6 +1167,10 @@ def _validate_coherent_reports(
     local_report: CatalogInventoryReport,
     decisions_report: DecisionsNeededReport,
 ) -> tuple[bytes, bytes, bytes, str, str, str]:
+    if agency_report.catalog_kind is not CatalogKind.AGENCY_AGENTS:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "agency_report catalog_kind must be agency_agents")
+    if local_report.catalog_kind is not CatalogKind.LOCAL_SKILLS:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "local_report catalog_kind must be local_skills")
     gens = (agency_report.generated_at, local_report.generated_at, decisions_report.generated_at)
     if len(set(gens)) != 1:
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "inventory reports have mismatched generated_at timestamps")
@@ -1174,6 +1231,7 @@ def write_inventory_reports(
 ) -> dict[str, str]:
     """Stage with fsync and atomically replace all three inventory JSON files with linked source digests."""
     output_dir.mkdir(parents=True, exist_ok=True)
+    resolved_dir = output_dir.resolve()
     agency_raw, local_raw, decisions_raw, agency_dig, local_dig, decisions_dig = _validate_coherent_reports(
         agency_report, local_report, decisions_report
     )
@@ -1182,11 +1240,11 @@ def write_inventory_reports(
         ("inventory_local_skills_v1.json", local_raw),
         ("inventory_decisions_needed_v1.json", decisions_raw),
     )
-    with _inventory_publish_lock(output_dir):
+    with _inventory_publish_lock(resolved_dir):
         staged: list[tuple[Path, Path]] = []
         try:
             for filename, raw in payloads:
-                fd, tmp_name = tempfile.mkstemp(prefix=f".{filename}.", suffix=".tmp", dir=str(output_dir))
+                fd, tmp_name = tempfile.mkstemp(prefix=f".{filename}.", suffix=".tmp", dir=str(resolved_dir))
                 tmp_path = Path(tmp_name)
                 try:
                     with os.fdopen(fd, "wb") as handle:
@@ -1196,7 +1254,7 @@ def write_inventory_reports(
                 except BaseException:
                     tmp_path.unlink(missing_ok=True)
                     raise
-                staged.append((tmp_path, output_dir / filename))
+                staged.append((tmp_path, resolved_dir / filename))
             for tmp_path, dest_path in staged:
                 os.replace(tmp_path, dest_path)
         finally:
@@ -1207,6 +1265,57 @@ def write_inventory_reports(
         "inventory_local_skills_v1.json": local_dig,
         "inventory_decisions_needed_v1.json": decisions_dig,
     }
+
+
+def _parse_inventory_entry_from_dict(raw: object) -> InventoryEntry:
+    if not isinstance(raw, Mapping):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "invalid inventory entry object")
+    row = cast(Mapping[str, object], raw)
+    try:
+        bundled_raw = row["bundled_resources"]
+        if not isinstance(bundled_raw, list):
+            raise ValueError("bundled_resources must be list")
+        bundled: list[BundledResourceSpec] = []
+        for item in bundled_raw:
+            if not isinstance(item, Mapping):
+                raise ValueError("bundled resource must be object")
+            b_row = cast(Mapping[str, JsonValue], item)
+            bundled.append(
+                BundledResourceSpec(
+                    rel_path=cast(str, b_row["rel_path"]),
+                    sha256=cast(str, b_row["sha256"]),
+                    byte_size=cast(int, b_row["byte_size"]),
+                    license_info=LicenseInfo.from_dict(cast(Mapping[str, JsonValue], b_row["license_info"])),
+                    is_script=cast(bool, b_row["is_script"]),
+                    is_executable=cast(bool, b_row["is_executable"]),
+                    command_reference=cast(bool, b_row["command_reference"]),
+                )
+            )
+        gaps_raw = row["missing_evidence_gaps"]
+        if not isinstance(gaps_raw, list):
+            raise ValueError("missing_evidence_gaps must be list")
+        return InventoryEntry(
+            entry_id=cast(str, row["entry_id"]),
+            catalog_kind=CatalogKind(cast(str, row["catalog_kind"])),
+            skill_name=cast(str, row["skill_name"]),
+            portable_source_id=cast(str, row["portable_source_id"]),
+            source_category=cast(str, row["source_category"]),
+            source_origin=cast(str, row["source_origin"]),
+            version=cast(str | None, row["version"]),
+            content_digest=cast(str, row["content_digest"]),
+            skill_license=LicenseInfo.from_dict(cast(Mapping[str, JsonValue], row["skill_license"])),
+            bundled_resources=tuple(bundled),
+            has_scripts=cast(bool, row["has_scripts"]),
+            has_executables=cast(bool, row["has_executables"]),
+            is_symlink_or_junction=cast(bool, row["is_symlink_or_junction"]),
+            internal_import_right=RightClassification(cast(str, row["internal_import_right"])),
+            redistribution_right=RightClassification(cast(str, row["redistribution_right"])),
+            missing_evidence_gaps=tuple(cast(list[str], gaps_raw)),
+            needs_decision=cast(bool, row["needs_decision"]),
+            sp6_public_export_eligible=cast(bool, row["sp6_public_export_eligible"]),
+        )
+    except (KeyError, TypeError, ValueError, BrainError) as exc:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"malformed inventory entry payload: {exc}") from exc
 
 
 def load_verified_inventory_generation(
@@ -1222,12 +1331,15 @@ def load_verified_inventory_generation(
         "inventory_agency_agents_v1.json": CatalogKind.AGENCY_AGENTS.value,
         "inventory_local_skills_v1.json": CatalogKind.LOCAL_SKILLS.value,
     }
+    if not output_dir.is_dir():
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"missing inventory directory: {output_dir}")
+    resolved_dir = output_dir.resolve()
     digests: dict[str, str] = {}
     parsed: dict[str, dict[str, object]] = {}
     gen_timestamps: list[str] = []
-    with _inventory_publish_lock(output_dir):
+    with _inventory_publish_lock(resolved_dir):
         for name in names:
-            path = output_dir / name
+            path = resolved_dir / name
             if not path.is_file():
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"missing inventory report: {name}")
             try:
@@ -1252,25 +1364,29 @@ def load_verified_inventory_generation(
             digests[name] = digest_bytes(raw)
             parsed[name] = doc
 
+    if len(set(gen_timestamps)) != 1:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "inconsistent generated_at across inventory reports")
+    agency_doc = parsed["inventory_agency_agents_v1.json"]
+    local_doc = parsed["inventory_local_skills_v1.json"]
     dec_doc = parsed["inventory_decisions_needed_v1.json"]
-    summary = dec_doc.get("summary")
-    if not isinstance(summary, dict):
-        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "missing decisions summary")
-    linked = summary.get("source_report_digests")
-    expected_linked = {
+    expected_linked: dict[str, JsonValue] = {
         "inventory_agency_agents_v1.json": digests["inventory_agency_agents_v1.json"],
         "inventory_local_skills_v1.json": digests["inventory_local_skills_v1.json"],
     }
-    if linked != expected_linked:
-        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "mixed or partial inventory generation detected")
-    if len(set(gen_timestamps)) != 1:
-        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "inconsistent generated_at across inventory reports")
-    return (
-        parsed["inventory_agency_agents_v1.json"],
-        parsed["inventory_local_skills_v1.json"],
-        dec_doc,
-        digests,
-    )
+    raw_ag_entries, raw_loc_entries = agency_doc.get("entries"), local_doc.get("entries")
+    if not isinstance(raw_ag_entries, list) or not isinstance(raw_loc_entries, list):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "invalid inventory entries list")
+    agency_entries = [_parse_inventory_entry_from_dict(item) for item in raw_ag_entries]
+    local_entries = [_parse_inventory_entry_from_dict(item) for item in raw_loc_entries]
+    if agency_doc.get("summary") != _summarize_entries(agency_entries):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "agency summary diverges from entries")
+    if local_doc.get("summary") != _summarize_entries(local_entries):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "local summary diverges from entries")
+    expected_dec = _build_decisions_report(agency_entries, local_entries, gen_timestamps[0]).to_dict()
+    cast(dict[str, JsonValue], expected_dec["summary"])["source_report_digests"] = expected_linked
+    if dec_doc != expected_dec:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "decisions report fails derivation or schema verification")
+    return agency_doc, local_doc, dec_doc, digests
 
 
 def verify_inventory_generation(output_dir: Path) -> dict[str, str]:
