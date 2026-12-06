@@ -1,0 +1,111 @@
+{
+  "schema_version": "sp7-native-host-receipt-v1",
+  "receipt_kind": "native",
+  "receipt_id": "rcpt-sp7-antigravity-survey-win32-001",
+  "host_id": "antigravity",
+  "host_version": "1.5.18",
+  "observed_surface": "agy_cli",
+  "os": "win32",
+  "shim_build_digest": "unknown",
+  "config_digest": "unknown",
+  "contract_pin": {
+    "sp2_commit": "bd4ef4bab7e0066589565de88935e0f97e6d683b",
+    "mcp_contract": "mcp-tools-v2",
+    "schema_digest": "sha256:bf535ccd17a8f49cf5f3f31328689c3a0856e491666c71ae95d417c7433eea3b",
+    "schema_canonical_sha256": "sha256:5e5be99f8c9b025bffb4ef2423697f1ef80881faa2f44017c12ff778def5aa1b",
+    "sp7_fixture_schema_version": "sp7-harness-fixture-v1"
+  },
+  "task": "sp7-section-b-antigravity-readonly-survey",
+  "observation_channel": "local_cli_readonly_survey",
+  "observed_calls": [
+    {
+      "call_id": "call-agy-version",
+      "command_redacted": "%LOCALAPPDATA%\\agy\\bin\\agy.exe --version",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T04:35:24Z",
+      "output_digest": "sha256:c030c5ddf315ba6ece3a541654d033cd5ab8e7e49667601238f279fc58eda1a0"
+    },
+    {
+      "call_id": "call-agy-help",
+      "command_redacted": "%LOCALAPPDATA%\\agy\\bin\\agy.exe --help",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T04:35:24Z",
+      "output_digest": "sha256:aa40dd125063f6c7673c7cf6c8fb4859af7eff326eeca8135b7369c464fce17c"
+    },
+    {
+      "call_id": "call-agy-acp-help",
+      "command_redacted": "%LOCALAPPDATA%\\agy\\bin\\agy.exe acp --help",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T04:35:25Z",
+      "output_digest": "sha256:f226fb2d34a374fdcfd8759350be2c10a8657d248afcd35f74f4a81da400c1b8"
+    },
+    {
+      "call_id": "call-agy-mcp-help",
+      "command_redacted": "%LOCALAPPDATA%\\agy\\bin\\agy.exe mcp --help",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T04:35:25Z",
+      "output_digest": "sha256:673b231375e15e8cde7dd1d9b2293d1a6618d3bd32908023442697a05f22f24b"
+    },
+    {
+      "call_id": "call-agy-mcp-add-help",
+      "command_redacted": "%LOCALAPPDATA%\\agy\\bin\\agy.exe mcp add --help",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T04:35:25Z",
+      "output_digest": "sha256:5964c88330bb007da5e0b5afd504ebddb35754b77fafbb2046e36ecc5feb70de"
+    },
+    {
+      "call_id": "call-agy-plugin-help",
+      "command_redacted": "%LOCALAPPDATA%\\agy\\bin\\agy.exe plugin --help",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T04:35:25Z",
+      "output_digest": "sha256:998314c613a09d5d9e998f10717babaaed4ed43777f944d9f47babcbe5eab1b9"
+    },
+    {
+      "call_id": "call-agy-plugin-validate-help",
+      "command_redacted": "%LOCALAPPDATA%\\agy\\bin\\agy.exe plugin validate --help",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T04:35:26Z",
+      "output_digest": "sha256:c41cb9f8f25d973d1d21e6294ec93e518b9654174f6ca040c95389134fe44245"
+    },
+    {
+      "call_id": "call-agy-remote-control-help",
+      "command_redacted": "%LOCALAPPDATA%\\agy\\bin\\agy.exe remote-control --help",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T04:35:26Z",
+      "output_digest": "sha256:8758c1ed23fae768b6e5c7f837c266bc4a610654ce3a43c045d7f487b749e36e"
+    },
+    {
+      "call_id": "call-agy-agent-help",
+      "command_redacted": "%LOCALAPPDATA%\\agy\\bin\\agy.exe agent --help",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T04:35:26Z",
+      "output_digest": "sha256:efb73bb80ea8b0568ba9963c3847693f579387bfb8b5b5ce19ef27c268232350"
+    },
+    {
+      "call_id": "call-agy-models-help",
+      "command_redacted": "%LOCALAPPDATA%\\agy\\bin\\agy.exe models --help",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T04:35:26Z",
+      "output_digest": "sha256:d488d5f420f1620437f56e6be23112b7ad37a348f8ba1a0c259a5a8811627de5"
+    },
+    {
+      "call_id": "call-antigravity-desktop-metadata",
+      "command_redacted": "readonly metadata check on %LOCALAPPDATA%\\Programs\\Antigravity\\Antigravity.exe and version file",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T04:35:27Z",
+      "output_digest": "sha256:e19d0422023b086dcae7f949ecb28e1709314a27a3c58f311bbf8750bd808f5a"
+    }
+  ],
+  "layer2_verdict": "unknown",
+  "outcome": "partial_survey_only",
+  "unverified_points": [
+    "UP-AGY-01: Checkout-scoped MCP config isolation via --settings or acp --app-data-dir/--gemini-dir unverified (no --mcp-config or --strict-mcp-config flag observed on agy CLI 1.5.18).",
+    "UP-AGY-02: Native hook event schema, trigger points, and 100ms/2s budget compliance via --settings or agy plugin unverified (status: unavailable/unknown).",
+    "UP-AGY-03: stream-json and acp --stdio payload schemas for completed_model_call_id and RecipientProfile digests unverified (status: unknown).",
+    "UP-AGY-04: Layer-2 per-command ask enforcement for all 11 AUTHORITY_ASK_COMMANDS unverified; live probes not run (layer2_verdict: unknown).",
+    "UP-AGY-05: Headless post-session review read-only confinement under --print --sandbox --disable-slash-commands unverified (status: unknown).",
+    "UP-AGY-06: Antigravity Desktop App (%LOCALAPPDATA%\\Programs\\Antigravity\\Antigravity.exe FileVersion 2.38.0, version file 44.9.1) was not launched and user profile dirs were not read; all desktop runtime capabilities remain unknown."
+  ],
+  "observed_at": "2026-12-06T04:35:27Z",
+  "receipt_digest": "sha256:9c8b1a16b9598148fb5e2041e69850260eb048ad11c5a8cc6b43642bd0e0d1db"
+}

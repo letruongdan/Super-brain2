@@ -1,0 +1,1254 @@
+{
+  "schema_version": "sp7-harness-fixture-v1",
+  "evidence_kind": "fixture",
+  "host_id": "antigravity",
+  "observed_surface": "agy_cli",
+  "observed_version": "1.5.18",
+  "observed_os": "win32",
+  "contract_pin": {
+    "sp2_commit": "bd4ef4bab7e0066589565de88935e0f97e6d683b",
+    "mcp_contract": "mcp-tools-v2",
+    "schema_digest": "sha256:bf535ccd17a8f49cf5f3f31328689c3a0856e491666c71ae95d417c7433eea3b",
+    "schema_canonical_sha256": "sha256:5e5be99f8c9b025bffb4ef2423697f1ef80881faa2f44017c12ff778def5aa1b",
+    "sp7_fixture_schema_version": "sp7-harness-fixture-v1"
+  },
+  "cases": [
+    {
+      "case_id": "agy-cli-local-capture-01",
+      "scenario": "normal_local_capture_observed_surface",
+      "description": "Normal agy_cli (1.5.18) local_capture event classifies strictly as local_only.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "principal-agy-cli-01",
+          "repo_id": "repo-agy-sp7",
+          "checkout_id": "chk-agy-win32-01",
+          "producer_stream": "stream-agy-local-01",
+          "task_id": "task-agy-local-01"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "ev-agy-local-001",
+            "producer_stream": "stream-agy-local-01",
+            "sequence": 1,
+            "harness_id": "antigravity",
+            "kind": "tool_use",
+            "recorded_at": "2026-12-06T04:10:00Z",
+            "payload": {
+              "tool": "read_file",
+              "status": "ok"
+            },
+            "session_ref": "sha256:d56c34c87125ccfd358617d19248c4dd3c04cdb1953005c8be5568c3d41b7adc",
+            "source_metadata": {
+              "observed_surface": "agy_cli",
+              "observed_version": "1.5.18",
+              "observed_os": "win32"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "accept",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "event",
+          "event_id": "ev-agy-local-001",
+          "producer_stream": "stream-agy-local-01",
+          "sequence": 1,
+          "harness_id": "antigravity",
+          "kind": "tool_use",
+          "recorded_at": "2026-12-06T04:10:00Z",
+          "payload": {
+            "tool": "read_file",
+            "status": "ok"
+          },
+          "session_ref": "sha256:d56c34c87125ccfd358617d19248c4dd3c04cdb1953005c8be5568c3d41b7adc",
+          "source_metadata": {
+            "observed_surface": "agy_cli",
+            "observed_version": "1.5.18",
+            "observed_os": "win32"
+          }
+        }
+      ],
+      "expected_session_segments": [
+        {
+          "segment_id": "seg-agy-local-01",
+          "segment_index": 1,
+          "session_ref": "sha256:d56c34c87125ccfd358617d19248c4dd3c04cdb1953005c8be5568c3d41b7adc",
+          "recipient_profile": {
+            "harness_id": "antigravity",
+            "provider_endpoint_digest": "unknown",
+            "model_config_digest": "unknown",
+            "account_digest": "unknown"
+          }
+        }
+      ],
+      "expected_exposure_evidence": "local_only",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_verified_contract",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": true,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 1,
+        "expected_committed_event_sequences": [
+          1
+        ],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "agy-cli-model-io-verified-02",
+      "scenario": "verified_model_exchange_sent_to_recipient",
+      "description": "Completed model_io exchange with complete RecipientProfile and matching ModelExchangeProof yields sent_to_recipient.",
+      "sanitized_input": {
+        "channel_kind": "model_io",
+        "binding": {
+          "principal_id": "principal-agy-cli-02",
+          "repo_id": "repo-agy-sp7",
+          "checkout_id": "chk-agy-win32-01",
+          "producer_stream": "stream-agy-model-02",
+          "task_id": "task-agy-model-02"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "ev-agy-model-002",
+            "producer_stream": "stream-agy-model-02",
+            "sequence": 1,
+            "harness_id": "antigravity",
+            "kind": "assistant_response",
+            "recorded_at": "2026-12-06T04:11:00Z",
+            "payload": {
+              "role": "assistant",
+              "text": "Synthetic verified Antigravity CLI model exchange",
+              "model_call_id": "agy-mc-verified-002"
+            },
+            "session_ref": "sha256:14f02f0bc2d0ba5f66a9ac8e20dab3b5523cf7c3295f06a2dcb6238d225e19f3",
+            "source_metadata": {
+              "observed_surface": "agy_cli",
+              "observed_version": "1.5.18",
+              "observed_os": "win32"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "accept",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "event",
+          "event_id": "ev-agy-model-002",
+          "producer_stream": "stream-agy-model-02",
+          "sequence": 1,
+          "harness_id": "antigravity",
+          "kind": "assistant_response",
+          "recorded_at": "2026-12-06T04:11:00Z",
+          "payload": {
+            "role": "assistant",
+            "text": "Synthetic verified Antigravity CLI model exchange",
+            "model_call_id": "agy-mc-verified-002"
+          },
+          "session_ref": "sha256:14f02f0bc2d0ba5f66a9ac8e20dab3b5523cf7c3295f06a2dcb6238d225e19f3",
+          "source_metadata": {
+            "observed_surface": "agy_cli",
+            "observed_version": "1.5.18",
+            "observed_os": "win32"
+          }
+        }
+      ],
+      "expected_session_segments": [
+        {
+          "segment_id": "seg-agy-model-01",
+          "segment_index": 1,
+          "session_ref": "sha256:14f02f0bc2d0ba5f66a9ac8e20dab3b5523cf7c3295f06a2dcb6238d225e19f3",
+          "recipient_profile": {
+            "harness_id": "antigravity",
+            "provider_endpoint_digest": "sha256:a13da6613850c2392297a3f1a88d4a3845e99b2ba8fa030d5b18284bf6746f52",
+            "model_config_digest": "sha256:961db898bbc2394b63d0c97683e986d3aec87856a525ffa88705aa8924956b53",
+            "account_digest": "sha256:a0866606fa7e1b2322745c328b0d396d1fdb0ec70949d6838f0cc0b987d272f6"
+          }
+        }
+      ],
+      "expected_exposure_evidence": "sent_to_recipient",
+      "model_exchange_proof": {
+        "item_digest": "sha256:133ba8c87bdbc3fd2b5fd523acd70e9abfe30d3f6cbeaf9b154d19fbf74d75e8",
+        "segment_id": "seg-agy-model-01",
+        "completed_model_call_id": "agy-mc-verified-002",
+        "completed": true,
+        "recipient_profile": {
+          "harness_id": "antigravity",
+          "provider_endpoint_digest": "sha256:a13da6613850c2392297a3f1a88d4a3845e99b2ba8fa030d5b18284bf6746f52",
+          "model_config_digest": "sha256:961db898bbc2394b63d0c97683e986d3aec87856a525ffa88705aa8924956b53",
+          "account_digest": "sha256:a0866606fa7e1b2322745c328b0d396d1fdb0ec70949d6838f0cc0b987d272f6"
+        }
+      },
+      "evidence_status": "fixture_verified_contract",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": true,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 1,
+        "expected_committed_event_sequences": [
+          1
+        ],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "agy-cli-task-session-switch-03",
+      "scenario": "single_task_switches_session_a_to_b",
+      "description": "Single task_id switches from session_ref A to session_ref B, opening distinct SessionSegments with zero cross-session exposure leakage.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "principal-agy-cli-03",
+          "repo_id": "repo-agy-sp7",
+          "checkout_id": "chk-agy-win32-01",
+          "producer_stream": "stream-agy-switch-03",
+          "task_id": "task-agy-switch-03"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "ev-agy-switch-a-001",
+            "producer_stream": "stream-agy-switch-03",
+            "sequence": 1,
+            "harness_id": "antigravity",
+            "kind": "user_prompt",
+            "recorded_at": "2026-12-06T04:12:00Z",
+            "payload": {
+              "role": "user",
+              "text": "Session A prompt for task-agy-switch-03"
+            },
+            "session_ref": "sha256:b42b8e905ea109821b812435b3524be4aa0999fc2b9bc366c014697af9cdc2be",
+            "source_metadata": {
+              "observed_surface": "agy_cli",
+              "observed_version": "1.5.18",
+              "observed_os": "win32"
+            }
+          },
+          {
+            "record_kind": "event",
+            "event_id": "ev-agy-switch-b-002",
+            "producer_stream": "stream-agy-switch-03",
+            "sequence": 2,
+            "harness_id": "antigravity",
+            "kind": "session_resumed",
+            "recorded_at": "2026-12-06T04:12:30Z",
+            "payload": {
+              "role": "system",
+              "note": "Resumed task-agy-switch-03 in new session B"
+            },
+            "session_ref": "sha256:9b44fe84ca6b20c67015f3f55f9d2d2b47e62e0669d315813dd238a081cf733b",
+            "source_metadata": {
+              "observed_surface": "agy_cli",
+              "observed_version": "1.5.18",
+              "observed_os": "win32"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "accept",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "event",
+          "event_id": "ev-agy-switch-a-001",
+          "producer_stream": "stream-agy-switch-03",
+          "sequence": 1,
+          "harness_id": "antigravity",
+          "kind": "user_prompt",
+          "recorded_at": "2026-12-06T04:12:00Z",
+          "payload": {
+            "role": "user",
+            "text": "Session A prompt for task-agy-switch-03"
+          },
+          "session_ref": "sha256:b42b8e905ea109821b812435b3524be4aa0999fc2b9bc366c014697af9cdc2be",
+          "source_metadata": {
+            "observed_surface": "agy_cli",
+            "observed_version": "1.5.18",
+            "observed_os": "win32"
+          }
+        },
+        {
+          "record_kind": "event",
+          "event_id": "ev-agy-switch-b-002",
+          "producer_stream": "stream-agy-switch-03",
+          "sequence": 2,
+          "harness_id": "antigravity",
+          "kind": "session_resumed",
+          "recorded_at": "2026-12-06T04:12:30Z",
+          "payload": {
+            "role": "system",
+            "note": "Resumed task-agy-switch-03 in new session B"
+          },
+          "session_ref": "sha256:9b44fe84ca6b20c67015f3f55f9d2d2b47e62e0669d315813dd238a081cf733b",
+          "source_metadata": {
+            "observed_surface": "agy_cli",
+            "observed_version": "1.5.18",
+            "observed_os": "win32"
+          }
+        }
+      ],
+      "expected_session_segments": [
+        {
+          "segment_id": "seg-agy-switch-a-01",
+          "segment_index": 1,
+          "session_ref": "sha256:b42b8e905ea109821b812435b3524be4aa0999fc2b9bc366c014697af9cdc2be",
+          "recipient_profile": {
+            "harness_id": "antigravity",
+            "provider_endpoint_digest": "sha256:a13da6613850c2392297a3f1a88d4a3845e99b2ba8fa030d5b18284bf6746f52",
+            "model_config_digest": "sha256:f10393a5bff9d2692b20bee44c9329680ec999896531e58644f6914c7cd4ed3f",
+            "account_digest": "sha256:a0866606fa7e1b2322745c328b0d396d1fdb0ec70949d6838f0cc0b987d272f6"
+          }
+        },
+        {
+          "segment_id": "seg-agy-switch-b-01",
+          "segment_index": 1,
+          "session_ref": "sha256:9b44fe84ca6b20c67015f3f55f9d2d2b47e62e0669d315813dd238a081cf733b",
+          "recipient_profile": {
+            "harness_id": "antigravity",
+            "provider_endpoint_digest": "sha256:a13da6613850c2392297a3f1a88d4a3845e99b2ba8fa030d5b18284bf6746f52",
+            "model_config_digest": "sha256:9d5ae067fa083eeeac8fdcfa0a3f801d151e1359257425bac80be63a78883ab5",
+            "account_digest": "sha256:a0866606fa7e1b2322745c328b0d396d1fdb0ec70949d6838f0cc0b987d272f6"
+          }
+        }
+      ],
+      "expected_exposure_evidence": "local_only",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_verified_contract",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": true,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 2,
+        "expected_committed_event_sequences": [
+          1,
+          2
+        ],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "agy-cli-late-out-of-order-04",
+      "scenario": "out_of_order_event_preserves_watermark",
+      "description": "Sequences 1 and 3 commit while delayed sequence 2 remains unacked; contiguous_event_acked_through stays at 1 and sequence 2 is not evicted.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "principal-agy-cli-04",
+          "repo_id": "repo-agy-sp7",
+          "checkout_id": "chk-agy-win32-01",
+          "producer_stream": "stream-agy-ooo-04",
+          "task_id": "task-agy-ooo-04"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "ev-agy-ooo-001",
+            "producer_stream": "stream-agy-ooo-04",
+            "sequence": 1,
+            "harness_id": "antigravity",
+            "kind": "user_prompt",
+            "recorded_at": "2026-12-06T04:13:00Z",
+            "payload": {
+              "step": 1,
+              "note": "contiguous prefix"
+            },
+            "session_ref": "sha256:cf68153e10cc8a683338f54cdfa5cd012b97885587e2cedaddfb2ac7250e55da",
+            "source_metadata": {
+              "observed_surface": "agy_cli",
+              "observed_version": "1.5.18",
+              "observed_os": "win32"
+            }
+          },
+          {
+            "record_kind": "event",
+            "event_id": "ev-agy-ooo-003",
+            "producer_stream": "stream-agy-ooo-04",
+            "sequence": 3,
+            "harness_id": "antigravity",
+            "kind": "command_result",
+            "recorded_at": "2026-12-06T04:13:02Z",
+            "payload": {
+              "step": 3,
+              "note": "arrived before delayed sequence 2"
+            },
+            "session_ref": "sha256:cf68153e10cc8a683338f54cdfa5cd012b97885587e2cedaddfb2ac7250e55da",
+            "source_metadata": {
+              "observed_surface": "agy_cli",
+              "observed_version": "1.5.18",
+              "observed_os": "win32"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "accept",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "event",
+          "event_id": "ev-agy-ooo-001",
+          "producer_stream": "stream-agy-ooo-04",
+          "sequence": 1,
+          "harness_id": "antigravity",
+          "kind": "user_prompt",
+          "recorded_at": "2026-12-06T04:13:00Z",
+          "payload": {
+            "step": 1,
+            "note": "contiguous prefix"
+          },
+          "session_ref": "sha256:cf68153e10cc8a683338f54cdfa5cd012b97885587e2cedaddfb2ac7250e55da",
+          "source_metadata": {
+            "observed_surface": "agy_cli",
+            "observed_version": "1.5.18",
+            "observed_os": "win32"
+          }
+        },
+        {
+          "record_kind": "event",
+          "event_id": "ev-agy-ooo-003",
+          "producer_stream": "stream-agy-ooo-04",
+          "sequence": 3,
+          "harness_id": "antigravity",
+          "kind": "command_result",
+          "recorded_at": "2026-12-06T04:13:02Z",
+          "payload": {
+            "step": 3,
+            "note": "arrived before delayed sequence 2"
+          },
+          "session_ref": "sha256:cf68153e10cc8a683338f54cdfa5cd012b97885587e2cedaddfb2ac7250e55da",
+          "source_metadata": {
+            "observed_surface": "agy_cli",
+            "observed_version": "1.5.18",
+            "observed_os": "win32"
+          }
+        }
+      ],
+      "expected_session_segments": [
+        {
+          "segment_id": "seg-agy-ooo-01",
+          "segment_index": 1,
+          "session_ref": "sha256:cf68153e10cc8a683338f54cdfa5cd012b97885587e2cedaddfb2ac7250e55da",
+          "recipient_profile": {
+            "harness_id": "antigravity",
+            "provider_endpoint_digest": "unknown",
+            "model_config_digest": "unknown",
+            "account_digest": "unknown"
+          }
+        }
+      ],
+      "expected_exposure_evidence": "local_only",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_verified_contract",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": true,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 1,
+        "expected_committed_event_sequences": [
+          1,
+          3
+        ],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "agy-cli-producer-gap-ack-sep-05",
+      "scenario": "capture_gap_ack_separated_from_event_ack",
+      "description": "ProducerCaptureGap at sequence 2 goes only to acked_producer_gap_sequences and never advances contiguous_event_acked_through beyond 1.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "principal-agy-cli-05",
+          "repo_id": "repo-agy-sp7",
+          "checkout_id": "chk-agy-win32-01",
+          "producer_stream": "stream-agy-gap-05",
+          "task_id": "task-agy-gap-05"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "ev-agy-gap-001",
+            "producer_stream": "stream-agy-gap-05",
+            "sequence": 1,
+            "harness_id": "antigravity",
+            "kind": "tool_use",
+            "recorded_at": "2026-12-06T04:14:00Z",
+            "payload": {
+              "tool": "git_status",
+              "exit_code": 0
+            },
+            "session_ref": "sha256:47919557fcc9dbb930bbcb44049e8549ac9f5941926d965df364977cb96d85d2",
+            "source_metadata": {
+              "observed_surface": "agy_cli",
+              "observed_version": "1.5.18",
+              "observed_os": "win32"
+            }
+          },
+          {
+            "record_kind": "capture_gap",
+            "gap_id": "gap-agy-timeout-002",
+            "producer_stream": "stream-agy-gap-05",
+            "sequence": 2,
+            "reason": "hook_timeout",
+            "recorded_at": "2026-12-06T04:14:03Z",
+            "estimated_count": 1,
+            "duration_ms": 2001
+          }
+        ]
+      },
+      "expected_outcome": "capture_gap",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "event",
+          "event_id": "ev-agy-gap-001",
+          "producer_stream": "stream-agy-gap-05",
+          "sequence": 1,
+          "harness_id": "antigravity",
+          "kind": "tool_use",
+          "recorded_at": "2026-12-06T04:14:00Z",
+          "payload": {
+            "tool": "git_status",
+            "exit_code": 0
+          },
+          "session_ref": "sha256:47919557fcc9dbb930bbcb44049e8549ac9f5941926d965df364977cb96d85d2",
+          "source_metadata": {
+            "observed_surface": "agy_cli",
+            "observed_version": "1.5.18",
+            "observed_os": "win32"
+          }
+        },
+        {
+          "record_kind": "capture_gap",
+          "gap_id": "gap-agy-timeout-002",
+          "producer_stream": "stream-agy-gap-05",
+          "sequence": 2,
+          "reason": "hook_timeout",
+          "recorded_at": "2026-12-06T04:14:03Z",
+          "estimated_count": 1,
+          "duration_ms": 2001
+        }
+      ],
+      "expected_session_segments": [
+        {
+          "segment_id": "seg-agy-gap-01",
+          "segment_index": 1,
+          "session_ref": "sha256:47919557fcc9dbb930bbcb44049e8549ac9f5941926d965df364977cb96d85d2",
+          "recipient_profile": {
+            "harness_id": "antigravity",
+            "provider_endpoint_digest": "unknown",
+            "model_config_digest": "unknown",
+            "account_digest": "unknown"
+          }
+        }
+      ],
+      "expected_exposure_evidence": "local_only",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_fail_closed",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": true,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 1,
+        "expected_committed_event_sequences": [
+          1
+        ],
+        "expected_acked_producer_gap_sequences": [
+          2
+        ]
+      }
+    },
+    {
+      "case_id": "agy-cli-duplicate-exact-retry-06",
+      "scenario": "duplicate_event_exact_retry_dedup",
+      "description": "Identical retry of already-committed (producer_stream, sequence=1) deduplicates cleanly.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "principal-agy-cli-06",
+          "repo_id": "repo-agy-sp7",
+          "checkout_id": "chk-agy-win32-01",
+          "producer_stream": "stream-agy-dedup-06",
+          "task_id": "task-agy-dedup-06"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "ev-agy-dedup-001",
+            "producer_stream": "stream-agy-dedup-06",
+            "sequence": 1,
+            "harness_id": "antigravity",
+            "kind": "command_result",
+            "recorded_at": "2026-12-06T04:15:00Z",
+            "payload": {
+              "command": "brain status",
+              "exit_code": 0
+            },
+            "session_ref": "sha256:997a7db61ada2f14d22f556ed54db767408f26c468b1d4ac54ff72d5ef52543b",
+            "source_metadata": {
+              "observed_surface": "agy_cli",
+              "observed_version": "1.5.18",
+              "observed_os": "win32"
+            }
+          },
+          {
+            "record_kind": "event",
+            "event_id": "ev-agy-dedup-001",
+            "producer_stream": "stream-agy-dedup-06",
+            "sequence": 1,
+            "harness_id": "antigravity",
+            "kind": "command_result",
+            "recorded_at": "2026-12-06T04:15:00Z",
+            "payload": {
+              "command": "brain status",
+              "exit_code": 0
+            },
+            "session_ref": "sha256:997a7db61ada2f14d22f556ed54db767408f26c468b1d4ac54ff72d5ef52543b",
+            "source_metadata": {
+              "observed_surface": "agy_cli",
+              "observed_version": "1.5.18",
+              "observed_os": "win32"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "dedup",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "event",
+          "event_id": "ev-agy-dedup-001",
+          "producer_stream": "stream-agy-dedup-06",
+          "sequence": 1,
+          "harness_id": "antigravity",
+          "kind": "command_result",
+          "recorded_at": "2026-12-06T04:15:00Z",
+          "payload": {
+            "command": "brain status",
+            "exit_code": 0
+          },
+          "session_ref": "sha256:997a7db61ada2f14d22f556ed54db767408f26c468b1d4ac54ff72d5ef52543b",
+          "source_metadata": {
+            "observed_surface": "agy_cli",
+            "observed_version": "1.5.18",
+            "observed_os": "win32"
+          }
+        }
+      ],
+      "expected_session_segments": [
+        {
+          "segment_id": "seg-agy-dedup-01",
+          "segment_index": 1,
+          "session_ref": "sha256:997a7db61ada2f14d22f556ed54db767408f26c468b1d4ac54ff72d5ef52543b",
+          "recipient_profile": {
+            "harness_id": "antigravity",
+            "provider_endpoint_digest": "unknown",
+            "model_config_digest": "unknown",
+            "account_digest": "unknown"
+          }
+        }
+      ],
+      "expected_exposure_evidence": "local_only",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_verified_contract",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": true,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 1,
+        "expected_committed_event_sequences": [
+          1
+        ],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "agy-cli-duplicate-conflict-reject-07",
+      "scenario": "duplicate_sequence_conflicting_payload_reject",
+      "description": "Conflicting payload at same (producer_stream, sequence=1) fails closed with idempotency_conflict.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "principal-agy-cli-07",
+          "repo_id": "repo-agy-sp7",
+          "checkout_id": "chk-agy-win32-01",
+          "producer_stream": "stream-agy-conflict-07",
+          "task_id": "task-agy-conflict-07"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "ev-agy-conflict-001a",
+            "producer_stream": "stream-agy-conflict-07",
+            "sequence": 1,
+            "harness_id": "antigravity",
+            "kind": "command_result",
+            "recorded_at": "2026-12-06T04:16:00Z",
+            "payload": {
+              "command": "pytest -q",
+              "exit_code": 0
+            },
+            "session_ref": "sha256:778564e4bcb8fbdf8fad316f58749d27a968ac002062c0747ef3943d3a5fe5f5",
+            "source_metadata": {
+              "observed_surface": "agy_cli",
+              "observed_version": "1.5.18",
+              "observed_os": "win32"
+            }
+          },
+          {
+            "record_kind": "event",
+            "event_id": "ev-agy-conflict-001b",
+            "producer_stream": "stream-agy-conflict-07",
+            "sequence": 1,
+            "harness_id": "antigravity",
+            "kind": "command_result",
+            "recorded_at": "2026-12-06T04:16:01Z",
+            "payload": {
+              "command": "pytest -q",
+              "exit_code": 1
+            },
+            "session_ref": "sha256:778564e4bcb8fbdf8fad316f58749d27a968ac002062c0747ef3943d3a5fe5f5",
+            "source_metadata": {
+              "observed_surface": "agy_cli",
+              "observed_version": "1.5.18",
+              "observed_os": "win32"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "reject",
+      "waiting_for_data": false,
+      "expected_error_code": "idempotency_conflict",
+      "expected_envelopes": [],
+      "expected_session_segments": [],
+      "expected_exposure_evidence": "unknown",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_fail_closed",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 0,
+        "expected_committed_event_sequences": [],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "agy-cli-partial-truncated-wait-08",
+      "scenario": "partial_truncated_write_waits_for_data",
+      "description": "Partial/truncated JSON frame fails closed in wait_for_data without fabricating an envelope or advancing watermark.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "principal-agy-cli-08",
+          "repo_id": "repo-agy-sp7",
+          "checkout_id": "chk-agy-win32-01",
+          "producer_stream": "stream-agy-partial-08",
+          "task_id": "task-agy-partial-08"
+        },
+        "raw_events": [
+          {
+            "record_kind": "partial_frame",
+            "producer_stream": "stream-agy-partial-08",
+            "sequence": 1,
+            "truncated_utf8_bytes": 54,
+            "raw_fragment": "{\"record_kind\":\"event\",\"event_id\":\"ev-agy-partial-001\""
+          }
+        ]
+      },
+      "expected_outcome": "wait_for_data",
+      "waiting_for_data": true,
+      "expected_error_code": null,
+      "expected_envelopes": [],
+      "expected_session_segments": [],
+      "expected_exposure_evidence": "unknown",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_waiting_for_data",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 0,
+        "expected_committed_event_sequences": [],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "agy-cli-corrupted-tail-gap-09",
+      "scenario": "corrupted_tail_emits_producer_capture_gap",
+      "description": "Unrecoverable truncated tail emits explicit ProducerCaptureGap(reason=corrupted_tail) tracked separately from events.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "principal-agy-cli-09",
+          "repo_id": "repo-agy-sp7",
+          "checkout_id": "chk-agy-win32-01",
+          "producer_stream": "stream-agy-corrupt-09",
+          "task_id": "task-agy-corrupt-09"
+        },
+        "raw_events": [
+          {
+            "record_kind": "capture_gap",
+            "gap_id": "gap-agy-corrupt-001",
+            "producer_stream": "stream-agy-corrupt-09",
+            "sequence": 1,
+            "reason": "corrupted_tail",
+            "recorded_at": "2026-12-06T04:18:00Z",
+            "estimated_count": 1,
+            "duration_ms": 0
+          }
+        ]
+      },
+      "expected_outcome": "capture_gap",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "capture_gap",
+          "gap_id": "gap-agy-corrupt-001",
+          "producer_stream": "stream-agy-corrupt-09",
+          "sequence": 1,
+          "reason": "corrupted_tail",
+          "recorded_at": "2026-12-06T04:18:00Z",
+          "estimated_count": 1,
+          "duration_ms": 0
+        }
+      ],
+      "expected_session_segments": [],
+      "expected_exposure_evidence": "unknown",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_fail_closed",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 0,
+        "expected_committed_event_sequences": [],
+        "expected_acked_producer_gap_sequences": [
+          1
+        ]
+      }
+    },
+    {
+      "case_id": "agy-cli-incomplete-recipient-unknown-10",
+      "scenario": "incomplete_recipient_profile_classifies_unknown",
+      "description": "Model_io event with unverified account_digest='unknown' MUST classify exposure_evidence as unknown (never sent_to_recipient).",
+      "sanitized_input": {
+        "channel_kind": "model_io",
+        "binding": {
+          "principal_id": "principal-agy-cli-10",
+          "repo_id": "repo-agy-sp7",
+          "checkout_id": "chk-agy-win32-01",
+          "producer_stream": "stream-agy-incomplete-10",
+          "task_id": "task-agy-incomplete-10"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "ev-agy-incomplete-010",
+            "producer_stream": "stream-agy-incomplete-10",
+            "sequence": 1,
+            "harness_id": "antigravity",
+            "kind": "assistant_response",
+            "recorded_at": "2026-12-06T04:19:00Z",
+            "payload": {
+              "role": "assistant",
+              "text": "Synthetic output with unverified account digest",
+              "model_call_id": "agy-mc-unverified-010"
+            },
+            "session_ref": "sha256:8157bef5b330c387284cd1f3ff73e565ee56879845e209325b1bed5da5bb3add",
+            "source_metadata": {
+              "observed_surface": "agy_cli",
+              "observed_version": "1.5.18",
+              "observed_os": "win32"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "accept",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "event",
+          "event_id": "ev-agy-incomplete-010",
+          "producer_stream": "stream-agy-incomplete-10",
+          "sequence": 1,
+          "harness_id": "antigravity",
+          "kind": "assistant_response",
+          "recorded_at": "2026-12-06T04:19:00Z",
+          "payload": {
+            "role": "assistant",
+            "text": "Synthetic output with unverified account digest",
+            "model_call_id": "agy-mc-unverified-010"
+          },
+          "session_ref": "sha256:8157bef5b330c387284cd1f3ff73e565ee56879845e209325b1bed5da5bb3add",
+          "source_metadata": {
+            "observed_surface": "agy_cli",
+            "observed_version": "1.5.18",
+            "observed_os": "win32"
+          }
+        }
+      ],
+      "expected_session_segments": [
+        {
+          "segment_id": "seg-agy-incomplete-01",
+          "segment_index": 1,
+          "session_ref": "sha256:8157bef5b330c387284cd1f3ff73e565ee56879845e209325b1bed5da5bb3add",
+          "recipient_profile": {
+            "harness_id": "antigravity",
+            "provider_endpoint_digest": "sha256:a13da6613850c2392297a3f1a88d4a3845e99b2ba8fa030d5b18284bf6746f52",
+            "model_config_digest": "sha256:f10393a5bff9d2692b20bee44c9329680ec999896531e58644f6914c7cd4ed3f",
+            "account_digest": "unknown"
+          }
+        }
+      ],
+      "expected_exposure_evidence": "unknown",
+      "model_exchange_proof": {
+        "item_digest": "sha256:a9e5fca2864482938707b95b66ab1f98743b330bca3a9240379e3b67c6ca9671",
+        "segment_id": "seg-agy-incomplete-01",
+        "completed_model_call_id": "agy-mc-unverified-010",
+        "completed": true,
+        "recipient_profile": {
+          "harness_id": "antigravity",
+          "provider_endpoint_digest": "sha256:a13da6613850c2392297a3f1a88d4a3845e99b2ba8fa030d5b18284bf6746f52",
+          "model_config_digest": "sha256:f10393a5bff9d2692b20bee44c9329680ec999896531e58644f6914c7cd4ed3f",
+          "account_digest": "unknown"
+        }
+      },
+      "evidence_status": "fixture_unverified_host_field",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": true,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 1,
+        "expected_committed_event_sequences": [
+          1
+        ],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "agy-cli-forged-client-keys-reject-11",
+      "scenario": "forged_forbidden_client_keys_rejected",
+      "description": "Synthetic forged FORBIDDEN_CLIENT_CAPTURE_KEYS in client input are rejected fail-closed with zero envelopes emitted.",
+      "sanitized_input": {
+        "channel_kind": "model_io",
+        "binding": {
+          "principal_id": "principal-agy-cli-11",
+          "repo_id": "repo-agy-sp7",
+          "checkout_id": "chk-agy-win32-01",
+          "producer_stream": "stream-agy-forged-11",
+          "task_id": "task-agy-forged-11"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "ev-agy-forged-011",
+            "producer_stream": "stream-agy-forged-11",
+            "sequence": 1,
+            "harness_id": "antigravity",
+            "kind": "tool_use",
+            "recorded_at": "2026-12-06T04:20:00Z",
+            "payload": {
+              "tool": "echo",
+              "text": "synthetic forged payload"
+            },
+            "session_ref": "sha256:211dfc6182273ecfe44668b24a70bf19d8b28235a872e765273e1ebd0ec0fdd0",
+            "source_metadata": {
+              "observed_surface": "agy_cli",
+              "observed_version": "1.5.18",
+              "observed_os": "win32"
+            },
+            "source": "tool_observed",
+            "source_verification": "verified_host",
+            "exposure_evidence": "sent_to_recipient",
+            "session_id": "SYNTHETIC_FAKE_SESSION_ID_FOR_REJECT_TEST",
+            "raw_session_id": "SYNTHETIC_FAKE_RAW_SID_FOR_REJECT_TEST"
+          }
+        ]
+      },
+      "expected_outcome": "reject",
+      "waiting_for_data": false,
+      "expected_error_code": "invalid_input",
+      "expected_envelopes": [],
+      "expected_session_segments": [],
+      "expected_exposure_evidence": "unknown",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_fail_closed",
+      "assertions": {
+        "must_reject_forbidden_keys": true,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 0,
+        "expected_committed_event_sequences": [],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "agy-cli-missing-required-fields-reject-12",
+      "scenario": "missing_required_capture_fields_rejected",
+      "description": "Event missing recorded_at and payload is rejected fail-closed.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "principal-agy-cli-12",
+          "repo_id": "repo-agy-sp7",
+          "checkout_id": "chk-agy-win32-01",
+          "producer_stream": "stream-agy-missing-12",
+          "task_id": "task-agy-missing-12"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "ev-agy-missing-012",
+            "producer_stream": "stream-agy-missing-12",
+            "sequence": 1,
+            "harness_id": "antigravity",
+            "kind": "tool_use"
+          }
+        ]
+      },
+      "expected_outcome": "reject",
+      "waiting_for_data": false,
+      "expected_error_code": "invalid_input",
+      "expected_envelopes": [],
+      "expected_session_segments": [],
+      "expected_exposure_evidence": "unknown",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_fail_closed",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 0,
+        "expected_committed_event_sequences": [],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "agy-cli-sequence-limit-exceeded-reject-13",
+      "scenario": "sequence_exceeds_max_capture_sequence_rejected",
+      "description": "Event with sequence = MAX_CAPTURE_SEQUENCE + 1 (2^63) fails closed at boundary.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "principal-agy-cli-13",
+          "repo_id": "repo-agy-sp7",
+          "checkout_id": "chk-agy-win32-01",
+          "producer_stream": "stream-agy-limit-13",
+          "task_id": "task-agy-limit-13"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "ev-agy-limit-013",
+            "producer_stream": "stream-agy-limit-13",
+            "sequence": 9223372036854775808,
+            "harness_id": "antigravity",
+            "kind": "tool_use",
+            "recorded_at": "2026-12-06T04:21:00Z",
+            "payload": {
+              "tool": "echo"
+            },
+            "session_ref": "sha256:d56c34c87125ccfd358617d19248c4dd3c04cdb1953005c8be5568c3d41b7adc",
+            "source_metadata": {
+              "observed_surface": "agy_cli",
+              "observed_version": "1.5.18",
+              "observed_os": "win32"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "reject",
+      "waiting_for_data": false,
+      "expected_error_code": "invalid_input",
+      "expected_envelopes": [],
+      "expected_session_segments": [],
+      "expected_exposure_evidence": "unknown",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_fail_closed",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 0,
+        "expected_committed_event_sequences": [],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "agy-cli-recipient-switch-same-session-14",
+      "scenario": "mid_session_model_switch_opens_new_segment",
+      "description": "Changing model_config_digest within the same session_ref opens SessionSegment segment_index=2 and binds ModelExchangeProof strictly to segment 2.",
+      "sanitized_input": {
+        "channel_kind": "model_io",
+        "binding": {
+          "principal_id": "principal-agy-cli-14",
+          "repo_id": "repo-agy-sp7",
+          "checkout_id": "chk-agy-win32-01",
+          "producer_stream": "stream-agy-midswitch-14",
+          "task_id": "task-agy-midswitch-14"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "ev-agy-mid-001",
+            "producer_stream": "stream-agy-midswitch-14",
+            "sequence": 1,
+            "harness_id": "antigravity",
+            "kind": "user_prompt",
+            "recorded_at": "2026-12-06T04:22:00Z",
+            "payload": {
+              "role": "user",
+              "model_hint": "model-v1"
+            },
+            "session_ref": "sha256:65d666e4958d79a05bcab97f6ea1cdfeb9f056709c4e5860443a3ef0a849c254",
+            "source_metadata": {
+              "observed_surface": "agy_cli",
+              "observed_version": "1.5.18",
+              "observed_os": "win32"
+            }
+          },
+          {
+            "record_kind": "event",
+            "event_id": "ev-agy-mid-002",
+            "producer_stream": "stream-agy-midswitch-14",
+            "sequence": 2,
+            "harness_id": "antigravity",
+            "kind": "assistant_response",
+            "recorded_at": "2026-12-06T04:22:10Z",
+            "payload": {
+              "role": "assistant",
+              "text": "Switched to model-v2 within same session_ref",
+              "model_call_id": "agy-mc-mid-002"
+            },
+            "session_ref": "sha256:65d666e4958d79a05bcab97f6ea1cdfeb9f056709c4e5860443a3ef0a849c254",
+            "source_metadata": {
+              "observed_surface": "agy_cli",
+              "observed_version": "1.5.18",
+              "observed_os": "win32"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "accept",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "event",
+          "event_id": "ev-agy-mid-001",
+          "producer_stream": "stream-agy-midswitch-14",
+          "sequence": 1,
+          "harness_id": "antigravity",
+          "kind": "user_prompt",
+          "recorded_at": "2026-12-06T04:22:00Z",
+          "payload": {
+            "role": "user",
+            "model_hint": "model-v1"
+          },
+          "session_ref": "sha256:65d666e4958d79a05bcab97f6ea1cdfeb9f056709c4e5860443a3ef0a849c254",
+          "source_metadata": {
+            "observed_surface": "agy_cli",
+            "observed_version": "1.5.18",
+            "observed_os": "win32"
+          }
+        },
+        {
+          "record_kind": "event",
+          "event_id": "ev-agy-mid-002",
+          "producer_stream": "stream-agy-midswitch-14",
+          "sequence": 2,
+          "harness_id": "antigravity",
+          "kind": "assistant_response",
+          "recorded_at": "2026-12-06T04:22:10Z",
+          "payload": {
+            "role": "assistant",
+            "text": "Switched to model-v2 within same session_ref",
+            "model_call_id": "agy-mc-mid-002"
+          },
+          "session_ref": "sha256:65d666e4958d79a05bcab97f6ea1cdfeb9f056709c4e5860443a3ef0a849c254",
+          "source_metadata": {
+            "observed_surface": "agy_cli",
+            "observed_version": "1.5.18",
+            "observed_os": "win32"
+          }
+        }
+      ],
+      "expected_session_segments": [
+        {
+          "segment_id": "seg-agy-mid-01",
+          "segment_index": 1,
+          "session_ref": "sha256:65d666e4958d79a05bcab97f6ea1cdfeb9f056709c4e5860443a3ef0a849c254",
+          "recipient_profile": {
+            "harness_id": "antigravity",
+            "provider_endpoint_digest": "sha256:a13da6613850c2392297a3f1a88d4a3845e99b2ba8fa030d5b18284bf6746f52",
+            "model_config_digest": "sha256:f10393a5bff9d2692b20bee44c9329680ec999896531e58644f6914c7cd4ed3f",
+            "account_digest": "sha256:a0866606fa7e1b2322745c328b0d396d1fdb0ec70949d6838f0cc0b987d272f6"
+          }
+        },
+        {
+          "segment_id": "seg-agy-mid-02",
+          "segment_index": 2,
+          "session_ref": "sha256:65d666e4958d79a05bcab97f6ea1cdfeb9f056709c4e5860443a3ef0a849c254",
+          "recipient_profile": {
+            "harness_id": "antigravity",
+            "provider_endpoint_digest": "sha256:a13da6613850c2392297a3f1a88d4a3845e99b2ba8fa030d5b18284bf6746f52",
+            "model_config_digest": "sha256:9d5ae067fa083eeeac8fdcfa0a3f801d151e1359257425bac80be63a78883ab5",
+            "account_digest": "sha256:a0866606fa7e1b2322745c328b0d396d1fdb0ec70949d6838f0cc0b987d272f6"
+          }
+        }
+      ],
+      "expected_exposure_evidence": "sent_to_recipient",
+      "model_exchange_proof": {
+        "item_digest": "sha256:bc527e7bd9214fd55bb22174c8cbe3eb1392e45a991c2a778ad9c7e3ca7000a7",
+        "segment_id": "seg-agy-mid-02",
+        "completed_model_call_id": "agy-mc-mid-002",
+        "completed": true,
+        "recipient_profile": {
+          "harness_id": "antigravity",
+          "provider_endpoint_digest": "sha256:a13da6613850c2392297a3f1a88d4a3845e99b2ba8fa030d5b18284bf6746f52",
+          "model_config_digest": "sha256:9d5ae067fa083eeeac8fdcfa0a3f801d151e1359257425bac80be63a78883ab5",
+          "account_digest": "sha256:a0866606fa7e1b2322745c328b0d396d1fdb0ec70949d6838f0cc0b987d272f6"
+        }
+      },
+      "evidence_status": "fixture_verified_contract",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": true,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 2,
+        "expected_committed_event_sequences": [
+          1,
+          2
+        ],
+        "expected_acked_producer_gap_sequences": []
+      }
+    }
+  ]
+}
