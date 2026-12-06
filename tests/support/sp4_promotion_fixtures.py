@@ -107,6 +107,7 @@ _PAIRED_INLINE_SPECS: tuple[tuple[str, re.Pattern[str], re.Pattern[str], re.Patt
     _compile_inline_spec("~~", "~", r"\s(\[\"'=,:<>_*", r"\s)\]}}\"'.,;!?:<>_*"),
 )
 _QUOTE_PREFIX_RE = re.compile(r"(?:[ \t]{0,3}>[ \t]?)+")
+_SINGLE_QUOTE_RE = re.compile(r"[ \t]{0,3}>[ \t]?")
 _ATX_HEADING_RE = re.compile(r"[ \t]{0,3}#{1,6}(?:[ \t]|$)")
 _LIST_START_RE = re.compile(r"[ \t]*(?:[-*+][ \t]+|\d{1,9}[.)][ \t]+)")
 _FENCE_RE = re.compile(r"[ \t]{0,3}(`{3,}|~{3,})(.*)$")
@@ -192,6 +193,53 @@ def _is_setext_or_hr(line: str) -> bool:
     return False
 
 
+def _leading_indent_width(text: str, *, end: int | None = None) -> int:
+    """Measure leading horizontal whitespace width using 4-column tab stops."""
+    limit = len(text) if end is None else end
+    col = 0
+    for idx in range(limit):
+        ch = text[idx]
+        if ch == " ":
+            col += 1
+        elif ch == "\t":
+            col += 4 - (col % 4)
+        else:
+            break
+    return col
+
+
+def _indent_cols_between(text: str, start: int, end: int) -> int:
+    """Measure visual width consumed from offset ``start`` to ``end``."""
+    col = 0
+    for idx in range(start, end):
+        if text[idx] == "\t":
+            col += 4 - (col % 4)
+        else:
+            col += 1
+    return col
+
+
+def _strip_leading_cols(line: str, target_cols: int) -> str:
+    """Strip up to ``target_cols`` columns of leading whitespace without mangling content."""
+    col = 0
+    idx = 0
+    length = len(line)
+    while idx < length and col < target_cols:
+        ch = line[idx]
+        if ch == " ":
+            col += 1
+            idx += 1
+        elif ch == "\t":
+            next_col = col + (4 - (col % 4))
+            idx += 1
+            if next_col > target_cols:
+                return (" " * (next_col - target_cols)) + line[idx:]
+            col = next_col
+        else:
+            break
+    return line[idx:]
+
+
 def _strip_container_prefixes(raw_line: str) -> tuple[int, bool, int, str]:
     """Strip leading blockquote (`>`) and list-item markers linearly in O(N)."""
     pos = 0
@@ -211,7 +259,8 @@ def _strip_container_prefixes(raw_line: str) -> tuple[int, bool, int, str]:
             pos = lm.end()
             continue
         break
-    return q_depth, had_list, max(0, pos - quote_end), raw_line[pos:]
+    list_col = _indent_cols_between(raw_line, quote_end, pos) if pos > quote_end else 0
+    return q_depth, had_list, list_col, raw_line[pos:]
 
 
 def _iter_inline_blocks(text: str) -> list[str]:
@@ -219,7 +268,9 @@ def _iter_inline_blocks(text: str) -> list[str]:
     blocks: list[str] = []
     current: list[str] = []
     cur_quote_depth = 0
-    open_fence: tuple[str, int, int, int] | None = None
+    cur_list_col: int | None = None
+    cur_list_q = 0
+    open_fence: tuple[str, int, int, int, int] | None = None
 
     def _flush() -> None:
         if current:
@@ -228,21 +279,30 @@ def _iter_inline_blocks(text: str) -> list[str]:
 
     for raw_line in text.splitlines():
         if open_fence is not None:
-            f_char, f_len, f_q, f_max_indent = open_fence
+            f_char, f_len, f_q, f_list_col, f_max_indent = open_fence
             pos = 0
             q_depth = 0
-            while (qm := _QUOTE_PREFIX_RE.match(raw_line, pos)) is not None:
-                q_depth += raw_line.count(">", pos, qm.end())
+            while q_depth < f_q and (qm := _SINGLE_QUOTE_RE.match(raw_line, pos)) is not None:
+                q_depth += 1
                 pos = qm.end()
+            fence_line = raw_line[pos:]
             if q_depth < f_q:
                 _flush()
                 open_fence = None
+                cur_list_col = None
+            elif (
+                f_list_col > 0
+                and fence_line.strip()
+                and _leading_indent_width(fence_line) < f_list_col
+            ):
+                _flush()
+                open_fence = None
+                cur_list_col = None
             else:
-                fence_line = raw_line[pos:]
                 stripped = fence_line.lstrip(" \t")
                 core = stripped.rstrip(" \t")
                 if (
-                    len(fence_line) - len(stripped) <= f_max_indent
+                    _leading_indent_width(fence_line) <= f_max_indent
                     and len(core) >= f_len
                     and all(c == f_char for c in core)
                 ):
@@ -262,7 +322,30 @@ def _iter_inline_blocks(text: str) -> list[str]:
             cur_quote_depth = q_depth
             continue
 
-        fence_m = _FENCE_RE.match(line)
+        if had_list and prefix_indent > 0:
+            cur_list_col = prefix_indent
+            cur_list_q = q_depth
+            structural_line = line
+            fence_base_col = prefix_indent
+        elif had_list:
+            cur_list_col = None
+            structural_line = line
+            fence_base_col = 0
+        elif cur_list_col is not None and q_depth == cur_list_q:
+            if _leading_indent_width(line) < cur_list_col:
+                cur_list_col = None
+                structural_line = line
+                fence_base_col = 0
+            else:
+                structural_line = _strip_leading_cols(line, cur_list_col)
+                fence_base_col = cur_list_col
+        else:
+            if q_depth != cur_list_q:
+                cur_list_col = None
+            structural_line = line
+            fence_base_col = 0
+
+        fence_m = _FENCE_RE.match(structural_line)
         if fence_m is not None:
             marker, info = fence_m.group(1), fence_m.group(2)
             if not (marker[0] == "`" and "`" in info):
@@ -270,13 +353,12 @@ def _iter_inline_blocks(text: str) -> list[str]:
                 cur_quote_depth = q_depth
                 if info.strip():
                     blocks.append(info)
-                marker_indent = len(line) - len(line.lstrip(" \t"))
-                f_max_indent = prefix_indent + marker_indent + 3 if had_list else 3
-                open_fence = (marker[0], len(marker), q_depth, f_max_indent)
+                f_max_indent = fence_base_col + 3
+                open_fence = (marker[0], len(marker), q_depth, fence_base_col, f_max_indent)
                 continue
 
-        is_atx = _ATX_HEADING_RE.match(line) is not None
-        is_setext_hr = _is_setext_or_hr(line)
+        is_atx = _ATX_HEADING_RE.match(structural_line) is not None
+        is_setext_hr = _is_setext_or_hr(structural_line)
         if q_depth > cur_quote_depth or (
             q_depth < cur_quote_depth and (is_atx or is_setext_hr or had_list or not current)
         ):
@@ -285,14 +367,14 @@ def _iter_inline_blocks(text: str) -> list[str]:
 
         if is_atx:
             _flush()
-            blocks.append(line)
+            blocks.append(structural_line)
             continue
         if is_setext_hr:
             _flush()
             continue
         if had_list:
             _flush()
-        current.append(line)
+        current.append(structural_line)
     _flush()
     return blocks
 
@@ -459,6 +541,10 @@ def _peel_markdown_and_boundaries(cur: str) -> tuple[str, bool, set[int], set[in
     return "".join(out), True, sep_before, sep_after
 
 
+def _starts_with_abs_posix(text: str, pos: int) -> bool:
+    return bool(_ABS_POSIX_AT_START_MULTI_RE.match(text, pos) or _ABS_POSIX_AT_START_ROOT_RE.match(text, pos))
+
+
 def _strip_tags_and_scan_attrs(
     block: str, sep_before: set[int], sep_after: set[int], *, _depth: int = 0
 ) -> tuple[str, bool, bool]:
@@ -489,8 +575,12 @@ def _strip_tags_and_scan_attrs(
                 else -1
             )
             if end_c != -1:
-                if _has_abs_posix_path(block[lt + 4 : end_c], _depth=_depth + 1):
+                if _has_abs_posix_path(block[lt + 4 : end_c], _depth=_depth + 1) or _starts_with_abs_posix(
+                    block, end_c + 3
+                ):
                     return "", True, True
+                prev_open_end = -1
+                prev_close_end = end_c + 3
                 chunks.append(" ")
                 cursor = end_c + 3
                 html_changed = True
@@ -517,15 +607,16 @@ def _strip_tags_and_scan_attrs(
                     if attrs and _html_attrs_have_abs_posix(attrs, _depth=_depth + 1):
                         return "", True, True
                     if not is_close:
-                        if lt == prev_open_end:
+                        if tag in _HTML_BLOCK_OR_VOID_TAGS or self_close:
+                            effective_sep_before = True
+                        elif lt == prev_open_end:
                             effective_sep_before = prev_open_sep
                         elif lt == prev_close_end:
                             effective_sep_before = True
                         else:
                             effective_sep_before = lt in sep_before
-                        if effective_sep_before and (
-                            _ABS_POSIX_AT_START_MULTI_RE.match(block, gt + 1)
-                            or _ABS_POSIX_AT_START_ROOT_RE.match(block, gt + 1)
+                        if (effective_sep_before or (gt + 1) in sep_after) and _starts_with_abs_posix(
+                            block, gt + 1
                         ):
                             return "", True, True
                         if not self_close and tag not in _HTML_VOID_TAGS:
@@ -551,10 +642,14 @@ def _strip_tags_and_scan_attrs(
                         prev_open_end = -1
                         prev_close_end = gt + 1
                         if tag in _HTML_BLOCK_OR_VOID_TAGS or (gt + 1) in sep_after:
+                            if _starts_with_abs_posix(block, gt + 1):
+                                return "", True, True
                             chunks.append(" ")
                     else:
                         prev_open_end = -1
                         prev_close_end = gt + 1
+                        if _starts_with_abs_posix(block, gt + 1):
+                            return "", True, True
                         chunks.append(f" /{raw_name}{attrs} ")
                     cursor = gt + 1
                     html_changed = True

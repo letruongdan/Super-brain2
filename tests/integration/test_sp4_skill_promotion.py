@@ -2584,6 +2584,17 @@ def test_default_switch_isolates_acks_and_rates_to_exact_head_ref() -> None:
         (b"docs<em><br>/builds/cache/</em>\n", "absolute_path"),
         (b"docs<em> <b>/builds/cache/</b></em>\n", "absolute_path"),
         (b"docs<span/><b>/builds/cache/</b>\n", "absolute_path"),
+        (b"```\n**Read\n> ```\n/builds/cache/**\n```\n", "absolute_path"),
+        (b"~~~\n**Read\n> ~~~\n/builds/cache/**\n~~~\n", "absolute_path"),
+        (b"> ```\n> **Read\n> > ```\n> /builds/cache/**\n> ```\n", "absolute_path"),
+        (b"docs<em><br/>/2026</em>(note)\n", "absolute_path"),
+        (b"docs<em><br/>/builds/cache/</em>(note)\n", "absolute_path"),
+        (b"docs<em><hr>/builds/cache/</em>(note)\n", "absolute_path"),
+        (b"docs<em><div/>/2026</em>(note)\n", "absolute_path"),
+        (b"docs<em><div>/2026</em>(note)\n", "absolute_path"),
+        (b"docs<em><span/>/2026</em>(note)\n", "absolute_path"),
+        (b"docs<em><div>clean</div>/2026</em>(note)\n", "absolute_path"),
+        (b"docs<em><!--note-->/2026</em>(note)\n", "absolute_path"),
     ],
 )
 def test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources(
@@ -2869,6 +2880,22 @@ def test_project_content_gate_allows_clean_relative_paths() -> None:
             ),
             id="nested_inline_html_and_list_fence_clean",
         ),
+        pytest.param(
+            "list_fence_dedent_continuation_and_nested_void_clean",
+            (
+                b"- item\n    ```\n    **/file.md\n    ```\n    docs/**\n\n"
+                b"- item\n    ~~~\n    **/file.md\n    ~~~\n    docs/**\n\n"
+                b"- ```\n  code\n# **/file.md\ndocs/**\n\n"
+                b"- ~~~\n  code\n# **/file.md\ndocs/**\n\n"
+                b"> - item\n>     ```\n>     **/file.md\n>     ```\n>     docs/**\n\n"
+                b"> - ```\n>   code\n> # **/file.md\n> docs/**\n\n"
+                b"docs<em><br/>rel/path</em>\n"
+                b"docs<em><hr/>rel/path</em>\n"
+                b"docs<em><div>rel/path</div></em>\n"
+                b"docs<em><span/>rel/path</em>\n"
+            ),
+            id="list_fence_dedent_continuation_and_nested_void_clean",
+        ),
     ],
 )
 def test_project_content_gate_allows_markdown_and_html_clean_blocks(
@@ -3069,6 +3096,10 @@ def test_project_content_gate_linear_scaling_ratio_on_large_html_inputs(
         ("wrap_list_fence_info", b"- ```text /builds/cache/\n  rel\n  ```\n"),
         ("wrap_list_fence_multiline", b"- ```\n  **Read\n  - bullet\n  /builds/cache/**\n  ```\n"),
         ("wrap_mixed_nested_inline", b"Check **a**<em><b>/builds/cache/</b></em>\n"),
+        ("wrap_fence_literal_gt", b"```\n**Read\n> ```\n/builds/cache/**\n```\n"),
+        ("wrap_nested_void_root", b"docs<em><br/>/2026</em>(note)\n"),
+        ("wrap_nested_void_trailing", b"docs<em><br/>/builds/cache/</em>(note)\n"),
+        ("wrap_close_block_root", b"docs<em><div>clean</div>/2026</em>(note)\n"),
     ],
 )
 def test_approve_merge_and_default_switch_block_numeric_and_backtick_paths(
