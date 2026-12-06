@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import replace
 
@@ -74,19 +75,42 @@ def _apply_strict(privacy: PrivacyFilter, payload: dict[str, JsonValue], policy:
         raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, err_msg)
 
 
-def _is_credential_shaped_segment(segment: str) -> bool:
-    if not segment:
-        return False
+_HUMAN_WORD_RE = re.compile(r"^(?:[a-z]+|[A-Z]+|[A-Z][a-z]+|\d+|[vV]\d+)$")
+_HEX_RE = re.compile(r"^[0-9a-fA-F]{6,}$")
+
+
+def _strip_benign_ext(segment: str) -> str:
     base, dot, ext = segment.rpartition(".")
-    is_ext = bool(dot and base and 1 <= len(ext) <= 5 and ext.isascii() and ext.islower() and ext.isalpha())
-    stem = base if is_ext else segment
-    if any(ch in "+=:@" for ch in stem) or sum(ch.isdigit() for ch in stem) >= 3:
+    if dot and base and 1 <= len(ext) <= 5 and ext.isascii() and ext.islower() and ext.isalpha():
+        return base
+    return segment
+
+
+def _is_opaque_token_segment(segment: str) -> bool:
+    stem = _strip_benign_ext(segment)
+    if not stem:
+        return False
+    if any(ch in "+=:@" for ch in stem) or _HEX_RE.fullmatch(stem) is not None:
         return True
-    has_upper = any(ch.isupper() for ch in stem)
-    has_lower = any(ch.islower() for ch in stem)
-    if has_upper and has_lower and any(ch.isdigit() for ch in stem):
+    if len(stem) >= 6 and stem.isupper():
         return True
-    return sum(1 for a, b in zip(stem, stem[1:], strict=False) if a.islower() and b.isupper()) >= 2
+    parts = re.split(r"[-_.]", stem)
+    return any(p and _HUMAN_WORD_RE.fullmatch(p) is None for p in parts)
+
+
+def _extract_opaque_runs(path: str) -> list[str]:
+    runs: list[str] = []
+    cur: list[str] = []
+    for seg in path.split("/"):
+        if _is_opaque_token_segment(seg):
+            cur.append(_strip_benign_ext(seg))
+        else:
+            if len(cur) >= 2:
+                runs.extend(("/".join(cur), "".join(cur)))
+            cur = []
+    if len(cur) >= 2:
+        runs.extend(("/".join(cur), "".join(cur)))
+    return runs
 
 
 def _check_public_path_privacy(
@@ -101,14 +125,9 @@ def _check_public_path_privacy(
     _apply_strict(privacy, {"paths": _jstrs(paths)}, path_policy, err_msg)
     segments = [seg for path in paths for seg in path.split("/")]
     _apply_strict(privacy, {"path_parts": _jstrs(segments)}, policy, err_msg)
-    suspicious_paths = [
-        path
-        for path in paths
-        if len(path.split("/")) > 1
-        and any(_is_credential_shaped_segment(seg) for seg in path.split("/"))
-    ]
-    if suspicious_paths:
-        _apply_strict(privacy, {"suspicious_paths": _jstrs(suspicious_paths)}, policy, err_msg)
+    opaque_runs = [run for path in paths for run in _extract_opaque_runs(path)]
+    if opaque_runs:
+        _apply_strict(privacy, {"opaque_runs": _jstrs(opaque_runs)}, policy, err_msg)
 
 
 def assert_archive_privacy_clean(archive: PublicBundleArchive, filter_policy: FilterPolicy | None = None) -> None:

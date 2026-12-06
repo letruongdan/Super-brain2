@@ -125,7 +125,7 @@ Inactive lessons must short-circuit to `INELIGIBLE_INACTIVE` ahead of exclusion/
 ### 2. Sibling Sweep
 - [`src/superbrain/domain/measurement/holdout/simulator.py`](../../src/superbrain/domain/measurement/holdout/simulator.py):
   - Moved `lifecycle_state is not LessonLifecycleState.ACTIVE` check first in `_non_eligible_assignment` (before `is_never_held_out` and `CandidateKind.SKILL`).
-  - Replaced `_lesson_shown_seqs` (`set[int]`) with `O(1)` `_checkout_delivery_counter`, `_task_first_delivery`, and `_lesson_recent_shows` (2 most recent distinct `task_id` tuples keeping earliest show delivery seq per task), checking `s_tid != task_id and s_deliv < first_deliv and 0 < (task_seq - s_tseq) <= cooldown`.
+  - Replaced `_lesson_shown_seqs` (`set[int]`) with `_checkout_delivery_counter`, `_task_first_delivery`, and `_lesson_recent_shows` (superseded in [`2026-12-06-sp6-round3-fix-notes.md`](2026-12-06-sp6-round3-fix-notes.md) `P1-2` by `_lesson_task_first_show` retaining earliest show delivery per task without `[-2:]` eviction), checking `s_tid != task_id and s_deliv < first_deliv and 0 < (task_seq - s_tseq) <= cooldown`.
 - [`src/superbrain/domain/measurement/holdout/_classify.py`](../../src/superbrain/domain/measurement/holdout/_classify.py):
   - Moved `HoldoutArm.INELIGIBLE_INACTIVE` check immediately after `DISCOVER` in `classify_observation`.
   - Flagged `OPTION_II_INDEPENDENT_PER_LESSON` non-denominator `SHOW` rows with `"option_ii_eligible_excluded_from_denominator"`.

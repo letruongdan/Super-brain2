@@ -18,6 +18,7 @@ from superbrain.core._kernel_approval import (
     assurance_for,
 )
 from superbrain.core._kernel_base import ResourceDigest, require_opaque_id, require_sha256_digest
+from superbrain.core._kernel_workspace import require_canonical_timestamp
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
@@ -408,7 +409,9 @@ def verify_pre_publish(
     if staged.manifest.bundle_sequence != policy.next_bundle_sequence:
         raise reject(RejectCode.APPROVAL_INVALID)
     candidate_by_ref = {c.skill_ref: c for c in current_candidates}
-    if len(candidate_by_ref) != len(staged.skill_records) or len(staged.manifest.skills) != len(staged.skill_records):
+    if (len(candidate_by_ref) != len(current_candidates)
+            or len(candidate_by_ref) != len(staged.skill_records)
+            or len(staged.manifest.skills) != len(staged.skill_records)):
         raise reject(RejectCode.RESOURCE_CHANGED_AFTER_APPROVAL)
     manifest_skills_by_name = {s.public_id.public_name: s for s in staged.manifest.skills}
     expected_archive_files: list[tuple[str, bytes]] = []
@@ -483,6 +486,7 @@ def publish_approved_bundle(
 ) -> PublishLifecycleOutcome:
     """Execute the full crash-safe publish sequence: verify -> durable intent -> emit -> complete."""
     require_opaque_id(export_id, label="export_id")
+    require_canonical_timestamp(completed_at)
     verify_pre_publish(staged, approval=approval, current_candidates=current_candidates, policy=policy, lock=lock,
                        rights_matrix=rights_matrix, now=now, filter_fn=filter_fn, main_store=main_store)
     p_intent, lock_after = commit_export_intent(policy, lock, export_id=export_id, manifest=staged.manifest,
@@ -491,7 +495,6 @@ def publish_approved_bundle(
         on_intent_committed(p_intent, lock_after)
     if emit_fn is not None:
         emit_fn(staged.archive)
-    p_done = p_intent if crash_after_emit_before_complete else record_export_completed(
-        p_intent, export_id=export_id, completed_at=completed_at
-    )
+    p_done = (p_intent if crash_after_emit_before_complete
+              else record_export_completed(p_intent, export_id=export_id, completed_at=completed_at))
     return PublishLifecycleOutcome(export_id, p_done, lock_after, staged.archive, not crash_after_emit_before_complete)

@@ -35,7 +35,7 @@ def _is_scheme_char(ch: str) -> bool:
 
 
 def _has_url_userinfo(text: str) -> bool:
-    """Linear-time scan for URL authorities containing ``user:pass@`` credentials."""
+    """Linear-time scan matching SP1 userinfo rules (``user:pass@host`` or ``token@host``)."""
     n = len(text)
     pos = 0
     while pos < n:
@@ -46,19 +46,28 @@ def _has_url_userinfo(text: str) -> bool:
         while scheme_start > 0 and _is_scheme_char(text[scheme_start - 1]):
             scheme_start -= 1
         has_valid_scheme = scheme_start < sep and text[scheme_start].isascii() and text[scheme_start].isalpha()
-        auth_start = sep + 3
-        end = auth_start
-        while end < n and not text[end].isspace() and text[end] not in "/?#":
-            end += 1
-        if has_valid_scheme and end > auth_start:
-            authority = text[auth_start:end]
-            if "@" in authority:
-                userinfo, _, host = authority.rpartition("@")
-                if host and ":" in userinfo:
-                    user, _, secret = userinfo.partition(":")
-                    if user and secret:
+        start = sep + 3
+        seg_end = start
+        while seg_end < n and not text[seg_end].isspace():
+            seg_end += 1
+        if has_valid_scheme and seg_end > start:
+            seg_last_at = text.rfind("@", start, seg_end)
+            if seg_last_at > start:
+                colon = text.find(":", start, seg_end)
+                has_cred_colon = colon > start and not any(ch in "/?#" for ch in text[start:colon])
+                if has_cred_colon:
+                    if seg_last_at > colon + 1 and seg_last_at + 1 < seg_end and text[seg_last_at + 1] not in "/?#":
                         return True
-        pos = max(end, sep + 3)
+                else:
+                    stop = seg_end
+                    for ch in ("/", "?", "#"):
+                        idx = text.find(ch, start, stop)
+                        if idx != -1:
+                            stop = idx
+                    at = text.rfind("@", start, stop)
+                    if at > start and at + 1 < stop:
+                        return True
+        pos = max(seg_end, start)
     return False
 _ABS_PATH_RE = re.compile(
     r"(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s\"'<>]+|\\\\[A-Za-z0-9._-]+\\[^\s\"'<>]+"

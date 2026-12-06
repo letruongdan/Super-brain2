@@ -123,7 +123,7 @@ class HoldoutSimulator:
         self._checkout_delivery_counter: dict[tuple[str, str, str], int] = {}
         self._task_seq_by_checkout: dict[tuple[tuple[str, str, str], str], int] = {}
         self._task_first_delivery: dict[tuple[tuple[str, str, str], str], int] = {}
-        self._lesson_recent_shows: dict[tuple[tuple[str, str, str], LessonRef], tuple[tuple[int, str, int], ...]] = {}
+        self._lesson_task_first_show: dict[tuple[tuple[str, str, str], LessonRef], dict[str, tuple[int, int]]] = {}
 
     def _checkout_and_task_seq(self, request: DeliveryRequest) -> tuple[tuple[str, str, str], int]:
         checkout_key = (request.principal_id, request.repo_id, request.checkout_id)
@@ -144,9 +144,12 @@ class HoldoutSimulator:
         if cooldown <= 0:
             return False
         first_deliv = self._task_first_delivery[(checkout_key, task_id)]
+        shows = self._lesson_task_first_show.get((checkout_key, ref))
+        if not shows:
+            return False
         return any(
             s_tid != task_id and s_deliv < first_deliv and 0 < (task_seq - s_tseq) <= cooldown
-            for s_deliv, s_tid, s_tseq in self._lesson_recent_shows.get((checkout_key, ref), ())
+            for s_tid, (s_deliv, s_tseq) in shows.items()
         )
 
     def _finalize_work_record(
@@ -172,10 +175,9 @@ class HoldoutSimulator:
         deliv_seq = self._checkout_delivery_counter[checkout_key]
         for a in assignments:
             if a.delivered:
-                key = (checkout_key, a.ref)
-                existing = self._lesson_recent_shows.get(key, ())
-                if not any(tid == request.task_id for _, tid, _ in existing):
-                    self._lesson_recent_shows[key] = (*existing, (deliv_seq, request.task_id, task_seq))[-2:]
+                self._lesson_task_first_show.setdefault((checkout_key, a.ref), {}).setdefault(
+                    request.task_id, (deliv_seq, task_seq)
+                )
         assign_tuple = tuple(assignments)
         return DeliveryHoldoutRecord(
             delivery_id=request.delivery_id, task_id=request.task_id, seed=self.seed,
