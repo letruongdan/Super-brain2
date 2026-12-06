@@ -2771,6 +2771,95 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
         assert r13_pv129 is not None and r13_pv129.sections is not None
         assert r13_pv129.sections["when_to_use"] == r13_w129
 
+        # Codex R14-01: [1, 0, 1] 3-candidate cases where only candidate 2 yields a second valid split
+        from superbrain.core._kernel_skills import _ORDERED_SECTION_HEADERS as _OSH_R14
+        from superbrain.core._kernel_skills import _eval_body_dp as _ebdp_r14
+        from superbrain.core._kernel_skills import _filter_when_candidates as _fwc_r14
+
+        _hdr_r14 = {hdr: key for key, hdr in _OSH_R14 if key != "when_to_use"}
+        for r14_tag, r14_w in (
+            ("tl", "~~~\n\n## When to Use\n~~~\n\n## When to Use\nX"),
+            ("bt", "```\n\n## When to Use\n```\n\n## When to Use\nX"),
+            ("crlf", "~~~\r\n\n## When to Use\n~~~\r\n\n## When to Use\nX"),
+        ):
+            r14_md = _rsm(title="Head", when_to_use=r14_w, procedure="P", pitfalls="Q", verification="V")
+            r14_txt = r14_md.decode("utf-8")
+            r14_lines = r14_txt[:-1].split("\n") if r14_txt.endswith("\n") else r14_txt.split("\n")
+            r14_n = len(r14_lines)
+            r14_raw = [
+                idx for idx in range(2, r14_n) if r14_lines[idx] == "## When to Use" and r14_lines[idx - 1] == ""
+            ]
+            r14_wc = _fwc_r14(r14_lines, r14_raw)
+            r14_nz = [r14_n] * (r14_n + 1)
+            _cur_r14 = r14_n
+            for _idx_r14 in range(r14_n - 1, -1, -1):
+                if r14_lines[_idx_r14].strip():
+                    _cur_r14 = _idx_r14
+                r14_nz[_idx_r14] = _cur_r14
+            assert len(r14_wc) == 3, (r14_tag, r14_wc)
+            assert [_ebdp_r14(r14_lines, wk, r14_nz, _hdr_r14, r14_n)[0] for wk in r14_wc] == [1, 0, 1], r14_tag
+
+            with pytest.raises(BrainError) as exc_r14:
+                _ext_strict(r14_txt)
+            assert exc_r14.value.code is ErrorCode.REVISION_CONFLICT, r14_tag
+
+            r14_dig, _ = _ccd_r9(skill_md_bytes=r14_md, resources=())
+            r14_act_ref = SkillRef(f"sk-r14-act-{r14_tag}", 0, 1, r14_dig)
+            skills.create_and_activate_revision(
+                ref=r14_act_ref, family_id=f"fam-r14-act-{r14_tag}", variant_key="default", owner_id="dan",
+                scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+                title="Head", l0_summary="R14 3-cand act", skill_md_bytes=r14_md, resources=(),
+                tags=(), capabilities=(), principal_id=prin.principal_id,
+                approval_id=f"apr-r14-a-{r14_tag}", now=clock.now(),
+            )
+            r14_act_rev = skills.read_revision_by_ref(r14_act_ref)
+            assert r14_act_rev is not None and r14_act_rev.sections is None, r14_tag
+
+            r14_dr_ref = _kws_r9.transact(
+                lambda _tx14, _t=r14_tag, _md=r14_md, _dg=r14_dig: skills.tx_create_revision(
+                    _tx14,  # type: ignore[arg-type]
+                    skill_id=f"sk-r14-dr-{_t}", family_id=f"fam-r14-dr-{_t}", variant_key="default", owner_id="dan",
+                    scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+                    status=_SkStR9.PENDING_APPROVAL, title="Head", l0_summary="R14 3-cand draft",
+                    skill_md_bytes=_md, resources=(), tags=(), capabilities=(),
+                    closure_digest=_dg, base_ref=None, high_risk=False, indirect_command=False,
+                    principal_id=prin.principal_id, now=clock.now(),
+                )
+            )
+            r14_dr_rev = skills.read_revision_by_ref(r14_dr_ref)
+            assert r14_dr_rev is not None and r14_dr_rev.sections is None, r14_tag
+
+            r14_part_res = _dispatch(
+                br, rt, cred, "submit_episode",
+                {
+                    "task_id": task_id, "session_id": f"s-r14-part-{r14_tag}", "workspace_id": scope.repo_id,
+                    "checkout_id": scope.checkout_id, "evidence": [], "idempotency_key": _k(f"r14-part-{r14_tag}"),
+                    "skill_patch": {"base_ref": r14_act_ref.to_dict(), "verification": f"Ver {r14_tag}"},
+                },
+                scope=scope,
+            )
+            assert r14_part_res["ok"] is False and r14_part_res["error"]["code"] == ErrorCode.REVISION_CONFLICT.value, (
+                r14_tag, r14_part_res
+            )
+
+            r14_full_res = _call_submit(
+                br, rt, cred, task_id=task_id, session_id=f"s-r14-full-{r14_tag}", scope=scope,
+                idem_key=_k(f"r14-full-{r14_tag}"),
+                extra={
+                    "skill_patch": {
+                        "base_ref": r14_act_ref.to_dict(),
+                        "when_to_use": r14_w,
+                        "procedure": "P",
+                        "pitfalls": "Q",
+                        "verification": f"Full {r14_tag}",
+                        "harness_notes": "",
+                    }
+                },
+            )
+            r14_full_rev = skills.read_revision_by_ref(SkillRef.from_dict(r14_full_res["skill_ref"]))
+            assert r14_full_rev is not None and r14_full_rev.sections is not None
+            assert r14_full_rev.sections["when_to_use"] == r14_w
+
         for r12_s_tag, r12_s_ren, r12_s_w, r12_s_meta in (
             ("simple-match", "Simple Head", "Simple W", "Simple Head"),
             ("simple-prom", "Simple Head", "Simple W", "Promoted Simple"),
