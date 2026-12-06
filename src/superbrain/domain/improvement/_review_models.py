@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Protocol
+from typing import Protocol, cast
 
 from superbrain.core import canonical, errors, jsonvalue, kernel
 from superbrain.ports import capture, continuity, skill_review
@@ -113,6 +114,24 @@ def require_aware_utc(value: object) -> datetime:
     return value.astimezone(UTC)
 
 
+def clone_json(value: jsonvalue.JsonValue) -> jsonvalue.JsonValue:
+    """Return a detached deep copy of a validated JSON value tree."""
+    if isinstance(value, dict):
+        return {k: clone_json(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [clone_json(v) for v in value]
+    return value
+
+
+def decode_verified_json(raw: bytes) -> jsonvalue.JsonValue:
+    """Decode and validate an immutable canonical JSON snapshot."""
+    if not raw:
+        raise invalid_input("missing verified outbound content snapshot")
+    obj = cast(jsonvalue.JsonValue, json.loads(raw.decode("utf-8")))
+    canonical.validate_json(obj)
+    return obj
+
+
 @dataclass(frozen=True)
 class NewRecipientApproval:
     """Explicit repo-scoped approval authorizing egress to one exact ``RecipientProfile`` (§8.10, §14.2)."""
@@ -173,16 +192,27 @@ class ReviewCandidateItem:
         capture.require_iso_utc_timestamp(self.recorded_at)
         canonical.validate_json(self.content)
         lin_ok = isinstance(self.lineage, frozenset) and all(isinstance(r, kernel.LineageRef) for r in self.lineage)
+        rcpts_ok = isinstance(self.internal_receipt_ids, tuple) and all(
+            isinstance(r, str) and bool(r.strip()) for r in self.internal_receipt_ids
+        )
         if not (
             isinstance(self.source_kind, ReviewSourceKind)
             and isinstance(self.source_ref, kernel.ObjectRef)
             and isinstance(self.channel_kind, str)
             and bool(self.channel_kind.strip())
+            and (self.source_segment is None or isinstance(self.source_segment, continuity.SessionSegmentRecord))
+            and (self.model_exchange is None or isinstance(self.model_exchange, continuity.ModelExchangeProof))
+            and isinstance(self.holder_kind, str)
+            and bool(self.holder_kind.strip())
+            and (self.holder_id is None or (isinstance(self.holder_id, str) and bool(self.holder_id.strip())))
+            and (self.declared_exposure is None or isinstance(self.declared_exposure, continuity.ExposureEvidence))
             and lin_ok
+            and rcpts_ok
             and type(self.unknown_lineage) is bool
             and type(self.carries_internal_ref) is bool
         ):
             raise invalid_input()
+        object.__setattr__(self, "content", clone_json(self.content))
 
 
 @dataclass(frozen=True)
@@ -200,6 +230,7 @@ class SelectedReviewItem:
 
     candidate: ReviewCandidateItem
     branch: ReviewSendBranch
+    verified_content_json: bytes = field(default=b"", repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -228,6 +259,10 @@ class OutboundReviewItem:
     content_kind: str
     summary_kind: str
     content: jsonvalue.JsonValue
+
+    def __post_init__(self) -> None:
+        canonical.validate_json(self.content)
+        object.__setattr__(self, "content", clone_json(self.content))
 
     def to_dict(self) -> dict[str, jsonvalue.JsonValue]:
         """Serialize sanitized item projection without internal metadata."""

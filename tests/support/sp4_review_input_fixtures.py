@@ -695,7 +695,7 @@ def build_exclusion_matrix_dataset() -> tuple[ReviewLiveContext, FakePolicyStore
         profile=primary_profile,
         source_ref_digest=digest_bytes(b"tampered-different-digest"),
     )
-    # 4. Event after last verified model call
+    # 4. Event after last verified model call (valid model_io & SENT_TO_RECIPIENT so cutoff check is unshadowed)
     after_last_call = make_candidate(
         item_id="excl-after-last-call",
         sequence=13,
@@ -704,9 +704,9 @@ def build_exclusion_matrix_dataset() -> tuple[ReviewLiveContext, FakePolicyStore
         summary_kind="command_exit",
         content={"command": "FORBIDDEN_AFTER_LAST_MODEL_CALL", "exit_code": 0},
         profile=primary_profile,
-        channel_kind="local_capture",
-        attach_exchange=False,
-        declared_exposure=ExposureEvidence.LOCAL_ONLY,
+        channel_kind="model_io",
+        attach_exchange=True,
+        declared_exposure=ExposureEvidence.SENT_TO_RECIPIENT,
     )
     # 5. Local-only capture at or before last verified model call
     local_only = make_candidate(

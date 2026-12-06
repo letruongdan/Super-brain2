@@ -19,11 +19,13 @@ import pytest
 
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import LineageRef, ObjectRef, Principal, RepoPolicy
 from superbrain.domain.improvement.review_input import (
     ExclusionReason,
     NewRecipientApproval,
     OutboundReviewItem,
+    ReviewCandidateItem,
     ReviewPolicyStoreView,
     ReviewSendBranch,
     ReviewSourceKind,
@@ -41,6 +43,7 @@ from tests.support.sp4_review_input_fixtures import (
     ACCOUNT_PRIMARY,
     ACCOUNT_SECONDARY,
     BASE_TIME,
+    BUILD_DIGEST,
     CHECKOUT_ID,
     FIXTURE_SCOPE_LABEL,
     MODEL_ALT,
@@ -1302,6 +1305,9 @@ def test_stage2_live_sibling_tokens_quota_fallback_policy_and_digest_atomicity(t
         internal_metadata=replace(
             clean_prep.job.internal_metadata,
             source_refs=(bad_sib_cand.source_ref,),
+            lineage=bad_sib_cand.lineage,
+            branch=ReviewSendBranch.RESEND,
+            internal_receipt_ids=bad_sib_cand.internal_receipt_ids,
             window_digest=win_f3,
         ),
         selected_items=(SelectedReviewItem(bad_sib_cand, ReviewSendBranch.RESEND),),
@@ -1692,12 +1698,14 @@ def test_stage2_round3_codex_boundaries_metadata_cutoffs_and_policy_invariants(t
         profile=ctx.target_profile,
         segment_id="seg-01",
     )
+    rev_big_pv = RevokingDuringRefsPolicyView(store, revoke_on_call=5)
     p_rev_big = prepare_review_job(
-        live=replace(ctx, policy_view=RevokingDuringRefsPolicyView(store, revoke_on_call=3)),
+        live=replace(ctx, policy_view=rev_big_pv),
         candidates=[big_cand_rev],
     )
     assert p_rev_big.fallback is not None and p_rev_big.fallback.reason == "blocked_by_policy"
     assert p_rev_big.fallback.material_refs is None and p_rev_big.blocked_reason == "blocked_by_policy"
+    assert rev_big_pv._acl_calls == 6  # 2 eval + 2 post-scan confirm + 2 inside _fb after input_too_large
     # (4) direct build_skill_review_fallback with manual revoked during _readable_binding_refs
     store.repo_policies[REPO_ID] = replace(store.repo_policies[REPO_ID], manual_submission_enabled=True)
     fb_rev_direct = build_skill_review_fallback(
@@ -1716,14 +1724,16 @@ def test_stage2_round3_codex_boundaries_metadata_cutoffs_and_policy_invariants(t
     # (5) execute_prepared_review post-spawn failure _fb with manual revoked during _readable_binding_refs
     store.repo_policies[REPO_ID] = replace(store.repo_policies[REPO_ID], manual_submission_enabled=True)
     fail_runner_f6 = FakeSendPointRunner(exit_code=1)
+    post_rev_pv = RevokingDuringRefsPolicyView(store, revoke_on_call=9)
     post_rev_out = execute_prepared_review(
         job=prep_meta.job,
-        live=replace(ctx, policy_view=RevokingDuringRefsPolicyView(store, revoke_on_call=5)),
+        live=replace(ctx, policy_view=post_rev_pv),
         runner=fail_runner_f6,
         request_template=req,
     )
     assert post_rev_out.invoked is True and post_rev_out.fallback is not None
     assert post_rev_out.fallback.reason == "blocked_by_policy" and post_rev_out.fallback.material_refs is None
+    assert post_rev_pv._acl_calls == 12  # 4 eval + 4 post-scan confirm + 4 inside post-spawn _fb
     store.repo_policies[REPO_ID] = replace(store.repo_policies[REPO_ID], manual_submission_enabled=True)
 
     # F7: Mismatched RepoPolicy.repo_id (same owner_id, wrong repo_id) fails closed on manual & lineage checks
@@ -2034,3 +2044,396 @@ def test_stage2_round4_policy_toctou_lineage_tokens_job_id_and_ttl_overflow(tmp_
     # Positive twin runs cleanly
     pos_r4 = execute_prepared_review(job=prep_valid.job, live=ctx, runner=runner, request_template=req)
     assert pos_r4.invoked is True and runner.calls[0].captured_bytes == expected_bytes
+
+
+def test_stage2_round5_post_scan_freeze_tokens_exposure_and_cutoffs(tmp_path: Path) -> None:
+    """Round-5 F1-F3 + M1/M3: post-scan confirmation, immutable content snapshot, extra tokens, exposure, cutoffs."""
+    ctx, store, items, expected_bytes = build_dataset_1_resend()
+    req = make_run_request(tmp_path)
+    runner = FakeSendPointRunner()
+    prep_valid = prepare_review_job(live=ctx, candidates=items)
+    assert prep_valid.job is not None
+
+    # F1: Validating item 2 revokes item 1 (ACL, quarantine, tombstone, expiry) -> blocks BOTH prepare & recheck
+    class CrossItemRevokingPolicyView(ReviewPolicyStoreView):
+        def __init__(
+            self, inner: FakePolicyStore, *, trigger_on_call: int, action: str, target_item: ReviewCandidateItem
+        ) -> None:
+            self._inner = inner
+            self._trigger_on_call = trigger_on_call
+            self._action = action
+            self._target = target_item
+            self._calls = 0
+
+        def get_repo_policy(self, repo_id: str) -> RepoPolicy | None:
+            return self._inner.get_repo_policy(repo_id)
+
+        def is_quarantined(self, digest: str) -> bool:
+            return self._inner.is_quarantined(digest)
+
+        def is_tombstoned(self, holder_kind: str, holder_id: str) -> bool:
+            return self._inner.is_tombstoned(holder_kind, holder_id)
+
+        def has_read_acl(
+            self, principal: Principal, *, owner_id: str, repo_id: str, checkout_id: str | None, source_ref: ObjectRef
+        ) -> bool:
+            self._calls += 1
+            if self._calls == self._trigger_on_call:
+                ref0 = self._target.source_ref
+                if self._action == "acl":
+                    self._inner.denied_acl_sources.add((principal.principal_id, ref0.id))
+                elif self._action == "quarantine":
+                    self._inner.quarantined_digests.add(ref0.digest)
+                elif self._action == "tombstone":
+                    self._inner.tombstoned_holders.add((self._target.holder_kind, ref0.id))
+                elif self._action == "expire":
+                    self._inner.expired_digests.add(ref0.digest)
+                elif self._action == "egress_off":
+                    self._inner.repo_policies[REPO_ID] = replace(
+                        self._inner.repo_policies[REPO_ID], provider_egress_enabled=False
+                    )
+                elif self._action == "revoke_approval":
+                    self._inner.approvals[:] = [replace(a, revoked=True) for a in self._inner.approvals]
+            return self._inner.has_read_acl(
+                principal, owner_id=owner_id, repo_id=repo_id, checkout_id=checkout_id, source_ref=source_ref
+            )
+
+        def is_source_expired(self, source_ref: ObjectRef) -> bool:
+            return self._inner.is_source_expired(source_ref)
+
+        def find_new_recipient_approval(
+            self, *, owner_id: str, repo_id: str, target_profile: RecipientProfile
+        ) -> NewRecipientApproval | None:
+            return self._inner.find_new_recipient_approval(
+                owner_id=owner_id, repo_id=repo_id, target_profile=target_profile
+            )
+
+    pair1 = sorted(items, key=lambda c: c.sequence)
+    for action in ("acl", "quarantine", "tombstone", "expire"):
+        _, s_f1, _, _ = build_dataset_1_resend()
+        pv_prep = CrossItemRevokingPolicyView(s_f1, trigger_on_call=3, action=action, target_item=pair1[0])
+        p_f1 = prepare_review_job(live=replace(ctx, policy_view=pv_prep), candidates=pair1)
+        assert p_f1.job is None, action
+        assert p_f1.fallback is not None, action
+        if action == "acl":
+            assert pair1[0].source_ref not in (p_f1.fallback.material_refs or ()), action
+
+        _, s_f1_rec, _, _ = build_dataset_1_resend()
+        pv_rec = CrossItemRevokingPolicyView(s_f1_rec, trigger_on_call=3, action=action, target_item=pair1[0])
+        out_f1 = execute_prepared_review(
+            job=prep_valid.job, live=replace(ctx, policy_view=pv_rec), runner=runner, request_template=req
+        )
+        assert out_f1.invoked is False, action
+        assert out_f1.gate_outcome.blocked_reason == "source_unavailable", action
+        assert runner.invocation_count == 0, action
+
+    # F1 APPROVED_NEW_RECIPIENT variants: egress disabled or approval revoked while validating item 2
+    ctx2, store2, items2, expected2 = build_dataset_2_new_recipient()
+    sec_prof = items2[0].source_segment.profile if items2[0].source_segment else ctx2.target_profile
+    clean2_item2 = make_candidate(
+        item_id="eligible-turn-2",
+        sequence=2,
+        recorded_at="2026-12-06T09:12:00Z",
+        source_kind=ReviewSourceKind.OBSERVED_HANDOFF_ITEM,
+        summary_kind="command_exit",
+        content={"command": "pytest -q", "exit_code": 0},
+        profile=sec_prof,
+        segment_id="seg-src-01",
+    )
+    pair2 = [items2[0], clean2_item2]
+    prep2_valid = prepare_review_job(live=ctx2, candidates=pair2)
+    assert prep2_valid.job is not None
+    for action in ("egress_off", "revoke_approval"):
+        _, s2_prep, _, _ = build_dataset_2_new_recipient()
+        pv2_p = CrossItemRevokingPolicyView(s2_prep, trigger_on_call=3, action=action, target_item=items2[0])
+        p2_rev = prepare_review_job(live=replace(ctx2, policy_view=pv2_p), candidates=pair2)
+        assert p2_rev.job is None, action
+
+        _, s2_rec, _, _ = build_dataset_2_new_recipient()
+        pv2_r = CrossItemRevokingPolicyView(s2_rec, trigger_on_call=3, action=action, target_item=items2[0])
+        out2_rev = execute_prepared_review(
+            job=prep2_valid.job, live=replace(ctx2, policy_view=pv2_r), runner=runner, request_template=req
+        )
+        assert out2_rev.invoked is False and out2_rev.gate_outcome.blocked_reason == "source_unavailable", action
+    assert runner.invocation_count == 0
+    pos_f1_runner = FakeSendPointRunner()
+    assert execute_prepared_review(
+        job=prep2_valid.job, live=ctx2, runner=pos_f1_runner, request_template=req
+    ).invoked is True
+
+    # F2: Mutable item.content / caller dict aliasing + mid-call dict/list mutation during has_read_acl
+    nested_src: dict[str, object] = {"role": "user", "text": "Immutable snapshot text", "steps": ["step-1"]}
+    cand_mut = make_candidate(
+        item_id="mut-snap-item",
+        sequence=1,
+        recorded_at="2026-12-06T09:10:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        content=nested_src,  # type: ignore[arg-type]
+        profile=ctx.target_profile,
+        segment_id="seg-01",
+    )
+    nested_src["text"] = "LEAK_CALLER_TOP"
+    assert isinstance(nested_src["steps"], list)
+    nested_src["steps"].append("LEAK_CALLER_NESTED")
+    out_item_src: dict[str, object] = {"role": "user", "steps": ["s1"]}
+    out_item_obj = OutboundReviewItem("filtered_turn", "user", out_item_src)  # type: ignore[arg-type]
+    assert isinstance(out_item_src["steps"], list)
+    out_item_src["steps"].append("LEAK_OUTBOUND_ALIAS")
+    assert out_item_obj.content == {"role": "user", "steps": ["s1"]}
+
+    prep_detached = prepare_review_job(live=ctx, candidates=[cand_mut])
+    assert prep_detached.job is not None
+    assert b"LEAK_CALLER" not in prep_detached.job.outbound_payload.canonical_bytes
+
+    class ContentMutatingPolicyView(ReviewPolicyStoreView):
+        def __init__(
+            self,
+            inner: FakePolicyStore,
+            *,
+            target_cand: ReviewCandidateItem,
+            mutate_nested: bool,
+            outbound_mirror: dict[str, JsonValue] | None = None,
+        ) -> None:
+            self._inner = inner
+            self._cand = target_cand
+            self._nested = mutate_nested
+            self._mirror = outbound_mirror
+
+        def get_repo_policy(self, repo_id: str) -> RepoPolicy | None:
+            return self._inner.get_repo_policy(repo_id)
+
+        def is_quarantined(self, digest: str) -> bool:
+            return self._inner.is_quarantined(digest)
+
+        def is_tombstoned(self, holder_kind: str, holder_id: str) -> bool:
+            return self._inner.is_tombstoned(holder_kind, holder_id)
+
+        def has_read_acl(
+            self, principal: Principal, *, owner_id: str, repo_id: str, checkout_id: str | None, source_ref: ObjectRef
+        ) -> bool:
+            for target in (self._cand.content, self._mirror):
+                if isinstance(target, dict):
+                    steps = target.get("steps")
+                    if self._nested and isinstance(steps, list):
+                        steps.append("LEAK_DURING_ACL_NESTED")
+                    else:
+                        target["injected"] = "LEAK_DURING_ACL_TOP"
+            return self._inner.has_read_acl(
+                principal, owner_id=owner_id, repo_id=repo_id, checkout_id=checkout_id, source_ref=source_ref
+            )
+
+        def is_source_expired(self, source_ref: ObjectRef) -> bool:
+            return self._inner.is_source_expired(source_ref)
+
+        def find_new_recipient_approval(
+            self, *, owner_id: str, repo_id: str, target_profile: RecipientProfile
+        ) -> NewRecipientApproval | None:
+            return self._inner.find_new_recipient_approval(
+                owner_id=owner_id, repo_id=repo_id, target_profile=target_profile
+            )
+
+    for mut_nested in (False, True):
+        c_p = replace(cand_mut)
+        pv_m_p = ContentMutatingPolicyView(store, target_cand=c_p, mutate_nested=mut_nested)
+        p_mut = prepare_review_job(live=replace(ctx, policy_view=pv_m_p), candidates=[c_p])
+        assert p_mut.job is None and p_mut.blocked_reason == "source_unavailable", mut_nested
+
+        # Re-check mutating candidate content alone fails closed (source_unavailable)
+        c_only = replace(cand_mut)
+        p_clean_only = prepare_review_job(live=ctx, candidates=[c_only])
+        assert p_clean_only.job is not None
+        pv_only_r = ContentMutatingPolicyView(store, target_cand=c_only, mutate_nested=mut_nested)
+        out_only_r = execute_prepared_review(
+            job=p_clean_only.job, live=replace(ctx, policy_view=pv_only_r), runner=runner, request_template=req
+        )
+        assert out_only_r.invoked is False and out_only_r.gate_outcome.blocked_reason == "source_unavailable"
+
+        # Lockstep mutation of candidate & outbound mirror fails closed (INVALID_INPUT or source_unavailable)
+        c_r = replace(cand_mut)
+        p_clean_r = prepare_review_job(live=ctx, candidates=[c_r])
+        assert p_clean_r.job is not None
+        out_c = p_clean_r.job.outbound_payload.items[0].content
+        mirror_dict = out_c if isinstance(out_c, dict) else None
+        pv_m_r = ContentMutatingPolicyView(
+            store, target_cand=c_r, mutate_nested=mut_nested, outbound_mirror=mirror_dict
+        )
+        try:
+            out_mut_r = execute_prepared_review(
+                job=p_clean_r.job, live=replace(ctx, policy_view=pv_m_r), runner=runner, request_template=req
+            )
+            assert out_mut_r.invoked is False, mut_nested
+        except BrainError as exc_mut:
+            assert exc_mut.code is ErrorCode.INVALID_INPUT
+        assert runner.invocation_count == 0, mut_nested
+
+    # F3: host_receipt.build_digest and unpooled session_record.active_segment_id excluded across both branches
+    unpooled_seg = "seg-unpooled-active-99"
+    ctx_seg = replace(ctx, session_record=replace(ctx.session_record, active_segment_id=unpooled_seg))
+    ctx2_seg = replace(ctx2, session_record=replace(ctx2.session_record, active_segment_id=unpooled_seg))
+    leak_specs_r5 = [
+        ("leak-build-val", {"note": f"built={BUILD_DIGEST}"}, ctx.target_profile, "seg-01"),
+        ("leak-build-key", {BUILD_DIGEST: "v"}, ctx.target_profile, "seg-01"),
+        ("leak-activeseg-val", {"note": f"seg={unpooled_seg}"}, ctx.target_profile, "seg-01"),
+        ("leak-activeseg-key", {unpooled_seg: "v"}, ctx.target_profile, "seg-01"),
+    ]
+    leak_cands_r5 = [
+        make_candidate(
+            item_id=iid,
+            sequence=10 + idx,
+            recorded_at="2026-12-06T09:15:00Z",
+            source_kind=ReviewSourceKind.FILTERED_TURN,
+            summary_kind="user",
+            content=c_dict,  # type: ignore[arg-type]
+            profile=prof,
+            segment_id=seg_id,
+        )
+        for idx, (iid, c_dict, prof, seg_id) in enumerate(leak_specs_r5)
+    ]
+    p_r5_tok = prepare_review_job(
+        live=replace(ctx_seg, last_verified_model_call_seq=30), candidates=[*items, *leak_cands_r5]
+    )
+    assert p_r5_tok.job is not None
+    assert [(e.item_id, e.reason) for e in p_r5_tok.exclusions] == [
+        (iid, ExclusionReason.DERIVED_FIELD_CARRYING_REF) for iid, _, _, _ in leak_specs_r5
+    ]
+    assert p_r5_tok.job.outbound_payload.canonical_bytes == expected_bytes
+
+    new_leak_b = make_candidate(
+        item_id="new-leak-build",
+        sequence=5,
+        recorded_at="2026-12-06T09:16:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        content={"meta": BUILD_DIGEST, unpooled_seg: "x"},
+        profile=sec_prof,
+        segment_id="seg-src-01",
+    )
+    p_new_tok = prepare_review_job(live=ctx2_seg, candidates=[items2[0], new_leak_b])
+    assert p_new_tok.job is not None
+    assert [(e.item_id, e.reason) for e in p_new_tok.exclusions] == [
+        ("new-leak-build", ExclusionReason.DERIVED_FIELD_CARRYING_REF)
+    ]
+    assert p_new_tok.job.outbound_payload.canonical_bytes == expected2
+
+    # Recheck also excludes build_digest / active_segment_id tokens
+    for bad_tok_cand in (leak_cands_r5[0], leak_cands_r5[2]):
+        raw_t5 = expected_outbound_bytes([
+            {"content_kind": "filtered_turn", "summary_kind": "user", "content": bad_tok_cand.content}
+        ])
+        win_t5 = compute_review_window_digest(
+            task_id=TASK_ID, session_ref=SESSION_REF_B, source_refs=(bad_tok_cand.source_ref,)
+        )
+        job_t5 = replace(
+            p_r5_tok.job,
+            internal_metadata=replace(
+                p_r5_tok.job.internal_metadata,
+                source_refs=(bad_tok_cand.source_ref,),
+                lineage=bad_tok_cand.lineage,
+                branch=ReviewSendBranch.RESEND,
+                internal_receipt_ids=bad_tok_cand.internal_receipt_ids,
+                window_digest=win_t5,
+            ),
+            selected_items=(SelectedReviewItem(bad_tok_cand, ReviewSendBranch.RESEND),),
+            outbound_payload=replace(
+                p_r5_tok.job.outbound_payload,
+                items=(OutboundReviewItem("filtered_turn", "user", bad_tok_cand.content),),
+                canonical_bytes=raw_t5,
+                payload_digest=digest_bytes(raw_t5),
+            ),
+        )
+        g_t5 = recheck_before_send(job=job_t5, live=replace(ctx_seg, last_verified_model_call_seq=30))
+        assert g_t5.allowed_to_send is False and g_t5.blocked_reason == "source_unavailable"
+
+    # M1: plain-string declared_exposure ("local_only", "unknown", etc.) rejected at construction
+    for bad_exp in ("local_only", "unknown", "sent_to_recipient"):
+        with pytest.raises(BrainError) as exc_exp:
+            make_candidate(
+                item_id=f"bad-exp-{bad_exp}",
+                sequence=1,
+                recorded_at="2026-12-06T09:10:00Z",
+                source_kind=ReviewSourceKind.FILTERED_TURN,
+                summary_kind="user",
+                content={"text": "bad exposure type"},
+                profile=ctx.target_profile,
+                declared_exposure=bad_exp,  # type: ignore[arg-type]
+            )
+        assert exc_exp.value.code is ErrorCode.INVALID_INPUT
+
+    # Even if declared_exposure were bypassed via object.__setattr__, evaluation fails closed
+    bypassed = replace(items[0], item_id="bypassed-exp")
+    object.__setattr__(bypassed, "declared_exposure", "local_only")
+    p_bypass = prepare_review_job(live=ctx, candidates=[bypassed])
+    assert p_bypass.job is None and p_bypass.exclusions[0].reason is ExclusionReason.UNKNOWN_EXPOSURE
+
+    # M3: Independent sequence-only overrun and timestamp-only overrun with valid model_io proofs
+    seq_over = make_candidate(
+        item_id="after-seq-only",
+        sequence=11,
+        recorded_at="2026-12-06T09:15:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        content={"text": "FORBIDDEN_SEQ_ONLY_OVERRUN"},
+        profile=ctx.target_profile,
+        segment_id="seg-01",
+    )
+    time_over = make_candidate(
+        item_id="after-time-only",
+        sequence=10,
+        recorded_at="2026-12-06T09:40:01Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        content={"text": "FORBIDDEN_TIME_ONLY_OVERRUN"},
+        profile=ctx.target_profile,
+        segment_id="seg-01",
+    )
+    at_boundary = make_candidate(
+        item_id="at-exact-boundary",
+        sequence=10,
+        recorded_at="2026-12-06T09:40:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        content={"text": "BOUNDARY_ALLOWED_BYTES"},
+        profile=ctx.target_profile,
+        segment_id="seg-01",
+    )
+    p_cut = prepare_review_job(live=ctx, candidates=[at_boundary, seq_over, time_over])
+    assert p_cut.job is not None
+    assert [s.candidate.item_id for s in p_cut.job.selected_items] == ["at-exact-boundary"]
+    assert [(e.item_id, e.reason) for e in p_cut.exclusions] == [
+        ("after-time-only", ExclusionReason.AFTER_LAST_VERIFIED_MODEL_CALL),
+        ("after-seq-only", ExclusionReason.AFTER_LAST_VERIFIED_MODEL_CALL),
+    ]
+    for over_cand in (seq_over, time_over):
+        raw_ov = expected_outbound_bytes([
+            {"content_kind": "filtered_turn", "summary_kind": "user", "content": over_cand.content}
+        ])
+        win_ov = compute_review_window_digest(
+            task_id=TASK_ID, session_ref=SESSION_REF_B, source_refs=(over_cand.source_ref,)
+        )
+        job_ov = replace(
+            p_cut.job,
+            internal_metadata=replace(
+                p_cut.job.internal_metadata,
+                source_refs=(over_cand.source_ref,),
+                lineage=over_cand.lineage,
+                branch=ReviewSendBranch.RESEND,
+                internal_receipt_ids=over_cand.internal_receipt_ids,
+                window_digest=win_ov,
+            ),
+            selected_items=(SelectedReviewItem(over_cand, ReviewSendBranch.RESEND),),
+            outbound_payload=replace(
+                p_cut.job.outbound_payload,
+                items=(OutboundReviewItem("filtered_turn", "user", over_cand.content),),
+                canonical_bytes=raw_ov,
+                payload_digest=digest_bytes(raw_ov),
+            ),
+        )
+        g_ov = recheck_before_send(job=job_ov, live=ctx)
+        assert g_ov.allowed_to_send is False and g_ov.blocked_reason == "source_unavailable"
+        o_ov = execute_prepared_review(job=job_ov, live=ctx, runner=runner, request_template=req)
+        assert o_ov.invoked is False and runner.invocation_count == 0
+    pos_r5_runner = FakeSendPointRunner()
+    assert execute_prepared_review(
+        job=p_cut.job, live=ctx, runner=pos_r5_runner, request_template=req
+    ).invoked is True
