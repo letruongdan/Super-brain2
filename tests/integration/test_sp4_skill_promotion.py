@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -2496,9 +2496,13 @@ def test_default_switch_isolates_acks_and_rates_to_exact_head_ref() -> None:
         (b"Tag <em>/builds/cache/</em> here.\n", "absolute_path"),
         (b"Strong **label: /build-cache** here.\n", "absolute_path"),
         (b"Danger ***/builds/cache/*** here.\n", "absolute_path"),
+        (b"Danger ___/builds/cache/___ here.\n", "absolute_path"),
         (b"Danger _**/builds/cache/**_ here.\n", "absolute_path"),
         (b"Danger **_/builds/cache/_** here.\n", "absolute_path"),
         (b"Danger __/builds/cache/__ here.\n", "absolute_path"),
+        (b"Nested **/builds/cache/ (see **the runbook**) first** here.\n", "absolute_path"),
+        (b"Nested */builds/cache/ (see *the runbook*) first* here.\n", "absolute_path"),
+        (b"Nested _**/builds/cache/ (see **the runbook**) first**_ here.\n", "absolute_path"),
     ],
 )
 def test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources(
@@ -2559,7 +2563,8 @@ def test_project_content_gate_allows_clean_relative_paths() -> None:
         b"~~docs/runbook.md~~, <em>fast</em>, <code>rel/path</code>, "
         b"Check **/file.md and **the runbook** first, Check */file.md and *the runbook* first, "
         b"Check ~~/file.md and ~~the runbook~~ first, Check _/file.md and _the runbook_ first, "
-        b"Check ***/file.md and ***the runbook*** first, notes/donn\xc3\xa9es/, "
+        b"Check ***/file.md and ***the runbook*** first, Check ___/file.md and ___the runbook___ first, "
+        b"notes/donn\xc3\xa9es/, "
         b"notes/donn\xc3\xa9es/r\xc3\xa9sum\xc3\xa9.md, v2.1, ratio 1/2.5.\n"
     )
     store, refs = build_repo_xy_batch_dataset()
@@ -2692,7 +2697,9 @@ def test_approve_merge_and_default_switch_block_numeric_and_backtick_paths() -> 
     for idx, wrapper_body in enumerate(
         (
             b"Danger ***/builds/cache/*** here.\n",
+            b"Danger ___/builds/cache/___ here.\n",
             b"Danger _**/builds/cache/**_ here.\n",
+            b"Nested **/builds/cache/ (see **the runbook**) first** here.\n",
         ),
         start=1,
     ):
@@ -2742,7 +2749,9 @@ def test_approve_merge_and_default_switch_block_numeric_and_backtick_paths() -> 
                 b"</builds/cache/>, /~~cache/file.md, and /donn\xc3\xa9es artifacts.\n",
             ),
             ("wrap3", b"Danger ***/builds/cache/*** here.\n"),
+            ("wrapu3", b"Danger ___/builds/cache/___ here.\n"),
             ("wrapub", b"Danger _**/builds/cache/**_ here.\n"),
+            ("wrapnest", b"Nested **/builds/cache/ (see **the runbook**) first** here.\n"),
         )
     ):
         d_store, d_refs, _da, _db = _setup_default_group_with_evidence(DEFAULT_MIN_READ_ACKS, DEFAULT_MIN_READ_ACKS)
@@ -3447,10 +3456,10 @@ def test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpecte
         assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
     store.admitted_owner_delivery_indices.clear()
 
-    store.recorded_usage_event_ids.add("u-snap")
-    with pytest.raises(AssertionError, match="recorded_usage_event_ids changed unexpectedly"):
+    store.recorded_usage_event_keys.add((refs.owner_id, refs.repo_y, refs.principal_y.principal_id, "u-snap"))
+    with pytest.raises(AssertionError, match="recorded_usage_event_keys changed unexpectedly"):
         assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
-    store.recorded_usage_event_ids.clear()
+    store.recorded_usage_event_keys.clear()
     store.trust_generation += 1
     with pytest.raises(AssertionError, match="trust_generation changed unexpectedly"):
         assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
@@ -5417,14 +5426,130 @@ def test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and
         principal_id=refs.principal_y.principal_id,
     )
     store.record_usage(ev_ok, principal=None)
-    assert "u-r9-owner-auth-lock" not in store.recorded_usage_event_ids
+    k_ok = (refs.owner_id, refs.repo_y, refs.principal_y.principal_id, "u-r9-owner-auth-lock")
+    assert k_ok not in store.recorded_usage_event_keys
     assert len(store.admitted_owner_delivery_indices) == 0
     store.record_usage(ev_ok, principal=refs.principal_y)
-    assert "u-r9-owner-auth-lock" in store.recorded_usage_event_ids
+    assert k_ok in store.recorded_usage_event_keys
     assert len(store.admitted_owner_delivery_indices) == 1
     admitted_snapshot = frozenset(store.admitted_owner_delivery_indices)
     store.record_usage(ev_ok, principal=refs.principal_y)
     assert store.admitted_owner_delivery_indices == admitted_snapshot
+
+    # Round-10 F1: retrying an admitted delivery on mcp_explicit/local_file never inflates ignored counts
+    alt_retries: tuple[tuple[Literal["mcp_explicit", "local_file"], bool, bool, str | None, str | None], ...] = (
+        ("mcp_explicit", True, True, "sr-exp-dup", "ack-exp-dup"),
+        ("local_file", False, False, None, None),
+    )
+    for alt_channel, alt_ack_flag, alt_rcpt_flag, alt_rcpt_id, alt_ack_id in alt_retries:
+        store.record_usage(
+            replace(
+                ev_ok,
+                channel=alt_channel,
+                has_read_ack=alt_ack_flag,
+                has_served_receipt=alt_rcpt_flag,
+                served_receipt_id=alt_rcpt_id,
+                read_ack_id=alt_ack_id,
+                delivery_id=None,
+            ),
+            principal=refs.principal_y,
+        )
+
+    # Round-10 F1: authenticated local_file / mcp_explicit first calls lock event_id so later mcp_delivery retries fail
+    dlv_ch1 = store.create_delivery(refs.principal_y, refs.repo_y, "task-r10-ch1", (o_rec.ref,))
+    r_ch1 = store.get_artifact(
+        refs.principal_y, refs.repo_y, o_rec.ref, delivery_id=dlv_ch1, task_id="task-r10-ch1", now=store.now
+    )
+    dlv_ch2 = store.create_delivery(refs.principal_y, refs.repo_y, "task-r10-ch2", (o_rec.ref,))
+    r_ch2 = store.get_artifact(
+        refs.principal_y, refs.repo_y, o_rec.ref, delivery_id=dlv_ch2, task_id="task-r10-ch2", now=store.now
+    )
+    assert isinstance(r_ch1.served_receipt_id, str)
+    assert isinstance(r_ch2.served_receipt_id, str)
+    ev_exp_first = SkillUsageEvent(
+        "u-r10-exp-then-dlv",
+        refs.owner_id,
+        refs.repo_y,
+        "task-r10-ch1",
+        "grp-r9-f1-owner",
+        "var-f1",
+        o_rec.ref,
+        "mcp_explicit",
+        True,
+        True,
+        True,
+        store.now + timedelta(minutes=2),
+        served_receipt_id=r_ch1.served_receipt_id,
+        read_ack_id="ack-r10-exp-first",
+        delivery_id=dlv_ch1,
+        principal_id=refs.principal_y.principal_id,
+    )
+    ev_loc_first = SkillUsageEvent(
+        "u-r10-loc-then-dlv",
+        refs.owner_id,
+        refs.repo_y,
+        "task-r10-ch2",
+        "grp-r9-f1-owner",
+        "var-f1",
+        o_rec.ref,
+        "local_file",
+        False,
+        False,
+        True,
+        store.now + timedelta(minutes=2),
+        principal_id=refs.principal_y.principal_id,
+    )
+    store.record_usage(ev_exp_first, principal=refs.principal_y)
+    store.record_usage(ev_loc_first, principal=refs.principal_y)
+    store.record_usage(replace(ev_exp_first, channel="mcp_delivery"), principal=refs.principal_y)
+    store.record_usage(
+        replace(
+            ev_loc_first,
+            channel="mcp_delivery",
+            has_read_ack=True,
+            has_served_receipt=True,
+            served_receipt_id=r_ch2.served_receipt_id,
+            read_ack_id="ack-r10-loc-later",
+            delivery_id=dlv_ch2,
+        ),
+        principal=refs.principal_y,
+    )
+    assert store.admitted_owner_delivery_indices == admitted_snapshot
+    ev_after_ch = store.evaluate_default_switch(
+        refs.owner_id,
+        "grp-r9-f1-owner",
+        "var-f1",
+        config=DefaultThresholdConfig(min_read_acks=1, min_distinct_repos=1, min_distinct_tasks_single_repo=1),
+    )
+    assert ev_after_ch.valid_read_ack_count == 1
+    assert ev_after_ch.ignored_explicit_read_count == 1
+    assert ev_after_ch.ignored_local_file_count == 1
+
+    # Unauthenticated noise (principal=None) keeps counting without locking event_id
+    store.record_usage(
+        SkillUsageEvent(
+            "u-r10-unauth-local",
+            refs.owner_id,
+            refs.repo_y,
+            "task-r10-unauth",
+            "grp-r9-f1-owner",
+            "var-f1",
+            o_rec.ref,
+            "local_file",
+            False,
+            False,
+            True,
+            store.now + timedelta(minutes=3),
+        ),
+        principal=None,
+    )
+    ev_after_unauth = store.evaluate_default_switch(
+        refs.owner_id,
+        "grp-r9-f1-owner",
+        "var-f1",
+        config=DefaultThresholdConfig(min_read_acks=1, min_distinct_repos=1, min_distinct_tasks_single_repo=1),
+    )
+    assert ev_after_unauth.ignored_local_file_count == 2
 
     dlv_dorm = store.create_delivery(refs.principal_y, refs.repo_y, "task-r9-o2", (o_rec.ref,))
     r_dorm = store.get_artifact(
@@ -5453,7 +5578,9 @@ def test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and
         principal_id=refs.principal_y.principal_id,
     )
     store.record_usage(ev_dorm, principal=refs.principal_y)
-    assert "u-r9-owner-dorm-lock" in store.recorded_usage_event_ids
+    assert (refs.owner_id, refs.repo_y, refs.principal_y.principal_id, "u-r9-owner-dorm-lock") in (
+        store.recorded_usage_event_keys
+    )
     assert store.admitted_owner_delivery_indices == admitted_snapshot
 
     t_restore = t_sweep + timedelta(days=1)
@@ -5505,8 +5632,13 @@ def test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and
     r_p1_b = store.get_artifact(
         refs.principal_x, refs.repo_x, p1.ref, delivery_id=dlv_p1_b, task_id="task-r9-p1b", now=t_restore
     )
+    dlv_p1_c = store.create_delivery(refs.principal_x, refs.repo_x, "task-r9-p1c", (p1.ref,))
+    r_p1_c = store.get_artifact(
+        refs.principal_x, refs.repo_x, p1.ref, delivery_id=dlv_p1_c, task_id="task-r9-p1c", now=t_restore
+    )
     assert isinstance(r_p1_a.served_receipt_id, str)
     assert isinstance(r_p1_b.served_receipt_id, str)
+    assert isinstance(r_p1_c.served_receipt_id, str)
 
     ev_p1_ok = SkillUsageEvent(
         "u-r9-proj-ok",
@@ -5531,22 +5663,32 @@ def test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and
     assert r_p1_a.served_receipt_id in store.consumed_project_ack_receipts
     assert "ack-r9-proj-1" in store.consumed_project_ack_ids
 
-    # Replaying an already-admitted event_id (even with different rcpt/ack) never double-counts or consumes fresh ack ID
-    store.record_usage(
-        replace(ev_p1_ok, served_receipt_id=r_p1_b.served_receipt_id, read_ack_id="ack-r9-proj-unused"),
-        principal=refs.principal_x,
+    # Round-10 M1: altered retry uses valid (task_id, delivery_id, served_receipt_id) so only event_id blocks it
+    altered_retry_b = replace(
+        ev_p1_ok,
+        task_id="task-r9-p1b",
+        delivery_id=dlv_p1_b,
+        served_receipt_id=r_p1_b.served_receipt_id,
+        read_ack_id="ack-r9-proj-unused",
     )
+    store.record_usage(altered_retry_b, principal=refs.principal_x)
     assert store.skills[p1.ref].reuse_read_ack_count == 1
     assert "ack-r9-proj-unused" not in store.consumed_project_ack_ids
     assert r_p1_b.served_receipt_id not in store.consumed_project_ack_receipts
 
-    # First authenticated recording while superseded rejects and locks event_id; exact retry later never commits
+    # Positive twin: fresh event_id with exact same (dlv_p1_b, task-r9-p1b, r_p1_b, ack-r9-proj-unused) admits cleanly
+    store.record_usage(replace(altered_retry_b, event_id="u-r10-proj-fresh"), principal=refs.principal_x)
+    assert store.skills[p1.ref].reuse_read_ack_count == 2
+    assert r_p1_b.served_receipt_id in store.consumed_project_ack_receipts
+    assert "ack-r9-proj-unused" in store.consumed_project_ack_ids
+
+    # First authenticated recording while superseded rejects and locks key; exact retry later never commits
     store.add_skill(p2, set_project_head=True, set_owner_head=False)
     ev_p1_stale = SkillUsageEvent(
         "u-r9-proj-stale",
         refs.owner_id,
         refs.repo_x,
-        "task-r9-p1b",
+        "task-r9-p1c",
         "grp-r9-f1-proj",
         "var-p1",
         p1.ref,
@@ -5555,20 +5697,198 @@ def test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and
         True,
         True,
         t_restore + timedelta(minutes=2),
-        served_receipt_id=r_p1_b.served_receipt_id,
+        served_receipt_id=r_p1_c.served_receipt_id,
         read_ack_id="ack-r9-proj-stale",
-        delivery_id=dlv_p1_b,
+        delivery_id=dlv_p1_c,
         principal_id=refs.principal_x.principal_id,
     )
     store.record_usage(ev_p1_stale, principal=refs.principal_x)
-    assert "u-r9-proj-stale" in store.recorded_usage_event_ids
-    assert store.skills[p1.ref].reuse_read_ack_count == 1
+    assert (refs.owner_id, refs.repo_x, refs.principal_x.principal_id, "u-r9-proj-stale") in (
+        store.recorded_usage_event_keys
+    )
+    assert store.skills[p1.ref].reuse_read_ack_count == 2
     assert "ack-r9-proj-stale" not in store.consumed_project_ack_ids
     store.project_heads[(refs.owner_id, refs.repo_x, "grp-r9-f1-proj", "var-p1")] = p1.ref
     store.record_usage(ev_p1_stale, principal=refs.principal_x)
-    assert store.skills[p1.ref].reuse_read_ack_count == 1
-    assert r_p1_b.served_receipt_id not in store.consumed_project_ack_receipts
+    assert store.skills[p1.ref].reuse_read_ack_count == 2
+    assert r_p1_c.served_receipt_id not in store.consumed_project_ack_receipts
     assert "ack-r9-proj-stale" not in store.consumed_project_ack_ids
+
+    # 3. Round-10 F1 adjacent: squatting across distinct principals, repos, or owners never blocks legitimate events
+    p_y2 = Principal("p-r10-y2", refs.owner_id, "codex", "mac-r10-y2")
+    p_multi = Principal("p-r10-multi", refs.owner_id, "codex", "mac-r10-multi")
+    p_mal = Principal("p-r10-mallory", refs.other_owner_id, "codex", "mac-r10-mal")
+    store.register_repo(RepoPolicy("repo-r10-a", refs.owner_id), principals=(p_y2, p_multi))
+    store.register_repo(RepoPolicy("repo-r10-b", refs.owner_id), principals=(p_multi,))
+    store.grants.add((p_y2.principal_id, refs.repo_y))
+    store.register_repo(RepoPolicy("repo-r10-other", refs.other_owner_id), principals=(p_mal,))
+
+    sq_res = (SkillResource("SKILL.md", b"# R10 Squat\nScope check.\n"),)
+    sq_rec = SkillVersionRecord(
+        ref=SkillRef("skill-r10-sq", 1, 1, compute_skill_version_digest("skill-r10-sq", sq_res)),
+        owner_id=refs.owner_id,
+        source_repo_id="repo-r10-b",
+        group_id="grp-r10-sq",
+        variant_id="var-sq",
+        scope=SkillScope.OWNER,
+        status=SkillStatus.ACTIVE,
+        resources=sq_res,
+        lineage=frozenset(),
+    )
+    store.add_skill(sq_rec, set_project_head=False, set_owner_head=True)
+    store.set_owner_default(refs.owner_id, "grp-r10-sq", "var-sq")
+
+    mal_res = (SkillResource("SKILL.md", b"# R10 Mallory\nOther owner scope.\n"),)
+    mal_rec = SkillVersionRecord(
+        ref=SkillRef("skill-r10-mal", 1, 1, compute_skill_version_digest("skill-r10-mal", mal_res)),
+        owner_id=refs.other_owner_id,
+        source_repo_id="repo-r10-other",
+        group_id="grp-r10-mal",
+        variant_id="var-mal",
+        scope=SkillScope.OWNER,
+        status=SkillStatus.ACTIVE,
+        resources=mal_res,
+        lineage=frozenset(),
+    )
+    store.add_skill(mal_rec, set_project_head=False, set_owner_head=True)
+    store.set_owner_default(refs.other_owner_id, "grp-r10-mal", "var-mal")
+
+    # (a) Cross-principal on same repo_y: rejected/valid first submission by p_y2 never blocks refs.principal_y
+    dlv_sq_p = store.create_delivery(refs.principal_y, refs.repo_y, "task-r10-sqp", (sq_rec.ref,))
+    r_sq_p = store.get_artifact(
+        refs.principal_y, refs.repo_y, sq_rec.ref, delivery_id=dlv_sq_p, task_id="task-r10-sqp", now=t_restore
+    )
+    assert isinstance(r_sq_p.served_receipt_id, str)
+    store.record_usage(
+        SkillUsageEvent(
+            "u-r10-shared-id",
+            refs.owner_id,
+            refs.repo_y,
+            "task-r10-squat-p",
+            "grp-r10-sq",
+            "var-sq",
+            sq_rec.ref,
+            "local_file",
+            False,
+            False,
+            True,
+            t_restore,
+            principal_id=p_y2.principal_id,
+        ),
+        principal=p_y2,
+    )
+    # (b) Cross-repo by same principal p_multi: invalid submission on repo-r10-a never blocks repo-r10-b
+    dlv_sq_r = store.create_delivery(p_multi, "repo-r10-b", "task-r10-sqr", (sq_rec.ref,))
+    r_sq_r = store.get_artifact(
+        p_multi, "repo-r10-b", sq_rec.ref, delivery_id=dlv_sq_r, task_id="task-r10-sqr", now=t_restore
+    )
+    assert isinstance(r_sq_r.served_receipt_id, str)
+    store.record_usage(
+        SkillUsageEvent(
+            "u-r10-shared-id",
+            refs.owner_id,
+            "repo-r10-a",
+            "task-r10-squat-r",
+            "grp-r10-sq",
+            "var-sq",
+            sq_rec.ref,
+            "mcp_delivery",
+            True,
+            False,
+            True,
+            t_restore,
+            principal_id=p_multi.principal_id,
+        ),
+        principal=p_multi,
+    )
+    # (c) Valid admission on owner-dan/repo_y never blocks owner-mallory/repo-r10-other reusing "u-r10-shared-id"
+    store.record_usage(
+        SkillUsageEvent(
+            "u-r10-shared-id",
+            refs.owner_id,
+            refs.repo_y,
+            "task-r10-sqp",
+            "grp-r10-sq",
+            "var-sq",
+            sq_rec.ref,
+            "mcp_delivery",
+            True,
+            True,
+            True,
+            t_restore,
+            served_receipt_id=r_sq_p.served_receipt_id,
+            read_ack_id="ack-r10-sqp",
+            delivery_id=dlv_sq_p,
+            principal_id=refs.principal_y.principal_id,
+        ),
+        principal=refs.principal_y,
+    )
+    store.record_usage(
+        SkillUsageEvent(
+            "u-r10-shared-id",
+            refs.owner_id,
+            "repo-r10-b",
+            "task-r10-sqr",
+            "grp-r10-sq",
+            "var-sq",
+            sq_rec.ref,
+            "mcp_delivery",
+            True,
+            True,
+            True,
+            t_restore,
+            served_receipt_id=r_sq_r.served_receipt_id,
+            read_ack_id="ack-r10-sqr",
+            delivery_id=dlv_sq_r,
+            principal_id=p_multi.principal_id,
+        ),
+        principal=p_multi,
+    )
+    dlv_mal = store.create_delivery(p_mal, "repo-r10-other", "task-r10-mal", (mal_rec.ref,))
+    r_mal = store.get_artifact(
+        p_mal, "repo-r10-other", mal_rec.ref, delivery_id=dlv_mal, task_id="task-r10-mal", now=t_restore
+    )
+    assert isinstance(r_mal.served_receipt_id, str)
+    store.record_usage(
+        SkillUsageEvent(
+            "u-r10-shared-id",
+            refs.other_owner_id,
+            "repo-r10-other",
+            "task-r10-mal",
+            "grp-r10-mal",
+            "var-mal",
+            mal_rec.ref,
+            "mcp_delivery",
+            True,
+            True,
+            True,
+            t_restore,
+            served_receipt_id=r_mal.served_receipt_id,
+            read_ack_id="ack-r10-mal",
+            delivery_id=dlv_mal,
+            principal_id=p_mal.principal_id,
+        ),
+        principal=p_mal,
+    )
+    store.set_default_threshold_config(
+        DefaultThresholdConfig(min_read_acks=1, min_distinct_repos=1, min_distinct_tasks_single_repo=1)
+    )
+    ev_sq = store.evaluate_default_switch(
+        refs.owner_id,
+        "grp-r10-sq",
+        "var-sq",
+        config=DefaultThresholdConfig(min_read_acks=2, min_distinct_repos=2, min_distinct_tasks_single_repo=1),
+    )
+    assert ev_sq.valid_read_ack_count == 2
+    assert ev_sq.eligible is True
+    ev_mal = store.evaluate_default_switch(
+        refs.other_owner_id,
+        "grp-r10-mal",
+        "var-mal",
+        config=DefaultThresholdConfig(min_read_acks=1, min_distinct_repos=1, min_distinct_tasks_single_repo=1),
+    )
+    assert ev_mal.valid_read_ack_count == 1
+    assert ev_mal.eligible is True
 
 
 def test_restricted_lineage_blocks_reads_deliveries_search_and_queue() -> None:
@@ -5813,3 +6133,84 @@ def test_restricted_lineage_blocks_reads_deliveries_search_and_queue() -> None:
     assert ev_cand_after.eligible is False
     assert ev_cand_after.valid_read_ack_count == 0
     assert ev_cand_after.reason == "candidate_quarantined_or_restricted"
+
+    # Round-10 F2 adjacent: rebinding stored evidences[ev_id] to mismatched digest/repo/owner/kind blocks every path
+    ev_bind = _mk_ev("ev-r10-bind", b"r10 original pinned evidence")
+    res_bind = (SkillResource("SKILL.md", b"# R10 Bind\nPinned lineage identity.\n"),)
+    bind_proj = SkillVersionRecord(
+        ref=SkillRef("skill-r10-bind", 1, 1, compute_skill_version_digest("skill-r10-bind", res_bind)),
+        owner_id=refs.owner_id,
+        source_repo_id=refs.repo_x,
+        group_id="grp-r10-bind",
+        variant_id="var-bind",
+        scope=SkillScope.PROJECT,
+        status=SkillStatus.ACTIVE,
+        resources=res_bind,
+        lineage=frozenset({ev_bind.to_lineage_ref()}),
+        evidence_ids=(ev_bind.evidence_id,),
+    )
+    bind_owner = SkillVersionRecord(
+        ref=SkillRef("skill-r10-bind-own", 1, 1, compute_skill_version_digest("skill-r10-bind-own", res_bind)),
+        owner_id=refs.owner_id,
+        source_repo_id=refs.repo_x,
+        group_id="grp-r10-bind-own",
+        variant_id="var-bind-own",
+        scope=SkillScope.OWNER,
+        status=SkillStatus.ACTIVE,
+        resources=res_bind,
+        lineage=frozenset({ev_bind.to_lineage_ref()}),
+    )
+    store.add_skill(bind_proj, set_project_head=True, set_owner_head=False)
+    store.add_skill(bind_owner, set_project_head=False, set_owner_head=True)
+    store.set_owner_default(refs.owner_id, "grp-r10-bind-own", "var-bind-own")
+    dlv_bind_p = store.create_delivery(refs.principal_x, refs.repo_x, "task-r10-bp", (bind_proj.ref,))
+    dlv_bind_o = store.create_delivery(refs.principal_y, refs.repo_y, "task-r10-bo", (bind_owner.ref,))
+    assert store.sweep_dormant_variants(
+        refs.owner_id, now=t_sweep + timedelta(days=DEFAULT_DORMANT_IDLE_DAYS + 1), config=DormantThresholdConfig()
+    )
+    assert store.skills[bind_owner.ref].status is SkillStatus.DORMANT
+
+    for mutated_ev in (
+        replace(ev_bind, digest=digest_bytes(b"tampered rebound content")),
+        replace(ev_bind, repo_id=refs.repo_y),
+        replace(ev_bind, owner_id=refs.other_owner_id),
+        replace(ev_bind, kind="workspace_snapshot"),
+    ):
+        store.evidences[ev_bind.evidence_id] = mutated_ev
+        for read_mut in (
+            store.get_artifact(refs.principal_x, refs.repo_x, bind_proj.ref),
+            store.get_artifact(
+                refs.principal_x, refs.repo_x, bind_proj.ref, delivery_id=dlv_bind_p, task_id="task-r10-bp"
+            ),
+            store.get_artifact(refs.principal_y, refs.repo_y, bind_owner.ref),
+            store.get_artifact(
+                refs.principal_y, refs.repo_y, bind_owner.ref, delivery_id=dlv_bind_o, task_id="task-r10-bo"
+            ),
+        ):
+            assert read_mut.status == "redacted"
+            assert read_mut.resources == {}
+            assert read_mut.served_receipt_id is None
+        assert store.prepare_task(refs.principal_x, refs.repo_x, group_id="grp-r10-bind") == []
+        assert bind_proj.ref not in {c.skill_ref for c in store.search_knowledge(refs.principal_x, refs.repo_x)}
+        assert bind_proj.ref not in {q.ref for q in store.promotion_queue(refs.owner_id, refs.repo_x)}
+        with pytest.raises(BrainError) as rest_mut_err:
+            store.restore_dormant_variant(
+                refs.operator_cli,
+                refs.owner_id,
+                "grp-r10-bind-own",
+                "var-bind-own",
+                now=t_sweep + timedelta(days=DEFAULT_DORMANT_IDLE_DAYS + 2),
+            )
+        assert rest_mut_err.value.code is ErrorCode.QUARANTINED
+
+    # Positive twin once genuine matching EvidenceRecord is restored
+    store.evidences[ev_bind.evidence_id] = ev_bind
+    assert store.get_artifact(refs.principal_x, refs.repo_x, bind_proj.ref).status == "ok"
+    restored_bind = store.restore_dormant_variant(
+        refs.operator_cli,
+        refs.owner_id,
+        "grp-r10-bind-own",
+        "var-bind-own",
+        now=t_sweep + timedelta(days=DEFAULT_DORMANT_IDLE_DAYS + 2),
+    )
+    assert restored_bind.status is SkillStatus.ACTIVE

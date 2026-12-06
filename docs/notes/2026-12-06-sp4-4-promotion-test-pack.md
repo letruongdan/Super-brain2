@@ -7,8 +7,8 @@
 - **Scope:** Strictly **`fixture`** only (`tests/support/sp4_promotion_fixtures.py` and `tests/integration/test_sp4_skill_promotion.py`).
 - SP3 skill storage tables (`SkillVersion`, `SkillPin`, `SkillUsage`, `ReadAck`, `SkillRef` with `revision_epoch`) and SP4-4 production `application/skill_promotion.py` do not exist yet on baseline `33f017f`.
 - **Requirement sources in this checkout:** `docs/superpowers/specs/2026-10-30-super-brain2-system-design.md`, `docs/notes/2026-12-05-sp4-0-o9-and-decisions.md`, and `docs/superpowers/plans/2026-11-10-super-brain2-parallel-development.md` (note: the SP4 implementation plan file is external to this `33f017f` checkout).
-- **Reusability & `PromotionBackendProtocol` boundary:** `PromotionBackendProtocol` defines the core transaction/read contract (`capture_state`, `issue_nonce`, `commit_batch_promotion`, `prepare_task`, `get_artifact`, `read_evidence`) shared by `CanonicalPromotionManifest`, `build_batch_promotion_manifest`, `build_promotion_approval_message`, `assert_promotion_state_unchanged`, and `assert_batch_promotion_transition`. Queue/discovery/variant-lifecycle APIs (`promotion_queue`, `search_knowledge`, `create_delivery`, `propose_variant_merge`, `approve_variant_merge`, `record_usage`, `evaluate_default_switch`, `apply_default_switch`, `sweep_dormant_variants`, `restore_dormant_variant`) and test setup/fault-injection seams (`register_repo`, `add_skill`, `set_pin`, `set_default_threshold_config`, `quarantine_digest`, `revoke_skill`, `skills`, `consumed_nonces`, `merge_proposals`, `restore_epoch`, `policy_locked`) are currently concrete methods/attributes on `FixturePromotionStore` and will bind to real SP3+SP4 port adapters once SP3 lands. Note that `capture_state(repo_principals=...)` probes `read_evidence` directly through the backend contract instead of deriving ACL booleans from internal dictionaries, snapshots store authority/policy/threshold/revocation (`revoked_skill_refs`, `revoked_skill_digests`)/ack-ledger (`admitted_owner_delivery_indices`, `recorded_usage_event_ids`)/sequence state, and only tolerates expected ACL errors (`NOT_FOUND`, `QUARANTINED`), propagating unexpected faults such as `POLICY_UNAVAILABLE` or `STORAGE_CORRUPT`. Every `status="ok"` `get_artifact` call mints a `ServedReceiptRecord` tagged with `read_mode="delivery"|"explicit"`, `issued_scope`, and `issued_status`; qualifying active `OWNER` delivery receipts advance `variant_activity` immediately at server `served_at`; `record_usage` deduplicates authenticated recordings by `SkillUsageEvent.event_id` (`recorded_usage_event_ids`) so retries across `OWNER` and `PROJECT` ledgers never alter prior rejection/admission decisions, and fixes `OWNER` delivery admission (`admitted_owner_delivery_indices`) strictly at usage-recording time; `revoke_skill` blocks both `rec.ref` and `rec.ref.digest` across all scopes/epochs/revisions; `_is_blocked` enforces quarantine, revocation, and current lineage restrictions (`_has_restricted_lineage`) uniformly across explicit/delivery `get_artifact`, `prepare_task`, `search_knowledge`, `promotion_queue`, `_verify_receipt_binding`, `_valid_read_ack_events`, `evaluate_default_switch`, and `restore_dormant_variant` (`DORMANT` rows only, leaving historical `REJECTED` siblings outside restore validation and state transition); and `_is_threshold_config_compatible` enforces unified `proposed >= live` policy compatibility across `evaluate_default_switch` and `apply_default_switch`.
-- **§8.7 path regex tradeoff (`pending_§19` heuristic):** `_ABS_POSIX_MULTI_RE` and `_ABS_POSIX_ROOT_RE` use `_POSIX_SEG_CHARS` (`[\w\u0300-\u036f\u1dc0-\u1dff.%~+-]+`) with clean boundary delimiters (`[\s(\[\"'=,:`]`, `[\s)\]}}\"'.,;!?`:]`) paired with recursive non-crossing inline wrapper inspection (`_PAIRED_INLINE_SPAN_RES` via `_paired_inline_pattern` for `***...***`, `**...**`, `*...*`, `__...__`, `_..._`, and `~~...~~`, forbidding crossed inner openers of the same marker while keeping `_` boundaries scoped cleanly to `_..._` wrappers; `_ANGLE_SPAN_RE` for `<...>` with closing-tag exemption; and `_HTML_ELEMENT_TEXT_RE` for `<tag>...</tag>`), flagging single-component, dotted numeric (`/2026`, `/2026.1`), multi-segment trailing-slash directory (`/builds/cache/`, `/team/données/`), Unicode (`/données`, `/team/données/file.md`, `/dự-án/notes`), tilde-segment (`/~~cache/file.md`), Markdown inline code/emphasis/combined delimiters (`` `/build-cache` ``, `` `/2026.1` ``, `` `/données` ``, `` `/team/données/` ``, `` `/builds/cache/` ``, `**/build-cache**`, `**/builds/cache/**`, `***/builds/cache/***`, `_**/builds/cache/**_`, `**_/builds/cache/_**`, `__/builds/cache/__`, `**label: /build-cache**`, `*/2026.1*`, `*/builds/cache/*`, `~~/données~~`, `~~/builds/cache/~~`, `~~/~~cache/file.md~~`), HTML (`<em>/builds/cache/</em>`), and angle-bracket (`</build-cache>`, `</builds/cache/>`) root-prefixed tokens while allowing clean relative paths and globs even adjacent to formatted prose (`docs/runbook.md`, `notes/checklist.md`, `builds/cache/`, `my_dir_/file.md`, `**builds/cache/**`, `docs/**/file.md`, `assets/*/logo.png`, `*italic/rel/path*`, `_italic/rel/path_`, `<rel/path>`, `~~docs/runbook.md~~`, `<em>fast</em>`, `<code>rel/path</code>`, `Check **/file.md and **the runbook** first`, `Check */file.md and *the runbook* first`, `Check ~~/file.md and ~~the runbook~~ first`, `Check _/file.md and _the runbook_ first`, `Check ***/file.md and ***the runbook*** first`, `notes/données/`, `notes/données/résumé.md`), versions (`v2.1`), and ratios (`1/2.5`), and keeping `PrivacyFilter` first so `<private>...</private>` yields `privacy_filter_redacted`. Because `_ABS_POSIX_ROOT_RE` scans root-prefixed tokens conservatively, slash-command prose such as `` `/plan` `` or `" /plan"` also fails closed inside fixture scope; narrowing non-filesystem slash prose belongs to SP4-4/§19 confirmation.
+- **Reusability & `PromotionBackendProtocol` boundary:** `PromotionBackendProtocol` defines the core transaction/read contract (`capture_state`, `issue_nonce`, `commit_batch_promotion`, `prepare_task`, `get_artifact`, `read_evidence`) shared by `CanonicalPromotionManifest`, `build_batch_promotion_manifest`, `build_promotion_approval_message`, `assert_promotion_state_unchanged`, and `assert_batch_promotion_transition`. Queue/discovery/variant-lifecycle APIs (`promotion_queue`, `search_knowledge`, `create_delivery`, `propose_variant_merge`, `approve_variant_merge`, `record_usage`, `evaluate_default_switch`, `apply_default_switch`, `sweep_dormant_variants`, `restore_dormant_variant`) and test setup/fault-injection seams (`register_repo`, `add_skill`, `set_pin`, `set_default_threshold_config`, `quarantine_digest`, `revoke_skill`, `skills`, `consumed_nonces`, `merge_proposals`, `restore_epoch`, `policy_locked`) are currently concrete methods/attributes on `FixturePromotionStore` and will bind to real SP3+SP4 port adapters once SP3 lands. Note that `capture_state(repo_principals=...)` probes `read_evidence` directly through the backend contract instead of deriving ACL booleans from internal dictionaries, snapshots store authority/policy/threshold/revocation (`revoked_skill_refs`, `revoked_skill_digests`)/ack-ledger (`admitted_owner_delivery_indices`, `recorded_usage_event_keys`)/sequence state, and only tolerates expected ACL errors (`NOT_FOUND`, `QUARANTINED`), propagating unexpected faults such as `POLICY_UNAVAILABLE` or `STORAGE_CORRUPT`. Every `status="ok"` `get_artifact` call mints a `ServedReceiptRecord` tagged with `read_mode="delivery"|"explicit"`, `issued_scope`, and `issued_status`; qualifying active `OWNER` delivery receipts advance `variant_activity` immediately at server `served_at`; `record_usage` deduplicates authenticated recordings across all channels (`mcp_delivery`, `mcp_explicit`, `local_file`) keyed by identity/scope tuple `(owner_id, repo_id, principal_id, event_id)` (`recorded_usage_event_keys`) so unauthenticated calls (`principal=None`) never lock IDs, cross-principal/cross-repo/cross-owner submissions cannot squat IDs, and retries post-restore or across channels never alter `admitted_owner_delivery_indices`, `dormancy_refreshed_receipts`, `variant_activity`, `consumed_project_ack_*`, `reuse_read_ack_count`, or `ignored_*_count`; `revoke_skill` blocks both `rec.ref` and `rec.ref.digest` across all scopes/epochs/revisions; `_has_restricted_lineage` pins every evidence lineage ref to an unrevoked `EvidenceRecord` matching `(owner_id, repo_id, kind, digest)` with non-quarantined digest, and `_is_blocked` enforces quarantine, revocation, and lineage restrictions uniformly across explicit/delivery `get_artifact`, `prepare_task`, `search_knowledge`, `promotion_queue`, `_verify_receipt_binding`, `_valid_read_ack_events`, `evaluate_default_switch`, and `restore_dormant_variant` (`DORMANT` rows only, leaving historical `REJECTED` siblings outside restore validation and state transition); and `_is_threshold_config_compatible` enforces unified `proposed >= live` policy compatibility across `evaluate_default_switch` and `apply_default_switch`.
+- **§8.7 path regex tradeoff (`pending_§19` heuristic):** `_ABS_POSIX_MULTI_RE` and `_ABS_POSIX_ROOT_RE` use `_POSIX_SEG_CHARS` (`[\w\u0300-\u036f\u1dc0-\u1dff.%~+-]+`) with clean boundary delimiters (`[\s(\[\"'=,:`]`, `[\s)\]}}\"'.,;!?`:]`) paired with recursive balanced-stack inline wrapper inspection (`_PAIRED_INLINE_SPECS` via `_iter_balanced_inline_spans` for `***...***`, `**...**`, `*...*`, `___...___`, `__...__`, `_..._`, and `~~...~~`, using LIFO delimiter stacks so nested balanced emphasis such as `**/builds/cache/ (see **the runbook**) first**` is extracted while unclosed globs next to formatted prose such as `Check **/file.md and **the runbook** first` never cross into adjacent pairs; `_ANGLE_SPAN_RE` for `<...>` with closing-tag exemption; and `_HTML_ELEMENT_TEXT_RE` for `<tag>...</tag>`), flagging single-component, dotted numeric (`/2026`, `/2026.1`), multi-segment trailing-slash directory (`/builds/cache/`, `/team/données/`), Unicode (`/données`, `/team/données/file.md`, `/dự-án/notes`), tilde-segment (`/~~cache/file.md`), Markdown inline code/emphasis/combined & nested delimiters (`` `/build-cache` ``, `` `/2026.1` ``, `` `/données` ``, `` `/team/données/` ``, `` `/builds/cache/` ``, `**/build-cache**`, `**/builds/cache/**`, `***/builds/cache/***`, `___/builds/cache/___`, `_**/builds/cache/**_`, `**_/builds/cache/_**`, `__/builds/cache/__`, `**/builds/cache/ (see **the runbook**) first**`, `**label: /build-cache**`, `*/2026.1*`, `*/builds/cache/*`, `~~/données~~`, `~~/builds/cache/~~`, `~~/~~cache/file.md~~`), HTML (`<em>/builds/cache/</em>`), and angle-bracket (`</build-cache>`, `</builds/cache/>`) root-prefixed tokens while allowing clean relative paths and globs even adjacent to formatted prose (`docs/runbook.md`, `notes/checklist.md`, `builds/cache/`, `my_dir_/file.md`, `**builds/cache/**`, `docs/**/file.md`, `assets/*/logo.png`, `*italic/rel/path*`, `_italic/rel/path_`, `<rel/path>`, `~~docs/runbook.md~~`, `<em>fast</em>`, `<code>rel/path</code>`, `Check **/file.md and **the runbook** first`, `Check */file.md and *the runbook* first`, `Check ~~/file.md and ~~the runbook~~ first`, `Check _/file.md and _the runbook_ first`, `Check ***/file.md and ***the runbook*** first`, `Check ___/file.md and ___the runbook___ first`, `notes/données/`, `notes/données/résumé.md`), versions (`v2.1`), and ratios (`1/2.5`), and keeping `PrivacyFilter` first so `<private>...</private>` yields `privacy_filter_redacted`. Because `_ABS_POSIX_ROOT_RE` scans root-prefixed tokens conservatively, slash-command prose such as `` `/plan` `` or `" /plan"` also fails closed inside fixture scope; narrowing non-filesystem slash prose belongs to SP4-4/§19 confirmation.
 - **Native production check already exercised:** `test_change_proposal_targeting_harness_skill_dir_rejected_pre_approval` exercises the real `superbrain.core.proposals.assert_not_skill_or_internal_target` and `superbrain.application.review_apply.ReviewApplyService.create_proposal` against real SQLite/policy storage (`trusted_tmp`), including a non-skill positive twin (`CLAUDE.md`).
 
 ## 2. Repo X / Repo Y 2-Skill Batch Dataset
@@ -118,16 +118,16 @@ Every case signs a server-issued approval for 2 skills (`skill-alpha` v2 + `skil
   - `test_propose_variant_merge_refuses_unauthorized_project_pending_nonhead_quarantined` (10 parameterized cases): enforces operator CLI authority and `OWNER`/`ACTIVE`/head/non-quarantined/non-restricted-lineage eligibility *as well as* merged-output quarantine checks (`merged_resources`, `merged_ref_digest`) via shared `_check_merged_output_quarantined` *before* computing diffs or storing `merge_proposals`.
   - `test_approve_variant_merge_refuses_stale_quarantined_or_unsigned` (16 parameterized cases): checks live `owner_heads`, closure/bytes integrity (`merged_closure_mismatch`), live `executable`/`command_reference` on `merged_resources`, quarantine on newly added merged resource digest and `merged_ref_digest`, source quarantine, post-proposal live `project-content` identifier failures in `examples.md`, single-use `pending_review`, signature/signer, server nonce/binding, `exact_expiry_instant`, `risk_policy_version`, and `subject_revision`.
 - **Quarantine, Revocation (§8.7:805, §20 Case 86), Multi-Skill Delivery Binding (§20 Case 99) & Precedence (`test_quarantine_blocks_across_all_scopes_and_pins`, `test_skill_revocation_redacts_across_all_scopes_pins_and_flows`, `test_delivery_no_longer_eligible_after_pin_change_and_explicit_read`, `test_create_delivery_refuses_unnominated_cross_repo_superseded_or_dormant_refs`):**
-  - Quarantining component digests or `SkillRef.digest`, restricting lineage evidence/digests (`_has_restricted_lineage`, tested via `test_restricted_lineage_blocks_reads_deliveries_search_and_queue`), as well as calling `revoke_skill(skill_ref)` (which records both `revoked_skill_refs` and `revoked_skill_digests`), redact explicit and pre-existing `delivery_id` reads (`status="redacted"`, `resources={}`, `served_receipt_id=None`, taking precedence over `no_longer_eligible` when separate same-group `repo-z-pin` (`grp-beta` pinned to `alt_b`) shifts its pin away from `beta_v1`), remove revoked/quarantined/restricted-lineage skills from `prepare_task` (both pinned `alpha_v1` / pinned dormant `dorm_rec` and directly unpinned `OWNER` default `beta_v1` / `owner_rec` returning `[]` without fallback), `search_knowledge`, and `promotion_queue`, enforce revocation by digest across same-digest siblings with different `revision`, `revision_epoch`, or `skill_id`, and block batch promotion (`skill_revoked:{sid}` / `lineage_restricted:{sid}`), `propose_variant_merge`, `approve_variant_merge`, `evaluate_default_switch`, and `apply_default_switch` (`QUARANTINED`), while leaving unrevoked control skills untouched.
+  - Quarantining component digests or `SkillRef.digest`, restricting lineage evidence/digests (`_has_restricted_lineage` pinning evidence identity `(owner_id, repo_id, kind, digest)` + non-quarantined digest, tested including rebound `evidences[ev_id]` checks via `test_restricted_lineage_blocks_reads_deliveries_search_and_queue`), as well as calling `revoke_skill(skill_ref)` (which records both `revoked_skill_refs` and `revoked_skill_digests`), redact explicit and pre-existing `delivery_id` reads (`status="redacted"`, `resources={}`, `served_receipt_id=None`, taking precedence over `no_longer_eligible` when separate same-group `repo-z-pin` (`grp-beta` pinned to `alt_b`) shifts its pin away from `beta_v1`), remove revoked/quarantined/restricted-lineage skills from `prepare_task` (both pinned `alpha_v1` / pinned dormant `dorm_rec` and directly unpinned `OWNER` default `beta_v1` / `owner_rec` returning `[]` without fallback), `search_knowledge`, and `promotion_queue`, enforce revocation by digest across same-digest siblings with different `revision`, `revision_epoch`, or `skill_id`, and block batch promotion (`skill_revoked:{sid}` / `lineage_restricted:{sid}`), `propose_variant_merge`, `approve_variant_merge`, `evaluate_default_switch`, and `apply_default_switch` (`QUARANTINED`), while leaving unrevoked control skills untouched.
   - `create_delivery` enforces §8.8 `prepare_task` nomination: non-empty `skill_refs`, repo-visible (`NOT_FOUND` on cross-repo private `PROJECT` refs), and legitimately nominated (`skill_ref_not_nominated` for non-default `OWNER` variants, superseded revisions, overridden pinned groups, or unpinned `DORMANT` variants).
   - Delivery retries (`get_artifact(..., delivery_id=...)`) enforce omitted `skill_ref=None` -> `(INVALID_INPUT, "missing_skill_ref")`, multi-skill Delivery isolation (`(A, B)` and reversed `(B, A)` serving strictly the requested `B` or `A` resource bytes and binding each distinct `ServedReceiptRecord` (`multi_b`, `rev_b`, `rev_a`) strictly to `(delivery_id, requested skill_ref, read_mode="delivery")` while third unnominated ref `C` raises `NOT_FOUND`), quarantine/revocation precedence (`redacted`), and live `_candidate_for_group(..., include_dormant_pinned=True)` eligibility (`no_longer_eligible` when pin moved, superseded by newer head, or unpinned variant swept `DORMANT`), plus `(principal_id, repo_id, task_id, nominated SkillRef)` bindings (`NOT_FOUND` on mismatch).
 - **Full §8.7 Project-Content Gate Sweep:**
-  - `test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources` (38 parameterized snippets inside `checklist.md` & `examples.md`, asserting `assert_promotion_state_unchanged`) + `test_project_content_gate_allows_clean_relative_paths` (`docs/runbook.md`, `notes/checklist.md`, `builds/cache/`, `my_dir_/file.md`, `**builds/cache/**`, `docs/**/file.md`, `assets/*/logo.png`, `*italic/rel/path*`, `_italic/rel/path_`, `<rel/path>`, `~~docs/runbook.md~~`, `<em>fast</em>`, `<code>rel/path</code>`, `Check **/file.md and **the runbook** first`, `Check */file.md and *the runbook* first`, `Check ~~/file.md and ~~the runbook~~ first`, `Check _/file.md and _the runbook_ first`, `Check ***/file.md and ***the runbook*** first`, `notes/données/`, `notes/données/résumé.md`, `v2.1`, `ratio 1/2.5` across batch, merge, AND `apply_default_switch`, plus `<private>...</private>` -> `privacy_filter_redacted`) + `test_approve_merge_and_default_switch_block_numeric_and_backtick_paths` (`/2026.1`, `/données`, `` `/build-cache` ``, `` `/2026.1` ``, `` `/données` ``, `**/builds/cache/**`, `*/2026.1*`, `~~/~~cache/file.md~~`, `</builds/cache/>`, `/~~cache/file.md`, plus isolated `***/builds/cache/***` and `_**/builds/cache/**_` across both `approve_variant_merge` and `apply_default_switch`) + `test_project_content_gate_rejects_forbidden_resource_filenames` (`repo-x.md`, `mac-x.md`, `chk-late-fn.md` across batch, merge, default switch) + `test_default_switch_rejects_accompanying_resource_forbidden_identifier` cover `mac-x`, `p-x-claude`, `store-sp4-4-fixture`, `chk-x-1`, single-component `/build-cache`, numeric `/2026`, dotted numeric `/2026.1`, backticked `` `/build-cache` `` / `` `/2026` `` / `` `/2026.1` `` / `` `/données` `` / `` `/team/données/` `` / `` `/builds/cache/` ``, Markdown emphasis & combined delimiters `**/build-cache**` / `**/builds/cache/**` / `***/builds/cache/***` / `_**/builds/cache/**_` / `**_/builds/cache/_**` / `__/builds/cache/__` / `**label: /build-cache**` / `*/2026.1*` / `*/builds/cache/*` / `~~/données~~` / `~~/builds/cache/~~` / `~~/~~cache/file.md~~`, tilde segments `/~~cache/file.md`, HTML/angle-bracket markup `</build-cache>` / `</builds/cache/>` / `<em>/builds/cache/</em>`, Unicode `/données`, `/team/données/file.md`, `/team/données/`, `/builds/cache/`, `/dự-án/notes`, and multi-segment paths (`/root/...`, `/data/...`, `/workspace/...`, `/app/...`).
+  - `test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources` (42 parameterized snippets inside `checklist.md` & `examples.md`, asserting `assert_promotion_state_unchanged`) + `test_project_content_gate_allows_clean_relative_paths` (`docs/runbook.md`, `notes/checklist.md`, `builds/cache/`, `my_dir_/file.md`, `**builds/cache/**`, `docs/**/file.md`, `assets/*/logo.png`, `*italic/rel/path*`, `_italic/rel/path_`, `<rel/path>`, `~~docs/runbook.md~~`, `<em>fast</em>`, `<code>rel/path</code>`, `Check **/file.md and **the runbook** first`, `Check */file.md and *the runbook* first`, `Check ~~/file.md and ~~the runbook~~ first`, `Check _/file.md and _the runbook_ first`, `Check ***/file.md and ***the runbook*** first`, `Check ___/file.md and ___the runbook___ first`, `notes/données/`, `notes/données/résumé.md`, `v2.1`, `ratio 1/2.5` across batch, merge, AND `apply_default_switch`, plus `<private>...</private>` -> `privacy_filter_redacted`) + `test_approve_merge_and_default_switch_block_numeric_and_backtick_paths` (`/2026.1`, `/données`, `` `/build-cache` ``, `` `/2026.1` ``, `` `/données` ``, `**/builds/cache/**`, `*/2026.1*`, `~~/~~cache/file.md~~`, `</builds/cache/>`, `/~~cache/file.md`, plus isolated `***/builds/cache/***`, `___/builds/cache/___`, `_**/builds/cache/**_`, and `Nested **/builds/cache/ (see **the runbook**) first**` across both `approve_variant_merge` and `apply_default_switch`) + `test_project_content_gate_rejects_forbidden_resource_filenames` (`repo-x.md`, `mac-x.md`, `chk-late-fn.md` across batch, merge, default switch) + `test_default_switch_rejects_accompanying_resource_forbidden_identifier` cover `mac-x`, `p-x-claude`, `store-sp4-4-fixture`, `chk-x-1`, single-component `/build-cache`, numeric `/2026`, dotted numeric `/2026.1`, backticked `` `/build-cache` `` / `` `/2026` `` / `` `/2026.1` `` / `` `/données` `` / `` `/team/données/` `` / `` `/builds/cache/` ``, Markdown emphasis, combined, & nested delimiters `**/build-cache**` / `**/builds/cache/**` / `***/builds/cache/***` / `___/builds/cache/___` / `_**/builds/cache/**_` / `**_/builds/cache/_**` / `__/builds/cache/__` / `**/builds/cache/ (see **the runbook**) first**` / `*/builds/cache/ (see *the runbook*) first*` / `_**/builds/cache/ (see **the runbook**) first**_` / `**label: /build-cache**` / `*/2026.1*` / `*/builds/cache/*` / `~~/données~~` / `~~/builds/cache/~~` / `~~/~~cache/file.md~~`, tilde segments `/~~cache/file.md`, HTML/angle-bracket markup `</build-cache>` / `</builds/cache/>` / `<em>/builds/cache/</em>`, Unicode `/données`, `/team/données/file.md`, `/team/données/`, `/builds/cache/`, `/dự-án/notes`, and multi-segment paths (`/root/...`, `/data/...`, `/workspace/...`, `/app/...`).
 - **Q25 Harness Skill Directory Pre-Approval Ban (`test_change_proposal_targeting_harness_skill_dir_rejected_pre_approval`):**
   - Positive twin (`checkout / "CLAUDE.md"`) succeeds (`1` pending proposal), while real `assert_not_skill_or_internal_target` and `ReviewApplyService.create_proposal` reject checkout-relative and home-relative harness skill paths with `ErrorCode.UNSAFE_PATH` and `0` files on disk.
 - **Parameterized `default` Evidence Boundaries, Admission Freeze, Issuance Activity & Dormant Restore Guards (`pending_§19` defaults: `min_read_acks=5`, `min_distinct_repos=2` / `min_distinct_tasks_single_repo=3`, `require_non_inferior_success_rate=True`):**
   - `test_default_switch_threshold_boundary_read_ack_only` (`threshold_n in [5, 3]`, `offset in [-1, 0, 1]`): counts only deduplicated `mcp_delivery` events admitted at `record_usage` time from unique server-issued `ServedReceiptRecord` receipts (`read_mode="delivery"`, `status="ok"`, `issued_scope=OWNER`, `issued_status=ACTIVE`, `rec.status=ACTIVE`, non-quarantined/unrevoked) on exact head `SkillRef` with authenticated caller `principal`, globally unique `read_ack_id`, and non-empty `task_id` (candidate deliveries sent to pinned consumer repos `repo-cand-1` / `repo-cand-2` while `repo-x` stays pinned on `var-a` and `repo-y` remains genuinely unpinned until `apply_default_switch` switches it to `var-b`).
-  - `test_pre_promotion_project_and_dormant_receipts_never_promote_or_requalify`, `test_dormant_time_usage_stays_unadmitted_and_revoked_ack_id_stays_blocked`, and `test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project` prove `ServedReceiptRecord` preserves `issued_scope` & `issued_status` and `record_usage` deduplicates by `SkillUsageEvent.event_id` (`recorded_usage_event_ids` after principal auth) while freezing `OWNER` delivery eligibility (`admitted_owner_delivery_indices`): unauthenticated retries do not lock `event_id`, whereas an authenticated `DORMANT`-time or superseded-`PROJECT` event locks its `event_id` so exact retries post-restore never increment `admitted_owner_delivery_indices`, `dormancy_refreshed_receipts`, `consumed_project_ack_*`, or `reuse_read_ack_count`; pre-promotion `PROJECT` `ReadAck`s never qualify `OWNER` default switches; `DORMANT` pinned delivery receipts AND `OWNER/ACTIVE` receipts whose `record_usage` arrives while `DORMANT` never promote on `restore_dormant_variant` (for both `valid_read_ack_count` and `ignored_served_only_count`); and global `read_ack_id` deduplication prevents consumed ack IDs (`ack-f1-shared` or admitted ack IDs on variants later revoked, quarantined, or swept `DORMANT`) from transferring to another variant.
+  - `test_pre_promotion_project_and_dormant_receipts_never_promote_or_requalify`, `test_dormant_time_usage_stays_unadmitted_and_revoked_ack_id_stays_blocked`, and `test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project` prove `ServedReceiptRecord` preserves `issued_scope` & `issued_status` and `record_usage` deduplicates authenticated recordings across all channels (`mcp_delivery`, `mcp_explicit`, `local_file`) by `(owner_id, repo_id, principal_id, event_id)` (`recorded_usage_event_keys`) while freezing `OWNER` delivery eligibility (`admitted_owner_delivery_indices`): unauthenticated calls (`principal=None`) do not lock keys; cross-principal, cross-repo, and cross-owner same-ID submissions stay isolated without squatting; authenticated `DORMANT`-time, channel-switched (`mcp_explicit`/`local_file` <-> `mcp_delivery`), or superseded-`PROJECT` recordings lock their key so later retries never alter `admitted_owner_delivery_indices`, `dormancy_refreshed_receipts`, `consumed_project_ack_*`, `reuse_read_ack_count`, or `ignored_*_count` (with valid `PROJECT` altered-retry + positive fresh-`event_id` twin); pre-promotion `PROJECT` `ReadAck`s never qualify `OWNER` default switches; `DORMANT` pinned delivery receipts AND `OWNER/ACTIVE` receipts whose `record_usage` arrives while `DORMANT` never promote on `restore_dormant_variant`; and global `read_ack_id` deduplication prevents consumed ack IDs from transferring to another variant.
   - `test_delivery_served_receipt_refreshes_dormancy_on_issuance_and_explicit_receipt_isolation` proves every `status="ok"` `get_artifact` load records a `ServedReceiptRecord`, explicit loads record `read_mode="explicit"` (refused by `_verify_receipt_binding` for `record_usage` queue acks, default-switch counters, and dormancy whether `ACTIVE` or `DORMANT`), and active `OWNER` delivery `ServedReceipt` issuance immediately refreshes `variant_activity` to server `served_at` (preventing day-90 sweep from a day-89 keepalive with zero `record_usage` calls, then sweeping cleanly 90 days after day-89).
   - `test_delivery_read_issues_unique_receipt_one_to_one_and_blocks_retroactive_events` verifies distinct per-read server-issued `ServedReceiptRecord` minting even on the same `delivery_id`, unshadowed wrong-`task_id` rejection on a fresh unused receipt, non-regression when stale `rcpt_1` replays after newer `dlv_2` (`mid_t2`), and retroactive immunity prior to `get_artifact`.
   - `test_usage_authenticates_principal_and_uses_server_served_at_for_dormancy` verifies `record_usage` authenticates `SkillUsageEvent.principal_id` and caller `principal` (`wrong`, `None`, missing caller, or spoofed caller fail cleanly without consuming the receipt) and advances `variant_activity` strictly by server `rcpt.served_at` (rejecting backdated `observed_at < served_at` and ignoring forward-claimed `observed_at = t0 + 89d`).
@@ -236,25 +236,52 @@ Every case signs a server-issued approval for 2 skills (`skill-alpha` v2 + `skil
     9. `tests/integration/test_sp4_skill_promotion.py::test_restore_dormant_variant_refuses_revoked_quarantined_or_restricted_lineage` (`F3`: `BrainError: quarantined: skill_revoked_or_quarantined` on clean head with quarantined `REJECTED` sibling)
     10. `tests/integration/test_sp4_skill_promotion.py::test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project` (`F1`: `AttributeError: 'FixturePromotionStore' object has no attribute 'recorded_usage_event_ids'`)
     11. `tests/integration/test_sp4_skill_promotion.py::test_restricted_lineage_blocks_reads_deliveries_search_and_queue` (`F2`: `AssertionError: assert 'ok' == 'redacted'`)
+- **Stage-2 Round-10 RED (100% reproducible temp-copy command against `9ff7e24` fixture baseline & final tests):**
+  - Reproducible command (`git show 9ff7e24:tests/support/sp4_promotion_fixtures.py` into an isolated temp copy with current `src/`, `tests/`, `scripts/`, and `pyproject.toml`):
+    ```powershell
+    @'
+    from pathlib import Path
+    import shutil, subprocess, tempfile
+    ws = Path.cwd()
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td) / "ws"
+        for d in ("src", "tests", "scripts"):
+            shutil.copytree(ws / d, root / d)
+        shutil.copy2(ws / "pyproject.toml", root / "pyproject.toml")
+        (root / "tests/support/sp4_promotion_fixtures.py").write_bytes(
+            subprocess.check_output(["git", "show", "9ff7e24:tests/support/sp4_promotion_fixtures.py"], cwd=ws)
+        )
+        raise SystemExit(subprocess.run([str(ws / ".venv/Scripts/pytest.exe"), "-q", "tests/integration/test_sp4_skill_promotion.py"], cwd=root).returncode)
+    '@ | .venv\Scripts\python.exe -
+    ```
+  - Observed Result: **`8 failed, 161 passed in 3.79s`**, failing on exact pinned node IDs:
+    1. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger ___/builds/cache/___ here.\n-absolute_path]` (`F4`: `Failed: DID NOT RAISE BrainError`)
+    2. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested **/builds/cache/ (see **the runbook**) first** here.\n-absolute_path]` (`F4`: `Failed: DID NOT RAISE BrainError`)
+    3. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested */builds/cache/ (see *the runbook*) first* here.\n-absolute_path]` (`F4`: `Failed: DID NOT RAISE BrainError`)
+    4. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested _**/builds/cache/ (see **the runbook**) first**_ here.\n-absolute_path]` (`F4`: `Failed: DID NOT RAISE BrainError`)
+    5. `tests/integration/test_sp4_skill_promotion.py::test_approve_merge_and_default_switch_block_numeric_and_backtick_paths` (`F4`: `Failed: DID NOT RAISE BrainError` on isolated `___/builds/cache/___`)
+    6. `tests/integration/test_sp4_skill_promotion.py::test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors` (`F1`: `AttributeError: 'FixturePromotionStore' object has no attribute 'recorded_usage_event_keys'`)
+    7. `tests/integration/test_sp4_skill_promotion.py::test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project` (`F1`: `AttributeError: 'FixturePromotionStore' object has no attribute 'recorded_usage_event_keys'`)
+    8. `tests/integration/test_sp4_skill_promotion.py::test_restricted_lineage_blocks_reads_deliveries_search_and_queue` (`F2-adj`: `AssertionError: assert 'ok' == 'redacted'` on rebound evidence digest)
 - **Traceable Config & Verified Artifact SHA-256 Digests (§20 case 15):**
   - `pyproject.toml`: `sha256:5f98be772da9a8370c1339446fbb8565851a0b496f357d25d96d0a63b14bfab0`
-  - `tests/support/sp4_promotion_fixtures.py`: `sha256:beec33160d3f7c0a0265ad7848339d19bd9db12b1646069d267b124945378fda`
-  - `tests/integration/test_sp4_skill_promotion.py`: `sha256:0ff3d4690927ada19e8e72c8675a40495b0692531f76c4b09a72c1f5cb6d77c5`
+  - `tests/support/sp4_promotion_fixtures.py`: `sha256:ad750d0bd294240514245629ff9c7a0d7094241900364efd82f233cce74380da`
+  - `tests/integration/test_sp4_skill_promotion.py`: `sha256:194346bf116a5eade35aa212f30d0104a25dd678ce0643d89c0725781da59c60`
 - **GREEN & Architecture Gates (post-final-edit):**
   - `uv sync --frozen --offline` -> exit `0`
   - `.venv\Scripts\ruff.exe check src tests scripts` -> `All checks passed!` (exit `0`)
   - `.venv\Scripts\mypy.exe src tests scripts` -> `Success: no issues found in 569 source files` (exit `0`)
   - `.venv\Scripts\lint-imports.exe` -> `Analyzed 276 files, 1874 dependencies. Contracts: 2 kept, 0 broken.` (exit `0`)
-  - Python 3.14.3 run (`.venv\Scripts\pytest.exe -q tests/architecture/test_imports.py tests/integration/test_sp4_skill_promotion.py`, `superbrain.__file__` verified inside `<ws>\src\superbrain\__init__.py`): `174 passed` (`165` in `tests/integration/test_sp4_skill_promotion.py` + `9` in `tests/architecture/test_imports.py`).
-  - Isolated Python 3.11.9 run (`PYTHONPATH=<ws>\src;<ws>` + `<venv311>\Scripts\python.exe -m pytest -q tests/architecture/test_imports.py tests/integration/test_sp4_skill_promotion.py`, `superbrain.__file__` verified inside `<ws>\src\superbrain\__init__.py`): `174 passed` (`165` + `9`).
-- **Self-Contained Strict Isolated Behavioral Mutations (84/84 killed directly via the embedded JUnit XML runner below):**
-  - Reproducible extraction & execution command from repository root (no external script required; executes each of the 84 exact `(name, old, new, test_filter)` entries in `MUTANTS` in an isolated temp copy under `PYTHONPATH=<tmp_case>;<ws>/src` via `<python> -m pytest -vv --tb=short --import-mode=importlib -p no:cacheprovider --junitxml=<xml_path> -k <exact_filter_from_MUTANTS> tests/integration/test_sp4_skill_promotion.py`, parsing the generated JUnit XML report to enforce **`rc == 1`**, zero `<error>` elements, exact `expected_count` of failing `<testcase>` nodes, every failing `<testcase>` matching `test_filter` (`name == test_filter or name.startswith(f"{test_filter}[")`) and appearing in `FAILED tests/integration/test_sp4_skill_promotion.py::{node}`, and every call-phase `<failure>` token in `EXPECTED_FAILURES[name]` strictly inside the parsed XML `<failure>` section):
+  - Python 3.14.3 run (`.venv\Scripts\pytest.exe -q tests/architecture/test_imports.py tests/integration/test_sp4_skill_promotion.py`, `superbrain.__file__` verified inside `<ws>\src\superbrain\__init__.py`): `178 passed` (`169` in `tests/integration/test_sp4_skill_promotion.py` + `9` in `tests/architecture/test_imports.py`).
+  - Isolated Python 3.11.9 run (`PYTHONPATH=<ws>\src;<ws>` + `<venv311>\Scripts\python.exe -m pytest -q tests/architecture/test_imports.py tests/integration/test_sp4_skill_promotion.py`, `superbrain.__file__` verified inside `<ws>\src\superbrain\__init__.py`): `178 passed` (`169` + `9`).
+- **Self-Contained Strict Isolated Behavioral Mutations (88/88 killed directly via the embedded per-node JUnit XML runner below):**
+  - Reproducible extraction & execution command from repository root (no external script required; executes each of the 88 exact `(name, old, new, test_filter)` entries in `MUTANTS` in an isolated temp copy under `PYTHONPATH=<tmp_case>;<ws>/src` via `<python> -m pytest -vv --tb=short --import-mode=importlib -p no:cacheprovider --junitxml=<xml_path> -k <exact_filter_from_MUTANTS> tests/integration/test_sp4_skill_promotion.py`, parsing JUnit XML strictly per failing node (`_verify_call_failures`) to enforce **`rc == 1`**, zero `<error>` elements, exact `set(failing_by_node) == set(expected_by_node)` parity (no pooled cross-node counts or tokens), every failing node matching `FAILED tests/integration/test_sp4_skill_promotion.py::{node}`, and every node-specific `<failure>` token tuple in `EXPECTED_FAILURES[name][node]` strictly inside that node's own parsed `<failure>` payload):
     ```powershell
     .venv\Scripts\python.exe -c "from pathlib import Path; lines = Path('docs/notes/2026-12-06-sp4-4-promotion-test-pack.md').read_text(encoding='utf-8').splitlines(); a = lines.index('<!-- sp4-4-mutation-runner:start -->') + 2; b = lines.index('<!-- sp4-4-mutation-runner:end -->') - 1; exec(compile('\n'.join(lines[a:b]), 'sp4_4_mutants', 'exec'), {'__name__': '__main__'})"
     ```
 
 <details>
-<summary>Self-contained isolated behavioral mutation runner (all 84 mutants: exact old -> new transforms, -k filters, & strict JUnit XML call-phase checks)</summary>
+<summary>Self-contained isolated behavioral mutation runner (all 88 mutants: exact old -> new transforms, -k filters, & strict per-node JUnit XML call-phase checks)</summary>
 
 <!-- sp4-4-mutation-runner:start -->
 ````python
@@ -975,19 +1002,15 @@ _ABS_POSIX_ROOT_RE = re.compile(
     ),
     (
         "drop_usage_principal_check",
-        """        if (
-            principal is None
-            or not event.principal_id
-            or event.principal_id != principal.principal_id
-            or self.registered_principals.get(principal.principal_id) != principal
-            or principal.owner_id != event.owner_id
-            or (principal.principal_id, event.repo_id) not in self.grants
-        ):
-            self.usage_events.append(event)
-            return""",
-        """        if False:
-            self.usage_events.append(event)
-            return""",
+        """        authenticated = (
+            principal is not None
+            and bool(event.principal_id)
+            and event.principal_id == principal.principal_id
+            and self.registered_principals.get(principal.principal_id) == principal
+            and principal.owner_id == event.owner_id
+            and (principal.principal_id, event.repo_id) in self.grants
+        )""",
+        """        authenticated = True""",
         "test_usage_authenticates_principal_and_uses_server_served_at_for_dormancy",
     ),
     (
@@ -1055,8 +1078,8 @@ _ABS_POSIX_ROOT_RE = re.compile(
     assert after.admitted_owner_delivery_indices == before.admitted_owner_delivery_indices, (
         "admitted_owner_delivery_indices changed unexpectedly"
     )
-    assert after.recorded_usage_event_ids == before.recorded_usage_event_ids, (
-        "recorded_usage_event_ids changed unexpectedly"
+    assert after.recorded_usage_event_keys == before.recorded_usage_event_keys, (
+        "recorded_usage_event_keys changed unexpectedly"
     )
     assert after.delivery_seq == before.delivery_seq, "delivery_seq changed unexpectedly"
     assert after.receipt_seq == before.receipt_seq, "receipt_seq changed unexpectedly\"""",
@@ -1197,10 +1220,10 @@ _ABS_POSIX_ROOT_RE = re.compile(
         "drop_markdown_emphasis_angle_path_regex",
         """    if _depth >= 3:
         return False
-    for pattern in _PAIRED_INLINE_SPAN_RES:""",
+    for adj_char, run_re, pre_re, post_re in _PAIRED_INLINE_SPECS:""",
         """    if _depth >= 0:
         return False
-    for pattern in _PAIRED_INLINE_SPAN_RES:""",
+    for adj_char, run_re, pre_re, post_re in _PAIRED_INLINE_SPECS:""",
         "test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources",
     ),
     (
@@ -1330,10 +1353,10 @@ _ABS_POSIX_ROOT_RE = re.compile(
     ),
     (
         "drop_event_id_dedup_on_usage",
-        """        if event.event_id in self.recorded_usage_event_ids:
-            return
-        self.recorded_usage_event_ids.add(event.event_id)""",
-        """        self.recorded_usage_event_ids.add(event.event_id)""",
+        """            if dedup_key in self.recorded_usage_event_keys:
+                return
+            self.recorded_usage_event_keys.add(dedup_key)""",
+        """            self.recorded_usage_event_keys.add(dedup_key)""",
         "test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project",
     ),
     (
@@ -1396,140 +1419,460 @@ _ABS_POSIX_ROOT_RE = re.compile(
     ),
     (
         "drop_combined_bold_italic_underscore_regex",
-        r"""_PAIRED_INLINE_SPAN_RES: tuple[re.Pattern[str], ...] = (
-    _paired_inline_pattern("***", r"\*", r"\s(\[\"'=,:<~", r"\s)\]}}\"'.,;!?:>~"),
-    _paired_inline_pattern("**", r"\*", r"\s(\[\"'=,:<~", r"\s)\]}}\"'.,;!?:>~"),
-    _paired_inline_pattern("*", r"\*", r"\s(\[\"'=,:<~", r"\s)\]}}\"'.,;!?:>~"),
-    _paired_inline_pattern("__", r"_", r"\s(\[\"'=,:<~*", r"\s)\]}}\"'.,;!?:>~*"),
-    _paired_inline_pattern("_", r"_", r"\s(\[\"'=,:<~*", r"\s)\]}}\"'.,;!?:>~*"),
-    _paired_inline_pattern("~~", r"~", r"\s(\[\"'=,:<*_", r"\s)\]}}\"'.,;!?:>*_"),
+        r"""_PAIRED_INLINE_SPECS: tuple[tuple[str, re.Pattern[str], re.Pattern[str], re.Pattern[str]], ...] = (
+    _compile_inline_spec("***", "*", r"\s(\[\"'=,:<~", r"\s)\]}}\"'.,;!?:>~"),
+    _compile_inline_spec("**", "*", r"\s(\[\"'=,:<~", r"\s)\]}}\"'.,;!?:>~"),
+    _compile_inline_spec("*", "*", r"\s(\[\"'=,:<~", r"\s)\]}}\"'.,;!?:>~"),
+    _compile_inline_spec("___", "_", r"\s(\[\"'=,:<~*", r"\s)\]}}\"'.,;!?:>~*"),
+    _compile_inline_spec("__", "_", r"\s(\[\"'=,:<~*", r"\s)\]}}\"'.,;!?:>~*"),
+    _compile_inline_spec("_", "_", r"\s(\[\"'=,:<~*", r"\s)\]}}\"'.,;!?:>~*"),
+    _compile_inline_spec("~~", "~", r"\s(\[\"'=,:<*_", r"\s)\]}}\"'.,;!?:>*_"),
 )""",
-        r"""_PAIRED_INLINE_SPAN_RES: tuple[re.Pattern[str], ...] = (
-    _paired_inline_pattern("**", r"\*", r"\s(\[\"'=,:<~", r"\s)\]}}\"'.,;!?:>~"),
-    _paired_inline_pattern("*", r"\*", r"\s(\[\"'=,:<~", r"\s)\]}}\"'.,;!?:>~"),
-    _paired_inline_pattern("~~", r"~", r"\s(\[\"'=,:<*_", r"\s)\]}}\"'.,;!?:>*_"),
+        r"""_PAIRED_INLINE_SPECS: tuple[tuple[str, re.Pattern[str], re.Pattern[str], re.Pattern[str]], ...] = (
+    _compile_inline_spec("**", "*", r"\s(\[\"'=,:<~", r"\s)\]}}\"'.,;!?:>~"),
+    _compile_inline_spec("*", "*", r"\s(\[\"'=,:<~", r"\s)\]}}\"'.,;!?:>~"),
+    _compile_inline_spec("~~", "~", r"\s(\[\"'=,:<*_", r"\s)\]}}\"'.,;!?:>*_"),
 )""",
         "test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources",
     ),
     (
         "allow_paired_star_cross_prose_glob",
-        """    return re.compile(rf"{opener}((?:(?!{inner_opener}).)+?){closer}")""",
-        """    return re.compile(rf"{opener}(.+?){closer}")""",
+        """        elif can_close and stack:
+            spans.append(text[stack.pop() : start])""",
+        """        elif can_close and stack:
+            spans.append(text[stack.pop(0) : start])""",
         "test_project_content_gate_allows_clean_relative_paths",
+    ),
+    (
+        "allow_channel_change_bypass_event_id_lock",
+        """        if authenticated:
+            assert principal is not None
+            dedup_key = (event.owner_id, event.repo_id, principal.principal_id, event.event_id)
+            if dedup_key in self.recorded_usage_event_keys:
+                return
+            self.recorded_usage_event_keys.add(dedup_key)
+        usage_idx = len(self.usage_events)
+        self.usage_events.append(event)
+        if event.channel != "mcp_delivery" or not authenticated:
+            return""",
+        """        if event.channel != "mcp_delivery" or not authenticated:
+            self.usage_events.append(event)
+            return
+        assert principal is not None
+        dedup_key = (event.owner_id, event.repo_id, principal.principal_id, event.event_id)
+        if dedup_key in self.recorded_usage_event_keys:
+            return
+        self.recorded_usage_event_keys.add(dedup_key)
+        usage_idx = len(self.usage_events)
+        self.usage_events.append(event)""",
+        "test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project",
+    ),
+    (
+        "lock_event_id_globally_without_identity_scope",
+        """            dedup_key = (event.owner_id, event.repo_id, principal.principal_id, event.event_id)
+            if dedup_key in self.recorded_usage_event_keys:
+                return""",
+        """            dedup_key = (event.owner_id, event.repo_id, principal.principal_id, event.event_id)
+            if any(k[3] == event.event_id for k in self.recorded_usage_event_keys):
+                return""",
+        "test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project",
+    ),
+    (
+        "drop_lineage_evidence_digest_and_scope_binding",
+        """            if lin.source.kind == "evidence":
+                ev = self.evidences.get(lin.source.id)
+                if (
+                    ev is None
+                    or lin.source.id in self.revoked_evidence_ids
+                    or ev.owner_id != lin.owner_id
+                    or ev.repo_id != lin.repo_id
+                    or ev.kind != lin.source.kind
+                    or ev.digest != lin.source.digest
+                    or ev.digest in self.quarantined_digests
+                ):
+                    return True""",
+        """            if lin.source.kind == "evidence":
+                if lin.source.id in self.revoked_evidence_ids or lin.source.id not in self.evidences:
+                    return True""",
+        "test_restricted_lineage_blocks_reads_deliveries_search_and_queue",
+    ),
+    (
+        "drop_nested_balanced_bold_stack",
+        """        if can_open and not can_close:
+            stack.append(end)""",
+        """        if can_open and not can_close:
+            stack.clear()
+            stack.append(end)""",
+        "test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources",
     ),
 ]
 
 
-EXPECTED_FAILURES: dict[str, tuple[int, tuple[str, ...]]] = {
-    "partial_commit_on_epoch_fail": (1, ("AssertionError: skills table changed unexpectedly",)),
-    "leak_repo_x_evidence_to_repo_y": (1, ("DID NOT RAISE BrainError", "with pytest.raises(BrainError) as ev_err:")),
-    "leak_repo_x_evidence_after_promotion": (
-        1,
-        ("assert_batch_promotion_transition", 'assert after.evidence_acl[(ev_id, reader_repo_id)] == "not_found"'),
-    ),
-    "shift_repo_pin_on_default_change": (
-        4,
-        (
-            'assert store.repo_pins[(refs.owner_id, refs.repo_x, "grp-def")] == var_a.ref',
-            "Differing attributes:",
-            "sha256:51b17322547fccb99cf21d72db628ed89e50dc2666b01c554b4d211341b67986",
-        ),
-    ),
-    "count_served_only_as_read_ack": (6, ("assert 5 == 4", "valid_read_ack_count=5")),
-    "drop_project_content_check": (
-        5,
-        ("DID NOT RAISE BrainError", "project_content_repo_name-invalid_input-project_content_rejected:SKILL.md:forbidden_identifier:repo-x"),
-    ),
-    "shift_pin_when_variant_goes_dormant": (4, ("KeyError: ('owner-dan', 'repo-x', 'grp-dorm')",)),
-    "drop_signer_revoked_guard": (1, ("DID NOT RAISE BrainError", "signer_revoked-unauthenticated-signer_revoked")),
-    "drop_wrong_owner_item_guard": (1, ("DID NOT RAISE BrainError", "wrong_owner_item-not_found-wrong_owner:skill-alien")),
-    "drop_status_active_guard": (1, ("source_head_revision_changed:skill-script", "skill_not_active:skill-script")),
-    "drop_default_changed_guard_on_default_switch": (
-        1,
-        ("default_switch_evidence_drifted", "default_changed_since_proposal"),
-    ),
-    "drop_source_head_guard_on_merge_approve": (1, ("DID NOT RAISE BrainError", "source_variant_advanced")),
-    "accept_exact_expiry_instant": (1, ("DID NOT RAISE BrainError", "exact_expiry_instant-revision_conflict-approval_expired")),
-    "drop_issued_nonce_check": (1, ("DID NOT RAISE BrainError", "unissued_nonce-unauthenticated-unissued_nonce")),
-    "drop_risk_policy_version_check": (1, ("DID NOT RAISE BrainError", "risk_policy_version_mismatch")),
-    "drop_manifest_store_id_check": (1, ("ErrorCode.REVISION_CONFLICT", "ErrorCode.INVALID_INPUT")),
-    "consume_nonce_before_batch_validation": (1, ("not in {", "consumed_nonces")),
-    "drop_read_ack_head_ref_check": (1, ("AssertionError: assert 5 == 0", "valid_read_ack_count=5")),
-    "drop_merge_target_unused_check": (1, ("DID NOT RAISE BrainError", "with pytest.raises(BrainError) as var_err:")),
-    "drop_skill_digest_quarantine_check": (1, ("assert 'ok' == 'redacted'",)),
-    "drop_merge_output_exec_and_quarantine_check": (5, ("merged_closure_mismatch", "merged_resources_tampered")),
-    "drop_machine_id_from_forbidden_idents": (1, ("DID NOT RAISE BrainError", "forbidden_identifier:mac-x")),
-    "drop_delivery_task_id_check": (1, ("DID NOT RAISE BrainError", "with pytest.raises(BrainError) as bind_err:")),
-    "reject_unsorted_wire_approval": (1, ("BrainError: revision_conflict: approval_resource_closure_or_risk_mismatch",)),
-    "keep_stale_project_head_after_promotion": (1, ("('owner-dan', 'repo-x', 'grp-beta', 'var-beta-main') not in",)),
-    "skip_merge_propose_precheck": (8, ("DID NOT RAISE BrainError", "pending_source-revision_conflict")),
-    "stale_pin_beats_quarantine_on_delivery": (1, ("assert 'no_longer_eligible' == 'redacted'",)),
-    "drop_single_component_root_path_regex": (13, ("DID NOT RAISE BrainError", "Danger **/build-cache** here.")),
-    "drop_resource_filename_content_check": (1, ("DID NOT RAISE BrainError", "with pytest.raises(BrainError) as b_err:")),
-    "drop_read_ack_id_uniqueness_check": (1, ("AssertionError: assert 2 == 1", "valid_read_ack_count=2")),
-    "drop_default_switch_script_metadata_check": (2, ("ErrorCode.REVISION_CONFLICT", "ErrorCode.INVALID_INPUT")),
-    "drop_delivery_principal_check": (1, ("DID NOT RAISE BrainError", "with pytest.raises(BrainError) as bind_err:")),
-    "drop_delivery_repo_check": (1, ("DID NOT RAISE BrainError", "with pytest.raises(BrainError) as bind_err:")),
-    "allow_refused_or_synthetic_delivery_usage": (1, ("AssertionError: assert 6 == 0", "valid_read_ack_count=6")),
-    "drop_merge_propose_output_quarantine_check": (2, ("DID NOT RAISE BrainError", "quarantined_merged_ref_digest")),
-    "drop_default_switch_evidence_drift_check": (3, ("DID NOT RAISE BrainError", "candidate_evidence_drifted_still_eligible")),
-    "drop_backtick_and_numeric_path_regex": (9, ("DID NOT RAISE BrainError", "Release `/2026.1` tag.")),
-    "drop_unicode_and_dotted_numeric_path_regex": (9, ("DID NOT RAISE BrainError", "Danger */2026.1* here.")),
-    "mark_only_head_dormant": (1, ("Extra items in the right set:", "SkillRef(skill_id='skill-multi-d'")),
-    "swallow_unexpected_acl_errors": (1, ("DID NOT RAISE BrainError", "with pytest.raises(BrainError) as acl_err:")),
-    "drop_ack_task_required": (1, ("AssertionError: assert 2 == 1", "valid_read_ack_count=2")),
-    "collide_resource_digest_keys_with_skill_ref": (1, ("BrainError: invalid_input: duplicate resource digest name",)),
-    "collide_merge_and_default_resource_digest_keys": (1, ("BrainError: invalid_input: duplicate resource digest name",)),
-    "collide_default_switch_resource_digest_keys": (1, ("BrainError: invalid_input: duplicate resource digest name",)),
-    "drop_receipt_binding_and_retroactive_check": (1, ("AssertionError: assert 1 == 0", "valid_read_ack_count=1")),
-    "allow_receipt_dormancy_replay": (1, ("2026, 12, 11, 10, 0", "2026, 12, 13, 10, 0")),
-    "serve_dormant_preexisting_delivery_unpinned": (1, ("'ok' == 'no_longer_eligible'",)),
-    "drop_signer_key_digest_check": (1, ("DID NOT RAISE BrainError", "_run_tamper_cases")),
-    "drop_signer_enrolled_pubkey_verify": (1, ("DID NOT RAISE BrainError", "_run_tamper_cases")),
-    "drop_deliveries_and_receipts_snapshot_check": (
-        1,
-        ("Expected regex: 'deliveries changed unexpectedly'", "delivery_seq changed unexpectedly"),
-    ),
-    "drop_promotion_queue_reuse_sort": (1, ("'skill-alpha-low'", "'skill-zeta-high'")),
-    "drop_create_delivery_nomination_check": (1, ("DID NOT RAISE BrainError", "with pytest.raises(BrainError) as nom_err:")),
-    "drop_usage_principal_check": (1, ("AssertionError: assert 1 == 0", "valid_read_ack_count=1")),
-    "use_caller_observed_at_for_dormancy": (1, ("2027, 3, 5, 10, 0", "2026, 12, 6, 10, 0")),
-    "drop_project_reuse_ack_increment": (1, ("AssertionError: assert 0 == 1", "skill-alpha-live")),
-    "drop_threshold_config_positive_bounds": (1, ("DID NOT RAISE BrainError", "with pytest.raises(BrainError) as cfg_err:")),
-    "drop_evaluate_and_apply_live_threshold_policy_check": (
-        1,
-        ("AssertionError: assert True is False", "DefaultSwitchEvaluation(eligible=True"),
-    ),
-    "drop_apply_live_threshold_policy_check": (1, ("threshold_policy_changed", "threshold_no_longer_met:threshold_below_store_policy")),
-    "drop_multi_segment_trailing_slash_regex": (13, ("DID NOT RAISE BrainError", "Danger **/builds/cache/** here.")),
-    "drop_authority_and_seq_snapshot_check": (1, ("DID NOT RAISE AssertionError", "admitted_owner_delivery_indices changed unexpectedly")),
-    "drop_signer_sk_channel_pair_check": (1, ("DID NOT RAISE BrainError", "_run_tamper_cases")),
-    "allow_superseded_delivery_retry_post_restore": (1, ("'ok' == 'no_longer_eligible'",)),
-    "allow_pre_promotion_project_read_ack": (1, ("AssertionError: assert 1 == 0", "valid_read_ack_count=1")),
-    "allow_cross_variant_ack_id_reuse": (1, ("AssertionError: assert 5 == 4", "valid_read_ack_count=5")),
-    "drop_issuance_dormancy_refresh": (1, ("2026, 12, 6, 10, 0", "2027, 3, 5, 10, 0")),
-    "allow_explicit_receipt_as_delivery": (1, ("AssertionError: assert 1 == 0", "valid_read_ack_count=1")),
-    "reject_stricter_caller_threshold_policy": (1, ("BrainError: revision_conflict: threshold_policy_changed",)),
-    "drop_skill_revocation_check": (1, ("assert 'ok' == 'redacted'",)),
-    "drop_markdown_emphasis_angle_path_regex": (15, ("DID NOT RAISE BrainError", "Danger </build-cache> here.")),
-    "drop_project_has_read_ack_check": (1, ("AssertionError: assert 1 == 0", "skill-alpha-live")),
-    "drop_project_head_match_check": (1, ("AssertionError: assert 2 == 1", "skill-alpha-live")),
-    "drop_missing_skill_ref_check": (1, ("ErrorCode.NOT_FOUND", "ErrorCode.INVALID_INPUT")),
-    "allow_dormant_time_usage_after_restore": (1, ("AssertionError: assert 1 == 0", "valid_read_ack_count=1")),
-    "drop_revoked_ack_id_retention": (1, ("AssertionError: assert 7 == 4", "valid_read_ack_count=7")),
-    "drop_revoked_skill_digest_check": (1, ("assert 'ok' == 'redacted'",)),
-    "drop_restore_dormant_quarantine_check": (1, ("DID NOT RAISE BrainError", "with pytest.raises(BrainError) as rest_err:")),
-    "drop_tilde_from_posix_seg_chars": (2, ("DID NOT RAISE BrainError", "/~~cache/file.md")),
-    "reject_clean_relative_glob_via_star_lookbehind": (1, ("project_content_rejected:examples.md:absolute_path",)),
-    "bind_multi_delivery_receipt_to_first_ref": (1, ("'skill-alpha' != 'skill-beta'", "Differing attributes:")),
-    "drop_event_id_dedup_on_usage": (1, ("assert {1, 2} == frozenset({1})", "Extra items in the left set:")),
-    "drop_restricted_lineage_on_get_artifact": (1, ("AssertionError: assert 'ok' == 'redacted'",)),
-    "validate_rejected_revision_on_restore": (1, ("BrainError: quarantined: skill_revoked_or_quarantined",)),
-    "drop_combined_bold_italic_underscore_regex": (
-        4,
-        ("DID NOT RAISE BrainError", "Danger ***/builds/cache/*** here.", "Danger _**/builds/cache/**_ here."),
-    ),
-    "allow_paired_star_cross_prose_glob": (1, ("project_content_rejected:examples.md:absolute_path",)),
+EXPECTED_FAILURES: dict[str, dict[str, tuple[str, ...]]] = {
+    'partial_commit_on_epoch_fail': {
+        'test_batch_approval_rejects_changed_epoch_or_resource': ('assert after.skills == before.skills, "skills table changed unexpectedly"', 'AssertionError: skills table changed unexpectedly'),
+    },
+    'leak_repo_x_evidence_to_repo_y': {
+        'test_promotion_keeps_source_evidence_private_and_repo_pin_stable': ('with pytest.raises(BrainError) as ev_err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'leak_repo_x_evidence_after_promotion': {
+        'test_promotion_keeps_source_evidence_private_and_repo_pin_stable': ('assert after.evidence_acl[(ev_id, reader_repo_id)] == "not_found"', 'assert_batch_promotion_transition'),
+    },
+    'shift_repo_pin_on_default_change': {
+        'test_default_switch_threshold_boundary_read_ack_only[0-5]': ('assert store.repo_pins[(refs.owner_id, refs.repo_x, "grp-def")] == var_a.ref', "AssertionError: assert SkillRef(skill_id='skill-def-b', revision_epoch=1, revision=1, digest='sha256:51654f641ba59d7134f"),
+        'test_default_switch_threshold_boundary_read_ack_only[0-3]': ('assert store.repo_pins[(refs.owner_id, refs.repo_x, "grp-def")] == var_a.ref', "AssertionError: assert SkillRef(skill_id='skill-def-b', revision_epoch=1, revision=1, digest='sha256:51654f641ba59d7134f"),
+        'test_default_switch_threshold_boundary_read_ack_only[1-5]': ('assert store.repo_pins[(refs.owner_id, refs.repo_x, "grp-def")] == var_a.ref', "AssertionError: assert SkillRef(skill_id='skill-def-b', revision_epoch=1, revision=1, digest='sha256:51654f641ba59d7134f"),
+        'test_default_switch_threshold_boundary_read_ack_only[1-3]': ('assert store.repo_pins[(refs.owner_id, refs.repo_x, "grp-def")] == var_a.ref', "AssertionError: assert SkillRef(skill_id='skill-def-b', revision_epoch=1, revision=1, digest='sha256:51654f641ba59d7134f"),
+    },
+    'count_served_only_as_read_ack': {
+        'test_default_switch_threshold_boundary_read_ack_only[-1-5]': ('assert ev.valid_read_ack_count == ack_count', 'AssertionError: assert 5 == 4', "+  where 5 = DefaultSwitchEvaluation(eligible=True, reason='eligible', valid_read_ack_count=5, distinct_repos=2, distinc"),
+        'test_default_switch_threshold_boundary_read_ack_only[-1-3]': ('assert ev.valid_read_ack_count == ack_count', 'AssertionError: assert 3 == 2', "+  where 3 = DefaultSwitchEvaluation(eligible=True, reason='eligible', valid_read_ack_count=3, distinct_repos=2, distinc"),
+        'test_default_switch_threshold_boundary_read_ack_only[0-5]': ('assert ev.valid_read_ack_count == ack_count', 'AssertionError: assert 6 == 5', "+  where 6 = DefaultSwitchEvaluation(eligible=True, reason='eligible', valid_read_ack_count=6, distinct_repos=2, distinc"),
+        'test_default_switch_threshold_boundary_read_ack_only[0-3]': ('assert ev.valid_read_ack_count == ack_count', 'AssertionError: assert 4 == 3', "+  where 4 = DefaultSwitchEvaluation(eligible=True, reason='eligible', valid_read_ack_count=4, distinct_repos=2, distinc"),
+        'test_default_switch_threshold_boundary_read_ack_only[1-5]': ('assert ev.valid_read_ack_count == ack_count', 'AssertionError: assert 7 == 6', "+  where 7 = DefaultSwitchEvaluation(eligible=True, reason='eligible', valid_read_ack_count=7, distinct_repos=2, distinc"),
+        'test_default_switch_threshold_boundary_read_ack_only[1-3]': ('assert ev.valid_read_ack_count == ack_count', 'AssertionError: assert 5 == 4', "+  where 5 = DefaultSwitchEvaluation(eligible=True, reason='eligible', valid_read_ack_count=5, distinct_repos=2, distinc"),
+    },
+    'drop_project_content_check': {
+        'test_atomic_whole_batch_refusal_matrix[project_content_repo_name-invalid_input-project_content_rejected:SKILL.md:forbidden_identifier:repo-x]': ('with pytest.raises(BrainError) as err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_atomic_whole_batch_refusal_matrix[project_content_accompanying_machine_id-invalid_input-project_content_rejected:examples.md:forbidden_identifier:mac-x]': ('with pytest.raises(BrainError) as err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_atomic_whole_batch_refusal_matrix[project_content_accompanying_abs_posix-invalid_input-project_content_rejected:checklist.md:absolute_path]': ('with pytest.raises(BrainError) as err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_atomic_whole_batch_refusal_matrix[project_content_abs_path-invalid_input-project_content_rejected:SKILL.md:absolute_path]': ('with pytest.raises(BrainError) as err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_atomic_whole_batch_refusal_matrix[project_content_secret-invalid_input-project_content_rejected:privacy_filter_redacted]': ('with pytest.raises(BrainError) as err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'shift_pin_when_variant_goes_dormant': {
+        'test_dormant_idle_threshold_and_restore_without_shifting_pins[0-90]': ('assert store.repo_pins[(refs.owner_id, refs.repo_x, "grp-dorm")] == var_a.ref', "KeyError: ('owner-dan', 'repo-x', 'grp-dorm')"),
+        'test_dormant_idle_threshold_and_restore_without_shifting_pins[0-30]': ('assert store.repo_pins[(refs.owner_id, refs.repo_x, "grp-dorm")] == var_a.ref', "KeyError: ('owner-dan', 'repo-x', 'grp-dorm')"),
+        'test_dormant_idle_threshold_and_restore_without_shifting_pins[1-90]': ('assert store.repo_pins[(refs.owner_id, refs.repo_x, "grp-dorm")] == var_a.ref', "KeyError: ('owner-dan', 'repo-x', 'grp-dorm')"),
+        'test_dormant_idle_threshold_and_restore_without_shifting_pins[1-30]': ('assert store.repo_pins[(refs.owner_id, refs.repo_x, "grp-dorm")] == var_a.ref', "KeyError: ('owner-dan', 'repo-x', 'grp-dorm')"),
+    },
+    'drop_signer_revoked_guard': {
+        'test_atomic_whole_batch_refusal_matrix[signer_revoked-unauthenticated-signer_revoked]': ('with pytest.raises(BrainError) as err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'drop_wrong_owner_item_guard': {
+        'test_atomic_whole_batch_refusal_matrix[wrong_owner_item-not_found-wrong_owner:skill-alien]': ('with pytest.raises(BrainError) as err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'drop_status_active_guard': {
+        'test_atomic_whole_batch_refusal_matrix[pending_approval_scripted_item-revision_conflict-skill_not_active:skill-script]': ('assert expected_reason in err.value.message', "AssertionError: assert 'skill_not_active:skill-script' in 'source_head_revision_changed:skill-script'"),
+    },
+    'drop_default_changed_guard_on_default_switch': {
+        'test_apply_default_switch_refuses_stale_state_and_keeps_pin_stable[default_changed-revision_conflict-default_changed_since_proposal]': ('assert expected_reason in err.value.message', "AssertionError: assert 'default_changed_since_proposal' in 'default_switch_evidence_drifted'"),
+    },
+    'drop_source_head_guard_on_merge_approve': {
+        'test_approve_variant_merge_refuses_stale_quarantined_or_unsigned[source_variant_advanced-revision_conflict-merge_source_head_changed]': ('with pytest.raises(BrainError) as err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'accept_exact_expiry_instant': {
+        'test_atomic_whole_batch_refusal_matrix[exact_expiry_instant-revision_conflict-approval_expired]': ('with pytest.raises(BrainError) as err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'drop_issued_nonce_check': {
+        'test_atomic_whole_batch_refusal_matrix[unissued_nonce-unauthenticated-unissued_nonce]': ('with pytest.raises(BrainError) as err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'drop_risk_policy_version_check': {
+        'test_atomic_whole_batch_refusal_matrix[risk_policy_version_mismatch-unsupported_version-risk_policy_version_mismatch]': ('with pytest.raises(BrainError) as err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'drop_manifest_store_id_check': {
+        'test_atomic_whole_batch_refusal_matrix[manifest_store_id_mismatch-invalid_input-manifest_store_id_mismatch]': ('assert err.value.code is expected_code', "AssertionError: assert <ErrorCode.REVISION_CONFLICT: 'revision_conflict'> is <ErrorCode.INVALID_INPUT: 'invalid_input'>"),
+    },
+    'consume_nonce_before_batch_validation': {
+        'test_refused_batch_merge_and_default_keep_nonce_unconsumed_for_retry': ('assert b_msg.nonce not in b_store.consumed_nonces', 'AssertionError: assert ', 'not in {'),
+    },
+    'drop_read_ack_head_ref_check': {
+        'test_default_switch_isolates_acks_and_rates_to_exact_head_ref': ('assert ev_same_epoch.valid_read_ack_count == 0', 'AssertionError: assert 5 == 0', "+  where 5 = DefaultSwitchEvaluation(eligible=True, reason='eligible', valid_read_ack_count=5, distinct_repos=2, distinc"),
+    },
+    'drop_merge_target_unused_check': {
+        'test_variant_merge_refuses_existing_variant_or_skill_id_and_racing_proposals': ('with pytest.raises(BrainError) as var_err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'drop_skill_digest_quarantine_check': {
+        'test_quarantine_blocks_across_all_scopes_and_pins': ('assert read_res.status == "redacted"', "AssertionError: assert 'ok' == 'redacted'", '- redacted'),
+    },
+    'drop_merge_output_exec_and_quarantine_check': {
+        'test_approve_variant_merge_refuses_stale_quarantined_or_unsigned[merged_resources_tampered-integrity_failure-merged_closure_mismatch]': ('assert expected_reason in err.value.message', "AssertionError: assert 'merged_closure_mismatch' in 'merged_resources_tampered'", "+    where BrainError('integrity_failure: merged_resources_tampered') = <ExceptionInfo BrainError('integrity_failure: me"),
+        'test_approve_variant_merge_refuses_stale_quarantined_or_unsigned[merged_output_executable_mutated-invalid_input-unactivated_scripted_resource]': ('with pytest.raises(BrainError) as err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_approve_variant_merge_refuses_stale_quarantined_or_unsigned[merged_output_command_ref_mutated-invalid_input-unactivated_scripted_resource]': ('with pytest.raises(BrainError) as err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_approve_variant_merge_refuses_stale_quarantined_or_unsigned[merged_output_resource_quarantined-quarantined-merged_output_quarantined]': ('with pytest.raises(BrainError) as err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_approve_variant_merge_refuses_stale_quarantined_or_unsigned[merged_output_skill_digest_quarantined-quarantined-merged_output_quarantined]': ('with pytest.raises(BrainError) as err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'drop_machine_id_from_forbidden_idents': {
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Do not run on mac-x.\\n-forbidden_identifier:mac-x]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'drop_delivery_task_id_check': {
+        'test_delivery_no_longer_eligible_after_pin_change_and_explicit_read': ('with pytest.raises(BrainError) as bind_err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'reject_unsorted_wire_approval': {
+        'test_approval_wire_roundtrip_across_batch_merge_and_default_switch': ('raise BrainError(ErrorCode.REVISION_CONFLICT, "approval_resource_closure_or_risk_mismatch")', 'superbrain.core.errors.BrainError: revision_conflict: approval_resource_closure_or_risk_mismatch'),
+    },
+    'keep_stale_project_head_after_promotion': {
+        'test_unpinned_source_repo_receives_owner_default_switch_and_owner_head_updates': ('assert (refs.owner_id, refs.repo_x, "grp-beta", "var-beta-main") not in store.project_heads', "AssertionError: assert ('owner-dan', 'repo-x', 'grp-beta', 'var-beta-main') not in {('owner-dan', 'repo-x', 'grp-alpha',"),
+    },
+    'skip_merge_propose_precheck': {
+        'test_propose_variant_merge_refuses_unauthorized_project_pending_nonhead_quarantined[unauthorized_principal-identity_mismatch-identity mismatch]': ('with pytest.raises(BrainError) as prop_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_propose_variant_merge_refuses_unauthorized_project_pending_nonhead_quarantined[cross_owner_operator-not_found-not found]': ('with pytest.raises(BrainError) as prop_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_propose_variant_merge_refuses_unauthorized_project_pending_nonhead_quarantined[project_scoped_source-revision_conflict-merge_source_not_active_owner]': ('with pytest.raises(BrainError) as prop_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_propose_variant_merge_refuses_unauthorized_project_pending_nonhead_quarantined[pending_source-revision_conflict-merge_source_not_active_owner]': ('with pytest.raises(BrainError) as prop_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_propose_variant_merge_refuses_unauthorized_project_pending_nonhead_quarantined[stale_non_head_source-revision_conflict-merge_source_head_changed]': ('with pytest.raises(BrainError) as prop_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_propose_variant_merge_refuses_unauthorized_project_pending_nonhead_quarantined[quarantined_source_digest-quarantined-merge_source_quarantined_or_restricted]': ('with pytest.raises(BrainError) as prop_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_propose_variant_merge_refuses_unauthorized_project_pending_nonhead_quarantined[quarantined_source_resource-quarantined-merge_source_quarantined_or_restricted]': ('with pytest.raises(BrainError) as prop_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_propose_variant_merge_refuses_unauthorized_project_pending_nonhead_quarantined[restricted_source_lineage-quarantined-merge_source_quarantined_or_restricted]': ('with pytest.raises(BrainError) as prop_err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'stale_pin_beats_quarantine_on_delivery': {
+        'test_delivery_no_longer_eligible_after_pin_change_and_explicit_read': ('assert redacted_stale.status == "redacted"', "AssertionError: assert 'no_longer_eligible' == 'redacted'", '- redacted'),
+    },
+    'drop_single_component_root_path_regex': {
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Cache dir /build-cache first.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Cache `/build-cache` dir.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Archive /2026 logs.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Archive `/2026` logs.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Release /2026.1 tag.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Release `/2026.1` tag.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Sync /donn\\xc3\\xa9es cache.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Sync `/donn\\xc3\\xa9es` cache.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger **/build-cache** here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger */2026.1* here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger ~~/donn\\xc3\\xa9es~~ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger </build-cache> here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Strong **label: /build-cache** here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'drop_resource_filename_content_check': {
+        'test_project_content_gate_rejects_forbidden_resource_filenames': ('with pytest.raises(BrainError) as b_err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'drop_read_ack_id_uniqueness_check': {
+        'test_default_switch_rejects_low_diversity_duplicate_ack_cross_epoch_and_inferior_success': ('assert ev_reuse.valid_read_ack_count == 1', 'AssertionError: assert 2 == 1', "+  where 2 = DefaultSwitchEvaluation(eligible=False, reason='read_ack_count_below_threshold', valid_read_ack_count=2, di"),
+    },
+    'drop_default_switch_script_metadata_check': {
+        'test_apply_default_switch_refuses_stale_state_and_keeps_pin_stable[candidate_executable_mutated-invalid_input-unactivated_scripted_resource]': ('assert err.value.code is expected_code', "AssertionError: assert <ErrorCode.REVISION_CONFLICT: 'revision_conflict'> is <ErrorCode.INVALID_INPUT: 'invalid_input'>", "+    where BrainError('revision_conflict: threshold_no_longer_met:unactivated_scripted_resource') = <ExceptionInfo Brain"),
+        'test_apply_default_switch_refuses_stale_state_and_keeps_pin_stable[candidate_command_ref_mutated-invalid_input-unactivated_scripted_resource]': ('assert err.value.code is expected_code', "AssertionError: assert <ErrorCode.REVISION_CONFLICT: 'revision_conflict'> is <ErrorCode.INVALID_INPUT: 'invalid_input'>", "+    where BrainError('revision_conflict: threshold_no_longer_met:unactivated_scripted_resource') = <ExceptionInfo Brain"),
+    },
+    'drop_delivery_principal_check': {
+        'test_delivery_no_longer_eligible_after_pin_change_and_explicit_read': ('with pytest.raises(BrainError) as bind_err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'drop_delivery_repo_check': {
+        'test_delivery_no_longer_eligible_after_pin_change_and_explicit_read': ('with pytest.raises(BrainError) as bind_err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'allow_refused_or_synthetic_delivery_usage': {
+        'test_refused_and_synthetic_delivery_reads_never_count_or_refresh_dormancy': ('assert ev.valid_read_ack_count == 0', 'AssertionError: assert 6 == 0', "+  where 6 = DefaultSwitchEvaluation(eligible=True, reason='eligible', valid_read_ack_count=6, distinct_repos=2, distinc"),
+    },
+    'drop_merge_propose_output_quarantine_check': {
+        'test_propose_variant_merge_refuses_unauthorized_project_pending_nonhead_quarantined[quarantined_merged_resource-quarantined-merged_output_quarantined]': ('with pytest.raises(BrainError) as prop_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_propose_variant_merge_refuses_unauthorized_project_pending_nonhead_quarantined[quarantined_merged_ref_digest-quarantined-merged_output_quarantined]': ('with pytest.raises(BrainError) as prop_err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'drop_default_switch_evidence_drift_check': {
+        'test_apply_default_switch_refuses_stale_state_and_keeps_pin_stable[candidate_evidence_drifted_still_eligible-revision_conflict-default_switch_evidence_drifted]': ('with pytest.raises(BrainError) as err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_apply_default_switch_refuses_stale_state_and_keeps_pin_stable[default_evidence_drifted_still_eligible-revision_conflict-default_switch_evidence_drifted]': ('with pytest.raises(BrainError) as err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_apply_default_switch_refuses_stale_state_and_keeps_pin_stable[default_failure_only_drifted_still_eligible-revision_conflict-default_switch_evidence_drifted]': ('with pytest.raises(BrainError) as err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'drop_backtick_and_numeric_path_regex': {
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Cache `/build-cache` dir.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Archive /2026 logs.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Archive `/2026` logs.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Release /2026.1 tag.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Release `/2026.1` tag.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Sync /donn\\xc3\\xa9es cache.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Sync `/donn\\xc3\\xa9es` cache.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger */2026.1* here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger ~~/donn\\xc3\\xa9es~~ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'drop_unicode_and_dotted_numeric_path_regex': {
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Release /2026.1 tag.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Release `/2026.1` tag.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Sync /donn\\xc3\\xa9es cache.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Sync `/donn\\xc3\\xa9es` cache.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Open /d\\xe1\\xbb\\xb1-\\xc3\\xa1n/notes.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger */2026.1* here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger ~~/donn\\xc3\\xa9es~~ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Cache /~~cache/file.md here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Strike ~~/~~cache/file.md~~ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'mark_only_head_dormant': {
+        'test_dormant_sweep_and_restore_apply_across_all_owner_revisions_of_variant': ('assert set(transitioned) == {rev1.ref, rev2.ref}', "AssertionError: assert {SkillRef(skill_id='skill-multi-d', revision_epoch=1, revision=2, digest='sha256:0660970fe05447b5", 'Extra items in the right set:'),
+    },
+    'swallow_unexpected_acl_errors': {
+        'test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors': ('with pytest.raises(BrainError) as acl_err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'drop_ack_task_required': {
+        'test_default_switch_rejects_low_diversity_duplicate_ack_cross_epoch_and_inferior_success': ('assert ev_reuse.valid_read_ack_count == 1', 'AssertionError: assert 2 == 1', "+  where 2 = DefaultSwitchEvaluation(eligible=False, reason='read_ack_count_below_threshold', valid_read_ack_count=2, di"),
+    },
+    'collide_resource_digest_keys_with_skill_ref': {
+        'test_approval_wire_roundtrip_across_batch_merge_and_default_switch': ('raise _invalid("duplicate resource digest name")', 'superbrain.core.errors.BrainError: invalid_input: duplicate resource digest name'),
+    },
+    'collide_merge_and_default_resource_digest_keys': {
+        'test_approval_wire_roundtrip_across_batch_merge_and_default_switch': ('raise _invalid("duplicate resource digest name")', 'superbrain.core.errors.BrainError: invalid_input: duplicate resource digest name'),
+    },
+    'collide_default_switch_resource_digest_keys': {
+        'test_approval_wire_roundtrip_across_batch_merge_and_default_switch': ('raise _invalid("duplicate resource digest name")', 'superbrain.core.errors.BrainError: invalid_input: duplicate resource digest name'),
+    },
+    'drop_receipt_binding_and_retroactive_check': {
+        'test_delivery_read_issues_unique_receipt_one_to_one_and_blocks_retroactive_events': ('assert ev_wrong_task.valid_read_ack_count == 0', 'AssertionError: assert 1 == 0', "+  where 1 = DefaultSwitchEvaluation(eligible=False, reason='read_ack_count_below_threshold', valid_read_ack_count=1, di"),
+    },
+    'allow_receipt_dormancy_replay': {
+        'test_delivery_read_issues_unique_receipt_one_to_one_and_blocks_retroactive_events': ('assert store.variant_activity[(refs.owner_id, "grp-r5-dlv", "var-b")] == mid_t2', 'assert datetime.datetime(2026, 12, 11, 10, 0, tzinfo=datetime.timezone.utc) == datetime.datetime(2026, 12, 13, 10, 0, tz'),
+    },
+    'serve_dormant_preexisting_delivery_unpinned': {
+        'test_dormant_sweep_and_restore_apply_across_all_owner_revisions_of_variant': ('assert d_res.status == "no_longer_eligible"', "AssertionError: assert 'ok' == 'no_longer_eligible'", '+ ok'),
+    },
+    'drop_signer_key_digest_check': {
+        'test_approval_rejects_mismatched_signer_public_key_or_key_digest_across_all_ops': ('with pytest.raises(BrainError) as err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'drop_signer_enrolled_pubkey_verify': {
+        'test_approval_rejects_mismatched_signer_public_key_or_key_digest_across_all_ops': ('with pytest.raises(BrainError) as err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'drop_deliveries_and_receipts_snapshot_check': {
+        'test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors': ('with pytest.raises(AssertionError, match="deliveries changed unexpectedly"):', 'AssertionError: Regex pattern did not match.'),
+    },
+    'drop_promotion_queue_reuse_sort': {
+        'test_promotion_queue_orders_by_reuse_count_before_insertion_and_skill_id': ('assert [(r.ref.skill_id, r.ref.revision_epoch, r.ref.revision, r.reuse_read_ack_count) for r in ranked] == [', "AssertionError: assert [('skill-alpha-low', 1, 1, 1), ('skill-beta-mid', 1, 1, 3), ('skill-same', 1, 2, 5), ('skill-same"),
+    },
+    'drop_create_delivery_nomination_check': {
+        'test_create_delivery_refuses_unnominated_cross_repo_superseded_or_dormant_refs': ('with pytest.raises(BrainError) as nom_err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'drop_usage_principal_check': {
+        'test_usage_authenticates_principal_and_uses_server_served_at_for_dormancy': ('assert principal is not None', 'record_usage'),
+    },
+    'use_caller_observed_at_for_dormancy': {
+        'test_usage_authenticates_principal_and_uses_server_served_at_for_dormancy': ('assert store.variant_activity[(refs.owner_id, "grp-srv", "var-b")] == store.now', 'assert datetime.datetime(2027, 3, 5, 10, 0, tzinfo=datetime.timezone.utc) == datetime.datetime(2026, 12, 6, 10, 0, tzinf'),
+    },
+    'drop_project_reuse_ack_increment': {
+        'test_promotion_queue_tracks_verified_project_read_acks_via_record_usage': ('assert q_store.skills[low_v1.ref].reuse_read_ack_count == 1', 'AssertionError: assert 0 == 1'),
+    },
+    'drop_threshold_config_positive_bounds': {
+        'test_default_threshold_config_bounds_and_apply_enforces_live_store_policy': ('with pytest.raises(BrainError) as cfg_err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'drop_evaluate_and_apply_live_threshold_policy_check': {
+        'test_default_threshold_config_bounds_and_apply_enforces_live_store_policy': ('assert ev_below.eligible is False', 'AssertionError: assert True is False', "+  where True = DefaultSwitchEvaluation(eligible=True, reason='eligible', valid_read_ack_count=3, distinct_repos=2, dist"),
+    },
+    'drop_apply_live_threshold_policy_check': {
+        'test_default_threshold_config_bounds_and_apply_enforces_live_store_policy': ('assert "threshold_policy_changed" in pol_err.value.message', "AssertionError: assert 'threshold_policy_changed' in 'threshold_no_longer_met:threshold_below_store_policy'", "+    where BrainError('revision_conflict: threshold_no_longer_met:threshold_below_store_policy') = <ExceptionInfo BrainE"),
+    },
+    'drop_multi_segment_trailing_slash_regex': {
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Sync /team/donn\\xc3\\xa9es/ dir.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Sync `/team/donn\\xc3\\xa9es/` dir.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Cache /builds/cache/ tmp.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Cache `/builds/cache/` tmp.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger **/builds/cache/** here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger */builds/cache/* here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger ~~/builds/cache/~~ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger </builds/cache/> here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Tag <em>/builds/cache/</em> here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger ***/builds/cache/*** here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger ___/builds/cache/___ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger _**/builds/cache/**_ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger **_/builds/cache/_** here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger __/builds/cache/__ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested **/builds/cache/ (see **the runbook**) first** here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested */builds/cache/ (see *the runbook*) first* here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested _**/builds/cache/ (see **the runbook**) first**_ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'drop_authority_and_seq_snapshot_check': {
+        'test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors': ('with pytest.raises(AssertionError, match="admitted_owner_delivery_indices changed unexpectedly"):', 'Failed: DID NOT RAISE AssertionError'),
+    },
+    'drop_signer_sk_channel_pair_check': {
+        'test_approval_rejects_mismatched_signer_public_key_or_key_digest_across_all_ops': ('with pytest.raises(BrainError) as err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'allow_superseded_delivery_retry_post_restore': {
+        'test_dormant_sweep_and_restore_apply_across_all_owner_revisions_of_variant': ('assert retry_rev1.status == "no_longer_eligible" and retry_rev1.resources == {}', "AssertionError: assert ('ok' == 'no_longer_eligible'", '+ ok)'),
+    },
+    'allow_pre_promotion_project_read_ack': {
+        'test_pre_promotion_project_and_dormant_receipts_never_promote_or_requalify': ('assert ev_pre.valid_read_ack_count == 0', 'AssertionError: assert 1 == 0', "+  where 1 = DefaultSwitchEvaluation(eligible=False, reason='threshold_below_store_policy', valid_read_ack_count=1, dist"),
+    },
+    'allow_cross_variant_ack_id_reuse': {
+        'test_pre_promotion_project_and_dormant_receipts_never_promote_or_requalify': ('assert ev_shared.valid_read_ack_count == 4', 'AssertionError: assert 5 == 4', "+  where 5 = DefaultSwitchEvaluation(eligible=True, reason='eligible', valid_read_ack_count=5, distinct_repos=2, distinc"),
+    },
+    'drop_issuance_dormancy_refresh': {
+        'test_delivery_served_receipt_refreshes_dormancy_on_issuance_and_explicit_receipt_isolation': ('assert store.variant_activity[(refs.owner_id, "grp-f2", "var-o")] == t_89', 'assert datetime.datetime(2026, 12, 6, 10, 0, tzinfo=datetime.timezone.utc) == datetime.datetime(2027, 3, 5, 10, 0, tzinf'),
+    },
+    'allow_explicit_receipt_as_delivery': {
+        'test_delivery_served_receipt_refreshes_dormancy_on_issuance_and_explicit_receipt_isolation': ('assert (', 'AssertionError: assert 1 == 0', "+  where 1 = DefaultSwitchEvaluation(eligible=False, reason='threshold_below_store_policy', valid_read_ack_count=1, dist"),
+    },
+    'reject_stricter_caller_threshold_policy': {
+        'test_stricter_default_threshold_config_than_store_policy_succeeds_on_evaluate_and_apply': ('raise BrainError(ErrorCode.REVISION_CONFLICT, "threshold_policy_changed")', 'superbrain.core.errors.BrainError: revision_conflict: threshold_policy_changed'),
+    },
+    'drop_skill_revocation_check': {
+        'test_skill_revocation_redacts_across_all_scopes_pins_and_flows': ('assert read_res.status == "redacted"', "AssertionError: assert 'ok' == 'redacted'", '- redacted'),
+    },
+    'drop_markdown_emphasis_angle_path_regex': {
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger **/build-cache** here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger **/builds/cache/** here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger */2026.1* here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger */builds/cache/* here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger ~~/donn\\xc3\\xa9es~~ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger ~~/builds/cache/~~ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger </build-cache> here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger </builds/cache/> here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Strike ~~/~~cache/file.md~~ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Tag <em>/builds/cache/</em> here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Strong **label: /build-cache** here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger ***/builds/cache/*** here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger ___/builds/cache/___ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger _**/builds/cache/**_ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger **_/builds/cache/_** here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger __/builds/cache/__ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested **/builds/cache/ (see **the runbook**) first** here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested */builds/cache/ (see *the runbook*) first* here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested _**/builds/cache/ (see **the runbook**) first**_ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'drop_project_has_read_ack_check': {
+        'test_promotion_queue_tracks_verified_project_read_acks_via_record_usage': ('assert q_store.skills[low_v2.ref].reuse_read_ack_count == 0', 'AssertionError: assert 1 == 0'),
+    },
+    'drop_project_head_match_check': {
+        'test_promotion_queue_tracks_verified_project_read_acks_via_record_usage': ('assert q_store.skills[low_v1.ref].reuse_read_ack_count == 1', 'AssertionError: assert 2 == 1'),
+    },
+    'drop_missing_skill_ref_check': {
+        'test_delivery_no_longer_eligible_after_pin_change_and_explicit_read': ('assert omit_err.value.code is ErrorCode.INVALID_INPUT', "AssertionError: assert <ErrorCode.NOT_FOUND: 'not_found'> is <ErrorCode.INVALID_INPUT: 'invalid_input'>"),
+    },
+    'allow_dormant_time_usage_after_restore': {
+        'test_dormant_time_usage_stays_unadmitted_and_revoked_ack_id_stays_blocked': ('assert ev_dorm.valid_read_ack_count == 0', 'AssertionError: assert 1 == 0', "+  where 1 = DefaultSwitchEvaluation(eligible=False, reason='threshold_below_store_policy', valid_read_ack_count=1, dist"),
+    },
+    'drop_revoked_ack_id_retention': {
+        'test_dormant_time_usage_stays_unadmitted_and_revoked_ack_id_stays_blocked': ('assert ev_cand.valid_read_ack_count == 4', 'AssertionError: assert 7 == 4', "+  where 7 = DefaultSwitchEvaluation(eligible=True, reason='eligible', valid_read_ack_count=7, distinct_repos=2, distinc"),
+    },
+    'drop_revoked_skill_digest_check': {
+        'test_skill_revocation_redacts_across_all_scopes_pins_and_flows': ('assert read_res.status == "redacted"', "AssertionError: assert 'ok' == 'redacted'", '- redacted'),
+    },
+    'drop_restore_dormant_quarantine_check': {
+        'test_restore_dormant_variant_refuses_revoked_quarantined_or_restricted_lineage': ('with pytest.raises(BrainError) as rest_err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'drop_tilde_from_posix_seg_chars': {
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Cache /~~cache/file.md here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Strike ~~/~~cache/file.md~~ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'reject_clean_relative_glob_via_star_lookbehind': {
+        'test_project_content_gate_allows_clean_relative_paths': ('raise BrainError(ErrorCode.INVALID_INPUT, f"project_content_rejected:{hits[0]}")', 'superbrain.core.errors.BrainError: invalid_input: project_content_rejected:examples.md:absolute_path'),
+    },
+    'bind_multi_delivery_receipt_to_first_ref': {
+        'test_delivery_no_longer_eligible_after_pin_change_and_explicit_read': ('assert multi_b_rcpt.delivery_id == dlv_multi and multi_b_rcpt.skill_ref == refs.beta_v1.ref', "AssertionError: assert ('dlv-3' == 'dlv-3'"),
+    },
+    'drop_event_id_dedup_on_usage': {
+        'test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project': ('assert store.admitted_owner_delivery_indices == admitted_snapshot', 'assert {1, 2} == frozenset({1})', 'Extra items in the left set:'),
+    },
+    'drop_restricted_lineage_on_get_artifact': {
+        'test_restricted_lineage_blocks_reads_deliveries_search_and_queue': ('assert read_res.status == "redacted"', "AssertionError: assert 'ok' == 'redacted'", '- redacted'),
+    },
+    'validate_rejected_revision_on_restore': {
+        'test_restore_dormant_variant_refuses_revoked_quarantined_or_restricted_lineage': ('raise BrainError(ErrorCode.QUARANTINED, "skill_revoked_or_quarantined")', 'superbrain.core.errors.BrainError: quarantined: skill_revoked_or_quarantined'),
+    },
+    'drop_combined_bold_italic_underscore_regex': {
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger ***/builds/cache/*** here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger ___/builds/cache/___ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger _**/builds/cache/**_ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger **_/builds/cache/_** here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger __/builds/cache/__ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested _**/builds/cache/ (see **the runbook**) first**_ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+    },
+    'allow_paired_star_cross_prose_glob': {
+        'test_project_content_gate_allows_clean_relative_paths': ('raise BrainError(ErrorCode.INVALID_INPUT, f"project_content_rejected:{hits[0]}")', 'superbrain.core.errors.BrainError: invalid_input: project_content_rejected:examples.md:absolute_path'),
+    },
+    'allow_channel_change_bypass_event_id_lock': {
+        'test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project': ('assert store.admitted_owner_delivery_indices == admitted_snapshot', 'assert {1, 6, 7} == frozenset({1})', 'Extra items in the left set:'),
+    },
+    'lock_event_id_globally_without_identity_scope': {
+        'test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project': ('assert ev_sq.valid_read_ack_count == 2', 'AssertionError: assert 0 == 2', 'valid_read_ack_count=0'),
+    },
+    'drop_lineage_evidence_digest_and_scope_binding': {
+        'test_restricted_lineage_blocks_reads_deliveries_search_and_queue': ('assert read_mut.status == "redacted"', "AssertionError: assert 'ok' == 'redacted'", '- redacted'),
+    },
+    'drop_nested_balanced_bold_stack': {
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested **/builds/cache/ (see **the runbook**) first** here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested */builds/cache/ (see *the runbook*) first* here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested _**/builds/cache/ (see **the runbook**) first**_ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+    },
 }
 
 
@@ -1537,40 +1880,40 @@ def _verify_call_failures(
     xml_path: Path,
     stdout: str,
     test_filter: str,
-    expected_count: int,
-    expected_tokens: tuple[str, ...],
+    expected_by_node: dict[str, tuple[str, ...]],
 ) -> tuple[bool, list[str], str]:
     if not xml_path.is_file():
         return False, [], "missing_junitxml"
     root = ET.parse(xml_path).getroot()
     if root.findall(".//error"):
         return False, [], f"unexpected_xml_errors={len(root.findall('.//error'))}"
-    failing_cases = [tc for tc in root.findall(".//testcase") if tc.find("failure") is not None]
-    if len(failing_cases) != expected_count:
-        return False, [tc.attrib.get("name", "") for tc in failing_cases], (
-            f"failure_count_mismatch={len(failing_cases)}!=expected:{expected_count}"
-        )
-    failing_nodes = [tc.attrib.get("name", "") for tc in failing_cases]
-    if not all(node == test_filter or node.startswith(f"{test_filter}[") for node in failing_nodes):
-        return False, failing_nodes, f"unexpected_failing_node={failing_nodes}"
-    for node in failing_nodes:
-        if f"FAILED tests/integration/test_sp4_skill_promotion.py::{node}" not in stdout:
-            return False, failing_nodes, f"missing_stdout_failed_line={node}"
-    call_chunks: list[str] = []
-    for tc in failing_cases:
+    failing_by_node: dict[str, str] = {}
+    for tc in root.findall(".//testcase"):
         failure = tc.find("failure")
         if failure is None:
             continue
         node = tc.attrib.get("name", "")
+        if not node or node in failing_by_node:
+            return False, sorted(failing_by_node), f"invalid_or_duplicate_node={node}"
         msg = failure.attrib.get("message", "")
         ftype = failure.attrib.get("type", "")
         body = failure.text or ""
-        call_chunks.append(f"{node}\n{ftype}\n{msg}\n{body}")
-    call_text = "\n".join(call_chunks)
-    missing = [tok for tok in expected_tokens if tok not in call_text]
-    if missing:
-        return False, failing_nodes, f"missing_call_tokens={missing}"
-    return True, failing_nodes, call_text
+        failing_by_node[node] = f"{ftype}\n{msg}\n{body}"
+    if set(failing_by_node) != set(expected_by_node):
+        return False, sorted(failing_by_node), (
+            f"node_set_mismatch got={sorted(failing_by_node)} expected={sorted(expected_by_node)}"
+        )
+    for node, expected_tokens in expected_by_node.items():
+        if not (node == test_filter or node.startswith(f"{test_filter}[")):
+            return False, sorted(failing_by_node), f"unexpected_failing_node={node}"
+        if f"FAILED tests/integration/test_sp4_skill_promotion.py::{node}" not in stdout:
+            return False, sorted(failing_by_node), f"missing_stdout_failed_line={node}"
+        assert expected_tokens, f"empty expected tokens for {node}"
+        node_text = failing_by_node[node]
+        missing = [tok for tok in expected_tokens if tok not in node_text]
+        if missing:
+            return False, sorted(failing_by_node), f"node={node} missing_call_tokens={missing}"
+    return True, sorted(failing_by_node), ""
 
 
 def main() -> int:
@@ -1578,6 +1921,7 @@ def main() -> int:
     src_text = (WS / "tests" / "support" / "sp4_promotion_fixtures.py").read_text(encoding="utf-8")
     for name, old, _new, _filter in MUTANTS:
         assert src_text.count(old) == 1, f"{name}: target snippet not unique/found (count={src_text.count(old)})"
+    failed_mutants: list[str] = []
     with tempfile.TemporaryDirectory(prefix="sp4_mut_") as tmp:
         tmp_root = Path(tmp)
         for name, old, new, test_filter in MUTANTS:
@@ -1623,16 +1967,16 @@ def main() -> int:
                 text=True,
                 check=False,
             )
-            exp_count, exp_tokens = EXPECTED_FAILURES[name]
-            ok, nodes, detail = _verify_call_failures(xml_path, proc.stdout, test_filter, exp_count, exp_tokens)
+            expected_by_node = EXPECTED_FAILURES[name]
+            ok, nodes, detail = _verify_call_failures(xml_path, proc.stdout, test_filter, expected_by_node)
             has_expected = proc.returncode == 1 and ok
             status = "KILLED" if has_expected else f"INVALID_KILL(rc={proc.returncode})"
             print(f"[{status}] mutant={name} rc={proc.returncode} failures={len(nodes)} nodes={nodes}")
             if not has_expected:
                 print("  DETAIL:", detail[:600])
-                print("  STDERR:", proc.stderr[-300:])
-                return 1
-    return 0
+                print("  CALL_HEAD:", "\n".join(line for line in (ET.parse(xml_path).getroot().find(".//failure").text or "").splitlines()[-6:]) if xml_path.is_file() and ET.parse(xml_path).getroot().find(".//failure") is not None else "")
+                failed_mutants.append(name)
+    return 1 if failed_mutants else 0
 
 
 if __name__ == "__main__":
@@ -1642,14 +1986,14 @@ if __name__ == "__main__":
 
 </details>
 
-  - Observed KILLED results across all 84 entries in `MUTANTS` above (`old -> new` verbatim in `MUTANTS`, non-placeholder `-k` filter on each line, verified strictly via `--junitxml` parsing with `rc == 1`, `0` XML `<error>`s, exact `<failure>` count, matching `FAILED tests/integration/test_sp4_skill_promotion.py::{node}`, and `EXPECTED_FAILURES[name]` call-phase tokens):
+  - Observed KILLED results across all 88 entries (`188` individual failing node assertions) in `MUTANTS` above (`old -> new` verbatim in `MUTANTS`, non-placeholder `-k` filter on each line, verified strictly via per-node `--junitxml` parsing with `rc == 1`, `0` XML `<error>`s, exact `set(failing_by_node) == set(expected_by_node)`, matching `FAILED tests/integration/test_sp4_skill_promotion.py::{node}`, and `EXPECTED_FAILURES[name][node]` call-phase tokens inside that node's `<failure>` element):
   1. `partial_commit_on_epoch_fail` (`-k test_batch_approval_rejects_changed_epoch_or_resource`, `MUTANTS[0]`: validate+apply inside loop instead of validating whole batch first) -> KILLED (`AssertionError: skills table changed unexpectedly`).
   2. `leak_repo_x_evidence_to_repo_y` (`-k test_promotion_keeps_source_evidence_private_and_repo_pin_stable`, `MUTANTS[1]`: drop `ev.repo_id != repo_id` ACL check) -> KILLED (`Failed: DID NOT RAISE BrainError`).
   3. `leak_repo_x_evidence_after_promotion` (`-k test_promotion_keeps_source_evidence_private_and_repo_pin_stable`, `MUTANTS[2]`: allow evidence read when linked to `OWNER` skill) -> KILLED (`assert_batch_promotion_transition`: `assert after.evidence_acl[(ev_id, reader_repo_id)] == "not_found"`).
-  4. `shift_repo_pin_on_default_change` (`-k test_default_switch_threshold_boundary_read_ack_only`, `MUTANTS[3]`: rewrite `repo_pins` to `cand_ref` on default switch) -> KILLED (`4` call failures on `assert store.repo_pins[(refs.owner_id, refs.repo_x, "grp-def")] == var_a.ref` with differing digests).
-  5. `count_served_only_as_read_ack` (`-k test_default_switch_threshold_boundary_read_ack_only`, `MUTANTS[4]`: drop `not ev.has_read_ack` guard) -> KILLED (`6 failed, 147 deselected`).
-  6. `drop_project_content_check` (`-k test_atomic_whole_batch_refusal_matrix`, `MUTANTS[5]`: bypass `check_project_content` in `_validate_promotion_item`) -> KILLED (`5 failed, 27 passed, 121 deselected`).
-  7. `shift_pin_when_variant_goes_dormant` (`-k test_dormant_idle_threshold_and_restore_without_shifting_pins`, `MUTANTS[6]`: delete `repo_pins` when variant sweeps dormant) -> KILLED (`4 failed, 2 passed, 147 deselected`).
+  4. `shift_repo_pin_on_default_change` (`-k test_default_switch_threshold_boundary_read_ack_only`, `MUTANTS[3]`: rewrite `repo_pins` to `cand_ref` on default switch) -> KILLED (`4` exact call failures `[0-3]`, `[0-5]`, `[1-3]`, `[1-5]` on `assert store.repo_pins[(refs.owner_id, refs.repo_x, "grp-def")] == var_a.ref`).
+  5. `count_served_only_as_read_ack` (`-k test_default_switch_threshold_boundary_read_ack_only`, `MUTANTS[4]`: drop `not ev.has_read_ack` guard) -> KILLED (`6` exact call failures `[-1-3]`, `[-1-5]`, `[0-3]`, `[0-5]`, `[1-3]`, `[1-5]` on `assert ev.valid_read_ack_count == ack_count`).
+  6. `drop_project_content_check` (`-k test_atomic_whole_batch_refusal_matrix`, `MUTANTS[5]`: bypass `check_project_content` in `_validate_promotion_item`) -> KILLED (`5` exact call failures across all 5 `project_content_*` parameter cases).
+  7. `shift_pin_when_variant_goes_dormant` (`-k test_dormant_idle_threshold_and_restore_without_shifting_pins`, `MUTANTS[6]`: delete `repo_pins` when variant sweeps dormant) -> KILLED (`4` exact call failures `[0-30]`, `[0-90]`, `[1-30]`, `[1-90]` on `KeyError: ('owner-dan', 'repo-x', 'grp-dorm')`).
   8. `drop_signer_revoked_guard` (`-k test_atomic_whole_batch_refusal_matrix`, `MUTANTS[7]`: skip `signer.revoked` check) -> KILLED (`[signer_revoked-unauthenticated-signer_revoked]` `Failed: DID NOT RAISE BrainError`).
   9. `drop_wrong_owner_item_guard` (`-k test_atomic_whole_batch_refusal_matrix`, `MUTANTS[8]`: skip `rec.owner_id != manifest.owner_id` check) -> KILLED (`[wrong_owner_item-not_found-wrong_owner:skill-alien]` `Failed: DID NOT RAISE BrainError`).
   10. `drop_status_active_guard` (`-k test_atomic_whole_batch_refusal_matrix`, `MUTANTS[9]`: skip `rec.status is not SkillStatus.ACTIVE` check) -> KILLED (`AssertionError` expecting `skill_not_active:skill-script`).
@@ -1668,7 +2012,7 @@ if __name__ == "__main__":
   23. `drop_delivery_task_id_check` (`-k test_delivery_no_longer_eligible_after_pin_change_and_explicit_read`, `MUTANTS[22]`: drop `task_id is None or d_task != task_id` check) -> KILLED (`Failed: DID NOT RAISE BrainError`).
   24. `reject_unsorted_wire_approval` (`-k test_approval_wire_roundtrip_across_batch_merge_and_default_switch`, `MUTANTS[23]`: compare raw `resource_digests` tuple instead of sorted) -> KILLED (`BrainError: revision_conflict: approval_resource_closure_or_risk_mismatch`).
   25. `keep_stale_project_head_after_promotion` (`-k test_unpinned_source_repo_receives_owner_default_switch_and_owner_head_updates`, `MUTANTS[24]`: keep `project_heads[head_key]` after promotion) -> KILLED (`AssertionError`).
-  26. `skip_merge_propose_precheck` (`-k test_propose_variant_merge_refuses_unauthorized_project_pending_nonhead_quarantined`, `MUTANTS[25]`: noop `_validate_merge_sources` in `propose_variant_merge`) -> KILLED (`8 failed, 2 passed`).
+  26. `skip_merge_propose_precheck` (`-k test_propose_variant_merge_refuses_unauthorized_project_pending_nonhead_quarantined`, `MUTANTS[25]`: noop `_validate_merge_sources` in `propose_variant_merge`) -> KILLED (`8` exact parameter call failures).
   27. `stale_pin_beats_quarantine_on_delivery` (`-k test_delivery_no_longer_eligible_after_pin_change_and_explicit_read`, `MUTANTS[26]`: run `_candidate_for_group` ahead of `_is_blocked`) -> KILLED (`AssertionError: 'no_longer_eligible' == 'redacted'`).
   28. `drop_single_component_root_path_regex` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[27]`: disable `_ABS_POSIX_ROOT_RE`) -> KILLED (`5+` single-segment path cases fail).
   29. `drop_resource_filename_content_check` (`-k test_project_content_gate_rejects_forbidden_resource_filenames`, `MUTANTS[28]`: omit `res.name` from `check_project_content`) -> KILLED (`Failed: DID NOT RAISE BrainError`).
@@ -1701,8 +2045,8 @@ if __name__ == "__main__":
   56. `drop_threshold_config_positive_bounds` (`-k test_default_threshold_config_bounds_and_apply_enforces_live_store_policy`, `MUTANTS[55]`: noop `_validate_positive_int`) -> KILLED (`Failed: DID NOT RAISE BrainError`).
   57. `drop_evaluate_and_apply_live_threshold_policy_check` (`-k test_default_threshold_config_bounds_and_apply_enforces_live_store_policy`, `MUTANTS[56]`: bypass `_is_threshold_config_compatible` in both `evaluate_default_switch` and `apply_default_switch`) -> KILLED (`AssertionError: assert True is False`).
   58. `drop_apply_live_threshold_policy_check` (`-k test_default_threshold_config_bounds_and_apply_enforces_live_store_policy`, `MUTANTS[57]`: bypass `_is_threshold_config_compatible` only in `apply_default_switch`) -> KILLED (`AssertionError: 'threshold_policy_changed'` vs `'threshold_no_longer_met:threshold_below_store_policy'`).
-  59. `drop_multi_segment_trailing_slash_regex` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[58]`: drop trailing `/?` on `_ABS_POSIX_MULTI_RE`) -> KILLED (`9 failed` multi-segment trailing-slash cases).
-  60. `drop_authority_and_seq_snapshot_check` (`-k test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors`, `MUTANTS[59]`: skip `admitted_owner_delivery_indices`, `recorded_usage_event_ids`, `delivery_seq`, and `receipt_seq` snapshot assertions) -> KILLED (`Failed: DID NOT RAISE AssertionError`).
+  59. `drop_multi_segment_trailing_slash_regex` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[58]`: drop trailing `/?` on `_ABS_POSIX_MULTI_RE`) -> KILLED (`17` exact multi-segment trailing-slash parameter call failures).
+  60. `drop_authority_and_seq_snapshot_check` (`-k test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors`, `MUTANTS[59]`: skip `admitted_owner_delivery_indices`, `recorded_usage_event_keys`, `delivery_seq`, and `receipt_seq` snapshot assertions) -> KILLED (`Failed: DID NOT RAISE AssertionError`).
   61. `drop_signer_sk_channel_pair_check` (`-k test_approval_rejects_mismatched_signer_public_key_or_key_digest_across_all_ops`, `MUTANTS[60]`: remove `is_sk == (signer.channel in ...)` pairing check) -> KILLED (`Failed: DID NOT RAISE BrainError`).
   62. `allow_superseded_delivery_retry_post_restore` (`-k test_dormant_sweep_and_restore_apply_across_all_owner_revisions_of_variant`, `MUTANTS[61]`: allow superseded ACTIVE non-head when no pin set) -> KILLED (`AssertionError: 'no_longer_eligible'` vs `'ok'`).
   63. `allow_pre_promotion_project_read_ack` (`-k test_pre_promotion_project_and_dormant_receipts_never_promote_or_requalify`, `MUTANTS[62]`: drop `rcpt.issued_scope`/`issued_status` checks in `record_usage`) -> KILLED (`AssertionError: assert 1 == 0` at `test_pre_promotion_project_and_dormant_receipts_never_promote_or_requalify`).
@@ -1711,7 +2055,7 @@ if __name__ == "__main__":
   66. `allow_explicit_receipt_as_delivery` (`-k test_delivery_served_receipt_refreshes_dormancy_on_issuance_and_explicit_receipt_isolation`, `MUTANTS[65]`: drop `rcpt.read_mode != "delivery"` / `delivery_id` check in `_verify_receipt_binding`) -> KILLED (`AssertionError: assert 1 == 0` with `valid_read_ack_count=1`).
   67. `reject_stricter_caller_threshold_policy` (`-k test_stricter_default_threshold_config_than_store_policy_succeeds_on_evaluate_and_apply`, `MUTANTS[66]`: revert `apply_default_switch` check to `proposal.threshold_config != self.default_threshold_config`) -> KILLED (`BrainError: revision_conflict: threshold_policy_changed`).
   68. `drop_skill_revocation_check` (`-k test_skill_revocation_redacts_across_all_scopes_pins_and_flows`, `MUTANTS[67]`: return `False` in `_is_revoked`) -> KILLED (`AssertionError: - redacted / + ok`).
-  69. `drop_markdown_emphasis_angle_path_regex` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[68]`: short-circuit recursive inline wrapper/HTML span inspection in `_has_abs_posix_path`) -> KILLED (`15` parameterized XML call failures including `Danger </build-cache> here.`).
+  69. `drop_markdown_emphasis_angle_path_regex` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[68]`: short-circuit balanced inline wrapper/HTML span inspection in `_has_abs_posix_path`) -> KILLED (`19` exact inline/angle/HTML/nested wrapper call failures including `Danger </build-cache> here.`).
   70. `drop_project_has_read_ack_check` (`-k test_promotion_queue_tracks_verified_project_read_acks_via_record_usage`, `MUTANTS[69]`: omit `event.has_read_ack` guard in `record_usage` `PROJECT` branch) -> KILLED (`AssertionError: assert 1 == 0`).
   71. `drop_project_head_match_check` (`-k test_promotion_queue_tracks_verified_project_read_acks_via_record_usage`, `MUTANTS[70]`: omit `proj_head == rec.ref` guard in `record_usage` `PROJECT` branch) -> KILLED (`AssertionError: assert 2 == 1`).
   72. `drop_missing_skill_ref_check` (`-k test_delivery_no_longer_eligible_after_pin_change_and_explicit_read`, `MUTANTS[71]`: raise `NOT_FOUND` instead of `INVALID_INPUT: missing_skill_ref` when `skill_ref is None`) -> KILLED (`AssertionError: BrainError('not_found: not found') != INVALID_INPUT`).
@@ -1719,14 +2063,18 @@ if __name__ == "__main__":
   74. `drop_revoked_ack_id_retention` (`-k test_dormant_time_usage_stays_unadmitted_and_revoked_ack_id_stays_blocked`, `MUTANTS[73]`: skip revoked/quarantined/dormant events before adding to `seen_acks` in `_valid_read_ack_events`) -> KILLED (`AssertionError: assert 7 == 4`).
   75. `drop_revoked_skill_digest_check` (`-k test_skill_revocation_redacts_across_all_scopes_pins_and_flows`, `MUTANTS[74]`: check `rec.ref in self.revoked_skill_refs` without `revoked_skill_digests` in `_is_revoked`) -> KILLED (`AssertionError: - redacted / + ok`).
   76. `drop_restore_dormant_quarantine_check` (`-k test_restore_dormant_variant_refuses_revoked_quarantined_or_restricted_lineage`, `MUTANTS[75]`: remove revocation/quarantine/lineage check in `restore_dormant_variant`) -> KILLED (`Failed: DID NOT RAISE BrainError`).
-  77. `drop_tilde_from_posix_seg_chars` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[76]`: remove `~` from `_POSIX_SEG_CHARS`) -> KILLED (`2 failed` on `/~~cache/file.md`).
+  77. `drop_tilde_from_posix_seg_chars` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[76]`: remove `~` from `_POSIX_SEG_CHARS`) -> KILLED (`2` exact call failures on `/~~cache/file.md`).
   78. `reject_clean_relative_glob_via_star_lookbehind` (`-k test_project_content_gate_allows_clean_relative_paths`, `MUTANTS[77]`: include `*` in bare `_ABS_POSIX_ROOT_RE` lookbehind/lookahead) -> KILLED (`BrainError: invalid_input: project_content_rejected:examples.md:absolute_path` on `docs/**/file.md`).
   79. `bind_multi_delivery_receipt_to_first_ref` (`-k test_delivery_no_longer_eligible_after_pin_change_and_explicit_read`, `MUTANTS[78]`: bind `ServedReceiptRecord.skill_ref` to `nominated[0]` instead of requested `skill_ref`) -> KILLED (`AssertionError: 'skill-alpha' != 'skill-beta'`).
-  80. `drop_event_id_dedup_on_usage` (`-k test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project`, `MUTANTS[79]`: remove `event_id in self.recorded_usage_event_ids` early return in `record_usage`) -> KILLED (`AssertionError: assert {1, 2} == frozenset({1})`).
+  80. `drop_event_id_dedup_on_usage` (`-k test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project`, `MUTANTS[79]`: remove `dedup_key in self.recorded_usage_event_keys` early return in `record_usage`) -> KILLED (`AssertionError: assert {1, 2} == frozenset({1})`).
   81. `drop_restricted_lineage_on_get_artifact` (`-k test_restricted_lineage_blocks_reads_deliveries_search_and_queue`, `MUTANTS[80]`: use `_is_quarantined_or_revoked(rec)` instead of `_is_blocked(rec)` in `get_artifact`) -> KILLED (`AssertionError: assert 'ok' == 'redacted'`).
   82. `validate_rejected_revision_on_restore` (`-k test_restore_dormant_variant_refuses_revoked_quarantined_or_restricted_lineage`, `MUTANTS[81]`: validate all `_variant_owner_records` including `REJECTED` siblings instead of only `dormant_records`) -> KILLED (`BrainError: quarantined: skill_revoked_or_quarantined`).
-  83. `drop_combined_bold_italic_underscore_regex` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[82]`: drop `***`, `__`, and `_` wrappers from `_PAIRED_INLINE_SPAN_RES`) -> KILLED (`4` call failures: `Danger ***/builds/cache/*** here.`, `Danger _**/builds/cache/**_ here.`, `Danger **_/builds/cache/_** here.`, `Danger __/builds/cache/__ here.`).
-  84. `allow_paired_star_cross_prose_glob` (`-k test_project_content_gate_allows_clean_relative_paths`, `MUTANTS[83]`: allow `_paired_inline_pattern` interior to cross another opener via `(.+?)`) -> KILLED (`BrainError: invalid_input: project_content_rejected:examples.md:absolute_path` on `Check **/file.md and **the runbook** first`).
+  83. `drop_combined_bold_italic_underscore_regex` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[82]`: drop `***`, `___`, `__`, and `_` wrappers from `_PAIRED_INLINE_SPECS`) -> KILLED (`6` exact call failures: `***/builds/cache/***`, `___/builds/cache/___`, `_**/builds/cache/**_`, `**_/builds/cache/_**`, `__/builds/cache/__`, `Nested _**/builds/cache/ (see **the runbook**) first**_`).
+  84. `allow_paired_star_cross_prose_glob` (`-k test_project_content_gate_allows_clean_relative_paths`, `MUTANTS[83]`: switch `_iter_balanced_inline_spans` from LIFO `pop()` to FIFO `pop(0)`) -> KILLED (`BrainError: invalid_input: project_content_rejected:examples.md:absolute_path` on `Check **/file.md and **the runbook** first`).
+  85. `allow_channel_change_bypass_event_id_lock` (`-k test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project`, `MUTANTS[84]`: skip `recorded_usage_event_keys` check/lock on `mcp_explicit`/`local_file` channels) -> KILLED (`AssertionError: assert {1, 6, 7} == frozenset({1})`).
+  86. `lock_event_id_globally_without_identity_scope` (`-k test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project`, `MUTANTS[85]`: deduplicate across store-wide `event_id` without `(owner_id, repo_id, principal_id)` scoping) -> KILLED (`AssertionError: assert 0 == 2` with `valid_read_ack_count=0`).
+  87. `drop_lineage_evidence_digest_and_scope_binding` (`-k test_restricted_lineage_blocks_reads_deliveries_search_and_queue`, `MUTANTS[86]`: check `ev_id in evidences` without matching `(owner_id, repo_id, kind, digest)`) -> KILLED (`AssertionError: assert 'ok' == 'redacted'`).
+  88. `drop_nested_balanced_bold_stack` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[87]`: clear outer stack frame when nested delimiter opens inside `_iter_balanced_inline_spans`) -> KILLED (`3` exact call failures on `Nested **/builds/cache/...`, `Nested */builds/cache/...`, and `Nested _**/builds/cache/...`).
 
 ## 8. Review Remediation Fix Notes (3-Part Notes) & 11-Lens Check
 
@@ -2999,3 +3347,117 @@ if __name__ == "__main__":
    9. World outside daemon: `not applicable` (in-memory fixture test).
    10. Evidence and oracles: `fixed here` (`test_skill_revocation_redacts_across_all_scopes_pins_and_flows` verifies `[refs.beta_v1.ref]` vs `[alt_b.ref]` before revoke and `[]` vs `[alt_b.ref]` after revoke).
    11. Document agrees with itself: `fixed here` (§6 and §8 updated).
+
+### Stage-2 Round-10 Fix Notes (`@codex-reviewer` `#126`: F1, F1-adj, F2-adj, F4, F5, M1–M2)
+
+#### Stage-2 Round-10 F1 (Lens 4, 6: Deduplicate authenticated `record_usage` calls across all channels `mcp_delivery`, `mcp_explicit`, `local_file`)
+1. **Invariant:** The first authenticated `record_usage` call fixes the usage event's channel, eligibility, and counter attribution across retries so neither a later channel switch nor a replay can admit an ignored event or inflate ignored-read counters.
+2. **Sibling sweep:** Moved authentication evaluation (`authenticated = ...`) ahead of the `event.channel != "mcp_delivery"` exit in `FixturePromotionStore.record_usage` (fixed here); checked and locked the identity-scoped key inside `recorded_usage_event_keys` whenever `authenticated` is true across all three channels (`mcp_delivery`, `mcp_explicit`, `local_file`) before appending to `self.usage_events`, while leaving unauthenticated noise (`principal=None`) unlocked and appended for ignored-read accounting (`test_sp4_skill_promotion.py` `local_file`/`mcp_explicit` noise controls — holds); verified `_valid_read_ack_events` and `evaluate_default_switch` read ignored counters directly from `self.usage_events` without duplicating authenticated retries (holds); and extended `test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project` across `mcp_explicit -> mcp_delivery`, `local_file -> mcp_delivery`, `mcp_delivery -> mcp_explicit/local_file`, and unauthenticated `principal=None` `local_file` cases.
+3. **Lens table:**
+   1. Crash between durable steps: `not applicable` (in-memory event ledger and deduplication key set).
+   2. Restore, rollback, migration: `fixed here` (first authenticated recording across any channel locks retries after state transitions too).
+   3. Old binaries/data, version fences: `holds` (existing unauthenticated `local_file` and `mcp_explicit` calls preserve legacy counter semantics).
+   4. Every path to same invariant: `fixed here` (all three `SkillUsageEvent.channel` values traverse one authentication and dedup gate in `record_usage`).
+   5. Concurrency, shutdown, cutoffs: `holds` (check-and-insert runs before appending to `self.usage_events`).
+   6. Authority, identity, scope: `fixed here` (authenticated callers lock retries across channels; unauthenticated callers cannot hijack key reservation).
+   7. Fail closed at limits/unknown: `fixed here` (`mcp_explicit` / `local_file` initial calls block later `mcp_delivery` admission; `mcp_delivery` initial calls block later `ignored_*_count` inflation).
+   8. What actually left and to whom: `not applicable` (internal usage ingestion and telemetry accounting only).
+   9. World outside daemon: `not applicable` (in-memory fixture store and test harness).
+   10. Evidence and oracles: `fixed here` (`test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project` + `allow_channel_change_bypass_event_id_lock` mutant killed).
+   11. Document agrees with itself: `fixed here` (§1, §6, §7, and §8 updated).
+
+#### Stage-2 Round-10 F1-adj (Lens 6, 7: Scope replay reservation key to authenticated `(owner_id, repo_id, principal_id, event_id)`)
+1. **Invariant:** Usage replay deduplication must be scoped strictly to the authenticated producer's `(owner_id, repo_id, principal_id, event_id)` identity tuple so one principal, repo, or owner cannot reserve or squat an `event_id` for another.
+2. **Sibling sweep:** Replaced store-wide `recorded_usage_event_ids: set[str]` with `recorded_usage_event_keys: set[tuple[str, str, str, str]]` across `FixturePromotionStore`, `PromotionStateSnapshot`, `capture_state`, `assert_promotion_state_unchanged`, and `record_usage` (fixed here); checked `admitted_owner_delivery_indices` and `consumed_project_ack_receipts` / `consumed_project_ack_ids` (`read_ack_id` / `served_receipt_id` remain globally server-issued/unique per prior spec while `event_id` replay reservations isolate per caller identity — holds); and updated snapshot mutation tests + added cross-principal (`p_y2` vs `principal_y` on `repo_y`), cross-repo (`p_multi` on `repo-r10-a` vs `repo-r10-b`), and cross-owner (`owner-dan` vs `owner-mallory`) tests in `test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project`.
+3. **Lens table:**
+   1. Crash between durable steps: `not applicable` (in-memory identity-scoped deduplication set).
+   2. Restore, rollback, migration: `holds` (`PromotionStateSnapshot` captures and verifies exact `frozenset` of 4-tuples).
+   3. Old binaries/data, version fences: `fixed here` (all references migrated cleanly from `recorded_usage_event_ids` to `recorded_usage_event_keys`).
+   4. Every path to same invariant: `fixed here` (single `dedup_key = (event.owner_id, event.repo_id, principal.principal_id, event.event_id)` in `record_usage`).
+   5. Concurrency, shutdown, cutoffs: `holds` (independent principals/repos/owners never contend on event IDs).
+   6. Authority, identity, scope: `fixed here` (cross-principal, cross-repo, and cross-owner invalid or valid first calls never block legitimate admissions under another key).
+   7. Fail closed at limits/unknown: `holds` (same `(owner_id, repo_id, principal_id, event_id)` still fails closed on retry).
+   8. What actually left and to whom: `not applicable` (internal usage ingestion deduplication ledger).
+   9. World outside daemon: `not applicable` (in-memory store with no external state).
+   10. Evidence and oracles: `fixed here` (`test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project`, snapshot tests, and `lock_event_id_globally_without_identity_scope` mutant killed).
+   11. Document agrees with itself: `fixed here` (§1, §6, §7, and §8 updated).
+
+#### Stage-2 Round-10 F2-adj (Lens 6, 7, 8: Verify evidence `(owner_id, repo_id, kind, digest)` identity pinning inside `_has_restricted_lineage`)
+1. **Invariant:** Every evidence lineage link on a skill version must resolve to a live `EvidenceRecord` matching its pinned `(owner_id, repo_id, kind, digest)` with an unquarantined digest before bytes, nominations, promotion, or restore proceed (`§14.2`).
+2. **Sibling sweep:** Updated `FixturePromotionStore._has_restricted_lineage` (`sp4_promotion_fixtures.py`) to compare `ev.owner_id != lin.owner_id`, `ev.repo_id != lin.repo_id`, `ev.kind != lin.source.kind`, `ev.digest != lin.source.digest`, and `ev.digest in self.quarantined_digests` alongside `ev is None` and `lin.source.id in self.revoked_evidence_ids` (fixed here); verified all `_has_restricted_lineage` / `_is_blocked` call sites (`get_artifact` delivery & explicit, `prepare_task`, `_candidate_for_group`, `search_knowledge`, `promotion_queue`, `commit_batch_promotion`, `_validate_merge_sources`, `_verify_receipt_binding`, `_valid_read_ack_events`, `evaluate_default_switch`, `apply_default_switch`, and `restore_dormant_variant` — all route through `_has_restricted_lineage`, holds); checked `read_evidence` (enforces `ev.owner_id`, `ev.repo_id`, `revoked_evidence_ids`, `quarantined_digests` directly — holds); and extended `test_restricted_lineage_blocks_reads_deliveries_search_and_queue` with mutated `evidences[ev_id]` checks across `digest`, `repo_id`, `owner_id`, and `kind`.
+3. **Lens table:**
+   1. Crash between durable steps: `not applicable` (stateless lineage verification against current `evidences` table).
+   2. Restore, rollback, migration: `fixed here` (`restore_dormant_variant` blocks restoring a `DORMANT` revision whose stored `EvidenceRecord` was rebound).
+   3. Old binaries/data, version fences: `fixed here` (all stored lineage refs match `(owner_id, repo_id, kind, digest)` generated by `EvidenceRecord.to_lineage_ref()`).
+   4. Every path to same invariant: `fixed here` (`_has_restricted_lineage` enforces full 4-field evidence pinning across every read, discovery, queue, batch, merge, default, and restore caller).
+   5. Concurrency, shutdown, cutoffs: `holds` (pre-existing `delivery_id` retries redact immediately if evidence metadata or digest drifts).
+   6. Authority, identity, scope: `fixed here` (rebound `owner_id`, `repo_id`, `kind`, or `digest` fails closed identically across `PROJECT` and `OWNER` scopes).
+   7. Fail closed at limits/unknown: `fixed here` (returns `"redacted"`, `[]`, excludes from search/queue, and raises `ErrorCode.QUARANTINED` on restore).
+   8. What actually left and to whom: `fixed here` (zero resource bytes or served receipts leave any skill whose evidence link no longer binds).
+   9. World outside daemon: `not applicable` (in-memory store and fixture suite).
+   10. Evidence and oracles: `fixed here` (`test_restricted_lineage_blocks_reads_deliveries_search_and_queue` + `drop_lineage_evidence_digest_and_scope_binding` mutant killed).
+   11. Document agrees with itself: `fixed here` (§1, §6, §7, and §8 updated).
+
+#### Stage-2 Round-10 F4 (Lens 4, 7, 8: LIFO balanced-stack inline wrapper scanner for nested bold & triple underscore `___`)
+1. **Invariant:** Inline Markdown wrapper extraction must detect nested balanced emphasis containing absolute POSIX paths (`**/builds/cache/ (see **the runbook**) first**`) and triple-underscore wrappers (`___/builds/cache/___`) while leaving unclosed relative globs next to formatted prose (`Check **/file.md and **the runbook** first`) eligible.
+2. **Sibling sweep:** Replaced `_PAIRED_INLINE_SPAN_RES` lookahead regexes with `_PAIRED_INLINE_SPECS` (adding `"___"` alongside `"***"`, `"**"`, `"*"`, `"__"`, `"_"`, `"~~"`) and `_iter_balanced_inline_spans`, using LIFO delimiter stacks per marker run so balanced inner pairs pop their own openers cleanly without shielding an enclosing outer bold/italic pair (`**/builds/cache/ (see **the runbook**) first**`) and without pairing unclosed globs across later balanced pairs (`Check **/file.md and **the runbook** first`, fixed here); verified all mutation gates (`commit_batch_promotion`, `propose_variant_merge`, `approve_variant_merge`, `apply_default_switch` all use shared `check_project_content` -> `_has_abs_posix_path` — holds); and extended batch (`42` parameterized cases), `propose_variant_merge`, isolated `approve_variant_merge`, isolated `apply_default_switch`, and `test_project_content_gate_allows_clean_relative_paths` (`___/file.md and ___the runbook___`).
+3. **Lens table:**
+   1. Crash between durable steps: `not applicable` (pure stateless lexical scanner invoked before writes).
+   2. Restore, rollback, migration: `not applicable` (stateless string scan on submitted resource closure).
+   3. Old binaries/data, version fences: `holds` (existing relative globs, prose globs, identifiers with underscores `my_dir_/file.md`, versions, and ratios pass cleanly).
+   4. Every path to same invariant: `fixed here` (unified `_iter_balanced_inline_spans` protects batch promotion, merge propose/approve, and default switch).
+   5. Concurrency, shutdown, cutoffs: `not applicable` (linear single-pass stack scan per marker bounded by `_depth < 3`).
+   6. Authority, identity, scope: `holds` (prevents nested or triple-underscore wrapped POSIX paths from leaking into `OWNER` scope).
+   7. Fail closed at limits/unknown: `fixed here` (`___/builds/cache/___`, `**/builds/cache/ (see **the runbook**) first**`, `*/builds/cache/ (see *the runbook*) first*`, `_**/builds/cache/ (see **the runbook**) first**_` all fail closed with `INVALID_INPUT`).
+   8. What actually left and to whom: `fixed here` (`PrivacyFilter` continues redacting `<private>...</private>` first while wrapped POSIX paths are rejected).
+   9. World outside daemon: `not applicable` (in-memory string scan with zero filesystem I/O).
+   10. Evidence and oracles: `fixed here` (`test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `test_project_content_gate_allows_clean_relative_paths`, `test_approve_merge_and_default_switch_block_numeric_and_backtick_paths` + `drop_combined_bold_italic_underscore_regex`, `allow_paired_star_cross_prose_glob`, & `drop_nested_balanced_bold_stack` killed).
+   11. Document agrees with itself: `fixed here` (§1, §6, §7, and §8 updated).
+
+#### Stage-2 Round-10 F5 (Lens 7, 10, 11: Enforce strict per-node JUnit XML failure parity with zero cross-node pooling)
+1. **Invariant:** Every mutation verification must assert exact node-set equality between expected and failing parameterized JUnit XML `<testcase>` nodes and check every required call-phase failure assertion strictly inside that specific node's own `<failure>` element.
+2. **Sibling sweep:** Changed `EXPECTED_FAILURES` from pooled `(count, tokens)` tuples to exact per-node mappings (`dict[str, dict[str, tuple[str, ...]]]`) across all `88` mutants (`188` individual failing node mappings) in both external verification script and §7 embedded `sp4-4-mutation-runner`, removing the shared `"consume_nonce_before_batch_validation"` literal nonce value in favor of deterministic `"not in {"` + `"assert b_msg.nonce not in b_store.consumed_nonces"` and updating `_verify_call_failures` to compare `set(failing_by_node) == set(expected_by_node)` and check `expected_tokens` per `failing_by_node[node]` without joining across nodes (fixed here); checked §7 runner portability (`WS = Path.cwd()`, `PYTHON = Path(sys.executable)`, zero host leaks — holds); and added negative assertions against random memory addresses or pooled matches.
+3. **Lens table:**
+   1. Crash between durable steps: `not applicable` (isolated verification harness and documentation script).
+   2. Restore, rollback, migration: `not applicable` (temporary isolated copies deleted immediately after each mutant run).
+   3. Old binaries/data, version fences: `fixed here` (Round-6/7/8/9/10 RED commands updated with `9ff7e24` Stage-2 Round-10 RED receipt).
+   4. Every path to same invariant: `fixed here` (every mutant `MUTANTS[0..87]` executes strictly through per-node `_verify_call_failures`).
+   5. Concurrency, shutdown, cutoffs: `not applicable` (sequential per-mutant subprocess invocations with isolated JUnit XML files).
+   6. Authority, identity, scope: `holds` (strictly 3 owned files modified; `0` `src/` edits).
+   7. Fail closed at limits/unknown: `fixed here` (any extra/missing parameterized node, XML `<error>`, mismatched stdout `FAILED` line, or missing node-specific token fails with `INVALID_KILL` and exit code `1`).
+   8. What actually left and to whom: `holds` (complete `88`-mutant per-node runner embedded directly in `docs/notes/2026-12-06-sp4-4-promotion-test-pack.md`).
+   9. World outside daemon: `holds` (isolated `tempfile.TemporaryDirectory()` copies via `Path.cwd()`).
+   10. Evidence and oracles: `fixed here` (executed the extracted §7 per-node JUnit XML runner directly verifying `88/88 KILLED` across `188` individual node checks).
+   11. Document agrees with itself: `fixed here` (§7 counts, SHA-256 digests, Round-10 RED command, embedded `88`-mutant XML runner, list `1..88`, and §8 notes align 1-to-1).
+
+#### Stage-2 Round-10 M1 (Lens 10: Make `PROJECT` altered-retry test reach `event_id` dedup and add positive fresh-`event_id` control)
+1. **Invariant:** An altered-retry deduplication test must keep non-deduplicated binding fields (`task_id`, `delivery_id`, `served_receipt_id`) consistent so the retry reaches and exercises the `event_id` deduplication guard rather than failing upstream receipt binding, paired with a fresh-`event_id` positive control.
+2. **Sibling sweep:** Checked all replay assertions across `test_dormant_time_usage_stays_unadmitted_and_revoked_ack_id_stays_blocked` (exact DORMANT-time replays match receipt/delivery/task — holds) and `test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project` (updated `altered_retry_b` to set `task_id="task-r9-p1b"`, `delivery_id=dlv_p1_b`, `served_receipt_id=r_p1_b.served_receipt_id`, added positive twin `u-r10-proj-fresh` using those exact `dlv_p1_b`/`task-r9-p1b`/`r_p1_b`/`ack-r9-proj-unused` fields advancing `reuse_read_ack_count` to `2`, and issued third delivery `dlv_p1_c` for the superseded test — fixed here).
+3. **Lens table:**
+   1. Crash between durable steps: `not applicable` (test fixture sequence inside in-memory `FixturePromotionStore`).
+   2. Restore, rollback, migration: `holds` (`PROJECT` `reuse_read_ack_count` increments deterministically on `u-r10-proj-fresh` and ignores `u-r9-proj-ok` replay).
+   3. Old binaries/data, version fences: `not applicable` (test oracle alignment in `test_sp4_skill_promotion.py`).
+   4. Every path to same invariant: `fixed here` (both same-receipt replay and valid-other-delivery retry with same `event_id` reach `recorded_usage_event_keys`).
+   5. Concurrency, shutdown, cutoffs: `holds` (fresh `event_id` succeeds while `p1` remains `project_head`).
+   6. Authority, identity, scope: `holds` (same authenticated `principal_x` on `repo_x` tests exact `recorded_usage_event_keys` boundary).
+   7. Fail closed at limits/unknown: `holds` (altered retry is rejected solely by `recorded_usage_event_keys` without consuming `ack-r9-proj-unused` or `r_p1_b`).
+   8. What actually left and to whom: `not applicable` (internal usage attribution test assertions).
+   9. World outside daemon: `not applicable` (in-memory test fixture).
+   10. Evidence and oracles: `fixed here` (`test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project` asserts both `reuse_read_ack_count == 1` refusal and `1 -> 2` positive twin).
+   11. Document agrees with itself: `fixed here` (§6 and §8 updated).
+
+#### Stage-2 Round-10 M2 (Lens 10, 11: Align mutation summary counts in §7 to current `169`-test suite and remove stale `153`-era `deselected` counts)
+1. **Invariant:** Every numerical count and summary note in §7 must match the current repository test suite (`169` integration tests + `9` architecture tests = `178`) and observed per-node JUnit XML mutant results without carrying forward stale prior-round selection counts.
+2. **Sibling sweep:** Audited §7 lines across all `88` mutation summaries for `"deselected"` and legacy counts (`147 deselected`, `121 deselected`, `9 failed`, `2 failed`, `15` XML failures); replaced stale deselected counts on Mutants `#5`, `#6`, `#7`, `#26`, `#59`, `#69`, and `#77` with exact JUnit XML call-phase failure counts matching the current `169`-test integration suite (`6`, `5`, `4`, `8`, `17`, `19`, `2`) and kept historical dated git-repro entries (`bb1fa98`, `0c8a330`, `8631f5c`, `28feb7a`) explicitly labeled by commit SHA (fixed here).
+3. **Lens table:**
+   1. Crash between durable steps: `not applicable` (documentation audit of §7 summaries only).
+   2. Restore, rollback, migration: `not applicable` (markdown documentation alignment only).
+   3. Old binaries/data, version fences: `fixed here` (historical counts isolated to dated `git show <sha>` repro notes; active summaries align strictly with current `88`-mutant `178`-test HEAD).
+   4. Every path to same invariant: `fixed here` (all `88` items in §7 inspected via `rg` and reconciled against `per_node_failures` XML results).
+   5. Concurrency, shutdown, cutoffs: `not applicable` (static documentation text).
+   6. Authority, identity, scope: `holds` (changes restricted strictly to `docs/notes/2026-12-06-sp4-4-promotion-test-pack.md`).
+   7. Fail closed at limits/unknown: `holds` (`rg -n "deselected"` confirms zero legacy deselected counts remain in §7 active mutation summaries).
+   8. What actually left and to whom: `not applicable` (documentation artifact only).
+   9. World outside daemon: `not applicable` (markdown file audit).
+   10. Evidence and oracles: `fixed here` (`88/88 KILLED` strict per-node XML run + `rg` audit confirm `100%` count alignment).
+   11. Document agrees with itself: `fixed here` (§7 counts, SHA-256 hashes, embedded runner, `1..88` list, and §8 match verbatim).

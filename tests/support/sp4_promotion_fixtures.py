@@ -84,23 +84,64 @@ _ABS_POSIX_ROOT_RE = re.compile(
 )
 
 
-def _paired_inline_pattern(token: str, not_adj: str, pre_chars: str, post_chars: str) -> re.Pattern[str]:
-    """Compile a balanced inline wrapper pattern that never crosses another opener of the same marker."""
-    escaped = re.escape(token)
-    opener = rf"(?:^|(?<=[{pre_chars}]))(?<!{not_adj}){escaped}(?![{not_adj}\s])"
-    inner_opener = rf"(?<=[{pre_chars}])(?<!{not_adj}){escaped}(?![{not_adj}\s])"
-    closer = rf"(?<![{not_adj}\s]){escaped}(?!{not_adj})(?=$|[{post_chars}])"
-    return re.compile(rf"{opener}((?:(?!{inner_opener}).)+?){closer}")
+def _compile_inline_spec(
+    token: str, adj_char: str, pre_chars: str, post_chars: str
+) -> tuple[str, re.Pattern[str], re.Pattern[str], re.Pattern[str]]:
+    escaped_tok = re.escape(token)
+    escaped_adj = re.escape(adj_char)
+    return (
+        adj_char,
+        re.compile(rf"(?<!{escaped_adj}){escaped_tok}(?!{escaped_adj})"),
+        re.compile(rf"[{pre_chars}]"),
+        re.compile(rf"[{post_chars}]"),
+    )
 
 
-_PAIRED_INLINE_SPAN_RES: tuple[re.Pattern[str], ...] = (
-    _paired_inline_pattern("***", r"\*", r"\s(\[\"'=,:<~", r"\s)\]}}\"'.,;!?:>~"),
-    _paired_inline_pattern("**", r"\*", r"\s(\[\"'=,:<~", r"\s)\]}}\"'.,;!?:>~"),
-    _paired_inline_pattern("*", r"\*", r"\s(\[\"'=,:<~", r"\s)\]}}\"'.,;!?:>~"),
-    _paired_inline_pattern("__", r"_", r"\s(\[\"'=,:<~*", r"\s)\]}}\"'.,;!?:>~*"),
-    _paired_inline_pattern("_", r"_", r"\s(\[\"'=,:<~*", r"\s)\]}}\"'.,;!?:>~*"),
-    _paired_inline_pattern("~~", r"~", r"\s(\[\"'=,:<*_", r"\s)\]}}\"'.,;!?:>*_"),
+_PAIRED_INLINE_SPECS: tuple[tuple[str, re.Pattern[str], re.Pattern[str], re.Pattern[str]], ...] = (
+    _compile_inline_spec("***", "*", r"\s(\[\"'=,:<~", r"\s)\]}}\"'.,;!?:>~"),
+    _compile_inline_spec("**", "*", r"\s(\[\"'=,:<~", r"\s)\]}}\"'.,;!?:>~"),
+    _compile_inline_spec("*", "*", r"\s(\[\"'=,:<~", r"\s)\]}}\"'.,;!?:>~"),
+    _compile_inline_spec("___", "_", r"\s(\[\"'=,:<~*", r"\s)\]}}\"'.,;!?:>~*"),
+    _compile_inline_spec("__", "_", r"\s(\[\"'=,:<~*", r"\s)\]}}\"'.,;!?:>~*"),
+    _compile_inline_spec("_", "_", r"\s(\[\"'=,:<~*", r"\s)\]}}\"'.,;!?:>~*"),
+    _compile_inline_spec("~~", "~", r"\s(\[\"'=,:<*_", r"\s)\]}}\"'.,;!?:>*_"),
 )
+
+
+def _iter_balanced_inline_spans(
+    text: str,
+    adj_char: str,
+    run_re: re.Pattern[str],
+    pre_re: re.Pattern[str],
+    post_re: re.Pattern[str],
+) -> list[str]:
+    """Extract balanced inline wrapper interiors (supporting nested pairs without crossing unclosed globs)."""
+    spans: list[str] = []
+    stack: list[int] = []
+    text_len = len(text)
+    for match in run_re.finditer(text):
+        start, end = match.start(), match.end()
+        prev_ch = text[start - 1] if start > 0 else ""
+        next_ch = text[end] if end < text_len else ""
+        can_open = (
+            (start == 0 or bool(pre_re.fullmatch(prev_ch)))
+            and end < text_len
+            and not next_ch.isspace()
+            and next_ch != adj_char
+        )
+        can_close = (
+            start > 0
+            and not prev_ch.isspace()
+            and prev_ch != adj_char
+            and (end == text_len or bool(post_re.fullmatch(next_ch)))
+        )
+        if can_open and not can_close:
+            stack.append(end)
+        elif can_close and stack:
+            spans.append(text[stack.pop() : start])
+        elif can_open:
+            stack.append(end)
+    return spans
 _ANGLE_SPAN_RE = re.compile(r"<([^<>\s][^<>]*?)>")
 _HTML_ELEMENT_TEXT_RE = re.compile(r"<([A-Za-z][A-Za-z0-9-]*)[^>]*>([^<]+)</\1\s*>")
 
@@ -483,9 +524,9 @@ def _has_abs_posix_path(text: str, *, _depth: int = 0) -> bool:
         return True
     if _depth >= 3:
         return False
-    for pattern in _PAIRED_INLINE_SPAN_RES:
-        for match in pattern.finditer(text):
-            if _has_abs_posix_path(match.group(1), _depth=_depth + 1):
+    for adj_char, run_re, pre_re, post_re in _PAIRED_INLINE_SPECS:
+        for inner in _iter_balanced_inline_spans(text, adj_char, run_re, pre_re, post_re):
+            if _has_abs_posix_path(inner, _depth=_depth + 1):
                 return True
     for match in _ANGLE_SPAN_RE.finditer(text):
         inner = match.group(1)
@@ -896,7 +937,7 @@ class PromotionStateSnapshot:
     consumed_project_ack_ids: frozenset[str]
     authenticated_usage_indices: frozenset[int]
     admitted_owner_delivery_indices: frozenset[int]
-    recorded_usage_event_ids: frozenset[str]
+    recorded_usage_event_keys: frozenset[tuple[str, str, str, str]]
     delivery_seq: int
     receipt_seq: int
 
@@ -990,8 +1031,8 @@ def assert_promotion_state_unchanged(
     assert after.admitted_owner_delivery_indices == before.admitted_owner_delivery_indices, (
         "admitted_owner_delivery_indices changed unexpectedly"
     )
-    assert after.recorded_usage_event_ids == before.recorded_usage_event_ids, (
-        "recorded_usage_event_ids changed unexpectedly"
+    assert after.recorded_usage_event_keys == before.recorded_usage_event_keys, (
+        "recorded_usage_event_keys changed unexpectedly"
     )
     assert after.delivery_seq == before.delivery_seq, "delivery_seq changed unexpectedly"
     assert after.receipt_seq == before.receipt_seq, "receipt_seq changed unexpectedly"
@@ -1124,7 +1165,7 @@ class FixturePromotionStore:
         self.consumed_project_ack_ids: set[str] = set()
         self.authenticated_usage_indices: set[int] = set()
         self.admitted_owner_delivery_indices: set[int] = set()
-        self.recorded_usage_event_ids: set[str] = set()
+        self.recorded_usage_event_keys: set[tuple[str, str, str, str]] = set()
         self.variant_activity: dict[tuple[str, str, str], datetime] = {}
         self._delivery_seq = 0
         self._receipt_seq = 0
@@ -1251,7 +1292,16 @@ class FixturePromotionStore:
             if lin.source.digest in self.quarantined_digests:
                 return True
             if lin.source.kind == "evidence":
-                if lin.source.id in self.revoked_evidence_ids or lin.source.id not in self.evidences:
+                ev = self.evidences.get(lin.source.id)
+                if (
+                    ev is None
+                    or lin.source.id in self.revoked_evidence_ids
+                    or ev.owner_id != lin.owner_id
+                    or ev.repo_id != lin.repo_id
+                    or ev.kind != lin.source.kind
+                    or ev.digest != lin.source.digest
+                    or ev.digest in self.quarantined_digests
+                ):
                     return True
             rp = self.repo_policies.get(lin.repo_id)
             if rp is None or rp.owner_id != lin.owner_id:
@@ -1414,7 +1464,7 @@ class FixturePromotionStore:
             consumed_project_ack_ids=frozenset(self.consumed_project_ack_ids),
             authenticated_usage_indices=frozenset(self.authenticated_usage_indices),
             admitted_owner_delivery_indices=frozenset(self.admitted_owner_delivery_indices),
-            recorded_usage_event_ids=frozenset(self.recorded_usage_event_ids),
+            recorded_usage_event_keys=frozenset(self.recorded_usage_event_keys),
             delivery_seq=self._delivery_seq,
             receipt_seq=self._receipt_seq,
         )
@@ -2053,24 +2103,24 @@ class FixturePromotionStore:
         return rcpt, rec
 
     def record_usage(self, event: SkillUsageEvent, *, principal: Principal | None = None) -> None:
-        if event.channel != "mcp_delivery":
-            self.usage_events.append(event)
-            return
-        if (
-            principal is None
-            or not event.principal_id
-            or event.principal_id != principal.principal_id
-            or self.registered_principals.get(principal.principal_id) != principal
-            or principal.owner_id != event.owner_id
-            or (principal.principal_id, event.repo_id) not in self.grants
-        ):
-            self.usage_events.append(event)
-            return
-        if event.event_id in self.recorded_usage_event_ids:
-            return
-        self.recorded_usage_event_ids.add(event.event_id)
+        authenticated = (
+            principal is not None
+            and bool(event.principal_id)
+            and event.principal_id == principal.principal_id
+            and self.registered_principals.get(principal.principal_id) == principal
+            and principal.owner_id == event.owner_id
+            and (principal.principal_id, event.repo_id) in self.grants
+        )
+        if authenticated:
+            assert principal is not None
+            dedup_key = (event.owner_id, event.repo_id, principal.principal_id, event.event_id)
+            if dedup_key in self.recorded_usage_event_keys:
+                return
+            self.recorded_usage_event_keys.add(dedup_key)
         usage_idx = len(self.usage_events)
         self.usage_events.append(event)
+        if event.channel != "mcp_delivery" or not authenticated:
+            return
         self.authenticated_usage_indices.add(usage_idx)
         verified = self._verify_receipt_binding(event, usage_idx)
         if verified is None:
