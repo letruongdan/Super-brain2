@@ -133,6 +133,8 @@ def win32_resume_process(pid: int, *, deadline_monotonic: float | None = None) -
     if not snap or int(snap) == ctypes.c_void_p(-1).value:
         return False
     resumed = 0
+    still_suspended = 0
+    deadline_expired = False
     try:
         entry = _ThreadEntry32()
         entry.dwSize = ctypes.sizeof(_ThreadEntry32)
@@ -140,19 +142,26 @@ def win32_resume_process(pid: int, *, deadline_monotonic: float | None = None) -
             return False
         while True:
             if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
-                return resumed >= 1
+                deadline_expired = True
+                break
             if int(entry.th32OwnerProcessID) == pid:
                 th = k32.OpenThread(_WIN32_THREAD_SUSPEND_RESUME, False, int(entry.th32ThreadID))
                 if th:
                     try:
+                        if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                            deadline_expired = True
+                            break
                         prev = int(k32.ResumeThread(th))
-                        if prev != 0xFFFFFFFF and prev >= 1:
-                            resumed += 1
+                        if prev != 0xFFFFFFFF:
+                            if prev == 1:
+                                resumed += 1
+                            elif prev > 1:
+                                still_suspended += 1
                     finally:
                         k32.CloseHandle(th)
             if not k32.Thread32Next(snap, ctypes.byref(entry)):
                 break
-        return resumed >= 1
+        return not deadline_expired and still_suspended == 0 and resumed >= 1
     finally:
         k32.CloseHandle(snap)
 

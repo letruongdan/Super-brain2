@@ -5,11 +5,17 @@ from __future__ import annotations
 import math
 import os
 import sys
+import threading
 from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
 from pathlib import Path
 
+from superbrain.adapters.harness._env_isolation import (
+    _is_profile_bound_env_key,
+    _validate_env_key,
+    assemble_isolated_review_env,
+)
 from superbrain.adapters.harness._process_identity import (
     ProcessIdentity,
     ProcessTreeExitObservation,
@@ -24,10 +30,18 @@ from superbrain.adapters.harness._process_tree import (
     spawn_bounded_process,
     spawn_bounded_process_observed,
 )
+from superbrain.adapters.harness._profile_binding import (
+    AuthorizedProfileBinding,
+    VerifiedReviewOutput,
+    build_authorized_profile_binding,
+    read_verified_run_output,
+    verify_runtime_executable_and_binding,
+)
 from superbrain.adapters.harness._scratch_pin import (
     is_reparse_or_symlink as is_reparse_or_symlink,
 )
 from superbrain.adapters.harness._scratch_pin import open_pinned_scratch_dir
+from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.skill_review import (
     REVIEW_HOST_RECEIPT_SCHEMA_VERSION,
@@ -44,100 +58,8 @@ from superbrain.ports.skill_review import (
 
 REQUIRED_O9_PROBES: tuple[O9ProbeKind, ...] = tuple(O9ProbeKind)
 _MAX_FUTURE_SKEW_S = 60.0
-_FORBIDDEN_ENV_PREFIXES = ("SUPERBRAIN_", "BRAIN_")
-_FORBIDDEN_ENV_EXACT = frozenset({"SUPERBRAIN", "BRAIN"})
-_PROFILE_BOUND_ENV_PREFIXES = (
-    "ANTHROPIC_",
-    "OPENAI_",
-    "OPENROUTER_",
-    "CLAUDE_",
-    "CODEX_",
-    "XDG_",
-    "MCP_",
-    "GIT_",
-    "SSH_",
-    "NODE_",
-    "PYTHON",
-    "LD_",
-    "DYLD_",
-    "SSL_",
-    "UV_",
-    "PIP_",
-    "NPM_",
-    "LC_",
-)
-_PROFILE_BOUND_ENV_EXACT = frozenset(
-    {
-        "HOME",
-        "USERPROFILE",
-        "HOMEDRIVE",
-        "HOMEPATH",
-        "APPDATA",
-        "LOCALAPPDATA",
-        "PROGRAMDATA",
-        "PATH",
-        "PATHEXT",
-        "COMSPEC",
-        "SHELL",
-        "SYSTEMROOT",
-        "WINDIR",
-        "SYSTEMDRIVE",
-        "OS",
-        "NUMBER_OF_PROCESSORS",
-        "PROCESSOR_ARCHITECTURE",
-        "LANG",
-        "TMP",
-        "TEMP",
-        "TMPDIR",
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "NO_PROXY",
-        "FTP_PROXY",
-        "REQUESTS_CA_BUNDLE",
-        "CURL_CA_BUNDLE",
-        "VIRTUAL_ENV",
-    }
-)
-_ISOLATED_HOME_ENV_KEYS = frozenset({"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "CODEX_HOME"})
-_WIN32_RUNTIME_ENV_KEYS = (
-    "SYSTEMROOT",
-    "WINDIR",
-    "COMSPEC",
-    "PATH",
-    "PATHEXT",
-    "NUMBER_OF_PROCESSORS",
-    "PROCESSOR_ARCHITECTURE",
-    "OS",
-    "SYSTEMDRIVE",
-)
-_POSIX_RUNTIME_ENV_KEYS = ("PATH", "LANG", "LC_ALL")
 
 SpawnCallable = Callable[..., tuple[int | None, bool, str, str]]
-
-
-def _is_forbidden_env_key(key: str) -> bool:
-    upper = key.strip().upper()
-    return upper.startswith(_FORBIDDEN_ENV_PREFIXES) or upper in _FORBIDDEN_ENV_EXACT
-
-
-def _is_profile_bound_env_key(key: str) -> bool:
-    upper = key.strip().upper()
-    return upper.startswith(_PROFILE_BOUND_ENV_PREFIXES) or upper in _PROFILE_BOUND_ENV_EXACT
-
-
-def _validate_env_key(key: object) -> str:
-    if (
-        not isinstance(key, str)
-        or not key
-        or key != key.strip()
-        or any(ch.isspace() for ch in key)
-        or "=" in key
-        or "\x00" in key
-        or _is_forbidden_env_key(key)
-    ):
-        raise BrainError(ErrorCode.INVALID_INPUT, "forbidden or invalid review environment key")
-    return key
 
 
 def _parse_utc_iso(value: str) -> datetime | None:
@@ -153,7 +75,7 @@ def _parse_utc_iso(value: str) -> datetime | None:
 
 
 def _is_valid_win32_deadline_detail(detail_code: str) -> bool:
-    prefix = "ok_win32_job_contained_n"
+    prefix = "ok_win32_job_resumed_contained_n"
     if not detail_code.startswith(prefix):
         return False
     suffix = detail_code[len(prefix) :]
@@ -165,6 +87,7 @@ def verify_review_host_receipt(
     *,
     current_fingerprint: ReviewProfileFingerprint,
     registered_observer_channels: AbstractSet[str],
+    accepted_build_digests: AbstractSet[str] | None = None,
     allow_fixture: bool = False,
     now: datetime | None = None,
     max_age_s: float | None = None,
@@ -180,6 +103,10 @@ def verify_review_host_receipt(
         return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "fixture_receipt_not_allowed")
     if receipt.observer_channel_id not in registered_observer_channels:
         return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "observer_channel_unregistered")
+    if accepted_build_digests is not None and (
+        not accepted_build_digests or receipt.build_digest not in accepted_build_digests
+    ):
+        return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "untrusted_build_digest")
     if (
         not receipt.fingerprint.recipient_profile.is_complete
         or not current_fingerprint.recipient_profile.is_complete
@@ -250,17 +177,6 @@ def verify_review_host_receipt(
     return ReviewProfileVerdict(ReviewProfileState.VERIFIED, "verified")
 
 
-def _lookup_env_value(base_env: Mapping[str, str], key: str) -> str | None:
-    if key in base_env:
-        return base_env[key]
-    if sys.platform == "win32":
-        upper = key.upper()
-        for existing_key, value in base_env.items():
-            if existing_key.upper() == upper:
-                return value
-    return None
-
-
 def build_isolated_review_env(
     base_env: Mapping[str, str],
     *,
@@ -270,55 +186,13 @@ def build_isolated_review_env(
     isolated_home_env: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """Construct a minimal allowlisted environment stripped of brain credentials and profile overrides."""
-    if not isinstance(scratch_dir, Path) or not is_valid_non_symlink_dir(scratch_dir):
-        raise BrainError(ErrorCode.INVALID_INPUT, "scratch_dir must be an existing non-symlink directory")
-    isolated: dict[str, str] = {}
-    runtime_keys = _WIN32_RUNTIME_ENV_KEYS if sys.platform == "win32" else _POSIX_RUNTIME_ENV_KEYS
-    for key in runtime_keys:
-        value = _lookup_env_value(base_env, key)
-        if value is not None and "\x00" not in value:
-            isolated[key] = value
-
-    if isolated_home_env is not None:
-        for raw_key, raw_val in isolated_home_env.items():
-            key = _validate_env_key(raw_key)
-            if key.upper() not in _ISOLATED_HOME_ENV_KEYS:
-                raise BrainError(ErrorCode.INVALID_INPUT, "isolated_home_env may only bind home directory vars")
-            if not isinstance(raw_val, str) or not raw_val or "\x00" in raw_val:
-                raise BrainError(ErrorCode.INVALID_INPUT, "invalid isolated_home_env directory value")
-            dir_path = Path(raw_val)
-            if not is_valid_non_symlink_dir(dir_path):
-                raise BrainError(ErrorCode.INVALID_INPUT, "isolated_home_env values must be existing non-symlink dirs")
-            isolated[key] = str(dir_path.resolve(strict=True))
-
-    for raw_key in allowed_keys:
-        key = _validate_env_key(raw_key)
-        if _is_profile_bound_env_key(key):
-            raise BrainError(ErrorCode.INVALID_INPUT, "profile-bound review environment key cannot be overridden")
-        value = _lookup_env_value(base_env, key)
-        if value is not None and "\x00" not in value:
-            isolated[key] = value
-
-    if extra_env is not None:
-        for raw_key, raw_val in extra_env.items():
-            key = _validate_env_key(raw_key)
-            if _is_profile_bound_env_key(key):
-                raise BrainError(ErrorCode.INVALID_INPUT, "profile-bound review environment key cannot be overridden")
-            if not isinstance(raw_val, str) or "\x00" in raw_val:
-                raise BrainError(ErrorCode.INVALID_INPUT, "invalid isolated env value")
-            isolated[key] = raw_val
-
-    try:
-        resolved_path = scratch_dir.resolve(strict=True)
-    except OSError as exc:
-        raise BrainError(ErrorCode.INVALID_INPUT, "scratch_dir must be an existing non-symlink directory") from exc
-    if not is_valid_non_symlink_dir(resolved_path):
-        raise BrainError(ErrorCode.INVALID_INPUT, "scratch_dir must be an existing non-symlink directory")
-    resolved_scratch = str(resolved_path)
-    isolated["TMP"] = resolved_scratch
-    isolated["TEMP"] = resolved_scratch
-    isolated["TMPDIR"] = resolved_scratch
-    return isolated
+    return assemble_isolated_review_env(
+        base_env,
+        scratch_dir=scratch_dir,
+        allowed_keys=allowed_keys,
+        extra_env=extra_env,
+        isolated_home_env=isolated_home_env,
+    )
 
 
 class GuardedReviewRunner:
@@ -328,12 +202,17 @@ class GuardedReviewRunner:
         self,
         *,
         registered_observer_channels: AbstractSet[str],
+        accepted_build_digests: AbstractSet[str] | None = None,
         base_env: Mapping[str, str] | None = None,
         spawn_fn: SpawnCallable | None = None,
         max_age_s: float | None = None,
         authorized_env: Mapping[str, str] | None = None,
+        profile_binding: AuthorizedProfileBinding | None = None,
     ) -> None:
         self._registered_observer_channels = frozenset(registered_observer_channels)
+        self._accepted_build_digests = (
+            frozenset(accepted_build_digests) if accepted_build_digests is not None else None
+        )
         self._base_env = dict(os.environ) if base_env is None else dict(base_env)
         self._custom_spawn_fn: SpawnCallable | None = spawn_fn
         self._max_age_s = max_age_s
@@ -347,6 +226,26 @@ class GuardedReviewRunner:
                     raise BrainError(ErrorCode.INVALID_INPUT, "invalid authorized_env value")
                 validated_auth[key] = raw_v
         self._authorized_env = validated_auth
+        self._profile_binding = profile_binding
+        self._verified_lock = threading.Lock()
+        self._verified_outputs: dict[Path, VerifiedReviewOutput] = {}
+        self._last_verified_output: VerifiedReviewOutput | None = None
+
+    @property
+    def last_verified_output(self) -> VerifiedReviewOutput | None:
+        """Return immutable pinned output identity/bytes from the most recent successful run."""
+        with self._verified_lock:
+            return self._last_verified_output
+
+    def read_verified_output(self, result: ReviewRunResult) -> bytes:
+        """Re-verify scratch directory and output file identity on disk before returning output bytes."""
+        if result.output_path is None or not result.spawned or result.timed_out or result.exit_code != 0:
+            raise BrainError(ErrorCode.INVALID_INPUT, "no verified review output bound to run result")
+        with self._verified_lock:
+            verified = self._verified_outputs.get(result.output_path)
+        if verified is None or verified.output_path != result.output_path:
+            raise BrainError(ErrorCode.INVALID_INPUT, "no verified review output bound to run result")
+        return read_verified_run_output(verified)
 
     def run(
         self,
@@ -360,6 +259,7 @@ class GuardedReviewRunner:
             receipt,
             current_fingerprint=current_fingerprint,
             registered_observer_channels=self._registered_observer_channels,
+            accepted_build_digests=self._accepted_build_digests,
             allow_fixture=False,
             now=now,
             max_age_s=self._max_age_s,
@@ -414,7 +314,32 @@ class GuardedReviewRunner:
                 fallback_reason="job_containment_unavailable",
             )
 
+        binding_err = verify_runtime_executable_and_binding(
+            current_fingerprint=current_fingerprint,
+            authorized_env=self._authorized_env,
+            profile_binding=self._profile_binding,
+            is_custom_spawn=self._custom_spawn_fn is not None,
+        )
+        if binding_err is not None:
+            return ReviewRunResult(
+                spawned=False,
+                verdict=ReviewProfileVerdict(ReviewProfileState.UNKNOWN, binding_err),
+                exit_code=None,
+                timed_out=False,
+                output_path=None,
+                fallback_reason=binding_err,
+            )
+
         with open_pinned_scratch_dir(request.scratch_dir) as scratch_pin:
+            if not scratch_pin.acquire_run_lock():
+                return ReviewRunResult(
+                    spawned=False,
+                    verdict=verdict,
+                    exit_code=None,
+                    timed_out=False,
+                    output_path=None,
+                    fallback_reason="scratch_dir_busy",
+                )
             pinned_scratch = scratch_pin.resolved_path
 
             isolated_env = build_isolated_review_env(
@@ -431,6 +356,8 @@ class GuardedReviewRunner:
                 isolated_env["TMPDIR"] = resolved_scratch_str
 
             candidate_output = pinned_scratch / "review_output.json"
+            with self._verified_lock:
+                self._verified_outputs.pop(candidate_output, None)
             if not scratch_pin.verify_path_matches(request.scratch_dir) or not scratch_pin.delete_regular_child(
                 "review_output.json"
             ):
@@ -452,6 +379,22 @@ class GuardedReviewRunner:
                     fallback_reason="unsafe_output_path",
                 )
 
+            pre_spawn_bind_err = verify_runtime_executable_and_binding(
+                current_fingerprint=current_fingerprint,
+                authorized_env=self._authorized_env,
+                profile_binding=self._profile_binding,
+                is_custom_spawn=self._custom_spawn_fn is not None,
+            )
+            if pre_spawn_bind_err is not None:
+                return ReviewRunResult(
+                    spawned=False,
+                    verdict=ReviewProfileVerdict(ReviewProfileState.UNKNOWN, pre_spawn_bind_err),
+                    exit_code=None,
+                    timed_out=False,
+                    output_path=None,
+                    fallback_reason=pre_spawn_bind_err,
+                )
+
             if self._custom_spawn_fn is None:
                 run_res = spawn_bounded_process_observed(
                     current_fingerprint.command_argv,
@@ -459,6 +402,7 @@ class GuardedReviewRunner:
                     env=isolated_env,
                     stdin_text=request.prompt_text,
                     deadline_s=request.deadline_s,
+                    scratch_pin=scratch_pin,
                 )
                 detail = run_res.cleanup_observation.detail_code
                 if detail in {"job_containment_unavailable", "spawn_failed"}:
@@ -511,7 +455,24 @@ class GuardedReviewRunner:
                 if child_state == "unsafe":
                     fallback_reason = "unsafe_output_path"
                 elif child_state == "valid":
-                    output_path = candidate_output
+                    try:
+                        file_phys, raw_out = scratch_pin.read_regular_child_verified(
+                            "review_output.json", candidate_output
+                        )
+                    except BrainError:
+                        fallback_reason = "unsafe_output_path"
+                    else:
+                        output_path = candidate_output
+                        verified_rec = VerifiedReviewOutput(
+                            output_path=candidate_output,
+                            output_sha256=digest_bytes(raw_out),
+                            dir_physical_id=scratch_pin.physical_id,
+                            file_physical_id=file_phys,
+                            content_bytes=raw_out,
+                        )
+                        with self._verified_lock:
+                            self._verified_outputs[candidate_output] = verified_rec
+                            self._last_verified_output = verified_rec
 
             return ReviewRunResult(
                 spawned=True,
@@ -525,16 +486,20 @@ class GuardedReviewRunner:
 
 __all__ = [
     "REQUIRED_O9_PROBES",
+    "AuthorizedProfileBinding",
     "BoundedProcessRunResult",
     "GuardedReviewRunner",
     "ProcessIdentity",
     "ProcessTreeExitObservation",
     "SpawnCallable",
+    "VerifiedReviewOutput",
+    "build_authorized_profile_binding",
     "build_isolated_review_env",
     "capture_process_identity",
     "is_process_identity_alive",
     "observe_process_tree_exit",
     "process_started_at_for_pid",
+    "read_verified_run_output",
     "spawn_bounded_process",
     "spawn_bounded_process_observed",
     "verify_review_host_receipt",

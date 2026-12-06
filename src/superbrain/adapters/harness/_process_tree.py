@@ -21,12 +21,15 @@ from superbrain.adapters.harness._process_identity import (
     win32_creation_ticks_for_handle,
 )
 from superbrain.adapters.harness._scratch_pin import (
+    PinnedScratchDir,
+    open_pinned_scratch_dir,
+)
+from superbrain.adapters.harness._scratch_pin import (
     is_reparse_or_symlink as is_reparse_or_symlink,
 )
 from superbrain.adapters.harness._scratch_pin import (
     is_valid_non_symlink_dir as is_valid_non_symlink_dir,
 )
-from superbrain.adapters.harness._scratch_pin import open_pinned_scratch_dir
 from superbrain.adapters.harness._win32_job import (
     WIN32_CREATE_SUSPENDED,
     WIN32_JOB_DRAIN_TIMEOUT_S,
@@ -171,28 +174,36 @@ def _resolve_validated_stdin_dir(env: Mapping[str, str]) -> Path:
     raise BrainError(ErrorCode.INVALID_INPUT, "non-empty stdin requires an existing non-symlink scratch directory")
 
 
+def _write_stdin_with_pin(pin: PinnedScratchDir, scratch_dir: Path, stdin_text: str) -> tuple[IO[bytes], IO[bytes]]:
+    if not pin.verify_path_matches(scratch_dir):
+        raise BrainError(
+            ErrorCode.INVALID_INPUT, "non-empty stdin requires an existing non-symlink scratch directory"
+        )
+    fh = pin.create_delete_on_close_binary_file()
+    try:
+        fh.write(stdin_text.encode("utf-8"))
+        fh.flush()
+        fh.seek(0)
+    except BaseException:
+        fh.close()
+        raise
+    return fh, fh
+
+
 def _prepare_stdin_source(
     stdin_text: str,
     scratch_dir: Path | None,
+    *,
+    scratch_pin: PinnedScratchDir | None = None,
 ) -> tuple[int | IO[bytes], IO[bytes] | None]:
     if stdin_text == "":
         return subprocess.DEVNULL, None
     if scratch_dir is None:
         raise BrainError(ErrorCode.INVALID_INPUT, "non-empty stdin requires an existing non-symlink scratch directory")
+    if scratch_pin is not None:
+        return _write_stdin_with_pin(scratch_pin, scratch_dir, stdin_text)
     with open_pinned_scratch_dir(scratch_dir) as pin:
-        if not pin.verify_path_matches(scratch_dir):
-            raise BrainError(
-                ErrorCode.INVALID_INPUT, "non-empty stdin requires an existing non-symlink scratch directory"
-            )
-        fh = pin.create_delete_on_close_binary_file()
-        try:
-            fh.write(stdin_text.encode("utf-8"))
-            fh.flush()
-            fh.seek(0)
-        except BaseException:
-            fh.close()
-            raise
-        return fh, fh
+        return _write_stdin_with_pin(pin, scratch_dir, stdin_text)
 
 
 def _kill_process_tree(
@@ -226,15 +237,11 @@ def _drain_terminated_popen(proc: subprocess.Popen[str], *, timeout_s: float = 1
         try:
             with contextlib.suppress(subprocess.SubprocessError, OSError):
                 proc.kill()
+                proc.poll()
         finally:
-            polled: int | None = None
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                polled = proc.poll()
-            streams = (proc.stdin, proc.stdout, proc.stderr) if polled is not None else (proc.stdin,)
-            for stream in streams:
-                if stream is not None:
-                    with contextlib.suppress(OSError):
-                        stream.close()
+            if proc.stdin is not None:
+                with contextlib.suppress(OSError):
+                    proc.stdin.close()
         return
     drain_deadline = time.monotonic() + remaining_s
     try:
@@ -302,6 +309,7 @@ def spawn_bounded_process_observed(
     env: Mapping[str, str],
     stdin_text: str,
     deadline_s: float,
+    scratch_pin: PinnedScratchDir | None = None,
 ) -> BoundedProcessRunResult:
     """Run ``argv`` inside fail-closed OS containment and observe exit of the entire process tree."""
     if not argv or isinstance(deadline_s, bool) or not math.isfinite(deadline_s) or deadline_s <= 0:
@@ -341,7 +349,10 @@ def spawn_bounded_process_observed(
     containment_established = False
     process_resumed = False
     try:
-        stdin_arg, stdin_handle = _prepare_stdin_source(stdin_text, stdin_scratch)
+        if scratch_pin is not None:
+            stdin_arg, stdin_handle = _prepare_stdin_source(stdin_text, stdin_scratch, scratch_pin=scratch_pin)
+        else:
+            stdin_arg, stdin_handle = _prepare_stdin_source(stdin_text, stdin_scratch)
         if run_deadline - time.monotonic() <= 0:
             cleanup_completed = True
             return BoundedProcessRunResult(

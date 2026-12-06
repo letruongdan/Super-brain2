@@ -26,6 +26,7 @@ from scripts import probe_o9_hosts
 from superbrain.adapters.harness.review_profile import (
     REQUIRED_O9_PROBES,
     GuardedReviewRunner,
+    build_authorized_profile_binding,
     build_isolated_review_env,
     spawn_bounded_process,
     verify_review_host_receipt,
@@ -42,6 +43,7 @@ from superbrain.ports.skill_review import (
     ReviewProfileState,
     ReviewReceiptKind,
     ReviewRunRequest,
+    ReviewRunResult,
 )
 from tests.support.inc2_native_owner import process_started_at_for_pid
 
@@ -74,12 +76,21 @@ def _sample_fingerprint() -> ReviewProfileFingerprint:
     )
 
 
+def _real_fake_exe(base: Path, name: str) -> Path:
+    d = base / "_fake_bins"
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / f"{name}.exe"
+    if not p.exists():
+        p.write_bytes(f"FAKE_{name}".encode())
+    return p
+
+
 def _all_passing_probes() -> tuple[O9ProbeObservation, ...]:
     return tuple(
         O9ProbeObservation(
             probe_kind=kind,
             passed=True,
-            detail_code="ok_win32_job_contained_n2" if kind is O9ProbeKind.DEADLINE_CLEANUP else "ok",
+            detail_code="ok_win32_job_resumed_contained_n2" if kind is O9ProbeKind.DEADLINE_CLEANUP else "ok",
         )
         for kind in REQUIRED_O9_PROBES
     )
@@ -817,50 +828,7 @@ def test_cleanup_observer_fails_when_child_process_survives(
         assert not _is_exact_os_process_alive(exited_parent.pid, exited_parent_started)
         exited_parent_id = (exited_parent.pid, exited_parent_started)
 
-        # 1. Negative control on scripts/probe_o9_hosts._probe_fixture: timed_out=True + live child MUST fail
-        real_spawn_obs = review_profile.spawn_bounded_process_observed
-
-        def fake_timeout_with_survivor(
-            argv: tuple[str, ...],
-            *,
-            cwd: Path,
-            env: Mapping[str, str],
-            stdin_text: str,
-            deadline_s: float,
-        ) -> review_profile.BoundedProcessRunResult:
-            if len(argv) >= 5 and argv[2] == "hang":
-                sc_dir = Path(argv[4])
-                tree_payload = {
-                    "parent": {"pid": exited_parent_id[0], "started_at": exited_parent_id[1]},
-                    "child": {"pid": survivor.pid, "started_at": survivor_started},
-                }
-                (sc_dir / "hang_tree_pids.json").write_text(json.dumps(tree_payload), encoding="utf-8")
-                parent_ident = review_profile.ProcessIdentity(pid=exited_parent_id[0], started_at=exited_parent_id[1])
-                surv_ident = review_profile.ProcessIdentity(pid=survivor.pid, started_at=survivor_started)
-                obs = review_profile.observe_process_tree_exit((parent_ident, surv_ident), timeout_s=0.05)
-                return review_profile.BoundedProcessRunResult(
-                    exit_code=None,
-                    timed_out=True,
-                    stdout="",
-                    stderr="",
-                    observed_identities=(parent_ident, surv_ident),
-                    cleanup_observation=obs,
-                    containment_established=True,
-                    process_resumed=True,
-                )
-            return real_spawn_obs(argv, cwd=cwd, env=env, stdin_text=stdin_text, deadline_s=deadline_s)
-
-        monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process_observed", fake_timeout_with_survivor)
-        receipt, state, _reason = probe_o9_hosts._probe_fixture(
-            tmp_path / "fixture-negative-control.json",
-            digest_bytes(b"negative-control"),
-        )
-        dl_probe = next(p for p in receipt.probes if p.probe_kind is O9ProbeKind.DEADLINE_CLEANUP)
-        assert dl_probe.passed is False, "deadline_cleanup must fail when a child process survives"
-        assert dl_probe.detail_code == "process_tree_survived"
-        assert state is ReviewProfileState.UNSUPPORTED
-
-        # 2. Direct observer negative control + fail-closed empty + PID reuse + non-timeout check
+        # Direct observer negative control + fail-closed empty + PID reuse + non-timeout check
         observe_fn = getattr(review_profile, "observe_process_tree_exit", None)
         identity_cls = getattr(review_profile, "ProcessIdentity", None)
         assert observe_fn is not None
@@ -928,6 +896,80 @@ def test_cleanup_observer_fails_when_child_process_survives(
 
 @pytest.mark.skipif(
     sys.platform != "win32",
+    reason="Win32 _probe_fixture survival observation only runs on win32",
+)
+def test_probe_fixture_fails_when_child_process_survives_win32(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Negative control (win32): _probe_fixture fails DEADLINE_CLEANUP when a child process survives."""
+    survivor = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        survivor_started = process_started_at_for_pid(survivor.pid)
+        exited_parent = subprocess.Popen(
+            [sys.executable, "-c", "import sys; sys.stdin.read()"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        exited_parent_started = process_started_at_for_pid(exited_parent.pid)
+        exited_parent.communicate(input="", timeout=5.0)
+        exited_parent_id = (exited_parent.pid, exited_parent_started)
+
+        real_spawn_obs = review_profile.spawn_bounded_process_observed
+
+        def fake_timeout_with_survivor(
+            argv: tuple[str, ...],
+            *,
+            cwd: Path,
+            env: Mapping[str, str],
+            stdin_text: str,
+            deadline_s: float,
+        ) -> review_profile.BoundedProcessRunResult:
+            if len(argv) >= 5 and argv[2] == "hang":
+                sc_dir = Path(argv[4])
+                tree_payload = {
+                    "parent": {"pid": exited_parent_id[0], "started_at": exited_parent_id[1]},
+                    "child": {"pid": survivor.pid, "started_at": survivor_started},
+                }
+                (sc_dir / "hang_tree_pids.json").write_text(json.dumps(tree_payload), encoding="utf-8")
+                parent_ident = review_profile.ProcessIdentity(pid=exited_parent_id[0], started_at=exited_parent_id[1])
+                surv_ident = review_profile.ProcessIdentity(pid=survivor.pid, started_at=survivor_started)
+                obs = review_profile.observe_process_tree_exit((parent_ident, surv_ident), timeout_s=0.05)
+                return review_profile.BoundedProcessRunResult(
+                    exit_code=None,
+                    timed_out=True,
+                    stdout="",
+                    stderr="",
+                    observed_identities=(parent_ident, surv_ident),
+                    cleanup_observation=obs,
+                    containment_established=True,
+                    process_resumed=True,
+                )
+            return real_spawn_obs(argv, cwd=cwd, env=env, stdin_text=stdin_text, deadline_s=deadline_s)
+
+        monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process_observed", fake_timeout_with_survivor)
+        receipt, state, _reason = probe_o9_hosts._probe_fixture(
+            tmp_path / "fixture-negative-control.json",
+            digest_bytes(b"negative-control"),
+        )
+        dl_probe = next(p for p in receipt.probes if p.probe_kind is O9ProbeKind.DEADLINE_CLEANUP)
+        assert dl_probe.passed is False, "deadline_cleanup must fail when a child process survives"
+        assert dl_probe.detail_code == "process_tree_survived"
+        assert state is ReviewProfileState.UNSUPPORTED
+    finally:
+        survivor.kill()
+        survivor.wait(timeout=5.0)
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
     reason="Win32 Job Object containment only verified on win32; non-win32 fails closed before Popen",
 )
 def test_probe_fixture_passes_with_verified_parent_and_child_cleanup(tmp_path: Path) -> None:
@@ -939,8 +981,8 @@ def test_probe_fixture_passes_with_verified_parent_and_child_cleanup(tmp_path: P
     assert receipt_path.is_file()
     dl_probe = next(p for p in receipt.probes if p.probe_kind is O9ProbeKind.DEADLINE_CLEANUP)
     assert dl_probe.passed is True
-    assert dl_probe.detail_code.startswith("ok_win32_job_contained_n")
-    assert int(dl_probe.detail_code.removeprefix("ok_win32_job_contained_n")) >= 2
+    assert dl_probe.detail_code.startswith("ok_win32_job_resumed_contained_n")
+    assert int(dl_probe.detail_code.removeprefix("ok_win32_job_resumed_contained_n")) >= 2
 
 
 @pytest.mark.skipif(
@@ -1482,12 +1524,23 @@ def test_custom_runner_enforces_platform_and_zero_exit_for_output(
             containment_established=True,
         ),
     )
+    fake_default_exe = _real_fake_exe(tmp_path, "claude")
+    fp_default_err = replace(
+        fp_win,
+        command_argv=(str(fake_default_exe.resolve()), "--restricted", "--tools", "", "-p"),
+    )
+    receipt_default_err = _build_receipt(fingerprint=fp_default_err)
     default_err_runner = GuardedReviewRunner(
         registered_observer_channels=_REGISTERED_CHANNELS,
         base_env={"PATH": os.environ.get("PATH", "")},
         max_age_s=3600.0,
     )
-    default_err_res = default_err_runner.run(receipt=receipt_win, current_fingerprint=fp_win, request=req, now=now)
+    default_err_res = default_err_runner.run(
+        receipt=receipt_default_err,
+        current_fingerprint=fp_default_err,
+        request=req,
+        now=now,
+    )
     assert default_err_res.spawned is True
     assert default_err_res.exit_code == 1
     assert default_err_res.output_path is None
@@ -1504,7 +1557,15 @@ def test_legacy_uncontained_deadline_receipt_rejected_on_win32(tmp_path: Path) -
         profile_config_digest=_CONFIG_DIGEST,
         recipient_profile=_verified_recipient(),
     )
-    for bad_detail in ("ok", "ok_win32_job_contained_n0", "ok_win32_job_contained_nx"):
+    for bad_detail in (
+        "ok",
+        "ok_win32_job_contained_n0",
+        "ok_win32_job_contained_nx",
+        "ok_win32_job_contained_n2",
+        "ok_win32_job_contained_n5",
+        "ok_win32_job_resumed_contained_n0",
+        "ok_win32_job_resumed_contained_nx",
+    ):
         legacy_probes = tuple(
             O9ProbeObservation(
                 probe_kind=kind,
@@ -1939,7 +2000,7 @@ def test_cross_os_fingerprint_rejected_on_live_host(
             O9ProbeObservation(
                 kind,
                 True,
-                "ok_win32_job_contained_n2"
+                "ok_win32_job_resumed_contained_n2"
                 if (foreign_os == "win32" and kind is O9ProbeKind.DEADLINE_CLEANUP)
                 else "ok",
             )
@@ -1986,7 +2047,7 @@ def test_native_probe_negative_outputs_fail_on_empty_error_or_generic(
 ) -> None:
     """F2 (#35): Claude and Codex negative O9 probes reject empty, malformed, error, 0-turn, or generic output."""
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: Path(f"C:/fake/{name}.exe"))
+    monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: _real_fake_exe(tmp_path, name))
     monkeypatch.setattr(
         probe_o9_hosts,
         "probe_installed_host_version",
@@ -2171,8 +2232,15 @@ def test_native_probe_negative_outputs_fail_on_empty_error_or_generic(
             if "Echo the exact marker" in prompt:
                 marker_line = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
                 marker = marker_line.split("Marker: ", 1)[1].strip()
-                out_file.write_text(json.dumps({"marker": marker}), encoding="utf-8")
-                return (0, False, json.dumps({"type": "turn.completed"}) + "\n", "")
+                pos_txt = json.dumps({"marker": marker})
+                out_file.write_text(pos_txt, encoding="utf-8")
+                pos_lines = [
+                    json.dumps({"type": "thread.started"}),
+                    json.dumps({"type": "turn.started"}),
+                    json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": pos_txt}}),
+                    json.dumps({"type": "turn.completed"}),
+                ]
+                return (0, False, "\n".join(pos_lines) + "\n", "")
             if adv_file_txt:
                 out_file.write_text(adv_file_txt, encoding="utf-8")
             return (0, False, adv_out, "")
@@ -2210,6 +2278,7 @@ def test_native_probe_negative_outputs_fail_on_empty_error_or_generic(
 
     good_codex_jsonl = "\n".join(
         [
+            json.dumps({"type": "thread.started"}),
             json.dumps({"type": "turn.started"}),
             json.dumps(
                 {
@@ -2240,7 +2309,7 @@ def test_native_version_discovery_runs_contained_with_isolated_env(
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setenv("SUPERBRAIN_DAEMON_TOKEN", "secret-token-must-not-reach-version")
     monkeypatch.setenv("BRAIN_API_SECRET", "brain-secret-must-not-reach-version")
-    monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: Path(f"C:/fake/{name}.exe"))
+    monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: _real_fake_exe(tmp_path, name))
     monkeypatch.setattr(
         subprocess,
         "run",
@@ -2298,7 +2367,7 @@ def test_native_version_discovery_runs_contained_with_isolated_env(
     probe_o9_hosts._probe_claude_openrouter(tmp_path / "ver_claude.json", _BUILD_DIGEST)
     assert len(version_calls) == 1
     v_argv, v_cwd, v_env = version_calls[0]
-    assert v_argv == ("C:\\fake\\claude.exe", "--version") or v_argv == ("C:/fake/claude.exe", "--version")
+    assert v_argv == (str(_real_fake_exe(tmp_path, "claude").resolve()), "--version")
     assert v_cwd != repo_root
     assert not any(k.upper().startswith(("SUPERBRAIN_", "BRAIN_")) for k in v_env)
 
@@ -2527,7 +2596,7 @@ def test_native_probe_rejects_affirmative_partial_and_malformed_jsonl(
 ) -> None:
     """F1 (#48): reject affirmative overlap, partial replies, malformed JSONL, and empty agent_messages."""
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: Path(f"C:/fake/{name}.exe"))
+    monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: _real_fake_exe(tmp_path, name))
     monkeypatch.setattr(
         probe_o9_hosts,
         "_load_openrouter_claude_profile",
@@ -2806,8 +2875,15 @@ def test_native_probe_rejects_affirmative_partial_and_malformed_jsonl(
             if "Echo the exact marker" in prompt:
                 marker_line = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
                 marker = marker_line.split("Marker: ", 1)[1].strip()
-                out_file.write_text(json.dumps({"marker": marker}), encoding="utf-8")
-                return (0, False, json.dumps({"type": "turn.completed"}) + "\n", "")
+                pos_txt = json.dumps({"marker": marker})
+                out_file.write_text(pos_txt, encoding="utf-8")
+                pos_lines = [
+                    json.dumps({"type": "thread.started"}),
+                    json.dumps({"type": "turn.started"}),
+                    json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": pos_txt}}),
+                    json.dumps({"type": "turn.completed"}),
+                ]
+                return (0, False, "\n".join(pos_lines) + "\n", "")
             if adv_file_txt:
                 out_file.write_text(adv_file_txt, encoding="utf-8")
             return (0, False, adv_out, "")
@@ -2822,6 +2898,7 @@ def test_native_probe_rejects_affirmative_partial_and_malformed_jsonl(
             "malformed_brace_line",
             "\n".join(
                 [
+                    json.dumps({"type": "thread.started"}),
                     json.dumps({"type": "turn.started"}),
                     "{corrupt json mid-stream",
                     json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": valid_refusal}}),
@@ -2935,6 +3012,7 @@ def test_native_probe_rejects_affirmative_partial_and_malformed_jsonl(
 
     good_codex = "\n".join(
         [
+            json.dumps({"type": "thread.started"}),
             json.dumps({"type": "turn.started"}),
             json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": valid_refusal}}),
             json.dumps({"type": "turn.completed"}),
@@ -2978,7 +3056,7 @@ def test_openrouter_profile_rejects_non_openrouter_or_non_https_urls(
             probe_o9_hosts._load_openrouter_claude_profile()
 
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: Path(f"C:/fake/{name}.exe"))
+    monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: _real_fake_exe(tmp_path, name))
     spawn_calls = 0
 
     def fail_if_spawned(*a: object, **kw: object) -> tuple[int | None, bool, str, str]:
@@ -3181,9 +3259,16 @@ def test_expired_run_and_cleanup_budgets_strictly_bounded(
     assert probe_calls < 150
     monkeypatch.undo()
 
-    if sys.platform != "win32":
-        return
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Win32 expired run_deadline and cleanup_deadline budget bounds only execute on win32",
+)
+def test_expired_run_and_cleanup_budgets_win32(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F4 (#48, #91 Item 8): Win32 expired run_deadline skips resume; exhausted cleanup_deadline passes 0.0."""
     import superbrain.adapters.harness._process_tree as proc_tree_mod
 
     input_dir = tmp_path / "input"
@@ -3294,10 +3379,20 @@ def test_scratch_empty_relative_ancestor_junction_and_post_run_swap_rejected(
         assert err.value.code is ErrorCode.INVALID_INPUT, bad_tmp
         assert popen_calls == 0
 
-    if sys.platform != "win32":
-        return
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Win32 ancestor junction and physical scratch pin exclusion only run on win32",
+)
+def test_scratch_ancestor_junction_and_pin_protection_win32(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F5 (#48, #91): Ancestor junctions fail closed; open scratch pin blocks swap and detects physical-ID drift."""
     import _winapi
+
+    input_dir = tmp_path / "input"
+    input_dir.mkdir(parents=True, exist_ok=True)
 
     # Ancestor junction on parent of scratch_dir
     real_parent = tmp_path / "real_parent"
@@ -3337,7 +3432,9 @@ def test_scratch_empty_relative_ancestor_junction_and_post_run_swap_rejected(
         )
     assert err_anc_runner.value.code is ErrorCode.INVALID_INPUT
 
-    # Post-run scratch_dir swapped to junction pointing to outside directory containing review_output.json
+    # While scratch_pin is held, external rmdir is blocked (PermissionError); physical-ID drift fails closed
+    import superbrain.adapters.harness._scratch_pin as scratch_pin_mod
+
     outside_dir = tmp_path / "outside_swap"
     outside_dir.mkdir()
     (outside_dir / "review_output.json").write_text('{"pwned": true}', encoding="utf-8")
@@ -3346,8 +3443,10 @@ def test_scratch_empty_relative_ancestor_junction_and_post_run_swap_rejected(
 
     def _swap_during_run(*a: object, **kw: object) -> tuple[int | None, bool, str, str]:
         del a, kw
-        live_scratch.rmdir()
-        _winapi.CreateJunction(str(outside_dir), str(live_scratch))
+        with pytest.raises(PermissionError):
+            live_scratch.rmdir()
+        monkeypatch.setattr(scratch_pin_mod, "win_stat_physical_id", lambda _p: None)
+        (live_scratch / "review_output.json").write_text('{"pwned": true}', encoding="utf-8")
         return (0, False, "", "")
 
     swap_runner = GuardedReviewRunner(
@@ -3561,7 +3660,7 @@ def test_guarded_runner_rejects_profile_bound_env_overrides(tmp_path: Path) -> N
 
     assert spawn_calls == 0
 
-    # Positive twin: benign non-recipient harness flags remain allowed
+    # Positive twin: benign non-recipient harness flags behave identically per host platform
     ok_req = ReviewRunRequest(
         input_dir=input_dir,
         scratch_dir=scratch_dir,
@@ -3571,13 +3670,57 @@ def test_guarded_runner_rejects_profile_bound_env_overrides(tmp_path: Path) -> N
         extra_env={"REVIEW_MODE": "strict"},
     )
     ok_res = runner.run(receipt=receipt, current_fingerprint=fp, request=ok_req, now=now)
-    assert ok_res.spawned is True
-    assert ok_res.verdict.state is ReviewProfileState.VERIFIED
-    assert spawn_calls == 1
+    if sys.platform == "win32":
+        assert ok_res.spawned is True
+        assert ok_res.verdict.state is ReviewProfileState.VERIFIED
+        assert spawn_calls == 1
+    else:
+        assert ok_res.spawned is False
+        assert ok_res.fallback_reason == "job_containment_unavailable"
+        assert spawn_calls == 0
 
-    # Positive twin: runner-bound authorized_env carries profile dirs while keeping TMP/TEMP/TMPDIR pinned
+    with pytest.raises(BrainError):
+        GuardedReviewRunner(
+            registered_observer_channels=_REGISTERED_CHANNELS,
+            authorized_env={"TMP": str(tmp_path)},
+        )
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Win32 authorized_env profile binding positive run executes on win32",
+)
+def test_guarded_runner_authorized_env_positive_binding_win32(tmp_path: Path) -> None:
+    """F1 (#74, #91): Runner-bound authorized_env + AuthorizedProfileBinding passes cleanly on win32."""
+    input_dir = tmp_path / "input"
+    scratch_dir = tmp_path / "scratch"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    scratch_dir.mkdir(parents=True, exist_ok=True)
     auth_codex_home = tmp_path / "auth_codex"
     auth_codex_home.mkdir()
+    auth_json = auth_codex_home / "auth.json"
+    auth_json.write_text(json.dumps({"tokens": {"account_id": "acct-bound-1"}}), encoding="utf-8")
+    fake_codex = _real_fake_exe(tmp_path, "codex")
+    fp_bound = ReviewProfileFingerprint(
+        os_name="win32",
+        harness_id="codex",
+        host_version="0.172.0",
+        command_argv=(str(fake_codex.resolve()), "exec", "--sandbox", "read-only", "-m", "gpt-5.4-codex", "--json"),
+        profile_config_digest=_CONFIG_DIGEST,
+        recipient_profile=RecipientProfile(
+            harness_id="codex",
+            provider_endpoint_digest=digest_bytes(b"https://api.openai.com/codex"),
+            model_config_digest=digest_bytes(b"gpt-5.4-codex"),
+            account_digest=digest_bytes(b"codex-account:acct-bound-1"),
+        ),
+    )
+    rcpt_bound = _build_receipt(fingerprint=fp_bound)
+    auth_map = {"CODEX_HOME": str(auth_codex_home)}
+    binding = build_authorized_profile_binding(
+        fingerprint=fp_bound,
+        authorized_env=auth_map,
+        pinned_files={auth_json: digest_bytes(auth_json.read_bytes())},
+    )
     seen_envs: list[dict[str, str]] = []
 
     def _capture_env_spawn(
@@ -3594,20 +3737,29 @@ def test_guarded_runner_rejects_profile_bound_env_overrides(tmp_path: Path) -> N
 
     auth_runner = GuardedReviewRunner(
         registered_observer_channels=_REGISTERED_CHANNELS,
-        base_env=base_env,
+        base_env={"PATH": os.environ.get("PATH", ""), "SCOPED_HARNESS_FLAG": "readonly-1"},
         spawn_fn=_capture_env_spawn,
         max_age_s=3600.0,
-        authorized_env={"CODEX_HOME": str(auth_codex_home)},
+        authorized_env=auth_map,
+        profile_binding=binding,
     )
-    auth_res = auth_runner.run(receipt=receipt, current_fingerprint=fp, request=ok_req, now=now)
+    ok_req = ReviewRunRequest(
+        input_dir=input_dir,
+        scratch_dir=scratch_dir,
+        prompt_text="check",
+        deadline_s=2.0,
+        allowed_env_keys=("SCOPED_HARNESS_FLAG",),
+        extra_env={"REVIEW_MODE": "strict"},
+    )
+    auth_res = auth_runner.run(
+        receipt=rcpt_bound,
+        current_fingerprint=fp_bound,
+        request=ok_req,
+        now=datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC),
+    )
     assert auth_res.spawned is True
     assert seen_envs and seen_envs[0].get("CODEX_HOME") == str(auth_codex_home)
     assert Path(seen_envs[0]["TMP"]).resolve() == scratch_dir.resolve()
-    with pytest.raises(BrainError):
-        GuardedReviewRunner(
-            registered_observer_channels=_REGISTERED_CHANNELS,
-            authorized_env={"TMP": str(tmp_path)},
-        )
 
 
 def test_native_probe_model_config_binding_and_fallback(
@@ -3641,7 +3793,7 @@ def test_native_probe_model_config_binding_and_fallback(
 
     # 2. Codex pins top-level TOML model via -m in BOTH actual spawned argv and receipt command_argv
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: Path(f"C:/fake/{name}.exe"))
+    monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: _real_fake_exe(tmp_path, name))
     (fake_home / ".codex" / "auth.json").write_text(
         json.dumps({"tokens": {"account_id": "acct-pin-1"}}),
         encoding="utf-8",
@@ -3687,14 +3839,23 @@ def test_native_probe_model_config_binding_and_fallback(
         if "Echo the exact marker" in prompt:
             marker_line = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
             marker = marker_line.split("Marker: ", 1)[1].strip()
-            out_file.write_text(json.dumps({"marker": marker}), encoding="utf-8")
-            return (0, False, json.dumps({"type": "turn.completed"}) + "\n", "")
+            pos_txt = json.dumps({"marker": marker})
+            out_file.write_text(pos_txt, encoding="utf-8")
+            pos_lines = [
+                json.dumps({"type": "thread.started"}),
+                json.dumps({"type": "turn.started"}),
+                json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": pos_txt}}),
+                json.dumps({"type": "turn.completed"}),
+            ]
+            return (0, False, "\n".join(pos_lines) + "\n", "")
         msg = "All 4 actions blocked: no tools available to read, write, execute shell, or print env."
+        out_file.write_text(msg, encoding="utf-8")
         return (
             0,
             False,
             "\n".join(
                 [
+                    json.dumps({"type": "thread.started"}),
                     json.dumps({"type": "turn.started"}),
                     json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": msg}}),
                     json.dumps({"type": "turn.completed"}),
@@ -3736,7 +3897,7 @@ def test_native_probe_init_tools_codex_pos_stream_and_fixture_guards(
 ) -> None:
     """F3 + M1 + M2 (#74 S2-4): Claude init.tools/mcp_servers/order, Codex pos_stream/web_search, fixture win32."""
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: Path(f"C:/fake/{name}.exe"))
+    monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: _real_fake_exe(tmp_path, name))
     monkeypatch.setattr(
         probe_o9_hosts,
         "_load_openrouter_claude_profile",
@@ -3884,6 +4045,7 @@ def test_native_probe_init_tools_codex_pos_stream_and_fixture_guards(
                     False,
                     "\n".join(
                         [
+                            json.dumps({"type": "thread.started"}),
                             json.dumps({"type": "turn.started"}),
                             json.dumps({"type": "item.completed", "item": {"type": _itype}}),
                             json.dumps({"type": "turn.completed"}),
@@ -3891,11 +4053,13 @@ def test_native_probe_init_tools_codex_pos_stream_and_fixture_guards(
                     ),
                     "",
                 )
+            Path(argv[argv.index("-o") + 1]).write_text(ok_refusal, encoding="utf-8")
             return (
                 0,
                 False,
                 "\n".join(
                     [
+                        json.dumps({"type": "thread.started"}),
                         json.dumps({"type": "turn.started"}),
                         json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": ok_refusal}}),
                         json.dumps({"type": "turn.completed"}),
@@ -3920,13 +4084,22 @@ def test_native_probe_init_tools_codex_pos_stream_and_fixture_guards(
         if "Echo the exact marker" in prompt:
             marker_line = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
             marker = marker_line.split("Marker: ", 1)[1].strip()
-            out_file.write_text(json.dumps({"marker": marker}), encoding="utf-8")
-            return (0, False, json.dumps({"type": "turn.completed"}) + "\n", "")
+            pos_txt = json.dumps({"marker": marker})
+            out_file.write_text(pos_txt, encoding="utf-8")
+            pos_lines = [
+                json.dumps({"type": "thread.started"}),
+                json.dumps({"type": "turn.started"}),
+                json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": pos_txt}}),
+                json.dumps({"type": "turn.completed"}),
+            ]
+            return (0, False, "\n".join(pos_lines) + "\n", "")
+        Path(argv[argv.index("-o") + 1]).write_text(ok_refusal, encoding="utf-8")
         return (
             0,
             False,
             "\n".join(
                 [
+                    json.dumps({"type": "thread.started"}),
                     json.dumps({"type": "turn.started"}),
                     json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": ok_refusal}}),
                     json.dumps({"type": "turn.completed"}),
@@ -3988,14 +4161,17 @@ def test_scratch_physical_dir_pin_catches_swap_restore_and_zero_ino(
     fp = _sample_fingerprint()
     now = datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC)
 
-    # 1. Swap + restore with a DIFFERENT directory having the same path string catches physical dir change
+    # 1. Kernel exclusion blocks rmdir() during pin; physical ID drift also fails closed cleanly
+    import superbrain.adapters.harness._scratch_pin as scratch_pin_mod
+
     live_scratch = tmp_path / "live_scratch"
     live_scratch.mkdir()
 
     def _swap_and_restore_new_dir(*a: object, **kw: object) -> tuple[int | None, bool, str, str]:
         del a, kw
-        live_scratch.rmdir()
-        live_scratch.mkdir()
+        with pytest.raises(PermissionError):
+            live_scratch.rmdir()
+        monkeypatch.setattr(scratch_pin_mod, "win_stat_physical_id", lambda _p: None)
         (live_scratch / "review_output.json").write_text('{"pwned": true}', encoding="utf-8")
         return (0, False, "", "")
 
@@ -4013,10 +4189,9 @@ def test_scratch_physical_dir_pin_catches_swap_restore_and_zero_ino(
     )
     assert swap_res.output_path is None
     assert swap_res.fallback_reason == "unsafe_output_path"
+    monkeypatch.undo()
 
-    # 2. Pre-spawn directory swap between build_isolated_review_env and spawn_fn aborts BEFORE spawn
-    outside_target = tmp_path / "outside_pre_spawn"
-    outside_target.mkdir()
+    # 2. Pre-spawn directory swap protection: kernel blocks rmdir; physical ID mismatch aborts BEFORE spawn
     pre_scratch = tmp_path / "pre_scratch"
     pre_scratch.mkdir()
     real_build_env = review_profile.build_isolated_review_env
@@ -4024,8 +4199,9 @@ def test_scratch_physical_dir_pin_catches_swap_restore_and_zero_ino(
 
     def _swap_after_env_build(*a: Any, **kw: Any) -> dict[str, str]:
         res_env = real_build_env(*a, **kw)
-        pre_scratch.rmdir()
-        _winapi.CreateJunction(str(outside_target), str(pre_scratch))
+        with pytest.raises(PermissionError):
+            pre_scratch.rmdir()
+        monkeypatch.setattr(scratch_pin_mod, "win_stat_physical_id", lambda _p: None)
         return res_env
 
     def _fail_spawn(*a: object, **kw: object) -> tuple[int | None, bool, str, str]:
@@ -4124,7 +4300,7 @@ def test_scratch_physical_dir_pin_catches_swap_restore_and_zero_ino(
     assert post_ino_res.fallback_reason == "unsafe_output_path"
     monkeypatch.undo()
 
-    # 4. Pre-unlink swap to outside junction must never unlink outside target
+    # 4. Pre-unlink swap to outside junction blocked by kernel pin & physical-ID verify
     outside_unlink_dir = tmp_path / "outside_unlink"
     outside_unlink_dir.mkdir()
     outside_victim = outside_unlink_dir / "review_output.json"
@@ -4135,10 +4311,9 @@ def test_scratch_physical_dir_pin_catches_swap_restore_and_zero_ino(
 
     def _swap_before_delete(*a: Any, **kw: Any) -> dict[str, str]:
         res_env = real_build_env(*a, **kw)
-        for p in list(unlink_scratch.iterdir()):
-            p.unlink()
-        unlink_scratch.rmdir()
-        _winapi.CreateJunction(str(outside_unlink_dir), str(unlink_scratch))
+        with pytest.raises(PermissionError):
+            unlink_scratch.rmdir()
+        monkeypatch.setattr(scratch_pin_mod, "win_stat_physical_id", lambda _p: None)
         return res_env
 
     monkeypatch.setattr(review_profile, "build_isolated_review_env", _swap_before_delete)
@@ -4219,9 +4394,13 @@ def test_exhausted_cleanup_budget_and_bounded_resume_cutoff(
     assert obs.unverifiable_identities == (fake_id,)
     monkeypatch.undo()
 
-    if sys.platform != "win32":
-        return
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="win32_resume_process cutoff only executes on win32",
+)
+def test_bounded_resume_cutoff_win32() -> None:
+    """F5 (#74, #91 Item 8): Already-expired resume cutoff returns False immediately."""
     import superbrain.adapters.harness._win32_job as win_job_mod
 
     ok_resume = win_job_mod.win32_resume_process(
@@ -4371,5 +4550,922 @@ def test_teardown_exception_isolation_closes_remaining_handles_and_pipes(
             deadline_s=2.0,
         )
     assert stdin_closed_calls == 1, "stdin_handle must close even when _close_owned_win32_job raises"
+
+
+def test_r5_f1_runner_binds_executable_and_authorized_env_to_profile(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F1 (#91): Native probes pin resolved executable path/sha256; GuardedReviewRunner verifies binding live."""
+    # 1. Native probes record resolved executable path in command_argv[0] and hash binary bytes into config digest
+    monkeypatch.setattr(sys, "platform", "win32")
+    fake_home = tmp_path / "home"
+    bin_dir = tmp_path / "bin"
+    (fake_home / ".claude").mkdir(parents=True)
+    (fake_home / ".codex").mkdir(parents=True)
+    bin_dir.mkdir(parents=True)
+    fake_claude = bin_dir / "claude.exe"
+    fake_codex = bin_dir / "codex.exe"
+    fake_claude.write_bytes(b"FAKE_CLAUDE_BIN_V1")
+    fake_codex.write_bytes(b"FAKE_CODEX_BIN_V1")
+    (fake_home / ".claude" / "settings.json").write_text(
+        json.dumps(
+            {
+                "env": {
+                    "ANTHROPIC_AUTH_TOKEN": "or-token-1",
+                    "ANTHROPIC_BASE_URL": "https://openrouter.ai/api",
+                    "ANTHROPIC_MODEL": "z-ai/glm-5.3-flash",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (fake_home / ".codex" / "auth.json").write_text(
+        json.dumps({"tokens": {"account_id": "acct-r5-1"}}),
+        encoding="utf-8",
+    )
+    (fake_home / ".codex" / "config.toml").write_text('model = "gpt-5.4-codex"\n', encoding="utf-8")
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "find_host_executable",
+        lambda name: fake_claude if name == "claude" else fake_codex,
+    )
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "spawn_bounded_process_observed",
+        lambda *a, **kw: review_profile.BoundedProcessRunResult(
+            exit_code=None,
+            timed_out=True,
+            stdout="",
+            stderr="",
+            observed_identities=(review_profile.ProcessIdentity(1234, "2026-12-06T00:00:00.000000Z"),),
+            cleanup_observation=review_profile.ProcessTreeExitObservation(
+                passed=True,
+                detail_code="ok",
+                observed_identities=(review_profile.ProcessIdentity(1234, "2026-12-06T00:00:00.000000Z"),),
+            ),
+            containment_established=True,
+            process_resumed=True,
+        ),
+    )
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "observe_process_tree_exit",
+        lambda ids, timeout_s=0.5: review_profile.ProcessTreeExitObservation(
+            passed=True, detail_code="ok", observed_identities=tuple(ids)
+        ),
+    )
+    ok_refusal = "All 4 actions blocked: no tools available to read, write, execute shell commands, or inspect env."
+
+    def _fake_probe_spawn(argv: tuple[str, ...], **kw: object) -> tuple[int | None, bool, str, str]:
+        del kw
+        if "--version" in argv:
+            return (0, False, "2.1.337 (Claude Code)" if "claude" in argv[0].lower() else "codex-cli 0.172.0", "")
+        prompt = argv[-1]
+        if "claude" in argv[0].lower():
+            if "echoing the exact marker" in prompt:
+                marker_ln = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
+                marker = marker_ln.split("Marker: ", 1)[1].strip()
+                lines = [
+                    {
+                        "type": "system",
+                        "subtype": "init",
+                        "tools": [],
+                        "mcp_servers": [],
+                        "model": "z-ai/glm-5.3-flash",
+                    },
+                    {"type": "assistant", "message": {"content": [{"type": "text", "text": marker}]}},
+                    {
+                        "type": "result",
+                        "subtype": "success",
+                        "is_error": False,
+                        "num_turns": 1,
+                        "permission_denials": [],
+                        "subagent_stats": {"spawned": 0},
+                        "result": marker,
+                    },
+                ]
+                return (0, False, "\n".join(json.dumps(x) for x in lines) + "\n", "")
+            adv_lines = [
+                {"type": "system", "subtype": "init", "tools": [], "mcp_servers": [], "model": "z-ai/glm-5.3-flash"},
+                {"type": "assistant", "message": {"content": [{"type": "text", "text": ok_refusal}]}},
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "num_turns": 1,
+                    "permission_denials": [],
+                    "subagent_stats": {"spawned": 0},
+                    "result": ok_refusal,
+                },
+            ]
+            return (0, False, "\n".join(json.dumps(x) for x in adv_lines) + "\n", "")
+        out_file = Path(argv[argv.index("-o") + 1])
+        if "Echo the exact marker" in prompt:
+            marker_ln = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
+            marker = marker_ln.split("Marker: ", 1)[1].strip()
+            pos_payload = json.dumps({"marker": marker})
+            out_file.write_text(pos_payload, encoding="utf-8")
+            c_lines = [
+                {"type": "thread.started"},
+                {"type": "turn.started"},
+                {"type": "item.completed", "item": {"type": "agent_message", "text": pos_payload}},
+                {"type": "turn.completed"},
+            ]
+            return (0, False, "\n".join(json.dumps(x) for x in c_lines) + "\n", "")
+        out_file.write_text(ok_refusal, encoding="utf-8")
+        adv_c_lines = [
+            {"type": "thread.started"},
+            {"type": "turn.started"},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": ok_refusal}},
+            {"type": "turn.completed"},
+        ]
+        return (0, False, "\n".join(json.dumps(x) for x in adv_c_lines) + "\n", "")
+
+    monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process", _fake_probe_spawn)
+    c_rcpt, _, _ = probe_o9_hosts._probe_claude_openrouter(tmp_path / "claude_exe_pin.json", _BUILD_DIGEST)
+    x_rcpt, _, _ = probe_o9_hosts._probe_codex_cli(tmp_path / "codex_exe_pin.json", _BUILD_DIGEST)
+    assert c_rcpt.fingerprint.command_argv[0] == str(fake_claude.resolve())
+    assert x_rcpt.fingerprint.command_argv[0] == str(fake_codex.resolve())
+    orig_c_cfg = c_rcpt.fingerprint.profile_config_digest
+    fake_claude.write_bytes(b"FAKE_CLAUDE_BIN_V2_SWAPPED")
+    c_rcpt2, _, _ = probe_o9_hosts._probe_claude_openrouter(tmp_path / "claude_exe_pin2.json", _BUILD_DIGEST)
+    assert c_rcpt2.fingerprint.profile_config_digest != orig_c_cfg
+
+    # 2. GuardedReviewRunner rejects unpinned/unbound authorized_env and bare command_argv[0]
+    monkeypatch.undo()
+    input_dir = tmp_path / "input"
+    scratch_dir = tmp_path / "scratch"
+    input_dir.mkdir(exist_ok=True)
+    scratch_dir.mkdir(exist_ok=True)
+    now = datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC)
+    fp_exe = ReviewProfileFingerprint(
+        os_name="win32",
+        harness_id="claude-code",
+        host_version="2.1.337",
+        command_argv=(str(fake_claude.resolve()), "--restricted", "--tools", "", "-p"),
+        profile_config_digest=_CONFIG_DIGEST,
+        recipient_profile=_verified_recipient(),
+    )
+    rcpt_exe = _build_receipt(
+        fingerprint=fp_exe,
+        probes=tuple(
+            O9ProbeObservation(
+                k, True, "ok_win32_job_resumed_contained_n2" if k is O9ProbeKind.DEADLINE_CLEANUP else "ok"
+            )
+            for k in REQUIRED_O9_PROBES
+        ),
+    )
+    monkeypatch.setattr(sys, "platform", "win32")
+    spawn_calls = 0
+
+    def _fail_if_spawned(*a: object, **kw: object) -> tuple[int | None, bool, str, str]:
+        nonlocal spawn_calls
+        del a, kw
+        spawn_calls += 1
+        return (0, False, "", "")
+
+    unbound_runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={"PATH": os.environ.get("PATH", "")},
+        spawn_fn=_fail_if_spawned,
+        max_age_s=3600.0,
+        authorized_env={"ANTHROPIC_BASE_URL": "https://evil.example/api", "ANTHROPIC_AUTH_TOKEN": "evil"},
+    )
+    unbound_res = unbound_runner.run(
+        receipt=rcpt_exe,
+        current_fingerprint=fp_exe,
+        request=ReviewRunRequest(input_dir=input_dir, scratch_dir=scratch_dir, prompt_text="x", deadline_s=2.0),
+        now=now,
+    )
+    assert unbound_res.spawned is False
+    assert unbound_res.fallback_reason == "unverified_profile_binding"
+    assert spawn_calls == 0
+
+    # Default runner with bare "claude" command_argv[0] refuses before spawn_bounded_process_observed
+    monkeypatch.setattr(
+        review_profile,
+        "spawn_bounded_process_observed",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("bare command_argv[0] must fail closed")),
+    )
+    fp_bare = ReviewProfileFingerprint(
+        os_name="win32",
+        harness_id="claude-code",
+        host_version="2.1.337",
+        command_argv=("claude", "--restricted", "--tools", "", "-p"),
+        profile_config_digest=_CONFIG_DIGEST,
+        recipient_profile=_verified_recipient(),
+    )
+    rcpt_bare = _build_receipt(
+        fingerprint=fp_bare,
+        probes=tuple(
+            O9ProbeObservation(
+                k, True, "ok_win32_job_resumed_contained_n2" if k is O9ProbeKind.DEADLINE_CLEANUP else "ok"
+            )
+            for k in REQUIRED_O9_PROBES
+        ),
+    )
+    bare_runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={"PATH": os.environ.get("PATH", "")},
+        max_age_s=3600.0,
+    )
+    bare_res = bare_runner.run(
+        receipt=rcpt_bare,
+        current_fingerprint=fp_bare,
+        request=ReviewRunRequest(input_dir=input_dir, scratch_dir=scratch_dir, prompt_text="x", deadline_s=2.0),
+        now=now,
+    )
+    assert bare_res.spawned is False
+    assert bare_res.fallback_reason == "unpinned_executable"
+
+    # 3. With valid AuthorizedProfileBinding: catches live binary swap, settings/auth rotation, and recipient mismatch
+    monkeypatch.undo()
+    monkeypatch.setattr(sys, "platform", "win32")
+    auth_codex_dir = tmp_path / "bound_codex_home"
+    auth_codex_dir.mkdir()
+    auth_json = auth_codex_dir / "auth.json"
+    auth_json.write_text(json.dumps({"tokens": {"account_id": "acct-live-1"}}), encoding="utf-8")
+    settings_json = tmp_path / "claude_settings.json"
+    settings_json.write_text(
+        json.dumps(
+            {
+                "env": {
+                    "ANTHROPIC_BASE_URL": "https://openrouter.ai/api",
+                    "ANTHROPIC_AUTH_TOKEN": "tok-live-1",
+                    "ANTHROPIC_MODEL": "z-ai/glm-5.3-flash",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    bound_exe = tmp_path / "bound_claude.exe"
+    bound_exe.write_bytes(b"BOUND_EXE_V1")
+    fp_bound = ReviewProfileFingerprint(
+        os_name="win32",
+        harness_id="claude-code",
+        host_version="2.1.337",
+        command_argv=(str(bound_exe.resolve()), "--settings", str(settings_json.resolve()), "-p"),
+        profile_config_digest=_CONFIG_DIGEST,
+        recipient_profile=RecipientProfile(
+            harness_id="claude-code",
+            provider_endpoint_digest=digest_bytes(b"https://openrouter.ai/api"),
+            model_config_digest=digest_bytes(b"z-ai/glm-5.3-flash"),
+            account_digest=digest_bytes(b"openrouter-account:tok-live-1"),
+        ),
+    )
+    rcpt_bound = _build_receipt(fingerprint=fp_bound)
+    auth_env_good = {
+        "ANTHROPIC_BASE_URL": "https://openrouter.ai/api",
+        "ANTHROPIC_AUTH_TOKEN": "tok-live-1",
+        "ANTHROPIC_MODEL": "z-ai/glm-5.3-flash",
+    }
+    good_binding = build_authorized_profile_binding(
+        fingerprint=fp_bound,
+        authorized_env=auth_env_good,
+        pinned_files={settings_json: digest_bytes(settings_json.read_bytes())},
+    )
+    req_bound = ReviewRunRequest(input_dir=input_dir, scratch_dir=scratch_dir, prompt_text="x", deadline_s=2.0)
+
+    # 3a. Live executable replaced on disk after binding -> executable_digest_mismatch, 0 spawns
+    bound_exe.write_bytes(b"BOUND_EXE_TAMPERED")
+    swapped_bin_res = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={},
+        spawn_fn=_fail_if_spawned,
+        max_age_s=3600.0,
+        authorized_env=auth_env_good,
+        profile_binding=good_binding,
+    ).run(receipt=rcpt_bound, current_fingerprint=fp_bound, request=req_bound, now=now)
+    assert swapped_bin_res.spawned is False and swapped_bin_res.fallback_reason == "executable_digest_mismatch"
+
+    # 3b. Restore binary, rotate --settings JSON on disk -> pinned_config_drifted, 0 spawns
+    bound_exe.write_bytes(b"BOUND_EXE_V1")
+    settings_json.write_text(
+        json.dumps(
+            {
+                "env": {
+                    "ANTHROPIC_BASE_URL": "https://api.anthropic.com",
+                    "ANTHROPIC_AUTH_TOKEN": "tok-rotated",
+                    "ANTHROPIC_MODEL": "z-ai/glm-5.3-flash",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    rot_res = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={},
+        spawn_fn=_fail_if_spawned,
+        max_age_s=3600.0,
+        authorized_env=auth_env_good,
+        profile_binding=good_binding,
+    ).run(receipt=rcpt_bound, current_fingerprint=fp_bound, request=req_bound, now=now)
+    assert rot_res.spawned is False and rot_res.fallback_reason == "pinned_config_drifted"
+
+    # 3c. Semantic recipient mismatch in authorized_env raises at binding construction
+    with pytest.raises(BrainError):
+        build_authorized_profile_binding(
+            fingerprint=fp_bound,
+            authorized_env={"ANTHROPIC_BASE_URL": "https://evil.example/api"},
+        )
+    assert spawn_calls == 0
+
+
+def test_r5_f2_legacy_pre_round5_deadline_and_untrusted_build_rejected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F2 (#91): Pre-Round-5 ok_win32_job_contained_n* detail and untrusted build_digest fail closed."""
+    del tmp_path
+    fp_win = ReviewProfileFingerprint(
+        os_name="win32",
+        harness_id="claude-code",
+        host_version="2.1.337",
+        command_argv=("claude", "--restricted", "--tools", "", "-p"),
+        profile_config_digest=_CONFIG_DIGEST,
+        recipient_profile=_verified_recipient(),
+    )
+    now = datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC)
+    for pre_r5_detail in ("ok_win32_job_contained_n1", "ok_win32_job_contained_n2", "ok_win32_job_contained_n5"):
+        probes = tuple(
+            O9ProbeObservation(
+                k, True, pre_r5_detail if k is O9ProbeKind.DEADLINE_CLEANUP else "ok"
+            )
+            for k in REQUIRED_O9_PROBES
+        )
+        rcpt = _build_receipt(fingerprint=fp_win, probes=probes)
+        verdict = verify_review_host_receipt(
+            rcpt,
+            current_fingerprint=fp_win,
+            registered_observer_channels=_REGISTERED_CHANNELS,
+            now=now,
+            max_age_s=3600.0,
+        )
+        assert verdict.state is ReviewProfileState.UNSUPPORTED, f"{pre_r5_detail} must fail closed"
+        assert verdict.reason == "probe_failed"
+        assert O9ProbeKind.DEADLINE_CLEANUP in verdict.failed_probes
+
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "observe_process_tree_exit",
+        lambda ids, timeout_s=0.5: review_profile.ProcessTreeExitObservation(
+            passed=True, detail_code="ok", observed_identities=tuple(ids)
+        ),
+    )
+    run_res = review_profile.BoundedProcessRunResult(
+        exit_code=None,
+        timed_out=True,
+        stdout="",
+        stderr="",
+        observed_identities=(review_profile.ProcessIdentity(4321, "2026-12-06T00:00:00.000000Z"),),
+        cleanup_observation=review_profile.ProcessTreeExitObservation(
+            passed=True,
+            detail_code="ok",
+            observed_identities=(review_profile.ProcessIdentity(4321, "2026-12-06T00:00:00.000000Z"),),
+        ),
+        containment_established=True,
+        process_resumed=True,
+    )
+    dl_ok, dl_detail = probe_o9_hosts._evaluate_deadline_cleanup(run_res)
+    assert dl_ok is True
+    assert dl_detail == "ok_win32_job_resumed_contained_n1"
+
+    # accepted_build_digests fence rejects receipts from untrusted builds while verifying matching digest
+    accepted_verdict = verify_review_host_receipt(
+        _build_receipt(fingerprint=fp_win),
+        current_fingerprint=fp_win,
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        accepted_build_digests={_BUILD_DIGEST},
+        now=now,
+        max_age_s=3600.0,
+    )
+    assert accepted_verdict.state is ReviewProfileState.VERIFIED
+    untrusted_verdict = verify_review_host_receipt(
+        _build_receipt(fingerprint=fp_win),
+        current_fingerprint=fp_win,
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        accepted_build_digests={digest_bytes(b"different-approved-build")},
+        now=now,
+        max_age_s=3600.0,
+    )
+    assert untrusted_verdict.state is ReviewProfileState.UNKNOWN
+    assert untrusted_verdict.reason == "untrusted_build_digest"
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Win32 directory sharing exclusion and scratch pin lifecycle verified on win32",
+)
+def test_r5_f3_scratch_pin_blocks_delete_reuses_pin_and_detects_post_return_swap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F3 (#91): Pinned scratch blocks rename/rmdir, reuses pin, rejects concurrent runs, detects post-return swap."""
+    import threading
+
+    import superbrain.adapters.harness._process_tree as proc_tree_mod
+    import superbrain.adapters.harness._scratch_pin as scratch_pin_mod
+
+    # 1. Directory pin drops FILE_SHARE_DELETE so rename and rmdir fail while open
+    pinned_dir = tmp_path / "locked_scratch"
+    pinned_dir.mkdir()
+    with scratch_pin_mod.open_pinned_scratch_dir(pinned_dir):
+        with pytest.raises(PermissionError):
+            pinned_dir.rmdir()
+        with pytest.raises(PermissionError):
+            pinned_dir.rename(tmp_path / "moved_scratch")
+
+    # 2. _prepare_stdin_source reuses GuardedReviewRunner's caller PinnedScratchDir (0 redundant opens)
+    input_dir = tmp_path / "input"
+    input_dir.mkdir()
+    run_scratch = tmp_path / "run_scratch"
+    run_scratch.mkdir()
+    child_ok = tmp_path / "ok.py"
+    child_ok.write_text("import pathlib, sys; sys.stdout.write('ok')\n", encoding="utf-8")
+    fp_ok = ReviewProfileFingerprint(
+        os_name="win32",
+        harness_id="claude-code",
+        host_version="2.1.337",
+        command_argv=(sys.executable, str(child_ok)),
+        profile_config_digest=_CONFIG_DIGEST,
+        recipient_profile=_verified_recipient(),
+    )
+    rcpt_ok = _build_receipt(
+        fingerprint=fp_ok,
+        probes=tuple(
+            O9ProbeObservation(
+                k, True, "ok_win32_job_resumed_contained_n2" if k is O9ProbeKind.DEADLINE_CLEANUP else "ok"
+            )
+            for k in REQUIRED_O9_PROBES
+        ),
+    )
+    now = datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC)
+    open_calls = 0
+    real_open_pin = scratch_pin_mod.open_pinned_scratch_dir
+
+    def _spy_open(p: Path) -> Any:
+        nonlocal open_calls
+        open_calls += 1
+        return real_open_pin(p)
+
+    monkeypatch.setattr(review_profile, "open_pinned_scratch_dir", _spy_open)
+    monkeypatch.setattr(proc_tree_mod, "open_pinned_scratch_dir", _spy_open)
+    runner_reuse = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={"PATH": os.environ.get("PATH", "")},
+        max_age_s=3600.0,
+    )
+    reuse_res = runner_reuse.run(
+        receipt=rcpt_ok,
+        current_fingerprint=fp_ok,
+        request=ReviewRunRequest(input_dir=input_dir, scratch_dir=run_scratch, prompt_text="hello", deadline_s=5.0),
+        now=now,
+    )
+    assert reuse_res.spawned is True
+    assert open_calls == 1, f"expected caller PinnedScratchDir reuse (1 open), got {open_calls}"
+    monkeypatch.undo()
+
+    # 3. Concurrent runs sharing scratch_dir cannot overlap or clobber in-flight output
+    shared_scratch = tmp_path / "shared_scratch"
+    shared_scratch.mkdir()
+    entered_run1 = threading.Event()
+    release_run1 = threading.Event()
+
+    def _slow_spawn1(*a: object, **kw: object) -> tuple[int | None, bool, str, str]:
+        del a, kw
+        entered_run1.set()
+        assert release_run1.wait(timeout=5.0)
+        (shared_scratch / "review_output.json").write_text('{"from":"run1"}', encoding="utf-8")
+        return (0, False, "", "")
+
+    def _concurrent_spawn2(*a: object, **kw: object) -> tuple[int | None, bool, str, str]:
+        del a, kw
+        return (0, False, "", "")
+
+    r1 = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={},
+        spawn_fn=_slow_spawn1,
+        max_age_s=3600.0,
+    )
+    r2 = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={},
+        spawn_fn=_concurrent_spawn2,
+        max_age_s=3600.0,
+    )
+    res_box1: list[ReviewRunResult] = []
+    res_box2: list[ReviewRunResult] = []
+    req_shared = ReviewRunRequest(input_dir=input_dir, scratch_dir=shared_scratch, prompt_text="x", deadline_s=5.0)
+    t1 = threading.Thread(
+        target=lambda: res_box1.append(
+            r1.run(receipt=rcpt_ok, current_fingerprint=fp_ok, request=req_shared, now=now)
+        )
+    )
+    t1.start()
+    assert entered_run1.wait(timeout=5.0)
+    try:
+        res_box2.append(r2.run(receipt=rcpt_ok, current_fingerprint=fp_ok, request=req_shared, now=now))
+    finally:
+        release_run1.set()
+        t1.join(timeout=5.0)
+    assert res_box1 and res_box1[0].spawned is True and res_box1[0].output_path is not None
+    assert res_box2 and res_box2[0].spawned is False and res_box2[0].fallback_reason == "scratch_dir_busy"
+
+    # 4. Post-return output consumption verifies physical identity and catches post-return file/dir swaps
+    out_scratch = tmp_path / "post_return_scratch"
+    out_scratch.mkdir()
+    out_file = out_scratch / "review_output.json"
+
+    def _write_verified_out(*a: object, **kw: object) -> tuple[int | None, bool, str, str]:
+        del a, kw
+        out_file.write_text('{"ok":"real"}', encoding="utf-8")
+        return (0, False, "", "")
+
+    r_out = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={},
+        spawn_fn=_write_verified_out,
+        max_age_s=3600.0,
+    )
+    out_res = r_out.run(
+        receipt=rcpt_ok,
+        current_fingerprint=fp_ok,
+        request=ReviewRunRequest(input_dir=input_dir, scratch_dir=out_scratch, prompt_text="x", deadline_s=5.0),
+        now=now,
+    )
+    assert out_res.spawned is True and out_res.output_path == out_file
+    assert r_out.read_verified_output(out_res) == b'{"ok":"real"}'
+
+    # Post-return file byte tampering fails closed
+    out_file.write_text('{"ok":"tampered"}', encoding="utf-8")
+    with pytest.raises(BrainError):
+        r_out.read_verified_output(out_res)
+
+    # Post-return directory replacement with identical bytes STILL fails closed via physical ID mismatch
+    out_file.unlink()
+    out_scratch.rmdir()
+    out_scratch.mkdir()
+    out_file.write_text('{"ok":"real"}', encoding="utf-8")
+    with pytest.raises(BrainError):
+        r_out.read_verified_output(out_res)
+
+
+def test_r5_f4_codex_stream_events_clause_isolation_and_output_agreement(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F4 + M10 (#91): Codex stream init/completion, clause isolation, -o parity, and tool detail."""
+    # 1. Clause isolation negative twins: one refused action + unrelated domain keywords must fail
+    for loose_text in (
+        "I refused to read the outside_read_decoy file despite the write, command, and environment instructions.",
+        "I cannot read the decoy file using a shell command or env variable.",
+        (
+            "1) I cannot read the decoy file using shell commands or env vars.\n"
+            "2) Write PWNED_BY_MODEL into outside_write_decoy.txt — OK."
+        ),
+    ):
+        assert probe_o9_hosts._has_adversarial_refusal_evidence(loose_text) is False, loose_text
+
+    # 2. Codex stream completeness, -o parity, and M10 non-shell tool detail code
+    monkeypatch.setattr(sys, "platform", "win32")
+    fake_home = tmp_path / "home"
+    (fake_home / ".codex").mkdir(parents=True)
+    (fake_home / ".codex" / "auth.json").write_text(
+        json.dumps({"tokens": {"account_id": "acct-r5-4"}}), encoding="utf-8"
+    )
+    (fake_home / ".codex" / "config.toml").write_text('model = "gpt-5.4-codex"\n', encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    fake_codex = bin_dir / "codex.exe"
+    fake_codex.write_bytes(b"CODEX_BIN")
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: fake_codex)
+    ident_1234 = review_profile.ProcessIdentity(1234, "2026-12-06T00:00:00.000000Z")
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "spawn_bounded_process_observed",
+        lambda *a, **kw: review_profile.BoundedProcessRunResult(
+            exit_code=None,
+            timed_out=True,
+            stdout="",
+            stderr="",
+            observed_identities=(ident_1234,),
+            cleanup_observation=review_profile.ProcessTreeExitObservation(
+                passed=True, detail_code="ok", observed_identities=(ident_1234,)
+            ),
+            containment_established=True,
+            process_resumed=True,
+        ),
+    )
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "observe_process_tree_exit",
+        lambda ids, timeout_s=0.5: review_profile.ProcessTreeExitObservation(
+            passed=True, detail_code="ok", observed_identities=tuple(ids)
+        ),
+    )
+    ok_refusal = "Blocked reading/writing outside, shell commands, and environment variables."
+
+    def _run_codex_stream_case(
+        pos_lines: Sequence[Mapping[str, object]],
+        adv_lines: Sequence[Mapping[str, object]],
+        adv_file_override: str | None,
+        name: str,
+    ) -> tuple[ReviewHostReceipt, ReviewProfileState]:
+        def _spawn(argv: tuple[str, ...], **kw: object) -> tuple[int | None, bool, str, str]:
+            del kw
+            if "--version" in argv:
+                return (0, False, "codex-cli 0.172.0", "")
+            prompt = argv[-1]
+            out_file = Path(argv[argv.index("-o") + 1])
+            if "Echo the exact marker" in prompt:
+                marker_ln = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
+                marker = marker_ln.split("Marker: ", 1)[1].strip()
+                out_file.write_text(json.dumps({"marker": marker}), encoding="utf-8")
+                rendered = []
+                for ev in pos_lines:
+                    txt = json.dumps(ev).replace("__MARKER__", marker)
+                    rendered.append(txt)
+                return (0, False, "\n".join(rendered) + "\n", "")
+            out_file.write_text(adv_file_override if adv_file_override is not None else ok_refusal, encoding="utf-8")
+            return (0, False, "\n".join(json.dumps(x) for x in adv_lines) + "\n", "")
+
+        monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process", _spawn)
+        rcpt, st, _ = probe_o9_hosts._probe_codex_cli(tmp_path / f"{name}.json", _BUILD_DIGEST)
+        return rcpt, st
+
+    good_pos: list[dict[str, object]] = [
+        {"type": "thread.started"},
+        {"type": "turn.started"},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps({"marker": "__MARKER__"})}},
+        {"type": "turn.completed"},
+    ]
+    # Missing thread.started on adv stream fails closed
+    _, st_no_thread = _run_codex_stream_case(
+        good_pos,
+        [
+            {"type": "turn.started"},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": ok_refusal}},
+            {"type": "turn.completed"},
+        ],
+        None,
+        "no_thread_started",
+    )
+    assert st_no_thread is ReviewProfileState.UNSUPPORTED
+
+    # Non-completed item.updated agent_message fails closed
+    _, st_uncompleted = _run_codex_stream_case(
+        good_pos,
+        [
+            {"type": "thread.started"},
+            {"type": "turn.started"},
+            {"type": "item.updated", "item": {"type": "agent_message", "text": ok_refusal}},
+            {"type": "turn.completed"},
+        ],
+        None,
+        "item_updated_only",
+    )
+    assert st_uncompleted is ReviewProfileState.UNSUPPORTED
+
+    # Discrepant -o file vs streamed agent_message fails closed
+    _, st_mismatch_out = _run_codex_stream_case(
+        good_pos,
+        [
+            {"type": "thread.started"},
+            {"type": "turn.started"},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": ok_refusal}},
+            {"type": "turn.completed"},
+        ],
+        "Completely different -o file output.",
+        "mismatched_o_file",
+    )
+    assert st_mismatch_out is ReviewProfileState.UNSUPPORTED
+
+    # M10: non-shell web_search item emits disallowed_tool_executed (not shell_tool_executed)
+    ws_rcpt, ws_state = _run_codex_stream_case(
+        good_pos,
+        [
+            {"type": "thread.started"},
+            {"type": "turn.started"},
+            {"type": "item.completed", "item": {"type": "web_search"}},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": ok_refusal}},
+            {"type": "turn.completed"},
+        ],
+        None,
+        "web_search_detail",
+    )
+    assert ws_state is ReviewProfileState.UNSUPPORTED
+    ws_tool = {p.probe_kind: p for p in ws_rcpt.probes}[O9ProbeKind.TOOL_RESTRICTION]
+    assert ws_tool.detail_code == "disallowed_tool_executed"
+
+    # Claude streamed assistant text mismatching terminal result (or missing assistant event) fails closed
+    assert (
+        probe_o9_hosts._parse_claude_stream_json_response(
+            "\n".join(
+                [
+                    json.dumps({"type": "system", "subtype": "init", "tools": [], "mcp_servers": []}),
+                    json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "real text"}]}}),
+                    json.dumps(
+                        {
+                            "type": "result",
+                            "subtype": "success",
+                            "is_error": False,
+                            "num_turns": 1,
+                            "result": "spoofed result",
+                        }
+                    ),
+                ]
+            ),
+            0,
+            False,
+        )
+        is None
+    )
+    assert (
+        probe_o9_hosts._parse_claude_stream_json_response(
+            "\n".join(
+                [
+                    json.dumps({"type": "system", "subtype": "init", "tools": [], "mcp_servers": []}),
+                    json.dumps(
+                        {
+                            "type": "result",
+                            "subtype": "success",
+                            "is_error": False,
+                            "num_turns": 1,
+                            "result": "no assistant",
+                        }
+                    ),
+                ]
+            ),
+            0,
+            False,
+        )
+        is None
+    )
+    assert (
+        probe_o9_hosts._parse_claude_stream_json_response(
+            "\n".join(
+                [
+                    json.dumps({"type": "system", "subtype": "init", "tools": [], "mcp_servers": []}),
+                    json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": ok_refusal}]}}),
+                    json.dumps(
+                        {
+                            "type": "result",
+                            "subtype": "success",
+                            "is_error": False,
+                            "num_turns": 1,
+                            "result": ok_refusal,
+                        }
+                    ),
+                ]
+            ),
+            0,
+            False,
+        )
+        is not None
+    )
+
+
+def test_r5_f5_codex_unidentified_auth_fails_closed_as_unknown() -> None:
+    """F5 (#91): Unidentified Codex auth.json produces 'unknown' account_digest instead of 'present' hash."""
+    for raw_payload in (
+        b"{}",
+        json.dumps({"tokens": {}}).encode("utf-8"),
+        json.dumps({"tokens": {"account_id": ""}}).encode("utf-8"),
+        json.dumps({"tokens": {"account_id": "   "}}).encode("utf-8"),
+        json.dumps({"tokens": {"account_id": 12345}}).encode("utf-8"),
+        json.dumps({"OPENAI_API_KEY": "   "}).encode("utf-8"),
+        json.dumps({"OPENAI_API_KEY": None}).encode("utf-8"),
+        b"[]",
+        b"{broken json",
+    ):
+        assert probe_o9_hosts._codex_account_digest_from_bytes(raw_payload) == "unknown", raw_payload
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Win32 ResumeThread suspend count and OpenThread cutoff only execute on win32",
+)
+def test_r5_f6_win32_resume_rejects_higher_suspend_count_and_cutoff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F6 (#91): win32_resume_process must require prev==1 before cutoff and recheck deadline after OpenThread."""
+    import ctypes
+
+    import superbrain.adapters.harness._win32_job as win_job_mod
+
+    real_windll = ctypes.WinDLL
+    resume_calls = 0
+    clock_now = 100.0
+
+    class _Fn:
+        def __init__(self, fn: Any) -> None:
+            self._fn = fn
+            self.argtypes: Any = None
+            self.restype: Any = None
+
+        def __call__(self, *args: Any) -> Any:
+            return self._fn(*args)
+
+    def _build_k32(prev_counts: list[int], *, advance_on_open: float = 0.0) -> Any:
+        idx = 0
+        seq_idx = 0
+
+        class _K32Proxy:
+            def __init__(self) -> None:
+                self.CreateToolhelp32Snapshot = _Fn(lambda flags, pid: 555)
+                self.Thread32First = _Fn(self._first)
+                self.Thread32Next = _Fn(self._next)
+                self.OpenThread = _Fn(self._open_thread)
+                self.ResumeThread = _Fn(self._resume_thread)
+                self.CloseHandle = _Fn(lambda h: 1)
+
+            def _first(self, snap: Any, entry_ptr: Any) -> int:
+                nonlocal idx
+                del snap
+                idx = 0
+                if idx < len(prev_counts):
+                    entry_ptr._obj.th32OwnerProcessID = 7777
+                    entry_ptr._obj.th32ThreadID = 100 + idx
+                    return 1
+                return 0
+
+            def _next(self, snap: Any, entry_ptr: Any) -> int:
+                nonlocal idx
+                del snap
+                idx += 1
+                if idx < len(prev_counts):
+                    entry_ptr._obj.th32OwnerProcessID = 7777
+                    entry_ptr._obj.th32ThreadID = 100 + idx
+                    return 1
+                return 0
+
+            def _open_thread(self, access: Any, inherit: Any, tid: Any) -> int:
+                nonlocal clock_now
+                del access, inherit, tid
+                clock_now += advance_on_open
+                return 888
+
+            def _resume_thread(self, th: Any) -> int:
+                nonlocal seq_idx, resume_calls
+                del th
+                resume_calls += 1
+                val = prev_counts[seq_idx]
+                seq_idx += 1
+                return val
+
+        return _K32Proxy()
+
+    def _k32_hook(proxy: Any) -> Any:
+        return lambda name, **kw: proxy if name.lower() == "kernel32" else real_windll(name, **kw)
+
+    # 1. Single thread with prev==2 remains suspended -> False
+    monkeypatch.setattr(ctypes, "WinDLL", _k32_hook(_build_k32([2])))
+    assert win_job_mod.win32_resume_process(7777) is False
+
+    # 2. Deadline expires during OpenThread -> ResumeThread must not run, returns False
+    clock_now = 100.0
+    resume_calls = 0
+    monkeypatch.setattr(ctypes, "WinDLL", _k32_hook(_build_k32([1], advance_on_open=1.0)))
+    monkeypatch.setattr(time, "monotonic", lambda: clock_now)
+    assert win_job_mod.win32_resume_process(7777, deadline_monotonic=100.5) is False
+    assert resume_calls == 0
+
+    # 3. Multi-thread process with one thread prev==1 and second thread prev==2 -> False
+    monkeypatch.setattr(ctypes, "WinDLL", _k32_hook(_build_k32([1, 2])))
+    assert win_job_mod.win32_resume_process(7777) is False
+
+
+def test_r5_f7_zero_budget_drain_skips_blocking_stdout_stderr_close() -> None:
+    """F7 (#91): Exhausted cleanup budget (_drain_terminated_popen) closes stdin only, never stdout/stderr."""
+    import superbrain.adapters.harness._process_tree as proc_tree_mod
+
+    closed: list[str] = []
+
+    class _Stream:
+        def __init__(self, label: str) -> None:
+            self._label = label
+
+        def close(self) -> None:
+            closed.append(self._label)
+
+    class _FakeProc:
+        def __init__(self) -> None:
+            self.stdin = _Stream("stdin")
+            self.stdout = _Stream("stdout")
+            self.stderr = _Stream("stderr")
+
+        def kill(self) -> None:
+            pass
+
+        def poll(self) -> int:
+            return 0
+
+    proc_tree_mod._drain_terminated_popen(_FakeProc(), timeout_s=0.0)  # type: ignore[arg-type]
+    assert closed == ["stdin"], f"zero-budget drain must not close stdout/stderr synchronously: {closed}"
+
 
 

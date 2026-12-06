@@ -1,0 +1,250 @@
+"""Win32 handle and NT kernel-relative helpers for physical scratch pinning (SP4-0)."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import Any
+
+from superbrain.adapters.os.physical_fs import stat_physical_identity, win_physical_id_from_handle
+from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.ports.os import PhysicalObjectId
+
+_INVALID_SCRATCH_MSG = "scratch_dir must be an existing non-symlink directory"
+
+if sys.platform == "win32":
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    USE_WIN32_HANDLES = True
+
+    _K32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _NTDLL = ctypes.WinDLL("ntdll")
+    _INVALID_HANDLE = ctypes.c_void_p(-1).value
+    _OPEN_EXISTING = 3
+    _DIR_OPEN_ACCESS = 0x0001 | 0x0080 | 0x00100000  # FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE
+    FILE_SHARE_ALL = 0x1 | 0x2 | 0x4
+    FILE_SHARE_PIN_DIR = 0x1 | 0x2  # Exclude FILE_SHARE_DELETE so pinned dir cannot move/unlink
+    _FILE_FLAGS_NOFOLLOW_DIR = 0x02000000 | 0x00200000  # BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+    _NT_OBJ_CASE_INSENSITIVE = 0x00000040
+    NT_FILE_OPEN = 1
+    NT_FILE_CREATE = 2
+    NT_FILE_OPEN_IF = 3
+    NT_STATUS_NO_SUCH = frozenset({0xC0000034, 0xC000003A})
+    NT_DELETE_ACCESS = 0x00010000 | 0x0080 | 0x00100000
+    NT_ATTR_ACCESS = 0x0080 | 0x00100000
+    NT_READ_ATTR_ACCESS = 0x0001 | 0x0080 | 0x00100000
+    NT_TEMP_RW_ACCESS = 0x80000000 | 0x40000000 | 0x00010000 | 0x00100000
+    NT_OPEN_NOFOLLOW_OPTS = 0x00200000 | 0x00000020  # OPEN_REPARSE_POINT | SYNCHRONOUS_IO_NONALERT
+    NT_TEMP_OPTS = NT_OPEN_NOFOLLOW_OPTS | 0x00000040 | 0x00001000  # + NON_DIRECTORY_FILE | DELETE_ON_CLOSE
+    FILE_ATTRIBUTE_NORMAL = 0x80
+    _FILE_DISPOSITION_INFO = 4
+
+    class _UnicodeString(ctypes.Structure):
+        _fields_ = [("Length", wintypes.USHORT), ("MaximumLength", wintypes.USHORT), ("Buffer", wintypes.LPWSTR)]
+
+    class _ObjectAttributes(ctypes.Structure):
+        _fields_ = [
+            ("Length", wintypes.ULONG),
+            ("RootDirectory", wintypes.HANDLE),
+            ("ObjectName", ctypes.POINTER(_UnicodeString)),
+            ("Attributes", wintypes.ULONG),
+            ("SecurityDescriptor", ctypes.c_void_p),
+            ("SecurityQualityOfService", ctypes.c_void_p),
+        ]
+
+    class _IoStatusBlock(ctypes.Structure):
+        _fields_ = [("Status", ctypes.c_long), ("Information", ctypes.c_size_t)]
+
+    class _FileDispositionInfo(ctypes.Structure):
+        _fields_ = [("DeleteFile", wintypes.BOOLEAN)]
+
+    _CREATE_FILE_W = _K32.CreateFileW
+    _CREATE_FILE_W.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    _CREATE_FILE_W.restype = wintypes.HANDLE
+    _SET_FILE_INFO = _K32.SetFileInformationByHandle
+    _SET_FILE_INFO.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    _SET_FILE_INFO.restype = wintypes.BOOL
+    _CLOSE_HANDLE = _K32.CloseHandle
+    _CLOSE_HANDLE.argtypes = [wintypes.HANDLE]
+    _CLOSE_HANDLE.restype = wintypes.BOOL
+    _NT_CREATE_FILE = _NTDLL.NtCreateFile
+    _NT_CREATE_FILE.argtypes = [
+        ctypes.POINTER(wintypes.HANDLE),
+        wintypes.ULONG,
+        ctypes.POINTER(_ObjectAttributes),
+        ctypes.POINTER(_IoStatusBlock),
+        ctypes.c_void_p,
+        wintypes.ULONG,
+        wintypes.ULONG,
+        wintypes.ULONG,
+        wintypes.ULONG,
+        ctypes.c_void_p,
+        wintypes.ULONG,
+    ]
+    _NT_CREATE_FILE.restype = ctypes.c_long
+
+    def nt_open_relative(
+        dir_handle: int,
+        name: str,
+        *,
+        desired_access: int,
+        create_disposition: int,
+        create_options: int,
+        file_attributes: int = 0,
+        share_access: int = FILE_SHARE_ALL,
+    ) -> tuple[int, int]:
+        name_buf = ctypes.create_unicode_buffer(name)
+        utf16_len = len(name.encode("utf-16-le"))
+        us = _UnicodeString(utf16_len, utf16_len, ctypes.cast(name_buf, wintypes.LPWSTR))
+        oa = _ObjectAttributes(
+            ctypes.sizeof(_ObjectAttributes),
+            wintypes.HANDLE(dir_handle),
+            ctypes.pointer(us),
+            _NT_OBJ_CASE_INSENSITIVE,
+            None,
+            None,
+        )
+        iosb = _IoStatusBlock()
+        out_handle = wintypes.HANDLE()
+        status = (
+            int(
+                _NT_CREATE_FILE(
+                    ctypes.byref(out_handle),
+                    desired_access,
+                    ctypes.byref(oa),
+                    ctypes.byref(iosb),
+                    None,
+                    file_attributes,
+                    share_access,
+                    create_disposition,
+                    create_options,
+                    None,
+                    0,
+                )
+            )
+            & 0xFFFFFFFF
+        )
+        raw = int(out_handle.value or 0) if status == 0 else 0
+        return status, raw
+
+    def win_open_pinned_dir_handle(resolved: Path) -> int:
+        raw_h = _CREATE_FILE_W(
+            str(resolved),
+            _DIR_OPEN_ACCESS,
+            FILE_SHARE_PIN_DIR,
+            None,
+            _OPEN_EXISTING,
+            _FILE_FLAGS_NOFOLLOW_DIR,
+            None,
+        )
+        if raw_h == _INVALID_HANDLE or not raw_h:
+            raise BrainError(ErrorCode.INVALID_INPUT, _INVALID_SCRATCH_MSG)
+        return int(raw_h)
+
+    def win_stat_physical_id(target: Path) -> PhysicalObjectId | None:
+        raw_h = _CREATE_FILE_W(
+            str(target),
+            0,
+            FILE_SHARE_ALL,
+            None,
+            _OPEN_EXISTING,
+            _FILE_FLAGS_NOFOLLOW_DIR,
+            None,
+        )
+        if raw_h == _INVALID_HANDLE or not raw_h:
+            return None
+        try:
+            return win_physical_id_from_handle(int(raw_h), target)
+        finally:
+            _CLOSE_HANDLE(wintypes.HANDLE(raw_h))
+
+    def win_mark_delete_on_close(handle: int) -> bool:
+        disp = _FileDispositionInfo(1)
+        return bool(
+            _SET_FILE_INFO(
+                wintypes.HANDLE(handle),
+                _FILE_DISPOSITION_INFO,
+                ctypes.byref(disp),
+                ctypes.sizeof(disp),
+            )
+        )
+
+    def win_close_handle(handle: int) -> None:
+        _CLOSE_HANDLE(wintypes.HANDLE(handle))
+
+    def win_open_osfhandle(handle: int, flags: int) -> int:
+        return msvcrt.open_osfhandle(handle, flags)
+
+    def win_physical_id_or_raise(handle: int, path: Path) -> PhysicalObjectId:
+        return win_physical_id_from_handle(handle, path)
+else:
+    USE_WIN32_HANDLES = False
+    FILE_SHARE_ALL = 0x1 | 0x2 | 0x4
+    FILE_SHARE_PIN_DIR = 0x1 | 0x2
+    NT_FILE_OPEN = 1
+    NT_FILE_CREATE = 2
+    NT_FILE_OPEN_IF = 3
+    NT_STATUS_NO_SUCH: frozenset[int] = frozenset()
+    NT_DELETE_ACCESS = 0
+    NT_ATTR_ACCESS = 0
+    NT_READ_ATTR_ACCESS = 0
+    NT_TEMP_RW_ACCESS = 0
+    NT_OPEN_NOFOLLOW_OPTS = 0
+    NT_TEMP_OPTS = 0
+    FILE_ATTRIBUTE_NORMAL = 0
+
+    def nt_open_relative(dir_handle: int, name: str, **kw: Any) -> tuple[int, int]:
+        raise RuntimeError("win32 only")
+
+    def win_open_pinned_dir_handle(resolved: Path) -> int:
+        raise RuntimeError("win32 only")
+
+    def win_stat_physical_id(target: Path) -> PhysicalObjectId | None:
+        return stat_physical_identity(target)
+
+    def win_mark_delete_on_close(handle: int) -> bool:
+        return False
+
+    def win_close_handle(handle: int) -> None:
+        return None
+
+    def win_open_osfhandle(handle: int, flags: int) -> int:
+        raise RuntimeError("win32 only")
+
+    def win_physical_id_or_raise(handle: int, path: Path) -> PhysicalObjectId:
+        return stat_physical_identity(path)
+
+
+__all__ = [
+    "FILE_ATTRIBUTE_NORMAL",
+    "FILE_SHARE_ALL",
+    "FILE_SHARE_PIN_DIR",
+    "NT_ATTR_ACCESS",
+    "NT_DELETE_ACCESS",
+    "NT_FILE_CREATE",
+    "NT_FILE_OPEN",
+    "NT_FILE_OPEN_IF",
+    "NT_OPEN_NOFOLLOW_OPTS",
+    "NT_READ_ATTR_ACCESS",
+    "NT_STATUS_NO_SUCH",
+    "NT_TEMP_OPTS",
+    "NT_TEMP_RW_ACCESS",
+    "USE_WIN32_HANDLES",
+    "nt_open_relative",
+    "win_close_handle",
+    "win_mark_delete_on_close",
+    "win_open_osfhandle",
+    "win_open_pinned_dir_handle",
+    "win_physical_id_or_raise",
+    "win_stat_physical_id",
+]
