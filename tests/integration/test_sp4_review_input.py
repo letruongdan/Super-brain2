@@ -26,10 +26,12 @@ from superbrain.domain.improvement.review_input import (
     NewRecipientApproval,
     OutboundReviewItem,
     ReviewCandidateItem,
+    ReviewJobInternalMetadata,
     ReviewPolicyStoreView,
     ReviewSendBranch,
     ReviewSourceKind,
     SelectedReviewItem,
+    SkillReviewFallback,
     build_skill_review_fallback,
     compute_review_window_digest,
     execute_prepared_review,
@@ -45,8 +47,10 @@ from tests.support.sp4_review_input_fixtures import (
     BASE_TIME,
     BUILD_DIGEST,
     CHECKOUT_ID,
+    CONFIG_DIGEST,
     FIXTURE_SCOPE_LABEL,
     MODEL_ALT,
+    MODEL_PRIMARY,
     OTHER_CHECKOUT_ID,
     OTHER_OWNER_ID,
     OTHER_REPO_ID,
@@ -2437,3 +2441,308 @@ def test_stage2_round5_post_scan_freeze_tokens_exposure_and_cutoffs(tmp_path: Pa
     assert execute_prepared_review(
         job=p_cut.job, live=ctx, runner=pos_r5_runner, request_template=req
     ).invoked is True
+
+
+def test_stage2_round6_event_refs_digest_tokens_strenum_and_clone(tmp_path: Path) -> None:
+    """Round-6 F1-F2 + M1/M2/M4: event ObjectRef check, digest/item_id tokens, StrEnum, direct clone."""
+    ctx, store, items, expected_bytes = build_dataset_1_resend()
+    ctx2, store2, items2, expected2 = build_dataset_2_new_recipient()
+    req = make_run_request(tmp_path)
+    runner = FakeSendPointRunner()
+    prep_valid = prepare_review_job(live=ctx, candidates=items)
+    assert prep_valid.job is not None
+
+    # F1: Non-"event" source_ref.kind rejected on allowed sources, fallback, digest, metadata, & recheck
+    bad_lesson_turn = replace(
+        items[1],
+        item_id="bad-lesson-turn",
+        source_ref=ObjectRef("lesson", "lesson-not-event", 1, items[1].content_digest),
+    )
+    bad_skill_obs = replace(
+        items[0],
+        item_id="bad-skill-obs",
+        source_ref=ObjectRef("skill", "skill-not-event", 1, items[0].content_digest),
+    )
+    # Mixed pool: non-event refs excluded cleanly while valid sibling items still send!
+    p_f1_mix = prepare_review_job(live=ctx, candidates=[*items, bad_lesson_turn, bad_skill_obs])
+    assert p_f1_mix.job is not None
+    assert p_f1_mix.job.outbound_payload.canonical_bytes == expected_bytes
+    assert [(e.item_id, e.reason) for e in p_f1_mix.exclusions] == [
+        ("bad-lesson-turn", ExclusionReason.DISALLOWED_CONTENT_KIND),
+        ("bad-skill-obs", ExclusionReason.DISALLOWED_CONTENT_KIND),
+    ]
+    assert all(r.kind == "event" for r in p_f1_mix.job.internal_metadata.source_refs)
+
+    # Zero-eligible & pre-job / direct fallback must never admit non-event source_ref into material_refs or event_refs
+    p_f1_only_bad = prepare_review_job(live=ctx, candidates=[bad_lesson_turn, bad_skill_obs])
+    assert p_f1_only_bad.job is None and p_f1_only_bad.blocked_reason == "no_eligible_material"
+    assert p_f1_only_bad.fallback is not None and p_f1_only_bad.fallback.material_refs == ()
+    fb_f1_direct = build_skill_review_fallback(
+        owner_id=OWNER_ID,
+        repo_id=REPO_ID,
+        checkout_id=CHECKOUT_ID,
+        task_id=TASK_ID,
+        session_ref=SESSION_REF_B,
+        reason="profile_unverified",
+        manual_submission_enabled=True,
+        principal=ctx.principal,
+        candidates=[bad_lesson_turn, bad_skill_obs, items[1]],
+        policy_view=store,
+    )
+    assert fb_f1_direct.material_refs == (items[1].source_ref,)
+
+    # Direct sinks compute_review_window_digest, ReviewJobInternalMetadata, & SkillReviewFallback reject non-event refs
+    with pytest.raises(BrainError) as exc_dig:
+        compute_review_window_digest(
+            task_id=TASK_ID, session_ref=SESSION_REF_B, source_refs=(bad_lesson_turn.source_ref,)
+        )
+    assert exc_dig.value.code is ErrorCode.INVALID_INPUT
+    with pytest.raises(BrainError) as exc_meta_ref:
+        ReviewJobInternalMetadata(
+            job_id=ctx.job_id,
+            owner_id=OWNER_ID,
+            repo_id=REPO_ID,
+            checkout_id=CHECKOUT_ID,
+            task_id=TASK_ID,
+            session_ref=SESSION_REF_B,
+            branch=ReviewSendBranch.RESEND,
+            target_profile=ctx.target_profile,
+            pinned_fingerprint=ctx.current_fingerprint,
+            window_digest=prep_valid.window_digest,
+            source_refs=(bad_lesson_turn.source_ref,),
+            lineage=bad_lesson_turn.lineage,
+            internal_receipt_ids=(),
+        )
+    assert exc_meta_ref.value.code is ErrorCode.INVALID_INPUT
+    with pytest.raises(BrainError) as exc_fb_ref:
+        SkillReviewFallback(
+            degraded_code="skill_review_pending",
+            task_id=TASK_ID,
+            session_ref=SESSION_REF_B,
+            source_window_digest=prep_valid.window_digest,
+            reason="profile_unverified",
+            material_refs=(bad_skill_obs.source_ref,),
+            requires_agent_submission=True,
+        )
+    assert exc_fb_ref.value.code is ErrorCode.INVALID_INPUT
+
+    # recheck_before_send fails closed on non-event SelectedReviewItem candidate
+    raw_bad_ref = expected_outbound_bytes([
+        {"content_kind": "filtered_turn", "summary_kind": "user_correction", "content": bad_lesson_turn.content}
+    ])
+    job_bad_ref = replace(
+        prep_valid.job,
+        selected_items=(SelectedReviewItem(bad_lesson_turn, ReviewSendBranch.RESEND),),
+        outbound_payload=replace(
+            prep_valid.job.outbound_payload,
+            items=(OutboundReviewItem("filtered_turn", "user_correction", bad_lesson_turn.content),),
+            canonical_bytes=raw_bad_ref,
+            payload_digest=digest_bytes(raw_bad_ref),
+        ),
+    )
+    g_bad_ref = recheck_before_send(job=job_bad_ref, live=ctx)
+    assert g_bad_ref.allowed_to_send is False and g_bad_ref.blocked_reason == "source_unavailable"
+    assert runner.invocation_count == 0
+
+    # F2: profile_config_digest, RecipientProfile digests, & sibling item_id excluded across both branches & recheck
+    src_prof2 = items2[0].source_segment.profile if items2[0].source_segment else ctx2.target_profile
+    sib_id_tok = "sib-secret-item-88"
+    sib_r6 = make_candidate(
+        item_id=sib_id_tok,
+        sequence=3,
+        recorded_at="2026-12-06T09:12:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        content={"text": "Clean sibling"},
+        profile=ctx.target_profile,
+        segment_id="seg-01",
+    )
+    leak_f2_specs = [
+        ("leak-cfg-digest", {"note": f"cfg={CONFIG_DIGEST}"}),
+        ("leak-prov-key", {PROVIDER_OPENROUTER: "v"}),
+        ("leak-model-val", {"note": f"m={MODEL_PRIMARY}"}),
+        ("leak-acct-key", {ACCOUNT_PRIMARY: "v"}),
+        ("leak-sib-itemid", {"note": f"ref={sib_id_tok}"}),
+    ]
+    leak_f2_cands = [
+        make_candidate(
+            item_id=iid,
+            sequence=10 + idx,
+            recorded_at="2026-12-06T09:15:00Z",
+            source_kind=ReviewSourceKind.FILTERED_TURN,
+            summary_kind="user",
+            content=c_dict,  # type: ignore[arg-type]
+            profile=ctx.target_profile,
+            segment_id="seg-01",
+        )
+        for idx, (iid, c_dict) in enumerate(leak_f2_specs)
+    ]
+    p_r6_tok = prepare_review_job(
+        live=replace(ctx, last_verified_model_call_seq=30), candidates=[*items, sib_r6, *leak_f2_cands]
+    )
+    assert p_r6_tok.job is not None
+    assert [(e.item_id, e.reason) for e in p_r6_tok.exclusions] == [
+        (iid, ExclusionReason.DERIVED_FIELD_CARRYING_REF) for iid, _ in leak_f2_specs
+    ]
+
+    # APPROVED_NEW_RECIPIENT branch also excludes config, source/target profile digests, & item_id
+    new_f2_leaks = [
+        make_candidate(
+            item_id="new-leak-cfg",
+            sequence=5,
+            recorded_at="2026-12-06T09:16:00Z",
+            source_kind=ReviewSourceKind.FILTERED_TURN,
+            summary_kind="user",
+            content={"cfg": CONFIG_DIGEST, MODEL_ALT: "v"},
+            profile=src_prof2,
+            segment_id="seg-src-01",
+        ),
+        make_candidate(
+            item_id="new-leak-acct",
+            sequence=6,
+            recorded_at="2026-12-06T09:17:00Z",
+            source_kind=ReviewSourceKind.FILTERED_TURN,
+            summary_kind="user",
+            content={"acct": ACCOUNT_SECONDARY, items2[0].item_id: "k"},
+            profile=src_prof2,
+            segment_id="seg-src-01",
+        ),
+    ]
+    p_new_r6 = prepare_review_job(live=ctx2, candidates=[items2[0], *new_f2_leaks])
+    assert p_new_r6.job is not None
+    assert [(e.item_id, e.reason) for e in p_new_r6.exclusions] == [
+        ("new-leak-cfg", ExclusionReason.DERIVED_FIELD_CARRYING_REF),
+        ("new-leak-acct", ExclusionReason.DERIVED_FIELD_CARRYING_REF),
+    ]
+    assert p_new_r6.job.outbound_payload.canonical_bytes == expected2
+
+    # Recheck with fallback_candidates=[] also catches profile/config/sibling item_id leaks
+    for bad_c in (leak_f2_cands[0], leak_f2_cands[2], leak_f2_cands[4]):
+        raw_r6 = expected_outbound_bytes([
+            {"content_kind": "filtered_turn", "summary_kind": "user", "content": bad_c.content}
+        ])
+        win_r6 = compute_review_window_digest(
+            task_id=TASK_ID, session_ref=SESSION_REF_B, source_refs=(bad_c.source_ref,)
+        )
+        job_r6 = replace(
+            p_r6_tok.job,
+            internal_metadata=replace(
+                p_r6_tok.job.internal_metadata,
+                source_refs=(bad_c.source_ref,),
+                lineage=bad_c.lineage,
+                branch=ReviewSendBranch.RESEND,
+                internal_receipt_ids=bad_c.internal_receipt_ids,
+                window_digest=win_r6,
+            ),
+            selected_items=(SelectedReviewItem(bad_c, ReviewSendBranch.RESEND),),
+            outbound_payload=replace(
+                p_r6_tok.job.outbound_payload,
+                items=(OutboundReviewItem("filtered_turn", "user", bad_c.content),),
+                canonical_bytes=raw_r6,
+                payload_digest=digest_bytes(raw_r6),
+            ),
+        )
+        g_r6 = recheck_before_send(
+            job=job_r6, live=replace(ctx, last_verified_model_call_seq=30), fallback_candidates=[]
+        )
+        assert g_r6.allowed_to_send is False and g_r6.blocked_reason == "source_unavailable"
+
+    # M1: Bypassed plain-string "sent_to_recipient" (StrEnum == str trap) & plain-string SessionState fail closed
+    for raw_exp in ("local_only", "sent_to_recipient", "unknown"):
+        byp = replace(items[0], item_id=f"byp-{raw_exp}")
+        object.__setattr__(byp, "declared_exposure", raw_exp)
+        p_byp = prepare_review_job(live=ctx, candidates=[byp])
+        assert p_byp.job is None and p_byp.exclusions[0].reason is ExclusionReason.UNKNOWN_EXPOSURE
+        # Also test recheck_before_send on a clean copied candidate bypassed post-prepare
+        cand_rec = replace(items[0])
+        p_single = prepare_review_job(live=ctx, candidates=[cand_rec])
+        assert p_single.job is not None
+        object.__setattr__(p_single.job.selected_items[0].candidate, "declared_exposure", raw_exp)
+        g_byp = recheck_before_send(job=p_single.job, live=ctx)
+        assert g_byp.allowed_to_send is False and g_byp.blocked_reason == "source_unavailable"
+
+    byp_sr = replace(ctx.session_record)
+    object.__setattr__(byp_sr, "state", "ended")
+    p_sr_byp = prepare_review_job(live=replace(ctx, session_record=byp_sr), candidates=items)
+    assert p_sr_byp.job is None and p_sr_byp.blocked_reason == "session_still_active"
+
+    # M2: Direct ReviewCandidateItem(...) instantiation (without make_candidate deepcopy) detaches nested_src
+    direct_dict: dict[str, object] = {"role": "user", "text": "Direct detach", "steps": ["step-a"]}
+    direct_bytes = canonical_json(direct_dict)
+    direct_dig = digest_bytes(direct_bytes)
+    direct_ref = ObjectRef("event", "src-direct-m2", 1, direct_dig)
+    direct_cand = ReviewCandidateItem(
+        item_id="direct-alias-m2",
+        owner_id=OWNER_ID,
+        repo_id=REPO_ID,
+        checkout_id=CHECKOUT_ID,
+        task_id=TASK_ID,
+        session_ref=SESSION_REF_B,
+        sequence=1,
+        recorded_at="2026-12-06T09:10:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        source_ref=direct_ref,
+        content=direct_dict,  # type: ignore[arg-type]
+        content_digest=direct_dig,
+        channel_kind="model_io",
+        source_segment=items[1].source_segment,
+        model_exchange=replace(items[1].model_exchange, item_digest=direct_dig)
+        if items[1].model_exchange is not None
+        else None,
+        lineage=frozenset({LineageRef(OWNER_ID, REPO_ID, direct_ref)}),
+        declared_exposure=ExposureEvidence.SENT_TO_RECIPIENT,
+    )
+    direct_dict["text"] = "LEAK_DIRECT_TOP"
+    assert isinstance(direct_dict["steps"], list)
+    direct_dict["steps"].append("LEAK_DIRECT_NESTED")
+    assert direct_cand.content == {"role": "user", "text": "Direct detach", "steps": ["step-a"]}
+    p_direct = prepare_review_job(live=ctx, candidates=[direct_cand])
+    assert p_direct.job is not None
+    assert b"LEAK_DIRECT" not in p_direct.job.outbound_payload.canonical_bytes
+    assert execute_prepared_review(
+        job=p_direct.job, live=ctx, runner=runner, request_template=req
+    ).invoked is True
+
+    # M4: Late own-repo egress disablement caught at final _post_scan_confirm policy read
+    _, store2_m4, items2_m4, _ = build_dataset_2_new_recipient()
+
+    class LateEgressOffView(ReviewPolicyStoreView):
+        def __init__(self, inner: FakePolicyStore) -> None:
+            self._inner = inner
+            self._repo_reads = 0
+
+        def get_repo_policy(self, repo_id: str) -> RepoPolicy | None:
+            self._repo_reads += 1
+            pol = self._inner.get_repo_policy(repo_id)
+            if pol is not None and repo_id == REPO_ID and self._repo_reads >= 10:
+                return replace(pol, provider_egress_enabled=False)
+            return pol
+
+        def is_quarantined(self, digest: str) -> bool:
+            return self._inner.is_quarantined(digest)
+
+        def is_tombstoned(self, holder_kind: str, holder_id: str) -> bool:
+            return self._inner.is_tombstoned(holder_kind, holder_id)
+
+        def has_read_acl(
+            self, principal: Principal, *, owner_id: str, repo_id: str, checkout_id: str | None, source_ref: ObjectRef
+        ) -> bool:
+            return self._inner.has_read_acl(
+                principal, owner_id=owner_id, repo_id=repo_id, checkout_id=checkout_id, source_ref=source_ref
+            )
+
+        def is_source_expired(self, source_ref: ObjectRef) -> bool:
+            return self._inner.is_source_expired(source_ref)
+
+        def find_new_recipient_approval(
+            self, *, owner_id: str, repo_id: str, target_profile: RecipientProfile
+        ) -> NewRecipientApproval | None:
+            return self._inner.find_new_recipient_approval(
+                owner_id=owner_id, repo_id=repo_id, target_profile=target_profile
+            )
+
+    p_late_m4 = prepare_review_job(
+        live=replace(ctx2, policy_view=LateEgressOffView(store2_m4)), candidates=[items2_m4[0]]
+    )
+    assert p_late_m4.job is None and p_late_m4.blocked_reason == "source_unavailable"

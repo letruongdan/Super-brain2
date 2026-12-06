@@ -3,9 +3,10 @@
 **Date:** 2026-12-06  
 **Baseline:** `33f017fa52f22673f348721e69ae182412123326` (`33f017f`)  
 **Scope:** Explicitly scoped as **`fixture`** (`FIXTURE_SCOPE_LABEL = "fixture"`) until SP3 skill store/usage/pin APIs and SP4-1/SP4-3 daemon orchestration integrate.  
-**O9 Receipt & Authoritative Provenance Trust Boundaries (`#25` M3 & `#41` M5):**  
+**O9 Receipt, Authoritative Provenance & Snapshot Trust Boundaries (`#25` M3, `#41` M5 & `#72` M4):**  
 - `verify_review_profile_receipt` mirrors `review_profile.py` on unkeyed `ReviewHostReceipt` (`src/superbrain/ports/skill_review.py`); SP4-1/SP4-3 runtime must pass `host_receipt` exclusively from the trusted root-owned policy store and supply a finite positive `max_receipt_age_s`.  
-- SP4-1/SP4-3 runtime callers must also rehydrate authoritative `CaptureEventRecord` revision binding, `ModelExchangeProof` DB origination, and server-recorded `LineageSet` completeness from live SQLite stores at both `prepare_review_job` and `recheck_before_send`/retry (explicitly outside SP4-2 pure-domain `fixture` scope).  
+- SP4-1/SP4-3 runtime callers must rehydrate authoritative `CaptureEventRecord` revision binding, `ModelExchangeProof` DB origination, and server-recorded `LineageSet` completeness from live SQLite stores at both `prepare_review_job` and `recheck_before_send`/retry (explicitly outside SP4-2 pure-domain `fixture` scope).  
+- Because `ReviewPolicyStoreView` is a pure 6-method read Protocol without a snapshot API on baseline `33f017f`, SP4-1/SP4-3 runtime callers must back `ReviewPolicyStoreView` with one consistent SQLite read snapshot/transaction across `prepare_review_job`, `recheck_before_send`, and `build_skill_review_fallback` (`#72` M4).  
 **Specification sources:**
 - `docs/superpowers/specs/2026-10-30-super-brain2-system-design.md` (§7.2, §7.4, §8.10, §14.2, §20 cases 88–89, 98)
 - `docs/notes/2026-12-05-sp4-0-o9-and-decisions.md` (§3 proposals #1–#4, §4 O9 profiles)
@@ -16,11 +17,11 @@
 ## 1. Owned Deliverables
 
 1. `src/superbrain/domain/improvement/__init__.py` — package re-exports (67 lines; exports `ALLOWED_SUMMARY_KINDS` and 28 prior symbols).
-2. `src/superbrain/domain/improvement/_review_models.py` — pure `domain`-layer constants (including `ALLOWED_SUMMARY_KINDS`), enums, detached JSON snapshot helpers (`clone_json`, `decode_verified_json`), and value objects (`ReviewCandidateItem` validating `declared_exposure` & detaching `content`; `SelectedReviewItem` carrying `verified_content_json`; `OutboundReviewItem` detaching `content`) extracted per `#28` approval (407 lines; imports only stdlib, `superbrain.core`, and `superbrain.ports`).
-3. `src/superbrain/domain/improvement/review_input.py` — pure `domain`-layer provenance selection, immutable pre-ACL content snapshot projection, O9 host receipt verification (huge-int safe per `#41` M4), bounded post-scan confirmation + live pre-send/retry gate, and fallback builder (optional `source_window_digest` per `#41` M1; 595 lines `<= 600`; re-exports all 29 public symbols cleanly).
+2. `src/superbrain/domain/improvement/_review_models.py` — pure `domain`-layer constants (including `ALLOWED_SUMMARY_KINDS`), enums, detached JSON snapshot/ref/digest helpers (`clone_json`, `decode_verified_json`, `require_event_refs`, `profile_digests`, `fingerprint_tokens`), and value objects (`ReviewCandidateItem` validating `declared_exposure` & detaching `content`; `SelectedReviewItem` carrying `verified_content_json`; `ReviewJobInternalMetadata` & `SkillReviewFallback` validating `kind == "event"` refs per `#72` F1; `OutboundReviewItem` detaching `content`) extracted per `#28` approval (436 lines; imports only stdlib, `superbrain.core`, and `superbrain.ports`).
+3. `src/superbrain/domain/improvement/review_input.py` — pure `domain`-layer provenance selection (`kind == "event"` enforced per `#72` F1), immutable pre-ACL content snapshot projection, O9 host receipt verification (huge-int safe per `#41` M4), bounded post-scan confirmation (including `APPROVED_NEW_RECIPIENT` `provider_egress_enabled` recheck per `#72` M4) + live pre-send/retry gate, strict `StrEnum` identity checks (`#72` M1), and fallback builder (`source_window_digest` optional per `#41` M1; 595 lines `<= 600`; re-exports all 29 public symbols cleanly).
 4. `tests/support/sp4_review_input_fixtures.py` — synthetic datasets (`excl-after-last-call` unshadowed with `model_io` & `SENT_TO_RECIPIENT` per `#52` M3), requirement-literal outbound oracle (`expected_outbound_bytes`), mutable `FakePolicyStore` (with `unfiltered_approval_override` and `lineage_override`), and `FakeSendPointRunner` (820 lines).
-5. `tests/integration/test_sp4_review_input.py` — 13 integration fixture tests covering Datasets 1–3, exclusion matrix + positive twins, drift/retry rechecks, `ModelExchangeProof` segment/profile binding (`#14` F1), unshadowed discard/authority/lineage-ACL guards (`#14` F2), Round-2 `M1`–`M5`, Stage-2 `#25` `F1`–`F6` + `M1`–`M3`, Stage-2 Round-3 `#36` `F1`–`F8` + `M1`, Round-4 `#41` `F1`–`F3` + `M1`–`M4`, and Round-5 `#52` `F1`–`F3` + `M1`–`M3` invariants (2439 lines).
-6. `docs/notes/2026-12-06-sp4-2-provenance-fallback-fixture.md` — this handoff note + 3-part fix notes (`#14`, `#25`, `#36`, `#41`, `#52`).
+5. `tests/integration/test_sp4_review_input.py` — 14 integration fixture tests covering Datasets 1–3, exclusion matrix + positive twins, drift/retry rechecks, `ModelExchangeProof` segment/profile binding (`#14` F1), unshadowed discard/authority/lineage-ACL guards (`#14` F2), Round-2 `M1`–`M5`, Stage-2 `#25` `F1`–`F6` + `M1`–`M3`, Stage-2 Round-3 `#36` `F1`–`F8` + `M1`, Round-4 `#41` `F1`–`F3` + `M1`–`M4`, Round-5 `#52` `F1`–`F3` + `M1`–`M3`, and Round-6 `#72` `F1`–`F2` + `M1`–`M4` invariants (2748 lines).
+6. `docs/notes/2026-12-06-sp4-2-provenance-fallback-fixture.md` — this handoff note + 3-part fix notes (`#14`, `#25`, `#36`, `#41`, `#52`, `#72`).
 
 ---
 
@@ -30,11 +31,11 @@ Outbound bytes use `superbrain.core.canonical.canonical_json` (`REVIEW_INPUT_SCH
 
 **Fallback `source_window_digest` definition (`#14` M1, `#25` M1, `#41` M1):**
 - **Pre-job block / zero eligible items** (`gate_reason is not None` before selection, `not selected`, or `_post_scan_confirm` triggers after candidate validation in `prepare_review_job`, or direct `build_skill_review_fallback(..., source_window_digest=None)`): `fail_with_prelim` calls `_readable_binding_refs` **once per call**, computing both `window_digest` (`p_digest`) and `fallback.material_refs` from that single `prelim` tuple so a changing `policy_view` cannot diverge between digest and refs, and then re-checks live `_manual_allowed_for` at fallback emission time (`#36` F6). When all readable items in a binding are eligible (e.g., Dataset 1), pre-job fail and post-selection fail emit the exact same `source_window_digest`. Direct pre-job `build_skill_review_fallback` calls with `source_window_digest=None` compute the canonical digest from the readable binding refs directly.
-- **Post-selection** (`input_too_large`, `PreparedReviewJob`, and all `recheck_before_send` / retry failures): `ReviewCandidateItem.__post_init__` and `OutboundReviewItem.__post_init__` detach caller-supplied mutable JSON trees (`clone_json`), and `_evaluate_candidate` freezes an immutable pre-ACL `verified_content_json` snapshot (`bytes`) used by digest verification, internal-token scanning, and `_build_outbound_payload` (`decode_verified_json`) so `item.content` is never re-read after `policy_view` calls (`#52` F2). `prepare_review_job` and `recheck_before_send` both run bounded `_post_scan_confirm(selected, live)` re-checking every selected item's `_authorize_item_policy` (ACL/quarantine/tombstone/expiry/lineage/`NewRecipientApproval`), verifying `canonical_json(sel.candidate.content) == sel.verified_content_json`, and verifying live `manual_submission_enabled` & `post_session_review_enabled` (`#41` F1, `#52` F1–F2). `recheck_before_send` enforces exact `job_id` binding (`meta.job_id == live.job_id`; `#41` F3) plus exact projection and internal metadata equality (`_build_outbound_payload` + `_build_internal_metadata`, raising `BrainError(INVALID_INPUT)` on mismatch; `#25` F1, `#36` F3). Both `prepare_review_job` and `recheck_before_send` rely on SP4-1/SP4-3 runtime callers rehydrating authoritative SQLite `CaptureEventRecord`, `ModelExchangeProof`, and server `LineageSet` records (`#41` M5).
+- **Post-selection** (`input_too_large`, `PreparedReviewJob`, and all `recheck_before_send` / retry failures): `ReviewCandidateItem.__post_init__` and `OutboundReviewItem.__post_init__` detach caller-supplied mutable JSON trees (`clone_json`), and `_evaluate_candidate` freezes an immutable pre-ACL `verified_content_json` snapshot (`bytes`) used by digest verification, internal-token scanning, and `_build_outbound_payload` (`decode_verified_json`) so `item.content` is never re-read after `policy_view` calls (`#52` F2). Every candidate admitted to `event_refs` (`compute_review_window_digest`), `ReviewJobInternalMetadata.source_refs`, and manual `SkillReviewFallback.material_refs` must have `source_ref.kind == "event"` (`#72` F1). `prepare_review_job` and `recheck_before_send` both run bounded `_post_scan_confirm(selected, live)` re-checking every selected item's `_authorize_item_policy` (ACL/quarantine/tombstone/expiry/lineage/`NewRecipientApproval`), verifying `canonical_json(sel.candidate.content) == sel.verified_content_json`, and verifying live `manual_submission_enabled`, `post_session_review_enabled`, and (`APPROVED_NEW_RECIPIENT`) `provider_egress_enabled` (`#41` F1, `#52` F1–F2, `#72` M4). `recheck_before_send` enforces exact `job_id` binding (`meta.job_id == live.job_id`; `#41` F3) plus exact projection and internal metadata equality (`_build_outbound_payload` + `_build_internal_metadata`, raising `BrainError(INVALID_INPUT)` on mismatch; `#25` F1, `#36` F3). Both `prepare_review_job` and `recheck_before_send` rely on SP4-1/SP4-3 runtime callers rehydrating authoritative SQLite `CaptureEventRecord`, `ModelExchangeProof`, and server `LineageSet` records (`#41` M5) and backing `ReviewPolicyStoreView` with one consistent SQLite read snapshot (`#72` M4).
 
 **Internal-only metadata pinned in `ReviewJobInternalMetadata` / `SkillReviewFallback` and forbidden from outbound `summary_kind` & `content`:**
-- Identifiers & bindings: `job_id`, `owner_id`, `repo_id`, `checkout_id`, `task_id`, `session_ref`, `raw_session_id`, `principal_id`, `principal.owner_id`, `machine_id`, `holder_id`
-- Provenance pointers & receipts: `source_refs` (`ObjectRef`), `lineage` (`LineageRef` `owner_id`, `repo_id`, `source.id`, `source.digest`; `#41` F2), `internal_receipt_ids` (`served-rcpt-*`, `read-ack-*`, `rcpt-*`), `segment_id` / `session_record.active_segment_id` (`seg-*`; `#52` F3), `completed_model_call_id` (`mcall-*`), `registered_observer_channels`, `host_receipt.{receipt_id, observer_channel_id, receipt_digest, build_digest}` (`#52` F3), `window_digest`, plus all pool/sibling items' provenance tokens (`#25` F3)
+- Identifiers & bindings: `item_id` (`#72` F2), `job_id`, `owner_id`, `repo_id`, `checkout_id`, `task_id`, `session_ref`, `raw_session_id`, `principal_id`, `principal.owner_id`, `machine_id`, `holder_id`
+- Provenance pointers & receipts: `source_refs` (`ObjectRef`), `lineage` (`LineageRef` `owner_id`, `repo_id`, `source.id`, `source.digest`; `#41` F2), `internal_receipt_ids` (`served-rcpt-*`, `read-ack-*`, `rcpt-*`), `segment_id` / `session_record.active_segment_id` (`seg-*`; `#52` F3), `completed_model_call_id` (`mcall-*`), `registered_observer_channels`, `host_receipt.{receipt_id, observer_channel_id, receipt_digest, build_digest}` (`#52` F3), `profile_config_digest` (`live.current_fingerprint` & `hr.fingerprint`), non-`"unknown"` `RecipientProfile` digests (`provider_endpoint_digest`, `model_config_digest`, `account_digest`; `#72` F2), `window_digest`, plus all pool/sibling items' provenance tokens (`#25` F3)
 - Key/token sanitization (`#14` M3, `#25` F3, `#36` F1, `#41` F2): `_content_carries_internal_ref` scans `item.summary_kind` against `FORBIDDEN_OUTBOUND_CONTENT_KEYS` and token matches using `_live_internal_tokens(live, token_pool)` at both `prepare_review_job` and `recheck_before_send` (where `token_pool` always retains `job.fallback_pool` and `job.selected_items` even if caller passes empty/partial `fallback_candidates`), plus all nested dict keys/strings inside `item.content` (`DERIVED_FIELD_CARRYING_REF`). Note (`#32` deferred minor): substring matching against short IDs fails closed safely here and should be revisited with token-boundary matching at SP4-1 once real production IDs are profiled.
 
 ### Dataset Summary (Exact Bytes & Runner Invocation Counts)
@@ -64,7 +65,7 @@ Outbound bytes use `superbrain.core.canonical.canonical_json` (`REVIEW_INPUT_SCH
 | `excl-brain-patch` | `ReviewSourceKind.HANDOFF_AGENT_PATCH` | `brain_only_handoff_patch` | `brain_only_handoff_patch` |
 | `excl-derived-ref` | `ReviewSourceKind.DERIVED_FIELD` + `source_ref` dict key | `derived_field_carrying_ref` | `derived_field_carrying_ref` |
 | `excl-smuggled-ref` | `FILTERED_TURN` smuggling `"lineage"` key in `content` | `derived_field_carrying_ref` | `derived_field_carrying_ref` |
-| `excl-after-last-call` | `sequence=13 > 10` & `recorded_at > 09:40:00Z` with valid `model_io` + `SENT_TO_RECIPIENT` (`#52` M3); plus independent seq-only & time-only overrun tests | `after_last_verified_model_call` | `after_last_verified_model_call` |
+| `excl-after-last-call` | `sequence=13 > 12` & `recorded_at > 09:40:00Z` with valid `model_io` + `SENT_TO_RECIPIENT` (`#52` M3, `#72` M3); plus independent seq-only & time-only overrun tests against `last_verified_model_call_seq=10` | `after_last_verified_model_call` | `after_last_verified_model_call` |
 
 ---
 
@@ -95,29 +96,29 @@ All mutations between `prepare_review_job` and `execute_prepared_review` / `rech
    - Stage-2 Round-3 RED (`#36` `F1`–`F8`, `M1`): `1 failed, 10 passed in 0.61s`.
    - Stage-2 Round-4 RED (`#41` `F1`–`F3`, `M1`–`M4` before `review_input.py` patch): `.venv\Scripts\pytest.exe -q tests/integration/test_sp4_review_input.py` -> `4 failed, 8 passed in 0.60s`.
    - Stage-2 Round-5 RED (`#52` `F1`–`F3`, `M1`–`M3` before `_review_models.py`/`review_input.py` patches): `.venv\Scripts\pytest.exe -q tests/integration/test_sp4_review_input.py` -> `1 failed, 12 passed in 0.66s` (`AssertionError: acl` on cross-item mid-scan revocation).
-2. **Static & Architecture Gates (after final code & test edit):**
-   - `src/` line counts: `__init__.py` = `67`, `_review_models.py` = `407`, `review_input.py` = `595` (all `<= 600` architecture limit).
+   - Stage-2 Round-6 RED (`#72` `F1`–`F2`, `M1`–`M4` before `_review_models.py`/`review_input.py` patches): `.venv\Scripts\pytest.exe -q tests/integration/test_sp4_review_input.py` -> `1 failed, 13 passed in 0.60s` (`test_stage2_round6_event_refs_digest_tokens_strenum_and_clone`: non-`"event"` `source_ref.kind` selected).
+2. **Static & Architecture Gates (after final code & doc edit):**
+   - `src/` line counts: `__init__.py` = `67`, `_review_models.py` = `436`, `review_input.py` = `595` (all `<= 600` architecture limit).
    - `.venv\Scripts\ruff.exe check src tests scripts` -> `All checks passed!`
    - `.venv\Scripts\mypy.exe src tests scripts` -> `Success: no issues found in 572 source files`
    - `.venv\Scripts\lint-imports.exe` -> `Analyzed 279 files, 1888 dependencies. Contracts: 2 kept, 0 broken.`
 3. **Python 3.14.3 GREEN (`.venv`, `superbrain.__file__` in workspace `src\superbrain\__init__.py`):**
-   - `.venv\Scripts\pytest.exe -q tests/architecture/test_imports.py tests/integration/test_sp4_review_input.py` -> `22 passed in 4.55s`.
+   - `.venv\Scripts\pytest.exe -q tests/architecture/test_imports.py tests/integration/test_sp4_review_input.py` -> `23 passed` (`9` architecture + `14` SP4-2 integration tests).
 4. **Python 3.11.9 GREEN (`venv311` with `PYTHONPATH=<ws>\src;<ws>`):**
-   - `superbrain.__file__` resolved to `<ws>\src\superbrain\__init__.py` -> `22 passed in 4.44s`.
-5. **Isolated Temp-Copy Behavioral Mutation Kills (`48/48 KILLED + 3 retry-only kills`):**
-   - All prior `37/37 + 3 retry-only` (`drop_session_filter`, `drop_account_identity_check`, `drop_lineage_egress_check`, `leak_material_refs_under_manual_disabled`, `drop_pre_send_source_recheck`, `drop_mx_segment_binding` + retry-only, `drop_mx_recipient_binding` + retry-only, `drop_has_review_material`, `drop_history_unknown`, `drop_session_record_binding`, `drop_approval_owner_repo`, `drop_lineage_owner_match` + retry-only, `drop_lineage_acl`, `drop_summary_kind_scan`, `drop_resend_unknown_lineage`, `drop_pre_send_payload_projection_check`, `drop_own_repo_in_lineage_check`, `drop_resend_lineage_policy_check`, `drop_live_and_sibling_tokens`, `allow_none_quota_remaining`, `trust_caller_manual_flag_in_fallback`, `double_read_prelim_in_prepare`, `drop_fallback_pool_from_recheck_tokens`, `drop_summary_kind_allowlist`, `drop_internal_metadata_source_refs_check`, `drop_internal_metadata_lineage_branch_receipts_check`, `allow_none_max_receipt_age_s`, `allow_none_model_call_cutoffs`, `use_stale_manual_in_fail_with_prelim`, `drop_repo_id_match_in_verified_policy`, `allow_non_int_quota`, `off_by_one_32k_limit`, `drop_prepare_post_eval_policy_block`, `drop_recheck_post_eval_policy_block`, `drop_lineage_owner_repo_tokens`, `drop_recheck_job_id_binding`, `drop_ttl_overflow_guard`)
-   - **Stage-2 Round-5 (`#52`) new mutant kills (`11/11`):**
-     - `drop_post_scan_item_auth`: killed (`2 failed, 11 passed in 0.46s`)
-     - `reread_mutable_content_in_outbound`: killed (`1 failed, 12 passed in 0.50s`)
-     - `drop_content_mutation_confirm`: killed (`1 failed, 12 passed in 0.43s`)
-     - `drop_candidate_content_clone`: killed (`1 failed, 12 passed in 0.56s`)
-     - `drop_outbound_content_clone`: killed (`1 failed, 12 passed in 0.42s`)
-     - `drop_build_digest_token`: killed (`1 failed, 12 passed in 0.53s`)
-     - `drop_active_segment_id_token`: killed (`1 failed, 12 passed in 0.43s`)
-     - `drop_declared_exposure_validation`: killed (`1 failed, 12 passed in 0.59s`)
-     - `drop_runtime_exposure_fallback`: killed (`1 failed, 12 passed in 0.59s`)
-     - `drop_model_call_seq_cutoff`: killed (`1 failed, 12 passed in 0.48s`)
-     - `drop_model_call_time_cutoff`: killed (`1 failed, 12 passed in 0.46s`)
+   - `superbrain.__file__` resolved to `<ws>\src\superbrain\__init__.py` -> `23 passed`.
+5. **Isolated Temp-Copy Behavioral Mutation Kills (`58/58 KILLED + 3 retry-only kills`):**
+   - All prior `48/48 + 3 retry-only` (`drop_session_filter`, `drop_account_identity_check`, `drop_lineage_egress_check`, `leak_material_refs_under_manual_disabled`, `drop_pre_send_source_recheck`, `drop_mx_segment_binding` + retry-only, `drop_mx_recipient_binding` + retry-only, `drop_has_review_material`, `drop_history_unknown`, `drop_session_record_binding`, `drop_approval_owner_repo`, `drop_lineage_owner_match` + retry-only, `drop_lineage_acl`, `drop_summary_kind_scan`, `drop_resend_unknown_lineage`, `drop_pre_send_payload_projection_check`, `drop_own_repo_in_lineage_check`, `drop_resend_lineage_policy_check`, `drop_live_and_sibling_tokens`, `allow_none_quota_remaining`, `trust_caller_manual_flag_in_fallback`, `double_read_prelim_in_prepare`, `drop_fallback_pool_from_recheck_tokens`, `drop_summary_kind_allowlist`, `drop_internal_metadata_source_refs_check`, `drop_internal_metadata_lineage_branch_receipts_check`, `allow_none_max_receipt_age_s`, `allow_none_model_call_cutoffs`, `use_stale_manual_in_fail_with_prelim`, `drop_repo_id_match_in_verified_policy`, `allow_non_int_quota`, `off_by_one_32k_limit`, `drop_prepare_post_eval_policy_block`, `drop_recheck_post_eval_policy_block`, `drop_lineage_owner_repo_tokens`, `drop_recheck_job_id_binding`, `drop_ttl_overflow_guard`, `drop_post_scan_item_auth`, `reread_mutable_content_in_outbound`, `drop_content_mutation_confirm`, `drop_candidate_content_clone`, `drop_outbound_content_clone`, `drop_build_digest_token`, `drop_active_segment_id_token`, `drop_declared_exposure_validation`, `drop_runtime_exposure_fallback`, `drop_model_call_seq_cutoff`, `drop_model_call_time_cutoff`)
+   - **Stage-2 Round-6 (`#72`) new mutant kills (`10/10`):**
+     - `drop_event_kind_in_eval`: killed (`1 failed, 13 passed in 0.51s`)
+     - `drop_event_kind_in_readable_refs`: killed (`1 failed, 13 passed in 0.33s`)
+     - `drop_event_kind_in_window_digest`: killed (`1 failed, 13 passed in 0.55s`)
+     - `drop_event_kind_in_models`: killed (`1 failed, 13 passed in 0.60s`)
+     - `drop_item_id_token`: killed (`1 failed, 13 passed in 0.64s`)
+     - `drop_profile_digests_token`: killed (`1 failed, 13 passed in 0.45s`)
+     - `drop_config_digest_token`: killed (`1 failed, 13 passed in 0.57s`)
+     - `use_strenum_eq_instead_of_is`: killed (`1 failed, 13 passed in 0.61s`)
+     - `use_strenum_in_for_session_state`: killed (`1 failed, 13 passed in 0.54s`)
+     - `drop_post_scan_own_egress_recheck`: killed (`1 failed, 13 passed in 0.48s`)
 
 ---
 
@@ -128,14 +129,14 @@ All mutations between `prepare_review_job` and `execute_prepared_review` / `rech
 | 1. Crash between two durable steps | `not applicable` | Pure domain selection and in-memory fixture fakes without multi-step persistence; idempotency/discard flags, single-pass `prelim` read, and `window_digest`/`outbound_payload`/`internal_metadata` integrity are enforced on every gate call. |
 | 2. Restore, rollback and migration rewind state | `holds` | Rewound/revoked/expired (`now >= expires_at`) approvals, missing/cross-owner/mis-keyed lineage `RepoPolicy`, `history_unknown_marker_set`, drifted `pinned_fingerprint`, and reopened/active `SessionRecord.state` fail closed on prepare and live retry with 0 spawns. |
 | 3. Old binaries, old data, version fences | `holds` | `verify_review_profile_receipt` pins `REVIEW_HOST_RECEIPT_SCHEMA_VERSION`, `ReviewReceiptKind.NATIVE`, digest verification, and `window_digest` `schema_version = 1`; `recheck_before_send` pins exact `outbound_payload` projection equality (`schema_version`, `prompt_version`, `items`, `canonical_bytes`, `payload_digest`). |
-| 4. Every path to the same invariant | `fixed here` | `prepare_review_job`, `recheck_before_send`, and `execute_prepared_review` share `_check_live_execution_gates`, `_post_scan_confirm`, `_authorize_item_policy`, `_evaluate_candidate`, `_lineage_policies_valid`, `_get_verified_repo_policy`, `_build_outbound_payload`, `_build_internal_metadata`, `_build_fallback_from_refs`, `_live_internal_tokens`, and `_pool`; `ReviewCandidateItem` and `OutboundReviewItem` both detach JSON via `clone_json`, and `fail_with_prelim` + `build_skill_review_fallback` re-verify live `manual_submission` post-refs. |
-| 5. Concurrency, shutdown and cutoffs | `fixed here` | Enforces required finite positive `max_receipt_age_s` (handling `None`/`NaN`/`inf`/`<=0`/`bool`/`+/-10**400` without `OverflowError`), required `last_verified_model_call_seq` (`int > 0`) & `last_verified_model_call_at` UTC cutoffs (independently verified on `model_io` proofs), `expires_at <= now`, `quota_remaining` strict `int > 0`, `accounting_locked`, single-pass `_readable_binding_refs`, pre-ACL `verified_content_json` snapshot (`#52` F2), and `_post_scan_confirm` over every selected item's ACL/policy/content + repo policy (`#41` F1, `#52` F1–F2). |
-| 6. Authority, identity and scope | `fixed here` | Pins 4-tuple binding, `SessionRecord`, `meta.job_id == live.job_id`, full `RecipientProfile.segment_key()`, `NewRecipientApproval` `(owner_id, repo_id)`, `_get_verified_repo_policy` (`owner_id` AND `repo_id`), `(item.owner_id, item.repo_id)` in `item.lineage`, `ALLOWED_SUMMARY_KINDS` allowlist, strict `ExposureEvidence` typing (`#52` M1), `internal_metadata` recheck against `selected_items`, and documents both O9 `host_receipt` & SP4-1 SQLite provenance rehydration boundaries (`#25` M3, `#41` M5). |
-| 7. Fail closed at limits and on the unknown | `fixed here` | Rejects `quota_remaining` non-`int`/`None`/`<=0`, `max_receipt_age_s` `None`/non-finite/`<=0`/huge `int` overflow, `None` model-call cutoffs, untrusted `summary_kind`, non-`ExposureEvidence` `declared_exposure`, missing/mis-keyed `RepoPolicy`, incomplete profiles, malformed `ModelExchangeProof`, `unknown_lineage`/missing own-repo lineage on both branches, mid-scan content/policy drift, and UTF-8 payloads `> 32768` bytes. |
-| 8. What actually left, and to whom | `fixed here` | Outbound payload builds solely from pre-ACL `verified_content_json` (`clone_json` + `decode_verified_json`) and schema-allowlisted `ALLOWED_SUMMARY_KINDS`; `recheck_before_send` verifies `outbound_payload` + `internal_metadata` + `job_id` + post-scan confirmation against `selected_items`; `_live_internal_tokens` bans item/binding tokens + per-`LineageRef` `owner_id`/`repo_id` + `host_receipt.build_digest` + `session_record.active_segment_id` + `principal.owner_id`, always retaining `job.fallback_pool` + `selected_items`. |
+| 4. Every path to the same invariant | `fixed here` | `prepare_review_job`, `recheck_before_send`, and `execute_prepared_review` share `_check_live_execution_gates`, `_post_scan_confirm`, `_authorize_item_policy`, `_evaluate_candidate`, `_lineage_policies_valid`, `_get_verified_repo_policy`, `_build_outbound_payload`, `_build_internal_metadata`, `_build_fallback_from_refs`, `_live_internal_tokens`, and `_pool`; `source_ref.kind == "event"` is enforced uniformly across `_evaluate_candidate`, `_readable_binding_refs`, `compute_review_window_digest`, `ReviewJobInternalMetadata`, and `SkillReviewFallback` (`#72` F1); `ReviewCandidateItem` and `OutboundReviewItem` both detach JSON via `clone_json`, and `fail_with_prelim` + `build_skill_review_fallback` re-verify live `manual_submission` post-refs. |
+| 5. Concurrency, shutdown and cutoffs | `fixed here` | Enforces required finite positive `max_receipt_age_s` (handling `None`/`NaN`/`inf`/`<=0`/`bool`/`+/-10**400` without `OverflowError`), required `last_verified_model_call_seq` (`int > 0`) & `last_verified_model_call_at` UTC cutoffs (independently verified on `model_io` proofs), `expires_at <= now`, `quota_remaining` strict `int > 0`, `accounting_locked`, single-pass `_readable_binding_refs`, pre-ACL `verified_content_json` snapshot (`#52` F2), `_post_scan_confirm` over every selected item's ACL/policy/content + `provider_egress_enabled` + repo policy (`#41` F1, `#52` F1–F2, `#72` M4), and documents the SP4-1 SQLite read-snapshot contract for `ReviewPolicyStoreView` (`#72` M4). |
+| 6. Authority, identity and scope | `fixed here` | Pins 4-tuple binding, `SessionRecord`, `meta.job_id == live.job_id`, `source_ref.kind == "event"` (`#72` F1), full `RecipientProfile.segment_key()`, `NewRecipientApproval` `(owner_id, repo_id)`, `_get_verified_repo_policy` (`owner_id` AND `repo_id`), `(item.owner_id, item.repo_id)` in `item.lineage`, `ALLOWED_SUMMARY_KINDS` allowlist, strict `ExposureEvidence` & `SessionState` enum identity checks (`#52` M1, `#72` M1), `internal_metadata` recheck against `selected_items`, and documents O9 `host_receipt`, SP4-1 SQLite provenance, & `ReviewPolicyStoreView` read-snapshot boundaries (`#25` M3, `#41` M5, `#72` M4). |
+| 7. Fail closed at limits and on the unknown | `fixed here` | Rejects `quota_remaining` non-`int`/`None`/`<=0`, `max_receipt_age_s` `None`/non-finite/`<=0`/huge `int` overflow, `None` model-call cutoffs, untrusted `summary_kind`, non-`"event"` `source_ref.kind` (`#72` F1), plain-string `StrEnum` bypasses (`"sent_to_recipient"`, `"ended"`; `#72` M1), non-`ExposureEvidence` `declared_exposure`, missing/mis-keyed `RepoPolicy`, incomplete profiles, malformed `ModelExchangeProof`, `unknown_lineage`/missing own-repo lineage on both branches, mid-scan content/policy drift, and UTF-8 payloads `> 32768` bytes. |
+| 8. What actually left, and to whom | `fixed here` | Outbound payload builds solely from pre-ACL `verified_content_json` (`clone_json` + `decode_verified_json`) and schema-allowlisted `ALLOWED_SUMMARY_KINDS`; `recheck_before_send` verifies `outbound_payload` + `internal_metadata` + `job_id` + post-scan confirmation against `selected_items`; `_live_internal_tokens` bans item/binding tokens + `item_id` + per-`LineageRef` `owner_id`/`repo_id` + `host_receipt.build_digest` + `session_record.active_segment_id` + `principal.owner_id` + `profile_config_digest` + non-`"unknown"` `RecipientProfile` digests (`#72` F2), always retaining `job.fallback_pool` + `selected_items`. |
 | 9. The world outside the daemon | `not applicable` | Explicitly scoped as `fixture` (`FakeSendPointRunner`); no live OS subprocess is spawned here (covered by Stream A O9 hardening). |
-| 10. Evidence and oracles | `fixed here` | Independent requirement-literal `expected_outbound_bytes` & `32 * 1024` UTF-8 boundary (`#25` M2, `#36` M1), unshadowed retry, fallback, token, & cutoff tests (`#25` F6, `#41` M1–M3, `#52` M2–M3), Round-5 RED (`1 failed`) -> GREEN (`22 passed` Py3.14 & Py3.11), and `48/48 + 3 retry-only` isolated behavioral mutants killed. |
-| 11. The document agrees with itself | `fixed here` | `_review_models.py` (`407L`), `review_input.py` (`595L <= 600`), `__init__.py` (`67L`), `sp4_review_input_fixtures.py` (`820L`), `test_sp4_review_input.py` (`2439L`, `13` tests) reconciled, `#32` & `#41` M5 scope notes kept, and full 3-part fix notes recorded for `#14`, `#25`, `#36`, `#41`, and `#52`. |
+| 10. Evidence and oracles | `fixed here` | Independent requirement-literal `expected_outbound_bytes` & `32 * 1024` UTF-8 boundary (`#25` M2, `#36` M1), unshadowed retry, fallback, token, direct-alias, & cutoff tests (`#25` F6, `#41` M1–M3, `#52` M2–M3, `#72` M2), Round-6 RED (`1 failed`) -> GREEN (`23 passed` Py3.14 & Py3.11), and `58/58 + 3 retry-only` isolated behavioral mutants killed. |
+| 11. The document agrees with itself | `fixed here` | `_review_models.py` (`436L`), `review_input.py` (`595L <= 600`), `__init__.py` (`67L`), `sp4_review_input_fixtures.py` (`820L`), `test_sp4_review_input.py` (`2748L`, `14` tests), exclusion matrix cutoff (`13 > 12`), `#32`, `#41` M5, & `#72` M4 notes reconciled, and full 3-part fix notes recorded for `#14`, `#25`, `#36`, `#41`, `#52`, and `#72`. |
 
 ---
 
@@ -901,3 +902,122 @@ All mutations between `prepare_review_job` and `execute_prepared_review` / `rech
 | 9. The world outside the daemon | `not applicable` | Fake runner only. |
 | 10. Evidence and oracles | `fixed here` | Independently kills both `drop_model_call_seq_cutoff` and `drop_model_call_time_cutoff`. |
 | 11. The document agrees with itself | `fixed here` | Updated §3, §5, and §6. |
+
+
+---
+
+## 12. Stage-2 Round-6 Codex Finding Remediation Notes (3-Part Fix Notes for `#72`)
+
+### Round-6 F1 (`Important` — Lens 6 & 8: Require `source_ref.kind == "event"` Across All `event_refs`, `source_refs`, & `material_refs` Paths)
+1. **Invariant:** Every candidate admitted into `event_refs` (`ReviewJobInternalMetadata.source_refs`, `compute_review_window_digest`) or manual `SkillReviewFallback.material_refs` must reference an `"event"` `ObjectRef` (`source_ref.kind == "event"`), never arbitrary non-event kinds.
+2. **Sibling sweep:** Added `require_event_refs` in `_review_models.py`, invoked inside `ReviewJobInternalMetadata.__post_init__`, `SkillReviewFallback.__post_init__` (when `material_refs is not None`), and `compute_review_window_digest`; added `item.source_ref.kind != "event"` exclusion (`DISALLOWED_CONTENT_KIND`) in `_evaluate_candidate` and `item.source_ref.kind == "event"` filtering in `_readable_binding_refs`; checked `recheck_before_send` (rejects non-event candidates with `source_unavailable` and triggers `exp_meta` / `INVALID_INPUT` if `internal_metadata.source_refs` is forged) and `fail_with_prelim` / `build_skill_review_fallback`. Added mixed-pool, zero-eligible fallback, direct `build_skill_review_fallback`, direct `compute_review_window_digest`/`ReviewJobInternalMetadata`/`SkillReviewFallback` sink rejection, and `recheck_before_send` tests for both `FILTERED_TURN` (`kind="lesson"`) and `OBSERVED_HANDOFF_ITEM` (`kind="skill"`); killed `drop_event_kind_in_eval`, `drop_event_kind_in_readable_refs`, `drop_event_kind_in_window_digest`, and `drop_event_kind_in_models`.
+3. **Lens table (including new test surface):**
+
+| Lens | Status | Notes |
+|---|---|---|
+| 1. Crash between two durable steps | `not applicable` | Pure in-memory validation and immutable value-object checks without persistent state. |
+| 2. Restore, rollback and migration rewind state | `holds` | `recheck_before_send` and `ReviewJobInternalMetadata.__post_init__` enforce `kind == "event"` on rehydrated/retried jobs. |
+| 3. Old binaries, old data, version fences | `holds` | Preserves `"event_refs"` schema in `compute_review_window_digest` while forbidding non-event kinds from entering it. |
+| 4. Every path to the same invariant | `fixed here` | Enforced across `_evaluate_candidate`, `_readable_binding_refs`, `compute_review_window_digest`, `ReviewJobInternalMetadata`, `SkillReviewFallback`, and `recheck_before_send`. |
+| 5. Concurrency, shutdown and cutoffs | `holds` | Synchronous O(N) ref validation with no extra `policy_view` calls. |
+| 6. Authority, identity and scope | `fixed here` | Ensures `lesson`/`skill`/arbitrary `ObjectRef`s cannot masquerade as session events in `source_refs` or `material_refs`. |
+| 7. Fail closed at limits and on the unknown | `holds` | Excludes non-`"event"` candidates per-item (`DISALLOWED_CONTENT_KIND`) and raises `INVALID_INPUT` on invalid ref sinks. |
+| 8. What actually left, and to whom | `fixed here` | Neither outbound jobs nor `SkillReviewFallback.material_refs` ever receive non-`"event"` refs. |
+| 9. The world outside the daemon | `not applicable` | Fixture fake store and runner only. |
+| 10. Evidence and oracles | `fixed here` | Observed Round-6 RED (`1 failed`) -> GREEN across both `FILTERED_TURN` & `OBSERVED_HANDOFF_ITEM` + killed all 4 `event_kind` mutants. |
+| 11. The document agrees with itself | `fixed here` | Recorded in §1, §2, §5, and §6. |
+
+### Round-6 F2 (`Important` — Lens 4 & 8: Ban `profile_config_digest`, `RecipientProfile` Digests, & `item_id` in `_live_internal_tokens`)
+1. **Invariant:** All internal SHA-256 provenance/fingerprint identifiers on `ReviewLiveContext`, verified receipts/fingerprints, and candidate pools (including `profile_config_digest`, non-`"unknown"` `RecipientProfile` digests, and candidate `item_id`s) must be excluded from outbound `summary_kind` and nested `content` keys/values on both send branches.
+2. **Sibling sweep:** Added `profile_digests` (`provider_endpoint_digest`, `model_config_digest`, `account_digest` when `!= "unknown"`) and `fingerprint_tokens` (`profile_config_digest` + `profile_digests`) in `_review_models.py`; added `item.item_id`, `seg.profile`, and `mx.recipient_profile` digests in `_item_internal_tokens`, and `live.current_fingerprint`, `live.target_profile`, and `hr.fingerprint` tokens in `_live_internal_tokens` (shared by `prepare_review_job` and `recheck_before_send` across `RESEND` and `APPROVED_NEW_RECIPIENT`, keeping `#32` short-ID substring note documented in §2). Added key/value leak tests across both branches and `recheck_before_send(..., fallback_candidates=[])`; killed `drop_item_id_token`, `drop_profile_digests_token`, and `drop_config_digest_token`.
+3. **Lens table (including new test surface):**
+
+| Lens | Status | Notes |
+|---|---|---|
+| 1. Crash between two durable steps | `not applicable` | Stateless token collection and scanning only. |
+| 2. Restore, rollback and migration rewind state | `holds` | Retry gate rebuilds full live fingerprint, recipient, and pool tokens on every attempt. |
+| 3. Old binaries, old data, version fences | `holds` | Outbound item JSON shape unchanged; `"unknown"` partial digests are skipped so false positives never trigger on partial records. |
+| 4. Every path to the same invariant | `fixed here` | Single `_item_internal_tokens` + `_live_internal_tokens` path serves prepare and recheck on both branches. |
+| 5. Concurrency, shutdown and cutoffs | `holds` | Token scan runs on immutable pre-ACL `snap_obj`. |
+| 6. Authority, identity and scope | `holds` | Prevents leaking endpoint, model, account, config digests, or candidate IDs across egress boundaries. |
+| 7. Fail closed at limits and on the unknown | `holds` | Excludes with `DERIVED_FIELD_CARRYING_REF` / `source_unavailable` (`0` spawns). |
+| 8. What actually left, and to whom | `fixed here` | Zero `profile_config_digest`, `RecipientProfile` digests, or sibling `item_id`s can appear outbound. |
+| 9. The world outside the daemon | `not applicable` | Pure domain filter + fake runner. |
+| 10. Evidence and oracles | `fixed here` | Verified leaks on both branches + recheck `fallback_candidates=[]`; killed all 3 F2 mutants. |
+| 11. The document agrees with itself | `fixed here` | Updated §2, §5, and §6. |
+
+### Round-6 M1 (`Minor` — Lens 7 & 10: Identity Checks on `StrEnum` Fields (`declared_exposure` & `SessionRecord.state`))
+1. **Invariant:** Enum-typed domain controls (`declared_exposure` and `SessionRecord.state`) must check exact enum member identity (`is`), never string-equivalent `in`/`==` comparisons that admit bypassed plain `str` values (`"sent_to_recipient"`, `"ended"`).
+2. **Sibling sweep:** Audited every enum check in `review_input.py` (`ReviewReceiptKind.NATIVE`, `ReviewSourceKind`, `ExposureEvidence`, `SessionState`, `ReviewSendBranch`): replaced `exp not in (None, SENT_TO_RECIPIENT)` with `exp is not None and exp is not SENT_TO_RECIPIENT` in `_evaluate_candidate`, and replaced `sr.state in (ENDED, IN_PROGRESS_UNKNOWN)` with `is` checks in `_check_live_execution_gates` (`ReviewReceiptKind` & `ReviewSourceKind` already used `is`). Added `"local_only"`, `"sent_to_recipient"`, and `"unknown"` bypassed `declared_exposure` tests at both prepare and `recheck_before_send`, plus plain-string `"ended"` `SessionRecord.state` bypass test; killed `use_strenum_eq_instead_of_is` and `use_strenum_in_for_session_state`.
+3. **Lens table (including new test surface):**
+
+| Lens | Status | Notes |
+|---|---|---|
+| 1. Crash between two durable steps | `not applicable` | Pure in-memory enum identity checks without persistent writes. |
+| 2. Restore, rollback and migration rewind state | `holds` | Rehydrated or deserialized plain-string bypasses fail closed on prepare and retry. |
+| 3. Old binaries, old data, version fences | `holds` | Canonical `ExposureEvidence` and `SessionState` enum members behave identically. |
+| 4. Every path to the same invariant | `fixed here` | All enum checks across `_evaluate_candidate` and `_check_live_execution_gates` use strict `is` identity. |
+| 5. Concurrency, shutdown and cutoffs | `holds` | O(1) identity check before external policy calls. |
+| 6. Authority, identity and scope | `holds` | Prevents plain string spoofing of `SENT_TO_RECIPIENT` or `ENDED` state. |
+| 7. Fail closed at limits and on the unknown | `fixed here` | Plain `"sent_to_recipient"` yields `UNKNOWN_EXPOSURE` / `source_unavailable`; `"ended"` yields `session_still_active` (`0` spawns). |
+| 8. What actually left, and to whom | `holds` | `0` items with non-enum exposure or state flags leave outbound. |
+| 9. The world outside the daemon | `not applicable` | Pure Python enum boundary check. |
+| 10. Evidence and oracles | `fixed here` | Killed both `use_strenum_eq_instead_of_is` and `use_strenum_in_for_session_state` cleanly. |
+| 11. The document agrees with itself | `fixed here` | Recorded in §1, §5, and §6. |
+
+### Round-6 M2 (`Minor` — Lens 10: Direct `ReviewCandidateItem` Alias Detachment Test Without `make_candidate` `deepcopy`)
+1. **Invariant:** Alias-detachment tests targeting `ReviewCandidateItem.__post_init__` must pass caller-owned mutable JSON directly to `ReviewCandidateItem` without an intervening fixture `deepcopy` masking mutations.
+2. **Sibling sweep:** Checked `tests/support/sp4_review_input_fixtures.py:350` (`make_candidate`) and `tests/integration/test_sp4_review_input.py:2166-2188`; added a direct `ReviewCandidateItem(...)` construction test (`direct-alias-m2`) passing raw mutable `direct_dict` (with nested `steps` list), mutating `direct_dict` top-level & nested keys after construction, asserting `direct_cand.content` equality, and verifying clean send (`drop_candidate_content_clone` fails `2 failed, 12 passed`).
+3. **Lens table (including new test surface):**
+
+| Lens | Status | Notes |
+|---|---|---|
+| 1. Crash between two durable steps | `not applicable` | Test-oracle precision for in-memory object construction. |
+| 2. Restore, rollback and migration rewind state | `not applicable` | No persistent state touched. |
+| 3. Old binaries, old data, version fences | `holds` | Exercises `ReviewCandidateItem.__post_init__` `clone_json` path directly. |
+| 4. Every path to the same invariant | `holds` | Both `ReviewCandidateItem` and `OutboundReviewItem` have unmasked direct alias detachment tests. |
+| 5. Concurrency, shutdown and cutoffs | `holds` | Eliminates `deepcopy` test masking so caller-mutation race stays unshadowed. |
+| 6. Authority, identity and scope | `holds` | Verifies post-construction caller dict tampering cannot corrupt pinned content digest. |
+| 7. Fail closed at limits and on the unknown | `holds` | `ReviewCandidateItem.__post_init__` still runs `canonical.validate_json` before `clone_json`. |
+| 8. What actually left, and to whom | `holds` | Outbound payload contains only pre-mutation JSON bytes. |
+| 9. The world outside the daemon | `not applicable` | Fake runner only. |
+| 10. Evidence and oracles | `fixed here` | Unmasked direct `ReviewCandidateItem` test kills `drop_candidate_content_clone` directly. |
+| 11. The document agrees with itself | `fixed here` | Recorded in §5 and §6. |
+
+### Round-6 M3 (`Minor` — Lens 11: Align `excl-after-last-call` Matrix Row With `last_verified_model_call_seq=12`)
+1. **Invariant:** Documented test parameters in exclusion matrices must match the exact fixture constants in code without conflating distinct datasets.
+2. **Sibling sweep:** Checked `tests/support/sp4_review_input_fixtures.py:635` (`build_exclusion_matrix_dataset` passes `last_verified_model_call_seq=12`) and `make_live_context` (`last_verified_model_call_seq=10` used by isolated Round-5 `after-seq-only` / `after-time-only` tests); updated §3 line 67 of `docs/notes/2026-12-06-sp4-2-provenance-fallback-fixture.md` to `sequence=13 > 12`.
+3. **Lens table:**
+
+| Lens | Status | Notes |
+|---|---|---|
+| 1. Crash between two durable steps | `not applicable` | Documentation consistency alignment only. |
+| 2. Restore, rollback and migration rewind state | `not applicable` | No state transition code altered. |
+| 3. Old binaries, old data, version fences | `not applicable` | Documentation edit only. |
+| 4. Every path to the same invariant | `holds` | Both `13 > 12` (matrix dataset) and `11 > 10` (isolated cutoff test) are accurately distinguished. |
+| 5. Concurrency, shutdown and cutoffs | `holds` | Matches `last_verified_model_call_seq=12` in `build_exclusion_matrix_dataset`. |
+| 6. Authority, identity and scope | `not applicable` | Documentation alignment only. |
+| 7. Fail closed at limits and on the unknown | `not applicable` | Documentation alignment only. |
+| 8. What actually left, and to whom | `not applicable` | Documentation alignment only. |
+| 9. The world outside the daemon | `not applicable` | Documentation alignment only. |
+| 10. Evidence and oracles | `holds` | Code values in `sp4_review_input_fixtures.py:635` & `test_sp4_review_input.py:2371` match §3 verbatim. |
+| 11. The document agrees with itself | `fixed here` | Aligned §3 row (`13 > 12`) with fixture & §12. |
+
+### Round-6 M4 (`Minor` — Lens 5 & 11: Consistent SQLite Snapshot Contract for `ReviewPolicyStoreView` & Late Own-Repo Egress Recheck)
+1. **Invariant:** Pure-domain policy verification over `ReviewPolicyStoreView` relies on SP4-1/SP4-3 runtime callers backing `ReviewPolicyStoreView` with one consistent SQLite read snapshot/transaction across preparation, pre-send recheck, and fallback emission.
+2. **Sibling sweep:** Added explicit snapshot-transaction boundary docstrings on `ReviewPolicyStoreView` (`_review_models.py`), `build_skill_review_fallback`, `prepare_review_job`, and `recheck_before_send` (`review_input.py`), plus header Trust Boundaries, §2, and §6 of `docs/notes/2026-12-06-sp4-2-provenance-fallback-fixture.md`; also hardened `_post_scan_confirm` to re-check `policy.provider_egress_enabled` when any `APPROVED_NEW_RECIPIENT` item is present, verified via `LateEgressOffView` (`p_late_m4`, killing `drop_post_scan_own_egress_recheck`).
+3. **Lens table (including new test surface):**
+
+| Lens | Status | Notes |
+|---|---|---|
+| 1. Crash between two durable steps | `not applicable` | Pure-domain contract documentation and read-only policy check. |
+| 2. Restore, rollback and migration rewind state | `holds` | Snapshot contract + SQLite provenance rehydration cover restarts/restores consistently. |
+| 3. Old binaries, old data, version fences | `holds` | Leaves 6-method `ReviewPolicyStoreView` Protocol untouched cleanly on baseline `33f017f`. |
+| 4. Every path to the same invariant | `fixed here` | Documented consistently across `ReviewPolicyStoreView`, `build_skill_review_fallback`, `prepare_review_job`, `recheck_before_send`, and doc §0/§2/§6. |
+| 5. Concurrency, shutdown and cutoffs | `fixed here` | Explicitly scopes sequential multi-item fixture reads vs SP4-1 SQLite snapshot isolation and closes late own-repo egress disablement in `_post_scan_confirm`. |
+| 6. Authority, identity and scope | `holds` | Ensures `APPROVED_NEW_RECIPIENT` requires live `provider_egress_enabled=True` through final confirmation. |
+| 7. Fail closed at limits and on the unknown | `holds` | Missing/disabled `provider_egress_enabled` fails closed with `"source_unavailable"` (`0` spawns). |
+| 8. What actually left, and to whom | `holds` | `0` egress-disabled `APPROVED_NEW_RECIPIENT` payloads leave. |
+| 9. The world outside the daemon | `holds` | Clearly places SQLite transaction isolation responsibility at the SP4-1/SP4-3 runtime adapter boundary. |
+| 10. Evidence and oracles | `fixed here` | Added `LateEgressOffView` test + killed `drop_post_scan_own_egress_recheck`. |
+| 11. The document agrees with itself | `fixed here` | Code docstrings and doc §0/§2/§5/§6/§12 match 1:1. |

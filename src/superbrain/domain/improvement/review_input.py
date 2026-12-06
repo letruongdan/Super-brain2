@@ -36,10 +36,13 @@ from superbrain.domain.improvement._review_models import (
     SkillReviewFallback,
     clone_json,
     decode_verified_json,
+    fingerprint_tokens,
     invalid_input,
     parse_utc,
+    profile_digests,
     req_ids,
     require_aware_utc,
+    require_event_refs,
 )
 from superbrain.ports import continuity, skill_review
 
@@ -58,18 +61,17 @@ __all__ = [
 def compute_review_window_digest(
     *, task_id: str, session_ref: str, source_refs: Sequence[kernel.ObjectRef]
 ) -> str:
-    """Compute canonical SHA-256 window digest pinning task, session, and ordered source refs."""
+    """Compute canonical SHA-256 window digest pinning task, session, and ordered event refs."""
     req_ids(task_id)
     kernel.require_sha256_digest(session_ref)
+    require_event_refs(source_refs)
     refs: list[jsonvalue.JsonValue] = [r.to_dict() for r in source_refs]
-    return canonical.digest_bytes(
-        canonical.canonical_json({
-            "schema_version": REVIEW_WINDOW_DIGEST_SCHEMA_VERSION,
-            "task_id": task_id,
-            "session_ref": session_ref,
-            "event_refs": refs,
-        })
-    )
+    return canonical.digest_bytes(canonical.canonical_json({
+        "schema_version": REVIEW_WINDOW_DIGEST_SCHEMA_VERSION,
+        "task_id": task_id,
+        "session_ref": session_ref,
+        "event_refs": refs,
+    }))
 
 
 def verify_review_profile_receipt(
@@ -108,10 +110,8 @@ def verify_review_profile_receipt(
         limit_s = float(max_age_s)
     except OverflowError:
         return verdict(unk, "receipt_expired")
-    if not math.isfinite(limit_s) or limit_s <= 0:
-        return verdict(unk, "receipt_expired")
     age = (now_dt - parse_utc(receipt.observed_at)).total_seconds()
-    if age < -60.0 or age > limit_s:
+    if not math.isfinite(limit_s) or limit_s <= 0 or age < -60.0 or age > limit_s:
         return verdict(unk, "receipt_expired")
     by_kind = {p.probe_kind: p for p in receipt.probes}
     if len(by_kind) != len(receipt.probes):
@@ -124,13 +124,14 @@ def verify_review_profile_receipt(
 
 
 def _item_internal_tokens(item: ReviewCandidateItem) -> tuple[str, ...]:
+    seg, mx = item.source_segment, item.model_exchange
     raw = (
-        item.owner_id, item.repo_id, item.checkout_id, item.task_id, item.holder_id or "",
+        item.item_id, item.owner_id, item.repo_id, item.checkout_id, item.task_id, item.holder_id or "",
         item.source_ref.id, item.source_ref.digest, item.session_ref, *item.internal_receipt_ids,
         *(tok for r in item.lineage for tok in (r.owner_id, r.repo_id, r.source.id, r.source.digest)),
-        item.source_segment.segment_id if item.source_segment else "",
-        item.model_exchange.segment_id if item.model_exchange else "",
-        item.model_exchange.completed_model_call_id if item.model_exchange else "",
+        *((seg.segment_id, *profile_digests(seg.profile)) if seg is not None else ()),
+        *((mx.segment_id, mx.completed_model_call_id, *profile_digests(mx.recipient_profile))
+          if mx is not None else ()),
     )
     return tuple(tok for tok in raw if tok)
 
@@ -141,7 +142,9 @@ def _live_internal_tokens(live: ReviewLiveContext, pool: Sequence[ReviewCandidat
         live.owner_id, live.repo_id, live.checkout_id, live.task_id, live.session_ref, live.job_id,
         live.principal.principal_id, live.principal.machine_id, live.principal.owner_id,
         sr.active_segment_id or "", *live.registered_observer_channels,
-        *((hr.receipt_id, hr.observer_channel_id, hr.receipt_digest, hr.build_digest) if hr is not None else ()),
+        *fingerprint_tokens(live.current_fingerprint), *profile_digests(live.target_profile),
+        *((hr.receipt_id, hr.observer_channel_id, hr.receipt_digest, hr.build_digest,
+           *fingerprint_tokens(hr.fingerprint)) if hr is not None else ()),
     }
     for cand in pool:
         toks.update(_item_internal_tokens(cand))
@@ -181,14 +184,10 @@ def _source_access_error(
     item: ReviewCandidateItem, principal: kernel.Principal, policy: ReviewPolicyStoreView
 ) -> ExclusionReason | None:
     refs = (item.source_ref, *(r.source for r in item.lineage))
-    holders = (
-        (item.holder_kind, item.source_ref.id if item.holder_id is None else item.holder_id),
-        *((r.source.kind, r.source.id) for r in item.lineage),
-    )
-    acls = (
-        (item.owner_id, item.repo_id, item.checkout_id, item.source_ref),
-        *((r.owner_id, r.repo_id, None, r.source) for r in item.lineage),
-    )
+    hid0 = item.source_ref.id if item.holder_id is None else item.holder_id
+    holders = ((item.holder_kind, hid0), *((r.source.kind, r.source.id) for r in item.lineage))
+    acls = ((item.owner_id, item.repo_id, item.checkout_id, item.source_ref),
+            *((r.owner_id, r.repo_id, None, r.source) for r in item.lineage))
     checks = (
         (any(policy.is_quarantined(ref.digest) for ref in refs), ExclusionReason.SOURCE_QUARANTINED),
         (any(policy.is_tombstoned(kind, hid) for kind, hid in holders), ExclusionReason.SOURCE_TOMBSTONED),
@@ -274,8 +273,8 @@ def _evaluate_candidate(
          ExclusionReason.CROSS_SESSION_EVENT),
         (sk is ReviewSourceKind.HANDOFF_AGENT_PATCH, ExclusionReason.BRAIN_ONLY_HANDOFF_PATCH),
         (has_ref, ExclusionReason.DERIVED_FIELD_CARRYING_REF),
-        (sk.value not in ALLOWED_SOURCE_KINDS or item.summary_kind not in ALLOWED_SUMMARY_KINDS,
-         ExclusionReason.DISALLOWED_CONTENT_KIND),
+        (sk.value not in ALLOWED_SOURCE_KINDS or item.summary_kind not in ALLOWED_SUMMARY_KINDS
+         or item.source_ref.kind != "event", ExclusionReason.DISALLOWED_CONTENT_KIND),
         (item.content_digest != actual or item.source_ref.digest != actual
          or (mx is not None and mx.item_digest != actual), ExclusionReason.DIGEST_MISMATCH),
         (after, ExclusionReason.AFTER_LAST_VERIFIED_MODEL_CALL),
@@ -290,7 +289,7 @@ def _evaluate_candidate(
         return None, ExclusionReason.INCOMPLETE_SOURCE_PROFILE
     if (item.channel_kind != "model_io" or mx is None or not mx.completed or mx.segment_id != seg.segment_id
             or not mx.recipient_profile.is_complete or mx.recipient_profile.segment_key() != seg.profile.segment_key()
-            or exp not in (None, continuity.ExposureEvidence.SENT_TO_RECIPIENT)):
+            or (exp is not None and exp is not continuity.ExposureEvidence.SENT_TO_RECIPIENT)):
         return None, ExclusionReason.UNKNOWN_EXPOSURE
     branch = (
         ReviewSendBranch.RESEND
@@ -310,7 +309,7 @@ def _readable_binding_refs(
     for item in sorted(candidates, key=lambda c: (c.sequence, c.source_ref.id, c.item_id)):
         if ((item.owner_id, item.repo_id, item.checkout_id, item.task_id, item.session_ref) == bind
                 and (item.source_segment is None or item.source_segment.session_ref == bind[4])
-                and item.source_kind.value in ALLOWED_SOURCE_KINDS):
+                and item.source_kind.value in ALLOWED_SOURCE_KINDS and item.source_ref.kind == "event"):
             actual = canonical.digest_bytes(canonical.canonical_json(item.content))
             if (item.content_digest == actual and item.source_ref.digest == actual
                     and _source_access_error(item, principal, policy_view) is None):
@@ -343,7 +342,7 @@ def build_skill_review_fallback(
     candidates: Sequence[ReviewCandidateItem], policy_view: ReviewPolicyStoreView,
     source_window_digest: str | None = None,
 ) -> SkillReviewFallback:
-    """Build ``skill_review_pending`` or ``blocked_by_policy`` (material_refs absent) fallback (§8.10)."""
+    """Build fallback (§8.10); SP4-1 callers must back policy_view with one SQLite read snapshot."""
     req_ids(owner_id, repo_id, checkout_id, task_id)
     kernel.require_sha256_digest(session_ref)
     if source_window_digest is not None:
@@ -353,15 +352,13 @@ def build_skill_review_fallback(
     bind = (owner_id, repo_id, checkout_id, task_id, session_ref)
     refs = (
         _readable_binding_refs(bind, candidates, principal, policy_view)
-        if (manual_allowed or source_window_digest is None)
-        else ()
+        if (manual_allowed or source_window_digest is None) else ()
     )
     if manual_allowed:
         manual_allowed = _manual_allowed_for(owner_id, repo_id, policy_view)[1]
     dig = (
         compute_review_window_digest(task_id=task_id, session_ref=session_ref, source_refs=refs)
-        if source_window_digest is None
-        else source_window_digest
+        if source_window_digest is None else source_window_digest
     )
     return _build_fallback_from_refs(
         task_id=task_id, session_ref=session_ref, source_window_digest=dig,
@@ -377,7 +374,7 @@ def _check_live_execution_gates(
     bad_bind = (sr.session_ref, sr.repo_id, sr.checkout_id, sr.principal_id) != (
         live.session_ref, live.repo_id, live.checkout_id, live.principal.principal_id
     )
-    active_ok = sr.state in (continuity.SessionState.ENDED, continuity.SessionState.IN_PROGRESS_UNKNOWN)
+    active_ok = sr.state is continuity.SessionState.ENDED or sr.state is continuity.SessionState.IN_PROGRESS_UNKNOWN
     discard_checks = (
         (bad_bind, "binding_mismatch"), (live.agent_submitted_skill, "agent_already_submitted_skill"),
         (live.review_success_marker_set, "review_success_marker_set"),
@@ -457,6 +454,9 @@ def _post_scan_confirm(selected: Sequence[SelectedReviewItem], live: ReviewLiveC
     policy, manual = _manual_allowed_for(live.owner_id, live.repo_id, live.policy_view)
     if not manual or policy is None:
         return "blocked_by_policy"
+    has_new = any(s.branch is ReviewSendBranch.APPROVED_NEW_RECIPIENT for s in selected)
+    if has_new and not policy.provider_egress_enabled:
+        return "source_unavailable"
     return None if policy.post_session_review_enabled else "post_session_review_disabled"
 
 
@@ -469,8 +469,8 @@ def prepare_review_job(
 ) -> ReviewPreparationOutcome:
     """Filter candidates, verify O9 + policy gates, and build outbound payload + internal Job metadata.
 
-    SP4-1/SP4-3 runtime must rehydrate authoritative ``CaptureEventRecord``, ``ModelExchangeProof``,
-    and server ``LineageSet`` provenance from live SQLite stores before invoking preparation.
+    SP4-1/SP4-3 runtime must back ``live.policy_view`` with one consistent SQLite read snapshot and
+    rehydrate authoritative ``CaptureEventRecord``, ``ModelExchangeProof``, and ``LineageSet`` provenance.
     """
     ordered = tuple(sorted(candidates, key=lambda c: (c.sequence, c.source_ref.id, c.item_id)))
     bind = (live.owner_id, live.repo_id, live.checkout_id, live.task_id, live.session_ref)
@@ -525,8 +525,8 @@ def recheck_before_send(
 ) -> ReviewSendGateOutcome:
     """Re-verify policy, O9 receipt, ACL/quarantine, and payload/metadata before send/retry.
 
-    SP4-1/SP4-3 callers must rehydrate candidate provenance and ``ModelExchangeProof`` state
-    from authoritative SQLite stores prior to recheck on every send/retry attempt.
+    SP4-1/SP4-3 callers must back ``live.policy_view`` with one consistent SQLite read snapshot and
+    rehydrate candidate provenance and ``ModelExchangeProof`` state before every send/retry attempt.
     """
     meta, pool = job.internal_metadata, _pool(job, fallback_candidates)
 

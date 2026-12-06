@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -132,6 +133,22 @@ def decode_verified_json(raw: bytes) -> jsonvalue.JsonValue:
     return obj
 
 
+def require_event_refs(refs: Sequence[kernel.ObjectRef]) -> None:
+    """Require all source/material ObjectRefs to have ``kind == 'event'``."""
+    if any(not isinstance(r, kernel.ObjectRef) or r.kind != "event" for r in refs):
+        raise invalid_input("event_refs must reference event ObjectRefs")
+
+
+def profile_digests(rp: continuity.RecipientProfile) -> tuple[str, ...]:
+    """Return concrete non-'unknown' SHA-256 digests from a ``RecipientProfile``."""
+    return tuple(d for d in (rp.provider_endpoint_digest, rp.model_config_digest, rp.account_digest) if d != "unknown")
+
+
+def fingerprint_tokens(fp: skill_review.ReviewProfileFingerprint) -> tuple[str, ...]:
+    """Return internal SHA-256 config and recipient digests from an O9 fingerprint."""
+    return (fp.profile_config_digest, *profile_digests(fp.recipient_profile))
+
+
 @dataclass(frozen=True)
 class NewRecipientApproval:
     """Explicit repo-scoped approval authorizing egress to one exact ``RecipientProfile`` (§8.10, §14.2)."""
@@ -251,6 +268,9 @@ class ReviewJobInternalMetadata:
     lineage: kernel.LineageSet
     internal_receipt_ids: tuple[str, ...]
 
+    def __post_init__(self) -> None:
+        require_event_refs(self.source_refs)
+
 
 @dataclass(frozen=True)
 class OutboundReviewItem:
@@ -292,6 +312,10 @@ class SkillReviewFallback:
     material_refs: tuple[kernel.ObjectRef, ...] | None
     requires_agent_submission: bool
 
+    def __post_init__(self) -> None:
+        if self.material_refs is not None:
+            require_event_refs(self.material_refs)
+
     def to_dict(self) -> dict[str, jsonvalue.JsonValue]:
         """Serialize fallback omitting ``material_refs`` when manual submission is disabled."""
         out: dict[str, jsonvalue.JsonValue] = {
@@ -308,7 +332,12 @@ class SkillReviewFallback:
 
 
 class ReviewPolicyStoreView(Protocol):
-    """Read-only live policy and ACL port consulted at preparation, pre-send, and retry."""
+    """Read-only live policy and ACL port consulted at preparation, pre-send, and retry.
+
+    SP4-1/SP4-3 callers must back implementations with one consistent SQLite read
+    snapshot/transaction across ``prepare_review_job``, ``recheck_before_send``, and
+    ``build_skill_review_fallback``.
+    """
 
     def get_repo_policy(self, repo_id: str) -> kernel.RepoPolicy | None: ...
     def is_quarantined(self, digest: str) -> bool: ...
