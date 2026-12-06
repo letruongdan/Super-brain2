@@ -59,7 +59,7 @@ Prepared in accordance with `skills/review-lens/SKILL.md` and `bug-proof-testing
 | 7. Fail closed at limits and on the unknown | not applicable | Documentation-only edit. |
 | 8. What actually left, and to whom | holds | Citations point exclusively to the exact FAIL, revert/status, GREEN, or modified source lines claimed. |
 | 9. The world outside the daemon | not applicable | Local markdown documentation in `docs/reviews/`. |
-| 10. Evidence and oracles | fixed here | `r14:84` cites `mutants_r16.log:1-33`; `r18:16,110,121` cite `skills.py:370`; Section 3 below cites exact modified `src/` lines (`_skill_ops.py:260-261`, `skills.py:307,338,370`) and distinct `mutants_r20.log` ranges. |
+| 10. Evidence and oracles | fixed here | `r14:84` cites `mutants_r16.log:1-33`; `r18:16,110,121` cite `skills.py:370`; Section 3 below cites exact original -> mutated `src/` lines (`_skill_ops.py:260-261 -> 260-265`; `skills.py` mutated `307` after orig `306`, mutated `339` after orig `337`, orig `370` -> mutated `372`) and distinct `mutants_r20.log` ranges. |
 | 11. The document agrees with itself | fixed here | All line numbers, diff hunks, blob hashes, and log spans align across `r14`–`r19`. |
 
 ---
@@ -94,7 +94,7 @@ Archive path: `C:\Users\letru\.gemini\antigravity\brain\23376fef-903b-4c91-84ac-
   - `IMPORTED_SKILLS_PATH: C:\Users\letru\AppData\Local\Temp\sb2_r20_iso_mut\src\superbrain\application\skills.py`
 
 - **Mutant R19-01a — Clear `sections_json = NULL` During `activate_pending_in_tx` When `harness_notes == ""`:**
-  - **Target:** `src/superbrain/storage/_skill_ops.py` modified lines `260-261` inside `activate_pending_in_tx` (diff hunk `@@ -257,8 +257,12 @@`, `index 54d6e5a..8499c3f 100644`, `MUTATED_SRC_BLOB: 8499c3f87ab1ed6bfe4ff132b219c4b86fad7205`, `ISO_STATUS_DURING_MUTATION:  M src/superbrain/storage/_skill_ops.py`).
+  - **Target:** `src/superbrain/storage/_skill_ops.py` original lines `260-261` -> mutated lines `260-265` inside `activate_pending_in_tx` (diff hunk `@@ -257,8 +257,12 @@`, `index 54d6e5a..8499c3f 100644`, `MUTATED_SRC_BLOB: 8499c3f87ab1ed6bfe4ff132b219c4b86fad7205`, `ISO_STATUS_DURING_MUTATION:  M src/superbrain/storage/_skill_ops.py`).
   - **Command & RED FAIL (`mutants_r20.log:12-58`):**
     - `uv run --no-sync pytest -vv --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="C:\Users\letru\AppData\Local\Temp\sb2_r20_mut_a" "tests/integration/test_sp3_skill_submission.py::test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences"`
     - `EXIT_CODE: 1` (`1 failed in 15.37s`): fails at `tests\integration\test_sp3_skill_submission.py:2996` (`r12_appr_ref = _activate_sub(r12_appr_sub, expected_sections=r12_appr_expected)`) inside `_activate_sub` (`line 2703`, `AssertionError: assert (None is not None)` when verifying `_act_rev.sections` on the activated original draft).
@@ -105,7 +105,7 @@ Archive path: `C:\Users\letru\.gemini\antigravity\brain\23376fef-903b-4c91-84ac-
     - `EXIT_CODE: 0` (`1 passed in 16.21s`).
 
 - **Mutant R19-01b — Route Inherited `verification`-Only `skill_patch` Directly to `stored` / `ACTIVE`:**
-  - **Target:** `src/superbrain/application/skills.py` modified lines `307` (`diff hunk @@ -304,6 +304,7 @@`), `338` (`diff hunk @@ -335,6 +336,7 @@`), and original line `370` -> `372` (`diff hunk @@ -367,7 +369,7 @@`, using pure condition `patch.procedure is None and patch.verification is not None`), `index 9c1a1cc..5627dff 100644`, `MUTATED_SRC_BLOB: 5627dffc7ea377f3becdee53ebb40ac7fcc2c47c`, `ISO_STATUS_DURING_MUTATION:  M src/superbrain/application/skills.py`.
+  - **Target:** `src/superbrain/application/skills.py` mutated line `307` (after orig `306`; diff hunk `@@ -304,6 +304,7 @@`), mutated line `339` (after orig `337`; diff hunk `@@ -335,6 +336,7 @@`), and orig `370` -> mutated `372` (`diff hunk @@ -367,7 +369,7 @@`, using pure condition `patch.procedure is None and patch.verification is not None`), `index 9c1a1cc..5627dff 100644`, `MUTATED_SRC_BLOB: 5627dffc7ea377f3becdee53ebb40ac7fcc2c47c`, `ISO_STATUS_DURING_MUTATION:  M src/superbrain/application/skills.py`.
   - **Command & RED FAIL (`mutants_r20.log:79-134`):**
     - `uv run --no-sync pytest -vv --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="C:\Users\letru\AppData\Local\Temp\sb2_r20_mut_b" "tests/integration/test_sp3_skill_submission.py::test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences"`
     - `EXIT_CODE: 1` (`1 failed in 11.05s`): fails directly at `tests\integration\test_sp3_skill_submission.py:2955` (`assert r12_sd_patch["skill_status"] == "pending_approval"`, `AssertionError: assert 'stored' == 'pending_approval'`).
