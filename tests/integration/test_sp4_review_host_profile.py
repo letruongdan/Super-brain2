@@ -4039,7 +4039,8 @@ def test_native_probe_init_tools_codex_pos_stream_and_fixture_guards(
             if "Echo the exact marker" in prompt:
                 marker_line = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
                 marker = marker_line.split("Marker: ", 1)[1].strip()
-                out_file.write_text(json.dumps({"marker": marker}), encoding="utf-8")
+                pos_txt = json.dumps({"marker": marker})
+                out_file.write_text(pos_txt, encoding="utf-8")
                 return (
                     0,
                     False,
@@ -4048,6 +4049,7 @@ def test_native_probe_init_tools_codex_pos_stream_and_fixture_guards(
                             json.dumps({"type": "thread.started"}),
                             json.dumps({"type": "turn.started"}),
                             json.dumps({"type": "item.completed", "item": {"type": _itype}}),
+                            json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": pos_txt}}),
                             json.dumps({"type": "turn.completed"}),
                         ]
                     ),
