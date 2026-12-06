@@ -17606,74 +17606,75 @@ def test_r55_pinned_file_permission_helpers(
     ):
         if sys.platform != "win32":
             pytest.skip("Win32 ACL helper check requires Windows")
-        import win32security
+        else:
+            import win32security
 
-        from superbrain.adapters.os.permissions import WindowsPermissionGuard
+            from superbrain.adapters.os.permissions import WindowsPermissionGuard
 
-        sub = tmp_path / "approved_parent"
-        other_dir = tmp_path / "other_parent"
-        sub.mkdir()
-        other_dir.mkdir()
-        fp = sub / "parent_pin.md"
-        fp.write_bytes(b"pinned parent check\n")
-        guard = WindowsPermissionGuard()
-        guard.secure_file(fp)
-        grant(fp, _USERS_SID, _FILE_GENERIC_READ)
-        before_acl = guard.file_acl(fp)
-        assert before_acl is not None
-        grant(fp, _AUTH_USERS_SID, _FILE_GENERIC_READ)
-        target_acl = guard.file_acl(fp)
-        assert target_acl is not None and target_acl != before_acl
-        grant(fp, _USERS_SID, _FILE_GENERIC_READ)
-        guard.secure_file(fp)
-        orig_acl = guard.file_acl(fp)
-        assert orig_acl is not None
+            sub = tmp_path / "approved_parent"
+            other_dir = tmp_path / "other_parent"
+            sub.mkdir()
+            other_dir.mkdir()
+            fp = sub / "parent_pin.md"
+            fp.write_bytes(b"pinned parent check\n")
+            guard = WindowsPermissionGuard()
+            guard.secure_file(fp)
+            grant(fp, _USERS_SID, _FILE_GENERIC_READ)
+            before_acl = guard.file_acl(fp)
+            assert before_acl is not None
+            grant(fp, _AUTH_USERS_SID, _FILE_GENERIC_READ)
+            target_acl = guard.file_acl(fp)
+            assert target_acl is not None and target_acl != before_acl
+            grant(fp, _USERS_SID, _FILE_GENERIC_READ)
+            guard.secure_file(fp)
+            orig_acl = guard.file_acl(fp)
+            assert orig_acl is not None
 
-        ident = os_adapters().physical
-        assert ident is not None
-        fid = ident.stat_physical_identity(fp)
-        pid = ident.stat_physical_identity(sub)
-        assert fid is not None and pid is not None
+            ident = os_adapters().physical
+            assert ident is not None
+            fid = ident.stat_physical_identity(fp)
+            pid = ident.stat_physical_identity(sub)
+            assert fid is not None and pid is not None
 
-        if case == "win_parent_mismatch_blocks_set_security_info":
-            calls = [0]
-            real_set = win32security.SetSecurityInfo
+            if case == "win_parent_mismatch_blocks_set_security_info":
+                calls = [0]
+                real_set = win32security.SetSecurityInfo
 
-            def _spy_set(*args: Any, **kwargs: Any) -> Any:
-                calls[0] += 1
-                return real_set(*args, **kwargs)
+                def _spy_set(*args: Any, **kwargs: Any) -> Any:
+                    calls[0] += 1
+                    return real_set(*args, **kwargs)
 
-            monkeypatch.setattr(win32security, "SetSecurityInfo", _spy_set)
-            with pytest.raises(BrainError) as exc:
-                win_pinned_restore_file_acl(fp, target_acl, fid.token(), "winvol:wrong:winid:parent")
+                monkeypatch.setattr(win32security, "SetSecurityInfo", _spy_set)
+                with pytest.raises(BrainError) as exc:
+                    win_pinned_restore_file_acl(fp, target_acl, fid.token(), "winvol:wrong:winid:parent")
+                monkeypatch.undo()
+                assert exc.value.code is ErrorCode.REVISION_CONFLICT
+                assert calls[0] == 0
+                assert guard.file_acl(fp) == orig_acl
+                return
+
+            move_blocked = [False]
+            dir_rename_blocked = [False]
+            real_set2 = win32security.SetSecurityInfo
+
+            def _probe_move_before_set(*args: Any, **kwargs: Any) -> Any:
+                try:
+                    os.replace(fp, other_dir / fp.name)
+                except PermissionError:
+                    move_blocked[0] = True
+                try:
+                    os.rename(sub, tmp_path / "renamed_parent")
+                except PermissionError:
+                    dir_rename_blocked[0] = True
+                return real_set2(*args, **kwargs)
+
+            monkeypatch.setattr(win32security, "SetSecurityInfo", _probe_move_before_set)
+            win_pinned_restore_file_acl(fp, target_acl, fid.token(), pid.token())
             monkeypatch.undo()
-            assert exc.value.code is ErrorCode.REVISION_CONFLICT
-            assert calls[0] == 0
-            assert guard.file_acl(fp) == orig_acl
+            assert move_blocked[0] is True
+            assert dir_rename_blocked[0] is True
+            assert guard.file_acl(fp) == target_acl
             return
-
-        move_blocked = [False]
-        dir_rename_blocked = [False]
-        real_set2 = win32security.SetSecurityInfo
-
-        def _probe_move_before_set(*args: Any, **kwargs: Any) -> Any:
-            try:
-                os.replace(fp, other_dir / fp.name)
-            except PermissionError:
-                move_blocked[0] = True
-            try:
-                os.rename(sub, tmp_path / "renamed_parent")
-            except PermissionError:
-                dir_rename_blocked[0] = True
-            return real_set2(*args, **kwargs)
-
-        monkeypatch.setattr(win32security, "SetSecurityInfo", _probe_move_before_set)
-        win_pinned_restore_file_acl(fp, target_acl, fid.token(), pid.token())
-        monkeypatch.undo()
-        assert move_blocked[0] is True
-        assert dir_rename_blocked[0] is True
-        assert guard.file_acl(fp) == target_acl
-        return
 
     fp_posix = tmp_path / "sub" / "f.md"
     o_dir = 0x10000

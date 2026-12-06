@@ -16,6 +16,7 @@ import stat
 import struct
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, Literal
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -35,6 +36,7 @@ from superbrain.core._kernel_approval import (
 )
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.faults import KNOWN_CRASHPOINTS
+from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     ArtifactSendSpec,
     ResourceDigest,
@@ -146,6 +148,16 @@ def _snapshot_root_tree(
                 if kind == "dir":
                     stack.append((child_p, child_parts))
     return sorted(entries)
+
+
+def _get_attr(obj: object, name: str) -> Any:
+    return getattr(obj, name)
+
+
+def _swap_attr(obj: object, name: str, value: Any) -> Any:
+    orig = getattr(obj, name)
+    setattr(obj, name, value)
+    return orig
 
 
 def _skill_payload(body: str) -> tuple[bytes, str]:
@@ -1508,8 +1520,8 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
 
         mid_b, mid_d = _skill_payload("# Mid Tx Skill\n\n## When to Use\nMid tx\n")
         ref_mid = SkillRef("sk-mid-tx", ep_dr, 1, mid_d)
-        orig_hold_lock = _ps_mod.hold_live_store_snapshot_lock
         mutated_once = False
+        orig_hold_lock: Any = None
 
         @_cm
         def _mutating_hold_lock(canon_db: Path):  # type: ignore[no-untyped-def]
@@ -1526,7 +1538,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
             with orig_hold_lock(canon_db) as snap_conn:
                 yield snap_conn
 
-        _ps_mod.hold_live_store_snapshot_lock = _mutating_hold_lock  # type: ignore[assignment]
+        orig_hold_lock = _swap_attr(_ps_mod, "hold_live_store_snapshot_lock", _mutating_hold_lock)
         try:
             with pytest.raises(BrainError) as exc_mid:
                 rt_dr.policy.reconcile_skill_blocks(
@@ -1540,7 +1552,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
             assert mutated_once is True
             assert rt_dr.policy.is_skill_serving_blocked_by_dr_lock(ep_dr) is True
         finally:
-            _ps_mod.hold_live_store_snapshot_lock = orig_hold_lock  # type: ignore[assignment]
+            _swap_attr(_ps_mod, "hold_live_store_snapshot_lock", orig_hold_lock)
 
         # Recompute manifest & approval over current live snapshot (including ref_mid), then unlock!
         all_dr_now = sk_dr.list_all_refs()
@@ -1567,10 +1579,10 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         # Passing Path with exact live epoch & dispositions unlocks AND persists resource quarantine res_dig!
         # Also inject mid-transaction concurrent writer race hook between Phase 2 read & policy.db commit:
         # a second connection attempting BEGIN IMMEDIATE fails OperationalError ("locked") while reconcile succeeds!
-        orig_apply_reconcile = _ps_mod.apply_reconcile_skill_blocks_in_tx
+        orig_apply_reconcile: Any = None
         race_checked = False
 
-        def _racing_apply_reconcile(*args: object, **kwargs: object) -> object:
+        def _racing_apply_reconcile(*args: Any, **kwargs: Any) -> Any:
             nonlocal race_checked
             race_conn = sqlite3.connect(str(root_path / "store" / "brain.db"), isolation_level=None)
             try:
@@ -1583,9 +1595,9 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
                 if race_conn.in_transaction:
                     race_conn.execute("ROLLBACK")
                 race_conn.close()
-            return orig_apply_reconcile(*args, **kwargs)  # type: ignore[arg-type]
+            return orig_apply_reconcile(*args, **kwargs)
 
-        _ps_mod.apply_reconcile_skill_blocks_in_tx = _racing_apply_reconcile  # type: ignore[assignment]
+        orig_apply_reconcile = _swap_attr(_ps_mod, "apply_reconcile_skill_blocks_in_tx", _racing_apply_reconcile)
         try:
             rt_dr.policy.reconcile_skill_blocks(
                 store=rt_dr.root.store_db, base_policy_revision=pol_rev, base_restore_epoch=ep_dr,
@@ -1595,7 +1607,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
                 confirmed_active_refs=(ref_ow, ref_pj, ref_lp, ref_mid),
             )
         finally:
-            _ps_mod.apply_reconcile_skill_blocks_in_tx = orig_apply_reconcile  # type: ignore[assignment]
+            _swap_attr(_ps_mod, "apply_reconcile_skill_blocks_in_tx", orig_apply_reconcile)
         assert race_checked is True
         assert rt_dr.policy.is_skill_serving_blocked_by_dr_lock(ep_dr) is False
         assert rt_dr.policy.is_quarantined(res_dig) is True
@@ -2287,7 +2299,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     (staged_b / "store.restoring" / "READY").write_text("ready\n", encoding="utf-8")
     # Also verify CLI serve, migrate, and restore on interrupted READY stages (store & policy, live present & moved)
     # reject UNSUPPORTED_VERSION BEFORE swap recovery with full recursive tree + writer.lock preservation.
-    def _ready_tree_hashes(root_d: Path) -> list[tuple[str, str]]:
+    def _ready_tree_hashes(root_d: Path) -> list[tuple[str, str | _UnreadableTarget]]:
         return _snapshot_root_tree(root_d)
 
     for rdy_kind, rdy_live_moved in (
@@ -2474,7 +2486,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         _c11.execute("UPDATE meta SET value='11' WHERE key IN ('schema_version','min_reader_version')")
         _c11.commit()
 
-    def _full_dir_snap(d: Path) -> list[tuple[str, str]]:
+    def _full_dir_snap(d: Path) -> list[tuple[str, str | _UnreadableTarget]]:
         return _snapshot_root_tree(d)
 
     def _lock_slots(lp: Path) -> bytes:
@@ -2660,7 +2672,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
                 dr_pos, l_dr_p, adapters, pb_v10, store_id=lin_sid, now=clock.now(),
                 migrations=KERNEL_POLICY_MIGRATIONS, allow_corrupt_live=True,
             )
-            assert rep_p.trust_generation >= 1
+            assert rep_p.trust_generation is not None and rep_p.trust_generation >= 1
 
     # Codex R8: online_preview_with_challenge must enforce _preflight_restore_fences BEFORE pol.issue_nonce
     # (0 approval_nonce rows written on failure across store v14, wrong store_id v13, and policy v11; +1 on valid).
@@ -2680,7 +2692,8 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     op_ok_dir = trusted_tmp / "op-preview-ok"
     shutil.copytree(op_base_dir, op_ok_dir)
     op_ok_dr = _HeadDR.at(op_ok_dir)
-    for op_tgt, op_bkp in (("store", sb_v13), ("policy", pb_v10)):
+    op_pairs: tuple[tuple[Literal["store", "policy"], Path], ...] = (("store", sb_v13), ("policy", pb_v10))
+    for op_tgt, op_bkp in op_pairs:
         before_nc = _nonce_cnt(op_ok_dir)
         with _head_aw(op_ok_dr, adapters) as l_op_ok:
             pol_op_ok = _HeadPS.open(op_ok_dr, l_op_ok, adapters, migrations=KERNEL_POLICY_MIGRATIONS)
@@ -2725,7 +2738,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
                 if op_sql_target == "policy":
                     pol_op_b._db.execute(op_sql, op_params)
                     pol_op_b._db.commit()
-                for op_tgt, op_bkp in (("store", sb_v13), ("policy", pb_v10)):
+                for op_tgt, op_bkp in op_pairs:
                     nc_before = int(pol_op_b._db.execute("SELECT COUNT(*) FROM approval_nonce").fetchone()[0])
                     with pytest.raises(BrainError) as exc_op_b:
                         _sma.online_preview_with_challenge(
@@ -2743,8 +2756,8 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     # (mutations between entry and acquire_writer_unbumped must fail with +0 approval_nonce rows).
     import superbrain.storage._maintenance_adapter as _ma_mod
 
-    _orig_acq_unbumped = _ma_mod.acquire_writer_unbumped
-    for off_tgt, off_bkp in (("store", sb_v13), ("policy", pb_v10)):
+    _orig_acq_unbumped: Any = _get_attr(_ma_mod, "acquire_writer_unbumped")
+    for off_tgt, off_bkp in op_pairs:
         off_ok_dir = trusted_tmp / f"r9-off-ok-{off_tgt}"
         shutil.copytree(op_base_dir, off_ok_dir)
         nc_ok0 = _nonce_cnt(off_ok_dir)
@@ -2789,9 +2802,9 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
                     with closing(sqlite3.connect(str(_target_db))) as _mc:
                         _mc.execute(_sql, _args)
                         _mc.commit()
-                    return _orig_acq_unbumped(rt_arg, os_arg)  # type: ignore[arg-type]
+                    return _orig_acq_unbumped(rt_arg, os_arg)
 
-                _ma_mod.acquire_writer_unbumped = _r9_race_acq  # type: ignore[assignment]
+                _swap_attr(_ma_mod, "acquire_writer_unbumped", _r9_race_acq)
                 try:
                     with pytest.raises(BrainError) as exc_off_m:
                         if method_name == "preview_restore":
@@ -2807,7 +2820,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
                     assert exc_off_m.value.code is mut_err, (off_tgt, mut_lbl, method_name, exc_off_m.value.code)
                     assert _nonce_cnt(m_dir) == nc_before, (off_tgt, mut_lbl, method_name)
                 finally:
-                    _ma_mod.acquire_writer_unbumped = _orig_acq_unbumped
+                    _swap_attr(_ma_mod, "acquire_writer_unbumped", _orig_acq_unbumped)
 
     # Codex R9-03 / R10-02: Tree snapshot oracle MUST detect empty directories across live,
     # *.restoring, and *.replaced-* (nested writer.lock & junctions are isolated in standalone tests below).
@@ -2873,6 +2886,7 @@ def test_snapshot_root_tree_junction_and_broken_symlink(
 
     # Verify lstat reparse fallback path when Path.is_junction is unavailable
     class _FakeReparseStat:
+        st_mode = stat.S_IFDIR
         st_reparse_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
         st_file_attributes = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
@@ -2908,7 +2922,9 @@ def test_snapshot_root_tree_junction_and_broken_symlink(
     except (OSError, NotImplementedError):
         pass
     else:
-        assert ("real_dangling", f"symlink:{missing_dst}") in _snapshot_root_tree(sym_root)
+        expected_real_targets = {f"symlink:{missing_dst}", f"symlink:\\\\?\\{missing_dst}"}
+        snap_real = _snapshot_root_tree(sym_root)
+        assert any(k == "real_dangling" and v in expected_real_targets for k, v in snap_real), snap_real
 
 
 def test_snapshot_root_tree_root_entry_type_and_unreadable_reparse(
@@ -2952,10 +2968,10 @@ def test_snapshot_root_tree_root_entry_type_and_unreadable_reparse(
     (u_b / "j").mkdir(parents=True)
     monkeypatch.setattr(Path, "is_junction", lambda self: self.name == "j", raising=False)
 
-    def _raise_oserr(p: object) -> str:
+    def _raise_oserr(p: Any) -> str:
         if Path(str(p)).name == "j":
             raise OSError("cannot read target")
-        return orig_readlink(p)  # type: ignore[arg-type]
+        return str(orig_readlink(p))
 
     orig_path_readlink = Path.readlink
 
@@ -2972,6 +2988,7 @@ def test_snapshot_root_tree_root_entry_type_and_unreadable_reparse(
 
     # 3) Non-mount reparse point (neither plain "dir" nor "junction:...") + unreadable comparison
     class _NonMountReparseStat:
+        st_mode = stat.S_IFDIR
         st_reparse_tag = 0x80000018
         st_file_attributes = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
@@ -3012,10 +3029,10 @@ def test_snapshot_root_tree_enumeration_errors_fail_closed(
     assert _snapshot_root_tree(r_ok) != _snapshot_root_tree(r_pop)
 
     # 1) PermissionError at root (both single call and comparison pair)
-    def _deny_root(path: object = ".") -> object:
+    def _deny_root(path: Any = ".") -> Any:
         if Path(str(path)) in (r_ok, r_pop):
             raise PermissionError("root scandir denied")
-        return orig_scandir(path)  # type: ignore[arg-type]
+        return orig_scandir(path)
 
     monkeypatch.setattr(os, "scandir", _deny_root)
     with pytest.raises(PermissionError):
@@ -3025,10 +3042,10 @@ def test_snapshot_root_tree_enumeration_errors_fail_closed(
     monkeypatch.undo()
 
     # 2) PermissionError at subdirectory (one snapshot vs both snapshots)
-    def _deny_sub(path: object = ".") -> object:
+    def _deny_sub(path: Any = ".") -> Any:
         if Path(str(path)).name == "sub":
             raise PermissionError("sub scandir denied")
-        return orig_scandir(path)  # type: ignore[arg-type]
+        return orig_scandir(path)
 
     monkeypatch.setattr(os, "scandir", _deny_sub)
     with pytest.raises(PermissionError):
@@ -3123,8 +3140,8 @@ def test_snapshot_root_tree_lstat_and_vanished_entry_errors_fail_closed(
         def __exit__(self, *exc: object) -> object:
             return self._real_ctx.__exit__(*exc)  # type: ignore[attr-defined]
 
-    def _mid_fail_scandir(path: object = ".") -> object:
-        ctx = orig_scandir(path)  # type: ignore[arg-type]
+    def _mid_fail_scandir(path: Any = ".") -> Any:
+        ctx = orig_scandir(path)
         if Path(str(path)) == r_sub:
             return _MidFailScan(ctx)
         return ctx
@@ -3518,7 +3535,7 @@ def test_r4_v12_r1_upgrade_to_v13_and_04e51fc_rejection_and_null_budget(trusted_
         _cs.execute("UPDATE meta SET value='12' WHERE key IN ('schema_version','min_reader_version')")
         _cs.commit()
 
-    def _cur_tree(d: Path) -> list[tuple[str, str]]:
+    def _cur_tree(d: Path) -> list[tuple[str, str | _UnreadableTarget]]:
         return _snapshot_root_tree(d)
 
     cur_hashes_before = _cur_tree(cur_root)
@@ -3755,7 +3772,7 @@ def test_r4_v12_r1_upgrade_to_v13_and_04e51fc_rejection_and_null_budget(trusted_
             selected_scope=Scope(ws.repo_id, ws.checkout_id),
         )
 
-        def _exec_r1(tool: str, args: dict[str, object]) -> dict[str, object]:
+        def _exec_r1(tool: str, args: dict[str, JsonValue]) -> dict[str, JsonValue]:
             eff = domain_r1.prepare_mutation(
                 Call(tool=tool, arguments=args, correlation_id=None, selected_scope=ctx_r1.selected_scope),
                 ctx_r1,
@@ -3773,12 +3790,14 @@ def test_r4_v12_r1_upgrade_to_v13_and_04e51fc_rejection_and_null_budget(trusted_
                 "description": "R1 NULL budget seed", "idempotency_key": "r1-null-seed-init-0001",
             },
         )
+        hl_init = prep_init["handoff_live"]
+        assert isinstance(hl_init, dict)
         _exec_r1(
             "submit_episode",
             {
                 "task_id": prep_init["task_id"], "session_id": "RAW_R1_SID",
                 "workspace_id": ws.repo_id, "checkout_id": ws.checkout_id,
-                "evidence": [], "base_revision": 0, "fence": prep_init["handoff_live"]["fence"],
+                "evidence": [], "base_revision": 0, "fence": hl_init["fence"],
                 "handoff": {"working_goal": "Historical goal preserved before NULL budget replay"},
                 "idempotency_key": "r1-null-seed-ep-0002",
             },

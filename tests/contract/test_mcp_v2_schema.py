@@ -1678,13 +1678,16 @@ def test_sp2_1_schema_and_normalizer_extensions() -> None:
     assert not http_call_v.is_valid({**valid_http, "schema_digest": "sha256:bad"})
 
     # 7. SkillPatchInput schema & wire validator parity (M1)
-    sample_ref = {"skill_id": "sk-1", "revision_epoch": 0, "revision": 1, "digest": "sha256:" + ("a" * 64)}
-    for bad_patch in (
+    sample_ref: dict[str, JsonValue] = {
+        "skill_id": "sk-1", "revision_epoch": 0, "revision": 1, "digest": "sha256:" + ("a" * 64)
+    }
+    bad_patches: tuple[dict[str, JsonValue], ...] = (
         {"base_ref": sample_ref},
         {"base_ref": sample_ref, "adopt": True},
         {"base_ref": sample_ref, "client_risk_hint": "low"},
         {"base_ref": sample_ref, "adopt": False, "client_risk_hint": "high"},
-    ):
+    )
+    for bad_patch in bad_patches:
         cand_patch: dict[str, JsonValue] = {**base_ep, "skill_patch": bad_patch}
         assert not submit_in.is_valid(cand_patch)
         with pytest.raises(BrainError) as exc_sp:
@@ -1706,7 +1709,7 @@ def test_sp2_1_schema_and_normalizer_extensions() -> None:
     good_draft_ep: dict[str, JsonValue] = {**base_ep, "skill_draft": valid_draft}
     assert submit_in.is_valid(good_draft_ep)
     normalize_call("submit_episode", good_draft_ep, principal, selected_scope=scope)
-    for bad_res in (
+    bad_resources: tuple[dict[str, JsonValue], ...] = (
         {"name": "../ok.txt", "encoding": "utf-8", "content": "x"},
         {"name": ".", "encoding": "utf-8", "content": "x"},
         {"name": "..", "encoding": "utf-8", "content": "x"},
@@ -1740,17 +1743,20 @@ def test_sp2_1_schema_and_normalizer_extensions() -> None:
         {"name": "refs/raw.bin", "encoding": "base64", "content": "YQ=a"},
         {"name": "refs/raw.bin", "encoding": "base64", "content": "YWJ=YWI="},
         {"name": "refs/raw.bin", "encoding": "base64", "content": "===="},
-    ):
+    )
+    for bad_res in bad_resources:
+        patch_bad_res: dict[str, JsonValue] = {"base_ref": sample_ref, "resources": [bad_res]}
+        draft_bad_res: dict[str, JsonValue] = {**valid_draft, "resources": [bad_res]}
         for mut_key, mut_payload in (
-            ("skill_draft", {**valid_draft, "resources": [bad_res]}),
-            ("skill_patch", {"base_ref": sample_ref, "resources": [bad_res]}),
+            ("skill_draft", draft_bad_res),
+            ("skill_patch", patch_bad_res),
         ):
             bad_ep: dict[str, JsonValue] = {**base_ep, mut_key: mut_payload}
             assert not submit_in.is_valid(bad_ep), (mut_key, bad_res)
             with pytest.raises(BrainError) as exc_r:
                 normalize_call("submit_episode", bad_ep, principal, selected_scope=scope)
             assert exc_r.value.code in {ErrorCode.INVALID_INPUT, ErrorCode.UNSAFE_PATH}
-    for good_res_item in (
+    good_resources: tuple[dict[str, JsonValue], ...] = (
         {"name": "sub/.hidden.txt", "encoding": "utf-8", "content": "ok"},
         {"name": "sub/..foo", "encoding": "utf-8", "content": "ok"},
         {"name": "refs/notes.md", "encoding": "utf-8", "content": "ok"},
@@ -1759,10 +1765,13 @@ def test_sp2_1_schema_and_normalizer_extensions() -> None:
         {"name": "refs/b64_pad1.bin", "encoding": "base64", "content": "YWI="},
         {"name": "refs/b64_pad0.bin", "encoding": "base64", "content": "YWJj"},
         {"name": "refs/b64_empty.bin", "encoding": "base64", "content": ""},
-    ):
+    )
+    for good_res_item in good_resources:
+        patch_good_res: dict[str, JsonValue] = {"base_ref": sample_ref, "resources": [good_res_item]}
+        draft_good_res: dict[str, JsonValue] = {**valid_draft, "resources": [good_res_item]}
         for mut_key, mut_payload in (
-            ("skill_draft", {**valid_draft, "resources": [good_res_item]}),
-            ("skill_patch", {"base_ref": sample_ref, "resources": [good_res_item]}),
+            ("skill_draft", draft_good_res),
+            ("skill_patch", patch_good_res),
         ):
             good_ep: dict[str, JsonValue] = {**base_ep, mut_key: mut_payload}
             assert submit_in.is_valid(good_ep), (mut_key, good_res_item)

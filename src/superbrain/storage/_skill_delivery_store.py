@@ -92,6 +92,10 @@ class SkillCandidateRow:
     def base_ref(self) -> SkillRef | None:
         return self.row.base_ref
 
+    @property
+    def sections(self) -> dict[str, str | None] | None:
+        return self.row.sections
+
 
 @dataclass(frozen=True)
 class SkillDeliveryHeaderRow:

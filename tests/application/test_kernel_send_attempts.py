@@ -3277,11 +3277,16 @@ def test_sp2_1_r1_historical_i2_read_ack_hmac_replay_and_tamper_rejection(
                 dispatcher=dispatcher,
             ),
         ) == {"outcome_id": "res-r1-out-mixed", "status": "declared"}
-        for bad_hist in (
-            {**no_ack_out_args, "applied_refs": [{**sp2_applied_main[0], "revision_epoch": 1}]},  # type: ignore[dict-item]
-            {**no_ack_out_args, "applied_refs": [{**sp2_applied_main[0], "digest": rd_alt.digest}]},  # type: ignore[dict-item]
+        bad_sp2_0 = sp2_applied_main[0]
+        assert isinstance(bad_sp2_0, dict)
+        bad_refs_ep: list[JsonValue] = [{**bad_sp2_0, "revision_epoch": 1}]
+        bad_refs_dig: list[JsonValue] = [{**bad_sp2_0, "digest": rd_alt.digest}]
+        bad_hist_cases: tuple[dict[str, JsonValue], ...] = (
+            {**no_ack_out_args, "applied_refs": bad_refs_ep},
+            {**no_ack_out_args, "applied_refs": bad_refs_dig},
             {**sp2_no_ack, "outcome": "failure"},
-        ):
+        )
+        for bad_hist in bad_hist_cases:
             call_bad_hist = normalize_call("record_outcome", bad_hist, seeded.principal, selected_scope=scope)
             _expect_err(
                 "record_outcome",
@@ -4002,7 +4007,17 @@ def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
         }
         skill_app_full: dict[str, JsonValue] = {**skill_app_no_ep, "revision_epoch": 0}
 
-        for tool_name, base_args, leg_acks, retry_acks, extra_old, extra_new in (
+        mix_cases: tuple[
+            tuple[
+                str,
+                dict[str, JsonValue],
+                list[JsonValue],
+                list[JsonValue],
+                dict[str, JsonValue],
+                dict[str, JsonValue],
+            ],
+            ...,
+        ] = (
             (
                 "submit_episode",
                 {**base_ep, "idempotency_key": "idem_mix_sub_hs_0001"},
@@ -4043,7 +4058,8 @@ def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
                 {"applied_refs": [skill_app_no_ep]},
                 {"applied_refs": [skill_app_full]},
             ),
-        ):
+        )
+        for tool_name, base_args, leg_acks, retry_acks, extra_old, extra_new in mix_cases:
             stored_dig = compute_canonical_payload_hmac(
                 key_bytes,
                 canonical_json(
@@ -4072,8 +4088,8 @@ def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
             ), tool_name
 
             # Tamper twin A: mutate converted handoff field (revision_epoch / task_id / artifact_id) -> False
-            tampered_ho = [
-                ({**it, "revision_epoch": 99} if it.get("artifact_kind") == "handoff" else it)
+            tampered_ho: list[JsonValue] = [
+                ({**it, "revision_epoch": 99} if isinstance(it, dict) and it.get("artifact_kind") == "handoff" else it)
                 for it in retry_acks
             ]
             bad_ho_call = normalize_call(
@@ -4094,8 +4110,8 @@ def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
             )
 
             # Tamper twin B: mutate co-occurring skill ACK field (revision) -> False
-            tampered_sk = [
-                ({**it, "revision": 2} if it.get("artifact_kind") == "skill" else it)
+            tampered_sk: list[JsonValue] = [
+                ({**it, "revision": 2} if isinstance(it, dict) and it.get("artifact_kind") == "skill" else it)
                 for it in retry_acks
             ]
             bad_sk_call = normalize_call(
@@ -4145,7 +4161,7 @@ def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
             stored_acks_sc.append(sk_ack)
             retry_acks_sc.append(sk_ack)
 
-            for sc_tool, sc_base, sc_old_ex, sc_new_ex in (
+            sc_cases: tuple[tuple[str, dict[str, JsonValue], dict[str, JsonValue], dict[str, JsonValue]], ...] = (
                 ("submit_episode", {**base_ep, "idempotency_key": f"idem_scaled_sub_{batch_ho_count:04d}"}, {}, {}),
                 (
                     "record_outcome",
@@ -4153,7 +4169,8 @@ def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
                     {"applied_refs": [skill_app_no_ep]},
                     {"applied_refs": [skill_app_full]},
                 ),
-            ):
+            )
+            for sc_tool, sc_base, sc_old_ex, sc_new_ex in sc_cases:
                 sc_dig = compute_canonical_payload_hmac(
                     key_bytes,
                     canonical_json(
@@ -4181,7 +4198,7 @@ def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
                     resolve_send_attempt=send_store.read_attempt,
                 ) is False
                 # Negative twin: wrong artifact_id or revision_epoch or skill receipt presented as handoff -> False
-                bad_aid = [
+                bad_aid: list[JsonValue] = [
                     (
                         {**it, "artifact_id": "wrong-art"}
                         if isinstance(it, dict) and it.get("artifact_kind") == "handoff"
@@ -4200,7 +4217,7 @@ def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
                     principal_id=seeded.principal.principal_id,
                     resolve_send_attempt=send_store.read_attempt,
                 ) is False
-                bad_ep_ack = [
+                bad_ep_ack: list[JsonValue] = [
                     (
                         {**it, "revision_epoch": 77}
                         if isinstance(it, dict) and it.get("artifact_kind") == "handoff"
@@ -4218,7 +4235,7 @@ def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
                     principal_id=seeded.principal.principal_id,
                     resolve_send_attempt=send_store.read_attempt,
                 ) is False
-                bad_sk_ho = [
+                bad_sk_ho: list[JsonValue] = [
                     (
                         {**it, "served_receipt_id": att_sk.served_receipt_id}
                         if isinstance(it, dict) and it.get("artifact_kind") == "handoff"
@@ -4315,7 +4332,7 @@ def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
                     bd_retry.append(with_k)
             bd_stored.append(sk_ack)
             bd_retry.append(sk_ack)
-            for bd_tool, bd_base, bd_old_ex, bd_new_ex in (
+            bd_cases: tuple[tuple[str, dict[str, JsonValue], dict[str, JsonValue], dict[str, JsonValue]], ...] = (
                 ("submit_episode", {**base_ep, "idempotency_key": f"idem_bidir_sub_{bidir_ho_count:04d}"}, {}, {}),
                 (
                     "record_outcome",
@@ -4323,7 +4340,8 @@ def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
                     {"applied_refs": [skill_app_no_ep if is_raw_small else skill_app_full]},
                     {"applied_refs": [skill_app_full]},
                 ),
-            ):
+            )
+            for bd_tool, bd_base, bd_old_ex, bd_new_ex in bd_cases:
                 if is_raw_small:
                     bd_dig = compute_canonical_payload_hmac(
                         key_bytes,
@@ -4355,7 +4373,7 @@ def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
                         principal_id="01999999-9999-7999-8999-999999999999",
                         resolve_send_attempt=send_store.read_attempt,
                     ) is False
-                bd_bad_ep = [
+                bd_bad_ep: list[JsonValue] = [
                     (
                         {**it, "revision_epoch": 55}
                         if isinstance(it, dict) and it.get("artifact_kind") != "skill"
@@ -4409,7 +4427,7 @@ def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
                     r6_retry.append(nok if idx_r % 2 == 0 else wk)
             r6_first.append(sk_ack)
             r6_retry.append(sk_ack)
-            for r6_tool, r6_base, r6_ex1, r6_ex2 in (
+            r6_cases: tuple[tuple[str, dict[str, JsonValue], dict[str, JsonValue], dict[str, JsonValue]], ...] = (
                 ("submit_episode", {**base_ep, "idempotency_key": f"idem_r6_{total_ho}_{drift_mode}_sub"}, {}, {}),
                 (
                     "record_outcome",
@@ -4417,7 +4435,8 @@ def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
                     {"applied_refs": [skill_app_full]},
                     {"applied_refs": [skill_app_full]},
                 ),
-            ):
+            )
+            for r6_tool, r6_base, r6_ex1, r6_ex2 in r6_cases:
                 c1 = normalize_call(
                     r6_tool, {**r6_base, **r6_ex1, "read_acks": r6_first}, seeded.principal, selected_scope=scope
                 )
@@ -4567,7 +4586,10 @@ def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
                 r7_stored.append(base_item)
             r7_stored.append(sk_ack)
 
-            for r7_tool, r7_base, r7_old_ex, r7_new_ex in (
+            r7_cases: tuple[
+                tuple[str, dict[str, JsonValue], dict[str, JsonValue], dict[str, JsonValue]],
+                ...,
+            ] = (
                 ("submit_episode", {**base_ep, "idempotency_key": f"idem_r7_{ho_cnt}_{exp_cnt}_sub_001"}, {}, {}),
                 (
                     "record_outcome",
@@ -4575,7 +4597,8 @@ def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
                     {"applied_refs": [skill_app_no_ep]},
                     {"applied_refs": [skill_app_full]},
                 ),
-            ):
+            )
+            for r7_tool, r7_base, r7_old_ex, r7_new_ex in r7_cases:
                 r7_dig = compute_canonical_payload_hmac(
                     key_bytes,
                     canonical_json({
@@ -4613,7 +4636,7 @@ def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
                     principal_id="01999999-9999-7999-8999-999999999999",
                     resolve_send_attempt=send_store.read_attempt,
                 ) is False
-                bad_ep_r7 = [
+                bad_ep_r7: list[JsonValue] = [
                     ({**it, "revision_epoch": 99} if idx_i == 0 and isinstance(it, dict) else it)
                     for idx_i, it in enumerate(r7_stored)
                 ]
@@ -4626,7 +4649,7 @@ def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
                     r7_dig,
                     principal_id=seeded.principal.principal_id, resolve_send_attempt=send_store.read_attempt,
                 ) is False
-                bad_aid_r7 = [
+                bad_aid_r7: list[JsonValue] = [
                     ({**it, "artifact_id": "wrong-aid-r7"} if idx_i == 0 and isinstance(it, dict) else it)
                     for idx_i, it in enumerate(r7_stored)
                 ]
@@ -4642,7 +4665,7 @@ def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
 
         # exp_set + k=1 toggled resend (stored 501 explicit -> retry 500 explicit, and stored 499 -> retry 500)
         # plus cross-kind negative (skill receipt carrying explicit "handoff" in exp_set)
-        base_500 = [
+        base_500: list[JsonValue] = [
             {
                 "served_receipt_id": (att_h1 if idx_t % 2 == 0 else att_h2).served_receipt_id,
                 "task_id": "task-i8-mix",
@@ -4654,14 +4677,21 @@ def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
             }
             for idx_t in range(1023)
         ]
+        retry_500_acks: list[JsonValue] = [*base_500, sk_ack]
         retry_500_call = normalize_call(
             "submit_episode",
-            {**base_ep, "idempotency_key": "idem_r7_k1_exp_0001", "read_acks": [*base_500, sk_ack]},
+            {**base_ep, "idempotency_key": "idem_r7_k1_exp_0001", "read_acks": retry_500_acks},
             seeded.principal, selected_scope=scope,
         )
-        stored_501 = [*base_500[:600], {**base_500[600], "artifact_kind": "handoff"}, *base_500[601:], sk_ack]
-        stored_499 = [
-            *base_500[:10], {k: v for k, v in base_500[10].items() if k != "artifact_kind"}, *base_500[11:], sk_ack
+        b600 = base_500[600]
+        assert isinstance(b600, dict)
+        b10 = base_500[10]
+        assert isinstance(b10, dict)
+        stored_501: list[JsonValue] = [
+            *base_500[:600], {**b600, "artifact_kind": "handoff"}, *base_500[601:], sk_ack
+        ]
+        stored_499: list[JsonValue] = [
+            *base_500[:10], {k: v for k, v in b10.items() if k != "artifact_kind"}, *base_500[11:], sk_ack
         ]
         for tag_t, st_t in (("501_to_500", stored_501), ("499_to_500", stored_499)):
             dig_t = compute_canonical_payload_hmac(
@@ -4677,7 +4707,7 @@ def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
                 principal_id=seeded.principal.principal_id, resolve_send_attempt=send_store.read_attempt,
             ) is True, tag_t
 
-        bad_sk_exp_stored = [
+        bad_sk_exp_stored: list[JsonValue] = [
             {
                 "served_receipt_id": att_sk.served_receipt_id,
                 "task_id": "task-i8-mix",

@@ -1565,10 +1565,10 @@ def test_codex_remediation_c2_i1_i2_i3_i4_i7_i10(trusted_tmp: Path) -> None:
             self, message: ApprovalMessage, *, channel: ApprovalChannel, public_key: str, signature: bytes
         ) -> AssuranceLevel:
             if channel is not ApprovalChannel.SSH_KEY:
-                return AssuranceLevel.NONE
+                raise BrainError(ErrorCode.UNAUTHENTICATED, "unsupported channel for test verifier")
             parts = public_key.split()
             if len(parts) < 2:
-                return AssuranceLevel.NONE
+                raise BrainError(ErrorCode.UNAUTHENTICATED, "malformed public key")
             blob = base64.b64decode(parts[1])
             key_len = struct.unpack(">I", blob[0:4])[0]
             pub_len = struct.unpack(">I", blob[4 + key_len : 8 + key_len])[0]
@@ -1576,8 +1576,8 @@ def test_codex_remediation_c2_i1_i2_i3_i4_i7_i10(trusted_tmp: Path) -> None:
             try:
                 Ed25519PublicKey.from_public_bytes(raw_pub).verify(signature, canonical_json(message.to_dict()))
                 return AssuranceLevel.KEY_AUTHORIZATION
-            except InvalidSignature:
-                return AssuranceLevel.NONE
+            except InvalidSignature as err:
+                raise BrainError(ErrorCode.UNAUTHENTICATED, "bad ssh signature") from err
 
     def _run_op(
         op_svc: OperatorService, path: str, prin: Principal, body: dict[str, JsonValue]
@@ -1905,7 +1905,9 @@ def test_codex_remediation_c2_i1_i2_i3_i4_i7_i10(trusted_tmp: Path) -> None:
         p_alice = Principal(principal_id="op-alice", owner_id="alice", harness_id=CLI_HARNESS_ID, machine_id="m2")
 
         listed_dan = _run_op(op, "/v2/operator/proposal/list", p_dan, {})
-        listed_ids = {item["proposal_id"] for item in listed_dan["proposals"]}  # type: ignore[union-attr]
+        proposals_dan = listed_dan["proposals"]
+        assert isinstance(proposals_dan, list)
+        listed_ids = {item["proposal_id"] for item in proposals_dan if isinstance(item, dict)}
         assert prop_app in listed_ids and prop_rej in listed_ids
         assert _run_op(op, "/v2/operator/proposal/list", p_alice, {})["proposals"] == []
         shown = _run_op(op, "/v2/operator/proposal/show", p_dan, {"proposal_id": prop_app})
@@ -2397,7 +2399,7 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                 assert res_ambig_err["ok"] is False
                 assert res_ambig_err["error"]["code"] == ErrorCode.REVISION_CONFLICT.value
                 # Full replacement patch (all 5 content fields provided) succeeds without parsing legacy markdown!
-                full_patch = {
+                full_patch: dict[str, JsonValue] = {
                     "base_ref": ref_p.to_dict(),
                     "title": f"Full {tag}",
                     "when_to_use": "Full replace when",
@@ -2939,6 +2941,7 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
         # full-field replacement skill_patch succeeds, and skill_draft with persisted sections_json succeeds on patch.
         from superbrain.core._kernel_skills import SkillStatus as _SkStR9
         from superbrain.core._kernel_skills import compute_skill_closure_digest as _ccd_r9
+        from superbrain.ports.kernel import KernelTx as _KernelTxR9
         from superbrain.storage.workspaces import KernelWorkspaceStore as _KWSR9
 
         _kws_r9 = _KWSR9(rt.store, rt.policy)
@@ -3005,9 +3008,11 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                 _r12_row = skills.read_revision_by_ref(_r12_ref)
                 assert _r12_row is not None and _r12_row.sections is None, (r12_tag, _r12_sid, _r12_row)
 
-            r12_dr_ref = _kws_r9.transact(
-                lambda _tx12, _t=r12_tag, _mt=r12_meta_t, _md=r12_md, _dg=r12_dig: skills.tx_create_revision(
-                    _tx12,  # type: ignore[arg-type]
+            def _mk_r12_draft(
+                tx: _KernelTxR9, *, _t: str = r12_tag, _mt: str = r12_meta_t, _md: bytes = r12_md, _dg: str = r12_dig
+            ) -> SkillRef:
+                return skills.tx_create_revision(
+                    tx,
                     skill_id=f"sk-r12-dr-{_t}",
                     family_id=f"fam-r12-dr-{_t}", variant_key="default", owner_id="dan",
                     scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
@@ -3016,7 +3021,8 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                     closure_digest=_dg, base_ref=None, high_risk=False, indirect_command=False,
                     principal_id=prin.principal_id, now=clock.now(),
                 )
-            )
+
+            r12_dr_ref = _kws_r9.transact(_mk_r12_draft)
             r12_dr_rev = skills.read_revision_by_ref(r12_dr_ref)
             assert r12_dr_rev is not None and r12_dr_rev.sections is None, (r12_tag, r12_dr_rev)
 
@@ -3275,9 +3281,9 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
             "verification": "V",
             "harness_notes": None,
         }
-        r13_dr129 = _kws_r9.transact(
-            lambda _tx13: skills.tx_create_revision(
-                _tx13,  # type: ignore[arg-type]
+        def _mk_r13_draft(tx: _KernelTxR9) -> SkillRef:
+            return skills.tx_create_revision(
+                tx,
                 skill_id="sk-r13-dr129", family_id="fam-r13-dr129", variant_key="default", owner_id="dan",
                 scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
                 status=_SkStR9.PENDING_APPROVAL, title="Head", l0_summary="R13 boundary 129 draft",
@@ -3285,7 +3291,8 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                 closure_digest=r13_d129, base_ref=None, high_risk=False, indirect_command=False,
                 principal_id=prin.principal_id, now=clock.now(),
             )
-        )
+
+        r13_dr129 = _kws_r9.transact(_mk_r13_draft)
         r13_dr_rev129 = skills.read_revision_by_ref(r13_dr129)
         assert r13_dr_rev129 is not None and r13_dr_rev129.sections is not None
         assert dict(r13_dr_rev129.sections) == {
@@ -3364,9 +3371,11 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                 _r14_row = skills.read_revision_by_ref(_r14_ref)
                 assert _r14_row is not None and _r14_row.sections is None, (r14_tag, _r14_row)
 
-            r14_dr_ref = _kws_r9.transact(
-                lambda _tx14, _t=r14_tag, _md=r14_md, _dg=r14_dig: skills.tx_create_revision(
-                    _tx14,  # type: ignore[arg-type]
+            def _mk_r14_draft(
+                tx: _KernelTxR9, *, _t: str = r14_tag, _md: bytes = r14_md, _dg: str = r14_dig
+            ) -> SkillRef:
+                return skills.tx_create_revision(
+                    tx,
                     skill_id=f"sk-r14-dr-{_t}", family_id=f"fam-r14-dr-{_t}", variant_key="default", owner_id="dan",
                     scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
                     status=_SkStR9.PENDING_APPROVAL, title="Head", l0_summary="R14 3-cand draft",
@@ -3374,7 +3383,8 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                     closure_digest=_dg, base_ref=None, high_risk=False, indirect_command=False,
                     principal_id=prin.principal_id, now=clock.now(),
                 )
-            )
+
+            r14_dr_ref = _kws_r9.transact(_mk_r14_draft)
             r14_dr_rev = skills.read_revision_by_ref(r14_dr_ref)
             assert r14_dr_rev is not None and r14_dr_rev.sections is None, r14_tag
 

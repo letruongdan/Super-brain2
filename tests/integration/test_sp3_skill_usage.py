@@ -1019,6 +1019,7 @@ def test_codex_remediation_i7_i12(trusted_tmp: Path) -> None:
         scope_1 = Scope(ws_1.repo_id, ws_1.checkout_id)
         scope_2 = Scope(ws_2.repo_id, ws_2.checkout_id)
         domain = build_default_handoff_domain(rt=rt, clock=clock, writer_epoch=rt.lease.epoch)
+        assert domain is not None
         bridge = KernelBridge(store=rt.store, policy=rt.policy, clock=clock, writer_epoch=rt.lease.epoch, domain=domain)
         skills = SkillStore(rt.store, rt.policy)
 
@@ -1377,6 +1378,7 @@ def test_i7_two_outcomes_same_delivery_immutable_checkout_provenance(trusted_tmp
         rt.store.reconcile_policy()
         skills = SkillStore(rt.store, rt.policy)
         domain = build_default_handoff_domain(rt=rt, clock=clock, writer_epoch=rt.lease.epoch)
+        assert domain is not None
         bridge = KernelBridge(
             store=rt.store, policy=rt.policy, clock=clock, writer_epoch=rt.lease.epoch, domain=domain
         )
@@ -1552,6 +1554,7 @@ def test_i7_authentic_c20c37a_legacy_shape_and_overwrites(trusted_tmp: Path) -> 
         scope_1 = Scope(ws_1.repo_id, ws_1.checkout_id)
         scope_repo = Scope(ws_1.repo_id, None)
         domain = build_default_handoff_domain(rt=rt, clock=clock, writer_epoch=rt.lease.epoch)
+        assert domain is not None
         bridge = KernelBridge(store=rt.store, policy=rt.policy, clock=clock, writer_epoch=rt.lease.epoch, domain=domain)
         skills = SkillStore(rt.store, rt.policy)
 
