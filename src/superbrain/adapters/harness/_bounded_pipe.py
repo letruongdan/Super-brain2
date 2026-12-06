@@ -31,9 +31,7 @@ def _read_stream_bounded(
         while True:
             with budget_lock:
                 rem = remaining_budget[0]
-            if rem < 0:
-                overflow_flag[0] = True
-                wake_event.set()
+            if overflow_flag[0] or rem < 0:
                 return
             read_size = min(4096, rem + 1)
             if raw_reader is not None:
