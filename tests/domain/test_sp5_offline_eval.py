@@ -316,3 +316,52 @@ def test_synthetic_evaluator_self_verification_and_mutation_detection() -> None:
     bad_header["target_evaluator_version"] = "offline-eval-v99"
     with pytest.raises(BrainError):
         verify_evaluator_against_synthetic(bad_header)
+
+
+def test_replay_validates_tail_candidates_beyond_cap_and_budget() -> None:
+    corpus = OfflineEvalCorpus.from_dict(_load_json("eval_corpus_v1.json"))
+    cands = corpus.candidates_by_id()
+    multi = next(t for t in corpus.tasks if len(t.candidate_ids) >= 2)
+    c0, c1 = multi.candidate_ids[0], multi.candidate_ids[1]
+    assert cands[c0].l0_tokens >= 1 and cands[c1].l0_tokens >= 1
+    empty_sel = _ScriptedReplaySelector("empty", {t.task_id: () for t in corpus.tasks})
+
+    for bad_tail in (RankedCandidate("tail-unknown-id", 0.5), RankedCandidate(c0, 0.5)):
+        rankings = {t.task_id: (() if t.task_id != multi.task_id else (RankedCandidate(c0, 0.9), bad_tail))
+                    for t in corpus.tasks}
+        bad_sel = _ScriptedReplaySelector("bad-tail", rankings)
+        for budget in (
+            ReplayBudgetConfig(candidate_count_cap=1, context_token_budget=10_000),
+            ReplayBudgetConfig(candidate_count_cap=5, context_token_budget=cands[c0].l0_tokens),
+        ):
+            with pytest.raises(BrainError) as exc_info:
+                run_offline_replay(corpus, baseline_selector=bad_sel, candidate_selector=empty_sel, budget=budget)
+            assert exc_info.value.code is ErrorCode.INVALID_INPUT
+
+
+def test_synthetic_verifier_rejects_empty_missing_and_unexpected_sections() -> None:
+    raw = _load_json("eval_synthetic_rankings_v1.json")
+
+    empty_sec = copy.deepcopy(raw)
+    cast(dict[str, JsonValue], empty_sec["expected_metrics"])["baseline"] = {}
+    with pytest.raises(BrainError) as exc_empty:
+        verify_evaluator_against_synthetic(empty_sec)
+    assert exc_empty.value.code is ErrorCode.INVALID_INPUT
+
+    missing_key = copy.deepcopy(raw)
+    cast(dict[str, JsonValue], cast(dict[str, JsonValue], missing_key["expected_metrics"])["candidate"]).pop("mrr")
+    with pytest.raises(BrainError) as exc_missing:
+        verify_evaluator_against_synthetic(missing_key)
+    assert exc_missing.value.code is ErrorCode.INVALID_INPUT
+
+    extra_metric = copy.deepcopy(raw)
+    cast(dict[str, JsonValue], cast(dict[str, JsonValue], extra_metric["expected_metrics"])["gate"])["extra"] = True
+    with pytest.raises(BrainError) as exc_extra_m:
+        verify_evaluator_against_synthetic(extra_metric)
+    assert exc_extra_m.value.code is ErrorCode.INVALID_INPUT
+
+    extra_budget = copy.deepcopy(raw)
+    cast(dict[str, JsonValue], extra_budget["budget"])["extra"] = 1
+    with pytest.raises(BrainError) as exc_extra_b:
+        verify_evaluator_against_synthetic(extra_budget)
+    assert exc_extra_b.value.code is ErrorCode.INVALID_INPUT

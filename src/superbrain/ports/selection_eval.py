@@ -281,18 +281,12 @@ class JevAllowlistedSkillL1(JsonDictMixin):
 @dataclass(frozen=True)
 class JevAllowlistedLessonPair(JsonDictMixin):
     """Allowlisted L0 + applicability conditions for two lessons in Jev Conflict Review (§14.2)."""
-    lesson_a_id: str
     lesson_a_l0: str
     lesson_a_conditions: str
-    lesson_b_id: str
     lesson_b_l0: str
     lesson_b_conditions: str
 
     def __post_init__(self) -> None:
-        _k.require_opaque_id(self.lesson_a_id, label="lesson_a_id")
-        _k.require_opaque_id(self.lesson_b_id, label="lesson_b_id")
-        if self.lesson_a_id == self.lesson_b_id:
-            raise _invalid("conflict review requires two distinct lessons")
         for val, lbl in (
             (self.lesson_a_l0, "lesson_a_l0"), (self.lesson_a_conditions, "lesson_a_conditions"),
             (self.lesson_b_l0, "lesson_b_l0"), (self.lesson_b_conditions, "lesson_b_conditions"),
@@ -357,6 +351,11 @@ class JevOutboundPayload:
                 raise _invalid("prior_turns must contain <= 2 non-empty turns")
         elif not isinstance(self.conflict_pair, JevAllowlistedLessonPair):
             raise _invalid("conflict_pair required")
+        if self.estimated_tokens() > JEV_MAX_REQUEST_TOKENS:
+            raise _invalid("payload exceeds JEV_MAX_REQUEST_TOKENS")
+
+    def estimated_tokens(self) -> int:
+        return max(1, (len(canonical_json(self.to_dict())) + 3) // 4)
 
     def to_dict(self) -> dict[str, JsonValue]:
         base: dict[str, JsonValue] = {"request_kind": self.request_kind.value, "model": self.model}
@@ -463,6 +462,11 @@ class JevPolicySnapshot:
         _k.require_positive_int(self.max_queue_depth)
         require_non_empty_text(self.pinned_model, label="pinned_model", max_len=128)
         _k.require_decimal(self.pinned_price_per_million_usd)
+        if Decimal(self.pinned_price_per_million_usd) <= Decimal("0"):
+            raise _invalid("pinned_price_per_million_usd must be positive")
+        for repo_key, rp in self.repo_policies.items():
+            if not isinstance(rp, _k.RepoPolicy) or rp.repo_id != repo_key:
+                raise _invalid("repo_policies key mismatch")
 
     def to_dict(self) -> dict[str, JsonValue]:
         repo_ids: list[JsonValue] = [*sorted(self.repo_policies)]

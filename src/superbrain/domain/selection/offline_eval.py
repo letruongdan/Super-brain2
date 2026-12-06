@@ -39,15 +39,13 @@ def _b(raw: Mapping[str, JsonValue], key: str) -> bool:
 
 def _sl(raw: Mapping[str, JsonValue], key: str, *, allow_empty: bool = False) -> tuple[str, ...]:
     val = raw.get(key)
-    if not isinstance(val, list) or (not allow_empty and not val):
-        raise _invalid(f"invalid string list {key}")
-    if any(not isinstance(x, str) or not x.strip() for x in val):
+    if (not isinstance(val, list) or (not allow_empty and not val)
+            or any(not isinstance(x, str) or not x.strip() for x in val)):
         raise _invalid(f"invalid string list {key}")
     return tuple(x for x in val if isinstance(x, str))
 
 def _clean_grades(raw: object) -> Mapping[str, int]:
-    m = _req(raw, None, "relevant_grades")
-    clean: dict[str, int] = {}
+    m, clean = _req(raw, None, "relevant_grades"), dict[str, int]()
     for cid in m:
         _k.require_opaque_id(cid, label="candidate_id")
     for cid, grade in sorted(m.items()):
@@ -159,10 +157,11 @@ class EvalTaskRecord(JsonDictMixin):
             _k.require_opaque_id(val, label=lbl)
         if not isinstance(self.stratum, EvalTaskStratum):
             raise _invalid("stratum")
-        _p.require_non_empty_text(self.version, label="version", max_len=128)
-        _p.require_non_empty_text(self.task_description, label="task_description", max_len=8192)
-        _p.require_non_empty_text(self.data_source, label="data_source", max_len=1024)
-        _p.require_non_empty_text(self.inclusion_criteria, label="inclusion_criteria", max_len=1024)
+        for val, lbl, mx in (
+            (self.version, "version", 128), (self.task_description, "task_description", 8192),
+            (self.data_source, "data_source", 1024), (self.inclusion_criteria, "inclusion_criteria", 1024),
+        ):
+            _p.require_non_empty_text(val, label=lbl, max_len=mx)
         if not self.candidate_ids or len(set(self.candidate_ids)) != len(self.candidate_ids):
             raise _invalid("candidate_ids must be non-empty and unique")
         for cid in (*self.candidate_ids, *self.legacy_served_ids):
@@ -186,7 +185,6 @@ class EvalTaskRecord(JsonDictMixin):
             _sl(r, "legacy_served_ids", allow_empty=True), _s(r, "data_source"), _s(r, "inclusion_criteria"),
         )
 
-
 @dataclass(frozen=True)
 class CorpusSnapshotPin(JsonDictMixin):
     """SHA-256 snapshot pin covering versions, tasks, candidates, and independent labels (§12.2)."""
@@ -201,9 +199,8 @@ class CorpusSnapshotPin(JsonDictMixin):
     snapshot_digest: str
 
     def __post_init__(self) -> None:
-        vers = (self.corpus_version, self.task_list_version, self.candidate_set_version,
-                self.label_set_version, self.evaluator_self_test_version)
-        for val in vers:
+        for val in (self.corpus_version, self.task_list_version, self.candidate_set_version,
+                    self.label_set_version, self.evaluator_self_test_version):
             _p.require_non_empty_text(val, label="version", max_len=256)
         for dig in (self.tasks_digest, self.candidates_digest, self.labels_digest, self.snapshot_digest):
             _k.require_sha256_digest(dig)
@@ -215,14 +212,12 @@ class CorpusSnapshotPin(JsonDictMixin):
         r = _req(raw, spec, "snapshot pin")
         return cls(**{k: _s(r, k) for k in spec.split()})
 
-
 def _candidate_from_dict(raw: Mapping[str, JsonValue]) -> EvalCandidateView:
     r = _req(raw, "candidate_id version kind topic title l0_summary l0_tokens scope tags", "candidate")
     kind, scope, tokens = _s(r, "kind"), _s(r, "scope"), r["l0_tokens"]
-    if kind not in ("skill", "lesson", "tool_guide", "persona") or scope not in ("project", "owner", "public"):
-        raise _invalid("candidate kind/scope")
-    if not _k.is_strict_int(tokens):
-        raise _invalid("l0_tokens")
+    if (kind not in ("skill", "lesson", "tool_guide", "persona")
+            or scope not in ("project", "owner", "public") or not _k.is_strict_int(tokens)):
+        raise _invalid("candidate kind/scope/tokens")
     assert isinstance(tokens, int)
     return EvalCandidateView(
         _s(r, "candidate_id"), _s(r, "version"), kind, _s(r, "topic"), _s(r, "title"),  # type: ignore[arg-type]
@@ -246,9 +241,10 @@ def _validate_corpus_tasks(
                 raise _invalid("never_served_by_legacy needs relevant unserved skill")
         elif t.stratum is EvalTaskStratum.NO_MATCH and not lbl.no_suitable_skill:
             raise _invalid("no_match task requires no_suitable_skill=True")
-        elif t.stratum is EvalTaskStratum.MULTI_CANDIDATE_SAME_TOPIC:
-            if len({cands[cid].topic for cid in t.candidate_ids}) == len(t.candidate_ids):
-                raise _invalid("multi_candidate_same_topic needs >= 2 candidates sharing topic")
+        elif t.stratum is EvalTaskStratum.MULTI_CANDIDATE_SAME_TOPIC and (
+            len({cands[cid].topic for cid in t.candidate_ids}) == len(t.candidate_ids)
+        ):
+            raise _invalid("multi_candidate_same_topic needs >= 2 candidates sharing topic")
     req = {EvalTaskStratum.NEVER_SERVED_BY_LEGACY, EvalTaskStratum.NO_MATCH, EvalTaskStratum.MULTI_CANDIDATE_SAME_TOPIC}
     if not req <= seen:
         raise _invalid("corpus missing required strata")
@@ -273,9 +269,8 @@ class OfflineEvalCorpus(JsonDictMixin):
     def __post_init__(self) -> None:
         if self.schema_version != _p.EVAL_CORPUS_SCHEMA_VERSION:
             raise _invalid("unsupported corpus schema_version")
-        meta = (self.corpus_version, self.task_list_version, self.candidate_set_version,
-                self.label_set_version, self.evaluator_self_test_version, self.data_source)
-        for val in meta:
+        for val in (self.corpus_version, self.task_list_version, self.candidate_set_version,
+                    self.label_set_version, self.evaluator_self_test_version, self.data_source):
             _p.require_non_empty_text(val, label="corpus metadata", max_len=1024)
         clean_inc = {_p.require_non_empty_text(k, label="criterion_key", max_len=128):
                      _p.require_non_empty_text(v, label="criterion_val", max_len=1024)
@@ -310,30 +305,25 @@ class OfflineEvalCorpus(JsonDictMixin):
             _s(r, "candidate_set_version"), _s(r, "label_set_version"), _s(r, "evaluator_self_test_version"),
             _s(r, "data_source"), criteria, _parse_list(r["candidates"], _candidate_from_dict, "candidates"),
             _parse_list(r["tasks"], EvalTaskRecord.from_dict, "tasks"),
-            _parse_list(r["labels"], IndependentLabel.from_dict, "labels"), pin,
-        )
+            _parse_list(r["labels"], IndependentLabel.from_dict, "labels"), pin)
 
+def _block_digest(rows: Sequence[dict[str, JsonValue]]) -> str:
+    jb: JsonValue = list(rows)
+    validate_json(jb, reject_floats=True)
+    return digest_bytes(canonical_json(jb))
 
 def compute_corpus_pin(corpus: OfflineEvalCorpus) -> CorpusSnapshotPin:
     """Compute canonical SHA-256 snapshot pin digests over tasks, candidates, and independent labels."""
-    blocks = ([t.to_dict() for t in sorted(corpus.tasks, key=lambda x: x.task_id)],
-              [c.to_dict() for c in sorted(corpus.candidates, key=lambda x: x.candidate_id)],
-              [lb.to_dict() for lb in sorted(corpus.labels, key=lambda x: x.task_id)])
-    digests = []
-    for block in blocks:
-        jb: JsonValue = block  # type: ignore[assignment]
-        validate_json(jb, reject_floats=True)
-        digests.append(digest_bytes(canonical_json(jb)))
-    td, cd, ld = digests
+    td = _block_digest([t.to_dict() for t in sorted(corpus.tasks, key=lambda x: x.task_id)])
+    cd = _block_digest([c.to_dict() for c in sorted(corpus.candidates, key=lambda x: x.candidate_id)])
+    ld = _block_digest([lb.to_dict() for lb in sorted(corpus.labels, key=lambda x: x.task_id)])
     vers = (corpus.corpus_version, corpus.task_list_version, corpus.candidate_set_version,
             corpus.label_set_version, corpus.evaluator_self_test_version)
     snap_d = canonical_digest("sp5-eval-snapshot-v1", {
         "corpus_version": vers[0], "task_list_version": vers[1], "candidate_set_version": vers[2],
         "label_set_version": vers[3], "evaluator_self_test_version": vers[4],
-        "tasks_digest": td, "candidates_digest": cd, "labels_digest": ld,
-    })
+        "tasks_digest": td, "candidates_digest": cd, "labels_digest": ld})
     return CorpusSnapshotPin(*vers, td, cd, ld, snap_d)
-
 
 def verify_corpus_pin(corpus: OfflineEvalCorpus, expected_pin: CorpusSnapshotPin) -> CorpusSnapshotPin:
     """Verify ``corpus`` matches ``expected_pin`` across all component SHA-256 digests (fail closed)."""
@@ -437,12 +427,13 @@ def _score_task(
 ) -> TaskDeliveryEvaluation:
     if ranking.task_id != task.task_id:
         raise _invalid("selector ranking task_id mismatch")
-    pool, seen, tokens_used, trunc_cap, trunc_budget = set(task.candidate_ids), set(), 0, False, False
-    kept: list[str] = []
+    pool, seen = set(task.candidate_ids), set()
     for entry in ranking.ranked:
         if entry.candidate_id not in pool or entry.candidate_id in seen:
             raise _invalid(f"selector emitted unknown or duplicate candidate_id {entry.candidate_id}")
         seen.add(entry.candidate_id)
+    tokens_used, trunc_cap, trunc_budget, kept = 0, False, False, list[str]()
+    for entry in ranking.ranked:
         if len(kept) >= budget.candidate_count_cap:
             trunc_cap = True
             break
@@ -473,18 +464,15 @@ def _score_task(
 def _mean(values: Sequence[float]) -> float:
     return sum(values) / len(values) if values else 0.0
 
-
 def _fmean(evals: Sequence[TaskDeliveryEvaluation], getter: Callable[[TaskDeliveryEvaluation], float | None]) -> float:
     return _mean([val for e in evals if (val := getter(e)) is not None])
-
 
 def _evaluate_selector(
     corpus: OfflineEvalCorpus, selector: _p.EvalSelectorPort, cands: Mapping[str, EvalCandidateView],
     labels: Mapping[str, IndependentLabel], cfg: _p.ReplayBudgetConfig,
 ) -> tuple[SelectorEvalMetrics, tuple[TaskDeliveryEvaluation, ...]]:
-    evals = tuple(
-        _score_task(t, labels[t.task_id], selector.rank(t.to_prompt(cands), cfg), cands, cfg) for t in corpus.tasks
-    )
+    evals = tuple(_score_task(t, labels[t.task_id], selector.rank(t.to_prompt(cands), cfg), cands, cfg)
+                  for t in corpus.tasks)
     matched = [e for e in evals if e.recall is not None]
     no_match = [e for e in evals if e.no_match_abstained is not None]
     never = [e for e in matched if e.stratum is EvalTaskStratum.NEVER_SERVED_BY_LEGACY]
@@ -502,7 +490,6 @@ def _evaluate_selector(
         sum(1 for e in evals if e.truncated_by_budget), sum(1 for e in evals if e.truncated_by_cap),
     ), evals
 
-
 def run_offline_replay(
     corpus: OfflineEvalCorpus, *, baseline_selector: _p.EvalSelectorPort, candidate_selector: _p.EvalSelectorPort,
     budget: _p.ReplayBudgetConfig | None = None, expected_pin: CorpusSnapshotPin | None = None,
@@ -518,9 +505,8 @@ def run_offline_replay(
     bm, b_evals = _evaluate_selector(corpus, baseline_selector, cands, labels, cfg)
     cm, c_evals = _evaluate_selector(corpus, candidate_selector, cands, labels, cfg)
     ndcg_d, rec_d = cm.ndcg_at_cap - bm.ndcg_at_cap, cm.recall_at_cap - bm.recall_at_cap
-    ns_d, fp_d = cm.never_served_recall - bm.never_served_recall, (
-        cm.no_match_false_positive_rate - bm.no_match_false_positive_rate
-    )
+    ns_d = cm.never_served_recall - bm.never_served_recall
+    fp_d = cm.no_match_false_positive_rate - bm.no_match_false_positive_rate
     better = (ndcg_d >= thresh.min_ndcg_gain - 1e-12 and rec_d >= thresh.min_recall_gain - 1e-12
               and ns_d >= thresh.min_never_served_recall_gain - 1e-12
               and fp_d <= thresh.max_no_match_fp_regression + 1e-12)
@@ -543,7 +529,6 @@ class _ScriptedSelector:
             raise _invalid(f"missing scripted ranking for {prompt.task_id}")
         return _p.SelectorRanking(prompt.task_id, self._r[prompt.task_id], latency_ms=0.0)
 
-
 @dataclass(frozen=True)
 class SyntheticVerificationReport(JsonDictMixin):
     """Result of self-verifying the offline evaluator against known synthetic rankings."""
@@ -553,6 +538,16 @@ class SyntheticVerificationReport(JsonDictMixin):
     mismatches: tuple[str, ...]
     report: OfflineReplayReport
 
+_REQ_METRIC_KEYS = frozenset(
+    "total_tasks matched_tasks_count no_match_tasks_count never_served_tasks_count "
+    "multi_candidate_tasks_count disagreement_task_count recall_at_cap ndcg_at_cap mrr "
+    "no_match_abstention_accuracy no_match_false_positive_rate never_served_recall "
+    "multi_candidate_ndcg mean_tokens_used within_budget_rate budget_truncated_count cap_truncated_count".split()
+)
+_REQ_GATE_KEYS = frozenset(
+    "approval_status ndcg_delta recall_delta mrr_delta never_served_recall_delta "
+    "no_match_fp_delta metrics_better_than_baseline sample_size_sufficient rollout_authorized".split()
+)
 
 def verify_evaluator_against_synthetic(raw_fixture: Mapping[str, JsonValue]) -> SyntheticVerificationReport:
     """Self-verify the offline evaluator on ``eval_synthetic_rankings_v1.json`` (§12.2)."""
@@ -562,33 +557,37 @@ def verify_evaluator_against_synthetic(raw_fixture: Mapping[str, JsonValue]) -> 
         raise _invalid("synthetic fixture header")
     corpus = OfflineEvalCorpus.from_dict(_req(f.get("corpus"), None, "corpus"))
     pin = corpus.pinned_snapshot if corpus.pinned_snapshot is not None else compute_corpus_pin(corpus)
-    b_raw, exp_raw = _req(f.get("budget"), None, "budget"), _req(f.get("expected_metrics"), None, "expected_metrics")
-    cap, tok = b_raw.get("candidate_count_cap"), b_raw.get("context_token_budget")
+    b_raw = _req(f.get("budget"), "candidate_count_cap context_token_budget", "budget")
+    exp_raw = _req(f.get("expected_metrics"), "baseline candidate gate", "expected_metrics")
+    cap, tok = b_raw["candidate_count_cap"], b_raw["context_token_budget"]
     if not _k.is_strict_int(cap) or not _k.is_strict_int(tok):
         raise _invalid("synthetic budget ints")
     assert isinstance(cap, int) and isinstance(tok, int)
-    _k.require_non_negative_int(cap)
-    base = _ScriptedSelector("synthetic-baseline", f.get("baseline_rankings"))
-    cand = _ScriptedSelector("synthetic-candidate", f.get("candidate_rankings"))
     report = run_offline_replay(
-        corpus, baseline_selector=base, candidate_selector=cand,
+        corpus, baseline_selector=_ScriptedSelector("synthetic-baseline", f.get("baseline_rankings")),
+        candidate_selector=_ScriptedSelector("synthetic-candidate", f.get("candidate_rankings")),
         budget=_p.ReplayBudgetConfig(candidate_count_cap=cap, context_token_budget=tok), expected_pin=pin,
     )
     mismatches: list[str] = []
-    checks = (("baseline", report.baseline.to_dict()), ("candidate", report.candidate.to_dict()),
-              ("gate", report.gate.to_dict()))
-    for sec, actual in checks:
-        for key, exp_val in _req(exp_raw.get(sec), None, f"expected_metrics.{sec}").items():
+    checks = (("baseline", report.baseline.to_dict(), _REQ_METRIC_KEYS),
+              ("candidate", report.candidate.to_dict(), _REQ_METRIC_KEYS),
+              ("gate", report.gate.to_dict(), _REQ_GATE_KEYS))
+    for sec, actual, req_keys in checks:
+        sec_exp = _req(exp_raw[sec], None, f"expected_metrics.{sec}")
+        if not (req_keys <= set(sec_exp)) or not (set(sec_exp) <= set(actual)):
+            raise _invalid(f"expected_metrics.{sec} missing or unexpected keys")
+        for key, exp_val in sec_exp.items():
             act_val = actual.get(key)
             if isinstance(exp_val, (int, float)) and not isinstance(exp_val, bool):
-                num_ok = isinstance(act_val, (int, float)) and not isinstance(act_val, bool)
-                if not num_ok or abs(float(act_val) - float(exp_val)) > 1e-9:  # type: ignore[arg-type]
-                    mismatches.append(f"{sec}.{key}: expected {exp_val!r}, got {act_val!r}")
+                if isinstance(act_val, (int, float)) and not isinstance(act_val, bool) and (
+                    abs(float(act_val) - float(exp_val)) <= 1e-9
+                ):
+                    continue
+                mismatches.append(f"{sec}.{key}: expected {exp_val!r}, got {act_val!r}")
             elif act_val != exp_val:
                 mismatches.append(f"{sec}.{key}: expected {exp_val!r}, got {act_val!r}")
     return SyntheticVerificationReport(
-        _p.SYNTHETIC_EVAL_SCHEMA_VERSION, _p.EVALUATOR_VERSION, (not mismatches), tuple(mismatches), report,
-    )
+        _p.SYNTHETIC_EVAL_SCHEMA_VERSION, _p.EVALUATOR_VERSION, (not mismatches), tuple(mismatches), report)
 
 
 __all__ = [

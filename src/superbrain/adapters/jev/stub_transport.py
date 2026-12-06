@@ -279,6 +279,8 @@ class InMemoryJevAccountingStore(JevAccountingPort):
         cur = self._records.get(invocation_id)
         if cur is None:
             raise _invalid("unknown invocation_id")
+        if cur.state is InvocationState.SETTLED:
+            raise _invalid("cannot re-settle already settled invocation")
         if usage is None or not usage.is_known:
             kept_res = cur.reserved_cost_usd if Decimal(cur.reserved_cost_usd) > 0 else JEV_MAX_REQUEST_COST_USD
             rec = replace(
@@ -304,6 +306,8 @@ class InMemoryJevAccountingStore(JevAccountingPort):
         cur = self._records.get(invocation_id)
         if cur is None:
             raise _invalid("unknown invocation_id")
+        if cur.state is InvocationState.SETTLED:
+            raise _invalid("cannot mark already settled invocation outcome_unknown")
         kept_res = cur.reserved_cost_usd if Decimal(cur.reserved_cost_usd) > 0 else JEV_MAX_REQUEST_COST_USD
         rec = replace(
             cur, state=InvocationState.OUTCOME_UNKNOWN, reserved_cost_usd=kept_res, settled_cost_usd=None,
