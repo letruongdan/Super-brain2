@@ -2002,8 +2002,20 @@ def test_delivery_no_longer_eligible_after_pin_change_and_explicit_read() -> Non
     rev_a = store.get_artifact(
         refs.principal_y, refs.repo_y, refs.alpha_v2.ref, delivery_id=dlv_multi_rev, task_id="task-multi-rev"
     )
+    assert rev_b.status == "ok" and rev_b.read_mode == "delivery"
     assert rev_b.resources == {r.name: r.content for r in refs.beta_v1.resources}
+    assert isinstance(rev_b.served_receipt_id, str)
+    rev_b_rcpt = store.issued_served_receipts[rev_b.served_receipt_id]
+    assert rev_b_rcpt.delivery_id == dlv_multi_rev and rev_b_rcpt.skill_ref == refs.beta_v1.ref
+    assert rev_b_rcpt.read_mode == "delivery"
+
+    assert rev_a.status == "ok" and rev_a.read_mode == "delivery"
     assert rev_a.resources == {r.name: r.content for r in refs.alpha_v2.resources}
+    assert isinstance(rev_a.served_receipt_id, str)
+    rev_a_rcpt = store.issued_served_receipts[rev_a.served_receipt_id]
+    assert rev_a_rcpt.delivery_id == dlv_multi_rev and rev_a_rcpt.skill_ref == refs.alpha_v2.ref
+    assert rev_a_rcpt.read_mode == "delivery"
+    assert len({multi_b.served_receipt_id, rev_b.served_receipt_id, rev_a.served_receipt_id}) == 3
 
     with pytest.raises(BrainError) as omit_err:
         store.get_artifact(refs.principal_y, refs.repo_y, delivery_id=dlv_multi, task_id="task-multi")
@@ -2479,6 +2491,10 @@ def test_default_switch_isolates_acks_and_rates_to_exact_head_ref() -> None:
         (b"Danger ~~/builds/cache/~~ here.\n", "absolute_path"),
         (b"Danger </build-cache> here.\n", "absolute_path"),
         (b"Danger </builds/cache/> here.\n", "absolute_path"),
+        (b"Cache /~~cache/file.md here.\n", "absolute_path"),
+        (b"Strike ~~/~~cache/file.md~~ here.\n", "absolute_path"),
+        (b"Tag <em>/builds/cache/</em> here.\n", "absolute_path"),
+        (b"Strong **label: /build-cache** here.\n", "absolute_path"),
     ],
 )
 def test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources(
@@ -2535,7 +2551,8 @@ def test_project_content_gate_allows_clean_relative_paths() -> None:
     """Round-4/5 F3-F4 positive twin: clean relative/Unicode/ratio prose passes batch and merge."""
     rel_body = (
         b"See docs/runbook.md, notes/checklist.md, builds/cache/, my_dir_/file.md, **builds/cache/**, "
-        b"~~docs/runbook.md~~, <em>fast</em>, <code>rel/path</code>, notes/donn\xc3\xa9es/, "
+        b"docs/**/file.md, assets/*/logo.png, *italic/rel/path*, <rel/path>, ~~docs/runbook.md~~, "
+        b"<em>fast</em>, <code>rel/path</code>, notes/donn\xc3\xa9es/, "
         b"notes/donn\xc3\xa9es/r\xc3\xa9sum\xc3\xa9.md, v2.1, ratio 1/2.5.\n"
     )
     store, refs = build_repo_xy_batch_dataset()
@@ -2576,6 +2593,51 @@ def test_project_content_gate_allows_clean_relative_paths() -> None:
     )
     assert merged.scope is SkillScope.OWNER
 
+    # apply_default_switch positive twin: same clean relative/globs/italic/angle/tilde prose passes
+    d_store, d_refs, _da, _db = _setup_default_group_with_evidence(DEFAULT_MIN_READ_ACKS, DEFAULT_MIN_READ_ACKS)
+    d_res = (
+        SkillResource("SKILL.md", b"# Clean Def Rel\nClean heading.\n"),
+        SkillResource("examples.md", rel_body),
+    )
+    d_cand = SkillVersionRecord(
+        ref=SkillRef("skill-def-rel", 1, 1, compute_skill_version_digest("skill-def-rel", d_res)),
+        owner_id=d_refs.owner_id,
+        source_repo_id=d_refs.repo_y,
+        group_id="grp-def",
+        variant_id="var-rel",
+        scope=SkillScope.OWNER,
+        status=SkillStatus.ACTIVE,
+        resources=d_res,
+        lineage=frozenset(),
+    )
+    d_store.add_skill(d_cand, set_project_head=False, set_owner_head=True)
+    p_c1 = d_store.registered_principals["p-cand-1"]
+    p_c2 = d_store.registered_principals["p-cand-2"]
+    d_store.set_pin(SkillPinRecord(d_refs.owner_id, "repo-cand-1", "grp-def", d_cand.ref))
+    d_store.set_pin(SkillPinRecord(d_refs.owner_id, "repo-cand-2", "grp-def", d_cand.ref))
+    for idx in range(DEFAULT_MIN_READ_ACKS):
+        _record_delivery_usage(
+            d_store,
+            p_c1 if idx % 2 == 0 else p_c2,
+            "repo-cand-1" if idx % 2 == 0 else "repo-cand-2",
+            d_cand,
+            event_id=f"u-rel-d-{idx}",
+            task_id=f"task-rel-d-{idx}",
+            observed_at=d_store.now,
+            has_read_ack=True,
+            task_succeeded=True,
+            read_ack_id=f"ack-rel-d-{idx}",
+        )
+    d_ev = d_store.evaluate_default_switch(d_refs.owner_id, "grp-def", "var-rel", config=DefaultThresholdConfig())
+    assert d_ev.eligible is True and d_ev.proposal is not None
+    d_sig, d_msg = _signed_default_switch(d_store, d_refs, d_ev.proposal)
+    assert (
+        d_store.apply_default_switch(
+            d_refs.operator_cli, d_ev.proposal, d_msg, d_refs.signer.signer_id, d_sig, now=d_store.now
+        )
+        == "var-rel"
+    )
+
 
 def test_approve_merge_and_default_switch_block_numeric_and_backtick_paths() -> None:
     """Round-4 F4: approve_variant_merge & apply_default_switch enforce numeric/backtick path ban live."""
@@ -2594,7 +2656,13 @@ def test_approve_merge_and_default_switch_block_numeric_and_backtick_paths() -> 
     )
     bad_merged = (
         SkillResource("SKILL.md", b"# Deploy\nClean draft.\n"),
-        SkillResource("examples.md", b"Cache `/build-cache`, `/2026.1`, and `/donn\xc3\xa9es` logs.\n"),
+        SkillResource(
+            "examples.md",
+            (
+                b"Cache `/build-cache`, `/2026.1`, **/builds/cache/**, */2026.1*, "
+                b"~~/~~cache/file.md~~, </builds/cache/>, /~~cache/file.md, and `/donn\xc3\xa9es` logs.\n"
+            ),
+        ),
     )
     tampered_prop = replace(
         prop,
@@ -2618,7 +2686,13 @@ def test_approve_merge_and_default_switch_block_numeric_and_backtick_paths() -> 
     d_store, d_refs, _da, _db = _setup_default_group_with_evidence(DEFAULT_MIN_READ_ACKS, DEFAULT_MIN_READ_ACKS)
     cand_res = (
         SkillResource("SKILL.md", b"# Candidate Path\nClean.\n"),
-        SkillResource("examples.md", b"Dump `/2026.1`, `/builds/cache/`, and /donn\xc3\xa9es artifacts.\n"),
+        SkillResource(
+            "examples.md",
+            (
+                b"Dump `/2026.1`, `/builds/cache/`, **/builds/cache/**, "
+                b"</builds/cache/>, /~~cache/file.md, and /donn\xc3\xa9es artifacts.\n"
+            ),
+        ),
     )
     cand_rec = SkillVersionRecord(
         ref=SkillRef("skill-def-path", 1, 1, compute_skill_version_digest("skill-def-path", cand_res)),
@@ -3264,6 +3338,11 @@ def test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpecte
         assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
     store.revoked_skill_refs.clear()
 
+    store.revoked_skill_digests.add(refs.beta_v1.ref.digest)
+    with pytest.raises(AssertionError, match="revoked_skill_digests changed unexpectedly"):
+        assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
+    store.revoked_skill_digests.clear()
+
     # Round-5 F6: capture_state detects mutations to deliveries, issued_served_receipts, & dormancy refresh
     dlv_snap = store.create_delivery(refs.principal_x, refs.repo_x, "task-snap", (refs.beta_v1.ref,))
     with pytest.raises(AssertionError, match="deliveries changed unexpectedly"):
@@ -3303,6 +3382,11 @@ def test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpecte
     with pytest.raises(AssertionError, match="authenticated_usage_indices changed unexpectedly"):
         assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
     store.authenticated_usage_indices.clear()
+
+    store.admitted_owner_delivery_indices.add(999)
+    with pytest.raises(AssertionError, match="admitted_owner_delivery_indices changed unexpectedly"):
+        assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
+    store.admitted_owner_delivery_indices.clear()
     store.trust_generation += 1
     with pytest.raises(AssertionError, match="trust_generation changed unexpectedly"):
         assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
@@ -4598,18 +4682,21 @@ def test_skill_revocation_redacts_across_all_scopes_pins_and_flows() -> None:
     manifest, sig, msg = _signed_batch(store, refs, (refs.alpha_v2, refs.beta_v1))
     store.commit_batch_promotion(refs.operator_cli, manifest, msg, refs.signer.signer_id, sig, now=store.now)
 
-    # Pre-existing deliveries on pinned alpha_v1, unpinned owner beta_v1 (later shifted pin), and PROJECT gamma_v1
+    # Pre-existing deliveries on pinned alpha_v1, unpinned owner default beta_v1, stale-pin repo-z, & PROJECT gamma_v1
+    p_z = Principal("p-z-codex", refs.owner_id, "codex", "mac-z")
+    store.register_repo(RepoPolicy("repo-z-pin", refs.owner_id), principals=(p_z,))
     dlv_x_pin = store.create_delivery(refs.principal_x, refs.repo_x, "task-rev-x1", (refs.alpha_v1.ref,))
     dlv_y_beta = store.create_delivery(refs.principal_y, refs.repo_y, "task-rev-yb", (refs.beta_v1.ref,))
+    dlv_z_beta = store.create_delivery(p_z, "repo-z-pin", "task-rev-zb", (refs.beta_v1.ref,))
     dlv_x_gamma = store.create_delivery(refs.principal_x, refs.repo_x, "task-rev-xg", (refs.gamma_v1.ref,))
 
-    # Build a merge fixture & default-switch fixture before revoking
+    # Build alt_b + same-digest variants across revision, revision_epoch, & skill_id BEFORE revoking beta_v1
     alt_b_res = (SkillResource("SKILL.md", b"# Beta Alt Rev\nCandidate.\n"),)
     alt_b = SkillVersionRecord(
         ref=SkillRef("skill-beta-rev-alt", 1, 1, compute_skill_version_digest("skill-beta-rev-alt", alt_b_res)),
         owner_id=refs.owner_id,
         source_repo_id=refs.repo_y,
-        group_id="grp-beta",
+        group_id="grp-beta-stale",
         variant_id="var-beta-alt",
         scope=SkillScope.OWNER,
         status=SkillStatus.ACTIVE,
@@ -4617,8 +4704,115 @@ def test_skill_revocation_redacts_across_all_scopes_pins_and_flows() -> None:
         lineage=frozenset(),
     )
     store.add_skill(alt_b, set_project_head=False, set_owner_head=True)
-    # Shift repo_y pin away from beta_v1 onto alt_b, then revoke beta_v1 -> redacted beats no_longer_eligible
-    store.set_pin(SkillPinRecord(refs.owner_id, refs.repo_y, "grp-beta", alt_b.ref))
+    # Shift ONLY repo-z-pin onto alt_b (keep repo-y UNPINNED on grp-beta!) -> redacted beats no_longer_eligible
+    store.set_pin(SkillPinRecord(refs.owner_id, "repo-z-pin", "grp-beta", alt_b.ref))
+
+    # Same-digest variants across different revision, revision_epoch, and skill_id
+    beta_rev2_same_dig = SkillVersionRecord(
+        ref=SkillRef("skill-beta", 1, 2, refs.beta_v1.ref.digest),
+        owner_id=refs.owner_id,
+        source_repo_id=refs.repo_y,
+        group_id="grp-beta-rev2",
+        variant_id="var-rev2",
+        scope=SkillScope.OWNER,
+        status=SkillStatus.ACTIVE,
+        resources=refs.beta_v1.resources,
+        lineage=frozenset(),
+    )
+    beta_ep2_same_dig = SkillVersionRecord(
+        ref=SkillRef("skill-beta", 2, 1, refs.beta_v1.ref.digest),
+        owner_id=refs.owner_id,
+        source_repo_id=refs.repo_x,
+        group_id="grp-beta-ep2",
+        variant_id="var-ep2",
+        scope=SkillScope.PROJECT,
+        status=SkillStatus.ACTIVE,
+        resources=refs.beta_v1.resources,
+        lineage=frozenset(),
+    )
+    other_id_same_dig = SkillVersionRecord(
+        ref=SkillRef("skill-beta-clone", 1, 1, refs.beta_v1.ref.digest),
+        owner_id=refs.owner_id,
+        source_repo_id=refs.repo_y,
+        group_id="grp-beta-clone",
+        variant_id="var-clone",
+        scope=SkillScope.OWNER,
+        status=SkillStatus.ACTIVE,
+        resources=refs.beta_v1.resources,
+        lineage=frozenset(),
+    )
+    store.add_skill(beta_rev2_same_dig, set_project_head=False, set_owner_head=True)
+    store.set_owner_default(refs.owner_id, "grp-beta-rev2", "var-rev2")
+    store.add_skill(beta_ep2_same_dig, set_project_head=True, set_owner_head=False)
+    store.add_skill(other_id_same_dig, set_project_head=False, set_owner_head=True)
+    store.set_owner_default(refs.owner_id, "grp-beta-clone", "var-clone")
+    dlv_same_rev2 = store.create_delivery(refs.principal_y, refs.repo_y, "task-same-rev2", (beta_rev2_same_dig.ref,))
+    dlv_same_ep2 = store.create_delivery(refs.principal_x, refs.repo_x, "task-same-ep2", (beta_ep2_same_dig.ref,))
+
+    # Build merge & default-switch fixtures for same-digest sibling BEFORE revoking beta_v1
+    clean_b_res = (SkillResource("SKILL.md", b"# Merge Partner\nClean partner.\n"),)
+    clean_b = SkillVersionRecord(
+        ref=SkillRef("skill-beta-partner", 1, 1, compute_skill_version_digest("skill-beta-partner", clean_b_res)),
+        owner_id=refs.owner_id,
+        source_repo_id=refs.repo_y,
+        group_id="grp-beta-rev2",
+        variant_id="var-partner",
+        scope=SkillScope.OWNER,
+        status=SkillStatus.ACTIVE,
+        resources=clean_b_res,
+        lineage=frozenset(),
+    )
+    store.add_skill(clean_b, set_project_head=False, set_owner_head=True)
+    same_dig_merge = store.propose_variant_merge(
+        refs.operator_cli,
+        proposal_id="merge-same-dig-rev",
+        owner_id=refs.owner_id,
+        group_id="grp-beta-rev2",
+        variant_a_ref=beta_rev2_same_dig.ref,
+        variant_b_ref=clean_b.ref,
+        new_skill_id="skill-beta-rev2-merged",
+        new_variant_id="var-merged",
+        merged_resources=(SkillResource("SKILL.md", b"# Merged\nClean merged body.\n"),),
+    )
+    same_dig_m_sig, same_dig_m_msg = _signed_merge(store, refs, same_dig_merge)
+    store.set_owner_default(refs.owner_id, "grp-beta-rev2", "var-partner")
+    p_d1 = Principal("p-rev-d1", refs.owner_id, "codex", "mac-rd1")
+    p_d2 = Principal("p-rev-d2", refs.owner_id, "codex", "mac-rd2")
+    store.register_repo(RepoPolicy("repo-rev-d1", refs.owner_id), principals=(p_d1,))
+    store.register_repo(RepoPolicy("repo-rev-d2", refs.owner_id), principals=(p_d2,))
+    store.set_pin(SkillPinRecord(refs.owner_id, "repo-rev-d1", "grp-beta-rev2", beta_rev2_same_dig.ref))
+    store.set_pin(SkillPinRecord(refs.owner_id, "repo-rev-d2", "grp-beta-rev2", beta_rev2_same_dig.ref))
+    for k in range(DEFAULT_MIN_READ_ACKS):
+        _record_delivery_usage(
+            store,
+            p_d1 if k % 2 == 0 else p_d2,
+            "repo-rev-d1" if k % 2 == 0 else "repo-rev-d2",
+            beta_rev2_same_dig,
+            event_id=f"u-rev-sdig-{k}",
+            task_id=f"task-rev-sdig-{k}",
+            observed_at=store.now,
+            has_read_ack=True,
+            task_succeeded=True,
+            read_ack_id=f"ack-rev-sdig-{k}",
+        )
+    same_dig_def_ev = store.evaluate_default_switch(refs.owner_id, "grp-beta-rev2", "var-rev2")
+    assert same_dig_def_ev.eligible is True and same_dig_def_ev.proposal is not None
+    same_dig_d_sig, same_dig_d_msg = _signed_default_switch(store, refs, same_dig_def_ev.proposal)
+
+    clean_clone_res = (SkillResource("SKILL.md", b"# Clone Partner\nClean clone partner.\n"),)
+    clean_clone_dig = compute_skill_version_digest("skill-beta-clone-partner", clean_clone_res)
+    clean_clone = SkillVersionRecord(
+        ref=SkillRef("skill-beta-clone-partner", 1, 1, clean_clone_dig),
+        owner_id=refs.owner_id,
+        source_repo_id=refs.repo_y,
+        group_id="grp-beta-clone",
+        variant_id="var-clone-partner",
+        scope=SkillScope.OWNER,
+        status=SkillStatus.ACTIVE,
+        resources=clean_clone_res,
+        lineage=frozenset(),
+    )
+    store.add_skill(clean_clone, set_project_head=False, set_owner_head=True)
 
     store.revoke_skill(refs.alpha_v1.ref)
     store.revoke_skill(refs.beta_v1.ref)
@@ -4633,24 +4827,89 @@ def test_skill_revocation_redacts_across_all_scopes_pins_and_flows() -> None:
         store.get_artifact(
             refs.principal_y, refs.repo_y, refs.beta_v1.ref, delivery_id=dlv_y_beta, task_id="task-rev-yb"
         ),
+        store.get_artifact(p_z, "repo-z-pin", refs.beta_v1.ref, delivery_id=dlv_z_beta, task_id="task-rev-zb"),
         store.get_artifact(refs.principal_x, refs.repo_x, refs.gamma_v1.ref),
         store.get_artifact(
             refs.principal_x, refs.repo_x, refs.gamma_v1.ref, delivery_id=dlv_x_gamma, task_id="task-rev-xg"
         ),
+        store.get_artifact(refs.principal_y, refs.repo_y, beta_rev2_same_dig.ref),
+        store.get_artifact(
+            refs.principal_y, refs.repo_y, beta_rev2_same_dig.ref, delivery_id=dlv_same_rev2, task_id="task-same-rev2"
+        ),
+        store.get_artifact(refs.principal_x, refs.repo_x, beta_ep2_same_dig.ref),
+        store.get_artifact(
+            refs.principal_x, refs.repo_x, beta_ep2_same_dig.ref, delivery_id=dlv_same_ep2, task_id="task-same-ep2"
+        ),
+        store.get_artifact(refs.principal_y, refs.repo_y, other_id_same_dig.ref),
     ):
         assert read_res.status == "redacted"
         assert read_res.resources == {}
         assert read_res.served_receipt_id is None
 
-    # prepare_task on pinned revoked grp-alpha returns [] (never falls back to alpha_v2!); search & queue exclude
+    # prepare_task refuses pinned alpha_v1, unpinned default beta_v1, and same-digest siblings
     assert store.prepare_task(refs.principal_x, refs.repo_x, group_id="grp-alpha") == []
+    assert store.prepare_task(refs.principal_y, refs.repo_y, group_id="grp-beta") == []
     assert store.prepare_task(refs.principal_x, refs.repo_x, group_id="grp-gamma") == []
-    assert [c.skill_ref for c in store.prepare_task(refs.principal_y, refs.repo_y, group_id="grp-beta")] == [
-        alt_b.ref
-    ]
-    assert refs.beta_v1.ref not in [c.skill_ref for c in store.search_knowledge(refs.principal_y, refs.repo_y)]
-    assert refs.gamma_v1.ref not in [c.skill_ref for c in store.search_knowledge(refs.principal_x, refs.repo_x)]
+    assert store.prepare_task(refs.principal_x, refs.repo_x, group_id="grp-beta-ep2") == []
+    assert store.prepare_task(refs.principal_y, refs.repo_y, group_id="grp-beta-clone") == []
+    assert [c.skill_ref for c in store.prepare_task(p_z, "repo-z-pin", group_id="grp-beta")] == [alt_b.ref]
+    seen_y = {c.skill_ref for c in store.search_knowledge(refs.principal_y, refs.repo_y)}
+    seen_x = {c.skill_ref for c in store.search_knowledge(refs.principal_x, refs.repo_x)}
+    assert {refs.beta_v1.ref, beta_rev2_same_dig.ref, other_id_same_dig.ref}.isdisjoint(seen_y)
+    assert {refs.gamma_v1.ref, beta_ep2_same_dig.ref}.isdisjoint(seen_x)
     assert store.promotion_queue(refs.owner_id, refs.repo_x) == []
+
+    # Same-digest batch promotion, merge, and default switch fail closed with QUARANTINED
+    rp = {refs.repo_x: refs.principal_x, refs.repo_y: refs.principal_y}
+    same_ep2_man, same_ep2_sig, same_ep2_msg = _signed_batch(store, refs, (beta_ep2_same_dig,))
+    before_ep2 = store.capture_state(repo_principals=rp)
+    with pytest.raises(BrainError) as ep2_err:
+        store.commit_batch_promotion(
+            refs.operator_cli, same_ep2_man, same_ep2_msg, refs.signer.signer_id, same_ep2_sig, now=store.now
+        )
+    assert ep2_err.value.code is ErrorCode.QUARANTINED
+    assert_promotion_state_unchanged(before_ep2, store.capture_state(repo_principals=rp))
+
+    with pytest.raises(BrainError) as mp_err:
+        store.propose_variant_merge(
+            refs.operator_cli,
+            proposal_id="merge-clone-prop",
+            owner_id=refs.owner_id,
+            group_id="grp-beta-clone",
+            variant_a_ref=other_id_same_dig.ref,
+            variant_b_ref=clean_clone.ref,
+            new_skill_id="skill-beta-clone-merged",
+            new_variant_id="var-clone-merged",
+            merged_resources=(SkillResource("SKILL.md", b"# Clone Merge\nBlocked.\n"),),
+        )
+    assert mp_err.value.code is ErrorCode.QUARANTINED
+
+    before_sdm = store.capture_state(repo_principals=rp)
+    with pytest.raises(BrainError) as sdm_err:
+        store.approve_variant_merge(
+            refs.operator_cli,
+            same_dig_merge.proposal_id,
+            same_dig_m_msg,
+            refs.signer.signer_id,
+            same_dig_m_sig,
+            now=store.now,
+        )
+    assert sdm_err.value.code is ErrorCode.QUARANTINED
+    assert_promotion_state_unchanged(before_sdm, store.capture_state(repo_principals=rp))
+
+    assert store.evaluate_default_switch(refs.owner_id, "grp-beta-rev2", "var-rev2").eligible is False
+    before_sdd = store.capture_state(repo_principals=rp)
+    with pytest.raises(BrainError) as sdd_err:
+        store.apply_default_switch(
+            refs.operator_cli,
+            same_dig_def_ev.proposal,
+            same_dig_d_msg,
+            refs.signer.signer_id,
+            same_dig_d_sig,
+            now=store.now,
+        )
+    assert sdd_err.value.code is ErrorCode.QUARANTINED
+    assert_promotion_state_unchanged(before_sdd, store.capture_state(repo_principals=rp))
 
     # Unaffected control OWNER skill still serves exact bytes
     ctrl_read = store.get_artifact(refs.principal_y, refs.repo_y, ctrl_owner.ref)
@@ -4702,3 +4961,243 @@ def test_skill_revocation_redacts_across_all_scopes_pins_and_flows() -> None:
         )
     assert d_err.value.code is ErrorCode.QUARANTINED
     assert_promotion_state_unchanged(d_before, d_store.capture_state(repo_principals=d_rp))
+
+
+def test_dormant_time_usage_stays_unadmitted_and_revoked_ack_id_stays_blocked() -> None:
+    """Round-8 F1: DORMANT-time usage stays excluded post-restore; ack IDs stay blocked on revoke."""
+    store, refs = build_repo_xy_batch_dataset()
+    rp = {refs.repo_x: refs.principal_x, refs.repo_y: refs.principal_y}
+
+    # Part A: OWNER/ACTIVE delivery ServedReceipt whose record_usage arrives while DORMANT must not count after restore
+    res_dorm = (SkillResource("SKILL.md", b"# Dorm Late F1\nActive read before sweep.\n"),)
+    var_dorm = SkillVersionRecord(
+        ref=SkillRef("skill-r8-dorm", 1, 1, compute_skill_version_digest("skill-r8-dorm", res_dorm)),
+        owner_id=refs.owner_id,
+        source_repo_id=refs.repo_y,
+        group_id="grp-r8-dorm",
+        variant_id="var-dorm",
+        scope=SkillScope.OWNER,
+        status=SkillStatus.ACTIVE,
+        resources=res_dorm,
+        lineage=frozenset(),
+    )
+    store.add_skill(var_dorm, set_project_head=False, set_owner_head=True)
+    store.set_owner_default(refs.owner_id, "grp-r8-dorm", "var-dorm")
+    dlv_pre_ack = store.create_delivery(refs.principal_y, refs.repo_y, "task-r8-pre-ack", (var_dorm.ref,))
+    r_pre_ack = store.get_artifact(
+        refs.principal_y, refs.repo_y, var_dorm.ref, delivery_id=dlv_pre_ack, task_id="task-r8-pre-ack", now=store.now
+    )
+    assert isinstance(r_pre_ack.served_receipt_id, str)
+    dlv_pre_noack = store.create_delivery(refs.principal_y, refs.repo_y, "task-r8-pre-noack", (var_dorm.ref,))
+    r_pre_noack = store.get_artifact(
+        refs.principal_y,
+        refs.repo_y,
+        var_dorm.ref,
+        delivery_id=dlv_pre_noack,
+        task_id="task-r8-pre-noack",
+        now=store.now,
+    )
+    assert isinstance(r_pre_noack.served_receipt_id, str)
+
+    t_sweep = store.now + timedelta(days=DEFAULT_DORMANT_IDLE_DAYS)
+    assert var_dorm.ref in store.sweep_dormant_variants(refs.owner_id, now=t_sweep, config=DormantThresholdConfig())
+
+    for ev_id, task_id, rcpt_id, dlv_id, has_ack, ack_id in (
+        ("u-r8-while-dorm-ack", "task-r8-pre-ack", r_pre_ack.served_receipt_id, dlv_pre_ack, True, "ack-r8-dorm"),
+        ("u-r8-while-dorm-noack", "task-r8-pre-noack", r_pre_noack.served_receipt_id, dlv_pre_noack, False, None),
+    ):
+        store.record_usage(
+            SkillUsageEvent(
+                ev_id,
+                refs.owner_id,
+                refs.repo_y,
+                task_id,
+                "grp-r8-dorm",
+                "var-dorm",
+                var_dorm.ref,
+                "mcp_delivery",
+                has_ack,
+                True,
+                True,
+                t_sweep + timedelta(days=1),
+                served_receipt_id=rcpt_id,
+                read_ack_id=ack_id,
+                delivery_id=dlv_id,
+                principal_id=refs.principal_y.principal_id,
+            ),
+            principal=refs.principal_y,
+        )
+    store.restore_dormant_variant(
+        refs.operator_cli, refs.owner_id, "grp-r8-dorm", "var-dorm", now=t_sweep + timedelta(days=2)
+    )
+    ev_dorm = store.evaluate_default_switch(
+        refs.owner_id,
+        "grp-r8-dorm",
+        "var-dorm",
+        config=DefaultThresholdConfig(min_read_acks=1, min_distinct_repos=1, min_distinct_tasks_single_repo=1),
+    )
+    assert ev_dorm.valid_read_ack_count == 0
+    assert ev_dorm.ignored_served_only_count == 0
+    assert ev_dorm.eligible is False
+
+    # Part B: Admitted OWNER/ACTIVE ack IDs stay consumed after source revoke, quarantine, or sweep
+    p_b1 = Principal("p-r8-b1", refs.owner_id, "codex", "mac-r8-b1")
+    p_b2 = Principal("p-r8-b2", refs.owner_id, "codex", "mac-r8-b2")
+    store.register_repo(RepoPolicy("repo-r8-b1", refs.owner_id), principals=(p_b1,))
+    store.register_repo(RepoPolicy("repo-r8-b2", refs.owner_id), principals=(p_b2,))
+
+    def _mk_owner_var(sid: str, gid: str, vid: str, body: bytes) -> SkillVersionRecord:
+        rs = (SkillResource("SKILL.md", body),)
+        rec = SkillVersionRecord(
+            ref=SkillRef(sid, 1, 1, compute_skill_version_digest(sid, rs)),
+            owner_id=refs.owner_id,
+            source_repo_id=refs.repo_y,
+            group_id=gid,
+            variant_id=vid,
+            scope=SkillScope.OWNER,
+            status=SkillStatus.ACTIVE,
+            resources=rs,
+            lineage=frozenset(),
+        )
+        store.add_skill(rec, set_project_head=False, set_owner_head=True)
+        store.set_owner_default(refs.owner_id, gid, vid)
+        return rec
+
+    v_rev = _mk_owner_var("skill-r8-rev", "grp-r8-a", "var-a", b"# Var A\nWill revoke.\n")
+    v_quar = _mk_owner_var("skill-r8-quar", "grp-r8-q", "var-q", b"# Var Q\nWill quarantine.\n")
+    v_sleep = _mk_owner_var("skill-r8-sleep", "grp-r8-s", "var-s", b"# Var S\nWill sweep dormant.\n")
+
+    for rec, ack_id in (
+        (v_rev, "ack-r8-rev-dup"),
+        (v_quar, "ack-r8-quar-dup"),
+        (v_sleep, "ack-r8-dorm-dup"),
+    ):
+        _record_delivery_usage(
+            store,
+            refs.principal_y,
+            refs.repo_y,
+            rec,
+            event_id=f"u-{ack_id}",
+            task_id=f"task-{ack_id}",
+            observed_at=store.now,
+            has_read_ack=True,
+            task_succeeded=True,
+            read_ack_id=ack_id,
+        )
+
+    store.revoke_skill(v_rev.ref)
+    store.quarantine_digest(v_quar.ref.digest)
+    assert v_sleep.ref in store.sweep_dormant_variants(
+        refs.owner_id,
+        now=t_sweep + timedelta(days=DEFAULT_DORMANT_IDLE_DAYS + 5),
+        config=DormantThresholdConfig(),
+    )
+
+    t_cand = t_sweep + timedelta(days=DEFAULT_DORMANT_IDLE_DAYS + 6)
+    v_cand = _mk_owner_var("skill-r8-cand", "grp-r8-cand", "var-cand", b"# Cand\nThreshold target.\n")
+    store.set_pin(SkillPinRecord(refs.owner_id, "repo-r8-b1", "grp-r8-cand", v_cand.ref))
+    store.set_pin(SkillPinRecord(refs.owner_id, "repo-r8-b2", "grp-r8-cand", v_cand.ref))
+    for k, ack_id in enumerate(
+        (
+            "ack-r8-rev-dup",
+            "ack-r8-quar-dup",
+            "ack-r8-dorm-dup",
+            "ack-r8-cand-1",
+            "ack-r8-cand-2",
+            "ack-r8-cand-3",
+            "ack-r8-cand-4",
+        )
+    ):
+        _record_delivery_usage(
+            store,
+            p_b1 if k % 2 == 0 else p_b2,
+            "repo-r8-b1" if k % 2 == 0 else "repo-r8-b2",
+            v_cand,
+            event_id=f"u-r8-cand-{k}",
+            task_id=f"task-r8-cand-{k}",
+            observed_at=t_cand,
+            has_read_ack=True,
+            task_succeeded=True,
+            read_ack_id=ack_id,
+        )
+
+    ev_cand = store.evaluate_default_switch(refs.owner_id, "grp-r8-cand", "var-cand")
+    assert ev_cand.valid_read_ack_count == 4
+    assert ev_cand.eligible is False
+    assert_promotion_state_unchanged(store.capture_state(repo_principals=rp), store.capture_state(repo_principals=rp))
+
+
+def test_restore_dormant_variant_refuses_revoked_quarantined_or_restricted_lineage() -> None:
+    """Round-8 F3: restore_dormant_variant fails closed on revoked, quarantined, or restricted-lineage variants."""
+    store, refs = build_repo_xy_batch_dataset()
+    rp = {refs.repo_x: refs.principal_x, refs.repo_y: refs.principal_y}
+
+    def _add_pair(
+        sid: str, gid: str, vid: str, *, with_evidence: str | None = None
+    ) -> tuple[SkillVersionRecord, SkillVersionRecord]:
+        lineage = frozenset({refs.ev_alpha_1.to_lineage_ref()}) if with_evidence else frozenset()
+        r1 = (SkillResource("SKILL.md", f"# {sid} v1\nOld rev.\n".encode()),)
+        r2 = (SkillResource("SKILL.md", f"# {sid} v2\nHead rev.\n".encode()),)
+        rec1 = SkillVersionRecord(
+            ref=SkillRef(sid, 1, 1, compute_skill_version_digest(sid, r1)),
+            owner_id=refs.owner_id,
+            source_repo_id=refs.repo_y,
+            group_id=gid,
+            variant_id=vid,
+            scope=SkillScope.OWNER,
+            status=SkillStatus.ACTIVE,
+            resources=r1,
+            lineage=lineage,
+            evidence_ids=(with_evidence,) if with_evidence else (),
+        )
+        rec2 = SkillVersionRecord(
+            ref=SkillRef(sid, 1, 2, compute_skill_version_digest(sid, r2)),
+            owner_id=refs.owner_id,
+            source_repo_id=refs.repo_y,
+            group_id=gid,
+            variant_id=vid,
+            scope=SkillScope.OWNER,
+            status=SkillStatus.ACTIVE,
+            resources=r2,
+            lineage=lineage,
+            evidence_ids=(with_evidence,) if with_evidence else (),
+        )
+        store.add_skill(rec1, set_project_head=False, set_owner_head=True)
+        store.add_skill(rec2, set_project_head=False, set_owner_head=True)
+        return rec1, rec2
+
+    _h1_r, h2_rev = _add_pair("skill-r8-drev-h", "grp-r8-d1", "var-d1")
+    h1_older, _h2_older = _add_pair("skill-r8-drev-o", "grp-r8-d2", "var-d2")
+    _h1_qr, h2_qres = _add_pair("skill-r8-dqr", "grp-r8-d3", "var-d3")
+    _h1_qs, h2_qskill = _add_pair("skill-r8-dqs", "grp-r8-d4", "var-d4")
+    _h1_lin, h2_lin = _add_pair("skill-r8-dlin", "grp-r8-d5", "var-d5", with_evidence=refs.ev_alpha_1.evidence_id)
+    _h1_ok, h2_ok = _add_pair("skill-r8-dok", "grp-r8-dok", "var-dok")
+
+    t_sweep = store.now + timedelta(days=DEFAULT_DORMANT_IDLE_DAYS)
+    swept = store.sweep_dormant_variants(refs.owner_id, now=t_sweep, config=DormantThresholdConfig())
+    assert {h2_rev.ref, h1_older.ref, h2_qres.ref, h2_qskill.ref, h2_lin.ref, h2_ok.ref}.issubset(swept)
+
+    store.revoke_skill(h2_rev.ref)
+    store.revoke_skill(h1_older.ref)
+    store.quarantine_digest(h2_qres.resources[0].digest)
+    store.quarantine_digest(h2_qskill.ref.digest)
+    store.revoked_evidence_ids.add(refs.ev_alpha_1.evidence_id)
+
+    before = store.capture_state(repo_principals=rp)
+    t_restore = t_sweep + timedelta(days=1)
+    for gid, vid in (
+        ("grp-r8-d1", "var-d1"),
+        ("grp-r8-d2", "var-d2"),
+        ("grp-r8-d3", "var-d3"),
+        ("grp-r8-d4", "var-d4"),
+        ("grp-r8-d5", "var-d5"),
+    ):
+        with pytest.raises(BrainError) as rest_err:
+            store.restore_dormant_variant(refs.operator_cli, refs.owner_id, gid, vid, now=t_restore)
+        assert rest_err.value.code is ErrorCode.QUARANTINED
+        assert_promotion_state_unchanged(before, store.capture_state(repo_principals=rp))
+
+    # Positive twin: unaffected DORMANT variant restores cleanly
+    restored = store.restore_dormant_variant(refs.operator_cli, refs.owner_id, "grp-r8-dok", "var-dok", now=t_restore)
+    assert restored.ref == h2_ok.ref
+    assert restored.status is SkillStatus.ACTIVE

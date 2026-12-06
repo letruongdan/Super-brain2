@@ -75,13 +75,24 @@ PROMOTION_MANIFEST_SCHEMA_VERSION = 1
 
 _ABS_WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s\"'`]+")
 _UNC_PATH_RE = re.compile(r"\\\\[A-Za-z0-9_.-]+[\\/][^\s\"'`]+")
-_POSIX_SEG_CHARS = r"(?:[\w\u0300-\u036f\u1dc0-\u1dff.%+-]|~(?!~))+"
+_POSIX_SEG_CHARS = r"[\w\u0300-\u036f\u1dc0-\u1dff.%~+-]+"
 _ABS_POSIX_MULTI_RE = re.compile(
-    rf"(?:^|(?<=[\s(\[\"'=,:`*<])|(?<=~~))/(?!/)(?:{_POSIX_SEG_CHARS}/)+{_POSIX_SEG_CHARS}/?(?=$|[\s)\]}}\"'.,;!?`:*<>]|~~)"
+    rf"(?:^|(?<=[\s(\[\"'=,:`]))/(?!/)(?:{_POSIX_SEG_CHARS}/)+{_POSIX_SEG_CHARS}/?(?=$|[\s)\]}}\"'.,;!?`:])"
 )
 _ABS_POSIX_ROOT_RE = re.compile(
-    rf"(?:^|(?<=[\s(\[\"'=,:`*<])|(?<=~~))/(?!/)(?:{_POSIX_SEG_CHARS})(?:/?)(?=$|[\s)\]}}\"'.,;!?`:*<>]|~~)"
+    rf"(?:^|(?<=[\s(\[\"'=,:`]))/(?!/)(?:{_POSIX_SEG_CHARS})(?:/?)(?=$|[\s)\]}}\"'.,;!?`:])"
 )
+_PAIRED_INLINE_SPAN_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?:^|(?<=[\s(\[\"'=,:<~]))\*\*(?![*\s])(.+?)(?<![*\s])\*\*(?=$|[\s)\]}}\"'.,;!?:>~])"),
+    re.compile(
+        r"(?:^|(?<=[\s(\[\"'=,:<~]))(?<!\*)\*(?![*\s])(.+?)(?<![*\s])\*(?!\*)(?=$|[\s)\]}}\"'.,;!?:>~])"
+    ),
+    re.compile(
+        r"(?:^|(?<=[\s(\[\"'=,:<*]))(?<!~)~~(?![~\s])(.+?)(?<![~\s])~~(?!~)(?=$|[\s)\]}}\"'.,;!?:>*])"
+    ),
+)
+_ANGLE_SPAN_RE = re.compile(r"<([^<>\s][^<>]*?)>")
+_HTML_ELEMENT_TEXT_RE = re.compile(r"<([A-Za-z][A-Za-z0-9-]*)[^>]*>([^<]+)</\1\s*>")
 
 
 class SkillScope(StrEnum):
@@ -457,18 +468,25 @@ def verify_ed25519_signature(private_key: Ed25519PrivateKey, message: ApprovalMe
         return False
 
 
-def _has_abs_posix_path(text: str) -> bool:
-    if _ABS_POSIX_MULTI_RE.search(text):
+def _has_abs_posix_path(text: str, *, _depth: int = 0) -> bool:
+    if _ABS_POSIX_MULTI_RE.search(text) or _ABS_POSIX_ROOT_RE.search(text):
         return True
-    for match in _ABS_POSIX_ROOT_RE.finditer(text):
-        start, end = match.start(), match.end()
-        if start > 0 and text[start - 1] == "<" and end < len(text) and text[end] == ">":
-            token = match.group(0)
-            if not token.endswith("/"):
-                tag_name = token[1:]
-                if re.search(rf"<{re.escape(tag_name)}(?=[\s>/])", text[:start], re.IGNORECASE):
-                    continue
-        return True
+    if _depth >= 3:
+        return False
+    for pattern in _PAIRED_INLINE_SPAN_RES:
+        for match in pattern.finditer(text):
+            if _has_abs_posix_path(match.group(1), _depth=_depth + 1):
+                return True
+    for match in _ANGLE_SPAN_RE.finditer(text):
+        inner = match.group(1)
+        if inner.startswith("/") and "/" not in inner[1:]:
+            if re.search(rf"<{re.escape(inner[1:])}(?=[\s>/])", text[: match.start()], re.IGNORECASE):
+                continue
+        if _has_abs_posix_path(inner, _depth=_depth + 1):
+            return True
+    for match in _HTML_ELEMENT_TEXT_RE.finditer(text):
+        if _has_abs_posix_path(match.group(2), _depth=_depth + 1):
+            return True
     return False
 
 
@@ -849,6 +867,7 @@ class PromotionStateSnapshot:
     evidence_acl: Mapping[tuple[str, str], Literal["allowed", "not_found", "quarantined"]]
     quarantined_digests: frozenset[str]
     revoked_skill_refs: frozenset[SkillRef]
+    revoked_skill_digests: frozenset[str]
     merge_proposals: Mapping[str, VariantMergeProposal]
     usage_events: tuple[SkillUsageEvent, ...]
     deliveries: Mapping[str, tuple[str, str, str, tuple[SkillRef, ...]]]
@@ -866,6 +885,7 @@ class PromotionStateSnapshot:
     consumed_project_ack_receipts: frozenset[str]
     consumed_project_ack_ids: frozenset[str]
     authenticated_usage_indices: frozenset[int]
+    admitted_owner_delivery_indices: frozenset[int]
     delivery_seq: int
     receipt_seq: int
 
@@ -925,6 +945,7 @@ def assert_promotion_state_unchanged(
     assert after.consumed_nonces == before.consumed_nonces, "consumed_nonces changed unexpectedly"
     assert after.quarantined_digests == before.quarantined_digests, "quarantined_digests changed unexpectedly"
     assert after.revoked_skill_refs == before.revoked_skill_refs, "revoked_skill_refs changed unexpectedly"
+    assert after.revoked_skill_digests == before.revoked_skill_digests, "revoked_skill_digests changed unexpectedly"
     assert after.evidences == before.evidences, "evidences changed unexpectedly"
     assert after.revoked_evidence_ids == before.revoked_evidence_ids, "revoked_evidence_ids changed unexpectedly"
     assert after.evidence_acl == before.evidence_acl, "evidence_acl changed unexpectedly"
@@ -954,6 +975,9 @@ def assert_promotion_state_unchanged(
     )
     assert after.authenticated_usage_indices == before.authenticated_usage_indices, (
         "authenticated_usage_indices changed unexpectedly"
+    )
+    assert after.admitted_owner_delivery_indices == before.admitted_owner_delivery_indices, (
+        "admitted_owner_delivery_indices changed unexpectedly"
     )
     assert after.delivery_seq == before.delivery_seq, "delivery_seq changed unexpectedly"
     assert after.receipt_seq == before.receipt_seq, "receipt_seq changed unexpectedly"
@@ -1069,6 +1093,7 @@ class FixturePromotionStore:
         self.consumed_nonces: set[str] = set()
         self.quarantined_digests: set[str] = set()
         self.revoked_skill_refs: set[SkillRef] = set()
+        self.revoked_skill_digests: set[str] = set()
         self.revoked_evidence_ids: set[str] = set()
         self.skills: dict[SkillRef, SkillVersionRecord] = {}
         self.project_heads: dict[tuple[str, str, str, str], SkillRef] = {}
@@ -1084,6 +1109,7 @@ class FixturePromotionStore:
         self.consumed_project_ack_receipts: set[str] = set()
         self.consumed_project_ack_ids: set[str] = set()
         self.authenticated_usage_indices: set[int] = set()
+        self.admitted_owner_delivery_indices: set[int] = set()
         self.variant_activity: dict[tuple[str, str, str], datetime] = {}
         self._delivery_seq = 0
         self._receipt_seq = 0
@@ -1180,6 +1206,7 @@ class FixturePromotionStore:
 
     def revoke_skill(self, skill_ref: SkillRef) -> None:
         self.revoked_skill_refs.add(skill_ref)
+        self.revoked_skill_digests.add(require_sha256_digest(skill_ref.digest))
 
     def _authorize_repo(self, principal: Principal, repo_id: str) -> RepoPolicy:
         rp = self.repo_policies.get(repo_id)
@@ -1194,7 +1221,7 @@ class FixturePromotionStore:
             raise BrainError(ErrorCode.IDENTITY_MISMATCH, "identity mismatch")
 
     def _is_revoked(self, rec: SkillVersionRecord) -> bool:
-        return rec.ref in self.revoked_skill_refs
+        return rec.ref in self.revoked_skill_refs or rec.ref.digest in self.revoked_skill_digests
 
     def _is_quarantined(self, rec: SkillVersionRecord) -> bool:
         return rec.ref.digest in self.quarantined_digests or any(
@@ -1350,6 +1377,7 @@ class FixturePromotionStore:
             evidence_acl=ev_acl,
             quarantined_digests=frozenset(self.quarantined_digests),
             revoked_skill_refs=frozenset(self.revoked_skill_refs),
+            revoked_skill_digests=frozenset(self.revoked_skill_digests),
             merge_proposals=dict(self.merge_proposals),
             usage_events=tuple(self.usage_events),
             deliveries=dict(self.deliveries),
@@ -1367,6 +1395,7 @@ class FixturePromotionStore:
             consumed_project_ack_receipts=frozenset(self.consumed_project_ack_receipts),
             consumed_project_ack_ids=frozenset(self.consumed_project_ack_ids),
             authenticated_usage_indices=frozenset(self.authenticated_usage_indices),
+            admitted_owner_delivery_indices=frozenset(self.admitted_owner_delivery_indices),
             delivery_seq=self._delivery_seq,
             receipt_seq=self._receipt_seq,
         )
@@ -1871,7 +1900,11 @@ class FixturePromotionStore:
         candidate_ref: SkillRef | None = None,
     ) -> None:
         if (
-            (candidate_ref is not None and candidate_ref in self.revoked_skill_refs)
+            (
+                candidate_ref is not None
+                and (candidate_ref in self.revoked_skill_refs or candidate_ref.digest in self.revoked_skill_digests)
+            )
+            or merged_ref_digest in self.revoked_skill_digests
             or merged_ref_digest in self.quarantined_digests
             or any(r.digest in self.quarantined_digests for r in merged_resources)
         ):
@@ -2000,17 +2033,6 @@ class FixturePromotionStore:
             return None
         return rcpt, rec
 
-    def _is_verified_delivery_event(self, ev: SkillUsageEvent, usage_idx: int) -> bool:
-        verified = self._verify_receipt_binding(ev, usage_idx)
-        if verified is None:
-            return False
-        rcpt, rec = verified
-        return (
-            rcpt.issued_scope is SkillScope.OWNER
-            and rcpt.issued_status is SkillStatus.ACTIVE
-            and rec.scope is SkillScope.OWNER
-        )
-
     def record_usage(self, event: SkillUsageEvent, *, principal: Principal | None = None) -> None:
         usage_idx = len(self.usage_events)
         self.usage_events.append(event)
@@ -2035,6 +2057,7 @@ class FixturePromotionStore:
             and rcpt.issued_status is SkillStatus.ACTIVE
             and rec.scope is SkillScope.OWNER
         ):
+            self.admitted_owner_delivery_indices.add(usage_idx)
             if rcpt.served_receipt_id not in self.dormancy_refreshed_receipts:
                 self.dormancy_refreshed_receipts.add(rcpt.served_receipt_id)
                 key = (event.owner_id, event.group_id, event.variant_id)
@@ -2076,7 +2099,7 @@ class FixturePromotionStore:
         valid: list[SkillUsageEvent] = []
         for usage_idx, ev in enumerate(self.usage_events):
             if (
-                not self._is_verified_delivery_event(ev, usage_idx)
+                usage_idx not in self.admitted_owner_delivery_indices
                 or not ev.has_read_ack
                 or not ev.served_receipt_id
                 or not ev.read_ack_id
@@ -2131,7 +2154,7 @@ class FixturePromotionStore:
                 ignored_local_file += 1
             elif ev.channel == "mcp_explicit":
                 ignored_explicit_read += 1
-            elif not ev.has_read_ack and self._is_verified_delivery_event(ev, usage_idx):
+            elif not ev.has_read_ack and usage_idx in self.admitted_owner_delivery_indices:
                 ignored_served_only += 1
 
         valid_cand = self._valid_read_ack_events(
@@ -2353,7 +2376,11 @@ class FixturePromotionStore:
         head_rec = self.skills[head_ref]
         if head_rec.status is not SkillStatus.DORMANT:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "variant is not dormant")
-        for rec in self._variant_owner_records(owner_id, group_id, variant_id):
+        records = self._variant_owner_records(owner_id, group_id, variant_id)
+        for rec in records:
+            if self._is_quarantined_or_revoked(rec) or self._has_restricted_lineage(rec):
+                raise BrainError(ErrorCode.QUARANTINED, "skill_revoked_or_quarantined")
+        for rec in records:
             if rec.status is SkillStatus.DORMANT:
                 self.skills[rec.ref] = replace(rec, status=SkillStatus.ACTIVE)
         self.variant_activity[(owner_id, group_id, variant_id)] = now
