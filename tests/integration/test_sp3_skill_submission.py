@@ -2171,9 +2171,13 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
             base_ref_d = SkillRef.from_dict(res_d["skill_ref"])
             rev_d = skills.read_revision_by_ref(base_ref_d)
             assert rev_d is not None and rev_d.sections is not None
-            assert rev_d.sections["procedure"] == draft["procedure"]
-            assert rev_d.sections["verification"] == draft["verification"]
-            assert rev_d.sections["harness_notes"] == draft.get("harness_notes")
+            assert dict(rev_d.sections) == {
+                "when_to_use": draft["when_to_use"],
+                "procedure": draft["procedure"],
+                "pitfalls": draft["pitfalls"],
+                "verification": draft["verification"],
+                "harness_notes": draft.get("harness_notes"),
+            }
 
             # Partial skill_patch changing ONLY title -> omitted sections remain 100% verbatim!
             res_p = _call_submit(
@@ -2184,11 +2188,13 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
             ref_p = SkillRef.from_dict(res_p["skill_ref"])
             rev_p = skills.read_revision_by_ref(ref_p)
             assert rev_p is not None and rev_p.sections is not None
-            assert rev_p.sections["when_to_use"] == draft["when_to_use"]
-            assert rev_p.sections["procedure"] == draft["procedure"]
-            assert rev_p.sections["pitfalls"] == draft["pitfalls"]
-            assert rev_p.sections["verification"] == draft["verification"]
-            assert rev_p.sections["harness_notes"] == draft.get("harness_notes")
+            assert dict(rev_p.sections) == {
+                "when_to_use": draft["when_to_use"],
+                "procedure": draft["procedure"],
+                "pitfalls": draft["pitfalls"],
+                "verification": draft["verification"],
+                "harness_notes": draft.get("harness_notes"),
+            }
 
             # Legacy sections_json = NULL fallback check:
             # - unambiguous CRLF + fenced markdown preserves verbatim \r\n bytes
@@ -2208,9 +2214,13 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                 )
                 rev_leg = skills.read_revision_by_ref(SkillRef.from_dict(res_leg["skill_ref"]))
                 assert rev_leg is not None and rev_leg.sections is not None
-                assert rev_leg.sections["verification"] == draft["verification"]
-                assert rev_leg.sections["procedure"] == draft["procedure"]
-                assert rev_leg.sections["harness_notes"] == draft.get("harness_notes")
+                assert dict(rev_leg.sections) == {
+                    "when_to_use": draft["when_to_use"],
+                    "procedure": draft["procedure"],
+                    "pitfalls": draft["pitfalls"],
+                    "verification": draft["verification"],
+                    "harness_notes": draft.get("harness_notes"),
+                }
             else:
                 res_ambig_err = _dispatch(
                     br,
@@ -2285,10 +2295,13 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
             ref_cf_p = SkillRef.from_dict(res_cf_p["skill_ref"])
             rev_cf_p = skills.read_revision_by_ref(ref_cf_p)
             assert rev_cf_p is not None and rev_cf_p.sections is not None
-            assert rev_cf_p.sections["when_to_use"] == cross_draft["when_to_use"]
-            assert rev_cf_p.sections["procedure"] == cross_draft["procedure"]
-            assert rev_cf_p.sections["pitfalls"] == cross_draft["pitfalls"]
-            assert rev_cf_p.sections["verification"] == cross_draft["verification"]
+            assert dict(rev_cf_p.sections) == {
+                "when_to_use": cross_draft["when_to_use"],
+                "procedure": cross_draft["procedure"],
+                "pitfalls": cross_draft["pitfalls"],
+                "verification": cross_draft["verification"],
+                "harness_notes": None,
+            }
 
             # B) Legacy sections_json=NULL with fence spanning procedure->pitfalls (no duplicate header):
             # real ## Pitfalls lies inside the fence -> REVISION_CONFLICT on partial patch, NULL on raw storage!
@@ -2637,15 +2650,25 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
             svc.activate_skill(ref=_sub_ref, approval=_msg, signer_id=signer_id, channel=ApprovalChannel.SSH_KEY)
             return _sub_ref
 
-        def _assert_full_and_partial_chain(base_ref: SkillRef, prefix: str, tag: str, w_text: str) -> None:
-            cur_ref = base_ref
-            for step_tag, hn_val in (("emp", ""), ("nonemp", f"Notes {tag}")):
+        def _assert_full_and_partial_chain(
+            base_ref_emp: SkillRef,
+            base_ref_nonemp: SkillRef,
+            prefix: str,
+            tag: str,
+            w_text: str,
+        ) -> None:
+            for step_tag, leg_ref, hn_val in (
+                ("emp", base_ref_emp, ""),
+                ("nonemp", base_ref_nonemp, f"Notes {tag}"),
+            ):
+                leg_rev = skills.read_revision_by_ref(leg_ref)
+                assert leg_rev is not None and leg_rev.sections is None, (prefix, tag, step_tag, leg_rev)
                 full_sub = _call_submit(
                     br, rt, cred, task_id=task_id, session_id=f"s-{prefix}-{tag}-{step_tag}", scope=scope,
                     idem_key=_k(f"{prefix}-{tag}-{step_tag}-full"),
                     extra={
                         "skill_patch": {
-                            "base_ref": cur_ref.to_dict(),
+                            "base_ref": leg_ref.to_dict(),
                             "when_to_use": w_text,
                             "procedure": "P",
                             "pitfalls": "Q",
@@ -2663,8 +2686,8 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                     "verification": f"Full-{step_tag}-{tag}",
                     "harness_notes": hn_val,
                 }
-                assert type(full_rev.sections["harness_notes"]) is str
-                act_full = _activate_sub(full_sub, base_ref=cur_ref)
+                assert type(full_rev.sections.get("harness_notes")) is str
+                act_full = _activate_sub(full_sub, base_ref=leg_ref)
                 part_sub = _call_submit(
                     br, rt, cred, task_id=task_id, session_id=f"s-{prefix}-{tag}-{step_tag}-p", scope=scope,
                     idem_key=_k(f"{prefix}-{tag}-{step_tag}-part"),
@@ -2684,8 +2707,7 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                     "verification": f"Part-{step_tag}-{tag}",
                     "harness_notes": hn_val,
                 }
-                assert type(part_rev.sections["harness_notes"]) is str
-                cur_ref = _activate_sub(part_sub, base_ref=act_full)
+                assert type(part_rev.sections.get("harness_notes")) is str
 
         # Codex R12-01: Without persisted sections_json, any markdown whose title opens a fence (fence_t is not None)
         # AND contains >1 "## When to Use" (len(raw_w) > 1) MUST fail closed with REVISION_CONFLICT regardless of
@@ -2744,15 +2766,20 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                 assert exc_r13_crlf_doc.value.code is ErrorCode.REVISION_CONFLICT
             r12_dig, _ = _ccd_r9(skill_md_bytes=r12_md, resources=())
             r12_act_ref = SkillRef(f"sk-r12-act-{r12_tag}", 0, 1, r12_dig)
-            skills.create_and_activate_revision(
-                ref=r12_act_ref, family_id=f"fam-r12-act-{r12_tag}", variant_key="default", owner_id="dan",
-                scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
-                title=r12_meta_t, l0_summary="R12 ambiguous fence", skill_md_bytes=r12_md, resources=(),
-                tags=(), capabilities=(), principal_id=prin.principal_id,
-                approval_id=f"apr-r12-a-{r12_tag}", now=clock.now(),
-            )
-            r12_act_rev = skills.read_revision_by_ref(r12_act_ref)
-            assert r12_act_rev is not None and r12_act_rev.sections is None, (r12_tag, r12_act_rev)
+            r12_act_ref_ne = SkillRef(f"sk-r12-act-ne-{r12_tag}", 0, 1, r12_dig)
+            for _r12_sid, _r12_fid, _r12_aid, _r12_ref in (
+                (f"sk-r12-act-{r12_tag}", f"fam-r12-act-{r12_tag}", f"apr-r12-a-{r12_tag}", r12_act_ref),
+                (f"sk-r12-act-ne-{r12_tag}", f"fam-r12-act-ne-{r12_tag}", f"apr-r12-ne-{r12_tag}", r12_act_ref_ne),
+            ):
+                skills.create_and_activate_revision(
+                    ref=_r12_ref, family_id=_r12_fid, variant_key="default", owner_id="dan",
+                    scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+                    title=r12_meta_t, l0_summary="R12 ambiguous fence", skill_md_bytes=r12_md, resources=(),
+                    tags=(), capabilities=(), principal_id=prin.principal_id,
+                    approval_id=_r12_aid, now=clock.now(),
+                )
+                _r12_row = skills.read_revision_by_ref(_r12_ref)
+                assert _r12_row is not None and _r12_row.sections is None, (r12_tag, _r12_sid, _r12_row)
 
             r12_dr_ref = _kws_r9.transact(
                 lambda _tx12, _t=r12_tag, _mt=r12_meta_t, _md=r12_md, _dg=r12_dig: skills.tx_create_revision(
@@ -2781,8 +2808,8 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
             assert r12_part_res["ok"] is False and r12_part_res["error"]["code"] == ErrorCode.REVISION_CONFLICT.value, (
                 r12_tag, r12_part_res
             )
-            # Full-field replacement skill_patch (empty and non-empty harness_notes) + partial patch chain MUST persist!
-            _assert_full_and_partial_chain(r12_act_ref, "r12", r12_tag, r12_w)
+            # Full-field replacement skill_patch (independent empty & non-empty legacy roots) + partial chains!
+            _assert_full_and_partial_chain(r12_act_ref, r12_act_ref_ne, "r12", r12_tag, r12_w)
 
         # Normal skill_draft persistence (sections_json non-NULL) preserves closed-fence ## When to Use in title
         # cleanly across subsequent verification-only partial skill_patch; simple promoted titles still recover cleanly.
@@ -2921,15 +2948,20 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
 
             r14_dig, _ = _ccd_r9(skill_md_bytes=r14_md, resources=())
             r14_act_ref = SkillRef(f"sk-r14-act-{r14_tag}", 0, 1, r14_dig)
-            skills.create_and_activate_revision(
-                ref=r14_act_ref, family_id=f"fam-r14-act-{r14_tag}", variant_key="default", owner_id="dan",
-                scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
-                title="Head", l0_summary="R14 3-cand act", skill_md_bytes=r14_md, resources=(),
-                tags=(), capabilities=(), principal_id=prin.principal_id,
-                approval_id=f"apr-r14-a-{r14_tag}", now=clock.now(),
-            )
-            r14_act_rev = skills.read_revision_by_ref(r14_act_ref)
-            assert r14_act_rev is not None and r14_act_rev.sections is None, r14_tag
+            r14_act_ref_ne = SkillRef(f"sk-r14-act-ne-{r14_tag}", 0, 1, r14_dig)
+            for _r14_fid, _r14_aid, _r14_ref in (
+                (f"fam-r14-act-{r14_tag}", f"apr-r14-a-{r14_tag}", r14_act_ref),
+                (f"fam-r14-act-ne-{r14_tag}", f"apr-r14-ne-{r14_tag}", r14_act_ref_ne),
+            ):
+                skills.create_and_activate_revision(
+                    ref=_r14_ref, family_id=_r14_fid, variant_key="default", owner_id="dan",
+                    scope=SkillScope.PROJECT, repo_key=ws.repo_id, source=SkillSource.AGENT_REPORTED,
+                    title="Head", l0_summary="R14 3-cand act", skill_md_bytes=r14_md, resources=(),
+                    tags=(), capabilities=(), principal_id=prin.principal_id,
+                    approval_id=_r14_aid, now=clock.now(),
+                )
+                _r14_row = skills.read_revision_by_ref(_r14_ref)
+                assert _r14_row is not None and _r14_row.sections is None, (r14_tag, _r14_row)
 
             r14_dr_ref = _kws_r9.transact(
                 lambda _tx14, _t=r14_tag, _md=r14_md, _dg=r14_dig: skills.tx_create_revision(
@@ -2958,7 +2990,7 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                 r14_tag, r14_part_res
             )
 
-            _assert_full_and_partial_chain(r14_act_ref, "r14", r14_tag, r14_w)
+            _assert_full_and_partial_chain(r14_act_ref, r14_act_ref_ne, "r14", r14_tag, r14_w)
 
         for r12_s_tag, r12_s_ren, r12_s_w, r12_s_meta in (
             ("simple-match", "Simple Head", "Simple W", "Simple Head"),

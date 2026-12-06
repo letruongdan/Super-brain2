@@ -74,7 +74,7 @@ Raw archive: `C:\Users\letru\.gemini\antigravity\brain\23376fef-903b-4c91-84ac-1
 - **Exact `git diff`:**
 ```diff
 diff --git a/src/superbrain/storage/_skill_models.py b/src/superbrain/storage/_skill_models.py
-index 62cf9d6..35b1707 100644
+index a4b30ee..bf1c617 100644
 --- a/src/superbrain/storage/_skill_models.py
 +++ b/src/superbrain/storage/_skill_models.py
 @@ -185,7 +185,7 @@ def encode_sections_json(sections: Mapping[str, str | None] | None) -> str | Non
@@ -87,7 +87,7 @@ index 62cf9d6..35b1707 100644
      }
      return canonical_json(payload).decode("utf-8")
 ```
-- **Result (`mutants_r16.log:47-130`):** Exit `1` (`3.96s`) at `tests\integration\test_sp3_skill_submission.py:2785` -> `_assert_full_and_partial_chain:2659` with exact un-elided diff:
+- **Result (`mutants_r16.log:47-130`):** Exit `1` (`3.96s`) at `tests\integration\test_sp3_skill_submission.py:2785` -> `_assert_full_and_partial_chain:2659` (short excerpt from `mutants_r16.log:84-86`; `Full diff` block at lines `87-102`):
 ```text
 E     Differing items:
 E     {'harness_notes': None} != {'harness_notes': ''}
