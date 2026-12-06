@@ -2,7 +2,7 @@
 
 **Baseline:** SP2 `bd4ef4b`  
 **Owner:** `lesson-builder` (SP5 Stream C)  
-**Spec References:** [System Design Rev 22](../superpowers/specs/2026-10-30-super-brain2-system-design.md) (§5.3, §8.1–8.5, §9, §11.3, §14.2, §19, §20 cases 10–11) · [SP5 Parallel Work Plan](../superpowers/plans/2026-12-06-sp5-parallel-work.md) (Section C)
+**Spec References:** [System Design Rev 22](../superpowers/specs/2026-10-30-super-brain2-system-design.md) (§5.3, §8.1–8.5, §9, §11.3, §14.2, §19, §20 cases 10–11) · SP5 Parallel Work Plan (`2026-12-06-sp5-parallel-work.md`, Section C)
 
 > **Scope & Operational Defaults:**  
 > - **Jev is optional and default `OFF`** (§9). All local filtering and disjoint Conflict Review operate without Jev.  
@@ -78,7 +78,7 @@ All 9 lifecycle states: `candidate`, `verified`, `pending_conflict_check`, `acti
 | `suspended` | `active` | `user:cli` / `review_web` | Owner reactivation `ApprovalReceipt(action="approve")` + verification that applicability is unchanged and no new unreviewed active conflict exists | No unreviewed overlap with newer `active` lessons (else route via `pending_conflict_check`) | `lesson.reactivated` | Restored to `active`; `serving_eligible=True` | `PROPOSED / pending owner approval` (§8.3, §19) |
 | `suspended` | `pending_conflict_check` | `user:cli` / `review_web` | Owner reactivation request when applicability changed or new active lessons arrived while suspended | Re-evaluated against current `active` set | `lesson.conflict_check_queued` | Re-enters Conflict Review; `serving_eligible=False` until cleared | `PROPOSED / pending owner approval` (§8.3, §19) |
 | `active` | `dormant` | `system:worker:measurement` or `user:cli` | Holdout shows harm (§8.4, rules in SP6) or staleness rule | Any | `lesson.demoted_dormant` | Demoted; `serving_eligible=False`; `conflict_review_passed=False` (must re-pass on reactivation) | Pinned (§8.4); thresholds `PROPOSED / pending owner approval` (§19 / SP6) |
-| `dormant` | `pending_conflict_check` | `system:verifier` or `user:cli` | **New independent evidence** (`tool_observed` with new `(task_id, session_ref, source)` or new `user_confirmed` for preference) | Valid `ApplicabilityCondition` | `lesson.reactivation_queued` | Re-enters `pending_conflict_check` (never jumps directly to `active`); `serving_eligible=False` | Pinned (§8.3–8.4) |
+| `dormant` | `pending_conflict_check` | `system:verifier` or `user:cli` | **New independent evidence** (`tool_observed` for any claim type, or `user_confirmed` strictly for `claim_type=preference`; technical lessons reject `user_confirmed` reactivation) | Valid `ApplicabilityCondition`; passes policy admission & digest integrity | `lesson.reactivation_queued` | Re-enters `pending_conflict_check` (never jumps directly to `active`); `serving_eligible=False` | Pinned (§8.3–8.4) |
 | `verified` / `pending_conflict_check` / `active` / `conflicted` / `suspended` / `dormant` | `superseded` | `user:cli` / `review_web` or merge operator | Replacement lesson ID (`superseded_by`) + merge/replacement `ApprovalReceipt` (when required) | Replacement covers or merges scope | `lesson.superseded` | Terminal; `superseded_by` recorded; `serving_eligible=False` | Merge policy `PROPOSED / pending owner approval` (§8.5, §19) |
 | `candidate` / `verified` / `pending_conflict_check` / `active` / `conflicted` / `suspended` / `dormant` | `revoked` | `user:cli` / `review_web` or `system:policy` | Revocation `ApprovalReceipt` or privacy/quarantine enforcement | Any | `lesson.revoked` | Terminal; `policy_epoch` increments; invalidates caches; `serving_eligible=False` | Pinned (§8.3, §9, §14.2) |
 
@@ -120,6 +120,7 @@ The oracle exposes and evaluates three distinct, non-conflated assertions:
      - `provenance.merge_rule_status`: `"proposed_pending_owner_approval"`.
      - `lineage`: monotonic union `A.lineage | B.lineage` (never drops a source); `unknown_source = A.unknown_source or B.unknown_source`.
      - `proof_lineage`: deduplicated by `proof_digest` (identical proofs retained once; conflicting `proof_id` with differing digest fails closed with `INVALID_INPUT`). Independent episode counting still deduplicates by `(task_id, session_ref, source)`.
+   - Prior to superseding `A` and `B`, validate parent policy admission (`quarantined`, `content_digest`, `owner_id`, `quarantined_digests`, `tombstoned_holders`), parent `SUPERSEDED` transition eligibility, optional merge `approval`, and proof verification. Merging verified `user_confirmed` lessons without an owner merge `approval` binding the merged `content_digest` fails closed. `source` on `M` is derived strictly from verified proof results (`tool_observed` only if empirically verified, `user_confirmed` only if validly confirmed + merge-approved, else `agent_reported` at `candidate`).
    - `A` and `B` transition to `superseded` (`superseded_by=M.lesson_id`).
    - `M` enters `pending_conflict_check` (when verified) with `conflict_review_passed=False` so merged content/applicability cannot bypass Conflict Review.
 2. **Egress Revocation & Outbound Allowlist (Lens #6, #7, #8, #10):**

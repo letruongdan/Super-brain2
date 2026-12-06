@@ -1,7 +1,7 @@
 # SP5 Stream B: License & Resource Inventory (O6), Catalog Import Oracle & SP6 Sharing Contract
 
 **Status:** `PROPOSED / pending owner approval` for unresolved license/provenance decisions (O1, O6, unverified agency-agents local snapshots); import validator oracle and fixture suite implemented on SP2 baseline `bd4ef4b`.  
-**Spec references:** [System Design Rev 22](../superpowers/specs/2026-10-30-super-brain2-system-design.md) (§3, §8.6, §8.7, §8.8, §11.3, §11.4, §14.1, §14.2, §18 O1/O6, §19) · [SP5 Parallel Work Plan](../superpowers/plans/2026-12-06-sp5-parallel-work.md) (§B) · [SP3–SP6 Structured Data Guideline](../superpowers/plans/2026-11-10-super-brain2-parallel-development.md#định-hướng-dữ-liệu-có-cấu-trúc-ở-sp3sp6-lót-đường-cho-web-dashboard-chỉ-đọc-về-sau)
+**Spec references:** [System Design Rev 22](../superpowers/specs/2026-10-30-super-brain2-system-design.md) (§3, §8.6, §8.7, §8.8, §11.3, §11.4, §14.1, §14.2, §18 O1/O6, §19) · SP5 Parallel Work Plan (`2026-12-06-sp5-parallel-work.md`, §B) · [SP3–SP6 Structured Data Guideline](../superpowers/plans/2026-11-10-super-brain2-parallel-development.md#định-hướng-dữ-liệu-có-cấu-trúc-ở-sp3sp6-lót-đường-cho-web-dashboard-chỉ-đọc-về-sau)
 
 ---
 
@@ -25,7 +25,7 @@ Catalog scanning is implemented in [inventory_sp5_catalog.py](../../scripts/inve
 
 ## 2. Observed Inventory Counts & Fail-Closed License Classification (O6)
 
-Generated snapshot timestamp: `2026-12-06T04:40:00Z`.
+Generated snapshot timestamp: `2026-12-06T07:42:00Z`.
 
 ### 2.1 Agency-Agents Catalog (`inventory_agency_agents_v1.json`)
 
@@ -53,26 +53,33 @@ Generated snapshot timestamp: `2026-12-06T04:40:00Z`.
 
 - **By license observation:** `MIT`: **65**, `Apache-2.0`: **58**, `unknown`: **53**, `Proprietary`: **10**, `Apache-2.0 / MIT (conflict)`: **3**, `CC-BY-NC-4.0`: **1**.
 - **By `internal_import_right`:** `allowed`: **123**, `unknown_fail_closed`: **56**, `restricted`: **11**.
-- **By `redistribution_right`:** `conditional`: **57**, `unknown_fail_closed`: **122**, `restricted`: **11**.
-- **Decision routing & SP6 readiness:** **182** entries have unresolved license/authorship/notice gaps routed to `inventory_decisions_needed_v1.json`; **8** entries are fully verified and SP6-eligible (`hermes_skills:creative/humanizer`, `hermes_skills:productivity/microsoft-office`, `user_agents_skills:synced/.../skill-creator`, and `user_claude_skills:synced/.../{docx,pdf,pptx,skill-creator,xlsx}` — note that 6 of those 8 also contain scripts, so internal Brain activation still requires high-risk `skill_activate` approval).
+- **By `redistribution_right`:** `conditional`: **16**, `unknown_fail_closed`: **163**, `restricted`: **11**.
+- **Decision routing & SP6 readiness:** **189** entries have unresolved license/authorship/notice, unverified bundled-resource, or script-approval gaps routed to `inventory_decisions_needed_v1.json`; **1** text-only entry (`hermes_skills:creative/humanizer`, containing only `SKILL.md` and `LICENSE`) is currently `sp6_public_export_eligible = true`. Unrecognized `LICENSE*` files, `NOTICE` / `*third_party*` files with unknown/copyleft/restricted terms, bundled non-license resources lacking explicit matching `SPDX-License-Identifier`, and script-bearing skills all fail closed onto `inventory_decisions_needed_v1.json`.
 
 ### 2.3 Decisions Needed (`inventory_decisions_needed_v1.json`)
 
-All **13** decision groups (**630** total affected entries: 448 agency-agents + 182 local skills) carry `status: "PROPOSED"` and `owner_approval_required: true`:
+All **20** decision groups (**637** total affected entries: 448 agency-agents + 189 local skills) carry `status: "PROPOSED"` and `owner_approval_required: true`:
 
 1. `dec:hermes_agency_pack:mit_upstream_verification` (`231` entries, `cross_referenced_unverified`) — `PROPOSED`: verify local pack against `msitarzewski/agency-agents@b37b5bb` and attach upstream MIT `LICENSE`.
 2. `dec:superbrain_agency_pack:mit_upstream_verification` (`217` entries, `cross_referenced_unverified`) — `PROPOSED`: verify local pack against `b37b5bb` (MIT) and reconcile enclosing repo `Apache-2.0` `LICENSE`.
-3. `dec:local:inherited_pack:3f2b9366` (`51` `kwp/*` entries, `Apache-2.0` inherited) — `PROPOSED`: confirm per-skill authorship and notice obligations before SP6 export (`redistribution_right = "unknown_fail_closed"`).
+3. `dec:local:inherited_pack:3f2b9366` (`51` `kwp/*` text-only entries, `Apache-2.0` inherited) — `PROPOSED`: confirm per-skill authorship and notice obligations before SP6 export (`redistribution_right = "unknown_fail_closed"`).
 4. `dec:local:inherited_pack:2f2f9843` (`1` entry, `create-an-asset`, `Apache-2.0` inherited with bundled assets) — `PROPOSED`: confirm per-skill authorship and resource notices before SP6 export.
-5. `dec:local:conflicting:712f6817` (`3` `ui-styling` entries, `Apache-2.0 / MIT (conflict)`) — `PROPOSED`: reconcile conflicting frontmatter (`MIT`) vs `LICENSE.txt` (`Apache-2.0`).
-6. `dec:local:restricted:8f129880` (`1` entry, `tai-chinh-investopedia`, `CC-BY-NC-4.0`) — `PROPOSED`: Non-Commercial only; block SP6 public export.
-7. `dec:local:inherited_pack:76e3b363` (`5` text-only `understand*` entries, `MIT` inherited) — `PROPOSED`: confirm per-skill authorship and MIT notice before SP6 export.
-8. `dec:local:inherited_pack:ead61e6f` (`9` script/resource entries across `understand*` & `ui-ux-pro-max`, `MIT` inherited) — `PROPOSED`: confirm per-skill authorship, resource licenses, and MIT notice before SP6 export.
-9. `dec:local:verified:ce39aa83` (`49` entries, frontmatter `MIT` only) — `PROPOSED`: pin upstream copyright notice / full `LICENSE` file before SP6 public redistribution.
-10. `dec:local:restricted:84f75279` (`10` entries, `Proprietary`) — `PROPOSED`: Anthropic All-Rights-Reserved (`synced/*`); block SP6 public export and internal import unless explicitly exempted.
-11. `dec:local:unknown:a7319ed5` (`22` text-only entries, `unknown`) — `PROPOSED`: missing/unknown license; fail closed until explicit license/provenance is supplied.
-12. `dec:local:unknown:c9aefae4` (`30` script/resource entries incl. `superbrain_skills:bug-proof-testing`, `unknown`) — `PROPOSED`: missing/unknown skill and resource licenses; fail closed until explicit license/provenance is supplied.
-13. `dec:local:unknown:9d32cb82` (`1` entry, `repo_local_skills:review-lens`, `unknown`) — `PROPOSED`: repo-local skill has no `LICENSE` yet; blocked on spec §18 **O1** (`owner_approval_required`).
+5. `dec:local:verified:1dd1ac43` (`6` script/asset entries incl. `skill-creator`, `docx`, `pdf`, `pptx`, `xlsx`, `Apache-2.0` root) — `PROPOSED`: unverified bundled assets/scripts (`bundled_resource_license_unverified`, `contains_scripts_requires_high_risk_approval`); block SP6 export until per-resource provenance & high-risk approval complete.
+6. `dec:local:conflicting:196ea496` (`3` `ui-styling` entries, `Apache-2.0 / MIT (conflict)`) — `PROPOSED`: reconcile conflicting frontmatter (`MIT`) vs `LICENSE.txt` (`Apache-2.0`) and script approval.
+7. `dec:local:restricted:8f129880` (`1` entry, `tai-chinh-investopedia`, `CC-BY-NC-4.0`) — `PROPOSED`: Non-Commercial only; block SP6 public export.
+8. `dec:local:inherited_pack:76e3b363` (`5` text-only `understand*` entries, `MIT` inherited) — `PROPOSED`: confirm per-skill authorship and MIT notice before SP6 export.
+9. `dec:local:inherited_pack:ead61e6f` (`2` resource-bearing entries, `MIT` inherited) — `PROPOSED`: confirm per-skill authorship, resource licenses, and MIT notice before SP6 export.
+10. `dec:local:inherited_pack:81f395d9` (`7` script/resource entries across `understand*` & `ui-ux-pro-max`, `MIT` inherited) — `PROPOSED`: confirm per-skill authorship, resource licenses, and high-risk script approval.
+11. `dec:local:verified:3ca59bb5` (`1` script/asset entry, `microsoft-office`, `MIT` verified root) — `PROPOSED`: unverified bundled scripts/assets; block SP6 export until per-resource provenance & high-risk approval complete.
+12. `dec:local:verified:ce39aa83` (`15` text-only entries, frontmatter `MIT` only) — `PROPOSED`: pin upstream copyright notice / full `LICENSE` file before SP6 public redistribution.
+13. `dec:local:verified:4ce89b1e` (`18` resource-bearing entries, frontmatter `MIT` only) — `PROPOSED`: pin full `LICENSE` file and verify bundled resource provenance for SP6.
+14. `dec:local:verified:49fdd6cd` (`16` script/resource entries, frontmatter `MIT` only) — `PROPOSED`: pin full `LICENSE` file, verify bundled resources, and complete high-risk script approval.
+15. `dec:local:restricted:84f75279` (`6` text/resource entries, `Proprietary`) — `PROPOSED`: Anthropic All-Rights-Reserved (`synced/*`); block SP6 public export and internal import unless explicitly exempted.
+16. `dec:local:restricted:5af08683` (`4` scripted entries, `Proprietary`) — `PROPOSED`: Anthropic All-Rights-Reserved (`synced/*`) with scripts; block SP6 export and internal import.
+17. `dec:local:unknown:a7319ed5` (`22` text-only entries, `unknown`) — `PROPOSED`: missing/unknown license; fail closed until explicit license/provenance is supplied.
+18. `dec:local:unknown:c9aefae4` (`17` resource-bearing entries, `unknown`) — `PROPOSED`: missing/unknown skill and resource licenses; fail closed until explicit license/provenance is supplied.
+19. `dec:local:unknown:7d76d587` (`13` script/resource entries incl. `superbrain_skills:bug-proof-testing`, `unknown`) — `PROPOSED`: missing/unknown skill & resource licenses with scripts; fail closed.
+20. `dec:local:unknown:9d32cb82` (`1` entry, `repo_local_skills:review-lens`, `unknown`) — `PROPOSED`: repo-local skill has no `LICENSE` yet; blocked on spec §18 **O1** (`owner_approval_required`).
 
 ---
 
@@ -136,4 +143,4 @@ SP5 hands off the canonical JSON reports (`inventory_agency_agents_v1.json`, `in
 | 8. What actually left & to whom | `holds` | Portable IDs scrub usernames/local paths/raw sync UUIDs; scripts never executed; SP6 sharing contract strips internal refs/lineage |
 | 9. World outside the daemon | `holds` | Raw bytes hashed directly (`digest_bytes`); post-approval byte tampering rejected; junctions tracked; Q25 MCP-only scope enforced |
 | 10. Evidence & oracles | `holds` | 19 fixture cases + unit/mutation tests provide positive & negative twins for every guard; trap script body ensures zero execution |
-| 11. Document agrees with itself | `holds` | Counts (`448`, `190`, `630`, `13` `PROPOSED` groups, `8` SP6-eligible) match generated JSON fixtures 1-to-1; open decisions explicitly tagged `PROPOSED` |
+| 11. Document agrees with itself | `holds` | Counts (`448`, `190`, `637`, `20` `PROPOSED` groups, `1` text-only SP6-eligible) match generated JSON fixtures 1-to-1; open decisions explicitly tagged `PROPOSED` |

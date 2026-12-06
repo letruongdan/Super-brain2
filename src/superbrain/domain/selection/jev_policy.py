@@ -3,19 +3,32 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
 from decimal import Decimal
 from types import MappingProxyType
 from typing import Literal
 
 from superbrain.core import kernel as _k
-from superbrain.core.canonical import canonical_digest, canonical_json, digest_bytes
+from superbrain.core.canonical import canonical_digest
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
+from superbrain.domain.selection._jev_types import (
+    DeliveredCandidateItem,
+    JevResponseCache,
+    JevSelectionOutcome,
+    LateResponseSettlement,
+    QueuedJevSelectRequest,
+    SelectionCandidateRecord,
+    SelectionDelivery,
+    SelectionTaskInput,
+    SelectionTrace,
+)
+from superbrain.domain.selection._jev_types import (
+    invalid_jev_input as _invalid,
+)
 from superbrain.ports import selection_eval as _p
 from superbrain.ports.clock import MonotonicClock
-from superbrain.ports.selection_eval import JevPolicyStopReason, JevTransportStatus, JsonDictMixin
+from superbrain.ports.selection_eval import JevPolicyStopReason, JevTransportStatus
 
 SELECTOR_VERSION = "sp5-jev-policy-v1"
 _DEFAULT_BASE_BACKOFF_NS = 10_000_000
@@ -34,180 +47,6 @@ _POLICY_ABORT_STOPS = frozenset({
 })
 _AllowlistSendResult = tuple[
     _p.JevTransportResponse | None, JevPolicyStopReason | None, tuple[_p.JevInvocationAccountingRecord, ...]]
-def _invalid(message: str = "invalid Jev policy input") -> BrainError:
-    return BrainError(ErrorCode.INVALID_INPUT, message)
-
-def _check_bools(*flags: bool) -> None:
-    if any(type(flag) is not bool for flag in flags):
-        raise _invalid("boolean flag")
-
-@dataclass(frozen=True)
-class SelectionCandidateRecord:
-    """Internal candidate record carrying lineage and local-only boundaries (never sent raw to Jev)."""
-    candidate_id: str
-    kind: Literal["skill", "lesson", "tool_guide", "persona"]
-    title: str
-    l0_text: str
-    l0_tokens: int
-    local_score: float
-    lineage: _k.LineageSet
-    l1_description: str | None = None
-    unknown_source: bool = False
-    local_only_reason: str | None = None
-    derived_from_handoff: bool = False
-    active: bool = True
-    quarantined: bool = False
-    pinned_selected: bool = True
-
-    def __post_init__(self) -> None:
-        _k.require_opaque_id(self.candidate_id, label="candidate_id")
-        if self.kind not in ("skill", "lesson", "tool_guide", "persona") or not isinstance(self.lineage, frozenset):
-            raise _invalid("candidate kind/lineage")
-        _p.require_non_empty_text(self.title, label="title", max_len=256)
-        _p.require_non_empty_text(self.l0_text, label="l0_text", max_len=2048)
-        _k.require_positive_int(self.l0_tokens)
-        _p.require_unit_score(self.local_score, label="local_score")
-        if self.l1_description is not None:
-            _p.require_non_empty_text(self.l1_description, label="l1_description", max_len=16384)
-        _check_bools(self.unknown_source, self.derived_from_handoff,
-                     self.active, self.quarantined, self.pinned_selected)
-
-
-@dataclass(frozen=True)
-class SelectionTaskInput:
-    """Selection request input passed to ``JevSelectionPolicyEngine``."""
-    delivery_id: str
-    task_id: str
-    repo_id: str
-    repo_label: str
-    filtered_task_description: str
-    task_lineage: _k.LineageSet
-    period_key: str
-    candidates: tuple[SelectionCandidateRecord, ...]
-    task_unknown_source: bool = False
-    task_derived_from_handoff: bool = False
-    candidate_count_cap: int = _p.DEFAULT_OFFLINE_CANDIDATE_CAP
-    context_token_budget: int = _p.DEFAULT_OFFLINE_CONTEXT_BUDGET_TOKENS
-    confidence_threshold: float = _p.JEV_DEFAULT_CONFIDENCE_THRESHOLD
-    is_background: bool = False
-
-    def __post_init__(self) -> None:
-        for oid, lbl in ((self.delivery_id, "delivery_id"), (self.task_id, "task_id"), (self.repo_id, "repo_id")):
-            _k.require_opaque_id(oid, label=lbl)
-        _p.require_non_empty_text(self.repo_label, label="repo_label", max_len=256)
-        _p.require_non_empty_text(self.filtered_task_description, label="filtered_task_description")
-        _p.require_period_key(self.period_key)
-        cands = self.candidates
-        if not isinstance(self.task_lineage, frozenset) or not isinstance(cands, tuple) or (
-            len({c.candidate_id for c in cands}) != len(cands)
-        ):
-            raise _invalid("invalid task_lineage or candidates")
-        _k.require_positive_int(self.candidate_count_cap)
-        _k.require_positive_int(self.context_token_budget)
-        _p.require_unit_score(self.confidence_threshold, label="confidence_threshold")
-        _check_bools(self.task_unknown_source, self.task_derived_from_handoff, self.is_background)
-
-    @property
-    def state_digest(self) -> str:
-        return canonical_digest("jev-state-v1", {
-            "repo_id": self.repo_id, "repo_label": self.repo_label,
-            "filtered_task_description": self.filtered_task_description,
-            "candidate_count_cap": self.candidate_count_cap, "context_token_budget": self.context_token_budget,
-            "confidence_threshold": format(self.confidence_threshold, ".17g"),
-        })
-
-
-@dataclass(frozen=True)
-class DeliveredCandidateItem(JsonDictMixin):
-    """One candidate included in a finalized ``SelectionDelivery``."""
-    candidate_id: str
-    kind: Literal["skill", "lesson", "tool_guide", "persona"]
-    score: float
-    source_path: _k.SelectorPath
-    l0_tokens: int
-
-
-@dataclass(frozen=True)
-class SelectionDelivery(JsonDictMixin):
-    """Immutable finalized Delivery snapshot (never mutated by late Jev responses)."""
-    delivery_id: str
-    task_id: str
-    selector_path: _k.SelectorPath
-    selector_reason: _k.SelectorReason
-    items: tuple[DeliveredCandidateItem, ...]
-    tokens_used: int
-    finalized: bool = True
-
-    @property
-    def delivery_digest(self) -> str:
-        return digest_bytes(canonical_json(self.to_dict()))
-
-
-@dataclass(frozen=True)
-class SelectionTrace(JsonDictMixin):
-    """Trace record containing IDs ONLY for local-only items (never local-only content or raw payload)."""
-    delivery_id: str
-    task_id: str
-    selector_path: _k.SelectorPath
-    selector_reason: _k.SelectorReason
-    stop_reason: JevPolicyStopReason | None
-    policy_epoch: int
-    cache_hit: bool
-    jev_sent_candidate_ids: tuple[str, ...]
-    local_only_candidate_ids: tuple[str, ...]
-    invocation_ids: tuple[str, ...]
-    request_2_attempted: bool
-    request_2_succeeded: bool
-
-
-@dataclass(frozen=True)
-class JevSelectionOutcome(JsonDictMixin):
-    """Combined selection delivery, safe trace, and created ProviderInvocations."""
-    delivery: SelectionDelivery
-    trace: SelectionTrace
-    invocations: tuple[_p.JevInvocationAccountingRecord, ...]
-
-
-@dataclass(frozen=True)
-class QueuedJevSelectRequest:
-    """Enqueued selection call bound to ``submitted_policy_epoch`` for pre-dispatch re-validation."""
-    queue_id: str
-    task_input: SelectionTaskInput
-    submitted_policy_epoch: int
-    deadline_ns: int
-
-
-@dataclass(frozen=True)
-class LateResponseSettlement(JsonDictMixin):
-    """Proof that a late Jev response settled ``ProviderInvocation`` without mutating ``SelectionDelivery``."""
-    invocation: _p.JevInvocationAccountingRecord
-    delivery_id: str | None
-    delivery_mutated: bool
-    delivery_digest_before: str | None
-    delivery_digest_after: str | None
-
-
-class JevResponseCache:
-    """Policy-epoch-pinned Jev selection cache (§9)."""
-    def __init__(self) -> None:
-        self._entries: dict[str, tuple[int, tuple[str, ...], Mapping[str, float]]] = {}
-
-    @staticmethod
-    def build_key(
-        *, model: str, selector_version: str, prompt_schema_version: str,
-        policy_epoch: int, state_digest: str, candidates_digest: str,
-    ) -> str:
-        return canonical_digest("jev-cache-key-v1", {
-            "model": model, "selector_version": selector_version, "prompt_schema_version": prompt_schema_version,
-            "policy_epoch": policy_epoch, "state_digest": state_digest, "candidates_digest": candidates_digest,
-        })
-
-    def get(self, key: str, *, current_policy_epoch: int) -> tuple[tuple[str, ...], Mapping[str, float]] | None:
-        entry = self._entries.get(key)
-        return None if (entry is None or entry[0] != current_policy_epoch) else (entry[1], entry[2])
-
-    def put(self, key: str, *, policy_epoch: int, selected_ids: tuple[str, ...], scores: Mapping[str, float]) -> None:
-        self._entries[key] = (policy_epoch, selected_ids, MappingProxyType(dict(scores)))
 
 def is_lineage_egress_eligible(
     sources: _k.LineageSet, *, unknown_source: bool, derived_from_handoff: bool,
@@ -366,6 +205,8 @@ class JevSelectionPolicyEngine:
         items: tuple[DeliveredCandidateItem, ...], tokens: int, jev_sent_ids: tuple[str, ...],
         local_only_ids: tuple[str, ...], invocation_ids: tuple[str, ...], req2_att: bool = False, req2_ok: bool = False,
     ) -> JevSelectionOutcome:
+        if task.delivery_id in self._finalized_deliveries:
+            raise _invalid("delivery_id already finalized")
         delivery = SelectionDelivery(task.delivery_id, task.task_id, path, reason, items, tokens)
         self._finalized_deliveries[task.delivery_id] = delivery
         trace = SelectionTrace(task.delivery_id, task.task_id, path, reason, stop_reason, policy_epoch,
@@ -468,16 +309,24 @@ class JevSelectionPolicyEngine:
         resp, stop = self._send_with_retry(
             payload, delivery_id=None, period_key=period_key, is_background=is_background,
             expected_epoch=ep, deadline_ns=deadline_ns, source_checks=sources, invocation_ids=inv_ids)
-        if resp is not None and (stop6 := self._policy_stop(self._safe_snapshot(), ep, sources)) is not None:
-            return None, stop6, self._invocations_for(inv_ids)
+        if resp is not None:
+            if (stop6 := self._policy_stop(self._safe_snapshot(), ep, sources)) is not None:
+                return None, stop6, self._invocations_for(inv_ids)
+            if self._clock.monotonic_ns() >= deadline_ns:
+                return None, JevPolicyStopReason.DEADLINE_EXCEEDED, self._invocations_for(inv_ids)
         return resp, stop, self._invocations_for(inv_ids)
 
     def _step6_verify(
         self, task: SelectionTaskInput, *, snap_epoch: int, expected_epoch: int | None,
-        jev_cands: Sequence[SelectionCandidateRecord],
+        jev_cands: Sequence[SelectionCandidateRecord], deadline_ns: int,
     ) -> tuple[_p.JevPolicySnapshot | None, JevPolicyStopReason | None]:
         live = self._safe_snapshot()
-        return live, self._policy_stop(live, snap_epoch, _source_checks(task, jev_cands), expected_epoch)
+        stop = self._policy_stop(live, snap_epoch, _source_checks(task, jev_cands), expected_epoch)
+        if stop is not None:
+            return live, stop
+        if self._clock.monotonic_ns() >= deadline_ns:
+            return live, JevPolicyStopReason.DEADLINE_EXCEEDED
+        return live, None
 
     def _run_remote_select(
         self, task: SelectionTaskInput, snap: _p.JevPolicySnapshot, jev_cands: Sequence[SelectionCandidateRecord],
@@ -492,6 +341,8 @@ class JevSelectionPolicyEngine:
             model=snap.pinned_model, selector_version=SELECTOR_VERSION, state_digest=task.state_digest,
             prompt_schema_version=_p.SELECTOR_EVAL_PROMPT_SCHEMA_VERSION, policy_epoch=snap.policy_epoch,
             candidates_digest=canonical_digest("jev-cands-v1", {"p1": p1.payload_digest, "l1": l1s}))
+        if self._clock.monotonic_ns() >= deadline_ns:
+            return None, {}, False, False, False, JevPolicyStopReason.DEADLINE_EXCEEDED, None
         if (cached := self._cache.get(key, current_policy_epoch=snap.policy_epoch)) is not None:
             return cached[0], dict(cached[1]), True, False, False, None, None
         resp1, stop1 = self._send_with_retry(
@@ -519,12 +370,15 @@ class JevSelectionPolicyEngine:
                 source_checks=_source_checks(task, rerank), invocation_ids=inv_ids)
             if resp2 is None and stop2 in _POLICY_ABORT_STOPS:
                 return None, {}, False, r2a, False, stop2, None
+            rerank_ids = {c.candidate_id for c in rerank}
             parsed2 = None if resp2 is None else _validate_candidate_scores(
-                resp2, {c.candidate_id for c in rerank}, require_gates=False)
+                resp2, rerank_ids, require_gates=False)
             if parsed2 is not None:
                 r2o = True
                 reranked, rr_scores = parsed2
-                selected_ids = tuple([*reranked, *(cid for cid in selected_ids if cid not in reranked)])
+                selected_ids = tuple([*reranked, *(cid for cid in selected_ids if cid not in rerank_ids)])
+                for cid in rerank_ids:
+                    jev_scores.pop(cid, None)
                 jev_scores.update(rr_scores)
         return selected_ids, jev_scores, False, r2a, r2o, None, key
 
@@ -532,6 +386,8 @@ class JevSelectionPolicyEngine:
         self, task: SelectionTaskInput, *, deadline_ns: int, expected_epoch: int | None = None
     ) -> JevSelectionOutcome:
         """Select candidates using local rules by default, or Jev when explicitly enabled and eligible."""
+        if task.delivery_id in self._finalized_deliveries:
+            raise _invalid("delivery_id already finalized")
         eligible = [c for c in task.candidates if c.active and not c.quarantined and c.pinned_selected]
         all_ids, snap = tuple(c.candidate_id for c in eligible), self._safe_snapshot()
         early = None if snap is not None else (JevPolicyStopReason.POLICY_UNAVAILABLE, 0)
@@ -555,7 +411,8 @@ class JevSelectionPolicyEngine:
         jev_ids, inv_ids = tuple(c.candidate_id for c in jev_cands), list[str]()
         sel, scores, hit, r2a, r2o, stop, put_key = self._run_remote_select(task, snap, jev_cands, deadline_ns, inv_ids)
         live, stop6 = (self._safe_snapshot(), stop) if sel is None else self._step6_verify(
-            task, snap_epoch=snap.policy_epoch, expected_epoch=expected_epoch, jev_cands=jev_cands)
+            task, snap_epoch=snap.policy_epoch, expected_epoch=expected_epoch,
+            jev_cands=jev_cands, deadline_ns=deadline_ns)
         if sel is None or stop6 is not None:
             assert stop6 is not None
             return self._rules_fallback(

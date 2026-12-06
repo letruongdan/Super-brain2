@@ -38,6 +38,7 @@ from superbrain.ports.lessons import (
     ApplicabilityCondition,
     ClaimType,
     CommandObservation,
+    EvidenceSource,
     IngestionChannel,
     InterveningChange,
     JevConflictPayload,
@@ -51,6 +52,7 @@ from superbrain.ports.lessons import (
     LessonState,
     OutboundEgressBatch,
     ProofTaxonomyKind,
+    SourceVerification,
     compute_lesson_content_digest,
 )
 
@@ -428,7 +430,11 @@ def test_conflicted_resolution_and_suspended_reactivation() -> None:
                 susp, active_lessons=(), approval=replace(susp_appr, action=bad_action),
                 policy_epoch=1, recorded_at="2026-12-06T12:05:00Z", policy=policy,
             )
-    overlapping_other = replace(resolved, applicability=cond_old)
+    overlapping_other = replace(
+        resolved,
+        applicability=cond_old,
+        content_digest=compute_lesson_content_digest(resolved.l0_summary, resolved.content, cond_old),
+    )
     requeued = reactivate_from_suspended(
         susp, active_lessons=(overlapping_other,), approval=susp_appr,
         policy_epoch=1, recorded_at="2026-12-06T12:05:00Z", policy=policy,
@@ -765,3 +771,191 @@ def test_conflict_review_policy_guards_and_outbound_applicability_leak_blocking(
         assert batch_res.excluded_reasons["l-lk"] == "outbound_privacy_or_ref_leak"
         assert batch_res.included_lesson_ids == ("l-ex",)
     assert checker.received_payloads == []
+
+
+def test_r1_f1_active_peer_policy_admission_blocks_tombstoned_quarantined_and_corrupt_peers() -> None:
+    scope = ApplicabilityCondition(topic="peer_admission", os_families=("windows",))
+    ex_proof = _tool_proof(
+        proof_id="p-peer", lesson_id="l-peer", task_id="t-peer", session_ref="sha256:" + ("1" * 64), scope=scope
+    )
+    cand_proof = _tool_proof(
+        proof_id="p-cand", lesson_id="l-cand", task_id="t-cand", session_ref="sha256:" + ("2" * 64), scope=scope
+    )
+    cand = _make_lesson(
+        lesson_id="l-cand", repo_id="repo-alpha", l0="Candidate rule", scope=scope, proofs=(cand_proof,)
+    )
+    peer = _make_lesson(
+        lesson_id="l-peer", repo_id="repo-alpha", l0="Peer secret leak text", scope=scope,
+        proofs=(ex_proof,), state=LessonState.ACTIVE, conflict_review_passed=True,
+    )
+    checker = FakeConflictChecker()
+
+    # Policy-quarantined digest, tombstoned holder, wrong-owner, or digest-tampered active peers are excluded
+    # from overlap scanning & never sent outbound to Jev.
+    for bad_peer, pol in (
+        (peer, _policy(jev_enabled=True, quarantined_digests=frozenset({peer.content_digest}))),
+        (peer, _policy(jev_enabled=True, tombstoned_holders=frozenset({("lesson", peer.lesson_id)}))),
+        (replace(peer, l0_summary="Tampered peer"), _policy(jev_enabled=True)),
+        (replace(peer, owner_id="other-owner"), _policy(jev_enabled=True)),
+    ):
+        res, tr = run_conflict_review(cand, (bad_peer,), policy=pol, conflict_checker=checker)
+        assert res.passed is True and res.mode is ConflictReviewMode.RULES_NO_OVERLAP
+        assert tr is not None and tr.lesson.state is LessonState.ACTIVE
+    assert checker.received_payloads == []
+
+    # Suspended reactivation also ignores quarantined/tombstoned active peers and reactivates directly.
+    suspended = replace(cand, state=LessonState.SUSPENDED, conflict_review_passed=True)
+    susp_appr = LessonApprovalEvidence(
+        approval_id="appr-susp-peer", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="approve", lesson_id="l-cand", lesson_revision=1, content_digest=suspended.content_digest,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    for bad_peer, pol in (
+        (replace(peer, quarantined=True), _policy()),
+        (peer, _policy(tombstoned_holders=frozenset({("lesson", peer.lesson_id)}))),
+    ):
+        react = reactivate_from_suspended(
+            suspended, active_lessons=(bad_peer,), approval=susp_appr, policy_epoch=1,
+            recorded_at="2026-12-06T12:50:00Z", policy=pol,
+        )
+        assert react.lesson.state is LessonState.ACTIVE
+
+    # Positive twin: clean active overlapping peer DOES trigger Jev Conflict Review & holds suspended reactivation.
+    res_pos, tr_pos = run_conflict_review(cand, (peer,), policy=_policy(jev_enabled=True), conflict_checker=checker)
+    assert tr_pos is not None and res_pos.jev_invocations == 1
+    assert len(checker.received_payloads) == 1
+    react_held = reactivate_from_suspended(
+        suspended, active_lessons=(peer,), approval=susp_appr, policy_epoch=1,
+        recorded_at="2026-12-06T12:50:00Z", policy=_policy(),
+    )
+    assert react_held.lesson.state is LessonState.PENDING_CONFLICT_CHECK
+
+
+def test_r1_f2_merge_validates_before_superseding_preserves_user_confirmed_and_blocks_unverified_tool() -> None:
+    scope = ApplicabilityCondition(topic="merge_hardening", os_families=("windows",))
+    pol = _policy()
+
+    def _pref_lesson(lid: str, appr_id: str, l0: str) -> LessonRecord:
+        base = replace(
+            _make_lesson(lesson_id=lid, repo_id="repo-alpha", l0=l0, scope=scope, proofs=()),
+            claim_type=ClaimType.PREFERENCE,
+            taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION,
+        )
+        appr = LessonApprovalEvidence(
+            approval_id=appr_id, store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+            action="lesson_confirm", lesson_id=lid, lesson_revision=1, content_digest=base.content_digest,
+            channel="passkey_uv", assurance="human_verified", actor="user:cli",
+        )
+        proof = normalize_evidence_submission(
+            proof_id=f"p-{lid}", lesson_id=lid, lesson_revision=1,
+            taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+            task_id=f"t-{lid}", session_ref=None, source_snapshot_id="snap-1", claim_criterion="Pref",
+            conclusion_scope=scope, approval=appr,
+        )
+        return replace(
+            base, state=LessonState.ACTIVE, source=EvidenceSource.USER_CONFIRMED,
+            proof_lineage=(proof,), conflict_review_passed=True,
+        )
+
+    pa = _pref_lesson("pref-a", "appr-pa", "Prefer dark logs")
+    pb = _pref_lesson("pref-b", "appr-pb", "Prefer structured JSON")
+    merged_dig = compute_lesson_content_digest("Prefer dark structured JSON", "Combined preference", scope)
+    merge_appr = LessonApprovalEvidence(
+        approval_id="appr-merge-pref", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="approve", lesson_id="pref-merged", lesson_revision=1, content_digest=merged_dig,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+
+    # Without merge approval binding merged content, USER_CONFIRMED merge fails closed without superseding parents.
+    with pytest.raises(BrainError) as exc_no_appr:
+        merge_lessons(
+            pa, pb, merged_lesson_id="pref-merged", merged_l0="Prefer dark structured JSON",
+            merged_content="Combined preference", merged_applicability=scope, actor="user:cli",
+            merged_at="2026-12-06T12:55:00Z", policy_epoch=1, policy=pol, current_trust_generation=1,
+        )
+    assert exc_no_appr.value.code is ErrorCode.INVALID_INPUT
+
+    # Positive twin: with valid merge approval, parent-bound USER_CONFIRMED lineage verifies merged child cleanly.
+    ok_merge = merge_lessons(
+        pa, pb, merged_lesson_id="pref-merged", merged_l0="Prefer dark structured JSON",
+        merged_content="Combined preference", merged_applicability=scope, actor="user:cli",
+        merged_at="2026-12-06T12:55:00Z", policy_epoch=1, approval=merge_appr,
+        policy=pol, current_trust_generation=1,
+    )
+    assert ok_merge.merged_lesson.state is LessonState.PENDING_CONFLICT_CHECK
+    assert ok_merge.merged_lesson.source is EvidenceSource.USER_CONFIRMED
+    assert ok_merge.merged_lesson.measured_effective is False
+    assert ok_merge.independent_proof_count == 2
+
+    # Unverified TOOL_OBSERVED proof never stamps merged child as EvidenceSource.TOOL_OBSERVED.
+    unverified_p = replace(
+        _tool_proof(
+            proof_id="p-unv", lesson_id="cand-a", task_id="tu1", session_ref="sha256:" + ("9" * 64), scope=scope,
+        ),
+        source_verification=SourceVerification.UNVERIFIED,
+    )
+    ca = _make_lesson(lesson_id="cand-a", repo_id="repo-alpha", l0="Cand A", scope=scope, proofs=(unverified_p,))
+    ca = replace(ca, state=LessonState.ACTIVE, conflict_review_passed=True)
+    cb = _make_lesson(lesson_id="cand-b", repo_id="repo-beta", l0="Cand B", scope=scope, proofs=())
+    cb = replace(cb, state=LessonState.ACTIVE, conflict_review_passed=True)
+    unv_merge = merge_lessons(
+        ca, cb, merged_lesson_id="cand-merged", merged_l0="Unverified merged", merged_content="Combined",
+        merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T12:56:00Z", policy_epoch=1, policy=pol,
+    )
+    assert unv_merge.merged_lesson.state is LessonState.CANDIDATE
+    assert unv_merge.merged_lesson.source is EvidenceSource.AGENT_REPORTED
+    assert unv_merge.merged_lesson.measured_effective is False
+
+    # Tampered parent digest or stale trust_generation fails closed before superseding.
+    with pytest.raises(BrainError):
+        merge_lessons(
+            replace(pa, l0_summary="Tampered"), pb, merged_lesson_id="pref-bad",
+            merged_l0="Prefer dark structured JSON", merged_content="Combined preference",
+            merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T12:56:00Z",
+            policy_epoch=1, approval=merge_appr, policy=pol, current_trust_generation=1,
+        )
+    with pytest.raises(BrainError):
+        merge_lessons(
+            pa, pb, merged_lesson_id="pref-merged", merged_l0="Prefer dark structured JSON",
+            merged_content="Combined preference", merged_applicability=scope, actor="user:cli",
+            merged_at="2026-12-06T12:56:00Z", policy_epoch=1, approval=merge_appr,
+            policy=pol, current_trust_generation=99,
+        )
+
+    # Proposed WORLD taxonomy merge respects allow_proposed_taxonomy=False (stays CANDIDATE) vs True.
+    w_p1 = replace(
+        _tool_proof(
+            proof_id="pw1", lesson_id="w-a", task_id="tw1", session_ref="sha256:" + ("a" * 64), scope=scope
+        ),
+        taxonomy_kind=ProofTaxonomyKind.WORLD,
+        observation_summary="Observed env fact 1",
+    )
+    w_p2 = replace(
+        _tool_proof(
+            proof_id="pw2", lesson_id="w-b", task_id="tw2", session_ref="sha256:" + ("b" * 64), scope=scope
+        ),
+        taxonomy_kind=ProofTaxonomyKind.WORLD,
+        observation_summary="Observed env fact 2",
+    )
+    wa = replace(
+        _make_lesson(lesson_id="w-a", repo_id="repo-alpha", l0="World A", scope=scope, proofs=(w_p1,)),
+        kind=LessonKind.WORLD, taxonomy_kind=ProofTaxonomyKind.WORLD,
+        state=LessonState.ACTIVE, conflict_review_passed=True,
+    )
+    wb = replace(
+        _make_lesson(lesson_id="w-b", repo_id="repo-beta", l0="World B", scope=scope, proofs=(w_p2,)),
+        kind=LessonKind.WORLD, taxonomy_kind=ProofTaxonomyKind.WORLD,
+        state=LessonState.ACTIVE, conflict_review_passed=True,
+    )
+    w_default = merge_lessons(
+        wa, wb, merged_lesson_id="w-m1", merged_l0="World merged", merged_content="World",
+        merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T12:57:00Z", policy_epoch=1, policy=pol,
+    )
+    assert w_default.merged_lesson.state is LessonState.CANDIDATE
+    w_approved = merge_lessons(
+        wa, wb, merged_lesson_id="w-m2", merged_l0="World merged", merged_content="World",
+        merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T12:57:00Z",
+        policy_epoch=1, policy=pol, allow_proposed_taxonomy=True,
+    )
+    assert w_approved.merged_lesson.state is LessonState.PENDING_CONFLICT_CHECK
+    assert w_approved.merged_lesson.source is EvidenceSource.TOOL_OBSERVED

@@ -579,7 +579,7 @@
       "portable_source_ids": [
         "hermes_skills:kwp/sales/create-an-asset"
       ],
-      "proposed_action": "PROPOSED: Inherits enclosing pack/repo LICENSE; confirm per-skill authorship before SP6 public export.",
+      "proposed_action": "PROPOSED: Bundled scripts/assets lack per-resource license verification; attach SPDX headers or resource provenance and complete high-risk review before SP6 export.",
       "redistribution_right": "unknown_fail_closed",
       "scope_type": "single_skill",
       "sp6_contract_effect": "Blocked from SP6 public export until owner resolves decision.",
@@ -587,12 +587,41 @@
       "subject_name": "create-an-asset"
     },
     {
+      "affected_count": 6,
+      "catalog_kind": "local_skills",
+      "decision_id": "dec:local:verified:1dd1ac43",
+      "gaps": [
+        "bundled_resource_license_inherited_unverified",
+        "bundled_resource_license_unverified",
+        "contains_scripts_requires_high_risk_approval"
+      ],
+      "has_scripts_or_executables": true,
+      "internal_import_right": "allowed",
+      "license_status": "verified",
+      "observed_license": "Apache-2.0",
+      "portable_source_ids": [
+        "user_agents_skills:synced/bundle_889fa75c29aa/skill-creator",
+        "user_claude_skills:synced/bundle_889fa75c29aa/docx",
+        "user_claude_skills:synced/bundle_889fa75c29aa/pdf",
+        "user_claude_skills:synced/bundle_889fa75c29aa/pptx",
+        "user_claude_skills:synced/bundle_889fa75c29aa/skill-creator",
+        "user_claude_skills:synced/bundle_889fa75c29aa/xlsx"
+      ],
+      "proposed_action": "PROPOSED: Bundled scripts/assets lack per-resource license verification; attach SPDX headers or resource provenance and complete high-risk review before SP6 export.",
+      "redistribution_right": "unknown_fail_closed",
+      "scope_type": "license_gap_group",
+      "sp6_contract_effect": "Blocked from SP6 public export until owner resolves decision.",
+      "status": "PROPOSED",
+      "subject_name": "Apache-2.0 (verified)"
+    },
+    {
       "affected_count": 3,
       "catalog_kind": "local_skills",
-      "decision_id": "dec:local:conflicting:712f6817",
+      "decision_id": "dec:local:conflicting:196ea496",
       "gaps": [
         "skill_license_conflict",
-        "bundled_resource_license_conflict"
+        "bundled_resource_license_conflict",
+        "contains_scripts_requires_high_risk_approval"
       ],
       "has_scripts_or_executables": true,
       "internal_import_right": "unknown_fail_closed",
@@ -625,7 +654,7 @@
       "portable_source_ids": [
         "hermes_skills:finance/tai-chinh-investopedia"
       ],
-      "proposed_action": "PROPOSED: Proprietary / Non-Commercial item; keep internal-only or exclude; block SP6 public export.",
+      "proposed_action": "PROPOSED: Proprietary / Non-Commercial / copyleft item; keep internal-only or exclude; block SP6 public export.",
       "redistribution_right": "restricted",
       "scope_type": "single_skill",
       "sp6_contract_effect": "Blocked from SP6 public export until owner resolves decision.",
@@ -658,12 +687,36 @@
       "subject_name": "MIT (inherited_pack)"
     },
     {
-      "affected_count": 9,
+      "affected_count": 2,
       "catalog_kind": "local_skills",
       "decision_id": "dec:local:inherited_pack:ead61e6f",
       "gaps": [
         "missing_per_skill_license_declaration",
         "bundled_resource_license_inherited_unverified"
+      ],
+      "has_scripts_or_executables": false,
+      "internal_import_right": "allowed",
+      "license_status": "inherited_pack",
+      "observed_license": "MIT",
+      "portable_source_ids": [
+        "user_gemini_skills:ui-ux-pro-max/.claude/skills/slides",
+        "user_gemini_skills:ui-ux-pro-max/cli/assets/skills/slides"
+      ],
+      "proposed_action": "PROPOSED: Bundled scripts/assets lack per-resource license verification; attach SPDX headers or resource provenance and complete high-risk review before SP6 export.",
+      "redistribution_right": "unknown_fail_closed",
+      "scope_type": "license_gap_group",
+      "sp6_contract_effect": "Blocked from SP6 public export until owner resolves decision.",
+      "status": "PROPOSED",
+      "subject_name": "MIT (inherited_pack)"
+    },
+    {
+      "affected_count": 7,
+      "catalog_kind": "local_skills",
+      "decision_id": "dec:local:inherited_pack:81f395d9",
+      "gaps": [
+        "missing_per_skill_license_declaration",
+        "bundled_resource_license_inherited_unverified",
+        "contains_scripts_requires_high_risk_approval"
       ],
       "has_scripts_or_executables": true,
       "internal_import_right": "allowed",
@@ -675,12 +728,10 @@
         "user_agents_skills:understand-figma",
         "user_agents_skills:understand-knowledge",
         "user_gemini_skills:ui-ux-pro-max/.claude/skills/brand",
-        "user_gemini_skills:ui-ux-pro-max/.claude/skills/slides",
         "user_gemini_skills:ui-ux-pro-max/.claude/skills/ui-ux-pro-max",
-        "user_gemini_skills:ui-ux-pro-max/cli/assets/skills/brand",
-        "user_gemini_skills:ui-ux-pro-max/cli/assets/skills/slides"
+        "user_gemini_skills:ui-ux-pro-max/cli/assets/skills/brand"
       ],
-      "proposed_action": "PROPOSED: Inherits enclosing pack/repo LICENSE; confirm per-skill authorship before SP6 public export.",
+      "proposed_action": "PROPOSED: Bundled scripts/assets lack per-resource license verification; attach SPDX headers or resource provenance and complete high-risk review before SP6 export.",
       "redistribution_right": "unknown_fail_closed",
       "scope_type": "license_gap_group",
       "sp6_contract_effect": "Blocked from SP6 public export until owner resolves decision.",
@@ -688,66 +739,55 @@
       "subject_name": "MIT (inherited_pack)"
     },
     {
-      "affected_count": 49,
+      "affected_count": 1,
       "catalog_kind": "local_skills",
-      "decision_id": "dec:local:verified:ce39aa83",
+      "decision_id": "dec:local:verified:3ca59bb5",
       "gaps": [
-        "missing_full_license_text_file"
+        "bundled_resource_license_inherited_unverified",
+        "bundled_resource_license_unverified",
+        "contains_scripts_requires_high_risk_approval"
       ],
       "has_scripts_or_executables": true,
       "internal_import_right": "allowed",
       "license_status": "verified",
       "observed_license": "MIT",
       "portable_source_ids": [
+        "hermes_skills:productivity/microsoft-office"
+      ],
+      "proposed_action": "PROPOSED: Bundled scripts/assets lack per-resource license verification; attach SPDX headers or resource provenance and complete high-risk review before SP6 export.",
+      "redistribution_right": "unknown_fail_closed",
+      "scope_type": "single_skill",
+      "sp6_contract_effect": "Blocked from SP6 public export until owner resolves decision.",
+      "status": "PROPOSED",
+      "subject_name": "microsoft-office"
+    },
+    {
+      "affected_count": 15,
+      "catalog_kind": "local_skills",
+      "decision_id": "dec:local:verified:ce39aa83",
+      "gaps": [
+        "missing_full_license_text_file"
+      ],
+      "has_scripts_or_executables": false,
+      "internal_import_right": "allowed",
+      "license_status": "verified",
+      "observed_license": "MIT",
+      "portable_source_ids": [
         "hermes_skills:autonomous-ai-agents/dynamic-workflow",
-        "hermes_skills:autonomous-ai-agents/hermes-agent",
         "hermes_skills:autonomous-ai-agents/merge-reconciler",
         "hermes_skills:business/profit-os",
         "hermes_skills:claude-design",
         "hermes_skills:creative/ascii-art",
-        "hermes_skills:creative/comfyui",
-        "hermes_skills:creative/excalidraw",
-        "hermes_skills:creative/pretext",
         "hermes_skills:creative/sketch",
-        "hermes_skills:creative/touchdesigner-mcp",
         "hermes_skills:data-science/jupyter-live-kernel",
-        "hermes_skills:design-md",
-        "hermes_skills:finance/binance-market-scanning",
-        "hermes_skills:finance/crypto-capital-flow",
-        "hermes_skills:finance/vn-stock-backtesting",
-        "hermes_skills:mlops/evaluation/evaluating-llms-harness",
-        "hermes_skills:mlops/evaluation/weights-and-biases",
         "hermes_skills:mlops/huggingface-hub",
-        "hermes_skills:mlops/inference/llama-cpp",
-        "hermes_skills:mlops/inference/serving-llms-vllm",
-        "hermes_skills:mlops/llm-provider-selection",
-        "hermes_skills:mlops/models/audiocraft",
-        "hermes_skills:mlops/models/segment-anything",
         "hermes_skills:productivity/nano-pdf",
-        "hermes_skills:productivity/ocr-and-documents",
         "hermes_skills:productivity/petdex",
         "hermes_skills:productivity/session-librarian",
-        "hermes_skills:productivity/tui-widgets",
         "hermes_skills:research/blogwatcher",
-        "hermes_skills:research/research-paper-writing",
-        "hermes_skills:research/rss-feeds",
         "hermes_skills:smart-home/openhue",
-        "hermes_skills:social-media/reddit-reading",
-        "hermes_skills:software-development/agent-capability-eval",
-        "hermes_skills:software-development/hermes-disk-cleanup",
-        "hermes_skills:software-development/hermes-locale-translation",
         "hermes_skills:software-development/hermes-update-check",
-        "hermes_skills:software-development/plan",
-        "hermes_skills:software-development/system-design-primer",
-        "user_agents_skills:banner-design",
-        "user_agents_skills:design",
-        "user_agents_skills:design-system",
-        "user_gemini_skills:ui-ux-pro-max/.claude/skills/banner-design",
-        "user_gemini_skills:ui-ux-pro-max/.claude/skills/design",
-        "user_gemini_skills:ui-ux-pro-max/.claude/skills/design-system",
-        "user_gemini_skills:ui-ux-pro-max/cli/assets/skills/banner-design",
-        "user_gemini_skills:ui-ux-pro-max/cli/assets/skills/design",
-        "user_gemini_skills:ui-ux-pro-max/cli/assets/skills/design-system"
+        "hermes_skills:software-development/plan"
       ],
       "proposed_action": "PROPOSED: Frontmatter declares permissive SPDX without full LICENSE file; pin upstream LICENSE text for SP6.",
       "redistribution_right": "conditional",
@@ -757,14 +797,93 @@
       "subject_name": "MIT (verified)"
     },
     {
-      "affected_count": 10,
+      "affected_count": 18,
+      "catalog_kind": "local_skills",
+      "decision_id": "dec:local:verified:4ce89b1e",
+      "gaps": [
+        "missing_full_license_text_file",
+        "bundled_resource_license_inherited_unverified",
+        "bundled_resource_license_unverified"
+      ],
+      "has_scripts_or_executables": false,
+      "internal_import_right": "allowed",
+      "license_status": "verified",
+      "observed_license": "MIT",
+      "portable_source_ids": [
+        "hermes_skills:autonomous-ai-agents/hermes-agent",
+        "hermes_skills:creative/pretext",
+        "hermes_skills:design-md",
+        "hermes_skills:finance/binance-market-scanning",
+        "hermes_skills:finance/crypto-capital-flow",
+        "hermes_skills:finance/vn-stock-backtesting",
+        "hermes_skills:mlops/evaluation/evaluating-llms-harness",
+        "hermes_skills:mlops/evaluation/weights-and-biases",
+        "hermes_skills:mlops/inference/llama-cpp",
+        "hermes_skills:mlops/inference/serving-llms-vllm",
+        "hermes_skills:mlops/models/audiocraft",
+        "hermes_skills:mlops/models/segment-anything",
+        "hermes_skills:research/research-paper-writing",
+        "hermes_skills:software-development/agent-capability-eval",
+        "hermes_skills:software-development/system-design-primer",
+        "user_agents_skills:banner-design",
+        "user_gemini_skills:ui-ux-pro-max/.claude/skills/banner-design",
+        "user_gemini_skills:ui-ux-pro-max/cli/assets/skills/banner-design"
+      ],
+      "proposed_action": "PROPOSED: Bundled scripts/assets lack per-resource license verification; attach SPDX headers or resource provenance and complete high-risk review before SP6 export.",
+      "redistribution_right": "unknown_fail_closed",
+      "scope_type": "license_gap_group",
+      "sp6_contract_effect": "Blocked from SP6 public export until owner resolves decision.",
+      "status": "PROPOSED",
+      "subject_name": "MIT (verified)"
+    },
+    {
+      "affected_count": 16,
+      "catalog_kind": "local_skills",
+      "decision_id": "dec:local:verified:49fdd6cd",
+      "gaps": [
+        "missing_full_license_text_file",
+        "bundled_resource_license_inherited_unverified",
+        "bundled_resource_license_unverified",
+        "contains_scripts_requires_high_risk_approval"
+      ],
+      "has_scripts_or_executables": true,
+      "internal_import_right": "allowed",
+      "license_status": "verified",
+      "observed_license": "MIT",
+      "portable_source_ids": [
+        "hermes_skills:creative/comfyui",
+        "hermes_skills:creative/excalidraw",
+        "hermes_skills:creative/touchdesigner-mcp",
+        "hermes_skills:mlops/llm-provider-selection",
+        "hermes_skills:productivity/ocr-and-documents",
+        "hermes_skills:productivity/tui-widgets",
+        "hermes_skills:research/rss-feeds",
+        "hermes_skills:social-media/reddit-reading",
+        "hermes_skills:software-development/hermes-disk-cleanup",
+        "hermes_skills:software-development/hermes-locale-translation",
+        "user_agents_skills:design",
+        "user_agents_skills:design-system",
+        "user_gemini_skills:ui-ux-pro-max/.claude/skills/design",
+        "user_gemini_skills:ui-ux-pro-max/.claude/skills/design-system",
+        "user_gemini_skills:ui-ux-pro-max/cli/assets/skills/design",
+        "user_gemini_skills:ui-ux-pro-max/cli/assets/skills/design-system"
+      ],
+      "proposed_action": "PROPOSED: Bundled scripts/assets lack per-resource license verification; attach SPDX headers or resource provenance and complete high-risk review before SP6 export.",
+      "redistribution_right": "unknown_fail_closed",
+      "scope_type": "license_gap_group",
+      "sp6_contract_effect": "Blocked from SP6 public export until owner resolves decision.",
+      "status": "PROPOSED",
+      "subject_name": "MIT (verified)"
+    },
+    {
+      "affected_count": 6,
       "catalog_kind": "local_skills",
       "decision_id": "dec:local:restricted:84f75279",
       "gaps": [
         "restricted_or_proprietary_license",
         "bundled_resource_license_restricted"
       ],
-      "has_scripts_or_executables": true,
+      "has_scripts_or_executables": false,
       "internal_import_right": "restricted",
       "license_status": "restricted",
       "observed_license": "Proprietary",
@@ -772,15 +891,37 @@
         "user_agents_skills:synced/bundle_889fa75c29aa/built-in-browser",
         "user_agents_skills:synced/bundle_889fa75c29aa/chrome-browser",
         "user_agents_skills:synced/bundle_889fa75c29aa/computer-use",
-        "user_agents_skills:synced/bundle_889fa75c29aa/docx",
-        "user_agents_skills:synced/bundle_889fa75c29aa/pdf",
-        "user_agents_skills:synced/bundle_889fa75c29aa/pptx",
-        "user_agents_skills:synced/bundle_889fa75c29aa/xlsx",
         "user_claude_skills:synced/bundle_889fa75c29aa/built-in-browser",
         "user_claude_skills:synced/bundle_889fa75c29aa/chrome-browser",
         "user_claude_skills:synced/bundle_889fa75c29aa/computer-use"
       ],
-      "proposed_action": "PROPOSED: Proprietary / Non-Commercial item; keep internal-only or exclude; block SP6 public export.",
+      "proposed_action": "PROPOSED: Proprietary / Non-Commercial / copyleft item; keep internal-only or exclude; block SP6 public export.",
+      "redistribution_right": "restricted",
+      "scope_type": "license_gap_group",
+      "sp6_contract_effect": "Blocked from SP6 public export until owner resolves decision.",
+      "status": "PROPOSED",
+      "subject_name": "Proprietary (restricted)"
+    },
+    {
+      "affected_count": 4,
+      "catalog_kind": "local_skills",
+      "decision_id": "dec:local:restricted:5af08683",
+      "gaps": [
+        "restricted_or_proprietary_license",
+        "bundled_resource_license_restricted",
+        "contains_scripts_requires_high_risk_approval"
+      ],
+      "has_scripts_or_executables": true,
+      "internal_import_right": "restricted",
+      "license_status": "restricted",
+      "observed_license": "Proprietary",
+      "portable_source_ids": [
+        "user_agents_skills:synced/bundle_889fa75c29aa/docx",
+        "user_agents_skills:synced/bundle_889fa75c29aa/pdf",
+        "user_agents_skills:synced/bundle_889fa75c29aa/pptx",
+        "user_agents_skills:synced/bundle_889fa75c29aa/xlsx"
+      ],
+      "proposed_action": "PROPOSED: Proprietary / Non-Commercial / copyleft item; keep internal-only or exclude; block SP6 public export.",
       "redistribution_right": "restricted",
       "scope_type": "license_gap_group",
       "sp6_contract_effect": "Blocked from SP6 public export until owner resolves decision.",
@@ -830,12 +971,51 @@
       "subject_name": "unknown (unknown)"
     },
     {
-      "affected_count": 30,
+      "affected_count": 17,
       "catalog_kind": "local_skills",
       "decision_id": "dec:local:unknown:c9aefae4",
       "gaps": [
         "skill_license_unknown_or_missing",
         "bundled_resource_license_unknown"
+      ],
+      "has_scripts_or_executables": false,
+      "internal_import_right": "unknown_fail_closed",
+      "license_status": "unknown",
+      "observed_license": "unknown",
+      "portable_source_ids": [
+        "hermes_skills:adaptlypost",
+        "hermes_skills:cua-driver",
+        "hermes_skills:hermes-themes",
+        "hermes_skills:productivity/tiktok-auto-pipeline",
+        "hermes_skills:software-development/autonomous-research-loop",
+        "hermes_skills:software-development/hermes-diagnostics",
+        "user_agents_skills:agent-reach",
+        "user_agents_skills:cua-driver",
+        "user_agents_skills:slides",
+        "user_agents_skills:synced/bundle_889fa75c29aa/deep-research",
+        "user_agents_skills:synced/bundle_889fa75c29aa/morning",
+        "user_claude_skills:cua-driver",
+        "user_claude_skills:synced/bundle_889fa75c29aa/deep-research",
+        "user_claude_skills:synced/bundle_889fa75c29aa/morning",
+        "user_gemini_skills:agent-reach",
+        "user_gemini_skills:cua-driver",
+        "user_gemini_skills:graphify"
+      ],
+      "proposed_action": "PROPOSED: Missing or unknown license; obtain explicit license/provenance evidence before import.",
+      "redistribution_right": "unknown_fail_closed",
+      "scope_type": "license_gap_group",
+      "sp6_contract_effect": "Blocked from SP6 public export until owner resolves decision.",
+      "status": "PROPOSED",
+      "subject_name": "unknown (unknown)"
+    },
+    {
+      "affected_count": 13,
+      "catalog_kind": "local_skills",
+      "decision_id": "dec:local:unknown:7d76d587",
+      "gaps": [
+        "skill_license_unknown_or_missing",
+        "bundled_resource_license_unknown",
+        "contains_scripts_requires_high_risk_approval"
       ],
       "has_scripts_or_executables": true,
       "internal_import_right": "unknown_fail_closed",
@@ -843,37 +1023,20 @@
       "observed_license": "unknown",
       "portable_source_ids": [
         "superbrain_skills:bug-proof-testing",
-        "hermes_skills:adaptlypost",
         "hermes_skills:autonomous-ai-agents/agency-agents",
         "hermes_skills:autonomous-ai-agents/self-learning",
         "hermes_skills:creative/remotion-video",
-        "hermes_skills:cua-driver",
         "hermes_skills:freelance-pipeline-automation",
         "hermes_skills:hermes-desktop-plugins",
-        "hermes_skills:hermes-themes",
-        "hermes_skills:productivity/tiktok-auto-pipeline",
         "hermes_skills:research/polymarket",
         "hermes_skills:research/repo-intelligence",
-        "hermes_skills:software-development/autonomous-research-loop",
-        "hermes_skills:software-development/hermes-diagnostics",
-        "user_agents_skills:agent-reach",
         "user_agents_skills:brand",
         "user_agents_skills:bug-proof-testing",
-        "user_agents_skills:cua-driver",
-        "user_agents_skills:slides",
-        "user_agents_skills:synced/bundle_889fa75c29aa/deep-research",
         "user_agents_skills:synced/bundle_889fa75c29aa/google-workspace",
-        "user_agents_skills:synced/bundle_889fa75c29aa/morning",
         "user_agents_skills:ui-ux-pro-max",
-        "user_claude_skills:cua-driver",
-        "user_claude_skills:synced/bundle_889fa75c29aa/deep-research",
-        "user_claude_skills:synced/bundle_889fa75c29aa/google-workspace",
-        "user_claude_skills:synced/bundle_889fa75c29aa/morning",
-        "user_gemini_skills:agent-reach",
-        "user_gemini_skills:cua-driver",
-        "user_gemini_skills:graphify"
+        "user_claude_skills:synced/bundle_889fa75c29aa/google-workspace"
       ],
-      "proposed_action": "PROPOSED: Missing or unknown license; obtain explicit license/provenance evidence before import.",
+      "proposed_action": "PROPOSED: Contains inert scripts/executables; keep blocked from SP6 export unless approved via high-risk skill_activate.",
       "redistribution_right": "unknown_fail_closed",
       "scope_type": "license_gap_group",
       "sp6_contract_effect": "Blocked from SP6 public export until owner resolves decision.",
@@ -903,14 +1066,14 @@
       "subject_name": "review-lens"
     }
   ],
-  "generated_at": "2026-12-06T04:40:00Z",
+  "generated_at": "2026-12-06T07:42:00Z",
   "owner_approval_required": true,
   "schema_version": 1,
   "summary": {
     "agency_pack_decisions": 2,
     "all_status_proposed": true,
-    "local_skill_decisions": 11,
-    "total_affected_entries": 630,
-    "total_decision_items": 13
+    "local_skill_decisions": 18,
+    "total_affected_entries": 637,
+    "total_decision_items": 20
   }
 }

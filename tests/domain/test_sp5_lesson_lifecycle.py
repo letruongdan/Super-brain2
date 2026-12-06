@@ -646,3 +646,82 @@ def test_approval_action_digest_integrity_and_oracle_store_binding() -> None:
             active, superseded_by=active.lesson_id, actor="user:cli",
             reason_code="self", recorded_at="2026-12-06T12:31:00Z", policy_epoch=1,
         )
+
+
+def test_r1_f6_dormant_reactivation_rejects_technical_user_confirmed_quarantine_and_bad_digest() -> None:
+    scope = ApplicabilityCondition(topic="dormant_policy", os_families=("windows",))
+    policy = _policy()
+
+    # 1. Technical lesson demoted to dormant cannot reactivate via user_confirmed (requires tool_observed).
+    tech_p1 = _tool_proof(
+        proof_id="p-tech-1", lesson_id="l-tech-dorm", task_id="t1", session_ref="sha256:" + ("1" * 64), scope=scope
+    )
+    tech_cand = _candidate_lesson(lesson_id="l-tech-dorm", scope=scope, proofs=(tech_p1,))
+    tech_active = evaluate_lesson_lifecycle_oracle(tech_cand, active_lessons=(), policy=policy).final_lesson
+    tech_dorm = demote_to_dormant(
+        tech_active, actor="system:worker:measurement", reason_code="harm",
+        recorded_at="2026-12-06T12:00:00Z", policy_epoch=1,
+    ).lesson
+    tech_uc_appr = LessonApprovalEvidence(
+        approval_id="appr-dorm-tech", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="lesson_confirm", lesson_id="l-tech-dorm", lesson_revision=1, content_digest=tech_dorm.content_digest,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    tech_uc_proof = normalize_evidence_submission(
+        proof_id="p-dorm-uc", lesson_id="l-tech-dorm", lesson_revision=1,
+        taxonomy_kind=ProofTaxonomyKind.BUGFIX, channel=IngestionChannel.APPROVAL_GATE,
+        task_id="t-uc", session_ref=None, source_snapshot_id="snap-u", claim_criterion="User agree",
+        conclusion_scope=scope, approval=tech_uc_appr,
+    )
+    with pytest.raises(BrainError) as exc_tech_uc:
+        reactivate_from_dormant(tech_dorm, tech_uc_proof, policy=policy)
+    assert exc_tech_uc.value.code is ErrorCode.INVALID_INPUT
+
+    # Positive twin for technical dormant: genuine new tool_observed proof succeeds.
+    tech_p2 = _tool_proof(
+        proof_id="p-tech-2", lesson_id="l-tech-dorm", task_id="t2", session_ref="sha256:" + ("2" * 64), scope=scope
+    )
+    requeued_tech = reactivate_from_dormant(tech_dorm, tech_p2, policy=policy).lesson
+    assert requeued_tech.state is LessonState.PENDING_CONFLICT_CHECK
+
+    # Quarantined or digest-tampered dormant lessons fail closed.
+    with pytest.raises(BrainError):
+        reactivate_from_dormant(replace(tech_dorm, quarantined=True), tech_p2, policy=policy)
+    with pytest.raises(BrainError):
+        reactivate_from_dormant(replace(tech_dorm, l0_summary="Tampered summary"), tech_p2, policy=policy)
+
+    # 2. Positive twin for PREFERENCE dormant: new user_confirmed proof reactivates cleanly.
+    pref_base = _candidate_lesson(
+        lesson_id="l-pref-dorm", claim_type=ClaimType.PREFERENCE,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, scope=scope,
+    )
+    pref_appr1 = LessonApprovalEvidence(
+        approval_id="appr-p1", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="lesson_confirm", lesson_id="l-pref-dorm", lesson_revision=1, content_digest=pref_base.content_digest,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    pref_p1 = normalize_evidence_submission(
+        proof_id="pp1", lesson_id="l-pref-dorm", lesson_revision=1,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+        task_id="tp1", session_ref=None, source_snapshot_id="sp1", claim_criterion="Pref 1",
+        conclusion_scope=scope, approval=pref_appr1,
+    )
+    pref_active = evaluate_lesson_lifecycle_oracle(
+        replace(pref_base, proof_lineage=(pref_p1,)), active_lessons=(), policy=policy
+    ).final_lesson
+    pref_dorm = demote_to_dormant(
+        pref_active, actor="user:cli", reason_code="stale", recorded_at="2026-12-06T12:10:00Z", policy_epoch=1,
+    ).lesson
+    pref_appr2 = replace(pref_appr1, approval_id="appr-p2")
+    pref_p2 = normalize_evidence_submission(
+        proof_id="pp2", lesson_id="l-pref-dorm", lesson_revision=1,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+        task_id="tp2", session_ref=None, source_snapshot_id="sp2", claim_criterion="Pref 2",
+        conclusion_scope=scope, approval=pref_appr2,
+    )
+    requeued_pref = reactivate_from_dormant(pref_dorm, pref_p2, policy=policy).lesson
+    assert requeued_pref.state is LessonState.PENDING_CONFLICT_CHECK
+
+    # Quarantined candidate also blocked at verify_and_queue_conflict_check.
+    q_res, q_tr = verify_and_queue_conflict_check(replace(tech_cand, quarantined=True))
+    assert q_tr is None and q_res.verified is False and q_res.reason_code == "ineligible_quarantined"

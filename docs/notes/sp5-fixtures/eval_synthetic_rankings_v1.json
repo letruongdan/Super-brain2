@@ -311,7 +311,7 @@
       "tasks_digest": "sha256:7da2bafbb4b2b00f662f9a4a6c4e91c1b136321f02c70f6548c8aadb9b80cf7b",
       "candidates_digest": "sha256:9749dea7853c7732c2d8e6b5538b7e21fc0fd011a991e92131763a3f43627956",
       "labels_digest": "sha256:aa73c8756778e4552fc068c607d92221eb46b56bb3c778b155101c4bda52d9fd",
-      "snapshot_digest": "sha256:73215678a57f196ba81142b22c25a84f8260bb59c6f2aaf4457a12ffcd03fd98"
+      "snapshot_digest": "sha256:45cb0cdaf86262d756d85c1f333151f5e2377f7f6758c6a2e28e0ade702c0d48"
     }
   },
   "baseline_rankings": {

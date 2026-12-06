@@ -189,6 +189,19 @@ def test_sha256_snapshot_pin_tamper_detection_and_unpinned_rejection() -> None:
             OfflineEvalCorpus.from_dict(tampered)
         assert exc_info.value.code is ErrorCode.INTEGRITY_FAILURE
 
+    # Mutating provenance fields (data_source or inclusion_criteria) also fails snapshot pin verification.
+    bad_src = copy.deepcopy(raw)
+    bad_src["data_source"] = f"{bad_src['data_source']} (tampered)"
+    with pytest.raises(BrainError) as exc_src:
+        OfflineEvalCorpus.from_dict(bad_src)
+    assert exc_src.value.code is ErrorCode.INTEGRITY_FAILURE
+
+    bad_inc = copy.deepcopy(raw)
+    cast(dict[str, JsonValue], bad_inc["inclusion_criteria"])["blinding_policy"] = "relaxed"
+    with pytest.raises(BrainError) as exc_inc:
+        OfflineEvalCorpus.from_dict(bad_inc)
+    assert exc_inc.value.code is ErrorCode.INTEGRITY_FAILURE
+
     unpinned_raw = copy.deepcopy(raw)
     unpinned_raw["pinned_snapshot"] = None
     unpinned = OfflineEvalCorpus.from_dict(unpinned_raw)

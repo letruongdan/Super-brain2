@@ -601,6 +601,77 @@ def test_scanner_excludes_double_counts_normalizes_and_never_executes(tmp_path: 
     assert conflict.internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED
     assert all(d.status is DecisionStatus.PROPOSED for d in decisions.decisions)
 
+    scripted_entry = next(e for e in local.entries if e.skill_name == "scripted")
+    assert scripted_entry.needs_decision is True
+    assert scripted_entry.sp6_public_export_eligible is False
+    assert any(scripted_entry.portable_source_id in d.portable_source_ids for d in decisions.decisions)
+
+
+def test_scanner_fails_closed_on_unrecognized_license_notices_and_unverified_assets(tmp_path: Path) -> None:
+    local_root = tmp_path / "local"
+
+    # 1. Unrecognized LICENSE text -> UNKNOWN + unrecognized_license_file_text (never dropped).
+    unk_lic = local_root / "unk-lic"
+    unk_lic.mkdir(parents=True)
+    (unk_lic / "SKILL.md").write_text("---\nname: unk-lic\n---\n# Unk\n", encoding="utf-8")
+    (unk_lic / "LICENSE").write_text("Custom bespoke license text without SPDX header.\n", encoding="utf-8")
+
+    # 2. Frontmatter MIT + THIRD_PARTY_NOTICES declaring GPL -> RESTRICTED + bundled_notice_requires_license_review.
+    gpl_notice = local_root / "gpl-notice"
+    gpl_notice.mkdir(parents=True)
+    (gpl_notice / "SKILL.md").write_text("---\nname: gpl-notice\nlicense: MIT\n---\n# GPL notice\n", encoding="utf-8")
+    (gpl_notice / "LICENSE").write_text(
+        "MIT License\nPermission is hereby granted, free of charge, to any person obtaining a copy\n", encoding="utf-8"
+    )
+    (gpl_notice / "THIRD_PARTY_NOTICES.txt").write_text(
+        "Bundled component under GNU General Public License v3.\n", encoding="utf-8"
+    )
+
+    # 3. Bundled third-party schema/HTML without SPDX header -> INHERITED_PACK resource, NOT VERIFIED, SP6 blocked.
+    unverified_asset = local_root / "unverified-asset"
+    unverified_asset.mkdir(parents=True)
+    (unverified_asset / "SKILL.md").write_text("---\nname: unverified-asset\nlicense: MIT\n---\n", encoding="utf-8")
+    (unverified_asset / "LICENSE").write_text(
+        "MIT License\nPermission is hereby granted, free of charge, to any person obtaining a copy\n", encoding="utf-8"
+    )
+    (unverified_asset / "viewer.html").write_text("<html><body>Third-party viewer</body></html>\n", encoding="utf-8")
+
+    # 4. Positive twin: text-only + asset carrying explicit matching SPDX header + LICENSE -> SP6 eligible.
+    spdx_asset = local_root / "spdx-asset"
+    spdx_asset.mkdir(parents=True)
+    (spdx_asset / "SKILL.md").write_text("---\nname: spdx-asset\nlicense: MIT\n---\n", encoding="utf-8")
+    (spdx_asset / "LICENSE").write_text(
+        "MIT License\nPermission is hereby granted, free of charge, to any person obtaining a copy\n", encoding="utf-8"
+    )
+    (spdx_asset / "guide.md").write_text("<!-- SPDX-License-Identifier: MIT -->\n# Guide\n", encoding="utf-8")
+
+    _, local, decisions = scan_catalogs(
+        (SourceRootSpec("local_test", CatalogKind.LOCAL_SKILLS, "local_skill", local_root),),
+        generated_at="2026-12-06T07:42:00Z",
+    )
+    by_name = {e.skill_name: e for e in local.entries}
+
+    assert by_name["unk-lic"].skill_license.status is LicenseStatus.UNKNOWN
+    assert "unrecognized_license_file_text" in by_name["unk-lic"].missing_evidence_gaps
+    assert by_name["unk-lic"].internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED
+    assert by_name["unk-lic"].sp6_public_export_eligible is False
+
+    assert by_name["gpl-notice"].redistribution_right is RightClassification.RESTRICTED
+    assert "bundled_notice_requires_license_review" in by_name["gpl-notice"].missing_evidence_gaps
+    assert by_name["gpl-notice"].sp6_public_export_eligible is False
+
+    viewer_res = next(b for b in by_name["unverified-asset"].bundled_resources if b.rel_path == "viewer.html")
+    assert viewer_res.license_info.status is LicenseStatus.INHERITED_PACK
+    assert "bundled_resource_license_unverified" in by_name["unverified-asset"].missing_evidence_gaps
+    assert by_name["unverified-asset"].sp6_public_export_eligible is False
+    assert by_name["unverified-asset"].needs_decision is True
+
+    guide_res = next(b for b in by_name["spdx-asset"].bundled_resources if b.rel_path == "guide.md")
+    assert guide_res.license_info.status is LicenseStatus.VERIFIED
+    assert by_name["spdx-asset"].sp6_public_export_eligible is True
+    assert by_name["spdx-asset"].needs_decision is False
+    assert decisions.summary["total_affected_entries"] == 3
+
 
 def test_committed_o6_inventory_fixtures_consistency() -> None:
     agency = json.loads((FIXTURES_DIR / "inventory_agency_agents_v1.json").read_text(encoding="utf-8"))
@@ -629,15 +700,19 @@ def test_committed_o6_inventory_fixtures_consistency() -> None:
     # Decision consistency across reports
     assert decisions["owner_approval_required"] is True
     assert all(d["status"] == "PROPOSED" for d in decisions["decisions"])
-    assert decisions["summary"]["total_decision_items"] == len(decisions["decisions"]) == 13
+    assert decisions["summary"]["total_decision_items"] == len(decisions["decisions"]) == 20
     expected_needing = agency["summary"]["entries_needing_decision"] + local["summary"]["entries_needing_decision"]
-    assert decisions["summary"]["total_affected_entries"] == expected_needing == 630
-    assert local["summary"]["by_redistribution_right"]["conditional"] == 57
-    assert local["summary"]["by_redistribution_right"]["unknown_fail_closed"] == 122
+    assert decisions["summary"]["total_affected_entries"] == expected_needing == 637
+    assert local["summary"]["by_redistribution_right"]["conditional"] == 16
+    assert local["summary"]["by_redistribution_right"]["unknown_fail_closed"] == 163
+    assert local["summary"]["sp6_public_export_eligible_count"] == 1
 
     for entry in local["entries"]:
         if entry["skill_license"]["status"] == "inherited_pack":
             assert entry["redistribution_right"] == "unknown_fail_closed"
+            assert entry["sp6_public_export_eligible"] is False
+        if entry["has_scripts"] or entry["has_executables"]:
+            assert entry["needs_decision"] is True
             assert entry["sp6_public_export_eligible"] is False
         if entry["sp6_public_export_eligible"]:
             assert entry["internal_import_right"] == "allowed"

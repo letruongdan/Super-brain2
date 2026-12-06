@@ -2,7 +2,7 @@
 
 **Baseline:** SP2 `bd4ef4b`
 **Status:** Draft for SP5 Stream A (`PROPOSED / pending owner approval` for selection metrics & Jev rollout thresholds)
-**Spec References:** [System Design rev 22](../superpowers/specs/2026-10-30-super-brain2-system-design.md) (§9, §12.2, §14.2, §18 O5, §19 R17-12, §20 cases 10, 29, 30, 91, 103) · [SP5 Parallel Plan](../superpowers/plans/2026-12-06-sp5-parallel-work.md) (Section A)
+**Spec References:** [System Design rev 22](../superpowers/specs/2026-10-30-super-brain2-system-design.md) (§9, §12.2, §14.2, §18 O5, §19 R17-12, §20 cases 10, 29, 30, 91, 103) · SP5 Parallel Plan (`2026-12-06-sp5-parallel-work.md`, Section A)
 
 ---
 
@@ -40,7 +40,7 @@
   - `tasks_digest`
   - `candidates_digest`
   - `labels_digest`
-  - `snapshot_digest` (binding corpus/task/candidate/label/self-test versions + the three component digests)
+  - `snapshot_digest` (binding corpus/task/candidate/label/self-test versions, `data_source`, `inclusion_criteria`, and the three component digests)
 - `run_offline_replay` requires a pinned snapshot and calls `verify_corpus_pin` immediately before invoking either selector; any mutation raises `BrainError(ErrorCode.INTEGRITY_FAILURE)`.
 
 ---

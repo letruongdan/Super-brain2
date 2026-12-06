@@ -322,6 +322,7 @@ def compute_corpus_pin(corpus: OfflineEvalCorpus) -> CorpusSnapshotPin:
     snap_d = canonical_digest("sp5-eval-snapshot-v1", {
         "corpus_version": vers[0], "task_list_version": vers[1], "candidate_set_version": vers[2],
         "label_set_version": vers[3], "evaluator_self_test_version": vers[4],
+        "data_source": corpus.data_source, "inclusion_criteria": dict(corpus.inclusion_criteria),
         "tasks_digest": td, "candidates_digest": cd, "labels_digest": ld})
     return CorpusSnapshotPin(*vers, td, cd, ld, snap_d)
 

@@ -1,0 +1,139 @@
+"""Internal immutable transition table specs and result DTOs for SP5 Stream C lessons."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
+
+from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.ports.lessons import (
+    LessonJsonMixin,
+    LessonLedgerEntry,
+    LessonRecord,
+    LessonState,
+)
+
+
+def invalid_lesson_input(message: str = "invalid lesson transition") -> BrainError:
+    """Return canonical INVALID_INPUT BrainError for lesson lifecycle validation."""
+    return BrainError(ErrorCode.INVALID_INPUT, message)
+
+
+@dataclass(frozen=True)
+class TransitionSpec(LessonJsonMixin):
+    """One row of the §8.3/§19 lesson lifecycle transition table."""
+
+    from_state: LessonState | None
+    to_state: LessonState
+    allowed_actors: tuple[str, ...]
+    evidence_rule: str
+    applicability_rule: str
+    ledger_event: str
+    result_summary: str
+    approval_status: str
+
+
+_S = LessonState
+_TRANSITION_ROWS: tuple[tuple[_S | None, _S, tuple[str, ...], str, str, str, str, str], ...] = (
+    (None, _S.CANDIDATE, ("principal", "system:worker:reflection", "system:worker:skill-review"),
+     "privacy-filtered text, server-assigned source, task lineage",
+     "non-empty normalized applicability condition", "lesson.created",
+     "stored as candidate; unverified; not serving", "pinned"),
+    (_S.CANDIDATE, _S.VERIFIED, ("system:verifier", "user:cli", "review_web"),
+     "verified_host tool_observed red->green proof OR lesson_confirm ApprovalReceipt",
+     "conclusion_scope covers lesson applicability", "lesson.verified",
+     "verified (measured_effective only for tool_observed); not conflict-checked", "pinned"),
+    (_S.VERIFIED, _S.PENDING_CONFLICT_CHECK, ("system:worker:conflict-review",),
+     "verified state with intact proof/approval binding",
+     "canonical applicability condition ready for overlap scan", "lesson.conflict_check_queued",
+     "queued for Conflict Review before first serving", "pinned"),
+    (_S.PENDING_CONFLICT_CHECK, _S.ACTIVE, ("system:worker:conflict-review",),
+     "rules zero overlap OR Jev ON + dual egress allowed + Jev conflicts=False",
+     "disjoint from active lessons OR Jev-cleared on overlap C", "lesson.activated",
+     "active and eligible for local serving", "pinned"),
+    (_S.PENDING_CONFLICT_CHECK, _S.CONFLICTED, ("system:worker:conflict-review",),
+     "Jev ON + dual egress allowed + Jev conflicts=True on overlap C",
+     "overlaps >= 1 active lesson on condition C", "lesson.conflicted",
+     "new lesson awaits review; existing active lesson stays active", "pinned"),
+    (_S.CONFLICTED, _S.ACTIVE, ("user:cli", "review_web"),
+     "owner ApprovalReceipt resolving conflict",
+     "applicability narrowed or owner overrides conflict", "lesson.conflict_resolved_activated",
+     "conflict resolved; active and eligible to serve", "PROPOSED / pending owner approval"),
+    (_S.CONFLICTED, _S.SUSPENDED, ("user:cli", "review_web", "system:policy"),
+     "owner hold decision or policy hold", "any", "lesson.suspended",
+     "suspended; not eligible to serve", "PROPOSED / pending owner approval"),
+    (_S.ACTIVE, _S.SUSPENDED, ("user:cli", "review_web", "system:policy"),
+     "owner suspend approval or temporary policy hold", "any", "lesson.suspended",
+     "temporarily withdrawn; not eligible to serve", "PROPOSED / pending owner approval"),
+    (_S.SUSPENDED, _S.ACTIVE, ("user:cli", "review_web"),
+     "owner reactivation ApprovalReceipt with intact conflict clearance",
+     "applicability unchanged and no unreviewed overlapping active lesson", "lesson.reactivated",
+     "reactivated; eligible to serve", "PROPOSED / pending owner approval"),
+    (_S.SUSPENDED, _S.PENDING_CONFLICT_CHECK, ("user:cli", "review_web", "system:worker:conflict-review"),
+     "owner reactivation request when active corpus or condition changed",
+     "re-checked against current active lessons", "lesson.conflict_check_queued",
+     "re-queued for Conflict Review; not serving yet", "PROPOSED / pending owner approval"),
+    (_S.ACTIVE, _S.DORMANT, ("system:worker:measurement", "user:cli"),
+     "holdout harm detection or staleness demotion", "any", "lesson.demoted_dormant",
+     "demoted; conflict_review_passed cleared; not serving", "PROPOSED / pending owner approval"),
+    (_S.DORMANT, _S.PENDING_CONFLICT_CHECK, ("system:verifier", "user:cli"),
+     "new independent proof (tool_observed or user_confirmed for preference)",
+     "valid conclusion_scope covering applicability", "lesson.reactivation_queued",
+     "must re-pass Conflict Review before returning to active", "pinned"),
+    *(
+        (src, _S.SUPERSEDED, ("user:cli", "review_web", "system:worker:merge"),
+         "replacement or merged lesson id + approval where required",
+         "replacement covers or merges scope", "lesson.superseded",
+         "terminal; replaced by superseded_by; never serves again", "PROPOSED / pending owner approval")
+        for src in (_S.VERIFIED, _S.PENDING_CONFLICT_CHECK, _S.ACTIVE, _S.CONFLICTED, _S.SUSPENDED, _S.DORMANT)
+    ),
+    *(
+        (src, _S.REVOKED, ("user:cli", "review_web", "system:policy"),
+         "owner revocation ApprovalReceipt or privacy/quarantine enforcement", "any",
+         "lesson.revoked", "terminal; policy_epoch increments; never serves again", "pinned")
+        for src in (
+            _S.CANDIDATE, _S.VERIFIED, _S.PENDING_CONFLICT_CHECK, _S.ACTIVE,
+            _S.CONFLICTED, _S.SUSPENDED, _S.DORMANT,
+        )
+    ),
+)
+
+TRANSITION_TABLE: tuple[TransitionSpec, ...] = tuple(TransitionSpec(*row) for row in _TRANSITION_ROWS)
+ALLOWED_TRANSITIONS: Mapping[tuple[LessonState | None, LessonState], TransitionSpec] = MappingProxyType(
+    {(spec.from_state, spec.to_state): spec for spec in TRANSITION_TABLE}
+)
+TERMINAL_LESSON_STATES: frozenset[LessonState] = frozenset({LessonState.SUPERSEDED, LessonState.REVOKED})
+
+
+@dataclass(frozen=True)
+class ProofVerificationResult(LessonJsonMixin):
+    """Assertion (1): whether evidence satisfies §8.2 verification criteria."""
+
+    verified: bool
+    reason_code: str
+    independent_proof_count: int
+    unique_independence_keys: tuple[tuple[str, str, str], ...]
+    measured_effective: bool
+    agreement_only: bool
+    resulting_state_hint: LessonState
+
+
+@dataclass(frozen=True)
+class ServingEligibilityResult(LessonJsonMixin):
+    """Assertion (3): whether the lesson is eligible for local serving right now."""
+
+    eligible: bool
+    reason_code: str
+    lesson_state: LessonState
+    conflict_review_passed: bool
+    quarantined: bool
+
+
+@dataclass(frozen=True)
+class LessonTransitionResult(LessonJsonMixin):
+    """Atomic state-transition output pairing updated ``LessonRecord`` and ``LessonLedgerEntry``."""
+
+    lesson: LessonRecord
+    ledger_entry: LessonLedgerEntry
+    policy_epoch_incremented: bool = False

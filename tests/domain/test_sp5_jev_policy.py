@@ -171,6 +171,7 @@ def test_jev_default_off_returns_local_results_and_zero_invocations() -> None:
 def test_jev_adapter_and_domain_contain_no_live_network_imports() -> None:
     for rel in (
         "src/superbrain/adapters/jev/stub_transport.py",
+        "src/superbrain/domain/selection/_jev_types.py",
         "src/superbrain/domain/selection/jev_policy.py",
         "src/superbrain/ports/selection_eval.py",
     ):
@@ -1046,3 +1047,99 @@ def test_f3_outbound_token_cap_snapshot_validation_and_all_confidence_scores() -
     out_bool = eng_b.select(_task(c1, c2), deadline_ns=clk_b.monotonic_ns() + 10**9)
     assert out_bool.delivery.selector_path is SelectorPath.RULES
     assert out_bool.trace.stop_reason is JevPolicyStopReason.INVALID_RESPONSE
+
+
+def test_r1_f3_deadline_enforced_on_cache_hit_queued_and_allowlisted_step6() -> None:
+    ok_resp = ScriptedJevOutcome(
+        status=JevTransportStatus.OK, http_status=200,
+        selected_candidate_ids=("cand-1",), candidate_confidences={"cand-1": 0.90},
+        need_skill=False, need_procedure=False, text_only_sufficient=False,
+        usage=JevUsageReport(input_tokens=200, output_tokens=10),
+    )
+    engine, _pol, _acc, transport, clock = _engine(jev_enabled=True, outcomes=(ok_resp,))
+    c1 = _cand("cand-1", score=0.45)
+
+    # Populate cache first.
+    out_pop = engine.select(_task(c1, delivery_id="del-pop"), deadline_ns=clock.monotonic_ns() + 10**9)
+    assert out_pop.delivery.selector_path is SelectorPath.JEV
+    assert len(transport.calls) == 1
+
+    # Positive twin: cache hit before deadline returns JEV_SELECTED.
+    out_hit_ok = engine.select(_task(c1, delivery_id="del-hit-ok"), deadline_ns=clock.monotonic_ns() + 100)
+    assert out_hit_ok.delivery.selector_path is SelectorPath.JEV
+    assert out_hit_ok.trace.cache_hit is True
+    assert len(transport.calls) == 1
+
+    # Negative twin: cache hit with expired deadline falls back to RULES / DEADLINE_EXCEEDED.
+    out_hit_exp = engine.select(_task(c1, delivery_id="del-hit-exp"), deadline_ns=clock.monotonic_ns())
+    assert out_hit_exp.delivery.selector_path is SelectorPath.RULES
+    assert out_hit_exp.delivery.selector_reason is SelectorReason.JEV_DEADLINE
+    assert out_hit_exp.trace.stop_reason is JevPolicyStopReason.DEADLINE_EXCEEDED
+    assert out_hit_exp.trace.cache_hit is False
+    assert len(transport.calls) == 1
+
+    # Queued selection whose deadline expires before dispatch on a cached key also falls back cleanly.
+    queued = engine.enqueue_select(_task(c1, delivery_id="del-q-exp"), deadline_ns=clock.monotonic_ns() + 50)
+    clock.advance(50)
+    out_q_exp = engine.dispatch_queued_select(queued)
+    assert out_q_exp.delivery.selector_path is SelectorPath.RULES
+    assert out_q_exp.trace.stop_reason is JevPolicyStopReason.DEADLINE_EXCEEDED
+    assert len(transport.calls) == 1
+
+    # send_allowlisted_request whose clock crosses deadline during transport stops at Step 6.
+    ok_cls = ScriptedJevOutcome(
+        status=JevTransportStatus.OK, http_status=200, classification_label="explicit_correction",
+        elapsed_ns=100, usage=JevUsageReport(100, 10),
+    )
+    transport.enqueue(ok_cls)
+    p_cls = JevOutboundPayload(JevRequestKind.CLASSIFY_CORRECTION, JEV_PINNED_MODEL, filtered_user_message="msg")
+    lin_ok = frozenset({_ref("owner-1", "repo-ok", "msg", "m1")})
+    resp_dl, stop_dl, inv_dl = engine.send_allowlisted_request(
+        p_cls, period_key=_PERIOD, deadline_ns=clock.monotonic_ns() + 100, sources=[(lin_ok, False, False)],
+    )
+    assert resp_dl is None
+    assert stop_dl is JevPolicyStopReason.DEADLINE_EXCEEDED
+    assert len(inv_dl) == 1
+
+
+def test_r1_f5_delivery_id_immutable_and_rerank_drops_omitted_skills() -> None:
+    ok_s1 = ScriptedJevOutcome(
+        status=JevTransportStatus.OK, http_status=200,
+        selected_candidate_ids=("skill-drop", "skill-keep", "les-keep"),
+        candidate_confidences={"skill-drop": 0.92, "skill-keep": 0.70, "les-keep": 0.65},
+        need_skill=True, need_procedure=True, text_only_sufficient=False,
+        usage=JevUsageReport(300, 20),
+    )
+    ok_r2 = ScriptedJevOutcome(
+        status=JevTransportStatus.OK, http_status=200,
+        selected_candidate_ids=("skill-keep",),
+        candidate_confidences={"skill-keep": 0.88, "skill-drop": 0.12},
+        usage=JevUsageReport(250, 10),
+    )
+    engine, _pol, _acc, transport, clock = _engine(jev_enabled=True, outcomes=(ok_s1, ok_r2))
+    s_drop = _cand("skill-drop", score=0.40, l1="L1 drop")
+    s_keep = _cand("skill-keep", score=0.40, l1="L1 keep")
+    l_keep = SelectionCandidateRecord(
+        candidate_id="les-keep", kind="lesson", title="Lesson keep", l0_text="Safe lesson", l0_tokens=20,
+        local_score=0.40, lineage=frozenset({_ref("owner-1", "repo-ok", "lesson", "les-keep")}),
+    )
+
+    out = engine.select(_task(s_drop, s_keep, l_keep, delivery_id="del-immutable"),
+                        deadline_ns=clock.monotonic_ns() + 10**9)
+    assert [it.candidate_id for it in out.delivery.items] == ["skill-keep", "les-keep"]
+    digest_before = out.delivery.delivery_digest
+    assert len(transport.calls) == 2
+
+    # Duplicate select() or queued dispatch with the same delivery_id fails closed without mutating Delivery or sending.
+    with pytest.raises(BrainError) as exc_dup:
+        engine.select(_task(s_keep, delivery_id="del-immutable"), deadline_ns=clock.monotonic_ns() + 10**9)
+    assert exc_dup.value.code is ErrorCode.INVALID_INPUT
+    queued_dup = engine.enqueue_select(
+        _task(s_keep, delivery_id="del-immutable"), deadline_ns=clock.monotonic_ns() + 10**9,
+    )
+    with pytest.raises(BrainError) as exc_q_dup:
+        engine.dispatch_queued_select(queued_dup)
+    assert exc_q_dup.value.code is ErrorCode.INVALID_INPUT
+    assert len(transport.calls) == 2
+    finalized = engine.finalized_delivery("del-immutable")
+    assert finalized is not None and finalized.delivery_digest == digest_before
