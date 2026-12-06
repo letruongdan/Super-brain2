@@ -15,12 +15,17 @@ from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
-from superbrain.core.canonical import digest_bytes
-from superbrain.core.kernel import LineageRef, ObjectRef, RepoPolicy
+import pytest
+
+from superbrain.core.canonical import canonical_json, digest_bytes
+from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.kernel import LineageRef, ObjectRef, Principal, RepoPolicy
 from superbrain.domain.improvement.review_input import (
     MAX_REVIEW_OUTBOUND_BYTES,
     ExclusionReason,
     NewRecipientApproval,
+    OutboundReviewItem,
+    ReviewPolicyStoreView,
     ReviewSendBranch,
     ReviewSourceKind,
     SelectedReviewItem,
@@ -30,7 +35,7 @@ from superbrain.domain.improvement.review_input import (
     prepare_review_job,
     recheck_before_send,
 )
-from superbrain.ports.continuity import ExposureEvidence, SessionState
+from superbrain.ports.continuity import ExposureEvidence, RecipientProfile, SessionState
 from superbrain.ports.skill_review import ReviewReceiptKind
 from tests.support.sp4_review_input_fixtures import (
     ACCOUNT_PRIMARY,
@@ -764,18 +769,21 @@ def test_model_exchange_binding_checked_at_prepare_and_retry(tmp_path: Path) -> 
     assert execute_prepared_review(job=prep.job, live=ctx, runner=runner, request_template=req).invoked is True
     assert runner.calls[0].captured_bytes == expected_bytes
 
-    # Retry/recheck_before_send also refuses each malformed proof with 0 spawns and source_unavailable.
+    # Retry/recheck_before_send also refuses each malformed proof (keeping item_digest valid) with 0 spawns.
     for bad in bad_items:
         single_prep = prepare_review_job(live=ctx, candidates=[base_items[0]])
         assert single_prep.job is not None
         assert bad.model_exchange is not None
-        tampered_cand = replace(single_prep.job.selected_items[0].candidate, model_exchange=bad.model_exchange)
+        single_cand = single_prep.job.selected_items[0].candidate
+        bad_mx = replace(bad.model_exchange, item_digest=single_cand.content_digest)
+        tampered_cand = replace(single_cand, model_exchange=bad_mx)
         tampered_job = replace(
             single_prep.job,
             selected_items=(SelectedReviewItem(tampered_cand, ReviewSendBranch.RESEND),),
         )
         gate_out = execute_prepared_review(job=tampered_job, live=ctx, runner=runner, request_template=req)
         assert gate_out.invoked is False
+        assert gate_out.gate_outcome.blocked_reason == "source_unavailable"
         assert gate_out.fallback is not None
         assert gate_out.fallback.reason == "source_unavailable"
     assert runner.invocation_count == 1
@@ -868,13 +876,34 @@ def test_discard_authority_and_lineage_acl_guards_unshadowed(tmp_path: Path) -> 
     }
     prep_cross_only = prepare_review_job(live=ctx2, candidates=[cross_owner_item])
     assert prep_cross_only.job is None
-    # Also test cross-owner lineage fail on retry when repo owner changes after prepare
-    prep_retry_owner = prepare_review_job(live=ctx2, candidates=[items2[0]])
+    # Also test cross-owner secondary lineage repo fail on retry (keeping REPO_ID owner valid so it is unshadowed)
+    sec_owner_repo = "repo-secondary-owner-drift"
+    store2.repo_policies[sec_owner_repo] = RepoPolicy(
+        repo_id=sec_owner_repo,
+        owner_id=OWNER_ID,
+        provider_egress_enabled=True,
+    )
+    sec_owner_ref = ObjectRef(kind="lesson", id="lesson-sec-owner-retry", revision=1, digest=digest_bytes(b"sec-own"))
+    sec_owner_item = make_candidate(
+        item_id="retry-sec-owner-cand",
+        sequence=6,
+        recorded_at="2026-12-06T09:20:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        content={"text": "Secondary lineage repo owner drift check"},
+        profile=items2[0].source_segment.profile if items2[0].source_segment else ctx2.target_profile,
+        segment_id="seg-src-01",
+        extra_lineage=(LineageRef(owner_id=OWNER_ID, repo_id=sec_owner_repo, source=sec_owner_ref),),
+    )
+    prep_retry_owner = prepare_review_job(live=ctx2, candidates=[sec_owner_item])
     assert prep_retry_owner.job is not None
-    store2.repo_policies[REPO_ID] = replace(store2.repo_policies[REPO_ID], owner_id=OTHER_OWNER_ID)
+    store2.repo_policies[sec_owner_repo] = replace(store2.repo_policies[sec_owner_repo], owner_id=OTHER_OWNER_ID)
     retry_owner = execute_prepared_review(job=prep_retry_owner.job, live=ctx2, runner=runner, request_template=req)
     assert retry_owner.invoked is False
-    store2.repo_policies[REPO_ID] = replace(store2.repo_policies[REPO_ID], owner_id=OWNER_ID)
+    assert retry_owner.fallback is not None
+    assert retry_owner.fallback.reason == "source_unavailable"
+    assert retry_owner.fallback.material_refs == (sec_owner_item.source_ref,)
+    store2.repo_policies[sec_owner_repo] = replace(store2.repo_policies[sec_owner_repo], owner_id=OWNER_ID)
 
     # 6. Per-lineage-source read ACL denied while primary item ACL is allowed -> READ_ACL_DENIED & 0 spawns on retry
     denied_lin_ref = ObjectRef(kind="lesson", id="lesson-acl-denied", revision=1, digest=digest_bytes(b"la"))
@@ -1023,3 +1052,378 @@ def test_summary_kind_resend_lineage_default_pool_and_digest_consistency(tmp_pat
     )
     assert prep_m_blocked.window_digest == expected_mat_digest
     assert runner.invocation_count == 0
+
+
+def test_stage2_pre_send_byte_integrity_and_lineage_policy_invariants(tmp_path: Path) -> None:
+    """Stage-2 F1 + F2: canonical outbound byte integrity and source/lineage RepoPolicy enforcement."""
+    ctx, store, items, expected_bytes = build_dataset_1_resend()
+    prep = prepare_review_job(live=ctx, candidates=items)
+    assert prep.job is not None
+    runner = FakeSendPointRunner()
+    req = make_run_request(tmp_path)
+
+    # F1a: tampered canonical_bytes with recomputed payload_digest and matching window_digest/item count must fail
+    tampered_raw = canonical_json({
+        "schema_version": "skill_review_input_v1",
+        "prompt_version": "skill_review_prompt_v1",
+        "items": [
+            {"content_kind": "filtered_turn", "summary_kind": "user_correction", "content": {"text": "X"}},
+            {"content_kind": "observed_handoff_item", "summary_kind": "command_exit", "content": {"exit_code": 1}},
+        ],
+    })
+    bad_bytes_payload = replace(
+        prep.job.outbound_payload,
+        canonical_bytes=tampered_raw,
+        payload_digest=digest_bytes(tampered_raw),
+    )
+    job_bad_bytes = replace(prep.job, outbound_payload=bad_bytes_payload)
+    with pytest.raises(BrainError) as exc_bytes:
+        execute_prepared_review(job=job_bad_bytes, live=ctx, runner=runner, request_template=req)
+    assert exc_bytes.value.code is ErrorCode.INVALID_INPUT
+
+    # F1b: tampered items tuple (matching item count & payload digest, altered item text) must fail
+    bad_items = (
+        OutboundReviewItem("filtered_turn", "user_correction", {"role": "user", "text": "TAMPERED"}),
+        prep.job.outbound_payload.items[1],
+    )
+    job_bad_items = replace(prep.job, outbound_payload=replace(prep.job.outbound_payload, items=bad_items))
+    with pytest.raises(BrainError) as exc_items:
+        recheck_before_send(job=job_bad_items, live=ctx)
+    assert exc_items.value.code is ErrorCode.INVALID_INPUT
+
+    # F1c: tampered schema_version / prompt_version / item count with matching canonical_bytes fails
+    job_bad_schema = replace(
+        prep.job, outbound_payload=replace(prep.job.outbound_payload, schema_version="skill_review_input_v0")
+    )
+    with pytest.raises(BrainError):
+        recheck_before_send(job=job_bad_schema, live=ctx)
+    job_bad_count = replace(
+        prep.job, outbound_payload=replace(prep.job.outbound_payload, items=(prep.job.outbound_payload.items[0],))
+    )
+    with pytest.raises(BrainError):
+        recheck_before_send(job=job_bad_count, live=ctx)
+    assert runner.invocation_count == 0
+
+    # F1d: retry attempt 2 after exit_code=1 also blocks tampered canonical_bytes with recomputed digest
+    retry_runner = FakeSendPointRunner(exit_code=1)
+    assert execute_prepared_review(job=prep.job, live=ctx, runner=retry_runner, request_template=req).invoked is True
+    with pytest.raises(BrainError):
+        execute_prepared_review(job=job_bad_bytes, live=ctx, runner=retry_runner, request_template=req)
+    assert retry_runner.invocation_count == 1
+
+    # Positive twin sends exact bytes
+    pos = execute_prepared_review(job=prep.job, live=ctx, runner=runner, request_template=req)
+    assert pos.invoked is True and runner.calls[0].captured_bytes == expected_bytes
+
+    # F2a: APPROVED_NEW_RECIPIENT item in REPO_EGRESS_OFF_ID whose lineage omits REPO_EGRESS_OFF_ID
+    ctx2, store2, items2, expected2 = build_dataset_2_new_recipient()
+    store2.repo_policies[REPO_EGRESS_OFF_ID] = RepoPolicy(
+        repo_id=REPO_EGRESS_OFF_ID,
+        owner_id=OWNER_ID,
+        provider_egress_enabled=False,
+        manual_submission_enabled=True,
+        post_session_review_enabled=True,
+    )
+    store2.approvals.append(
+        NewRecipientApproval("appr-egress-off-repo", OWNER_ID, REPO_EGRESS_OFF_ID, ctx2.target_profile)
+    )
+    ctx_off = replace(
+        ctx2,
+        repo_id=REPO_EGRESS_OFF_ID,
+        session_record=replace(ctx2.session_record, repo_id=REPO_EGRESS_OFF_ID),
+    )
+    src_profile = items2[0].source_segment.profile if items2[0].source_segment else ctx2.target_profile
+    forged_lin_ref = ObjectRef(kind="lesson", id="lesson-from-egress-on", revision=1, digest=digest_bytes(b"lin-on"))
+    omits_own_repo = make_candidate(
+        item_id="omits-own-repo-in-lineage",
+        repo_id=REPO_EGRESS_OFF_ID,
+        sequence=5,
+        recorded_at="2026-12-06T09:19:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        content={"text": "Candidate in egress-off repo claiming only egress-on repo lineage"},
+        profile=src_profile,
+        segment_id="seg-src-01",
+        lineage_override=frozenset({LineageRef(owner_id=OWNER_ID, repo_id=REPO_ID, source=forged_lin_ref)}),
+    )
+    prep_omits = prepare_review_job(live=ctx_off, candidates=[omits_own_repo])
+    assert prep_omits.job is None
+    assert [(e.item_id, e.reason) for e in prep_omits.exclusions] == [
+        ("omits-own-repo-in-lineage", ExclusionReason.FORBIDDEN_LINEAGE_SOURCE)
+    ]
+
+    # F2b: RESEND rejects missing own-repo in lineage, missing RepoPolicy, and cross-owner RepoPolicy,
+    # while allowing known-lineage REPO_ID and inherited REPO_EGRESS_OFF_ID with provider_egress_enabled=False.
+    extra_egress_repo = "repo-other-egress-on"
+    store.repo_policies[extra_egress_repo] = RepoPolicy(extra_egress_repo, OWNER_ID, provider_egress_enabled=True)
+    resend_omits_own = make_candidate(
+        item_id="resend-omits-own",
+        sequence=6,
+        recorded_at="2026-12-06T09:21:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        content={"text": "RESEND omitting own repo from lineage"},
+        profile=ctx.target_profile,
+        segment_id="seg-01",
+        lineage_override=frozenset({LineageRef(owner_id=OWNER_ID, repo_id=extra_egress_repo, source=forged_lin_ref)}),
+    )
+    missing_lin_ref = ObjectRef(kind="lesson", id="lesson-missing-policy", revision=1, digest=digest_bytes(b"mp"))
+    resend_missing_pol = make_candidate(
+        item_id="resend-missing-policy",
+        sequence=7,
+        recorded_at="2026-12-06T09:22:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        content={"text": "RESEND referencing repo without RepoPolicy"},
+        profile=ctx.target_profile,
+        segment_id="seg-01",
+        extra_lineage=(LineageRef(owner_id=OWNER_ID, repo_id="repo-does-not-exist", source=missing_lin_ref),),
+    )
+    cross_pol_repo = "repo-cross-owner-resend"
+    store.repo_policies[cross_pol_repo] = RepoPolicy(cross_pol_repo, OTHER_OWNER_ID, provider_egress_enabled=False)
+    cross_lin_ref = ObjectRef(kind="lesson", id="lesson-cross-resend", revision=1, digest=digest_bytes(b"cr"))
+    resend_cross_pol = make_candidate(
+        item_id="resend-cross-owner-policy",
+        sequence=8,
+        recorded_at="2026-12-06T09:23:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        content={"text": "RESEND referencing cross-owner RepoPolicy"},
+        profile=ctx.target_profile,
+        segment_id="seg-01",
+        extra_lineage=(LineageRef(owner_id=OWNER_ID, repo_id=cross_pol_repo, source=cross_lin_ref),),
+    )
+    # Positive RESEND with own REPO_ID (egress=False) + inherited REPO_EGRESS_OFF_ID (egress=False) is allowed!
+    allowed_lin_ref = ObjectRef(kind="lesson", id="lesson-resend-egress-off", revision=1, digest=digest_bytes(b"ro"))
+    resend_with_egress_off_lin = replace(
+        items[0],
+        lineage=items[0].lineage
+        | frozenset({LineageRef(owner_id=OWNER_ID, repo_id=REPO_EGRESS_OFF_ID, source=allowed_lin_ref)}),
+    )
+    prep_resend_mix = prepare_review_job(
+        live=ctx,
+        candidates=[resend_with_egress_off_lin, items[1], resend_omits_own, resend_missing_pol, resend_cross_pol],
+    )
+    assert prep_resend_mix.job is not None
+    assert [(e.item_id, e.reason) for e in prep_resend_mix.exclusions] == [
+        ("resend-omits-own", ExclusionReason.FORBIDDEN_LINEAGE_SOURCE),
+        ("resend-missing-policy", ExclusionReason.FORBIDDEN_LINEAGE_SOURCE),
+        ("resend-cross-owner-policy", ExclusionReason.FORBIDDEN_LINEAGE_SOURCE),
+    ]
+    assert prep_resend_mix.job.outbound_payload.canonical_bytes == expected_bytes
+    # Retry on RESEND fails closed if secondary lineage policy disappears after prepare
+    prep_resend_sec = prepare_review_job(
+        live=ctx,
+        candidates=[replace(
+            resend_with_egress_off_lin,
+            lineage=resend_with_egress_off_lin.lineage
+            | frozenset({LineageRef(owner_id=OWNER_ID, repo_id=extra_egress_repo, source=forged_lin_ref)}),
+        )],
+    )
+    assert prep_resend_sec.job is not None
+    del store.repo_policies[extra_egress_repo]
+    retry_missing_lin = recheck_before_send(job=prep_resend_sec.job, live=ctx)
+    assert retry_missing_lin.allowed_to_send is False
+    assert retry_missing_lin.fallback is not None
+    assert retry_missing_lin.fallback.reason == "source_unavailable"
+    assert runner.invocation_count == 1
+
+
+def test_stage2_live_sibling_tokens_quota_fallback_policy_and_digest_atomicity(tmp_path: Path) -> None:
+    """Stage-2 F3 + F4 + F5 + M1: live/sibling tokens, quota=None fail-closed, direct fallback policy, 1-pass M1."""
+    ctx, store, items, expected_bytes = build_dataset_1_resend()
+    runner = FakeSendPointRunner()
+    req = make_run_request(tmp_path)
+
+    # F3: Live context identifiers and sibling provenance tokens excluded in summary_kind and nested content
+    sib_lin_ref = ObjectRef(kind="lesson", id="lesson-sib-unique-99", revision=1, digest=digest_bytes(b"sib-lin"))
+    sib_item = make_candidate(
+        item_id="sibling-host",
+        sequence=3,
+        recorded_at="2026-12-06T09:12:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="assistant",
+        content={"text": "Sibling item that legitimately sends or sits in pool"},
+        profile=ctx.target_profile,
+        segment_id="seg-sib-unique",
+        model_call_id="mcall-sib-unique",
+        extra_lineage=(LineageRef(owner_id=OWNER_ID, repo_id=REPO_ID, source=sib_lin_ref),),
+    )
+    assert ctx.host_receipt is not None
+    smuggled_specs: list[tuple[str, str, dict[str, str]]] = [
+        ("smug-owner-summary", f"s-{OWNER_ID}", {"text": "clean"}),
+        ("smug-repo-content", "user", {"repo": f"from-{REPO_ID}"}),
+        ("smug-principal", "user", {"who": ctx.principal.principal_id}),
+        ("smug-machine", f"host-{ctx.principal.machine_id}", {"text": "clean"}),
+        ("smug-receipt", "user", {"r": ctx.host_receipt.receipt_id}),
+        ("smug-channel", f"ch-{ctx.host_receipt.observer_channel_id}", {"text": "clean"}),
+        ("smug-sib-ref", "user", {"nested": items[0].source_ref.id}),
+        ("smug-sib-seg", "seg-sib-unique", {"text": "clean"}),
+        ("smug-sib-mcall", "user", {"m": "mcall-sib-unique"}),
+        ("smug-sib-lin", "user", {"l": "lesson-sib-unique-99"}),
+    ]
+    smugglers = [
+        make_candidate(
+            item_id=iid,
+            sequence=20 + idx,
+            recorded_at="2026-12-06T09:20:00Z",
+            source_kind=ReviewSourceKind.FILTERED_TURN,
+            summary_kind=s_kind,
+            content=dict(c_dict),
+            profile=ctx.target_profile,
+            segment_id="seg-01",
+        )
+        for idx, (iid, s_kind, c_dict) in enumerate(smuggled_specs)
+    ]
+    # Keep last_verified_model_call_seq high enough so F3 triggers unshadowed!
+    ctx_hi = replace(ctx, last_verified_model_call_seq=50)
+    prep_f3 = prepare_review_job(live=ctx_hi, candidates=[*items, sib_item, *smugglers])
+    assert prep_f3.job is not None
+    assert [(e.item_id, e.reason) for e in prep_f3.exclusions] == [
+        (iid, ExclusionReason.DERIVED_FIELD_CARRYING_REF) for iid, _, _ in smuggled_specs
+    ]
+    # Recheck on a job carrying smuggled sibling token (with valid digests/metadata) fails closed via fallback_pool
+    clean_prep = prepare_review_job(live=ctx_hi, candidates=[*items, sib_item])
+    assert clean_prep.job is not None
+    bad_sib_cand = replace(smugglers[-2], sequence=6)  # smuggles sib_item's mcall-sib-unique
+    raw_f3 = canonical_json({
+        "schema_version": "skill_review_input_v1",
+        "prompt_version": "skill_review_prompt_v1",
+        "items": [{"content_kind": "filtered_turn", "summary_kind": "user", "content": bad_sib_cand.content}],
+    })
+    win_f3 = compute_review_window_digest(
+        task_id=TASK_ID, session_ref=SESSION_REF_B, source_refs=(bad_sib_cand.source_ref,)
+    )
+    tampered_job_f3 = replace(
+        clean_prep.job,
+        internal_metadata=replace(
+            clean_prep.job.internal_metadata,
+            source_refs=(bad_sib_cand.source_ref,),
+            window_digest=win_f3,
+        ),
+        selected_items=(SelectedReviewItem(bad_sib_cand, ReviewSendBranch.RESEND),),
+        outbound_payload=replace(
+            clean_prep.job.outbound_payload,
+            items=(OutboundReviewItem("filtered_turn", bad_sib_cand.summary_kind, bad_sib_cand.content),),
+            canonical_bytes=raw_f3,
+            payload_digest=digest_bytes(raw_f3),
+        ),
+    )
+    recheck_f3 = recheck_before_send(job=tampered_job_f3, live=ctx_hi)
+    assert recheck_f3.allowed_to_send is False
+    assert recheck_f3.blocked_reason == "source_unavailable"
+
+    # F4: quota_remaining=None must fail closed as "quota_exhausted" at both prepare and retry
+    ctx_quota_none = replace(ctx, quota_remaining=None)
+    prep_q_none = prepare_review_job(live=ctx_quota_none, candidates=items)
+    assert prep_q_none.job is None
+    assert prep_q_none.blocked_reason == "quota_exhausted"
+    assert prep_q_none.fallback is not None and prep_q_none.fallback.reason == "quota_exhausted"
+
+    prep_valid = prepare_review_job(live=ctx, candidates=items)
+    assert prep_valid.job is not None
+    out_q_none = execute_prepared_review(
+        job=prep_valid.job, live=ctx_quota_none, runner=runner, request_template=req
+    )
+    assert out_q_none.invoked is False
+    assert out_q_none.gate_outcome.blocked_reason == "quota_exhausted"
+    assert out_q_none.fallback is not None and out_q_none.fallback.reason == "quota_exhausted"
+
+    # F5: build_skill_review_fallback must enforce live policy_view manual_submission_enabled & owner_id
+    for mut_desc, pol_override in (
+        ("manual_off", replace(store.repo_policies[REPO_ID], manual_submission_enabled=False)),
+        ("owner_mismatch", replace(store.repo_policies[REPO_ID], owner_id=OTHER_OWNER_ID)),
+        ("missing_policy", None),
+    ):
+        saved = store.repo_policies.get(REPO_ID)
+        if pol_override is None:
+            store.repo_policies.pop(REPO_ID, None)
+        else:
+            store.repo_policies[REPO_ID] = pol_override
+        fb_direct = build_skill_review_fallback(
+            owner_id=OWNER_ID,
+            repo_id=REPO_ID,
+            checkout_id=CHECKOUT_ID,
+            task_id=TASK_ID,
+            session_ref=SESSION_REF_B,
+            source_window_digest=digest_bytes(b"w-f5"),
+            reason="profile_unverified",
+            manual_submission_enabled=True,
+            principal=ctx.principal,
+            candidates=items,
+            policy_view=store,
+        )
+        assert fb_direct.reason == "blocked_by_policy", mut_desc
+        assert fb_direct.material_refs is None, mut_desc
+        assert fb_direct.requires_agent_submission is False, mut_desc
+        assert "material_refs" not in fb_direct.to_dict(), mut_desc
+        if saved is not None:
+            store.repo_policies[REPO_ID] = saved
+    fb_pos = build_skill_review_fallback(
+        owner_id=OWNER_ID,
+        repo_id=REPO_ID,
+        checkout_id=CHECKOUT_ID,
+        task_id=TASK_ID,
+        session_ref=SESSION_REF_B,
+        source_window_digest=digest_bytes(b"w-f5"),
+        reason="profile_unverified",
+        manual_submission_enabled=True,
+        principal=ctx.principal,
+        candidates=items,
+        policy_view=store,
+    )
+    assert fb_pos.reason == "profile_unverified" and fb_pos.requires_agent_submission is True
+    assert fb_pos.material_refs == (items[1].source_ref, items[0].source_ref)
+
+    # M1: prepare_review_job computes _readable_binding_refs ONCE so window_digest & material_refs never diverge
+    class FlappingAclPolicyView(ReviewPolicyStoreView):
+        def __init__(self, inner: ReviewPolicyStoreView, flip_after_refs: int) -> None:
+            self._inner = inner
+            self._flip_after_refs = flip_after_refs
+            self._acl_calls = 0
+
+        def get_repo_policy(self, repo_id: str) -> RepoPolicy | None:
+            return self._inner.get_repo_policy(repo_id)
+
+        def is_quarantined(self, digest: str) -> bool:
+            return self._inner.is_quarantined(digest)
+
+        def is_tombstoned(self, holder_kind: str, holder_id: str) -> bool:
+            return self._inner.is_tombstoned(holder_kind, holder_id)
+
+        def has_read_acl(
+            self, principal: Principal, *, owner_id: str, repo_id: str, checkout_id: str | None, source_ref: ObjectRef
+        ) -> bool:
+            self._acl_calls += 1
+            if self._acl_calls > self._flip_after_refs and source_ref.id == items[0].source_ref.id:
+                return False
+            return self._inner.has_read_acl(
+                principal, owner_id=owner_id, repo_id=repo_id, checkout_id=checkout_id, source_ref=source_ref
+            )
+
+        def is_source_expired(self, source_ref: ObjectRef) -> bool:
+            return self._inner.is_source_expired(source_ref)
+
+        def find_new_recipient_approval(
+            self, *, owner_id: str, repo_id: str, target_profile: RecipientProfile
+        ) -> NewRecipientApproval | None:
+            return self._inner.find_new_recipient_approval(
+                owner_id=owner_id, repo_id=repo_id, target_profile=target_profile
+            )
+
+    # Each item in Dataset 1 has 2 ACL checks (primary ref + 1 lineage ref) -> 4 ACL calls total on first pass.
+    store.repo_policies[REPO_ID] = replace(store.repo_policies[REPO_ID], post_session_review_enabled=False)
+    flapping = FlappingAclPolicyView(store, flip_after_refs=4)
+    prep_m1 = prepare_review_job(live=replace(ctx, policy_view=flapping), candidates=items)
+    assert prep_m1.job is None and prep_m1.fallback is not None and prep_m1.fallback.material_refs is not None
+    expected_m1_dig = compute_review_window_digest(
+        task_id=TASK_ID, session_ref=SESSION_REF_B, source_refs=prep_m1.fallback.material_refs
+    )
+    assert prep_m1.window_digest == expected_m1_dig
+    assert prep_m1.fallback.source_window_digest == prep_m1.window_digest
+    assert runner.invocation_count == 0
+
+    # Positive twin after policy restoration sends exact expected bytes
+    store.repo_policies[REPO_ID] = replace(store.repo_policies[REPO_ID], post_session_review_enabled=True)
+    pos_run = execute_prepared_review(job=prep_valid.job, live=ctx, runner=runner, request_template=req)
+    assert pos_run.invoked is True and runner.calls[0].captured_bytes == expected_bytes

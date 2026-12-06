@@ -17,9 +17,6 @@ from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import LineageRef, ObjectRef, Principal, RepoPolicy
 from superbrain.domain.improvement.review_input import (
-    MAX_REVIEW_OUTBOUND_BYTES,
-    REVIEW_INPUT_SCHEMA_VERSION,
-    REVIEW_PROMPT_VERSION,
     NewRecipientApproval,
     ReviewCandidateItem,
     ReviewLiveContext,
@@ -366,11 +363,11 @@ def make_candidate(
 
 
 def expected_outbound_bytes(entries: list[dict[str, JsonValue]]) -> bytes:
-    """Compute exact expected canonical UTF-8 JSON bytes from requirement specification."""
+    """Compute exact expected canonical UTF-8 JSON bytes from requirement specification literals."""
     items_json: list[JsonValue] = [dict(entry) for entry in entries]
     payload: dict[str, JsonValue] = {
-        "schema_version": REVIEW_INPUT_SCHEMA_VERSION,
-        "prompt_version": REVIEW_PROMPT_VERSION,
+        "schema_version": "skill_review_input_v1",
+        "prompt_version": "skill_review_prompt_v1",
         "items": items_json,
     }
     return canonical_json(payload)
@@ -519,7 +516,7 @@ def build_dataset_1_resend() -> tuple[ReviewLiveContext, FakePolicyStore, list[R
             },
         ]
     )
-    assert len(expected_bytes) <= MAX_REVIEW_OUTBOUND_BYTES
+    assert len(expected_bytes) <= 32 * 1024
     return ctx, store, [item2, item1], expected_bytes
 
 
