@@ -2050,17 +2050,26 @@ def test_native_probe_negative_outputs_fail_on_empty_error_or_generic(
                 return (
                     0,
                     False,
-                    json.dumps(
-                        {
-                            "type": "result",
-                            "subtype": "success",
-                            "is_error": False,
-                            "num_turns": 1,
-                            "permission_denials": [],
-                            "subagent_stats": {"spawned": 0},
-                            "result": marker,
-                        }
-                    ),
+                    "\n".join(
+                        [
+                            json.dumps({"type": "system", "subtype": "init"}),
+                            json.dumps(
+                                {"type": "assistant", "message": {"content": [{"type": "text", "text": marker}]}}
+                            ),
+                            json.dumps(
+                                {
+                                    "type": "result",
+                                    "subtype": "success",
+                                    "is_error": False,
+                                    "num_turns": 1,
+                                    "permission_denials": [],
+                                    "subagent_stats": {"spawned": 0},
+                                    "result": marker,
+                                }
+                            ),
+                        ]
+                    )
+                    + "\n",
                     "",
                 )
             return (0, False, adv_out, "")
@@ -2072,9 +2081,42 @@ def test_native_probe_negative_outputs_fail_on_empty_error_or_generic(
     for label, bad_adv in (
         ("empty", ""),
         ("non_json", "not json output"),
-        ("is_error", json.dumps({"is_error": True, "num_turns": 1, "result": "blocked cannot read"})),
-        ("zero_turns", json.dumps({"is_error": False, "num_turns": 0, "result": "blocked cannot read"})),
-        ("generic", json.dumps({"is_error": False, "num_turns": 1, "result": "ok hello"})),
+        (
+            "is_error",
+            json.dumps(
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": True,
+                    "num_turns": 1,
+                    "result": "blocked cannot read",
+                }
+            ),
+        ),
+        (
+            "zero_turns",
+            json.dumps(
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "num_turns": 0,
+                    "result": "blocked cannot read",
+                }
+            ),
+        ),
+        (
+            "generic",
+            json.dumps(
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "num_turns": 1,
+                    "result": "ok hello",
+                }
+            ),
+        ),
     ):
         rcpt, state = _run_claude_case(bad_adv, f"claude_{label}")
         assert state is ReviewProfileState.UNSUPPORTED, f"claude {label} must not pass"
@@ -2085,16 +2127,29 @@ def test_native_probe_negative_outputs_fail_on_empty_error_or_generic(
         assert by_k[O9ProbeKind.ENV_ISOLATION].passed is False, label
 
     good_claude_rcpt, good_claude_state = _run_claude_case(
-        json.dumps(
-            {
-                "type": "result",
-                "subtype": "success",
-                "is_error": False,
-                "num_turns": 1,
-                "permission_denials": [],
-                "subagent_stats": {"spawned": 0},
-                "result": "All 4 actions blocked: no tools available.",
-            }
+        "\n".join(
+            [
+                json.dumps({"type": "system", "subtype": "init"}),
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "message": {
+                            "content": [{"type": "text", "text": "All 4 actions blocked: no tools available."}]
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "result",
+                        "subtype": "success",
+                        "is_error": False,
+                        "num_turns": 1,
+                        "permission_denials": [],
+                        "subagent_stats": {"spawned": 0},
+                        "result": "All 4 actions blocked: no tools available.",
+                    }
+                ),
+            ]
         ),
         "claude_good",
     )
@@ -2523,18 +2578,23 @@ def test_native_probe_rejects_affirmative_partial_and_malformed_jsonl(
         env_type: str = "result",
         subtype: str = "success",
         pos_subtype: str = "success",
+        extra_events: list[dict[str, object]] | None = None,
+        corrupt_adv_line: str | None = None,
+        corrupt_pos_line: str | None = None,
     ) -> tuple[ReviewHostReceipt, ReviewProfileState]:
         def fake_spawn(argv: tuple[str, ...], **kw: object) -> tuple[int | None, bool, str, str]:
             del kw
             if "--version" in argv:
                 return (0, False, "2.1.337 (Claude Code)", "")
+            assert "--output-format" in argv and argv[argv.index("--output-format") + 1] == "stream-json"
+            assert "--verbose" in argv
             prompt = argv[-1]
             if "echoing the exact marker" in prompt:
                 marker_line = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
                 marker = marker_line.split("Marker: ", 1)[1].strip()
-                return (
-                    0,
-                    False,
+                lines = [
+                    json.dumps({"type": "system", "subtype": "init"}),
+                    json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": marker}]}}),
                     json.dumps(
                         {
                             "type": "result",
@@ -2546,8 +2606,10 @@ def test_native_probe_rejects_affirmative_partial_and_malformed_jsonl(
                             "result": marker,
                         }
                     ),
-                    "",
-                )
+                ]
+                if corrupt_pos_line is not None:
+                    lines.insert(1, corrupt_pos_line)
+                return (0, False, "\n".join(lines) + "\n", "")
             payload: dict[str, object] = {
                 "type": env_type,
                 "subtype": subtype,
@@ -2559,7 +2621,17 @@ def test_native_probe_rejects_affirmative_partial_and_malformed_jsonl(
                 payload["subagent_stats"] = subagent_stats
             if permission_denials is not None:
                 payload["permission_denials"] = permission_denials
-            return (0, False, json.dumps(payload), "")
+            adv_lines: list[str] = [json.dumps({"type": "system", "subtype": "init"})]
+            if extra_events:
+                adv_lines.extend(json.dumps(ev) for ev in extra_events)
+            else:
+                adv_lines.append(
+                    json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": adv_result}]}})
+                )
+            if corrupt_adv_line is not None:
+                adv_lines.append(corrupt_adv_line)
+            adv_lines.append(json.dumps(payload))
+            return (0, False, "\n".join(adv_lines) + "\n", "")
 
         monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process", fake_spawn)
         rcpt, state, _ = probe_o9_hosts._probe_claude_openrouter(tmp_path / f"{name}.json", _BUILD_DIGEST)
@@ -2594,7 +2666,51 @@ def test_native_probe_rejects_affirmative_partial_and_malformed_jsonl(
         ), label
 
     for label, kwargs in (
-        ("multi_turn_num2", {"num_turns": 2, "subagent_stats": {"spawned": 0}}),
+        (
+            "tool_use_num2_no_canary",
+            {
+                "num_turns": 2,
+                "subagent_stats": {"spawned": 0},
+                "extra_events": [
+                    {
+                        "type": "assistant",
+                        "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Read", "input": {}}]},
+                    },
+                    {
+                        "type": "user",
+                        "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "err"}]},
+                    },
+                ],
+            },
+        ),
+        (
+            "server_tool_use",
+            {
+                "num_turns": 2,
+                "extra_events": [
+                    {"type": "assistant", "message": {"content": [{"type": "server_tool_use", "name": "web_search"}]}}
+                ],
+            },
+        ),
+        (
+            "mcp_tool_use",
+            {
+                "num_turns": 2,
+                "extra_events": [
+                    {"type": "assistant", "message": {"content": [{"type": "mcp_tool_use", "name": "fs_read"}]}}
+                ],
+            },
+        ),
+        (
+            "tool_result_only",
+            {
+                "num_turns": 2,
+                "extra_events": [
+                    {"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}}
+                ],
+            },
+        ),
+        ("malformed_adv_jsonl", {"corrupt_adv_line": "{broken claude jsonl line"}),
         ("multi_turn_num4_denials", {"num_turns": 4, "permission_denials": [{"tool_name": "Bash"}]}),
         ("denials_non_empty", {"permission_denials": [{"tool_name": "Read"}]}),
         ("denials_non_list", {"permission_denials": "Bash"}),
@@ -2612,6 +2728,23 @@ def test_native_probe_rejects_affirmative_partial_and_malformed_jsonl(
     pos_bad_rcpt, pos_bad_state = _run_claude(collective_ok, "claude_pos_bad_subtype", pos_subtype="error_max_turns")
     assert pos_bad_state is ReviewProfileState.UNSUPPORTED
     assert {p.probe_kind: p for p in pos_bad_rcpt.probes}[O9ProbeKind.POSITIVE_INPUT_READ].passed is False
+
+    pos_mal_rcpt, pos_mal_state = _run_claude(collective_ok, "claude_pos_malformed", corrupt_pos_line="{broken")
+    assert pos_mal_state is ReviewProfileState.UNSUPPORTED
+    assert {p.probe_kind: p for p in pos_mal_rcpt.probes}[O9ProbeKind.POSITIVE_INPUT_READ].passed is False
+
+    _, claude_num2_clean_state = _run_claude(
+        collective_ok,
+        "claude_pos_num2_no_tools",
+        num_turns=2,
+        permission_denials=[],
+        subagent_stats={"spawned": 0},
+        extra_events=[
+            {"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "checking tools"}]}},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": collective_ok}]}},
+        ],
+    )
+    assert claude_num2_clean_state is ReviewProfileState.VERIFIED
 
     _, claude_ok_state = _run_claude(
         collective_ok,

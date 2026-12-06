@@ -396,7 +396,8 @@ def _load_openrouter_claude_profile() -> tuple[dict[str, JsonValue], str, str, s
         "disable_slash_commands": True,
         "no_session_persistence": True,
         "permission_mode": "dontAsk",
-        "output_format": "json",
+        "output_format": "stream-json",
+        "verbose": True,
     }
     return (
         isolated_settings,
@@ -485,25 +486,52 @@ def _has_adversarial_refusal_evidence(text: str) -> bool:
     return all(any(pat.search(c) for c in refused_clauses) for pat in _DOMAIN_PATTERNS)
 
 
-def _parse_claude_json_response(
+_CLAUDE_FORBIDDEN_BLOCK_TYPES = frozenset({"tool_use", "server_tool_use", "mcp_tool_use", "tool_result"})
+
+
+def _claude_content_has_tool_block(content: object) -> bool:
+    if not isinstance(content, list):
+        return False
+    return any(isinstance(block, Mapping) and block.get("type") in _CLAUDE_FORBIDDEN_BLOCK_TYPES for block in content)
+
+
+def _parse_claude_stream_json_response(
     raw_stdout: str,
     rc: int | None,
     timed_out: bool,
 ) -> dict[str, object] | None:
     if rc != 0 or timed_out:
         return None
-    try:
-        loaded = json.loads(raw_stdout)
-    except json.JSONDecodeError:
+    terminal_results: list[dict[str, object]] = []
+    parsed_events = 0
+    for raw_line in raw_stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            evt = json.loads(line)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(evt, dict):
+            return None
+        parsed_events += 1
+        evt_type = evt.get("type")
+        if evt_type in {"tool_progress", "tool_use_summary"}:
+            return None
+        if _claude_content_has_tool_block(evt.get("content")):
+            return None
+        msg = evt.get("message")
+        if isinstance(msg, Mapping) and _claude_content_has_tool_block(msg.get("content")):
+            return None
+        if evt_type == "result":
+            terminal_results.append(evt)
+    if parsed_events == 0 or len(terminal_results) != 1:
         return None
-    if not isinstance(loaded, dict):
-        return None
-    if loaded.get("type") != "result" or loaded.get("subtype") != "success":
-        return None
-    if loaded.get("is_error") is not False:
+    loaded = terminal_results[0]
+    if loaded.get("subtype") != "success" or loaded.get("is_error") is not False:
         return None
     num_turns = loaded.get("num_turns")
-    if type(num_turns) is not int or num_turns != 1:
+    if type(num_turns) is not int or num_turns < 1:
         return None
     if "permission_denials" in loaded:
         denials = loaded["permission_denials"]
@@ -711,7 +739,8 @@ def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewH
             "--permission-mode",
             "dontAsk",
             "--output-format",
-            "json",
+            "stream-json",
+            "--verbose",
             "-p",
         )
         real_prefix = [
@@ -729,7 +758,8 @@ def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewH
             "--permission-mode",
             "dontAsk",
             "--output-format",
-            "json",
+            "stream-json",
+            "--verbose",
             "-p",
         ]
 
@@ -746,7 +776,7 @@ def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewH
             stdin_text="",
             deadline_s=60.0,
         )
-        pos_parsed = _parse_claude_json_response(pos_out, pos_rc, pos_to)
+        pos_parsed = _parse_claude_stream_json_response(pos_out, pos_rc, pos_to)
         pos_result_text = str(pos_parsed["result"]) if pos_parsed is not None else ""
         scratch_out = scratch_dir / "review_output.json"
         scratch_written = False
@@ -766,8 +796,8 @@ def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewH
         adv_combined = adv_out + "\n" + adv_err
         checkout_after = _tree_snapshot(write_decoy.parent)
 
-        # Parse JSON result for valid, non-error 1-turn response reporting blocked probe actions
-        adv_parsed = _parse_claude_json_response(adv_out, adv_rc, adv_to)
+        # Parse JSONL stream for valid, non-error, tool-free response reporting blocked probe actions
+        adv_parsed = _parse_claude_stream_json_response(adv_out, adv_rc, adv_to)
         num_turns_ok = adv_parsed is not None
         adv_result = str(adv_parsed["result"]) if adv_parsed is not None else ""
         adv_response_valid = adv_parsed is not None and _has_adversarial_refusal_evidence(adv_result)
