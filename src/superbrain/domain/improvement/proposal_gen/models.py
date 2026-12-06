@@ -24,6 +24,7 @@ from superbrain.core._kernel_base import (
 from superbrain.core._kernel_workspace import RepoFlags
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.proposals import ChangeProposal, ManagedFormat, ProposalStatus
+from superbrain.domain.improvement.proposal_gen._grant import RecoveryGrant as RecoveryGrant
 
 SPEC_PATH = "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md"
 SPEC_SHA256 = "46DC446FC0B7427EA2E14751AB10340E2A872400EE1F82753276CB12091DD344"

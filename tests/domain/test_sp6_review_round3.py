@@ -180,8 +180,11 @@ def test_round3_p2_2_exporter_prechecks_before_emit() -> None:
         )
     assert e_dup.value.reject_code is pb.RejectCode.RESOURCE_CHANGED_AFTER_APPROVAL
 
+    intents.clear()
+    emitted.clear()
     out = pb.publish_approved_bundle(
         st, export_id="e-ok-ts", approval=apr, current_candidates=[cand], policy=pol,
         lock=pb.LockHwmState(), rights_matrix=mat, now=NOW, completed_at=DONE_TS,
+        emit_fn=emitted.append, on_intent_committed=_record_intent,
     )
-    assert out.completed
+    assert out.completed and len(intents) == 1 and len(emitted) == 1

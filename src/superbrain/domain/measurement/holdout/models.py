@@ -365,11 +365,14 @@ class DeliveryHoldoutRecord(_DictMixin):
     focal_lesson_ref: LessonRef | None = None
     consistent_with_prior_task_delivery: bool = True
     carryover_detected: bool = False
+    delivery_sequence: int | None = None
 
     def __post_init__(self) -> None:
         _require_attrs(self, require_opaque_id, "delivery_id", "task_id", "policy_version")
         if not is_strict_int(self.seed):
             raise BrainError(ErrorCode.INVALID_INPUT, "seed must be an integer")
+        if self.delivery_sequence is not None:
+            require_positive_int(self.delivery_sequence)
         _require_enums((self.policy_mode, HoldoutPolicyMode), (self.prepare_task_mode, PrepareTaskMode))
         if (not isinstance(self.assignments, tuple)
                 or not all(isinstance(a, CandidateAssignment) for a in self.assignments)):
@@ -407,11 +410,14 @@ class HoldoutTrialObservation(_DictMixin):
     prepare_task_mode: PrepareTaskMode = PrepareTaskMode.WORK
     candidate_kind: CandidateKind = CandidateKind.LESSON
     consistent_with_prior_task_delivery: bool = True
+    delivery_sequence: int | None = None
 
     def __post_init__(self) -> None:
         _require_attrs(self, require_opaque_id, "task_id", "delivery_id", "policy_version")
         if not is_strict_int(self.seed) or not isinstance(self.lesson_ref, LessonRef):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid seed or lesson_ref")
+        if self.delivery_sequence is not None:
+            require_positive_int(self.delivery_sequence)
         _require_enums(
             (self.policy_mode, HoldoutPolicyMode), (self.arm, HoldoutArm),
             (self.exposure_evidence, ExposureEvidence), (self.observation_completeness, ObservationCompleteness),

@@ -92,10 +92,11 @@ def _obs(tid: str, did: str, ref: ho.LessonRef, *, arm: ho.HoldoutArm = ho.Holdo
          delivered: bool = True, exp: ho.ExposureEvidence = ho.ExposureEvidence.READ_ACK,
          comp: ho.ObservationCompleteness = ho.ObservationCompleteness.COMPLETE,
          out: ho.TaskOutcomeValue = ho.TaskOutcomeValue.SUCCESS, in_denom: bool = True,
-         prob: float = 0.5) -> ho.HoldoutTrialObservation:
+         prob: float = 0.5, delivery_sequence: int | None = None) -> ho.HoldoutTrialObservation:
     p_a = prob if arm is ho.HoldoutArm.HOLDOUT else 1.0 - prob
     return ho.HoldoutTrialObservation(tid, did, 1, "pv-1", ho.HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, ref, arm,
-                                      delivered, 1.0, p_a, exp, comp, out, in_denominator=in_denom)
+                                      delivered, 1.0, p_a, exp, comp, out, in_denominator=in_denom,
+                                      delivery_sequence=delivery_sequence)
 
 
 def test_cd_p1_1_revoked_public_id_blocked_in_staging_and_pre_publish() -> None:
@@ -143,10 +144,12 @@ def test_cd_p1_1_revoked_public_id_blocked_in_staging_and_pre_publish() -> None:
         [cand2], policy=pol2, lock=lock, rights_matrix=mat2, target_destination=_DEST, published_at=_TS)
     assert st2 is not None and st2.manifest.skills[0].public_id != pid1
     assert any(r.public_id == pid1 for r in st2.manifest.revocations)
+    pub_steps: list[str] = []
     out2, pub_dto = pb_app.publish_public_bundle_checked(
         st2, export_id="exp-v2", approval=_sign_pub(st2, pol2, nonce="n3"), current_candidates=[cand2],
-        policy=pol2, lock=lock, rights_matrix=mat2, now=_NOW, completed_at=_TS)
-    assert out2 is not None and pub_dto.outcome == "published"
+        policy=pol2, lock=lock, rights_matrix=mat2, now=_NOW, completed_at=_TS,
+        emit_fn=lambda _a: pub_steps.append("emit"), on_intent_committed=lambda _p, _l: pub_steps.append("commit"))
+    assert out2 is not None and pub_dto.outcome == "published" and pub_steps == ["commit", "emit"]
 
 
 def test_cd_p1_2_cold_restore_unverified_markers_fail_closed() -> None:
@@ -168,29 +171,35 @@ def test_cd_p1_2_cold_restore_unverified_markers_fail_closed() -> None:
     # Also fails with export_hwm=1 (published manifest lacking lost quarantine/rights markers) unless reverified.
     st1 = pb.stage_public_bundle([cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
                                  target_destination=_DEST, published_at=_TS)
-    pub1 = pb.publish_approved_bundle(st1, export_id="e1", approval=_sign_pub(st1, pol, nonce="n1"),
-                                      current_candidates=[cand], policy=pol, lock=pb.LockHwmState(),
-                                      rights_matrix=mat, now=_NOW, completed_at=_TS)
+    steps1: list[str] = []
+    pub1 = pb.publish_approved_bundle(
+        st1, export_id="e1", approval=_sign_pub(st1, pol, nonce="n1"),
+        current_candidates=[cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS,
+        emit_fn=lambda _a: steps1.append("emit"), on_intent_committed=lambda _p, _l: steps1.append("commit"))
+    assert steps1 == ["commit", "emit"]
     lost_lock = dataclasses.replace(pub1.lock, security_epoch_hwm=3)
     cold1, clock1 = pb.restore_policy_store(None, lost_lock, pol)
     assert cold1.security_markers_unverified and clock1.security_markers_unverified
+    k_recs1 = pb_app.match_known_export_records([pub1.archive.manifest], [cand])
     sub_m1 = pb.reconcile_subject_id(store_id=cold1.store_id, trust_generation=cold1.trust_generation,
-                                     observed_manifests=[pub1.archive.manifest])
+                                     observed_manifests=[pub1.archive.manifest], known_records=k_recs1)
     with pytest.raises(BrainError) as e_cold1:
         pb.reconcile_policy_exports(
             cold1, clock1, observed_manifests=[pub1.archive.manifest], channel=ka.ApprovalChannel.PASSKEY_UV,
-            approval=_sign_msg(cold1, ka.ApprovalAction.POLICY_CHANGE, sub_m1, nonce="rc-1"), now=_NOW)
+            approval=_sign_msg(cold1, ka.ApprovalAction.POLICY_CHANGE, sub_m1, nonce="rc-1"), now=_NOW,
+            known_records=k_recs1)
     assert e_cold1.value.code is ErrorCode.INTEGRITY_FAILURE
     assert pb_app.query_revocation_ledger(cold1, clock1).reconciliation_required is True
 
     # Recover lost quarantine digest with security_markers_reverified=True -> egress opens, digest stays blocked.
     sub_rec = pb.reconcile_subject_id(
         store_id=cold1.store_id, trust_generation=cold1.trust_generation, observed_manifests=[pub1.archive.manifest],
-        restored_quarantined_digests=(res_dig,), security_markers_reverified=True)
+        known_records=k_recs1, restored_quarantined_digests=(res_dig,), security_markers_reverified=True)
     rec_pol, rec_lock, rec_dto = pb_app.reconcile_public_bundle_history(
         cold1, clock1, observed_manifests=[pub1.archive.manifest], channel=ka.ApprovalChannel.PASSKEY_UV,
         approval=_sign_msg(cold1, ka.ApprovalAction.POLICY_CHANGE, sub_rec, nonce="rc-ok"), now=_NOW,
-        restored_quarantined_digests=(res_dig,), security_markers_reverified=True)
+        known_candidates=(cand,), restored_quarantined_digests=(res_dig,), security_markers_reverified=True)
+    assert pub1.archive.manifest.skills[0].public_id in pb.find_affected_public_ids_for_resource(rec_pol, res_dig)
     assert rec_dto.reconciliation_required is False and res_dig in rec_pol.quarantined_digests
     assert pb_app.stage_public_bundle_for_approval(
         [cand], policy=rec_pol, lock=rec_lock, rights_matrix=mat, target_destination=_DEST, published_at=_TS
@@ -343,21 +352,27 @@ def test_ab_p1_5_inactive_row_exposure_triggers_violation_and_contamination() ->
     ref = ho.LessonRef("les-inact", 0, 1, _D1)
     for bad_exp in (ho.ExposureEvidence.READ_ACK, ho.ExposureEvidence.SERVED_ONLY):
         ev = ho.evaluate_holdout_batch((
-            _obs("t1", "d1", ref, arm=ho.HoldoutArm.HOLDOUT, delivered=False, exp=ho.ExposureEvidence.UNKNOWN),
+            _obs("t1", "d1", ref, arm=ho.HoldoutArm.HOLDOUT, delivered=False,
+                 exp=ho.ExposureEvidence.UNKNOWN, delivery_sequence=1),
             _obs("t1", "d2", ref, arm=ho.HoldoutArm.INELIGIBLE_INACTIVE, delivered=False,
-                 exp=bad_exp, comp=ho.ObservationCompleteness.MISSING, out=ho.TaskOutcomeValue.UNKNOWN, in_denom=False),
+                 exp=bad_exp, comp=ho.ObservationCompleteness.MISSING, out=ho.TaskOutcomeValue.UNKNOWN,
+                 in_denom=False, delivery_sequence=2),
         ), deployment_mode=ho.DeploymentMode.MULTI_USER)
         assert "inactive_lesson_exposure_recorded" in ev.pipeline_violations
         assert ev.evaluations[0].pipeline_has_valid_assignments is False
-        assert ev.evaluations[0].exposure.holdout_leakage_count == 1
+        assert ev.evaluations[0].exposure.inactive_leakage_count == 1
+        assert ev.evaluations[0].exposure.holdout_leakage_count == 0
         assert "holdout_contamination" in ev.evaluations[0].failed_gate_codes
 
     clean_ev = ho.evaluate_holdout_batch((
-        _obs("t1", "d1", ref, arm=ho.HoldoutArm.HOLDOUT, delivered=False, exp=ho.ExposureEvidence.UNKNOWN),
+        _obs("t1", "d1", ref, arm=ho.HoldoutArm.HOLDOUT, delivered=False,
+             exp=ho.ExposureEvidence.UNKNOWN, delivery_sequence=1),
         _obs("t1", "d2", ref, arm=ho.HoldoutArm.INELIGIBLE_INACTIVE, delivered=False, exp=ho.ExposureEvidence.UNKNOWN,
-             comp=ho.ObservationCompleteness.MISSING, out=ho.TaskOutcomeValue.UNKNOWN, in_denom=False),
+             comp=ho.ObservationCompleteness.MISSING, out=ho.TaskOutcomeValue.UNKNOWN, in_denom=False,
+             delivery_sequence=2),
     ), deployment_mode=ho.DeploymentMode.MULTI_USER)
     assert clean_ev.pipeline_violations == () and clean_ev.evaluations[0].exposure.holdout_leakage_count == 0
+    assert clean_ev.evaluations[0].exposure.inactive_leakage_count == 0
 
 
 def test_ab_p2_5_overflow_int_and_small_propensity_parity() -> None:

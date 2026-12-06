@@ -46,19 +46,13 @@ def _obs(
     delivered: bool = True, exp: ho.ExposureEvidence = ho.ExposureEvidence.READ_ACK,
     comp: ho.ObservationCompleteness = ho.ObservationCompleteness.COMPLETE,
     out: ho.TaskOutcomeValue = ho.TaskOutcomeValue.SUCCESS, in_denom: bool = True,
-    prob: float = 0.5, consistent: bool = True,
+    prob: float = 0.5, consistent: bool = True, delivery_sequence: int | None = None,
 ) -> ho.HoldoutTrialObservation:
     p_a = prob if arm is ho.HoldoutArm.HOLDOUT else 1.0 - prob
-    if consistent:
-        return ho.HoldoutTrialObservation(
-            tid, did, 1, "pv-1", ho.HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, ref, arm,
-            delivered, 1.0, p_a, exp, comp, out, in_denominator=in_denom)
     return ho.HoldoutTrialObservation(
-        tid, did, 1, "pv-1", ho.HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, ref, arm,
-        delivered, 1.0, p_a, exp, comp, out, in_denominator=in_denom,
-        consistent_with_prior_task_delivery=False)
-
-
+        tid, did, 1, "pv-1", ho.HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, ref, arm, delivered, 1.0, p_a, exp,
+        comp, out, in_denominator=in_denom, consistent_with_prior_task_delivery=consistent,
+        delivery_sequence=delivery_sequence)
 def test_r16_p1_1_per_delivery_redaction_preserves_sibling_delivery_and_checks_patch_target() -> None:
     sk_ep0 = mt.SkillRef("sk-shared", 0, 1, _D1)
     sk_ep1 = mt.SkillRef("sk-shared", 1, 1, _D2)
@@ -124,12 +118,11 @@ def test_r16_p1_2_inactive_exposure_leakage_isolated_from_show_and_inactive_only
             _obs("t-only", "d-only", ref, arm=ho.HoldoutArm.INELIGIBLE_INACTIVE, delivered=False,
                  exp=bad_exp, comp=ho.ObservationCompleteness.MISSING, out=ho.TaskOutcomeValue.UNKNOWN, in_denom=False),
         ), deployment_mode=ho.DeploymentMode.MULTI_USER)
-        assert "inactive_lesson_exposure_recorded" in ev_only.pipeline_violations
-        assert len(ev_only.evaluations) == 1
+        assert "inactive_lesson_exposure_recorded" in ev_only.pipeline_violations and len(ev_only.evaluations) == 1
         row = ev_only.evaluations[0]
-        assert not row.pipeline_has_valid_assignments and row.exposure.holdout_leakage_count == 1
-        assert row.exposure.holdout_leakage_rate == pytest.approx(1.0)
-        assert "holdout_contamination" in row.failed_gate_codes
+        assert row.exposure.inactive_leakage_count == 1 and row.exposure.holdout_leakage_count == 0 and (
+            row.exposure.holdout_leakage_rate == pytest.approx(0.0)
+            and "holdout_contamination" in row.failed_gate_codes)
 
     # Clean inactive-only lesson emits no evaluations and no violations.
     clean_only = ho.evaluate_holdout_batch((
@@ -151,9 +144,10 @@ def test_r16_p1_2_inactive_exposure_leakage_isolated_from_show_and_inactive_only
         _obs("t-h1", "d-h1", ref, arm=ho.HoldoutArm.HOLDOUT, delivered=False, exp=ho.ExposureEvidence.UNKNOWN),
     ), deployment_mode=ho.DeploymentMode.MULTI_USER).evaluations[0]
     assert ev_mix.exposure.read_ack.assigned_count == 0 and ev_mix.exposure.unknown.assigned_count == 1
-    assert ev_mix.exposure.holdout_leakage_count == 1 and "holdout_contamination" in ev_mix.failed_gate_codes
+    assert ev_mix.exposure.inactive_leakage_count == 1 and ev_mix.exposure.holdout_leakage_count == 0
+    assert "holdout_contamination" in ev_mix.failed_gate_codes
 
-    # Separate inactive task alongside clean randomized tasks also triggers leakage=1 & contamination.
+    # Separate inactive task alongside clean randomized tasks also triggers inactive leakage & contamination.
     ev_sep = ho.evaluate_holdout_batch((
         _obs("t-s", "d-s", ref, arm=ho.HoldoutArm.SHOW, delivered=True, exp=ho.ExposureEvidence.READ_ACK),
         _obs("t-h", "d-h", ref, arm=ho.HoldoutArm.HOLDOUT, delivered=False, exp=ho.ExposureEvidence.UNKNOWN),
@@ -161,7 +155,8 @@ def test_r16_p1_2_inactive_exposure_leakage_isolated_from_show_and_inactive_only
              exp=ho.ExposureEvidence.SERVED_ONLY, comp=ho.ObservationCompleteness.MISSING,
              out=ho.TaskOutcomeValue.UNKNOWN, in_denom=False),
     ), deployment_mode=ho.DeploymentMode.MULTI_USER).evaluations[0]
-    assert ev_sep.exposure.holdout_leakage_count == 1 and "holdout_contamination" in ev_sep.failed_gate_codes
+    assert ev_sep.exposure.inactive_leakage_count == 1 and ev_sep.exposure.holdout_leakage_rate == 0.0
+    assert "holdout_contamination" in ev_sep.failed_gate_codes
 
 
 def test_r16_p1_3_evaluator_catches_inconsistent_inactive_to_active_and_same_delivery_conflict() -> None:
@@ -186,11 +181,11 @@ def test_r16_p1_3_evaluator_catches_inconsistent_inactive_to_active_and_same_del
         assert not ev_bad.evaluations[0].pipeline_has_valid_assignments
         assert ev_bad.evaluations[0].evidence_label is ho.EvidenceLabel.CORRELATIONAL
 
-    # Permutation invariance for lawful D-H3 SHOW -> INACTIVE (consistent=True), vs same-delivery conflict.
-    o_show = _obs("t-dh3", "d1", ref, arm=ho.HoldoutArm.SHOW, delivered=True)
+    # Permutation invariance for lawful D-H3 SHOW -> INACTIVE (chronological seq=1 < seq=2), vs same-delivery conflict.
+    o_show = _obs("t-dh3", "d1", ref, arm=ho.HoldoutArm.SHOW, delivered=True, delivery_sequence=1)
     o_inact = _obs("t-dh3", "d2", ref, arm=ho.HoldoutArm.INELIGIBLE_INACTIVE, delivered=False,
                    exp=ho.ExposureEvidence.UNKNOWN, comp=ho.ObservationCompleteness.MISSING,
-                   out=ho.TaskOutcomeValue.UNKNOWN, in_denom=False)
+                   out=ho.TaskOutcomeValue.UNKNOWN, in_denom=False, delivery_sequence=2)
     for perm in ((o_show, o_inact), (o_inact, o_show)):
         assert ho.evaluate_holdout_batch(
             perm, deployment_mode=ho.DeploymentMode.MULTI_USER).pipeline_violations == ()
@@ -209,13 +204,15 @@ def test_r16_p1_4_discover_checks_task_context_and_inactive_handoff() -> None:
     sim = ho.HoldoutSimulator(
         seed=5, policy=ho.HoldoutPolicyConfig("pv-d", ho.HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, 0.5))
 
-    # First DISCOVER on unseen task succeeds without locking context; dormant handoff stays undelivered.
-    d_first = sim.assign_delivery(_req("disc-0", "t-new", "p0", "r0", "c0", "k0", (h_act, h_dorm),
+    # First DISCOVER binds task context; subsequent matching DISCOVER/WORK pass and mismatches raise IDENTITY_MISMATCH.
+    d_first = sim.assign_delivery(_req("disc-0", "t-new", "p1", "r1", "c1", "k0", (h_act, h_dorm),
                                        mode=ho.PrepareTaskMode.DISCOVER))
     assert d_first.assignments[0].delivered is True and d_first.assignments[1].delivered is False
+    for pid, rep, chk in (("p2", "r1", "c1"), ("p1", "r2", "c1"), ("p1", "r1", "c2")):
+        with pytest.raises(BrainError) as exc_d:
+            sim.assign_delivery(_req("disc-x", "t-new", pid, rep, chk, "k", (h_act,), mode=ho.PrepareTaskMode.DISCOVER))
+        assert exc_d.value.code is ErrorCode.IDENTITY_MISMATCH
     sim.assign_delivery(_req("w-lock", "t-new", "p1", "r1", "c1", "wlock1", (l1, h_act)))
-
-    # DISCOVER matching task context succeeds; mismatching principal/repo/checkout raises IDENTITY_MISMATCH.
     d_ok = sim.assign_delivery(_req("disc-ok", "t-new", "p1", "r1", "c1", "k1", (h_act,),
                                     mode=ho.PrepareTaskMode.DISCOVER))
     assert d_ok.assignments[0].arm is ho.HoldoutArm.OUT_OF_SCOPE_DISCOVER
@@ -349,8 +346,9 @@ def test_r16_p2_4_holdout_per_case_open_policy_decisions_exact_parity() -> None:
     hdir = _REPO_ROOT / "tests" / "fixtures" / "sp6" / "holdout"
     for fname, exp_cases in expected.items():
         data = json.loads((hdir / fname).read_text(encoding="utf-8"))
-        got = {c["case_id"]: set(c["open_policy_decisions"]) for c in data["cases"]}
-        assert got == exp_cases
+        cids = [c["case_id"] for c in data["cases"]]
+        assert len(cids) == len(set(cids))
+        assert {c["case_id"]: set(c["open_policy_decisions"]) for c in data["cases"]} == exp_cases
 
 
 def _m_inp(
@@ -401,8 +399,7 @@ def test_r17_p2_1_redacted_task_blocks_unnominated_local_obs_and_discover_redact
         patches=(mt.SkillPatchEventRecord("pa-disc", "t-disc", "r1", "claude", "linux", sk_disc, sk_clean,
                                           mt.SkillAuthorKind.AGENT),
                  mt.SkillPatchEventRecord("pa-clean", "t-clean", "r1", "claude", "linux", sk_clean, sk0,
-                                          mt.SkillAuthorKind.AGENT)),
-    ))
+                                          mt.SkillAuthorKind.AGENT))))
     by_id = {(s.skill_ref.skill_id, s.skill_ref.revision_epoch): s for s in res.skill_slices}
     assert ("sk-disc", 0) not in by_id and by_id[("sk-shared", 0)].unattributed_local_digest_match_count == 0
     assert by_id[("sk-shared", 1)].unattributed_local_digest_match_count == 0
@@ -426,8 +423,8 @@ def test_r17_p2_2_simulator_inactive_irreversible_and_evaluator_non_rand_deliver
         s1 = sim_ok.assign_delivery(_req("d1", "t-ok", "u1", "r1", "c1", "k1", (act,)))
         s2 = sim_ok.assign_delivery(_req("d2", "t-ok", "u1", "r1", "c1", "k2", (inact,)))
         s3 = sim_ok.assign_delivery(_req("d3", "t-ok", "u1", "r1", "c1", "k3", (inact,)))
-        assert (s1.consistent_with_prior_task_delivery and s2.consistent_with_prior_task_delivery
-                and s3.consistent_with_prior_task_delivery)
+        assert s1.consistent_with_prior_task_delivery and s2.consistent_with_prior_task_delivery and (
+            s3.consistent_with_prior_task_delivery)
         res_bad = ho.run_policy_stream(
             seed=7, policy=ho.HoldoutPolicyConfig("pv-1", mode, 0.5),
             requests=(_req("d1", "t-bad", "u1", "r1", "c1", "s1", (act,)),
@@ -448,15 +445,15 @@ def test_r17_p2_2_simulator_inactive_irreversible_and_evaluator_non_rand_deliver
                             is_excluded=True),
         dataclasses.replace(_obs("tx", "dx", ref_a, arm=ho.HoldoutArm.NOT_ELIGIBLE_SKILL, in_denom=False),
                             candidate_kind=ho.CandidateKind.SKILL),
-        dataclasses.replace(_obs("tx", "dx", ref_a, arm=ho.HoldoutArm.OUT_OF_SCOPE_DISCOVER, in_denom=False),
-                            prepare_task_mode=ho.PrepareTaskMode.DISCOVER),
-    ):
+        dataclasses.replace(_obs("tx", "dx", ref_a, arm=ho.HoldoutArm.OUT_OF_SCOPE_DISCOVER,
+                                 delivered=False, exp=ho.ExposureEvidence.UNKNOWN, in_denom=False),
+                            prepare_task_mode=ho.PrepareTaskMode.DISCOVER)):
         ev_solo = ho.evaluate_holdout_batch((inact_row, other_row), deployment_mode=ho.DeploymentMode.MULTI_USER)
-        ev_mix = ho.evaluate_holdout_batch(
-            (*base60, inact_row, other_row), deployment_mode=ho.DeploymentMode.MULTI_USER)
-        assert ev_solo.pipeline_violations == ("inconsistent_task_assignment",)
-        assert not ev_mix.evaluations[0].pipeline_has_valid_assignments
-        assert ev_mix.evaluations[0].evidence_label is ho.EvidenceLabel.CORRELATIONAL
+        ev_mix = ho.evaluate_holdout_batch((*base60, inact_row, other_row),
+                                           deployment_mode=ho.DeploymentMode.MULTI_USER)
+        assert ev_solo.pipeline_violations == ("inconsistent_task_assignment",) and not (
+            ev_mix.evaluations[0].pipeline_has_valid_assignments) and (
+                ev_mix.evaluations[0].evidence_label is ho.EvidenceLabel.CORRELATIONAL)
     ev_nr = ho.evaluate_holdout_batch((
         _obs("tx", "dx", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False),
         dataclasses.replace(_obs("tx", "dx", ref_a, arm=ho.HoldoutArm.EXCLUDED_ALWAYS_SHOW, in_denom=False),
@@ -465,7 +462,8 @@ def test_r17_p2_2_simulator_inactive_irreversible_and_evaluator_non_rand_deliver
     assert ev_nr.pipeline_violations == ("inconsistent_task_assignment",)
     ev_clean = ho.evaluate_holdout_batch((
         *base60, _obs("tx", "da", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False),
-        dataclasses.replace(_obs("tx", "db", ref_a, arm=ho.HoldoutArm.OUT_OF_SCOPE_DISCOVER, in_denom=False),
+        dataclasses.replace(_obs("tx", "db", ref_a, arm=ho.HoldoutArm.OUT_OF_SCOPE_DISCOVER,
+                                 delivered=False, exp=ho.ExposureEvidence.UNKNOWN, in_denom=False),
                             prepare_task_mode=ho.PrepareTaskMode.DISCOVER),
     ), deployment_mode=ho.DeploymentMode.MULTI_USER)
     assert ev_clean.evaluations[0].evidence_label is ho.EvidenceLabel.CAUSAL
@@ -489,11 +487,13 @@ def test_r17_p2_3_domain_and_dto_to_dict_preserve_decision_boundary_precision() 
     batch = h_eval.HoldoutBatchEvaluation(ho.DeploymentMode.MULTI_USER, 1, (edge_ev,), 0, 0, 0, 0, 0, ())
     dom_ev_dict = edge_ev.to_dict()
     dom_itt = cast(dict[str, JsonValue], dom_ev_dict["itt"])
-    assert dom_itt["adjusted_p_value"] == pytest.approx(0.0500001)
-    assert dom_itt["adjusted_p_value"] != 0.05
+    assert dom_itt["adjusted_p_value"] == pytest.approx(0.0500001) and dom_itt["adjusted_p_value"] != 0.05
     assert dom_itt["ci_95_low"] == pytest.approx(1e-7) and dom_itt["ci_95_high"] == pytest.approx(-1e-7)
     assert dom_itt["raw_p_value"] == pytest.approx(1e-7)
     assert cast(dict[str, JsonValue], dom_ev_dict["exposure"])["holdout_leakage_rate"] == pytest.approx(1e-7)
     dto_ev_dict = cast(list[dict[str, JsonValue]], h_app.holdout_evaluation_to_dto(batch).to_dict()["lessons"])[0]
     for sec in ("itt", "exposure", "secondary_diagnostics"):
         assert dto_ev_dict[sec] == dom_ev_dict[sec]
+    assert cast(dict[str, JsonValue], dom_ev_dict["secondary_diagnostics"])["show_repeat_error_rate"] == pytest.approx(
+        1e-7) and cast(dict[str, JsonValue], dto_ev_dict["secondary_diagnostics"])[
+            "show_repeat_error_rate"] == pytest.approx(1e-7)

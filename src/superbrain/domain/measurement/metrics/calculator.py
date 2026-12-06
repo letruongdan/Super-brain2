@@ -227,7 +227,7 @@ def compute_funnel(
         d.delivery_id: frozenset(d.redacted_skill_ids) for d in all_d.values() if d.redacted_skill_ids}
     redacted_by_task: dict[str, set[str]] = defaultdict(set)
     nom_pairs: set[tuple[str, tuple[str, int, int, str]]] = set()
-    valid_nom_task_refs: set[tuple[str, tuple[str, int, int, str]]] = set()
+    valid_nom_task_refs: set[tuple[str, tuple[str, int, int, str], str, str, str]] = set()
     def _is_redacted(skill_id: str, task_id: str, delivery_id: str | None) -> bool:
         pool = redacted_by_task.get(task_id, ()) if delivery_id is None else redacted_by_delivery.get(delivery_id, ())
         return skill_id in pool
@@ -246,7 +246,7 @@ def compute_funnel(
             for ref in d.nominated_skills:
                 if ref.skill_id not in red:
                     nom_pairs.add((d.delivery_id, ref.key()))
-                    valid_nom_task_refs.add((d.task_id, ref.key()))
+                    valid_nom_task_refs.add((d.task_id, ref.key(), d.repo_id, d.harness_id, d.os_name))
                     a = acc[_sk(ref, d.repo_id, d.harness_id, d.os_name)]
                     a.sel_d.add(d.delivery_id)
                     a.sel_t.add(d.task_id)
@@ -333,9 +333,10 @@ def compute_funnel(
             a.obs_t.add(obs.task_id)
             obs_no_ack += int(not any(r.served_receipt_id in valid_acks for r in matched))
     for p_ev in dedup_by_key(inp.skill_patches, lambda x: x.patch_id, "patch_id")[0].values():
-        red_t = redacted_by_task.get(p_ev.task_id, ())
-        if (p_ev.target_ref.skill_id in red_t or (
-                p_ev.base_ref.skill_id in red_t and (p_ev.task_id, p_ev.base_ref.key()) not in valid_nom_task_refs)):
+        red_t, pk = redacted_by_task.get(p_ev.task_id, ()), p_ev.base_ref.key()
+        if p_ev.target_ref.skill_id in red_t or (
+                p_ev.base_ref.skill_id in red_t
+                and (p_ev.task_id, pk, p_ev.repo_id, p_ev.harness_id, p_ev.os_name) not in valid_nom_task_refs):
             continue
         a = acc[_sk(p_ev.base_ref, p_ev.repo_id, p_ev.harness_id, p_ev.os_name)]
         (a.p_ack if p_ev.task_id in a.ack_t else a.p_no).add(p_ev.task_id if p_ev.task_id in a.ack_t else p_ev.patch_id)
@@ -354,8 +355,6 @@ def compute_funnel(
     return (work_d, valid_rcpts, valid_acks, slices, m.FunnelAuditCounts(
         len(all_d) - len(work_d), deliv_rep, rcpt_rep, dup_a, inv_r, inv_a, blk_tot, unv_s, exp_tot, loc_tot,
         unv_o, obs_no_ack, sum(len(d.redacted_skill_ids) for d in work_d.values())))
-
-
 def compute_passive(
     repo_cfg: dict[str, m.RepoObservationConfig], tasks_by_id: dict[str, m.TaskObservationRecord],
     sessions_by_id: dict[str, m.SessionTelemetryRecord],

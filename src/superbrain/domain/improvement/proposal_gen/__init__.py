@@ -33,6 +33,7 @@ from superbrain.domain.improvement.proposal_gen.models import (
     PolicySnapshot,
     ProposalRequest,
     ProposalScope,
+    RecoveryGrant,
     SignalKind,
     SkillRevisionSpec,
     TargetSnapshotEntry,
@@ -46,6 +47,7 @@ from superbrain.domain.improvement.proposal_gen.oracle import (
     approve_proposal,
     build_apply_challenge,
     evaluate_end_to_end_oracle,
+    issue_recovery_grant,
 )
 
 __all__ = [
@@ -76,6 +78,7 @@ __all__ = [
     "PolicySnapshot",
     "ProposalRequest",
     "ProposalScope",
+    "RecoveryGrant",
     "SignalKind",
     "SkillRevisionSpec",
     "TargetSnapshotEntry",
@@ -87,5 +90,6 @@ __all__ = [
     "compute_terminal_eligibility",
     "evaluate_end_to_end_oracle",
     "evaluate_proposal_generation",
+    "issue_recovery_grant",
     "verify_evidence_for_request",
 ]

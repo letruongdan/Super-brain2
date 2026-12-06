@@ -11,6 +11,7 @@ from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.measurement.holdout._classify import (
     audit_batch_delivery_consistency,
     classify_observation,
+    format_probability_or_rate,
     normalize_task_trial,
 )
 from superbrain.domain.measurement.holdout.models import (
@@ -121,6 +122,7 @@ class SupplementaryExposureAnalysis(_DictMixin):
     holdout_leakage_count: int
     holdout_leakage_rate: float
     proxy_assumptions: tuple[str, ...] = PROXY_EXPOSURE_ASSUMPTIONS
+    inactive_leakage_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -292,13 +294,13 @@ def _evaluate_lesson_preliminary(
         for lvl in (ExposureEvidence.READ_ACK, ExposureEvidence.SERVED_ONLY, ExposureEvidence.UNKNOWN)
     )
     leak_tasks = {t.task_id for t in holdout_trials if t.exposure_evidence is not ExposureEvidence.UNKNOWN}
-    leak_tasks |= set(extra_leak_tasks)
     leakage_cnt = len(leak_tasks)
-    leakage_rate = (min(1.0, leakage_cnt / float(holdout_total)) if holdout_total > 0
-                    else (1.0 if leakage_cnt > 0 else 0.0))
+    leakage_rate = (leakage_cnt / float(holdout_total)) if holdout_total > 0 else 0.0
+    inactive_leak_cnt = len(extra_leak_tasks)
     exposure = SupplementaryExposureAnalysis(
         is_primary_itt=False, read_ack=read_ack_stats, served_only=served_stats, unknown=unknown_stats,
         holdout_leakage_count=leakage_cnt, holdout_leakage_rate=leakage_rate,
+        inactive_leakage_count=inactive_leak_cnt,
     )
     expected_p = (
         gate_config.expected_holdout_probability if gate_config.expected_holdout_probability is not None
@@ -314,10 +316,14 @@ def _evaluate_lesson_preliminary(
     def _chk(name: str, ok: bool, obs: str, thr: str, code: str) -> QualityCheckResult:
         return QualityCheckResult(name=name, passed=ok, observed=obs, threshold=thr, reason_code="ok" if ok else code)
 
-    exp_fmt = f"{expected_p:.3f}" if 1e-3 <= expected_p <= 0.999 else f"{expected_p:.6g}"
-    srm_obs = f"srm_p={srm_p:.6f} (show={show_total},holdout={holdout_total},p={exp_fmt})"
+    fmt = format_probability_or_rate
+    exp_fmt, srm_fmt = fmt(expected_p, decimals=3), fmt(srm_p, decimals=6)
+    srm_obs = f"srm_p={srm_fmt} (show={show_total},holdout={holdout_total},p={exp_fmt})"
     peek_obs = f"peeks={peeking.peek_count}/{peeking.allowed_peeks},early={peeking.stopped_early_on_significance}"
     integ_obs = "clean" if pipeline_valid else ",".join(sorted(set(violations)))
+    leak_ok = (leakage_rate <= g.max_holdout_exposure_leakage_rate) and (inactive_leak_cnt == 0)
+    leak_obs = (f"leakage={fmt(leakage_rate)},inactive_leaks={inactive_leak_cnt}" if inactive_leak_cnt > 0
+                else f"leakage={fmt(leakage_rate)}")
     checks = (
         _chk("pipeline_assignment_integrity", pipeline_valid, integ_obs, "zero_violations",
              "pipeline_assignment_invalid"),
@@ -328,15 +334,15 @@ def _evaluate_lesson_preliminary(
         _chk("arm_balance_srm", srm_p >= g.max_srm_chi2_p_floor,
              srm_obs, f"srm_p>={g.max_srm_chi2_p_floor}", "arm_imbalance_srm"),
         _chk("missingness_rate", max_miss <= g.max_missing_rate,
-             f"max={max_miss:.4f}", f"<={g.max_missing_rate:.4f}", "excessive_missingness"),
+             f"max={fmt(max_miss)}", f"<={g.max_missing_rate:.4f}", "excessive_missingness"),
         _chk("differential_missingness", diff_miss <= g.max_differential_missingness,
-             f"diff={diff_miss:.4f}", f"<={g.max_differential_missingness:.4f}", "differential_missingness"),
+             f"diff={fmt(diff_miss)}", f"<={g.max_differential_missingness:.4f}", "differential_missingness"),
         _chk("exposure_coverage", cov >= g.min_show_read_ack_coverage,
-             f"read_ack={cov:.4f}", f">={g.min_show_read_ack_coverage:.4f}", "low_exposure_coverage"),
-        _chk("holdout_contamination", leakage_rate <= g.max_holdout_exposure_leakage_rate,
-             f"leakage={leakage_rate:.4f}", f"<={g.max_holdout_exposure_leakage_rate:.4f}", "holdout_contamination"),
+             f"read_ack={fmt(cov)}", f">={g.min_show_read_ack_coverage:.4f}", "low_exposure_coverage"),
+        _chk("holdout_contamination", leak_ok, leak_obs, f"<={g.max_holdout_exposure_leakage_rate:.4f}",
+             "holdout_contamination"),
         _chk("carryover_bound", carryover_rate <= g.max_carryover_violation_rate,
-             f"carryover={carryover_rate:.4f}", f"<={g.max_carryover_violation_rate:.4f}", "carryover_violation"),
+             f"carryover={fmt(carryover_rate)}", f"<={g.max_carryover_violation_rate:.4f}", "carryover_violation"),
         _chk("peeking_discipline", peeking_ok, peek_obs, "within_alpha_plan", "peeking_violation"),
     )
     s_rep_n, s_rep_r = _flag_rate(show_trials, "repeat_error")
@@ -398,6 +404,7 @@ def evaluate_holdout_batch(
     by_lesson_task: dict[LessonRef, dict[str, list[HoldoutTrialObservation]]] = {}
     non_rand_rows: dict[tuple[LessonRef, str], list[HoldoutTrialObservation]] = {}
     inactive_leak_tasks: dict[LessonRef, set[str]] = {}
+    inactive_rows_by_key: dict[tuple[LessonRef, str], list[HoldoutTrialObservation]] = {}
     inconsistent_refs: set[LessonRef] = set()
     classified: list[tuple[HoldoutTrialObservation, str]] = []
     task_modes: dict[str, set[HoldoutPolicyMode]] = {}
@@ -422,9 +429,10 @@ def evaluate_holdout_batch(
         else:
             counts[bucket] += 1
             if bucket == "inactive":
+                inactive_rows_by_key.setdefault((obs.lesson_ref, obs.task_id), []).append(obs)
                 if obs.exposure_evidence is not ExposureEvidence.UNKNOWN or obs.delivered:
                     inactive_leak_tasks.setdefault(obs.lesson_ref, set()).add(obs.task_id)
-            else:
+            elif bucket != "discover":
                 non_rand_rows.setdefault((obs.lesson_ref, obs.task_id), []).append(obs)
     if any(len(modes) > 1 for modes in task_modes.values()):
         pipeline_violations.append("mixed_task_policy_modes")
@@ -432,6 +440,13 @@ def evaluate_holdout_batch(
         pipeline_violations.append("option_i_multiple_lessons_in_task")
     c_inconsistent, lesson_extra_viols, c_viols = audit_batch_delivery_consistency(classified)
     inconsistent_refs.update(c_inconsistent)
+    for (lref, tid), inact_rows in inactive_rows_by_key.items():
+        if tid in by_lesson_task.get(lref, {}):
+            rrows = by_lesson_task[lref][tid]
+            if (any(r.delivery_sequence is None for r in (*rrows, *inact_rows))
+                    or max(r.delivery_sequence for r in rrows if r.delivery_sequence is not None)
+                    >= min(i.delivery_sequence for i in inact_rows if i.delivery_sequence is not None)):
+                inconsistent_refs.add(lref)
     all_batch_violations: set[str] = set(pipeline_violations) | set(c_viols)
     evaluated_refs = sorted(
         set(by_lesson_task) | set(inactive_leak_tasks) | inconsistent_refs | set(lesson_extra_viols),

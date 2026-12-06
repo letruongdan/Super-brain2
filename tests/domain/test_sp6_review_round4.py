@@ -93,12 +93,18 @@ def test_round4_p1_deep_benign_paths_and_d6_negative_twins() -> None:
         )
         assert staged is not None and stage_op.outcome == "staged"
         app.assert_archive_privacy_clean(staged.archive)
+        committed: list[pb.PolicyBundleState] = []
+        emitted: list[pb.PublicBundleArchive] = []
+
+        def _rec_ok(p: pb.PolicyBundleState, _l: pb.LockHwmState, dst: list[pb.PolicyBundleState] = committed) -> None:
+            dst.append(p)
+
         outcome, pub_op = app.publish_public_bundle_checked(
             staged, export_id=f"exp-{idx}", approval=_sign(staged, pol, (cand.skill_ref,), dest),
             current_candidates=[cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
-            now=NOW, completed_at=DONE_TS,
+            now=NOW, completed_at=DONE_TS, emit_fn=emitted.append, on_intent_committed=_rec_ok,
         )
-        assert outcome is not None and pub_op.outcome == "published"
+        assert outcome is not None and pub_op.outcome == "published" and len(committed) == 1 and len(emitted) == 1
 
     d6_secret_cases = (
         ("references/AKIA/IOSF/ODNN/7EXA/MPLE.md", None),
@@ -148,12 +154,21 @@ def test_round4_p1_deep_benign_paths_and_d6_negative_twins() -> None:
         with pytest.raises(pb.PublicBundleError) as exc_archive:
             app.assert_archive_privacy_clean(raw_staged.archive, custom_policy)
         assert exc_archive.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+        bad_committed: list[pb.PolicyBundleState] = []
+        bad_emitted: list[pb.PublicBundleArchive] = []
+
+        def _rec_bad(
+            p: pb.PolicyBundleState, _l: pb.LockHwmState, dst: list[pb.PolicyBundleState] = bad_committed,
+        ) -> None:
+            dst.append(p)
+
         pub_out, pub_op = app.publish_public_bundle_checked(
             raw_staged, export_id="exp-bad", approval=_sign(raw_staged, pol, (cand.skill_ref,), DEST),
             current_candidates=[cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
             now=NOW, completed_at=DONE_TS, filter_policy=custom_policy,
+            emit_fn=bad_emitted.append, on_intent_committed=_rec_bad,
         )
-        assert pub_out is None and pub_op.outcome == "rejected"
+        assert pub_out is None and pub_op.outcome == "rejected" and not bad_committed and not bad_emitted
         assert pub_op.reject_code == pb.RejectCode.PRIVACY_FILTER_REJECTED.value
 
     # Blocked secret filename rejected at both make_privacy_public_filter and assert_archive_privacy_clean.

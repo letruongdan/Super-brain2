@@ -42,7 +42,7 @@ def deterministic_unit_float(seed: int, policy_version: str, domain: str, key_pa
         "seed": seed, "policy_version": policy_version, "domain": domain, "key": key_payload,
     }
     validate_json(payload, reject_floats=True)
-    return int.from_bytes(hashlib.sha256(canonical_json(payload)).digest()[:8], "big") / float(1 << 64)
+    return (int.from_bytes(hashlib.sha256(canonical_json(payload)).digest()[:8], "big") >> 11) / float(1 << 53)
 
 
 def compute_request_digest(
@@ -101,13 +101,15 @@ class HoldoutSimulator:
             raise BrainError(ErrorCode.INVALID_INPUT, "seed must be strict int")
         if not isinstance(policy, HoldoutPolicyConfig):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid HoldoutPolicyConfig")
-        self.seed = seed
-        self.policy = policy
+        self.seed, self.policy = seed, policy
         self._idempotency: dict[tuple[str, str], tuple[str, DeliveryHoldoutRecord]] = {}
+        self._emitted_delivery_ids: dict[str, str] = {}
+        self._delivery_seq: int = 0
         self._task_focal: dict[str, tuple[LessonRef, HoldoutArm, float]] = {}
         self._task_lesson_arms: dict[tuple[str, LessonRef], HoldoutArm] = {}
         self._task_context: dict[str, tuple[str, str, str]] = {}
         self._task_prior_arms: dict[str, dict[LessonRef, HoldoutArm]] = {}
+        self._task_inactive_refs: set[tuple[str, LessonRef]] = set()
         self._task_inconsistent_refs: set[tuple[str, LessonRef]] = set()
         self._checkout_task_counter: dict[tuple[str, str, str], int] = {}
         self._checkout_delivery_counter: dict[tuple[str, str, str], int] = {}
@@ -143,53 +145,47 @@ class HoldoutSimulator:
         )
 
     def _finalize_work_record(
-        self,
-        request: DeliveryRequest,
-        checkout_key: tuple[str, str, str],
-        task_seq: int,
-        assignments: Sequence[CandidateAssignment],
-        *,
-        focal_ref: LessonRef | None,
+        self, request: DeliveryRequest, checkout_key: tuple[str, str, str], task_seq: int,
+        assignments: Sequence[CandidateAssignment], *, focal_ref: LessonRef | None,
+        reactivated: set[LessonRef] | None = None,
     ) -> DeliveryHoldoutRecord:
+        self._delivery_seq += 1
         req_ctx = (request.principal_id, request.repo_id, request.checkout_id)
-        prior_ctx = self._task_context.get(request.task_id)
-        if prior_ctx is None:
-            consistent = True
-            self._task_context[request.task_id] = req_ctx
+        self._task_context.setdefault(request.task_id, req_ctx)
+        prior_arms = self._task_prior_arms.get(request.task_id)
+        react = reactivated or set()
+        if prior_arms is None:
+            consistent = not any(a.ref in react for a in assignments)
             self._task_prior_arms[request.task_id] = {a.ref: a.arm for a in assignments}
         else:
-            prior_arms = self._task_prior_arms[request.task_id]
-
             def _arm_ok(a: CandidateAssignment) -> bool:
-                if (request.task_id, a.ref) in self._task_inconsistent_refs:
+                if (request.task_id, a.ref) in self._task_inconsistent_refs or a.ref in react:
                     return False
                 prev = prior_arms.get(a.ref)
                 if prev is None or prev is a.arm:
                     return True
                 return (prev in (HoldoutArm.SHOW, HoldoutArm.HOLDOUT) and a.arm is HoldoutArm.INELIGIBLE_INACTIVE
                         and not a.delivered and not a.in_denominator)
-
-            consistent = (prior_ctx == req_ctx) and all(_arm_ok(a) for a in assignments)
+            consistent = (self._task_context[request.task_id] == req_ctx) and all(_arm_ok(a) for a in assignments)
             for a in assignments:
                 if not _arm_ok(a):
                     self._task_inconsistent_refs.add((request.task_id, a.ref))
                 prior_arms[a.ref] = a.arm
         deliv_seq = self._checkout_delivery_counter[checkout_key]
         for a in assignments:
+            if a.arm is HoldoutArm.INELIGIBLE_INACTIVE:
+                self._task_inactive_refs.add((request.task_id, a.ref))
             if a.delivered:
                 self._lesson_task_first_show.setdefault((checkout_key, a.ref), {}).setdefault(
-                    request.task_id, (deliv_seq, task_seq)
-                )
+                    request.task_id, (deliv_seq, task_seq))
         assign_tuple = tuple(assignments)
         return DeliveryHoldoutRecord(
-            delivery_id=request.delivery_id, task_id=request.task_id, seed=self.seed,
-            policy_version=self.policy.policy_version, policy_mode=self.policy.mode,
-            prepare_task_mode=PrepareTaskMode.WORK, assignments=assign_tuple,
-            request_digest=request.request_digest, idempotency_key=request.idempotency_key,
-            in_denominator=any(a.in_denominator for a in assign_tuple), focal_lesson_ref=focal_ref,
+            request.delivery_id, request.task_id, self.seed, self.policy.policy_version, self.policy.mode,
+            PrepareTaskMode.WORK, assign_tuple, request.request_digest, request.idempotency_key,
+            any(a.in_denominator for a in assign_tuple), focal_lesson_ref=focal_ref,
             consistent_with_prior_task_delivery=consistent,
             carryover_detected=any(a.carryover_detected for a in assign_tuple),
-        )
+            delivery_sequence=self._delivery_seq)
 
     def assign_delivery(self, request: DeliveryRequest) -> DeliveryHoldoutRecord:
         """Assign holdout arms for one ``prepare_task`` request deterministically."""
@@ -206,7 +202,12 @@ class HoldoutSimulator:
         if prior_ctx is not None and prior_ctx != req_ctx:
             raise BrainError(ErrorCode.IDENTITY_MISMATCH, "task context mismatch")
         if request.mode is PrepareTaskMode.DISCOVER:
-            return self._discover_record(request)
+            if request.delivery_id in self._emitted_delivery_ids:
+                raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "duplicate delivery_id")
+            self._task_context.setdefault(request.task_id, req_ctx)
+            self._delivery_seq += 1
+            self._emitted_delivery_ids[request.delivery_id] = request.task_id
+            return replace(self._discover_record(request), delivery_sequence=self._delivery_seq)
         assert request.idempotency_key is not None
         idem_key = (request.principal_id, request.idempotency_key)
         cached = self._idempotency.get(idem_key)
@@ -215,13 +216,12 @@ class HoldoutSimulator:
             if saved_digest != actual_digest:
                 raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "idempotency conflict")
             return replace(saved_record, replayed_from_idempotency=True)
-
-        record = (
-            self._assign_option_i(request)
-            if self.policy.mode is HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK
-            else self._assign_option_ii(request)
-        )
+        if request.delivery_id in self._emitted_delivery_ids:
+            raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "duplicate delivery_id")
+        record = (self._assign_option_i(request) if self.policy.mode is HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK
+                  else self._assign_option_ii(request))
         self._idempotency[idem_key] = (actual_digest, record)
+        self._emitted_delivery_ids[request.delivery_id] = request.task_id
         return record
 
     def _discover_record(self, request: DeliveryRequest) -> DeliveryHoldoutRecord:
@@ -244,42 +244,39 @@ class HoldoutSimulator:
     def _assign_option_i(self, request: DeliveryRequest) -> DeliveryHoldoutRecord:
         checkout_key, task_seq = self._checkout_and_task_seq(request)
         eligible = sorted(
-            (c for c in request.candidates if c.is_holdout_eligible),
-            key=lambda c: (c.selector_rank, -c.selector_score, c.ref.sort_key()),
-        )
+            (c for c in request.candidates if c.is_holdout_eligible
+             and (request.task_id, c.ref) not in self._task_inactive_refs),
+            key=lambda c: (c.selector_rank, -c.selector_score, c.ref.sort_key()))
         prior = self._task_focal.get(request.task_id)
-        focal_ref: LessonRef | None = None
-        focal_arm: HoldoutArm | None = None
+        focal_ref, focal_arm = None, None
         uniform = self.policy.focal_strategy is FocalSelectionStrategy.UNIFORM_ELIGIBLE
-
         if prior is not None:
             focal_ref, focal_arm, p_select = prior
         elif eligible:
             p_select = (1.0 / float(len(eligible))) if uniform else 1.0
-            if uniform:
-                u_sel = deterministic_unit_float(
-                    self.seed, self.policy.policy_version, "option_i_focal_select", {"task_id": request.task_id}
-                )
-                chosen = eligible[min(int(u_sel * len(eligible)), len(eligible) - 1)]
-            else:
-                chosen = eligible[0]
-            u_arm = deterministic_unit_float(
-                self.seed, self.policy.policy_version, "option_i_arm",
-                {"task_id": request.task_id, "lesson_ref": chosen.ref.to_dict()},
-            )
+            chosen = eligible[min(int(deterministic_unit_float(
+                self.seed, self.policy.policy_version, "option_i_focal_select", {"task_id": request.task_id}
+            ) * len(eligible)), len(eligible) - 1)] if uniform else eligible[0]
+            u_arm = deterministic_unit_float(self.seed, self.policy.policy_version, "option_i_arm",
+                                           {"task_id": request.task_id, "lesson_ref": chosen.ref.to_dict()})
             focal_arm = HoldoutArm.HOLDOUT if u_arm < self.policy.holdout_probability else HoldoutArm.SHOW
             focal_ref = chosen.ref
             self._task_focal[request.task_id] = (focal_ref, focal_arm, p_select)
         else:
             p_select = 0.0
-
-        assignments: list[CandidateAssignment] = []
-        p_hold = self.policy.holdout_probability
+        assignments, reactivated, p_hold = [], set[LessonRef](), self.policy.holdout_probability
         for candidate in request.candidates:
             carryover = self._has_cooldown_carryover(checkout_key, request.task_id, task_seq, candidate.ref)
+            if (request.task_id, candidate.ref) in self._task_inactive_refs:
+                if candidate.lifecycle_state is LessonLifecycleState.ACTIVE:
+                    reactivated.add(candidate.ref)
+                assignments.append(_make_assignment(
+                    candidate, arm=HoldoutArm.INELIGIBLE_INACTIVE, delivered=False, selection_probability=0.0,
+                    assignment_probability=0.0, focal_selected=False, policy_version=self.policy.policy_version,
+                    in_denominator=False, carryover_detected=carryover))
+                continue
             static_decision = _non_eligible_assignment(
-                candidate, policy_version=self.policy.policy_version, carryover_detected=carryover
-            )
+                candidate, policy_version=self.policy.policy_version, carryover_detected=carryover)
             if static_decision is not None:
                 assignments.append(static_decision)
             elif focal_ref is not None and candidate.ref == focal_ref and focal_arm is not None:
@@ -294,14 +291,22 @@ class HoldoutSimulator:
                     selection_probability=p_select if uniform else 0.0, assignment_probability=1.0,
                     focal_selected=False, policy_version=self.policy.policy_version, in_denominator=False,
                     carryover_detected=carryover))
-        return self._finalize_work_record(request, checkout_key, task_seq, assignments, focal_ref=focal_ref)
+        return self._finalize_work_record(request, checkout_key, task_seq, assignments,
+                                         focal_ref=focal_ref, reactivated=reactivated)
 
     def _assign_option_ii(self, request: DeliveryRequest) -> DeliveryHoldoutRecord:
         checkout_key, task_seq = self._checkout_and_task_seq(request)
-        assignments: list[CandidateAssignment] = []
-        p_hold = self.policy.holdout_probability
+        assignments, reactivated, p_hold = [], set[LessonRef](), self.policy.holdout_probability
         for candidate in request.candidates:
             carryover = self._has_cooldown_carryover(checkout_key, request.task_id, task_seq, candidate.ref)
+            if (request.task_id, candidate.ref) in self._task_inactive_refs:
+                if candidate.lifecycle_state is LessonLifecycleState.ACTIVE:
+                    reactivated.add(candidate.ref)
+                assignments.append(_make_assignment(
+                    candidate, arm=HoldoutArm.INELIGIBLE_INACTIVE, delivered=False, selection_probability=0.0,
+                    assignment_probability=0.0, focal_selected=False, policy_version=self.policy.policy_version,
+                    in_denominator=False, carryover_detected=carryover))
+                continue
             static_decision = _non_eligible_assignment(
                 candidate, policy_version=self.policy.policy_version, carryover_detected=carryover)
             if static_decision is not None:
@@ -319,7 +324,8 @@ class HoldoutSimulator:
                 candidate, arm=arm, delivered=(arm is HoldoutArm.SHOW), selection_probability=1.0,
                 assignment_probability=p_assign, focal_selected=False,
                 policy_version=self.policy.policy_version, in_denominator=True, carryover_detected=carryover))
-        return self._finalize_work_record(request, checkout_key, task_seq, assignments, focal_ref=None)
+        return self._finalize_work_record(request, checkout_key, task_seq, assignments,
+                                         focal_ref=None, reactivated=reactivated)
 
 
 @dataclass(frozen=True)
@@ -420,19 +426,13 @@ def compare_option_i_vs_option_ii(
 ) -> OptionComparisonResult:
     """Run §12.2 Option (i) and Option (ii) side-by-side on the exact same request sequence."""
     prob = require_probability(holdout_probability, label="holdout_probability")
-    policy_i = HoldoutPolicyConfig(
-        policy_version=f"{policy_version_prefix}-opt1", mode=HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK,
-        holdout_probability=prob, focal_strategy=focal_strategy,
-    )
-    policy_ii = HoldoutPolicyConfig(
-        policy_version=f"{policy_version_prefix}-opt2", mode=HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON,
-        holdout_probability=prob, focal_strategy=focal_strategy,
-    )
-    return OptionComparisonResult(
-        seed=seed, holdout_probability=prob,
-        option_i=run_policy_stream(seed=seed, policy=policy_i, requests=requests),
-        option_ii=run_policy_stream(seed=seed, policy=policy_ii, requests=requests),
-    )
+    policy_i = HoldoutPolicyConfig(f"{policy_version_prefix}-opt1", HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK,
+                                   prob, focal_strategy=focal_strategy)
+    policy_ii = HoldoutPolicyConfig(f"{policy_version_prefix}-opt2", HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON,
+                                    prob, focal_strategy=focal_strategy)
+    return OptionComparisonResult(seed=seed, holdout_probability=prob,
+                                  option_i=run_policy_stream(seed=seed, policy=policy_i, requests=requests),
+                                  option_ii=run_policy_stream(seed=seed, policy=policy_ii, requests=requests))
 
 
 def simulate_trial_observations(
@@ -449,7 +449,7 @@ def simulate_trial_observations(
     ):
         require_probability(p, label=lbl)
     require_finite_float(true_effect, label="true_effect")
-    if isinstance(seed, bool) or isinstance(num_tasks, bool) or num_tasks <= 0:
+    if type(seed) is not int or type(num_tasks) is not int or num_tasks <= 0:
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid simulation parameters")
     if read_ack_rate + served_only_rate > 1.0 + 1e-9:
         raise BrainError(ErrorCode.INVALID_INPUT, "read_ack_rate + served_only_rate exceeds 1.0")
@@ -464,9 +464,8 @@ def simulate_trial_observations(
             mode=PrepareTaskMode.WORK, task_id=task_id, principal_id="prin-sim-1",
             repo_id="repo-sim-1", checkout_id="co-sim-1", candidates=(candidate,))
         rec = sim.assign_delivery(DeliveryRequest(
-            delivery_id=delivery_id, task_id=task_id, principal_id="prin-sim-1", repo_id="repo-sim-1",
-            checkout_id="co-sim-1", idempotency_key=idem_key, mode=PrepareTaskMode.WORK,
-            candidates=(candidate,), request_digest=req_digest))
+            delivery_id, task_id, "prin-sim-1", "repo-sim-1", "co-sim-1", idem_key,
+            PrepareTaskMode.WORK, (candidate,), req_digest))
         item = rec.assignments[0]
         if item.arm is HoldoutArm.SHOW:
             u_exp = deterministic_unit_float(seed, policy.policy_version, "exposure", task_id)
@@ -487,11 +486,10 @@ def simulate_trial_observations(
         carryover = item.carryover_detected or (
             deterministic_unit_float(seed, policy.policy_version, "carryover", task_id) < carryover_rate)
         observations.append(HoldoutTrialObservation(
-            task_id=task_id, delivery_id=delivery_id, seed=seed, policy_version=policy.policy_version,
-            policy_mode=policy.mode, lesson_ref=lesson_ref, arm=item.arm, delivered=item.delivered,
-            selection_probability=item.selection_probability, assignment_probability=item.assignment_probability,
-            exposure_evidence=exposure, observation_completeness=completeness, outcome=outcome,
+            task_id, delivery_id, seed, policy.policy_version, policy.mode, lesson_ref, item.arm, item.delivered,
+            item.selection_probability, item.assignment_probability, exposure, completeness, outcome,
             within_outcome_window=True, carryover_detected=carryover, in_denominator=item.in_denominator,
             is_excluded=False, prepare_task_mode=PrepareTaskMode.WORK, candidate_kind=CandidateKind.LESSON,
-            consistent_with_prior_task_delivery=rec.consistent_with_prior_task_delivery))
+            consistent_with_prior_task_delivery=rec.consistent_with_prior_task_delivery,
+            delivery_sequence=rec.delivery_sequence))
     return tuple(observations)

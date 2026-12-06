@@ -124,14 +124,11 @@ def compute_public_skill_bundle_digest(public_name: str, filtered_resources: Seq
         "resources": [{"path": p, "sha256": digest_bytes(b), "size_bytes": len(b), "license_spdx": lic}
                       for p, b, lic in sorted(filtered_resources, key=lambda item: item[0])]}
     return digest_bytes(_cjson(payload))
-
-
 def _collect_forbidden_tokens(candidate: SkillCandidate) -> tuple[str, ...]:
     tokens: list[str] = [candidate.skill_ref.skill_id, candidate.owner_id, *candidate.internal_forbidden_tokens]
     for ref in candidate.lineage:
         tokens.extend((ref.owner_id, ref.repo_id, ref.source.id))
     return tuple(dict.fromkeys(tok for tok in tokens if tok))
-
 def _require_export_ready(policy: PolicyBundleState, lock: LockHwmState) -> str:
     if policy.schema_version != POLICY_SCHEMA_VERSION or lock.schema_version != LOCK_SCHEMA_VERSION:
         raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "unsupported policy or lock schema version")
@@ -144,7 +141,6 @@ def _require_export_ready(policy: PolicyBundleState, lock: LockHwmState) -> str:
     if policy.o1_policy.decision_status is O1DecisionStatus.UNRESOLVED or policy.o1_policy.bundle_license_spdx is None:
         raise reject(RejectCode.O1_LICENSE_UNRESOLVED, ErrorCode.POLICY_UNAVAILABLE)
     return policy.o1_policy.bundle_license_spdx
-
 def _verify_candidate_lineage_egress(candidate: SkillCandidate, policy: PolicyBundleState) -> None:
     if candidate.unknown_source or not candidate.lineage:
         raise reject(RejectCode.LINEAGE_UNKNOWN)
@@ -157,8 +153,6 @@ def _verify_candidate_lineage_egress(candidate: SkillCandidate, policy: PolicyBu
             raise reject(RejectCode.RESOURCE_QUARANTINED)
         if ref.source.digest in policy.revoked_rights_digests:
             raise reject(RejectCode.RIGHTS_DISALLOWED)
-
-
 def _verify_resource_rights(
     resource: SkillResourceInput, rights_matrix: Mapping[str, ResourceDistributionEntry], o1: O1LicensePolicy
 ) -> ResourceDistributionEntry:
@@ -174,8 +168,6 @@ def _verify_resource_rights(
     if entry.license_spdx not in o1.compatible_resource_licenses:
         raise reject(RejectCode.LICENSE_INCOMPATIBLE)
     return entry
-
-
 def _verify_candidate_eligibility(
     candidate: SkillCandidate, policy: PolicyBundleState, rights_matrix: Mapping[str, ResourceDistributionEntry],
     *, main_store: MainStoreSkillSnapshot | None = None,
@@ -354,8 +346,6 @@ def stage_public_bundle(
         source_skill_refs=[c.skill_ref for c in candidates], filtered_resource_digests=res_digests)
     return StagedPublicBundle(manifest, archive, manifest_digest, archive.archive_digest(),
                               skill_records, filtered_by_path, res_digests, sub_id)
-
-
 def _verify_approval_binding(
     staged: StagedPublicBundle, approval: SkillPublishApproval, policy: PolicyBundleState, now: datetime
 ) -> None:
@@ -377,16 +367,14 @@ def _verify_approval_binding(
     ):
         if bad:
             raise reject(code)
-    if (tuple(sorted(msg.resource_digests, key=lambda d: d.name)) != staged.approval_resource_digests
-            or set(approval.approved_filtered_bytes) != set(staged.filtered_bytes_by_path)
-            or any(approval.approved_filtered_bytes[p] != b for p, b in staged.filtered_bytes_by_path.items())
-            or tuple(sorted(approval.approved_source_refs, key=repr))
+    res_diff = (tuple(sorted(msg.resource_digests, key=lambda d: d.name)) != staged.approval_resource_digests
+                or set(approval.approved_filtered_bytes) != set(staged.filtered_bytes_by_path)
+                or any(approval.approved_filtered_bytes[p] != b for p, b in staged.filtered_bytes_by_path.items()))
+    if res_diff:
+        raise reject(RejectCode.RESOURCE_CHANGED_AFTER_APPROVAL)
+    if (tuple(sorted(approval.approved_source_refs, key=repr))
             != tuple(sorted((r.source_skill_ref for r in staged.skill_records), key=repr))):
-        raise reject(RejectCode.RESOURCE_CHANGED_AFTER_APPROVAL
-                     if set(approval.approved_filtered_bytes) != set(staged.filtered_bytes_by_path)
-                     or tuple(sorted(msg.resource_digests, key=lambda d: d.name)) != staged.approval_resource_digests
-                     or any(approval.approved_filtered_bytes[p] != b for p, b in staged.filtered_bytes_by_path.items())
-                     else RejectCode.APPROVAL_SUBJECT_MISMATCH)
+        raise reject(RejectCode.APPROVAL_SUBJECT_MISMATCH)
 
 
 def verify_pre_publish(
@@ -414,8 +402,8 @@ def verify_pre_publish(
             raise reject(RejectCode.SKILL_REVOKED)
         current = candidate_by_ref.get(record.source_skill_ref)
         m_skill = manifest_skills_by_name.get(record.public_id.public_name)
-        if (current is None or m_skill is None or current.public_name != record.public_id.public_name
-                or m_skill.public_id != record.public_id or m_skill.summary != current.summary):
+        if current is None or m_skill is None or current.public_name != record.public_id.public_name or (
+                m_skill.public_id != record.public_id or m_skill.summary != current.summary):
             raise reject(RejectCode.RESOURCE_CHANGED_AFTER_APPROVAL)
         entries = _verify_candidate_eligibility(current, policy, rights_matrix, main_store=main_store)
         pfx = f"skills/{current.public_name}/"
@@ -436,11 +424,10 @@ def verify_pre_publish(
             if cur_f != approval.approved_filtered_bytes[m.bundle_path] or cur_f_digest != m.filtered_digest:
                 raise reject(RejectCode.RESOURCE_CHANGED_AFTER_APPROVAL)
             cur_entry = entries[cur_res.rel_path]
-            fallback = "owner-authored" if cur_entry.origin is ResourceOrigin.OWNER_AUTHORED else "third-party-verified"
-            exp_attr = cur_entry.attribution_label or fallback
+            exp_attr = cur_entry.attribution_label or (
+                "owner-authored" if cur_entry.origin is ResourceOrigin.OWNER_AUTHORED else "third-party-verified")
             if (cur_entry.license_spdx is None or m_res.license_spdx != cur_entry.license_spdx
-                    or m_res.attribution != exp_attr or m_res.sha256 != cur_f_digest
-                    or m_res.size_bytes != len(cur_f)):
+                    or m_res.attribution != exp_attr or m_res.sha256 != cur_f_digest or m_res.size_bytes != len(cur_f)):
                 raise reject(RejectCode.RESOURCE_CHANGED_AFTER_APPROVAL)
             res_licenses.add(cur_entry.license_spdx)
             expected_archive_files.append((m.bundle_path, cur_f))
@@ -455,10 +442,10 @@ def verify_pre_publish(
     if tuple((f.bundle_path, f.content_bytes) for f in staged.archive.files) != tuple(expected_archive_files):
         raise reject(RejectCode.RESOURCE_CHANGED_AFTER_APPROVAL)
     expected_revs = compute_required_revocations(policy, fallback_timestamp=staged.manifest.published_at)
-    if expected_revs != staged.manifest.revocations:
-        raise reject(RejectCode.REVOCATION_LIST_STALE)
     if any(s.public_id in {r.public_id for r in expected_revs} for s in staged.manifest.skills):
         raise reject(RejectCode.SKILL_REVOKED)
+    if expected_revs != staged.manifest.revocations:
+        raise reject(RejectCode.REVOCATION_LIST_STALE)
     if scan_for_internal_leaks(staged.archive.to_dict(), forbidden_tokens=all_tokens):
         raise reject(RejectCode.INTERNAL_REF_LEAK)
 
@@ -480,18 +467,25 @@ def publish_approved_bundle(
     filter_fn: PublicFilterFn = default_public_filter, main_store: MainStoreSkillSnapshot | None = None,
     emit_fn: Callable[[PublicBundleArchive], None] | None = None, crash_after_emit_before_complete: bool = False,
     on_intent_committed: Callable[[PolicyBundleState, LockHwmState], None] | None = None,
+    on_export_completed: Callable[[PolicyBundleState], None] | None = None,
 ) -> PublishLifecycleOutcome:
-    """Execute the full crash-safe publish sequence: verify -> durable intent -> emit -> complete."""
+    """Execute crash-safe publish: verify -> durable intent persistence -> optional emit -> completion."""
     require_opaque_id(export_id, label="export_id")
     require_canonical_timestamp(completed_at)
+    if emit_fn is not None and on_intent_committed is None:
+        raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "on_intent_committed persistence hook required before emit_fn")
     verify_pre_publish(staged, approval=approval, current_candidates=current_candidates, policy=policy, lock=lock,
                        rights_matrix=rights_matrix, now=now, filter_fn=filter_fn, main_store=main_store)
     p_intent, lock_after = commit_export_intent(policy, lock, export_id=export_id, manifest=staged.manifest,
                                                 skills=staged.skill_records, nonce=approval.message.nonce)
     if on_intent_committed is not None:
         on_intent_committed(p_intent, lock_after)
-    if emit_fn is not None:
-        emit_fn(staged.archive)
-    p_done = (p_intent if crash_after_emit_before_complete
-              else record_export_completed(p_intent, export_id=export_id, completed_at=completed_at))
-    return PublishLifecycleOutcome(export_id, p_done, lock_after, staged.archive, not crash_after_emit_before_complete)
+    if emit_fn is None:
+        return PublishLifecycleOutcome(export_id, p_intent, lock_after, staged.archive, False)
+    emit_fn(staged.archive)
+    if crash_after_emit_before_complete:
+        return PublishLifecycleOutcome(export_id, p_intent, lock_after, staged.archive, False)
+    p_done = record_export_completed(p_intent, export_id=export_id, completed_at=completed_at)
+    if on_export_completed is not None:
+        on_export_completed(p_done)
+    return PublishLifecycleOutcome(export_id, p_done, lock_after, staged.archive, True)

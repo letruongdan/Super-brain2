@@ -243,13 +243,20 @@ def test_manifest_rights_matrix_and_fail_closed_twins() -> None:
                 rk = _s(mut, "resource_key")
                 cur_store = pb.MainStoreSkillSnapshot(
                     1, store.skills, {**store.blob_bytes, inputs[rk].source_digest: new_b})
+        trace: list[str] = []
+        def _on_emit(_a: pb.PublicBundleArchive, ev: list[str] = trace) -> None:
+            ev.append("emit")
+
+        def _on_commit(_p: pb.PolicyBundleState, _l: pb.LockHwmState, ev: list[str] = trace) -> None:
+            ev.append("commit")
+
         out, pub_dto = app.publish_public_bundle_checked(
             staged, export_id=f"exp-{cid}", approval=apr, current_candidates=[cur_cand], policy=pol,
             lock=pb.LockHwmState(), rights_matrix=built, now=NOW, completed_at=COMPLETED_AT,
-            filter_fn=real_filter, main_store=cur_store,
-        )
+            filter_fn=real_filter, main_store=cur_store, emit_fn=_on_emit, on_intent_committed=_on_commit)
         if _s(case, "kind") == "positive":
-            assert out is not None and pub_dto.outcome == "published" and pub_dto.leak_scan_passed
+            assert out is not None and pub_dto.outcome == "published" and pub_dto.leak_scan_passed and (
+                trace == ["commit", "emit"])
             assert pub_dto.public_skill_ids == (_s(case, "expected_public_id"),)
             assert pub_dto.to_json_bytes() == canonical_json(pub_dto.to_dict())
             assert pub_dto.to_json() == pub_dto.to_json_bytes().decode("utf-8")
@@ -292,16 +299,12 @@ def test_public_id_ignores_internal_epochs_and_readiness() -> None:
         pb.LockHwmState(schema_version=99)
     with pytest.raises(BrainError):
         pb.PolicyBundleState(STORE_ID, OWNER_ID, 1, pol.o1_policy, schema_version=99)
-
-
 def _rev_ctx() -> tuple[JsonDict, dict[str, pb.SkillResourceInput], dict[str, pb.ResourceDistributionEntry],
                         pb.PolicyBundleState, dict[str, pb.SkillCandidate]]:
     m_fx, rev_fx = _load("manifest_and_rights_cases.json"), _load("revocation_crash_restore_cases.json")
     inputs, matrix, _ = _build_resources(_dl(m_fx["resources"]))
     raw_skills = cast(JsonDict, rev_fx["skills"])
     return rev_fx, inputs, matrix, _base_policy(), {k: _cand(cast(JsonDict, raw_skills[k]), inputs) for k in raw_skills}
-
-
 def _st(
     cand: pb.SkillCandidate, pol: pb.PolicyBundleState, lock: pb.LockHwmState,
     matrix: dict[str, pb.ResourceDistributionEntry], ts: str = PUBLISHED_AT,
@@ -309,20 +312,17 @@ def _st(
 ) -> tuple[pb.StagedPublicBundle | None, app.PublicBundleOperationResult]:
     return app.stage_public_bundle_for_approval(
         [cand], policy=pol, lock=lock, rights_matrix=matrix, target_destination=DEST, published_at=ts, main_store=ms)
-
-
 def _rec(
     pol: pb.PolicyBundleState, lock: pb.LockHwmState, obs: list[pb.PublicBundleManifest], *,
     nonce: str, extra: tuple[pb.PublicSkillId, ...] = (), known: tuple[pb.SkillCandidate, ...] = (),
 ) -> tuple[pb.PolicyBundleState, pb.LockHwmState, app.PublicBundleOperationResult]:
+    k_recs = app.match_known_export_records(obs, known) if known else ()
     sub = pb.reconcile_subject_id(
         store_id=pol.store_id, trust_generation=pol.trust_generation,
-        observed_manifests=obs, additional_revoked_public_ids=extra)
+        observed_manifests=obs, additional_revoked_public_ids=extra, known_records=k_recs)
     return app.reconcile_public_bundle_history(
         pol, lock, observed_manifests=obs, approval=_sign_rec(pol, sub, nonce=nonce),
         channel=ka.ApprovalChannel.PASSKEY_UV, now=NOW, additional_revoked_public_ids=extra, known_candidates=known)
-
-
 def _pub(
     cand: pb.SkillCandidate, *, pol: pb.PolicyBundleState, lock: pb.LockHwmState,
     matrix: dict[str, pb.ResourceDistributionEntry], export_id: str, nonce: str,
@@ -331,16 +331,20 @@ def _pub(
 ) -> tuple[pb.PolicyBundleState, pb.LockHwmState, pb.PublicBundleArchive, pb.SkillPublishApproval]:
     st, _ = _st(cand, pol, lock, matrix, ms=main_store)
     assert st is not None
-    apr = _sign_pub(st, pol, (cand.skill_ref,), nonce=nonce)
+    apr, trace = _sign_pub(st, pol, (cand.skill_ref,), nonce=nonce), []
+    def commit_cb(p: pb.PolicyBundleState, _lk: pb.LockHwmState) -> None:
+        assert export_id in p.export_intents
+        trace.append("commit")
     def emit_cb(arch: pb.PublicBundleArchive) -> None:
+        assert trace == ["commit"]
+        trace.append("emit")
         if reg is not None:
             reg[0] = reg[0].record_received(arch)
     out, _ = app.publish_public_bundle_checked(
         st, export_id=export_id, approval=apr, current_candidates=[cand], policy=pol, lock=lock,
         rights_matrix=matrix, now=NOW, completed_at=COMPLETED_AT, main_store=main_store,
-        emit_fn=emit_cb if reg is not None else None, crash_after_emit_before_complete=crash,
-    )
-    assert out is not None
+        emit_fn=emit_cb, crash_after_emit_before_complete=crash, on_intent_committed=commit_cb)
+    assert out is not None and trace == ["commit", "emit"]
     return out.policy, out.lock, out.archive, apr
 
 
@@ -404,10 +408,7 @@ def test_case104_crash_main_restore_and_component_quarantine() -> None:
     assert cq_dto.reject_code == _s(s_comp, "expected_restage_reject_code")
     r_pol = pb.revoke_distribution_rights(pc, s_dig, revoked_at=COMPLETED_AT)
     assert {r.reason_code for r in pb.compute_required_revocations(r_pol)} == {
-        pb.RevocationReasonCode.DISTRIBUTION_RIGHTS_REVOKED
-    }
-
-
+        pb.RevocationReasonCode.DISTRIBUTION_RIGHTS_REVOKED}
 def test_case104_policy_restore_and_post_sign_revocation() -> None:
     rev_fx, _, matrix, backup_pol, cands = _rev_ctx()
     scens = {s["scenario_id"]: s for s in _dl(rev_fx["scenarios"])}
@@ -422,25 +423,23 @@ def test_case104_policy_restore_and_post_sign_revocation() -> None:
         live_pol, live_lock = pb.restore_policy_store(live_pol, live_lock, backup_pol)
         gens.append(live_pol.trust_generation)
         assert live_pol.reconciliation_required and live_lock.reconciliation_required
-    assert gens == [2, 3, 4]
-    assert _st(cands["skill_clean"], live_pol, live_lock, matrix, ts=COMPLETED_AT)[1].reject_code == _s(
-        s_loss, "expected_blocked_reject_code"
-    )
+    assert gens == [2, 3, 4] and (
+        _st(cands["skill_clean"], live_pol, live_lock, matrix, ts=COMPLETED_AT)[1].reject_code
+        == _s(s_loss, "expected_blocked_reject_code"))
 
     obs, r1_pid = [b.manifest for b in reg[0].published_bundles], arch1.manifest.skills[0].public_id
     _, _, nomatch_dto = _rec(live_pol, live_lock, obs, nonce="n-rec-0", extra=(r1_pid,))
     assert r1_pid.canonical_id in nomatch_dto.revoked_public_ids
     rec_pol, rec_lock, rec_dto = _rec(live_pol, live_lock, obs, nonce="n-rec-1", known=(cands["skill_r"],))
-    assert rec_dto.outcome == "reconciled" and not rec_pol.reconciliation_required and rec_pol.next_bundle_sequence == 2
-
+    assert not rec_pol.reconciliation_required and rec_pol.next_bundle_sequence == 2 and (
+        rec_dto.outcome == "reconciled")
     sc = cands["skill_clean"]
     st2, _ = _st(sc, rec_pol, rec_lock, matrix, ts=COMPLETED_AT)
     assert st2 is not None and not st2.manifest.revocations
     def pub_c(st: pb.StagedPublicBundle, eid: str, apr: pb.SkillPublishApproval, p: pb.PolicyBundleState) -> str | None:
         _, dto = app.publish_public_bundle_checked(
             st, export_id=eid, approval=apr, current_candidates=[sc], policy=p, lock=rec_lock,
-            rights_matrix=matrix, now=NOW, completed_at=COMPLETED_AT,
-        )
+            rights_matrix=matrix, now=NOW, completed_at=COMPLETED_AT)
         return dto.reject_code if dto.outcome == "rejected" else f"ok:{len(dto.revoked_public_ids)}"
 
     old_apr = _sign_pub(st2, backup_pol, (sc.skill_ref,), nonce="n-og")
@@ -487,5 +486,6 @@ def test_case104_marker_restore_hwm_fence_and_reconcile_coverage() -> None:
         with pytest.raises(BrainError) as err:
             _rec(lost_pol, lost_lock, bad_obs, nonce=nonce)
         assert err.value.code.value == _s(s_cov, "expected_error_code")
-    ok_pol, _, ok_dto = _rec(lost_pol, lost_lock, [a1.manifest, a2.manifest], nonce="n-full")
+    ok_pol, _, ok_dto = _rec(lost_pol, lost_lock, [a1.manifest, a2.manifest], nonce="n-full",
+                             known=(cands["skill_r"], cands["skill_clean"]))
     assert ok_dto.outcome == "reconciled" and not ok_pol.reconciliation_required and ok_pol.next_bundle_sequence == 3

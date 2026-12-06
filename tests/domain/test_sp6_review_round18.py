@@ -109,18 +109,18 @@ def test_r18_p2_2_batch_delivery_task_uniqueness_non_rand_dups_and_work_bucket_c
     assert all(not e.pipeline_has_valid_assignments for e in ev_diff_ref.evaluations)
 
     # 3. Non-randomized duplicates on (lesson_ref, delivery_id): exact replay clean vs field conflicts fail.
-    nf_row = _obs("tx", "dx", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False)
+    nf_row = _obs("tx", "dx", ref_a, arm=ho.HoldoutArm.SHOW, delivered=True, in_denom=False)
     ev_dup_ok = ho.evaluate_holdout_batch((*base60, nf_row, nf_row), deployment_mode=ho.DeploymentMode.MULTI_USER)
     assert ev_dup_ok.pipeline_violations == () and ev_dup_ok.evaluations[0].evidence_label is ho.EvidenceLabel.CAUSAL
 
     for bad_dup, exp_code in (
         (dataclasses.replace(nf_row, delivered=False), "inconsistent_task_assignment"),
-        (_obs("tx", "dx", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False, pv="pv-2"), "inconsistent_task_assignment"),
-        (_obs("tx", "dx", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False,
-              mode=ho.HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON), "inconsistent_task_assignment"),
-        (_obs("tx", "dx", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False, seed=99), "inconsistent_task_assignment"),
-        (_obs("tx", "dx", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False, s_prob=0.25), "inconsistent_task_propensity"),
-        (_obs("tx", "dx", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False, a_prob=0.25), "inconsistent_task_propensity"),
+        (dataclasses.replace(nf_row, policy_version="pv-2"), "inconsistent_task_assignment"),
+        (dataclasses.replace(nf_row, policy_mode=ho.HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON),
+         "inconsistent_task_assignment"),
+        (dataclasses.replace(nf_row, seed=99), "inconsistent_task_assignment"),
+        (dataclasses.replace(nf_row, selection_probability=0.25), "inconsistent_task_propensity"),
+        (dataclasses.replace(nf_row, assignment_probability=0.25), "inconsistent_task_propensity"),
     ):
         ev_bad = ho.evaluate_holdout_batch((nf_row, bad_dup), deployment_mode=ho.DeploymentMode.MULTI_USER)
         ev_bad_mix = ho.evaluate_holdout_batch(
@@ -150,7 +150,8 @@ def test_r18_p2_2_batch_delivery_task_uniqueness_non_rand_dups_and_work_bucket_c
              exp=ho.ExposureEvidence.UNKNOWN, in_denom=False),
         observation_completeness=ho.ObservationCompleteness.MISSING, outcome=ho.TaskOutcomeValue.UNKNOWN)
     disc_ok = dataclasses.replace(
-        _obs("tx", "db", ref_a, arm=ho.HoldoutArm.OUT_OF_SCOPE_DISCOVER, in_denom=False),
+        _obs("tx", "db", ref_a, arm=ho.HoldoutArm.OUT_OF_SCOPE_DISCOVER, delivered=False,
+             exp=ho.ExposureEvidence.UNKNOWN, in_denom=False),
         prepare_task_mode=ho.PrepareTaskMode.DISCOVER)
     ev_pos = ho.evaluate_holdout_batch(
         (*base60, _obs("tx", "da", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False), disc_ok, inact_ok),

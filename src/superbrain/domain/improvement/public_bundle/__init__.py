@@ -77,6 +77,7 @@ from superbrain.domain.improvement.public_bundle.revocation import (
     revoke_public_id,
     revoke_skill_id,
     revoke_skill_ref,
+    sync_lock_security_hwm,
 )
 
 __all__ = [
@@ -151,5 +152,6 @@ __all__ = [
     "scan_for_internal_leaks",
     "skill_publish_subject_id",
     "stage_public_bundle",
+    "sync_lock_security_hwm",
     "verify_pre_publish",
 ]

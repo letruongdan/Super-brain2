@@ -251,19 +251,21 @@ def _run_fixture_case(raw: dict[str, Any]) -> ProposalEvaluationDto:
     assert dto.matched_oracle and dto.outcome == exp["outcome"], (raw["case_id"], dto)
     approve_st = next((s for s in dto.stages if s.phase == "approve"), None)
     assurance = approve_st.assurance_level if approve_st is not None else last.assurance_level
-    for k, actual in {
-        "server_risk_level": last.risk_level, "approval_action": last.approval_action,
-        "terminal_eligible": last.terminal_eligible, "assurance_level": assurance,
-        "final_status": last.proposal_status, "checkout_mutated": last.checkout_mutated,
-        "requires_regeneration": last.requires_regeneration, "skill_head_updated": last.skill_head_updated,
-        "bypassed": last.bypassed, "challenge_issued": last.challenge_issued,
-        "risk_policy_version": last.risk_policy_version,
-        "error_code": last.error_code, "error_reason": last.error_reason,
-    }.items():
-        assert k not in exp or actual == exp[k], (raw["case_id"], k, actual, exp[k])
+    assert all(
+        (k not in exp or actual == exp[k])
+        for k, actual in {
+            "server_risk_level": last.risk_level, "approval_action": last.approval_action,
+            "terminal_eligible": last.terminal_eligible, "assurance_level": assurance,
+            "final_status": last.proposal_status, "checkout_mutated": last.checkout_mutated,
+            "requires_regeneration": last.requires_regeneration, "skill_head_updated": last.skill_head_updated,
+            "bypassed": last.bypassed, "challenge_issued": last.challenge_issued,
+            "risk_policy_version": last.risk_policy_version,
+            "error_code": last.error_code, "error_reason": last.error_reason,
+        }.items()
+    ), raw["case_id"]
     phase_world = fin_world if last.phase == "apply" else (app_world if last.phase == "approve" else gen_world)
-    assert last.risk_policy_version == phase_world.policy.risk_policy_version, raw["case_id"]
-    assert "requires_change_proposal" not in exp or dto.requires_change_proposal is exp["requires_change_proposal"]
+    assert last.risk_policy_version == phase_world.policy.risk_policy_version and (
+        "requires_change_proposal" not in exp or dto.requires_change_proposal is exp["requires_change_proposal"])
     return dto
 
 
@@ -303,17 +305,18 @@ def test_spec_pin_doc_alignment_and_canonical_matrix_dto() -> None:
             act, risk = ApprovalAction(dto_row.approval_action), RiskLevel(dto_row.default_risk_level)
             ch_t = sorted(c.value for c in required_channels(act, risk, terminal_eligible=True))
             ch_f = sorted(c.value for c in required_channels(act, risk, terminal_eligible=False))
-            assert sorted(raw_row["expected_channels"]) == ch_t
-            assert raw_row["terminal_requires_layer2_verified"] is ("terminal" in ch_t and "terminal" not in ch_f)
+            assert sorted(raw_row["expected_channels"]) == ch_t and (
+                raw_row["terminal_requires_layer2_verified"] is ("terminal" in ch_t and "terminal" not in ch_f))
         else:
             assert raw_row["expected_channels"] == [] and raw_row["terminal_requires_layer2_verified"] is False
-    for d in OPEN_POLICY_DECISIONS:
-        assert d.decision_id in doc_text and any(fd["decision_id"] == d.decision_id for fd in fx_mat["open_decisions"])
+    fx_ids = [fd["decision_id"] for fd in fx_mat["open_decisions"]]
+    assert len(fx_ids) == len(set(fx_ids)) and set(fx_ids) == {d.decision_id for d in OPEN_POLICY_DECISIONS}
+    assert all(d.decision_id in doc_text for d in OPEN_POLICY_DECISIONS)
     matrix_signals_by_key: dict[tuple[ComponentId, DeliveryChannel], set[SignalKind]] = {}
     for row in COMPONENT_ELIGIBILITY_MATRIX:
         matrix_signals_by_key.setdefault((row.component, row.channel), set()).update(row.trigger_signals)
-    assert set(matrix_signals_by_key) == set(ELIGIBILITY_MATRIX_SPECS)
-    assert all(set(sigs) == matrix_signals_by_key[k] for k, (sigs, _) in ELIGIBILITY_MATRIX_SPECS.items())
+    assert set(matrix_signals_by_key) == set(ELIGIBILITY_MATRIX_SPECS) and all(
+        set(sigs) == matrix_signals_by_key[k] for k, (sigs, _) in ELIGIBILITY_MATRIX_SPECS.items())
     assert set(C6_SIGNAL_SCOPES) == set(ELIGIBILITY_MATRIX_SPECS[(ComponentId.C6, DeliveryChannel.DYNAMIC)][0])
 
 
@@ -323,13 +326,14 @@ def test_all_fixture_cases_and_positive_twins_with_canonical_report() -> None:
     for fname in ("valid_and_evidence_cases.json", "drift_and_q25_cases.json"):
         payload = json.loads((FIXTURE_DIR / fname).read_text(encoding="utf-8"))
         assert (payload["spec_path"], payload["spec_sha256"], payload["base_commit"]) == (
-            SPEC_PATH, SPEC_SHA256, BASE_COMMIT,
-        )
+            SPEC_PATH, SPEC_SHA256, BASE_COMMIT)
         all_raw.extend(payload["cases"])
+    assert len({c["case_id"] for c in all_raw}) == len(all_raw)
     by_id = {c["case_id"]: c for c in all_raw}
+    valid_dec_ids = {d.decision_id for d in OPEN_POLICY_DECISIONS}
     for c in all_raw:
-        t_ok = by_id[c["twin_of"]]["expected"]["final_accepted"]
-        assert c["twin_of"] in by_id and (c["expected"]["final_accepted"] or t_ok)
+        assert set(c.get("open_decision_ids", ())) <= valid_dec_ids and c["twin_of"] in by_id and (
+            c["expected"]["final_accepted"] or by_id[c["twin_of"]]["expected"]["final_accepted"])
     dtos = tuple(_run_fixture_case(c) for c in all_raw)
     report = build_proposal_oracle_report(dtos)
     assert report.total_cases >= 55 and report.matched_cases == report.total_cases and report.mismatched_cases == 0
@@ -390,36 +394,29 @@ def test_real_checkout_zero_mutation_q25_and_review_apply_parity(trusted_tmp: Pa
     assert not rep.accepted and rep.error_reason == "approval_nonce_replayed"
     exp = _app_term(timedelta(minutes=11), set())[1]
     assert not exp.accepted and exp.error_code is ErrorCode.UNAUTHENTICATED
-    for bad_rel in (
-        ".claude/skills/s/SKILL.md", ".CLAUDE\\Skills\\s.md", ".codex/skills/x.md", ".agents/skills/x.md",
-        ".gemini/skills/x.md", ".gemini/antigravity/skills/x.md", ".gemini/config/skills/x.md",
-        ".git/hooks/pre-commit", "a/../.codex/skills/x.md", "\\\\server\\share\\x.md", "CLAUDE.md:stream", "COM1",
-    ):
+    for bad_rel in (".claude/skills/s/SKILL.md", ".CLAUDE\\Skills\\s.md", ".codex/skills/x.md", ".agents/skills/x.md",
+                    ".gemini/skills/x.md", ".gemini/antigravity/skills/x.md", ".gemini/config/skills/x.md",
+                    ".git/hooks/pre-commit", "a/../.codex/skills/x.md", "\\\\server\\share\\x.md",
+                    "CLAUDE.md:stream", "COM1"):
         b_dec, b_rec, b_ph = evaluate_proposal_generation(
-            replace(req, targets=(replace(spec, rel_path=bad_rel),)), world, now=BASE_TIME,
-        )
-        assert b_dec.outcome is EligibilityOutcome.REJECT_Q25_FORBIDDEN and b_rec is None
-        assert not b_ph.challenge_issued and digest_tree(checkout) == before_tree
+            replace(req, targets=(replace(spec, rel_path=bad_rel),)), world, now=BASE_TIME)
+        assert b_dec.outcome is EligibilityOutcome.REJECT_Q25_FORBIDDEN and b_rec is None and (
+            not b_ph.challenge_issued and digest_tree(checkout) == before_tree)
     rt = open_kernel_job_runtime(data_root, os_, role="sp6-d-parity")
     try:
-        rt.policy.enroll_first_signer(
-            SignerEnrollment(owner_id="dan", channel=ApprovalChannel.SSH_KEY, public_key=_ssh_pub()),
-        )
-        svc = ReviewApplyService(
-            StoreProposalAdapter(rt.store, os_), PolicyApplyAuthority(rt.policy), os_,
-            data_root=data_root, home_dir=home,
-        )
+        rt.policy.enroll_first_signer(SignerEnrollment(owner_id="dan", channel=ApprovalChannel.SSH_KEY,
+                                                       public_key=_ssh_pub()))
+        svc = ReviewApplyService(StoreProposalAdapter(rt.store, os_), PolicyApplyAuthority(rt.policy), os_,
+                                 data_root=data_root, home_dir=home)
         with pytest.raises(BrainError) as q25_exc:
             svc.create_proposal(
                 owner_id="dan", kind="improvement", reason="bad q25", resources=(RiskResource("c1"),),
-                targets=(TargetWriteInput(checkout, ".agents/skills/a/SKILL.md", b"x", ManagedFormat.RAW, "s"),),
-            )
+                targets=(TargetWriteInput(checkout, ".agents/skills/a/SKILL.md", b"x", ManagedFormat.RAW, "s"),))
         assert q25_exc.value.code is ErrorCode.UNSAFE_PATH
         prop = svc.create_proposal(
             owner_id="dan", kind="improvement", reason="c2 guardrail", resources=(RiskResource("c2"),),
             client_risk_hint="low",
-            targets=(TargetWriteInput(checkout, "CLAUDE.md", b"# X\n", ManagedFormat.MARKDOWN, "s1", D_C),),
-        )
+            targets=(TargetWriteInput(checkout, "CLAUDE.md", b"# X\n", ManagedFormat.MARKDOWN, "s1", D_C),))
         assert prop.risk_level is RiskLevel.HIGH and digest_tree(checkout) == before_tree
     finally:
         rt.close()

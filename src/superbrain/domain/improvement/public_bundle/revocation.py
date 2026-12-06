@@ -23,6 +23,7 @@ from superbrain.domain.improvement.public_bundle._reconcile import (
     collect_manifest_reconciliation,
     validate_reconcile_approval_fields,
     validate_recovery_markers,
+    verify_marker_recovery,
 )
 from superbrain.domain.improvement.public_bundle._reconcile import (
     reconcile_subject_id as reconcile_subject_id,
@@ -249,7 +250,8 @@ def commit_export_intent(
         raise reject(RejectCode.RECONCILIATION_REQUIRED, ErrorCode.POLICY_UNAVAILABLE)
     if (nonce in policy.used_nonces or manifest.bundle_sequence != policy.next_bundle_sequence
             or policy.trust_generation < lock.trust_generation_hwm
-            or policy.next_bundle_sequence <= lock.export_sequence_hwm):
+            or policy.next_bundle_sequence <= lock.export_sequence_hwm
+            or policy.security_epoch < lock.security_epoch_hwm):
         raise reject(RejectCode.APPROVAL_INVALID)
     if export_id in policy.export_intents:
         raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "duplicate export intent id")
@@ -291,9 +293,14 @@ def quarantine_digest(policy: PolicyBundleState, digest: str) -> PolicyBundleSta
                    security_epoch=policy.security_epoch + 1)
 
 
-def _revoke_entry(
-    policy: PolicyBundleState,
-) -> int:
+def sync_lock_security_hwm(policy: PolicyBundleState, lock: LockHwmState) -> LockHwmState:
+    """Advance ``lock.security_epoch_hwm`` to match ``policy.security_epoch`` upon durable mutation."""
+    if policy.schema_version != POLICY_SCHEMA_VERSION or lock.schema_version != LOCK_SCHEMA_VERSION:
+        raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "unsupported policy or lock schema version")
+    return replace(lock, security_epoch_hwm=max(lock.security_epoch_hwm, policy.security_epoch))
+
+
+def _revoke_entry(policy: PolicyBundleState) -> int:
     return policy.security_epoch + 1
 
 
@@ -377,13 +384,9 @@ def restore_policy_store(
                    backup_policy.trust_generation) + 1
     live_max_seq, backup_max_seq = _max_export_sequence(live_policy), _max_export_sequence(backup_policy)
     markers_lost = (
-        lock.security_markers_unverified
-        or backup_policy.security_markers_unverified
-        or (live_policy.security_markers_unverified if live_policy is not None else False)
-        or (live_policy is None and lock.security_epoch_hwm > backup_policy.security_epoch)
-        or (live_policy is not None and lock.security_epoch_hwm > max(
-            live_policy.security_epoch, backup_policy.security_epoch
-        ))
+        (live_policy is None)
+        or lock.security_markers_unverified or backup_policy.security_markers_unverified
+        or live_policy.security_markers_unverified or (live_policy.security_epoch < lock.security_epoch_hwm)
     )
     history_lost = (
         markers_lost or live_policy is None or live_policy.reconciliation_required or lock.reconciliation_required
@@ -393,7 +396,8 @@ def restore_policy_store(
     )
     next_seq = max(backup_policy.next_bundle_sequence, live.next_bundle_sequence,
                    lock.export_sequence_hwm + 1, backup_max_seq + 1)
-    sec_epoch = max(lock.security_epoch_hwm, live.security_epoch, backup_policy.security_epoch)
+    sec_epoch = max(live.security_epoch, backup_policy.security_epoch)
+    lock_sec_hwm = max(lock.security_epoch_hwm, sec_epoch)
     restored = replace(
         backup_policy, trust_generation=next_gen, next_bundle_sequence=next_seq,
         reconciliation_required=history_lost, security_epoch=sec_epoch,
@@ -406,11 +410,8 @@ def restore_policy_store(
         security_markers_unverified=markers_lost,
     )
     return restored, LockHwmState(
-        trust_generation_hwm=next_gen,
-        export_sequence_hwm=max(lock.export_sequence_hwm, backup_max_seq),
-        reconciliation_required=history_lost,
-        security_epoch_hwm=sec_epoch,
-        security_markers_unverified=markers_lost,
+        trust_generation_hwm=next_gen, export_sequence_hwm=max(lock.export_sequence_hwm, backup_max_seq),
+        reconciliation_required=history_lost, security_epoch_hwm=lock_sec_hwm, security_markers_unverified=markers_lost,
     )
 
 
@@ -439,7 +440,7 @@ def reconcile_policy_exports(
     expected_subject = reconcile_subject_id(
         store_id=policy.store_id, trust_generation=policy.trust_generation,
         observed_manifests=observed_manifests, additional_revoked_public_ids=additional_revoked_public_ids,
-        restored_quarantined_digests=q_digs, restored_revoked_rights_digests=r_digs,
+        known_records=known_records, restored_quarantined_digests=q_digs, restored_revoked_rights_digests=r_digs,
         restored_revoked_skill_ids=s_ids, restored_revoked_skill_refs=s_refs,
         security_markers_reverified=security_markers_reverified,
     )
@@ -454,7 +455,7 @@ def reconcile_policy_exports(
     reconciled_intents, reconciled_revs, max_seq = collect_manifest_reconciliation(
         observed_manifests=observed_manifests, existing_intents=policy.export_intents,
         existing_rev_public_ids=policy.revoked_public_ids, expected_hwm=expected_hwm,
-        known_records=known_records,
+        known_records=known_records, additional_revoked_public_ids=additional_revoked_public_ids,
     )
     reconciled_ts = max((m.published_at for m in observed_manifests), default=_DEFAULT_EPOCH_TS)
     for pid in additional_revoked_public_ids:
@@ -474,14 +475,13 @@ def reconcile_policy_exports(
         or reconciled_rights != policy.revoked_rights_digests or reconciled_sids != policy.revoked_skill_ids
         or reconciled_srefs != policy.revoked_skill_refs
     )
-    markers_recovered = bool(
-        q_digs or r_digs or s_ids or s_refs or additional_revoked_public_ids
-        or (reconciled_revs != policy.revoked_public_ids)
+    epoch_regressed = policy.security_epoch < lock.security_epoch_hwm
+    supplied_rec = bool(q_digs or r_digs or s_ids or s_refs or additional_revoked_public_ids)
+    verify_marker_recovery(
+        needs_marker_reverify=(policy.security_markers_unverified or lock.security_markers_unverified),
+        epoch_regressed=epoch_regressed, security_markers_reverified=security_markers_reverified,
+        supplied_recovery=supplied_rec, markers_changed=markers_changed,
     )
-    if (policy.security_markers_unverified or lock.security_markers_unverified) and not (
-        security_markers_reverified and markers_recovered
-    ):
-        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "cold restore missing recovered security markers")
     sec_epoch = max(lock.security_epoch_hwm, policy.security_epoch) + int(markers_changed)
     return (replace(
         policy, reconciliation_required=False, security_markers_unverified=False,

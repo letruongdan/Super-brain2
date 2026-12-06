@@ -217,6 +217,7 @@ class HoldoutExposureSummaryDto(_CanonicalJsonDto):
     holdout_leakage_count: int
     holdout_leakage_rate: float
     proxy_assumptions: tuple[str, ...]
+    inactive_leakage_count: int = 0
 
     @classmethod
     def from_domain(cls, exposure: SupplementaryExposureAnalysis) -> HoldoutExposureSummaryDto:
@@ -228,6 +229,7 @@ class HoldoutExposureSummaryDto(_CanonicalJsonDto):
             holdout_leakage_count=exposure.holdout_leakage_count,
             holdout_leakage_rate=exposure.holdout_leakage_rate,
             proxy_assumptions=exposure.proxy_assumptions,
+            inactive_leakage_count=exposure.inactive_leakage_count,
         )
 
 

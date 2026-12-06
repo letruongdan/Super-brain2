@@ -15,11 +15,16 @@ from superbrain.core._kernel_approval import (
     required_channels,
 )
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.core.proposals import ProposalStatus, assert_not_skill_or_internal_target
+from superbrain.core.proposals import ProposalStatus
+from superbrain.domain.improvement.proposal_gen._drift import (
+    detect_policy_and_target_drift,
+    matches_approval_message,
+    validate_apply_grant_binding,
+)
 from superbrain.domain.improvement.proposal_gen._evidence import compute_terminal_eligibility
+from superbrain.domain.improvement.proposal_gen._grant import RecoveryGrant
 from superbrain.domain.improvement.proposal_gen.generator import evaluate_proposal_generation
 from superbrain.domain.improvement.proposal_gen.models import (
-    SUPPORTED_RISK_POLICY_VERSIONS,
     ComponentId,
     DeliveryChannel,
     EligibilityDecision,
@@ -217,68 +222,6 @@ COMPONENT_ELIGIBILITY_MATRIX: tuple[EligibilityRule, ...] = (
 )
 
 
-def _detect_policy_and_target_drift(
-    record: GeneratedProposalRecord, live: WorldSnapshot
-) -> tuple[ErrorCode | None, str | None, bool]:
-    """Detect Q25 violations, policy drift, and target/skill drift; return (code, reason, requires_regen)."""
-    pinned, cur = record.pinned_policy, live.policy
-    if cur.store_id != pinned.store_id or cur.owner_id != pinned.owner_id or cur.repo_id != pinned.repo_id:
-        return ErrorCode.IDENTITY_MISMATCH, "policy_drift:identity_mismatch", True
-    if cur.risk_policy_version not in SUPPORTED_RISK_POLICY_VERSIONS:
-        return ErrorCode.UNSUPPORTED_VERSION, "policy_drift:unsupported_risk_policy_version", True
-    if cur.risk_policy_version != record.risk_policy_version:
-        return ErrorCode.REVISION_CONFLICT, "policy_drift:risk_policy_version", True
-    if cur.trust_generation != pinned.trust_generation:
-        return ErrorCode.UNAUTHENTICATED, "policy_drift:trust_generation", True
-    if cur.restore_epoch != pinned.restore_epoch:
-        return ErrorCode.REVISION_CONFLICT, "policy_drift:restore_epoch", True
-    if pinned.invalidate_on_any_repo_flag_change and (
-        cur.repo_flags != pinned.repo_flags or cur.post_session_review != pinned.post_session_review
-    ):
-        return ErrorCode.REVISION_CONFLICT, "policy_drift:repo_flags", True
-    if not cur.repo_flags.manual_submission:
-        return ErrorCode.POLICY_UNAVAILABLE, "policy_drift:manual_submission_disabled", True
-    if record.from_post_session_review and not cur.post_session_review:
-        return ErrorCode.POLICY_UNAVAILABLE, "policy_drift:post_session_review_disabled", True
-    if record.uses_capture and not cur.repo_flags.automatic_capture:
-        return ErrorCode.POLICY_UNAVAILABLE, "policy_drift:automatic_capture_disabled", True
-
-    if record.change_proposal is not None:
-        snap_map = {(e.target_root, e.normalized_rel_path): e for e in live.targets}
-        for spec, prop_t in zip(record.pinned_targets, record.change_proposal.targets, strict=True):
-            try:
-                assert_not_skill_or_internal_target(
-                    spec.target_root, spec.rel_path, data_root=live.data_root, home_dir=live.home_dir
-                )
-            except BrainError as err:
-                return err.code, "q25_forbidden_target_path", True
-            snap = snap_map.get((spec.target_root, prop_t.normalized_rel_path))
-            if snap is None:
-                return ErrorCode.NOT_FOUND, "target_drift:snapshot_missing", True
-            if snap.parent_is_link or snap.target_is_link or snap.parent_physical_id != spec.parent_physical_id:
-                return ErrorCode.UNSAFE_PATH, "target_drift:parent_or_link_changed", True
-            if snap.present != spec.base_present:
-                return ErrorCode.REVISION_CONFLICT, "target_drift:existence_changed", True
-            if spec.base_present:
-                if snap.file_physical_id != spec.base_physical_id:
-                    return ErrorCode.REVISION_CONFLICT, "target_drift:physical_identity_changed", True
-                if snap.file_digest != spec.base_digest:
-                    return ErrorCode.REVISION_CONFLICT, "target_drift:file_digest_changed", True
-            if spec.managed_slice_digest is not None and snap.managed_slice_digest != spec.managed_slice_digest:
-                return ErrorCode.REVISION_CONFLICT, "target_drift:managed_slice_changed", True
-
-    if record.pinned_skill is not None:
-        if live.skill_quarantined_or_revoked:
-            return ErrorCode.QUARANTINED, "target_drift:skill_quarantined_or_revoked", True
-        if live.skill_head_ref != record.pinned_skill.base_head_ref:
-            return ErrorCode.REVISION_CONFLICT, "target_drift:skill_head_changed", True
-        expected_res = sorted(record.skill_base_resources, key=lambda d: d.name)
-        actual_res = sorted(live.skill_resource_digests, key=lambda d: d.name)
-        if actual_res != expected_res:
-            return ErrorCode.REVISION_CONFLICT, "target_drift:skill_resources_changed", True
-    return None, None, False
-
-
 def _reject_phase(
     phase: LifecyclePhase, record: GeneratedProposalRecord, live: WorldSnapshot, *,
     code: ErrorCode, reason: str, requires_regeneration: bool, status_label: str,
@@ -293,35 +236,21 @@ def _reject_phase(
     )
 
 
-def _matches_approval_message(
-    record: GeneratedProposalRecord,
-    live: WorldSnapshot,
-    approval: ApprovalMessage,
-    *,
-    expected_action: ApprovalAction,
-    expected_trust_generation: int,
-) -> bool:
-    expected_digests = sorted(record.resource_digests, key=lambda d: d.name)
-    actual_digests = sorted(approval.resource_digests, key=lambda d: d.name)
-    expected_targets = sorted(
-        record.change_proposal.to_target_files() if record.change_proposal is not None else (),
-        key=lambda f: (f.root_path, f.normalized_rel_path),
-    )
-    actual_targets = sorted(approval.target_files, key=lambda f: (f.root_path, f.normalized_rel_path))
-    return (
-        approval.store_id == record.pinned_policy.store_id
-        and approval.store_id == live.policy.store_id
-        and approval.owner_id == record.owner_id
-        and approval.owner_id == live.policy.owner_id
-        and approval.trust_generation == expected_trust_generation
-        and approval.action is expected_action
-        and approval.subject_id == record.subject_id
-        and approval.subject_revision == record.subject_revision
-        and approval.risk_level is record.risk_level
-        and approval.risk_policy_version == record.risk_policy_version
-        and approval.risk_policy_version == live.policy.risk_policy_version
-        and actual_digests == expected_digests
-        and actual_targets == expected_targets
+def issue_recovery_grant(
+    record: GeneratedProposalRecord, *, journal_id: str, action: ApprovalAction | None = None,
+    recovery_scope: RecoveryScope | None = None, trust_generation: int | None = None, active: bool = True,
+) -> RecoveryGrant:
+    """Create a scoped Phase-3 ``RecoveryGrant`` bound to an approved proposal, action, and generation."""
+    if record.status is not ProposalStatus.APPROVED:
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "recovery grant requires an approved proposal")
+    is_static = record.change_proposal is not None
+    eff_action = (ApprovalAction.APPLY if is_static else record.approval_action) if action is None else action
+    eff_scope = ((RecoveryScope.CONTINUE_OR_ROLLBACK if is_static else RecoveryScope.NONE)
+                 if recovery_scope is None else recovery_scope)
+    eff_gen = record.pinned_policy.trust_generation if trust_generation is None else trust_generation
+    return RecoveryGrant(
+        journal_id=journal_id, proposal_id=record.proposal_id, subject_id=record.subject_id,
+        action=eff_action, trust_generation=eff_gen, recovery_scope=eff_scope, active=active,
     )
 
 
@@ -343,10 +272,10 @@ def approve_proposal(
 
     if record.status is not ProposalStatus.PENDING:
         return None, fail(ErrorCode.REVISION_CONFLICT, "proposal_not_pending", regen=True, status=record.status.value)
-    drift_code, drift_reason, regen = _detect_policy_and_target_drift(record, live)
+    drift_code, drift_reason, regen = detect_policy_and_target_drift(record, live)
     if drift_code is not None:
         return None, fail(drift_code, drift_reason or "drift_detected", regen=regen, status="invalidated")
-    if not _matches_approval_message(
+    if not matches_approval_message(
         record, live, approval, expected_action=record.approval_action,
         expected_trust_generation=record.pinned_policy.trust_generation,
     ):
@@ -375,11 +304,12 @@ def approve_proposal(
 
 def apply_proposal(
     record: GeneratedProposalRecord, live: WorldSnapshot, *, grant_active: bool = True,
-    grant_trust_generation: int | None = None, apply_approval: ApprovalMessage | None = None,
+    grant_trust_generation: int | None = None, recovery_grant: RecoveryGrant | None = None,
+    apply_approval: ApprovalMessage | None = None,
     apply_channel: ApprovalChannel | None = None, apply_signer_id: str | None = None,
     now: datetime | None = None, consumed_nonces: set[str] | None = None,
 ) -> tuple[GeneratedProposalRecord | None, PhaseOutcome]:
-    """Phase 3 gate: re-verify policy, active grant, full approval binding, and target identity before apply."""
+    """Phase 3 gate: re-verify policy, scoped grant, full approval binding, and target identity before apply."""
     terminal_ok, _ = compute_terminal_eligibility(live.policy)
     allowed = tuple(
         sorted(required_channels(record.approval_action, record.risk_level, terminal_eligible=terminal_ok), key=str)
@@ -393,14 +323,20 @@ def apply_proposal(
 
     if record.status is not ProposalStatus.APPROVED:
         return None, fail(ErrorCode.REVISION_CONFLICT, "proposal_not_approved", regen=True, status=record.status.value)
-    effective_grant_gen = (
-        record.pinned_policy.trust_generation if grant_trust_generation is None else grant_trust_generation
-    )
-    if not grant_active or effective_grant_gen != live.policy.trust_generation:
-        return None, fail(ErrorCode.UNAUTHENTICATED, "recovery_grant_inactive_or_stale", regen=True)
-    if record.change_proposal is not None and apply_approval is None and grant_trust_generation is None:
+    if apply_approval is None and recovery_grant is None:
         return None, fail(ErrorCode.UNAUTHENTICATED, "apply_approval_or_grant_required", status="approved")
-    drift_code, drift_reason, regen = _detect_policy_and_target_drift(record, live)
+    if recovery_grant is not None:
+        grant_err = validate_apply_grant_binding(
+            record, live, recovery_grant=recovery_grant, grant_active=grant_active,
+            grant_trust_generation=grant_trust_generation,
+        )
+        if grant_err is not None:
+            return None, fail(grant_err[0], grant_err[1], regen=True)
+    else:
+        eff_gen = record.pinned_policy.trust_generation if grant_trust_generation is None else grant_trust_generation
+        if not grant_active or eff_gen != live.policy.trust_generation:
+            return None, fail(ErrorCode.UNAUTHENTICATED, "recovery_grant_inactive_or_stale", regen=True)
+    drift_code, drift_reason, regen = detect_policy_and_target_drift(record, live)
     if drift_code is not None:
         return None, fail(drift_code, drift_reason or "drift_detected", regen=regen)
     if apply_approval is not None:
@@ -416,7 +352,7 @@ def apply_proposal(
         else:
             expected_action = record.approval_action
             valid_scopes = (RecoveryScope.NONE,)
-        if apply_approval.recovery_scope not in valid_scopes or not _matches_approval_message(
+        if apply_approval.recovery_scope not in valid_scopes or not matches_approval_message(
             record, live, apply_approval, expected_action=expected_action,
             expected_trust_generation=live.policy.trust_generation,
         ):
@@ -476,8 +412,15 @@ def evaluate_end_to_end_oracle(
             apply_channel=approval_channel, apply_signer_id=signer_id, now=app_time, consumed_nonces=consumed,
         )
     else:
+        grant = issue_recovery_grant(
+            approved_rec, journal_id=f"journal-{approved_rec.proposal_id}",
+            trust_generation=(approved_rec.pinned_policy.trust_generation
+                              if grant_trust_generation is None else grant_trust_generation),
+            active=grant_active,
+        )
         _, fin_phase = apply_proposal(
-            approved_rec, fin_world, grant_active=grant_active, grant_trust_generation=grant_trust_generation
+            approved_rec, fin_world, grant_active=grant_active, grant_trust_generation=grant_trust_generation,
+            recovery_grant=grant,
         )
     stages.append(fin_phase)
     return decision, tuple(stages)

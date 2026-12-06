@@ -189,7 +189,7 @@ def test_round2_stream_c_exporter_revocation_and_app() -> None:
 
     huge_m = replace(st.manifest, bundle_sequence=10**9)
     huge_sub = pb.reconcile_subject_id(store_id=pol.store_id, trust_generation=pol.trust_generation,
-                                       observed_manifests=(huge_m,))
+                                       observed_manifests=(huge_m,), known_records=(r1,))
     with pytest.raises(BrainError) as e_gap:
         pb.reconcile_policy_exports(rec_pol, pb.LockHwmState(reconciliation_required=True),
                                     observed_manifests=(huge_m,),
@@ -197,7 +197,7 @@ def test_round2_stream_c_exporter_revocation_and_app() -> None:
                                     channel=ka.ApprovalChannel.PASSKEY_UV, now=NOW, known_records=(r1,))
     assert e_gap.value.code is ErrorCode.INTEGRITY_FAILURE
     ok_sub = pb.reconcile_subject_id(store_id=pol.store_id, trust_generation=pol.trust_generation,
-                                     observed_manifests=(st.manifest,))
+                                     observed_manifests=(st.manifest,), known_records=(r1,))
     re_pol, re_lk = pb.reconcile_policy_exports(
         rec_pol, pb.LockHwmState(reconciliation_required=True), observed_manifests=(st.manifest,),
         approval=replace(rec_msg, subject_id=ok_sub, nonce="n-ok-rec"),
@@ -274,7 +274,11 @@ def test_round2_stream_d_evidence_apply_and_e2e() -> None:
     assert ap_rec is not None
     no_auth = pg.apply_proposal(ap_rec, world)[1]
     assert not no_auth.accepted and no_auth.error_reason == "apply_approval_or_grant_required"
-    assert pg.apply_proposal(ap_rec, world, grant_trust_generation=world.policy.trust_generation)[1].accepted
+    assert pg.apply_proposal(
+        ap_rec, world, grant_trust_generation=world.policy.trust_generation,
+    )[1].error_reason == "apply_approval_or_grant_required"
+    grant_r2 = pg.issue_recovery_grant(ap_rec, journal_id="j-r2")
+    assert pg.apply_proposal(ap_rec, world, recovery_grant=grant_r2)[1].accepted
 
     degraded_w, _ = _prop_world_and_target(ka.Layer2State.UNKNOWN)
     _, stages_term = pg.evaluate_end_to_end_oracle(

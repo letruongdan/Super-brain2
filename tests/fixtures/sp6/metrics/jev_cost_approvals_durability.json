@@ -2,7 +2,7 @@
   "spec_path": "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md",
   "spec_sha256": "46DC446FC0B7427EA2E14751AB10340E2A872400EE1F82753276CB12091DD344",
   "base_commit": "ea38307d415a539d7c2194e62f6ecb25585cb760",
-  "description": "Jev cost split (known / unknown / unreconciled_reservation + price drift warning), skill_review separation, approval assurance levels (ssh_key high-risk visibility vs confirm_only), durability tier publication, standalone lesson causal quality gate (n>=30 & quality_gates_passed), and multi-period trend buckets.",
+  "description": "Jev cost split (known / unknown / unreconciled_reservation + price drift warning), skill_review separation, approval assurance levels (ssh_key high-risk visibility vs confirm_only), durability tier publication, standalone lesson causal quality gate (deployment_mode=='multi_user', n>=30 & quality_gates_passed), and multi-period trend buckets.",
   "open_policy_decisions": [
     {
       "decision_id": "A-P4",

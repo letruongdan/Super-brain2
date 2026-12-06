@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from datetime import datetime
 
 from superbrain.core._kernel_approval import (
@@ -49,9 +50,21 @@ def validate_recovery_markers(
     return q_digs, r_digs, s_ids, s_refs
 
 
+def _index_known_records(known_records: Sequence[ExportedSkillRecord]) -> dict[PublicSkillId, ExportedSkillRecord]:
+    by_pid: dict[PublicSkillId, ExportedSkillRecord] = {}
+    for krec in known_records:
+        if not isinstance(krec, ExportedSkillRecord):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid ExportedSkillRecord")
+        if krec.public_id in by_pid and by_pid[krec.public_id] != krec:
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "ambiguous known_records entry for public_id")
+        by_pid[krec.public_id] = krec
+    return by_pid
+
+
 def reconcile_subject_id(
     *, store_id: str, trust_generation: int, observed_manifests: Sequence[PublicBundleManifest],
     additional_revoked_public_ids: Sequence[PublicSkillId] = (),
+    known_records: Sequence[ExportedSkillRecord] = (),
     restored_quarantined_digests: Sequence[str] = (), restored_revoked_rights_digests: Sequence[str] = (),
     restored_revoked_skill_ids: Sequence[str] = (), restored_revoked_skill_refs: Sequence[SkillRef] = (),
     security_markers_reverified: bool = False,
@@ -65,12 +78,31 @@ def reconcile_subject_id(
         restored_revoked_skill_ids=restored_revoked_skill_ids,
         restored_revoked_skill_refs=restored_revoked_skill_refs,
         security_markers_reverified=security_markers_reverified)
+    by_pid = _index_known_records(known_records)
     digests = sorted((m.bundle_sequence, m.target_destination, m.manifest_digest()) for m in observed_manifests)
     payload: dict[str, JsonValue] = {
         "kind": "public_bundle_export_reconcile", "store_id": store_id, "trust_generation": trust_generation,
         "observed_manifests": [{"bundle_sequence": s, "destination": d, "manifest_digest": g} for s, d, g in digests],
         "additional_revoked_public_ids": [x for x in sorted(pid.canonical_id for pid in additional_revoked_public_ids)],
     }
+    if by_pid:
+        payload["known_records"] = [
+            {
+                "public_id": rec.public_id.canonical_id,
+                "source_skill_ref": rec.source_skill_ref.to_dict(),
+                "resource_mappings": [
+                    {"bundle_path": m.bundle_path, "source_resource_digest": m.source_resource_digest,
+                     "filtered_digest": m.filtered_digest}
+                    for m in sorted(rec.resource_mappings, key=lambda m: m.bundle_path)
+                ],
+            }
+            for rec in sorted(
+                by_pid.values(),
+                key=lambda r: (r.public_id.canonical_id, r.source_skill_ref.skill_id,
+                               r.source_skill_ref.revision_epoch, r.source_skill_ref.revision,
+                               r.source_skill_ref.digest),
+            )
+        ]
     if q_digs or r_digs or s_ids or s_refs or security_markers_reverified:
         payload["restored_quarantined_digests"] = list(q_digs)
         payload["restored_revoked_rights_digests"] = list(r_digs)
@@ -82,18 +114,36 @@ def reconcile_subject_id(
 
 
 def reconcile_manifest_entry(
-    manifest: PublicBundleManifest, *, by_public_id: Mapping[PublicSkillId, ExportedSkillRecord]
+    manifest: PublicBundleManifest, *, by_public_id: Mapping[PublicSkillId, ExportedSkillRecord],
+    revoked_public_ids: (
+        Mapping[PublicSkillId, tuple[RevocationReasonCode, str]] | AbstractSet[PublicSkillId] | Sequence[PublicSkillId]
+    ) = (),
 ) -> ExportIntentRecord:
-    """Reconstruct an ``ExportIntentRecord`` from a published bundle manifest."""
-    skills = tuple(
-        by_public_id[entry.public_id] if entry.public_id in by_public_id else ExportedSkillRecord(
-            SkillRef(f"reconciled-{entry.public_id.public_name}", 0, 1, entry.public_id.bundle_digest),
-            entry.public_id, tuple(ResourceExportMapping(r.bundle_path, r.sha256, r.sha256) for r in entry.resources))
-        for entry in manifest.skills)
+    """Reconstruct an ``ExportIntentRecord`` from a published bundle manifest with authoritative mappings."""
+    rev_set = set(revoked_public_ids)
+    skills: list[ExportedSkillRecord] = []
+    for entry in manifest.skills:
+        if entry.public_id in by_public_id:
+            rec = by_public_id[entry.public_id]
+            exp_res = sorted((r.bundle_path, r.sha256) for r in entry.resources)
+            got_res = sorted((m.bundle_path, m.filtered_digest) for m in rec.resource_mappings)
+            if len(rec.resource_mappings) != len(entry.resources) or exp_res != got_res:
+                raise BrainError(ErrorCode.INTEGRITY_FAILURE, "known_record resource mismatch")
+            skills.append(rec)
+        elif entry.public_id in rev_set:
+            skills.append(ExportedSkillRecord(
+                SkillRef(f"reconciled-{entry.public_id.public_name}", 0, 1, entry.public_id.bundle_digest),
+                entry.public_id, tuple(ResourceExportMapping(r.bundle_path, r.sha256, r.sha256)
+                                       for r in entry.resources)))
+        else:
+            raise BrainError(
+                ErrorCode.INTEGRITY_FAILURE,
+                "unmapped exported skill requires authoritative known_records or explicit revocation",
+            )
     return ExportIntentRecord(
         export_id=f"reconciled-seq-{manifest.bundle_sequence}", bundle_sequence=manifest.bundle_sequence,
         destination=manifest.target_destination, manifest_digest=manifest.manifest_digest(),
-        status=ExportIntentStatus.EXPORTED, skills=skills, revocations_included=manifest.revocations,
+        status=ExportIntentStatus.EXPORTED, skills=tuple(skills), revocations_included=manifest.revocations,
         created_at=manifest.published_at, completed_at=manifest.published_at)
 
 
@@ -123,17 +173,19 @@ def collect_manifest_reconciliation(
     *, observed_manifests: Sequence[PublicBundleManifest], existing_intents: Mapping[str, ExportIntentRecord],
     existing_rev_public_ids: Mapping[PublicSkillId, tuple[RevocationReasonCode, str]],
     expected_hwm: int, known_records: Sequence[ExportedSkillRecord],
+    additional_revoked_public_ids: Sequence[PublicSkillId] = (),
 ) -> tuple[dict[str, ExportIntentRecord], dict[PublicSkillId, tuple[RevocationReasonCode, str]], int]:
     """Validate manifest sequence continuity against HWM and gather reconciled intents and revocations."""
     reconciled_intents = dict(existing_intents)
     by_seq = {rec.bundle_sequence: rec for rec in reconciled_intents.values()}
     reconciled_revs = dict(existing_rev_public_ids)
     max_seq = expected_hwm
-    by_pid: dict[PublicSkillId, ExportedSkillRecord] = {}
-    for krec in known_records:
-        if krec.public_id in by_pid and by_pid[krec.public_id] != krec:
-            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "ambiguous known_records entry for public_id")
-        by_pid[krec.public_id] = krec
+    by_pid = _index_known_records(known_records)
+    known_rev_pids = (
+        set(existing_rev_public_ids)
+        | set(additional_revoked_public_ids)
+        | {rev.public_id for m in observed_manifests for rev in m.revocations}
+    )
     for manifest in sorted(observed_manifests, key=lambda m: m.bundle_sequence):
         if expected_hwm > 0 and manifest.bundle_sequence > expected_hwm:
             raise BrainError(ErrorCode.INTEGRITY_FAILURE, "observed manifest sequence exceeds export HWM")
@@ -142,7 +194,9 @@ def collect_manifest_reconciliation(
             if existing.manifest_digest != manifest.manifest_digest():
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, "observed manifest conflicts with retained export record")
         else:
-            rec = reconcile_manifest_entry(manifest, by_public_id=by_pid)
+            rec = reconcile_manifest_entry(manifest, by_public_id=by_pid, revoked_public_ids=known_rev_pids)
+            if rec.export_id in reconciled_intents:
+                raise BrainError(ErrorCode.INTEGRITY_FAILURE, "reconciled export_id collision")
             reconciled_intents[rec.export_id], by_seq[manifest.bundle_sequence] = rec, rec
         for rev in manifest.revocations:
             reconciled_revs.setdefault(rev.public_id, (rev.reason_code, rev.revoked_at))
@@ -152,3 +206,16 @@ def collect_manifest_reconciliation(
     ):
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "reconciliation missing contiguous bundle sequence coverage")
     return reconciled_intents, reconciled_revs, max_seq
+
+
+def verify_marker_recovery(
+    *, needs_marker_reverify: bool, epoch_regressed: bool, security_markers_reverified: bool,
+    supplied_recovery: bool, markers_changed: bool,
+) -> None:
+    """Enforce cold-restore and lost-marker verification before clearing reconciliation lock."""
+    if not needs_marker_reverify:
+        return
+    if not security_markers_reverified:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "cold restore requires signed security_markers_reverified")
+    if (epoch_regressed or supplied_recovery) and not markers_changed:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "lost security markers require newly recovered marker evidence")

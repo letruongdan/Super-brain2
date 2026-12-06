@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import replace
 
@@ -38,14 +39,31 @@ def _merge_opt_bool(values: Sequence[bool | None]) -> tuple[bool | None, bool]:
 
 def normalize_task_trial(rows: Sequence[HoldoutTrialObservation]) -> tuple[HoldoutTrialObservation, list[str]]:
     """Merge multiple Deliveries for the same ``(task_id, lesson_ref)`` order-independently."""
-    ordered = sorted(rows, key=lambda r: r.delivery_id)
+    ordered = sorted(
+        rows,
+        key=lambda r: (
+            r.delivery_id, -1 if r.delivery_sequence is None else r.delivery_sequence,
+            r.assignment_probability, r.selection_probability,
+            r.exposure_evidence.value, r.observation_completeness.value, r.outcome.value,
+            r.carryover_detected, -1 if r.repeat_error is None else int(r.repeat_error),
+            -1 if r.user_correction is None else int(r.user_correction),
+        ),
+    )
     violations: list[str] = []
     if (len({r.arm for r in ordered}) != 1 or len({r.policy_version for r in ordered}) != 1
             or len({r.policy_mode for r in ordered}) != 1 or len({r.seed for r in ordered}) != 1):
         violations.append("inconsistent_task_assignment")
     aps = [r.assignment_probability for r in ordered]
     sps = [r.selection_probability for r in ordered]
-    if (max(aps) - min(aps) > 1e-12) or (max(sps) - min(sps) > 1e-12):
+    if any(not math.isfinite(sp) or not (0.0 < sp <= 1.0) for sp in sps):
+        violations.append("invalid_selection_probability")
+    if (any(r.arm in (HoldoutArm.SHOW, HoldoutArm.HOLDOUT) and (
+            not math.isfinite(r.assignment_probability)
+            or not (0.0 < r.assignment_probability < 1.0)
+            or not (0.0 < (1.0 - r.assignment_probability) < 1.0)) for r in ordered)
+            or (max(aps) - min(aps) > 1e-12)):
+        violations.append("heterogeneous_or_invalid_propensity")
+    if max(sps) - min(sps) > 1e-12:
         violations.append("inconsistent_task_propensity")
     if any(r.arm is HoldoutArm.HOLDOUT and r.delivered for r in ordered):
         violations.append("holdout_item_delivered")
@@ -90,6 +108,13 @@ def classify_observation(obs: HoldoutTrialObservation) -> tuple[str, list[str]]:
             viols.append("discover_mode_unexpected_arm")
         elif obs.prepare_task_mode is not PrepareTaskMode.DISCOVER:
             viols.append("unexpected_discover_arm_in_work")
+        if obs.candidate_kind is not CandidateKind.HANDOFF and (
+            obs.delivered or obs.exposure_evidence is not ExposureEvidence.UNKNOWN
+        ):
+            viols.append("discover_non_handoff_delivered")
+        elif (obs.candidate_kind is CandidateKind.HANDOFF and not obs.delivered
+              and obs.exposure_evidence is not ExposureEvidence.UNKNOWN):
+            viols.append("discover_undelivered_exposure")
         return "discover", viols
     if obs.arm is HoldoutArm.INELIGIBLE_INACTIVE:
         if obs.delivered:
@@ -138,21 +163,25 @@ def classify_observation(obs: HoldoutTrialObservation) -> tuple[str, list[str]]:
 def audit_batch_delivery_consistency(
     classified: Sequence[tuple[HoldoutTrialObservation, str]],
 ) -> tuple[set[LessonRef], dict[LessonRef, list[str]], list[str]]:
-    """Verify batch-wide delivery->task uniqueness, non-randomized dup fields, and work-bucket compatibility."""
-    deliv_tasks: dict[str, set[str]] = {}
+    """Verify delivery envelope uniqueness, global task outcome consistency, and work-bucket compatibility."""
+    deliv_envelopes: dict[str, set[tuple[str, int, str, HoldoutPolicyMode, PrepareTaskMode]]] = {}
     deliv_refs: dict[str, set[LessonRef]] = {}
     deliv_buckets: dict[tuple[LessonRef, str], set[str]] = {}
     deliv_holdout: set[tuple[LessonRef, str]] = set()
     deliv_delivered: set[tuple[LessonRef, str]] = set()
     non_rand_by_deliv: dict[tuple[LessonRef, str], list[HoldoutTrialObservation]] = {}
     task_work_buckets: dict[tuple[LessonRef, str], set[str]] = {}
+    task_complete_outcomes: dict[str, set[TaskOutcomeValue]] = {}
+    task_complete_refs: dict[str, set[LessonRef]] = {}
     inconsistent_refs: set[LessonRef] = set()
     lesson_extra_viols: dict[LessonRef, list[str]] = {}
     batch_viols: list[str] = []
 
     for obs, bucket in classified:
         dkey = (obs.lesson_ref, obs.delivery_id)
-        deliv_tasks.setdefault(obs.delivery_id, set()).add(obs.task_id)
+        deliv_envelopes.setdefault(obs.delivery_id, set()).add(
+            (obs.task_id, obs.seed, obs.policy_version, obs.policy_mode, obs.prepare_task_mode)
+        )
         deliv_refs.setdefault(obs.delivery_id, set()).add(obs.lesson_ref)
         deliv_buckets.setdefault(dkey, set()).add(bucket)
         if obs.arm is HoldoutArm.HOLDOUT:
@@ -163,15 +192,25 @@ def audit_batch_delivery_consistency(
             non_rand_by_deliv.setdefault(dkey, []).append(obs)
         if bucket in ("non_focal", "excluded", "skill"):
             task_work_buckets.setdefault((obs.lesson_ref, obs.task_id), set()).add(bucket)
+        if (obs.prepare_task_mode is PrepareTaskMode.WORK
+                and obs.observation_completeness is ObservationCompleteness.COMPLETE):
+            task_complete_outcomes.setdefault(obs.task_id, set()).add(obs.outcome)
+            task_complete_refs.setdefault(obs.task_id, set()).add(obs.lesson_ref)
 
-    for did, tids in deliv_tasks.items():
-        if len(tids) > 1:
+    for did, envs in deliv_envelopes.items():
+        if len(envs) > 1:
             batch_viols.append("inconsistent_task_assignment")
             for lref in deliv_refs[did]:
                 inconsistent_refs.add(lref)
                 if (lref, did) in deliv_holdout and (lref, did) in deliv_delivered:
                     lesson_extra_viols.setdefault(lref, []).append("holdout_item_delivered")
                     batch_viols.append("holdout_item_delivered")
+
+    for tid, outs in task_complete_outcomes.items():
+        if len(outs) > 1:
+            batch_viols.append("conflicting_task_outcomes")
+            for lref in task_complete_refs[tid]:
+                lesson_extra_viols.setdefault(lref, []).append("conflicting_task_outcomes")
 
     for (lref, did), bset in deliv_buckets.items():
         if len(bset) > 1:
@@ -197,3 +236,17 @@ def audit_batch_delivery_consistency(
             inconsistent_refs.add(lref)
 
     return inconsistent_refs, lesson_extra_viols, batch_viols
+
+
+def format_probability_or_rate(val: float, *, decimals: int = 4) -> str:
+    """Format diagnostic probabilities and rates without collapsing tiny positive or near-1 values."""
+    if val == 0.0:
+        return f"{0.0:.{decimals}f}"
+    if val == 1.0:
+        return f"{1.0:.{decimals}f}"
+    thr = 10.0 ** (-decimals)
+    if 0.0 < val < thr:
+        return f"{val:.6g}"
+    if 1.0 - val < thr:
+        return f"{val:.12g}"
+    return f"{val:.{decimals}f}"
