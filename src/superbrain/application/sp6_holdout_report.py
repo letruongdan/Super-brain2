@@ -66,7 +66,7 @@ class _CanonicalJsonDto:
     """Shared canonical JSON encoding contract for typed application DTOs."""
 
     def to_dict(self) -> dict[str, JsonValue]:
-        return dataclass_to_dict(self, round_floats=6)
+        return dataclass_to_dict(self)
 
     def to_json_bytes(self) -> bytes:
         payload = self.to_dict()
@@ -178,10 +178,10 @@ class HoldoutIttSummaryDto(_CanonicalJsonDto):
             holdout_success_rate=_round_opt(itt.holdout_success_rate),
             holdout_missing_rate=round(itt.holdout_missing_rate, 6),
             ate_diff=_round_opt(itt.ate_diff),
-            ci_95_low=_round_opt(itt.ci_95_low),
-            ci_95_high=_round_opt(itt.ci_95_high),
-            raw_p_value=_round_opt(itt.raw_p_value),
-            adjusted_p_value=_round_opt(itt.adjusted_p_value),
+            ci_95_low=itt.ci_95_low,
+            ci_95_high=itt.ci_95_high,
+            raw_p_value=itt.raw_p_value,
+            adjusted_p_value=itt.adjusted_p_value,
             manski_worst_case_low=_round_opt(itt.manski_worst_case_low),
             manski_worst_case_high=_round_opt(itt.manski_worst_case_high),
         )

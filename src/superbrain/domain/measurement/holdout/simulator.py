@@ -9,7 +9,11 @@ from dataclasses import dataclass, replace
 from superbrain.core.canonical import canonical_json, validate_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.domain.measurement.holdout._validate import compute_request_digest_for_fields, require_probability
+from superbrain.domain.measurement.holdout._validate import (
+    compute_request_digest_for_fields,
+    require_finite_float,
+    require_probability,
+)
 from superbrain.domain.measurement.holdout.models import (
     CandidateAssignment,
     CandidateKind,
@@ -53,17 +57,9 @@ def compute_request_digest(
 
 
 def _make_assignment(
-    candidate: HoldoutCandidate,
-    *,
-    arm: HoldoutArm,
-    delivered: bool,
-    selection_probability: float,
-    assignment_probability: float,
-    focal_selected: bool,
-    policy_version: str,
-    in_denominator: bool,
-    carryover_detected: bool = False,
-    exclusion_reason: LessonExclusionReason = LessonExclusionReason.NONE,
+    candidate: HoldoutCandidate, *, arm: HoldoutArm, delivered: bool, selection_probability: float,
+    assignment_probability: float, focal_selected: bool, policy_version: str, in_denominator: bool,
+    carryover_detected: bool = False, exclusion_reason: LessonExclusionReason = LessonExclusionReason.NONE,
 ) -> CandidateAssignment:
     return CandidateAssignment(
         ref=candidate.ref, kind=candidate.kind, arm=arm, delivered=delivered,
@@ -204,6 +200,10 @@ class HoldoutSimulator:
         )
         if request.request_digest != actual_digest:
             raise BrainError(ErrorCode.INVALID_INPUT, "request_digest mismatch")
+        req_ctx = (request.principal_id, request.repo_id, request.checkout_id)
+        prior_ctx = self._task_context.get(request.task_id)
+        if prior_ctx is not None and prior_ctx != req_ctx:
+            raise BrainError(ErrorCode.IDENTITY_MISMATCH, "task context mismatch")
         if request.mode is PrepareTaskMode.DISCOVER:
             return self._discover_record(request)
         assert request.idempotency_key is not None
@@ -214,10 +214,6 @@ class HoldoutSimulator:
             if saved_digest != actual_digest:
                 raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "idempotency conflict")
             return replace(saved_record, replayed_from_idempotency=True)
-        req_ctx = (request.principal_id, request.repo_id, request.checkout_id)
-        prior_ctx = self._task_context.get(request.task_id)
-        if prior_ctx is not None and prior_ctx != req_ctx:
-            raise BrainError(ErrorCode.IDENTITY_MISMATCH, "task context mismatch")
 
         record = (
             self._assign_option_i(request)
@@ -230,7 +226,8 @@ class HoldoutSimulator:
     def _discover_record(self, request: DeliveryRequest) -> DeliveryHoldoutRecord:
         assignments = tuple(
             _make_assignment(
-                c, arm=HoldoutArm.OUT_OF_SCOPE_DISCOVER, delivered=(c.kind is CandidateKind.HANDOFF),
+                c, arm=HoldoutArm.OUT_OF_SCOPE_DISCOVER,
+                delivered=(c.kind is CandidateKind.HANDOFF and c.lifecycle_state is LessonLifecycleState.ACTIVE),
                 selection_probability=0.0, assignment_probability=0.0, focal_selected=False,
                 policy_version=self.policy.policy_version, in_denominator=False, exclusion_reason=c.exclusion_reason,
             )
@@ -450,6 +447,9 @@ def simulate_trial_observations(
         (missing_rate_holdout, "missing_rate_holdout"), (carryover_rate, "carryover_rate"),
     ):
         require_probability(p, label=lbl)
+    require_finite_float(true_effect, label="true_effect")
+    if isinstance(seed, bool) or isinstance(num_tasks, bool) or num_tasks <= 0:
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid simulation parameters")
     if read_ack_rate + served_only_rate > 1.0 + 1e-9:
         raise BrainError(ErrorCode.INVALID_INPUT, "read_ack_rate + served_only_rate exceeds 1.0")
     show_success_prob = min(max(baseline_success_rate + true_effect, 0.0), 1.0)
@@ -491,5 +491,6 @@ def simulate_trial_observations(
             selection_probability=item.selection_probability, assignment_probability=item.assignment_probability,
             exposure_evidence=exposure, observation_completeness=completeness, outcome=outcome,
             within_outcome_window=True, carryover_detected=carryover, in_denominator=item.in_denominator,
-            is_excluded=False, prepare_task_mode=PrepareTaskMode.WORK, candidate_kind=CandidateKind.LESSON))
+            is_excluded=False, prepare_task_mode=PrepareTaskMode.WORK, candidate_kind=CandidateKind.LESSON,
+            consistent_with_prior_task_delivery=rec.consistent_with_prior_task_delivery))
     return tuple(observations)

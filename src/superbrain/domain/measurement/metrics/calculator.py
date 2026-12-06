@@ -158,7 +158,6 @@ class JevCostSummary:
     skill_review_invocation_count: int
     skill_review_unknown_cost_count: int
 
-
 @dataclass
 class _SliceAcc:
     sel_d: set[str] = field(default_factory=set)
@@ -214,7 +213,6 @@ def outcome_known(t: m.TaskObservationRecord) -> bool:
     return (t.capture_tier is not m.CaptureTier.UNAVAILABLE
             and t.observation_completeness is m.ObservationCompleteness.COMPLETE
             and t.observed_outcome in (m.OutcomeValue.SUCCESS, m.OutcomeValue.FAILURE))
-
 def compute_funnel(
     inp: m.MetricsOracleInput,
 ) -> tuple[dict[str, m.SkillDeliveryRecord], dict[str, m.SkillSendReceiptRecord], dict[str, m.SkillReadAckRecord],
@@ -225,16 +223,24 @@ def compute_funnel(
     work_d = {k: v for k, v in all_d.items() if v.mode == "work"}
     rcpts, rcpt_rep = dedup_by_key(inp.send_receipts, lambda r: r.served_receipt_id, "served_receipt_id")
     acc: dict[_SliceKey, _SliceAcc] = defaultdict(_SliceAcc)
+    redacted_by_delivery = {
+        d.delivery_id: frozenset(d.redacted_skill_ids) for d in all_d.values() if d.redacted_skill_ids}
     redacted_by_task: dict[str, set[str]] = defaultdict(set)
     nom_pairs: set[tuple[str, tuple[str, int, int, str]]] = set()
+    valid_nom_task_refs: set[tuple[str, tuple[str, int, int, str]]] = set()
+
+    def _is_redacted(skill_id: str, task_id: str, delivery_id: str | None) -> bool:
+        pool = redacted_by_task.get(task_id, ()) if delivery_id is None else redacted_by_delivery.get(delivery_id, ())
+        return skill_id in pool
+
     for d in work_d.values():
-        red = frozenset(d.redacted_skill_ids)
-        if red:
+        if red := redacted_by_delivery.get(d.delivery_id, frozenset()):
             redacted_by_task[d.task_id].update(red)
         for ref in d.nominated_skills:
             if ref.skill_id in red:
                 continue
             nom_pairs.add((d.delivery_id, ref.key()))
+            valid_nom_task_refs.add((d.task_id, ref.key()))
             a = acc[_sk(ref, d.repo_id, d.harness_id, d.os_name)]
             a.sel_d.add(d.delivery_id)
             a.sel_t.add(d.task_id)
@@ -242,7 +248,7 @@ def compute_funnel(
     valid_rcpts: dict[str, m.SkillSendReceiptRecord] = {}
     inv_r = unv_s = exp_tot = blk_tot = 0
     for r in rcpts.values():
-        if r.skill_ref.skill_id in redacted_by_task.get(r.task_id, ()):
+        if _is_redacted(r.skill_ref.skill_id, r.task_id, None if r.read_mode is m.ReadMode.EXPLICIT else r.delivery_id):
             inv_r += 1
             continue
         skey = _sk(r.skill_ref, r.repo_id, r.harness_id, r.os_name)
@@ -292,7 +298,7 @@ def compute_funnel(
         by_bind[(rcpt.delivery_id, rcpt.task_id, rcpt.principal_id,
                  rcpt.repo_id, rcpt.harness_id, rcpt.os_name, rcpt.skill_ref.key())].append(rcpt)
     for c in dedup_by_key(inp.agent_claims, lambda x: x.claim_id, "claim_id")[0].values():
-        if c.skill_ref.skill_id in redacted_by_task.get(c.task_id, ()):
+        if _is_redacted(c.skill_ref.skill_id, c.task_id, c.delivery_id):
             continue
         d_rec = work_d.get(c.delivery_id) if c.delivery_id is not None else None
         ok_deliv = (d_rec is not None and (c.delivery_id, c.skill_ref.key()) in nom_pairs
@@ -305,10 +311,8 @@ def compute_funnel(
 
     loc_tot = unv_o = obs_no_ack = 0
     for obs in dedup_by_key(inp.observed_skill_uses, lambda o: o.observation_id, "observation_id")[0].values():
-        d_obs = work_d.get(obs.delivery_id) if obs.delivery_id is not None else None
         if (obs.source_verification is not m.CaptureTier.VERIFIED_HOST
-                or obs.skill_ref.skill_id in redacted_by_task.get(obs.task_id, ())
-                or (d_obs is not None and obs.skill_ref.skill_id in d_obs.redacted_skill_ids)):
+                or _is_redacted(obs.skill_ref.skill_id, obs.task_id, obs.delivery_id)):
             unv_o += 1
             continue
         skey = _sk(obs.skill_ref, obs.repo_id, obs.harness_id, obs.os_name)
@@ -328,7 +332,9 @@ def compute_funnel(
             a.obs_t.add(obs.task_id)
             obs_no_ack += int(not any(r.served_receipt_id in valid_acks for r in matched))
     for p_ev in dedup_by_key(inp.skill_patches, lambda x: x.patch_id, "patch_id")[0].values():
-        if p_ev.base_ref.skill_id in redacted_by_task.get(p_ev.task_id, ()):
+        red_t = redacted_by_task.get(p_ev.task_id, ())
+        if (p_ev.target_ref.skill_id in red_t or (
+                p_ev.base_ref.skill_id in red_t and (p_ev.task_id, p_ev.base_ref.key()) not in valid_nom_task_refs)):
             continue
         a = acc[_sk(p_ev.base_ref, p_ev.repo_id, p_ev.harness_id, p_ev.os_name)]
         (a.p_ack if p_ev.task_id in a.ack_t else a.p_no).add(p_ev.task_id if p_ev.task_id in a.ack_t else p_ev.patch_id)
@@ -491,5 +497,4 @@ def compute_jev_cost(
         fmt_decimal(unk_res_amt), res_n + unk_out_n, fmt_decimal(unrec := res_amt + unk_res_amt),
         fmt_decimal(known + unk_exp + unrec), bool(drift_ids), len(drift_ids),
         tuple(sorted(drift_ids)[:_MAX_DIAGNOSTIC_IDS]), len(drift_ids) > _MAX_DIAGNOSTIC_IDS,
-        locks_count, cost_ceiling, rev_n, rev_unk_n,
-    )
+        locks_count, cost_ceiling, rev_n, rev_unk_n)

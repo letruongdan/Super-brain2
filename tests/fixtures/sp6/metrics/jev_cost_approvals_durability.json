@@ -10,7 +10,7 @@
     },
     {
       "decision_id": "A-P5",
-      "policy": "Standalone lesson benefit claims are 'nhân quả' iff quality_gates_passed==true, control_n>=30, treatment_n>=30, and finite estimate/CI are present; otherwise 'tương quan' / insufficient_data."
+      "policy": "Standalone lesson benefit claims are 'nhân quả' iff deployment_mode=='multi_user', quality_gates_passed==true, control_n>=30, treatment_n>=30, and finite estimate/CI are present; otherwise 'tương quan' / insufficient_data."
     },
     {
       "decision_id": "A-P6",

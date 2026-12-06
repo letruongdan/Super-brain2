@@ -260,7 +260,7 @@ class HoldoutPolicyConfig(_DictMixin):
         require_opaque_id(self.policy_version, label="policy_version")
         _require_enums((self.mode, HoldoutPolicyMode), (self.focal_strategy, FocalSelectionStrategy))
         prob = require_probability(self.holdout_probability, label="holdout_probability")
-        if not (0.0 < prob < 1.0):
+        if not (0.0 < prob < 1.0 and 0.0 < (1.0 - prob) < 1.0):
             raise BrainError(ErrorCode.INVALID_INPUT, "holdout_probability must lie in (0, 1)")
         if require_bool(self.skill_holdout_enabled, label="skill_holdout_enabled"):
             raise BrainError(ErrorCode.INVALID_INPUT, "skill holdout is disabled in rev 17 pending owner sign-off")
@@ -411,6 +411,7 @@ class HoldoutTrialObservation(_DictMixin):
     is_excluded: bool = False
     prepare_task_mode: PrepareTaskMode = PrepareTaskMode.WORK
     candidate_kind: CandidateKind = CandidateKind.LESSON
+    consistent_with_prior_task_delivery: bool = True
 
     def __post_init__(self) -> None:
         _require_attrs(self, require_opaque_id, "task_id", "delivery_id", "policy_version")
@@ -427,7 +428,8 @@ class HoldoutTrialObservation(_DictMixin):
             if opt_flag is not None:
                 require_bool(opt_flag, label=lbl)
         _require_attrs(self, require_bool, "delivered", "within_outcome_window",
-                       "carryover_detected", "in_denominator", "is_excluded")
+                       "carryover_detected", "in_denominator", "is_excluded",
+                       "consistent_with_prior_task_delivery")
         if (self.observation_completeness is ObservationCompleteness.COMPLETE) != (
             self.outcome in (TaskOutcomeValue.SUCCESS, TaskOutcomeValue.FAILURE)
         ):
@@ -477,7 +479,7 @@ class QualityGateConfig:
             raise BrainError(ErrorCode.INVALID_INPUT, "min_records_per_arm cannot undercut spec floor 30")
         if self.expected_holdout_probability is not None:
             prob = require_probability(self.expected_holdout_probability, label="expected_holdout_probability")
-            if not (0.0 < prob < 1.0):
+            if not (0.0 < prob < 1.0 and 0.0 < (1.0 - prob) < 1.0):
                 raise BrainError(ErrorCode.INVALID_INPUT, "expected_holdout_probability must lie in (0, 1)")
         _require_attrs(self, require_probability, "max_srm_chi2_p_floor", "max_missing_rate",
                        "max_differential_missingness", "min_show_read_ack_coverage",
