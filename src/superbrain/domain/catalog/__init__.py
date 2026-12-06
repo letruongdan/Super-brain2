@@ -50,6 +50,24 @@ def _invalid(message: str = "invalid input") -> BrainError:
     return BrainError(ErrorCode.INVALID_INPUT, message)
 
 
+def has_host_path_in_json(value: object) -> bool:
+    """Return True when any string key or value inside JSON-like ``value`` contains a host path."""
+    stack: list[object] = [value]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, str):
+            if contains_host_path(cur):
+                return True
+        elif isinstance(cur, Mapping):
+            for k, v in cur.items():
+                if isinstance(k, str) and contains_host_path(k):
+                    return True
+                stack.append(v)
+        elif isinstance(cur, (list, tuple)):
+            stack.extend(cur)
+    return False
+
+
 @dataclass(frozen=True)
 class InventoryEntry:
     """Canonical inventory row for one agency-agent or local skill item (O6)."""
@@ -259,6 +277,8 @@ class CatalogInventoryReport:
         meta_copy, summary_copy = dict(self.scan_metadata), dict(self.summary)
         validate_json(meta_copy)
         validate_json(summary_copy)
+        if has_host_path_in_json(meta_copy) or has_host_path_in_json(summary_copy):
+            raise _invalid("host path prohibited in catalog report metadata")
         object.__setattr__(self, "scan_metadata", MappingProxyType(meta_copy))
         object.__setattr__(self, "summary", MappingProxyType(summary_copy))
 
@@ -292,6 +312,8 @@ class DecisionsNeededReport:
             raise _invalid()
         summary_copy = dict(self.summary)
         validate_json(summary_copy)
+        if has_host_path_in_json(summary_copy):
+            raise _invalid("host path prohibited in decisions report summary")
         object.__setattr__(self, "summary", MappingProxyType(summary_copy))
 
     def to_dict(self) -> dict[str, JsonValue]:
@@ -312,6 +334,6 @@ __all__ = [
     "ImportValidationResult", "InertResourceInspection", "InventoryEntry", "LicenseInfo",
     "LicenseStatus", "ProvenanceRecord", "RightClassification", "ScopeKind", "SkillRef",
     "classify_license_rights", "compute_skill_bundle_digest",
-    "detect_indirect_command_references", "inspect_resource_inertly",
+    "detect_indirect_command_references", "has_host_path_in_json", "inspect_resource_inertly",
     "is_restricted_license_label", "normalize_bundle_rel_path", "validate_import_candidate",
 ]

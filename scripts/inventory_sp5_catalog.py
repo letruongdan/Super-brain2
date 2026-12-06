@@ -41,6 +41,7 @@ from superbrain.domain.catalog import (
     classify_license_rights,
     compute_skill_bundle_digest,
     detect_indirect_command_references,
+    has_host_path_in_json,
     inspect_resource_inertly,
     is_restricted_license_label,
     normalize_bundle_rel_path,
@@ -1499,6 +1500,10 @@ def load_verified_inventory_generation(
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"unexpected inventory report keys in {name}")
             if name in expected_kinds and doc.get("catalog_kind") != expected_kinds[name]:
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"unexpected catalog_kind in {name}")
+            if name in expected_kinds:
+                scan_meta = doc.get("scan_metadata")
+                if not isinstance(scan_meta, dict) or has_host_path_in_json(scan_meta):
+                    raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"invalid or unsafe scan_metadata in {name}")
             gen_val = doc.get("generated_at")
             if not isinstance(gen_val, str):
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"invalid generated_at type in {name}")

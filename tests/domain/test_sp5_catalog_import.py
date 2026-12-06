@@ -76,7 +76,13 @@ from superbrain.domain.catalog._license_evidence import (
     strip_markdown_fenced_blocks,
 )
 from superbrain.domain.catalog._markdown_fence import split_yaml_frontmatter
-from superbrain.ports.catalog_import import MAX_IMPORT_RESOURCES, MAX_IMPORT_TOTAL_BYTES, parse_iso_utc
+from superbrain.ports.catalog_import import (
+    MAX_IMPORT_RESOURCES,
+    MAX_IMPORT_TOTAL_BYTES,
+    contains_host_path,
+    normalize_bundle_rel_path,
+    parse_iso_utc,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURES_DIR = REPO_ROOT / "docs" / "notes" / "sp5-fixtures"
@@ -2598,12 +2604,20 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
     for blocked_key, exp_rest in (("tilde-gpl", "GPL-3.0"), ("tilde-arr", "Proprietary"), ("deep-prop", "Proprietary")):
         blk_e = by_rel[blocked_key]
         assert blk_e.skill_license.status is LicenseStatus.CONFLICTING, blocked_key
-        assert f"skill_md_clause:{exp_rest}" in blk_e.skill_license.conflicts, blocked_key
-        assert "skill_frontmatter:MIT" in blk_e.skill_license.conflicts, blocked_key
+        assert blk_e.skill_license.spdx_or_label == f"MIT / {exp_rest} (conflict)", blocked_key
+        assert blk_e.skill_license.evidence_sources == (
+            "license_file:LICENSE",
+            "skill_frontmatter",
+            "skill_md_clause",
+        ), blocked_key
+        assert blk_e.skill_license.conflicts == (
+            "license_file:LICENSE:MIT",
+            "skill_frontmatter:MIT",
+            f"skill_md_clause:{exp_rest}",
+        ), blocked_key
         assert blk_e.internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED, blocked_key
         assert blk_e.redistribution_right is RightClassification.UNKNOWN_FAIL_CLOSED, blocked_key
         assert blk_e.missing_evidence_gaps == ("skill_license_conflict",), blocked_key
-        assert "unrecognized_license_file_text" not in blk_e.missing_evidence_gaps, blocked_key
     for pure_key, exp_rest in (
         ("tilde-gpl-pure", "GPL-3.0"),
         ("tilde-arr-pure", "Proprietary"),
@@ -2612,22 +2626,32 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         pe = by_rel[pure_key]
         assert pe.skill_license.status is LicenseStatus.RESTRICTED, pure_key
         assert pe.skill_license.spdx_or_label == exp_rest, pure_key
-        assert "skill_md_clause" in pe.skill_license.evidence_sources, pure_key
+        assert pe.skill_license.evidence_sources == ("skill_md_clause",), pure_key
+        assert pe.skill_license.conflicts == (), pure_key
         assert pe.internal_import_right is RightClassification.RESTRICTED, pure_key
         assert pe.redistribution_right is RightClassification.RESTRICTED, pure_key
-        assert "unrecognized_license_file_text" not in pe.missing_evidence_gaps, pure_key
+        assert pe.missing_evidence_gaps == ("restricted_or_proprietary_license",), pure_key
     fspdx_e = by_rel["fenced-spdx-deep-prop"]
     assert fspdx_e.skill_license.status is LicenseStatus.RESTRICTED
-    assert "Proprietary" in fspdx_e.skill_license.spdx_or_label
+    assert fspdx_e.skill_license.spdx_or_label == "Proprietary"
+    assert fspdx_e.skill_license.evidence_sources == ("skill_md_clause",)
+    assert fspdx_e.skill_license.conflicts == ()
     assert fspdx_e.internal_import_right is RightClassification.RESTRICTED
-    assert "unrecognized_license_file_text" not in fspdx_e.missing_evidence_gaps
+    assert fspdx_e.redistribution_right is RightClassification.RESTRICTED
+    assert fspdx_e.missing_evidence_gaps == ("restricted_or_proprietary_license",)
     rspdx_e = by_rel["real-bad-spdx-deep-prop"]
     assert rspdx_e.skill_license.status is LicenseStatus.CONFLICTING
+    assert rspdx_e.skill_license.spdx_or_label == "Proprietary / unrecognized (conflict)"
+    assert rspdx_e.skill_license.evidence_sources == ("skill_md_clause", "skill_md_spdx_unrecognized")
+    assert rspdx_e.skill_license.conflicts == (
+        "skill_md_clause:Proprietary",
+        "skill_md_spdx_unrecognized:unrecognized",
+    )
     assert rspdx_e.internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED
-    assert "unrecognized_license_file_text" in rspdx_e.missing_evidence_gaps
-    assert "skill_md_clause:Proprietary" in rspdx_e.skill_license.conflicts
+    assert rspdx_e.redistribution_right is RightClassification.UNKNOWN_FAIL_CLOSED
+    assert rspdx_e.missing_evidence_gaps == ("unrecognized_license_file_text", "skill_license_conflict")
     asset_e = by_rel["asset-tilde-gpl"]
-    assert "bundled_resource_license_restricted" in asset_e.missing_evidence_gaps
+    assert asset_e.missing_evidence_gaps == ("bundled_resource_license_restricted",)
     assert asset_e.internal_import_right is RightClassification.RESTRICTED
     assert asset_e.redistribution_right is RightClassification.RESTRICTED
     assert asset_e.sp6_public_export_eligible is False
@@ -2667,14 +2691,22 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
     clean_e = by_rel["clean-name"]
     assert clean_e.skill_name == "clean-skill-v1" and clean_e.version == "1.2.3"
 
-    # Direct domain __post_init__ rejects Windows, UNC (\\ & //), POSIX, and file:// paths across catalog fields.
+    # Direct domain __post_init__ & syntax-based filter reject Windows, UNC (\\ & //), POSIX, and file:// paths.
     sample_dec = r11_dec.decisions[0]
+    guide_digest = digest_bytes(b"doc")
+
     def _assert_host_paths_rejected(bp: str) -> None:
-        with pytest.raises(BrainError) as exc_br:
-            BundledResourceSpec(
-                "references/guide.md", digest_bytes(b"doc"), 3, LicenseInfo(bp, LicenseStatus.UNKNOWN, (bp,))
-            )
-        assert exc_br.value.code is ErrorCode.INVALID_INPUT, bp
+        assert contains_host_path(bp) is True, bp
+        iso_licenses = (
+            ("spdx_or_label", LicenseInfo(bp, LicenseStatus.UNKNOWN, ("bundle_doc",))),
+            ("evidence_sources", LicenseInfo("MIT", LicenseStatus.VERIFIED, (bp,))),
+            ("conflicts", LicenseInfo("MIT", LicenseStatus.CONFLICTING, ("bundle_doc",), conflicts=(bp,))),
+            ("obligations", LicenseInfo("MIT", LicenseStatus.VERIFIED, ("bundle_doc",), obligations=(bp,))),
+        )
+        for fld_name, bad_lic in iso_licenses:
+            with pytest.raises(BrainError) as exc_br:
+                BundledResourceSpec("references/guide.md", guide_digest, 3, bad_lic)
+            assert exc_br.value.code is ErrorCode.INVALID_INPUT, (fld_name, bp)
         for fn in (
             lambda: replace(clean_e, entry_id=bp),
             lambda: replace(clean_e, skill_name=bp),
@@ -2685,23 +2717,52 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
             lambda: replace(sample_dec, decision_id=bp),
             lambda: replace(sample_dec, subject_name=bp),
             lambda: replace(sample_dec, proposed_action=f"See {bp}"),
+            lambda: CatalogInventoryReport(
+                CATALOG_SCHEMA_VERSION, CatalogKind.LOCAL_SKILLS, "2026-12-06T22:55:00Z", {"root": bp}, {}, ()
+            ),
+            lambda: CatalogInventoryReport(
+                CATALOG_SCHEMA_VERSION, CatalogKind.LOCAL_SKILLS, "2026-12-06T22:55:00Z", {}, {"note": bp}, ()
+            ),
+            lambda: DecisionsNeededReport(CATALOG_SCHEMA_VERSION, "2026-12-06T22:55:00Z", False, {"note": bp}, ()),
         ):
             with pytest.raises(BrainError) as exc_ie:
                 fn()
             assert exc_ie.value.code is ErrorCode.INVALID_INPUT, bp
 
+    # Isolate BundledResourceSpec.rel_path contains_host_path guard with input accepted by normalize_bundle_rel_path.
+    assert normalize_bundle_rel_path("foo(/Users/alice)/guide.md") == "foo(/Users/alice)/guide.md"
+    with pytest.raises(BrainError) as exc_rel:
+        BundledResourceSpec(
+            "foo(/Users/alice)/guide.md",
+            guide_digest,
+            3,
+            LicenseInfo("MIT", LicenseStatus.VERIFIED, ("bundle_doc",)),
+        )
+    assert exc_rel.value.code is ErrorCode.INVALID_INPUT
+    assert "host path prohibited in bundled resource metadata" in str(exc_rel.value)
+
     for bad_path in (
         "C:\\Users\\alice\\skill",
         "\\Users\\alice\\skill",
         "[\\Users\\alice\\skill]",
+        "\\Program Files (x86)\\Vendor\\tool.ini",
         "foo\\Users\\bar",
+        "\\a/b",
         "\\\\srv\\share\\priv",
         "//srv/share/priv",
         "/home/alice/x",
+        "/workspaces/team/project",
         "[/etc/passwd]",
+        "[/etc]",
+        "`/workspaces/team/project`",
+        "</etc/passwd>",
+        "~/secret/skill",
         "/usr/local/bin/tool",
         "foo(/Users/alice)",
         "file:///etc/passwd",
+        "https:///etc/passwd",
+        "https://example.org/C:\\Users\\alice",
+        "See https://ex.org/org//repo and /workspaces/team",
         "local_skills:D:\\secret",
     ):
         _assert_host_paths_rejected(bad_path)
@@ -2714,11 +2775,67 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
                 ProvenanceRecord(pv_args[0], pv_args[1], pv_args[2], True, "2026-12-06T22:50:00Z")
             assert exc_pv.value.code is ErrorCode.UNSAFE_PATH, bad_path
 
-    # Positive twin: https URL containing /users/ passes ProvenanceRecord cleanly.
-    ok_pv = ProvenanceRecord(
-        "local_skills:ok", "local_skill", "https://github.com/users/alice/repo", True, "2026-12-06T22:50:00Z"
+    # Long (>64 char) URL + POSIX path also fails contains_host_path, OriginRef UNSAFE_PATH, and Entry INVALID_INPUT.
+    long_mix = "See https://example.org/org//repo/releases and /workspaces/team/project"
+    _assert_host_paths_rejected(long_mix)
+    with pytest.raises(BrainError) as exc_lm:
+        ProvenanceRecord("local_skills:ok", "local_skill", long_mix, True, "2026-12-06T22:50:00Z")
+    assert exc_lm.value.code is ErrorCode.UNSAFE_PATH
+
+    # Positive twins: clean URLs (including /users/ and path //) and license/relpath slashes pass filter & round-trip.
+    for safe_val in (
+        "https://example.org/org//repo/releases",
+        "https://github.com/users/alice/repo",
+        "(https://example.org/org//repo/releases)",
+        "upstream:https://example.org/org//repo/releases",
+        "Apache-2.0 / MIT (conflict)",
+        "GPL-3.0+/MIT",
+        "references/guide.md",
+    ):
+        assert contains_host_path(safe_val) is False, safe_val
+
+    for safe_url in ("https://example.org/org//repo/releases", "https://github.com/users/alice/repo"):
+        ok_pv = ProvenanceRecord("local_skills:ok", "local_skill", safe_url, True, "2026-12-06T22:50:00Z")
+        reloaded_pv = ProvenanceRecord.from_dict(ok_pv.to_dict())
+        assert reloaded_pv == ok_pv and reloaded_pv.origin_ref == safe_url
+
+    # Report write + reload positive twin with https URL containing // and negative reload when host path tampered.
+    url_pack = tmp_path / "url_pack"
+    url_pack.mkdir()
+    (url_pack / "s_url").mkdir()
+    (url_pack / "s_url" / "SKILL.md").write_text("---\nname: s-url-skill\n---\n", encoding="utf-8")
+    ag_u, loc_u, dec_u = scan_catalogs(
+        (SourceRootSpec("r13_u", CatalogKind.LOCAL_SKILLS, "local_skill", url_pack),),
+        generated_at="2026-12-06T22:55:00Z",
     )
-    assert ok_pv.origin_ref == "https://github.com/users/alice/repo"
+    url_entry = replace(loc_u.entries[0], source_origin="https://example.org/org//repo/releases")
+    loc_url_rep = replace(loc_u, entries=(url_entry,))
+    dec_url_rep = replace(
+        dec_u,
+        summary={k: v for k, v in dec_u.summary.items() if k != "source_report_digests"},
+    )
+    url_out = tmp_path / "url_roundtrip"
+    write_inventory_reports(url_out, ag_u, loc_url_rep, dec_url_rep)
+    _, reloaded_loc, _, _ = load_verified_inventory_generation(url_out)
+    reloaded_entries = reloaded_loc["entries"]
+    assert isinstance(reloaded_entries, list)
+    assert reloaded_entries[0]["source_origin"] == "https://example.org/org//repo/releases"
+
+    loc_path = url_out / "inventory_local_skills_v1.json"
+    orig_loc_bytes = loc_path.read_bytes()
+    tampered_entry_doc = json.loads(orig_loc_bytes.decode("utf-8"))
+    tampered_entry_doc["entries"][0]["source_origin"] = "/workspaces/team/project"
+    loc_path.write_text(json.dumps(tampered_entry_doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    with pytest.raises(BrainError) as exc_rl1:
+        load_verified_inventory_generation(url_out)
+    assert exc_rl1.value.code is ErrorCode.INTEGRITY_FAILURE
+
+    tampered_meta_doc = json.loads(orig_loc_bytes.decode("utf-8"))
+    tampered_meta_doc["scan_metadata"]["root_leak"] = "\\Program Files (x86)\\Vendor\\tool.ini"
+    loc_path.write_text(json.dumps(tampered_meta_doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    with pytest.raises(BrainError) as exc_rl2:
+        load_verified_inventory_generation(url_out)
+    assert exc_rl2.value.code is ErrorCode.INTEGRITY_FAILURE
 
     for dir_k, exp_name, exp_ver in (
         ("edge-bom", "fm-bom-only", "2.0.1"),
@@ -2736,6 +2853,9 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
     assert by_rel["edge-unclosed"].skill_license.status is LicenseStatus.UNKNOWN
     assert by_rel["edge-unclosed"].internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED
     assert parse_frontmatter("---\n---\n") == {}
+    assert split_yaml_frontmatter("---\n---\nBody\n") == ("", "Body\n")
+    assert split_yaml_frontmatter("---\n---\n") == ("", "")
+    assert split_yaml_frontmatter("Body\n") == (None, "Body\n")
     assert parse_frontmatter("---\nname: fm-unclosed\nlicense: MIT\n") == {}
     assert split_yaml_frontmatter("---\nname: fm-unclosed\nlicense: MIT\n") == (
         None,

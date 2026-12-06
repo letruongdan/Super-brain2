@@ -119,17 +119,17 @@ def is_unknown_marker(value: str) -> bool:
     return value.strip().casefold() in UNKNOWN_MARKERS
 
 
+_HTTP_URL_RE = re.compile(r"\bhttps?://[A-Za-z0-9][A-Za-z0-9.-]*[^\s<>\"'`()\[\]{}\\]*", re.IGNORECASE)
 _HOST_PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9])[A-Za-z]:[/\\]|(?:\\\\|(?<!:)//)[^/\\\s]+[/\\][^/\\\s]+|\bfile://|\\users\\"
-    r"|(?:^|[\s\"'=(\[:])[/\\](?:users|home|root|var|tmp|etc|opt|mnt|volumes|windows|programdata"
-    r"|program files|private|proc|sys|dev|usr|bin|sbin|lib|srv|run)(?:[/\\]|$)",
+    r"(?<![A-Za-z0-9])[A-Za-z]:[/\\]|\bfile://|//"
+    r"|\\[^\s<>\"'`()\[\]{}]|(?<![A-Za-z0-9_.+%-])/[A-Za-z0-9_.-]+",
     re.IGNORECASE,
 )
 
 
 def contains_host_path(value: str) -> bool:
     """Return True when ``value`` contains a local OS path, UNC share, or ``file://`` URI."""
-    return bool(_HOST_PATH_RE.search(value))
+    return bool(_HOST_PATH_RE.search(_HTTP_URL_RE.sub(" ", value)))
 
 
 def _require_enum(raw: object, enum_cls: type[_EnumT]) -> _EnumT:
