@@ -1,0 +1,388 @@
+{
+  "schema_version": "sp5.lesson_lifecycle.v1",
+  "baseline_commit": "bd4ef4b",
+  "jev_default_enabled": false,
+  "proposed_taxonomy_pending_approval": [
+    "world",
+    "successful_strategy"
+  ],
+  "proposed_merge_rules_status": "PROPOSED / pending owner approval",
+  "store": {
+    "store_id": "store-sp5-main",
+    "owner_id": "owner-dan",
+    "trust_generation": 1
+  },
+  "contrast_cases": [
+    {
+      "case_id": "single_agent_reported",
+      "description": "Single submit_episode self-report cannot verify a candidate lesson (§8.2).",
+      "taxonomy_kind": "bugfix",
+      "claim_type": "technical",
+      "applicability": {
+        "topic": "pytest_fixtures",
+        "os_families": ["windows"],
+        "harnesses": ["claude-code"],
+        "languages": ["python"],
+        "tags": ["isolation"]
+      },
+      "submissions": [
+        {
+          "proof_id": "proof-self-1",
+          "channel": "submit_episode",
+          "native_host_receipt_verified": false,
+          "client_claimed_source": null,
+          "task_id": "task-101",
+          "session_ref": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "source_snapshot_id": "snap-101",
+          "claim_criterion": "Always pass explicit tmp_path to fixture builders"
+        }
+      ],
+      "expected": {
+        "assigned_sources": ["agent_reported"],
+        "proof_verified": false,
+        "proof_reason_code": "rejected_agent_reported",
+        "independent_proof_count": 0,
+        "conflict_review_passed": false,
+        "conflict_review_outcome": "not_run_unverified",
+        "serving_eligible": false,
+        "final_state": "candidate"
+      }
+    },
+    {
+      "case_id": "two_agent_reported_self_reports",
+      "description": "Two agent_reported self-reports across distinct tasks and sessions still cannot verify (§8.2).",
+      "taxonomy_kind": "bugfix",
+      "claim_type": "technical",
+      "applicability": {
+        "topic": "pytest_fixtures",
+        "os_families": ["windows"],
+        "harnesses": ["claude-code"],
+        "languages": ["python"],
+        "tags": ["isolation"]
+      },
+      "submissions": [
+        {
+          "proof_id": "proof-self-a",
+          "channel": "submit_episode",
+          "native_host_receipt_verified": false,
+          "client_claimed_source": "tool_observed",
+          "task_id": "task-201",
+          "session_ref": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+          "source_snapshot_id": "snap-201",
+          "claim_criterion": "Avoid global mutable fixture state"
+        },
+        {
+          "proof_id": "proof-self-b",
+          "channel": "submit_episode",
+          "native_host_receipt_verified": false,
+          "client_claimed_source": "user_confirmed",
+          "task_id": "task-202",
+          "session_ref": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+          "source_snapshot_id": "snap-202",
+          "claim_criterion": "Avoid global mutable fixture state"
+        }
+      ],
+      "expected": {
+        "assigned_sources": ["agent_reported", "agent_reported"],
+        "proof_verified": false,
+        "proof_reason_code": "rejected_repeated_agent_reported",
+        "independent_proof_count": 0,
+        "conflict_review_passed": false,
+        "conflict_review_outcome": "not_run_unverified",
+        "serving_eligible": false,
+        "final_state": "candidate"
+      }
+    },
+    {
+      "case_id": "unverified_capture_host",
+      "description": "Capture event without verified NativeHostReceipt cannot verify (§8.2, SP2-3).",
+      "taxonomy_kind": "bugfix",
+      "claim_type": "technical",
+      "applicability": {
+        "topic": "sqlite_wal",
+        "os_families": ["windows"],
+        "harnesses": ["codex"],
+        "languages": ["python"],
+        "tags": []
+      },
+      "submissions": [
+        {
+          "proof_id": "proof-unverified-host",
+          "channel": "capture_adapter",
+          "native_host_receipt_verified": false,
+          "task_id": "task-250",
+          "session_ref": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+          "source_snapshot_id": "snap-250",
+          "claim_criterion": "Set synchronous=FULL on WAL database connections",
+          "command": "uv run --locked pytest -q tests/storage/test_wal.py"
+        }
+      ],
+      "expected": {
+        "assigned_sources": ["tool_observed"],
+        "proof_verified": false,
+        "proof_reason_code": "rejected_unverified_host",
+        "independent_proof_count": 0,
+        "conflict_review_passed": false,
+        "conflict_review_outcome": "not_run_unverified",
+        "serving_eligible": false,
+        "final_state": "candidate"
+      }
+    },
+    {
+      "case_id": "one_independent_tool_observed_bugfix",
+      "description": "Single verified_host tool_observed red->green proof verifies, passes disjoint Conflict Review, and serves (§8.2-8.3).",
+      "taxonomy_kind": "bugfix",
+      "claim_type": "technical",
+      "applicability": {
+        "topic": "sqlite_wal",
+        "os_families": ["windows"],
+        "harnesses": ["claude-code"],
+        "languages": ["python"],
+        "tags": ["durability"]
+      },
+      "submissions": [
+        {
+          "proof_id": "proof-tool-1",
+          "channel": "capture_adapter",
+          "native_host_receipt_verified": true,
+          "task_id": "task-301",
+          "session_ref": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+          "source_snapshot_id": "snap-301",
+          "claim_criterion": "Always enable PRAGMA synchronous=FULL after WAL mode",
+          "command": "uv run --locked pytest -q tests/storage/test_wal.py",
+          "red_exit_code": 1,
+          "green_exit_code": 0
+        }
+      ],
+      "expected": {
+        "assigned_sources": ["tool_observed"],
+        "proof_verified": true,
+        "proof_reason_code": "verified_tool_observed",
+        "measured_effective": true,
+        "independent_proof_count": 1,
+        "conflict_review_passed": true,
+        "conflict_review_outcome": "passed",
+        "serving_eligible": true,
+        "final_state": "active"
+      }
+    },
+    {
+      "case_id": "same_task_session_source_multiple_proof_ids",
+      "description": "Two distinct proof_ids sharing (task_id, session_ref, source) evaluate as 1 independent proof, never 2 (§8.2).",
+      "taxonomy_kind": "bugfix",
+      "claim_type": "technical",
+      "applicability": {
+        "topic": "win_acl",
+        "os_families": ["windows"],
+        "harnesses": ["claude-code"],
+        "languages": ["python"],
+        "tags": ["permissions"]
+      },
+      "submissions": [
+        {
+          "proof_id": "proof-dup-a",
+          "channel": "capture_adapter",
+          "native_host_receipt_verified": true,
+          "task_id": "task-401",
+          "session_ref": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+          "source_snapshot_id": "snap-401a",
+          "claim_criterion": "Verify owner-only DACL on data_root",
+          "command": "uv run --locked pytest -q tests/adapters/test_permissions.py",
+          "red_exit_code": 1,
+          "green_exit_code": 0
+        },
+        {
+          "proof_id": "proof-dup-b",
+          "channel": "capture_adapter",
+          "native_host_receipt_verified": true,
+          "task_id": "task-401",
+          "session_ref": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+          "source_snapshot_id": "snap-401b",
+          "claim_criterion": "Verify owner-only DACL on data_root",
+          "command": "uv run --locked pytest -q tests/adapters/test_permissions.py",
+          "red_exit_code": 1,
+          "green_exit_code": 0
+        }
+      ],
+      "expected": {
+        "proof_verified": true,
+        "independent_proof_count": 1,
+        "conflict_review_passed": true,
+        "serving_eligible": true,
+        "final_state": "active"
+      }
+    },
+    {
+      "case_id": "proposed_world_taxonomy_fail_closed",
+      "description": "Open §19 world proof taxonomy is PROPOSED / pending owner approval and fails closed by default.",
+      "approval_status": "PROPOSED / pending owner approval",
+      "taxonomy_kind": "world",
+      "claim_type": "technical",
+      "expected": {
+        "allow_proposed_false_verified": false,
+        "allow_proposed_false_reason": "rejected_proposed_taxonomy_unapproved",
+        "allow_proposed_true_requires_distinct_tasks": 2
+      }
+    },
+    {
+      "case_id": "proposed_successful_strategy_taxonomy_fail_closed",
+      "description": "Open §19 successful_strategy proof taxonomy is PROPOSED / pending owner approval and fails closed by default.",
+      "approval_status": "PROPOSED / pending owner approval",
+      "taxonomy_kind": "successful_strategy",
+      "claim_type": "technical",
+      "expected": {
+        "allow_proposed_false_verified": false,
+        "allow_proposed_false_reason": "rejected_proposed_taxonomy_unapproved",
+        "allow_proposed_true_requires_distinct_tasks": 2
+      }
+    }
+  ],
+  "conflict_cases": [
+    {
+      "case_id": "same_condition_jev_conflict_new_only_conflicted",
+      "existing_condition": {
+        "topic": "lock_handling",
+        "os_families": ["windows"],
+        "harnesses": ["claude-code"],
+        "languages": ["python"],
+        "tags": []
+      },
+      "candidate_condition": {
+        "topic": "lock_handling",
+        "os_families": ["windows"],
+        "harnesses": ["claude-code"],
+        "languages": ["python"],
+        "tags": []
+      },
+      "jev_enabled": true,
+      "jev_verdict_conflicts": true,
+      "expected": {
+        "candidate_final_state": "conflicted",
+        "existing_final_state": "active",
+        "conflict_review_outcome": "conflicted",
+        "conflict_review_passed": false,
+        "candidate_serving_eligible": false,
+        "existing_serving_eligible": true,
+        "jev_invocations": 1
+      }
+    },
+    {
+      "case_id": "same_condition_jev_off_rules_fallback_stays_pending",
+      "existing_condition": {
+        "topic": "lock_handling",
+        "os_families": ["windows"],
+        "harnesses": ["claude-code"],
+        "languages": ["python"],
+        "tags": []
+      },
+      "candidate_condition": {
+        "topic": "lock_handling",
+        "os_families": ["windows"],
+        "harnesses": ["claude-code"],
+        "languages": ["python"],
+        "tags": []
+      },
+      "jev_enabled": false,
+      "expected": {
+        "candidate_final_state": "pending_conflict_check",
+        "existing_final_state": "active",
+        "conflict_review_outcome": "pending_rules_overlap",
+        "conflict_review_passed": false,
+        "candidate_serving_eligible": false,
+        "existing_serving_eligible": true,
+        "jev_invocations": 0
+      }
+    },
+    {
+      "case_id": "disjoint_conditions_pass_rules_to_active",
+      "existing_condition": {
+        "topic": "lock_handling",
+        "os_families": ["windows"],
+        "harnesses": ["claude-code"],
+        "languages": ["python"],
+        "tags": []
+      },
+      "candidate_condition": {
+        "topic": "lock_handling",
+        "os_families": ["linux"],
+        "harnesses": ["claude-code"],
+        "languages": ["python"],
+        "tags": []
+      },
+      "jev_enabled": false,
+      "expected": {
+        "candidate_final_state": "active",
+        "existing_final_state": "active",
+        "conflict_review_outcome": "passed",
+        "conflict_review_passed": true,
+        "candidate_serving_eligible": true,
+        "existing_serving_eligible": true,
+        "jev_invocations": 0
+      }
+    }
+  ],
+  "merge_and_egress_case": {
+    "case_id": "merge_two_sources_then_revoke_one_egress",
+    "merge_rule_status": "PROPOSED / pending owner approval",
+    "sources": {
+      "repo_1": "repo-alpha",
+      "repo_2": "repo-beta",
+      "positive_twin_repo": "repo-gamma"
+    },
+    "lessons": {
+      "lesson_a_id": "lesson-merge-a",
+      "lesson_b_id": "lesson-merge-b",
+      "merged_lesson_id": "lesson-merged-ab",
+      "positive_twin_id": "lesson-twin-c",
+      "merged_l0": "Use MoveFileEx WRITE_THROUGH for atomic Windows CAS rename",
+      "positive_twin_l0": "Keep WAL checkpoint synchronous=FULL across daemon restarts"
+    },
+    "shared_proof_dedup": {
+      "raw_proof_count_before_merge": 3,
+      "expected_deduped_proof_count": 2,
+      "expected_independent_proof_count": 2
+    },
+    "before_revocation": {
+      "policy_epoch": 1,
+      "repo_egress": {
+        "repo-alpha": true,
+        "repo-beta": true,
+        "repo-gamma": true
+      },
+      "expected_outbound_l0s": [
+        "Use MoveFileEx WRITE_THROUGH for atomic Windows CAS rename",
+        "Keep WAL checkpoint synchronous=FULL across daemon restarts"
+      ]
+    },
+    "after_revocation_on_repo_beta": {
+      "policy_epoch": 2,
+      "repo_egress": {
+        "repo-alpha": true,
+        "repo-beta": false,
+        "repo-gamma": true
+      },
+      "expected_included_lesson_ids": ["lesson-twin-c"],
+      "expected_local_only_lesson_ids": ["lesson-merged-ab"],
+      "expected_outbound_l0s": [
+        "Keep WAL checkpoint synchronous=FULL across daemon restarts"
+      ],
+      "expected_excluded_l0s": [
+        "Use MoveFileEx WRITE_THROUGH for atomic Windows CAS rename"
+      ],
+      "forbidden_outbound_tokens": [
+        "lesson-merge-a",
+        "lesson-merge-b",
+        "lesson-merged-ab",
+        "lesson-twin-c",
+        "repo-alpha",
+        "repo-beta",
+        "repo-gamma",
+        "owner-dan",
+        "proof_lineage",
+        "source_lineage",
+        "origin_lesson_ids",
+        "merged_from"
+      ]
+    }
+  }
+}

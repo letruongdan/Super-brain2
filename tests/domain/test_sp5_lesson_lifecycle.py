@@ -1,0 +1,575 @@
+"""SP5-C pure domain tests: Lesson lifecycle, proof taxonomy, transitions, and 3-assertion oracle.
+
+Requirement sources:
+- docs/superpowers/specs/2026-10-30-super-brain2-system-design.md (§8.1-8.4, §11.3, §14.2, §19, §20)
+- docs/superpowers/plans/2026-12-06-sp5-parallel-work.md (Section C)
+- docs/design/sp5-c-lesson-lifecycle-oracle.md
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from superbrain.core.canonical import canonical_json, digest_bytes
+from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.kernel import LineageRef, ObjectRef, RepoPolicy
+from superbrain.domain.lessons import (
+    TERMINAL_LESSON_STATES,
+    TRANSITION_TABLE,
+    demote_to_dormant,
+    evaluate_lesson_lifecycle_oracle,
+    evaluate_serving_eligibility,
+    normalize_evidence_submission,
+    reactivate_from_dormant,
+    revoke_lesson,
+    supersede_lesson,
+    suspend_lesson,
+    verify_and_queue_conflict_check,
+    verify_lesson_proof,
+)
+from superbrain.ports.lessons import (
+    ApplicabilityCondition,
+    ClaimType,
+    CommandObservation,
+    EvidenceSource,
+    IngestionChannel,
+    InterveningChange,
+    JevConflictVerdict,
+    LessonApprovalEvidence,
+    LessonEgressPolicy,
+    LessonKind,
+    LessonProofRecord,
+    LessonProvenance,
+    LessonRecord,
+    LessonState,
+    ProofTaxonomyKind,
+    SourceVerification,
+)
+
+FIXTURE_PATH = (
+    Path(__file__).resolve().parents[2] / "docs" / "notes" / "sp5-fixtures" / "lesson_lifecycle_cases_v1.json"
+)
+
+
+def _load_fixture() -> dict[str, Any]:
+    raw: dict[str, Any] = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
+    return raw
+
+
+def _cond(raw: dict[str, Any]) -> ApplicabilityCondition:
+    return ApplicabilityCondition(
+        topic=str(raw["topic"]),
+        os_families=tuple(raw.get("os_families", ())),
+        harnesses=tuple(raw.get("harnesses", ())),
+        languages=tuple(raw.get("languages", ())),
+        tags=tuple(raw.get("tags", ())),
+    )
+
+
+def _lineage(owner_id: str, repo_id: str) -> frozenset[LineageRef]:
+    return frozenset({
+        LineageRef(
+            owner_id=owner_id,
+            repo_id=repo_id,
+            source=ObjectRef(
+                kind="workspace_binding",
+                id=f"chk-{repo_id}",
+                revision=1,
+                digest=digest_bytes(repo_id.encode()),
+            ),
+        )
+    })
+
+
+def _policy(
+    *,
+    owner_id: str = "owner-dan",
+    repo_ids: tuple[str, ...] = ("repo-main",),
+    jev_enabled: bool = False,
+) -> LessonEgressPolicy:
+    return LessonEgressPolicy(
+        store_id="store-sp5-main",
+        owner_id=owner_id,
+        policy_epoch=1,
+        jev_enabled=jev_enabled,
+        repo_policies={
+            rid: RepoPolicy(repo_id=rid, owner_id=owner_id, provider_egress_enabled=True) for rid in repo_ids
+        },
+    )
+
+
+def _tool_proof(
+    *,
+    proof_id: str = "proof-tool-1",
+    lesson_id: str = "lesson-1",
+    lesson_revision: int = 1,
+    task_id: str = "task-1",
+    session_ref: str = "sha256:" + ("a" * 64),
+    source_snapshot_id: str = "snap-1",
+    scope: ApplicabilityCondition,
+    command: str = "uv run --locked pytest -q",
+    red_exit: int = 1,
+    green_exit: int = 0,
+    native_verified: bool = True,
+    taxonomy_kind: ProofTaxonomyKind = ProofTaxonomyKind.BUGFIX,
+    observation_summary: str | None = None,
+) -> LessonProofRecord:
+    snap_before = digest_bytes(b"before-tree")
+    snap_after = digest_bytes(b"after-tree")
+    return normalize_evidence_submission(
+        proof_id=proof_id,
+        lesson_id=lesson_id,
+        lesson_revision=lesson_revision,
+        taxonomy_kind=taxonomy_kind,
+        channel=IngestionChannel.CAPTURE_ADAPTER,
+        native_host_receipt_verified=native_verified,
+        task_id=task_id,
+        session_ref=session_ref,
+        source_snapshot_id=source_snapshot_id,
+        claim_criterion="Verified fix criterion",
+        conclusion_scope=scope,
+        red_run=CommandObservation(command, red_exit, digest_bytes(b"red-out"), "2026-12-06T10:00:00Z", snap_before),
+        intervening_change=InterveningChange(digest_bytes(b"diff-1"), "2026-12-06T10:01:00Z", snap_before, snap_after),
+        green_run=CommandObservation(
+            command, green_exit, digest_bytes(b"green-out"), "2026-12-06T10:02:00Z", snap_after
+        ),
+        observation_summary=observation_summary,
+    )
+
+
+def _candidate_lesson(
+    *,
+    lesson_id: str = "lesson-1",
+    owner_id: str = "owner-dan",
+    repo_id: str = "repo-main",
+    claim_type: ClaimType = ClaimType.TECHNICAL,
+    taxonomy_kind: ProofTaxonomyKind = ProofTaxonomyKind.BUGFIX,
+    scope: ApplicabilityCondition | None = None,
+    proofs: tuple[LessonProofRecord, ...] = (),
+) -> LessonRecord:
+    app = scope or ApplicabilityCondition(
+        topic="sqlite_wal", os_families=("windows",), harnesses=("claude-code",), languages=("python",)
+    )
+    l0 = "Enable synchronous=FULL with SQLite WAL mode"
+    content = "Ensure WAL connections configure PRAGMA synchronous=FULL for crash safety."
+    digest = digest_bytes(canonical_json({"applicability": app.to_dict(), "content": content, "l0_summary": l0}))
+    return LessonRecord(
+        lesson_id=lesson_id,
+        revision=1,
+        revision_epoch=0,
+        owner_id=owner_id,
+        repo_id=repo_id,
+        kind=LessonKind.WORLD if taxonomy_kind is ProofTaxonomyKind.WORLD else LessonKind.EXPERIENCE,
+        claim_type=claim_type,
+        taxonomy_kind=taxonomy_kind,
+        l0_summary=l0,
+        content=content,
+        content_digest=digest,
+        applicability=app,
+        state=LessonState.CANDIDATE,
+        source=EvidenceSource.AGENT_REPORTED,
+        lineage=_lineage(owner_id, repo_id),
+        unknown_source=False,
+        proof_lineage=proofs,
+        provenance=LessonProvenance(origin_lesson_ids=(lesson_id,)),
+    )
+
+
+def test_transition_table_covers_all_nine_states_and_proposed_markers() -> None:
+    fixture = _load_fixture()
+    assert fixture["schema_version"] == "sp5.lesson_lifecycle.v1"
+    assert fixture["jev_default_enabled"] is False
+    assert set(fixture["proposed_taxonomy_pending_approval"]) == {"world", "successful_strategy"}
+
+    seen_states: set[LessonState] = set()
+    for row in TRANSITION_TABLE:
+        if row.from_state is not None:
+            seen_states.add(row.from_state)
+        seen_states.add(row.to_state)
+    assert seen_states == set(LessonState)
+
+    proposed_rows = [r for r in TRANSITION_TABLE if "PROPOSED / pending owner approval" in r.approval_status]
+    assert any(r.from_state is LessonState.CONFLICTED for r in proposed_rows)
+    assert any(r.from_state is LessonState.ACTIVE and r.to_state is LessonState.DORMANT for r in proposed_rows)
+    assert any(r.to_state is LessonState.SUPERSEDED for r in proposed_rows)
+    assert LessonEgressPolicy(store_id="store-1", owner_id="owner-1", policy_epoch=0).jev_enabled is False
+
+
+def test_contrast_cases_from_fixture_separate_three_independent_assertions() -> None:
+    fixture = _load_fixture()
+    policy = _policy()
+
+    for case in fixture["contrast_cases"]:
+        if "submissions" not in case:
+            continue
+        scope = _cond(case["applicability"])
+        lesson_id = f"lesson-{case['case_id']}"
+        subs: list[LessonProofRecord] = []
+        for sub in case["submissions"]:
+            ch = IngestionChannel(sub["channel"])
+            if ch is IngestionChannel.SUBMIT_EPISODE:
+                subs.append(
+                    normalize_evidence_submission(
+                        proof_id=sub["proof_id"],
+                        lesson_id=lesson_id,
+                        lesson_revision=1,
+                        taxonomy_kind=ProofTaxonomyKind(case["taxonomy_kind"]),
+                        channel=ch,
+                        native_host_receipt_verified=sub["native_host_receipt_verified"],
+                        client_claimed_source=sub.get("client_claimed_source"),
+                        task_id=sub["task_id"],
+                        session_ref=sub["session_ref"],
+                        source_snapshot_id=sub["source_snapshot_id"],
+                        claim_criterion=sub["claim_criterion"],
+                        conclusion_scope=scope,
+                    )
+                )
+            else:
+                subs.append(
+                    _tool_proof(
+                        proof_id=sub["proof_id"],
+                        lesson_id=lesson_id,
+                        task_id=sub["task_id"],
+                        session_ref=sub["session_ref"],
+                        source_snapshot_id=sub["source_snapshot_id"],
+                        scope=scope,
+                        command=sub["command"],
+                        red_exit=sub.get("red_exit_code", 1),
+                        green_exit=sub.get("green_exit_code", 0),
+                        native_verified=sub["native_host_receipt_verified"],
+                    )
+                )
+
+        lesson = _candidate_lesson(
+            lesson_id=lesson_id,
+            claim_type=ClaimType(case["claim_type"]),
+            taxonomy_kind=ProofTaxonomyKind(case["taxonomy_kind"]),
+            scope=scope,
+            proofs=tuple(subs),
+        )
+        assessment = evaluate_lesson_lifecycle_oracle(lesson, active_lessons=(), policy=policy)
+        exp = case["expected"]
+
+        if "assigned_sources" in exp:
+            assert [p.source.value for p in subs] == exp["assigned_sources"]
+        # Assertion (1): proof verification
+        assert assessment.proof_verification.verified is exp["proof_verified"]
+        assert assessment.proof_verification.independent_proof_count == exp["independent_proof_count"]
+        if "proof_reason_code" in exp:
+            assert assessment.proof_verification.reason_code == exp["proof_reason_code"]
+        if "measured_effective" in exp:
+            assert assessment.proof_verification.measured_effective is exp["measured_effective"]
+
+        # Assertion (2): Conflict Review result
+        assert assessment.conflict_review.passed is exp["conflict_review_passed"]
+        if "conflict_review_outcome" in exp:
+            assert assessment.conflict_review.outcome.value == exp["conflict_review_outcome"]
+
+        # Assertion (3): serving eligibility
+        assert assessment.serving_eligibility.eligible is exp["serving_eligible"]
+        assert assessment.final_lesson.state.value == exp["final_state"]
+
+        # Canonical JSON serialization succeeds on every assessment
+        encoded = canonical_json(assessment.to_dict()).decode("utf-8")
+        assert lesson_id in encoded
+
+
+def test_bugfix_proof_mutations_fail_closed_with_positive_twin() -> None:
+    scope = ApplicabilityCondition(topic="testing", os_families=("windows",), languages=("python",))
+    base_lesson = _candidate_lesson(lesson_id="lesson-mut", scope=scope)
+    snap_a = digest_bytes(b"snap-a")
+    snap_b = digest_bytes(b"snap-b")
+
+    valid = _tool_proof(lesson_id="lesson-mut", scope=scope)
+    assert verify_lesson_proof(base_lesson, (valid,)).verified is True
+
+    mutations: list[tuple[LessonProofRecord, str]] = [
+        (_tool_proof(lesson_id="lesson-mut", scope=scope, red_exit=0), "rejected_red_not_failing"),
+        (_tool_proof(lesson_id="lesson-mut", scope=scope, green_exit=2), "rejected_green_not_passing"),
+        (
+            LessonProofRecord(
+                proof_id="p-cmd",
+                lesson_id="lesson-mut",
+                lesson_revision=1,
+                taxonomy_kind=ProofTaxonomyKind.BUGFIX,
+                channel=IngestionChannel.CAPTURE_ADAPTER,
+                source=EvidenceSource.TOOL_OBSERVED,
+                source_verification=SourceVerification.VERIFIED_HOST,
+                task_id="t1",
+                session_ref="sha256:" + ("b" * 64),
+                source_snapshot_id="s1",
+                claim_criterion="crit",
+                conclusion_scope=scope,
+                red_run=CommandObservation("pytest a.py", 1, digest_bytes(b"r"), "2026-12-06T10:00:00Z", snap_a),
+                intervening_change=InterveningChange(digest_bytes(b"d"), "2026-12-06T10:01:00Z", snap_a, snap_b),
+                green_run=CommandObservation("pytest b.py", 0, digest_bytes(b"g"), "2026-12-06T10:02:00Z", snap_b),
+            ),
+            "rejected_command_mismatch",
+        ),
+        (
+            LessonProofRecord(
+                proof_id="p-time",
+                lesson_id="lesson-mut",
+                lesson_revision=1,
+                taxonomy_kind=ProofTaxonomyKind.BUGFIX,
+                channel=IngestionChannel.CAPTURE_ADAPTER,
+                source=EvidenceSource.TOOL_OBSERVED,
+                source_verification=SourceVerification.VERIFIED_HOST,
+                task_id="t1",
+                session_ref="sha256:" + ("b" * 64),
+                source_snapshot_id="s1",
+                claim_criterion="crit",
+                conclusion_scope=scope,
+                red_run=CommandObservation("pytest a.py", 1, digest_bytes(b"r"), "2026-12-06T10:05:00Z", snap_a),
+                intervening_change=InterveningChange(digest_bytes(b"d"), "2026-12-06T10:01:00Z", snap_a, snap_b),
+                green_run=CommandObservation("pytest a.py", 0, digest_bytes(b"g"), "2026-12-06T10:06:00Z", snap_b),
+            ),
+            "rejected_temporal_order",
+        ),
+        (
+            LessonProofRecord(
+                proof_id="p-nochange",
+                lesson_id="lesson-mut",
+                lesson_revision=1,
+                taxonomy_kind=ProofTaxonomyKind.BUGFIX,
+                channel=IngestionChannel.CAPTURE_ADAPTER,
+                source=EvidenceSource.TOOL_OBSERVED,
+                source_verification=SourceVerification.VERIFIED_HOST,
+                task_id="t1",
+                session_ref="sha256:" + ("b" * 64),
+                source_snapshot_id="s1",
+                claim_criterion="crit",
+                conclusion_scope=scope,
+                red_run=CommandObservation("pytest a.py", 1, digest_bytes(b"r"), "2026-12-06T10:00:00Z", snap_a),
+                intervening_change=InterveningChange(digest_bytes(b"d"), "2026-12-06T10:01:00Z", snap_a, snap_a),
+                green_run=CommandObservation("pytest a.py", 0, digest_bytes(b"g"), "2026-12-06T10:02:00Z", snap_a),
+            ),
+            "rejected_missing_intervening_change",
+        ),
+        (_tool_proof(lesson_id="other-lesson", scope=scope), "rejected_subject_mismatch"),
+        (
+            _tool_proof(
+                lesson_id="lesson-mut",
+                scope=ApplicabilityCondition(topic="other_topic", os_families=("windows",), languages=("python",)),
+            ),
+            "rejected_scope_mismatch",
+        ),
+    ]
+    for bad_proof, expected_code in mutations:
+        res = verify_lesson_proof(base_lesson, (bad_proof,))
+        assert res.verified is False
+        assert res.reason_code == expected_code
+
+    # Narrow proof (os=("windows",)) cannot verify an unrestricted all-OS lesson (os=())
+    broad_lesson = _candidate_lesson(lesson_id="lesson-broad", scope=ApplicabilityCondition(topic="testing"))
+    narrow_proof = _tool_proof(
+        lesson_id="lesson-broad",
+        scope=ApplicabilityCondition(topic="testing", os_families=("windows",)),
+    )
+    narrow_res = verify_lesson_proof(broad_lesson, (narrow_proof,))
+    assert narrow_res.verified is False
+    assert narrow_res.reason_code == "rejected_scope_mismatch"
+
+
+def test_user_confirmed_preference_vs_technical_agreement_only_and_approval_tuple() -> None:
+    pref_lesson = _candidate_lesson(
+        lesson_id="lesson-pref",
+        claim_type=ClaimType.PREFERENCE,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION,
+    )
+    tech_lesson = _candidate_lesson(lesson_id="lesson-tech", claim_type=ClaimType.TECHNICAL)
+
+    pref_approval = LessonApprovalEvidence(
+        approval_id="appr-1", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=2,
+        action="lesson_confirm", lesson_id="lesson-pref", lesson_revision=1, content_digest=pref_lesson.content_digest,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    pref_proof = normalize_evidence_submission(
+        proof_id="p-pref", lesson_id="lesson-pref", lesson_revision=1,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+        task_id="t-pref", session_ref=None, source_snapshot_id="snap-p", claim_criterion="Prefer uv",
+        conclusion_scope=pref_lesson.applicability, approval=pref_approval,
+    )
+    pref_res = verify_lesson_proof(
+        pref_lesson, (pref_proof,), expected_store_id="store-sp5-main", current_trust_generation=2
+    )
+    assert pref_res.verified is True
+    assert pref_res.measured_effective is False
+    assert pref_res.agreement_only is False
+    assert pref_res.reason_code == "verified_user_confirmed_preference"
+
+    # Technical user_confirmed -> agreement_only=True, measured_effective=False (§8.2)
+    tech_approval = LessonApprovalEvidence(
+        approval_id="appr-2", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=2,
+        action="lesson_confirm", lesson_id="lesson-tech", lesson_revision=1, content_digest=tech_lesson.content_digest,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    tech_proof = normalize_evidence_submission(
+        proof_id="p-tech", lesson_id="lesson-tech", lesson_revision=1,
+        taxonomy_kind=ProofTaxonomyKind.BUGFIX, channel=IngestionChannel.APPROVAL_GATE,
+        task_id="t-tech", session_ref=None, source_snapshot_id="snap-t", claim_criterion="User agreed",
+        conclusion_scope=tech_lesson.applicability, approval=tech_approval,
+    )
+    tech_res = verify_lesson_proof(
+        tech_lesson, (tech_proof,), expected_store_id="store-sp5-main", current_trust_generation=2
+    )
+    assert tech_res.verified is True
+    assert tech_res.measured_effective is False
+    assert tech_res.agreement_only is True
+    assert tech_res.reason_code == "verified_user_confirmed_agreement_only"
+
+    # Stale trust_generation or wrong store_id fails closed (Lens #6)
+    stale_res = verify_lesson_proof(
+        pref_lesson, (pref_proof,), expected_store_id="store-sp5-main", current_trust_generation=3
+    )
+    assert stale_res.verified is False
+    assert stale_res.reason_code == "rejected_stale_trust_generation"
+
+    wrong_store_res = verify_lesson_proof(
+        pref_lesson, (pref_proof,), expected_store_id="other-store", current_trust_generation=2
+    )
+    assert wrong_store_res.verified is False
+    assert wrong_store_res.reason_code == "rejected_approval_store_mismatch"
+
+
+def test_proposed_world_and_successful_strategy_fail_closed_by_default() -> None:
+    scope = ApplicabilityCondition(topic="env_fact", os_families=("windows",))
+    for kind in (ProofTaxonomyKind.WORLD, ProofTaxonomyKind.SUCCESSFUL_STRATEGY):
+        p1 = _tool_proof(
+            proof_id="p1", lesson_id=f"l-{kind.value}", task_id="t1", session_ref="sha256:" + ("1" * 64),
+            scope=scope, taxonomy_kind=kind, observation_summary="Observed host rule",
+        )
+        p2 = _tool_proof(
+            proof_id="p2", lesson_id=f"l-{kind.value}", task_id="t2", session_ref="sha256:" + ("2" * 64),
+            scope=scope, taxonomy_kind=kind, observation_summary="Observed host rule again",
+        )
+        lesson = _candidate_lesson(lesson_id=f"l-{kind.value}", taxonomy_kind=kind, scope=scope, proofs=(p1, p2))
+
+        default_res = verify_lesson_proof(lesson, (p1, p2))
+        assert default_res.verified is False
+        assert default_res.reason_code == "rejected_proposed_taxonomy_unapproved"
+
+        # With explicit opt-in, 1 episode or 2 tasks sharing one session is insufficient;
+        # 2 distinct tasks & distinct sessions verify.
+        one_res = verify_lesson_proof(lesson, (p1,), allow_proposed_taxonomy=True)
+        assert one_res.verified is False
+        same_sess = _tool_proof(
+            proof_id="p-same-sess", lesson_id=f"l-{kind.value}", task_id="t3", session_ref="sha256:" + ("1" * 64),
+            scope=scope, taxonomy_kind=kind, observation_summary="Same session across task t3",
+        )
+        assert verify_lesson_proof(lesson, (p1, same_sess), allow_proposed_taxonomy=True).verified is False
+        two_res = verify_lesson_proof(lesson, (p1, p2), allow_proposed_taxonomy=True)
+        assert two_res.verified is True
+        assert two_res.independent_proof_count == 2
+
+
+def test_dormant_suspended_revoked_superseded_and_forbidden_transitions() -> None:
+    scope = ApplicabilityCondition(topic="cli_safety", os_families=("windows",))
+    p1 = _tool_proof(
+        proof_id="p1", lesson_id="lesson-life", task_id="t1", session_ref="sha256:" + ("a" * 64), scope=scope
+    )
+    cand = _candidate_lesson(lesson_id="lesson-life", scope=scope, proofs=(p1,))
+    policy = _policy()
+
+    # Cannot jump candidate -> active or create active without conflict_review_passed=True
+    with pytest.raises(BrainError) as exc_active:
+        LessonRecord(
+            lesson_id="bad", revision=1, revision_epoch=0, owner_id="owner-dan", repo_id="repo-main",
+            kind=LessonKind.EXPERIENCE, claim_type=ClaimType.TECHNICAL, taxonomy_kind=ProofTaxonomyKind.BUGFIX,
+            l0_summary="bad", content="bad", content_digest=cand.content_digest, applicability=scope,
+            state=LessonState.ACTIVE, source=EvidenceSource.TOOL_OBSERVED, lineage=cand.lineage,
+            unknown_source=False, proof_lineage=(), provenance=LessonProvenance(origin_lesson_ids=("bad",)),
+            conflict_review_passed=False,
+        )
+    assert exc_active.value.code is ErrorCode.INVALID_INPUT
+
+    assessed = evaluate_lesson_lifecycle_oracle(cand, active_lessons=(), policy=policy)
+    active = assessed.final_lesson
+    assert active.state is LessonState.ACTIVE
+    assert evaluate_serving_eligibility(active, policy=policy).eligible is True
+
+    # Active -> Dormant clears conflict_review_passed and blocks serving
+    dormant_res = demote_to_dormant(
+        active, actor="system:worker:measurement", reason_code="holdout_harm",
+        recorded_at="2026-12-06T12:00:00Z", policy_epoch=1,
+    )
+    dormant = dormant_res.lesson
+    assert dormant.state is LessonState.DORMANT
+    assert dormant.conflict_review_passed is False
+    assert evaluate_serving_eligibility(dormant, policy=policy).eligible is False
+
+    # Dormant cannot reuse old proof/same (task, session, source)
+    dup_proof = _tool_proof(
+        proof_id="p1-dup", lesson_id="lesson-life", task_id="t1", session_ref="sha256:" + ("a" * 64), scope=scope
+    )
+    with pytest.raises(BrainError):
+        reactivate_from_dormant(dormant, dup_proof)
+
+    # Dormant with genuinely new independent proof routes through pending_conflict_check -> active
+    p2 = _tool_proof(
+        proof_id="p2", lesson_id="lesson-life", task_id="t2", session_ref="sha256:" + ("b" * 64), scope=scope
+    )
+    requeued = reactivate_from_dormant(dormant, p2, policy_epoch=1, recorded_at="2026-12-06T12:05:00Z").lesson
+    assert requeued.state is LessonState.PENDING_CONFLICT_CHECK
+    assert evaluate_serving_eligibility(requeued, policy=policy).eligible is False
+    reactivated = evaluate_lesson_lifecycle_oracle(requeued, active_lessons=(), policy=policy).final_lesson
+    assert reactivated.state is LessonState.ACTIVE
+    assert evaluate_serving_eligibility(reactivated, policy=policy).eligible is True
+
+    # Active -> Suspended -> Revoked (terminal) bumps policy_epoch and blocks further transitions
+    suspended = suspend_lesson(
+        reactivated, actor="user:cli", reason_code="audit", recorded_at="2026-12-06T12:10:00Z", policy_epoch=1
+    ).lesson
+    assert suspended.state is LessonState.SUSPENDED
+    assert evaluate_serving_eligibility(suspended, policy=policy).eligible is False
+
+    revoked_tr = revoke_lesson(
+        suspended, actor="user:cli", reason_code="invalidated", recorded_at="2026-12-06T12:15:00Z", policy_epoch=1
+    )
+    assert revoked_tr.policy_epoch_incremented is True
+    assert revoked_tr.ledger_entry.policy_epoch == 2
+    revoked = revoked_tr.lesson
+    assert revoked.state in TERMINAL_LESSON_STATES
+    assert evaluate_serving_eligibility(revoked, policy=policy).eligible is False
+
+    with pytest.raises(BrainError):
+        suspend_lesson(
+            revoked, actor="user:cli", reason_code="retry", recorded_at="2026-12-06T12:20:00Z", policy_epoch=2
+        )
+
+    superseded = supersede_lesson(
+        reactivated,
+        superseded_by="lesson-next",
+        actor="user:cli",
+        reason_code="replaced",
+        recorded_at="2026-12-06T12:20:00Z",
+        policy_epoch=2,
+    ).lesson
+    assert superseded.state in TERMINAL_LESSON_STATES
+    with pytest.raises(BrainError):
+        revoke_lesson(
+            superseded, actor="user:cli", reason_code="late", recorded_at="2026-12-06T12:25:00Z", policy_epoch=2
+        )
+
+    # verify_and_queue_conflict_check refuses non-candidate
+    with pytest.raises(BrainError):
+        verify_and_queue_conflict_check(active)
+
+
+def test_fail_closed_limits_and_malformed_values() -> None:
+    with pytest.raises(BrainError):
+        CommandObservation("pytest", True, digest_bytes(b"o"), "2026-12-06T10:00:00Z", digest_bytes(b"s"))
+    with pytest.raises(BrainError):
+        ApplicabilityCondition(topic="testing", tags=tuple(f"tag-{i}" for i in range(33)))
+    with pytest.raises(BrainError):
+        JevConflictVerdict(status="ok", conflicts=True, confidence=float("nan"))
+    with pytest.raises(BrainError):
+        JevConflictVerdict(status="ok", conflicts=True, confidence=1.5)
+    with pytest.raises(BrainError):
+        JevConflictVerdict(status="error", conflicts=None, confidence=float("nan"))
+    with pytest.raises(BrainError):
+        ApplicabilityCondition(topic="   ")
