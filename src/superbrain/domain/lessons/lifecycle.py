@@ -179,6 +179,39 @@ def _validate_bugfix_tool_proof(proof: LessonProofRecord, lesson: LessonRecord) 
     return None
 
 
+def validate_approval_subject(
+    approval: LessonApprovalEvidence | None,
+    *,
+    expected_actions: Collection[str],
+    expected_owner_id: str,
+    expected_lesson_id: str,
+    expected_lesson_revision: int,
+    expected_content_digest: str,
+    expected_store_id: str | None = None,
+    current_trust_generation: int | None = None,
+) -> str | None:
+    """Validate approval action, owner, subject identity/revision, digest, store_id, and trust_generation."""
+    if isinstance(expected_actions, str) or not expected_actions:
+        raise _invalid("non-empty approval action set required")
+    if approval is None:
+        return "rejected_missing_approval"
+    checks = (
+        (approval.action not in expected_actions, "rejected_approval_action_mismatch"),
+        (approval.owner_id != expected_owner_id, "rejected_approval_owner_mismatch"),
+        (
+            approval.lesson_id != expected_lesson_id or approval.lesson_revision != expected_lesson_revision,
+            "rejected_approval_subject_mismatch",
+        ),
+        (approval.content_digest != expected_content_digest, "rejected_approval_digest_mismatch"),
+        (expected_store_id is not None and approval.store_id != expected_store_id, "rejected_approval_store_mismatch"),
+        (
+            current_trust_generation is not None and approval.trust_generation != current_trust_generation,
+            "rejected_stale_trust_generation",
+        ),
+    )
+    return next((code for failed, code in checks if failed), None)
+
+
 def validate_approval_tuple(
     approval: LessonApprovalEvidence | None,
     *,
@@ -196,21 +229,16 @@ def validate_approval_tuple(
     if not has_valid_content_digest(lesson):
         return "rejected_lesson_digest_mismatch"
     target_digest = expected_content_digest if expected_content_digest is not None else lesson.content_digest
-    checks = (
-        (approval.action not in expected_actions, "rejected_approval_action_mismatch"),
-        (approval.owner_id != lesson.owner_id, "rejected_approval_owner_mismatch"),
-        (
-            approval.lesson_id != lesson.lesson_id or approval.lesson_revision != lesson.revision,
-            "rejected_approval_subject_mismatch",
-        ),
-        (approval.content_digest != target_digest, "rejected_approval_digest_mismatch"),
-        (expected_store_id is not None and approval.store_id != expected_store_id, "rejected_approval_store_mismatch"),
-        (
-            current_trust_generation is not None and approval.trust_generation != current_trust_generation,
-            "rejected_stale_trust_generation",
-        ),
+    return validate_approval_subject(
+        approval,
+        expected_actions=expected_actions,
+        expected_owner_id=lesson.owner_id,
+        expected_lesson_id=lesson.lesson_id,
+        expected_lesson_revision=lesson.revision,
+        expected_content_digest=target_digest,
+        expected_store_id=expected_store_id,
+        current_trust_generation=current_trust_generation,
     )
-    return next((code for failed, code in checks if failed), None)
 
 
 def _user_confirmed_result(lesson: LessonRecord, keys: tuple[tuple[str, str, str], ...]) -> ProofVerificationResult:

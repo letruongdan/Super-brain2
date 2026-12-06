@@ -110,12 +110,21 @@ class InertResourceInspection:
     command_reference: bool
 
 
-def _is_restricted_label(spdx_or_label: str) -> bool:
+_RESTRICTED_TOKEN_RE = re.compile(
+    r"(?<![a-z0-9])(?:a?gpl|lgpl|cc-by-nc)(?:v?[0-9]+(?:\.[0-9]+)*)?(?:-(?:sa|nd|only|or-later))?(?![a-z0-9])"
+)
+
+
+def is_restricted_license_label(spdx_or_label: str) -> bool:
+    """Return True when a license label or expression contains restricted/copyleft terms."""
     folded = spdx_or_label.casefold()
     if spdx_or_label in RESTRICTED_SPDX_LABELS:
         return True
     markers = ("proprietary", "all rights reserved", "all-rights-reserved", "-nc-", "noncommercial")
-    return any(tok in folded for tok in markers)
+    return any(tok in folded for tok in markers) or bool(_RESTRICTED_TOKEN_RE.search(folded))
+
+
+_is_restricted_label = is_restricted_license_label
 
 
 def _classify_single_license(

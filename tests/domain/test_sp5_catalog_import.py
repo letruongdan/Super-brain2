@@ -729,3 +729,120 @@ def test_committed_o6_inventory_fixtures_consistency() -> None:
     )
     assert rep.schema_version == 1
     _ = CatalogInventoryReport
+
+
+def test_scanner_preserves_compound_spdx_notices_and_explicit_asset_licenses(tmp_path: Path) -> None:
+    local_root = tmp_path / "local"
+
+    # 1. Compound & non-standard frontmatter/SPDX expressions must NOT prefix-truncate to MIT or Apache-2.0.
+    dual_gpl = local_root / "dual-gpl"
+    dual_gpl.mkdir(parents=True)
+    (dual_gpl / "SKILL.md").write_text("---\nname: dual-gpl\nlicense: MIT OR GPL-3.0-only\n---\n", encoding="utf-8")
+
+    mit_prop = local_root / "mit-prop"
+    mit_prop.mkdir(parents=True)
+    (mit_prop / "SKILL.md").write_text("---\nname: mit-prop\nlicense: MIT / Proprietary\n---\n", encoding="utf-8")
+
+    llvm_exc = local_root / "llvm-exc"
+    llvm_exc.mkdir(parents=True)
+    (llvm_exc / "SKILL.md").write_text("---\nname: llvm-exc\n---\n", encoding="utf-8")
+    (llvm_exc / "LICENSE").write_text("SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception\n", encoding="utf-8")
+
+    mit_custom = local_root / "mit-custom"
+    mit_custom.mkdir(parents=True)
+    (mit_custom / "SKILL.md").write_text("---\nname: mit-custom\nlicense: MIT-style custom\n---\n", encoding="utf-8")
+
+    # 2. NOTICE.txt starting with SPDX-License-Identifier: MIT followed by GPL body must fail closed.
+    notice_trap = local_root / "notice-trap"
+    notice_trap.mkdir(parents=True)
+    (notice_trap / "SKILL.md").write_text("---\nname: notice-trap\nlicense: MIT\n---\n", encoding="utf-8")
+    (notice_trap / "LICENSE").write_text(
+        "MIT License\nPermission is hereby granted, free of charge, to any person obtaining a copy\n", encoding="utf-8"
+    )
+    (notice_trap / "NOTICE.txt").write_text(
+        "<!-- SPDX-License-Identifier: MIT -->\nIncludes code under GNU General Public License v3.\n",
+        encoding="utf-8",
+    )
+
+    # 3. Bundled asset declaring GPL-3.0-only or Apache-2.0 must NEVER be overwritten by enclosing MIT.
+    asset_gpl = local_root / "asset-gpl"
+    asset_gpl.mkdir(parents=True)
+    (asset_gpl / "SKILL.md").write_text("---\nname: asset-gpl\nlicense: MIT\n---\n", encoding="utf-8")
+    (asset_gpl / "LICENSE").write_text(
+        "MIT License\nPermission is hereby granted, free of charge, to any person obtaining a copy\n", encoding="utf-8"
+    )
+    (asset_gpl / "helper.md").write_text("<!-- SPDX-License-Identifier: GPL-3.0-only -->\n# Helper\n", encoding="utf-8")
+
+    asset_apache = local_root / "asset-apache"
+    asset_apache.mkdir(parents=True)
+    (asset_apache / "SKILL.md").write_text("---\nname: asset-apache\nlicense: MIT\n---\n", encoding="utf-8")
+    (asset_apache / "LICENSE").write_text(
+        "MIT License\nPermission is hereby granted, free of charge, to any person obtaining a copy\n", encoding="utf-8"
+    )
+    (asset_apache / "helper.md").write_text(
+        "<!-- SPDX-License-Identifier: Apache-2.0 -->\n# Apache asset\n", encoding="utf-8"
+    )
+
+    # 4. Positive twin: MIT skill + LICENSE + asset carrying matching SPDX-License-Identifier: MIT -> SP6 eligible.
+    positive = local_root / "positive-mit"
+    positive.mkdir(parents=True)
+    (positive / "SKILL.md").write_text("---\nname: positive-mit\nlicense: MIT\n---\n", encoding="utf-8")
+    (positive / "LICENSE").write_text(
+        "MIT License\nPermission is hereby granted, free of charge, to any person obtaining a copy\n", encoding="utf-8"
+    )
+    (positive / "guide.md").write_text("<!-- SPDX-License-Identifier: MIT -->\n# Guide\n", encoding="utf-8")
+
+    _, local, _ = scan_catalogs(
+        (SourceRootSpec("local_test", CatalogKind.LOCAL_SKILLS, "local_skill", local_root),),
+        generated_at="2026-12-06T07:42:00Z",
+    )
+    by_name = {e.skill_name: e for e in local.entries}
+
+    assert by_name["dual-gpl"].skill_license.status is LicenseStatus.RESTRICTED
+    assert by_name["dual-gpl"].skill_license.spdx_or_label == "MIT OR GPL-3.0-only"
+    assert by_name["dual-gpl"].internal_import_right is RightClassification.RESTRICTED
+    assert by_name["dual-gpl"].sp6_public_export_eligible is False
+
+    assert by_name["mit-prop"].skill_license.status is LicenseStatus.RESTRICTED
+    assert by_name["mit-prop"].redistribution_right is RightClassification.RESTRICTED
+    assert by_name["mit-prop"].sp6_public_export_eligible is False
+
+    assert by_name["llvm-exc"].skill_license.status is LicenseStatus.UNKNOWN
+    assert by_name["llvm-exc"].skill_license.spdx_or_label == "Apache-2.0 WITH LLVM-exception"
+    assert by_name["llvm-exc"].internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED
+    assert by_name["llvm-exc"].sp6_public_export_eligible is False
+
+    assert by_name["mit-custom"].skill_license.status is LicenseStatus.UNKNOWN
+    assert by_name["mit-custom"].skill_license.spdx_or_label == "MIT-style custom"
+    assert by_name["mit-custom"].internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED
+    assert by_name["mit-custom"].sp6_public_export_eligible is False
+
+    notice_res = next(b for b in by_name["notice-trap"].bundled_resources if b.rel_path == "NOTICE.txt")
+    assert notice_res.license_info.status is LicenseStatus.RESTRICTED
+    assert "bundled_notice_requires_license_review" in by_name["notice-trap"].missing_evidence_gaps
+    assert by_name["notice-trap"].redistribution_right is RightClassification.RESTRICTED
+    assert by_name["notice-trap"].sp6_public_export_eligible is False
+
+    gpl_asset = next(b for b in by_name["asset-gpl"].bundled_resources if b.rel_path == "helper.md")
+    assert gpl_asset.license_info.status is LicenseStatus.RESTRICTED
+    assert gpl_asset.license_info.spdx_or_label == "GPL-3.0-only"
+    assert by_name["asset-gpl"].redistribution_right is RightClassification.RESTRICTED
+    assert by_name["asset-gpl"].sp6_public_export_eligible is False
+
+    ap_asset = next(b for b in by_name["asset-apache"].bundled_resources if b.rel_path == "helper.md")
+    assert ap_asset.license_info.status is LicenseStatus.VERIFIED
+    assert ap_asset.license_info.spdx_or_label == "Apache-2.0"
+    assert by_name["asset-apache"].redistribution_right is RightClassification.CONDITIONAL
+    assert by_name["asset-apache"].needs_decision is True
+    assert by_name["asset-apache"].sp6_public_export_eligible is False
+
+    assert by_name["positive-mit"].sp6_public_export_eligible is True
+    assert by_name["positive-mit"].needs_decision is False
+
+    direct_ir, direct_rr, direct_gaps = classify_license_rights(
+        LicenseInfo(spdx_or_label="MIT OR GPL-3.0-only", status=LicenseStatus.VERIFIED),
+        (),
+    )
+    assert direct_ir is RightClassification.RESTRICTED
+    assert direct_rr is RightClassification.RESTRICTED
+    assert "restricted_or_proprietary_license" in direct_gaps

@@ -1518,7 +1518,9 @@
             "evidence_sources": [
               "resource_file:LICENSE"
             ],
-            "obligations": [],
+            "obligations": [
+              "preserve_license_and_notice"
+            ],
             "spdx_or_label": "MIT",
             "status": "verified"
           },
@@ -2657,7 +2659,7 @@
               "skill_frontmatter"
             ],
             "obligations": [],
-            "spdx_or_label": "CC-BY-NC-4.0",
+            "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
             "status": "restricted"
           },
           "rel_path": "references/creating-knowledge-skills.md",
@@ -2671,7 +2673,7 @@
           "license_info": {
             "conflicts": [],
             "evidence_sources": [
-              "skill_frontmatter"
+              "license_clause:references/dataset-sources.md"
             ],
             "obligations": [],
             "spdx_or_label": "CC-BY-NC-4.0",
@@ -2691,7 +2693,7 @@
               "skill_frontmatter"
             ],
             "obligations": [],
-            "spdx_or_label": "CC-BY-NC-4.0",
+            "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
             "status": "restricted"
           },
           "rel_path": "references/financial-terms.tsv",
@@ -2708,7 +2710,7 @@
               "skill_frontmatter"
             ],
             "obligations": [],
-            "spdx_or_label": "CC-BY-NC-4.0",
+            "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
             "status": "restricted"
           },
           "rel_path": "references/knowledge/bonds.json",
@@ -2725,7 +2727,7 @@
               "skill_frontmatter"
             ],
             "obligations": [],
-            "spdx_or_label": "CC-BY-NC-4.0",
+            "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
             "status": "restricted"
           },
           "rel_path": "references/knowledge/credit_loans.json",
@@ -2742,7 +2744,7 @@
               "skill_frontmatter"
             ],
             "obligations": [],
-            "spdx_or_label": "CC-BY-NC-4.0",
+            "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
             "status": "restricted"
           },
           "rel_path": "references/knowledge/crypto.json",
@@ -2759,7 +2761,7 @@
               "skill_frontmatter"
             ],
             "obligations": [],
-            "spdx_or_label": "CC-BY-NC-4.0",
+            "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
             "status": "restricted"
           },
           "rel_path": "references/knowledge/derivatives.json",
@@ -2776,7 +2778,7 @@
               "skill_frontmatter"
             ],
             "obligations": [],
-            "spdx_or_label": "CC-BY-NC-4.0",
+            "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
             "status": "restricted"
           },
           "rel_path": "references/knowledge/financial_analysis.json",
@@ -2793,7 +2795,7 @@
               "skill_frontmatter"
             ],
             "obligations": [],
-            "spdx_or_label": "CC-BY-NC-4.0",
+            "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
             "status": "restricted"
           },
           "rel_path": "references/knowledge/general.json",
@@ -2810,7 +2812,7 @@
               "skill_frontmatter"
             ],
             "obligations": [],
-            "spdx_or_label": "CC-BY-NC-4.0",
+            "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
             "status": "restricted"
           },
           "rel_path": "references/knowledge/insurance.json",
@@ -2827,7 +2829,7 @@
               "skill_frontmatter"
             ],
             "obligations": [],
-            "spdx_or_label": "CC-BY-NC-4.0",
+            "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
             "status": "restricted"
           },
           "rel_path": "references/knowledge/macroeconomics.json",
@@ -2844,7 +2846,7 @@
               "skill_frontmatter"
             ],
             "obligations": [],
-            "spdx_or_label": "CC-BY-NC-4.0",
+            "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
             "status": "restricted"
           },
           "rel_path": "references/knowledge/real_estate.json",
@@ -2861,7 +2863,7 @@
               "skill_frontmatter"
             ],
             "obligations": [],
-            "spdx_or_label": "CC-BY-NC-4.0",
+            "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
             "status": "restricted"
           },
           "rel_path": "references/knowledge/stocks.json",
@@ -2878,7 +2880,7 @@
               "skill_frontmatter"
             ],
             "obligations": [],
-            "spdx_or_label": "CC-BY-NC-4.0",
+            "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
             "status": "restricted"
           },
           "rel_path": "references/knowledge/tax.json",
@@ -2905,7 +2907,7 @@
           "skill_frontmatter"
         ],
         "obligations": [],
-        "spdx_or_label": "CC-BY-NC-4.0",
+        "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
         "status": "restricted"
       },
       "skill_name": "tai-chinh-investopedia",
@@ -5766,7 +5768,9 @@
             "evidence_sources": [
               "resource_file:LICENSE"
             ],
-            "obligations": [],
+            "obligations": [
+              "preserve_license_and_notice"
+            ],
             "spdx_or_label": "MIT",
             "status": "verified"
           },
@@ -13962,7 +13966,9 @@
             "evidence_sources": [
               "resource_file:LICENSE.txt"
             ],
-            "obligations": [],
+            "obligations": [
+              "preserve_license_and_notice"
+            ],
             "spdx_or_label": "Apache-2.0",
             "status": "verified"
           },
@@ -15287,7 +15293,9 @@
             "evidence_sources": [
               "resource_file:LICENSE.txt"
             ],
-            "obligations": [],
+            "obligations": [
+              "preserve_license_and_notice"
+            ],
             "spdx_or_label": "Apache-2.0",
             "status": "verified"
           },
@@ -18435,7 +18443,9 @@
             "evidence_sources": [
               "resource_file:LICENSE.txt"
             ],
-            "obligations": [],
+            "obligations": [
+              "preserve_license_and_notice"
+            ],
             "spdx_or_label": "Apache-2.0",
             "status": "verified"
           },
@@ -19866,7 +19876,9 @@
             "evidence_sources": [
               "resource_file:LICENSE.txt"
             ],
-            "obligations": [],
+            "obligations": [
+              "preserve_license_and_notice"
+            ],
             "spdx_or_label": "Apache-2.0",
             "status": "verified"
           },
@@ -20089,7 +20101,9 @@
             "evidence_sources": [
               "resource_file:LICENSE.txt"
             ],
-            "obligations": [],
+            "obligations": [
+              "preserve_license_and_notice"
+            ],
             "spdx_or_label": "Apache-2.0",
             "status": "verified"
           },
@@ -21205,7 +21219,9 @@
             "evidence_sources": [
               "resource_file:LICENSE.txt"
             ],
-            "obligations": [],
+            "obligations": [
+              "preserve_license_and_notice"
+            ],
             "spdx_or_label": "Apache-2.0",
             "status": "verified"
           },
@@ -21561,7 +21577,9 @@
             "evidence_sources": [
               "resource_file:LICENSE.txt"
             ],
-            "obligations": [],
+            "obligations": [
+              "preserve_license_and_notice"
+            ],
             "spdx_or_label": "Apache-2.0",
             "status": "verified"
           },
@@ -24867,7 +24885,9 @@
             "evidence_sources": [
               "resource_file:LICENSE.txt"
             ],
-            "obligations": [],
+            "obligations": [
+              "preserve_license_and_notice"
+            ],
             "spdx_or_label": "Apache-2.0",
             "status": "verified"
           },
@@ -30177,7 +30197,9 @@
             "evidence_sources": [
               "resource_file:LICENSE.txt"
             ],
-            "obligations": [],
+            "obligations": [
+              "preserve_license_and_notice"
+            ],
             "spdx_or_label": "Apache-2.0",
             "status": "verified"
           },
@@ -30633,7 +30655,7 @@
     "by_license": {
       "Apache-2.0": 58,
       "Apache-2.0 / MIT (conflict)": 3,
-      "CC-BY-NC-4.0": 1,
+      "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)": 1,
       "MIT": 65,
       "Proprietary": 10,
       "unknown": 53

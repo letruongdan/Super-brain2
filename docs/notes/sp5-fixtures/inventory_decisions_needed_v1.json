@@ -642,7 +642,7 @@
     {
       "affected_count": 1,
       "catalog_kind": "local_skills",
-      "decision_id": "dec:local:restricted:8f129880",
+      "decision_id": "dec:local:restricted:66f037cc",
       "gaps": [
         "restricted_or_proprietary_license",
         "bundled_resource_license_restricted"
@@ -650,7 +650,7 @@
       "has_scripts_or_executables": false,
       "internal_import_right": "restricted",
       "license_status": "restricted",
-      "observed_license": "CC-BY-NC-4.0",
+      "observed_license": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
       "portable_source_ids": [
         "hermes_skills:finance/tai-chinh-investopedia"
       ],

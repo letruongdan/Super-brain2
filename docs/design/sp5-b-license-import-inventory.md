@@ -51,7 +51,7 @@ Generated snapshot timestamp: `2026-12-06T07:42:00Z`.
 
 **Exact Rights & License Totals (`190` local entries):**
 
-- **By license observation:** `MIT`: **65**, `Apache-2.0`: **58**, `unknown`: **53**, `Proprietary`: **10**, `Apache-2.0 / MIT (conflict)`: **3**, `CC-BY-NC-4.0`: **1**.
+- **By license observation:** `MIT`: **65**, `Apache-2.0`: **58**, `unknown`: **53**, `Proprietary`: **10**, `Apache-2.0 / MIT (conflict)`: **3**, `CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)`: **1**.
 - **By `internal_import_right`:** `allowed`: **123**, `unknown_fail_closed`: **56**, `restricted`: **11**.
 - **By `redistribution_right`:** `conditional`: **16**, `unknown_fail_closed`: **163**, `restricted`: **11**.
 - **Decision routing & SP6 readiness:** **189** entries have unresolved license/authorship/notice, unverified bundled-resource, or script-approval gaps routed to `inventory_decisions_needed_v1.json`; **1** text-only entry (`hermes_skills:creative/humanizer`, containing only `SKILL.md` and `LICENSE`) is currently `sp6_public_export_eligible = true`. Unrecognized `LICENSE*` files, `NOTICE` / `*third_party*` files with unknown/copyleft/restricted terms, bundled non-license resources lacking explicit matching `SPDX-License-Identifier`, and script-bearing skills all fail closed onto `inventory_decisions_needed_v1.json`.
@@ -66,7 +66,7 @@ All **20** decision groups (**637** total affected entries: 448 agency-agents + 
 4. `dec:local:inherited_pack:2f2f9843` (`1` entry, `create-an-asset`, `Apache-2.0` inherited with bundled assets) — `PROPOSED`: confirm per-skill authorship and resource notices before SP6 export.
 5. `dec:local:verified:1dd1ac43` (`6` script/asset entries incl. `skill-creator`, `docx`, `pdf`, `pptx`, `xlsx`, `Apache-2.0` root) — `PROPOSED`: unverified bundled assets/scripts (`bundled_resource_license_unverified`, `contains_scripts_requires_high_risk_approval`); block SP6 export until per-resource provenance & high-risk approval complete.
 6. `dec:local:conflicting:196ea496` (`3` `ui-styling` entries, `Apache-2.0 / MIT (conflict)`) — `PROPOSED`: reconcile conflicting frontmatter (`MIT`) vs `LICENSE.txt` (`Apache-2.0`) and script approval.
-7. `dec:local:restricted:8f129880` (`1` entry, `tai-chinh-investopedia`, `CC-BY-NC-4.0`) — `PROPOSED`: Non-Commercial only; block SP6 public export.
+7. `dec:local:restricted:66f037cc` (`1` entry, `tai-chinh-investopedia`, `CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)`) — `PROPOSED`: Non-Commercial only; block SP6 public export.
 8. `dec:local:inherited_pack:76e3b363` (`5` text-only `understand*` entries, `MIT` inherited) — `PROPOSED`: confirm per-skill authorship and MIT notice before SP6 export.
 9. `dec:local:inherited_pack:ead61e6f` (`2` resource-bearing entries, `MIT` inherited) — `PROPOSED`: confirm per-skill authorship, resource licenses, and MIT notice before SP6 export.
 10. `dec:local:inherited_pack:81f395d9` (`7` script/resource entries across `understand*` & `ui-ux-pro-max`, `MIT` inherited) — `PROPOSED`: confirm per-skill authorship, resource licenses, and high-risk script approval.

@@ -959,3 +959,175 @@ def test_r1_f2_merge_validates_before_superseding_preserves_user_confirmed_and_b
     )
     assert w_approved.merged_lesson.state is LessonState.PENDING_CONFLICT_CHECK
     assert w_approved.merged_lesson.source is EvidenceSource.TOOL_OBSERVED
+
+
+def test_r2_f2_multi_hop_merge_preserves_origins_and_ancestor_user_confirmations() -> None:
+    scope = ApplicabilityCondition(topic="multihop_merge", os_families=("windows",))
+    pol = _policy()
+
+    def _active_tool(lid: str, pid: str, tid: str, hex_ch: str, l0: str) -> LessonRecord:
+        pr = _tool_proof(proof_id=pid, lesson_id=lid, task_id=tid, session_ref="sha256:" + (hex_ch * 64), scope=scope)
+        ls = _make_lesson(lesson_id=lid, repo_id="repo-alpha", l0=l0, scope=scope, proofs=(pr,))
+        return replace(ls, state=LessonState.ACTIVE, conflict_review_passed=True)
+
+    a = _active_tool("leaf-a", "pa", "ta", "1", "Leaf A")
+    b = _active_tool("leaf-b", "pb", "tb", "2", "Leaf B")
+    c = _active_tool("leaf-c", "pc", "tc", "3", "Leaf C")
+    d = _active_tool("leaf-d", "pd", "td", "4", "Leaf D")
+
+    m1_res = merge_lessons(
+        a, b, merged_lesson_id="hop-m1", merged_l0="M1", merged_content="A+B",
+        merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T13:00:00Z", policy_epoch=1, policy=pol,
+    )
+    _, m1_act_tr = run_conflict_review(m1_res.merged_lesson, (), policy=pol)
+    assert m1_act_tr is not None
+    m1 = m1_act_tr.lesson
+
+    # Multi-hop merge(merge(A, B), C) must succeed and retain all direct + ancestor origins.
+    m12 = merge_lessons(
+        m1, c, merged_lesson_id="hop-m12", merged_l0="M12", merged_content="M1+C",
+        merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T13:01:00Z", policy_epoch=1, policy=pol,
+    )
+    assert m12.merged_lesson.state is LessonState.PENDING_CONFLICT_CHECK
+    assert m12.merged_lesson.source is EvidenceSource.TOOL_OBSERVED
+    assert m12.independent_proof_count == 3
+    assert m12.merged_lesson.provenance.origin_lesson_ids == ("hop-m1", "leaf-a", "leaf-b", "leaf-c")
+
+    # Diamond/tree merge(merge(A, B), merge(C, D)) must preserve all 6 origins and 4 proofs.
+    m2_res = merge_lessons(
+        c, d, merged_lesson_id="hop-m2", merged_l0="M2", merged_content="C+D",
+        merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T13:00:30Z", policy_epoch=1, policy=pol,
+    )
+    _, m2_act_tr = run_conflict_review(m2_res.merged_lesson, (), policy=pol)
+    assert m2_act_tr is not None
+    m2 = m2_act_tr.lesson
+    m1234 = merge_lessons(
+        m1, m2, merged_lesson_id="hop-m1234", merged_l0="M1234", merged_content="M1+M2",
+        merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T13:02:00Z", policy_epoch=1, policy=pol,
+    )
+    assert m1234.merged_lesson.provenance.origin_lesson_ids == (
+        "hop-m1", "hop-m2", "leaf-a", "leaf-b", "leaf-c", "leaf-d",
+    )
+    assert m1234.independent_proof_count == 4
+
+    # Reusing an ancestor lesson_id as merged_lesson_id fails closed against provenance cycles.
+    with pytest.raises(BrainError) as exc_cyc:
+        merge_lessons(
+            m1, c, merged_lesson_id="leaf-a", merged_l0="Cycle", merged_content="Cycle",
+            merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T13:02:30Z", policy_epoch=1, policy=pol,
+        )
+    assert exc_cyc.value.code is ErrorCode.INVALID_INPUT
+
+    # USER_CONFIRMED multi-hop lineage & ancestor approval validation
+    def _pref_leaf(lid: str, appr_id: str, l0: str) -> LessonRecord:
+        base = replace(
+            _make_lesson(lesson_id=lid, repo_id="repo-alpha", l0=l0, scope=scope, proofs=()),
+            claim_type=ClaimType.PREFERENCE,
+            taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION,
+        )
+        appr = LessonApprovalEvidence(
+            approval_id=appr_id, store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+            action="lesson_confirm", lesson_id=lid, lesson_revision=1, content_digest=base.content_digest,
+            channel="passkey_uv", assurance="human_verified", actor="user:cli",
+        )
+        proof = normalize_evidence_submission(
+            proof_id=f"pr-{lid}", lesson_id=lid, lesson_revision=1,
+            taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+            task_id=f"tk-{lid}", session_ref=None, source_snapshot_id="snap-1", claim_criterion="Pref",
+            conclusion_scope=scope, approval=appr,
+        )
+        return replace(
+            base, state=LessonState.ACTIVE, source=EvidenceSource.USER_CONFIRMED,
+            proof_lineage=(proof,), conflict_review_passed=True,
+        )
+
+    pa = _pref_leaf("p-a", "ap-a", "Pref A")
+    pb = _pref_leaf("p-b", "ap-b", "Pref B")
+    pc = _pref_leaf("p-c", "ap-c", "Pref C")
+    unconfirmed_cand = replace(
+        _make_lesson(lesson_id="p-cand", repo_id="repo-alpha", l0="Cand", scope=scope, proofs=()),
+        claim_type=ClaimType.PREFERENCE, taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION,
+    )
+
+    pm1_dig = compute_lesson_content_digest("Pref M1", "Pref A+B", scope)
+    pm1_appr = LessonApprovalEvidence(
+        approval_id="ap-pm1", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="approve", lesson_id="pm1", lesson_revision=1, content_digest=pm1_dig,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    pm1_res = merge_lessons(
+        pa, pb, merged_lesson_id="pm1", merged_l0="Pref M1", merged_content="Pref A+B",
+        merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T13:03:00Z",
+        policy_epoch=1, approval=pm1_appr, policy=pol, current_trust_generation=1,
+    )
+    _, pm1_act = run_conflict_review(pm1_res.merged_lesson, (), policy=pol)
+    assert pm1_act is not None
+    pm1 = pm1_act.lesson
+
+    pm2_only_dig = compute_lesson_content_digest("Pref M2 Only", "PM1+Cand", scope)
+    pm2_only_appr = LessonApprovalEvidence(
+        approval_id="ap-pm2-only", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="approve", lesson_id="pm2-only", lesson_revision=1, content_digest=pm2_only_dig,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    # Missing merge approval fails closed on multi-hop USER_CONFIRMED merge.
+    with pytest.raises(BrainError) as exc_missing_appr:
+        merge_lessons(
+            pm1, unconfirmed_cand, merged_lesson_id="pm2-only", merged_l0="Pref M2 Only", merged_content="PM1+Cand",
+            merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T13:04:00Z",
+            policy_epoch=1, policy=pol, current_trust_generation=1,
+        )
+    assert exc_missing_appr.value.code is ErrorCode.INVALID_INPUT
+
+    # Stale ancestor trust_generation fails closed instead of accepting stale USER_CONFIRMED lineage.
+    stale_merge_appr = replace(pm2_only_appr, trust_generation=2)
+    with pytest.raises(BrainError) as exc_stale_anc:
+        merge_lessons(
+            pm1, unconfirmed_cand, merged_lesson_id="pm2-only", merged_l0="Pref M2 Only", merged_content="PM1+Cand",
+            merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T13:04:00Z",
+            policy_epoch=1, approval=stale_merge_appr, policy=pol, current_trust_generation=2,
+        )
+    assert exc_stale_anc.value.code is ErrorCode.INVALID_INPUT
+
+    # Tampered ancestor digest in merged_from fails closed against ancestor approval mismatch.
+    tampered_prov = replace(
+        pm1.provenance,
+        merged_from=tuple((pid, rev, "sha256:" + ("0" * 64)) for pid, rev, _ in pm1.provenance.merged_from),
+    )
+    tampered_pm1 = replace(pm1, provenance=tampered_prov)
+    with pytest.raises(BrainError):
+        merge_lessons(
+            tampered_pm1, unconfirmed_cand, merged_lesson_id="pm2-only", merged_l0="Pref M2 Only",
+            merged_content="PM1+Cand", merged_applicability=scope, actor="user:cli",
+            merged_at="2026-12-06T13:04:00Z", policy_epoch=1, approval=pm2_only_appr, policy=pol,
+            current_trust_generation=1,
+        )
+
+    # Positive twin 1: ancestor USER_CONFIRMED proofs preserve USER_CONFIRMED even when merged with unconfirmed child.
+    pos_only = merge_lessons(
+        pm1, unconfirmed_cand, merged_lesson_id="pm2-only", merged_l0="Pref M2 Only", merged_content="PM1+Cand",
+        merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T13:04:00Z",
+        policy_epoch=1, approval=pm2_only_appr, policy=pol, current_trust_generation=1,
+    )
+    assert pos_only.merged_lesson.state is LessonState.PENDING_CONFLICT_CHECK
+    assert pos_only.merged_lesson.source is EvidenceSource.USER_CONFIRMED
+    assert pos_only.merged_lesson.measured_effective is False
+    assert pos_only.independent_proof_count == 2
+    assert pos_only.merged_lesson.provenance.origin_lesson_ids == ("p-a", "p-b", "p-cand", "pm1")
+
+    # Positive twin 2: multi-hop merge(pm1, pc) preserves all 3 independent USER_CONFIRMED proofs.
+    pm2_pc_dig = compute_lesson_content_digest("Pref M2 All", "PM1+PC", scope)
+    pm2_pc_appr = LessonApprovalEvidence(
+        approval_id="ap-pm2-pc", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="approve", lesson_id="pm2-pc", lesson_revision=1, content_digest=pm2_pc_dig,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    pos_pc = merge_lessons(
+        pm1, pc, merged_lesson_id="pm2-pc", merged_l0="Pref M2 All", merged_content="PM1+PC",
+        merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T13:05:00Z",
+        policy_epoch=1, approval=pm2_pc_appr, policy=pol, current_trust_generation=1,
+    )
+    assert pos_pc.merged_lesson.state is LessonState.PENDING_CONFLICT_CHECK
+    assert pos_pc.merged_lesson.source is EvidenceSource.USER_CONFIRMED
+    assert pos_pc.independent_proof_count == 3
+    assert pos_pc.merged_lesson.provenance.origin_lesson_ids == ("p-a", "p-b", "p-c", "pm1")

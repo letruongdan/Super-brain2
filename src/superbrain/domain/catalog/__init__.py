@@ -15,6 +15,7 @@ from superbrain.domain.catalog.import_validator import (
     classify_license_rights,
     detect_indirect_command_references,
     inspect_resource_inertly,
+    is_restricted_license_label,
     validate_import_candidate,
 )
 from superbrain.ports.catalog_import import (
@@ -270,5 +271,5 @@ __all__ = [
     "LicenseStatus", "ProvenanceRecord", "RightClassification", "ScopeKind", "SkillRef",
     "classify_license_rights", "compute_skill_bundle_digest",
     "detect_indirect_command_references", "inspect_resource_inertly",
-    "normalize_bundle_rel_path", "validate_import_candidate",
+    "is_restricted_license_label", "normalize_bundle_rel_path", "validate_import_candidate",
 ]

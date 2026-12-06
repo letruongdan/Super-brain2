@@ -275,19 +275,39 @@ def _parent_confirmed_keys(
     store_id: str | None,
     trust_gen: int | None,
 ) -> tuple[tuple[str, str, str], ...]:
+    owner_id = parents[0].owner_id
+    subject_targets: dict[tuple[str, int], str] = {}
+    for parent in parents:
+        key = (parent.lesson_id, parent.revision)
+        prev_digest = subject_targets.get(key)
+        if prev_digest is not None and prev_digest != parent.content_digest:
+            raise _invalid("conflicting merged parent digest")
+        subject_targets[key] = parent.content_digest
+        for pid, prev, pdigest in parent.provenance.merged_from:
+            akey = (pid, prev)
+            existing = subject_targets.get(akey)
+            if existing is not None and existing != pdigest:
+                raise _invalid("conflicting merged parent digest")
+            subject_targets[akey] = pdigest
     keys: set[tuple[str, str, str]] = set()
     for p in proofs:
         if p.source is not EvidenceSource.USER_CONFIRMED:
             continue
-        for parent in parents:
-            if (p.lesson_id, p.lesson_revision) != (parent.lesson_id, parent.revision):
-                continue
-            err = _lc.validate_approval_tuple(
-                p.approval, expected_actions=("lesson_confirm",), lesson=parent,
-                expected_store_id=store_id, current_trust_generation=trust_gen,
-            )
-            if err is None:
-                keys.add(p.independence_key())
+        target_digest = subject_targets.get((p.lesson_id, p.lesson_revision))
+        if target_digest is None:
+            continue
+        err = _lc.validate_approval_subject(
+            p.approval,
+            expected_actions=("lesson_confirm",),
+            expected_owner_id=owner_id,
+            expected_lesson_id=p.lesson_id,
+            expected_lesson_revision=p.lesson_revision,
+            expected_content_digest=target_digest,
+            expected_store_id=store_id,
+            current_trust_generation=trust_gen,
+        )
+        if err is None:
+            keys.add(p.independence_key())
     return tuple(sorted(keys))
 
 
@@ -309,7 +329,14 @@ def merge_lessons(
         raise _invalid("merge requires two distinct same-owner lessons")
     if lesson_a.claim_type is not lesson_b.claim_type or lesson_a.taxonomy_kind is not lesson_b.taxonomy_kind:
         raise _invalid("merge requires matching claim_type and taxonomy_kind")
-    if merged_lesson_id in (lesson_a.lesson_id, lesson_b.lesson_id):
+    origins = tuple(
+        sorted(
+            set(lesson_a.provenance.origin_lesson_ids)
+            | set(lesson_b.provenance.origin_lesson_ids)
+            | {lesson_a.lesson_id, lesson_b.lesson_id}
+        )
+    )
+    if merged_lesson_id in origins:
         raise _invalid("cannot merge self-referential lesson")
     for src in (lesson_a, lesson_b):
         if (blocked := _lc.check_policy_admission(src, policy=policy)) is not None:
@@ -318,7 +345,6 @@ def merge_lessons(
     store_id = resolve_store_id(expected_store_id, policy)
     content_digest = _lp.compute_lesson_content_digest(merged_l0, merged_content, merged_applicability)
     deduped_proofs = _dedupe_proof_lineage((*lesson_a.proof_lineage, *lesson_b.proof_lineage))
-    origins = tuple(sorted(set(lesson_a.provenance.origin_lesson_ids) | set(lesson_b.provenance.origin_lesson_ids)))
     p_refs = {(ls.lesson_id, ls.revision, ls.content_digest) for ls in (lesson_a, lesson_b)}
     parents = tuple(sorted(set(lesson_a.provenance.merged_from) | set(lesson_b.provenance.merged_from) | p_refs))
     rule_status = "owner_approved" if approval is not None else MERGE_RULE_PROPOSED_STATUS

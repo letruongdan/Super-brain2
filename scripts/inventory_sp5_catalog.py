@@ -34,6 +34,7 @@ from superbrain.domain.catalog import (
     compute_skill_bundle_digest,
     detect_indirect_command_references,
     inspect_resource_inertly,
+    is_restricted_license_label,
     normalize_bundle_rel_path,
 )
 from superbrain.ports.catalog_import import (
@@ -52,8 +53,13 @@ LICENSE_FILENAMES: frozenset[str] = frozenset(
 MANIFEST_FILENAMES: frozenset[str] = frozenset({"skill.json", "package.json", ".claude-plugin/plugin.json"})
 
 _FRONTMATTER_RE = re.compile(r"^---\r?\n(.*?)\r?\n---", re.DOTALL)
-_SPDX_HEADER_RE = re.compile(r"SPDX-License-Identifier:\s*([A-Za-z0-9.+_-]+)")
+_SPDX_HEADER_RE = re.compile(r"SPDX-License-Identifier:\s*([^\r\n]+)")
 _UNRECOGNIZED_LABEL = "__UNRECOGNIZED__"
+_AGPL_RE = re.compile(r"(?<![a-z0-9])agpl(?:v?[0-9]+(?:\.[0-9]+)*)?(?:-(?:only|or-later))?(?![a-z0-9])")
+_LGPL_RE = re.compile(r"(?<![a-z0-9])lgpl(?:v?[0-9]+(?:\.[0-9]+)*)?(?:-(?:only|or-later))?(?![a-z0-9])")
+_GPL_RE = re.compile(r"(?<![a-z0-9])gpl(?:v?[0-9]+(?:\.[0-9]+)*)?(?:-(?:only|or-later))?(?![a-z0-9])")
+_GNU_GPL_RE = re.compile(r"(?<![a-z0-9])gnu\s+general\s+public\s+license(?![a-z0-9])")
+_PROPRIETARY_WORD_RE = re.compile(r"(?<![a-z0-9])proprietary(?![a-z0-9])")
 _SPDX_ALIAS_MAP: dict[str, str] = {
     "mit": "MIT",
     "mit license": "MIT",
@@ -196,62 +202,85 @@ def _normalize_license_label(raw: str) -> str | None:
     folded = stripped.casefold()
     if folded in _SPDX_ALIAS_MAP:
         return _SPDX_ALIAS_MAP[folded]
-    for prefix in ("cc-by-nc-sa-4.0", "cc-by-nc-4.0", "cc-by-4.0", "apache-2.0", "bsd-3-clause", "bsd-2-clause", "mit"):
-        if folded.startswith(prefix):
-            return _SPDX_ALIAS_MAP[prefix]
-    if "proprietary" in folded or "all rights reserved" in folded:
+    if folded in {"proprietary", "all rights reserved", "all-rights-reserved"}:
         return "Proprietary"
     if any(hint in folded for hint in _SEE_LICENSE_FILE_HINTS):
+        if "proprietary" in folded or "all rights reserved" in folded:
+            return "Proprietary"
         return None
     return stripped
 
 
-def _classify_license_file_bytes(raw_bytes: bytes) -> str | None:
+def _clean_spdx_header_value(raw_val: str) -> str:
+    cleaned = raw_val.split("-->", 1)[0].split("*/", 1)[0].strip()
+    return cleaned.strip("\"'").strip()
+
+
+def _extract_spdx_headers(text: str) -> list[str]:
+    headers: list[str] = []
+    for match in _SPDX_HEADER_RE.finditer(text):
+        cleaned = _clean_spdx_header_value(match.group(1))
+        if not cleaned:
+            headers.append(_UNRECOGNIZED_LABEL)
+            continue
+        norm = _normalize_license_label(cleaned)
+        headers.append(norm if norm is not None else _UNRECOGNIZED_LABEL)
+    return headers
+
+
+def _detect_body_restricted_labels(folded: str, *, include_acronyms: bool = True) -> list[str]:
+    hits: list[str] = []
+    if "gnu affero general public license" in folded or (include_acronyms and _AGPL_RE.search(folded)):
+        hits.append("AGPL-3.0")
+    elif "gnu lesser general public license" in folded or (include_acronyms and _LGPL_RE.search(folded)):
+        hits.append("LGPL-3.0")
+    elif _GNU_GPL_RE.search(folded) or (include_acronyms and _GPL_RE.search(folded)):
+        hits.append("GPL-3.0")
+    if "creative commons attribution-noncommercial" in folded or "cc-by-nc" in folded:
+        hits.append("CC-BY-NC-4.0")
+    return hits
+
+
+def _extract_license_file_labels(raw_bytes: bytes) -> tuple[str, ...]:
+    """Extract all observed SPDX headers and license body clauses without short-circuiting."""
     text = raw_bytes.decode("utf-8", errors="replace")
     folded = text.casefold()
-    spdx_match = _SPDX_HEADER_RE.search(text)
-    if spdx_match:
-        norm = _normalize_license_label(spdx_match.group(1))
-        if norm is not None:
-            return norm
-    if "gnu affero general public license" in folded:
-        return "AGPL-3.0"
-    if "gnu lesser general public license" in folded:
-        return "LGPL-3.0"
-    if "gnu general public license" in folded:
-        return "GPL-3.0"
-    if "creative commons attribution-noncommercial" in folded or "cc-by-nc" in folded:
-        return "CC-BY-NC-4.0"
+    found: list[str] = _extract_spdx_headers(text)
+    found.extend(_detect_body_restricted_labels(folded))
     if (
-        "all rights reserved" in folded
-        and "permission is hereby granted" not in folded
-        and "apache license" not in folded
+        _PROPRIETARY_WORD_RE.search(folded)
+        or (
+            "all rights reserved" in folded
+            and "permission is hereby granted" not in folded
+            and "apache license" not in folded
+        )
     ):
-        return "Proprietary"
+        found.append("Proprietary")
     if "apache license" in folded and "version 2.0" in folded:
-        return "Apache-2.0"
+        found.append("Apache-2.0")
     if "permission is hereby granted, free of charge" in folded:
-        return "MIT"
+        found.append("MIT")
     if "redistribution and use in source and binary forms" in folded:
-        return "BSD-3-Clause" if "neither the name of" in folded else "BSD-2-Clause"
+        found.append("BSD-3-Clause" if "neither the name of" in folded else "BSD-2-Clause")
     if "permission to use, copy, modify, and/or distribute this software" in folded:
-        return "ISC"
+        found.append("ISC")
     if "sil open font license" in folded:
-        return "OFL-1.1"
+        found.append("OFL-1.1")
     if "this is free and unencumbered software released into the public domain" in folded:
-        return "Unlicense"
+        found.append("Unlicense")
     if "cc0 1.0 universal" in folded:
-        return "CC0-1.0"
-    return None
+        found.append("CC0-1.0")
+    return tuple(dict.fromkeys(found))
 
 
-def _is_restricted_license_label(label: str) -> bool:
-    folded = label.casefold()
-    return (
-        label == "Proprietary"
-        or "-nc-" in folded
-        or folded.startswith(("cc-by-nc", "gpl", "agpl", "lgpl"))
-    )
+def _classify_license_file_bytes(raw_bytes: bytes) -> str | None:
+    labels = _extract_license_file_labels(raw_bytes)
+    if not labels:
+        return None
+    if len(labels) == 1:
+        return None if labels[0] == _UNRECOGNIZED_LABEL else labels[0]
+    cleaned = [lbl if lbl != _UNRECOGNIZED_LABEL else "unrecognized" for lbl in labels]
+    return " / ".join(cleaned)
 
 
 def _detect_skill_license(
@@ -267,13 +296,18 @@ def _detect_skill_license(
     local_license_texts = False
     for child in sorted(skill_dir.iterdir(), key=lambda p: p.name.casefold()):
         if child.is_file() and child.name.casefold() in LICENSE_FILENAMES:
-            detected = _classify_license_file_bytes(child.read_bytes())
-            if detected is not None:
-                local_license_texts = True
-                observations.append((f"license_file:{child.name}", detected))
-            else:
+            labels = _extract_license_file_labels(child.read_bytes())
+            if not labels:
                 gaps.append("unrecognized_license_file_text")
                 observations.append((f"license_file_unrecognized:{child.name}", _UNRECOGNIZED_LABEL))
+            else:
+                local_license_texts = True
+                for lbl in labels:
+                    if lbl == _UNRECOGNIZED_LABEL:
+                        gaps.append("unrecognized_license_file_text")
+                        observations.append((f"license_file_unrecognized:{child.name}", _UNRECOGNIZED_LABEL))
+                    else:
+                        observations.append((f"license_file:{child.name}", lbl))
 
     # 2. Frontmatter license declaration
     fm_license_raw = frontmatter.get("license")
@@ -336,12 +370,17 @@ def _detect_skill_license(
                 continue
             for child in sorted(anc.iterdir(), key=lambda p: p.name.casefold()):
                 if child.is_file() and child.name.casefold() in LICENSE_FILENAMES:
-                    detected = _classify_license_file_bytes(child.read_bytes())
-                    if detected is not None:
-                        inherited.append((f"enclosing_license:{child.name}", detected))
-                    else:
+                    labels = _extract_license_file_labels(child.read_bytes())
+                    if not labels:
                         gaps.append("unrecognized_license_file_text")
                         inherited.append((f"enclosing_license_unrecognized:{child.name}", _UNRECOGNIZED_LABEL))
+                    else:
+                        for lbl in labels:
+                            if lbl == _UNRECOGNIZED_LABEL:
+                                gaps.append("unrecognized_license_file_text")
+                                inherited.append((f"enclosing_license_unrecognized:{child.name}", _UNRECOGNIZED_LABEL))
+                            else:
+                                inherited.append((f"enclosing_license:{child.name}", lbl))
                     break
             if inherited:
                 break
@@ -390,10 +429,16 @@ def _detect_skill_license(
         )
 
     chosen = unique_labels[0]
-    if _is_restricted_license_label(chosen):
+    if is_restricted_license_label(chosen):
         gaps.append("restricted_or_proprietary_license")
         return (
             LicenseInfo(spdx_or_label=chosen, status=LicenseStatus.RESTRICTED, evidence_sources=ev_sources),
+            tuple(gaps),
+        )
+    if chosen not in PERMISSIVE_SPDX_LICENSES:
+        gaps.append("unrecognized_license_spdx")
+        return (
+            LicenseInfo(spdx_or_label=chosen, status=LicenseStatus.UNKNOWN, evidence_sources=ev_sources),
             tuple(gaps),
         )
 
@@ -502,6 +547,182 @@ def _collect_bundle_files(skill_dir: Path) -> list[tuple[str, bytes, bool]]:
     return collected
 
 
+def _resolve_resource_label_set(
+    labels: tuple[str, ...],
+    ev_src: str,
+    *,
+    restricted_gap: str,
+    conflict_gap: str,
+    unknown_gap: str,
+) -> tuple[LicenseInfo, tuple[str, ...]] | None:
+    """Resolve restricted/conflicting/unrecognized label tuples fail-closed; return None for single valid SPDX."""
+    if not labels:
+        return None
+    cleaned = [lbl if lbl != _UNRECOGNIZED_LABEL else "unrecognized" for lbl in labels]
+    if any(is_restricted_license_label(lbl) for lbl in labels):
+        return (
+            LicenseInfo(spdx_or_label=" / ".join(cleaned), status=LicenseStatus.RESTRICTED, evidence_sources=(ev_src,)),
+            (restricted_gap,),
+        )
+    if len(labels) > 1 or _UNRECOGNIZED_LABEL in labels:
+        return (
+            LicenseInfo(
+                spdx_or_label=" / ".join(cleaned) + " (conflict)",
+                status=LicenseStatus.CONFLICTING,
+                evidence_sources=(ev_src,),
+                conflicts=tuple(f"{ev_src}:{lbl}" for lbl in cleaned),
+            ),
+            (conflict_gap,),
+        )
+    if labels[0] not in PERMISSIVE_SPDX_LICENSES:
+        return (
+            LicenseInfo(spdx_or_label=labels[0], status=LicenseStatus.UNKNOWN, evidence_sources=(ev_src,)),
+            (unknown_gap,),
+        )
+    return None
+
+
+def _classify_bundled_resource_license(
+    name: str,
+    raw: bytes,
+    skill_license: LicenseInfo,
+    *,
+    is_license_file: bool,
+    is_notice_candidate: bool,
+) -> tuple[LicenseInfo, tuple[str, ...], bool]:
+    """Evaluate a bundled file's own license evidence fail-closed without overwriting explicit declarations."""
+    if is_license_file:
+        labels = _extract_license_file_labels(raw)
+        if not labels:
+            return (
+                LicenseInfo(
+                    spdx_or_label="unknown",
+                    status=LicenseStatus.UNKNOWN,
+                    evidence_sources=(f"resource_file_unrecognized:{name}",),
+                ),
+                ("unrecognized_license_file_text",),
+                False,
+            )
+        non_permissive = _resolve_resource_label_set(
+            labels,
+            f"resource_file:{name}",
+            restricted_gap="bundled_resource_license_restricted",
+            conflict_gap="bundled_resource_license_conflict",
+            unknown_gap="bundled_resource_license_unknown",
+        )
+        if non_permissive is not None:
+            return non_permissive[0], non_permissive[1], False
+        lbl = labels[0]
+        obs = ("preserve_license_and_notice",) if lbl in ATTRIBUTION_OR_NOTICE_LICENSES else ()
+        return (
+            LicenseInfo(
+                spdx_or_label=lbl,
+                status=LicenseStatus.VERIFIED,
+                evidence_sources=(f"resource_file:{name}",),
+                obligations=obs,
+            ),
+            (),
+            len(raw.strip()) > 0,
+        )
+
+    if is_notice_candidate:
+        labels = _extract_license_file_labels(raw)
+        if any(is_restricted_license_label(lbl) for lbl in labels):
+            cleaned = [lbl if lbl != _UNRECOGNIZED_LABEL else "unrecognized" for lbl in labels]
+            return (
+                LicenseInfo(
+                    spdx_or_label=" / ".join(cleaned),
+                    status=LicenseStatus.RESTRICTED,
+                    evidence_sources=(f"notice_file:{name}",),
+                ),
+                ("bundled_notice_requires_license_review",),
+                False,
+            )
+        if (
+            len(labels) == 1
+            and labels[0] in PERMISSIVE_SPDX_LICENSES
+            and skill_license.status is LicenseStatus.VERIFIED
+            and labels[0] == skill_license.spdx_or_label
+        ):
+            return (
+                LicenseInfo(
+                    spdx_or_label=labels[0],
+                    status=LicenseStatus.VERIFIED,
+                    evidence_sources=(f"notice_file:{name}",),
+                ),
+                (),
+                len(raw.strip()) > 0,
+            )
+        if len(labels) > 1 or (len(labels) == 1 and labels[0] in PERMISSIVE_SPDX_LICENSES):
+            cleaned = [lbl if lbl != _UNRECOGNIZED_LABEL else "unrecognized" for lbl in labels]
+            return (
+                LicenseInfo(
+                    spdx_or_label=" / ".join(cleaned) + " (conflict)",
+                    status=LicenseStatus.CONFLICTING,
+                    evidence_sources=(f"notice_file:{name}",),
+                    conflicts=tuple(f"notice_file:{name}:{lbl}" for lbl in cleaned),
+                ),
+                ("bundled_notice_requires_license_review",),
+                False,
+            )
+        return (
+            LicenseInfo(
+                spdx_or_label="unknown",
+                status=LicenseStatus.UNKNOWN,
+                evidence_sources=(f"notice_file_unverified:{name}",),
+            ),
+            ("bundled_notice_requires_license_review",),
+            False,
+        )
+
+    text = raw.decode("utf-8", errors="replace")
+    top_hdr_labels = _extract_spdx_headers(text[:4096])
+    all_hdr_labels = _extract_spdx_headers(text)
+    body_restricted = _detect_body_restricted_labels(text.casefold(), include_acronyms=False)
+    extra_hdrs = all_hdr_labels if len(set(all_hdr_labels)) > 1 else []
+    restricted_or_extra = [
+        lbl
+        for lbl in (*all_hdr_labels, *body_restricted)
+        if is_restricted_license_label(lbl) or lbl == _UNRECOGNIZED_LABEL or lbl not in PERMISSIVE_SPDX_LICENSES
+    ]
+    asset_labels = tuple(dict.fromkeys([*top_hdr_labels, *extra_hdrs, *restricted_or_extra]))
+    if asset_labels:
+        ev_src = f"spdx_header:{name}" if (top_hdr_labels or all_hdr_labels) else f"license_clause:{name}"
+        non_permissive = _resolve_resource_label_set(
+            asset_labels,
+            ev_src,
+            restricted_gap="bundled_resource_license_restricted",
+            conflict_gap="bundled_resource_license_conflict",
+            unknown_gap="bundled_resource_license_unverified",
+        )
+        if non_permissive is not None:
+            return non_permissive[0], non_permissive[1], False
+        lbl = asset_labels[0]
+        obs = ("preserve_license_and_notice",) if lbl in ATTRIBUTION_OR_NOTICE_LICENSES else ()
+        res_lic = LicenseInfo(
+            spdx_or_label=lbl,
+            status=LicenseStatus.VERIFIED,
+            evidence_sources=(ev_src,),
+            obligations=obs,
+        )
+        if skill_license.status is LicenseStatus.VERIFIED and lbl == skill_license.spdx_or_label:
+            return res_lic, (), False
+        return res_lic, ("bundled_resource_requires_license_review",), False
+
+    if skill_license.status is LicenseStatus.VERIFIED:
+        return (
+            LicenseInfo(
+                spdx_or_label=skill_license.spdx_or_label,
+                status=LicenseStatus.INHERITED_PACK,
+                evidence_sources=("inherited_from_skill_root",),
+                obligations=skill_license.obligations,
+            ),
+            ("bundled_resource_license_unverified",),
+            False,
+        )
+    return skill_license, (), False
+
+
 def _build_entry(
     skill_dir: Path,
     rel_posix: str,
@@ -553,77 +774,16 @@ def _build_entry(
             or "third_party" in fname
             or "third-party" in fname
         )
-        if fname in LICENSE_FILENAMES:
-            detected = _classify_license_file_bytes(raw)
-            if detected is None:
-                extra_gaps.append("unrecognized_license_file_text")
-                res_license = LicenseInfo(
-                    spdx_or_label="unknown",
-                    status=LicenseStatus.UNKNOWN,
-                    evidence_sources=(f"resource_file_unrecognized:{name}",),
-                )
-            else:
-                if len(raw.strip()) > 0 and not _is_restricted_license_label(detected):
-                    notice_present = True
-                res_license = LicenseInfo(
-                    spdx_or_label=detected,
-                    status=(
-                        LicenseStatus.RESTRICTED if _is_restricted_license_label(detected) else LicenseStatus.VERIFIED
-                    ),
-                    evidence_sources=(f"resource_file:{name}",),
-                )
-        elif is_notice_candidate:
-            detected_notice = _classify_license_file_bytes(raw)
-            if detected_notice is not None and _is_restricted_license_label(detected_notice):
-                extra_gaps.append("bundled_notice_requires_license_review")
-                res_license = LicenseInfo(
-                    spdx_or_label=detected_notice,
-                    status=LicenseStatus.RESTRICTED,
-                    evidence_sources=(f"notice_file:{name}",),
-                )
-            elif (
-                detected_notice is not None
-                and skill_license.status is LicenseStatus.VERIFIED
-                and detected_notice == skill_license.spdx_or_label
-            ):
-                if len(raw.strip()) > 0:
-                    notice_present = True
-                res_license = LicenseInfo(
-                    spdx_or_label=detected_notice,
-                    status=LicenseStatus.VERIFIED,
-                    evidence_sources=(f"notice_file:{name}",),
-                )
-            else:
-                extra_gaps.append("bundled_notice_requires_license_review")
-                res_license = LicenseInfo(
-                    spdx_or_label="unknown",
-                    status=LicenseStatus.UNKNOWN,
-                    evidence_sources=(f"notice_file_unverified:{name}",),
-                )
-        else:
-            spdx_hdr = _SPDX_HEADER_RE.search(raw[:4096].decode("utf-8", errors="replace"))
-            hdr_label = _normalize_license_label(spdx_hdr.group(1)) if spdx_hdr else None
-            if (
-                hdr_label is not None
-                and skill_license.status is LicenseStatus.VERIFIED
-                and hdr_label == skill_license.spdx_or_label
-                and not _is_restricted_license_label(hdr_label)
-            ):
-                res_license = LicenseInfo(
-                    spdx_or_label=hdr_label,
-                    status=LicenseStatus.VERIFIED,
-                    evidence_sources=(f"spdx_header:{name}",),
-                )
-            elif skill_license.status is LicenseStatus.VERIFIED:
-                extra_gaps.append("bundled_resource_license_unverified")
-                res_license = LicenseInfo(
-                    spdx_or_label=skill_license.spdx_or_label,
-                    status=LicenseStatus.INHERITED_PACK,
-                    evidence_sources=("inherited_from_skill_root",),
-                    obligations=skill_license.obligations,
-                )
-            else:
-                res_license = skill_license
+        res_license, res_gaps, res_notice = _classify_bundled_resource_license(
+            name,
+            raw,
+            skill_license,
+            is_license_file=(fname in LICENSE_FILENAMES),
+            is_notice_candidate=is_notice_candidate,
+        )
+        extra_gaps.extend(res_gaps)
+        if res_notice:
+            notice_present = True
         if insp.is_script or insp.command_reference:
             has_scripts = True
         if insp.is_executable:

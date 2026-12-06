@@ -115,12 +115,12 @@ The oracle exposes and evaluates three distinct, non-conflated assertions:
 
 1. **Merge Provenance, Source Lineage & Proof Lineage:**
    - Merging two distinct lessons `A` and `B` of the same `owner_id` (neither `revoked` nor `superseded`) produces a new merged lesson `M`:
-     - `provenance.origin_lesson_ids`: sorted union of `A` and `B`'s origin IDs.
-     - `provenance.merged_from`: sorted union of `(lesson_id, revision, content_digest)` parent tuples.
+     - `provenance.origin_lesson_ids`: sorted union of `A` and `B`'s origin IDs plus `{A.lesson_id, B.lesson_id}` (transitive closure across multi-hop merges such as `merge(merge(A, B), C)` and `merge(merge(A, B), merge(C, D))`, ensuring every ID in `merged_from` remains present in `origin_lesson_ids`).
+     - `provenance.merged_from`: sorted union of `(lesson_id, revision, content_digest)` direct and ancestor parent tuples.
      - `provenance.merge_rule_status`: `"proposed_pending_owner_approval"`.
      - `lineage`: monotonic union `A.lineage | B.lineage` (never drops a source); `unknown_source = A.unknown_source or B.unknown_source`.
      - `proof_lineage`: deduplicated by `proof_digest` (identical proofs retained once; conflicting `proof_id` with differing digest fails closed with `INVALID_INPUT`). Independent episode counting still deduplicates by `(task_id, session_ref, source)`.
-   - Prior to superseding `A` and `B`, validate parent policy admission (`quarantined`, `content_digest`, `owner_id`, `quarantined_digests`, `tombstoned_holders`), parent `SUPERSEDED` transition eligibility, optional merge `approval`, and proof verification. Merging verified `user_confirmed` lessons without an owner merge `approval` binding the merged `content_digest` fails closed. `source` on `M` is derived strictly from verified proof results (`tool_observed` only if empirically verified, `user_confirmed` only if validly confirmed + merge-approved, else `agent_reported` at `candidate`).
+   - Prior to superseding `A` and `B`, validate parent policy admission (`quarantined`, `content_digest`, `owner_id`, `quarantined_digests`, `tombstoned_holders`), parent `SUPERSEDED` transition eligibility, optional merge `approval`, and proof verification. Both direct parent and ancestor `USER_CONFIRMED` confirmations (`merged_from`) are validated against `(lesson_id, lesson_revision, content_digest, owner_id, store_id, trust_generation)`; merging verified `user_confirmed` lessons without an owner merge `approval` binding the merged `content_digest` fails closed. `source` on `M` is derived strictly from verified proof results (`tool_observed` only if empirically verified, `user_confirmed` only if validly confirmed + merge-approved, else `agent_reported` at `candidate`).
    - `A` and `B` transition to `superseded` (`superseded_by=M.lesson_id`).
    - `M` enters `pending_conflict_check` (when verified) with `conflict_review_passed=False` so merged content/applicability cannot bypass Conflict Review.
 2. **Egress Revocation & Outbound Allowlist (Lens #6, #7, #8, #10):**
