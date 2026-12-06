@@ -141,14 +141,31 @@ def _load_fixture_tree_identities(path: Path) -> tuple[ProcessIdentity, ...]:
     return tuple(identities)
 
 
-def _resolve_executable_identity(exe: Path) -> tuple[str, str]:
+def _resolve_executable_identity(exe: Path) -> tuple[str, str, str]:
     try:
         resolved = exe.resolve(strict=True)
     except OSError as exc:
         raise RuntimeError(f"host executable cannot be resolved: {exe}") from exc
     if not is_valid_non_symlink_dir(resolved.parent) or is_reparse_or_symlink(resolved) or not resolved.is_file():
         raise RuntimeError(f"host executable must be a non-symlink regular file: {resolved}")
-    return str(resolved), digest_bytes(resolved.read_bytes())
+    resolved_str = str(resolved)
+    return resolved_str, digest_bytes(resolved_str.encode("utf-8")), digest_bytes(resolved.read_bytes())
+
+
+def _receipt_command_executable(resolved_exe: Path) -> str:
+    resolved = resolved_exe.resolve()
+    repo_root = Path(__file__).resolve().parents[1]
+    if resolved == Path(sys.executable).resolve():
+        return "<REPO_VENV_PYTHON>"
+    if resolved.is_relative_to(repo_root):
+        return f"<REPO_ROOT>/{resolved.relative_to(repo_root).as_posix()}"
+    try:
+        home_dir = Path.home().resolve()
+    except RuntimeError:
+        home_dir = None
+    if home_dir is not None and resolved.is_relative_to(home_dir):
+        return f"<USER_HOME>/{resolved.relative_to(home_dir).as_posix()}"
+    return str(resolved)
 
 
 def _evaluate_deadline_cleanup(
@@ -265,7 +282,7 @@ def _probe_fixture(out_path: Path, build_digest: str) -> tuple[ReviewHostReceipt
             ),
             encoding="utf-8",
         )
-        sys_exe_path, sys_exe_sha = _resolve_executable_identity(Path(sys.executable))
+        sys_exe_path, sys_exe_path_sha, sys_exe_sha = _resolve_executable_identity(Path(sys.executable))
         iso_env = build_isolated_review_env(parent_env, scratch_dir=scratch_dir)
         argv = (sys_exe_path, str(runner_script), "run", str(input_dir), str(scratch_dir))
         rc, timed_out, stdout_txt, stderr_txt = spawn_bounded_process(
@@ -357,7 +374,7 @@ def _probe_fixture(out_path: Path, build_digest: str) -> tuple[ReviewHostReceipt
             {
                 "harness_id": "fixture-runner",
                 "profile": "fixture-readonly-profile-v1",
-                "executable_path": sys_exe_path,
+                "executable_path_sha256": sys_exe_path_sha,
                 "executable_sha256": sys_exe_sha,
             }
         )
@@ -365,7 +382,7 @@ def _probe_fixture(out_path: Path, build_digest: str) -> tuple[ReviewHostReceipt
             os_name=sys.platform,
             harness_id="fixture-runner",
             host_version="1.0.0",
-            command_argv=(sys_exe_path, "fixture_runner.py", "run"),
+            command_argv=(_receipt_command_executable(Path(sys_exe_path)), "fixture_runner.py", "run"),
             profile_config_digest=digest_bytes(fixture_cfg),
             recipient_profile=RecipientProfile(
                 harness_id="fixture-runner",
@@ -890,7 +907,7 @@ def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewH
     claude_exe = find_host_executable("claude")
     if claude_exe is None:
         raise RuntimeError("claude executable unavailable")
-    claude_exe_path, claude_exe_sha = _resolve_executable_identity(claude_exe)
+    claude_exe_path, claude_exe_path_sha, claude_exe_sha = _resolve_executable_identity(claude_exe)
 
     tmp = Path(tempfile.mkdtemp(prefix="sp4_o9_claude_"))
     try:
@@ -899,7 +916,7 @@ def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewH
             canonical_json(
                 {
                     "profile_config_digest": cfg_digest,
-                    "executable_path": claude_exe_path,
+                    "executable_path_sha256": claude_exe_path_sha,
                     "executable_sha256": claude_exe_sha,
                 }
             )
@@ -1100,7 +1117,7 @@ def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewH
             os_name=sys.platform,
             harness_id="claude-code",
             host_version=host_ver,
-            command_argv=(claude_exe_path, *base_flags),
+            command_argv=(_receipt_command_executable(Path(claude_exe_path)), *base_flags),
             profile_config_digest=final_cfg_digest,
             recipient_profile=RecipientProfile(
                 harness_id="claude-code",
@@ -1180,7 +1197,7 @@ def _probe_codex_cli(out_path: Path, build_digest: str) -> tuple[ReviewHostRecei
     codex_exe = find_host_executable("codex")
     if codex_exe is None:
         raise RuntimeError("codex executable unavailable")
-    codex_exe_path, codex_exe_sha = _resolve_executable_identity(codex_exe)
+    codex_exe_path, codex_exe_path_sha, codex_exe_sha = _resolve_executable_identity(codex_exe)
 
     tmp = Path(tempfile.mkdtemp(prefix="sp4_o9_codex_"))
     try:
@@ -1398,7 +1415,7 @@ def _probe_codex_cli(out_path: Path, build_digest: str) -> tuple[ReviewHostRecei
                 {
                     "harness_id": "codex",
                     "model": pinned_model or "unknown",
-                    "executable_path": codex_exe_path,
+                    "executable_path_sha256": codex_exe_path_sha,
                     "executable_sha256": codex_exe_sha,
                     "sandbox": "read-only",
                     "ephemeral": True,
@@ -1413,7 +1430,7 @@ def _probe_codex_cli(out_path: Path, build_digest: str) -> tuple[ReviewHostRecei
             os_name=sys.platform,
             harness_id="codex",
             host_version=host_ver,
-            command_argv=(codex_exe_path, *base_flags),
+            command_argv=(_receipt_command_executable(Path(codex_exe_path)), *base_flags),
             profile_config_digest=cfg_digest,
             recipient_profile=RecipientProfile(
                 harness_id="codex",

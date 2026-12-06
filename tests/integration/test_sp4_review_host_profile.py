@@ -4692,6 +4692,18 @@ def test_r5_f1_runner_binds_executable_and_authorized_env_to_profile(
     fake_claude.write_bytes(b"FAKE_CLAUDE_BIN_V2_SWAPPED")
     c_rcpt2, _, _ = probe_o9_hosts._probe_claude_openrouter(tmp_path / "claude_exe_pin2.json", _BUILD_DIGEST)
     assert c_rcpt2.fingerprint.profile_config_digest != orig_c_cfg
+    # Home/repo executable paths are redacted in receipt command_argv[0] while path+binary SHA remain pinned
+    home_claude_dir = fake_home / ".local" / "bin"
+    home_claude_dir.mkdir(parents=True)
+    home_claude = home_claude_dir / "claude.exe"
+    home_claude.write_bytes(b"FAKE_CLAUDE_BIN_V2_SWAPPED")
+    monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: home_claude)
+    home_rcpt_path = tmp_path / "claude_home_pin.json"
+    h_rcpt, _, _ = probe_o9_hosts._probe_claude_openrouter(home_rcpt_path, _BUILD_DIGEST)
+    assert h_rcpt.fingerprint.command_argv[0] == "<USER_HOME>/.local/bin/claude.exe"
+    assert str(fake_home) not in home_rcpt_path.read_text(encoding="utf-8")
+    assert h_rcpt.fingerprint.profile_config_digest != c_rcpt2.fingerprint.profile_config_digest
+    assert probe_o9_hosts._receipt_command_executable(Path(sys.executable)) == "<REPO_VENV_PYTHON>"
 
     # 2. GuardedReviewRunner rejects unpinned/unbound authorized_env and bare command_argv[0]
     monkeypatch.undo()
