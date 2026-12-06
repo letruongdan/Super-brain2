@@ -16,7 +16,7 @@ from superbrain.application._sp6_bundle_privacy import (
 )
 from superbrain.core._kernel_approval import ApprovalChannel, ApprovalMessage
 from superbrain.core._kernel_workspace import FilterPolicy
-from superbrain.core.canonical import canonical_json, digest_bytes
+from superbrain.core.canonical import canonical_json, digest_bytes, validate_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.improvement.public_bundle import (
@@ -60,7 +60,9 @@ class _JsonDto:
         raise NotImplementedError
 
     def to_json_bytes(self) -> bytes:
-        return canonical_json(self.to_dict())
+        data = self.to_dict()
+        validate_json(data, reject_floats=True)
+        return canonical_json(data)
 
     def to_json(self) -> str:
         return self.to_json_bytes().decode("utf-8")
@@ -317,10 +319,9 @@ def inspect_public_bundle_readiness(
             blocked.append((cand.public_name, "invalid_scope"))
             continue
         try:
-            staged = stage_public_bundle(
-                [cand], policy=policy, lock=lock, rights_matrix=rights_matrix,
-                target_destination=target_destination, published_at=published_at,
-                filter_fn=eff, main_store=main_store)
+            staged = stage_public_bundle([cand], policy=policy, lock=lock, rights_matrix=rights_matrix,
+                                         target_destination=target_destination, published_at=published_at,
+                                         filter_fn=eff, main_store=main_store)
             assert_archive_privacy_clean(staged.archive, filter_policy)
             eligible += 1
         except PublicBundleError as err:
@@ -341,13 +342,14 @@ def inspect_public_bundle_readiness(
 def _run_checked(
     fn: Callable[[], _T], *, destination: str | None, reconcile_flag: bool
 ) -> _T | PublicBundleOperationResult:
+    safe_dest = None if (destination and any("\ud800" <= c <= "\udfff" for c in destination)) else destination
     try:
         return fn()
     except PublicBundleError as err:
-        return PublicBundleOperationResult("rejected", err.reject_code.value, err.code.value, destination,
+        return PublicBundleOperationResult("rejected", err.reject_code.value, err.code.value, safe_dest,
                                            None, None, None, None, (), (), False, reconcile_flag, None)
     except BrainError as err:
-        return PublicBundleOperationResult("rejected", None, err.code.value, destination,
+        return PublicBundleOperationResult("rejected", None, err.code.value, safe_dest,
                                            None, None, None, None, (), (), False, reconcile_flag, None)
 
 
@@ -375,17 +377,14 @@ def stage_public_bundle_for_approval(
     eff = filter_fn if filter_fn is not None else make_privacy_public_filter(filter_policy)
 
     def _stage_and_filter() -> StagedPublicBundle:
-        staged = stage_public_bundle(
-            candidates, policy=policy, lock=lock, rights_matrix=rights_matrix,
-            target_destination=target_destination, published_at=published_at, filter_fn=eff, main_store=main_store,
-        )
+        staged = stage_public_bundle(candidates, policy=policy, lock=lock, rights_matrix=rights_matrix,
+                                     target_destination=target_destination, published_at=published_at,
+                                     filter_fn=eff, main_store=main_store)
         assert_archive_privacy_clean(staged.archive, filter_policy)
         return staged
 
-    res = _run_checked(
-        _stage_and_filter,
-        destination=target_destination, reconcile_flag=policy.reconciliation_required or lock.reconciliation_required,
-    )
+    rec_flag = policy.reconciliation_required or lock.reconciliation_required
+    res = _run_checked(_stage_and_filter, destination=target_destination, reconcile_flag=rec_flag)
     if isinstance(res, PublicBundleOperationResult):
         return None, res
     leaks = scan_for_internal_leaks(res.archive.to_dict())
@@ -415,11 +414,8 @@ def publish_public_bundle_checked(
             on_intent_committed=on_intent_committed,
         )
 
-    res = _run_checked(
-        _check_and_publish,
-        destination=staged.manifest.target_destination,
-        reconcile_flag=policy.reconciliation_required or lock.reconciliation_required,
-    )
+    rec_flag = policy.reconciliation_required or lock.reconciliation_required
+    res = _run_checked(_check_and_publish, destination=staged.manifest.target_destination, reconcile_flag=rec_flag)
     if isinstance(res, PublicBundleOperationResult):
         return None, res
     m = res.archive.manifest

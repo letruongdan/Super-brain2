@@ -19,7 +19,7 @@ from superbrain.core._kernel_approval import (
 )
 from superbrain.core._kernel_base import ResourceDigest, require_opaque_id, require_sha256_digest
 from superbrain.core._kernel_workspace import require_canonical_timestamp
-from superbrain.core.canonical import canonical_json, digest_bytes
+from superbrain.core.canonical import canonical_json, digest_bytes, validate_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.improvement.public_bundle._leak_scan import scan_for_internal_leaks
@@ -95,21 +95,27 @@ def _require_utf8_bytes(raw_bytes: bytes) -> str:
         raise reject(RejectCode.PRIVACY_FILTER_REJECTED) from exc
 
 
+def _cjson(payload: JsonValue) -> bytes:
+    validate_json(payload, reject_floats=True)
+    return canonical_json(payload)
+
+
 def default_public_filter(raw_bytes: bytes, rel_path: str) -> bytes:
-    """Validate UTF-8 resource bytes for public bundle staging (non-UTF-8 fails closed)."""
-    _ = rel_path
+    """Validate UTF-8 resource bytes and rel_path for public bundle staging (fails closed on surrogates)."""
+    if not isinstance(rel_path, str) or any("\ud800" <= ch <= "\udfff" for ch in rel_path):
+        raise reject(RejectCode.PRIVACY_FILTER_REJECTED)
     _require_utf8_bytes(raw_bytes)
     return raw_bytes
 
 
 def compute_skill_source_digest(resources: Sequence[SkillResourceInput]) -> str:
     """Compute the deterministic internal closure digest over a candidate skill's source resources."""
-    items = [
+    items: list[JsonValue] = [
         {"path": r.rel_path, "digest": r.source_digest,
          "executable": r.executable, "command_reference": r.command_reference}
         for r in sorted(resources, key=lambda r: r.rel_path)
     ]
-    return digest_bytes(canonical_json({"resources": items}))
+    return digest_bytes(_cjson({"resources": items}))
 
 
 def compute_public_skill_bundle_digest(
@@ -123,7 +129,7 @@ def compute_public_skill_bundle_digest(
             for p, b, lic in sorted(filtered_resources, key=lambda item: item[0])
         ],
     }
-    return digest_bytes(canonical_json(payload))
+    return digest_bytes(_cjson(payload))
 
 
 def _collect_forbidden_tokens(candidate: SkillCandidate) -> tuple[str, ...]:
@@ -136,12 +142,10 @@ def _collect_forbidden_tokens(candidate: SkillCandidate) -> tuple[str, ...]:
 def _require_export_ready(policy: PolicyBundleState, lock: LockHwmState) -> str:
     if policy.schema_version != POLICY_SCHEMA_VERSION or lock.schema_version != LOCK_SCHEMA_VERSION:
         raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "unsupported policy or lock schema version")
-    if (
-        policy.reconciliation_required or lock.reconciliation_required
-        or policy.trust_generation < lock.trust_generation_hwm
-        or policy.next_bundle_sequence <= lock.export_sequence_hwm
-        or policy.security_epoch < lock.security_epoch_hwm
-    ):
+    if (policy.reconciliation_required or lock.reconciliation_required
+            or policy.trust_generation < lock.trust_generation_hwm
+            or policy.next_bundle_sequence <= lock.export_sequence_hwm
+            or policy.security_epoch < lock.security_epoch_hwm):
         raise reject(RejectCode.RECONCILIATION_REQUIRED, ErrorCode.POLICY_UNAVAILABLE)
     if policy.o1_policy.decision_status is O1DecisionStatus.UNRESOLVED or policy.o1_policy.bundle_license_spdx is None:
         raise reject(RejectCode.O1_LICENSE_UNRESOLVED, ErrorCode.POLICY_UNAVAILABLE)
@@ -218,7 +222,7 @@ def skill_publish_subject_id(
     """Compute canonical ``skill_publish`` subject ID binding destination, manifest, full refs, and filtered bytes."""
     require_destination(target_destination)
     refs = sorted(source_skill_refs, key=lambda r: (r.skill_id, r.revision_epoch, r.revision, r.digest))
-    body = canonical_json({
+    body = _cjson({
         "kind": "skill_publish_v1", "target_destination": target_destination, "manifest_digest": manifest_digest,
         "source_skill_refs": [r.to_dict() for r in refs],
         "filtered_resources": [d.to_dict() for d in sorted(filtered_resource_digests, key=lambda d: d.name)],
@@ -339,27 +343,23 @@ def stage_public_bundle(
             or len({c.public_name for c in candidates}) != len(candidates)
             or len({c.skill_ref for c in candidates}) != len(candidates)):
         raise reject(RejectCode.INVALID_SCOPE)
-    rows = [_stage_one_candidate(
-        c, policy=policy, rights_matrix=rights_matrix, bundle_license=bundle_license,
-        filter_fn=filter_fn, main_store=main_store,
-    ) for c in sorted(candidates, key=lambda c: c.public_name)]
+    rows = [_stage_one_candidate(c, policy=policy, rights_matrix=rights_matrix, bundle_license=bundle_license,
+                                 filter_fn=filter_fn, main_store=main_store)
+            for c in sorted(candidates, key=lambda c: c.public_name)]
     skill_records, filtered_by_path = tuple(r[1] for r in rows), {p: b for r in rows for p, b in r[3].items()}
     revs = compute_required_revocations(policy, fallback_timestamp=published_at)
-    manifest = PublicBundleManifest(
-        policy.next_bundle_sequence, published_at, target_destination, bundle_license, tuple(r[0] for r in rows), revs
-    )
+    manifest = PublicBundleManifest(policy.next_bundle_sequence, published_at, target_destination,
+                                    bundle_license, tuple(r[0] for r in rows), revs)
     archive = PublicBundleArchive(manifest=manifest, files=tuple(f for row in rows for f in row[2]))
     manifest_digest = manifest.manifest_digest()
     if scan_for_internal_leaks(archive.to_dict(), forbidden_tokens=(t for r in rows for t in r[4])):
         raise reject(RejectCode.INTERNAL_REF_LEAK)
-    res_digests = tuple(sorted((
-        ResourceDigest("manifest.json", manifest_digest),
-        *(ResourceDigest(p, digest_bytes(b)) for p, b in filtered_by_path.items()),
-    ), key=lambda d: d.name))
-    sub_id = skill_publish_subject_id(
-        target_destination=target_destination, manifest_digest=manifest_digest,
-        source_skill_refs=[c.skill_ref for c in candidates], filtered_resource_digests=res_digests,
-    )
+    res_digests = tuple(sorted((ResourceDigest("manifest.json", manifest_digest),
+                                *(ResourceDigest(p, digest_bytes(b)) for p, b in filtered_by_path.items())),
+                               key=lambda d: d.name))
+    sub_id = skill_publish_subject_id(target_destination=target_destination, manifest_digest=manifest_digest,
+                                      source_skill_refs=[c.skill_ref for c in candidates],
+                                      filtered_resource_digests=res_digests)
     return StagedPublicBundle(manifest, archive, manifest_digest, archive.archive_digest(),
                               skill_records, filtered_by_path, res_digests, sub_id)
 

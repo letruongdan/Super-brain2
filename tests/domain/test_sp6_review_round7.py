@@ -1,0 +1,280 @@
+"""Regression suite (positive + negative twins) for SP6 Round-7 Stream C fixes."""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable
+from dataclasses import replace
+
+import pytest
+
+from superbrain.application import sp6_public_bundle as app
+from superbrain.core._kernel_base import LineageRef, ObjectRef
+from superbrain.core._kernel_workspace import FilterPolicy
+from superbrain.core.canonical import digest_bytes
+from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.domain.improvement import public_bundle as pb
+
+TS = "2026-12-06T12:00:00.000000Z"
+DEST = "github.com/superbrain-public/skills"
+
+
+def _cand(
+    *,
+    pname: str = "clean-skill",
+    rel_paths: tuple[str, ...] = ("SKILL.md",),
+    raw_prefix: bytes = b"# Clean\nGuide.\n",
+    sid: str = "sk-r7",
+) -> tuple[pb.SkillCandidate, pb.PolicyBundleState, dict[str, pb.ResourceDistributionEntry]]:
+    resources: list[pb.SkillResourceInput] = []
+    mat: dict[str, pb.ResourceDistributionEntry] = {}
+    for idx, rel_path in enumerate(rel_paths):
+        raw = raw_prefix + f"\n<!-- item {idx} -->\n".encode()
+        dig = digest_bytes(raw)
+        resources.append(pb.SkillResourceInput(rel_path, raw, dig, False, False))
+        mat[dig] = pb.ResourceDistributionEntry(
+            dig, pb.ResourceOrigin.OWNER_AUTHORED, pb.RightsStatus.VERIFIED,
+            "Apache-2.0", True, True, "owner-authored",
+        )
+    sref = pb.SkillRef(sid, 1, 1, pb.compute_skill_source_digest(tuple(resources)))
+    obj_ref = ObjectRef("skill_blob", f"obj-{sid}", 1, resources[0].source_digest)
+    lin = frozenset({LineageRef("own-1", "repo-1", obj_ref)})
+    cand = pb.SkillCandidate(
+        sref, pname, "Clean public skill guide.", "own-1", pb.SkillScope.OWNER, pb.SkillLifecycleState.ACTIVE,
+        tuple(resources), lin,
+    )
+    pol = pb.PolicyBundleState(
+        store_id="st-1", owner_id="own-1", trust_generation=1,
+        o1_policy=pb.O1LicensePolicy(pb.O1DecisionStatus.OWNER_APPROVED, "Apache-2.0"),
+        repo_policies={"repo-1": pb.RepoExportPolicy("repo-1", "own-1", True, True)},
+    )
+    return cand, pol, mat
+
+
+def _assert_path_rejected(
+    rel_path: str, *, custom_policy: FilterPolicy | None = None, pname: str = "clean-skill", dest: str = DEST
+) -> None:
+    cand, pol, mat = _cand(pname=pname, rel_paths=(rel_path,))
+    staged, op = app.stage_public_bundle_for_approval(
+        [cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
+        target_destination=dest, published_at=TS, filter_policy=custom_policy,
+    )
+    assert staged is None and op.outcome == "rejected"
+    assert op.reject_code == pb.RejectCode.PRIVACY_FILTER_REJECTED.value
+
+    raw_staged = pb.stage_public_bundle(
+        [cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
+        target_destination=dest, published_at=TS, filter_fn=lambda b, _p: b,
+    )
+    with pytest.raises(pb.PublicBundleError) as exc_arch:
+        app.assert_archive_privacy_clean(raw_staged.archive, custom_policy)
+    assert exc_arch.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+
+
+def test_round7_p1_split_compound_and_non_terminal_extensions() -> None:
+    """Finding #1: split compound extensions and non-terminal extension dirs match unsplit SP1 behavior."""
+    ext_cases: tuple[tuple[str, FilterPolicy | None], ...] = (
+        ("references/id_/rsa.tar.gz", None),
+        ("references/cert.pe/m.tar.gz", None),
+        ("references/id_/rsa.md/guide.md", None),
+        ("references/cert.pe/m.bak/guide.md", None),
+        ("references/id_/rsa.a.b.c.d.e/guide.md", None),
+        ("references/.aws/cred/entials.tar.gz", None),
+        ("references/.aws/cred/entials.md/guide.md", None),
+        ("references/co/rp/sec/ret/ke/ys.json.tar.gz", FilterPolicy(blocked_path_patterns=("corp/secret/keys.json",))),
+        (
+            "references/co/rp/sec/ret/ke/ys.json.bak/guide.md",
+            FilterPolicy(blocked_path_patterns=("corp/secret/keys.json",)),
+        ),
+        ("references/cert_/" + "a" * 100 + "/.pe/m.tar.gz", FilterPolicy(blocked_path_patterns=("cert_*.pem",))),
+    )
+    for sec_path, fpol in ext_cases:
+        with pytest.raises(pb.PublicBundleError) as exc_f:
+            app.make_privacy_public_filter(fpol)(b"# Clean\n", sec_path)
+        assert exc_f.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+        _assert_path_rejected(sec_path, custom_policy=fpol)
+
+    for pname, rel_path in (
+        ("cert", ".pe/m.tar.gz"),
+        ("id", "_rsa.tar.gz"),
+        ("id", "_rsa.md/guide.md"),
+    ):
+        _assert_path_rejected(rel_path, pname=pname)
+
+    for clean_path in (
+        "references/v1.2.3/release.tar.gz",
+        "references/registry.example.org/guide.md",
+        "references/a.pe/m_other/guide.md",
+        "references/pem/guide.md",
+    ):
+        cand, pol, mat = _cand(rel_paths=(clean_path,))
+        assert app.make_privacy_public_filter()(cand.resources[0].raw_bytes, clean_path) == cand.resources[0].raw_bytes
+        staged, op = app.stage_public_bundle_for_approval(
+            [cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
+            target_destination=DEST, published_at=TS,
+        )
+        assert staged is not None and op.outcome == "staged"
+        app.assert_archive_privacy_clean(staged.archive)
+
+
+def test_round7_p1_zero_fail_open_above_limits_and_linear_scaling() -> None:
+    """Finding #2: zero fail-open bounds across >256-char / >64-seg / >4096-byte paths in O(N) time."""
+    jwt = (
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
+        "eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIn0."
+        "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+    )
+    over_limit_cases: tuple[tuple[str, FilterPolicy | None], ...] = (
+        ("references/" + "a" * 255 + ".pe/m/readme.md", None),
+        ("references/" + "a" * 240 + "-AKIA/IOSFODNN7EXAMPLE/readme.md", None),
+        ("references/" + "a" * 260 + "-github_pat_/1234567890/abcdefghij/readme.md", None),
+        ("references/cert_/" + "a" * 260 + "/.pe/m.tar.gz", FilterPolicy(blocked_path_patterns=("cert_*.pem",))),
+        ("references/corp/" + "a" * 260 + "/ke/ys.json", FilterPolicy(blocked_path_patterns=("corp/*/keys.json",))),
+        ("d/" * 2100 + "/".join(jwt), None),
+        ("references/sec/ret_x_k/ey.tar.gz", FilterPolicy(blocked_path_patterns=("secret_?_key",))),
+        ("d/" * 130 + "guide.md", FilterPolicy(blocked_path_patterns=("secret_?_key",))),
+    )
+    for bad_path, pol in over_limit_cases:
+        cand, st_pol, mat = _cand(rel_paths=("SKILL.md",))
+        with pytest.raises(pb.PublicBundleError) as exc_f:
+            app.make_privacy_public_filter(pol)(b"# Clean\n", bad_path)
+        assert exc_f.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+        staged = pb.stage_public_bundle(
+            [cand], policy=st_pol, lock=pb.LockHwmState(), rights_matrix=mat,
+            target_destination=DEST, published_at=TS, filter_fn=lambda b, _p: b,
+        )
+        bad_file = replace(staged.archive.files[0])
+        object.__setattr__(bad_file, "bundle_path", f"skills/clean-skill/{bad_path}")
+        bad_res = replace(staged.archive.manifest.skills[0].resources[0])
+        object.__setattr__(bad_res, "bundle_path", f"skills/clean-skill/{bad_path}")
+        bad_arch = replace(
+            staged.archive,
+            manifest=replace(staged.manifest, skills=(replace(staged.manifest.skills[0], resources=(bad_res,)),)),
+            files=(bad_file,),
+        )
+        with pytest.raises(pb.PublicBundleError) as exc_a:
+            app.assert_archive_privacy_clean(bad_arch, pol)
+        assert exc_a.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+
+    exotic_pol = FilterPolicy(blocked_path_patterns=("secret_?_key",))
+    assert app.make_privacy_public_filter(exotic_pol)(b"# Clean\n", "references/v1/guide.md") == b"# Clean\n"
+
+    priv_fn = app.make_privacy_public_filter()
+    for adv_clean in (
+        "docs/" * 3000 + "guide.md",
+        "references/" + "a." * 5000 + "md",
+        "sk-.x/" * 500 + "guide.md",
+        "token/" * 500 + "guide.md",
+    ):
+        t0 = time.perf_counter()
+        assert priv_fn(b"# Clean\n", adv_clean) == b"# Clean\n"
+        assert time.perf_counter() - t0 < 1.0
+
+
+def test_round7_p1_unpaired_surrogates_fail_closed_everywhere() -> None:
+    """Finding #3: unpaired UTF-8 surrogates fail closed across models, digests, filters, staging, readiness, DTOs."""
+    raw = b"# Clean\n"
+    dig = digest_bytes(raw)
+    cand, pol, mat = _cand()
+
+    with pytest.raises(BrainError) as e_path:
+        pb.normalize_bundle_rel_path("references/\ud800.md")
+    assert e_path.value.code is ErrorCode.INVALID_INPUT
+
+    bad_calls: tuple[Callable[[], object], ...] = (
+        lambda: pb.SkillResourceInput("references/\ud800.md", raw, dig),
+        lambda: replace(cand, summary="Clean \ud800 guide."),
+        lambda: replace(cand, internal_forbidden_tokens=("tok\ud800",)),
+        lambda: pb.Sp5InventoryRecord("inv-1", dig, "owner\ud800", True, "Apache-2.0", True, True),
+        lambda: pb.O1LicensePolicy(pb.O1DecisionStatus.OWNER_APPROVED, "Apache-2.0", decision_note="note\ud800"),
+        lambda: pb.PublicManifestSkillEntry(pb.PublicSkillId("clean-skill", dig), "bad\ud800", "Apache-2.0", ()),
+    )
+    for fn_call in bad_calls:
+        with pytest.raises(BrainError) as exc_m:
+            fn_call()
+        assert exc_m.value.code is ErrorCode.INVALID_INPUT
+
+    forflt: tuple[Callable[[], bytes], ...] = (
+        lambda: pb.default_public_filter(raw, "references/\ud800.md"),
+        lambda: app.make_privacy_public_filter()(raw, "references/\ud800.md"),
+    )
+    for filter_call in forflt:
+        with pytest.raises(pb.PublicBundleError) as exc_flt:
+            filter_call()
+        assert exc_flt.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+
+    bypass_res = pb.SkillResourceInput("SKILL.md", raw, dig)
+    object.__setattr__(bypass_res, "rel_path", "references/\ud800.md")
+    with pytest.raises(BrainError) as exc_sd:
+        pb.compute_skill_source_digest((bypass_res,))
+    assert exc_sd.value.code is ErrorCode.INVALID_INPUT
+    with pytest.raises(BrainError) as exc_bd:
+        pb.compute_public_skill_bundle_digest("clean-skill", [("references/\ud800.md", raw, "Apache-2.0")])
+    assert exc_bd.value.code is ErrorCode.INVALID_INPUT
+
+    # Bypassed SkillCandidate fails cleanly in staging and readiness without raw UnicodeEncodeError.
+    bypass_cand = pb.SkillCandidate(
+        cand.skill_ref, cand.public_name, cand.summary, cand.owner_id,
+        cand.scope, cand.lifecycle_state, (bypass_res,), cand.lineage,
+    )
+    for c_bad in (bypass_cand, replace(cand)):
+        if c_bad is not bypass_cand:
+            object.__setattr__(c_bad, "summary", "Clean \ud800 guide.")
+        st_bad, op_bad = app.stage_public_bundle_for_approval(
+            [c_bad], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
+            target_destination=DEST, published_at=TS,
+        )
+        assert st_bad is None and op_bad.outcome == "rejected" and op_bad.error_code == "invalid_input"
+        assert json.loads(op_bad.to_json())["error_code"] == "invalid_input"
+        rep = app.inspect_public_bundle_readiness(
+            [c_bad], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
+            target_destination=DEST, published_at=TS,
+        )
+        assert not rep.ready_for_staging and rep.blocked_skills == (("clean-skill", "invalid_input"),)
+        assert json.loads(rep.to_json())["ready_for_staging"] is False
+
+    # Rejected target_destination containing a surrogate omits unsafe destination from DTO so .to_json() succeeds.
+    st_dest, op_dest = app.stage_public_bundle_for_approval(
+        [cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
+        target_destination="github.com/org/\ud800", published_at=TS,
+    )
+    assert st_dest is None and op_dest.outcome == "rejected"
+    assert op_dest.error_code == "invalid_input" and op_dest.destination is None
+    assert json.loads(op_dest.to_json())["destination"] is None
+
+    # Archive.to_dict / .archive_digest also reject bypassed surrogates cleanly with BrainError.
+    clean_staged = pb.stage_public_bundle(
+        [cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
+        target_destination=DEST, published_at=TS,
+    )
+    bad_skill = replace(clean_staged.manifest.skills[0])
+    object.__setattr__(bad_skill, "summary", "Clean \ud800 guide.")
+    bad_arch = replace(clean_staged.archive, manifest=replace(clean_staged.manifest, skills=(bad_skill,)))
+    with pytest.raises(BrainError) as exc_ad:
+        bad_arch.archive_digest()
+    assert exc_ad.value.code is ErrorCode.INVALID_INPUT
+    with pytest.raises(pb.PublicBundleError) as exc_aa:
+        app.assert_archive_privacy_clean(bad_arch)
+    assert exc_aa.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+
+
+def test_round7_p2_target_destination_dot_segments() -> None:
+    """Finding #4: ``/./`` dot segments in target_destination normalize identically to SP1 _PathMatcher."""
+    for bad_dest in (
+        "github.com/.a/./w/s/credentials",
+        "github.com/.a/w/s/./cred/entials",
+        "github.com/AKIA/./IOSF/ODNN/7EXA/MPLE",
+        "github.com/sk-/./a1b2c3d4e5f6g7h8/repo",
+        "github.com/id_/./rsa/repo",
+        "github.com/.en/./v/repo",
+    ):
+        _assert_path_rejected("SKILL.md", dest=bad_dest)
+
+    cand, pol, mat = _cand()
+    staged, op = app.stage_public_bundle_for_approval(
+        [cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
+        target_destination="github.com/org/./repo", published_at=TS,
+    )
+    assert staged is not None and op.outcome == "staged"
+    app.assert_archive_privacy_clean(staged.archive)

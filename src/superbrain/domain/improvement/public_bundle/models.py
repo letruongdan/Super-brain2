@@ -98,6 +98,10 @@ class RejectCode(StrEnum):
     REVOCATION_LIST_STALE = "revocation_list_stale"
 
 
+def _no_surrogates(value: str) -> bool:
+    return not any("\ud800" <= ch <= "\udfff" for ch in value)
+
+
 def _check(condition: bool, message: str = "invalid input") -> None:
     if not condition:
         raise BrainError(ErrorCode.INVALID_INPUT, message)
@@ -108,7 +112,8 @@ def _req_bools(*flags: object) -> None:
 
 
 def _req_text(value: object, *, max_len: int = 1024) -> str:
-    _check(isinstance(value, str) and bool(value) and len(value) <= max_len and "\x00" not in value)
+    _check(isinstance(value, str) and bool(value) and len(value) <= max_len
+           and "\x00" not in value and _no_surrogates(value))
     return str(value)
 
 
@@ -125,16 +130,14 @@ def require_public_slug(value: object) -> str:
 
 def require_destination(value: object) -> str:
     """Validate a public bundle destination identifier (e.g. ``github.com/org/repo``)."""
-    _check(
-        isinstance(value, str) and _DESTINATION_RE.fullmatch(value) is not None
-        and not any(b in value for b in ("..", "\\", "://")),
-        "invalid destination",
-    )
+    _check(isinstance(value, str) and _DESTINATION_RE.fullmatch(value) is not None
+           and not any(b in value for b in ("..", "\\", "://")), "invalid destination")
     return str(value)
 
 
 def normalize_bundle_rel_path(rel_path: str) -> str:
     """Normalize a public-bundle-relative POSIX path, rejecting escapes, devices, and harness skill dirs."""
+    _check(isinstance(rel_path, str) and _no_surrogates(rel_path), "invalid path")
     return assert_not_skill_or_internal_target(_VIRTUAL_TARGET_ROOT, normalize_proposal_rel_path(rel_path))
 
 
@@ -236,24 +239,20 @@ class Sp5InventoryRecord:
         require_sha256_digest(self.resource_digest)
         _req_text(self.source_kind, max_len=64)
         _req_bools(self.origin_verified, self.license_verified, self.redistribution_allowed)
+        _check(self.attribution is None or _ATTRIBUTION_RE.fullmatch(self.attribution) is not None)
         if self.license_spdx is not None:
             _req_spdx(self.license_spdx)
 
     def to_distribution_entry(self) -> ResourceDistributionEntry:
         """Convert an SP5 inventory record into a fail-closed ``ResourceDistributionEntry``."""
-        origin = (
-            ResourceOrigin.UNKNOWN if not self.origin_verified
-            else _SP5_ORIGINS.get(self.source_kind, ResourceOrigin.THIRD_PARTY_CATALOG)
-        )
+        origin = (ResourceOrigin.UNKNOWN if not self.origin_verified
+                  else _SP5_ORIGINS.get(self.source_kind, ResourceOrigin.THIRD_PARTY_CATALOG))
         unverified = not self.origin_verified or not self.license_verified or not self.license_spdx
-        status = (
-            RightsStatus.UNVERIFIED if unverified
-            else (RightsStatus.VERIFIED if self.redistribution_allowed else RightsStatus.DISALLOWED)
-        )
+        status = (RightsStatus.UNVERIFIED if unverified
+                  else (RightsStatus.VERIFIED if self.redistribution_allowed else RightsStatus.DISALLOWED))
         return ResourceDistributionEntry(
             self.resource_digest, origin, status, self.license_spdx,
-            self.redistribution_allowed, self.origin_verified, self.attribution, self.catalog_entry_id,
-        )
+            self.redistribution_allowed, self.origin_verified, self.attribution, self.catalog_entry_id)
 
 
 @dataclass(frozen=True)
@@ -271,8 +270,7 @@ class RepoExportPolicy:
 
 
 _COMPATIBLE_DEFAULT_LICENSES: frozenset[str] = frozenset(
-    {"MIT", "Apache-2.0", "BSD-3-Clause", "CC-BY-4.0", "OWNER-ORIGINAL"}
-)
+    {"MIT", "Apache-2.0", "BSD-3-Clause", "CC-BY-4.0", "OWNER-ORIGINAL"})
 
 
 @dataclass(frozen=True)
@@ -287,6 +285,7 @@ class O1LicensePolicy:
         _check(isinstance(self.decision_status, O1DecisionStatus))
         _check(self.decision_status is O1DecisionStatus.UNRESOLVED or self.bundle_license_spdx is not None)
         _check(all(_SPDX_RE.fullmatch(lic) is not None for lic in self.compatible_resource_licenses))
+        _check(isinstance(self.decision_note, str) and _no_surrogates(self.decision_note))
         if self.bundle_license_spdx is not None:
             _req_spdx(self.bundle_license_spdx)
 
@@ -309,12 +308,12 @@ class SkillCandidate:
         require_public_slug(self.public_name)
         _req_text(self.summary, max_len=1024)
         require_opaque_id(self.owner_id, label="owner_id")
-        _check(
-            isinstance(self.scope, SkillScope) and isinstance(self.lifecycle_state, SkillLifecycleState)
-            and isinstance(self.resources, tuple) and 0 < len(self.resources) <= MAX_SKILL_RESOURCES
-            and len({r.rel_path for r in self.resources}) == len(self.resources)
-            and isinstance(self.lineage, frozenset) and all(isinstance(r, LineageRef) for r in self.lineage)
-        )
+        _check(isinstance(self.scope, SkillScope) and isinstance(self.lifecycle_state, SkillLifecycleState)
+               and isinstance(self.resources, tuple) and 0 < len(self.resources) <= MAX_SKILL_RESOURCES
+               and len({r.rel_path for r in self.resources}) == len(self.resources)
+               and isinstance(self.lineage, frozenset) and all(isinstance(r, LineageRef) for r in self.lineage)
+               and isinstance(self.internal_forbidden_tokens, tuple)
+               and all(isinstance(t, str) and _no_surrogates(t) for t in self.internal_forbidden_tokens))
         _req_bools(self.unknown_source)
 
 @dataclass(frozen=True)
@@ -334,10 +333,8 @@ class PublicManifestResourceEntry:
         _check(_ATTRIBUTION_RE.fullmatch(self.attribution) is not None)
 
     def to_dict(self) -> dict[str, JsonValue]:
-        return {
-            "bundle_path": self.bundle_path, "sha256": self.sha256,
-            "size_bytes": self.size_bytes, "license_spdx": self.license_spdx, "attribution": self.attribution,
-        }
+        return {"bundle_path": self.bundle_path, "sha256": self.sha256, "size_bytes": self.size_bytes,
+                "license_spdx": self.license_spdx, "attribution": self.attribution}
 
 
 @dataclass(frozen=True)
@@ -348,13 +345,15 @@ class PublicManifestSkillEntry:
     license_spdx: str
     resources: tuple[PublicManifestResourceEntry, ...]
 
+    def __post_init__(self) -> None:
+        _req_text(self.summary, max_len=1024)
+        _req_spdx(self.license_spdx)
+
     def to_dict(self) -> dict[str, JsonValue]:
-        ordered = sorted(self.resources, key=lambda r: r.bundle_path)
-        return {
-            "public_id": self.public_id.canonical_id, "public_name": self.public_id.public_name,
-            "bundle_digest": self.public_id.bundle_digest, "summary": self.summary,
-            "license_spdx": self.license_spdx, "resources": [r.to_dict() for r in ordered],
-        }
+        return {"public_id": self.public_id.canonical_id, "public_name": self.public_id.public_name,
+                "bundle_digest": self.public_id.bundle_digest, "summary": self.summary,
+                "license_spdx": self.license_spdx,
+                "resources": [r.to_dict() for r in sorted(self.resources, key=lambda r: r.bundle_path)]}
 @dataclass(frozen=True)
 class PublicRevocationEntry:
     """One revoked public skill identifier carried in a public bundle manifest."""
@@ -367,11 +366,9 @@ class PublicRevocationEntry:
         require_canonical_timestamp(self.revoked_at)
 
     def to_dict(self) -> dict[str, JsonValue]:
-        return {
-            "public_id": self.public_id.canonical_id, "public_name": self.public_id.public_name,
-            "bundle_digest": self.public_id.bundle_digest, "reason_code": self.reason_code.value,
-            "revoked_at": self.revoked_at,
-        }
+        return {"public_id": self.public_id.canonical_id, "public_name": self.public_id.public_name,
+                "bundle_digest": self.public_id.bundle_digest,
+                "reason_code": self.reason_code.value, "revoked_at": self.revoked_at}
 
 @dataclass(frozen=True)
 class PublicBundleManifest:
@@ -443,9 +440,12 @@ class PublicBundleArchive:
             raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "unsupported archive version")
 
     def to_dict(self) -> dict[str, JsonValue]:
-        files = sorted(self.files, key=lambda f: f.bundle_path)
-        return {"archive_version": self.archive_version, "manifest_digest": self.manifest.manifest_digest(),
-                "manifest": self.manifest.to_dict(), "files": [f.to_dict() for f in files]}
+        payload: dict[str, JsonValue] = {
+            "archive_version": self.archive_version, "manifest_digest": self.manifest.manifest_digest(),
+            "manifest": self.manifest.to_dict(),
+            "files": [f.to_dict() for f in sorted(self.files, key=lambda f: f.bundle_path)]}
+        validate_json(payload, reject_floats=True)
+        return payload
 
     def archive_digest(self) -> str:
         return digest_bytes(canonical_json(self.to_dict()))

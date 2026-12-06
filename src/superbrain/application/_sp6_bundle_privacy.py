@@ -1,9 +1,10 @@
 """SP1 PrivacyFilter helpers covering outbound public bundle files, paths, and manifest records.
 
-Path privacy enforces SP1 D6 strictly per-input without ad-hoc split-token heuristics:
+Path privacy enforces SP1 D6 strictly per-input without ad-hoc split-token heuristics or fail-open caps:
 - Non-entropy SP1 rules (fixed secret prefixes, credentials, URL userinfo, ``<private>``,
-  and blocked paths) are checked on each path as written, contiguous ``/``-collapsed spans,
-  and split multi-component blocked paths reconstructed via ``blocked_path_components``.
+  and blocked paths) are checked in ``O(N)`` across the full path, contiguous ``/``-collapsed
+  spans, normalized ``/./`` segments, and unlimited dot-peel extensions via linear trigger and
+  blocked-component matching (with exotic multi-wildcard globs failing closed above bounded size).
 - Full SP1 policy (including Shannon entropy thresholds) is evaluated on each individual ``/``
   segment alongside extension-stripped segment variants.
 
@@ -15,6 +16,7 @@ mitigated by owner-signed ``HIGH``-risk ``skill_publish`` manifest review.
 from __future__ import annotations
 
 import fnmatch
+import re
 from collections.abc import Iterable
 from dataclasses import replace
 
@@ -33,10 +35,25 @@ from superbrain.domain.improvement.public_bundle import (
 
 _MAX_BATCH_ITEMS = 128
 _MAX_BATCH_BYTES = 256 * 1024
-_MAX_SPAN_SEGS = 64
-_MAX_SPAN_CHARS = 256
-_MAX_FULL_SUFFIX_BYTES = 4096
 _MAX_EXT_STRIPS = 4
+_MAX_EXOTIC_GLOB_SEGS = 128
+_MAX_EXOTIC_GLOB_CHARS = 4096
+_WORD_CHAR_RE = re.compile(r"\w")
+_FIXED_TRIGGER_RE = re.compile(
+    r"github_pat_|gh[pousr]_|sk-|AKIA|ASIA|xox[baprs]-|AIza|eyJ|"
+    r"(?i:authorization|proxy-authorization|bearer|basic|token|"
+    r"password|passwd|pwd|passphrase|secret|api[_-]?key|access[_-]?token|"
+    r"refresh[_-]?token|client[_-]?secret|auth[_-]?token|private[_-]?key)"
+)
+_TOKEN_CHAR_RE: dict[str, re.Pattern[str]] = {
+    "github_pat_": re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
+    "gh": re.compile(r"gh[pousr]_[A-Za-z0-9_]{16,}"),
+    "sk-": re.compile(r"sk-[A-Za-z0-9_-]{16,}"),
+    "xox": re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"),
+    "AIza": re.compile(r"AIza[0-9A-Za-z_-]{35}"),
+    "eyJ": re.compile(r"eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"),
+}
+_KW_SEP_RE = re.compile(r"[ \t]{0,16}[:=]|[ \t]{1,16}\S")
 
 
 def make_privacy_public_filter(filter_policy: FilterPolicy | None = None) -> PublicFilterFn:
@@ -122,51 +139,203 @@ def _segment_entropy_variants(segs: list[str]) -> list[str]:
     return out
 
 
-def _split_multi_component_hits(segs: list[str], policy: FilterPolicy) -> list[str]:
-    """Reconstruct multi-component blocked paths (e.g. ``.aws/credentials``) split within components."""
-    chains = [comp for pat in policy.blocked_path_patterns if len(comp := blocked_path_components(pat)) >= 2]
-    if not chains or len(segs) < 2:
-        return []
+def _has_glob_meta(pat: str) -> bool:
+    return any(ch in pat for ch in ("*", "?", "["))
+
+
+def _classify_comp(pat: str) -> tuple[str, str, str]:
+    norm = re.sub(r"\*+", "*", pat)
+    if norm == "*":
+        return ("star", "", "")
+    if not _has_glob_meta(norm):
+        return ("lit", norm, "")
+    if norm.startswith("*") and not _has_glob_meta(norm[1:]):
+        return ("suf", norm[1:], "")
+    if norm.endswith("*") and not _has_glob_meta(norm[:-1]):
+        return ("pre", norm[:-1], "")
+    if norm.startswith("*") and norm.endswith("*") and len(norm) > 2 and not _has_glob_meta(norm[1:-1]):
+        return ("sub", norm[1:-1], "")
+    if norm.count("*") == 1 and "?" not in norm and "[" not in norm:
+        pre, _, suf = norm.partition("*")
+        return ("pre_suf", pre, suf)
+    return ("glob", norm, "")
+
+
+def _match_blocked_linear(segs: list[str], policy: FilterPolicy) -> bool:
+    """Linear-time ``blocked_path_patterns`` matcher with unlimited dot-peels (fails closed on exotic globs)."""
+    if not segs or not policy.blocked_path_patterns:
+        return False
     n = len(segs)
-    lows = [seg.lower() for seg in segs]
-    hits: list[str] = []
-    for chain in chains:
+    lows = [s.lower() for s in segs]
+    joined = "".join(lows)
+    total = len(joined)
+    starts = [0] * n
+    ends = [0] * n
+    end_to_next: dict[int, int] = {}
+    seg_at = [0] * (total + 1)
+    off = 0
+    for idx, seg in enumerate(lows):
+        starts[idx] = off
+        nxt = off + len(seg)
+        ends[idx] = nxt
+        end_to_next[nxt] = idx + 1
+        for pos in range(off + 1, nxt + 1):
+            seg_at[pos] = idx
+        off = nxt
+
+    def is_final_end(pos: int) -> bool:
+        return 0 < pos <= total and (pos in end_to_next or (pos < total and joined[pos] == "."))
+
+    for pat in policy.blocked_path_patterns:
+        chain = blocked_path_components(pat)
+        if not chain:
+            continue
         k = len(chain)
-        failed: set[tuple[int, int]] = set()
-
-        def dfs(
-            pos: int,
-            ci: int,
-            acc: list[str],
-            *,
-            _chain: tuple[str, ...] = chain,
-            _k: int = k,
-            _failed: set[tuple[int, int]] = failed,
-        ) -> bool:
-            if ci == _k:
-                hits.append("/".join(acc))
-                return True
-            if (pos, ci) in _failed:
-                return False
-            pat = _chain[ci]
-            merged = ""
-            limit = min(n, pos + _MAX_SPAN_SEGS)
-            for end in range(pos + 1, limit + 1):
-                merged += lows[end - 1]
-                if len(merged) > _MAX_SPAN_CHARS:
-                    break
-                if fnmatch.fnmatchcase(merged, pat):
-                    acc.append(merged)
-                    if dfs(end, ci + 1, acc):
-                        return True
-                    acc.pop()
-            _failed.add((pos, ci))
-            return False
-
-        for start in range(n):
-            if dfs(start, 0, []):
+        kinds = [_classify_comp(comp) for comp in chain]
+        reachable: set[int] = set(range(n))
+        for ci, (kind, arg, arg2) in enumerate(kinds):
+            if not reachable:
                 break
-    return hits
+            is_last = ci == k - 1
+            nxt_reach: set[int] = set()
+            if kind == "star":
+                if is_last:
+                    return True
+                nxt_reach = set(range(min(reachable) + 1, n + 1))
+            elif kind == "lit":
+                alen = len(arg)
+                for seg_i in reachable:
+                    if seg_i < n and joined.startswith(arg, starts[seg_i]):
+                        ep = starts[seg_i] + alen
+                        if is_last:
+                            if is_final_end(ep):
+                                return True
+                        elif ep in end_to_next:
+                            nxt_reach.add(end_to_next[ep])
+            elif kind == "pre":
+                alen = len(arg)
+                min_s = next(
+                    (i for i in sorted(reachable) if i < n and joined.startswith(arg, starts[i])),
+                    None,
+                )
+                if min_s is not None:
+                    if is_last:
+                        return True
+                    ep = starts[min_s] + alen
+                    first_j = seg_at[ep] if ep > starts[min_s] else min_s
+                    nxt_reach = set(range(first_j + 1, n + 1))
+            elif kind == "suf":
+                alen = len(arg)
+                valid = [seg_i for seg_i in reachable if seg_i < n]
+                if valid:
+                    cur = starts[min(valid)]
+                    while (hit := joined.find(arg, cur)) != -1:
+                        ep = hit + alen
+                        if is_last:
+                            if is_final_end(ep):
+                                return True
+                        elif ep in end_to_next:
+                            nxt_reach.add(end_to_next[ep])
+                        cur = hit + 1
+            elif kind == "sub":
+                alen = len(arg)
+                valid = [seg_i for seg_i in reachable if seg_i < n]
+                if valid and (hit := joined.find(arg, starts[min(valid)])) != -1:
+                    if is_last:
+                        return True
+                    nxt_reach = set(range(seg_at[hit + alen] + 1, n + 1))
+            elif kind == "pre_suf":
+                alen, a2len = len(arg), len(arg2)
+                min_s = next(
+                    (i for i in sorted(reachable) if i < n and joined.startswith(arg, starts[i])),
+                    None,
+                )
+                if min_s is not None:
+                    cur = starts[min_s] + alen
+                    while (hit := joined.find(arg2, cur)) != -1:
+                        ep = hit + a2len
+                        if is_last:
+                            if is_final_end(ep):
+                                return True
+                        elif ep in end_to_next:
+                            nxt_reach.add(end_to_next[ep])
+                        cur = hit + 1
+            else:
+                if n > _MAX_EXOTIC_GLOB_SEGS or total > _MAX_EXOTIC_GLOB_CHARS:
+                    return True
+                for seg_i in reachable:
+                    if seg_i >= n:
+                        continue
+                    for end_i in range(seg_i + 1, n + 1):
+                        if fnmatch.fnmatchcase(joined[starts[seg_i]:ends[end_i - 1]], arg):
+                            if is_last:
+                                return True
+                            nxt_reach.add(end_i)
+                        elif is_last and "." in lows[end_i - 1]:
+                            dot_p = joined.find(".", starts[end_i - 1], ends[end_i - 1])
+                            while dot_p != -1:
+                                if dot_p > starts[seg_i] and fnmatch.fnmatchcase(joined[starts[seg_i]:dot_p], arg):
+                                    return True
+                                dot_p = joined.find(".", dot_p + 1, ends[end_i - 1])
+            reachable = nxt_reach
+    return False
+
+
+def _trigger_snippets(segs: list[str]) -> list[str]:
+    """Extract linear-time SP1 trigger substrings across collapsed ``/`` segments."""
+    if not segs:
+        return []
+    joined = "".join(segs)
+    total = len(joined)
+    start_set: set[int] = set()
+    end_set: set[int] = set()
+    off = 0
+    for seg in segs:
+        start_set.add(off)
+        off += len(seg)
+        end_set.add(off)
+    out: list[str] = []
+    seen: set[str] = set()
+    for match in _FIXED_TRIGGER_RE.finditer(joined):
+        pos = match.start()
+        if pos not in start_set and pos > 0 and _WORD_CHAR_RE.match(joined[pos - 1]) is not None:
+            continue
+        tok = match.group(0)
+        snip = ""
+        if tok in ("AKIA", "ASIA"):
+            if pos + 20 <= total and (
+                pos + 20 in end_set or pos + 20 == total or _WORD_CHAR_RE.match(joined[pos + 20]) is None
+            ):
+                snip = joined[pos:pos + 20]
+        elif tok == "github_pat_":
+            if (tok_m := _TOKEN_CHAR_RE["github_pat_"].match(joined, pos)) is not None:
+                snip = tok_m.group(0)
+        elif tok.startswith("gh"):
+            if (tok_m := _TOKEN_CHAR_RE["gh"].match(joined, pos)) is not None:
+                snip = tok_m.group(0)
+        elif tok == "sk-":
+            if (tok_m := _TOKEN_CHAR_RE["sk-"].match(joined, pos)) is not None:
+                snip = tok_m.group(0)
+        elif tok.startswith("xox"):
+            if (tok_m := _TOKEN_CHAR_RE["xox"].match(joined, pos)) is not None:
+                snip = tok_m.group(0)
+        elif tok == "AIza":
+            if (tok_m := _TOKEN_CHAR_RE["AIza"].match(joined, pos)) is not None:
+                snip = tok_m.group(0)
+        elif tok == "eyJ":
+            if (tok_m := _TOKEN_CHAR_RE["eyJ"].match(joined, pos)) is not None:
+                snip = tok_m.group(0)
+        elif _KW_SEP_RE.match(joined, match.end()) is not None:
+            end_p = total
+            for sep in ("\r", "\n", ",", ";"):
+                idx = joined.find(sep, match.end())
+                if idx != -1 and idx < end_p:
+                    end_p = idx
+            snip = joined[pos:end_p]
+        if snip and snip not in seen:
+            seen.add(snip)
+            out.append(snip)
+    return out
 
 
 def _check_public_path_privacy(
@@ -176,13 +345,16 @@ def _check_public_path_privacy(
     path_policy: FilterPolicy,
     err_msg: str,
 ) -> None:
-    """Validate one public path using SP1 structural span/component rules + per-segment entropy."""
-    segs = path.split("/") if path else []
-    last_stem = ""
-    if segs:
-        base, dot, _ext = segs[-1].rpartition(".")
-        last_stem = base if (dot and base) else segs[-1]
-    stems = [*segs[:-1], last_stem] if segs else []
+    """Validate one public path in ``O(N)`` using SP1 structural/component rules + per-segment entropy."""
+    if not isinstance(path, str) or any("\ud800" <= ch <= "\udfff" for ch in path):
+        raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, err_msg)
+    raw_segs = [seg for seg in path.split("/") if seg]
+    norm_segs = [seg for seg in raw_segs if seg != "."]
+    seg_lists = [norm_segs] if len(norm_segs) == len(raw_segs) else [norm_segs, raw_segs]
+
+    for segs in seg_lists:
+        if _match_blocked_linear(segs, policy):
+            raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, err_msg)
 
     seen_ne: set[str] = set()
     non_ent: list[str] = []
@@ -193,34 +365,15 @@ def _check_public_path_privacy(
             non_ent.append(val)
 
     add_ne(path)
-    add_ne("".join(segs))
-    add_ne("".join(stems))
-    check_full_suffix = len(path) <= _MAX_FULL_SUFFIX_BYTES
-    n = len(segs)
-    for idx in range(n):
-        if check_full_suffix and n - idx >= 2:
-            add_ne("".join(segs[idx:]))
-            add_ne("".join(stems[idx:]))
-        cur = segs[idx]
-        limit = min(n, idx + _MAX_SPAN_SEGS)
-        for end in range(idx + 2, limit + 1):
-            cur += segs[end - 1]
-            if len(cur) > _MAX_SPAN_CHARS:
-                break
-            add_ne(cur)
-            if end == n and last_stem != segs[-1]:
-                add_ne(cur[: len(cur) - len(segs[-1])] + last_stem)
-
-    for hit in _split_multi_component_hits(segs, policy):
-        add_ne(hit)
-    if segs and last_stem != segs[-1]:
-        for hit in _split_multi_component_hits(stems, policy):
-            add_ne(hit)
+    for segs in seg_lists:
+        add_ne("".join(segs))
+        for snip in _trigger_snippets(segs):
+            add_ne(snip)
 
     if non_ent:
         _apply_strict_str_batches(privacy, non_ent, path_policy, err_msg)
 
-    seg_vars = _segment_entropy_variants(segs)
+    seg_vars = _segment_entropy_variants(norm_segs)
     if seg_vars:
         _apply_strict_str_batches(privacy, seg_vars, policy, err_msg)
 

@@ -45,7 +45,7 @@ Every invalid or non-encodable input entering public bundle privacy validation m
 
 ### 2. Sibling Sweep
 - [`src/superbrain/application/_sp6_bundle_privacy.py`](../../src/superbrain/application/_sp6_bundle_privacy.py) (`_apply_strict_str_batches`): wrapped `item.encode("utf-8")` in `try ... except UnicodeEncodeError as exc:` raising `PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, err_msg) from exc`.
-- Checked siblings: `make_privacy_public_filter` (`_apply_strict` delegates directly to `PrivacyFilter.apply`, which already catches `UnicodeError`), `assert_archive_privacy_clean` (uses `_apply_strict` for metadata/contents and `_check_public_path_privacy` -> `_apply_strict_str_batches` for paths), and `stage_public_bundle_for_approval` (`_run_checked` catches `PublicBundleError`).
+- Checked siblings in Round-6 / completed in Round-7: `make_privacy_public_filter` and `assert_archive_privacy_clean` converted direct `\ud800` paths in Round-6; remaining domain/application entry points (`normalize_bundle_rel_path`, `SkillResourceInput`, `SkillCandidate`, `default_public_filter`, canonical JSON digests, `stage_public_bundle_for_approval`, `inspect_public_bundle_readiness`, and `_run_checked` error DTOs) were hardened in Round-7 (see [`2026-12-06-sp6-round7-fix-notes.md`](2026-12-06-sp6-round7-fix-notes.md) Finding 3).
 
 ### 3. Lens Table (`skills/review-lens/SKILL.md`)
 
@@ -54,14 +54,14 @@ Every invalid or non-encodable input entering public bundle privacy validation m
 | 1 | Crash between two durable steps | `holds` | Rejects malformed surrogates before commit/emit. |
 | 2 | Restore, rollback and migration rewind state | `not applicable` | Stateless input encoding check. |
 | 3 | Old binaries, old data, version fences | `holds` | Independent of format versions. |
-| 4 | Every path to the same invariant | `fixed here` | Direct resource filtering (`make_privacy_public_filter`), staging (`stage_public_bundle_for_approval`), and archive checking (`assert_archive_privacy_clean`) all convert surrogates to `PublicBundleError(PRIVACY_FILTER_REJECTED)`. |
+| 4 | Every path to the same invariant | `fixed here` | Round-6 closed direct `make_privacy_public_filter` and `assert_archive_privacy_clean`; full domain/app closure across models, digests, staging, readiness, and DTOs completed in [`2026-12-06-sp6-round7-fix-notes.md`](2026-12-06-sp6-round7-fix-notes.md) Finding 3. |
 | 5 | Concurrency, shutdown and cutoffs | `holds` | Single linear `O(len(item))` UTF-8 encode per string. |
 | 6 | Authority, identity and scope | `holds` | Prevents raw surrogate strings from escaping into unhandled exception logs. |
-| 7 | Fail closed at limits and on the unknown | `fixed here` | Unpaired surrogates (`references/\ud800.md`) fail closed with `RejectCode.PRIVACY_FILTER_REJECTED` matching SP1. |
+| 7 | Fail closed at limits and on the unknown | `fixed here` | Unpaired surrogates (`references/\ud800.md`) fail closed with `RejectCode.PRIVACY_FILTER_REJECTED` in privacy filters (and `ErrorCode.INVALID_INPUT` / `PRIVACY_FILTER_REJECTED` across all entry points after Round-7 Finding 3). |
 | 8 | What actually left, and to whom | `fixed here` | Returns static `RejectCode` without echoing the surrogate path. |
 | 9 | The world outside the daemon | `holds` | Zero external I/O. |
-| 10 | Evidence and oracles | `fixed here` | [`test_round4_p1_cross_boundary_and_wrapper_key_safety`](../../tests/domain/test_sp6_review_round4.py) verifies `\ud800` surrogate rejection in both `make_privacy_public_filter` and `assert_archive_privacy_clean`. |
-| 11 | The document agrees with itself | `fixed here` | Captured in these fix notes and [`sp6-handover-ledger.md`](../design/sp6-handover-ledger.md). |
+| 10 | Evidence and oracles | `fixed here` | [`test_round4_p1_cross_boundary_and_wrapper_key_safety`](../../tests/domain/test_sp6_review_round4.py) verifies `\ud800` rejection in `make_privacy_public_filter` and `assert_archive_privacy_clean`; end-to-end staging/readiness/digest tests added in [`test_sp6_review_round7.py`](../../tests/domain/test_sp6_review_round7.py). |
+| 11 | The document agrees with itself | `fixed here` | Updated to note Round-6 scope alongside Round-7 Finding 3 follow-up in [`2026-12-06-sp6-round7-fix-notes.md`](2026-12-06-sp6-round7-fix-notes.md) and [`sp6-handover-ledger.md`](../design/sp6-handover-ledger.md). |
 
 ---
 
