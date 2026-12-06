@@ -82,14 +82,24 @@ _ABS_POSIX_MULTI_RE = re.compile(
 _ABS_POSIX_ROOT_RE = re.compile(
     rf"(?:^|(?<=[\s(\[\"'=,:`]))/(?!/)(?:{_POSIX_SEG_CHARS})(?:/?)(?=$|[\s)\]}}\"'.,;!?`:])"
 )
+
+
+def _paired_inline_pattern(token: str, not_adj: str, pre_chars: str, post_chars: str) -> re.Pattern[str]:
+    """Compile a balanced inline wrapper pattern that never crosses another opener of the same marker."""
+    escaped = re.escape(token)
+    opener = rf"(?:^|(?<=[{pre_chars}]))(?<!{not_adj}){escaped}(?![{not_adj}\s])"
+    inner_opener = rf"(?<=[{pre_chars}])(?<!{not_adj}){escaped}(?![{not_adj}\s])"
+    closer = rf"(?<![{not_adj}\s]){escaped}(?!{not_adj})(?=$|[{post_chars}])"
+    return re.compile(rf"{opener}((?:(?!{inner_opener}).)+?){closer}")
+
+
 _PAIRED_INLINE_SPAN_RES: tuple[re.Pattern[str], ...] = (
-    re.compile(r"(?:^|(?<=[\s(\[\"'=,:<~]))\*\*(?![*\s])(.+?)(?<![*\s])\*\*(?=$|[\s)\]}}\"'.,;!?:>~])"),
-    re.compile(
-        r"(?:^|(?<=[\s(\[\"'=,:<~]))(?<!\*)\*(?![*\s])(.+?)(?<![*\s])\*(?!\*)(?=$|[\s)\]}}\"'.,;!?:>~])"
-    ),
-    re.compile(
-        r"(?:^|(?<=[\s(\[\"'=,:<*]))(?<!~)~~(?![~\s])(.+?)(?<![~\s])~~(?!~)(?=$|[\s)\]}}\"'.,;!?:>*])"
-    ),
+    _paired_inline_pattern("***", r"\*", r"\s(\[\"'=,:<~", r"\s)\]}}\"'.,;!?:>~"),
+    _paired_inline_pattern("**", r"\*", r"\s(\[\"'=,:<~", r"\s)\]}}\"'.,;!?:>~"),
+    _paired_inline_pattern("*", r"\*", r"\s(\[\"'=,:<~", r"\s)\]}}\"'.,;!?:>~"),
+    _paired_inline_pattern("__", r"_", r"\s(\[\"'=,:<~*", r"\s)\]}}\"'.,;!?:>~*"),
+    _paired_inline_pattern("_", r"_", r"\s(\[\"'=,:<~*", r"\s)\]}}\"'.,;!?:>~*"),
+    _paired_inline_pattern("~~", r"~", r"\s(\[\"'=,:<*_", r"\s)\]}}\"'.,;!?:>*_"),
 )
 _ANGLE_SPAN_RE = re.compile(r"<([^<>\s][^<>]*?)>")
 _HTML_ELEMENT_TEXT_RE = re.compile(r"<([A-Za-z][A-Za-z0-9-]*)[^>]*>([^<]+)</\1\s*>")
@@ -886,6 +896,7 @@ class PromotionStateSnapshot:
     consumed_project_ack_ids: frozenset[str]
     authenticated_usage_indices: frozenset[int]
     admitted_owner_delivery_indices: frozenset[int]
+    recorded_usage_event_ids: frozenset[str]
     delivery_seq: int
     receipt_seq: int
 
@@ -978,6 +989,9 @@ def assert_promotion_state_unchanged(
     )
     assert after.admitted_owner_delivery_indices == before.admitted_owner_delivery_indices, (
         "admitted_owner_delivery_indices changed unexpectedly"
+    )
+    assert after.recorded_usage_event_ids == before.recorded_usage_event_ids, (
+        "recorded_usage_event_ids changed unexpectedly"
     )
     assert after.delivery_seq == before.delivery_seq, "delivery_seq changed unexpectedly"
     assert after.receipt_seq == before.receipt_seq, "receipt_seq changed unexpectedly"
@@ -1110,6 +1124,7 @@ class FixturePromotionStore:
         self.consumed_project_ack_ids: set[str] = set()
         self.authenticated_usage_indices: set[int] = set()
         self.admitted_owner_delivery_indices: set[int] = set()
+        self.recorded_usage_event_ids: set[str] = set()
         self.variant_activity: dict[tuple[str, str, str], datetime] = {}
         self._delivery_seq = 0
         self._receipt_seq = 0
@@ -1242,6 +1257,9 @@ class FixturePromotionStore:
             if rp is None or rp.owner_id != lin.owner_id:
                 return True
         return False
+
+    def _is_blocked(self, rec: SkillVersionRecord) -> bool:
+        return self._is_quarantined_or_revoked(rec) or self._has_restricted_lineage(rec)
 
     def _is_visible_in_repo(self, rec: SkillVersionRecord, owner_id: str, repo_id: str) -> bool:
         if rec.owner_id != owner_id or rec.status in (SkillStatus.PENDING_APPROVAL, SkillStatus.REJECTED):
@@ -1396,6 +1414,7 @@ class FixturePromotionStore:
             consumed_project_ack_ids=frozenset(self.consumed_project_ack_ids),
             authenticated_usage_indices=frozenset(self.authenticated_usage_indices),
             admitted_owner_delivery_indices=frozenset(self.admitted_owner_delivery_indices),
+            recorded_usage_event_ids=frozenset(self.recorded_usage_event_ids),
             delivery_seq=self._delivery_seq,
             receipt_seq=self._receipt_seq,
         )
@@ -1411,7 +1430,7 @@ class FixturePromotionStore:
             for rec in candidates
             if rec.scope is SkillScope.PROJECT
             and rec.status is SkillStatus.ACTIVE
-            and not self._is_quarantined_or_revoked(rec)
+            and not self._is_blocked(rec)
         ]
         return sorted(
             eligible,
@@ -1427,7 +1446,7 @@ class FixturePromotionStore:
             if (
                 rec is None
                 or not self._is_visible_in_repo(rec, owner_id, repo_id)
-                or self._is_quarantined_or_revoked(rec)
+                or self._is_blocked(rec)
             ):
                 return None
             if rec.status is SkillStatus.DORMANT:
@@ -1460,7 +1479,7 @@ class FixturePromotionStore:
             if (
                 rec.scope is SkillScope.PROJECT
                 and rec.status is SkillStatus.ACTIVE
-                and not self._is_quarantined_or_revoked(rec)
+                and not self._is_blocked(rec)
             ):
                 return PreparedSkillCandidate(
                     skill_ref=rec.ref,
@@ -1480,7 +1499,7 @@ class FixturePromotionStore:
                     rec is not None
                     and rec.scope is SkillScope.OWNER
                     and rec.status is SkillStatus.ACTIVE
-                    and not self._is_quarantined_or_revoked(rec)
+                    and not self._is_blocked(rec)
                 ):
                     return PreparedSkillCandidate(
                         skill_ref=rec.ref,
@@ -1536,7 +1555,7 @@ class FixturePromotionStore:
         for rec in sorted(self.skills.values(), key=lambda r: r.ref.sort_key()):
             if not self._is_visible_in_repo(rec, principal.owner_id, repo_id):
                 continue
-            if rec.status is not SkillStatus.ACTIVE or self._is_quarantined_or_revoked(rec):
+            if rec.status is not SkillStatus.ACTIVE or self._is_blocked(rec):
                 continue
             if q:
                 text = b"".join(r.content for r in rec.resources).decode("utf-8", errors="replace").casefold()
@@ -1587,7 +1606,7 @@ class FixturePromotionStore:
                 or skill_ref not in nominated
             ):
                 raise BrainError(ErrorCode.NOT_FOUND, "not found")
-            if self._is_quarantined_or_revoked(rec):
+            if self._is_blocked(rec):
                 return ReadSkillResult(
                     status="redacted",
                     skill_ref=skill_ref,
@@ -1608,7 +1627,7 @@ class FixturePromotionStore:
                     resources={},
                     read_mode=read_mode,
                 )
-        if self._is_quarantined_or_revoked(rec):
+        if self._is_blocked(rec):
             return ReadSkillResult(
                 status="redacted",
                 skill_ref=skill_ref,
@@ -2028,15 +2047,14 @@ class FixturePromotionStore:
             or rec.group_id != ev.group_id
             or rec.variant_id != ev.variant_id
             or rec.status is not SkillStatus.ACTIVE
-            or self._is_quarantined_or_revoked(rec)
+            or self._is_blocked(rec)
         ):
             return None
         return rcpt, rec
 
     def record_usage(self, event: SkillUsageEvent, *, principal: Principal | None = None) -> None:
-        usage_idx = len(self.usage_events)
-        self.usage_events.append(event)
         if event.channel != "mcp_delivery":
+            self.usage_events.append(event)
             return
         if (
             principal is None
@@ -2046,7 +2064,13 @@ class FixturePromotionStore:
             or principal.owner_id != event.owner_id
             or (principal.principal_id, event.repo_id) not in self.grants
         ):
+            self.usage_events.append(event)
             return
+        if event.event_id in self.recorded_usage_event_ids:
+            return
+        self.recorded_usage_event_ids.add(event.event_id)
+        usage_idx = len(self.usage_events)
+        self.usage_events.append(event)
         self.authenticated_usage_indices.add(usage_idx)
         verified = self._verify_receipt_binding(event, usage_idx)
         if verified is None:
@@ -2092,7 +2116,7 @@ class FixturePromotionStore:
         rec = self.skills.get(head_ref)
         if rec is None or rec.scope is not SkillScope.OWNER or rec.status is not SkillStatus.ACTIVE:
             return []
-        if self._is_quarantined_or_revoked(rec):
+        if self._is_blocked(rec):
             return []
         seen_receipts: set[str] = set()
         seen_acks: set[str] = set()
@@ -2202,8 +2226,8 @@ class FixturePromotionStore:
             return _fail("candidate_not_active_owner")
         if any(r.executable or r.command_reference for r in cand_rec.resources):
             return _fail("unactivated_scripted_resource")
-        if self._is_quarantined_or_revoked(cand_rec):
-            return _fail("candidate_quarantined")
+        if self._is_blocked(cand_rec):
+            return _fail("candidate_quarantined_or_restricted")
         if valid_count < eff_cfg.min_read_acks:
             return _fail("read_ack_count_below_threshold")
         if (
@@ -2377,12 +2401,12 @@ class FixturePromotionStore:
         if head_rec.status is not SkillStatus.DORMANT:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "variant is not dormant")
         records = self._variant_owner_records(owner_id, group_id, variant_id)
-        for rec in records:
-            if self._is_quarantined_or_revoked(rec) or self._has_restricted_lineage(rec):
+        dormant_records = [rec for rec in records if rec.status is SkillStatus.DORMANT]
+        for rec in dormant_records:
+            if self._is_blocked(rec):
                 raise BrainError(ErrorCode.QUARANTINED, "skill_revoked_or_quarantined")
-        for rec in records:
-            if rec.status is SkillStatus.DORMANT:
-                self.skills[rec.ref] = replace(rec, status=SkillStatus.ACTIVE)
+        for rec in dormant_records:
+            self.skills[rec.ref] = replace(rec, status=SkillStatus.ACTIVE)
         self.variant_activity[(owner_id, group_id, variant_id)] = now
         return self.skills[head_ref]
 
