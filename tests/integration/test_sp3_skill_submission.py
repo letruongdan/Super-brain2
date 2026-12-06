@@ -1554,7 +1554,7 @@ def test_codex_remediation_c2_i1_i2_i3_i4_i7_i10(trusted_tmp: Path) -> None:
     from superbrain.application.lineage import evaluate_egress_eligibility
     from superbrain.application.skills import SkillService
     from superbrain.composition._daemon_handoff_factory import build_default_handoff_domain
-    from superbrain.core._kernel_approval import CLI_HARNESS_ID, AssuranceLevel
+    from superbrain.core._kernel_approval import CLI_HARNESS_ID, AssuranceLevel, parse_ssh_public_key
     from superbrain.core.kernel import Principal
     from superbrain.ports.approval import SshApprovalVerifierPort
     from superbrain.storage.skills import SkillStore
@@ -1564,20 +1564,29 @@ def test_codex_remediation_c2_i1_i2_i3_i4_i7_i10(trusted_tmp: Path) -> None:
         def verify(
             self, message: ApprovalMessage, *, channel: ApprovalChannel, public_key: str, signature: bytes
         ) -> AssuranceLevel:
-            if channel is not ApprovalChannel.SSH_KEY:
-                raise BrainError(ErrorCode.UNAUTHENTICATED, "unsupported channel for test verifier")
-            parts = public_key.split()
-            if len(parts) < 2:
-                raise BrainError(ErrorCode.UNAUTHENTICATED, "malformed public key")
-            blob = base64.b64decode(parts[1])
+            if not isinstance(message, ApprovalMessage) or channel is not ApprovalChannel.SSH_KEY:
+                raise BrainError(ErrorCode.INVALID_INPUT, "unsupported channel for test verifier")
+            if not isinstance(signature, bytes) or not signature:
+                raise BrainError(ErrorCode.INVALID_INPUT, "invalid signature input")
+            key_type, blob_b64 = parse_ssh_public_key(public_key)
+            if key_type != "ssh-ed25519":
+                raise BrainError(ErrorCode.INVALID_INPUT, "unsupported key type for test verifier")
+            blob = base64.b64decode(blob_b64, validate=True)
             key_len = struct.unpack(">I", blob[0:4])[0]
-            pub_len = struct.unpack(">I", blob[4 + key_len : 8 + key_len])[0]
-            raw_pub = blob[8 + key_len : 8 + key_len + pub_len]
+            pub_len_off = 4 + key_len
+            if len(blob) < pub_len_off + 4:
+                raise BrainError(ErrorCode.INVALID_INPUT, "truncated public key blob")
+            pub_len = struct.unpack(">I", blob[pub_len_off : pub_len_off + 4])[0]
+            raw_pub = blob[pub_len_off + 4 :]
+            if len(raw_pub) != pub_len or len(raw_pub) != 32:
+                raise BrainError(ErrorCode.INVALID_INPUT, "invalid ed25519 key length")
             try:
                 Ed25519PublicKey.from_public_bytes(raw_pub).verify(signature, canonical_json(message.to_dict()))
                 return AssuranceLevel.KEY_AUTHORIZATION
             except InvalidSignature as err:
                 raise BrainError(ErrorCode.UNAUTHENTICATED, "bad ssh signature") from err
+            except ValueError as err:
+                raise BrainError(ErrorCode.INVALID_INPUT, "invalid ed25519 public key") from err
 
     def _run_op(
         op_svc: OperatorService, path: str, prin: Principal, body: dict[str, JsonValue]
@@ -1907,7 +1916,12 @@ def test_codex_remediation_c2_i1_i2_i3_i4_i7_i10(trusted_tmp: Path) -> None:
         listed_dan = _run_op(op, "/v2/operator/proposal/list", p_dan, {})
         proposals_dan = listed_dan["proposals"]
         assert isinstance(proposals_dan, list)
-        listed_ids = {item["proposal_id"] for item in proposals_dan if isinstance(item, dict)}
+        listed_ids: set[str] = set()
+        for item in proposals_dan:
+            assert isinstance(item, dict), proposals_dan
+            pid = item["proposal_id"]
+            assert isinstance(pid, str), item
+            listed_ids.add(pid)
         assert prop_app in listed_ids and prop_rej in listed_ids
         assert _run_op(op, "/v2/operator/proposal/list", p_alice, {})["proposals"] == []
         shown = _run_op(op, "/v2/operator/proposal/show", p_dan, {"proposal_id": prop_app})

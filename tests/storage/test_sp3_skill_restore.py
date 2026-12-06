@@ -14,6 +14,7 @@ import os
 import shutil
 import stat
 import struct
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -2917,14 +2918,35 @@ def test_snapshot_root_tree_junction_and_broken_symlink(
 
     real_sym = sym_root / "real_dangling"
     missing_dst = sym_root / "does_not_exist"
+
+    def _matches_symlink_dst(
+        snap: list[tuple[str, str | _UnreadableTarget]], name: str, dst: Path
+    ) -> bool:
+        expected = {f"symlink:{dst}"}
+        if sys.platform == "win32":
+            expected.add(f"symlink:\\\\?\\{dst}")
+        return any(k == name and v in expected for k, v in snap)
+
+    monkeypatch.setattr(
+        os,
+        "readlink",
+        lambda p: f"\\\\?\\{missing_dst}" if Path(p).name == "dangling_det" else orig_readlink(p),
+    )
+    snap_prefixed = _snapshot_root_tree(sym_root)
+    assert _matches_symlink_dst(snap_prefixed, "dangling_det", missing_dst) is (sys.platform == "win32"), snap_prefixed
+    assert _matches_symlink_dst(snap_prefixed, "dangling_det", sym_root / "other_does_not_exist") is False
+    monkeypatch.setattr(
+        os,
+        "readlink",
+        lambda p: "missing/target" if Path(p).name == "dangling_det" else orig_readlink(p),
+    )
     try:
         os.symlink(str(missing_dst), str(real_sym))
     except (OSError, NotImplementedError):
         pass
     else:
-        expected_real_targets = {f"symlink:{missing_dst}", f"symlink:\\\\?\\{missing_dst}"}
         snap_real = _snapshot_root_tree(sym_root)
-        assert any(k == "real_dangling" and v in expected_real_targets for k, v in snap_real), snap_real
+        assert _matches_symlink_dst(snap_real, "real_dangling", missing_dst), snap_real
 
 
 def test_snapshot_root_tree_root_entry_type_and_unreadable_reparse(
