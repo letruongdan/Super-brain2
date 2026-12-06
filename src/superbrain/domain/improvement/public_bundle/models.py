@@ -27,7 +27,7 @@ BASE_COMMIT = "ea38307d415a539d7c2194e62f6ecb25585cb760"
 PUBLIC_MANIFEST_VERSION = "superbrain-public-bundle-manifest-v1"
 PUBLIC_SKILL_FORMAT = "superbrain-public-skill-v1"
 PUBLIC_ARCHIVE_VERSION = "superbrain-public-bundle-archive-v1"
-POLICY_SCHEMA_VERSION = LOCK_SCHEMA_VERSION = EXPORT_INTENT_SCHEMA_VERSION = 1
+POLICY_SCHEMA_VERSION = LOCK_SCHEMA_VERSION = EXPORT_INTENT_SCHEMA_VERSION = 2
 MAX_BUNDLE_SKILLS, MAX_SKILL_RESOURCES, MAX_RESOURCE_BYTES = 256, 256, 1024 * 1024
 _PUBLIC_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _SPDX_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+-]{0,63}$")
@@ -494,7 +494,6 @@ class ExportIntentRecord:
         require_canonical_timestamp(self.created_at)
         if self.completed_at is not None:
             require_canonical_timestamp(self.completed_at)
-        if self.status is ExportIntentStatus.UNEMITTED_WITHDRAWN and (
-            self.completed_at is not None or bool(self.skills)
-        ):
-            raise BrainError(ErrorCode.INVALID_INPUT, "unemitted withdrawn intent cannot carry completed_at or skills")
+        is_w = self.status is ExportIntentStatus.UNEMITTED_WITHDRAWN
+        _check((self.completed_at is None and not self.skills) if is_w else bool(self.skills),
+               "invalid export intent completion or skills closure")

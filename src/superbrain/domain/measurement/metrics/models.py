@@ -274,9 +274,10 @@ class SkillPatchEventRecord:
     base_ref: SkillRef
     target_ref: SkillRef
     actor_kind: SkillAuthorKind
+    principal_id: str | None = None
 
     def __post_init__(self) -> None:
-        _v((self.patch_id, self.task_id, self.repo_id, self.harness_id, self.os_name),
+        _v((self.patch_id, self.task_id, self.repo_id, self.harness_id, self.os_name), (self.principal_id,),
            enums=((self.actor_kind, SkillAuthorKind),))
         _chk(isinstance(self.base_ref, SkillRef) and isinstance(self.target_ref, SkillRef))
 

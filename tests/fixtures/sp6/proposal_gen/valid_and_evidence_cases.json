@@ -173,7 +173,7 @@
     {
       "case_id": "pos_c7_high_risk_new_script_ignores_client_low",
       "title": "c7 new standalone script (base_present=false) classified HIGH despite client low hint",
-      "twin_of": "neg_c2_high_risk_terminal_rejected",
+      "twin_of": "neg_q25_agents_and_gemini_and_git_rejected_pre_approval",
       "open_decision_ids": ["DEC-SP6-P01"],
       "open_policy_notes": "c7 is in _ALWAYS_HIGH_COMPONENTS and executable=true.",
       "request": {
@@ -273,7 +273,7 @@
     {
       "case_id": "pos_c6_project_text_only_bypasses_proposal",
       "title": "Text-only project-scope c6 skill bypasses ChangeProposal and stores directly via MCP (§8.6/§8.7)",
-      "twin_of": "pos_c6_script_skill_activate_ignores_client_low",
+      "twin_of": "neg_c6_project_bypass_manual_submission_disabled",
       "open_decision_ids": ["DEC-SP6-P06"],
       "open_policy_notes": "Text-only project skill requires no ChangeProposal; served as data via MCP.",
       "request": {
@@ -307,7 +307,7 @@
     {
       "case_id": "pos_c3_dynamic_lesson_bypasses_proposal",
       "title": "c3 standalone lesson bypasses static ChangeProposal in favor of dynamic lesson lifecycle",
-      "twin_of": "pos_c1_low_risk_terminal_l2_verified",
+      "twin_of": "neg_c3_bypass_with_static_target_rejected",
       "open_decision_ids": ["DEC-SP6-P01"],
       "open_policy_notes": "c3 enters candidate->verified->active store lifecycle.",
       "request": {
@@ -340,7 +340,7 @@
     {
       "case_id": "neg_missing_evidence",
       "title": "Missing evidence rejected at generation with checkout unchanged",
-      "twin_of": "pos_c4_low_risk_generate_only_checkout_unchanged",
+      "twin_of": "pos_stable_policy_and_target_approve_apply",
       "open_decision_ids": ["DEC-SP6-P01"],
       "open_policy_notes": "Requires >=2 independent proofs; empty evidence fails closed.",
       "request": {

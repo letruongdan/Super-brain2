@@ -172,7 +172,7 @@ def test_cd_r19_p1_2_reconcile_binds_known_records_rejects_unmapped_ambiguity_an
     pub = pb.publish_approved_bundle(
         st, export_id="exp-1", approval=_sign_pub(st, pol, nonce="p1"), current_candidates=[cand1],
         policy=pol, lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS,
-        emit_fn=lambda _a: None, on_intent_committed=lambda _p, _l: None,
+        emit_fn=lambda _a: True, on_intent_committed=lambda _p, _l: None,
         on_export_completed=lambda _p: None, archive_check_fn=pb_app.assert_archive_privacy_clean)
 
     cold, clock = pb.restore_policy_store(None, pub.lock, pol)
@@ -260,7 +260,7 @@ def test_cd_r19_p1_3_publish_persistence_hook_and_unemitted_honesty() -> None:
     out_ok, dto_ok = pb_app.publish_public_bundle_checked(
         st, export_id="e-ok", approval=_sign_pub(st, pol, nonce="np-2"), current_candidates=[cand], policy=pol,
         lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS,
-        emit_fn=lambda _a: events.append("emit"),
+        emit_fn=lambda _a: events.append("emit") or True,
         on_intent_committed=lambda p, _l: events.append(f"commit:{p.export_intents['e-ok'].status.value}"),
         on_export_completed=lambda p: events.append(f"done:{p.export_intents['e-ok'].status.value}"))
     assert out_ok is not None and out_ok.completed and dto_ok.outcome == "published"
@@ -323,7 +323,7 @@ def test_cd_r19_p1_4_scoped_recovery_grant_and_bypass_closure() -> None:
     assert app_d is not None
     assert pg.apply_proposal(app_d, w_d)[1].error_reason == "apply_approval_or_grant_required"
     gd_ok = pg.issue_recovery_grant(
-        app_d, w_d, journal_id="j-d1", apply_approval=dataclasses.replace(app_d.challenge_preview, nonce="apply-jd1"),
+        app_d, w_d, journal_id="j-d1", apply_approval=pg.build_apply_challenge(app_d, nonce="apply-jd1", now=_NOW),
         channel=ka.ApprovalChannel.SSH_KEY, signer_id="s1", now=_NOW, consumed_nonces=set())
     assert pg.apply_proposal(app_d, w_d, recovery_grant=gd_ok)[1].error_reason == "recovery_grant_inactive_or_stale"
     w_d_reg = dataclasses.replace(w_d, policy=dataclasses.replace(pol_s, active_recovery_grants=(gd_ok,)))
@@ -364,8 +364,9 @@ def test_cd_r19_p2_readiness_bundle_privacy_dto_redaction_and_direct_vs_derived_
     rec_pol = dataclasses.replace(pol_a, reconciliation_required=True)
     l_rec = pb.LockHwmState(reconciliation_required=True, export_sequence_hwm=1)
     k_r = (dataclasses.replace(st_clean.skill_records[0], public_id=bad_man.skills[0].public_id),)
-    sub_b = pb.reconcile_subject_id(store_id=pol_a.store_id, trust_generation=pol_a.trust_generation,
-                                    observed_manifests=[bad_man], known_records=k_r)
+    sub_b = pb.reconcile_subject_id(
+        store_id=pol_a.store_id, trust_generation=pol_a.trust_generation, observed_manifests=[bad_man],
+        known_records=k_r, repo_policies=rec_pol.repo_policies, o1_policy=rec_pol.o1_policy)
     _, _, rec_dto_dirty = pb_app.reconcile_public_bundle_history(
         rec_pol, l_rec, observed_manifests=[bad_man],
         approval=_sign_msg(rec_pol, ka.ApprovalAction.POLICY_CHANGE, sub_b, nonce="n-dirty"),
@@ -383,7 +384,7 @@ def test_cd_r19_p2_readiness_bundle_privacy_dto_redaction_and_direct_vs_derived_
     pub_a = pb.publish_approved_bundle(
         st_a, export_id="exp-der-1", approval=_sign_pub(st_a, pol_d, nonce="pder"), current_candidates=[ca_d],
         policy=pol_d, lock=pb.LockHwmState(), rights_matrix=m_d, now=_NOW, completed_at=_TS,
-        emit_fn=lambda _a: None, on_intent_committed=lambda _p, _l: None,
+        emit_fn=lambda _a: True, on_intent_committed=lambda _p, _l: None,
         on_export_completed=lambda _p: None, archive_check_fn=pb_app.assert_archive_privacy_clean)
     st_b = pb.stage_public_bundle([cb_d], policy=pub_a.policy, lock=pub_a.lock, rights_matrix=m_d,
                                   target_destination=_DEST, published_at=_TS)

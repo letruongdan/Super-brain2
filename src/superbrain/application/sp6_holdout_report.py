@@ -99,7 +99,7 @@ class OpenPolicyDecisionRef(_CanonicalJsonDto):
 
 _DEFAULT_OPEN_DECISIONS: tuple[tuple[str, str, str, str, str], ...] = (
     ("D-H1", "section_12_2_option_i_vs_option_ii", "open_owner_signoff",
-     "Use Option (i) max-1 focal lesson per task to prevent multi-lesson interference.", "§12.2, §19"),
+     "Use Option (i) max-1 focal-selected cohort ITT per task to prevent multi-lesson interference.", "§12.2, §19"),
     ("D-H2", "skill_holdout_policy", "open_owner_signoff",
      "Keep c6 skills excluded from holdout in SP6 Phase 1 per rev 17.", "§12.2, §19"),
     ("D-H3", "focal_lesson_invalidated_mid_task", "recommended_pending_signoff",
@@ -110,17 +110,18 @@ _DEFAULT_OPEN_DECISIONS: tuple[tuple[str, str, str, str, str], ...] = (
      "Track checkout cooldown/lineage carryover via carryover_cooldown_tasks; fail causal gate > 5%.", "§12.2, §19"),
     ("D-H6", "causal_quality_gate_thresholds", "recommended_pending_signoff",
      "Require n>=30/arm, SRM p>=0.001, missing<=0.20, diff_miss<=0.10, "
-     "read_ack>=0.50, carryover<=0.05, holdout_leakage_count=0, inactive_leakage_count=0.",
+     "read_ack>=0.50, carryover<=0.05, holdout_leakage_count=0 (rate in [0,1]), inactive_leakage_count=0.",
      "§12.2, §12.3, §19"),
     ("D-H7", "primary_metric_success_vs_composite", "open_owner_signoff",
      "Pin binary task_success_rate primary ITT with repeat_error and user_correction secondary diagnostics.",
      "§12.1, §12.2, §19"),
     ("D-H8", "multiplicity_and_peeking_governance", "recommended_pending_signoff",
      "Apply Benjamini-Hochberg FDR across K batch lessons with finite raw_p_value (alpha=0.05); "
-     "disallow uncorrected peeking.",
+     "fail early-stop peeking unconditionally and unadjusted peeks unless allow_uncorrected_peeking.",
      "§12.2, §19"),
     ("D-H9", "dormant_demotion_rule", "open_owner_signoff",
-     "Demote to dormant only when all quality gates pass, adjusted p<=0.05, and 95% CI upper bound < 0.",
+     "Demote to dormant only when all quality gates pass, adjusted p<=0.05, 95% CI upper bound < 0, "
+     "and Manski worst-case bounds strictly agree in sign.",
      "§8.4, §12.2, §19"),
     ("D-H10", "q7_single_user_vs_multi_user_unlock", "spec_pinned",
      "Defer causal claims (tương quan only) in single_user mode; unlock nhân quả only in multi_user mode.",

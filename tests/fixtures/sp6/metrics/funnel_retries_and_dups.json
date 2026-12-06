@@ -6,7 +6,7 @@
   "open_policy_decisions": [
     {
       "decision_id": "A-P1",
-      "policy": "Deliveries deduped by delivery_id ignoring replayed; work funnel unit (delivery_id, skill_ref) alongside task_id; mode=discover excluded from all 5 levels."
+      "policy": "Deduplicate deliveries by (delivery_id, skill_ref) alongside task_id; exclude mode=discover and enforce 5-tuple work_ctx for unlinked claims and redactions."
     }
   ],
   "oracle_input": {

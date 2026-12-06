@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
+from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.kernel import is_strict_int
+from superbrain.domain.measurement.holdout._validate import (
+    require_bool,
+    require_finite_float,
+)
 from superbrain.domain.measurement.holdout.models import (
     CandidateKind,
     ExposureEvidence,
@@ -145,6 +151,11 @@ def classify_observation(obs: HoldoutTrialObservation) -> tuple[str, list[str]]:
             viols.append("excluded_lesson_in_denominator")
         elif obs.arm not in (HoldoutArm.EXCLUDED_ALWAYS_SHOW, HoldoutArm.HOLDOUT):
             viols.append("excluded_item_wrong_arm")
+        if obs.lifecycle_state is not None and obs.lifecycle_state is not LessonLifecycleState.ACTIVE:
+            if obs.delivered:
+                viols.append("inactive_lesson_delivered")
+            if obs.exposure_evidence is not ExposureEvidence.UNKNOWN:
+                viols.append("inactive_lesson_exposure_recorded")
         return "excluded", viols
     if obs.candidate_kind is CandidateKind.SKILL or obs.arm is HoldoutArm.NOT_ELIGIBLE_SKILL:
         if obs.arm is HoldoutArm.HOLDOUT or not obs.delivered:
@@ -155,10 +166,18 @@ def classify_observation(obs: HoldoutTrialObservation) -> tuple[str, list[str]]:
             viols.append("non_skill_in_skill_arm")
         elif obs.arm is not HoldoutArm.NOT_ELIGIBLE_SKILL:
             viols.append("skill_wrong_arm")
+        if obs.lifecycle_state is not None and obs.lifecycle_state is not LessonLifecycleState.ACTIVE:
+            if obs.delivered:
+                viols.append("inactive_lesson_delivered")
+            if obs.exposure_evidence is not ExposureEvidence.UNKNOWN:
+                viols.append("inactive_lesson_exposure_recorded")
         return "skill", viols
     if (obs.arm in (HoldoutArm.SHOW, HoldoutArm.HOLDOUT) and obs.lifecycle_state is not None
             and obs.lifecycle_state is not LessonLifecycleState.ACTIVE):
         viols.append("inactive_lesson_in_randomized_arm")
+        if obs.arm is HoldoutArm.HOLDOUT and not obs.in_denominator:
+            viols.append("holdout_excluded_from_denominator")
+        return "inactive", viols
     if not obs.in_denominator:
         if obs.arm is HoldoutArm.HOLDOUT:
             viols.append("holdout_excluded_from_denominator")
@@ -310,3 +329,79 @@ def _arm_summary(trials: Sequence[HoldoutTrialObservation]) -> tuple[int, int, i
 def _flag_rate(trials: Sequence[HoldoutTrialObservation], attr: str) -> tuple[int, float | None]:
     vals = [getattr(t, attr) for t in trials if getattr(t, attr) is not None]
     return (len(vals), sum(int(bool(v)) for v in vals) / float(len(vals))) if vals else (0, None)
+
+
+_OBS_ALLOWED_KEYS = frozenset({
+    "task_id", "delivery_id", "seed", "policy_version", "policy_mode", "lesson_ref", "arm", "delivered",
+    "selection_probability", "assignment_probability", "exposure_evidence", "observation_completeness", "outcome",
+    "repeat_error", "user_correction", "within_outcome_window", "carryover_detected", "in_denominator",
+    "is_excluded", "prepare_task_mode", "candidate_kind", "consistent_with_prior_task_delivery",
+    "delivery_sequence", "lifecycle_state",
+})
+
+
+def parse_holdout_observation(raw: object, *, allow_legacy_omitted: bool = True) -> HoldoutTrialObservation:
+    """Strictly parse a JSON observation mapping without silent bool/null/missing coercions."""
+    if not isinstance(raw, Mapping):
+        raise BrainError(ErrorCode.INVALID_INPUT, "observation must be an object")
+    if unknown := (set(raw) - _OBS_ALLOWED_KEYS):
+        raise BrainError(ErrorCode.INVALID_INPUT, f"unexpected observation fields: {sorted(unknown)}")
+    def _str(k: str) -> str:
+        val = raw.get(k)
+        if not isinstance(val, str):
+            raise BrainError(ErrorCode.INVALID_INPUT, f"{k} must be str")
+        return val
+    def _enum(k: str, cls: type) -> object:
+        try:
+            return cls(_str(k))
+        except ValueError as exc:
+            raise BrainError(ErrorCode.INVALID_INPUT, f"invalid {k}") from exc
+    if "lifecycle_state" in raw:
+        if raw["lifecycle_state"] is None:
+            raise BrainError(ErrorCode.INVALID_INPUT, "explicit null lifecycle_state rejected; omit for legacy rows")
+        life: LessonLifecycleState | None = _enum("lifecycle_state", LessonLifecycleState)  # type: ignore[assignment]
+    else:
+        if not allow_legacy_omitted:
+            raise BrainError(ErrorCode.INVALID_INPUT, "missing lifecycle_state")
+        life = None
+    if "consistent_with_prior_task_delivery" in raw:
+        consistent = require_bool(
+            raw["consistent_with_prior_task_delivery"], label="consistent_with_prior_task_delivery")
+    else:
+        if not allow_legacy_omitted:
+            raise BrainError(ErrorCode.INVALID_INPUT, "missing consistent_with_prior_task_delivery")
+        consistent = True
+    seed = raw.get("seed")
+    if not is_strict_int(seed) or not isinstance(seed, int):
+        raise BrainError(ErrorCode.INVALID_INPUT, "seed must be strict int")
+    seq = raw.get("delivery_sequence")
+    if "delivery_sequence" in raw and seq is None:
+        raise BrainError(ErrorCode.INVALID_INPUT, "explicit null delivery_sequence rejected")
+    if seq is not None and (not is_strict_int(seq) or not isinstance(seq, int)):
+        raise BrainError(ErrorCode.INVALID_INPUT, "delivery_sequence must be strict int")
+    lref_raw = raw.get("lesson_ref")
+    if not isinstance(lref_raw, Mapping):
+        raise BrainError(ErrorCode.INVALID_INPUT, "lesson_ref must be an object")
+    opt_b: dict[str, bool | None] = {}
+    for bk in ("repeat_error", "user_correction"):
+        bv = raw.get(bk)
+        opt_b[bk] = None if bv is None else require_bool(bv, label=bk)
+    return HoldoutTrialObservation(
+        task_id=_str("task_id"), delivery_id=_str("delivery_id"), seed=seed, policy_version=_str("policy_version"),
+        policy_mode=_enum("policy_mode", HoldoutPolicyMode),  # type: ignore[arg-type]
+        lesson_ref=LessonRef.from_dict(dict(lref_raw)),
+        arm=_enum("arm", HoldoutArm), delivered=require_bool(raw.get("delivered"), label="delivered"),  # type: ignore[arg-type]
+        selection_probability=require_finite_float(raw.get("selection_probability"), label="selection_probability"),
+        assignment_probability=require_finite_float(raw.get("assignment_probability"), label="assignment_probability"),
+        exposure_evidence=_enum("exposure_evidence", ExposureEvidence),  # type: ignore[arg-type]
+        observation_completeness=_enum("observation_completeness", ObservationCompleteness),  # type: ignore[arg-type]
+        outcome=_enum("outcome", TaskOutcomeValue), repeat_error=opt_b["repeat_error"],  # type: ignore[arg-type]
+        user_correction=opt_b["user_correction"],
+        within_outcome_window=require_bool(raw.get("within_outcome_window"), label="within_outcome_window"),
+        carryover_detected=require_bool(raw.get("carryover_detected"), label="carryover_detected"),
+        in_denominator=require_bool(raw.get("in_denominator"), label="in_denominator"),
+        is_excluded=require_bool(raw.get("is_excluded"), label="is_excluded"),
+        prepare_task_mode=_enum("prepare_task_mode", PrepareTaskMode),  # type: ignore[arg-type]
+        candidate_kind=_enum("candidate_kind", CandidateKind),  # type: ignore[arg-type]
+        consistent_with_prior_task_delivery=consistent, delivery_sequence=seq, lifecycle_state=life,
+    )

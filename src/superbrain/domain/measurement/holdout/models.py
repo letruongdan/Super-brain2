@@ -18,6 +18,7 @@ from superbrain.core.kernel import (
 from superbrain.domain.measurement.holdout._validate import (
     compute_request_digest_for_fields,
     validate_candidate_arm_invariants,
+    validate_delivery_envelope,
     validate_delivery_mode_arms,
 )
 from superbrain.domain.measurement.holdout._validate import (
@@ -167,12 +168,9 @@ def dataclass_to_dict(
     instance: object, *, exclude: frozenset[str] = frozenset(), rename: Mapping[str, str] | None = None,
     round_floats: int | None = None,
 ) -> dict[str, JsonValue]:
-    return {
-        (rename.get(f.name, f.name) if rename is not None else f.name): to_json_value(
-            getattr(instance, f.name), round_floats=round_floats
-        )
-        for f in fields(instance) if f.name not in exclude  # type: ignore[arg-type]
-    }
+    rn = rename or {}
+    return {rn.get(f.name, f.name): to_json_value(getattr(instance, f.name), round_floats=round_floats)
+            for f in fields(instance) if f.name not in exclude}  # type: ignore[arg-type]
 
 
 @dataclass(frozen=True)
@@ -225,7 +223,7 @@ class HoldoutCandidate(_DictMixin):
             (self.exclusion_reason, LessonExclusionReason),
         )
         require_positive_int(self.selector_rank)
-        require_finite_float(self.selector_score, label="selector_score")
+        object.__setattr__(self, "selector_score", require_finite_float(self.selector_score, label="selector_score"))
         if self.kind is CandidateKind.HANDOFF and self.exclusion_reason is LessonExclusionReason.NONE:
             object.__setattr__(self, "exclusion_reason", LessonExclusionReason.HANDOFF_LEDGER)
 
@@ -324,7 +322,8 @@ class CandidateAssignment:
             *((self.lifecycle_state, LessonLifecycleState),) if self.lifecycle_state is not None else (),
         )
         _require_attrs(self, require_bool, "delivered", "focal_selected", "in_denominator", "carryover_detected")
-        _require_attrs(self, require_probability, "selection_probability", "assignment_probability")
+        for attr in ("selection_probability", "assignment_probability"):
+            object.__setattr__(self, attr, require_probability(getattr(self, attr), label=attr))
         require_opaque_id(self.policy_version, label="policy_version")
         validate_candidate_arm_invariants(
             self.arm.value, self.kind.value, self.delivered, self.in_denominator,
@@ -367,10 +366,20 @@ class DeliveryHoldoutRecord(_DictMixin):
                 or not all(isinstance(a, CandidateAssignment) for a in self.assignments)):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid assignments")
         require_sha256_digest(self.request_digest)
+        if self.idempotency_key is not None:
+            require_idempotency_key(self.idempotency_key)
+        if self.focal_lesson_ref is not None and not isinstance(self.focal_lesson_ref, LessonRef):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid focal_lesson_ref")
         _require_attrs(self, require_bool, "in_denominator", "replayed_from_idempotency",
                        "consistent_with_prior_task_delivery", "carryover_detected")
         validate_delivery_mode_arms(
             self.prepare_task_mode.value, self.in_denominator, [a.arm.value for a in self.assignments],
+        )
+        validate_delivery_envelope(
+            mode_value=self.prepare_task_mode.value, policy_mode_value=self.policy_mode.value,
+            policy_version=self.policy_version, in_denominator=self.in_denominator,
+            carryover_detected=self.carryover_detected, focal_lesson_ref=self.focal_lesson_ref,
+            assignments=self.assignments,
         )
 
 
@@ -416,7 +425,8 @@ class HoldoutTrialObservation(_DictMixin):
             (self.candidate_kind, CandidateKind),
             *((self.lifecycle_state, LessonLifecycleState),) if self.lifecycle_state is not None else (),
         )
-        _require_attrs(self, require_probability, "selection_probability", "assignment_probability")
+        for attr in ("selection_probability", "assignment_probability"):
+            object.__setattr__(self, attr, require_probability(getattr(self, attr), label=attr))
         for opt_flag, lbl in ((self.repeat_error, "repeat_error"), (self.user_correction, "user_correction")):
             if opt_flag is not None:
                 require_bool(opt_flag, label=lbl)

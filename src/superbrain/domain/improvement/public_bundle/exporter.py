@@ -490,7 +490,7 @@ def publish_approved_bundle(
     if emit_fn is None:
         return PublishLifecycleOutcome(export_id, p_intent, lock_after, staged.archive, False)
     confirmed = emit_fn(staged.archive)
-    if crash_after_emit_before_complete or confirmed is False or on_export_completed is None:
+    if crash_after_emit_before_complete or confirmed is not True or on_export_completed is None:
         return PublishLifecycleOutcome(export_id, p_intent, lock_after, staged.archive, False)
     p_done = record_export_completed(p_intent, export_id=export_id, completed_at=completed_at)
     try:

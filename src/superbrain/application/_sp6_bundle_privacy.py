@@ -15,14 +15,14 @@ mitigated by owner-signed ``HIGH``-risk ``skill_publish`` manifest review.
 
 from __future__ import annotations
 
-import fnmatch
 import re
 from collections.abc import Iterable, Iterator
 from dataclasses import replace
 
 from superbrain.application import _privacy_rules as _pr
+from superbrain.application._sp6_bundle_paths import _match_blocked_linear
 from superbrain.application.privacy import PrivacyFilter, _json_bytes_within_cap, _Run, project_manual_submission
-from superbrain.core._kernel_workspace import FilterPolicy, blocked_path_components
+from superbrain.core._kernel_workspace import FilterPolicy
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.improvement.public_bundle import (
@@ -30,15 +30,15 @@ from superbrain.domain.improvement.public_bundle import (
     PUBLIC_MANIFEST_VERSION,
     PublicBundleArchive,
     PublicBundleError,
+    PublicBundleManifest,
     PublicFilterFn,
+    PublicRevocationEntry,
     RejectCode,
 )
 
 _MAX_BATCH_ITEMS = 128
 _MAX_BATCH_BYTES = 256 * 1024
 _MAX_EXT_STRIPS = 4
-_MAX_EXOTIC_GLOB_SEGS = 128
-_MAX_EXOTIC_GLOB_CHARS = 4096
 _WORD_CHAR_RE = re.compile(r"\w")
 _FIXED_TRIGGER_RE = re.compile(
     r"github_pat_|gh[pousr]_|sk-|AKIA|ASIA|xox[baprs]-|AIza|eyJ|"
@@ -224,141 +224,6 @@ def _segment_entropy_variants(segs: list[str]) -> list[str]:
     return list(out)
 
 
-def _has_glob_meta(pat: str) -> bool:
-    return any(ch in pat for ch in ("*", "?", "["))
-
-
-def _classify_comp(pat: str) -> tuple[str, str, str]:
-    norm = re.sub(r"\*+", "*", pat)
-    if norm == "*":
-        return ("star", "", "")
-    if not _has_glob_meta(norm):
-        return ("lit", norm, "")
-    if norm.startswith("*") and not _has_glob_meta(norm[1:]):
-        return ("suf", norm[1:], "")
-    if norm.endswith("*") and not _has_glob_meta(norm[:-1]):
-        return ("pre", norm[:-1], "")
-    if norm.startswith("*") and norm.endswith("*") and len(norm) > 2 and not _has_glob_meta(norm[1:-1]):
-        return ("sub", norm[1:-1], "")
-    if norm.count("*") == 1 and "?" not in norm and "[" not in norm:
-        pre, _, suf = norm.partition("*")
-        return ("pre_suf", pre, suf)
-    return ("glob", norm, "")
-
-
-def _match_blocked_linear(segs: list[str], policy: FilterPolicy) -> bool:
-    """Linear-time ``blocked_path_patterns`` matcher with unlimited dot-peels (fails closed on exotic globs)."""
-    if not segs or not policy.blocked_path_patterns:
-        return False
-    n = len(segs)
-    lows = [s.lower() for s in segs]
-    joined = "".join(lows)
-    total = len(joined)
-    starts, ends = [0] * n, [0] * n
-    end_to_next: dict[int, int] = {}
-    seg_at = [0] * (total + 1)
-    off = 0
-    for idx, seg in enumerate(lows):
-        starts[idx] = off
-        nxt = off + len(seg)
-        ends[idx] = nxt
-        end_to_next[nxt] = idx + 1
-        for pos in range(off + 1, nxt + 1):
-            seg_at[pos] = idx
-        off = nxt
-
-    def is_final_end(pos: int) -> bool:
-        return 0 < pos <= total and (pos in end_to_next or (pos < total and joined[pos] == "."))
-
-    for pat in policy.blocked_path_patterns:
-        chain = blocked_path_components(pat)
-        if not chain:
-            continue
-        kinds = [_classify_comp(comp) for comp in chain]
-        reachable: set[int] = set(range(n))
-        for ci, (kind, arg, arg2) in enumerate(kinds):
-            if not reachable:
-                break
-            is_last = ci == len(kinds) - 1
-            nxt_reach: set[int] = set()
-            if kind == "star":
-                if valid := [seg_i for seg_i in reachable if seg_i < n]:
-                    if is_last:
-                        return True
-                    nxt_reach = set(range(min(valid) + 1, n + 1))
-            elif kind == "lit":
-                alen = len(arg)
-                for seg_i in reachable:
-                    if seg_i < n and joined.startswith(arg, starts[seg_i]):
-                        ep = starts[seg_i] + alen
-                        if is_last:
-                            if is_final_end(ep):
-                                return True
-                        elif ep in end_to_next:
-                            nxt_reach.add(end_to_next[ep])
-            elif kind == "pre":
-                alen = len(arg)
-                min_s = next((i for i in sorted(reachable) if i < n and joined.startswith(arg, starts[i])), None)
-                if min_s is not None:
-                    if is_last:
-                        return True
-                    ep = starts[min_s] + alen
-                    first_j = seg_at[ep] if ep > starts[min_s] else min_s
-                    nxt_reach = set(range(first_j + 1, n + 1))
-            elif kind == "suf":
-                alen = len(arg)
-                valid = [seg_i for seg_i in reachable if seg_i < n]
-                if valid:
-                    cur = starts[min(valid)]
-                    while (hit := joined.find(arg, cur)) != -1:
-                        ep = hit + alen
-                        if is_last:
-                            if is_final_end(ep):
-                                return True
-                        elif ep in end_to_next:
-                            nxt_reach.add(end_to_next[ep])
-                        cur = hit + 1
-            elif kind == "sub":
-                alen = len(arg)
-                valid = [seg_i for seg_i in reachable if seg_i < n]
-                if valid and (hit := joined.find(arg, starts[min(valid)])) != -1:
-                    if is_last:
-                        return True
-                    nxt_reach = set(range(seg_at[hit + alen] + 1, n + 1))
-            elif kind == "pre_suf":
-                alen, a2len = len(arg), len(arg2)
-                min_s = next((i for i in sorted(reachable) if i < n and joined.startswith(arg, starts[i])), None)
-                if min_s is not None:
-                    cur = starts[min_s] + alen
-                    while (hit := joined.find(arg2, cur)) != -1:
-                        ep = hit + a2len
-                        if is_last:
-                            if is_final_end(ep):
-                                return True
-                        elif ep in end_to_next:
-                            nxt_reach.add(end_to_next[ep])
-                        cur = hit + 1
-            else:
-                if n > _MAX_EXOTIC_GLOB_SEGS or total > _MAX_EXOTIC_GLOB_CHARS:
-                    return True
-                for seg_i in reachable:
-                    if seg_i >= n:
-                        continue
-                    for end_i in range(seg_i + 1, n + 1):
-                        if fnmatch.fnmatchcase(joined[starts[seg_i]:ends[end_i - 1]], arg):
-                            if is_last:
-                                return True
-                            nxt_reach.add(end_i)
-                        elif is_last and "." in lows[end_i - 1]:
-                            dot_p = joined.find(".", starts[end_i - 1], ends[end_i - 1])
-                            while dot_p != -1:
-                                if dot_p > starts[seg_i] and fnmatch.fnmatchcase(joined[starts[seg_i]:dot_p], arg):
-                                    return True
-                                dot_p = joined.find(".", dot_p + 1, ends[end_i - 1])
-            reachable = nxt_reach
-    return False
-
-
 def _build_eyj_spans(joined: str) -> dict[int, int]:
     """Map every valid SP1 JWT start offset in ``joined`` to its match end in strictly ``O(N)`` time."""
     spans: dict[int, int] = {}
@@ -457,35 +322,39 @@ def _check_public_path_privacy(
         _apply_strict_str_batches(privacy, seg_vars, policy, err_msg)
 
 
-def assert_archive_privacy_clean(archive: PublicBundleArchive, filter_policy: FilterPolicy | None = None) -> None:
-    """Enforce ``PrivacyFilter`` over all manifest metadata fields, paths, and archive files."""
-    policy, privacy = filter_policy if filter_policy is not None else FilterPolicy(), PrivacyFilter()
-    path_policy = replace(policy, entropy_min_length=4096, entropy_min_bits=8.0)
-    manifest = archive.manifest
-    if manifest.manifest_version != PUBLIC_MANIFEST_VERSION or archive.archive_version != PUBLIC_ARCHIVE_VERSION:
-        raise _fail("unexpected bundle format version")
+def assert_revocation_entry_privacy_clean(
+    privacy: PrivacyFilter, rev: PublicRevocationEntry, policy: FilterPolicy,
+    path_policy: FilterPolicy, meta_err: str, path_err: str,
+) -> None:
+    """Validate strict metadata + public-path privacy parity on a ``PublicRevocationEntry``."""
+    rev_meta: JsonValue = {"public_name": rev.public_id.public_name, "reason_code": rev.reason_code.value,
+                           "bundle_digest": rev.public_id.bundle_digest}
+    _apply_strict(privacy, rev_meta, policy, meta_err)
+    _check_public_path_privacy(privacy, rev.public_id.public_name, policy, path_policy, path_err)
+    _apply_strict(privacy, rev.revoked_at, path_policy, path_err)
 
-    meta_err, path_err = "privacy filter rejected manifest metadata", "privacy filter rejected manifest paths"
+
+def assert_manifest_privacy_clean(
+    privacy: PrivacyFilter, manifest: PublicBundleManifest, policy: FilterPolicy,
+    path_policy: FilterPolicy, *, meta_err: str, path_err: str, extra_paths: Iterable[str] = (),
+) -> None:
+    """Validate archive-parity metadata, paths, skills, and revocations for one ``PublicBundleManifest``."""
     seq_meta: JsonValue = {"bundle_sequence": manifest.bundle_sequence, "bundle_license": manifest.bundle_license}
     _apply_strict(privacy, seq_meta, policy, meta_err)
+    _apply_strict(privacy, manifest.published_at, path_policy, path_err)
+    _check_public_path_privacy(privacy, manifest.target_destination, policy, path_policy, path_err)
     for s in manifest.skills:
         s_meta: JsonValue = {"public_name": s.public_id.public_name, "license_spdx": s.license_spdx,
                              "bundle_digest": s.public_id.bundle_digest, "summary": s.summary}
         _apply_strict(privacy, s_meta, policy, meta_err)
+        _check_public_path_privacy(privacy, s.public_id.public_name, policy, path_policy, path_err)
         for r in s.resources:
             r_meta: JsonValue = {"sha256": r.sha256, "size_bytes": r.size_bytes,
                                  "license_spdx": r.license_spdx, "attribution": r.attribution}
             _apply_strict(privacy, r_meta, policy, meta_err)
-    _apply_strict(privacy, manifest.published_at, path_policy, path_err)
-    _check_public_path_privacy(privacy, manifest.target_destination, policy, path_policy, path_err)
     for rev in manifest.revocations:
-        rev_meta: JsonValue = {"public_name": rev.public_id.public_name, "reason_code": rev.reason_code.value,
-                               "bundle_digest": rev.public_id.bundle_digest}
-        _apply_strict(privacy, rev_meta, policy, meta_err)
-        _apply_strict(privacy, rev.revoked_at, path_policy, path_err)
-
-    ordered_paths = list(dict.fromkeys((*(r.bundle_path for s in manifest.skills for r in s.resources),
-                                        *(f.bundle_path for f in archive.files))))
+        assert_revocation_entry_privacy_clean(privacy, rev, policy, path_policy, meta_err, path_err)
+    ordered_paths = list(dict.fromkeys((*(r.bundle_path for s in manifest.skills for r in s.resources), *extra_paths)))
     seen_paths = set(ordered_paths)
     for bp in ordered_paths:
         _check_public_path_privacy(privacy, bp, policy, path_policy, path_err)
@@ -493,6 +362,20 @@ def assert_archive_privacy_clean(archive: PublicBundleArchive, filter_policy: Fi
             seen_paths.add(parts[2])
             _check_public_path_privacy(privacy, parts[2], policy, path_policy, path_err)
 
+
+def assert_archive_privacy_clean(archive: PublicBundleArchive, filter_policy: FilterPolicy | None = None) -> None:
+    """Enforce ``PrivacyFilter`` over all manifest metadata fields, paths, and archive files."""
+    policy, privacy = filter_policy if filter_policy is not None else FilterPolicy(), PrivacyFilter()
+    path_policy = replace(policy, entropy_min_length=4096, entropy_min_bits=8.0)
+    manifest = archive.manifest
+    if manifest.manifest_version != PUBLIC_MANIFEST_VERSION or archive.archive_version != PUBLIC_ARCHIVE_VERSION:
+        raise _fail("unexpected bundle format version")
+    assert_manifest_privacy_clean(
+        privacy, manifest, policy, path_policy,
+        meta_err="privacy filter rejected manifest metadata",
+        path_err="privacy filter rejected manifest paths",
+        extra_paths=(f.bundle_path for f in archive.files),
+    )
     for bf in archive.files:
         _apply_strict(privacy, _decode_utf8(bf.content_bytes, "non-utf8 public bundle file"),
                       policy, "privacy filter rejected bundle file")

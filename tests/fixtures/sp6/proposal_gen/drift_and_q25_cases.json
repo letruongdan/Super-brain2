@@ -66,7 +66,7 @@
     {
       "case_id": "neg_policy_drift_repo_flags_capture_off",
       "title": "Repo flag automatic_capture flipped true -> false between generate and approve -> invalidated",
-      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "twin_of": "pos_c2_high_risk_ignores_client_low_hint",
       "open_decision_ids": ["DEC-SP6-P03"],
       "open_policy_notes": "DEC-SP6-P03 default invalidates pending proposals when repo flags drift.",
       "request": {
@@ -398,7 +398,7 @@
     {
       "case_id": "neg_target_drift_c6_skill_head_moved",
       "title": "Dynamic c6 skill head moved between generate and approve -> invalidated (§8.6, §8.8)",
-      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "twin_of": "pos_c6_script_skill_activate_ignores_client_low",
       "open_decision_ids": ["DEC-SP6-P04"],
       "open_policy_notes": "skill_activate base revision must remain serving head.",
       "request": {
@@ -428,7 +428,7 @@
     {
       "case_id": "neg_q25_c6_claude_skills_dir_rejected_pre_approval",
       "title": "Q25: c6 targeting .claude/skills/my-skill/SKILL.md rejected BEFORE approval gate (§20#92)",
-      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "twin_of": "pos_c6_script_skill_activate_ignores_client_low",
       "open_decision_ids": [],
       "open_policy_notes": "Closed policy Q25: brain never writes to harness skill directories.",
       "request": {
@@ -488,7 +488,7 @@
     {
       "case_id": "neg_q25_agents_and_gemini_and_git_rejected_pre_approval",
       "title": "Q25: .agents/skills, .gemini/skills, and .git/hooks targets rejected BEFORE approval gate (§20#92)",
-      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "twin_of": "pos_c7_high_risk_new_script_ignores_client_low",
       "open_decision_ids": [],
       "open_policy_notes": "Closed policy Q25: tested across all forbidden skill/internal prefixes in unit suite.",
       "request": {
@@ -518,7 +518,7 @@
     {
       "case_id": "neg_target_drift_c6_resource_quarantined",
       "title": "c6 skill resource quarantined between generate and approve -> invalidated (§8.11, §20#100)",
-      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "twin_of": "pos_c6_script_skill_activate_ignores_client_low",
       "open_decision_ids": ["DEC-SP6-P04"],
       "open_policy_notes": "Quarantine takes immediate effect on pending skill_activate proposals.",
       "request": {
@@ -548,7 +548,7 @@
     {
       "case_id": "neg_target_drift_c6_skill_head_missing",
       "title": "c6 skill head disappears (None) between generate and approve -> invalidated fail-closed (Finding 2b)",
-      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "twin_of": "pos_c6_script_skill_activate_ignores_client_low",
       "open_decision_ids": ["DEC-SP6-P04"],
       "open_policy_notes": "Unconditional skill_head_ref check rejects missing live head against pinned baseline.",
       "request": {
@@ -578,7 +578,7 @@
     {
       "case_id": "neg_target_drift_c6_skill_resources_empty",
       "title": "c6 live skill_resource_digests omitted/empty at approve -> invalidated fail-closed (Finding 2b)",
-      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "twin_of": "pos_c6_script_skill_activate_ignores_client_low",
       "open_decision_ids": ["DEC-SP6-P04"],
       "open_policy_notes": "Oracle never skips empty live skill_resource_digests.",
       "request": {
@@ -608,7 +608,7 @@
     {
       "case_id": "neg_target_drift_c6_skill_resources_drifted",
       "title": "c6 live script resource digest mutated between generate and approve -> invalidated (Finding 2b)",
-      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "twin_of": "pos_c6_script_skill_activate_ignores_client_low",
       "open_decision_ids": ["DEC-SP6-P04"],
       "open_policy_notes": "Any change to skill file digests invalidates pending skill activation.",
       "request": {
@@ -728,7 +728,7 @@
     {
       "case_id": "neg_non_strict_flag_drift_automatic_capture_off",
       "title": "When invalidate_on_any_repo_flag_change=false, disabling automatic_capture still invalidates capture-backed proposal (Finding 2c)",
-      "twin_of": "pos_non_strict_flag_drift_indexing_off_allowed",
+      "twin_of": "pos_c2_high_risk_ignores_client_low_hint",
       "open_decision_ids": ["DEC-SP6-P03"],
       "open_policy_notes": "Lineage-linked automatic_capture disablement always invalidates.",
       "request": {

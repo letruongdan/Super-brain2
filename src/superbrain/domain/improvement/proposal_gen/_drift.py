@@ -2,15 +2,58 @@
 
 from __future__ import annotations
 
-from superbrain.core._kernel_approval import ApprovalAction, ApprovalMessage, RecoveryScope
+import hashlib
+from datetime import datetime
+
+from superbrain.core._kernel_approval import (
+    ApprovalAction,
+    ApprovalChannel,
+    ApprovalMessage,
+    RecoveryScope,
+)
+from superbrain.core._kernel_base import ResourceDigest
+from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.proposals import assert_not_skill_or_internal_target
 from superbrain.domain.improvement.proposal_gen._grant import RecoveryGrant
 from superbrain.domain.improvement.proposal_gen.models import (
+    RESERVED_SKILL_SCOPE_DIGEST_NAME,
     SUPPORTED_RISK_POLICY_VERSIONS,
     GeneratedProposalRecord,
     WorldSnapshot,
 )
+
+_MAX_ITEMS = 1024
+
+
+def expected_phase2_receipt_id(record: GeneratedProposalRecord) -> str:
+    """Compute the canonical Phase-2 receipt identifier bound to proposal_id and challenge nonce."""
+    payload = f"{record.proposal_id}:{record.challenge_preview.nonce}".encode()
+    return f"apr-rcpt-{hashlib.sha256(payload).hexdigest()[:32]}"
+
+
+def expected_phase3_resource_digests(record: GeneratedProposalRecord) -> tuple[ResourceDigest, ...] | None:
+    """Return Phase-3 resource digests, domain-separating C6 skill_scope within the 1024-item cap."""
+    if len(record.resource_digests) > _MAX_ITEMS:
+        return None
+    if record.change_proposal is not None:
+        return record.resource_digests
+    if record.approval_receipt_id != expected_phase2_receipt_id(record):
+        return None
+    scope_indices = [i for i, d in enumerate(record.resource_digests) if d.name == RESERVED_SKILL_SCOPE_DIGEST_NAME]
+    if len(scope_indices) != 1:
+        return None
+    idx = scope_indices[0]
+    p3_scope = digest_bytes(canonical_json({
+        "phase": "apply",
+        "proposal_id": record.proposal_id,
+        "approval_receipt_id": record.approval_receipt_id,
+        "scope": record.resource_digests[idx].digest,
+    }))
+    return tuple(
+        ResourceDigest(RESERVED_SKILL_SCOPE_DIGEST_NAME, p3_scope) if i == idx else d
+        for i, d in enumerate(record.resource_digests)
+    )
 
 
 def detect_policy_and_target_drift(
@@ -40,6 +83,8 @@ def detect_policy_and_target_drift(
         return ErrorCode.POLICY_UNAVAILABLE, "policy_drift:automatic_capture_disabled", True
 
     if record.change_proposal is not None:
+        if len(live.targets) > _MAX_ITEMS or len(record.pinned_targets) > _MAX_ITEMS:
+            return ErrorCode.INVALID_INPUT, "target_limit_exceeded", True
         snap_map = {(e.target_root, e.normalized_rel_path): e for e in live.targets}
         for spec, prop_t in zip(record.pinned_targets, record.change_proposal.targets, strict=True):
             try:
@@ -64,6 +109,8 @@ def detect_policy_and_target_drift(
                 return ErrorCode.REVISION_CONFLICT, "target_drift:managed_slice_changed", True
 
     if record.pinned_skill is not None:
+        if len(record.skill_base_resources) + 1 > _MAX_ITEMS or len(live.skill_resource_digests) + 1 > _MAX_ITEMS:
+            return ErrorCode.INVALID_INPUT, "resource_limit_exceeded", True
         if live.skill_quarantined_or_revoked:
             return ErrorCode.QUARANTINED, "target_drift:skill_quarantined_or_revoked", True
         if live.skill_head_ref != record.pinned_skill.base_head_ref:
@@ -82,14 +129,21 @@ def matches_approval_message(
     *,
     expected_action: ApprovalAction,
     expected_trust_generation: int,
+    expected_resource_digests: tuple[ResourceDigest, ...] | None = None,
 ) -> bool:
     """Verify full subject, digest, target, policy, and generation binding for Phase-2/3 approvals."""
-    expected_digests = sorted(record.resource_digests, key=lambda d: d.name)
+    exp_raw = record.resource_digests if expected_resource_digests is None else expected_resource_digests
+    exp_tgt_raw = record.change_proposal.to_target_files() if record.change_proposal is not None else ()
+    if (
+        len(exp_raw) > _MAX_ITEMS
+        or len(approval.resource_digests) > _MAX_ITEMS
+        or len(exp_tgt_raw) > _MAX_ITEMS
+        or len(approval.target_files) > _MAX_ITEMS
+    ):
+        return False
+    expected_digests = sorted(exp_raw, key=lambda d: d.name)
     actual_digests = sorted(approval.resource_digests, key=lambda d: d.name)
-    expected_targets = sorted(
-        record.change_proposal.to_target_files() if record.change_proposal is not None else (),
-        key=lambda f: (f.root_path, f.normalized_rel_path),
-    )
+    expected_targets = sorted(exp_tgt_raw, key=lambda f: (f.root_path, f.normalized_rel_path))
     actual_targets = sorted(approval.target_files, key=lambda f: (f.root_path, f.normalized_rel_path))
     return (
         approval.store_id == record.pinned_policy.store_id
@@ -117,14 +171,23 @@ def validate_apply_grant_binding(
     grant_trust_generation: int | None,
 ) -> tuple[ErrorCode, str] | None:
     """Validate scoped ``RecoveryGrant`` binding against proposal, payload, receipt, and live policy authority."""
-    if len(recovery_grant.resource_digests) > 1024 or len(recovery_grant.target_files) > 1024:
+    if (
+        len(recovery_grant.resource_digests) > _MAX_ITEMS
+        or len(recovery_grant.target_files) > _MAX_ITEMS
+        or len(record.resource_digests) > _MAX_ITEMS
+        or len(live.policy.active_recovery_grants) > _MAX_ITEMS
+    ):
         return ErrorCode.INVALID_INPUT, "recovery_grant_limit_exceeded"
+    exp_p2 = expected_phase2_receipt_id(record)
+    exp_p3_digs = expected_phase3_resource_digests(record)
+    if record.approval_receipt_id != exp_p2 or exp_p3_digs is None:
+        return ErrorCode.UNAUTHENTICATED, "recovery_grant_scope_mismatch"
     exp_action = ApprovalAction.APPLY if record.change_proposal is not None else record.approval_action
     exp_scopes = (
         (RecoveryScope.CONTINUE, RecoveryScope.CONTINUE_OR_ROLLBACK)
         if record.change_proposal is not None else (RecoveryScope.NONE,)
     )
-    expected_digests = sorted(record.resource_digests, key=lambda d: (d.name, d.digest))
+    expected_digests = sorted(exp_p3_digs, key=lambda d: (d.name, d.digest))
     grant_digests = sorted(recovery_grant.resource_digests, key=lambda d: (d.name, d.digest))
     expected_targets = sorted(
         record.change_proposal.to_target_files() if record.change_proposal is not None else (),
@@ -147,8 +210,6 @@ def validate_apply_grant_binding(
         or recovery_grant.subject_revision != record.subject_revision
         or grant_digests != expected_digests
         or grant_targets != expected_targets
-        or record.approval_receipt_id is None
-        or not record.approval_receipt_id.startswith("apr-rcpt-")
         or not recovery_grant.approval_receipt_id.startswith("apply-rcpt-")
         or recovery_grant.approval_receipt_id == record.approval_receipt_id
     ):
@@ -164,4 +225,51 @@ def validate_apply_grant_binding(
         or not same_j[0].active
     ):
         return ErrorCode.UNAUTHENTICATED, "recovery_grant_inactive_or_stale"
+    return None
+
+
+def verify_apply_approval(
+    record: GeneratedProposalRecord,
+    live: WorldSnapshot,
+    *,
+    apply_approval: ApprovalMessage,
+    channel: ApprovalChannel,
+    signer_id: str | None,
+    now: datetime,
+    consumed_nonces: set[str],
+    allowed: tuple[ApprovalChannel, ...],
+    consume_nonce: bool = True,
+) -> tuple[ErrorCode, str] | None:
+    """Verify Phase-3 apply approval binding, Phase-2 receipt origin, TTL, and nonce consumption."""
+    if channel not in allowed:
+        return ErrorCode.UNAUTHENTICATED, "channel_forbidden_for_risk_or_layer2"
+    if channel is not ApprovalChannel.TERMINAL and not signer_id:
+        return ErrorCode.UNAUTHENTICATED, "signer_id_required"
+    if record.approval_receipt_id != expected_phase2_receipt_id(record):
+        return ErrorCode.UNAUTHENTICATED, "invalid_phase2_approval_receipt"
+    exp_p3 = expected_phase3_resource_digests(record)
+    is_s = record.change_proposal is not None
+    exp_act = ApprovalAction.APPLY if is_s else record.approval_action
+    scopes: tuple[RecoveryScope, ...] = (
+        (RecoveryScope.CONTINUE, RecoveryScope.CONTINUE_OR_ROLLBACK) if is_s else (RecoveryScope.NONE,)
+    )
+    if (
+        exp_p3 is None
+        or apply_approval.recovery_scope not in scopes
+        or not matches_approval_message(
+            record,
+            live,
+            apply_approval,
+            expected_action=exp_act,
+            expected_trust_generation=live.policy.trust_generation,
+            expected_resource_digests=exp_p3,
+        )
+    ):
+        return ErrorCode.REVISION_CONFLICT, "apply_approval_mismatch"
+    if now >= apply_approval.expires_at:
+        return ErrorCode.UNAUTHENTICATED, "approval_expired"
+    if apply_approval.nonce in consumed_nonces or apply_approval.nonce == record.challenge_preview.nonce:
+        return ErrorCode.UNAUTHENTICATED, "approval_nonce_replayed"
+    if consume_nonce:
+        consumed_nonces.add(apply_approval.nonce)
     return None

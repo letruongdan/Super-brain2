@@ -15,7 +15,11 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.measurement import holdout as ho
 from superbrain.domain.measurement import metrics as mt
-from superbrain.domain.measurement.holdout._classify import classify_observation, normalize_task_trial
+from superbrain.domain.measurement.holdout._classify import (
+    classify_observation,
+    normalize_task_trial,
+    parse_holdout_observation,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _D1 = "sha256:" + "1" * 64
@@ -97,18 +101,20 @@ def test_r22_a_unlinked_claims_per_axis_and_nom_ref_scope() -> None:
     res_pos = mt.compute_metrics_oracle(_m_inp((d_w, d_disc), claims=(base_c,)))
     assert any(s.levels.agent_claimed == 1 and s.levels.agent_claimed_tasks == 1 for s in res_pos.skill_slices)
 
-    # Split M8 redaction bypass per axis on valid_nom_task_refs (sk_red nominated in dw_red, redacted in dw_r2).
+    # Split M8 redaction bypass per axis on valid_nom_ctx_refs (sk_red nominated in r1/claude/linux).
     dw_nom = mt.SkillDeliveryRecord("d-n1", "t-m8", "work", "r1", "claude", "linux", "u1",
                                     kern.SelectorPath.RULES, (sk_red,), ())
-    dw_red = mt.SkillDeliveryRecord("d-n2", "t-m8", "work", "r2", "codex", "windows", "u1",
+    dw_red = mt.SkillDeliveryRecord("d-n2", "t-m8", "work", "r1", "claude", "linux", "u1",
                                     kern.SelectorPath.RULES, (), ("sk-red",))
     base_p = mt.SkillPatchEventRecord("p-m8", "t-m8", "r1", "claude", "linux", sk_red, sk_tgt, mt.SkillAuthorKind.AGENT)
-    for bad_p in (
+    for idx, bad_p in enumerate((
         dataclasses.replace(base_p, repo_id="r2"),
         dataclasses.replace(base_p, harness_id="codex"),
         dataclasses.replace(base_p, os_name="windows"),
-    ):
-        res_bp = mt.compute_metrics_oracle(_m_inp((dw_nom, dw_red), patches=(bad_p,)))
+    )):
+        dw_red_ctx = dataclasses.replace(dw_red, delivery_id=f"d-r-{idx}", repo_id=bad_p.repo_id,
+                                         harness_id=bad_p.harness_id, os_name=bad_p.os_name)
+        res_bp = mt.compute_metrics_oracle(_m_inp((dw_nom, dw_red_ctx), patches=(bad_p,)))
         assert not any(
             (s.repo_id, s.harness_id, s.os_name) == (bad_p.repo_id, bad_p.harness_id, bad_p.os_name)
             for s in res_bp.skill_slices if s.skill_ref == sk_red)
@@ -282,39 +288,31 @@ def test_r22_b_evaluator_peeking_mixed_leak_and_relaxed_harm_twin() -> None:
     # Holdout row outside by_lesson_task (holdout_total == 0, non_focal=False invalid delivered) -> leakage_rate == 1.0.
     zero_ht = (_hobs("t-zh", "d-zh", _D2_REF := ho.LessonRef("les-zh", 0, 1, _D2), arm=ho.HoldoutArm.HOLDOUT,
                      delivered=True, exp=ho.ExposureEvidence.READ_ACK, in_denom=False),)
-    ev_zh = ho.evaluate_holdout_batch(zero_ht, deployment_mode=ho.DeploymentMode.MULTI_USER).evaluations[0]
+    ev_zh_batch = ho.evaluate_holdout_batch(zero_ht, deployment_mode=ho.DeploymentMode.MULTI_USER)
+    assert len(ev_zh_batch.evaluations) == 1 and ev_zh_batch.evaluations[0].lesson_ref == _D2_REF
+    ev_zh = ev_zh_batch.evaluations[0]
     assert ev_zh.itt.holdout_assigned_total == 0 and ev_zh.exposure.holdout_leakage_count == 1
     assert ev_zh.exposure.holdout_leakage_rate == pytest.approx(1.0)
-    assert _D2_REF.lesson_id == "les-zh"
 
-    # negative_harm_blocked_by_quality_gate -> relaxed missingness flips dormant_recommended=True.
+    # negative_harm_blocked_by_quality_gate -> shared strict parser + split missingness gates.
     fx = json.loads((_REPO_ROOT / "tests" / "fixtures" / "sp6" / "holdout"
                      / "causal_gates_positive_and_negative_twins.json").read_text(encoding="utf-8"))
     harm_case = next(c for c in cast(list[dict[str, JsonValue]], fx["cases"])
                      if c["case_id"] == "negative_harm_blocked_by_quality_gate")
-    h_obs = tuple(
-        ho.HoldoutTrialObservation(
-            task_id=cast(str, o["task_id"]), delivery_id=cast(str, o["delivery_id"]), seed=cast(int, o["seed"]),
-            policy_version=cast(str, o["policy_version"]),
-            policy_mode=ho.HoldoutPolicyMode(cast(str, o["policy_mode"])),
-            lesson_ref=ho.LessonRef.from_dict(cast(dict[str, JsonValue], o["lesson_ref"])),
-            arm=ho.HoldoutArm(cast(str, o["arm"])), delivered=cast(bool, o["delivered"]),
-            selection_probability=cast(float, o["selection_probability"]),
-            assignment_probability=cast(float, o["assignment_probability"]),
-            exposure_evidence=ho.ExposureEvidence(cast(str, o["exposure_evidence"])),
-            observation_completeness=ho.ObservationCompleteness(cast(str, o["observation_completeness"])),
-            outcome=ho.TaskOutcomeValue(cast(str, o["outcome"])),
-            within_outcome_window=cast(bool, o["within_outcome_window"]),
-            carryover_detected=cast(bool, o["carryover_detected"]),
-            in_denominator=cast(bool, o["in_denominator"]), is_excluded=cast(bool, o["is_excluded"]),
-            prepare_task_mode=ho.PrepareTaskMode(cast(str, o["prepare_task_mode"])),
-            candidate_kind=ho.CandidateKind(cast(str, o["candidate_kind"])))
-        for o in cast(list[dict[str, object]], harm_case["observations"]))
+    h_obs = tuple(parse_holdout_observation(o) for o in cast(list[dict[str, object]], harm_case["observations"]))
     strict_ev = ho.evaluate_holdout_batch(h_obs, deployment_mode=ho.DeploymentMode.MULTI_USER).evaluations[0]
+    only_miss_ev = ho.evaluate_holdout_batch(
+        h_obs, deployment_mode=ho.DeploymentMode.MULTI_USER,
+        gate_config=ho.QualityGateConfig(max_missing_rate=0.9)).evaluations[0]
+    only_diff_ev = ho.evaluate_holdout_batch(
+        h_obs, deployment_mode=ho.DeploymentMode.MULTI_USER,
+        gate_config=ho.QualityGateConfig(max_differential_missingness=0.9)).evaluations[0]
+    assert ("excessive_missingness" in strict_ev.failed_gate_codes
+            and "differential_missingness" in strict_ev.failed_gate_codes)
+    assert not only_miss_ev.dormant_recommended and list(only_miss_ev.failed_gate_codes) == ["differential_missingness"]
+    assert not only_diff_ev.dormant_recommended and list(only_diff_ev.failed_gate_codes) == ["excessive_missingness"]
     relaxed_ev = ho.evaluate_holdout_batch(
         h_obs, deployment_mode=ho.DeploymentMode.MULTI_USER,
         gate_config=ho.QualityGateConfig(max_missing_rate=0.9, max_differential_missingness=0.9)).evaluations[0]
-    assert not strict_ev.dormant_recommended and "excessive_missingness" in strict_ev.failed_gate_codes
-    assert (
-        relaxed_ev.dormant_recommended and relaxed_ev.conclusion is ho.CausalConclusion.CAUSAL_HARM_DORMANT_RECOMMENDED
-    )
+    assert not strict_ev.dormant_recommended and relaxed_ev.dormant_recommended
+    assert relaxed_ev.conclusion is ho.CausalConclusion.CAUSAL_HARM_DORMANT_RECOMMENDED

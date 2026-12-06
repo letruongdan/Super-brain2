@@ -396,6 +396,7 @@ def evaluate_proposal_generation(
             return fail(r_pol, ErrorCode.QUARANTINED, "skill_quarantined_or_revoked", "§8.7", "§8.11")
         if world.skill_head_ref != skill.base_head_ref:
             return fail(r_inv, ErrorCode.REVISION_CONFLICT, "skill_base_head_conflict", "§8.6", "§8.8")
+        # Enforces <= 1023 base resources uniformly across all C6 paths (reserving 1 slot for skill_scope).
         if len(skill.resource_digests) + 1 > _MAX_RESOURCES or len(world.skill_resource_digests) + 1 > _MAX_RESOURCES:
             return fail(r_inv, ErrorCode.INVALID_INPUT, "resource_limit_exceeded", "§11.3")
         exp_res = sorted(_expected_skill_resources(skill), key=lambda d: d.name)

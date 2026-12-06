@@ -79,14 +79,21 @@ def test_fixtures_pin_spec_base_commit_and_open_decisions(fixture_name: str) -> 
     assert len(doc_rows) == 6 and {did: st for did, st in doc_rows} == dto_map
     assert {did for s in _EXPECTED_DECISIONS.values() for did in s} == set(dto_map)
     decisions = cast(list[dict[str, str]], fx["open_policy_decisions"])
-    fx_ids = [d["decision_id"] for d in decisions]
-    assert len(fx_ids) == len(set(fx_ids)) and set(fx_ids) == _EXPECTED_DECISIONS[fixture_name]
-    if fixture_name == "jev_cost_approvals_durability.json":
-        ap5 = next(d for d in decisions if d["decision_id"] == "A-P5")
-        assert "'unavailable' / unavailable when estimate or either CI bound is missing" in ap5["policy"]
-    lb_row = next(r for r in get_metric_dictionary().entries if r.metric_id == "lesson_benefit_holdout")
-    assert ("no failure_reasons" in lb_row.filter_conditions
-            and "finite estimate+CI" in lb_row.filter_conditions)
+    fx_map = {d["decision_id"]: d["policy"] for d in decisions}
+    assert len(fx_map) == len(decisions) and set(fx_map) == _EXPECTED_DECISIONS[fixture_name]
+    if fixture_name == "funnel_retries_and_dups.json":
+        assert fx_map["A-P1"] == next(d.policy for d in DEFAULT_OPEN_POLICY_DECISIONS if d.decision_id == "A-P1")
+    for did, txt in fx_map.items():
+        assert bool(txt.strip()) and (did != "A-P5" or "'unavailable' / unavailable" in txt)
+    md = get_metric_dictionary()
+    doc_ids = re.findall(r"^\|\s*`([a-z0-9_]+)`\s*\|\s*`(?:skill_|passive_|cost|governance|storage|holdout|trends)",
+                         doc_text, flags=re.MULTILINE)
+    assert len(md.entries) == 25 and [r.metric_id for r in md.entries] == doc_ids
+    by_id = {r.metric_id: r for r in md.entries}
+    assert "5-tuple work_ctx" in by_id["skill_agent_claimed"].filter_conditions
+    lb_row = by_id["lesson_benefit_holdout"]
+    assert ("no failure_reasons" in lb_row.filter_conditions and "finite estimate+CI" in lb_row.filter_conditions
+            and lb_row.coverage_fields == ("control_n", "treatment_n", "quality_gates_passed"))
     report = build_sp6_metrics_report_from_dict(_oracle_dict(fx))
     assert isinstance(report, Sp6MetricsReport)
     assert report.open_policy_decisions == DEFAULT_OPEN_POLICY_DECISIONS
@@ -125,14 +132,9 @@ def test_funnel_retries_dups_served_only_explicit_and_discover() -> None:
     assert sl.claim_label is ClaimLabel.CORRELATIONAL
 
     aud_exp = cast(dict[str, int], exp["audit"])
-    assert res.funnel_audit.excluded_discover_count == aud_exp["excluded_discover_count"] == 1
-    assert res.funnel_audit.deduped_delivery_replay_count == aud_exp["deduped_delivery_replay_count"] == 1
-    assert res.funnel_audit.deduped_receipt_replay_count == aud_exp["deduped_receipt_replay_count"] == 1
-    assert res.funnel_audit.duplicate_read_ack_ignored_count == aud_exp["duplicate_read_ack_ignored_count"] == 1
-    assert res.funnel_audit.invalid_read_ack_count == aud_exp["invalid_read_ack_count"] == 1
-    assert res.funnel_audit.unverified_send_attempt_count == aud_exp["unverified_send_attempt_count"] == 1
-    assert res.funnel_audit.unverified_observed_count == aud_exp["unverified_observed_count"] == 1
-    assert res.funnel_audit.redacted_delivery_items_count == aud_exp["redacted_delivery_items_count"] == 2
+    assert len(aud_exp) == 10
+    for k_aud, v_aud in aud_exp.items():
+        assert getattr(res.funnel_audit, k_aud) == v_aud
 
 
 def test_local_file_without_delivery_pin_change_and_restore_epochs() -> None:
@@ -182,6 +184,9 @@ def test_passive_missing_outcomes_capture_off_and_comparability() -> None:
     assert res.cross_harness_comparability_warning is exp["comparability_warning"]
     assert res.comparability_reasons == tuple(cast(list[str], exp["comparability_reasons"]))
     by_repo = {(p.repo_id, p.harness_id, p.task_kind): p for p in res.passive_slices}
+    assert len(res.passive_slices) == 4 and set(by_repo) == {
+        ("repo-active", "claude-code", "bugfix"), ("repo-active", "codex", "bugfix"),
+        ("repo-disabled", "claude-code", "bugfix"), ("repo-unlisted", "claude-code", "bugfix")}
     cl, ac = by_repo[("repo-active", "claude-code", "bugfix")], cast(dict[str, JsonValue], exp["active_claude_slice"])
     assert cl.status.value == ac["status"] and cl.claim_label.value == ac["claim_label"]
     assert (cl.task_count, cl.known_outcome_count, cl.unknown_outcome_count, cl.success_count,
@@ -243,6 +248,7 @@ def test_jev_cost_approvals_durability_lessons_and_trends() -> None:
     pl_res = compute_metrics_oracle(parse_metrics_input(raw_pl))
     assert pl_res.durability.active_tier == "power_loss_durable" and pl_res.durability.power_loss_claim_allowed is True
     by_lesson, le = {b.lesson_id: b for b in res.lesson_benefits}, cast(dict[str, dict[str, str]], exp["lessons"])
+    assert len(le) > 0 and set(by_lesson) == set(le)
     for lid, exp_l in le.items():
         assert (by_lesson[lid].status.value == exp_l["status"]
                 and by_lesson[lid].claim_label.value == exp_l["claim_label"])
@@ -283,7 +289,7 @@ def test_canonical_json_permutation_invariance_and_query_filters() -> None:
     assert qj.status is MetricStatus.OK and json.loads(qj.to_json())["summary"]["known_cost"] == "0.425"
 
     md = get_metric_dictionary()
-    assert len(md.entries) >= 24
+    assert len(md.entries) == 25
     assert json.loads(md.to_json())["pins"]["spec_sha256"] == PINNED_SPEC_SHA256
     assert build_sp6_metrics_report(inp).pins.base_commit == PINNED_BASE_COMMIT
 

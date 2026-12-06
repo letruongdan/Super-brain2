@@ -99,7 +99,7 @@ def test_r22_c_p1_skew_reverify_o1_restore_idempotent_revocations_and_subject_bi
         skew_pol, skew_clk, observed_manifests=[], channel=ka.ApprovalChannel.PASSKEY_UV,
         approval=_sign_pol(skew_pol, sub_skew, nonce="sk-ok"), now=_NOW,
         restored_quarantined_digests=(_D1,), restored_revoked_skill_ids=("sk-old",), security_markers_reverified=True)
-    assert not rec_p.reconciliation_required and rec_l.security_epoch_hwm == 3
+    assert not rec_p.reconciliation_required and rec_l.security_epoch_hwm == 2 and rec_p.security_epoch == 2
 
     # 2. Warm restore O1 divergence (UNRESOLVED or differing SPDX) preserves UNRESOLVED & latches reconciliation.
     live_unres = dataclasses.replace(pol, o1_policy=pb.O1LicensePolicy(pb.O1DecisionStatus.UNRESOLVED, None))
@@ -138,11 +138,13 @@ def test_r22_c_p1_closure_unemitted_withdrawn_crash_unpersisted_and_privacy_gate
         pb.commit_export_intent(
             pol, pb.LockHwmState(), export_id="e-bad", manifest=st.manifest, skills=(), nonce="n-cl")
     bad_rec = pb.ExportIntentRecord("e-ret", 1, _DEST, st.manifest_digest, pb.ExportIntentStatus.EXPORTED,
-                                    (), (), _TS, _TS)
+                                    st.skill_records, (), _TS, _TS)
+    object.__setattr__(bad_rec, "skills", ())
     bad_pol = dataclasses.replace(pol, export_intents={"e-ret": bad_rec}, next_bundle_sequence=2,
                                   reconciliation_required=True)
-    sub_ret = pb.reconcile_subject_id(store_id=pol.store_id, trust_generation=pol.trust_generation,
-                                      observed_manifests=[st.manifest], known_records=st.skill_records)
+    sub_ret = pb.reconcile_subject_id(
+        store_id=pol.store_id, trust_generation=pol.trust_generation, observed_manifests=[st.manifest],
+        known_records=st.skill_records, repo_policies=bad_pol.repo_policies, o1_policy=bad_pol.o1_policy)
     with pytest.raises(BrainError, match="skills closure mismatch"):
         pb.reconcile_policy_exports(bad_pol, pb.LockHwmState(export_sequence_hwm=1, reconciliation_required=True),
                                     observed_manifests=[st.manifest], approval=_sign_pol(bad_pol, sub_ret, nonce="rc"),
@@ -164,8 +166,9 @@ def test_r22_c_p1_closure_unemitted_withdrawn_crash_unpersisted_and_privacy_gate
     with pytest.raises(BrainError) as exc_cmp:
         pb.record_export_completed(p_un, export_id=rec_un.export_id, completed_at=_TS)
     assert exc_cmp.value.code is ErrorCode.REVISION_CONFLICT
-    sub_late = pb.reconcile_subject_id(store_id=p_un.store_id, trust_generation=p_un.trust_generation,
-                                       observed_manifests=[st.manifest], known_records=st.skill_records)
+    sub_late = pb.reconcile_subject_id(
+        store_id=p_un.store_id, trust_generation=p_un.trust_generation, observed_manifests=[st.manifest],
+        known_records=st.skill_records, repo_policies=p_un.repo_policies, o1_policy=p_un.o1_policy)
     p_upg, _ = pb.reconcile_policy_exports(
         p_un, l_un, observed_manifests=[st.manifest], approval=_sign_pol(p_un, sub_late, nonce="n-late"),
         channel=ka.ApprovalChannel.PASSKEY_UV, now=_NOW, known_records=st.skill_records)
@@ -177,12 +180,12 @@ def test_r22_c_p1_closure_unemitted_withdrawn_crash_unpersisted_and_privacy_gate
     with pytest.raises(BrainError, match="archive_check_fn"):
         pb.publish_approved_bundle(st, export_id="e-nochk", approval=_sign_pub(st, pol, nonce="nc1"),
                                    current_candidates=[cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
-                                   now=_NOW, completed_at=_TS, emit_fn=emitted.append,
+                                   now=_NOW, completed_at=_TS, emit_fn=lambda a: emitted.append(a) or True,
                                    on_intent_committed=lambda _p, _l: None)
     assert not emitted
     unp = pb.publish_approved_bundle(st, export_id="e-unp", approval=_sign_pub(st, pol, nonce="nc2"),
                                      current_candidates=[cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
-                                     now=_NOW, completed_at=_TS, emit_fn=emitted.append,
+                                     now=_NOW, completed_at=_TS, emit_fn=lambda a: emitted.append(a) or True,
                                      on_intent_committed=lambda _p, _l: None,
                                      archive_check_fn=pb_app.assert_archive_privacy_clean)
     assert not unp.completed and unp.policy.export_intents["e-unp"].status is pb.ExportIntentStatus.MAYBE_EXPORTED
@@ -211,7 +214,8 @@ def test_r22_c_p1_closure_unemitted_withdrawn_crash_unpersisted_and_privacy_gate
         dataclasses.replace(pol, reconciliation_required=True), pb.PublicSkillId("pub-secret-env", _D2), revoked_at=_TS)
     fp = FilterPolicy(blocked_path_patterns=("*secret*",))
     sub_r0 = pb.reconcile_subject_id(
-        store_id=pol.store_id, trust_generation=pol.trust_generation, observed_manifests=[])
+        store_id=pol.store_id, trust_generation=pol.trust_generation, observed_manifests=[],
+        repo_policies=pol_dirty_rev.repo_policies, o1_policy=pol_dirty_rev.o1_policy)
     _, _, dto_dirty = pb_app.reconcile_public_bundle_history(
         pol_dirty_rev, pb.LockHwmState(reconciliation_required=True), observed_manifests=[],
         approval=_sign_pol(pol_dirty_rev, sub_r0, nonce="nr0"), channel=ka.ApprovalChannel.PASSKEY_UV, now=_NOW,
@@ -264,6 +268,13 @@ def test_r22_d_phase3_grants_uniqueness_limits_and_c_to_d_boundary() -> None:
     with pytest.raises(BrainError, match="approval_nonce_replayed"):
         pg.issue_recovery_grant(app_r, w_s, journal_id="j-rep", apply_approval=apply_ok,
                                 channel=ka.ApprovalChannel.SSH_KEY, signer_id="s1", now=_NOW, consumed_nonces=used)
+    w_drift = dataclasses.replace(w_s, policy=dataclasses.replace(pol, trust_generation=99))
+    drift_nonces: set[str] = set()
+    with pytest.raises(BrainError, match="policy_drift:trust_generation"):
+        pg.issue_recovery_grant(app_r, w_drift, journal_id="j-drift", apply_approval=apply_ok,
+                                channel=ka.ApprovalChannel.SSH_KEY, signer_id="s1", now=_NOW,
+                                consumed_nonces=drift_nonces)
+    assert not drift_nonces
     grant = pg.issue_recovery_grant(app_r, w_s, journal_id="j-ok", apply_approval=apply_ok,
                                     channel=ka.ApprovalChannel.SSH_KEY, signer_id="s1", now=_NOW, consumed_nonces=set())
     assert grant.approval_receipt_id.startswith("apply-rcpt-")
@@ -349,12 +360,12 @@ def test_r22_d_phase3_grants_uniqueness_limits_and_c_to_d_boundary() -> None:
     _, dto_cross = pb_app.publish_public_bundle_checked(
         pb_st, export_id="exp-cross", approval=c6_apr, current_candidates=[pb_cand], policy=pb_pol,
         lock=pb.LockHwmState(), rights_matrix=pb_mat, now=_NOW, completed_at=_TS,
-        emit_fn=lambda a: reg.__setitem__(0, reg[0].record_received(a)),
+        emit_fn=lambda a: reg.__setitem__(0, reg[0].record_received(a)) or True,
         on_intent_committed=lambda _p, _l: None, on_export_completed=lambda _p: None)
     assert dto_cross.reject_code == pb.RejectCode.APPROVAL_SUBJECT_MISMATCH.value and not reg[0].published_bundles
     ok_out, dto_pub = pb_app.publish_public_bundle_checked(
         pb_st, export_id="exp-real", approval=_sign_pub(pb_st, pb_pol, nonce="nr-ok"),
         current_candidates=[pb_cand], policy=pb_pol, lock=pb.LockHwmState(), rights_matrix=pb_mat,
-        now=_NOW, completed_at=_TS, emit_fn=lambda a: reg.__setitem__(0, reg[0].record_received(a)),
+        now=_NOW, completed_at=_TS, emit_fn=lambda a: reg.__setitem__(0, reg[0].record_received(a)) or True,
         on_intent_committed=lambda _p, _l: None, on_export_completed=lambda _p: None)
     assert ok_out is not None and dto_pub.outcome == "published" and len(reg[0].published_bundles) == 1

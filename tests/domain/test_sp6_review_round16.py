@@ -174,8 +174,7 @@ def test_r16_p1_3_evaluator_catches_inconsistent_inactive_to_active_and_same_del
                  comp=ho.ObservationCompleteness.MISSING, out=ho.TaskOutcomeValue.UNKNOWN, in_denom=False,
                  consistent=r1.consistent_with_prior_task_delivery),
             _obs("tf", "d2", ref, arm=a2.arm, delivered=a2.delivered, exp=ho.ExposureEvidence.UNKNOWN,
-                 in_denom=a2.in_denominator, consistent=r2.consistent_with_prior_task_delivery),
-        )
+                 in_denom=a2.in_denominator, consistent=r2.consistent_with_prior_task_delivery))
         ev_bad = ho.evaluate_holdout_batch(obs_bad, deployment_mode=ho.DeploymentMode.MULTI_USER)
         assert "inconsistent_task_assignment" in ev_bad.pipeline_violations
         assert not ev_bad.evaluations[0].pipeline_has_valid_assignments
@@ -187,8 +186,7 @@ def test_r16_p1_3_evaluator_catches_inconsistent_inactive_to_active_and_same_del
                    exp=ho.ExposureEvidence.UNKNOWN, comp=ho.ObservationCompleteness.MISSING,
                    out=ho.TaskOutcomeValue.UNKNOWN, in_denom=False, delivery_sequence=2)
     for perm in ((o_show, o_inact), (o_inact, o_show)):
-        assert ho.evaluate_holdout_batch(
-            perm, deployment_mode=ho.DeploymentMode.MULTI_USER).pipeline_violations == ()
+        assert ho.evaluate_holdout_batch(perm, deployment_mode=ho.DeploymentMode.MULTI_USER).pipeline_violations == ()
     same_did = _obs("t-dh3", "d1", ref, arm=ho.HoldoutArm.INELIGIBLE_INACTIVE, delivered=False,
                     exp=ho.ExposureEvidence.UNKNOWN, comp=ho.ObservationCompleteness.MISSING,
                     out=ho.TaskOutcomeValue.UNKNOWN, in_denom=False)
@@ -274,7 +272,8 @@ def test_r16_p2_2_exact_alpha_boundary_dto_precision_and_metrics_doc_parity() ->
     pos_at_alpha = _finalize_lesson_eval(base_ev, 0.05, cfg)
     assert (pos_at_alpha.causal_benefit_supported
             and pos_at_alpha.conclusion is ho.CausalConclusion.CAUSAL_BENEFIT_SUPPORTED)
-    harm_item = dataclasses.replace(base_ev, itt=dataclasses.replace(base_ev.itt, ci_95_low=-0.4, ci_95_high=-0.1))
+    harm_item = dataclasses.replace(base_ev, itt=dataclasses.replace(
+        base_ev.itt, ci_95_low=-0.4, ci_95_high=-0.1, manski_worst_case_low=-0.45, manski_worst_case_high=-0.05))
     harm_at_alpha = _finalize_lesson_eval(harm_item, 0.05, cfg)
     assert (harm_at_alpha.dormant_recommended
             and harm_at_alpha.conclusion is ho.CausalConclusion.CAUSAL_HARM_DORMANT_RECOMMENDED)
@@ -401,11 +400,12 @@ def test_r17_p2_1_redacted_task_blocks_unnominated_local_obs_and_discover_redact
                  mt.SkillPatchEventRecord("pa-clean", "t-clean", "r1", "claude", "linux", sk_clean, sk0,
                                           mt.SkillAuthorKind.AGENT))))
     by_id = {(s.skill_ref.skill_id, s.skill_ref.revision_epoch): s for s in res.skill_slices}
-    assert ("sk-disc", 0) not in by_id and by_id[("sk-shared", 0)].unattributed_local_digest_match_count == 0
-    assert by_id[("sk-shared", 1)].unattributed_local_digest_match_count == 0
-    assert res.funnel_audit.unattributed_local_digest_match_count == 1
-    assert res.funnel_audit.unverified_observed_count == 6 and res.funnel_audit.invalid_send_receipt_count == 1
-    assert by_id[("sk-clean", 0)].unattributed_local_digest_match_count == 1
+    assert (by_id[("sk-shared", 0)].unattributed_local_digest_match_count
+            == by_id[("sk-shared", 1)].unattributed_local_digest_match_count == 0)
+    assert by_id[("sk-disc", 0)].explicit_served_count == 1 and by_id[("sk-disc", 0)].levels.agent_claimed == 0
+    assert (res.funnel_audit.unattributed_local_digest_match_count == 2
+            and res.funnel_audit.invalid_send_receipt_count == 0 and res.funnel_audit.unverified_observed_count == 5
+            and by_id[("sk-clean", 0)].unattributed_local_digest_match_count == 1)
 
 
 def test_r17_p2_2_simulator_inactive_irreversible_and_evaluator_non_rand_delivery_conflicts() -> None:

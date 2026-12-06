@@ -132,20 +132,22 @@ def test_r20_ab_p2_1_unlinked_claim_work_vs_discover_and_multi_axis_nominations(
     d_red = mt.SkillDeliveryRecord("d-red", "t-work", "work", "r1", "claude", "linux", "u1",
                                    kern.SelectorPath.RULES, (), ("sk-1",))
     base_pt = mt.SkillPatchEventRecord("p-base", "t-work", "r1", "claude", "linux", sk0, sk1, mt.SkillAuthorKind.AGENT)
-    for bad_rc, bad_ob, bad_pt in (
+    for idx, (bad_rc, bad_ob, bad_pt) in enumerate((
         (dataclasses.replace(base_rc, repo_id="r2"), dataclasses.replace(base_ob, repo_id="r2"),
          dataclasses.replace(base_pt, repo_id="r2")),
         (dataclasses.replace(base_rc, harness_id="codex"), dataclasses.replace(base_ob, harness_id="codex"),
          dataclasses.replace(base_pt, harness_id="codex")),
         (dataclasses.replace(base_rc, os_name="windows"), dataclasses.replace(base_ob, os_name="windows"),
          dataclasses.replace(base_pt, os_name="windows")),
-    ):
+    )):
+        d_red_ctx = dataclasses.replace(d_red, delivery_id=f"d-red-{idx}", repo_id=bad_pt.repo_id,
+                                        harness_id=bad_pt.harness_id, os_name=bad_pt.os_name)
         res_rc = mt.compute_metrics_oracle(_m_inp((d_work,), rcpts=(bad_rc,)))
         assert res_rc.funnel_audit.invalid_send_receipt_count == 1
         res_ob = mt.compute_metrics_oracle(_m_inp((d_work,), obs=(bad_ob,)))
         assert res_ob.funnel_audit.unattributed_local_digest_match_count == 1
         assert all(s.levels.observed == 0 for s in res_ob.skill_slices)
-        res_pt = mt.compute_metrics_oracle(_m_inp((d_work, d_red), patches=(bad_pt,)))
+        res_pt = mt.compute_metrics_oracle(_m_inp((d_work, d_red_ctx), patches=(bad_pt,)))
         assert (bad_pt.repo_id, bad_pt.harness_id, bad_pt.os_name) not in {
             (s.repo_id, s.harness_id, s.os_name) for s in res_pt.skill_slices
         }
@@ -240,25 +242,35 @@ def test_r20_b_p1_inactive_chronology_dup_seq_and_work_partial_conflict() -> Non
     assert ok_opt2.pipeline_violations == () and {e.lesson_ref for e in ok_opt2.evaluations} == {ref_a, ref_b}
     assert all(e.pipeline_has_valid_assignments for e in ok_opt2.evaluations)
 
-    # 3. Conflicting WORK COMPLETE outcomes flag ALL WORK refs on task_id incl. non-COMPLETE-only cohorts.
+    # 3. Conflicting WORK COMPLETE outcomes flag ALL WORK refs on task_id incl. causal MULTI_USER >=30/arm + clean twin.
     ref_c, ref_d = ho.LessonRef("les-c", 0, 1, _D3), ho.LessonRef("les-d", 0, 1, _D4)
-    ev_conf = ho.evaluate_holdout_batch((
+    cohort_c = ho.simulate_trial_observations(
+        seed=11, policy=ho.HoldoutPolicyConfig("pv-1", ho.HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, 0.5),
+        lesson_ref=ref_c, num_tasks=90, baseline_success_rate=0.20, true_effect=0.55,
+        read_ack_rate=0.9, served_only_rate=0.05)
+    clean_ev = ho.evaluate_holdout_batch(cohort_c, deployment_mode=ho.DeploymentMode.MULTI_USER)
+    clean_c = clean_ev.evaluations[0]
+    assert (clean_c.pipeline_has_valid_assignments and clean_c.causal_claim_permitted
+            and clean_c.itt.show_complete_count >= 30 and clean_c.itt.holdout_complete_count >= 30
+            and clean_c.evidence_label is ho.EvidenceLabel.CAUSAL and clean_c.causal_benefit_supported)
+    conf_rows = (
         _obs("t-c", "dc1", ref_a, comp=ho.ObservationCompleteness.COMPLETE, out=ho.TaskOutcomeValue.SUCCESS),
         _obs("t-c", "dc2", ref_b, comp=ho.ObservationCompleteness.COMPLETE, out=ho.TaskOutcomeValue.FAILURE,
              in_denom=False),
-        _obs("t-c-ok", "dc-ok", ref_c, comp=ho.ObservationCompleteness.COMPLETE, out=ho.TaskOutcomeValue.SUCCESS),
         _obs("t-c", "dc3", ref_c, comp=ho.ObservationCompleteness.PARTIAL, out=ho.TaskOutcomeValue.UNKNOWN,
              in_denom=False),
-        _obs("t-other", "do1", ref_d, comp=ho.ObservationCompleteness.COMPLETE, out=ho.TaskOutcomeValue.SUCCESS)))
-    assert "conflicting_task_outcomes" in ev_conf.pipeline_violations
-    by_r = {e.lesson_ref: e for e in ev_conf.evaluations}
-    assert set(by_r) == {ref_a, ref_b, ref_c, ref_d}
-    for r_bad in (ref_a, ref_b, ref_c):
-        assert not by_r[r_bad].pipeline_has_valid_assignments and not by_r[r_bad].causal_claim_permitted
-        assert by_r[r_bad].evidence_label is ho.EvidenceLabel.CORRELATIONAL
-        assert "conflicting_task_outcomes" in by_r[r_bad].quality_checks[0].observed
-    assert by_r[ref_d].pipeline_has_valid_assignments and (
-        "conflicting_task_outcomes" not in by_r[ref_d].quality_checks[0].observed)
+        _obs("t-other", "do1", ref_d, comp=ho.ObservationCompleteness.COMPLETE, out=ho.TaskOutcomeValue.SUCCESS))
+    for order in (conf_rows, tuple(reversed(conf_rows))):
+        ev_conf = ho.evaluate_holdout_batch((*cohort_c, *order), deployment_mode=ho.DeploymentMode.MULTI_USER)
+        assert "conflicting_task_outcomes" in ev_conf.pipeline_violations
+        by_r = {e.lesson_ref: e for e in ev_conf.evaluations}
+        assert set(by_r) == {ref_a, ref_b, ref_c, ref_d}
+        for r_bad in (ref_a, ref_b, ref_c):
+            assert not by_r[r_bad].pipeline_has_valid_assignments and not by_r[r_bad].causal_claim_permitted
+            assert by_r[r_bad].evidence_label is ho.EvidenceLabel.CORRELATIONAL
+            assert "conflicting_task_outcomes" in by_r[r_bad].quality_checks[0].observed
+        assert by_r[ref_d].pipeline_has_valid_assignments and (
+            "conflicting_task_outcomes" not in by_r[ref_d].quality_checks[0].observed)
 
 
 def test_r20_b_p1_4_simulator_per_lesson_carryover_and_inactive_isolation() -> None:
@@ -359,6 +371,15 @@ def test_r20_b_p2_discover_handoff_lifecycle_post_window_and_sort_order() -> Non
         seed=5, policy=ho.HoldoutPolicyConfig("pv-1", ho.HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, 0.5),
         lesson_ref=ref, num_tasks=80, baseline_success_rate=0.25, true_effect=0.5,
         read_ack_rate=0.9, served_only_rate=0.05)
+    for clean_pair in (
+        (_obs("th-c", "dc1", ref, arm=ho.HoldoutArm.HOLDOUT, delivered=False,
+              exp=ho.ExposureEvidence.UNKNOWN, deliv_seq=1),
+         _obs("th-c", "dc2", ref, arm=ho.HoldoutArm.HOLDOUT, delivered=False,
+              exp=ho.ExposureEvidence.UNKNOWN, deliv_seq=2)),
+    ):
+        ev_clean = ho.evaluate_holdout_batch((*base_h, *clean_pair), deployment_mode=ho.DeploymentMode.MULTI_USER)
+        assert ev_clean.evaluations[0].exposure.holdout_leakage_count == 0
+        assert ev_clean.evaluations[0].causal_claim_permitted
     for pair in ((h_false, h_true), (h_true, h_false)):
         ev_m = ho.evaluate_holdout_batch((*base_h, *pair), deployment_mode=ho.DeploymentMode.MULTI_USER).evaluations[0]
         assert ev_m.exposure.holdout_leakage_count == 1 and not ev_m.causal_claim_permitted

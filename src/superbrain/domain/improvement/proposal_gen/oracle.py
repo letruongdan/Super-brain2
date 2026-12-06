@@ -19,8 +19,11 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.proposals import ProposalStatus
 from superbrain.domain.improvement.proposal_gen._drift import (
     detect_policy_and_target_drift,
+    expected_phase2_receipt_id,
+    expected_phase3_resource_digests,
     matches_approval_message,
     validate_apply_grant_binding,
+    verify_apply_approval,
 )
 from superbrain.domain.improvement.proposal_gen._evidence import compute_terminal_eligibility
 from superbrain.domain.improvement.proposal_gen._grant import RecoveryGrant
@@ -239,31 +242,6 @@ def _reject_phase(
     )
 
 
-def _verify_apply_approval(
-    record: GeneratedProposalRecord, live: WorldSnapshot, *, apply_approval: ApprovalMessage,
-    channel: ApprovalChannel, signer_id: str | None, now: datetime, consumed_nonces: set[str],
-    allowed: tuple[ApprovalChannel, ...],
-) -> tuple[ErrorCode, str] | None:
-    if channel not in allowed:
-        return ErrorCode.UNAUTHENTICATED, "channel_forbidden_for_risk_or_layer2"
-    if channel is not ApprovalChannel.TERMINAL and not signer_id:
-        return ErrorCode.UNAUTHENTICATED, "signer_id_required"
-    is_s = record.change_proposal is not None
-    exp_act = ApprovalAction.APPLY if is_s else record.approval_action
-    scopes: tuple[RecoveryScope, ...] = (RecoveryScope.CONTINUE, RecoveryScope.CONTINUE_OR_ROLLBACK) if is_s else (
-        RecoveryScope.NONE,)
-    if apply_approval.recovery_scope not in scopes or not matches_approval_message(
-        record, live, apply_approval, expected_action=exp_act,
-        expected_trust_generation=live.policy.trust_generation,
-    ):
-        return ErrorCode.REVISION_CONFLICT, "apply_approval_mismatch"
-    if now >= apply_approval.expires_at:
-        return ErrorCode.UNAUTHENTICATED, "approval_expired"
-    if apply_approval.nonce in consumed_nonces:
-        return ErrorCode.UNAUTHENTICATED, "approval_nonce_replayed"
-    consumed_nonces.add(apply_approval.nonce)
-    return None
-
 def issue_recovery_grant(
     record: GeneratedProposalRecord, live: WorldSnapshot, *, journal_id: str,
     apply_approval: ApprovalMessage, channel: ApprovalChannel, signer_id: str | None,
@@ -272,8 +250,12 @@ def issue_recovery_grant(
     """Create a Phase-3 ``RecoveryGrant`` bound to a verified Phase-3 ``apply_approval`` and live snapshot."""
     if record.status is not ProposalStatus.APPROVED:
         raise BrainError(ErrorCode.REVISION_CONFLICT, "recovery grant requires an approved proposal")
-    if not record.approval_receipt_id or not record.approval_receipt_id.startswith("apr-rcpt-"):
+    if not record.approval_receipt_id or record.approval_receipt_id != expected_phase2_receipt_id(record):
         raise BrainError(ErrorCode.UNAUTHENTICATED, "approved proposal lacks verified approval_receipt_id")
+    if len(live.policy.active_recovery_grants) > 1024:
+        raise BrainError(ErrorCode.INVALID_INPUT, "recovery_grant_limit_exceeded")
+    if any(g.journal_id == journal_id for g in live.policy.active_recovery_grants):
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "duplicate_recovery_grant_journal_id")
     drift_code, drift_reason, _ = detect_policy_and_target_drift(record, live)
     if drift_code is not None:
         raise BrainError(drift_code, drift_reason or "drift_detected")
@@ -281,18 +263,26 @@ def issue_recovery_grant(
     allowed = tuple(
         sorted(required_channels(record.approval_action, record.risk_level, terminal_eligible=term_ok), key=str)
     )
-    err = _verify_apply_approval(record, live, apply_approval=apply_approval, channel=channel, signer_id=signer_id,
-                                 now=now, consumed_nonces=consumed_nonces, allowed=allowed)
+    err = verify_apply_approval(
+        record, live, apply_approval=apply_approval, channel=channel, signer_id=signer_id,
+        now=now, consumed_nonces=consumed_nonces, allowed=allowed, consume_nonce=False,
+    )
     if err is not None:
         raise BrainError(err[0], err[1])
-    receipt_id = f"apply-rcpt-{hashlib.sha256(apply_approval.nonce.encode('utf-8')).hexdigest()[:32]}"
+    p3_digs = expected_phase3_resource_digests(record)
+    if p3_digs is None:
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid_c6_phase3_scope")
+    rcpt_pay = f"{record.proposal_id}:{apply_approval.nonce}".encode()
+    receipt_id = f"apply-rcpt-{hashlib.sha256(rcpt_pay).hexdigest()[:32]}"
     targets = record.change_proposal.to_target_files() if record.change_proposal is not None else ()
-    return RecoveryGrant(
+    grant = RecoveryGrant(
         journal_id=journal_id, proposal_id=record.proposal_id, subject_id=record.subject_id,
         action=apply_approval.action, trust_generation=live.policy.trust_generation,
         recovery_scope=apply_approval.recovery_scope, store_id=live.policy.store_id, owner_id=record.owner_id,
-        subject_revision=record.subject_revision, resource_digests=record.resource_digests,
+        subject_revision=record.subject_revision, resource_digests=p3_digs,
         target_files=targets, approval_receipt_id=receipt_id, active=active)
+    consumed_nonces.add(apply_approval.nonce)
+    return grant
 
 
 def approve_proposal(
@@ -330,7 +320,7 @@ def approve_proposal(
     if channel is not ApprovalChannel.TERMINAL and not signer_id:
         return None, fail(ErrorCode.UNAUTHENTICATED, "signer_id_required")
     consumed_nonces.add(approval.nonce)
-    receipt_id = f"apr-rcpt-{hashlib.sha256(approval.nonce.encode('utf-8')).hexdigest()[:32]}"
+    receipt_id = expected_phase2_receipt_id(replace(record, challenge_preview=approval))
     approved = replace(
         record, status=ProposalStatus.APPROVED, challenge_preview=approval,
         allowed_channels=allowed, terminal_eligible=terminal_ok, approval_receipt_id=receipt_id,
@@ -365,6 +355,8 @@ def apply_proposal(
 
     if record.status is not ProposalStatus.APPROVED:
         return None, fail(ErrorCode.REVISION_CONFLICT, "proposal_not_approved", regen=True, status=record.status.value)
+    if not record.approval_receipt_id or record.approval_receipt_id != expected_phase2_receipt_id(record):
+        return None, fail(ErrorCode.UNAUTHENTICATED, "invalid_phase2_approval_receipt", regen=True)
     if apply_approval is None and recovery_grant is None:
         return None, fail(ErrorCode.UNAUTHENTICATED, "apply_approval_or_grant_required", status="approved")
     if recovery_grant is not None:
@@ -384,7 +376,7 @@ def apply_proposal(
     if apply_approval is not None:
         if now is None or consumed_nonces is None or apply_channel is None:
             return None, fail(ErrorCode.UNAUTHENTICATED, "apply_approval_metadata_required", status="approved")
-        err = _verify_apply_approval(
+        err = verify_apply_approval(
             record, live, apply_approval=apply_approval, channel=apply_channel, signer_id=apply_signer_id,
             now=now, consumed_nonces=consumed_nonces, allowed=allowed,
         )
@@ -438,32 +430,27 @@ def evaluate_end_to_end_oracle(
             grant_trust_generation=grant_trust_generation, recovery_grant=recovery_grant,
         )
     elif grant_active and grant_trust_generation is None:
-        apply_msg = (
-            build_apply_challenge(
-                approved_rec, nonce=f"apply-{approved_rec.challenge_preview.nonce}", now=app_time
-            )
-            if approved_rec.change_proposal is not None
-            else replace(
-                approved_rec.challenge_preview,
-                nonce=f"apply-{approved_rec.challenge_preview.nonce}",
-                expires_at=app_time + timedelta(minutes=10),
-            )
+        apply_msg = build_apply_challenge(
+            approved_rec, nonce=f"apply-{approved_rec.challenge_preview.nonce}", now=app_time,
         )
         _, fin_phase = apply_proposal(
             approved_rec, fin_world, grant_active=grant_active, apply_approval=apply_msg,
             apply_channel=approval_channel, apply_signer_id=signer_id, now=app_time, consumed_nonces=consumed,
         )
     else:
-        apply_msg = (build_apply_challenge(
-            approved_rec, nonce=f"apply-{approved_rec.challenge_preview.nonce}", now=app_time)
-            if approved_rec.change_proposal is not None else replace(
-                approved_rec.challenge_preview, nonce=f"apply-{approved_rec.challenge_preview.nonce}",
-                expires_at=app_time + timedelta(minutes=10)))
+        apply_msg = build_apply_challenge(
+            approved_rec, nonce=f"apply-{approved_rec.challenge_preview.nonce}", now=app_time,
+        )
         grant = issue_recovery_grant(
             approved_rec, app_world, journal_id=f"journal-{approved_rec.proposal_id}", apply_approval=apply_msg,
             channel=approval_channel, signer_id=signer_id, now=app_time, consumed_nonces=consumed, active=grant_active)
         if grant_trust_generation is not None and grant_trust_generation != grant.trust_generation:
             grant = replace(grant, trust_generation=grant_trust_generation)
+        if all(g.journal_id != grant.journal_id for g in fin_world.policy.active_recovery_grants):
+            pol_reg = replace(
+                fin_world.policy, active_recovery_grants=(*fin_world.policy.active_recovery_grants, grant),
+            )
+            fin_world = replace(fin_world, policy=pol_reg)
         _, fin_phase = apply_proposal(approved_rec, fin_world, grant_active=grant_active,
                                       grant_trust_generation=grant_trust_generation, recovery_grant=grant)
     stages.append(fin_phase)
@@ -474,14 +461,28 @@ def build_apply_challenge(
     record: GeneratedProposalRecord, *, nonce: str, now: datetime,
     recovery_scope: RecoveryScope = RecoveryScope.CONTINUE_OR_ROLLBACK,
 ) -> ApprovalMessage:
-    """Build the separate phase-3 APPLY ApprovalMessage for a static proposal."""
-    if record.change_proposal is None:
-        raise BrainError(ErrorCode.INVALID_INPUT, "dynamic skill proposal activates via skill_activate directly")
+    """Build a domain-separated Phase-3 ApprovalMessage for static APPLY or C6 dynamic execution."""
+    if record.change_proposal is not None:
+        return ApprovalMessage(
+            store_id=record.pinned_policy.store_id, owner_id=record.owner_id,
+            trust_generation=record.pinned_policy.trust_generation, action=ApprovalAction.APPLY,
+            subject_id=record.proposal_id, subject_revision=record.subject_revision,
+            resource_digests=record.resource_digests, target_files=record.change_proposal.to_target_files(),
+            risk_level=record.risk_level, risk_policy_version=record.risk_policy_version,
+            recovery_scope=recovery_scope, nonce=nonce, expires_at=now + timedelta(minutes=10),
+        )
+    if record.status is not ProposalStatus.APPROVED:
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "proposal_not_approved")
+    if not record.approval_receipt_id or record.approval_receipt_id != expected_phase2_receipt_id(record):
+        raise BrainError(ErrorCode.UNAUTHENTICATED, "invalid_phase2_approval_receipt")
+    p3_digests = expected_phase3_resource_digests(record)
+    if p3_digests is None:
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid_c6_phase3_scope")
     return ApprovalMessage(
         store_id=record.pinned_policy.store_id, owner_id=record.owner_id,
-        trust_generation=record.pinned_policy.trust_generation, action=ApprovalAction.APPLY,
-        subject_id=record.proposal_id, subject_revision=record.subject_revision,
-        resource_digests=record.resource_digests, target_files=record.change_proposal.to_target_files(),
+        trust_generation=record.pinned_policy.trust_generation, action=record.approval_action,
+        subject_id=record.subject_id, subject_revision=record.subject_revision,
+        resource_digests=p3_digests, target_files=(),
         risk_level=record.risk_level, risk_policy_version=record.risk_policy_version,
-        recovery_scope=recovery_scope, nonce=nonce, expires_at=now + timedelta(minutes=10),
+        recovery_scope=RecoveryScope.NONE, nonce=nonce, expires_at=now + timedelta(minutes=10),
     )

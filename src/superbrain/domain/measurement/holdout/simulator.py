@@ -116,7 +116,7 @@ class HoldoutSimulator:
         self._lesson_visit_counter: dict[tuple[tuple[str, str, str], LessonRef], int] = {}
         self._lesson_task_visit_seq: dict[tuple[tuple[str, str, str], str, LessonRef], int] = {}
         self._lesson_task_first_eval: dict[tuple[tuple[str, str, str], str, LessonRef], int] = {}
-        self._lesson_task_first_show: dict[tuple[tuple[str, str, str], LessonRef], dict[str, tuple[int, int]]] = {}
+        self._lesson_shows_by_vseq: dict[tuple[tuple[str, str, str], LessonRef], dict[int, tuple[str, int]]] = {}
 
     def _next_checkout_deliv(self, request: DeliveryRequest) -> tuple[tuple[str, str, str], int]:
         checkout_key = (request.principal_id, request.repo_id, request.checkout_id)
@@ -134,13 +134,13 @@ class HoldoutSimulator:
             self._lesson_task_visit_seq[vkey] = v_seq
         first_eval = self._lesson_task_first_eval.setdefault(vkey, cur_deliv)
         cooldown = self.policy.carryover_cooldown_tasks
-        shows = self._lesson_task_first_show.get((checkout_key, ref))
+        shows = self._lesson_shows_by_vseq.get((checkout_key, ref))
         if cooldown <= 0 or not shows:
             return False
-        return any(
-            s_tid != task_id and s_deliv < first_eval and 0 < (v_seq - s_vseq) <= cooldown
-            for s_tid, (s_deliv, s_vseq) in shows.items()
-        )
+        for prev_v in range(max(1, v_seq - cooldown), v_seq):
+            if (hit := shows.get(prev_v)) is not None and hit[0] != task_id and hit[1] < first_eval:
+                return True
+        return False
 
     def _finalize_work_record(
         self, request: DeliveryRequest, checkout_key: tuple[str, str, str],
@@ -176,8 +176,8 @@ class HoldoutSimulator:
                 self._task_inactive_refs.add((request.task_id, a.ref))
             if a.arm is HoldoutArm.SHOW and a.delivered:
                 v_seq = self._lesson_task_visit_seq[(checkout_key, request.task_id, a.ref)]
-                self._lesson_task_first_show.setdefault((checkout_key, a.ref), {}).setdefault(
-                    request.task_id, (deliv_seq, v_seq))
+                self._lesson_shows_by_vseq.setdefault((checkout_key, a.ref), {}).setdefault(
+                    v_seq, (request.task_id, deliv_seq))
         assign_tuple = tuple(assignments)
         return DeliveryHoldoutRecord(
             request.delivery_id, request.task_id, self.seed, self.policy.policy_version, self.policy.mode,

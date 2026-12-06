@@ -126,7 +126,7 @@ def test_r20_c_p1_3_4_sequence_disambiguation_dup_seq_unemitted_and_digest_check
     pub1 = pb.publish_approved_bundle(
         st1, export_id="e-1", approval=_sign_pub(st1, p1, nonce="s1"), current_candidates=[ca], policy=p1,
         lock=pb.LockHwmState(), rights_matrix=mat_a, now=_NOW, completed_at=_TS,
-        emit_fn=lambda _a: None, on_intent_committed=lambda _p, _l: None,
+        emit_fn=lambda _a: True, on_intent_committed=lambda _p, _l: None,
         on_export_completed=lambda _p: None, archive_check_fn=pb_app.assert_archive_privacy_clean)
     # Stage & unemitted commit seq=2, then publish seq=3 with cb sharing identical PublicSkillId!
     p2, l2 = pb.commit_export_intent(pub1.policy, pub1.lock, export_id="e-unemitted",
@@ -137,7 +137,7 @@ def test_r20_c_p1_3_4_sequence_disambiguation_dup_seq_unemitted_and_digest_check
     pub3 = pb.publish_approved_bundle(
         st3, export_id="e-3", approval=_sign_pub(st3, p2, nonce="s3"), current_candidates=[cb], policy=p2,
         lock=l2, rights_matrix=mat_a, now=_NOW, completed_at=_TS,
-        emit_fn=lambda _a: None, on_intent_committed=lambda _p, _l: None,
+        emit_fn=lambda _a: True, on_intent_committed=lambda _p, _l: None,
         on_export_completed=lambda _p: None, archive_check_fn=pb_app.assert_archive_privacy_clean)
     assert pub1.archive.manifest.skills[0].public_id == pub3.archive.manifest.skills[0].public_id
 

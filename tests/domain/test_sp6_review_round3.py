@@ -167,7 +167,7 @@ def test_round3_p2_2_exporter_prechecks_before_emit() -> None:
             pb.publish_approved_bundle(
                 st, export_id="e-bad-ts", approval=apr, current_candidates=[cand], policy=pol,
                 lock=pb.LockHwmState(), rights_matrix=mat, now=NOW, completed_at="not-a-timestamp",
-                emit_fn=emitted.append, crash_after_emit_before_complete=crash_flag,
+                emit_fn=lambda a: emitted.append(a) or True, crash_after_emit_before_complete=crash_flag,
                 on_intent_committed=_record_intent, on_export_completed=lambda _p: None,
                 archive_check_fn=app.assert_archive_privacy_clean,
             )
@@ -186,7 +186,7 @@ def test_round3_p2_2_exporter_prechecks_before_emit() -> None:
     out = pb.publish_approved_bundle(
         st, export_id="e-ok-ts", approval=apr, current_candidates=[cand], policy=pol,
         lock=pb.LockHwmState(), rights_matrix=mat, now=NOW, completed_at=DONE_TS,
-        emit_fn=emitted.append, on_intent_committed=_record_intent,
+        emit_fn=lambda a: emitted.append(a) or True, on_intent_committed=_record_intent,
         on_export_completed=lambda _p: None, archive_check_fn=app.assert_archive_privacy_clean,
     )
     assert out.completed and len(intents) == 1 and len(emitted) == 1

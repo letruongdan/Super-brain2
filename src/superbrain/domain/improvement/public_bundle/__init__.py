@@ -1,6 +1,7 @@
 """SP6 public skill bundle export and revocation domain package (spec §§8.7, 11.3, 14.2, 18 O1, 20#104)."""
 
 from superbrain.domain.improvement.public_bundle._leak_scan import scan_for_internal_leaks
+from superbrain.domain.improvement.public_bundle._schema import migrate_v1_store_state
 from superbrain.domain.improvement.public_bundle.exporter import (
     PublicFilterFn,
     PublishLifecycleOutcome,
@@ -134,6 +135,7 @@ __all__ = [
     "default_public_filter",
     "find_affected_public_ids_for_resource",
     "is_skill_or_resource_blocked",
+    "migrate_v1_store_state",
     "normalize_bundle_rel_path",
     "publish_approved_bundle",
     "quarantine_digest",

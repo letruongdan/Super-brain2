@@ -202,6 +202,7 @@ def parse_metrics_input(raw: Mapping[str, JsonValue]) -> m.MetricsOracleInput:
         skill_patches=_seq(r, "skill_patches", lambda o: m.SkillPatchEventRecord(
             _s(o, "patch_id"), _s(o, "task_id"), _s(o, "repo_id"), _s(o, "harness_id"), _s(o, "os_name"),
             _skill_ref(o.get("base_ref")), _skill_ref(o.get("target_ref")), _en(o, "actor_kind", m.SkillAuthorKind),
+            _os(o, "principal_id"),
         )),
         tasks=_seq(r, "tasks", lambda o: m.TaskObservationRecord(
             _s(o, "task_id"), _s(o, "repo_id"), _s(o, "harness_id"), _s(o, "os_name"), _s(o, "task_kind"),
@@ -295,7 +296,8 @@ class OpenPolicyDecision(_Canonical):
 
 DEFAULT_OPEN_POLICY_DECISIONS: tuple[OpenPolicyDecision, ...] = (
     OpenPolicyDecision("A-P1", "Funnel unit & discover exclusion",
-                       "Deduplicate deliveries by (delivery_id, skill_ref) alongside task_id; exclude mode=discover."),
+                       "Deduplicate deliveries by (delivery_id, skill_ref) alongside task_id; "
+                       "exclude mode=discover and enforce 5-tuple work_ctx for unlinked claims and redactions."),
     OpenPolicyDecision("A-P2", "Local-file digest attribution",
                        "Local files matching SHA-256 without MCP Delivery count only in "
                        "unattributed_local_digest_match_count."),
@@ -305,7 +307,8 @@ DEFAULT_OPEN_POLICY_DECISIONS: tuple[OpenPolicyDecision, ...] = (
                        "Split known, unknown, unreconciled_reservation; default drift ratio 0.05 vs pinned price."),
     OpenPolicyDecision("A-P5", "Claim labeling threshold",
                        "Passive/funnel/skill-loop/trends stay 'tương quan'; "
-                       "'nhân quả' requires multi_user, gates, and n>=30 per arm."),
+                       "'nhân quả' requires multi_user, quality_gates_passed, no failure_reasons, "
+                       "finite estimate+CI (unavailable if missing), and n>=30 per arm."),
     OpenPolicyDecision("A-P6", "Trend windowing & cross-harness warning",
                        "Sort period_id buckets; warn when capture_tier or capture_gaps differ across harnesses."),
 )
@@ -449,11 +452,14 @@ def _from_result(
     )
 
 
+def _pins(inp: m.MetricsOracleInput) -> ReportPinMetadata:
+    return ReportPinMetadata(inp.spec_path, inp.spec_sha256, inp.base_commit)
+
+
 def build_sp6_metrics_report(
     inp: m.MetricsOracleInput, *, open_policy_decisions: tuple[OpenPolicyDecision, ...] = DEFAULT_OPEN_POLICY_DECISIONS,
 ) -> Sp6MetricsReport:
-    return _from_result(ReportPinMetadata(inp.spec_path, inp.spec_sha256, inp.base_commit),
-                        m.compute_metrics_oracle(inp), open_policy_decisions)
+    return _from_result(_pins(inp), m.compute_metrics_oracle(inp), open_policy_decisions)
 
 
 def build_sp6_metrics_report_from_dict(raw: Mapping[str, JsonValue]) -> Sp6MetricsReport:
@@ -469,12 +475,9 @@ def query_skill_usage(
         s for s in res.skill_slices
         if (skill_id is None or s.skill_ref.skill_id == skill_id) and (variant_id is None or s.variant_id == variant_id)
         and (repo_id is None or s.repo_id == repo_id) and (harness_id is None or s.harness_id == harness_id)
-        and (os_name is None or s.os_name == os_name)
-    )
-    return SkillUsageQueryResult(
-        ReportPinMetadata(inp.spec_path, inp.spec_sha256, inp.base_commit),
-        filtered, res.funnel_audit, m.MetricStatus.OK if filtered else m.MetricStatus.INSUFFICIENT_DATA,
-    )
+        and (os_name is None or s.os_name == os_name))
+    return SkillUsageQueryResult(_pins(inp), filtered, res.funnel_audit,
+                                 m.MetricStatus.OK if filtered else m.MetricStatus.INSUFFICIENT_DATA)
 
 
 def query_passive_signals(
@@ -486,13 +489,11 @@ def query_passive_signals(
                      if (repo_id is None or p.repo_id == repo_id) and (harness_id is None or p.harness_id == harness_id)
                      and (task_kind is None or p.task_kind == task_kind))
     st, cl = _passive_status(filtered)
-    return PassiveSignalsQueryResult(
-        ReportPinMetadata(inp.spec_path, inp.spec_sha256, inp.base_commit), filtered,
-        res.cross_harness_comparability_warning, res.comparability_reasons, st, cl)
+    return PassiveSignalsQueryResult(_pins(inp), filtered, res.cross_harness_comparability_warning,
+                                     res.comparability_reasons, st, cl)
 
 
 def query_jev_cost(inp: m.MetricsOracleInput) -> JevCostQueryResult:
     res = m.compute_metrics_oracle(inp)
-    return JevCostQueryResult(
-        ReportPinMetadata(inp.spec_path, inp.spec_sha256, inp.base_commit),
-        res.jev_cost, m.MetricStatus.OK if res.jev_cost.invocation_count > 0 else m.MetricStatus.UNAVAILABLE)
+    return JevCostQueryResult(_pins(inp), res.jev_cost,
+                              m.MetricStatus.OK if res.jev_cost.invocation_count > 0 else m.MetricStatus.UNAVAILABLE)

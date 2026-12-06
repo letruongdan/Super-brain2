@@ -49,18 +49,13 @@ def _sl(o: object) -> list[str]:
     assert isinstance(o, list)
     return [str(x) for x in o]
 def _mk_hooks(tr: list[str]) -> tuple[
-    Callable[[pb.PublicBundleArchive], bool | None],
-    Callable[[pb.PolicyBundleState, pb.LockHwmState], None],
+    Callable[[pb.PublicBundleArchive], bool], Callable[[pb.PolicyBundleState, pb.LockHwmState], None],
     Callable[[pb.PolicyBundleState], None],
 ]:
-    def em(_a: pb.PublicBundleArchive) -> bool | None:
+    def em(_a: pb.PublicBundleArchive) -> bool:
         tr.append("emit")
         return True
-    def cm(_p: pb.PolicyBundleState, _l: pb.LockHwmState) -> None:
-        tr.append("commit")
-    def dn(_p: pb.PolicyBundleState) -> None:
-        tr.append("done")
-    return em, cm, dn
+    return em, (lambda _p, _l: tr.append("commit")), (lambda _p: tr.append("done"))
 
 
 def _build_resources(
@@ -286,8 +281,8 @@ def _rec(
 ) -> tuple[pb.PolicyBundleState, pb.LockHwmState, app.PublicBundleOperationResult]:
     k_recs = app.match_known_export_records(obs, known) if known else ()
     sub = pb.reconcile_subject_id(
-        store_id=pol.store_id, trust_generation=pol.trust_generation,
-        observed_manifests=obs, additional_revoked_public_ids=extra, known_records=k_recs)
+        store_id=pol.store_id, trust_generation=pol.trust_generation, observed_manifests=obs, known_records=k_recs,
+        additional_revoked_public_ids=extra, repo_policies=pol.repo_policies, o1_policy=pol.o1_policy)
     return app.reconcile_public_bundle_history(
         pol, lock, observed_manifests=obs, approval=_sign_rec(pol, sub, nonce=nonce),
         channel=ka.ApprovalChannel.PASSKEY_UV, now=NOW, additional_revoked_public_ids=extra, known_candidates=known)
@@ -303,11 +298,12 @@ def _pub(
     def commit_cb(p: pb.PolicyBundleState, _lk: pb.LockHwmState) -> None:
         assert export_id in p.export_intents
         trace.append("commit")
-    def emit_cb(arch: pb.PublicBundleArchive) -> None:
+    def emit_cb(arch: pb.PublicBundleArchive) -> bool:
         assert trace == ["commit"]
         trace.append("emit")
         if reg is not None:
             reg[0] = reg[0].record_received(arch)
+        return True
     out, _ = app.publish_public_bundle_checked(
         st, export_id=export_id, approval=apr, current_candidates=[cand], policy=pol, lock=lock,
         rights_matrix=matrix, now=NOW, completed_at=COMPLETED_AT, main_store=main_store, emit_fn=emit_cb,
@@ -335,7 +331,7 @@ def test_case104_crash_main_restore_and_component_quarantine() -> None:
     p_crash, l_crash, _, apr = _pub(cands["skill_r"], pol=pol, lock=pb.LockHwmState(), matrix=matrix,
                                     export_id="exp-104a", nonce="n-104a", reg=reg, crash=True)
     assert len(reg[0].published_bundles) == 1 and l_crash.export_sequence_hwm == 1
-    assert p_crash.export_intents["exp-104a"].status is pb.ExportIntentStatus.MAYBE_EXPORTED
+    assert p_crash.export_intents["exp-104a"].status.value == _s(s_crash, "expected_status_on_crash")
     assert p_crash.next_bundle_sequence == _i(s_crash, "expected_next_bundle_sequence")
     revs = pb.compute_required_revocations(
         pb.revoke_skill_id(p_crash, cands["skill_r"].skill_ref.skill_id, revoked_at=COMPLETED_AT),
@@ -367,7 +363,9 @@ def test_case104_crash_main_restore_and_component_quarantine() -> None:
     _, re_dto = _st(restored.skills[sr.skill_ref], pq, lr, matrix, ms=restored)
     assert re_dto.reject_code == _s(s_main, "expected_reexport_reject_code")
     nxt_st, _ = _st(sc, pq, lr, matrix, ts=COMPLETED_AT)
-    assert nxt_st is not None and nxt_st.manifest.revocations[0].public_id == arch_r.manifest.skills[0].public_id
+    assert nxt_st is not None and (
+        nxt_st.manifest.revocations[0].public_id == arch_r.manifest.skills[0].public_id
+    ) is _b(s_main, "expected_next_manifest_lists_r")
 
     pc, lc, ca, cb = pol, pb.LockHwmState(), cands["skill_alpha"], cands["skill_beta"]
     for idx, cand_i in enumerate((ca, cb), start=1):
@@ -378,7 +376,11 @@ def test_case104_crash_main_restore_and_component_quarantine() -> None:
                                       {r.source_digest: r.raw_bytes for c in (ca, cb) for r in c.resources})
     c_rest = pb.restore_main_store(c_bkp, new_writer_epoch=2)
     exp_names = set(_sl(s_comp["affected_public_names"]))
-    assert {p.public_name for p in pb.find_affected_public_ids_for_resource(pcq, s_dig)} == exp_names
+    exp_pids = pb.find_affected_public_ids_for_resource(pcq, s_dig)
+    assert {p.public_name for p in exp_pids} == exp_names
+    nxt_comp, _ = _st(sc, pcq, lc, matrix, ts=COMPLETED_AT)
+    assert nxt_comp is not None and len(nxt_comp.manifest.revocations) == len(exp_pids) and (
+        {r.public_id for r in nxt_comp.manifest.revocations} == set(exp_pids))
     ledger = app.query_revocation_ledger(pcq, lc, fallback_timestamp=COMPLETED_AT)
     assert {e.public_name for e in ledger.active_revocations} == exp_names
     assert all(e.reason_code == _s(s_comp, "expected_revocation_reason") for e in ledger.active_revocations)
@@ -405,9 +407,9 @@ def test_case104_policy_restore_and_post_sign_revocation() -> None:
         live_pol, live_lock = pb.restore_policy_store(live_pol, live_lock, backup_pol)
         gens.append(live_pol.trust_generation)
         assert live_pol.reconciliation_required and live_lock.reconciliation_required
-    assert gens == [2, 3, 4] and (
-        _st(sc, live_pol, live_lock, matrix, ts=COMPLETED_AT)[1].reject_code
-        == _s(s_loss, "expected_blocked_reject_code"))
+    exp_gens = [int(x) for x in cast(list[object], s_loss["expected_trust_generations"]) if type(x) is int]
+    assert gens == exp_gens and _st(sc, live_pol, live_lock, matrix, ts=COMPLETED_AT)[1].reject_code == _s(
+        s_loss, "expected_blocked_reject_code")
     pre_tr: list[str] = []
     em_p, cm_p, dn_p = _mk_hooks(pre_tr)
     _, pre_dto = app.publish_public_bundle_checked(
@@ -445,7 +447,8 @@ def test_case104_policy_restore_and_post_sign_revocation() -> None:
     assert pub_c(st2, "exp-seq2-bad", apr2_stale, pol_rev)[0] == _s(s_stale, "expected_stale_reject_code")
 
     st2_new, _ = _st(sc, pol_rev, rec_lock, matrix, ts=COMPLETED_AT)
-    assert st2_new is not None and st2_new.manifest.revocations[0].public_id == r1_pid
+    assert st2_new is not None and (st2_new.manifest.revocations[0].public_id == r1_pid) is _b(
+        s_stale, "expected_rebuilt_contains_r_revocation")
     assert pub_c(st2_new, "exp-seq2-mismatch", apr2_stale, pol_rev)[0] == _s(s_stale, "expected_reused_sig_reject_code")
     ok_res, out_ok = pub_c(st2_new, "exp-seq2-ok", _sign_pub(st2_new, pol_rev, (sc.skill_ref,), nonce="n-ok"), pol_rev)
     assert ok_res == "ok:1" and out_ok is not None
@@ -484,14 +487,12 @@ def test_case104_marker_restore_hwm_fence_and_reconcile_coverage() -> None:
                          export_id="e1", nonce="n1")
     p2, l2, a2, _ = _pub(cands["skill_clean"], pol=p1, lock=l1, matrix=matrix, export_id="e2", nonce="n2")
     lost_pol, lost_lock = pb.restore_policy_store(p2, l2, bkp_pol)
-    bad_cases: list[tuple[list[pb.PublicBundleManifest], str, tuple[pb.SkillCandidate, ...]]] = [
-        ([], "n-empty", ()), ([a2.manifest], "n-gap", (cands["skill_clean"],)),
-    ]
-    for bad_obs, nonce, kn in bad_cases:
+    for bad_obs, nonce, kn in (([], "n-empty", ()), ([a2.manifest], "n-gap", (cands["skill_clean"],))):
         with pytest.raises(BrainError) as err:
             _rec(lost_pol, lost_lock, bad_obs, nonce=nonce, known=kn)
         assert err.value.code.value == _s(s_cov, "expected_error_code") and (
             not bad_obs or "missing" in err.value.message.lower())
+        assert lost_pol.reconciliation_required is _b(s_cov, "expected_reconciliation_remains_true")
     ok_pol, _, ok_dto = _rec(lost_pol, lost_lock, [a1.manifest, a2.manifest], nonce="n-full",
                              known=(cands["skill_r"], cands["skill_clean"]))
     assert ok_dto.outcome == "reconciled" and not ok_pol.reconciliation_required and ok_pol.next_bundle_sequence == 3

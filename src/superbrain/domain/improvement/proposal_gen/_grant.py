@@ -42,16 +42,14 @@ class RecoveryGrant:
         require_opaque_id(self.store_id, label="store_id")
         require_opaque_id(self.owner_id, label="owner_id")
         require_positive_int(self.subject_revision)
-        if not isinstance(self.resource_digests, tuple) or any(
-            not isinstance(d, ResourceDigest) for d in self.resource_digests
-        ):
-            raise BrainError(ErrorCode.INVALID_INPUT, "invalid recovery grant resource_digests")
-        if not isinstance(self.target_files, tuple) or any(
-            not isinstance(t, TargetFile) for t in self.target_files
-        ):
-            raise BrainError(ErrorCode.INVALID_INPUT, "invalid recovery grant target_files")
-        if len(self.resource_digests) > _MAX_GRANT_ITEMS or len(self.target_files) > _MAX_GRANT_ITEMS:
+        if not isinstance(self.resource_digests, tuple) or len(self.resource_digests) > _MAX_GRANT_ITEMS:
             raise BrainError(ErrorCode.INVALID_INPUT, "recovery grant closure limit exceeded")
+        if any(not isinstance(d, ResourceDigest) for d in self.resource_digests):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid recovery grant resource_digests")
+        if not isinstance(self.target_files, tuple) or len(self.target_files) > _MAX_GRANT_ITEMS:
+            raise BrainError(ErrorCode.INVALID_INPUT, "recovery grant closure limit exceeded")
+        if any(not isinstance(t, TargetFile) for t in self.target_files):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid recovery grant target_files")
         require_opaque_id(self.approval_receipt_id, label="approval_receipt_id")
         if type(self.active) is not bool:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid active flag")

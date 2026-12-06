@@ -19,53 +19,34 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from superbrain.adapters.os import os_adapters
 from superbrain.application import sp6_proposals as sp6
 from superbrain.application.review_apply import ReviewApplyService, TargetWriteInput
-from superbrain.application.sp6_proposals import ProposalEvaluationDto
-from superbrain.core._kernel_approval import (
-    RISK_POLICY_VERSION,
-    ApprovalAction,
-    ApprovalChannel,
-    Layer2State,
-    RecoveryScope,
-    RiskLevel,
-    RiskResource,
-    SignerEnrollment,
-    required_channels,
-)
+from superbrain.core import _kernel_approval as ka
 from superbrain.core._kernel_base import ResourceDigest
 from superbrain.core._kernel_workspace import RepoFlags
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.proposals import ManagedFormat
 from superbrain.domain.improvement import proposal_gen as pg
-from superbrain.domain.improvement.proposal_gen import (
-    ClaimType,
-    ComponentId,
-    DeliveryChannel,
-    EvidenceChannel,
-    EvidenceItem,
-    EvidenceStatus,
-    SignalKind,
-    SkillRevisionSpec,
-    TargetSnapshotEntry,
-    TargetSpec,
-    WorldSnapshot,
-)
 from superbrain.storage.proposals import PolicyApplyAuthority, StoreProposalAdapter
 from tests.support.clock import FakeClock
 from tests.support.fs import digest_tree
 from tests.support.inc2_fixture import open_kernel_job_runtime
 
+RISK_POLICY_VERSION, ApprovalAction, ApprovalChannel = ka.RISK_POLICY_VERSION, ka.ApprovalAction, ka.ApprovalChannel
+Layer2State, RecoveryScope, RiskLevel, RiskResource = ka.Layer2State, ka.RecoveryScope, ka.RiskLevel, ka.RiskResource
+SignerEnrollment, required_channels = ka.SignerEnrollment, ka.required_channels
+ClaimType, ComponentId, DeliveryChannel = pg.ClaimType, pg.ComponentId, pg.DeliveryChannel
+EvidenceChannel, EvidenceItem, EvidenceStatus = pg.EvidenceChannel, pg.EvidenceItem, pg.EvidenceStatus
+SignalKind, SkillRevisionSpec, TargetSnapshotEntry = pg.SignalKind, pg.SkillRevisionSpec, pg.TargetSnapshotEntry
+TargetSpec, WorldSnapshot = pg.TargetSpec, pg.WorldSnapshot
 BASE_COMMIT, C6_SIGNAL_SCOPES = pg.BASE_COMMIT, pg.C6_SIGNAL_SCOPES
 COMPONENT_ELIGIBILITY_MATRIX, ELIGIBILITY_MATRIX_SPECS = pg.COMPONENT_ELIGIBILITY_MATRIX, pg.ELIGIBILITY_MATRIX_SPECS
 OPEN_POLICY_DECISIONS, RESERVED_SKILL_SCOPE_DIGEST_NAME = pg.OPEN_POLICY_DECISIONS, pg.RESERVED_SKILL_SCOPE_DIGEST_NAME
 SPEC_PATH, SPEC_SHA256 = pg.SPEC_PATH, pg.SPEC_SHA256
-ConnectedHarnessState, EligibilityOutcome, LifecyclePhase = (
-    pg.ConnectedHarnessState, pg.EligibilityOutcome, pg.LifecyclePhase)
-PolicySnapshot, ProposalRequest, ProposalScope = pg.PolicySnapshot, pg.ProposalRequest, pg.ProposalScope
+ConnectedHarnessState, EligibilityOutcome = pg.ConnectedHarnessState, pg.EligibilityOutcome
+LifecyclePhase, PolicySnapshot, ProposalRequest, ProposalScope = (
+    pg.LifecyclePhase, pg.PolicySnapshot, pg.ProposalRequest, pg.ProposalScope)
 apply_proposal, approve_proposal = pg.apply_proposal, pg.approve_proposal
 build_apply_challenge, evaluate_proposal_generation = pg.build_apply_challenge, pg.evaluate_proposal_generation
-evaluate_proposal_to_dto, build_eligibility_matrix_report, build_proposal_oracle_report = (
-    sp6.evaluate_proposal_to_dto, sp6.build_eligibility_matrix_report, sp6.build_proposal_oracle_report)
 D_A, D_B, D_C, D_DRIFT = "sha256:" + "a" * 64, "sha256:" + "b" * 64, "sha256:" + "c" * 64, "sha256:" + "f" * 64
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURE_DIR = REPO_ROOT / "tests" / "fixtures" / "sp6" / "proposal_gen"
@@ -93,58 +74,53 @@ def _ev(
     )
 
 
+def _dup_ev(i: int) -> EvidenceItem:
+    return _ev(i, task_id="task-dup", session_ref="sess-dup", proof_digest=D_A)
+
+
 def _evidence_preset(name: str) -> tuple[EvidenceItem, ...]:
     sub, op = EvidenceChannel.SUBMIT_EPISODE, EvidenceChannel.OPERATOR_LESSON_CONFIRM
     return {
-        "empty": (),
-        "two_independent_tool_observed": (_ev(1), _ev(2)),
+        "empty": (), "two_independent_tool_observed": (_ev(1), _ev(2)),
         "two_independent_tool_observed_strategy": (_ev(1, failed_before=False), _ev(2, failed_before=False)),
         "agent_reported_repeated_5x": tuple(_ev(i, channel=sub, source_verification="none") for i in range(1, 6)),
         "agent_reported_repeated_5x_spoofed": tuple(
-            _ev(i, channel=sub, source_verification="none", client_claimed_source="tool_observed") for i in range(1, 6)
-        ),
+            _ev(i, channel=sub, source_verification="none", client_claimed_source="tool_observed")
+            for i in range(1, 6)),
         "unverified_capture": (_ev(1, source_verification="unverified"), _ev(2, source_verification="unverified")),
-        "duplicate_same_task_session_proof": (
-            _ev(1, task_id="task-dup", session_ref="sess-dup", proof_digest=D_A),
-            _ev(2, task_id="task-dup", session_ref="sess-dup", proof_digest=D_A),
-        ),
+        "duplicate_same_task_session_proof": (_dup_ev(1), _dup_ev(2)),
         "quarantined_evidence": (_ev(1, status=EvidenceStatus.QUARANTINED), _ev(2)),
         "cross_repo_evidence": (_ev(1, repo_id="repo-other"), _ev(2)),
-        "two_user_confirmed_preference": (
-            _ev(1, channel=op, claim_type=ClaimType.PREFERENCE, source_verification="receipt_verified"),
-            _ev(2, channel=op, claim_type=ClaimType.PREFERENCE, source_verification="receipt_verified")),
-        "two_user_confirmed_technical": (
-            _ev(1, channel=op, claim_type=ClaimType.TECHNICAL, source_verification="receipt_verified"),
-            _ev(2, channel=op, claim_type=ClaimType.TECHNICAL, source_verification="receipt_verified")),
+        "two_user_confirmed_preference": tuple(
+            _ev(i, channel=op, claim_type=ClaimType.PREFERENCE, source_verification="receipt_verified")
+            for i in (1, 2)),
+        "two_user_confirmed_technical": tuple(
+            _ev(i, channel=op, claim_type=ClaimType.TECHNICAL, source_verification="receipt_verified")
+            for i in (1, 2)),
     }[name]
 
-def _target_preset(
-    name: str | None, *, rel_override: str | None = None
-) -> tuple[tuple[TargetSpec, ...], tuple[TargetSnapshotEntry, ...]]:
+
+def _target_preset(name: str | None, *, rel_override: str | None = None
+                   ) -> tuple[tuple[TargetSpec, ...], tuple[TargetSnapshotEntry, ...]]:
     if rel_override is not None:
-        return (TargetSpec(
-            target_root=CHECKOUT_ROOT, rel_path=rel_override, managed_format=ManagedFormat.RAW, slice_id="s1",
-            replacement_digest=D_B, base_present=True, base_digest=D_A, base_physical_id="vol-1:file-1",
-            parent_physical_id="vol-1:dir-1"),), ()
+        return (TargetSpec(CHECKOUT_ROOT, rel_override, ManagedFormat.RAW, "s1", D_B, True, D_A,
+                           "vol-1:file-1", "vol-1:dir-1"),), ()
     if name is None:
         return (), ()
     rel, fmt, slice_id, present, outside, exe = {
         "claude_md_managed_block": ("CLAUDE.md", ManagedFormat.MARKDOWN, "super-brain-rules", True, False, False),
         "agents_md_managed_block": ("AGENTS.md", ManagedFormat.MARKDOWN, "tool-guidance", True, False, False),
-        "claude_settings_guardrail": (".claude/settings.local.json", ManagedFormat.JSON,
-                                      "permissions.ask", True, True, False),
+        "claude_settings_guardrail": (".claude/settings.local.json", ManagedFormat.JSON, "permissions.ask",
+                                      True, True, False),
         "claude_subagent_json": (".claude/agents.json", ManagedFormat.JSON, "subagents.verifier", True, True, False),
         "new_repo_script_absent": ("scripts/verify_build.py", ManagedFormat.RAW, "script-1", False, False, True),
         "codex_hooks_json": (".codex/hooks.json", ManagedFormat.JSON, "hooks.PreToolUse", True, True, False),
     }[name]
     sdig = D_C if fmt is not ManagedFormat.RAW else None
     bdig, bpid = (D_A, "vol-1:file-1") if present else (None, None)
-    return (TargetSpec(
-        target_root=CHECKOUT_ROOT, rel_path=rel, managed_format=fmt, slice_id=slice_id, replacement_digest=D_B,
-        base_present=present, base_digest=bdig, base_physical_id=bpid, parent_physical_id="vol-1:dir-1",
-        managed_slice_digest=sdig, outside_guidance_block=outside, executable=exe),), (TargetSnapshotEntry(
-            target_root=CHECKOUT_ROOT, normalized_rel_path=rel, present=present, file_digest=bdig,
-            file_physical_id=bpid, parent_physical_id="vol-1:dir-1", managed_slice_digest=sdig),)
+    return (TargetSpec(CHECKOUT_ROOT, rel, fmt, slice_id, D_B, present, bdig, bpid, "vol-1:dir-1",
+                       managed_slice_digest=sdig, outside_guidance_block=outside, executable=exe),), (
+        TargetSnapshotEntry(CHECKOUT_ROOT, rel, present, bdig, bpid, "vol-1:dir-1", managed_slice_digest=sdig),)
 
 
 def _skill_preset(name: str | None) -> tuple[SkillRevisionSpec | None, str | None]:
@@ -163,11 +139,35 @@ def _skill_preset(name: str | None) -> tuple[SkillRevisionSpec | None, str | Non
     }[name]
     res = (ResourceDigest("SKILL.md", D_A), ResourceDigest("scripts/run.py", D_B)) if scripted else ()
     skill = SkillRevisionSpec(
-        skill_id=sid, revision_epoch=1, revision=2 if scripted else 1, digest=D_B if scripted else D_A,
-        base_head_ref=f"{sid}@1:1:{D_A}", has_script=scripted, has_indirect_command_ref=scripted,
-        resource_digests=res, project_content_clean=clean, target_scope=scope,
-    )
+        sid, 1, 2 if scripted else 1, D_B if scripted else D_A, f"{sid}@1:1:{D_A}", has_script=scripted,
+        has_indirect_command_ref=scripted, resource_digests=res, project_content_clean=clean, target_scope=scope)
     return skill, skill.base_head_ref
+
+
+def _sb(v: Any) -> bool:
+    assert type(v) is bool
+    return v
+
+
+_ALLOWED_EXPECTED_KEYS = frozenset((
+    "approval_action assurance_level bypassed challenge_issued checkout_mutated error_code error_reason "
+    "final_accepted final_status outcome requires_change_proposal requires_regeneration "
+    "risk_policy_version server_risk_level skill_head_updated terminal_eligible"
+).split())
+_EXPECTED_AFFECTED_RESOURCES: dict[str, list[str]] = {
+    "c1-static-guidance-block": ["CLAUDE.md#managed_block", "AGENTS.md#managed_block"],
+    "c2-static-guardrail": [".claude/settings.local.json#permissions.ask"],
+    "c3-dynamic-lesson": ["store:lessons"], "c4-dynamic-tool-guidance": ["store:tool_guidance"],
+    "c4-static-guidance-block": ["CLAUDE.md#tool-guidance", "AGENTS.md#tool-guidance"],
+    "c5-static-subagent": [".claude/agents.json#managed_subagent"],
+    "c6-dynamic-project-text-bypass": ["store:skill_revision_project_text"],
+    "c6-dynamic-script-activate": ["store:skill_revision_pending_approval"],
+    "c6-dynamic-promote-owner": ["store:skill_owner_promotion"],
+    "c6-dynamic-publish-public": ["store:skill_public_publish_candidate"],
+    "c7-static-script": ["scripts/verify_build.py"],
+    "c8-static-plugin-hook-mcp": [
+        ".mcp.json#mcpServers.super-brain", ".codex/hooks.json#hooks.PreToolUse", ".codex/config.toml"],
+}
 
 
 def _make_world(
@@ -178,38 +178,33 @@ def _make_world(
     l2_map: dict[str, str] = dict(cfg.get("layer2_states", {}))
     harnesses = tuple(ConnectedHarnessState(k, "1.0.0", D_A, Layer2State(v)) for k, v in sorted(l2_map.items()))
     repo_flags = RepoFlags(
-        automatic_capture=bool(cfg.get("automatic_capture", True)),
-        manual_submission=bool(cfg.get("manual_submission", True)),
-        indexing=bool(cfg.get("indexing", True)), provider_egress=bool(cfg.get("provider_egress", True)),
+        automatic_capture=_sb(cfg.get("automatic_capture", True)),
+        manual_submission=_sb(cfg.get("manual_submission", True)),
+        indexing=_sb(cfg.get("indexing", True)), provider_egress=_sb(cfg.get("provider_egress", True)),
     )
     policy = PolicySnapshot(
-        store_id="store-sp6-01", owner_id="dan", repo_id="repo-1",
-        trust_generation=int(cfg.get("trust_generation", 3)), restore_epoch=int(cfg.get("restore_epoch", 1)),
-        risk_policy_version=int(cfg.get("risk_policy_version", RISK_POLICY_VERSION)),
-        repo_flags=repo_flags, post_session_review=bool(cfg.get("post_session_review", True)),
-        invalidate_on_any_repo_flag_change=bool(cfg.get("invalidate_on_any_repo_flag_change", True)),
-        connected_harnesses=harnesses,
-    )
+        "store-sp6-01", "dan", "repo-1", int(cfg.get("trust_generation", 3)), int(cfg.get("restore_epoch", 1)),
+        int(cfg.get("risk_policy_version", RISK_POLICY_VERSION)), repo_flags,
+        post_session_review=_sb(cfg.get("post_session_review", True)),
+        invalidate_on_any_repo_flag_change=_sb(cfg.get("invalidate_on_any_repo_flag_change", True)),
+        connected_harnesses=harnesses)
     mutated_snaps = tuple(replace(
         s, file_digest=D_DRIFT if cfg.get("target_file_digest") == "drift" else s.file_digest,
         file_physical_id=str(cfg.get("target_physical_id", s.file_physical_id)),
-        parent_is_link=bool(cfg.get("parent_is_link", s.parent_is_link)),
-        target_is_link=bool(cfg.get("target_is_link", s.target_is_link)),
+        parent_is_link=_sb(cfg.get("parent_is_link", s.parent_is_link)),
+        target_is_link=_sb(cfg.get("target_is_link", s.target_is_link)),
         managed_slice_digest=D_DRIFT if cfg.get("managed_slice_digest") == "drift" else s.managed_slice_digest,
     ) for s in snaps)
     base_res = () if skill is None else (
-        skill.resource_digests or (ResourceDigest(f"skill:{skill.skill_id}", skill.digest),)
-    )
+        skill.resource_digests or (ResourceDigest(f"skill:{skill.skill_id}", skill.digest),))
     res_ov = cfg.get("skill_resource_digests")
     live_res = () if res_ov == "empty" else ((ResourceDigest("SKILL.md", D_DRIFT),) if res_ov == "drift" else base_res)
     return WorldSnapshot(
-        policy=policy, targets=mutated_snaps, skill_resource_digests=live_res,
-        skill_head_ref=cfg["skill_head_ref"] if "skill_head_ref" in cfg else skill_head,
-        skill_quarantined_or_revoked=bool(cfg.get("skill_quarantined_or_revoked", False)),
-    )
+        policy, mutated_snaps, cfg["skill_head_ref"] if "skill_head_ref" in cfg else skill_head, live_res,
+        _sb(cfg.get("skill_quarantined_or_revoked", False)))
 
 
-def _run_fixture_case(raw: dict[str, Any]) -> ProposalEvaluationDto:
+def _run_fixture_case(raw: dict[str, Any]) -> sp6.ProposalEvaluationDto:
     req_raw = raw["request"]
     specs, snaps = _target_preset(req_raw.get("target_preset"), rel_override=req_raw.get("target_rel_path_override"))
     skill, skill_head = _skill_preset(req_raw.get("skill_preset"))
@@ -219,19 +214,21 @@ def _run_fixture_case(raw: dict[str, Any]) -> ProposalEvaluationDto:
         component=ComponentId(req_raw["component"]), scope=ProposalScope(req_raw["scope"]),
         reason=req_raw["reason"], evidence=_evidence_preset(req_raw["evidence_preset"]), targets=specs,
         skill=skill, client_risk_hint=req_raw.get("client_risk_hint"), delivery_channel_override=ch_ov,
-        from_post_session_review=bool(req_raw.get("from_post_session_review", False)))
+        from_post_session_review=_sb(req_raw.get("from_post_session_review", False)))
     gen_world = _make_world(raw["generate_policy"], snaps, skill_head, skill=skill)
     app_mut, fin_mut = raw.get("approve_mutation"), raw.get("apply_mutation")
     app_world = _make_world(raw["generate_policy"], snaps, skill_head, app_mut, skill=skill) if app_mut else gen_world
     fin_world = (_make_world(raw["generate_policy"], snaps, skill_head, {**(app_mut or {}), **fin_mut}, skill=skill)
                  if fin_mut else app_world)
-    dto = evaluate_proposal_to_dto(
+    exp = raw["expected"]
+    assert {"final_accepted", "outcome"} <= set(exp) <= _ALLOWED_EXPECTED_KEYS, raw["case_id"]
+    dto = sp6.evaluate_proposal_to_dto(
         request, gen_world, case_id=raw["case_id"], title=raw["title"],
-        expected_passed=bool(raw["expected"]["final_accepted"]), end_phase=LifecyclePhase(raw["end_phase"]),
+        expected_passed=_sb(exp["final_accepted"]), end_phase=LifecyclePhase(raw["end_phase"]),
         approve_world=app_world, apply_world=fin_world, approval_channel=ApprovalChannel(raw["approval_channel"]),
         signer_id=raw["signer_id"], now=BASE_TIME, approve_at=BASE_TIME + timedelta(minutes=1),
         open_decision_ids=tuple(raw.get("open_decision_ids", ())))
-    exp, last = raw["expected"], dto.stages[-1]
+    last = dto.stages[-1]
     assert dto.matched_oracle and dto.outcome == exp["outcome"], (raw["case_id"], dto)
     approve_st = next((s for s in dto.stages if s.phase == "approve"), None)
     assurance = approve_st.assurance_level if approve_st is not None else last.assurance_level
@@ -257,7 +254,7 @@ def test_spec_pin_doc_alignment_and_canonical_matrix_dto() -> None:
     assert IMPROVEMENT_INIT.read_bytes() == b'"""SP6 improvement domain package (spec \xc2\xa7\xc2\xa78.7, 11)."""\n'
     doc_text = DESIGN_DOC.read_text(encoding="utf-8")
     assert all(r in doc_text for r in (SPEC_PATH, SPEC_SHA256, BASE_COMMIT))
-    matrix_dto = build_eligibility_matrix_report()
+    matrix_dto = sp6.build_eligibility_matrix_report()
     assert matrix_dto.to_json().encode("utf-8") == canonical_json(matrix_dto.to_dict())
     assert {r.component for r in matrix_dto.matrix} == {f"c{i}" for i in range(1, 9)}
     fx_mat = json.loads((FIXTURE_DIR / "eligibility_matrix.json").read_text(encoding="utf-8"))
@@ -268,8 +265,7 @@ def test_spec_pin_doc_alignment_and_canonical_matrix_dto() -> None:
              "open_decision_ids", "q25_constraint", "required_evidence")
     for raw_row, dto_row in zip(fx_mat["matrix_rows"], matrix_dto.matrix, strict=True):
         assert "public_bundle:manifest" not in raw_row["affected_resources"]
-        if raw_row["row_id"] == "c6-dynamic-publish-public":
-            assert raw_row["affected_resources"] == ["store:skill_public_publish_candidate"]
+        assert raw_row["affected_resources"] == _EXPECTED_AFFECTED_RESOURCES[raw_row["row_id"]]
         for attr in attrs:
             exp_val = getattr(dto_row, attr)
             assert raw_row[attr] == (list(exp_val) if isinstance(exp_val, tuple) else exp_val), raw_row["row_id"]
@@ -339,15 +335,20 @@ def test_all_fixture_cases_and_positive_twins_with_canonical_report() -> None:
                 "pos_c1_low_risk_terminal_l2_verified", "pos_c6_promote_owner_text_only_low_risk"}
             else ("DEC-SP6-P01",))
         assert c_decs == exp_decs and set(c_decs) <= valid_dec_ids and c["twin_of"] in by_id and cid != c["twin_of"]
-        assert c["expected"]["final_accepted"] or (
-            by_id[c["twin_of"]]["expected"]["final_accepted"] and c["expected"] != by_id[c["twin_of"]]["expected"])
+        tw = by_id[c["twin_of"]]
+        if not _sb(c["expected"]["final_accepted"]):
+            assert _sb(tw["expected"]["final_accepted"]) and c["expected"].get("error_code") is not None
+            assert c["expected"] != tw["expected"] and (
+                c["request"]["component"] == tw["request"]["component"] or (
+                    cid == "neg_user_confirmed_technical_c2_rejected"
+                    and c["twin_of"] == "pos_user_confirmed_preference_c1"))
         assert not cid.startswith("pos_") or c_decs
         seen_decs.update(c_decs)
     assert seen_decs == valid_dec_ids and sum(1 for c in all_raw if c.get("open_decision_ids")) == 51
     dtos = tuple(_run_fixture_case(c) for c in all_raw)
     assert all(dto.open_decision_ids == tuple(c.get("open_decision_ids", ()))
                for dto, c in zip(dtos, all_raw, strict=True))
-    report = build_proposal_oracle_report(dtos)
+    report = sp6.build_proposal_oracle_report(dtos)
     assert report.total_cases == 61 and report.matched_cases == 61 and report.mismatched_cases == 0
     assert report.to_canonical_bytes() == canonical_json(report.to_dict())
 
@@ -408,8 +409,7 @@ def test_real_checkout_zero_mutation_q25_and_review_apply_parity(trusted_tmp: Pa
             not b_ph.challenge_issued and digest_tree(checkout) == before_tree)
     rt = open_kernel_job_runtime(data_root, os_, role="sp6-d-parity")
     try:
-        rt.policy.enroll_first_signer(SignerEnrollment(owner_id="dan", channel=ApprovalChannel.SSH_KEY,
-                                                       public_key=_ssh_pub()))
+        rt.policy.enroll_first_signer(SignerEnrollment("dan", ApprovalChannel.SSH_KEY, _ssh_pub()))
         svc = ReviewApplyService(StoreProposalAdapter(rt.store, os_), PolicyApplyAuthority(rt.policy), os_,
                                  data_root=data_root, home_dir=home)
         with pytest.raises(BrainError) as q25_exc:
@@ -445,17 +445,16 @@ def test_guard_mutations_and_limit_boundary_fail_closed() -> None:
                              "apply_channel": ApprovalChannel.SSH_KEY, "apply_signer_id": "s1"}
     assert not apply_proposal(approved, world, grant_active=False, apply_approval=apply_msg, **app_kw)[1].accepted
     swapped = replace(world, targets=(replace(snaps[0], file_physical_id="vol-1:file-swapped"),))
-    assert apply_proposal(approved, swapped, apply_approval=apply_msg,
-                          **app_kw)[1].error_reason == "target_drift:physical_identity_changed"
+    assert apply_proposal(approved, swapped, apply_approval=apply_msg, **app_kw)[1].error_reason == (
+        "target_drift:physical_identity_changed")
     with pytest.raises(BrainError):
         replace(apply_msg, recovery_scope=RecoveryScope.NONE)
-    bad_msgs = (
-        replace(apply_msg, store_id="store-other"), replace(apply_msg, owner_id="other"),
-        replace(apply_msg, trust_generation=99), replace(apply_msg, risk_level=RiskLevel.HIGH),
-        replace(apply_msg, subject_id="other-prop"), replace(apply_msg, subject_revision=9),
-        replace(apply_msg, action=ApprovalAction.ROLLBACK, recovery_scope=RecoveryScope.ROLLBACK),
-        replace(apply_msg, risk_policy_version=2), replace(apply_msg, target_files=()),
-        replace(apply_msg, resource_digests=(ResourceDigest("tampered", D_DRIFT),)))
+    bad_msgs = (replace(apply_msg, store_id="store-other"), replace(apply_msg, owner_id="other"),
+                replace(apply_msg, trust_generation=99), replace(apply_msg, risk_level=RiskLevel.HIGH),
+                replace(apply_msg, subject_id="other-prop"), replace(apply_msg, subject_revision=9),
+                replace(apply_msg, action=ApprovalAction.ROLLBACK, recovery_scope=RecoveryScope.ROLLBACK),
+                replace(apply_msg, risk_policy_version=2), replace(apply_msg, target_files=()),
+                replace(apply_msg, resource_digests=(ResourceDigest("tampered", D_DRIFT),)))
     assert all(apply_proposal(approved, world, apply_approval=m, **app_kw)[1].error_reason == "apply_approval_mismatch"
                for m in bad_msgs)
     assert apply_proposal(approved, world, apply_approval=apply_msg, now=BASE_TIME + timedelta(minutes=11),
@@ -482,15 +481,17 @@ def test_guard_mutations_and_limit_boundary_fail_closed() -> None:
     assert p_rec.challenge_preview.canonical_bytes() != o_rec.challenge_preview.canonical_bytes()
     sk_kw: dict[str, Any] = {"channel": ApprovalChannel.SSH_SK, "signer_id": "sk1",
                              "now": BASE_TIME, "consumed_nonces": set()}
-    assert approve_proposal(o_rec, c6_w, approval=p_rec.challenge_preview,
-                            **sk_kw)[1].error_reason == "approval_message_subject_mismatch"
+    assert approve_proposal(o_rec, c6_w, approval=p_rec.challenge_preview, **sk_kw)[1].error_reason == (
+        "approval_message_subject_mismatch")
     c6_app, ok_c6 = approve_proposal(p_rec, c6_w, approval=p_rec.challenge_preview, **sk_kw)
     assert c6_app is not None and ok_c6.accepted
-    c6_msg = c6_app.challenge_preview
-    with pytest.raises(BrainError):
-        replace(c6_msg, recovery_scope=RecoveryScope.CONTINUE)
     c6_ak: dict[str, Any] = {"now": BASE_TIME, "consumed_nonces": set(),
                              "apply_channel": ApprovalChannel.SSH_SK, "apply_signer_id": "sk1"}
+    for p2_bad in (c6_app.challenge_preview, replace(c6_app.challenge_preview, nonce="fresh-p2-replay")):
+        assert apply_proposal(c6_app, c6_w, apply_approval=p2_bad, **c6_ak)[1].error_reason == "apply_approval_mismatch"
+    c6_msg = build_apply_challenge(c6_app, nonce="c6-apply-1", now=BASE_TIME)
+    with pytest.raises(BrainError):
+        replace(c6_msg, recovery_scope=RecoveryScope.CONTINUE)
     for bad_c6 in (replace(c6_msg, store_id="other"), replace(c6_msg, owner_id="other"),
                    replace(c6_msg, trust_generation=9), replace(c6_msg, action=ApprovalAction.SKILL_PROMOTE),
                    replace(c6_msg, resource_digests=()), replace(c6_msg, target_files=static_cp.to_target_files())):

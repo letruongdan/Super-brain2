@@ -106,7 +106,7 @@ def test_round4_p1_deep_benign_paths_and_d6_negative_twins() -> None:
         outcome, pub_op = app.publish_public_bundle_checked(
             staged, export_id=f"exp-{idx}", approval=_sign(staged, pol, (cand.skill_ref,), dest),
             current_candidates=[cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
-            now=NOW, completed_at=DONE_TS, emit_fn=emitted.append,
+            now=NOW, completed_at=DONE_TS, emit_fn=lambda a, dst=emitted: dst.append(a) or True,
             on_intent_committed=_rec_ok, on_export_completed=_done_ok,
         )
         assert (outcome is not None and pub_op.outcome == "published"
@@ -172,7 +172,8 @@ def test_round4_p1_deep_benign_paths_and_d6_negative_twins() -> None:
             raw_staged, export_id="exp-bad", approval=_sign(raw_staged, pol, (cand.skill_ref,), DEST),
             current_candidates=[cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
             now=NOW, completed_at=DONE_TS, filter_policy=custom_policy,
-            emit_fn=bad_emitted.append, on_intent_committed=_rec_bad, on_export_completed=lambda _p: None,
+            emit_fn=lambda a, dst=bad_emitted: dst.append(a) or True,
+            on_intent_committed=_rec_bad, on_export_completed=lambda _p: None,
         )
         assert pub_out is None and pub_op.outcome == "rejected" and not bad_committed and not bad_emitted
         assert pub_op.reject_code == pb.RejectCode.PRIVACY_FILTER_REJECTED.value

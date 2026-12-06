@@ -49,7 +49,7 @@ from superbrain.domain.measurement.holdout import (
     evaluate_holdout_batch,
     simulate_trial_observations,
 )
-from superbrain.domain.measurement.holdout._validate import require_bool
+from superbrain.domain.measurement.holdout._classify import parse_holdout_observation
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURE_DIR = REPO_ROOT / "tests" / "fixtures" / "sp6" / "holdout"
@@ -87,30 +87,7 @@ def _parse_request(raw: dict[str, object]) -> DeliveryRequest:
 
 
 def _parse_observation(raw: dict[str, object]) -> HoldoutTrialObservation:
-    return HoldoutTrialObservation(
-        task_id=cast(str, raw["task_id"]), delivery_id=cast(str, raw["delivery_id"]), seed=cast(int, raw["seed"]),
-        policy_version=cast(str, raw["policy_version"]), policy_mode=HoldoutPolicyMode(cast(str, raw["policy_mode"])),
-        lesson_ref=LessonRef.from_dict(cast(dict[str, JsonValue], raw["lesson_ref"])),
-        arm=HoldoutArm(cast(str, raw["arm"])), delivered=cast(bool, raw["delivered"]),
-        selection_probability=cast(float, raw["selection_probability"]),
-        assignment_probability=cast(float, raw["assignment_probability"]),
-        exposure_evidence=ExposureEvidence(cast(str, raw["exposure_evidence"])),
-        observation_completeness=ObservationCompleteness(cast(str, raw["observation_completeness"])),
-        outcome=TaskOutcomeValue(cast(str, raw["outcome"])),
-        repeat_error=cast(bool | None, raw.get("repeat_error")),
-        user_correction=cast(bool | None, raw.get("user_correction")),
-        within_outcome_window=cast(bool, raw["within_outcome_window"]),
-        carryover_detected=cast(bool, raw["carryover_detected"]), in_denominator=cast(bool, raw["in_denominator"]),
-        is_excluded=cast(bool, raw["is_excluded"]),
-        prepare_task_mode=PrepareTaskMode(cast(str, raw["prepare_task_mode"])),
-        candidate_kind=CandidateKind(cast(str, raw["candidate_kind"])),
-        delivery_sequence=cast(int | None, raw.get("delivery_sequence")),
-        consistent_with_prior_task_delivery=(
-            require_bool(raw["consistent_with_prior_task_delivery"])
-            if "consistent_with_prior_task_delivery" in raw else True),
-        lifecycle_state=(
-            None if raw.get("lifecycle_state") is None else LessonLifecycleState(cast(str, raw["lifecycle_state"]))),
-    )
+    return parse_holdout_observation(raw)
 
 
 def _mk_obs(
@@ -165,14 +142,24 @@ def test_option_i_vs_option_ii_comparison_and_canonical_dto() -> None:
         if case["case_id"] == "top_rank_focal_vs_independent":
             assert inv is not None
         if inv is not None:
-            eoi = cast(dict[str, int], expected["option_i"])
+            for m in (HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON):
+                sm = HoldoutSimulator(seed=cast(int, case["seed"]), policy=HoldoutPolicyConfig(
+                    "chk", m, cast(float, case["holdout_probability"]),
+                    focal_strategy=FocalSelectionStrategy(cast(str, case["focal_strategy"]))))
+                for rq in requests:
+                    rc = sm.assign_delivery(rq)
+                    for a in rc.assignments:
+                        if rq.mode is PrepareTaskMode.DISCOVER:
+                            assert a.arm is HoldoutArm.OUT_OF_SCOPE_DISCOVER
+                        elif a.exclusion_reason is not LessonExclusionReason.NONE:
+                            assert a.arm is HoldoutArm.EXCLUDED_ALWAYS_SHOW and a.delivered and not a.in_denominator
+                        elif a.kind is CandidateKind.SKILL:
+                            assert a.arm is HoldoutArm.NOT_ELIGIBLE_SKILL and a.delivered and not a.in_denominator
             assert inv["option_i_max_holdouts_per_task_le_1"] is (report.option_i.max_holdouts_per_task <= 1)
             assert inv["option_ii_has_multi_holdout_tasks"] is (report.option_ii.tasks_with_multiple_holdouts >= 1)
             assert inv["both_multi_delivery_consistent"] is (
                 report.option_i.multi_delivery_consistent and report.option_ii.multi_delivery_consistent)
-            assert inv["excluded_and_skills_never_held_out"] is (
-                report.option_i.excluded_always_show_count == eoi["excluded_always_show_count"] > 0
-                and report.option_i.skills_never_held_out_count == eoi["skills_never_held_out_count"] > 0)
+            assert inv["excluded_and_skills_never_held_out"] is True
         encoded = report.to_json()
         assert encoded.encode("utf-8") == canonical_json(report.to_dict())
         parsed = json.loads(encoded)
@@ -247,6 +234,10 @@ def test_causal_quality_gates_positive_and_negative_twins() -> None:
             report.to_dict()) and len(report.lessons) == 1
         row = report.lessons[0]
         exp = cast(dict[str, object], case["expected"])
+        assert set(exp) <= {
+            "pipeline_has_valid_assignments", "causal_claim_permitted", "causal_benefit_supported",
+            "evidence_label", "conclusion", "dormant_recommended", "failed_gate_codes", "required_failed_codes",
+        }
         assert row.pipeline_has_valid_assignments is exp["pipeline_has_valid_assignments"]
         assert row.causal_claim_permitted is exp["causal_claim_permitted"]
         assert row.causal_benefit_supported is exp["causal_benefit_supported"]

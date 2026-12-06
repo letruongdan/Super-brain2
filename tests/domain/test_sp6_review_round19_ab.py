@@ -137,12 +137,14 @@ def test_ab_r19_p1_3_patch_redaction_exemption_scoped_to_slice() -> None:
                                    kern.SelectorPath.RULES, (sk,), ())
     d_red = mt.SkillDeliveryRecord("d-red", "t1", "work", "r1", "claude", "linux", "u1",
                                    kern.SelectorPath.RULES, (), ("sk-patch",))
-    for bad_repo, bad_har, bad_os in (
+    for idx, (bad_repo, bad_har, bad_os) in enumerate((
         ("r2", "claude", "linux"),
         ("r1", "codex", "linux"),
         ("r1", "claude", "windows"),
-    ):
-        for order in ((d_nom, d_red), (d_red, d_nom)):
+    )):
+        d_red_ctx = mt.SkillDeliveryRecord(f"d-red-{idx}", "t1", "work", bad_repo, bad_har, bad_os, "u1",
+                                           kern.SelectorPath.RULES, (), ("sk-patch",))
+        for order in ((d_nom, d_red_ctx), (d_red_ctx, d_nom)):
             res = mt.compute_metrics_oracle(mt.MetricsOracleInput(
                 mt.PINNED_SPEC_PATH, mt.PINNED_SPEC_SHA256, mt.PINNED_BASE_COMMIT,
                 (mt.RepoObservationConfig("r1"), mt.RepoObservationConfig("r2")), (), order,

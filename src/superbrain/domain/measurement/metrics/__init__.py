@@ -166,7 +166,8 @@ METRIC_DICTIONARY: tuple[MetricDefinition, ...] = (
                      "served_receipt_id", "read_mode=='explicit' & state=='served_only'", _SC, _C),
     MetricDefinition("skill_agent_claimed", "skill_funnel", "L4 agent-reported applied_refs claims",
                      "agent_reported claims", "tasks/deliveries", "(skill_ref, variant, repo, harness, os)",
-                     "(task_id, delivery_id, skill_ref)", "agent-declared only", _SC, _C),
+                     "(task_id, delivery_id, skill_ref)",
+                     "agent-declared only; unlinked requires 5-tuple work_ctx & non-redacted", _SC, _C),
     MetricDefinition("skill_observed", "skill_funnel", "L5 verified_host observations bound to Delivery",
                      "verified_host delivery obs", "delivery tasks", "(skill_ref, variant, repo, harness, os)",
                      "(delivery_id, skill_ref)", "excludes local_only_without_delivery & unverified", _SC, _C),
@@ -254,9 +255,7 @@ def _compute_lessons(items: Sequence[LessonBenefitInput]) -> tuple[tuple[LessonB
         return (), MetricStatus.UNAVAILABLE
     rows: list[LessonBenefitSummary] = []
     for item in sorted(deduped.values(), key=lambda x: (x.lesson_id, x.revision_epoch, x.revision, x.digest)):
-        if item.quality_gates_passed and item.failure_reasons:
-            raise BrainError(ErrorCode.INVALID_INPUT,
-                             "quality_gates_passed cannot be True when failure_reasons is non-empty")
+        item.__post_init__()
         has_est = item.effect_estimate is not None and item.ci_low is not None and item.ci_high is not None
         causal_ok = (item.deployment_mode == "multi_user" and item.quality_gates_passed
                      and not item.failure_reasons

@@ -137,12 +137,14 @@ def test_round2_stream_c_exporter_revocation_and_app() -> None:
     def boom_emit(_arc: pb.PublicBundleArchive) -> None:
         raise RuntimeError("disk offline")
 
-    with pytest.raises(RuntimeError, match="disk offline"):
-        app.publish_public_bundle_checked(
-            st, export_id="e-crash", approval=apr, current_candidates=[cand], policy=pol,
-            lock=pb.LockHwmState(), rights_matrix=mat, now=NOW, completed_at=DONE_TS,
-            emit_fn=boom_emit, on_intent_committed=lambda p, lk: committed.append((p, lk)),
-        )
+    crash_out, crash_dto = app.publish_public_bundle_checked(
+        st, export_id="e-crash", approval=apr, current_candidates=[cand], policy=pol,
+        lock=pb.LockHwmState(), rights_matrix=mat, now=NOW, completed_at=DONE_TS,
+        emit_fn=boom_emit, on_intent_committed=lambda p, lk: committed.append((p, lk)),
+    )
+    assert crash_out is not None and not crash_out.completed
+    assert crash_dto.outcome == "maybe_exported_after_crash" and crash_dto.error_code == "transport_error"
+    assert crash_dto.export_id == "e-crash"
     assert len(committed) == 1
     assert committed[0][0].export_intents["e-crash"].status is pb.ExportIntentStatus.MAYBE_EXPORTED
 
@@ -173,7 +175,8 @@ def test_round2_stream_c_exporter_revocation_and_app() -> None:
         store_id=pol.store_id, owner_id=pol.owner_id, trust_generation=pol.trust_generation,
         action=ka.ApprovalAction.POLICY_CHANGE,
         subject_id=pb.reconcile_subject_id(store_id=pol.store_id, trust_generation=pol.trust_generation,
-                                           observed_manifests=()),
+                                           observed_manifests=(), repo_policies=pol.repo_policies,
+                                           o1_policy=pol.o1_policy),
         subject_revision=1, resource_digests=(), target_files=(), risk_level=ka.RiskLevel.HIGH,
         risk_policy_version=pol.risk_policy_version, recovery_scope=ka.RecoveryScope.NONE,
         nonce="n-rec", expires_at=NOW + timedelta(minutes=10),
@@ -189,7 +192,8 @@ def test_round2_stream_c_exporter_revocation_and_app() -> None:
 
     huge_m = replace(st.manifest, bundle_sequence=10**9)
     huge_sub = pb.reconcile_subject_id(store_id=pol.store_id, trust_generation=pol.trust_generation,
-                                       observed_manifests=(huge_m,), known_records=(r1,))
+                                       observed_manifests=(huge_m,), known_records=(r1,),
+                                       repo_policies=pol.repo_policies, o1_policy=pol.o1_policy)
     with pytest.raises(BrainError) as e_gap:
         pb.reconcile_policy_exports(rec_pol, pb.LockHwmState(reconciliation_required=True),
                                     observed_manifests=(huge_m,),
@@ -197,7 +201,8 @@ def test_round2_stream_c_exporter_revocation_and_app() -> None:
                                     channel=ka.ApprovalChannel.PASSKEY_UV, now=NOW, known_records=(r1,))
     assert e_gap.value.code is ErrorCode.INTEGRITY_FAILURE
     ok_sub = pb.reconcile_subject_id(store_id=pol.store_id, trust_generation=pol.trust_generation,
-                                     observed_manifests=(st.manifest,), known_records=(r1,))
+                                     observed_manifests=(st.manifest,), known_records=(r1,),
+                                     repo_policies=pol.repo_policies, o1_policy=pol.o1_policy)
     re_pol, re_lk = pb.reconcile_policy_exports(
         rec_pol, pb.LockHwmState(reconciliation_required=True), observed_manifests=(st.manifest,),
         approval=replace(rec_msg, subject_id=ok_sub, nonce="n-ok-rec"),

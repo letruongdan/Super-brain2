@@ -148,7 +148,8 @@ def test_cd_p1_1_revoked_public_id_blocked_in_staging_and_pre_publish() -> None:
     out2, pub_dto = pb_app.publish_public_bundle_checked(
         st2, export_id="exp-v2", approval=_sign_pub(st2, pol2, nonce="n3"), current_candidates=[cand2],
         policy=pol2, lock=lock, rights_matrix=mat2, now=_NOW, completed_at=_TS,
-        emit_fn=lambda _a: pub_steps.append("emit"), on_intent_committed=lambda _p, _l: pub_steps.append("commit"),
+        emit_fn=lambda _a: pub_steps.append("emit") or True,
+        on_intent_committed=lambda _p, _l: pub_steps.append("commit"),
         on_export_completed=lambda _p: pub_steps.append("done"))
     assert out2 is not None and pub_dto.outcome == "published" and pub_steps == ["commit", "emit", "done"]
 
@@ -177,7 +178,7 @@ def test_cd_p1_2_cold_restore_unverified_markers_fail_closed() -> None:
     pub1 = pb.publish_approved_bundle(
         st1, export_id="e1", approval=_sign_pub(st1, pol, nonce="n1"),
         current_candidates=[cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS,
-        emit_fn=lambda _a: steps1.append("emit"), on_intent_committed=lambda _p, _l: steps1.append("commit"),
+        emit_fn=lambda _a: steps1.append("emit") or True, on_intent_committed=lambda _p, _l: steps1.append("commit"),
         on_export_completed=lambda _p: steps1.append("done"), archive_check_fn=pb_app.assert_archive_privacy_clean)
     assert steps1 == ["commit", "emit", "done"]
     lost_lock = dataclasses.replace(pub1.lock, security_epoch_hwm=3)
@@ -232,8 +233,9 @@ def test_cd_p1_2_cold_restore_unverified_markers_fail_closed() -> None:
     warm_live = pb.quarantine_digest(pol, res_dig)
     warm_pol, warm_lock = pb.restore_policy_store(warm_live, pb.LockHwmState(), pol)
     assert warm_pol.reconciliation_required and not warm_pol.security_markers_unverified
-    sub_w = pb.reconcile_subject_id(store_id=warm_pol.store_id, trust_generation=warm_pol.trust_generation,
-                                    observed_manifests=[])
+    sub_w = pb.reconcile_subject_id(
+        store_id=warm_pol.store_id, trust_generation=warm_pol.trust_generation,
+        observed_manifests=[], repo_policies=warm_pol.repo_policies, o1_policy=warm_pol.o1_policy)
     w_done, _ = pb.reconcile_policy_exports(
         warm_pol, warm_lock, observed_manifests=[], channel=ka.ApprovalChannel.PASSKEY_UV,
         approval=_sign_msg(warm_pol, ka.ApprovalAction.POLICY_CHANGE, sub_w, nonce="rw"), now=_NOW)
