@@ -119,13 +119,16 @@ def is_unknown_marker(value: str) -> bool:
     return value.strip().casefold() in UNKNOWN_MARKERS
 
 
-def _has_host_path_marker(value: str) -> bool:
-    stripped = value.strip()
-    if stripped.startswith(("\\\\", "//")):
-        return True
-    if len(stripped) >= 3 and stripped[0].isalpha() and stripped[1] == ":" and stripped[2] in ("\\", "/"):
-        return True
-    return any(tok in stripped.casefold() for tok in ("/users/", "\\users\\", "/home/"))
+_HOST_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9])[A-Za-z]:[/\\]|(?:\\\\|(?<!:)//)[^/\\\s]+[/\\][^/\\\s]+|\bfile://"
+    r"|(?:^|[\s\"'=(:])/(?:users|home|root|var|tmp|etc|opt|mnt|volumes)(?:/|$)",
+    re.IGNORECASE,
+)
+
+
+def contains_host_path(value: str) -> bool:
+    """Return True when ``value`` contains a local OS path, UNC share, or ``file://`` URI."""
+    return bool(_HOST_PATH_RE.search(value))
 
 
 def _require_enum(raw: object, enum_cls: type[_EnumT]) -> _EnumT:
@@ -320,7 +323,7 @@ class ProvenanceRecord:
         require_non_empty_text(self.origin_ref, max_len=256)
         if is_unknown_marker(self.portable_source_id) or is_unknown_marker(self.source_category):
             raise _invalid("unknown provenance source metadata")
-        if _has_host_path_marker(self.portable_source_id) or _has_host_path_marker(self.origin_ref):
+        if contains_host_path(self.portable_source_id) or contains_host_path(self.origin_ref):
             raise BrainError(ErrorCode.UNSAFE_PATH, "host path not allowed in portable provenance")
         require_bool(self.upstream_verified)
         if self.upstream_verified and is_unknown_marker(self.origin_ref):
@@ -580,6 +583,6 @@ __all__ = [
     "DecisionStatus", "ImportApproval", "ImportCandidate", "ImportResourcePayload",
     "ImportStatus", "ImportTargetScope", "ImportValidationResult", "LicenseInfo",
     "LicenseStatus", "ProvenanceRecord", "RightClassification", "ScopeKind", "SkillRef",
-    "compute_skill_bundle_digest", "is_unknown_marker", "normalize_bundle_rel_path", "parse_iso_utc",
-    "require_bool", "require_non_empty_text", "require_str_tuple",
+    "compute_skill_bundle_digest", "contains_host_path", "is_unknown_marker", "normalize_bundle_rel_path",
+    "parse_iso_utc", "require_bool", "require_non_empty_text", "require_str_tuple",
 ]

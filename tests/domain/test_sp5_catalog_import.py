@@ -42,6 +42,7 @@ from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.domain.catalog import (
     CATALOG_SCHEMA_VERSION,
+    BundledResourceSpec,
     CatalogInventoryReport,
     CatalogKind,
     CatalogPolicySnapshot,
@@ -2614,21 +2615,46 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
     clean_e = by_rel["clean-name"]
     assert clean_e.skill_name == "clean-skill-v1" and clean_e.version == "1.2.3"
 
-    # Direct domain __post_init__ rejects Windows, UNC, POSIX, and file:// host paths across entries & decisions.
+    # Direct domain __post_init__ rejects Windows, UNC (\\ & //), POSIX, and file:// paths across catalog fields.
     sample_dec = r11_dec.decisions[0]
-    for bad_path in ("C:\\Users\\alice\\skill", "\\\\srv\\share\\priv", "/home/alice/x", "file:///etc/passwd"):
-        with pytest.raises(BrainError) as exc_ip:
-            replace(clean_e, skill_name=bad_path)
-        assert exc_ip.value.code is ErrorCode.INVALID_INPUT
-        with pytest.raises(BrainError) as exc_ver:
-            replace(clean_e, version=bad_path)
-        assert exc_ver.value.code is ErrorCode.INVALID_INPUT
-        with pytest.raises(BrainError) as exc_pid:
-            replace(clean_e, portable_source_id=bad_path)
-        assert exc_pid.value.code is ErrorCode.INVALID_INPUT
-        with pytest.raises(BrainError) as exc_dp:
-            replace(sample_dec, subject_name=bad_path)
-        assert exc_dp.value.code is ErrorCode.INVALID_INPUT
+    def _assert_host_paths_rejected(bp: str) -> None:
+        bad_res = BundledResourceSpec(
+            "references/guide.md",
+            digest_bytes(b"doc"),
+            3,
+            LicenseInfo(bp, LicenseStatus.UNKNOWN, (bp,)),
+        )
+        for fn in (
+            lambda: replace(clean_e, entry_id=bp),
+            lambda: replace(clean_e, skill_name=bp),
+            lambda: replace(clean_e, version=bp),
+            lambda: replace(clean_e, portable_source_id=bp),
+            lambda: replace(clean_e, source_origin=bp),
+            lambda: replace(clean_e, bundled_resources=(bad_res,)),
+            lambda: replace(sample_dec, decision_id=bp),
+            lambda: replace(sample_dec, subject_name=bp),
+            lambda: replace(sample_dec, proposed_action=f"See {bp}"),
+        ):
+            with pytest.raises(BrainError) as exc_ie:
+                fn()
+            assert exc_ie.value.code is ErrorCode.INVALID_INPUT, bp
+
+    for bad_path in (
+        "C:\\Users\\alice\\skill",
+        "\\\\srv\\share\\priv",
+        "//srv/share/priv",
+        "/home/alice/x",
+        "foo(/Users/alice)",
+        "file:///etc/passwd",
+        "local_skills:D:\\secret",
+    ):
+        _assert_host_paths_rejected(bad_path)
+        with pytest.raises(BrainError) as exc_pv1:
+            ProvenanceRecord(bad_path, "local_skill", "upstream:ex/ok@v1", True, "2026-12-06T22:50:00Z")
+        assert exc_pv1.value.code is ErrorCode.UNSAFE_PATH, bad_path
+        with pytest.raises(BrainError) as exc_pv2:
+            ProvenanceRecord("local_skills:ok", "local_skill", bad_path, True, "2026-12-06T22:50:00Z")
+        assert exc_pv2.value.code is ErrorCode.UNSAFE_PATH, bad_path
 
     for ok_edge in ("edge-bom", "edge-crlf", "edge-spaces"):
         assert by_rel[ok_edge].skill_license.status is LicenseStatus.VERIFIED, ok_edge
@@ -2650,6 +2676,8 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         "Apache-2.0",
     )
     assert extract_license_file_labels(b"  The   MIT   License   (MIT)  \n") == ("MIT",)
+    assert extract_license_file_labels(b"MIT License(MIT)\n") == ("MIT",)
+    assert extract_license_file_labels(b"The MIT License(MIT)\n") == ("MIT",)
 
     # R11-6: Oversized integer string (>4300 digits) fails closed in manifest parser and inventory loader.
     huge_int_manifest = b'{"n": ' + (b"9" * 4301) + b', "license": "MIT"}'

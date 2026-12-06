@@ -39,6 +39,7 @@ from superbrain.domain.lessons import (
     verify_and_queue_conflict_check,
     verify_lesson_proof,
 )
+from superbrain.domain.lessons._egress_utils import peer_identity_key
 from superbrain.domain.lessons._lifecycle_types import check_user_confirmed_admission
 from superbrain.domain.lessons.lifecycle import validate_approval_subject
 from superbrain.ports.lessons import (
@@ -1213,7 +1214,7 @@ def test_r11_lesson_lifecycle_and_conflict_hardening() -> None:
     assert fin_tr is None and fin_res.jev_invocations == 1
     assert fin_res.reason_code == "rules_overlap_trust_context_changed"
 
-    # revision_epoch-only peer swap (same lesson_id & revision, distinct revision_epoch): caught via peer_identity_key
+    # True revision_epoch-only peer swap (identical lesson_id, revision, content_digest; differs only in revision_epoch)
     sw_e1_tp = _tool_proof(
         proof_id="r11-sw1", lesson_id="r11-swap", task_id="ts1", session_ref="sha256:" + ("6" * 64), scope=scope
     )
@@ -1223,14 +1224,19 @@ def test_r11_lesson_lifecycle_and_conflict_hardening() -> None:
         ).final_lesson,
         revision_epoch=1,
     )
-    sw_e2_dig = compute_lesson_content_digest("Swap epoch 2", "Body e2", scope)
-    sw_e2 = replace(sw_e1, l0_summary="Swap epoch 2", content="Body e2", content_digest=sw_e2_dig, revision_epoch=2)
-    pol_quar_e2 = replace(pol_jev, quarantined_digests=frozenset({sw_e2.content_digest}))
-    swap_box = [pol_quar_e2]
+    sw_e2 = replace(sw_e1, revision_epoch=2)
+    assert peer_identity_key(sw_e1) != peer_identity_key(sw_e2)
+    live_peers = [sw_e1]
+
+    class _AppendPeerChecker:
+        def check_conflict(self, payload: Any) -> JevConflictVerdict:
+            _ = payload
+            live_peers.append(sw_e2)
+            return JevConflictVerdict(status="ok", conflicts=False, invocation_id="inv-sw-ep")
+
     sw_res, sw_tr = run_conflict_review(
-        cand_p.lesson, (sw_e1, sw_e2), policy=pol_quar_e2,
-        conflict_checker=_StepMutChecker(1, pol_jev, swap_box),
-        policy_provider=lambda: swap_box[0],
+        cand_p.lesson, live_peers, policy=pol_jev,
+        conflict_checker=_AppendPeerChecker(), policy_provider=lambda: pol_jev,
     )
     assert sw_tr is None and sw_res.reason_code == "rules_overlap_policy_peers_changed"
 

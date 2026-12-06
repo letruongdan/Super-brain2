@@ -10,7 +10,7 @@ from superbrain.core._kernel_base import is_strict_int, require_positive_int, re
 from superbrain.core.canonical import validate_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.domain.catalog._license_evidence import contains_host_path, is_restricted_license_label
+from superbrain.domain.catalog._license_evidence import is_restricted_license_label
 from superbrain.domain.catalog.import_validator import (
     InertResourceInspection,
     classify_license_rights,
@@ -37,6 +37,7 @@ from superbrain.ports.catalog_import import (
     ScopeKind,
     SkillRef,
     compute_skill_bundle_digest,
+    contains_host_path,
     normalize_bundle_rel_path,
     parse_iso_utc,
     require_bool,
@@ -83,11 +84,15 @@ class InventoryEntry:
         if not isinstance(self.catalog_kind, CatalogKind) or not isinstance(self.skill_license, LicenseInfo):
             raise _invalid()
         host_vals = [
+            self.entry_id,
             self.skill_name,
             self.portable_source_id,
+            self.source_category,
             self.source_origin,
             self.skill_license.spdx_or_label,
             *self.skill_license.evidence_sources,
+            *self.skill_license.conflicts,
+            *self.skill_license.obligations,
         ]
         if self.version is not None:
             host_vals.append(self.version)
@@ -98,6 +103,16 @@ class InventoryEntry:
             isinstance(r, BundledResourceSpec) for r in self.bundled_resources
         ):
             raise _invalid()
+        for res in self.bundled_resources:
+            res_vals = (
+                res.rel_path,
+                res.license_info.spdx_or_label,
+                *res.license_info.evidence_sources,
+                *res.license_info.conflicts,
+                *res.license_info.obligations,
+            )
+            if any(contains_host_path(val) for val in res_vals):
+                raise _invalid("host path prohibited in bundled resource metadata")
         if not isinstance(self.internal_import_right, RightClassification) or not isinstance(
             self.redistribution_right, RightClassification
         ):
@@ -175,7 +190,16 @@ class DecisionNeededEntry:
         require_str_tuple(self.gaps, max_len=128)
         if any(
             contains_host_path(val)
-            for val in (self.subject_name, self.observed_license, *self.portable_source_ids)
+            for val in (
+                self.decision_id,
+                self.scope_type,
+                self.subject_name,
+                self.observed_license,
+                self.proposed_action,
+                self.sp6_contract_effect,
+                *self.portable_source_ids,
+                *self.gaps,
+            )
         ):
             raise _invalid("host path prohibited in decision entry")
         require_positive_int(self.affected_count)

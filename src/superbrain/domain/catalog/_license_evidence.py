@@ -21,6 +21,9 @@ from superbrain.ports.catalog_import import (
     RightClassification,
     normalize_bundle_rel_path,
 )
+from superbrain.ports.catalog_import import (
+    contains_host_path as contains_host_path,
+)
 
 LICENSE_FILENAMES: frozenset[str] = frozenset({
     "license", "license.txt", "license.md", "licence", "licence.txt", "licence.md",
@@ -62,21 +65,17 @@ _LGPL_RE = re.compile(r"(?<![a-z0-9])lgpl(?:v?[0-9]+(?:\.[0-9]+)*)?(?:-(?:only|o
 _GPL_RE = re.compile(r"(?<![a-z0-9])gpl(?:v?[0-9]+(?:\.[0-9]+)*)?(?:-(?:only|or-later))?(?![a-z0-9])")
 _GNU_GPL_RE = re.compile(r"(?<![a-z0-9])gnu\s+general\s+public\s+license(?![a-z0-9])")
 _PROPRIETARY_WORD_RE = re.compile(r"(?<![a-z0-9])proprietary(?![a-z0-9])")
-_HOST_PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9])[A-Za-z]:[/\\]|\\\\[^\\\s]+\\[^\\\s]+|\bfile://"
-    r"|(?:^|[\s\"'=])/(?:users|home|root|var|tmp|etc|opt|mnt|volumes)(?:/|$)",
-    re.IGNORECASE,
-)
-
-
-def contains_host_path(value: str) -> bool:
-    """Return True when ``value`` contains a local OS path, UNC share, or ``file://`` URI."""
-    return bool(_HOST_PATH_RE.search(value))
-
-
 def _has_standalone_mit_line(folded: str) -> bool:
     return any(
-        " ".join(line.split()) in ("mit license", "the mit license", "mit license (mit)", "the mit license (mit)")
+        " ".join(line.split())
+        in (
+            "mit license",
+            "the mit license",
+            "mit license (mit)",
+            "the mit license (mit)",
+            "mit license(mit)",
+            "the mit license(mit)",
+        )
         for line in folded.splitlines()
     )
 
