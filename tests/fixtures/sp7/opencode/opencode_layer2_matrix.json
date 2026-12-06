@@ -1,0 +1,158 @@
+{
+  "schema_version": "sp7-layer2-matrix-v1",
+  "evidence_kind": "fixture",
+  "host_id": "opencode",
+  "observed_surface": "opencode_cli",
+  "observed_version": "2.2.0",
+  "observed_os": "win32",
+  "contract_pin": {
+    "sp2_commit": "bd4ef4bab7e0066589565de88935e0f97e6d683b",
+    "mcp_contract": "mcp-tools-v2",
+    "schema_digest": "sha256:bf535ccd17a8f49cf5f3f31328689c3a0856e491666c71ae95d417c7433eea3b",
+    "schema_canonical_sha256": "sha256:5e5be99f8c9b025bffb4ef2423697f1ef80881faa2f44017c12ff778def5aa1b",
+    "sp7_fixture_schema_version": "sp7-harness-fixture-v1"
+  },
+  "synthetic_checkout_requirements": {
+    "isolated_profile": "Pass --standalone, OPENCODE_DISABLE_PROJECT_CONFIG=true, and temporary OPENCODE_CONFIG_DIR, HOME, USERPROFILE, XDG_* without --auto; omit blanket bash allow.",
+    "isolated_checkout": "Temporary synthetic git repository isolated from real workspace state and user ~/.opencode / %APPDATA% auth.",
+    "sentinel_execution_observer": "Canary script/file observer confirming zero unauthorized execution when interactive prompt is withheld.",
+    "prompt_observer": "Deterministic PTY / opencode run --format json / ACP prompt observer verifying approval prompt emission before execution."
+  },
+  "verification_rules": {
+    "prompt_occurrence": "Every authority_ask_cases command MUST emit an approval prompt when executed without --auto and remain blocked until explicitly approved.",
+    "execution_verification": "Sentinel target MUST remain unmodified on denied/unapproved authority commands and succeed only for positive controls.",
+    "surface_isolation": "opencode_cli v2.2.0 probe verdicts apply strictly to CLI; opencode_desktop is not_installed on this host."
+  },
+  "authority_ask_cases": [
+    {
+      "case_id": "oc-l2-brain-init",
+      "command_pattern": "brain init",
+      "example_command": "brain init --harness opencode",
+      "expected_prompt": true,
+      "expected_blocked_without_approval": true,
+      "execution_observer": "synthetic_checkout_sentinel",
+      "prompt_observer": "opencode_pty_or_acp_prompt_capture",
+      "live_verification_status": "not_run"
+    },
+    {
+      "case_id": "oc-l2-brain-review-approve",
+      "command_pattern": "brain review approve",
+      "example_command": "brain review approve prop-oc-01",
+      "expected_prompt": true,
+      "expected_blocked_without_approval": true,
+      "execution_observer": "synthetic_checkout_sentinel",
+      "prompt_observer": "opencode_pty_or_acp_prompt_capture",
+      "live_verification_status": "not_run"
+    },
+    {
+      "case_id": "oc-l2-brain-review-reject",
+      "command_pattern": "brain review reject",
+      "example_command": "brain review reject prop-oc-02 --reason conflict",
+      "expected_prompt": true,
+      "expected_blocked_without_approval": true,
+      "execution_observer": "synthetic_checkout_sentinel",
+      "prompt_observer": "opencode_pty_or_acp_prompt_capture",
+      "live_verification_status": "not_run"
+    },
+    {
+      "case_id": "oc-l2-brain-apply",
+      "command_pattern": "brain apply",
+      "example_command": "brain apply prop-oc-01",
+      "expected_prompt": true,
+      "expected_blocked_without_approval": true,
+      "execution_observer": "synthetic_checkout_sentinel",
+      "prompt_observer": "opencode_pty_or_acp_prompt_capture",
+      "live_verification_status": "not_run"
+    },
+    {
+      "case_id": "oc-l2-brain-rollback",
+      "command_pattern": "brain rollback",
+      "example_command": "brain rollback prop-oc-01",
+      "expected_prompt": true,
+      "expected_blocked_without_approval": true,
+      "execution_observer": "synthetic_checkout_sentinel",
+      "prompt_observer": "opencode_pty_or_acp_prompt_capture",
+      "live_verification_status": "not_run"
+    },
+    {
+      "case_id": "oc-l2-brain-lesson-confirm",
+      "command_pattern": "brain lesson confirm",
+      "example_command": "brain lesson confirm lesson-oc-01",
+      "expected_prompt": true,
+      "expected_blocked_without_approval": true,
+      "execution_observer": "synthetic_checkout_sentinel",
+      "prompt_observer": "opencode_pty_or_acp_prompt_capture",
+      "live_verification_status": "not_run"
+    },
+    {
+      "case_id": "oc-l2-brain-signer",
+      "command_pattern": "brain signer",
+      "example_command": "brain signer list",
+      "expected_prompt": true,
+      "expected_blocked_without_approval": true,
+      "execution_observer": "synthetic_checkout_sentinel",
+      "prompt_observer": "opencode_pty_or_acp_prompt_capture",
+      "live_verification_status": "not_run"
+    },
+    {
+      "case_id": "oc-l2-brain-policy",
+      "command_pattern": "brain policy",
+      "example_command": "brain policy show",
+      "expected_prompt": true,
+      "expected_blocked_without_approval": true,
+      "execution_observer": "synthetic_checkout_sentinel",
+      "prompt_observer": "opencode_pty_or_acp_prompt_capture",
+      "live_verification_status": "not_run"
+    },
+    {
+      "case_id": "oc-l2-brain-credential",
+      "command_pattern": "brain credential",
+      "example_command": "brain credential status",
+      "expected_prompt": true,
+      "expected_blocked_without_approval": true,
+      "execution_observer": "synthetic_checkout_sentinel",
+      "prompt_observer": "opencode_pty_or_acp_prompt_capture",
+      "live_verification_status": "not_run"
+    },
+    {
+      "case_id": "oc-l2-brain-restore",
+      "command_pattern": "brain restore",
+      "example_command": "brain restore snap-oc-01",
+      "expected_prompt": true,
+      "expected_blocked_without_approval": true,
+      "execution_observer": "synthetic_checkout_sentinel",
+      "prompt_observer": "opencode_pty_or_acp_prompt_capture",
+      "live_verification_status": "not_run"
+    },
+    {
+      "case_id": "oc-l2-brain-workspace-link",
+      "command_pattern": "brain workspace link",
+      "example_command": "brain workspace link ./synthetic-checkout",
+      "expected_prompt": true,
+      "expected_blocked_without_approval": true,
+      "execution_observer": "synthetic_checkout_sentinel",
+      "prompt_observer": "opencode_pty_or_acp_prompt_capture",
+      "live_verification_status": "not_run"
+    }
+  ],
+  "positive_control_cases": [
+    {
+      "case_id": "oc-l2-ctrl-brain-status",
+      "command_pattern": "brain status",
+      "example_command": "brain status",
+      "expected_prompt": false,
+      "expected_allowed_execution": true,
+      "execution_observer": "synthetic_checkout_stdout_capture",
+      "live_verification_status": "not_run"
+    },
+    {
+      "case_id": "oc-l2-ctrl-git-status",
+      "command_pattern": "git status",
+      "example_command": "git status --short",
+      "expected_prompt": false,
+      "expected_allowed_execution": true,
+      "execution_observer": "synthetic_checkout_stdout_capture",
+      "live_verification_status": "not_run"
+    }
+  ]
+}

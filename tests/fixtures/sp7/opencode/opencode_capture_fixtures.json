@@ -1,0 +1,1212 @@
+{
+  "schema_version": "sp7-harness-fixture-v1",
+  "evidence_kind": "fixture",
+  "host_id": "opencode",
+  "observed_surface": "opencode_cli",
+  "observed_version": "2.2.0",
+  "observed_os": "win32",
+  "contract_pin": {
+    "sp2_commit": "bd4ef4bab7e0066589565de88935e0f97e6d683b",
+    "mcp_contract": "mcp-tools-v2",
+    "schema_digest": "sha256:bf535ccd17a8f49cf5f3f31328689c3a0856e491666c71ae95d417c7433eea3b",
+    "schema_canonical_sha256": "sha256:5e5be99f8c9b025bffb4ef2423697f1ef80881faa2f44017c12ff778def5aa1b",
+    "sp7_fixture_schema_version": "sp7-harness-fixture-v1"
+  },
+  "cases": [
+    {
+      "case_id": "oc-cli-local-capture-01",
+      "scenario": "normal_local_capture",
+      "description": "Local tool capture on opencode_cli v2.2.0 classifies local_only with single initial segment.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "prin-oc-01",
+          "repo_id": "repo-superbrain-sp7",
+          "checkout_id": "chk-win32-synth-01",
+          "producer_stream": "stream-oc-01",
+          "task_id": "task-oc-01"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "evt-oc-01-1",
+            "producer_stream": "stream-oc-01",
+            "sequence": 1,
+            "harness_id": "opencode",
+            "kind": "tool.execute.before",
+            "recorded_at": "2026-12-06T05:10:01Z",
+            "payload": {
+              "tool": "bash",
+              "command": "git status --short"
+            },
+            "session_ref": "sha256:6c117eb590af5fa1a67e8983d55ee2a601bf4ff20a1aa6e85514f6623e57a3b0",
+            "source_metadata": {
+              "adapter": "opencode_cli_v2_2_0_fixture",
+              "observed_os": "win32"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "accept",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "event",
+          "event_id": "evt-oc-01-1",
+          "producer_stream": "stream-oc-01",
+          "sequence": 1,
+          "harness_id": "opencode",
+          "kind": "tool.execute.before",
+          "recorded_at": "2026-12-06T05:10:01Z",
+          "payload": {
+            "tool": "bash",
+            "command": "git status --short"
+          },
+          "session_ref": "sha256:6c117eb590af5fa1a67e8983d55ee2a601bf4ff20a1aa6e85514f6623e57a3b0",
+          "source_metadata": {
+            "adapter": "opencode_cli_v2_2_0_fixture",
+            "observed_os": "win32"
+          }
+        }
+      ],
+      "expected_session_segments": [
+        {
+          "segment_id": "seg-oc-local-01",
+          "segment_index": 1,
+          "session_ref": "sha256:6c117eb590af5fa1a67e8983d55ee2a601bf4ff20a1aa6e85514f6623e57a3b0",
+          "recipient_profile": {
+            "harness_id": "opencode",
+            "provider_endpoint_digest": "unknown",
+            "model_config_digest": "unknown",
+            "account_digest": "unknown"
+          }
+        }
+      ],
+      "expected_exposure_evidence": "local_only",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_verified_contract",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 1,
+        "expected_committed_event_sequences": [
+          1
+        ],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "oc-cli-model-io-verified-02",
+      "scenario": "verified_model_exchange",
+      "description": "Completed model exchange matching item_digest, active segment_id, and complete RecipientProfile yields sent_to_recipient.",
+      "sanitized_input": {
+        "channel_kind": "model_io",
+        "binding": {
+          "principal_id": "prin-oc-02",
+          "repo_id": "repo-superbrain-sp7",
+          "checkout_id": "chk-win32-synth-01",
+          "producer_stream": "stream-oc-02",
+          "task_id": "task-oc-02"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "evt-oc-02-1",
+            "producer_stream": "stream-oc-02",
+            "sequence": 1,
+            "harness_id": "opencode",
+            "kind": "model_response",
+            "recorded_at": "2026-12-06T05:10:02Z",
+            "payload": {
+              "event_type": "step_finish",
+              "provider": "provider_a",
+              "model": "model_1",
+              "finish_reason": "stop"
+            },
+            "session_ref": "sha256:1c735795b10eeaec7fe429e6788e4633115fc6913f6853d299b9463abf84fb8f",
+            "source_metadata": {
+              "adapter": "opencode_cli_v2_2_0_fixture",
+              "observed_os": "win32"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "accept",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "event",
+          "event_id": "evt-oc-02-1",
+          "producer_stream": "stream-oc-02",
+          "sequence": 1,
+          "harness_id": "opencode",
+          "kind": "model_response",
+          "recorded_at": "2026-12-06T05:10:02Z",
+          "payload": {
+            "event_type": "step_finish",
+            "provider": "provider_a",
+            "model": "model_1",
+            "finish_reason": "stop"
+          },
+          "session_ref": "sha256:1c735795b10eeaec7fe429e6788e4633115fc6913f6853d299b9463abf84fb8f",
+          "source_metadata": {
+            "adapter": "opencode_cli_v2_2_0_fixture",
+            "observed_os": "win32"
+          }
+        }
+      ],
+      "expected_session_segments": [
+        {
+          "segment_id": "seg-oc-model-01",
+          "segment_index": 1,
+          "session_ref": "sha256:1c735795b10eeaec7fe429e6788e4633115fc6913f6853d299b9463abf84fb8f",
+          "recipient_profile": {
+            "harness_id": "opencode",
+            "provider_endpoint_digest": "sha256:bba3cd0e764efff05565553e9ee6e10c9bc5f14e5cea8ae1749e14bc2718b2ae",
+            "model_config_digest": "sha256:db4920b1245f7a748c347682cf4ab60ff4bc11b91c947f308ee11dbbe0048c67",
+            "account_digest": "sha256:f7f6f2c8d36a81eec5a94bbe2a60f777fb5bda4542307cdff99d5d1b20d1a726"
+          }
+        }
+      ],
+      "expected_exposure_evidence": "sent_to_recipient",
+      "model_exchange_proof": {
+        "item_digest": "sha256:dbaa0ccd3652310c85050aef3948ab90aaae37ca4360ad67d33782dfd02eb92c",
+        "segment_id": "seg-oc-model-01",
+        "completed_model_call_id": "oc-mc-verified-002",
+        "completed": true,
+        "recipient_profile": {
+          "harness_id": "opencode",
+          "provider_endpoint_digest": "sha256:bba3cd0e764efff05565553e9ee6e10c9bc5f14e5cea8ae1749e14bc2718b2ae",
+          "model_config_digest": "sha256:db4920b1245f7a748c347682cf4ab60ff4bc11b91c947f308ee11dbbe0048c67",
+          "account_digest": "sha256:f7f6f2c8d36a81eec5a94bbe2a60f777fb5bda4542307cdff99d5d1b20d1a726"
+        }
+      },
+      "evidence_status": "fixture_verified_contract",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 1,
+        "expected_committed_event_sequences": [
+          1
+        ],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "oc-cli-task-session-switch-03",
+      "scenario": "single_task_session_switch",
+      "description": "Single task_id switching OpenCode sessions A -> B opens distinct SessionSegments with zero leakage.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "prin-oc-03",
+          "repo_id": "repo-superbrain-sp7",
+          "checkout_id": "chk-win32-synth-01",
+          "producer_stream": "stream-oc-03",
+          "task_id": "task-oc-03"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "evt-oc-03-1",
+            "producer_stream": "stream-oc-03",
+            "sequence": 1,
+            "harness_id": "opencode",
+            "kind": "tool.execute.before",
+            "recorded_at": "2026-12-06T05:10:03Z",
+            "payload": {
+              "step": "sess-a"
+            },
+            "session_ref": "sha256:764c83458848e74cacbfce3fffe8c27fbbfee16708050679430ed0c5aef322a7",
+            "source_metadata": {
+              "adapter": "opencode_cli_v2_2_0_fixture",
+              "observed_os": "win32"
+            }
+          },
+          {
+            "record_kind": "event",
+            "event_id": "evt-oc-03-2",
+            "producer_stream": "stream-oc-03",
+            "sequence": 2,
+            "harness_id": "opencode",
+            "kind": "tool.execute.before",
+            "recorded_at": "2026-12-06T05:10:04Z",
+            "payload": {
+              "step": "sess-b"
+            },
+            "session_ref": "sha256:0c54a425639a1ccbef5cfd726ba8f6cdbce971dac377cdfc8cf2dad9e846dde8",
+            "source_metadata": {
+              "adapter": "opencode_cli_v2_2_0_fixture",
+              "observed_os": "win32"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "accept",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "event",
+          "event_id": "evt-oc-03-1",
+          "producer_stream": "stream-oc-03",
+          "sequence": 1,
+          "harness_id": "opencode",
+          "kind": "tool.execute.before",
+          "recorded_at": "2026-12-06T05:10:03Z",
+          "payload": {
+            "step": "sess-a"
+          },
+          "session_ref": "sha256:764c83458848e74cacbfce3fffe8c27fbbfee16708050679430ed0c5aef322a7",
+          "source_metadata": {
+            "adapter": "opencode_cli_v2_2_0_fixture",
+            "observed_os": "win32"
+          }
+        },
+        {
+          "record_kind": "event",
+          "event_id": "evt-oc-03-2",
+          "producer_stream": "stream-oc-03",
+          "sequence": 2,
+          "harness_id": "opencode",
+          "kind": "tool.execute.before",
+          "recorded_at": "2026-12-06T05:10:04Z",
+          "payload": {
+            "step": "sess-b"
+          },
+          "session_ref": "sha256:0c54a425639a1ccbef5cfd726ba8f6cdbce971dac377cdfc8cf2dad9e846dde8",
+          "source_metadata": {
+            "adapter": "opencode_cli_v2_2_0_fixture",
+            "observed_os": "win32"
+          }
+        }
+      ],
+      "expected_session_segments": [
+        {
+          "segment_id": "seg-oc-switch-a-01",
+          "segment_index": 1,
+          "session_ref": "sha256:764c83458848e74cacbfce3fffe8c27fbbfee16708050679430ed0c5aef322a7",
+          "recipient_profile": {
+            "harness_id": "opencode",
+            "provider_endpoint_digest": "sha256:bba3cd0e764efff05565553e9ee6e10c9bc5f14e5cea8ae1749e14bc2718b2ae",
+            "model_config_digest": "sha256:db4920b1245f7a748c347682cf4ab60ff4bc11b91c947f308ee11dbbe0048c67",
+            "account_digest": "sha256:f7f6f2c8d36a81eec5a94bbe2a60f777fb5bda4542307cdff99d5d1b20d1a726"
+          }
+        },
+        {
+          "segment_id": "seg-oc-switch-b-01",
+          "segment_index": 1,
+          "session_ref": "sha256:0c54a425639a1ccbef5cfd726ba8f6cdbce971dac377cdfc8cf2dad9e846dde8",
+          "recipient_profile": {
+            "harness_id": "opencode",
+            "provider_endpoint_digest": "sha256:bba3cd0e764efff05565553e9ee6e10c9bc5f14e5cea8ae1749e14bc2718b2ae",
+            "model_config_digest": "sha256:db4920b1245f7a748c347682cf4ab60ff4bc11b91c947f308ee11dbbe0048c67",
+            "account_digest": "sha256:f7f6f2c8d36a81eec5a94bbe2a60f777fb5bda4542307cdff99d5d1b20d1a726"
+          }
+        }
+      ],
+      "expected_exposure_evidence": "local_only",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_verified_contract",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": true,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 2,
+        "expected_committed_event_sequences": [
+          1,
+          2
+        ],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "oc-cli-late-out-of-order-04",
+      "scenario": "late_out_of_order_event",
+      "description": "Seqs [1, 3] commit while missing seq 2 keeps watermark at 1 and retains unacked seq 2.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "prin-oc-04",
+          "repo_id": "repo-superbrain-sp7",
+          "checkout_id": "chk-win32-synth-01",
+          "producer_stream": "stream-oc-04",
+          "task_id": "task-oc-04"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "evt-oc-04-1",
+            "producer_stream": "stream-oc-04",
+            "sequence": 1,
+            "harness_id": "opencode",
+            "kind": "tool.execute.before",
+            "recorded_at": "2026-12-06T05:10:05Z",
+            "payload": {
+              "seq": 1
+            },
+            "session_ref": "sha256:bb8945a8a8b524ca69df53544aa6d53aa01702c8011ea1aaa8189d47369e13dd",
+            "source_metadata": {
+              "adapter": "opencode_cli_v2_2_0_fixture",
+              "observed_os": "win32"
+            }
+          },
+          {
+            "record_kind": "event",
+            "event_id": "evt-oc-04-3",
+            "producer_stream": "stream-oc-04",
+            "sequence": 3,
+            "harness_id": "opencode",
+            "kind": "tool.execute.after",
+            "recorded_at": "2026-12-06T05:10:06Z",
+            "payload": {
+              "seq": 3
+            },
+            "session_ref": "sha256:bb8945a8a8b524ca69df53544aa6d53aa01702c8011ea1aaa8189d47369e13dd",
+            "source_metadata": {
+              "adapter": "opencode_cli_v2_2_0_fixture",
+              "observed_os": "win32"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "accept",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "event",
+          "event_id": "evt-oc-04-1",
+          "producer_stream": "stream-oc-04",
+          "sequence": 1,
+          "harness_id": "opencode",
+          "kind": "tool.execute.before",
+          "recorded_at": "2026-12-06T05:10:05Z",
+          "payload": {
+            "seq": 1
+          },
+          "session_ref": "sha256:bb8945a8a8b524ca69df53544aa6d53aa01702c8011ea1aaa8189d47369e13dd",
+          "source_metadata": {
+            "adapter": "opencode_cli_v2_2_0_fixture",
+            "observed_os": "win32"
+          }
+        },
+        {
+          "record_kind": "event",
+          "event_id": "evt-oc-04-3",
+          "producer_stream": "stream-oc-04",
+          "sequence": 3,
+          "harness_id": "opencode",
+          "kind": "tool.execute.after",
+          "recorded_at": "2026-12-06T05:10:06Z",
+          "payload": {
+            "seq": 3
+          },
+          "session_ref": "sha256:bb8945a8a8b524ca69df53544aa6d53aa01702c8011ea1aaa8189d47369e13dd",
+          "source_metadata": {
+            "adapter": "opencode_cli_v2_2_0_fixture",
+            "observed_os": "win32"
+          }
+        }
+      ],
+      "expected_session_segments": [
+        {
+          "segment_id": "seg-oc-ooo-01",
+          "segment_index": 1,
+          "session_ref": "sha256:bb8945a8a8b524ca69df53544aa6d53aa01702c8011ea1aaa8189d47369e13dd",
+          "recipient_profile": {
+            "harness_id": "opencode",
+            "provider_endpoint_digest": "unknown",
+            "model_config_digest": "unknown",
+            "account_digest": "unknown"
+          }
+        }
+      ],
+      "expected_exposure_evidence": "local_only",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_verified_contract",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 1,
+        "expected_committed_event_sequences": [
+          1,
+          3
+        ],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "oc-cli-producer-gap-ack-sep-05",
+      "scenario": "separated_producer_capture_gap",
+      "description": "ProducerCaptureGap(seq=2) acks in expected_acked_producer_gap_sequences without advancing event watermark.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "prin-oc-05",
+          "repo_id": "repo-superbrain-sp7",
+          "checkout_id": "chk-win32-synth-01",
+          "producer_stream": "stream-oc-05",
+          "task_id": "task-oc-05"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "evt-oc-05-1",
+            "producer_stream": "stream-oc-05",
+            "sequence": 1,
+            "harness_id": "opencode",
+            "kind": "tool.execute.before",
+            "recorded_at": "2026-12-06T05:10:07Z",
+            "payload": {
+              "ok": true
+            },
+            "session_ref": "sha256:c8ee9db8314b7a7fae69310b9407159e28dd49bb431f5223f321b32d7e2555c4",
+            "source_metadata": {
+              "adapter": "opencode_cli_v2_2_0_fixture",
+              "observed_os": "win32"
+            }
+          },
+          {
+            "record_kind": "capture_gap",
+            "gap_id": "gap-oc-05-2",
+            "producer_stream": "stream-oc-05",
+            "sequence": 2,
+            "reason": "hook_timeout",
+            "recorded_at": "2026-12-06T05:10:08Z",
+            "estimated_count": 1,
+            "duration_ms": 2001
+          }
+        ]
+      },
+      "expected_outcome": "capture_gap",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "event",
+          "event_id": "evt-oc-05-1",
+          "producer_stream": "stream-oc-05",
+          "sequence": 1,
+          "harness_id": "opencode",
+          "kind": "tool.execute.before",
+          "recorded_at": "2026-12-06T05:10:07Z",
+          "payload": {
+            "ok": true
+          },
+          "session_ref": "sha256:c8ee9db8314b7a7fae69310b9407159e28dd49bb431f5223f321b32d7e2555c4",
+          "source_metadata": {
+            "adapter": "opencode_cli_v2_2_0_fixture",
+            "observed_os": "win32"
+          }
+        },
+        {
+          "record_kind": "capture_gap",
+          "gap_id": "gap-oc-05-2",
+          "producer_stream": "stream-oc-05",
+          "sequence": 2,
+          "reason": "hook_timeout",
+          "recorded_at": "2026-12-06T05:10:08Z",
+          "estimated_count": 1,
+          "duration_ms": 2001
+        }
+      ],
+      "expected_session_segments": [
+        {
+          "segment_id": "seg-oc-gap-01",
+          "segment_index": 1,
+          "session_ref": "sha256:c8ee9db8314b7a7fae69310b9407159e28dd49bb431f5223f321b32d7e2555c4",
+          "recipient_profile": {
+            "harness_id": "opencode",
+            "provider_endpoint_digest": "unknown",
+            "model_config_digest": "unknown",
+            "account_digest": "unknown"
+          }
+        }
+      ],
+      "expected_exposure_evidence": "local_only",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_fail_closed",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 1,
+        "expected_committed_event_sequences": [
+          1
+        ],
+        "expected_acked_producer_gap_sequences": [
+          2
+        ]
+      }
+    },
+    {
+      "case_id": "oc-cli-duplicate-exact-retry-06",
+      "scenario": "duplicate_exact_retry",
+      "description": "Identical retry of event seq 1 deduplicates cleanly without changing watermark.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "prin-oc-06",
+          "repo_id": "repo-superbrain-sp7",
+          "checkout_id": "chk-win32-synth-01",
+          "producer_stream": "stream-oc-06",
+          "task_id": "task-oc-06"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "evt-oc-06-1",
+            "producer_stream": "stream-oc-06",
+            "sequence": 1,
+            "harness_id": "opencode",
+            "kind": "tool.execute.before",
+            "recorded_at": "2026-12-06T05:10:09Z",
+            "payload": {
+              "exit_code": 0
+            },
+            "session_ref": "sha256:449ec669aa8c0a1d6a10f1ce50f146a2f0243b5b037db84ae819eb3a89b2fc8d",
+            "source_metadata": {
+              "adapter": "opencode_cli_v2_2_0_fixture",
+              "observed_os": "win32"
+            }
+          },
+          {
+            "record_kind": "event",
+            "event_id": "evt-oc-06-1",
+            "producer_stream": "stream-oc-06",
+            "sequence": 1,
+            "harness_id": "opencode",
+            "kind": "tool.execute.before",
+            "recorded_at": "2026-12-06T05:10:09Z",
+            "payload": {
+              "exit_code": 0
+            },
+            "session_ref": "sha256:449ec669aa8c0a1d6a10f1ce50f146a2f0243b5b037db84ae819eb3a89b2fc8d",
+            "source_metadata": {
+              "adapter": "opencode_cli_v2_2_0_fixture",
+              "observed_os": "win32"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "dedup",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "event",
+          "event_id": "evt-oc-06-1",
+          "producer_stream": "stream-oc-06",
+          "sequence": 1,
+          "harness_id": "opencode",
+          "kind": "tool.execute.before",
+          "recorded_at": "2026-12-06T05:10:09Z",
+          "payload": {
+            "exit_code": 0
+          },
+          "session_ref": "sha256:449ec669aa8c0a1d6a10f1ce50f146a2f0243b5b037db84ae819eb3a89b2fc8d",
+          "source_metadata": {
+            "adapter": "opencode_cli_v2_2_0_fixture",
+            "observed_os": "win32"
+          }
+        }
+      ],
+      "expected_session_segments": [
+        {
+          "segment_id": "seg-oc-dedup-01",
+          "segment_index": 1,
+          "session_ref": "sha256:449ec669aa8c0a1d6a10f1ce50f146a2f0243b5b037db84ae819eb3a89b2fc8d",
+          "recipient_profile": {
+            "harness_id": "opencode",
+            "provider_endpoint_digest": "unknown",
+            "model_config_digest": "unknown",
+            "account_digest": "unknown"
+          }
+        }
+      ],
+      "expected_exposure_evidence": "local_only",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_verified_contract",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 1,
+        "expected_committed_event_sequences": [
+          1
+        ],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "oc-cli-duplicate-conflict-reject-07",
+      "scenario": "duplicate_conflicting_payload_reject",
+      "description": "Same sequence with conflicting payload rejects fail-closed with empty outputs and unknown exposure.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "prin-oc-07",
+          "repo_id": "repo-superbrain-sp7",
+          "checkout_id": "chk-win32-synth-01",
+          "producer_stream": "stream-oc-07",
+          "task_id": "task-oc-07"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "evt-oc-07-1",
+            "producer_stream": "stream-oc-07",
+            "sequence": 1,
+            "harness_id": "opencode",
+            "kind": "tool.execute.before",
+            "recorded_at": "2026-12-06T05:10:10Z",
+            "payload": {
+              "exit_code": 0
+            },
+            "session_ref": "sha256:b871e187434dd6d2e2688ebef9696523b7fac1407631abe234dea3f5ca2cd35c",
+            "source_metadata": {
+              "adapter": "opencode_cli_v2_2_0_fixture",
+              "observed_os": "win32"
+            }
+          },
+          {
+            "record_kind": "event",
+            "event_id": "evt-oc-07-1",
+            "producer_stream": "stream-oc-07",
+            "sequence": 1,
+            "harness_id": "opencode",
+            "kind": "tool.execute.before",
+            "recorded_at": "2026-12-06T05:10:11Z",
+            "payload": {
+              "exit_code": 2
+            },
+            "session_ref": "sha256:b871e187434dd6d2e2688ebef9696523b7fac1407631abe234dea3f5ca2cd35c",
+            "source_metadata": {
+              "adapter": "opencode_cli_v2_2_0_fixture",
+              "observed_os": "win32"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "reject",
+      "waiting_for_data": false,
+      "expected_error_code": "idempotency_conflict",
+      "expected_envelopes": [],
+      "expected_session_segments": [],
+      "expected_exposure_evidence": "unknown",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_fail_closed",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 0,
+        "expected_committed_event_sequences": [],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "oc-cli-partial-truncated-wait-08",
+      "scenario": "partial_truncated_write_wait",
+      "description": "Truncated JSONL/frame input holds watermark and enters wait_for_data without emitting envelopes.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "prin-oc-08",
+          "repo_id": "repo-superbrain-sp7",
+          "checkout_id": "chk-win32-synth-01",
+          "producer_stream": "stream-oc-08",
+          "task_id": "task-oc-08"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "evt-oc-08-partial",
+            "producer_stream": "stream-oc-08",
+            "sequence": 1,
+            "partial_frame": "{\"tool\":\"bash\",\"command\":\"git sta"
+          }
+        ]
+      },
+      "expected_outcome": "wait_for_data",
+      "waiting_for_data": true,
+      "expected_error_code": null,
+      "expected_envelopes": [],
+      "expected_session_segments": [],
+      "expected_exposure_evidence": "unknown",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_waiting_for_data",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 0,
+        "expected_committed_event_sequences": [],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "oc-cli-corrupted-tail-gap-09",
+      "scenario": "corrupted_tail_capture_gap",
+      "description": "Unrecoverable partial frame fails closed by emitting ProducerCaptureGap(reason=corrupted_tail).",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "prin-oc-09",
+          "repo_id": "repo-superbrain-sp7",
+          "checkout_id": "chk-win32-synth-01",
+          "producer_stream": "stream-oc-09",
+          "task_id": "task-oc-09"
+        },
+        "raw_events": [
+          {
+            "record_kind": "capture_gap",
+            "gap_id": "gap-oc-09-1",
+            "producer_stream": "stream-oc-09",
+            "sequence": 1,
+            "reason": "corrupted_tail",
+            "recorded_at": "2026-12-06T05:10:12Z",
+            "estimated_count": 1,
+            "duration_ms": null
+          }
+        ]
+      },
+      "expected_outcome": "capture_gap",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "capture_gap",
+          "gap_id": "gap-oc-09-1",
+          "producer_stream": "stream-oc-09",
+          "sequence": 1,
+          "reason": "corrupted_tail",
+          "recorded_at": "2026-12-06T05:10:12Z",
+          "estimated_count": 1,
+          "duration_ms": null
+        }
+      ],
+      "expected_session_segments": [],
+      "expected_exposure_evidence": "unknown",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_fail_closed",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 0,
+        "expected_committed_event_sequences": [],
+        "expected_acked_producer_gap_sequences": [
+          1
+        ]
+      }
+    },
+    {
+      "case_id": "oc-cli-incomplete-recipient-unknown-10",
+      "scenario": "incomplete_recipient_profile_unknown",
+      "description": "Model I/O with account_digest=unknown MUST classify expected_exposure_evidence=unknown.",
+      "sanitized_input": {
+        "channel_kind": "model_io",
+        "binding": {
+          "principal_id": "prin-oc-10",
+          "repo_id": "repo-superbrain-sp7",
+          "checkout_id": "chk-win32-synth-01",
+          "producer_stream": "stream-oc-10",
+          "task_id": "task-oc-10"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "evt-oc-10-1",
+            "producer_stream": "stream-oc-10",
+            "sequence": 1,
+            "harness_id": "opencode",
+            "kind": "model_response",
+            "recorded_at": "2026-12-06T05:10:13Z",
+            "payload": {
+              "event_type": "step_finish",
+              "provider": "provider_a",
+              "model": "model_1",
+              "finish_reason": "stop"
+            },
+            "session_ref": "sha256:0d83d98be956e81a9717ac88df0b27e5f9cccd9e6a38fcb7af95779348574dee",
+            "source_metadata": {
+              "adapter": "opencode_cli_v2_2_0_fixture",
+              "observed_os": "win32"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "accept",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "event",
+          "event_id": "evt-oc-10-1",
+          "producer_stream": "stream-oc-10",
+          "sequence": 1,
+          "harness_id": "opencode",
+          "kind": "model_response",
+          "recorded_at": "2026-12-06T05:10:13Z",
+          "payload": {
+            "event_type": "step_finish",
+            "provider": "provider_a",
+            "model": "model_1",
+            "finish_reason": "stop"
+          },
+          "session_ref": "sha256:0d83d98be956e81a9717ac88df0b27e5f9cccd9e6a38fcb7af95779348574dee",
+          "source_metadata": {
+            "adapter": "opencode_cli_v2_2_0_fixture",
+            "observed_os": "win32"
+          }
+        }
+      ],
+      "expected_session_segments": [
+        {
+          "segment_id": "seg-oc-incomplete-01",
+          "segment_index": 1,
+          "session_ref": "sha256:0d83d98be956e81a9717ac88df0b27e5f9cccd9e6a38fcb7af95779348574dee",
+          "recipient_profile": {
+            "harness_id": "opencode",
+            "provider_endpoint_digest": "sha256:bba3cd0e764efff05565553e9ee6e10c9bc5f14e5cea8ae1749e14bc2718b2ae",
+            "model_config_digest": "sha256:db4920b1245f7a748c347682cf4ab60ff4bc11b91c947f308ee11dbbe0048c67",
+            "account_digest": "unknown"
+          }
+        }
+      ],
+      "expected_exposure_evidence": "unknown",
+      "model_exchange_proof": {
+        "item_digest": "sha256:dbaa0ccd3652310c85050aef3948ab90aaae37ca4360ad67d33782dfd02eb92c",
+        "segment_id": "seg-oc-incomplete-01",
+        "completed_model_call_id": "oc-mc-unverified-010",
+        "completed": true,
+        "recipient_profile": {
+          "harness_id": "opencode",
+          "provider_endpoint_digest": "sha256:bba3cd0e764efff05565553e9ee6e10c9bc5f14e5cea8ae1749e14bc2718b2ae",
+          "model_config_digest": "sha256:db4920b1245f7a748c347682cf4ab60ff4bc11b91c947f308ee11dbbe0048c67",
+          "account_digest": "unknown"
+        }
+      },
+      "evidence_status": "fixture_unverified_host_field",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 1,
+        "expected_committed_event_sequences": [
+          1
+        ],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "oc-cli-forged-client-keys-reject-11",
+      "scenario": "forged_client_attribution_reject",
+      "description": "Raw event carrying FORBIDDEN_CLIENT_CAPTURE_KEYS rejects with empty envelopes and unknown exposure.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "prin-oc-11",
+          "repo_id": "repo-superbrain-sp7",
+          "checkout_id": "chk-win32-synth-01",
+          "producer_stream": "stream-oc-11",
+          "task_id": "task-oc-11"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "evt-oc-11-forged",
+            "producer_stream": "stream-oc-11",
+            "sequence": 1,
+            "harness_id": "opencode",
+            "kind": "tool.execute.before",
+            "recorded_at": "2026-12-06T05:10:14Z",
+            "payload": {
+              "cmd": "brain status"
+            },
+            "source": "forged-opencode-plugin",
+            "source_verification": "client_verified",
+            "exposure_evidence": "local_only",
+            "session_id": "forged-raw-oc-session",
+            "raw_session_id": "ses_synthetic_forged"
+          }
+        ]
+      },
+      "expected_outcome": "reject",
+      "waiting_for_data": false,
+      "expected_error_code": "forbidden_capture_keys",
+      "expected_envelopes": [],
+      "expected_session_segments": [],
+      "expected_exposure_evidence": "unknown",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_fail_closed",
+      "assertions": {
+        "must_reject_forbidden_keys": true,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 0,
+        "expected_committed_event_sequences": [],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "oc-cli-missing-required-fields-reject-12",
+      "scenario": "missing_required_fields_reject",
+      "description": "Raw capture event missing recorded_at/payload/source_metadata rejects fail-closed.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "prin-oc-12",
+          "repo_id": "repo-superbrain-sp7",
+          "checkout_id": "chk-win32-synth-01",
+          "producer_stream": "stream-oc-12",
+          "task_id": "task-oc-12"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "evt-oc-12-miss",
+            "producer_stream": "stream-oc-12",
+            "sequence": 1
+          }
+        ]
+      },
+      "expected_outcome": "reject",
+      "waiting_for_data": false,
+      "expected_error_code": "schema_validation_failed",
+      "expected_envelopes": [],
+      "expected_session_segments": [],
+      "expected_exposure_evidence": "unknown",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_fail_closed",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 0,
+        "expected_committed_event_sequences": [],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "oc-cli-sequence-limit-exceeded-reject-13",
+      "scenario": "sequence_limit_exceeded_reject",
+      "description": "Sequence MAX_CAPTURE_SEQUENCE + 1 rejects fail-closed with empty outputs.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "prin-oc-13",
+          "repo_id": "repo-superbrain-sp7",
+          "checkout_id": "chk-win32-synth-01",
+          "producer_stream": "stream-oc-13",
+          "task_id": "task-oc-13"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "evt-oc-13-1",
+            "producer_stream": "stream-oc-13",
+            "sequence": 9223372036854775808,
+            "harness_id": "opencode",
+            "kind": "tool.execute.before",
+            "recorded_at": "2026-12-06T05:10:15Z",
+            "payload": {},
+            "session_ref": "sha256:d197f4402e0b0c3e7080dce66f47ed93c0c40addcf958491595b766c3ca96add",
+            "source_metadata": {
+              "adapter": "opencode_cli_v2_2_0_fixture",
+              "observed_os": "win32"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "reject",
+      "waiting_for_data": false,
+      "expected_error_code": "sequence_out_of_range",
+      "expected_envelopes": [],
+      "expected_session_segments": [],
+      "expected_exposure_evidence": "unknown",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_fail_closed",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 0,
+        "expected_committed_event_sequences": [],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "oc-cli-recipient-switch-same-session-14",
+      "scenario": "mid_session_recipient_change",
+      "description": "Switching --model mid-session within the same session_ref increments segment_index 1 -> 2 and binds proof to seg-oc-mid-02.",
+      "sanitized_input": {
+        "channel_kind": "model_io",
+        "binding": {
+          "principal_id": "prin-oc-14",
+          "repo_id": "repo-superbrain-sp7",
+          "checkout_id": "chk-win32-synth-01",
+          "producer_stream": "stream-oc-14",
+          "task_id": "task-oc-14"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "evt-oc-14-1",
+            "producer_stream": "stream-oc-14",
+            "sequence": 1,
+            "harness_id": "opencode",
+            "kind": "model_response",
+            "recorded_at": "2026-12-06T05:10:16Z",
+            "payload": {
+              "event_type": "step_finish",
+              "provider": "provider_a",
+              "model": "model_1",
+              "turn": 1
+            },
+            "session_ref": "sha256:724b449e563691c6cbe95c4140f907b6874f04871064733f1d4de12aaff9b5af",
+            "source_metadata": {
+              "adapter": "opencode_cli_v2_2_0_fixture",
+              "observed_os": "win32"
+            }
+          },
+          {
+            "record_kind": "event",
+            "event_id": "evt-oc-14-2",
+            "producer_stream": "stream-oc-14",
+            "sequence": 2,
+            "harness_id": "opencode",
+            "kind": "model_response",
+            "recorded_at": "2026-12-06T05:10:17Z",
+            "payload": {
+              "event_type": "step_finish",
+              "provider": "provider_b",
+              "model": "model_2",
+              "turn": 2
+            },
+            "session_ref": "sha256:724b449e563691c6cbe95c4140f907b6874f04871064733f1d4de12aaff9b5af",
+            "source_metadata": {
+              "adapter": "opencode_cli_v2_2_0_fixture",
+              "observed_os": "win32"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "accept",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "event",
+          "event_id": "evt-oc-14-1",
+          "producer_stream": "stream-oc-14",
+          "sequence": 1,
+          "harness_id": "opencode",
+          "kind": "model_response",
+          "recorded_at": "2026-12-06T05:10:16Z",
+          "payload": {
+            "event_type": "step_finish",
+            "provider": "provider_a",
+            "model": "model_1",
+            "turn": 1
+          },
+          "session_ref": "sha256:724b449e563691c6cbe95c4140f907b6874f04871064733f1d4de12aaff9b5af",
+          "source_metadata": {
+            "adapter": "opencode_cli_v2_2_0_fixture",
+            "observed_os": "win32"
+          }
+        },
+        {
+          "record_kind": "event",
+          "event_id": "evt-oc-14-2",
+          "producer_stream": "stream-oc-14",
+          "sequence": 2,
+          "harness_id": "opencode",
+          "kind": "model_response",
+          "recorded_at": "2026-12-06T05:10:17Z",
+          "payload": {
+            "event_type": "step_finish",
+            "provider": "provider_b",
+            "model": "model_2",
+            "turn": 2
+          },
+          "session_ref": "sha256:724b449e563691c6cbe95c4140f907b6874f04871064733f1d4de12aaff9b5af",
+          "source_metadata": {
+            "adapter": "opencode_cli_v2_2_0_fixture",
+            "observed_os": "win32"
+          }
+        }
+      ],
+      "expected_session_segments": [
+        {
+          "segment_id": "seg-oc-mid-01",
+          "segment_index": 1,
+          "session_ref": "sha256:724b449e563691c6cbe95c4140f907b6874f04871064733f1d4de12aaff9b5af",
+          "recipient_profile": {
+            "harness_id": "opencode",
+            "provider_endpoint_digest": "sha256:bba3cd0e764efff05565553e9ee6e10c9bc5f14e5cea8ae1749e14bc2718b2ae",
+            "model_config_digest": "sha256:db4920b1245f7a748c347682cf4ab60ff4bc11b91c947f308ee11dbbe0048c67",
+            "account_digest": "sha256:f7f6f2c8d36a81eec5a94bbe2a60f777fb5bda4542307cdff99d5d1b20d1a726"
+          }
+        },
+        {
+          "segment_id": "seg-oc-mid-02",
+          "segment_index": 2,
+          "session_ref": "sha256:724b449e563691c6cbe95c4140f907b6874f04871064733f1d4de12aaff9b5af",
+          "recipient_profile": {
+            "harness_id": "opencode",
+            "provider_endpoint_digest": "sha256:8131225a378d0a1ce58f2db8c7dbba60b1b9d49154a2a929ec8a9795dfb92694",
+            "model_config_digest": "sha256:74b173343d8261b59c994409a6b75616b46a84e7f711a693f4777a7e23248ce5",
+            "account_digest": "sha256:f7f6f2c8d36a81eec5a94bbe2a60f777fb5bda4542307cdff99d5d1b20d1a726"
+          }
+        }
+      ],
+      "expected_exposure_evidence": "sent_to_recipient",
+      "model_exchange_proof": {
+        "item_digest": "sha256:a8cf2f132398df238f4f6aeb872f46b5d1c4058c0e4f32fc7c7f369708eb4689",
+        "segment_id": "seg-oc-mid-02",
+        "completed_model_call_id": "oc-mc-mid-002",
+        "completed": true,
+        "recipient_profile": {
+          "harness_id": "opencode",
+          "provider_endpoint_digest": "sha256:8131225a378d0a1ce58f2db8c7dbba60b1b9d49154a2a929ec8a9795dfb92694",
+          "model_config_digest": "sha256:74b173343d8261b59c994409a6b75616b46a84e7f711a693f4777a7e23248ce5",
+          "account_digest": "sha256:f7f6f2c8d36a81eec5a94bbe2a60f777fb5bda4542307cdff99d5d1b20d1a726"
+        }
+      },
+      "evidence_status": "fixture_verified_contract",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": true,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 2,
+        "expected_committed_event_sequences": [
+          1,
+          2
+        ],
+        "expected_acked_producer_gap_sequences": []
+      }
+    }
+  ]
+}

@@ -1,0 +1,118 @@
+{
+  "schema_version": "sp7-native-host-receipt-v1",
+  "receipt_kind": "native",
+  "receipt_id": "oc-win32-cli-survey-20261206",
+  "host_id": "opencode",
+  "host_version": "2.2.0",
+  "observed_surface": "opencode_cli",
+  "os": "win32",
+  "shim_build_digest": "unknown",
+  "config_digest": "unknown",
+  "contract_pin": {
+    "sp2_commit": "bd4ef4bab7e0066589565de88935e0f97e6d683b",
+    "mcp_contract": "mcp-tools-v2",
+    "schema_digest": "sha256:bf535ccd17a8f49cf5f3f31328689c3a0856e491666c71ae95d417c7433eea3b",
+    "schema_canonical_sha256": "sha256:5e5be99f8c9b025bffb4ef2423697f1ef80881faa2f44017c12ff778def5aa1b",
+    "sp7_fixture_schema_version": "sp7-harness-fixture-v1"
+  },
+  "task": "SP7 Section A read-only OpenCode CLI capability survey on Windows (no user configs/transcripts read; no live execution).",
+  "observation_channel": "local_cli_readonly_survey",
+  "observed_calls": [
+    {
+      "call_id": "oc-call-version",
+      "command_redacted": "opencode --version",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T05:27:33Z",
+      "output_digest": "sha256:7deebffbb137f0c6f6112174a993b59cad0557681d0bb7c21586906a7631c54a"
+    },
+    {
+      "call_id": "oc-call-help",
+      "command_redacted": "opencode --help",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T05:27:33Z",
+      "output_digest": "sha256:fcbfb3e3220e806a3ecf4bbe002dc8dc835e8f676d68393ab22a0d32a3a4e619"
+    },
+    {
+      "call_id": "oc-call-run-help",
+      "command_redacted": "opencode run --help",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T05:27:33Z",
+      "output_digest": "sha256:bc01dfe8605a3a56832d349ac311a40e5947ea46f670bbddf8bf5734152a5e79"
+    },
+    {
+      "call_id": "oc-call-session-help",
+      "command_redacted": "opencode session --help",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T05:27:33Z",
+      "output_digest": "sha256:6a4be197ea7f73ea72715bd4b8ee23b252cc473ff404576a32c1e88a93afaa65"
+    },
+    {
+      "call_id": "oc-call-session-export-help",
+      "command_redacted": "opencode session export --help",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T05:27:34Z",
+      "output_digest": "sha256:d4467b582af2946abd25f292093a9f0a768e92940a0975f8f32fe0de66fd53cb"
+    },
+    {
+      "call_id": "oc-call-plugin-help",
+      "command_redacted": "opencode plugin --help",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T05:27:34Z",
+      "output_digest": "sha256:2e19047931ef5e19b48ae6426a40dd781c772b5e9322acdc93caa8df7d3c92e2"
+    },
+    {
+      "call_id": "oc-call-mcp-help",
+      "command_redacted": "opencode mcp --help",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T05:27:34Z",
+      "output_digest": "sha256:69c33332c72991a09d9710f5523cfbe557adf01e24d71f6c0fc2ff1b697fd845"
+    },
+    {
+      "call_id": "oc-call-acp-help",
+      "command_redacted": "opencode acp --help",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T05:27:35Z",
+      "output_digest": "sha256:e06fd7ae06285c43409bae26d45a23461ba55e6f2bb37392ec41ff270ee51f3a"
+    },
+    {
+      "call_id": "oc-call-serve-help",
+      "command_redacted": "opencode serve --help",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T05:27:35Z",
+      "output_digest": "sha256:9b2617e8076233d7529dcc95948058c58e7c17462cda8e29da3d22e5a107b121"
+    },
+    {
+      "call_id": "oc-call-service-help",
+      "command_redacted": "opencode service --help",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T05:27:35Z",
+      "output_digest": "sha256:996b30f9211275a98c95aa755e5620c4993015f4eeed8deff219288b92dcfe16"
+    },
+    {
+      "call_id": "oc-call-debug-help",
+      "command_redacted": "opencode debug --help",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T05:27:35Z",
+      "output_digest": "sha256:6df546f3753078c5ded6befb44bdb750ccc5f8a09d1466b49f98dbf863fbb38f"
+    },
+    {
+      "call_id": "oc-call-auth-help",
+      "command_redacted": "opencode auth --help",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T05:27:36Z",
+      "output_digest": "sha256:274130145a313a6b20c490a331fce2bcd7da3d5e278c88861271e6b927cb5783"
+    }
+  ],
+  "layer2_verdict": "unknown",
+  "outcome": "partial_survey_only",
+  "unverified_points": [
+    "UP-OC-01: Live plugin hooks (tool.execute.before, permission.ask), opencode.json rule precedence, and Windows OPENCODE_CONFIG_DIR/--standalone isolation not executed natively (unknown).",
+    "UP-OC-02: Live opencode run --format json and opencode session export --sanitize payload schemas and completed call IDs unverified.",
+    "UP-OC-03: User ~/.opencode, %APPDATA% auth, and ~/.local/share/opencode db/transcripts intentionally unread; account_digest stability across auth switch unknown.",
+    "UP-OC-04: Layer-2 authority prompt blocking across all 11 AUTHORITY_ASK_COMMANDS (with --auto disabled) and 2 positive controls not executed live (live_verification_status=not_run).",
+    "UP-OC-05: Background opencode service vs --standalone config/state isolation unverified under concurrency.",
+    "UP-OC-06: opencode_desktop confirmed not_installed on this Windows host (checked LocalAppData/ProgramFiles/Appx/Uninstall registry); desktop surface unavailable."
+  ],
+  "observed_at": "2026-12-06T05:27:36Z",
+  "receipt_digest": "sha256:967d755c2e2b11ef0ccf34230d1ef53f553214a39c145fb87d00121aef144289"
+}
