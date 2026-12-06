@@ -1686,3 +1686,216 @@ def test_r5_scanner_commonmark_legal_files_parity_tamper_and_cross_process_lock(
     assert not (proc_dir / ".inventory_sp5_catalog.lock").exists()
     _, final_loc, _, _ = load_verified_inventory_generation(proc_dir)
     assert final_loc["summary"]["total_entries"] == 1
+
+
+def test_r6_markdown_html_comment_see_license_and_entry_integrity_twins(tmp_path: Path) -> None:
+    """R6 twins covering R6-1 HTML/tab/comment fence parsing, R6-2 pure pointer rules, and R6-4 checks."""
+    # 1. R6-1 & adjacent variants: mid-line <!--, info-string <!--, 4-sp indent <!--, <!-- a --> <!--, >\t fence
+    r6_pack = tmp_path / "r6_pack"
+    r6_pack.mkdir(parents=True)
+    for name, body in (
+        ("prose-comment-hint", "Use <!-- for comments\n\n```markdown\nSPDX-License-Identifier: MIT\n```\n"),
+        ("info-comment-hint", "```markdown <!-- demo\nSPDX-License-Identifier: MIT\n```\n"),
+        ("indented-4sp-comment", "    <!--\n```markdown\nSPDX-License-Identifier: MIT\n```\n"),
+        ("closed-then-open-comment", "<!-- a --> <!--\n```markdown\nSPDX-License-Identifier: MIT\n```\n"),
+    ):
+        (r6_pack / name).mkdir()
+        (r6_pack / name / "SKILL.md").write_text(f"---\nname: {name}\n---\n{body}", encoding="utf-8")
+
+    (r6_pack / "bq-tab-fence").mkdir()
+    (r6_pack / "bq-tab-fence" / "SKILL.md").write_text(
+        "---\nname: bq-tab-fence\nlicense: MIT\n---\n>\t```sh\n>\t# SPDX-License-Identifier: GPL-3.0\n>\t```\n",
+        encoding="utf-8",
+    )
+    (r6_pack / "real-block-comment").mkdir()
+    (r6_pack / "real-block-comment" / "SKILL.md").write_text(
+        "---\nname: real-block-comment\n---\n<!--\n```\n-->\nSPDX-License-Identifier: GPL-3.0\n",
+        encoding="utf-8",
+    )
+
+    # 2. R6-2: see-license must match pure pointers only; empty quotes fail closed; 256-char cap never crashes
+    (r6_pack / "expr-see-license").mkdir()
+    (r6_pack / "expr-see-license" / "SKILL.md").write_text(
+        "---\nname: expr-see-license\nlicense: Apache-2.0 (see LICENSE)\n---\n", encoding="utf-8"
+    )
+    (r6_pack / "expr-see-license" / "LICENSE").write_text(
+        "MIT License\nPermission is hereby granted, free of charge.\n", encoding="utf-8"
+    )
+
+    (r6_pack / "exception-see-license").mkdir()
+    (r6_pack / "exception-see-license" / "SKILL.md").write_text(
+        "---\nname: exception-see-license\nlicense: Apache-2.0 WITH LLVM-exception (see LICENSE)\n---\n",
+        encoding="utf-8",
+    )
+    (r6_pack / "exception-see-license" / "LICENSE").write_text(
+        "Apache License, Version 2.0\nLicensed under the Apache License, Version 2.0\n", encoding="utf-8"
+    )
+
+    (r6_pack / "over-256-spdx").mkdir()
+    long_spdx = "\n".join(f"SPDX-License-Identifier: Custom-License-Identifier-Variant-{i:02d}" for i in range(12))
+    (r6_pack / "over-256-spdx" / "SKILL.md").write_text(
+        f"---\nname: over-256-spdx\n---\n{long_spdx}\n", encoding="utf-8"
+    )
+
+    # Enclosing MIT pack tests: Custom (see LICENSE), pointer without local LICENSE*, and empty quotes never inherit MIT
+    enc_mit = tmp_path / "r6_enc_mit"
+    enc_mit.mkdir()
+    (enc_mit / "LICENSE").write_text("MIT License\nPermission is hereby granted, free of charge.\n", encoding="utf-8")
+    (enc_mit / "custom-see-pack").mkdir()
+    (enc_mit / "custom-see-pack" / "SKILL.md").write_text(
+        "---\nname: custom-see-pack\nlicense: Custom-Unapproved (see LICENSE)\n---\n", encoding="utf-8"
+    )
+    (enc_mit / "ptr-missing-local").mkdir()
+    (enc_mit / "ptr-missing-local" / "SKILL.md").write_text(
+        "---\nname: ptr-missing-local\nlicense: Complete terms in LICENSE.txt\n---\n", encoding="utf-8"
+    )
+    (enc_mit / "ptr-has-local").mkdir()
+    (enc_mit / "ptr-has-local" / "SKILL.md").write_text(
+        "---\nname: ptr-has-local\nlicense: Complete terms in LICENSE.txt\n---\n", encoding="utf-8"
+    )
+    (enc_mit / "ptr-has-local" / "LICENSE.txt").write_text(
+        "Apache License, Version 2.0\nLicensed under the Apache License, Version 2.0\n", encoding="utf-8"
+    )
+    (enc_mit / "empty-quoted-scalar").mkdir()
+    (enc_mit / "empty-quoted-scalar" / "SKILL.md").write_text(
+        '---\nname: empty-quoted-scalar\nlicense: ""\n---\n', encoding="utf-8"
+    )
+    (enc_mit / "empty-list-item").mkdir()
+    (enc_mit / "empty-list-item" / "SKILL.md").write_text(
+        '---\nname: empty-list-item\nlicense:\n  - ""\n---\n', encoding="utf-8"
+    )
+
+    # 3. R6-4(a): NOTICEv2.* matching (GPL rejected; Apache notice satisfies public export)
+    (r6_pack / "noticev2-bad").mkdir()
+    (r6_pack / "noticev2-bad" / "SKILL.md").write_text("---\nname: noticev2-bad\nlicense: MIT\n---\n", encoding="utf-8")
+    (r6_pack / "noticev2-bad" / "NOTICEv2.txt").write_text(
+        "GNU GENERAL PUBLIC LICENSE Version 3\n", encoding="utf-8"
+    )
+
+    (r6_pack / "noticev2-ok").mkdir()
+    (r6_pack / "noticev2-ok" / "SKILL.md").write_text("---\nname: noticev2-ok\nlicense: 0BSD\n---\n", encoding="utf-8")
+    (r6_pack / "noticev2-ok" / "LICENSE").write_text("SPDX-License-Identifier: 0BSD\n", encoding="utf-8")
+    (r6_pack / "noticev2-ok" / "guide.md").write_text(
+        "<!-- SPDX-License-Identifier: Apache-2.0 -->\n", encoding="utf-8"
+    )
+    (r6_pack / "noticev2-ok" / "NOTICEv2.txt").write_text(
+        "Apache License, Version 2.0\nLicensed under the Apache License, Version 2.0\n", encoding="utf-8"
+    )
+
+    _, rep_pack, _ = scan_catalogs(
+        (SourceRootSpec("r6_p", CatalogKind.LOCAL_SKILLS, "local_skill", r6_pack),),
+        generated_at="2026-12-06T14:00:00Z",
+    )
+    p_map = {e.skill_name: e for e in rep_pack.entries}
+    for unk_name in (
+        "prose-comment-hint", "info-comment-hint", "indented-4sp-comment", "closed-then-open-comment"
+    ):
+        assert p_map[unk_name].skill_license.status is LicenseStatus.UNKNOWN, unk_name
+        assert p_map[unk_name].internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED, unk_name
+    assert p_map["bq-tab-fence"].skill_license.spdx_or_label == "MIT"
+    assert p_map["bq-tab-fence"].internal_import_right is RightClassification.ALLOWED
+    assert p_map["real-block-comment"].skill_license.spdx_or_label == "GPL-3.0"
+    assert p_map["real-block-comment"].internal_import_right is RightClassification.RESTRICTED
+    assert p_map["expr-see-license"].skill_license.status is LicenseStatus.CONFLICTING
+    assert p_map["exception-see-license"].skill_license.status is LicenseStatus.CONFLICTING
+    assert len(p_map["over-256-spdx"].skill_license.spdx_or_label) <= 256
+    assert p_map["noticev2-bad"].internal_import_right is RightClassification.RESTRICTED
+    assert "bundled_resource_requires_license_review" not in p_map["noticev2-ok"].missing_evidence_gaps
+    assert p_map["noticev2-ok"].sp6_public_export_eligible is True
+
+    _, rep_enc, _ = scan_catalogs(
+        (SourceRootSpec("r6_e", CatalogKind.LOCAL_SKILLS, "local_skill", enc_mit),),
+        generated_at="2026-12-06T14:00:00Z",
+    )
+    e_map = {e.skill_name: e for e in rep_enc.entries}
+    assert e_map["custom-see-pack"].internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED
+    assert e_map["custom-see-pack"].skill_license.status is not LicenseStatus.INHERITED_PACK
+    assert e_map["ptr-missing-local"].internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED
+    assert "missing_referenced_local_license_file" in e_map["ptr-missing-local"].missing_evidence_gaps
+    assert e_map["ptr-has-local"].skill_license.spdx_or_label == "Apache-2.0"
+    assert e_map["ptr-has-local"].internal_import_right is RightClassification.ALLOWED
+    for emp in ("empty-quoted-scalar", "empty-list-item"):
+        assert e_map[emp].skill_license.status is LicenseStatus.UNKNOWN, emp
+        assert e_map[emp].internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED, emp
+
+    # Importer parity for pointer without local LICENSE* under INHERITED_PACK
+    now = datetime(2026, 12, 6, 5, 0, tzinfo=UTC)
+    pol = CatalogPolicySnapshot(trust_generation=1)
+    prov = ProvenanceRecord("local_skills:r6_imp", "local_skill", "upstream:ex/r6@v1", True, "2026-12-06T04:50:00Z")
+    proj = ImportTargetScope("owner-1", ScopeKind.PROJECT, repo_id="r1")
+    inh_mit = LicenseInfo("MIT", LicenseStatus.INHERITED_PACK, ("enclosing_license:LICENSE",))
+    ptr_res = (
+        ImportResourcePayload("SKILL.md", b"---\nname: ptr\nlicense: Complete terms in LICENSE.txt\n---\n", inh_mit),
+    )
+    ptr_digs = tuple(ResourceDigest(r.rel_path, r.actual_digest()) for r in ptr_res)
+    ptr_out = validate_import_candidate(
+        ImportCandidate(SkillRef("s-ptr", 0, 1, compute_skill_bundle_digest(ptr_digs)), inh_mit, prov, proj, ptr_res),
+        policy=pol, now=now,
+    )
+    assert (
+        ptr_out.status is ImportStatus.REJECTED
+        and "license_metadata_contradicts_bytes" in ptr_out.reason_codes
+        and "missing_referenced_local_license_file" in ptr_out.missing_evidence_gaps
+    )
+
+    # 4. R6-4(b,c): pre-mkdir failure leaves output_dir absent; mismatched entry.catalog_kind and extra keys fail
+    never_dir = tmp_path / "never_created"
+    ag_rep, loc_rep, dec_rep = scan_catalogs(
+        (SourceRootSpec("r6_p", CatalogKind.LOCAL_SKILLS, "local_skill", r6_pack),),
+        generated_at="2026-12-06T14:00:00Z",
+    )
+    with pytest.raises(BrainError) as exc_pre:
+        write_inventory_reports(never_dir, loc_rep, ag_rep, dec_rep)
+    assert exc_pre.value.code is ErrorCode.INTEGRITY_FAILURE and not never_dir.exists()
+
+    ag_only_dir = tmp_path / "r6_ag_dir"
+    ag_scan, _, _ = scan_catalogs(
+        (SourceRootSpec("r6_ag", CatalogKind.AGENCY_AGENTS, "agency_pack", enc_mit),),
+        generated_at="2026-12-06T14:00:00Z",
+    )
+    # Build matching decisions for ag_scan (with wrong entry catalog_kind injected via file tamper + digest recompute)
+    good_dir = tmp_path / "r6_good_pub"
+    ag0, loc0, dec0 = scan_catalogs(
+        (
+            SourceRootSpec("r6_ag", CatalogKind.AGENCY_AGENTS, "agency_pack", enc_mit),
+            SourceRootSpec("r6_p", CatalogKind.LOCAL_SKILLS, "local_skill", r6_pack),
+        ),
+        generated_at="2026-12-06T14:00:00Z",
+    )
+    write_inventory_reports(good_dir, ag0, loc0, dec0)
+    _ = ag_only_dir, ag_scan
+
+    ag_path = good_dir / "inventory_agency_agents_v1.json"
+    dec_path = good_dir / "inventory_decisions_needed_v1.json"
+    orig_ag_bytes = ag_path.read_bytes()
+    orig_dec_bytes = dec_path.read_bytes()
+
+    # Case A: swap entry catalog_kind inside agency file to local_skills and update digest link
+    ag_swapped = json.loads(orig_ag_bytes.decode("utf-8"))
+    ag_swapped["entries"][0]["catalog_kind"] = "local_skills"
+    swapped_bytes = (json.dumps(ag_swapped, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    ag_path.write_bytes(swapped_bytes)
+    dec_swapped = json.loads(orig_dec_bytes.decode("utf-8"))
+    dec_swapped["summary"]["source_report_digests"]["inventory_agency_agents_v1.json"] = digest_bytes(swapped_bytes)
+    dec_path.write_bytes((json.dumps(dec_swapped, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+    with pytest.raises(BrainError) as exc_kind_entry:
+        load_verified_inventory_generation(good_dir)
+    assert exc_kind_entry.value.code is ErrorCode.INTEGRITY_FAILURE
+
+    # Case B: inject extra unknown key on entry dict with recomputed digest
+    ag_extra = json.loads(orig_ag_bytes.decode("utf-8"))
+    ag_extra["entries"][0]["rogue_extra"] = True
+    extra_bytes = (json.dumps(ag_extra, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    ag_path.write_bytes(extra_bytes)
+    dec_extra = json.loads(orig_dec_bytes.decode("utf-8"))
+    dec_extra["summary"]["source_report_digests"]["inventory_agency_agents_v1.json"] = digest_bytes(extra_bytes)
+    dec_path.write_bytes((json.dumps(dec_extra, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+    with pytest.raises(BrainError) as exc_extra_key:
+        load_verified_inventory_generation(good_dir)
+    assert exc_extra_key.value.code is ErrorCode.INTEGRITY_FAILURE
+
+    # Positive twin: restore unmodified files and verified load passes
+    ag_path.write_bytes(orig_ag_bytes)
+    dec_path.write_bytes(orig_dec_bytes)
+    la, _, _, _ = load_verified_inventory_generation(good_dir)
+    assert la["summary"] == ag0.summary

@@ -1904,3 +1904,157 @@ def test_r5_conflict_review_guards_mixed_and_foreign_proofs_and_merge_approval_g
         policy_epoch=1, recorded_at="2026-12-06T16:14:00Z", policy=pol_g1, merge_approval=m_uc_appr,
     ).lesson
     assert react_uc.state is LessonState.ACTIVE
+
+
+def test_r6_resolve_conflicted_narrowing_rebinds_user_confirmed_proofs() -> None:
+    """R6-3 twin: narrowing a direct or merged USER_CONFIRMED lesson requires distinct lesson_confirm binding."""
+    broad = ApplicabilityCondition(topic="r6_narrow", os_families=("windows", "linux"))
+    narrow = ApplicabilityCondition(topic="r6_narrow", os_families=("windows",))
+    pol_g1 = _policy(policy_epoch=1, jev_enabled=True)
+    pol_g2 = replace(pol_g1, trust_generation=2, policy_epoch=2)
+
+    def _mk_uc(lid: str, aid: str, task_id: str, l0: str) -> LessonRecord:
+        base = replace(
+            _make_lesson(lesson_id=lid, repo_id="repo-alpha", l0=l0, scope=broad, proofs=()),
+            claim_type=ClaimType.PREFERENCE, taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION,
+        )
+        appr = LessonApprovalEvidence(
+            approval_id=aid, store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+            action="lesson_confirm", lesson_id=lid, lesson_revision=1, content_digest=base.content_digest,
+            channel="passkey_uv", assurance="human_verified", actor="user:cli",
+        )
+        pr = normalize_evidence_submission(
+            proof_id=f"pr-{aid}", lesson_id=lid, lesson_revision=1,
+            taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+            task_id=task_id, session_ref=None, source_snapshot_id="snap-1", claim_criterion="Pref",
+            conclusion_scope=broad, approval=appr,
+        )
+        return replace(base, state=LessonState.CONFLICTED, source=EvidenceSource.USER_CONFIRMED, proof_lineage=(pr,))
+
+    # 1. Direct USER_CONFIRMED conflicted lesson narrowed to `narrow`
+    uc_single = _mk_uc("r6-uc-1", "ap-u1", "tk-u1", "Direct rule")
+    narrow_dig = compute_lesson_content_digest(uc_single.l0_summary, uc_single.content, narrow)
+    res_appr = LessonApprovalEvidence(
+        approval_id="ap-res-1", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="approve", lesson_id="r6-uc-1", lesson_revision=1, content_digest=narrow_dig,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    confirm_appr = replace(res_appr, approval_id="ap-conf-1", action="lesson_confirm")
+
+    # Missing, duplicate approval_id, wrong action, or stale digest confirm_approval fails closed
+    for bad_confirm in (
+        None,
+        replace(confirm_appr, approval_id="ap-res-1"),
+        replace(confirm_appr, action="approve"),
+        replace(confirm_appr, content_digest=uc_single.content_digest),
+    ):
+        with pytest.raises(BrainError):
+            resolve_conflicted_lesson(
+                uc_single, target_state=LessonState.ACTIVE, approval=res_appr,
+                policy_epoch=1, recorded_at="2026-12-06T17:00:00Z", narrowed_applicability=narrow,
+                policy=pol_g1, confirm_approval=bad_confirm,
+            )
+
+    # Positive twin (with policy=pol_g1 and also policy=None + explicit store_id/trust_generation)
+    for use_pol, st_arg, tg_arg in ((pol_g1, None, None), (None, "store-sp5-main", 1)):
+        resolved_tr = resolve_conflicted_lesson(
+            uc_single, target_state=LessonState.ACTIVE, approval=res_appr,
+            policy_epoch=1, recorded_at="2026-12-06T17:00:00Z", narrowed_applicability=narrow,
+            expected_store_id=st_arg, current_trust_generation=tg_arg,
+            policy=use_pol, confirm_approval=confirm_appr,
+        )
+        resolved = resolved_tr.lesson
+        assert resolved.state is LessonState.ACTIVE and resolved.applicability == narrow
+        assert evaluate_serving_eligibility(resolved, policy=pol_g1).eligible is True
+        assert evaluate_lesson_egress(resolved, pol_g1).eligible is True
+        rec = FakeEgressReceiver()
+        assert send_egress_lesson_batch((resolved,), policy=pol_g1, receiver=rec).sent is True
+        re_susp = reactivate_from_suspended(
+            replace(resolved, state=LessonState.SUSPENDED), active_lessons=(),
+            approval=replace(res_appr, approval_id="ap-re-1"), policy_epoch=1,
+            recorded_at="2026-12-06T17:01:00Z", policy=pol_g1,
+        ).lesson
+        assert re_susp.state is LessonState.ACTIVE
+        oracle = evaluate_lesson_lifecycle_oracle(resolved, active_lessons=(), policy=pol_g1)
+        assert oracle.serving_eligibility.eligible is True and oracle.egress_eligibility.eligible is True
+        assert evaluate_serving_eligibility(resolved, policy=pol_g2).eligible is False
+
+        other_uc = replace(
+            _mk_uc("r6-uc-other", "ap-uo", "tk-uo", "Other rule"),
+            state=LessonState.ACTIVE,
+            conflict_review_passed=True,
+        )
+        other_dig = compute_lesson_content_digest("Combined narrow", "Merged body", narrow)
+        other_mappr = LessonApprovalEvidence(
+            approval_id="ap-m-narrow", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+            action="approve", lesson_id="r6-m-narrow", lesson_revision=1, content_digest=other_dig,
+            channel="passkey_uv", assurance="human_verified", actor="user:cli",
+        )
+        merged_after = merge_lessons(
+            resolved, other_uc, merged_lesson_id="r6-m-narrow", merged_l0="Combined narrow",
+            merged_content="Merged body", merged_applicability=narrow, actor="user:cli",
+            merged_at="2026-12-06T17:02:00Z", policy_epoch=1, approval=other_mappr, policy=pol_g1,
+        ).merged_lesson
+        assert merged_after.state is LessonState.PENDING_CONFLICT_CHECK
+
+    # 2. Merged USER_CONFIRMED lesson narrowed via resolve_conflicted_lesson
+    pa = replace(_mk_uc("r6-ma", "ap-ma", "tk-ma", "Merge A"), state=LessonState.ACTIVE, conflict_review_passed=True)
+    pb = replace(
+        _mk_uc("r6-mb", "ap-mb", "tk-mb", "Merge B"),
+        repo_id="repo-beta",
+        state=LessonState.ACTIVE,
+        conflict_review_passed=True,
+    )
+    m_broad_dig = compute_lesson_content_digest("Merged broad", "Broad body", broad)
+    m_broad_appr = LessonApprovalEvidence(
+        approval_id="ap-mbroad", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="approve", lesson_id="r6-mab", lesson_revision=1, content_digest=m_broad_dig,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    m_conf = replace(
+        merge_lessons(
+            pa, pb, merged_lesson_id="r6-mab", merged_l0="Merged broad", merged_content="Broad body",
+            merged_applicability=broad, actor="user:cli", merged_at="2026-12-06T17:03:00Z",
+            policy_epoch=1, approval=m_broad_appr, policy=pol_g1,
+        ).merged_lesson,
+        state=LessonState.CONFLICTED,
+    )
+    m_narrow_dig = compute_lesson_content_digest("Merged broad", "Broad body", narrow)
+    m_res_appr = LessonApprovalEvidence(
+        approval_id="ap-mres", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="approve", lesson_id="r6-mab", lesson_revision=1, content_digest=m_narrow_dig,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    m_conf_appr = replace(m_res_appr, approval_id="ap-mconf", action="lesson_confirm")
+
+    with pytest.raises(BrainError):
+        resolve_conflicted_lesson(
+            m_conf, target_state=LessonState.ACTIVE, approval=m_res_appr,
+            policy_epoch=1, recorded_at="2026-12-06T17:04:00Z", narrowed_applicability=narrow,
+            policy=pol_g1, merge_approval=m_broad_appr,
+        )
+    m_resolved = resolve_conflicted_lesson(
+        m_conf, target_state=LessonState.ACTIVE, approval=m_res_appr,
+        policy_epoch=1, recorded_at="2026-12-06T17:04:00Z", narrowed_applicability=narrow,
+        policy=pol_g1, merge_approval=m_broad_appr, confirm_approval=m_conf_appr,
+    ).lesson
+    assert evaluate_serving_eligibility(m_resolved, policy=pol_g1).eligible is True
+    assert evaluate_lesson_egress(m_resolved, pol_g1).eligible is True
+    assert send_egress_lesson_batch((m_resolved,), policy=pol_g1, receiver=FakeEgressReceiver()).sent is True
+    assert (
+        evaluate_lesson_lifecycle_oracle(m_resolved, active_lessons=(), policy=pol_g1).serving_eligibility.eligible
+        is True
+    )
+    assert (
+        evaluate_lesson_lifecycle_oracle(
+            m_resolved, active_lessons=(), policy=pol_g1, merge_approval=m_res_appr
+        ).serving_eligibility.eligible
+        is True
+    )
+    assert (
+        evaluate_lesson_lifecycle_oracle(
+            m_resolved, active_lessons=(), policy=pol_g1, merge_approval=m_broad_appr
+        ).proof_verification.verified
+        is False
+    )
+    assert evaluate_serving_eligibility(m_resolved, policy=pol_g2).eligible is False

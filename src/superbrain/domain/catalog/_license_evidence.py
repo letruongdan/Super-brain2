@@ -62,7 +62,7 @@ _NON_LEGAL_SUFFIXES: frozenset[str] = SCRIPT_EXTENSIONS | frozenset(
 )
 _LICENSE_NAME_RE = re.compile(r"^(?:licen[cs]e|copying)(?:[._-].*|v?\d.*)?$")
 _NOTICE_NAME_RE = re.compile(
-    r"^(?:notice|notices|attribution|attributions|third[_-]?party(?:[._-].*)?)(?:[._-].*|\d.*)?$"
+    r"^(?:notice|notices|attribution|attributions|third[_-]?party(?:[._-].*)?)(?:[._-].*|v?\d.*)?$"
 )
 
 SPDX_ALIAS_MAP: dict[str, str] = {
@@ -82,10 +82,12 @@ SPDX_ALIAS_MAP: dict[str, str] = {
     "cc-by-nc-sa-4.0": "CC-BY-NC-SA-4.0",
     "ofl-1.1": "OFL-1.1",
 }
-_SEE_LICENSE_FILE_HINTS = (
-    "complete terms in license",
-    "license.txt has complete terms",
-    "see license",
+_PURE_SEE_LICENSE_RE = re.compile(
+    r"^(?:"
+    r"(?:complete\s+terms\s+in|see(?:\s+the)?|refer\s+to(?:\s+the)?)\s+"
+    r"(?:(?:the\s+)?(?:included\s+)?)?(?:licen[cs]e|copying)(?:[._-][a-z0-9._-]+|v?\d[a-z0-9._-]*)?"
+    r"|(?:licen[cs]e|copying)(?:[._-][a-z0-9._-]+|v?\d[a-z0-9._-]*)?\s+has\s+complete\s+terms"
+    r")\.?$"
 )
 _FRONTMATTER_RE = re.compile(r"^---\r?\n(.*?)\r?\n---", re.DOTALL)
 _SPDX_HEADER_RE = re.compile(r"SPDX-License-Identifier:\s*([^\r\n]+)")
@@ -125,12 +127,27 @@ def parse_frontmatter(text: str) -> dict[str, str]:
     return out
 
 
-def parse_frontmatter_license_values(text: str) -> tuple[str, ...]:
-    """Extract all YAML frontmatter ``license`` declarations without overwriting duplicates."""
+def is_pure_see_license_pointer(raw: str) -> bool:
+    """Return True only when ``raw`` is a standalone pointer to a local LICENSE/COPYING file."""
+    return bool(_PURE_SEE_LICENSE_RE.match(raw.strip().casefold()))
+
+
+def bound_license_label(label: str, *, suffix: str = "") -> str:
+    """Cap compound license strings at 256 chars so ``LicenseInfo`` invariant never overflows."""
+    max_base = 256 - len(suffix)
+    if len(label) <= max_base:
+        return f"{label}{suffix}"
+    if max_base <= 3:
+        return f"{label}{suffix}"[:256]
+    return f"{label[: max_base - 3]}...{suffix}"
+
+
+def _iter_frontmatter_license_tokens(text: str) -> tuple[tuple[bool, str], ...]:
+    """Yield ``(was_empty_placeholder, raw_token)`` pairs from YAML frontmatter ``license`` keys."""
     match = _FRONTMATTER_RE.match(text)
     if not match:
         return ()
-    out: list[str] = []
+    tokens: list[tuple[bool, str]] = []
     in_lic_block = False
     for line in match.group(1).splitlines():
         stripped = line.strip()
@@ -147,21 +164,41 @@ def parse_frontmatter_license_values(text: str) -> tuple[str, ...]:
             if raw_v.startswith("[") and raw_v.endswith("]"):
                 for part in raw_v[1:-1].split(","):
                     cleaned = part.strip().strip("\"'").strip()
-                    if not cleaned:
-                        out.append(UNRECOGNIZED_LABEL)
-                    elif (norm := normalize_license_label(cleaned)) is not None:
-                        out.append(norm)
+                    tokens.append((not cleaned, cleaned))
+            elif raw_v in ('""', "''"):
+                tokens.append((True, ""))
             elif raw_v in ("|", ">", "|-", ">-", ""):
                 in_lic_block = True
             else:
                 cleaned = raw_v.strip("\"'").strip()
-                if cleaned and (norm := normalize_license_label(cleaned)) is not None:
-                    out.append(norm)
+                tokens.append((not cleaned, cleaned))
         elif in_lic_block:
             item = stripped[1:].strip() if stripped.startswith("-") else stripped
-            cleaned = item.split(" #", 1)[0].strip().strip("\"'").strip()
-            if cleaned and (norm := normalize_license_label(cleaned)) is not None:
-                out.append(norm)
+            no_comment = item.split(" #", 1)[0].strip()
+            cleaned = no_comment.strip("\"'").strip()
+            if no_comment in ('""', "''") or (stripped.startswith("-") and not cleaned):
+                tokens.append((True, ""))
+            elif cleaned:
+                tokens.append((False, cleaned))
+    return tuple(tokens)
+
+
+def has_frontmatter_see_license_pointer(text: str) -> bool:
+    """Return True when YAML frontmatter declares a pure pointer to a local LICENSE file."""
+    return any(
+        (not empty) and is_pure_see_license_pointer(tok)
+        for empty, tok in _iter_frontmatter_license_tokens(text)
+    )
+
+
+def parse_frontmatter_license_values(text: str) -> tuple[str, ...]:
+    """Extract all YAML frontmatter ``license`` declarations without overwriting duplicates."""
+    out: list[str] = []
+    for is_empty, cleaned in _iter_frontmatter_license_tokens(text):
+        if is_empty:
+            out.append(UNRECOGNIZED_LABEL)
+        elif (norm := normalize_license_label(cleaned)) is not None:
+            out.append(norm)
     return tuple(dict.fromkeys(out))
 
 
@@ -213,14 +250,15 @@ def normalize_license_label(raw: str) -> str | None:
         return SPDX_ALIAS_MAP[folded]
     if folded in {"proprietary", "all rights reserved", "all-rights-reserved"}:
         return "Proprietary"
-    if any(hint in folded for hint in _SEE_LICENSE_FILE_HINTS):
-        if is_restricted_license_label(stripped):
-            if ("proprietary" in folded or "all rights reserved" in folded) and not (
-                _RESTRICTED_TOKEN_RE.search(folded) or "-nc-" in folded or "noncommercial" in folded
-            ):
-                return "Proprietary"
-            return stripped
+    if is_pure_see_license_pointer(stripped):
         return None
+    if (
+        is_restricted_license_label(stripped)
+        and ("proprietary" in folded or "all rights reserved" in folded)
+        and "license" in folded
+        and not (_RESTRICTED_TOKEN_RE.search(folded) or "-nc-" in folded or "noncommercial" in folded)
+    ):
+        return "Proprietary"
     return stripped
 
 
@@ -398,6 +436,16 @@ def reconcile_bundle_license_bytes(
         is_md = Path(norm).suffix.lower() in {".md", ".markdown"}
         if norm == "SKILL.md":
             text = res.raw_bytes.decode("utf-8", errors="replace")
+            has_root_lic = any(
+                is_license_filename(normalize_bundle_rel_path(r.rel_path))
+                and "/" not in normalize_bundle_rel_path(r.rel_path)
+                for r in resources
+            )
+            if has_frontmatter_see_license_pointer(text) and not has_root_lic:
+                reasons.append("license_metadata_contradicts_bytes")
+                gaps.append("missing_referenced_local_license_file")
+                f_int = _narrow_opt(f_int, RightClassification.UNKNOWN_FAIL_CLOSED)
+                f_red = _narrow_opt(f_red, RightClassification.UNKNOWN_FAIL_CLOSED)
             fm_labels = parse_frontmatter_license_values(text)
             skill_evidence.extend(fm_labels)
             hdrs = extract_spdx_headers(text, is_markdown=True)

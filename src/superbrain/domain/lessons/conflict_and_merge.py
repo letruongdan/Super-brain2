@@ -28,6 +28,7 @@ from superbrain.domain.lessons._egress_utils import (
     intersect_conditions,
     not_run_result,
     read_live_policy,
+    rebind_narrowed_confirm_proof,
     resolve_store_id,
     resolve_trust_generation,
     validate_outbound_clean,
@@ -166,6 +167,7 @@ def resolve_conflicted_lesson(
     recorded_at: str, narrowed_applicability: ApplicabilityCondition | None = None, superseded_by: str | None = None,
     expected_store_id: str | None = None, current_trust_generation: int | None = None,
     policy: LessonEgressPolicy | None = None, merge_approval: _lp.LessonApprovalEvidence | None = None,
+    confirm_approval: _lp.LessonApprovalEvidence | None = None,
 ) -> _lc.LessonTransitionResult:
     """Resolve a ``conflicted`` lesson under owner approval (PROPOSED / pending owner approval, §19)."""
     if lesson.state is not LessonState.CONFLICTED:
@@ -191,9 +193,15 @@ def resolve_conflicted_lesson(
     )
     if err is not None:
         raise _invalid(err)
+    refs: tuple[str, ...] = (approval.approval_id,)
     if target_state is LessonState.ACTIVE:
+        proof_lineage, provenance, refs = rebind_narrowed_confirm_proof(
+            lesson, approval=approval, confirm_approval=confirm_approval, new_app=new_app,
+            target_digest=target_digest, store_id=store_id, trust_gen=trust_gen,
+        )
         updated = replace(
             lesson, state=LessonState.ACTIVE, applicability=new_app, content_digest=target_digest,
+            proof_lineage=proof_lineage, provenance=provenance,
             conflict_review_passed=True, conflict_checked_epoch=policy_epoch,
         )
     elif target_state is LessonState.SUPERSEDED:
@@ -205,7 +213,7 @@ def resolve_conflicted_lesson(
     bump = target_state is LessonState.REVOKED
     entry = _lp.LessonLedgerEntry(
         spec.ledger_event, lesson.lesson_id, lesson.revision, LessonState.CONFLICTED, target_state, approval.actor,
-        f"owner_resolved_{target_state.value}", (approval.approval_id,), policy_epoch + (1 if bump else 0), recorded_at,
+        f"owner_resolved_{target_state.value}", refs, policy_epoch + (1 if bump else 0), recorded_at,
     )
     return _lc.LessonTransitionResult(updated, entry, policy_epoch_incremented=bump)
 

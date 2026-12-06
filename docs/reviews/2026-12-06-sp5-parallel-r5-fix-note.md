@@ -222,7 +222,16 @@
 - **Invariant:** Architectural specifications and review claims must match exact code behavior, file patterns, and verification scope with zero overclaims.
 - **Sibling sweep:** Audited `docs/design/sp5-a-offline-eval-spec.md`, `docs/design/sp5-b-license-import-inventory.md`, and `docs/design/sp5-c-lesson-lifecycle-oracle.md` against `src/superbrain/**`, `scripts/inventory_sp5_catalog.py`, and `tests/domain/test_sp5_*.py`. Removed any overclaiming of OS crash lock recovery (replaced with accurate in-process `finally` cleanup description) and documented all newly generalized patterns (`COPYINGv*`, `LICENSEv*`, `NOTICE.*.json`, CommonMark fence/comment rules, live `verify_live_review_guard`, `merge_approvals`, and deterministic concurrency verification).
 - **Lens table:**
-  1–10. Operational lenses: `not applicable` (documentation & verification-claim alignment only).
+  1. Crash between durable steps: `not applicable` (documentation & verification-claim alignment only).
+  2. Restore, rollback & migration: `not applicable` (documentation & verification-claim alignment only).
+  3. Old binaries / version fences: `not applicable` (documentation & verification-claim alignment only).
+  4. Every path to the same invariant: `not applicable` (code paths documented; no runtime logic altered under R5-8).
+  5. Concurrency, shutdown & cutoffs: `not applicable` (lock documentation aligned accurately with in-process `finally` behavior).
+  6. Authority, identity & scope: `not applicable` (doc alignment only).
+  7. Fail closed at limits & unknown: `not applicable` (doc alignment only).
+  8. What actually left & to whom: `not applicable` (doc alignment only).
+  9. The world outside the daemon: `not applicable` (doc alignment only).
+  10. Evidence & oracles: `not applicable` (receipts verified separately in §1–§10 and §12).
   11. The document agrees with itself: `fixed here` (all three design specs, R5 fix note, code, and test twins use identical contract names and semantics).
 
 ---

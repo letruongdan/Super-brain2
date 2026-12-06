@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from types import MappingProxyType
 
+from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError
 from superbrain.domain.lessons import lifecycle as _lc
 from superbrain.domain.lessons._lifecycle_types import invalid_lesson_input as _invalid
@@ -305,6 +306,54 @@ def activate_checked(
         ConflictReviewOutcome.PASSED, True, mode, overlap_ids, (), LessonState.ACTIVE, invocations, reason
     )
     return res, _lc.LessonTransitionResult(activated, entry)
+
+
+def rebind_narrowed_confirm_proof(
+    lesson: LessonRecord,
+    *,
+    approval: _lp.LessonApprovalEvidence,
+    confirm_approval: _lp.LessonApprovalEvidence | None,
+    new_app: ApplicabilityCondition,
+    target_digest: str,
+    store_id: str | None,
+    trust_gen: int | None,
+) -> tuple[tuple[_lp.LessonProofRecord, ...], _lp.LessonProvenance, tuple[str, ...]]:
+    """Require a distinct ``lesson_confirm`` approval on narrowed USER_CONFIRMED digests and re-bind lineage."""
+    is_uc = lesson.source is _lp.EvidenceSource.USER_CONFIRMED or any(
+        p.source is _lp.EvidenceSource.USER_CONFIRMED for p in lesson.proof_lineage
+    )
+    if target_digest == lesson.content_digest or not is_uc:
+        return lesson.proof_lineage, lesson.provenance, (approval.approval_id,)
+    if confirm_approval is None:
+        raise _invalid("narrowing user_confirmed lesson requires fresh lesson_confirm approval binding narrowed digest")
+    if confirm_approval.approval_id == approval.approval_id:
+        raise _invalid("confirm_approval must be distinct from conflict resolution approval")
+    c_err = _lc.validate_approval_tuple(
+        confirm_approval, expected_actions=("lesson_confirm",), lesson=lesson,
+        expected_store_id=store_id, current_trust_generation=trust_gen, expected_content_digest=target_digest,
+    )
+    if c_err is not None:
+        raise _invalid(c_err)
+    aid_hex = digest_bytes(confirm_approval.approval_id.encode("utf-8")).split(":", 1)[1][:24]
+    new_confirm = _lc.normalize_evidence_submission(
+        proof_id=f"confirm-{aid_hex}", lesson_id=lesson.lesson_id, lesson_revision=lesson.revision,
+        taxonomy_kind=lesson.taxonomy_kind, channel=_lp.IngestionChannel.APPROVAL_GATE,
+        task_id=f"conflict-resolve-{aid_hex}", session_ref=None, source_snapshot_id=confirm_approval.approval_id,
+        claim_criterion="owner_confirmed_narrowed_applicability", conclusion_scope=new_app, approval=confirm_approval,
+    )
+    kept_proofs = tuple(
+        p for p in lesson.proof_lineage
+        if not (
+            p.source is _lp.EvidenceSource.USER_CONFIRMED
+            and (p.lesson_id, p.lesson_revision) == (lesson.lesson_id, lesson.revision)
+        )
+    )
+    new_prov = (
+        replace(lesson.provenance, merge_approval_id=approval.approval_id)
+        if lesson.provenance.merge_approval_id is not None
+        else lesson.provenance
+    )
+    return (*kept_proofs, new_confirm), new_prov, (approval.approval_id, confirm_approval.approval_id)
 
 
 def filter_egress_batch(

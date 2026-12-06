@@ -49,10 +49,12 @@ from superbrain.domain.catalog import (
 from superbrain.domain.catalog._license_evidence import (
     MANIFEST_FILENAMES,
     UNRECOGNIZED_LABEL,
+    bound_license_label,
     detect_body_restricted_labels,
     extract_license_file_labels,
     extract_manifest_license_values,
     extract_spdx_headers,
+    has_frontmatter_see_license_pointer,
     is_license_filename,
     is_notice_candidate_name,
     parse_frontmatter,
@@ -308,9 +310,16 @@ def _detect_skill_license(
 
     all_obs = observations if observations else inherited
     if not all_obs:
+        if has_frontmatter_see_license_pointer(skill_md_text) and not local_lic_items:
+            gaps.append("missing_referenced_local_license_file")
         gaps.append("skill_license_unknown_or_missing")
         if root_spec.alias == "repo_local_skills":
             gaps.append("repo_license_open_item_O1")
+        return LicenseInfo(spdx_or_label="unknown", status=LicenseStatus.UNKNOWN), tuple(gaps)
+
+    if not observations and has_frontmatter_see_license_pointer(skill_md_text) and not local_lic_items:
+        gaps.append("missing_referenced_local_license_file")
+        gaps.append("skill_license_unknown_or_missing")
         return LicenseInfo(spdx_or_label="unknown", status=LicenseStatus.UNKNOWN), tuple(gaps)
 
     unique_labels = list(dict.fromkeys(lbl for _, lbl in all_obs))
@@ -329,7 +338,7 @@ def _detect_skill_license(
         gaps.append("skill_license_conflict")
         return (
             LicenseInfo(
-                spdx_or_label=" / ".join([*named, "unrecognized"]) + " (conflict)",
+                spdx_or_label=bound_license_label(" / ".join([*named, "unrecognized"]), suffix=" (conflict)"),
                 status=LicenseStatus.CONFLICTING,
                 evidence_sources=ev_sources,
                 conflicts=conflicts,
@@ -342,11 +351,15 @@ def _detect_skill_license(
         chosen_restricted = (
             longest
             if all(lbl.casefold() in longest.casefold() for lbl in sorted_rest)
-            else " / ".join(sorted(set(unique_labels)))
+            else bound_license_label(" / ".join(sorted(set(unique_labels))))
         )
         gaps.append("restricted_or_proprietary_license")
         return (
-            LicenseInfo(spdx_or_label=chosen_restricted, status=LicenseStatus.RESTRICTED, evidence_sources=ev_sources),
+            LicenseInfo(
+                spdx_or_label=bound_license_label(chosen_restricted),
+                status=LicenseStatus.RESTRICTED,
+                evidence_sources=ev_sources,
+            ),
             tuple(gaps),
         )
     if len(unique_labels) > 1:
@@ -354,7 +367,7 @@ def _detect_skill_license(
         gaps.append("skill_license_conflict")
         return (
             LicenseInfo(
-                spdx_or_label=" / ".join(unique_labels) + " (conflict)",
+                spdx_or_label=bound_license_label(" / ".join(unique_labels), suffix=" (conflict)"),
                 status=LicenseStatus.CONFLICTING,
                 evidence_sources=ev_sources,
                 conflicts=conflicts,
@@ -495,13 +508,17 @@ def _resolve_resource_label_set(
     cleaned = [lbl if lbl != UNRECOGNIZED_LABEL else "unrecognized" for lbl in labels]
     if any(is_restricted_license_label(lbl) for lbl in labels):
         return (
-            LicenseInfo(spdx_or_label=" / ".join(cleaned), status=LicenseStatus.RESTRICTED, evidence_sources=(ev_src,)),
+            LicenseInfo(
+                spdx_or_label=bound_license_label(" / ".join(cleaned)),
+                status=LicenseStatus.RESTRICTED,
+                evidence_sources=(ev_src,),
+            ),
             (restricted_gap,),
         )
     if len(labels) > 1 or UNRECOGNIZED_LABEL in labels:
         return (
             LicenseInfo(
-                spdx_or_label=" / ".join(cleaned) + " (conflict)",
+                spdx_or_label=bound_license_label(" / ".join(cleaned), suffix=" (conflict)"),
                 status=LicenseStatus.CONFLICTING,
                 evidence_sources=(ev_src,),
                 conflicts=tuple(f"{ev_src}:{lbl}" for lbl in cleaned),
@@ -567,7 +584,7 @@ def _classify_bundled_resource_license(
             cleaned = [lbl if lbl != UNRECOGNIZED_LABEL else "unrecognized" for lbl in labels]
             return (
                 LicenseInfo(
-                    spdx_or_label=" / ".join(cleaned),
+                    spdx_or_label=bound_license_label(" / ".join(cleaned)),
                     status=LicenseStatus.RESTRICTED,
                     evidence_sources=(f"notice_file:{name}",),
                 ),
@@ -595,7 +612,7 @@ def _classify_bundled_resource_license(
             cleaned = [lbl if lbl != UNRECOGNIZED_LABEL else "unrecognized" for lbl in labels]
             return (
                 LicenseInfo(
-                    spdx_or_label=" / ".join(cleaned) + " (conflict)",
+                    spdx_or_label=bound_license_label(" / ".join(cleaned), suffix=" (conflict)"),
                     status=LicenseStatus.CONFLICTING,
                     evidence_sources=(f"notice_file:{name}",),
                     conflicts=tuple(f"notice_file:{name}:{lbl}" for lbl in cleaned),
@@ -1230,11 +1247,11 @@ def write_inventory_reports(
     decisions_report: DecisionsNeededReport,
 ) -> dict[str, str]:
     """Stage with fsync and atomically replace all three inventory JSON files with linked source digests."""
-    output_dir.mkdir(parents=True, exist_ok=True)
-    resolved_dir = output_dir.resolve()
     agency_raw, local_raw, decisions_raw, agency_dig, local_dig, decisions_dig = _validate_coherent_reports(
         agency_report, local_report, decisions_report
     )
+    output_dir.mkdir(parents=True, exist_ok=True)
+    resolved_dir = output_dir.resolve()
     payloads = (
         ("inventory_agency_agents_v1.json", agency_raw),
         ("inventory_local_skills_v1.json", local_raw),
@@ -1267,11 +1284,26 @@ def write_inventory_reports(
     }
 
 
-def _parse_inventory_entry_from_dict(raw: object) -> InventoryEntry:
+_BUNDLED_RESOURCE_KEYS = frozenset(
+    {"rel_path", "sha256", "byte_size", "license_info", "is_script", "is_executable", "command_reference"}
+)
+_INVENTORY_ENTRY_KEYS = frozenset(
+    {
+        "entry_id", "catalog_kind", "skill_name", "portable_source_id", "source_category", "source_origin",
+        "version", "content_digest", "skill_license", "bundled_resources", "has_scripts", "has_executables",
+        "is_symlink_or_junction", "internal_import_right", "redistribution_right", "missing_evidence_gaps",
+        "needs_decision", "sp6_public_export_eligible",
+    }
+)
+
+
+def _parse_inventory_entry_from_dict(raw: object, *, expected_catalog_kind: CatalogKind) -> InventoryEntry:
     if not isinstance(raw, Mapping):
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "invalid inventory entry object")
     row = cast(Mapping[str, object], raw)
     try:
+        if set(row) != _INVENTORY_ENTRY_KEYS:
+            raise ValueError("unexpected or missing keys in inventory entry")
         bundled_raw = row["bundled_resources"]
         if not isinstance(bundled_raw, list):
             raise ValueError("bundled_resources must be list")
@@ -1280,6 +1312,8 @@ def _parse_inventory_entry_from_dict(raw: object) -> InventoryEntry:
             if not isinstance(item, Mapping):
                 raise ValueError("bundled resource must be object")
             b_row = cast(Mapping[str, JsonValue], item)
+            if set(b_row) != _BUNDLED_RESOURCE_KEYS:
+                raise ValueError("unexpected or missing keys in bundled resource")
             bundled.append(
                 BundledResourceSpec(
                     rel_path=cast(str, b_row["rel_path"]),
@@ -1294,7 +1328,7 @@ def _parse_inventory_entry_from_dict(raw: object) -> InventoryEntry:
         gaps_raw = row["missing_evidence_gaps"]
         if not isinstance(gaps_raw, list):
             raise ValueError("missing_evidence_gaps must be list")
-        return InventoryEntry(
+        entry = InventoryEntry(
             entry_id=cast(str, row["entry_id"]),
             catalog_kind=CatalogKind(cast(str, row["catalog_kind"])),
             skill_name=cast(str, row["skill_name"]),
@@ -1314,6 +1348,9 @@ def _parse_inventory_entry_from_dict(raw: object) -> InventoryEntry:
             needs_decision=cast(bool, row["needs_decision"]),
             sp6_public_export_eligible=cast(bool, row["sp6_public_export_eligible"]),
         )
+        if entry.catalog_kind is not expected_catalog_kind:
+            raise ValueError(f"entry catalog_kind {entry.catalog_kind.value} != {expected_catalog_kind.value}")
+        return entry
     except (KeyError, TypeError, ValueError, BrainError) as exc:
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"malformed inventory entry payload: {exc}") from exc
 
@@ -1376,8 +1413,14 @@ def load_verified_inventory_generation(
     raw_ag_entries, raw_loc_entries = agency_doc.get("entries"), local_doc.get("entries")
     if not isinstance(raw_ag_entries, list) or not isinstance(raw_loc_entries, list):
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "invalid inventory entries list")
-    agency_entries = [_parse_inventory_entry_from_dict(item) for item in raw_ag_entries]
-    local_entries = [_parse_inventory_entry_from_dict(item) for item in raw_loc_entries]
+    agency_entries = [
+        _parse_inventory_entry_from_dict(item, expected_catalog_kind=CatalogKind.AGENCY_AGENTS)
+        for item in raw_ag_entries
+    ]
+    local_entries = [
+        _parse_inventory_entry_from_dict(item, expected_catalog_kind=CatalogKind.LOCAL_SKILLS)
+        for item in raw_loc_entries
+    ]
     if agency_doc.get("summary") != _summarize_entries(agency_entries):
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "agency summary diverges from entries")
     if local_doc.get("summary") != _summarize_entries(local_entries):
