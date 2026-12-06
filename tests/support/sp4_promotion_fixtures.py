@@ -166,6 +166,7 @@ _HTML_BLOCK_OR_VOID_TAGS = frozenset({
     "ul",
 }) | _HTML_VOID_TAGS
 _HTML_TAG_START_RE = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9-]*)(?=[\s/>])")
+_HTML_TAG_DELIM_RE = re.compile(r"""[<>"']""")
 _ABS_POSIX_AT_START_MULTI_RE = re.compile(
     rf"/(?!/)(?:{_POSIX_SEG_CHARS}/)+{_POSIX_SEG_CHARS}/?(?=$|[\s)\]}}\"'.,;!?`:<])"
 )
@@ -294,7 +295,7 @@ def _iter_inline_blocks(text: str) -> list[str]:
     """Split Markdown text into blocks using a visual-column CommonMark container stack."""
     blocks: list[str] = []
     current: list[str] = []
-    containers: list[tuple[str, int]] = []
+    containers: list[tuple[str, int, bool]] = []
     open_fence: tuple[str, int, int] | None = None
     in_indented_code = False
 
@@ -307,7 +308,7 @@ def _iter_inline_blocks(text: str) -> list[str]:
         n = len(raw_line)
         idx, col, virt_sp = 0, 0, 0
         matched = 0
-        for c_kind, c_need in containers:
+        for c_kind, c_need, c_has_content in containers:
             nonws_idx, ws_cols, nonws_col = _measure_ws(raw_line, idx, col, virt_sp)
             if c_kind == "quote":
                 if nonws_idx < n and ws_cols <= 3 and raw_line[nonws_idx] == ">":
@@ -319,6 +320,8 @@ def _iter_inline_blocks(text: str) -> list[str]:
                 else:
                     break
             elif nonws_idx >= n:
+                if not c_has_content:
+                    break
                 if ws_cols >= c_need:
                     idx, col, virt_sp = _consume_cols(raw_line, idx, col, virt_sp, c_need)
                 else:
@@ -360,6 +363,10 @@ def _iter_inline_blocks(text: str) -> list[str]:
             in_indented_code = False
             continue
 
+        for mi in range(matched):
+            mk, mneed, _ = containers[mi]
+            containers[mi] = (mk, mneed, True)
+
         if in_indented_code:
             if all_matched and ws_cols >= 4:
                 idx, col, virt_sp = _consume_cols(raw_line, idx, col, virt_sp, 4)
@@ -382,10 +389,13 @@ def _iter_inline_blocks(text: str) -> list[str]:
             if not all_matched:
                 containers = containers[:matched]
             _flush()
-            containers.extend(new_containers)
-            all_matched = True
             nonws_idx, ws_cols, _ = _measure_ws(raw_line, idx, col, virt_sp)
-            if nonws_idx >= n:
+            trailing_blank = nonws_idx >= n
+            for ni, (nk, nneed) in enumerate(new_containers):
+                is_last = ni == len(new_containers) - 1
+                containers.append((nk, nneed, not (is_last and nk == "list" and trailing_blank)))
+            all_matched = True
+            if trailing_blank:
                 continue
 
         nonws_idx, ws_cols, _ = _measure_ws(raw_line, idx, col, virt_sp)
@@ -412,7 +422,7 @@ def _iter_inline_blocks(text: str) -> list[str]:
             start=idx,
             col=col,
             virt_sp=virt_sp,
-            allow_setext=in_paragraph and not new_containers,
+            allow_setext=all_matched and in_paragraph and not new_containers,
         ):
             if not all_matched:
                 containers = containers[:matched]
@@ -486,20 +496,28 @@ def _find_html_tag_end(
 ) -> int | None:
     """Scan an HTML tag header linearly in O(N), skipping `>`/`<` inside quoted attribute values."""
     quote: str | None = None
+    pos = start
     limit = min(len(text), last_gt + 1)
-    for idx in range(start, limit):
-        ch = text[idx]
+    while pos < limit:
         if quote is not None:
-            if ch == quote:
-                quote = None
-        elif ch in ('"', "'") and ch not in unclosed_quotes:
-            quote = ch
-        elif ch == ">":
-            return idx
-        elif ch == "<":
+            close_q = text.find(quote, pos, limit)
+            if close_q == -1:
+                unclosed_quotes.add(quote)
+                return None
+            quote = None
+            pos = close_q + 1
+            continue
+        m = _HTML_TAG_DELIM_RE.search(text, pos, limit)
+        if m is None:
             return None
-    if quote is not None:
-        unclosed_quotes.add(quote)
+        ch = m.group(0)
+        if ch == ">":
+            return m.start()
+        if ch == "<":
+            return None
+        if ch not in unclosed_quotes:
+            quote = ch
+        pos = m.end()
     return None
 
 
