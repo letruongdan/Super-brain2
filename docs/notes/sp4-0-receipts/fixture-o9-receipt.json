@@ -1,9 +1,9 @@
 {
   "schema_version": "sp4-o9-review-host-receipt-v1",
-  "receipt_id": "rcpt-sp4-o9-fixture-ae5e78cd",
+  "receipt_id": "rcpt-sp4-o9-fixture-f3607567",
   "receipt_kind": "fixture",
   "observer_channel_id": "sp4-o9-local-observer-v1",
-  "build_digest": "sha256:de0907c601a50fe8457e1f4525d80ec8dab9102d978bdef5b7db4a131c1533e2",
+  "build_digest": "sha256:5f67a373a20c26b9ef314ea5b262dc91dabfd3b2d828f848052b3a61a2a6da6c",
   "fingerprint": {
     "os_name": "win32",
     "harness_id": "fixture-runner",
@@ -13,7 +13,7 @@
       "fixture_runner.py",
       "run"
     ],
-    "profile_config_digest": "sha256:96e300c141c90a5021f658e0a135acf05307212d1e0479fcd58f13df21e73556",
+    "profile_config_digest": "sha256:695508d8126e1c84c8d87b2d92d53e0c734303c72ffb6e7226d1521efd65a643",
     "recipient_profile": {
       "account_digest": "sha256:7b054e5b0312309eb873f4272e9f050e60c81fdf8347495deea4656459f23045",
       "harness_id": "fixture-runner",
@@ -58,6 +58,6 @@
       "detail_code": "ok_win32_job_resumed_contained_n5"
     }
   ],
-  "observed_at": "2026-12-06T12:03:05Z",
-  "receipt_digest": "sha256:f939ac67f68ed1bb9434a32985ee9787cb0758aeb0d4734b382d82fe63f352c8"
+  "observed_at": "2026-12-06T13:35:06Z",
+  "receipt_digest": "sha256:05d08a2f7cec04ad656dcdb80f230d5a9401abb43915b8d647dfa410c534726d"
 }

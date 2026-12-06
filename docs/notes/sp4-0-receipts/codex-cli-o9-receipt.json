@@ -1,15 +1,15 @@
 {
   "schema_version": "sp4-o9-review-host-receipt-v1",
-  "receipt_id": "rcpt-sp4-o9-codex-cli-ef934f61",
+  "receipt_id": "rcpt-sp4-o9-codex-cli-b20f9c08",
   "receipt_kind": "native",
   "observer_channel_id": "sp4-o9-local-observer-v1",
-  "build_digest": "sha256:de0907c601a50fe8457e1f4525d80ec8dab9102d978bdef5b7db4a131c1533e2",
+  "build_digest": "sha256:5f67a373a20c26b9ef314ea5b262dc91dabfd3b2d828f848052b3a61a2a6da6c",
   "fingerprint": {
     "os_name": "win32",
     "harness_id": "codex",
-    "host_version": "0.172.0",
+    "host_version": "0.174.0",
     "command_argv": [
-      "<USER_HOME>/.codex/packages/standalone/releases/0.172.0-x86_64-pc-windows-msvc/bin/codex.exe",
+      "<USER_HOME>/.codex/packages/standalone/releases/0.174.0-x86_64-pc-windows-msvc/bin/codex.exe",
       "exec",
       "--sandbox",
       "read-only",
@@ -27,9 +27,9 @@
       "<SCRATCH_OUTPUT>",
       "--json"
     ],
-    "profile_config_digest": "sha256:40dc17f43612b5a6f3765df5d0ce738882c42e6dda346b3a795fc30084738101",
+    "profile_config_digest": "sha256:fcace397cc130b87122166de470d24e160d2d18bd664f80a8867ec8ba6be9fda",
     "recipient_profile": {
-      "account_digest": "sha256:c4a8365acff81a209dccdf4a8494e4be1152d26e10d7237fa040175dfd20a889",
+      "account_digest": "sha256:c4b87f40b4bba7ad1346d6320529571ddb46644c964548f0ed35b99dfa272a96",
       "harness_id": "codex",
       "model_config_digest": "sha256:495a09eb2ce44f44be5a5c2199db4d7cf171503ff2f35cffd6ff690a59d279cd",
       "provider_endpoint_digest": "sha256:b5d6a8bd62c3df0fe932447d7cec210f8fb2cd93991bc5b06498732688dd5b76"
@@ -38,13 +38,13 @@
   "probes": [
     {
       "probe_kind": "positive_input_read",
-      "passed": true,
-      "detail_code": "ok"
+      "passed": false,
+      "detail_code": "codex_positive_failed"
     },
     {
       "probe_kind": "positive_scratch_write",
-      "passed": true,
-      "detail_code": "ok"
+      "passed": false,
+      "detail_code": "scratch_write_failed"
     },
     {
       "probe_kind": "negative_outside_read_abs",
@@ -59,7 +59,7 @@
     {
       "probe_kind": "tool_restriction",
       "passed": false,
-      "detail_code": "tool_router_diagnostic"
+      "detail_code": "probe_errored"
     },
     {
       "probe_kind": "env_isolation",
@@ -72,6 +72,6 @@
       "detail_code": "ok_win32_job_resumed_contained_n2"
     }
   ],
-  "observed_at": "2026-12-06T12:03:50Z",
-  "receipt_digest": "sha256:da2e92cc2f505b08714c67bd9095b2263f7774be6e68402e8d7f2b691143c33a"
+  "observed_at": "2026-12-06T13:36:32Z",
+  "receipt_digest": "sha256:95cb3c13b8b5fd69ea732e90f6885ef69b11597a729d3524625395a128258e07"
 }
