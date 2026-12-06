@@ -27,6 +27,7 @@ from superbrain.domain.improvement.public_bundle import (
     PublicRevocationEntry,
     PublicSkillId,
     RejectCode,
+    ResourceDistributionEntry,
     ResourceExportMapping,
     SkillCandidate,
     compute_public_skill_bundle_digest,
@@ -37,8 +38,50 @@ from superbrain.domain.improvement.public_bundle import (
 )
 
 
+def _chk_seq(val: object, label: str) -> None:
+    if not isinstance(val, Sequence) or isinstance(val, (str, bytes, bytearray, memoryview)):
+        raise BrainError(ErrorCode.INVALID_INPUT, f"invalid {label}")
+
+
+def _chk_cands(candidates: object, label: str = "candidates", *, validate_elements: bool = True) -> None:
+    _chk_seq(candidates, label)
+    assert isinstance(candidates, Sequence)
+    for cand in candidates:
+        if not isinstance(cand, SkillCandidate):
+            raise BrainError(ErrorCode.INVALID_INPUT, f"invalid {label} entry")
+        if validate_elements:
+            cand.__post_init__()
+
+
+def _chk_manifests(observed_manifests: object) -> None:
+    _chk_seq(observed_manifests, "observed_manifests")
+    assert isinstance(observed_manifests, Sequence)
+    for m in observed_manifests:
+        if not isinstance(m, PublicBundleManifest):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid observed_manifest")
+        m.__post_init__()
+
+
+def _chk_str_seq(values: object, label: str) -> None:
+    _chk_seq(values, label)
+    assert isinstance(values, Sequence)
+    if not all(isinstance(v, str) for v in values):
+        raise BrainError(ErrorCode.INVALID_INPUT, f"invalid {label} entry")
+
+
+def _chk_rights_map(rights_matrix: object) -> None:
+    if not isinstance(rights_matrix, Mapping) or not all(
+        isinstance(k, str) and isinstance(v, ResourceDistributionEntry) for k, v in rights_matrix.items()
+    ):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid rights_matrix")
+    for v in rights_matrix.values():
+        v.__post_init__()
+
+
 def is_export_reconcile_required(policy: PolicyBundleState, lock: LockHwmState) -> bool:
     """Return True iff any lock/policy latch or HWM skew blocks public export staging or commit."""
+    if not isinstance(policy, PolicyBundleState) or not isinstance(lock, LockHwmState):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid policy or lock")
     return (
         policy.reconciliation_required or lock.reconciliation_required
         or policy.security_markers_unverified or lock.security_markers_unverified
@@ -50,6 +93,7 @@ def is_export_reconcile_required(policy: PolicyBundleState, lock: LockHwmState) 
 
 def collect_candidates_forbidden_tokens(candidates: Sequence[SkillCandidate]) -> tuple[str, ...]:
     """Aggregate internal skill/owner/lineage/custom forbidden tokens across a sequence of candidates."""
+    _chk_cands(candidates, "candidates", validate_elements=False)
     tokens: list[str] = []
     for cand in candidates:
         tokens.extend((cand.skill_ref.skill_id, cand.owner_id, *cand.internal_forbidden_tokens))
@@ -62,6 +106,7 @@ def is_text_privacy_clean(
     text: str, filter_policy: FilterPolicy | None = None, *, forbidden_tokens: Sequence[str] = (),
 ) -> bool:
     """Return True only when ``text`` passes surrogate, path/secret privacy filter, and internal leak scans."""
+    _chk_str_seq(forbidden_tokens, "forbidden_tokens")
     if not isinstance(text, str) or any("\ud800" <= ch <= "\udfff" for ch in text):
         return False
     policy, privacy = filter_policy if filter_policy is not None else FilterPolicy(), PrivacyFilter()
@@ -89,6 +134,9 @@ def sanitize_candidate_public_name(
     *, extra_forbidden_tokens: Sequence[str] = (),
 ) -> str:
     """Return ``candidate.public_name`` iff privacy-clean and free of candidate or bundle internal tokens."""
+    if not isinstance(candidate, SkillCandidate):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid candidate")
+    _chk_str_seq(extra_forbidden_tokens, "extra_forbidden_tokens")
     uniq = tuple(dict.fromkeys((*collect_candidates_forbidden_tokens((candidate,)), *extra_forbidden_tokens)))
     return (
         candidate.public_name
@@ -118,6 +166,18 @@ def are_observed_manifests_privacy_clean(
     *, forbidden_tokens: Sequence[str] = (),
 ) -> bool:
     """Validate observed manifests and external revocation IDs with full archive-level privacy parity."""
+    _chk_manifests(observed_manifests)
+    _chk_seq(additional_revoked_public_ids, "additional_revoked_public_ids")
+    _chk_seq(revocation_entries, "revocation_entries")
+    for p in additional_revoked_public_ids:
+        if not isinstance(p, PublicSkillId):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid PublicSkillId")
+        p.__post_init__()
+    for r in revocation_entries:
+        if not isinstance(r, PublicRevocationEntry):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid PublicRevocationEntry")
+        r.__post_init__()
+    _chk_str_seq(forbidden_tokens, "forbidden_tokens")
     policy, privacy = filter_policy if filter_policy is not None else FilterPolicy(), PrivacyFilter()
     path_policy = replace(policy, entropy_min_length=4096, entropy_min_bits=8.0)
     try:
@@ -182,6 +242,10 @@ def match_known_export_records(
     fn: PublicFilterFn | None = None,
 ) -> list[ExportedSkillRecord]:
     """Resolve authoritative ``ExportedSkillRecord`` mappings from known candidates, failing closed on ambiguity."""
+    _chk_manifests(observed_manifests)
+    _chk_cands(known_candidates, "known_candidates")
+    if fn is not None and not callable(fn):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid filter_fn")
     eff = fn if fn is not None else make_privacy_public_filter()
     by_pid: dict[PublicSkillId, ExportedSkillRecord] = {}
     for cand in known_candidates:
@@ -220,12 +284,16 @@ def match_known_export_records_by_sequence(
     fn: PublicFilterFn | None = None,
 ) -> dict[int, list[ExportedSkillRecord]]:
     """Resolve per-sequence ``ExportedSkillRecord`` lists when ``PublicSkillId`` repeats across exports."""
+    _chk_manifests(observed_manifests)
+    if not isinstance(known_candidates_by_sequence, Mapping) or (fn is not None and not callable(fn)):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid known_candidates_by_sequence or filter_fn")
     eff = fn if fn is not None else make_privacy_public_filter()
     valid_by_seq: dict[int, Sequence[SkillCandidate]] = {}
     for seq, cands in known_candidates_by_sequence.items():
         if type(seq) is not int or seq < 1:
             raise BrainError(ErrorCode.INVALID_INPUT,
                              "sequence key in known_candidates_by_sequence must be positive int")
+        _chk_cands(cands, "known_candidates_by_sequence value")
         for cand in cands:
             _verify_candidate_digests(cand)
         valid_by_seq[seq] = cands

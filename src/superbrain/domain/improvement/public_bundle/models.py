@@ -454,6 +454,10 @@ class ExportedSkillRecord:
         _check(isinstance(self.source_skill_ref, SkillRef) and isinstance(self.public_id, PublicSkillId)
                and isinstance(self.resource_mappings, tuple)
                and all(isinstance(m, ResourceExportMapping) for m in self.resource_mappings))
+        self.source_skill_ref.__post_init__()
+        self.public_id.__post_init__()
+        for m in self.resource_mappings:
+            m.__post_init__()
 
 @dataclass(frozen=True)
 class ExportIntentRecord:
@@ -469,7 +473,8 @@ class ExportIntentRecord:
     completed_at: str | None = None
     schema_version: int = EXPORT_INTENT_SCHEMA_VERSION
 
-    def __post_init__(self) -> None:
+    def validate_header(self) -> None:
+        """Validate version, IDs, destination, digests, skill records, revocations, and timestamps."""
         if self.schema_version != EXPORT_INTENT_SCHEMA_VERSION:
             raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "unsupported export intent schema version")
         require_opaque_id(self.export_id, label="export_id")
@@ -482,9 +487,14 @@ class ExportIntentRecord:
                and all(isinstance(r, PublicRevocationEntry) for r in self.revocations_included))
         for s in self.skills:
             s.__post_init__()
+        for r in self.revocations_included:
+            r.__post_init__()
         require_canonical_timestamp(self.created_at)
         if self.completed_at is not None:
             require_canonical_timestamp(self.completed_at)
+
+    def __post_init__(self) -> None:
+        self.validate_header()
         is_w = self.status is ExportIntentStatus.UNEMITTED_WITHDRAWN
         _check((self.completed_at is None and not self.skills) if is_w else bool(self.skills),
                "invalid export intent completion or skills closure")

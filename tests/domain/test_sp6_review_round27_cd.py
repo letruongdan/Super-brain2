@@ -8,12 +8,15 @@ from typing import Any, cast
 
 import pytest
 
+from superbrain.application import _sp6_bundle_helpers as pb_app_h
+from superbrain.application import sp6_public_bundle as pb_app
 from superbrain.core import _kernel_approval as ka
 from superbrain.core._kernel_base import LineageRef, ObjectRef, ResourceDigest
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.domain.improvement import public_bundle as pb
 from superbrain.domain.improvement.public_bundle import _reconcile as pb_rec
+from superbrain.domain.improvement.public_bundle import _schema as pb_schema
 
 _D1, _D2 = "sha256:" + "1" * 64, "sha256:" + "2" * 64
 _TS = "2026-12-06T00:00:00.000000Z"
@@ -272,3 +275,157 @@ def test_r28_p2_reconcile_containers_and_snapshot_approval_dataclasses_fail_clos
     with pytest.raises(pb.PublicBundleError) as exc_mm:
         dataclasses.replace(st, manifest_digest=_D2)
     assert exc_mm.value.reject_code is pb.RejectCode.APPROVAL_SUBJECT_MISMATCH
+
+
+def test_r29_p2_1_public_bundle_app_and_domain_entry_points_fail_closed() -> None:
+    """Close Round-29 sibling entry-point leaks, StrEnum/memoryview gaps, and bypassed records."""
+    pol, cand, mat, _, sref, _ = _ctx()
+    lock = pb.LockHwmState()
+    st = pb.stage_public_bundle([cand], policy=pol, lock=lock, rights_matrix=mat,
+                               target_destination=_DEST, published_at=_TS)
+    now = datetime(2026, 12, 6, 0, 1, tzinfo=UTC)
+    naive = datetime(2026, 12, 6, 0, 1)
+    cold_pol = dataclasses.replace(pol, reconciliation_required=True)
+    cold_lock = pb.LockHwmState(reconciliation_required=True, export_sequence_hwm=0)
+    exp_ok = ka.ApprovalMessage(
+        pol.store_id, pol.owner_id, pol.trust_generation, ka.ApprovalAction.POLICY_CHANGE,
+        pb.reconcile_subject_id(store_id=pol.store_id, trust_generation=pol.trust_generation,
+                                observed_manifests=[], repo_policies=pol.repo_policies, o1_policy=pol.o1_policy),
+        1, (ResourceDigest("reconcile", _D1),), (), ka.RiskLevel.HIGH, pol.risk_policy_version,
+        ka.RecoveryScope.NONE, "nr-r29", now + timedelta(minutes=10))
+    apr_msg = ka.ApprovalMessage(
+        pol.store_id, pol.owner_id, pol.trust_generation, ka.ApprovalAction.SKILL_PUBLISH,
+        st.approval_subject_id, 1, st.approval_resource_digests, (), ka.RiskLevel.HIGH,
+        pol.risk_policy_version, ka.RecoveryScope.NONE, "np-r29", now + timedelta(minutes=10))
+    apr = pb.SkillPublishApproval(
+        "apr-r29", "dan", ka.ApprovalChannel.PASSKEY_UV, ka.AssuranceLevel.HUMAN_VERIFIED, apr_msg,
+        _DEST, st.manifest_digest, dict(st.filtered_bytes_by_path), tuple(r.source_skill_ref for r in st.skill_records))
+    bad_rmap = pb.ResourceExportMapping("skills/clean-skill/SKILL.md", _D1, _D2)
+    object.__setattr__(bad_rmap, "bundle_path", "../escape")
+    bad_pid = pb.PublicSkillId("clean-skill", _D1)
+    object.__setattr__(bad_pid, "public_name", "Bad Name")
+    bad_sref = pb.SkillRef("sk-1", 0, 1, _D1)
+    object.__setattr__(bad_sref, "skill_id", "bad/id")
+    bad_intent_ver = pb.ExportIntentRecord(
+        "exp-v1", 1, _DEST, _D1, pb.ExportIntentStatus.EXPORTED, st.skill_records, (), _TS, _TS)
+    object.__setattr__(bad_intent_ver, "schema_version", 1)
+    bad_intent_dest = pb.ExportIntentRecord(
+        "exp-bd", 1, _DEST, _D1, pb.ExportIntentStatus.EXPORTED, st.skill_records, (), _TS, _TS)
+    object.__setattr__(bad_intent_dest, "destination", "bad dest")
+    assert len(st.archive.files) >= 1
+
+    bad_calls: list[Any] = [
+        lambda: pb_app.reconcile_public_bundle_history(
+            cold_pol, cold_lock, observed_manifests=[], approval=exp_ok, channel=ka.ApprovalChannel.PASSKEY_UV,
+            now=now, known_candidates=cast(Any, "")),
+        lambda: pb_app.reconcile_public_bundle_history(
+            cold_pol, cold_lock, observed_manifests=[], approval=exp_ok, channel=ka.ApprovalChannel.PASSKEY_UV,
+            now=now, known_candidates=cast(Any, "ab")),
+        lambda: pb_app.reconcile_public_bundle_history(
+            cold_pol, cold_lock, observed_manifests=[], approval=exp_ok, channel=ka.ApprovalChannel.PASSKEY_UV,
+            now=now, known_candidates=cast(Any, 123)),
+        lambda: pb_app.reconcile_public_bundle_history(
+            cold_pol, cold_lock, observed_manifests=cast(Any, 123), approval=exp_ok,
+            channel=ka.ApprovalChannel.PASSKEY_UV, now=now),
+        lambda: pb_app.reconcile_public_bundle_history(
+            cold_pol, cold_lock, observed_manifests=[], approval=exp_ok, channel=ka.ApprovalChannel.PASSKEY_UV,
+            now=now, known_candidates_by_sequence=cast(Any, [])),
+        lambda: pb_app.reconcile_public_bundle_history(
+            cold_pol, cold_lock, observed_manifests=[], approval=exp_ok, channel=ka.ApprovalChannel.PASSKEY_UV,
+            now=now, known_candidates_by_sequence=cast(Any, {1: 123})),
+        lambda: pb_app.reconcile_public_bundle_history(
+            cold_pol, cold_lock, observed_manifests=[], approval=exp_ok, channel=ka.ApprovalChannel.PASSKEY_UV,
+            now=now, known_candidates_by_sequence=cast(Any, {1: "ab"})),
+        lambda: pb_app_h.match_known_export_records([], cast(Any, "ab")),
+        lambda: pb_app_h.match_known_export_records(cast(Any, 123), []),
+        lambda: pb_app_h.match_known_export_records_by_sequence([st.manifest], cast(Any, [])),
+        lambda: pb_app_h.match_known_export_records_by_sequence([st.manifest], cast(Any, {1: 123})),
+        lambda: pb_app_h.match_known_export_records_by_sequence([st.manifest], cast(Any, {1: "ab"})),
+        lambda: pb_app_h.collect_candidates_forbidden_tokens(cast(Any, "")),
+        lambda: pb_app_h.collect_candidates_forbidden_tokens(cast(Any, "ab")),
+        lambda: pb_app_h.sanitize_candidate_public_name(cast(Any, "bad")),
+        lambda: pb_app_h.is_text_privacy_clean("ok", forbidden_tokens=cast(Any, 123)),
+        lambda: pb_app_h.are_observed_manifests_privacy_clean(cast(Any, "ab")),
+        lambda: pb_app_h.is_export_reconcile_required(cast(Any, "bad"), lock),
+        lambda: pb.stage_public_bundle(cast(Any, "ab"), policy=pol, lock=lock, rights_matrix=mat,
+                                       target_destination=_DEST, published_at=_TS),
+        lambda: pb.stage_public_bundle(cast(Any, 123), policy=pol, lock=lock, rights_matrix=mat,
+                                       target_destination=_DEST, published_at=_TS),
+        lambda: pb.stage_public_bundle([cand], policy=pol, lock=lock, rights_matrix=cast(Any, []),
+                                       target_destination=_DEST, published_at=_TS),
+        lambda: pb.verify_pre_publish(st, approval=apr, current_candidates=cast(Any, "ab"),
+                                      policy=pol, lock=lock, rights_matrix=mat, now=now),
+        lambda: pb.verify_pre_publish(st, approval=apr, current_candidates=[cand],
+                                      policy=pol, lock=lock, rights_matrix=cast(Any, []), now=now),
+        lambda: pb.verify_pre_publish(st, approval=apr, current_candidates=[cand],
+                                      policy=pol, lock=lock, rights_matrix=mat, now=naive),
+        lambda: pb.compute_skill_source_digest(cast(Any, "ab")),
+        lambda: pb.compute_public_skill_bundle_digest("clean-skill", cast(Any, "ab")),
+        lambda: pb.publish_approved_bundle(st, export_id="exp-1", approval=apr, current_candidates=[cand],
+                                           policy=pol, lock=lock, rights_matrix=mat, now=now, completed_at=_TS,
+                                           crash_after_emit_before_complete=cast(Any, 1)),
+        lambda: pb_app.build_rights_matrix(policy=pol, sp5_records=cast(Any, "")),
+        lambda: pb_app.build_rights_matrix(policy=pol, sp5_records=cast(Any, "ab")),
+        lambda: pb_app.build_rights_matrix(policy=pol, standalone_entries=cast(Any, "ab")),
+        lambda: pb_app.inspect_public_bundle_readiness(cast(Any, "ab"), policy=pol, lock=lock, rights_matrix=mat,
+                                                       target_destination=_DEST, published_at=_TS),
+        lambda: pb_app.query_revocation_ledger(pol, lock, known_candidates=cast(Any, "ab")),
+        lambda: pb_app.publish_public_bundle_checked(
+            st, export_id="exp-1", approval=apr, current_candidates=cast(Any, "ab"),
+            policy=pol, lock=lock, rights_matrix=mat, now=now, completed_at=_TS),
+        lambda: pb.commit_export_intent(pol, lock, export_id="exp-1", manifest=st.manifest,
+                                        skills=cast(Any, 123), nonce="n-1"),
+        lambda: pb_rec.validate_intent_skills_closure(st.manifest, cast(Any, "ab")),
+        lambda: pb_rec.validate_intent_skills_closure(cast(Any, "bad"), st.skill_records),
+        lambda: pb.reconcile_policy_exports(cold_pol, cold_lock, observed_manifests=[], approval=exp_ok,
+                                            channel=cast(Any, "passkey_uv"), now=now),
+        lambda: pb_rec.validate_reconcile_approval_fields(
+            approval=exp_ok, channel=cast(Any, "passkey_uv"), store_id=pol.store_id, owner_id=pol.owner_id,
+            trust_generation=pol.trust_generation, risk_policy_version=pol.risk_policy_version,
+            used_nonces=pol.used_nonces, now=now, expected_subject=exp_ok.subject_id),
+        lambda: pb_rec.validate_reconcile_approval_fields(
+            approval=cast(Any, "bad-msg"), channel=ka.ApprovalChannel.PASSKEY_UV, store_id=pol.store_id,
+            owner_id=pol.owner_id, trust_generation=pol.trust_generation, risk_policy_version=pol.risk_policy_version,
+            used_nonces=pol.used_nonces, now=now, expected_subject=exp_ok.subject_id),
+        lambda: pb_rec.validate_reconcile_approval_fields(
+            approval=exp_ok, channel=ka.ApprovalChannel.PASSKEY_UV, store_id=pol.store_id, owner_id=pol.owner_id,
+            trust_generation=pol.trust_generation, risk_policy_version=pol.risk_policy_version,
+            used_nonces=pol.used_nonces, now=naive, expected_subject=exp_ok.subject_id),
+        lambda: pb_rec.validate_reconcile_approval_fields(
+            approval=exp_ok, channel=ka.ApprovalChannel.PASSKEY_UV, store_id=pol.store_id, owner_id=pol.owner_id,
+            trust_generation=pol.trust_generation, risk_policy_version=pol.risk_policy_version,
+            used_nonces=cast(Any, "abc"), now=now, expected_subject=exp_ok.subject_id),
+        lambda: pb.reconcile_subject_id(store_id="st-pb", trust_generation=1, observed_manifests=[],
+                                        unemitted_sequences=cast(Any, memoryview(b"\x01\x02"))),
+        lambda: pb_rec._chk_seq(memoryview(b"\x01\x02"), "seq"),
+        lambda: dataclasses.replace(pol, export_intents={"exp-bd": bad_intent_dest}),
+        lambda: pb_schema._parse_pid(bad_pid),
+        lambda: pb_schema._parse_sref(bad_sref),
+        lambda: pb.find_affected_public_ids_for_resource(cast(Any, "bad"), _D1),
+        lambda: pb.is_skill_or_resource_blocked(cast(Any, "bad"), cand),
+        lambda: pb.compute_required_revocations(cast(Any, "bad")),
+        lambda: pb.restore_main_store(cast(Any, "bad"), new_writer_epoch=2),
+        lambda: pb.restore_policy_store(cast(Any, "bad"), lock, pol),
+    ]
+    for fn in bad_calls:
+        with pytest.raises(BrainError) as exc:
+            fn()
+        assert exc.value.code is ErrorCode.INVALID_INPUT
+
+    for unsafe_fn in (
+        lambda: pb.ExportedSkillRecord(sref, st.skill_records[0].public_id, (bad_rmap,)),
+        lambda: pb_schema._parse_rmap(bad_rmap),
+    ):
+        with pytest.raises(BrainError) as exc_up:
+            unsafe_fn()
+        assert exc_up.value.code is ErrorCode.UNSAFE_PATH
+
+    st_none, st_dto = pb_app.stage_public_bundle_for_approval(
+        cast(Any, "ab"), policy=pol, lock=lock, rights_matrix=mat, target_destination=_DEST, published_at=_TS)
+    assert st_none is None and st_dto.outcome == "rejected" and st_dto.error_code == "invalid_input"
+    with pytest.raises(BrainError) as exc_uv:
+        dataclasses.replace(pol, export_intents={"exp-v1": bad_intent_ver})
+    assert exc_uv.value.code is ErrorCode.UNSUPPORTED_VERSION
+    with pytest.raises(pb.PublicBundleError) as exc_ext:
+        pb.ExternalPublishedRegistry("github.com/other/repo", published_bundles=(st.archive,))
+    assert exc_ext.value.reject_code is pb.RejectCode.APPROVAL_DESTINATION_MISMATCH

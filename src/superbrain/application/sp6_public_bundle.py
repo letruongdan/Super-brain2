@@ -38,15 +38,19 @@ from superbrain.application._sp6_bundle_dtos import (
     RevocationLedgerReport as RevocationLedgerReport,
 )
 from superbrain.application._sp6_bundle_helpers import (
-    are_observed_manifests_privacy_clean as are_observed_manifests_privacy_clean,
-)
-from superbrain.application._sp6_bundle_helpers import (
+    _chk_cands,
+    _chk_manifests,
+    _chk_rights_map,
+    _chk_seq,
     classify_publish_exception,
     collect_candidates_forbidden_tokens,
     is_export_reconcile_required,
     safe_rejected_destination,
     sanitize_candidate_public_name,
     sanitize_public_text,
+)
+from superbrain.application._sp6_bundle_helpers import (
+    are_observed_manifests_privacy_clean as are_observed_manifests_privacy_clean,
 )
 from superbrain.application._sp6_bundle_helpers import match_known_export_records as match_known_export_records
 from superbrain.application._sp6_bundle_helpers import (
@@ -67,6 +71,18 @@ def build_rights_matrix(
     sp5_records: Sequence[_pb.Sp5InventoryRecord] = (),
 ) -> tuple[dict[str, _pb.ResourceDistributionEntry], ResourceRightsMatrixReport]:
     """Assemble the per-resource distribution-rights matrix from SP5 records and standalone fixtures."""
+    if not isinstance(policy, _pb.PolicyBundleState):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid policy")
+    _chk_seq(standalone_entries, "standalone_entries")
+    _chk_seq(sp5_records, "sp5_records")
+    for e in standalone_entries:
+        if not isinstance(e, _pb.ResourceDistributionEntry):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid standalone_entries entry")
+        e.__post_init__()
+    for r in sp5_records:
+        if not isinstance(r, _pb.Sp5InventoryRecord):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid sp5_records entry")
+        r.__post_init__()
     matrix: dict[str, _pb.ResourceDistributionEntry] = {}
     for entry in (*(r.to_distribution_entry() for r in sp5_records), *standalone_entries):
         existing = matrix.get(entry.resource_digest)
@@ -93,6 +109,12 @@ def inspect_public_bundle_readiness(
     filter_policy: FilterPolicy | None = None,
 ) -> PublicBundleReadinessReport:
     """Evaluate readiness of candidate owner skills without mutating policy or main store."""
+    _chk_cands(candidates, "candidates", validate_elements=False)
+    if (not isinstance(policy, _pb.PolicyBundleState) or not isinstance(lock, _pb.LockHwmState)
+            or (main_store is not None and not isinstance(main_store, _pb.MainStoreSkillSnapshot))
+            or (filter_fn is not None and not callable(filter_fn))):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid readiness input")
+    _chk_rights_map(rights_matrix)
     eff = filter_fn if filter_fn is not None else make_privacy_public_filter(filter_policy)
     eligible, blocked, eligible_cands = 0, list[tuple[str, str]](), list[_pb.SkillCandidate]()
     ordered = sorted(candidates, key=lambda c: c.public_name)
@@ -171,6 +193,8 @@ def stage_public_bundle_for_approval(
     filter_policy: FilterPolicy | None = None,
 ) -> tuple[_pb.StagedPublicBundle | None, PublicBundleOperationResult]:
     """Run privacy filter + domain staging checks and return typed operation result."""
+    if not isinstance(policy, _pb.PolicyBundleState) or not isinstance(lock, _pb.LockHwmState):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid policy or lock")
     eff = filter_fn if filter_fn is not None else make_privacy_public_filter(filter_policy)
     def _stage_and_filter() -> _pb.StagedPublicBundle:
         staged = _pb.stage_public_bundle(
@@ -200,6 +224,10 @@ def publish_public_bundle_checked(
     on_export_completed: Callable[[_pb.PolicyBundleState], None] | None = None,
 ) -> tuple[_pb.PublishLifecycleOutcome | None, PublicBundleOperationResult]:
     """Execute pre-publish verification, write-ahead intent commit, emission, and typed result DTO."""
+    if (not isinstance(staged, _pb.StagedPublicBundle) or not isinstance(policy, _pb.PolicyBundleState)
+            or not isinstance(lock, _pb.LockHwmState)):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid publish input")
+    _chk_cands(current_candidates, "current_candidates")
     eff = filter_fn if filter_fn is not None else make_privacy_public_filter(filter_policy)
     safe_eid = sanitize_public_text(
         export_id, filter_policy, forbidden_tokens=collect_candidates_forbidden_tokens(current_candidates),
@@ -264,6 +292,9 @@ def query_revocation_ledger(
     filter_policy: FilterPolicy | None = None, known_candidates: Sequence[_pb.SkillCandidate] = (),
 ) -> RevocationLedgerReport:
     """Return a typed query report of active revocations, export records, and resource mappings (sanitized)."""
+    if not isinstance(policy, _pb.PolicyBundleState) or not isinstance(lock, _pb.LockHwmState):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid policy or lock")
+    _chk_cands(known_candidates, "known_candidates")
     revs = _pb.compute_required_revocations(policy, fallback_timestamp=fallback_timestamp)
     toks = collect_candidates_forbidden_tokens(known_candidates)
     def _s(text: str) -> str:
@@ -294,6 +325,11 @@ def reconcile_public_bundle_history(
     security_markers_reverified: bool = False, filter_policy: FilterPolicy | None = None,
 ) -> tuple[_pb.PolicyBundleState, _pb.LockHwmState, PublicBundleOperationResult]:
     """Reconcile lost policy export history against published manifests with typed canonical report."""
+    if (not isinstance(policy, _pb.PolicyBundleState) or not isinstance(lock, _pb.LockHwmState)
+            or (filter_fn is not None and not callable(filter_fn))):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid reconcile input")
+    _chk_manifests(observed_manifests)
+    _chk_cands(known_candidates, "known_candidates")
     eff = filter_fn if filter_fn is not None else make_privacy_public_filter(filter_policy)
     recs = match_known_export_records(observed_manifests, known_candidates, eff) if known_candidates else []
     recs_by_seq = (match_known_export_records_by_sequence(observed_manifests, known_candidates_by_sequence, eff)

@@ -58,24 +58,28 @@ def validate_intent_skills_closure(
     manifest: _m.PublicBundleManifest, skills: Sequence[_m.ExportedSkillRecord],
 ) -> None:
     """Verify 1-to-1 bijection between manifest entries/resources and internal ``ExportedSkillRecord`` closure."""
+    if not isinstance(manifest, _m.PublicBundleManifest):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid manifest")
+    manifest.__post_init__()
+    _chk_seq(skills, "skills")
     if len(skills) != len(manifest.skills):
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "skills closure mismatch with manifest")
     by_pid: dict[_m.PublicSkillId, _m.ExportedSkillRecord] = {}
     seen_refs: set[_m.SkillRef] = set()
     for rec in skills:
-        if not isinstance(rec, _m.ExportedSkillRecord) or rec.public_id in by_pid or rec.source_skill_ref in seen_refs:
+        if not isinstance(rec, _m.ExportedSkillRecord):
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "skills closure mismatch with manifest")
+        rec.__post_init__()
+        if rec.public_id in by_pid or rec.source_skill_ref in seen_refs:
             raise BrainError(ErrorCode.INTEGRITY_FAILURE, "skills closure mismatch with manifest")
         by_pid[rec.public_id] = rec
         seen_refs.add(rec.source_skill_ref)
     for entry in manifest.skills:
         matched = by_pid.get(entry.public_id)
-        if matched is None or len(matched.resource_mappings) != len(entry.resources):
-            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "skills closure mismatch with manifest")
-        if len({m.bundle_path for m in matched.resource_mappings}) != len(matched.resource_mappings):
-            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "skills closure mismatch with manifest")
-        exp_res = sorted((r.bundle_path, r.sha256) for r in entry.resources)
-        got_res = sorted((m.bundle_path, m.filtered_digest) for m in matched.resource_mappings)
-        if exp_res != got_res:
+        if (matched is None or len(matched.resource_mappings) != len(entry.resources)
+                or len({m.bundle_path for m in matched.resource_mappings}) != len(matched.resource_mappings)
+                or sorted((r.bundle_path, r.sha256) for r in entry.resources)
+                != sorted((m.bundle_path, m.filtered_digest) for m in matched.resource_mappings)):
             raise BrainError(ErrorCode.INTEGRITY_FAILURE, "skills closure mismatch with manifest")
 
 def validate_retained_intent_skills(rec: _m.ExportIntentRecord) -> None:
@@ -89,19 +93,15 @@ def validate_retained_intent_skills(rec: _m.ExportIntentRecord) -> None:
     seen_pids: set[_m.PublicSkillId] = set()
     seen_refs: set[_m.SkillRef] = set()
     for srec in rec.skills:
-        if (
-            not isinstance(srec, _m.ExportedSkillRecord)
-            or srec.public_id in seen_pids
-            or srec.source_skill_ref in seen_refs
-            or not srec.resource_mappings
-            or len({m.bundle_path for m in srec.resource_mappings}) != len(srec.resource_mappings)
-        ):
+        if (not isinstance(srec, _m.ExportedSkillRecord) or srec.public_id in seen_pids
+                or srec.source_skill_ref in seen_refs or not srec.resource_mappings
+                or len({m.bundle_path for m in srec.resource_mappings}) != len(srec.resource_mappings)):
             raise BrainError(ErrorCode.INTEGRITY_FAILURE, "skills closure mismatch with manifest")
         seen_pids.add(srec.public_id)
         seen_refs.add(srec.source_skill_ref)
 
 def _chk_seq(value: object, label: str) -> None:
-    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray, memoryview)):
         raise BrainError(ErrorCode.INVALID_INPUT, f"invalid {label}")
 
 def _chk_manifests_and_pids(observed_manifests: object, additional_revoked_public_ids: object) -> None:
@@ -133,6 +133,7 @@ def _chk_intent_map(export_intents: object, label: str = "export_intents") -> No
     for ek, rec in export_intents.items():
         if not isinstance(ek, str) or not isinstance(rec, _m.ExportIntentRecord) or ek != rec.export_id:
             raise BrainError(ErrorCode.INVALID_INPUT, "export_intents key mismatch")
+        rec.validate_header()
 
 def validate_recovery_markers(
     *, restored_quarantined_digests: Sequence[str], restored_revoked_rights_digests: Sequence[str],
@@ -202,11 +203,9 @@ def _record_payload(rec: _m.ExportedSkillRecord) -> dict[str, JsonValue]:
     return {
         "public_id": rec.public_id.canonical_id,
         "source_skill_ref": rec.source_skill_ref.to_dict(),
-        "resource_mappings": [
-            {"bundle_path": m.bundle_path, "source_resource_digest": m.source_resource_digest,
-             "filtered_digest": m.filtered_digest}
-            for m in sorted(rec.resource_mappings, key=lambda m: m.bundle_path)
-        ],
+        "resource_mappings": [{"bundle_path": m.bundle_path, "source_resource_digest": m.source_resource_digest,
+                               "filtered_digest": m.filtered_digest}
+                              for m in sorted(rec.resource_mappings, key=lambda m: m.bundle_path)],
     }
 
 def _rec_sort_key(r: _m.ExportedSkillRecord) -> tuple[str, str, int, int, str]:
@@ -281,10 +280,8 @@ def reconcile_subject_id(
 
 def reconcile_manifest_entry(
     manifest: _m.PublicBundleManifest, *, by_public_id: Mapping[_m.PublicSkillId, _m.ExportedSkillRecord],
-    revoked_public_ids: (
-        Mapping[_m.PublicSkillId, tuple[_m.RevocationReasonCode, str]]
-        | AbstractSet[_m.PublicSkillId] | Sequence[_m.PublicSkillId]
-    ) = (),
+    revoked_public_ids: Mapping[_m.PublicSkillId, tuple[_m.RevocationReasonCode, str]]
+    | AbstractSet[_m.PublicSkillId] | Sequence[_m.PublicSkillId] = (),
 ) -> _m.ExportIntentRecord:
     """Reconstruct an ``ExportIntentRecord`` from a published bundle manifest with authoritative mappings."""
     rev_set = set(revoked_public_ids)
@@ -318,6 +315,16 @@ def validate_reconcile_approval_fields(
     trust_generation: int, risk_policy_version: int, used_nonces: Iterable[str], now: datetime, expected_subject: str,
 ) -> str | None:
     """Return failing ``RejectCode`` name for reconciliation approvals, or ``None`` if valid."""
+    if not isinstance(channel, _ka.ApprovalChannel):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid channel")
+    if (not isinstance(approval, _ka.ApprovalMessage) or not isinstance(now, datetime)
+            or now.tzinfo is None or now.utcoffset() is None):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid approval or now")
+    if not isinstance(used_nonces, Iterable) or isinstance(used_nonces, (str, bytes, bytearray, memoryview)):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid used_nonces")
+    if (not isinstance(approval.expires_at, datetime) or approval.expires_at.tzinfo is None
+            or approval.expires_at.utcoffset() is None):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid approval expires_at")
     if channel not in _ka.SIGNER_CHANNELS:
         return "APPROVAL_CHANNEL_DISALLOWED"
     if (approval.action is not _ka.ApprovalAction.POLICY_CHANGE or approval.risk_level is not _ka.RiskLevel.HIGH
@@ -419,40 +426,32 @@ def apply_and_verify_recovered_markers(
     cur_srefs: Mapping[_m.SkillRef, tuple[_m.RevocationReasonCode, str]],
     reconciled_revs: dict[_m.PublicSkillId, tuple[_m.RevocationReasonCode, str]],
     existing_rev_pids: Mapping[_m.PublicSkillId, tuple[_m.RevocationReasonCode, str]],
-) -> tuple[
-    frozenset[str], dict[str, tuple[_m.RevocationReasonCode, str]],
-    dict[str, tuple[_m.RevocationReasonCode, str]], dict[_m.SkillRef, tuple[_m.RevocationReasonCode, str]], int,
-]:
+) -> tuple[frozenset[str], dict[str, tuple[_m.RevocationReasonCode, str]],
+           dict[str, tuple[_m.RevocationReasonCode, str]], dict[_m.SkillRef, tuple[_m.RevocationReasonCode, str]], int]:
     """Merge recovered security markers and verify sufficient new evidence when epochs regressed."""
     for pid in additional_revoked_public_ids:
         reconciled_revs.setdefault(pid, (_m.RevocationReasonCode.OWNER_REVOKED, reconciled_ts))
     rec_q = frozenset(cur_quarantined) | set(q_digs)
-    rec_r = dict(cur_rights)
+    rec_r, rec_sid, rec_sref = dict(cur_rights), dict(cur_sids), dict(cur_srefs)
     for dig in r_digs:
         rec_r.setdefault(dig, (_m.RevocationReasonCode.DISTRIBUTION_RIGHTS_REVOKED, reconciled_ts))
-    rec_sid = dict(cur_sids)
     for sid in s_ids:
         rec_sid.setdefault(sid, (_m.RevocationReasonCode.OWNER_REVOKED, reconciled_ts))
-    rec_sref = dict(cur_srefs)
     for sref in s_refs:
         rec_sref.setdefault(sref, (_m.RevocationReasonCode.OWNER_REVOKED, reconciled_ts))
-    added = (
-        len(rec_q - set(cur_quarantined)) + (len(rec_r) - len(cur_rights)) + (len(rec_sid) - len(cur_sids))
-        + (len(rec_sref) - len(cur_srefs)) + (len(reconciled_revs) - len(existing_rev_pids))
-    )
+    added = (len(rec_q - set(cur_quarantined)) + (len(rec_r) - len(cur_rights)) + (len(rec_sid) - len(cur_sids))
+             + (len(rec_sref) - len(cur_srefs)) + (len(reconciled_revs) - len(existing_rev_pids)))
     verify_marker_recovery(
         needs_marker_reverify=needs_marker_reverify, epoch_regressed=(security_epoch < security_epoch_hwm),
         security_markers_reverified=security_markers_reverified,
         supplied_recovery=bool(q_digs or r_digs or s_ids or s_refs or additional_revoked_public_ids),
         markers_changed=(added > 0), required_new_markers=max(0, security_epoch_hwm - security_epoch),
-        added_marker_count=added,
-    )
+        added_marker_count=added)
     return rec_q, rec_r, rec_sid, rec_sref, added
 
 def verify_marker_recovery(
     *, needs_marker_reverify: bool, epoch_regressed: bool, security_markers_reverified: bool,
-    supplied_recovery: bool, markers_changed: bool,
-    required_new_markers: int = 0, added_marker_count: int = 0,
+    supplied_recovery: bool, markers_changed: bool, required_new_markers: int = 0, added_marker_count: int = 0,
 ) -> None:
     """Enforce cold-restore and lost-marker verification before clearing reconciliation lock."""
     if not needs_marker_reverify:

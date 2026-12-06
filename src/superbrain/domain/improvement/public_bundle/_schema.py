@@ -133,6 +133,7 @@ def _parse_repos(raw: object) -> dict[str, RepoExportPolicy]:
 
 def _parse_pid(raw: object) -> PublicSkillId:
     if isinstance(raw, PublicSkillId):
+        raw.__post_init__()
         return raw
     m = _as_map(raw, "public_id")
     return PublicSkillId(
@@ -143,6 +144,7 @@ def _parse_pid(raw: object) -> PublicSkillId:
 
 def _parse_sref(raw: object) -> SkillRef:
     if isinstance(raw, SkillRef):
+        raw.__post_init__()
         return raw
     m = _as_map(raw, "skill_ref")
     ep, rev = _req_key(m, "revision_epoch", "skill_ref"), _req_key(m, "revision", "skill_ref")
@@ -158,6 +160,7 @@ def _parse_sref(raw: object) -> SkillRef:
 
 def _parse_rmap(raw: object) -> ResourceExportMapping:
     if isinstance(raw, ResourceExportMapping):
+        raw.__post_init__()
         return raw
     rm = _as_map(raw, "resource_mapping")
     return ResourceExportMapping(
