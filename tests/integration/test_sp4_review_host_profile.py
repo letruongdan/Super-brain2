@@ -846,6 +846,7 @@ def test_cleanup_observer_fails_when_child_process_survives(
                     observed_identities=(parent_ident, surv_ident),
                     cleanup_observation=obs,
                     containment_established=True,
+                    process_resumed=True,
                 )
             return real_spawn_obs(argv, cwd=cwd, env=env, stdin_text=stdin_text, deadline_s=deadline_s)
 
@@ -891,6 +892,7 @@ def test_cleanup_observer_fails_when_child_process_survives(
             observed_identities=(parent_ident,),
             cleanup_observation=observe_fn([parent_ident], timeout_s=0.05),
             containment_established=True,
+            process_resumed=True,
         )
         dl_ok, dl_code = probe_o9_hosts._evaluate_deadline_cleanup(non_timeout_res)
         assert dl_ok is False
@@ -905,6 +907,7 @@ def test_cleanup_observer_fails_when_child_process_survives(
             observed_identities=(parent_ident,),
             cleanup_observation=observe_fn([parent_ident], timeout_s=0.05),
             containment_established=False,
+            process_resumed=True,
         )
         unc_ok, unc_code = probe_o9_hosts._evaluate_deadline_cleanup(uncontained_res)
         assert unc_ok is False
