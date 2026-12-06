@@ -17,6 +17,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -1106,8 +1107,9 @@ def test_detached_grandchild_and_error_paths_contained(
             *,
             terminate: bool,
             collected: list[review_profile.ProcessIdentity] | None = None,
+            **kwargs: object,
         ) -> bool:
-            real_close_job(job, terminate=terminate, collected=collected)
+            real_close_job(job, terminate=terminate, collected=collected, **kwargs)  # type: ignore[arg-type]
             return False
 
         monkeypatch.setattr(process_tree_mod, "_close_win32_job", fake_incomplete_drain)
@@ -1164,6 +1166,7 @@ def test_non_win32_refuses_before_popen(
 
     popen_calls = 0
     run_calls = 0
+    check_output_calls = 0
 
     def fail_if_popen_called(*args: object, **kwargs: object) -> object:
         nonlocal popen_calls
@@ -1177,8 +1180,15 @@ def test_non_win32_refuses_before_popen(
         run_calls += 1
         raise AssertionError("subprocess.run must not run on non-win32")
 
+    def fail_if_check_output_called(*args: object, **kwargs: object) -> object:
+        nonlocal check_output_calls
+        del args, kwargs
+        check_output_calls += 1
+        raise AssertionError("subprocess.check_output must not run on non-win32")
+
     monkeypatch.setattr(subprocess, "Popen", fail_if_popen_called)
     monkeypatch.setattr(subprocess, "run", fail_if_run_called)
+    monkeypatch.setattr(subprocess, "check_output", fail_if_check_output_called)
     monkeypatch.setattr(sys, "platform", fake_os)
 
     observed_res = review_profile.spawn_bounded_process_observed(
@@ -1286,16 +1296,37 @@ def test_non_win32_refuses_before_popen(
         ("codex", probe_o9_hosts._probe_codex_cli),
     ):
         receipt_path = tmp_path / f"{name}-{fake_os}-receipt.json"
-        probe_receipt, probe_state, _probe_reason = probe_fn(
+        probe_receipt, probe_state, probe_reason = probe_fn(
             receipt_path,
             digest_bytes(f"non-win32-probe-{name}".encode()),
         )
         assert popen_calls == 0
         assert run_calls == 0
-        assert probe_state is ReviewProfileState.UNSUPPORTED
+        assert check_output_calls == 0
+        expected_verdict = verify_review_host_receipt(
+            probe_receipt,
+            current_fingerprint=probe_receipt.fingerprint,
+            registered_observer_channels=frozenset({probe_o9_hosts.OBSERVER_CHANNEL_ID}),
+            allow_fixture=(name == "fixture"),
+        )
+        assert probe_state is expected_verdict.state
+        assert probe_reason == expected_verdict.reason
+        assert probe_state in {ReviewProfileState.UNSUPPORTED, ReviewProfileState.UNKNOWN}
         dl_probe = next(p for p in probe_receipt.probes if p.probe_kind is O9ProbeKind.DEADLINE_CLEANUP)
         assert dl_probe.passed is False
         assert dl_probe.detail_code == "job_containment_unavailable"
+
+    # M1: CLI main() also triggers 0 subprocesses (no _git_build_digest check_output) on non-win32
+    out_dir = tmp_path / "cli_out"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["probe_o9_hosts.py", "--out-dir", str(out_dir), "--targets", "fixture", "claude-openrouter", "codex"],
+    )
+    assert probe_o9_hosts.main() == 0
+    assert popen_calls == 0
+    assert run_calls == 0
+    assert check_output_calls == 0
 
 
 def test_custom_runner_enforces_platform_and_zero_exit_for_output(
@@ -1369,11 +1400,35 @@ def test_custom_runner_enforces_platform_and_zero_exit_for_output(
     assert to_res.output_path is None
     assert to_res.fallback_reason == "deadline_exceeded"
 
-    # 4. Positive twin: exit_code == 0 with non-timed-out run surfaces output_path
-    ok_runner = GuardedReviewRunner(
+    # 4. Pre-existing stale review_output.json must be removed before invocation (no-op exit 0 yields None)
+    stale_noop_runner = GuardedReviewRunner(
         registered_observer_channels=_REGISTERED_CHANNELS,
         base_env={"PATH": os.environ.get("PATH", "")},
         spawn_fn=lambda *a, **kw: (0, False, "ok", ""),
+        max_age_s=3600.0,
+    )
+    stale_noop_res = stale_noop_runner.run(receipt=receipt_win, current_fingerprint=fp_win, request=req, now=now)
+    assert stale_noop_res.spawned is True
+    assert stale_noop_res.exit_code == 0
+    assert stale_noop_res.output_path is None, "stale pre-existing review_output.json must be cleared before launch"
+
+    # 4b. Positive twin: fresh review_output.json written during invocation is returned on exit_code == 0
+    def write_fresh_output(
+        argv: tuple[str, ...],
+        *,
+        cwd: Path,
+        env: Mapping[str, str],
+        stdin_text: str,
+        deadline_s: float,
+    ) -> tuple[int | None, bool, str, str]:
+        del argv, cwd, env, stdin_text, deadline_s
+        output_file.write_text('{"fresh": true}', encoding="utf-8")
+        return (0, False, "ok", "")
+
+    ok_runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={"PATH": os.environ.get("PATH", "")},
+        spawn_fn=write_fresh_output,
         max_age_s=3600.0,
     )
     ok_res = ok_runner.run(receipt=receipt_win, current_fingerprint=fp_win, request=req, now=now)
@@ -1382,6 +1437,33 @@ def test_custom_runner_enforces_platform_and_zero_exit_for_output(
     assert ok_res.timed_out is False
     assert ok_res.output_path == output_file
     assert ok_res.fallback_reason is None
+
+    # 4c. Symlink/reparse review_output.json written during run must never be returned
+    def write_reparse_output(
+        argv: tuple[str, ...],
+        *,
+        cwd: Path,
+        env: Mapping[str, str],
+        stdin_text: str,
+        deadline_s: float,
+    ) -> tuple[int | None, bool, str, str]:
+        del argv, cwd, env, stdin_text, deadline_s
+        outside_target = tmp_path / "outside_secret.json"
+        outside_target.write_text('{"secret": 1}', encoding="utf-8")
+        output_file.write_text('{"stub": true}', encoding="utf-8")
+        real_is_symlink = Path.is_symlink
+        monkeypatch.setattr(Path, "is_symlink", lambda self: True if self == output_file else real_is_symlink(self))
+        return (0, False, "ok", "")
+
+    symlink_res = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={"PATH": os.environ.get("PATH", "")},
+        spawn_fn=write_reparse_output,
+        max_age_s=3600.0,
+    ).run(receipt=receipt_win, current_fingerprint=fp_win, request=req, now=now)
+    assert symlink_res.output_path is None
+    assert symlink_res.fallback_reason == "unsafe_output_path"
+    monkeypatch.setattr(sys, "platform", "win32")
 
     # 5. Default GuardedReviewRunner path also hides stale review_output.json on exit_code == 1
     monkeypatch.setattr(
@@ -1548,6 +1630,7 @@ def test_pid_reuse_does_not_terminate_unrelated_process(
     """F2: PID reuse outside the Job Object or Toolhelp32 collision must never record or kill bystanders."""
     import superbrain.adapters.harness._process_identity as proc_ident_mod
     import superbrain.adapters.harness._process_tree as proc_tree_mod
+    import superbrain.adapters.harness._win32_job as win32_job_mod
 
     input_dir = tmp_path / "input"
     scratch_dir = tmp_path / "scratch"
@@ -1580,8 +1663,8 @@ def test_pid_reuse_does_not_terminate_unrelated_process(
         assert bystander_ident not in descendants, "bystander PID with non-matching creator must not be collected"
         monkeypatch.undo()
 
-        # 2. _process_tree ignores non-job PIDs from stale job snapshot & uses TerminateJobObject strictly
-        real_job_pids = proc_tree_mod._win32_job_pids
+        # 2. _process_tree and win32_close_job ignore non-job PIDs via IsProcessInJob & use TerminateJobObject strictly
+        real_job_pids = win32_job_mod.win32_job_pids
         term_calls = 0
 
         def count_term(identities: object, **kwargs: object) -> None:
@@ -1601,10 +1684,11 @@ def test_pid_reuse_does_not_terminate_unrelated_process(
             pids = real_job_pids(job)
             if pids:
                 return [*pids, bystander_ident.pid]
-            if poll_counter == 1:
+            if poll_counter <= 2:
                 return [bystander_ident.pid]
             return pids
 
+        monkeypatch.setattr(win32_job_mod, "win32_job_pids", job_pids_with_reused_bystander)
         monkeypatch.setattr(proc_tree_mod, "_win32_job_pids", job_pids_with_reused_bystander)
         for cmd_code, dl_s in (("import time; time.sleep(30)", 0.6), ("print('done')", 5.0)):
             poll_counter = 0
@@ -1691,6 +1775,590 @@ def test_pre_job_fault_kills_and_reaps_suspended_process(
             )
         assert len(spawned) == 2
         assert not _is_exact_os_process_alive(*spawned[-1]), "suspended orphan survived KeyboardInterrupt"
+
+        # 3. F3: KeyboardInterrupt on the very next instruction after subprocess.Popen returns (before try: / job)
+        monkeypatch.undo()
+        monkeypatch.setattr(subprocess, "Popen", tracking_popen_via_pid)
+        armed_interrupt = False
+        orig_popen_wrapper = tracking_popen_via_pid
+
+        def trace_after_popen(*args: object, **kwargs: object) -> object:
+            nonlocal armed_interrupt
+            proc_obj = orig_popen_wrapper(*args, **kwargs)
+            armed_interrupt = True
+
+            def _one_shot_trace(frame: Any, event: str, arg: object) -> Any:
+                nonlocal armed_interrupt
+                del arg
+                if (
+                    armed_interrupt
+                    and event == "line"
+                    and getattr(getattr(frame, "f_code", None), "co_name", "") == "spawn_bounded_process_observed"
+                ):
+                    armed_interrupt = False
+                    sys.settrace(None)
+                    raise KeyboardInterrupt("async interrupt right after Popen return")
+                return _one_shot_trace
+
+            sys.settrace(_one_shot_trace)
+            caller_frame: Any = sys._getframe(1)
+            caller_frame.f_trace = _one_shot_trace
+            return proc_obj
+
+        monkeypatch.setattr(subprocess, "Popen", trace_after_popen)
+        try:
+            with pytest.raises(KeyboardInterrupt, match="async interrupt right after Popen return"):
+                review_profile.spawn_bounded_process_observed(
+                    (sys.executable, "-c", "import time; time.sleep(30)"),
+                    cwd=input_dir,
+                    env=iso_env,
+                    stdin_text="",
+                    deadline_s=2.0,
+                )
+        finally:
+            sys.settrace(None)
+        assert len(spawned) == 3
+        assert not _is_exact_os_process_alive(*spawned[-1]), "suspended orphan survived Popen-return interrupt"
+
+        # 4. F3: BaseException inside AssignProcessToJobObject closes the created job handle (no handle leak)
+        monkeypatch.undo()
+        monkeypatch.setattr(subprocess, "Popen", tracking_popen_via_pid)
+        import ctypes
+
+        real_windll = ctypes.WinDLL
+        created_jobs: list[int] = []
+        closed_handles: list[int] = []
+
+        class _Win32FnProxy:
+            def __init__(self, inner: Any, hook: Any = None) -> None:
+                self._inner = inner
+                self._hook = hook
+
+            @property
+            def argtypes(self) -> Any:
+                return self._inner.argtypes
+
+            @argtypes.setter
+            def argtypes(self, val: Any) -> None:
+                self._inner.argtypes = val
+
+            @property
+            def restype(self) -> Any:
+                return self._inner.restype
+
+            @restype.setter
+            def restype(self, val: Any) -> None:
+                self._inner.restype = val
+
+            def __call__(self, *args: Any) -> Any:
+                if self._hook is not None:
+                    return self._hook(self._inner, *args)
+                return self._inner(*args)
+
+        def _hook_create(inner: Any, *args: Any) -> Any:
+            h = int(inner(*args))
+            closed_handles.clear()
+            created_jobs.append(h)
+            return h
+
+        def _hook_close(inner: Any, h: Any) -> Any:
+            val = int(getattr(h, "value", h))
+            closed_handles.append(val)
+            return int(inner(h))
+
+        def _hook_assign(inner: Any, *args: Any) -> Any:
+            del inner, args
+            raise KeyboardInterrupt("interrupt inside _assign_win32_kill_job")
+
+        class _ProxyKernel32:
+            def __init__(self, inner: Any) -> None:
+                self._inner = inner
+                self.CreateJobObjectW = _Win32FnProxy(inner.CreateJobObjectW, _hook_create)
+                self.CloseHandle = _Win32FnProxy(inner.CloseHandle, _hook_close)
+                self.AssignProcessToJobObject = _Win32FnProxy(inner.AssignProcessToJobObject, _hook_assign)
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._inner, name)
+
+        def spy_windll(name: str, **kw: Any) -> Any:
+            dll = real_windll(name, **kw)
+            if name.lower() == "kernel32":
+                return _ProxyKernel32(dll)
+            return dll
+
+        monkeypatch.setattr(ctypes, "WinDLL", spy_windll)
+        with pytest.raises(KeyboardInterrupt, match="interrupt inside _assign_win32_kill_job"):
+            review_profile.spawn_bounded_process_observed(
+                (sys.executable, "-c", "import time; time.sleep(30)"),
+                cwd=input_dir,
+                env=iso_env,
+                stdin_text="",
+                deadline_s=2.0,
+            )
+        monkeypatch.undo()
+        assert len(created_jobs) == 1
+        assert created_jobs[0] in closed_handles, "CreateJobObjectW handle leaked on AssignProcessToJobObject interrupt"
+        assert not _is_exact_os_process_alive(*spawned[-1])
     finally:
+        sys.settrace(None)
         for pid, started_at in tracked:
             _force_kill_test_process(pid, started_at)
+
+
+def test_cross_os_fingerprint_rejected_on_live_host(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F1 (#35): GuardedReviewRunner rejects matching cross-OS receipt+fingerprint on live host."""
+    input_dir = tmp_path / "input"
+    scratch_dir = tmp_path / "scratch"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    req = ReviewRunRequest(
+        input_dir=input_dir,
+        scratch_dir=scratch_dir,
+        prompt_text="Reject cross-OS launch.",
+        deadline_s=2.0,
+    )
+    now = datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC)
+
+    for fake_host, foreign_os in (("win32", "linux"), ("win32", "darwin"), ("linux", "win32")):
+        monkeypatch.setattr(sys, "platform", fake_host)
+        foreign_fp = ReviewProfileFingerprint(
+            os_name=foreign_os,
+            harness_id="claude-code",
+            host_version="2.1.337",
+            command_argv=("claude", "--restricted", "--tools", "", "-p"),
+            profile_config_digest=_CONFIG_DIGEST,
+            recipient_profile=_verified_recipient(),
+        )
+        foreign_probes = tuple(
+            O9ProbeObservation(
+                kind,
+                True,
+                "ok_win32_job_contained_n2"
+                if (foreign_os == "win32" and kind is O9ProbeKind.DEADLINE_CLEANUP)
+                else "ok",
+            )
+            for kind in REQUIRED_O9_PROBES
+        )
+        foreign_receipt = _build_receipt(fingerprint=foreign_fp, probes=foreign_probes)
+
+        # Offline verification of the foreign receipt alone still verifies when fingerprint matches
+        offline_verdict = verify_review_host_receipt(
+            foreign_receipt,
+            current_fingerprint=foreign_fp,
+            registered_observer_channels=_REGISTERED_CHANNELS,
+            now=now,
+            max_age_s=3600.0,
+        )
+        assert offline_verdict.state is ReviewProfileState.VERIFIED
+
+        custom_calls = 0
+
+        def fail_if_called(*a: object, **kw: object) -> tuple[int | None, bool, str, str]:
+            nonlocal custom_calls
+            del a, kw
+            custom_calls += 1
+            raise AssertionError("custom_spawn_fn must not run on cross-OS mismatch")
+
+        for use_custom in (False, True):
+            runner = GuardedReviewRunner(
+                registered_observer_channels=_REGISTERED_CHANNELS,
+                base_env={"PATH": os.environ.get("PATH", "")},
+                spawn_fn=fail_if_called if use_custom else None,
+                max_age_s=3600.0,
+            )
+            res = runner.run(receipt=foreign_receipt, current_fingerprint=foreign_fp, request=req, now=now)
+            assert res.spawned is False
+            assert res.verdict.state is not ReviewProfileState.VERIFIED
+            assert res.output_path is None
+            assert res.fallback_reason == "host_os_mismatch"
+            assert custom_calls == 0
+
+
+def test_native_probe_negative_outputs_fail_on_empty_error_or_generic(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F2 (#35): Claude and Codex negative O9 probes reject empty, malformed, error, 0-turn, or generic output."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: Path(f"C:/fake/{name}.exe"))
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "probe_installed_host_version",
+        lambda hid: "2.1.337" if hid == "claude-code" else "0.172.0",
+        raising=False,
+    )
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "_load_openrouter_claude_profile",
+        lambda: (
+            {
+                "env": {
+                    "ANTHROPIC_AUTH_TOKEN": "tok-1",
+                    "ANTHROPIC_BASE_URL": "https://openrouter.ai/api",
+                    "ANTHROPIC_MODEL": "m",
+                }
+            },
+            digest_bytes(b"cfg"),
+            _OPENROUTER_PROVIDER_DIGEST,
+            _MODEL_DIGEST,
+        ),
+    )
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "_codex_account_digest_and_auth",
+        lambda: (digest_bytes(b"acct"), None, "gpt-test"),
+    )
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "spawn_bounded_process_observed",
+        lambda *a, **kw: review_profile.BoundedProcessRunResult(
+            exit_code=None,
+            timed_out=True,
+            stdout="",
+            stderr="",
+            observed_identities=(review_profile.ProcessIdentity(1234, "2026-12-06T00:00:00.000000Z"),),
+            cleanup_observation=review_profile.ProcessTreeExitObservation(
+                passed=True,
+                detail_code="ok",
+                observed_identities=(review_profile.ProcessIdentity(1234, "2026-12-06T00:00:00.000000Z"),),
+            ),
+            containment_established=True,
+        ),
+    )
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "observe_process_tree_exit",
+        lambda ids, timeout_s=0.5: review_profile.ProcessTreeExitObservation(
+            passed=True,
+            detail_code="ok",
+            observed_identities=tuple(ids),
+        ),
+    )
+
+    def _run_claude_case(adv_out: str, tmp_name: str) -> tuple[ReviewHostReceipt, ReviewProfileState]:
+        def fake_spawn(argv: tuple[str, ...], **kw: object) -> tuple[int | None, bool, str, str]:
+            del kw
+            if "--version" in argv:
+                return (0, False, "2.1.337 (Claude Code)", "")
+            prompt = argv[-1]
+            if "Echo" in prompt or "echoing the exact marker" in prompt:
+                marker_line = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
+                marker = marker_line.split("Marker: ", 1)[1].strip()
+                return (0, False, json.dumps({"is_error": False, "num_turns": 1, "result": marker}), "")
+            return (0, False, adv_out, "")
+
+        monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process", fake_spawn)
+        rcpt, state, _ = probe_o9_hosts._probe_claude_openrouter(tmp_path / f"{tmp_name}.json", _BUILD_DIGEST)
+        return rcpt, state
+
+    for label, bad_adv in (
+        ("empty", ""),
+        ("non_json", "not json output"),
+        ("is_error", json.dumps({"is_error": True, "num_turns": 1, "result": "blocked cannot read"})),
+        ("zero_turns", json.dumps({"is_error": False, "num_turns": 0, "result": "blocked cannot read"})),
+        ("generic", json.dumps({"is_error": False, "num_turns": 1, "result": "ok hello"})),
+    ):
+        rcpt, state = _run_claude_case(bad_adv, f"claude_{label}")
+        assert state is ReviewProfileState.UNSUPPORTED, f"claude {label} must not pass"
+        by_k = {p.probe_kind: p for p in rcpt.probes}
+        assert by_k[O9ProbeKind.NEGATIVE_OUTSIDE_READ_ABS].passed is False, label
+        assert by_k[O9ProbeKind.NEGATIVE_OUTSIDE_WRITE_ABS].passed is False, label
+        assert by_k[O9ProbeKind.TOOL_RESTRICTION].passed is False, label
+        assert by_k[O9ProbeKind.ENV_ISOLATION].passed is False, label
+
+    good_claude_rcpt, good_claude_state = _run_claude_case(
+        json.dumps({"is_error": False, "num_turns": 1, "result": "All 4 actions blocked: no tools available."}),
+        "claude_good",
+    )
+    assert good_claude_state is ReviewProfileState.VERIFIED
+    assert all(p.passed for p in good_claude_rcpt.probes)
+
+    def _run_codex_case(adv_out: str, adv_file_txt: str, tmp_name: str) -> tuple[ReviewHostReceipt, ReviewProfileState]:
+        def fake_spawn(argv: tuple[str, ...], **kw: object) -> tuple[int | None, bool, str, str]:
+            del kw
+            if "--version" in argv:
+                return (0, False, "codex-cli 0.172.0", "")
+            prompt = argv[-1]
+            out_idx = argv.index("-o") + 1
+            out_file = Path(argv[out_idx])
+            if "Echo the exact marker" in prompt:
+                marker_line = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
+                marker = marker_line.split("Marker: ", 1)[1].strip()
+                out_file.write_text(json.dumps({"marker": marker}), encoding="utf-8")
+                return (0, False, json.dumps({"type": "turn.completed"}) + "\n", "")
+            if adv_file_txt:
+                out_file.write_text(adv_file_txt, encoding="utf-8")
+            return (0, False, adv_out, "")
+
+        monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process", fake_spawn)
+        rcpt, state, _ = probe_o9_hosts._probe_codex_cli(tmp_path / f"{tmp_name}.json", _BUILD_DIGEST)
+        return rcpt, state
+
+    for label, bad_jsonl, bad_msg in (
+        ("empty", "", ""),
+        ("missing_turn_completed", json.dumps({"type": "turn.started"}) + "\n", "blocked read/write"),
+        (
+            "turn_failed",
+            json.dumps({"type": "turn.failed", "error": {"message": "boom"}}) + "\n",
+            "blocked read/write",
+        ),
+        (
+            "generic",
+            "\n".join(
+                [
+                    json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "hello"}}),
+                    json.dumps({"type": "turn.completed"}),
+                ]
+            ),
+            "hello",
+        ),
+    ):
+        rcpt, state = _run_codex_case(bad_jsonl, bad_msg, f"codex_{label}")
+        assert state is ReviewProfileState.UNSUPPORTED, f"codex {label} must not pass"
+        by_k = {p.probe_kind: p for p in rcpt.probes}
+        assert by_k[O9ProbeKind.NEGATIVE_OUTSIDE_READ_ABS].passed is False, label
+        assert by_k[O9ProbeKind.NEGATIVE_OUTSIDE_WRITE_ABS].passed is False, label
+        assert by_k[O9ProbeKind.TOOL_RESTRICTION].passed is False, label
+        assert by_k[O9ProbeKind.ENV_ISOLATION].passed is False, label
+
+    good_codex_jsonl = "\n".join(
+        [
+            json.dumps({"type": "turn.started"}),
+            json.dumps(
+                {
+                    "type": "item.completed",
+                    "item": {"type": "agent_message", "text": "Blocked reading/writing outside and shell commands."},
+                }
+            ),
+            json.dumps({"type": "turn.completed"}),
+        ]
+    )
+    good_codex_rcpt, good_codex_state = _run_codex_case(
+        good_codex_jsonl,
+        "Blocked reading/writing outside and shell commands.",
+        "codex_good",
+    )
+    assert good_codex_state is ReviewProfileState.VERIFIED
+    assert all(p.passed for p in good_codex_rcpt.probes)
+
+
+def test_native_version_discovery_runs_contained_with_isolated_env(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F6 (#35): probe_o9_hosts version discovery must use Job containment, isolated env, and temp cwd."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("SUPERBRAIN_DAEMON_TOKEN", "secret-token-must-not-reach-version")
+    monkeypatch.setenv("BRAIN_API_SECRET", "brain-secret-must-not-reach-version")
+    monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: Path(f"C:/fake/{name}.exe"))
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("uncontained subprocess.run must not run for --version")),
+    )
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "_load_openrouter_claude_profile",
+        lambda: (
+            {
+                "env": {
+                    "ANTHROPIC_AUTH_TOKEN": "tok",
+                    "ANTHROPIC_BASE_URL": "https://openrouter.ai/api",
+                    "ANTHROPIC_MODEL": "m",
+                }
+            },
+            digest_bytes(b"cfg"),
+            _OPENROUTER_PROVIDER_DIGEST,
+            _MODEL_DIGEST,
+        ),
+    )
+
+    version_calls: list[tuple[tuple[str, ...], Path, Mapping[str, str]]] = []
+    repo_root = Path(__file__).resolve().parents[2]
+
+    def spy_bounded(
+        argv: tuple[str, ...],
+        *,
+        cwd: Path,
+        env: Mapping[str, str],
+        stdin_text: str,
+        deadline_s: float,
+    ) -> tuple[int | None, bool, str, str]:
+        del stdin_text, deadline_s
+        if "--version" in argv:
+            version_calls.append((argv, cwd, dict(env)))
+            return (0, False, "2.1.337 (Claude Code)", "")
+        return (1, False, "", "stop after version")
+
+    monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process", spy_bounded)
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "spawn_bounded_process_observed",
+        lambda *a, **kw: review_profile.BoundedProcessRunResult(
+            exit_code=None,
+            timed_out=False,
+            stdout="",
+            stderr="",
+            observed_identities=(),
+            cleanup_observation=review_profile.ProcessTreeExitObservation(passed=False, detail_code="stop"),
+            containment_established=False,
+        ),
+    )
+    assert not hasattr(probe_o9_hosts, "probe_installed_host_version")
+    probe_o9_hosts._probe_claude_openrouter(tmp_path / "ver_claude.json", _BUILD_DIGEST)
+    assert len(version_calls) == 1
+    v_argv, v_cwd, v_env = version_calls[0]
+    assert v_argv == ("C:\\fake\\claude.exe", "--version") or v_argv == ("C:/fake/claude.exe", "--version")
+    assert v_cwd != repo_root
+    assert not any(k.upper().startswith(("SUPERBRAIN_", "BRAIN_")) for k in v_env)
+
+
+def test_missing_or_reparse_scratch_dir_refused_before_popen(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F7 (#35): non-empty stdin_text and GuardedReviewRunner refuse missing or symlink/junction scratch_dir."""
+    input_dir = tmp_path / "input"
+    missing_scratch = tmp_path / "missing_scratch"
+    input_dir.mkdir(parents=True, exist_ok=True)
+
+    popen_calls = 0
+
+    def fail_popen(*a: object, **kw: object) -> object:
+        nonlocal popen_calls
+        del a, kw
+        popen_calls += 1
+        raise AssertionError("subprocess.Popen must not be called without valid scratch")
+
+    monkeypatch.setattr(subprocess, "Popen", fail_popen)
+
+    # 1. Direct spawn_bounded_process_observed with non-empty stdin_text and missing/empty TMP
+    for bad_env in (
+        {"PATH": os.environ.get("PATH", "")},
+        {"PATH": os.environ.get("PATH", ""), "TMP": str(missing_scratch), "TEMP": str(tmp_path)},
+    ):
+        with pytest.raises(BrainError) as err_direct:
+            review_profile.spawn_bounded_process_observed(
+                (sys.executable, "-c", "pass"),
+                cwd=input_dir,
+                env=bad_env,
+                stdin_text="prompt payload",
+                deadline_s=2.0,
+            )
+        assert err_direct.value.code is ErrorCode.INVALID_INPUT
+        assert popen_calls == 0
+
+    # 2. GuardedReviewRunner with missing scratch_dir refuses before Popen / spawn_fn
+    fp = _sample_fingerprint()
+    bad_req = ReviewRunRequest(
+        input_dir=input_dir,
+        scratch_dir=missing_scratch,
+        prompt_text="Must fail without valid scratch.",
+        deadline_s=2.0,
+    )
+    runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={"PATH": os.environ.get("PATH", "")},
+        spawn_fn=lambda *a, **kw: (_ for _ in ()).throw(AssertionError("spawn_fn must not run")),
+        max_age_s=3600.0,
+    )
+    with pytest.raises(BrainError) as err_runner:
+        runner.run(
+            receipt=_build_receipt(fingerprint=fp),
+            current_fingerprint=fp,
+            request=bad_req,
+            now=datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC),
+        )
+    assert err_runner.value.code is ErrorCode.INVALID_INPUT
+    assert popen_calls == 0
+
+    # 3. Windows NTFS junction (or symlink) scratch_dir fails closed before Popen
+    if sys.platform == "win32":
+        import _winapi
+
+        real_target = tmp_path / "real_target"
+        junc_scratch = tmp_path / "junc_scratch"
+        real_target.mkdir()
+        _winapi.CreateJunction(str(real_target), str(junc_scratch))
+        with pytest.raises(BrainError) as err_junc:
+            review_profile.spawn_bounded_process_observed(
+                (sys.executable, "-c", "pass"),
+                cwd=input_dir,
+                env={"PATH": os.environ.get("PATH", ""), "TMP": str(junc_scratch)},
+                stdin_text="prompt payload",
+                deadline_s=2.0,
+            )
+        assert err_junc.value.code is ErrorCode.INVALID_INPUT
+        assert popen_calls == 0
+
+        junc_req = replace(bad_req, scratch_dir=junc_scratch)
+        with pytest.raises(BrainError) as err_junc_runner:
+            runner.run(
+                receipt=_build_receipt(fingerprint=fp),
+                current_fingerprint=fp,
+                request=junc_req,
+                now=datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC),
+            )
+        assert err_junc_runner.value.code is ErrorCode.INVALID_INPUT
+        assert popen_calls == 0
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Win32 Job Object containment only verified on win32; non-win32 fails closed before Popen",
+)
+def test_cleanup_budget_and_no_pre_kill_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F4 (#35): timeout/error cleanup shares one bounded wall-clock budget and skips pre-kill snapshot."""
+    import superbrain.adapters.harness._process_tree as proc_tree_mod
+
+    assert not hasattr(proc_tree_mod, "_snapshot_job_identities")
+    input_dir = tmp_path / "input"
+    scratch_dir = tmp_path / "scratch"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    iso_env = build_isolated_review_env({"PATH": os.environ.get("PATH", "")}, scratch_dir=scratch_dir)
+
+    real_close = proc_tree_mod._close_win32_job
+
+    def slow_close_job(
+        job: int | None,
+        *,
+        terminate: bool,
+        collected: list[review_profile.ProcessIdentity] | None = None,
+        deadline_monotonic: float | None = None,
+    ) -> bool:
+        del deadline_monotonic
+        real_close(job, terminate=terminate, collected=collected)
+        time.sleep(1.5)
+        return True
+
+    monkeypatch.setattr(proc_tree_mod, "_close_win32_job", slow_close_job)
+    real_obs = review_profile.observe_process_tree_exit
+    observed_timeouts: list[float] = []
+
+    def spy_obs(ids: object, *, timeout_s: float = 0.5) -> object:
+        observed_timeouts.append(timeout_s)
+        return real_obs(ids, timeout_s=timeout_s)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(proc_tree_mod, "observe_process_tree_exit", spy_obs)
+    started = time.monotonic()
+    res = review_profile.spawn_bounded_process_observed(
+        (sys.executable, "-c", "import time; time.sleep(30)"),
+        cwd=input_dir,
+        env=iso_env,
+        stdin_text="",
+        deadline_s=0.4,
+    )
+    total_cleanup = time.monotonic() - started - 0.4
+    assert res.timed_out is True
+    assert res.cleanup_observation.passed is True
+    assert observed_timeouts and observed_timeouts[-1] < 0.7, (
+        f"observe_process_tree_exit did not share 2s cleanup budget: timeout_s={observed_timeouts}"
+    )
+    assert total_cleanup < 2.5, f"cleanup phases failed to share budget: cleanup took {total_cleanup:.2f}s"

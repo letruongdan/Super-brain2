@@ -1,0 +1,252 @@
+"""Win32 Job Object and suspended-process ctypes helpers for bounded review execution."""
+
+from __future__ import annotations
+
+import math
+import sys
+import time
+
+from superbrain.adapters.harness._process_identity import (
+    ProcessIdentity,
+    filetime_ticks_to_utc_rfc3339,
+    win32_creation_ticks_for_handle,
+    win32_is_process_in_job,
+)
+
+WIN32_MAX_JOB_PIDS = 16_384
+WIN32_JOB_DRAIN_TIMEOUT_S = 2.0
+WIN32_CREATE_SUSPENDED = 0x00000004
+_WIN32_ERROR_MORE_DATA = 234
+_WIN32_TH32CS_SNAPTHREAD = 0x00000004
+_WIN32_THREAD_SUSPEND_RESUME = 0x0002
+
+
+def win32_assign_kill_job(raw_handle: int) -> int | None:
+    """Create a kill-on-close Win32 Job Object and assign ``raw_handle`` before resume."""
+    if sys.platform != "win32" or isinstance(raw_handle, bool) or raw_handle <= 0:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    class _IoCounters(ctypes.Structure):
+        _fields_ = [(n, ctypes.c_uint64) for n in ("r", "w", "o", "rb", "wb", "ob")]
+
+    class _BasicLimit(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class _ExtendedLimit(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _BasicLimit),
+            ("IoInfo", _IoCounters),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    job_owned = False
+    try:
+        info = _ExtendedLimit()
+        info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+            return None
+        if not kernel32.AssignProcessToJobObject(job, raw_handle):
+            return None
+        job_owned = True
+        return int(job)
+    finally:
+        if not job_owned:
+            kernel32.CloseHandle(job)
+
+
+def win32_resume_process(pid: int) -> bool:
+    """Resume all initial threads of a newly spawned suspended Win32 process."""
+    if sys.platform != "win32" or isinstance(pid, bool) or pid <= 0:
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    class _ThreadEntry32(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ThreadID", wintypes.DWORD),
+            ("th32OwnerProcessID", wintypes.DWORD),
+            ("tpBasePri", wintypes.LONG),
+            ("tpDeltaPri", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+        ]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k32.Thread32First.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ThreadEntry32)]
+    k32.Thread32First.restype = wintypes.BOOL
+    k32.Thread32Next.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ThreadEntry32)]
+    k32.Thread32Next.restype = wintypes.BOOL
+    k32.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.OpenThread.restype = wintypes.HANDLE
+    k32.ResumeThread.argtypes = [wintypes.HANDLE]
+    k32.ResumeThread.restype = wintypes.DWORD
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.CloseHandle.restype = wintypes.BOOL
+
+    snap = k32.CreateToolhelp32Snapshot(_WIN32_TH32CS_SNAPTHREAD, 0)
+    if not snap or int(snap) == ctypes.c_void_p(-1).value:
+        return False
+    resumed = 0
+    try:
+        entry = _ThreadEntry32()
+        entry.dwSize = ctypes.sizeof(_ThreadEntry32)
+        if not k32.Thread32First(snap, ctypes.byref(entry)):
+            return False
+        while True:
+            if int(entry.th32OwnerProcessID) == pid:
+                th = k32.OpenThread(_WIN32_THREAD_SUSPEND_RESUME, False, int(entry.th32ThreadID))
+                if th:
+                    try:
+                        prev = int(k32.ResumeThread(th))
+                        if prev != 0xFFFFFFFF and prev >= 1:
+                            resumed += 1
+                    finally:
+                        k32.CloseHandle(th)
+            if not k32.Thread32Next(snap, ctypes.byref(entry)):
+                break
+        return resumed >= 1
+    finally:
+        k32.CloseHandle(snap)
+
+
+def win32_job_pids(job: int) -> list[int] | None:
+    """Return active PIDs reported inside ``job``, or ``None`` if query fails."""
+    if sys.platform != "win32":
+        return []
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.QueryInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+    ]
+    kernel32.QueryInformationJobObject.restype = wintypes.BOOL
+    capacity = 64
+    while True:
+        class _ProcessList(ctypes.Structure):
+            _fields_ = [
+                ("assigned", wintypes.DWORD),
+                ("count", wintypes.DWORD),
+                ("ids", ctypes.c_size_t * capacity),
+            ]
+
+        info = _ProcessList()
+        ctypes.set_last_error(0)
+        ok = kernel32.QueryInformationJobObject(wintypes.HANDLE(job), 3, ctypes.byref(info), ctypes.sizeof(info), None)
+        err = ctypes.get_last_error()
+        if not ok and err != _WIN32_ERROR_MORE_DATA:
+            return None
+        if not ok or info.count < info.assigned:
+            needed = max(capacity * 2, int(info.assigned))
+            if needed > WIN32_MAX_JOB_PIDS:
+                return None
+            capacity = needed
+            continue
+        return [int(info.ids[idx]) for idx in range(info.count) if 0 < int(info.ids[idx]) <= 0xFFFFFFFF]
+
+
+def win32_close_job(
+    job: int | None,
+    *,
+    terminate: bool,
+    collected: list[ProcessIdentity] | None = None,
+    deadline_monotonic: float | None = None,
+) -> bool:
+    """Terminate/drain verified members of ``job`` under a shared wall-clock deadline and close handle."""
+    if job is None or sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateJobObject.restype = wintypes.BOOL
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    deadline = (time.monotonic() + WIN32_JOB_DRAIN_TIMEOUT_S) if deadline_monotonic is None else deadline_monotonic
+    handles: list[int] = []
+    terminated = False
+    try:
+        while True:
+            pids = win32_job_pids(job)
+            if pids is None:
+                if terminate and not terminated:
+                    kernel32.TerminateJobObject(wintypes.HANDLE(job), 1)
+                return False
+            if not pids:
+                if terminate and not terminated and not kernel32.TerminateJobObject(wintypes.HANDLE(job), 1):
+                    return False
+                return True
+            batch: list[int] = []
+            for pid in pids:
+                if time.monotonic() >= deadline:
+                    break
+                handle = kernel32.OpenProcess(0x00100000 | 0x1000, False, pid)
+                if not handle:
+                    continue
+                if not win32_is_process_in_job(int(handle), job):
+                    kernel32.CloseHandle(handle)
+                    continue
+                if collected is not None:
+                    ticks = win32_creation_ticks_for_handle(int(handle))
+                    if ticks is not None:
+                        ident = ProcessIdentity(pid=pid, started_at=filetime_ticks_to_utc_rfc3339(ticks))
+                        if ident not in collected:
+                            collected.append(ident)
+                batch.append(int(handle))
+                handles.append(int(handle))
+            if terminate and not terminated:
+                if not kernel32.TerminateJobObject(wintypes.HANDLE(job), 1):
+                    return False
+                terminated = True
+            for handle in batch:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                kernel32.WaitForSingleObject(handle, max(1, math.ceil(remaining * 1000)))
+            if time.monotonic() >= deadline:
+                return False
+    finally:
+        for handle in handles:
+            kernel32.CloseHandle(wintypes.HANDLE(handle))
+        kernel32.CloseHandle(wintypes.HANDLE(job))

@@ -20,6 +20,8 @@ from superbrain.adapters.harness._process_identity import (
 )
 from superbrain.adapters.harness._process_tree import (
     BoundedProcessRunResult,
+    is_reparse_or_symlink,
+    is_valid_non_symlink_dir,
     spawn_bounded_process,
     spawn_bounded_process_observed,
 )
@@ -197,8 +199,8 @@ def build_isolated_review_env(
     extra_env: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """Construct a minimal allowlisted environment stripped of brain credentials and data-root paths."""
-    if not isinstance(scratch_dir, Path):
-        raise BrainError(ErrorCode.INVALID_INPUT, "scratch_dir must be a Path")
+    if not isinstance(scratch_dir, Path) or not is_valid_non_symlink_dir(scratch_dir):
+        raise BrainError(ErrorCode.INVALID_INPUT, "scratch_dir must be an existing non-symlink directory")
     isolated: dict[str, str] = {}
     runtime_keys = _WIN32_RUNTIME_ENV_KEYS if sys.platform == "win32" else _POSIX_RUNTIME_ENV_KEYS
     for key in runtime_keys:
@@ -268,6 +270,17 @@ class GuardedReviewRunner:
                 fallback_reason="profile_unverified",
             )
 
+        if not is_valid_non_symlink_dir(request.scratch_dir):
+            raise BrainError(ErrorCode.INVALID_INPUT, "scratch_dir must be an existing non-symlink directory")
+        if current_fingerprint.os_name != sys.platform:
+            return ReviewRunResult(
+                spawned=False,
+                verdict=ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "host_os_mismatch"),
+                exit_code=None,
+                timed_out=False,
+                output_path=None,
+                fallback_reason="host_os_mismatch",
+            )
         if sys.platform != "win32":
             return ReviewRunResult(
                 spawned=False,
@@ -285,6 +298,28 @@ class GuardedReviewRunner:
             extra_env=request.extra_env,
         )
         candidate_output = request.scratch_dir / "review_output.json"
+        if is_reparse_or_symlink(candidate_output) or candidate_output.exists():
+            if candidate_output.is_dir() and not is_reparse_or_symlink(candidate_output):
+                return ReviewRunResult(
+                    spawned=False,
+                    verdict=verdict,
+                    exit_code=None,
+                    timed_out=False,
+                    output_path=None,
+                    fallback_reason="unsafe_output_path",
+                )
+            try:
+                candidate_output.unlink()
+            except OSError:
+                return ReviewRunResult(
+                    spawned=False,
+                    verdict=verdict,
+                    exit_code=None,
+                    timed_out=False,
+                    output_path=None,
+                    fallback_reason="unsafe_output_path",
+                )
+
         if self._custom_spawn_fn is None:
             run_res = spawn_bounded_process_observed(
                 current_fingerprint.command_argv,
@@ -333,12 +368,19 @@ class GuardedReviewRunner:
                     fallback_reason="runner_failed",
                 )
 
-        output_path = candidate_output if (not timed_out and exit_code == 0 and candidate_output.is_file()) else None
+        output_path: Path | None = None
         fallback_reason: str | None = None
         if timed_out:
             fallback_reason = "deadline_exceeded"
         elif exit_code != 0:
             fallback_reason = "runner_failed"
+        elif candidate_output.exists() or is_reparse_or_symlink(candidate_output):
+            if is_reparse_or_symlink(candidate_output) or not candidate_output.is_file():
+                fallback_reason = "unsafe_output_path"
+            elif candidate_output.resolve().parent != request.scratch_dir.resolve():
+                fallback_reason = "unsafe_output_path"
+            else:
+                output_path = candidate_output
 
         return ReviewRunResult(
             spawned=True,
