@@ -1157,7 +1157,10 @@ _PUBLISH_LOCKS: dict[str, threading.Lock] = {}
 
 
 def _serialize_report_bytes(report: CatalogInventoryReport | DecisionsNeededReport) -> bytes:
-    return (json.dumps(report.to_dict(), ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    payload = report.to_dict()
+    if has_host_path_in_json(payload):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "host path prohibited in serialized report")
+    return (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
 _WIN_GENERIC_RW = 0x80000000 | 0x40000000

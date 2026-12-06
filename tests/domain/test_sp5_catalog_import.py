@@ -19,11 +19,12 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -2651,11 +2652,44 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
     assert rspdx_e.redistribution_right is RightClassification.UNKNOWN_FAIL_CLOSED
     assert rspdx_e.missing_evidence_gaps == ("unrecognized_license_file_text", "skill_license_conflict")
     asset_e = by_rel["asset-tilde-gpl"]
+    assert asset_e.skill_license == LicenseInfo(
+        "MIT",
+        LicenseStatus.VERIFIED,
+        ("license_file:LICENSE", "skill_frontmatter", "skill_md_spdx"),
+        (),
+        ("preserve_license_and_notice",),
+    )
+    asset_res = {r.rel_path: r for r in asset_e.bundled_resources}
+    assert set(asset_res) == {"LICENSE", "references/guide.md"}
+    assert asset_res["LICENSE"].license_info == LicenseInfo(
+        "MIT",
+        LicenseStatus.VERIFIED,
+        ("resource_file:LICENSE",),
+        (),
+        ("preserve_license_and_notice",),
+    )
+    assert asset_res["references/guide.md"].license_info == LicenseInfo(
+        "GPL-3.0 / Proprietary",
+        LicenseStatus.RESTRICTED,
+        ("license_clause:references/guide.md",),
+        (),
+        (),
+    )
     assert asset_e.missing_evidence_gaps == ("bundled_resource_license_restricted",)
     assert asset_e.internal_import_right is RightClassification.RESTRICTED
     assert asset_e.redistribution_right is RightClassification.RESTRICTED
     assert asset_e.sp6_public_export_eligible is False
-    assert by_rel["fenced-clean"].skill_license.status is LicenseStatus.VERIFIED
+    fclean_e = by_rel["fenced-clean"]
+    assert fclean_e.skill_license == LicenseInfo(
+        "MIT",
+        LicenseStatus.VERIFIED,
+        ("license_file:LICENSE", "skill_frontmatter", "skill_md_spdx"),
+        (),
+        ("preserve_license_and_notice",),
+    )
+    assert fclean_e.internal_import_right is RightClassification.ALLOWED
+    assert fclean_e.redistribution_right is RightClassification.CONDITIONAL
+    assert fclean_e.missing_evidence_gaps == ()
 
     # Importer parity for R11-1 degraded Markdown (tilde-gpl, deep-prop, bundled guide.md)
     now_11 = datetime(2026, 12, 6, 22, 55, tzinfo=UTC)
@@ -2695,7 +2729,7 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
     sample_dec = r11_dec.decisions[0]
     guide_digest = digest_bytes(b"doc")
 
-    def _assert_host_paths_rejected(bp: str) -> None:
+    def _assert_host_paths_rejected(bp: str, *, prose_embed: bool = True) -> None:
         assert contains_host_path(bp) is True, bp
         iso_licenses = (
             ("spdx_or_label", LicenseInfo(bp, LicenseStatus.UNKNOWN, ("bundle_doc",))),
@@ -2707,7 +2741,7 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
             with pytest.raises(BrainError) as exc_br:
                 BundledResourceSpec("references/guide.md", guide_digest, 3, bad_lic)
             assert exc_br.value.code is ErrorCode.INVALID_INPUT, (fld_name, bp)
-        for fn in (
+        checks: list[Callable[[], object]] = [
             lambda: replace(clean_e, entry_id=bp),
             lambda: replace(clean_e, skill_name=bp),
             lambda: replace(clean_e, version=bp),
@@ -2716,15 +2750,37 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
             lambda: replace(clean_e, missing_evidence_gaps=(bp,)),
             lambda: replace(sample_dec, decision_id=bp),
             lambda: replace(sample_dec, subject_name=bp),
-            lambda: replace(sample_dec, proposed_action=f"See {bp}"),
+            lambda: replace(sample_dec, proposed_action=bp),
             lambda: CatalogInventoryReport(
                 CATALOG_SCHEMA_VERSION, CatalogKind.LOCAL_SKILLS, "2026-12-06T22:55:00Z", {"root": bp}, {}, ()
             ),
             lambda: CatalogInventoryReport(
+                CATALOG_SCHEMA_VERSION, CatalogKind.LOCAL_SKILLS, "2026-12-06T22:55:00Z", {"n": {"k": bp}}, {}, ()
+            ),
+            lambda: CatalogInventoryReport(
+                CATALOG_SCHEMA_VERSION, CatalogKind.LOCAL_SKILLS, "2026-12-06T22:55:00Z", {"n": {bp: "ok"}}, {}, ()
+            ),
+            lambda: CatalogInventoryReport(
+                CATALOG_SCHEMA_VERSION, CatalogKind.LOCAL_SKILLS, "2026-12-06T22:55:00Z", {"items": [bp]}, {}, ()
+            ),
+            lambda: CatalogInventoryReport(
                 CATALOG_SCHEMA_VERSION, CatalogKind.LOCAL_SKILLS, "2026-12-06T22:55:00Z", {}, {"note": bp}, ()
             ),
+            lambda: CatalogInventoryReport(
+                CATALOG_SCHEMA_VERSION, CatalogKind.LOCAL_SKILLS, "2026-12-06T22:55:00Z", {}, {"n": {bp: 1}}, ()
+            ),
             lambda: DecisionsNeededReport(CATALOG_SCHEMA_VERSION, "2026-12-06T22:55:00Z", False, {"note": bp}, ()),
-        ):
+            lambda: DecisionsNeededReport(
+                CATALOG_SCHEMA_VERSION, "2026-12-06T22:55:00Z", False, {"n": {"k": bp}}, ()
+            ),
+            lambda: DecisionsNeededReport(CATALOG_SCHEMA_VERSION, "2026-12-06T22:55:00Z", False, {"n": {bp: 1}}, ()),
+            lambda: DecisionsNeededReport(
+                CATALOG_SCHEMA_VERSION, "2026-12-06T22:55:00Z", False, {"items": [bp]}, ()
+            ),
+        ]
+        if prose_embed:
+            checks.append(lambda: replace(sample_dec, proposed_action=f"See {bp}"))
+        for fn in checks:
             with pytest.raises(BrainError) as exc_ie:
                 fn()
             assert exc_ie.value.code is ErrorCode.INVALID_INPUT, bp
@@ -2758,11 +2814,24 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         "</etc/passwd>",
         "~/secret/skill",
         "/usr/local/bin/tool",
+        "/資料/技能",
+        "/用户/用户",
+        "/@team/secret",
+        "/$HOME/secret",
+        "/~user/secret",
+        '"/ my folder/file"',
+        "(/ my folder/file)",
+        "</ my folder/file>",
         "foo(/Users/alice)",
         "file:///etc/passwd",
         "https:///etc/passwd",
+        "https://[not-ipv6]/repo",
+        "https://example.org|/etc/passwd",
+        "https://example.org^/etc/passwd",
+        "'https://example.org/repo'/etc/passwd",
         "https://example.org/C:\\Users\\alice",
         "See https://ex.org/org//repo and /workspaces/team",
+        "See https://[2001:db8::1]/repo and /資料/技能",
         "local_skills:D:\\secret",
     ):
         _assert_host_paths_rejected(bad_path)
@@ -2775,6 +2844,18 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
                 ProvenanceRecord(pv_args[0], pv_args[1], pv_args[2], True, "2026-12-06T22:50:00Z")
             assert exc_pv.value.code is ErrorCode.UNSAFE_PATH, bad_path
 
+    # Bare space-prefixed POSIX roots reject direct fields (unquoted "See / x" matches prose "MIT / GPL").
+    for bare_space_root in ("/ my folder", "/ my folder/file"):
+        _assert_host_paths_rejected(bare_space_root, prose_embed=False)
+        for pv_args in (
+            (bare_space_root, "local_skill", "upstream:ex/ok@v1"),
+            ("local_skills:ok", bare_space_root, "upstream:ex/ok@v1"),
+            ("local_skills:ok", "local_skill", bare_space_root),
+        ):
+            with pytest.raises(BrainError) as exc_sp:
+                ProvenanceRecord(pv_args[0], pv_args[1], pv_args[2], True, "2026-12-06T22:50:00Z")
+            assert exc_sp.value.code is ErrorCode.UNSAFE_PATH, bare_space_root
+
     # Long (>64 char) URL + POSIX path also fails contains_host_path, OriginRef UNSAFE_PATH, and Entry INVALID_INPUT.
     long_mix = "See https://example.org/org//repo/releases and /workspaces/team/project"
     _assert_host_paths_rejected(long_mix)
@@ -2782,24 +2863,76 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         ProvenanceRecord("local_skills:ok", "local_skill", long_mix, True, "2026-12-06T22:50:00Z")
     assert exc_lm.value.code is ErrorCode.UNSAFE_PATH
 
-    # Positive twins: clean URLs (including /users/ and path //) and license/relpath slashes pass filter & round-trip.
+    # Positive twins: clean HTTP/HTTPS URLs (IPv6, ports, parens, //, /users/) and clean slashes pass filter.
     for safe_val in (
         "https://example.org/org//repo/releases",
         "https://github.com/users/alice/repo",
         "(https://example.org/org//repo/releases)",
+        "[https://example.org/org//repo/releases]",
         "upstream:https://example.org/org//repo/releases",
+        "https://[2001:db8::1]/repo",
+        "https://[2001:db8::1]:8443/org//repo",
+        "http://[::1]:8080/a/b",
+        "https://en.wikipedia.org/wiki/MIT_License_(software)",
+        "https://example.org/docs/v1(beta)/readme",
+        "[link](https://en.wikipedia.org/wiki/MIT_(license))",
         "Apache-2.0 / MIT (conflict)",
+        "MIT / Apache-2.0 / BSD-3-Clause",
         "GPL-3.0+/MIT",
         "references/guide.md",
+        "từ/ngữ",
     ):
         assert contains_host_path(safe_val) is False, safe_val
 
-    for safe_url in ("https://example.org/org//repo/releases", "https://github.com/users/alice/repo"):
+    for safe_url in (
+        "https://example.org/org//repo/releases",
+        "https://github.com/users/alice/repo",
+        "https://[2001:db8::1]:8443/org//repo",
+        "https://en.wikipedia.org/wiki/MIT_License_(software)",
+    ):
         ok_pv = ProvenanceRecord("local_skills:ok", "local_skill", safe_url, True, "2026-12-06T22:50:00Z")
         reloaded_pv = ProvenanceRecord.from_dict(ok_pv.to_dict())
         assert reloaded_pv == ok_pv and reloaded_pv.origin_ref == safe_url
 
-    # Report write + reload positive twin with https URL containing // and negative reload when host path tampered.
+    # Deep immutability for report scan_metadata/summary across caller aliases, field proxies, and to_dict().
+    raw_nested_meta: dict[str, Any] = {"nested": {"k": "ok"}, "items": ["clean"]}
+    raw_nested_sum: dict[str, Any] = {"nested": {"k": "ok"}, "items": ["clean"]}
+    frozen_inv = CatalogInventoryReport(
+        CATALOG_SCHEMA_VERSION, CatalogKind.LOCAL_SKILLS, "2026-12-06T22:55:00Z", raw_nested_meta, raw_nested_sum, ()
+    )
+    frozen_dec = DecisionsNeededReport(
+        CATALOG_SCHEMA_VERSION, "2026-12-06T22:55:00Z", False, raw_nested_sum, ()
+    )
+    raw_nested_meta["nested"]["k"] = "/資料/技能"
+    raw_nested_meta["items"].append("/etc/passwd")
+    raw_nested_sum["nested"]["k"] = "/etc/passwd"
+    raw_nested_sum["items"].append("/etc/passwd")
+    assert frozen_inv.scan_metadata == {"nested": {"k": "ok"}, "items": ["clean"]}
+    assert frozen_inv.summary == {"nested": {"k": "ok"}, "items": ["clean"]}
+    assert frozen_dec.summary == {"nested": {"k": "ok"}, "items": ["clean"]}
+    assert isinstance(frozen_inv.scan_metadata["items"], tuple)
+    with pytest.raises(TypeError):
+        cast(dict[str, Any], frozen_inv.scan_metadata["nested"])["k"] = "/etc/passwd"
+    with pytest.raises(TypeError):
+        cast(dict[str, Any], frozen_inv.summary["nested"])["k"] = "/etc/passwd"
+    with pytest.raises(TypeError):
+        cast(dict[str, Any], frozen_dec.summary["nested"])["k"] = "/etc/passwd"
+    out_inv = frozen_inv.to_dict()
+    assert isinstance(out_inv["scan_metadata"], dict)
+    assert isinstance(out_inv["summary"], dict)
+    out_inv_meta: Any = out_inv["scan_metadata"]
+    out_inv_sum: Any = out_inv["summary"]
+    out_inv_meta["nested"]["k"] = "/etc/passwd"
+    out_inv_meta["items"].append("/etc/passwd")
+    out_inv_sum["nested"]["k"] = "/etc/passwd"
+    out_dec: Any = frozen_dec.to_dict()
+    out_dec["summary"]["nested"]["k"] = "/etc/passwd"
+    out_dec["summary"]["items"].append("/etc/passwd")
+    assert frozen_inv.to_dict()["scan_metadata"] == {"nested": {"k": "ok"}, "items": ["clean"]}
+    assert frozen_inv.to_dict()["summary"] == {"nested": {"k": "ok"}, "items": ["clean"]}
+    assert frozen_dec.to_dict()["summary"] == {"nested": {"k": "ok"}, "items": ["clean"]}
+
+    # Report write + reload positive twin with URLs & deep-freeze resistance + digest-synced negative reload checks.
     url_pack = tmp_path / "url_pack"
     url_pack.mkdir()
     (url_pack / "s_url").mkdir()
@@ -2808,8 +2941,20 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         (SourceRootSpec("r13_u", CatalogKind.LOCAL_SKILLS, "local_skill", url_pack),),
         generated_at="2026-12-06T22:55:00Z",
     )
+    meta_urls: list[str] = [
+        "https://example.org/org//repo/releases",
+        "https://[2001:db8::1]:8443/org//repo",
+        "https://en.wikipedia.org/wiki/MIT_License_(software)",
+    ]
+    caller_loc_meta: dict[str, Any] = {
+        **dict(loc_u.scan_metadata),
+        "upstream_urls": meta_urls,
+        "nested": {"note": "clean"},
+    }
     url_entry = replace(loc_u.entries[0], source_origin="https://example.org/org//repo/releases")
-    loc_url_rep = replace(loc_u, entries=(url_entry,))
+    loc_url_rep = replace(loc_u, scan_metadata=caller_loc_meta, entries=(url_entry,))
+    meta_urls.append("/etc/passwd")
+    caller_loc_meta["nested"]["note"] = "/資料/技能"
     dec_url_rep = replace(
         dec_u,
         summary={k: v for k, v in dec_u.summary.items() if k != "source_report_digests"},
@@ -2818,24 +2963,60 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
     write_inventory_reports(url_out, ag_u, loc_url_rep, dec_url_rep)
     _, reloaded_loc, _, _ = load_verified_inventory_generation(url_out)
     reloaded_entries = reloaded_loc["entries"]
-    assert isinstance(reloaded_entries, list)
+    reloaded_meta = reloaded_loc["scan_metadata"]
+    assert isinstance(reloaded_entries, list) and isinstance(reloaded_meta, dict)
     assert reloaded_entries[0]["source_origin"] == "https://example.org/org//repo/releases"
+    assert reloaded_meta["upstream_urls"] == [
+        "https://example.org/org//repo/releases",
+        "https://[2001:db8::1]:8443/org//repo",
+        "https://en.wikipedia.org/wiki/MIT_License_(software)",
+    ]
+    assert reloaded_meta["nested"] == {"note": "clean"}
 
     loc_path = url_out / "inventory_local_skills_v1.json"
-    orig_loc_bytes = loc_path.read_bytes()
-    tampered_entry_doc = json.loads(orig_loc_bytes.decode("utf-8"))
-    tampered_entry_doc["entries"][0]["source_origin"] = "/workspaces/team/project"
-    loc_path.write_text(json.dumps(tampered_entry_doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    dec_path = url_out / "inventory_decisions_needed_v1.json"
+    orig_loc_doc = json.loads(loc_path.read_text(encoding="utf-8"))
+    orig_dec_doc = json.loads(dec_path.read_text(encoding="utf-8"))
+
+    def _write_tampered_and_sync_digest(tampered_loc: dict[str, Any]) -> None:
+        loc_path.write_text(json.dumps(tampered_loc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        synced_dec = json.loads(json.dumps(orig_dec_doc))
+        synced_dec["summary"]["source_report_digests"]["inventory_local_skills_v1.json"] = digest_bytes(
+            loc_path.read_bytes()
+        )
+        dec_path.write_text(json.dumps(synced_dec, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    tamper_entry = json.loads(json.dumps(orig_loc_doc))
+    tamper_entry["entries"][0]["source_origin"] = "/資料/技能"
+    _write_tampered_and_sync_digest(tamper_entry)
     with pytest.raises(BrainError) as exc_rl1:
         load_verified_inventory_generation(url_out)
     assert exc_rl1.value.code is ErrorCode.INTEGRITY_FAILURE
+    assert "malformed inventory entry payload" in str(exc_rl1.value)
 
-    tampered_meta_doc = json.loads(orig_loc_bytes.decode("utf-8"))
-    tampered_meta_doc["scan_metadata"]["root_leak"] = "\\Program Files (x86)\\Vendor\\tool.ini"
-    loc_path.write_text(json.dumps(tampered_meta_doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tamper_val = json.loads(json.dumps(orig_loc_doc))
+    tamper_val["scan_metadata"]["nested"] = {"leak": "\\Program Files (x86)\\Vendor\\tool.ini"}
+    _write_tampered_and_sync_digest(tamper_val)
     with pytest.raises(BrainError) as exc_rl2:
         load_verified_inventory_generation(url_out)
     assert exc_rl2.value.code is ErrorCode.INTEGRITY_FAILURE
+    assert "invalid or unsafe scan_metadata" in str(exc_rl2.value)
+
+    tamper_key = json.loads(json.dumps(orig_loc_doc))
+    tamper_key["scan_metadata"]["nested"] = {"/workspaces/team/project": "ok"}
+    _write_tampered_and_sync_digest(tamper_key)
+    with pytest.raises(BrainError) as exc_rl3:
+        load_verified_inventory_generation(url_out)
+    assert exc_rl3.value.code is ErrorCode.INTEGRITY_FAILURE
+    assert "invalid or unsafe scan_metadata" in str(exc_rl3.value)
+
+    tamper_type = json.loads(json.dumps(orig_loc_doc))
+    tamper_type["scan_metadata"] = ["not-a-dict"]
+    _write_tampered_and_sync_digest(tamper_type)
+    with pytest.raises(BrainError) as exc_rl4:
+        load_verified_inventory_generation(url_out)
+    assert exc_rl4.value.code is ErrorCode.INTEGRITY_FAILURE
+    assert "invalid or unsafe scan_metadata" in str(exc_rl4.value)
 
     for dir_k, exp_name, exp_ver in (
         ("edge-bom", "fm-bom-only", "2.0.1"),

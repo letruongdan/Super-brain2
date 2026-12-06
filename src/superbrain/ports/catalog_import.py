@@ -31,18 +31,14 @@ MAX_IMPORT_RESOURCES = 1024
 MAX_SINGLE_RESOURCE_BYTES = 2 * 1024 * 1024
 MAX_IMPORT_TOTAL_BYTES = 16 * 1024 * 1024
 
-SCRIPT_EXTENSIONS: frozenset[str] = frozenset(
-    {
-        ".py", ".pyw", ".sh", ".bash", ".zsh", ".fish", ".ps1", ".psm1", ".psd1",
-        ".bat", ".cmd", ".exe", ".dll", ".so", ".dylib", ".com", ".msi",
-        ".vbs", ".vbe", ".js", ".cjs", ".mjs", ".ts", ".tsx", ".jsx",
-        ".rb", ".pl", ".php", ".jar", ".wasm", ".appimage",
-    }
-)
+SCRIPT_EXTENSIONS: frozenset[str] = frozenset({
+    ".py", ".pyw", ".sh", ".bash", ".zsh", ".fish", ".ps1", ".psm1", ".psd1", ".bat", ".cmd", ".exe", ".dll",
+    ".so", ".dylib", ".com", ".msi", ".vbs", ".vbe", ".js", ".cjs", ".mjs", ".ts", ".tsx", ".jsx", ".rb",
+    ".pl", ".php", ".jar", ".wasm", ".appimage",
+})
 EXECUTABLE_MAGIC_PREFIXES: tuple[bytes, ...] = (
-    b"#!", b"MZ", b"\x7fELF",
-    b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
-    b"\xca\xfe\xba\xbe", b"\x00asm",
+    b"#!", b"MZ", b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\x00asm",
 )
 
 PERMISSIVE_SPDX_LICENSES: frozenset[str] = frozenset(
@@ -119,10 +115,15 @@ def is_unknown_marker(value: str) -> bool:
     return value.strip().casefold() in UNKNOWN_MARKERS
 
 
-_HTTP_URL_RE = re.compile(r"\bhttps?://[A-Za-z0-9][A-Za-z0-9.-]*[^\s<>\"'`()\[\]{}\\]*", re.IGNORECASE)
+_HTTP_URL_RE = re.compile(
+    r"\bhttps?://(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::\d+)?"
+    r"(?:[/?#](?:[A-Za-z0-9._~:/?#@!$&*+,;=%-]|\([A-Za-z0-9._~:/?#@!$&*+,;=%-]*\))*)?",
+    re.IGNORECASE,
+)
 _HOST_PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9])[A-Za-z]:[/\\]|\bfile://|//"
-    r"|\\[^\s<>\"'`()\[\]{}]|(?<![A-Za-z0-9_.+%-])/[A-Za-z0-9_.-]+",
+    r"(?<![A-Za-z0-9])[A-Za-z]:[/\\]|\bfile://|//|\\[^\s<>\"'`()\[\]{}]"
+    r"|(?<![\w.+%-])/[^\s/<>\"'`()\[\]{}]+|^\s*/\s+\S"
+    r"|(?:^|[\"'`<(\[{,;:|])/\s+[^\r\n/]*\S/[^\s<>\"'`()\[\]{}]",
     re.IGNORECASE,
 )
 
@@ -577,22 +578,20 @@ class ImportValidationResult:
             "skill_ref": self.skill_ref.to_dict(), "target_scope": self.target_scope.to_dict(),
             "risk_level": self.risk_level.value, "has_scripts_or_executables": self.has_scripts_or_executables,
             "treated_as_inert_data": self.treated_as_inert_data, "executed": self.executed,
-            "internal_import_right": self.internal_import_right.value,
-            "redistribution_right": self.redistribution_right.value,
+            "internal_import_right": self.internal_import_right.value, "provenance_verified": self.provenance_verified,
+            "redistribution_right": self.redistribution_right.value, "required_approval_action": req_action,
             "reason_codes": list(self.reason_codes), "missing_evidence_gaps": list(self.missing_evidence_gaps),
             "resource_closure": [r.to_dict() for r in self.resource_closure],
-            "required_approval_action": req_action, "provenance_verified": self.provenance_verified,
         }
 
 
 __all__ = [
-    "ATTRIBUTION_OR_NOTICE_LICENSES", "CATALOG_SCHEMA_VERSION", "EXECUTABLE_MAGIC_PREFIXES",
-    "MAX_IMPORT_RESOURCES", "MAX_IMPORT_TOTAL_BYTES", "MAX_SINGLE_RESOURCE_BYTES",
-    "PERMISSIVE_SPDX_LICENSES", "RESTRICTED_SPDX_LABELS", "SCRIPT_EXTENSIONS", "UNKNOWN_MARKERS",
-    "BundledResourceSpec", "CatalogKind", "CatalogPolicySnapshot",
-    "DecisionStatus", "ImportApproval", "ImportCandidate", "ImportResourcePayload",
-    "ImportStatus", "ImportTargetScope", "ImportValidationResult", "LicenseInfo",
-    "LicenseStatus", "ProvenanceRecord", "RightClassification", "ScopeKind", "SkillRef",
-    "compute_skill_bundle_digest", "contains_host_path", "is_unknown_marker", "normalize_bundle_rel_path",
-    "parse_iso_utc", "require_bool", "require_non_empty_text", "require_str_tuple",
+    "ATTRIBUTION_OR_NOTICE_LICENSES", "CATALOG_SCHEMA_VERSION", "EXECUTABLE_MAGIC_PREFIXES", "MAX_IMPORT_RESOURCES",
+    "MAX_IMPORT_TOTAL_BYTES", "MAX_SINGLE_RESOURCE_BYTES", "PERMISSIVE_SPDX_LICENSES", "RESTRICTED_SPDX_LABELS",
+    "SCRIPT_EXTENSIONS", "UNKNOWN_MARKERS", "BundledResourceSpec", "CatalogKind", "CatalogPolicySnapshot",
+    "DecisionStatus", "ImportApproval", "ImportCandidate", "ImportResourcePayload", "ImportStatus",
+    "ImportTargetScope", "ImportValidationResult", "LicenseInfo", "LicenseStatus", "ProvenanceRecord",
+    "RightClassification", "ScopeKind", "SkillRef", "compute_skill_bundle_digest", "contains_host_path",
+    "is_unknown_marker", "normalize_bundle_rel_path", "parse_iso_utc", "require_bool", "require_non_empty_text",
+    "require_str_tuple",
 ]

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
+from typing import cast
 
 from superbrain.core._kernel_base import is_strict_int, require_positive_int, require_sha256_digest
 from superbrain.core.canonical import validate_json
@@ -48,6 +49,49 @@ from superbrain.ports.catalog_import import (
 
 def _invalid(message: str = "invalid input") -> BrainError:
     return BrainError(ErrorCode.INVALID_INPUT, message)
+
+
+class _FrozenJsonList(tuple[object, ...]):
+    """Immutable sequence wrapper for nested JSON arrays stored inside frozen reports."""
+
+    __slots__ = ()
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, list):
+            return len(self) == len(other) and all(a == b for a, b in zip(self, other, strict=True))
+        return super().__eq__(other)
+
+
+def _thaw_json_value(value: object) -> object:
+    if isinstance(value, (MappingProxyType, dict)):
+        return {k: _thaw_json_value(v) for k, v in value.items()}
+    if isinstance(value, (_FrozenJsonList, list)):
+        return [_thaw_json_value(item) for item in value]
+    return value
+
+
+def _thaw_json_mapping(raw: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
+    if not isinstance(raw, Mapping):
+        raise _invalid()
+    try:
+        return {k: cast(JsonValue, _thaw_json_value(v)) for k, v in raw.items()}
+    except RecursionError as err:
+        raise _invalid("invalid JSON value or nesting depth") from err
+
+
+def _freeze_json_value(value: object) -> object:
+    if isinstance(value, Mapping):
+        return MappingProxyType({k: _freeze_json_value(v) for k, v in value.items()})
+    if isinstance(value, (_FrozenJsonList, list)):
+        return _FrozenJsonList(_freeze_json_value(item) for item in value)
+    return value
+
+
+def _freeze_json_mapping(raw: dict[str, JsonValue]) -> Mapping[str, JsonValue]:
+    try:
+        return MappingProxyType({k: cast(JsonValue, _freeze_json_value(v)) for k, v in raw.items()})
+    except RecursionError as err:
+        raise _invalid("invalid JSON value or nesting depth") from err
 
 
 def has_host_path_in_json(value: object) -> bool:
@@ -274,21 +318,22 @@ class CatalogInventoryReport:
         parse_iso_utc(self.generated_at)
         if not isinstance(self.entries, tuple) or not all(isinstance(e, InventoryEntry) for e in self.entries):
             raise _invalid()
-        meta_copy, summary_copy = dict(self.scan_metadata), dict(self.summary)
+        meta_copy = _thaw_json_mapping(self.scan_metadata)
+        summary_copy = _thaw_json_mapping(self.summary)
         validate_json(meta_copy)
         validate_json(summary_copy)
         if has_host_path_in_json(meta_copy) or has_host_path_in_json(summary_copy):
             raise _invalid("host path prohibited in catalog report metadata")
-        object.__setattr__(self, "scan_metadata", MappingProxyType(meta_copy))
-        object.__setattr__(self, "summary", MappingProxyType(summary_copy))
+        object.__setattr__(self, "scan_metadata", _freeze_json_mapping(meta_copy))
+        object.__setattr__(self, "summary", _freeze_json_mapping(summary_copy))
 
     def to_dict(self) -> dict[str, JsonValue]:
         return {
             "schema_version": self.schema_version,
             "catalog_kind": self.catalog_kind.value,
             "generated_at": self.generated_at,
-            "scan_metadata": dict(self.scan_metadata),
-            "summary": dict(self.summary),
+            "scan_metadata": _thaw_json_mapping(self.scan_metadata),
+            "summary": _thaw_json_mapping(self.summary),
             "entries": [e.to_dict() for e in self.entries],
         }
 
@@ -310,18 +355,18 @@ class DecisionsNeededReport:
         require_bool(self.owner_approval_required)
         if not isinstance(self.decisions, tuple) or not all(isinstance(d, DecisionNeededEntry) for d in self.decisions):
             raise _invalid()
-        summary_copy = dict(self.summary)
+        summary_copy = _thaw_json_mapping(self.summary)
         validate_json(summary_copy)
         if has_host_path_in_json(summary_copy):
             raise _invalid("host path prohibited in decisions report summary")
-        object.__setattr__(self, "summary", MappingProxyType(summary_copy))
+        object.__setattr__(self, "summary", _freeze_json_mapping(summary_copy))
 
     def to_dict(self) -> dict[str, JsonValue]:
         return {
             "schema_version": self.schema_version,
             "generated_at": self.generated_at,
             "owner_approval_required": self.owner_approval_required,
-            "summary": dict(self.summary),
+            "summary": _thaw_json_mapping(self.summary),
             "decisions": [d.to_dict() for d in self.decisions],
         }
 
