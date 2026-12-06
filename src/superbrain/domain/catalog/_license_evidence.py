@@ -142,6 +142,25 @@ def bound_license_label(label: str, *, suffix: str = "") -> str:
     return f"{label[: max_base - 3]}...{suffix}"
 
 
+def make_bounded_license_info(
+    spdx_or_label: str,
+    status: LicenseStatus,
+    *,
+    evidence_sources: Sequence[str] = (),
+    obligations: Sequence[str] = (),
+    conflicts: Sequence[str] = (),
+    label_suffix: str = "",
+) -> LicenseInfo:
+    """Construct ``LicenseInfo`` with every string element capped safely at <= 256 chars."""
+    return LicenseInfo(
+        spdx_or_label=bound_license_label(spdx_or_label, suffix=label_suffix),
+        status=status,
+        evidence_sources=tuple(bound_license_label(src) for src in evidence_sources),
+        obligations=tuple(bound_license_label(ob) for ob in obligations),
+        conflicts=tuple(bound_license_label(c) for c in conflicts),
+    )
+
+
 def _iter_frontmatter_license_tokens(text: str) -> tuple[tuple[bool, str], ...]:
     """Yield ``(was_empty_placeholder, raw_token)`` pairs from YAML frontmatter ``license`` keys."""
     match = _FRONTMATTER_RE.match(text)
@@ -149,12 +168,16 @@ def _iter_frontmatter_license_tokens(text: str) -> tuple[tuple[bool, str], ...]:
         return ()
     tokens: list[tuple[bool, str]] = []
     in_lic_block = False
+    block_had_items = False
     for line in match.group(1).splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
         if not line.startswith((" ", "\t", "-")):
+            if in_lic_block and not block_had_items:
+                tokens.append((True, ""))
             in_lic_block = False
+            block_had_items = False
             if ":" not in line:
                 continue
             key, val = line.split(":", 1)
@@ -169,10 +192,12 @@ def _iter_frontmatter_license_tokens(text: str) -> tuple[tuple[bool, str], ...]:
                 tokens.append((True, ""))
             elif raw_v in ("|", ">", "|-", ">-", ""):
                 in_lic_block = True
+                block_had_items = False
             else:
                 cleaned = raw_v.strip("\"'").strip()
                 tokens.append((not cleaned, cleaned))
         elif in_lic_block:
+            block_had_items = True
             item = stripped[1:].strip() if stripped.startswith("-") else stripped
             no_comment = item.split(" #", 1)[0].strip()
             cleaned = no_comment.strip("\"'").strip()
@@ -180,6 +205,8 @@ def _iter_frontmatter_license_tokens(text: str) -> tuple[tuple[bool, str], ...]:
                 tokens.append((True, ""))
             elif cleaned:
                 tokens.append((False, cleaned))
+    if in_lic_block and not block_had_items:
+        tokens.append((True, ""))
     return tuple(tokens)
 
 

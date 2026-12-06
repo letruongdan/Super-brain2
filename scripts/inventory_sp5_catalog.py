@@ -49,7 +49,6 @@ from superbrain.domain.catalog import (
 from superbrain.domain.catalog._license_evidence import (
     MANIFEST_FILENAMES,
     UNRECOGNIZED_LABEL,
-    bound_license_label,
     detect_body_restricted_labels,
     extract_license_file_labels,
     extract_manifest_license_values,
@@ -57,6 +56,7 @@ from superbrain.domain.catalog._license_evidence import (
     has_frontmatter_see_license_pointer,
     is_license_filename,
     is_notice_candidate_name,
+    make_bounded_license_info,
     parse_frontmatter,
     parse_frontmatter_license_values,
 )
@@ -252,6 +252,10 @@ def _detect_skill_license(
             else:
                 observations.append((f"manifest:{manifest_rel}", ml))
 
+    if has_frontmatter_see_license_pointer(skill_md_text) and not local_lic_items:
+        gaps.append("missing_referenced_local_license_file")
+        observations.append(("skill_frontmatter_missing_license_file", UNRECOGNIZED_LABEL))
+
     # 4. Agency-agents spec §3 cross-reference handling only when no explicit local evidence exists
     if root_spec.catalog_kind is CatalogKind.AGENCY_AGENTS and not observations:
         gaps.append("missing_local_license_file")
@@ -261,9 +265,9 @@ def _detect_skill_license(
             gaps.append("enclosing_repo_apache2_vs_upstream_mit_unreconciled")
             ev.append("parent_repo_license:Apache-2.0")
         return (
-            LicenseInfo(
-                spdx_or_label="MIT",
-                status=LicenseStatus.CROSS_REFERENCED_UNVERIFIED,
+            make_bounded_license_info(
+                "MIT",
+                LicenseStatus.CROSS_REFERENCED_UNVERIFIED,
                 evidence_sources=tuple(ev),
             ),
             tuple(gaps),
@@ -310,17 +314,10 @@ def _detect_skill_license(
 
     all_obs = observations if observations else inherited
     if not all_obs:
-        if has_frontmatter_see_license_pointer(skill_md_text) and not local_lic_items:
-            gaps.append("missing_referenced_local_license_file")
         gaps.append("skill_license_unknown_or_missing")
         if root_spec.alias == "repo_local_skills":
             gaps.append("repo_license_open_item_O1")
-        return LicenseInfo(spdx_or_label="unknown", status=LicenseStatus.UNKNOWN), tuple(gaps)
-
-    if not observations and has_frontmatter_see_license_pointer(skill_md_text) and not local_lic_items:
-        gaps.append("missing_referenced_local_license_file")
-        gaps.append("skill_license_unknown_or_missing")
-        return LicenseInfo(spdx_or_label="unknown", status=LicenseStatus.UNKNOWN), tuple(gaps)
+        return make_bounded_license_info("unknown", LicenseStatus.UNKNOWN), tuple(gaps)
 
     unique_labels = list(dict.fromkeys(lbl for _, lbl in all_obs))
     ev_sources = tuple(src for src, _ in all_obs)
@@ -329,7 +326,7 @@ def _detect_skill_license(
         if not named:
             gaps.append("skill_license_unknown_or_missing")
             return (
-                LicenseInfo(spdx_or_label="unknown", status=LicenseStatus.UNKNOWN, evidence_sources=ev_sources),
+                make_bounded_license_info("unknown", LicenseStatus.UNKNOWN, evidence_sources=ev_sources),
                 tuple(gaps),
             )
         conflicts = tuple(
@@ -337,11 +334,12 @@ def _detect_skill_license(
         )
         gaps.append("skill_license_conflict")
         return (
-            LicenseInfo(
-                spdx_or_label=bound_license_label(" / ".join([*named, "unrecognized"]), suffix=" (conflict)"),
-                status=LicenseStatus.CONFLICTING,
+            make_bounded_license_info(
+                " / ".join([*named, "unrecognized"]),
+                LicenseStatus.CONFLICTING,
                 evidence_sources=ev_sources,
                 conflicts=conflicts,
+                label_suffix=" (conflict)",
             ),
             tuple(gaps),
         )
@@ -351,13 +349,13 @@ def _detect_skill_license(
         chosen_restricted = (
             longest
             if all(lbl.casefold() in longest.casefold() for lbl in sorted_rest)
-            else bound_license_label(" / ".join(sorted(set(unique_labels))))
+            else " / ".join(sorted(set(unique_labels)))
         )
         gaps.append("restricted_or_proprietary_license")
         return (
-            LicenseInfo(
-                spdx_or_label=bound_license_label(chosen_restricted),
-                status=LicenseStatus.RESTRICTED,
+            make_bounded_license_info(
+                chosen_restricted,
+                LicenseStatus.RESTRICTED,
                 evidence_sources=ev_sources,
             ),
             tuple(gaps),
@@ -366,11 +364,12 @@ def _detect_skill_license(
         conflicts = tuple(f"{src}:{lbl}" for src, lbl in all_obs)
         gaps.append("skill_license_conflict")
         return (
-            LicenseInfo(
-                spdx_or_label=bound_license_label(" / ".join(unique_labels), suffix=" (conflict)"),
-                status=LicenseStatus.CONFLICTING,
+            make_bounded_license_info(
+                " / ".join(unique_labels),
+                LicenseStatus.CONFLICTING,
                 evidence_sources=ev_sources,
                 conflicts=conflicts,
+                label_suffix=" (conflict)",
             ),
             tuple(gaps),
         )
@@ -379,13 +378,13 @@ def _detect_skill_license(
     if is_restricted_license_label(chosen):
         gaps.append("restricted_or_proprietary_license")
         return (
-            LicenseInfo(spdx_or_label=chosen, status=LicenseStatus.RESTRICTED, evidence_sources=ev_sources),
+            make_bounded_license_info(chosen, LicenseStatus.RESTRICTED, evidence_sources=ev_sources),
             tuple(gaps),
         )
     if chosen not in PERMISSIVE_SPDX_LICENSES:
         gaps.append("unrecognized_license_spdx")
         return (
-            LicenseInfo(spdx_or_label=chosen, status=LicenseStatus.UNKNOWN, evidence_sources=ev_sources),
+            make_bounded_license_info(chosen, LicenseStatus.UNKNOWN, evidence_sources=ev_sources),
             tuple(gaps),
         )
 
@@ -396,9 +395,9 @@ def _detect_skill_license(
     if not observations and inherited:
         gaps.append("missing_per_skill_license_declaration")
         return (
-            LicenseInfo(
-                spdx_or_label=chosen,
-                status=LicenseStatus.INHERITED_PACK,
+            make_bounded_license_info(
+                chosen,
+                LicenseStatus.INHERITED_PACK,
                 evidence_sources=ev_sources,
                 obligations=tuple(obligations),
             ),
@@ -410,9 +409,9 @@ def _detect_skill_license(
         obligations.append("verify_copyright_and_license_text_for_sp6")
 
     return (
-        LicenseInfo(
-            spdx_or_label=chosen,
-            status=LicenseStatus.VERIFIED,
+        make_bounded_license_info(
+            chosen,
+            LicenseStatus.VERIFIED,
             evidence_sources=ev_sources,
             obligations=tuple(obligations),
         ),
@@ -508,26 +507,27 @@ def _resolve_resource_label_set(
     cleaned = [lbl if lbl != UNRECOGNIZED_LABEL else "unrecognized" for lbl in labels]
     if any(is_restricted_license_label(lbl) for lbl in labels):
         return (
-            LicenseInfo(
-                spdx_or_label=bound_license_label(" / ".join(cleaned)),
-                status=LicenseStatus.RESTRICTED,
+            make_bounded_license_info(
+                " / ".join(cleaned),
+                LicenseStatus.RESTRICTED,
                 evidence_sources=(ev_src,),
             ),
             (restricted_gap,),
         )
     if len(labels) > 1 or UNRECOGNIZED_LABEL in labels:
         return (
-            LicenseInfo(
-                spdx_or_label=bound_license_label(" / ".join(cleaned), suffix=" (conflict)"),
-                status=LicenseStatus.CONFLICTING,
+            make_bounded_license_info(
+                " / ".join(cleaned),
+                LicenseStatus.CONFLICTING,
                 evidence_sources=(ev_src,),
                 conflicts=tuple(f"{ev_src}:{lbl}" for lbl in cleaned),
+                label_suffix=" (conflict)",
             ),
             (conflict_gap,),
         )
     if labels[0] not in PERMISSIVE_SPDX_LICENSES:
         return (
-            LicenseInfo(spdx_or_label=labels[0], status=LicenseStatus.UNKNOWN, evidence_sources=(ev_src,)),
+            make_bounded_license_info(labels[0], LicenseStatus.UNKNOWN, evidence_sources=(ev_src,)),
             (unknown_gap,),
         )
     return None
@@ -548,9 +548,9 @@ def _classify_bundled_resource_license(
         labels = extract_license_file_labels(raw, is_notice=False, is_markdown=is_md)
         if not labels:
             return (
-                LicenseInfo(
-                    spdx_or_label="unknown",
-                    status=LicenseStatus.UNKNOWN,
+                make_bounded_license_info(
+                    "unknown",
+                    LicenseStatus.UNKNOWN,
                     evidence_sources=(f"resource_file_unrecognized:{name}",),
                 ),
                 ("unrecognized_license_file_text",),
@@ -568,9 +568,9 @@ def _classify_bundled_resource_license(
         lbl = labels[0]
         obs = ("preserve_license_and_notice",) if lbl in ATTRIBUTION_OR_NOTICE_LICENSES else ()
         return (
-            LicenseInfo(
-                spdx_or_label=lbl,
-                status=LicenseStatus.VERIFIED,
+            make_bounded_license_info(
+                lbl,
+                LicenseStatus.VERIFIED,
                 evidence_sources=(f"resource_file:{name}",),
                 obligations=obs,
             ),
@@ -583,9 +583,9 @@ def _classify_bundled_resource_license(
         if any(is_restricted_license_label(lbl) for lbl in labels):
             cleaned = [lbl if lbl != UNRECOGNIZED_LABEL else "unrecognized" for lbl in labels]
             return (
-                LicenseInfo(
-                    spdx_or_label=bound_license_label(" / ".join(cleaned)),
-                    status=LicenseStatus.RESTRICTED,
+                make_bounded_license_info(
+                    " / ".join(cleaned),
+                    LicenseStatus.RESTRICTED,
                     evidence_sources=(f"notice_file:{name}",),
                 ),
                 ("bundled_notice_requires_license_review",),
@@ -600,9 +600,9 @@ def _classify_bundled_resource_license(
             and labels[0] in allowed_notice_targets
         ):
             return (
-                LicenseInfo(
-                    spdx_or_label=labels[0],
-                    status=LicenseStatus.VERIFIED,
+                make_bounded_license_info(
+                    labels[0],
+                    LicenseStatus.VERIFIED,
                     evidence_sources=(f"notice_file:{name}",),
                 ),
                 (),
@@ -611,29 +611,30 @@ def _classify_bundled_resource_license(
         if len(labels) > 1 or (len(labels) == 1 and labels[0] in PERMISSIVE_SPDX_LICENSES):
             cleaned = [lbl if lbl != UNRECOGNIZED_LABEL else "unrecognized" for lbl in labels]
             return (
-                LicenseInfo(
-                    spdx_or_label=bound_license_label(" / ".join(cleaned), suffix=" (conflict)"),
-                    status=LicenseStatus.CONFLICTING,
+                make_bounded_license_info(
+                    " / ".join(cleaned),
+                    LicenseStatus.CONFLICTING,
                     evidence_sources=(f"notice_file:{name}",),
                     conflicts=tuple(f"notice_file:{name}:{lbl}" for lbl in cleaned),
+                    label_suffix=" (conflict)",
                 ),
                 ("bundled_notice_requires_license_review",),
                 False,
             )
         if len(labels) == 1 and labels[0] != UNRECOGNIZED_LABEL:
             return (
-                LicenseInfo(
-                    spdx_or_label=labels[0],
-                    status=LicenseStatus.UNKNOWN,
+                make_bounded_license_info(
+                    labels[0],
+                    LicenseStatus.UNKNOWN,
                     evidence_sources=(f"notice_file:{name}",),
                 ),
                 ("bundled_notice_requires_license_review",),
                 False,
             )
         return (
-            LicenseInfo(
-                spdx_or_label="unknown",
-                status=LicenseStatus.UNKNOWN,
+            make_bounded_license_info(
+                "unknown",
+                LicenseStatus.UNKNOWN,
                 evidence_sources=(f"notice_file_unverified:{name}",),
             ),
             ("bundled_notice_requires_license_review",),
@@ -659,9 +660,9 @@ def _classify_bundled_resource_license(
             return non_permissive[0], non_permissive[1], False
         lbl = asset_labels[0]
         obs = ("preserve_license_and_notice",) if lbl in ATTRIBUTION_OR_NOTICE_LICENSES else ()
-        res_lic = LicenseInfo(
-            spdx_or_label=lbl,
-            status=LicenseStatus.VERIFIED,
+        res_lic = make_bounded_license_info(
+            lbl,
+            LicenseStatus.VERIFIED,
             evidence_sources=(ev_src,),
             obligations=obs,
         )
@@ -669,9 +670,9 @@ def _classify_bundled_resource_license(
 
     if skill_license.status is LicenseStatus.VERIFIED:
         return (
-            LicenseInfo(
-                spdx_or_label=skill_license.spdx_or_label,
-                status=LicenseStatus.INHERITED_PACK,
+            make_bounded_license_info(
+                skill_license.spdx_or_label,
+                LicenseStatus.INHERITED_PACK,
                 evidence_sources=("inherited_from_skill_root",),
                 obligations=skill_license.obligations,
             ),
@@ -1188,6 +1189,14 @@ def _validate_coherent_reports(
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "agency_report catalog_kind must be agency_agents")
     if local_report.catalog_kind is not CatalogKind.LOCAL_SKILLS:
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "local_report catalog_kind must be local_skills")
+    if any(e.catalog_kind is not CatalogKind.AGENCY_AGENTS for e in agency_report.entries):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "agency_report contains entry with mismatched catalog_kind")
+    if any(e.catalog_kind is not CatalogKind.LOCAL_SKILLS for e in local_report.entries):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "local_report contains entry with mismatched catalog_kind")
+    if dict(agency_report.summary) != _summarize_entries(list(agency_report.entries)):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "agency_report summary diverges from entries")
+    if dict(local_report.summary) != _summarize_entries(list(local_report.entries)):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "local_report summary diverges from entries")
     gens = (agency_report.generated_at, local_report.generated_at, decisions_report.generated_at)
     if len(set(gens)) != 1:
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "inventory reports have mismatched generated_at timestamps")
@@ -1355,6 +1364,11 @@ def _parse_inventory_entry_from_dict(raw: object, *, expected_catalog_kind: Cata
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"malformed inventory entry payload: {exc}") from exc
 
 
+_INVENTORY_REPORT_KEYS = frozenset(
+    {"schema_version", "catalog_kind", "generated_at", "scan_metadata", "summary", "entries"}
+)
+
+
 def load_verified_inventory_generation(
     output_dir: Path,
 ) -> tuple[dict[str, object], dict[str, object], dict[str, object], dict[str, str]]:
@@ -1388,6 +1402,8 @@ def load_verified_inventory_generation(
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"invalid inventory object: {name}")
             if type(doc.get("schema_version")) is not int or doc.get("schema_version") != CATALOG_SCHEMA_VERSION:
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"unsupported inventory schema_version: {name}")
+            if name in expected_kinds and set(doc) != _INVENTORY_REPORT_KEYS:
+                raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"unexpected inventory report keys in {name}")
             if name in expected_kinds and doc.get("catalog_kind") != expected_kinds[name]:
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"unexpected catalog_kind in {name}")
             gen_val = doc.get("generated_at")

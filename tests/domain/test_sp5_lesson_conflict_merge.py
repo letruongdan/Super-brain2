@@ -2058,3 +2058,134 @@ def test_r6_resolve_conflicted_narrowing_rebinds_user_confirmed_proofs() -> None
         is False
     )
     assert evaluate_serving_eligibility(m_resolved, policy=pol_g2).eligible is False
+
+
+def test_r7_resolve_conflicted_narrowing_post_quarantine_fail_closed() -> None:
+    """R7-4 twin: narrowing into a quarantined target_digest fails closed across tool, direct UC, and merged UC."""
+    broad = ApplicabilityCondition(topic="r7_quarantine_narrow", os_families=("windows", "linux"))
+    narrow = ApplicabilityCondition(topic="r7_quarantine_narrow", os_families=("windows",))
+    base_pol = _policy(policy_epoch=1, jev_enabled=True)
+
+    # 1. TOOL_OBSERVED lesson narrowed into quarantined target_digest fails; clean digest passes.
+    tool_pr = _tool_proof(
+        proof_id="pr-r7-t", lesson_id="r7-t1", task_id="tk-r7-t",
+        session_ref="sha256:" + ("7" * 64), scope=broad,
+    )
+    t_conf = replace(
+        _make_lesson(lesson_id="r7-t1", repo_id="repo-alpha", l0="Tool narrow", scope=broad, proofs=(tool_pr,)),
+        state=LessonState.CONFLICTED,
+    )
+    t_narrow_dig = compute_lesson_content_digest(t_conf.l0_summary, t_conf.content, narrow)
+    t_appr = LessonApprovalEvidence(
+        approval_id="ap-r7-t", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="approve", lesson_id="r7-t1", lesson_revision=1, content_digest=t_narrow_dig,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    q_tool_pol = replace(base_pol, quarantined_digests=frozenset({t_narrow_dig}))
+    with pytest.raises(BrainError) as exc_qt:
+        resolve_conflicted_lesson(
+            t_conf, target_state=LessonState.ACTIVE, approval=t_appr, policy_epoch=1,
+            recorded_at="2026-12-06T18:10:00Z", narrowed_applicability=narrow, policy=q_tool_pol,
+        )
+    assert "ineligible_policy_quarantined" in str(exc_qt.value)
+    assert (
+        resolve_conflicted_lesson(
+            t_conf, target_state=LessonState.ACTIVE, approval=t_appr, policy_epoch=1,
+            recorded_at="2026-12-06T18:10:00Z", narrowed_applicability=narrow, policy=base_pol,
+        ).lesson.state
+        is LessonState.ACTIVE
+    )
+
+    # 2. Direct USER_CONFIRMED and Merged USER_CONFIRMED narrowed into quarantined target_digest also fail closed.
+    uc_base = replace(
+        _make_lesson(lesson_id="r7-u1", repo_id="repo-alpha", l0="UC narrow", scope=broad, proofs=()),
+        claim_type=ClaimType.PREFERENCE, taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION,
+    )
+    uc_init_ap = LessonApprovalEvidence(
+        approval_id="ap-r7-u0", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="lesson_confirm", lesson_id="r7-u1", lesson_revision=1, content_digest=uc_base.content_digest,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    uc_pr = normalize_evidence_submission(
+        proof_id="pr-r7-u0", lesson_id="r7-u1", lesson_revision=1,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+        task_id="tk-r7-u0", session_ref=None, source_snapshot_id="s0",
+        claim_criterion="Pref", conclusion_scope=broad, approval=uc_init_ap,
+    )
+    uc_conf = replace(
+        uc_base, state=LessonState.CONFLICTED, source=EvidenceSource.USER_CONFIRMED, proof_lineage=(uc_pr,)
+    )
+    u_narrow_dig = compute_lesson_content_digest(uc_conf.l0_summary, uc_conf.content, narrow)
+    u_res_ap = LessonApprovalEvidence(
+        approval_id="ap-r7-ures", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="approve", lesson_id="r7-u1", lesson_revision=1, content_digest=u_narrow_dig,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    u_cnf_ap = replace(u_res_ap, approval_id="ap-r7-ucnf", action="lesson_confirm")
+    q_uc_pol = replace(base_pol, quarantined_digests=frozenset({u_narrow_dig}))
+    with pytest.raises(BrainError) as exc_qu:
+        resolve_conflicted_lesson(
+            uc_conf, target_state=LessonState.ACTIVE, approval=u_res_ap, policy_epoch=1,
+            recorded_at="2026-12-06T18:11:00Z", narrowed_applicability=narrow,
+            policy=q_uc_pol, confirm_approval=u_cnf_ap,
+        )
+    assert "ineligible_policy_quarantined" in str(exc_qu.value)
+
+    pa = replace(uc_conf, state=LessonState.ACTIVE, conflict_review_passed=True)
+    pb_base = replace(
+        _make_lesson(lesson_id="r7-u2", repo_id="repo-beta", l0="UC two", scope=broad, proofs=()),
+        claim_type=ClaimType.PREFERENCE, taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION,
+    )
+    pb_ap = LessonApprovalEvidence(
+        approval_id="ap-r7-u2", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="lesson_confirm", lesson_id="r7-u2", lesson_revision=1, content_digest=pb_base.content_digest,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    pb = replace(
+        pb_base, state=LessonState.ACTIVE, source=EvidenceSource.USER_CONFIRMED, conflict_review_passed=True,
+        proof_lineage=(
+            normalize_evidence_submission(
+                proof_id="pr-r7-u2", lesson_id="r7-u2", lesson_revision=1,
+                taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+                task_id="tk-r7-u2", session_ref=None, source_snapshot_id="s2",
+                claim_criterion="Pref", conclusion_scope=broad, approval=pb_ap,
+            ),
+        ),
+    )
+    mb_dig = compute_lesson_content_digest("Merged Q", "Body Q", broad)
+    mb_ap = LessonApprovalEvidence(
+        approval_id="ap-r7-mb", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="approve", lesson_id="r7-um", lesson_revision=1, content_digest=mb_dig,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    m_conf = replace(
+        merge_lessons(
+            pa, pb, merged_lesson_id="r7-um", merged_l0="Merged Q", merged_content="Body Q",
+            merged_applicability=broad, actor="user:cli", merged_at="2026-12-06T18:12:00Z",
+            policy_epoch=1, approval=mb_ap, policy=base_pol,
+        ).merged_lesson,
+        state=LessonState.CONFLICTED,
+    )
+    mn_dig = compute_lesson_content_digest("Merged Q", "Body Q", narrow)
+    m_res_ap = LessonApprovalEvidence(
+        approval_id="ap-r7-mres", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="approve", lesson_id="r7-um", lesson_revision=1, content_digest=mn_dig,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    m_cnf_ap = replace(m_res_ap, approval_id="ap-r7-mcnf", action="lesson_confirm")
+    q_m_pol = replace(base_pol, quarantined_digests=frozenset({mn_dig}))
+    with pytest.raises(BrainError) as exc_qm:
+        resolve_conflicted_lesson(
+            m_conf, target_state=LessonState.ACTIVE, approval=m_res_ap, policy_epoch=1,
+            recorded_at="2026-12-06T18:13:00Z", narrowed_applicability=narrow,
+            policy=q_m_pol, merge_approval=mb_ap, confirm_approval=m_cnf_ap,
+        )
+    assert "ineligible_policy_quarantined" in str(exc_qm.value)
+    assert (
+        resolve_conflicted_lesson(
+            m_conf, target_state=LessonState.ACTIVE, approval=m_res_ap, policy_epoch=1,
+            recorded_at="2026-12-06T18:13:00Z", narrowed_applicability=narrow,
+            policy=base_pol, merge_approval=mb_ap, confirm_approval=m_cnf_ap,
+        ).lesson.state
+        is LessonState.ACTIVE
+    )

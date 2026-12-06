@@ -204,6 +204,14 @@ def resolve_conflicted_lesson(
             proof_lineage=proof_lineage, provenance=provenance,
             conflict_review_passed=True, conflict_checked_epoch=policy_epoch,
         )
+        post_merge_appr = (
+            approval
+            if (target_digest != lesson.content_digest and lesson.provenance.merge_approval_id is not None)
+            else merge_approval
+        )
+        post_blocked = _lc.check_policy_admission(updated, policy=policy, merge_approval=post_merge_appr)
+        if post_blocked is not None:
+            raise _invalid(post_blocked[0])
     elif target_state is LessonState.SUPERSEDED:
         if superseded_by is None or superseded_by == lesson.lesson_id:
             raise _invalid("valid distinct superseded_by required")

@@ -5,8 +5,20 @@ from __future__ import annotations
 import re
 
 _BQ_PREFIX_RE = re.compile(r"^([ ]{0,3})>")
-_LIST_MARKER_RE = re.compile(r"^((?:[-*+]|\d{1,9}[.)])[ ]+)")
+_LIST_MARKER_RE = re.compile(r"^([-*+]|\d{1,9}[.)])([ \t]+)")
 _FENCE_CAND_RE = re.compile(r"^(`{3,}|~{3,})(.*)$")
+
+
+def _expand_cols_from(text: str, start_col: int) -> int:
+    col = start_col
+    for ch in text:
+        if ch == " ":
+            col += 1
+        elif ch == "\t":
+            col += 4 - (col % 4)
+        else:
+            break
+    return col
 
 
 def _peel_blockquotes(line: str, max_depth: int | None = None) -> tuple[int, str]:
@@ -47,6 +59,7 @@ def strip_markdown_fenced_blocks(text: str) -> str:
     kept: list[str] = []
     fence_char: str | None = None
     fence_len = fence_bq_depth = fence_min_indent = prev_bq_depth = 0
+    comment_bq_depth = comment_min_indent = 0
     list_indents: list[int] = []
     in_html_comment = False
     lines = text.splitlines(keepends=True)
@@ -71,16 +84,24 @@ def strip_markdown_fenced_blocks(text: str) -> str:
             idx += 1
             continue
 
+        if in_html_comment:
+            c_bq, c_rest = _peel_blockquotes(line, max_depth=comment_bq_depth)
+            c_cols, _ = _leading_cols(c_rest)
+            if c_bq < comment_bq_depth or (
+                comment_min_indent > 0 and c_rest.strip() and c_cols < comment_min_indent
+            ):
+                in_html_comment, comment_bq_depth, comment_min_indent = False, 0, 0
+                continue
+            kept.append(line)
+            if "-->" in c_rest:
+                in_html_comment, comment_bq_depth, comment_min_indent = False, 0, 0
+            idx += 1
+            continue
+
         bq_depth, rest = _peel_blockquotes(line)
         if bq_depth != prev_bq_depth:
             list_indents.clear()
         prev_bq_depth = bq_depth
-        if in_html_comment:
-            kept.append(line)
-            if "-->" in rest:
-                in_html_comment = False
-            idx += 1
-            continue
 
         lead_cols, lead_chars = _leading_cols(rest)
         if rest.strip():
@@ -89,25 +110,34 @@ def strip_markdown_fenced_blocks(text: str) -> str:
             cur_base = list_indents[-1] if list_indents else 0
             list_m = _LIST_MARKER_RE.match(rest[lead_chars:]) if lead_cols - cur_base <= 3 else None
             if list_m is not None:
-                marker_w = len(list_m.group(1))
-                new_col = lead_cols + marker_w
+                after_marker_col = lead_cols + len(list_m.group(1))
+                ws_cols = _expand_cols_from(list_m.group(2), after_marker_col) - after_marker_col
+                after = rest[lead_chars + len(list_m.group(0)) :]
+                if ws_cols >= 5:
+                    new_col = after_marker_col + 1
+                    after_cols, after_text = ws_cols - 1, after
+                else:
+                    new_col = after_marker_col + ws_cols
+                    after_cols, after_chars = _leading_cols(after)
+                    after_text = after[after_chars:]
                 list_indents.append(new_col)
-                after = rest[lead_chars + marker_w :]
-                after_cols, after_chars = _leading_cols(after)
-                if after_cols <= 3 and after[after_chars:].startswith("<!--"):
+                if after_cols <= 3 and after_text.startswith("<!--"):
                     kept.append(line)
-                    in_html_comment = "-->" not in after[after_chars + 4 :]
+                    if "-->" not in after_text:
+                        in_html_comment, comment_bq_depth, comment_min_indent = True, bq_depth, new_col
                     idx += 1
                     continue
-                open_m = _FENCE_CAND_RE.match(after[after_chars:].rstrip("\r\n")) if after_cols <= 3 else None
+                open_m = _FENCE_CAND_RE.match(after_text.rstrip("\r\n")) if after_cols <= 3 else None
                 min_indent = new_col
             else:
-                if lead_cols <= cur_base + 3 and rest[lead_chars:].startswith("<!--"):
+                tail = rest[lead_chars:]
+                if lead_cols <= cur_base + 3 and tail.startswith("<!--"):
                     kept.append(line)
-                    in_html_comment = "-->" not in rest[lead_chars + 4 :]
+                    if "-->" not in tail:
+                        in_html_comment, comment_bq_depth, comment_min_indent = True, bq_depth, cur_base
                     idx += 1
                     continue
-                open_m = _FENCE_CAND_RE.match(rest[lead_chars:].rstrip("\r\n")) if lead_cols <= cur_base + 3 else None
+                open_m = _FENCE_CAND_RE.match(tail.rstrip("\r\n")) if lead_cols <= cur_base + 3 else None
                 min_indent = cur_base
             if open_m is not None and open_m.group(1)[0] not in open_m.group(2):
                 fence_char, fence_len = open_m.group(1)[0], len(open_m.group(1))

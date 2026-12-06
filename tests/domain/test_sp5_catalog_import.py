@@ -1899,3 +1899,171 @@ def test_r6_markdown_html_comment_see_license_and_entry_integrity_twins(tmp_path
     dec_path.write_bytes(orig_dec_bytes)
     la, _, _, _ = load_verified_inventory_generation(good_dir)
     assert la["summary"] == ag0.summary
+
+
+def test_r7_commonmark_tabs_container_comments_bounds_and_report_validation(tmp_path: Path) -> None:
+    """R7 twins covering R7-1, R7-2, R7-3, R7-5, and R7-6."""
+    # 1. R7-1: tab list markers, 5-space code list item, container-bound <!--, and <!--> / <!--->
+    r7_pack = tmp_path / "r7_pack"
+    r7_pack.mkdir()
+    for nm, body in (
+        ("tab-bullet", "-\t```sh\n\tSPDX-License-Identifier: MIT\n\t```\n"),
+        ("tab-ordered", "1.\t```sh\n\tSPDX-License-Identifier: MIT\n\t```\n"),
+        ("space-tab-bullet", "* \t```sh\n\tSPDX-License-Identifier: MIT\n\t```\n"),
+        ("bq-comment-blank", "> <!-- comment\n\n```markdown\nSPDX-License-Identifier: MIT\n```\n"),
+        ("bq-comment-exit", "> <!-- unclosed\n```markdown\nSPDX-License-Identifier: MIT\n```\n"),
+        ("list-comment-dedent", "- <!-- comment\n\n```markdown\nSPDX-License-Identifier: MIT\n```\n"),
+        ("abrupt-comment-3", "<!-->\n```markdown\nSPDX-License-Identifier: MIT\n```\n"),
+        ("abrupt-comment-4", "<!--->\n```markdown\nSPDX-License-Identifier: MIT\n```\n"),
+    ):
+        (r7_pack / nm).mkdir()
+        (r7_pack / nm / "SKILL.md").write_text(f"---\nname: {nm}\n---\n{body}", encoding="utf-8")
+
+    (r7_pack / "five-sp-list").mkdir()
+    (r7_pack / "five-sp-list" / "SKILL.md").write_text(
+        "---\nname: five-sp-list\n---\n-     ```sh\n      SPDX-License-Identifier: MIT\n",
+        encoding="utf-8",
+    )
+    (r7_pack / "bq-multiline-gpl").mkdir()
+    (r7_pack / "bq-multiline-gpl" / "SKILL.md").write_text(
+        "---\nname: bq-multiline-gpl\n---\n> <!--\n> ```\n> -->\n> SPDX-License-Identifier: GPL-3.0\n",
+        encoding="utf-8",
+    )
+
+    # 2. R7-2: single 277-char SPDX, conflicting MIT + 277-char SPDX, and valid 245-char NOTICE path
+    oversized = "Custom-" + ("A" * 270)
+    (r7_pack / "single-oversized").mkdir()
+    (r7_pack / "single-oversized" / "SKILL.md").write_text(
+        f"---\nname: single-oversized\n---\nSPDX-License-Identifier: {oversized}\n", encoding="utf-8"
+    )
+    (r7_pack / "conflict-oversized").mkdir()
+    (r7_pack / "conflict-oversized" / "SKILL.md").write_text(
+        f"---\nname: conflict-oversized\nlicense: MIT\n---\nSPDX-License-Identifier: {oversized}\n",
+        encoding="utf-8",
+    )
+    (r7_pack / "long-notice-path").mkdir()
+    (r7_pack / "long-notice-path" / "SKILL.md").write_text(
+        "---\nname: long-notice-path\nlicense: MIT\n---\n", encoding="utf-8"
+    )
+    (r7_pack / "long-notice-path" / "LICENSE").write_text(
+        "MIT License\nPermission is hereby granted, free of charge.\n", encoding="utf-8"
+    )
+    nested_dir = r7_pack / "long-notice-path" / ("a/" * 115)
+    nested_dir.mkdir(parents=True)
+    (nested_dir / "NOTICE.txt").write_text("Custom attribution block without SPDX\n", encoding="utf-8")
+
+    # 3. R7-3: see-license pointer + package.json/list/body SPDX without LICENSE* + bare `license:` scalar
+    (r7_pack / "ptr-with-pkg").mkdir()
+    (r7_pack / "ptr-with-pkg" / "SKILL.md").write_text(
+        "---\nname: ptr-with-pkg\nlicense: Complete terms in LICENSE.txt\n---\n", encoding="utf-8"
+    )
+    (r7_pack / "ptr-with-pkg" / "package.json").write_text('{"license": "MIT"}', encoding="utf-8")
+
+    (r7_pack / "ptr-with-list").mkdir()
+    (r7_pack / "ptr-with-list" / "SKILL.md").write_text(
+        "---\nname: ptr-with-list\nlicense: [MIT, Complete terms in LICENSE.txt]\n---\n", encoding="utf-8"
+    )
+    (r7_pack / "ptr-with-body").mkdir()
+    (r7_pack / "ptr-with-body" / "SKILL.md").write_text(
+        "---\nname: ptr-with-body\nlicense: Complete terms in LICENSE.txt\n---\nSPDX-License-Identifier: MIT\n",
+        encoding="utf-8",
+    )
+
+    enc_mit = tmp_path / "r7_enc_mit"
+    enc_mit.mkdir()
+    (enc_mit / "LICENSE").write_text("MIT License\nPermission is hereby granted, free of charge.\n", encoding="utf-8")
+    (enc_mit / "bare-empty-lic").mkdir()
+    (enc_mit / "bare-empty-lic" / "SKILL.md").write_text(
+        "---\nname: bare-empty-lic\nlicense:\nauthor: alice\n---\n", encoding="utf-8"
+    )
+
+    _, rep7, dec7 = scan_catalogs(
+        (SourceRootSpec("r7_p", CatalogKind.LOCAL_SKILLS, "local_skill", r7_pack),),
+        generated_at="2026-12-06T18:00:00Z",
+    )
+    m7 = {e.skill_name: e for e in rep7.entries}
+    for nm in (
+        "tab-bullet", "tab-ordered", "space-tab-bullet",
+        "bq-comment-blank", "bq-comment-exit", "list-comment-dedent",
+        "abrupt-comment-3", "abrupt-comment-4",
+    ):
+        assert m7[nm].skill_license.status is LicenseStatus.UNKNOWN, nm
+        assert m7[nm].internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED, nm
+    assert m7["five-sp-list"].skill_license.spdx_or_label == "MIT"
+    assert m7["bq-multiline-gpl"].skill_license.spdx_or_label == "GPL-3.0"
+    assert m7["bq-multiline-gpl"].internal_import_right is RightClassification.RESTRICTED
+
+    assert len(m7["single-oversized"].skill_license.spdx_or_label) <= 256
+    assert m7["single-oversized"].skill_license.status is LicenseStatus.UNKNOWN
+    assert m7["conflict-oversized"].skill_license.status is LicenseStatus.CONFLICTING
+    assert len(m7["conflict-oversized"].skill_license.spdx_or_label) <= 256
+    assert all(len(c) <= 256 for c in m7["conflict-oversized"].skill_license.conflicts)
+    lnp = next(b for b in m7["long-notice-path"].bundled_resources if b.rel_path.endswith("NOTICE.txt"))
+    assert all(len(s) <= 256 for s in lnp.license_info.evidence_sources)
+
+    for ptr_nm in ("ptr-with-pkg", "ptr-with-list", "ptr-with-body"):
+        assert m7[ptr_nm].internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED, ptr_nm
+        assert "missing_referenced_local_license_file" in m7[ptr_nm].missing_evidence_gaps, ptr_nm
+
+    _, rep_enc7, _ = scan_catalogs(
+        (SourceRootSpec("r7_e", CatalogKind.LOCAL_SKILLS, "local_skill", enc_mit),),
+        generated_at="2026-12-06T18:00:00Z",
+    )
+    bare_ent = rep_enc7.entries[0]
+    assert bare_ent.skill_license.status is LicenseStatus.UNKNOWN
+    assert bare_ent.internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED
+
+    # Importer parity for ptr + package.json MIT without root LICENSE*
+    now = datetime(2026, 12, 6, 18, 0, tzinfo=UTC)
+    pol = CatalogPolicySnapshot(trust_generation=1)
+    prov = ProvenanceRecord("local_skills:r7_imp", "local_skill", "upstream:ex/r7@v1", True, "2026-12-06T17:50:00Z")
+    proj = ImportTargetScope("owner-1", ScopeKind.PROJECT, repo_id="r1")
+    mit_v = LicenseInfo("MIT", LicenseStatus.VERIFIED, ("manifest:package.json",))
+    pkg_res = (
+        ImportResourcePayload("SKILL.md", b"---\nname: ptr-pkg\nlicense: Complete terms in LICENSE.txt\n---\n", mit_v),
+        ImportResourcePayload("package.json", b'{"license": "MIT"}', mit_v),
+    )
+    pkg_digs = tuple(ResourceDigest(r.rel_path, r.actual_digest()) for r in pkg_res)
+    pkg_out = validate_import_candidate(
+        ImportCandidate(SkillRef("s-ptr-pkg", 0, 1, compute_skill_bundle_digest(pkg_digs)), mit_v, prov, proj, pkg_res),
+        policy=pol, now=now,
+    )
+    assert (
+        pkg_out.status is ImportStatus.REJECTED
+        and "missing_referenced_local_license_file" in pkg_out.missing_evidence_gaps
+    )
+
+    # 4. R7-5 & R7-6: pre-write summary/entry catalog_kind check + top-level key rejection on load
+    ag_r7, loc_r7, dec_r7 = scan_catalogs(
+        (
+            SourceRootSpec("r7_ag", CatalogKind.AGENCY_AGENTS, "agency_pack", enc_mit),
+            SourceRootSpec("r7_p", CatalogKind.LOCAL_SKILLS, "local_skill", r7_pack),
+        ),
+        generated_at="2026-12-06T18:00:00Z",
+    )
+    for bad_ag, bad_loc in (
+        (replace(ag_r7, summary={"total_entries": 999}), loc_r7),
+        (replace(ag_r7, entries=(loc_r7.entries[0],)), loc_r7),
+    ):
+        no_dir = tmp_path / "r7_never_dir"
+        with pytest.raises(BrainError) as exc_pre:
+            write_inventory_reports(no_dir, bad_ag, bad_loc, dec_r7)
+        assert exc_pre.value.code is ErrorCode.INTEGRITY_FAILURE and not no_dir.exists()
+
+    pub7 = tmp_path / "r7_pub_top"
+    write_inventory_reports(pub7, ag_r7, loc_r7, dec_r7)
+    ag7_p = pub7 / "inventory_agency_agents_v1.json"
+    dec7_p = pub7 / "inventory_decisions_needed_v1.json"
+    orig_ag7 = ag7_p.read_bytes()
+    orig_dec7 = dec7_p.read_bytes()
+    mut_top = json.loads(orig_ag7.decode("utf-8"))
+    mut_top["rogue_top"] = 1
+    mut_top_bytes = (json.dumps(mut_top, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    ag7_p.write_bytes(mut_top_bytes)
+    dec_mut_top = json.loads(orig_dec7.decode("utf-8"))
+    dec_mut_top["summary"]["source_report_digests"]["inventory_agency_agents_v1.json"] = digest_bytes(mut_top_bytes)
+    dec7_p.write_bytes((json.dumps(dec_mut_top, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+    with pytest.raises(BrainError) as exc_top:
+        load_verified_inventory_generation(pub7)
+    assert exc_top.value.code is ErrorCode.INTEGRITY_FAILURE
+    _ = rep7, dec7
