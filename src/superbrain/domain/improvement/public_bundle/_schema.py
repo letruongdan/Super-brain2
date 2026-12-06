@@ -189,9 +189,7 @@ def _parse_intent(raw: object, eid_key: str) -> ExportIntentRecord:
     revs_list: list[PublicRevocationEntry] = []
     for r in raw_rv:
         if isinstance(r, PublicRevocationEntry):
-            if (not isinstance(r.public_id, PublicSkillId) or not isinstance(r.reason_code, RevocationReasonCode)):
-                raise BrainError(ErrorCode.INVALID_INPUT, "invalid revocations_included entry")
-            require_canonical_timestamp(r.revoked_at)
+            r.__post_init__()
             revs_list.append(r)
             continue
         rm_rev = _as_map(r, "revocations_included")
@@ -204,10 +202,7 @@ def _parse_intent(raw: object, eid_key: str) -> ExportIntentRecord:
     skills: list[ExportedSkillRecord] = []
     for sk in raw_sk:
         if isinstance(sk, ExportedSkillRecord):
-            if (not isinstance(sk.source_skill_ref, SkillRef) or not isinstance(sk.public_id, PublicSkillId)
-                    or not isinstance(sk.resource_mappings, tuple)
-                    or any(not isinstance(m, ResourceExportMapping) for m in sk.resource_mappings)):
-                raise BrainError(ErrorCode.INVALID_INPUT, "invalid exported_skill")
+            sk.__post_init__()
             skills.append(sk)
             continue
         sm = _as_map(sk, "exported_skill")
@@ -280,6 +275,8 @@ def migrate_v1_store_state(
         _req_str(k, "export_intents key"): _parse_intent(v, _req_str(k, "export_intents key"))
         for k, v in _as_map(pm.get("export_intents", {}), "export_intents").items()
     }
+    if len({rec.bundle_sequence for rec in intents.values()}) != len(intents):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "duplicate bundle_sequence in v1 export_intents")
     rev_srefs = {_parse_sref(k): _rev_entry(v) for k, v in _parse_pairs(pm.get("revoked_skill_refs", {}), "srefs")}
     rev_pids = {_parse_pid(k): _rev_entry(v) for k, v in _parse_pairs(pm.get("revoked_public_ids", {}), "pids")}
     pol = PolicyBundleState(

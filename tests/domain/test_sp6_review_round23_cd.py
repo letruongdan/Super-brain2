@@ -209,8 +209,8 @@ def test_r23_c_warm_policy_reconcile_epoch_closure_and_v1_migration() -> None:
     assert pb.migrate_v1_store_state({**raw_v1_p, "o1_policy": {"decision_status": "unresolved"}}, raw_v1_l)[
         0].o1_policy.compatible_resource_licenses == pb.O1LicensePolicy(
             pb.O1DecisionStatus.UNRESOLVED, None).compatible_resource_licenses
-    sk0 = st.skill_records[0]
-    bad_sk = pb.ExportedSkillRecord(sk0.source_skill_ref, sk0.public_id, cast(Any, "bad"))
+    bad_sk = dataclasses.replace(st.skill_records[0])
+    object.__setattr__(bad_sk, "resource_mappings", "bad")
     p_rid = {"public_name": "good-skill", "bundle_digest": _D1}
     bad_rv = [("s1", ("bogus", _TS)), ("s1", ("owner_revoked", 123)), ("bad/skill", ("owner_revoked", _TS)),
               ("s1", ("owner_revoked", "not-a-ts"))]

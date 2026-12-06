@@ -35,38 +35,31 @@ _DESTINATION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{1,255}$")
 _ATTRIBUTION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 .,_:/()-]{0,127}$")
 _VIRTUAL_TARGET_ROOT = "/public-bundle"
 
-
 class SkillScope(StrEnum):
     """Visibility scope of a skill revision (spec §8.7)."""
     PROJECT, OWNER, PUBLIC = "project", "owner", "public"
-
 
 class SkillLifecycleState(StrEnum):
     """Lifecycle status of an internal skill revision (spec §§8.6-8.8)."""
     ACTIVE, PENDING_APPROVAL, REJECTED = "active", "pending_approval", "rejected"
     DORMANT, REVOKED, QUARANTINED = "dormant", "revoked", "quarantined"
 
-
 class ResourceOrigin(StrEnum):
     """Verified provenance category for a skill resource."""
     OWNER_AUTHORED, THIRD_PARTY_CATALOG = "owner_authored", "third_party_catalog"
     LOCAL_IMPORT, UNKNOWN = "local_import", "unknown"
 
-
 class RightsStatus(StrEnum):
     """Distribution-rights verification state per resource (spec §8.7, O1/O6)."""
     VERIFIED, UNVERIFIED, DISALLOWED, REVOKED = "verified", "unverified", "disallowed", "revoked"
-
 
 class O1DecisionStatus(StrEnum):
     """Open policy decision O1 status for project and public bundle licensing (spec §18)."""
     UNRESOLVED, FIXTURE_PROVISIONAL, OWNER_APPROVED = "unresolved", "fixture_provisional", "owner_approved"
 
-
 class ExportIntentStatus(StrEnum):
     """Durable write-ahead status of a public bundle export intent in policy store (spec §8.7)."""
     MAYBE_EXPORTED, EXPORTED, UNEMITTED_WITHDRAWN = "maybe_exported", "exported", "unemitted_withdrawn"
-
 
 class RevocationReasonCode(StrEnum):
     """Static public-safe revocation reason codes; never carries internal IDs or exception text."""
@@ -74,7 +67,6 @@ class RevocationReasonCode(StrEnum):
     COMPONENT_RESOURCE_QUARANTINED = "component_resource_quarantined"
     DISTRIBUTION_RIGHTS_REVOKED = "distribution_rights_revoked"
     MAYBE_EXPORTED_WITHDRAWN = "maybe_exported_withdrawn"
-
 
 class RejectCode(StrEnum):
     """Fail-closed rejection codes for public bundle preparation, approval, and publish."""
@@ -97,36 +89,33 @@ class RejectCode(StrEnum):
     )
     REVOCATION_LIST_STALE = "revocation_list_stale"
 
-
 def _no_surrogates(value: str) -> bool:
     return not any("\ud800" <= ch <= "\udfff" for ch in value)
-
 
 def _check(condition: bool, message: str = "invalid input") -> None:
     if not condition:
         raise BrainError(ErrorCode.INVALID_INPUT, message)
 
-
 def _req_bools(*flags: object) -> None:
     _check(all(type(f) is bool for f in flags))
-
 
 def _req_text(value: object, *, max_len: int = 1024) -> str:
     _check(isinstance(value, str) and bool(value) and len(value) <= max_len
            and "\x00" not in value and _no_surrogates(value))
     return str(value)
 
-
 def _req_spdx(value: object) -> str:
     _check(isinstance(value, str) and _SPDX_RE.fullmatch(value) is not None, "invalid license identifier")
     return str(value)
 
+def _req_attr(value: object, *, required: bool = False) -> None:
+    _check((value is None and not required)
+           or (isinstance(value, str) and _ATTRIBUTION_RE.fullmatch(value) is not None))
 
 def require_public_slug(value: object) -> str:
     """Validate a public skill slug (lowercase alphanumeric and hyphens only)."""
     _check(isinstance(value, str) and _PUBLIC_SLUG_RE.fullmatch(value) is not None, "invalid public slug")
     return str(value)
-
 
 def require_destination(value: object) -> str:
     """Validate a public bundle destination identifier (e.g. ``github.com/org/repo``)."""
@@ -134,17 +123,14 @@ def require_destination(value: object) -> str:
            and not any(b in value for b in ("..", "\\", "://")), "invalid destination")
     return str(value)
 
-
 def normalize_bundle_rel_path(rel_path: str) -> str:
     """Normalize a public-bundle-relative POSIX path, rejecting escapes, devices, and harness skill dirs."""
     _check(isinstance(rel_path, str) and _no_surrogates(rel_path), "invalid path")
     return assert_not_skill_or_internal_target(_VIRTUAL_TARGET_ROOT, normalize_proposal_rel_path(rel_path))
 
-
 _SP5_ORIGINS: Mapping[str, ResourceOrigin] = {
     "owner_skill": ResourceOrigin.OWNER_AUTHORED, "local_skill": ResourceOrigin.LOCAL_IMPORT,
 }
-
 
 @dataclass(frozen=True)
 class SkillRef:
@@ -181,8 +167,6 @@ class PublicSkillId:
 
     def to_dict(self) -> dict[str, JsonValue]:
         return {"public_id": self.canonical_id, "public_name": self.public_name, "bundle_digest": self.bundle_digest}
-
-
 @dataclass(frozen=True)
 class SkillResourceInput:
     """One internal component resource belonging to a candidate skill revision."""
@@ -214,14 +198,12 @@ class ResourceDistributionEntry:
     def __post_init__(self) -> None:
         require_sha256_digest(self.resource_digest)
         _check(isinstance(self.origin, ResourceOrigin) and isinstance(self.rights_status, RightsStatus))
-        _check(self.attribution_label is None or _ATTRIBUTION_RE.fullmatch(self.attribution_label) is not None)
+        _req_attr(self.attribution_label)
         _req_bools(self.redistribution_permitted, self.provenance_verified)
         if self.license_spdx is not None:
             _req_spdx(self.license_spdx)
         if self.sp5_inventory_ref is not None:
             require_opaque_id(self.sp5_inventory_ref, label="sp5_inventory_ref")
-
-
 @dataclass(frozen=True)
 class Sp5InventoryRecord:
     """Adapter input representing a resource entry from SP5 catalog / local-skill inventory (spec §15, O6)."""
@@ -239,7 +221,7 @@ class Sp5InventoryRecord:
         require_sha256_digest(self.resource_digest)
         _req_text(self.source_kind, max_len=64)
         _req_bools(self.origin_verified, self.license_verified, self.redistribution_allowed)
-        _check(self.attribution is None or _ATTRIBUTION_RE.fullmatch(self.attribution) is not None)
+        _req_attr(self.attribution)
         if self.license_spdx is not None:
             _req_spdx(self.license_spdx)
 
@@ -253,8 +235,6 @@ class Sp5InventoryRecord:
         return ResourceDistributionEntry(
             self.resource_digest, origin, status, self.license_spdx,
             self.redistribution_allowed, self.origin_verified, self.attribution, self.catalog_entry_id)
-
-
 @dataclass(frozen=True)
 class RepoExportPolicy:
     """Current repo egress policy flags read directly from policy store at verification time."""
@@ -267,12 +247,8 @@ class RepoExportPolicy:
         require_opaque_id(self.repo_id, label="repo_id")
         require_opaque_id(self.owner_id, label="owner_id")
         _req_bools(self.provider_egress, self.public_export_allowed)
-
-
 _COMPATIBLE_DEFAULT_LICENSES: frozenset[str] = frozenset(
     {"MIT", "Apache-2.0", "BSD-3-Clause", "CC-BY-4.0", "OWNER-ORIGINAL"})
-
-
 @dataclass(frozen=True)
 class O1LicensePolicy:
     """Bundle-level license decision governing whether O1 (spec §18) permits public export."""
@@ -284,12 +260,11 @@ class O1LicensePolicy:
     def __post_init__(self) -> None:
         _check(isinstance(self.decision_status, O1DecisionStatus))
         _check(self.decision_status is O1DecisionStatus.UNRESOLVED or self.bundle_license_spdx is not None)
-        _check(all(_SPDX_RE.fullmatch(lic) is not None for lic in self.compatible_resource_licenses))
+        _check(isinstance(self.compatible_resource_licenses, frozenset) and all(
+            isinstance(lic, str) and _SPDX_RE.fullmatch(lic) is not None for lic in self.compatible_resource_licenses))
         _check(isinstance(self.decision_note, str) and _no_surrogates(self.decision_note))
         if self.bundle_license_spdx is not None:
             _req_spdx(self.bundle_license_spdx)
-
-
 @dataclass(frozen=True)
 class SkillCandidate:
     """An internal owner-scope skill revision candidate submitted for public bundle staging."""
@@ -308,8 +283,10 @@ class SkillCandidate:
         require_public_slug(self.public_name)
         _req_text(self.summary, max_len=1024)
         require_opaque_id(self.owner_id, label="owner_id")
-        _check(isinstance(self.scope, SkillScope) and isinstance(self.lifecycle_state, SkillLifecycleState)
-               and isinstance(self.resources, tuple) and 0 < len(self.resources) <= MAX_SKILL_RESOURCES
+        _check(isinstance(self.skill_ref, SkillRef) and isinstance(self.scope, SkillScope)
+               and isinstance(self.lifecycle_state, SkillLifecycleState) and isinstance(self.resources, tuple)
+               and all(isinstance(r, SkillResourceInput) for r in self.resources)
+               and 0 < len(self.resources) <= MAX_SKILL_RESOURCES
                and len({r.rel_path for r in self.resources}) == len(self.resources)
                and isinstance(self.lineage, frozenset) and all(isinstance(r, LineageRef) for r in self.lineage)
                and isinstance(self.internal_forbidden_tokens, tuple)
@@ -330,13 +307,11 @@ class PublicManifestResourceEntry:
         require_sha256_digest(self.sha256)
         require_non_negative_int(self.size_bytes)
         _req_spdx(self.license_spdx)
-        _check(_ATTRIBUTION_RE.fullmatch(self.attribution) is not None)
+        _req_attr(self.attribution, required=True)
 
     def to_dict(self) -> dict[str, JsonValue]:
         return {"bundle_path": self.bundle_path, "sha256": self.sha256, "size_bytes": self.size_bytes,
                 "license_spdx": self.license_spdx, "attribution": self.attribution}
-
-
 @dataclass(frozen=True)
 class PublicManifestSkillEntry:
     """One exported skill entry in the public manifest (strictly no internal IDs or epochs)."""
@@ -346,6 +321,8 @@ class PublicManifestSkillEntry:
     resources: tuple[PublicManifestResourceEntry, ...]
 
     def __post_init__(self) -> None:
+        _check(isinstance(self.public_id, PublicSkillId) and isinstance(self.resources, tuple)
+               and all(isinstance(r, PublicManifestResourceEntry) for r in self.resources))
         _req_text(self.summary, max_len=1024)
         _req_spdx(self.license_spdx)
 
@@ -362,7 +339,7 @@ class PublicRevocationEntry:
     revoked_at: str
 
     def __post_init__(self) -> None:
-        _check(isinstance(self.reason_code, RevocationReasonCode))
+        _check(isinstance(self.public_id, PublicSkillId) and isinstance(self.reason_code, RevocationReasonCode))
         require_canonical_timestamp(self.revoked_at)
 
     def to_dict(self) -> dict[str, JsonValue]:
@@ -388,8 +365,11 @@ class PublicBundleManifest:
         require_canonical_timestamp(self.published_at)
         require_destination(self.target_destination)
         _req_spdx(self.bundle_license)
-        _check(0 < len(self.skills) <= MAX_BUNDLE_SKILLS
-               and len({s.public_id.public_name for s in self.skills}) == len(self.skills))
+        _check(isinstance(self.skills, tuple) and all(isinstance(s, PublicManifestSkillEntry) for s in self.skills)
+               and 0 < len(self.skills) <= MAX_BUNDLE_SKILLS
+               and len({s.public_id.public_name for s in self.skills}) == len(self.skills)
+               and isinstance(self.revocations, tuple)
+               and all(isinstance(r, PublicRevocationEntry) for r in self.revocations))
 
     def to_dict(self) -> dict[str, JsonValue]:
         skills = sorted(self.skills, key=lambda s: (s.public_id.public_name, s.public_id.bundle_digest))
@@ -419,7 +399,6 @@ class PublicBundleFile:
     @property
     def sha256(self) -> str:
         return digest_bytes(self.content_bytes)
-
     def to_dict(self) -> dict[str, JsonValue]:
         try:
             content = self.content_bytes.decode("utf-8")
@@ -438,6 +417,8 @@ class PublicBundleArchive:
     def __post_init__(self) -> None:
         if self.archive_version != PUBLIC_ARCHIVE_VERSION:
             raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "unsupported archive version")
+        _check(isinstance(self.manifest, PublicBundleManifest) and isinstance(self.files, tuple)
+               and all(isinstance(f, PublicBundleFile) for f in self.files))
 
     def to_dict(self) -> dict[str, JsonValue]:
         payload: dict[str, JsonValue] = {
@@ -469,6 +450,11 @@ class ExportedSkillRecord:
     public_id: PublicSkillId
     resource_mappings: tuple[ResourceExportMapping, ...]
 
+    def __post_init__(self) -> None:
+        _check(isinstance(self.source_skill_ref, SkillRef) and isinstance(self.public_id, PublicSkillId)
+               and isinstance(self.resource_mappings, tuple)
+               and all(isinstance(m, ResourceExportMapping) for m in self.resource_mappings))
+
 @dataclass(frozen=True)
 class ExportIntentRecord:
     """Durable export record stored in policy store BEFORE bundle dispatch (spec §8.7, case 104)."""
@@ -490,7 +476,12 @@ class ExportIntentRecord:
         require_positive_int(self.bundle_sequence)
         require_destination(self.destination)
         require_sha256_digest(self.manifest_digest)
-        _check(isinstance(self.status, ExportIntentStatus))
+        _check(isinstance(self.status, ExportIntentStatus) and isinstance(self.skills, tuple)
+               and all(isinstance(s, ExportedSkillRecord) for s in self.skills)
+               and isinstance(self.revocations_included, tuple)
+               and all(isinstance(r, PublicRevocationEntry) for r in self.revocations_included))
+        for s in self.skills:
+            s.__post_init__()
         require_canonical_timestamp(self.created_at)
         if self.completed_at is not None:
             require_canonical_timestamp(self.completed_at)

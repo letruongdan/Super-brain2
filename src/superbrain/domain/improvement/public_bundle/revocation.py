@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Any, TypeVar
+from typing import TypeVar
 
 from superbrain.core._kernel_approval import RISK_POLICY_VERSION, ApprovalChannel, ApprovalMessage
 from superbrain.core._kernel_base import (
@@ -76,14 +76,6 @@ class LockHwmState:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
 
 
-def _chk_rev_map(rmap: Mapping[Any, object], ktype: type[object]) -> None:
-    for k, rv in rmap.items():
-        if (not isinstance(k, ktype) or type(rv) is not tuple or len(rv) != 2
-                or not isinstance(rv[0], RevocationReasonCode)):
-            raise BrainError(ErrorCode.INVALID_INPUT, "invalid revocation entry")
-        require_canonical_timestamp(rv[1])
-
-
 @dataclass(frozen=True)
 class PolicyBundleState:
     """Security-store state governing public bundle exports, quarantines, revocations, and reconciliation."""
@@ -118,15 +110,12 @@ class PolicyBundleState:
         require_non_negative_int(self.security_epoch)
         if type(self.reconciliation_required) is not bool or type(self.security_markers_unverified) is not bool:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
-        if any(not isinstance(p, RepoExportPolicy) or k != p.repo_id for k, p in self.repo_policies.items()):
-            raise BrainError(ErrorCode.INVALID_INPUT, "repo_policies key mismatch")
-        for mp, kt in ((self.revoked_skill_ids, str), (self.revoked_rights_digests, str),
-                       (self.revoked_skill_refs, SkillRef), (self.revoked_public_ids, PublicSkillId)):
-            _chk_rev_map(mp, kt)
-        for sid in self.revoked_skill_ids:
-            require_opaque_id(sid, label="skill_id")
-        for rdig in self.revoked_rights_digests:
-            require_sha256_digest(rdig)
+        _rec.validate_policy_collections(
+            o1_policy=self.o1_policy, used_nonces=self.used_nonces, quarantined_digests=self.quarantined_digests,
+            revoked_skill_ids=self.revoked_skill_ids, revoked_skill_refs=self.revoked_skill_refs,
+            revoked_rights_digests=self.revoked_rights_digests, revoked_public_ids=self.revoked_public_ids,
+            repo_policies=self.repo_policies, export_intents=self.export_intents,
+        )
 
 
 def _require_policy_v2(policy: PolicyBundleState) -> None:
@@ -144,6 +133,8 @@ class MainStoreSkillSnapshot:
 
     def __post_init__(self) -> None:
         require_non_negative_int(self.restore_epoch)
+        if not isinstance(self.skills, Mapping) or not isinstance(self.blob_bytes, Mapping):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid main store snapshot")
 
 
 @dataclass(frozen=True)
@@ -310,6 +301,8 @@ def sync_lock_security_hwm(policy: PolicyBundleState, lock: LockHwmState) -> Loc
 def _update_rev_map(
     cur: Mapping[_KT, tuple[RevocationReasonCode, str]], key: _KT, entry: tuple[RevocationReasonCode, str], epoch: int,
 ) -> tuple[dict[_KT, tuple[RevocationReasonCode, str]], int] | None:
+    if not isinstance(entry[0], RevocationReasonCode):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid revocation reason")
     if cur.get(key) == entry:
         return None
     return {**cur, key: entry}, (epoch if key in cur else epoch + 1)
@@ -333,6 +326,8 @@ def revoke_skill_ref(
 ) -> PolicyBundleState:
     """Revoke a specific immutable ``SkillRef`` in the policy store."""
     _require_policy_v2(policy)
+    if not isinstance(skill_ref, SkillRef):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid skill_ref")
     require_canonical_timestamp(revoked_at)
     upd = _update_rev_map(policy.revoked_skill_refs, skill_ref, (reason, revoked_at), policy.security_epoch)
     return policy if upd is None else replace(policy, revoked_skill_refs=upd[0], security_epoch=upd[1])
@@ -356,6 +351,8 @@ def revoke_public_id(
 ) -> PolicyBundleState:
     """Revoke a public skill ID directly (e.g. after reconciling against published bundles)."""
     _require_policy_v2(policy)
+    if not isinstance(public_id, PublicSkillId):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid public_id")
     require_canonical_timestamp(revoked_at)
     upd = _update_rev_map(policy.revoked_public_ids, public_id, (reason, revoked_at), policy.security_epoch)
     return policy if upd is None else replace(policy, revoked_public_ids=upd[0], security_epoch=upd[1])
