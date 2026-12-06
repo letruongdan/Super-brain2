@@ -2708,6 +2708,63 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                     "harness_notes": hn_val,
                 }
                 assert type(part_rev.sections.get("harness_notes")) is str
+                if step_tag == "emp":
+                    act_emp_part = _activate_sub(part_sub, base_ref=act_full)
+                    act_emp_row = skills.read_revision_by_ref(act_emp_part)
+                    assert act_emp_row is not None and act_emp_row.sections is not None
+                    assert dict(act_emp_row.sections) == {
+                        "when_to_use": w_text,
+                        "procedure": "P",
+                        "pitfalls": "Q",
+                        "verification": f"Part-{step_tag}-{tag}",
+                        "harness_notes": "",
+                    }
+                    assert type(act_emp_row.sections.get("harness_notes")) is str
+                    pop_sub = _call_submit(
+                        br, rt, cred, task_id=task_id, session_id=f"s-{prefix}-{tag}-pop", scope=scope,
+                        idem_key=_k(f"{prefix}-{tag}-pop-full"),
+                        extra={
+                            "skill_patch": {
+                                "base_ref": act_emp_part.to_dict(),
+                                "when_to_use": w_text,
+                                "procedure": "P",
+                                "pitfalls": "Q",
+                                "verification": f"Pop-{tag}",
+                                "harness_notes": f"PopNotes {tag}",
+                            }
+                        },
+                    )
+                    pop_rev = skills.read_revision_by_ref(SkillRef.from_dict(pop_sub["skill_ref"]))
+                    assert pop_rev is not None and pop_rev.sections is not None
+                    assert dict(pop_rev.sections) == {
+                        "when_to_use": w_text,
+                        "procedure": "P",
+                        "pitfalls": "Q",
+                        "verification": f"Pop-{tag}",
+                        "harness_notes": f"PopNotes {tag}",
+                    }
+                    assert type(pop_rev.sections.get("harness_notes")) is str
+                    act_pop = _activate_sub(pop_sub, base_ref=act_emp_part)
+                    pop_part_sub = _call_submit(
+                        br, rt, cred, task_id=task_id, session_id=f"s-{prefix}-{tag}-popp", scope=scope,
+                        idem_key=_k(f"{prefix}-{tag}-pop-part"),
+                        extra={
+                            "skill_patch": {
+                                "base_ref": act_pop.to_dict(),
+                                "verification": f"PopPart-{tag}",
+                            }
+                        },
+                    )
+                    pop_part_rev = skills.read_revision_by_ref(SkillRef.from_dict(pop_part_sub["skill_ref"]))
+                    assert pop_part_rev is not None and pop_part_rev.sections is not None
+                    assert dict(pop_part_rev.sections) == {
+                        "when_to_use": w_text,
+                        "procedure": "P",
+                        "pitfalls": "Q",
+                        "verification": f"PopPart-{tag}",
+                        "harness_notes": f"PopNotes {tag}",
+                    }
+                    assert type(pop_part_rev.sections.get("harness_notes")) is str
 
         # Codex R12-01: Without persisted sections_json, any markdown whose title opens a fence (fence_t is not None)
         # AND contains >1 "## When to Use" (len(raw_w) > 1) MUST fail closed with REVISION_CONFLICT regardless of
@@ -2850,6 +2907,72 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
             "pitfalls": "Q",
             "verification": "V2",
             "harness_notes": None,
+        }
+        # Approval-required (PENDING_APPROVAL via indirect_command) populated harness_notes="" -> non-empty flow:
+        r12_appr_sub = _call_submit(
+            br, rt, cred, task_id=task_id, session_id="s-r12-appr", scope=scope, idem_key=_k("r12-appr"),
+            extra={
+                "skill_draft": {
+                    "title": "Approval Populated Transition",
+                    "when_to_use": "W",
+                    "procedure": "Run bash -c 'true'",
+                    "pitfalls": "Q",
+                    "verification": "V",
+                    "harness_notes": "",
+                }
+            },
+        )
+        assert r12_appr_sub["skill_status"] == "pending_approval"
+        r12_appr_ref = SkillRef.from_dict(r12_appr_sub["skill_ref"])
+        r12_appr_rev = skills.read_revision_by_ref(r12_appr_ref)
+        assert r12_appr_rev is not None and r12_appr_rev.sections is not None
+        assert r12_appr_rev.status is SkillStatus.PENDING_APPROVAL
+        assert dict(r12_appr_rev.sections) == {
+            "when_to_use": "W",
+            "procedure": "Run bash -c 'true'",
+            "pitfalls": "Q",
+            "verification": "V",
+            "harness_notes": "",
+        }
+        assert type(r12_appr_rev.sections.get("harness_notes")) is str
+        _activate_sub(r12_appr_sub)
+        r12_appr_pop_sub = _call_submit(
+            br, rt, cred, task_id=task_id, session_id="s-r12-apop", scope=scope, idem_key=_k("r12-apop"),
+            extra={
+                "skill_patch": {
+                    "base_ref": r12_appr_ref.to_dict(),
+                    "when_to_use": "W",
+                    "procedure": "Run bash -c 'true'",
+                    "pitfalls": "Q",
+                    "verification": "V2",
+                    "harness_notes": "PopNotes approval",
+                }
+            },
+        )
+        assert r12_appr_pop_sub["skill_status"] == "pending_approval"
+        r12_appr_pop_ref = _activate_sub(r12_appr_pop_sub, base_ref=r12_appr_ref)
+        r12_appr_pop_rev = skills.read_revision_by_ref(r12_appr_pop_ref)
+        assert r12_appr_pop_rev is not None and r12_appr_pop_rev.sections is not None
+        assert dict(r12_appr_pop_rev.sections) == {
+            "when_to_use": "W",
+            "procedure": "Run bash -c 'true'",
+            "pitfalls": "Q",
+            "verification": "V2",
+            "harness_notes": "PopNotes approval",
+        }
+        r12_appr_part_sub = _call_submit(
+            br, rt, cred, task_id=task_id, session_id="s-r12-app", scope=scope, idem_key=_k("r12-app"),
+            extra={"skill_patch": {"base_ref": r12_appr_pop_ref.to_dict(), "verification": "V3"}},
+        )
+        assert r12_appr_part_sub["skill_status"] == "pending_approval"
+        r12_appr_part_rev = skills.read_revision_by_ref(SkillRef.from_dict(r12_appr_part_sub["skill_ref"]))
+        assert r12_appr_part_rev is not None and r12_appr_part_rev.sections is not None
+        assert dict(r12_appr_part_rev.sections) == {
+            "when_to_use": "W",
+            "procedure": "Run bash -c 'true'",
+            "pitfalls": "Q",
+            "verification": "V3",
+            "harness_notes": "PopNotes approval",
         }
 
         # Codex R13-01 129-char boundary positive control: prefix > MAX_SKILL_TITLE_CHARS leaves 1 valid split

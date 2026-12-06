@@ -65,8 +65,8 @@ Raw archive: `C:\Users\letru\.gemini\antigravity\brain\23376fef-903b-4c91-84ac-1
 - **Command:** `uv run pytest -vv --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r16_mut1" "tests/integration/test_sp3_skill_submission.py::test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences"`
 - **Diff:** `- w_candidates[1:]` / `+ w_candidates[1:2]` (`mutants_r16.log:1-45`).
 - **Result:** Exit `1` (`9.97s`) at `tests\integration\test_sp3_skill_submission.py:2918` (`E   Failed: DID NOT RAISE BrainError`, un-elided).
-- **Post-revert (`git checkout -- src/superbrain/core/_kernel_skills.py`):**
-  `uv run pytest -vv --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r16_mut1_ok" "tests/integration/test_sp3_skill_submission.py::test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences"` -> Exit `0` (`1 passed in 13.42s`, `mutants_r16.log:34-45`).
+- **Post-revert pytest (`mutants_r16.log:34-45`):** After running `git checkout -- src/superbrain/core/_kernel_skills.py` cleanly (`mutants_r16.log:34-45` records the post-revert pytest command and output only):
+  `uv run pytest -vv --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r16_mut1_ok" "tests/integration/test_sp3_skill_submission.py::test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences"` -> Exit `0` (`1 passed in 13.42s`).
 
 ### 3.2 `Mutant R15-01` (`src/superbrain/storage/_skill_models.py:188` empty `harness_notes` `""` -> `None`)
 
@@ -92,8 +92,8 @@ index a4b30ee..bf1c617 100644
 E     Differing items:
 E     {'harness_notes': None} != {'harness_notes': ''}
 ```
-- **Post-revert (`git checkout -- src/superbrain/storage/_skill_models.py`):**
-  `uv run pytest -vv --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r16_mut_r15_01_ok" "tests/integration/test_sp3_skill_submission.py::test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences"` -> Exit `0` (`1 passed in 14.96s`, `mutants_r16.log:132-143`).
+- **Post-revert pytest (`mutants_r16.log:132-143`):** After running `git checkout -- src/superbrain/storage/_skill_models.py` cleanly (`mutants_r16.log:132-143` records the post-revert pytest command and output only):
+  `uv run pytest -vv --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r16_mut_r15_01_ok" "tests/integration/test_sp3_skill_submission.py::test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences"` -> Exit `0` (`1 passed in 14.96s`).
 
 ### 3.3 Case A `Mutant 2a`, `2b1`, `2b2`, `2c` & Post-Revert GREEN (`mutants_r16.log:145-924`)
 
@@ -105,8 +105,8 @@ E     {'harness_notes': None} != {'harness_notes': ''}
   `uv run pytest -vv --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r16_mut2b2" "tests/storage/test_sp3_skill_restore.py::test_codex_remediation_c1_c3_i6_i9_m2"` -> Exit `1` (`17.56s`) at `:2239` (`mutants_r16.log:527-568`).
 - **Mutant 2c (`:2265` `exclude_top_prefixes`):**
   `uv run pytest -vv --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r16_mut2c" "tests/storage/test_sp3_skill_restore.py::test_codex_remediation_c1_c3_i6_i9_m2"` -> Exit `1` (`17.52s`) at `:2265` (`mutants_r16.log:570-911`).
-- **Case A Post-Revert (`git checkout -- tests/storage/test_sp3_skill_restore.py`):**
-  `uv run pytest -vv --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r16_mut2_ok" "tests/storage/test_sp3_skill_restore.py::test_codex_remediation_c1_c3_i6_i9_m2"` -> Exit `0` (`1 passed in 59.32s`, `mutants_r16.log:913-924`).
+- **Case A post-revert pytest (`mutants_r16.log:913-924`):** After restoring `git checkout -- tests/storage/test_sp3_skill_restore.py` cleanly (`mutants_r16.log:913-924` records the post-revert pytest command and output only):
+  `uv run pytest -vv --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r16_mut2_ok" "tests/storage/test_sp3_skill_restore.py::test_codex_remediation_c1_c3_i6_i9_m2"` -> Exit `0` (`1 passed in 59.32s`).
 
 ---
 

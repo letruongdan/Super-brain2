@@ -96,7 +96,7 @@ E   Failed: DID NOT RAISE BrainError
 FAILED tests/integration/test_sp3_skill_submission.py::test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
 1 failed in 5.46s
 ```
-**Restored (`git checkout -- src/superbrain/core/_kernel_skills.py`) & re-verified (`task-3074`):** `uv run pytest -q --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r15_mut1_ok" "tests/integration/test_sp3_skill_submission.py::test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences"` -> `1 passed in 10.55s` (`-vv` post-revert GREEN archived in `mutants_r16.log:34-45`).
+**Post-revert pytest (`task-3074`; `-vv` pytest run recorded in `mutants_r16.log:34-45`):** After running `git checkout -- src/superbrain/core/_kernel_skills.py` cleanly prior to the test run, `uv run pytest -q --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r15_mut1_ok" "tests/integration/test_sp3_skill_submission.py::test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences"` -> `1 passed in 10.55s` (`mutants_r16.log:34-45` records the `-vv` pytest command and `1 passed in 13.42s` output only).
 
 ---
 
@@ -137,7 +137,7 @@ E   AssertionError: assert ... != ...
 FAILED tests/storage/test_sp3_skill_restore.py::test_codex_remediation_c1_c3_i6_i9_m2
 1 failed in 17.68s
 ```
-**Restored (`git checkout -- tests/storage/test_sp3_skill_restore.py`).**
+**Reverted:** Executed `git checkout -- tests/storage/test_sp3_skill_restore.py` prior to subsequent runs (un-elided Case A post-revert pytest run recorded separately in `mutants_r16.log:913-924`).
 
 ---
 
@@ -175,7 +175,7 @@ E     At index 29 diff: ('store.restoring.abandoned-...', 'dir') != ('store/READ
 FAILED tests/storage/test_sp3_skill_restore.py::test_codex_remediation_c1_c3_i6_i9_m2
 1 failed in 16.61s
 ```
-**Restored (`git checkout -- tests/storage/test_sp3_skill_restore.py`).**
+**Reverted:** Executed `git checkout -- tests/storage/test_sp3_skill_restore.py` prior to subsequent runs (un-elided Case A post-revert pytest run recorded separately in `mutants_r16.log:913-924`).
 
 ---
 
@@ -219,7 +219,7 @@ E   AssertionError: assert ... != ...
 FAILED tests/storage/test_sp3_skill_restore.py::test_codex_remediation_c1_c3_i6_i9_m2
 1 failed in 16.76s
 ```
-**Restored (`git checkout -- tests/storage/test_sp3_skill_restore.py`).**
+**Reverted:** Executed `git checkout -- tests/storage/test_sp3_skill_restore.py` prior to subsequent runs (un-elided Case A post-revert pytest run recorded separately in `mutants_r16.log:913-924`).
 
 ---
 
@@ -257,7 +257,7 @@ E     At index 29 diff: ('store/READY', 'file:...') != ('store.restoring.abandon
 FAILED tests/storage/test_sp3_skill_restore.py::test_codex_remediation_c1_c3_i6_i9_m2
 1 failed in 18.60s
 ```
-**Restored (`git checkout -- tests/storage/test_sp3_skill_restore.py`).**
+**Reverted:** Executed `git checkout -- tests/storage/test_sp3_skill_restore.py` prior to subsequent runs (un-elided Case A post-revert pytest run recorded separately in `mutants_r16.log:913-924`).
 
 ---
 
