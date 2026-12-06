@@ -238,12 +238,17 @@ def test_cd_r19_p1_3_publish_persistence_hook_and_unemitted_honesty() -> None:
                                    emit_fn=emitted.append)
     assert not emitted
 
-    # 2. emit_fn=None leaves intent as MAYBE_EXPORTED (completed=False, outcome='intent_committed_unemitted').
+    # 2. emit_fn=None leaves intent MAYBE_EXPORTED, distinguishing persisted vs unpersisted intent hooks.
     out_sim, dto_sim = pb_app.publish_public_bundle_checked(
         st, export_id="e-sim", approval=apr, current_candidates=[cand], policy=pol,
         lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS)
-    assert out_sim is not None and out_sim.completed is False and dto_sim.outcome == "intent_committed_unemitted"
+    assert out_sim is not None and out_sim.completed is False and dto_sim.outcome == "intent_unpersisted_unemitted"
     assert out_sim.policy.export_intents["e-sim"].status is pb.ExportIntentStatus.MAYBE_EXPORTED
+    out_pers, dto_pers = pb_app.publish_public_bundle_checked(
+        st, export_id="e-pers", approval=_sign_pub(st, pol, nonce="np-pers"), current_candidates=[cand], policy=pol,
+        lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS,
+        on_intent_committed=lambda _p, _l: None)
+    assert out_pers is not None and out_pers.completed is False and dto_pers.outcome == "intent_committed_unemitted"
 
     # 3. Clean durable flow calls on_intent_committed -> emit_fn -> on_export_completed -> status=EXPORTED.
     events: list[str] = []
@@ -292,7 +297,9 @@ def test_cd_r19_p1_4_scoped_recovery_grant_and_bypass_closure() -> None:
         (dataclasses.replace(g_ok, trust_generation=1), "recovery_grant_inactive_or_stale"),
     ):
         assert pg.apply_proposal(app_s, w_s, recovery_grant=bad_g)[1].error_reason == exp_reason
-    assert pg.apply_proposal(app_s, w_s, recovery_grant=g_ok)[1].accepted
+    assert pg.apply_proposal(app_s, w_s, recovery_grant=g_ok)[1].error_reason == "recovery_grant_inactive_or_stale"
+    w_s_reg = dataclasses.replace(w_s, policy=dataclasses.replace(pol_s, active_recovery_grants=(g_ok,)))
+    assert pg.apply_proposal(app_s, w_s_reg, recovery_grant=g_ok)[1].accepted
 
     # Dynamic c6 without approval OR grant fails closed; scoped grant succeeds.
     sk_res = (kern.ResourceDigest("scripts/run.py", _D1),)
@@ -308,9 +315,11 @@ def test_cd_r19_p1_4_scoped_recovery_grant_and_bypass_closure() -> None:
     assert app_d is not None
     assert pg.apply_proposal(app_d, w_d)[1].error_reason == "apply_approval_or_grant_required"
     gd_ok = pg.issue_recovery_grant(app_d, journal_id="j-d1")
-    assert pg.apply_proposal(app_d, w_d, recovery_grant=dataclasses.replace(
+    assert pg.apply_proposal(app_d, w_d, recovery_grant=gd_ok)[1].error_reason == "recovery_grant_inactive_or_stale"
+    w_d_reg = dataclasses.replace(w_d, policy=dataclasses.replace(pol_s, active_recovery_grants=(gd_ok,)))
+    assert pg.apply_proposal(app_d, w_d_reg, recovery_grant=dataclasses.replace(
         gd_ok, recovery_scope=ka.RecoveryScope.CONTINUE))[1].error_reason == "recovery_grant_scope_mismatch"
-    assert pg.apply_proposal(app_d, w_d, recovery_grant=gd_ok)[1].skill_head_updated
+    assert pg.apply_proposal(app_d, w_d_reg, recovery_grant=gd_ok)[1].skill_head_updated
 
 
 def test_cd_r19_p2_readiness_bundle_privacy_dto_redaction_and_direct_vs_derived_isolation() -> None:

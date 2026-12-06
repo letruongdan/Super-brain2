@@ -11,17 +11,13 @@ from typing import TypeVar
 from superbrain.application._sp6_bundle_helpers import (
     are_observed_manifests_privacy_clean,
     is_export_reconcile_required,
-    is_text_privacy_clean,
+    match_known_export_records_by_sequence,
+    safe_rejected_destination,
+    sanitize_public_text,
 )
-from superbrain.application._sp6_bundle_helpers import (
-    match_known_export_records as match_known_export_records,
-)
-from superbrain.application._sp6_bundle_privacy import (
-    assert_archive_privacy_clean as assert_archive_privacy_clean,
-)
-from superbrain.application._sp6_bundle_privacy import (
-    make_privacy_public_filter as make_privacy_public_filter,
-)
+from superbrain.application._sp6_bundle_helpers import match_known_export_records as match_known_export_records
+from superbrain.application._sp6_bundle_privacy import assert_archive_privacy_clean as assert_archive_privacy_clean
+from superbrain.application._sp6_bundle_privacy import make_privacy_public_filter as make_privacy_public_filter
 from superbrain.core._kernel_approval import ApprovalChannel, ApprovalMessage
 from superbrain.core._kernel_workspace import FilterPolicy
 from superbrain.core.canonical import canonical_json, validate_json
@@ -42,7 +38,6 @@ from superbrain.domain.improvement.public_bundle import (
     PublicFilterFn,
     PublicSkillId,
     PublishLifecycleOutcome,
-    RejectCode,
     ResourceDistributionEntry,
     SkillCandidate,
     SkillPublishApproval,
@@ -317,8 +312,9 @@ def inspect_public_bundle_readiness(
     name_counts = Counter(c.public_name for c in ordered)
     ref_counts = Counter(c.skill_ref for c in ordered)
     for idx, cand in enumerate(ordered):
+        s_name = sanitize_public_text(cand.public_name, filter_policy, placeholder="<redacted-skill>")
         if idx >= MAX_BUNDLE_SKILLS or name_counts[cand.public_name] > 1 or ref_counts[cand.skill_ref] > 1:
-            blocked.append((cand.public_name, "invalid_scope"))
+            blocked.append((s_name, "invalid_scope"))
             continue
         try:
             staged = stage_public_bundle([cand], policy=policy, lock=lock, rights_matrix=rights_matrix,
@@ -328,9 +324,9 @@ def inspect_public_bundle_readiness(
             eligible += 1
             eligible_cands.append(cand)
         except PublicBundleError as err:
-            blocked.append((cand.public_name, err.reject_code.value))
+            blocked.append((s_name, err.reject_code.value))
         except BrainError as err:
-            blocked.append((cand.public_name, err.code.value))
+            blocked.append((s_name, err.code.value))
     rec_flag = is_export_reconcile_required(policy, lock)
     if eligible_cands and not blocked and not rec_flag and len(candidates) <= MAX_BUNDLE_SKILLS:
         try:
@@ -352,15 +348,6 @@ def inspect_public_bundle_readiness(
         policy.o1_policy.bundle_license_spdx, rec_flag, maybe_cnt, exp_cnt, len(revs), eligible, tuple(blocked), ready)
 
 
-def _safe_rejected_dest(
-    destination: str | None, *, reject_code: RejectCode | None = None,
-    filter_policy: FilterPolicy | None = None,
-) -> str | None:
-    if destination is None or reject_code in (RejectCode.INTERNAL_REF_LEAK, RejectCode.PRIVACY_FILTER_REJECTED):
-        return None
-    return destination if is_text_privacy_clean(destination, filter_policy) else None
-
-
 def _run_checked(
     fn: Callable[[], _T], *, destination: str | None, reconcile_flag: bool,
     filter_policy: FilterPolicy | None = None,
@@ -368,11 +355,11 @@ def _run_checked(
     try:
         return fn()
     except PublicBundleError as err:
-        safe_dest = _safe_rejected_dest(destination, reject_code=err.reject_code, filter_policy=filter_policy)
+        safe_dest = safe_rejected_destination(destination, reject_code=err.reject_code, filter_policy=filter_policy)
         return PublicBundleOperationResult("rejected", err.reject_code.value, err.code.value, safe_dest,
                                            None, None, None, None, (), (), False, reconcile_flag, None)
     except BrainError as err:
-        safe_dest = _safe_rejected_dest(destination, filter_policy=filter_policy)
+        safe_dest = safe_rejected_destination(destination, filter_policy=filter_policy)
         return PublicBundleOperationResult("rejected", None, err.code.value, safe_dest,
                                            None, None, None, None, (), (), False, reconcile_flag, None)
 
@@ -417,19 +404,25 @@ def publish_public_bundle_checked(
     current_candidates: Sequence[SkillCandidate], policy: PolicyBundleState, lock: LockHwmState,
     rights_matrix: Mapping[str, ResourceDistributionEntry], now: datetime, completed_at: str,
     filter_fn: PublicFilterFn | None = None, main_store: MainStoreSkillSnapshot | None = None,
-    emit_fn: Callable[[PublicBundleArchive], None] | None = None, crash_after_emit_before_complete: bool = False,
-    filter_policy: FilterPolicy | None = None,
+    emit_fn: Callable[[PublicBundleArchive], bool | None] | None = None,
+    crash_after_emit_before_complete: bool = False, filter_policy: FilterPolicy | None = None,
     on_intent_committed: Callable[[PolicyBundleState, LockHwmState], None] | None = None,
     on_export_completed: Callable[[PolicyBundleState], None] | None = None,
 ) -> tuple[PublishLifecycleOutcome | None, PublicBundleOperationResult]:
     """Execute pre-publish verification, write-ahead intent commit, emission, and typed result DTO."""
     eff = filter_fn if filter_fn is not None else make_privacy_public_filter(filter_policy)
+    emit_confirmed = True
+    def _emit_checked(arch: PublicBundleArchive) -> bool | None:
+        nonlocal emit_confirmed
+        emit_confirmed = (res_em := emit_fn(arch)) is not False  # type: ignore[misc]
+        return res_em
+    eff_emit = _emit_checked if emit_fn is not None else None
     def _check_and_publish() -> PublishLifecycleOutcome:
         assert_archive_privacy_clean(staged.archive, filter_policy)
         return publish_approved_bundle(
             staged, export_id=export_id, approval=approval, current_candidates=current_candidates, policy=policy,
             lock=lock, rights_matrix=rights_matrix, now=now, completed_at=completed_at, filter_fn=eff,
-            main_store=main_store, emit_fn=emit_fn, crash_after_emit_before_complete=crash_after_emit_before_complete,
+            main_store=main_store, emit_fn=eff_emit, crash_after_emit_before_complete=crash_after_emit_before_complete,
             on_intent_committed=on_intent_committed, on_export_completed=on_export_completed)
     dest = staged.manifest.target_destination
     rec_flag = is_export_reconcile_required(policy, lock)
@@ -440,28 +433,30 @@ def publish_public_bundle_checked(
     if res.completed:
         out_label = "published"
     elif emit_fn is None:
-        out_label = "intent_committed_unemitted"
+        out_label = "intent_committed_unemitted" if on_intent_committed is not None else "intent_unpersisted_unemitted"
     else:
-        out_label = "maybe_exported_after_crash"
+        out_label = "maybe_exported_unconfirmed" if not emit_confirmed else "maybe_exported_after_crash"
     return res, _op_result(out_label, m, manifest_digest=m.manifest_digest(),
                            archive_digest=res.archive.archive_digest(), export_id=res.export_id,
                            rec_req=is_export_reconcile_required(res.policy, res.lock),
                            subject_id=staged.approval_subject_id)
 
-
 def query_revocation_ledger(
-    policy: PolicyBundleState, lock: LockHwmState, *, fallback_timestamp: str = "1970-01-01T00:00:00.000000Z"
+    policy: PolicyBundleState, lock: LockHwmState, *, fallback_timestamp: str = "1970-01-01T00:00:00.000000Z",
+    filter_policy: FilterPolicy | None = None,
 ) -> RevocationLedgerReport:
-    """Return a typed query report of all active revocations, export records, and resource mappings."""
+    """Return a typed query report of active revocations, export records, and resource mappings (sanitized)."""
     revs = compute_required_revocations(policy, fallback_timestamp=fallback_timestamp)
-    rev_dtos = tuple(RevocationLedgerEntryDto(r.public_id.canonical_id, r.public_id.public_name,
-                     r.public_id.bundle_digest, r.reason_code.value, r.revoked_at) for r in revs)
-    exports = tuple(ExportRecordSummaryDto(rec.export_id, rec.bundle_sequence, rec.destination, rec.status.value,
-                    rec.manifest_digest, tuple(s.public_id.canonical_id for s in rec.skills))
+    def _s(text: str) -> str:
+        return sanitize_public_text(text, filter_policy)
+    rev_dtos = tuple(RevocationLedgerEntryDto(_s(r.public_id.canonical_id), _s(r.public_id.public_name),
+                     r.public_id.bundle_digest, r.reason_code.value, _s(r.revoked_at)) for r in revs)
+    exports = tuple(ExportRecordSummaryDto(rec.export_id, rec.bundle_sequence, _s(rec.destination), rec.status.value,
+                    rec.manifest_digest, tuple(_s(s.public_id.canonical_id) for s in rec.skills))
                     for rec in sorted(policy.export_intents.values(), key=lambda i: (i.bundle_sequence, i.export_id)))
     digs = sorted({d for r in policy.export_intents.values() for s in r.skills
                    for m in s.resource_mappings for d in (m.source_resource_digest, m.filtered_digest)})
-    res_map = {d: tuple(pid.canonical_id for pid in find_affected_public_ids_for_resource(policy, d)) for d in digs}
+    res_map = {d: tuple(_s(pid.canonical_id) for pid in find_affected_public_ids_for_resource(policy, d)) for d in digs}
     return RevocationLedgerReport(policy.store_id, policy.owner_id, policy.trust_generation, lock.export_sequence_hwm,
                                   is_export_reconcile_required(policy, lock), rev_dtos, exports, res_map)
 
@@ -469,8 +464,9 @@ def query_revocation_ledger(
 def reconcile_public_bundle_history(
     policy: PolicyBundleState, lock: LockHwmState, *, observed_manifests: Sequence[PublicBundleManifest],
     approval: ApprovalMessage, channel: ApprovalChannel, now: datetime,
-    additional_revoked_public_ids: Sequence[PublicSkillId] = (),
-    known_candidates: Sequence[SkillCandidate] = (), filter_fn: PublicFilterFn | None = None,
+    additional_revoked_public_ids: Sequence[PublicSkillId] = (), known_candidates: Sequence[SkillCandidate] = (),
+    known_candidates_by_sequence: Mapping[int, Sequence[SkillCandidate]] | None = None,
+    unemitted_sequences: Sequence[int] = (), filter_fn: PublicFilterFn | None = None,
     restored_quarantined_digests: Sequence[str] = (), restored_revoked_rights_digests: Sequence[str] = (),
     restored_revoked_skill_ids: Sequence[str] = (), restored_revoked_skill_refs: Sequence[SkillRef] = (),
     security_markers_reverified: bool = False, filter_policy: FilterPolicy | None = None,
@@ -478,23 +474,24 @@ def reconcile_public_bundle_history(
     """Reconcile lost policy export history against published manifests with typed canonical report."""
     eff = filter_fn if filter_fn is not None else make_privacy_public_filter(filter_policy)
     recs = match_known_export_records(observed_manifests, known_candidates, eff) if known_candidates else []
+    recs_by_seq = (match_known_export_records_by_sequence(observed_manifests, known_candidates_by_sequence, eff)
+                   if known_candidates_by_sequence is not None else None)
     new_pol, new_lock = reconcile_policy_exports(
         policy, lock, observed_manifests=observed_manifests, approval=approval, channel=channel, now=now,
         additional_revoked_public_ids=additional_revoked_public_ids, known_records=recs,
+        known_records_by_sequence=recs_by_seq, unemitted_sequences=unemitted_sequences,
         restored_quarantined_digests=restored_quarantined_digests,
         restored_revoked_rights_digests=restored_revoked_rights_digests,
         restored_revoked_skill_ids=restored_revoked_skill_ids,
         restored_revoked_skill_refs=restored_revoked_skill_refs,
-        security_markers_reverified=security_markers_reverified,
-    )
+        security_markers_reverified=security_markers_reverified)
     revs = compute_required_revocations(new_pol)
-    leak_ok = are_observed_manifests_privacy_clean(observed_manifests, filter_policy)
+    leak_ok = are_observed_manifests_privacy_clean(observed_manifests, filter_policy, additional_revoked_public_ids)
     raw_dest = observed_manifests[0].target_destination if observed_manifests else None
-    safe_dest = raw_dest if (leak_ok and (raw_dest is None or is_text_privacy_clean(raw_dest, filter_policy))) else None
+    safe_dest = safe_rejected_destination(raw_dest, filter_policy=filter_policy) if leak_ok else None
     pub_ids = tuple(s.public_id.canonical_id for m in observed_manifests for s in m.skills) if leak_ok else ()
+    rev_ids = tuple(r.public_id.canonical_id for r in revs) if leak_ok else ()
+    hwm = new_lock.export_sequence_hwm if new_lock.export_sequence_hwm > 0 else None
     return new_pol, new_lock, PublicBundleOperationResult(
-        "reconciled", None, None, safe_dest,
-        new_lock.export_sequence_hwm if new_lock.export_sequence_hwm > 0 else None, None, None, None,
-        pub_ids, tuple(r.public_id.canonical_id for r in revs), leak_ok,
-        is_export_reconcile_required(new_pol, new_lock), approval.subject_id,
-    )
+        "reconciled", None, None, safe_dest, hwm, None, None, None, pub_ids, rev_ids,
+        leak_ok, is_export_reconcile_required(new_pol, new_lock), approval.subject_id)

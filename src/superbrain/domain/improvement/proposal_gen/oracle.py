@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import replace
 from datetime import datetime, timedelta
 
@@ -197,8 +198,10 @@ COMPONENT_ELIGIBILITY_MATRIX: tuple[EligibilityRule, ...] = (
         (SignalKind.SKILL_PUBLISH_TO_PUBLIC,), proposal=True, risk=RiskLevel.HIGH, action=ApprovalAction.SKILL_PUBLISH,
         channels="SIGNER_CHANNELS only; terminal forbidden (ALWAYS_HIGH_ACTIONS)",
         layer2="terminal forbidden regardless of Layer2State",
-        q25="Exports filtered public manifest only; excludes internal refs and harness skill dirs",
-        evidence=">=2 independent verified proofs + license/distribution-rights + revocation check",
+        q25="Q25 path check + binds skill.full_ref & sorted resource_digests incl. skill_scope; "
+            "no direct public egress",
+        evidence=">=2 verified proofs + project_content_clean=true -> skill_head_updated=True; "
+                 "Stream C enforces O1/manifest/revocation",
         refs=("§8.7", "§11.3", "§14.2"), decisions=("DEC-SP6-P03",),
     ),
     _rule(
@@ -238,19 +241,27 @@ def _reject_phase(
 
 def issue_recovery_grant(
     record: GeneratedProposalRecord, *, journal_id: str, action: ApprovalAction | None = None,
-    recovery_scope: RecoveryScope | None = None, trust_generation: int | None = None, active: bool = True,
+    recovery_scope: RecoveryScope | None = None, trust_generation: int | None = None,
+    approval_receipt_id: str | None = None, active: bool = True,
 ) -> RecoveryGrant:
-    """Create a scoped Phase-3 ``RecoveryGrant`` bound to an approved proposal, action, and generation."""
+    """Create a scoped Phase-3 ``RecoveryGrant`` bound to an approved proposal, receipt, and payload."""
     if record.status is not ProposalStatus.APPROVED:
         raise BrainError(ErrorCode.REVISION_CONFLICT, "recovery grant requires an approved proposal")
+    rcpt_id = record.approval_receipt_id if approval_receipt_id is None else approval_receipt_id
+    if not rcpt_id:
+        raise BrainError(ErrorCode.UNAUTHENTICATED, "approved proposal lacks verified approval_receipt_id")
     is_static = record.change_proposal is not None
     eff_action = (ApprovalAction.APPLY if is_static else record.approval_action) if action is None else action
     eff_scope = ((RecoveryScope.CONTINUE_OR_ROLLBACK if is_static else RecoveryScope.NONE)
                  if recovery_scope is None else recovery_scope)
     eff_gen = record.pinned_policy.trust_generation if trust_generation is None else trust_generation
+    targets = record.change_proposal.to_target_files() if record.change_proposal is not None else ()
     return RecoveryGrant(
         journal_id=journal_id, proposal_id=record.proposal_id, subject_id=record.subject_id,
-        action=eff_action, trust_generation=eff_gen, recovery_scope=eff_scope, active=active,
+        action=eff_action, trust_generation=eff_gen, recovery_scope=eff_scope,
+        store_id=record.pinned_policy.store_id, owner_id=record.owner_id,
+        subject_revision=record.subject_revision, resource_digests=record.resource_digests,
+        target_files=targets, approval_receipt_id=rcpt_id, active=active,
     )
 
 
@@ -289,9 +300,10 @@ def approve_proposal(
     if channel is not ApprovalChannel.TERMINAL and not signer_id:
         return None, fail(ErrorCode.UNAUTHENTICATED, "signer_id_required")
     consumed_nonces.add(approval.nonce)
+    receipt_id = f"apr-rcpt-{hashlib.sha256(approval.nonce.encode('utf-8')).hexdigest()[:32]}"
     approved = replace(
         record, status=ProposalStatus.APPROVED, challenge_preview=approval,
-        allowed_channels=allowed, terminal_eligible=terminal_ok,
+        allowed_channels=allowed, terminal_eligible=terminal_ok, approval_receipt_id=receipt_id,
     )
     return approved, PhaseOutcome(
         phase=LifecyclePhase.APPROVE, accepted=True, proposal_status=ProposalStatus.APPROVED.value,
@@ -384,6 +396,7 @@ def evaluate_end_to_end_oracle(
     approval_channel: ApprovalChannel = ApprovalChannel.SSH_KEY, signer_id: str | None = "signer-1",
     now: datetime | None = None, approve_at: datetime | None = None,
     grant_active: bool = True, grant_trust_generation: int | None = None,
+    recovery_grant: RecoveryGrant | None = None,
 ) -> tuple[EligibilityDecision, tuple[PhaseOutcome, ...]]:
     """Run generate -> optional approve -> optional apply, preserving strict phase separation."""
     decision, record, gen_phase = evaluate_proposal_generation(request, generate_world, now=now)
@@ -403,9 +416,22 @@ def evaluate_end_to_end_oracle(
         return decision, tuple(stages)
 
     fin_world = apply_world or app_world
-    if approved_rec.change_proposal is not None and grant_active and grant_trust_generation is None:
-        apply_msg = build_apply_challenge(
-            approved_rec, nonce=f"apply-{approved_rec.challenge_preview.nonce}", now=app_time
+    if recovery_grant is not None:
+        _, fin_phase = apply_proposal(
+            approved_rec, fin_world, grant_active=grant_active,
+            grant_trust_generation=grant_trust_generation, recovery_grant=recovery_grant,
+        )
+    elif grant_active and grant_trust_generation is None:
+        apply_msg = (
+            build_apply_challenge(
+                approved_rec, nonce=f"apply-{approved_rec.challenge_preview.nonce}", now=app_time
+            )
+            if approved_rec.change_proposal is not None
+            else replace(
+                approved_rec.challenge_preview,
+                nonce=f"apply-{approved_rec.challenge_preview.nonce}",
+                expires_at=app_time + timedelta(minutes=10),
+            )
         )
         _, fin_phase = apply_proposal(
             approved_rec, fin_world, grant_active=grant_active, apply_approval=apply_msg,
@@ -419,8 +445,8 @@ def evaluate_end_to_end_oracle(
             active=grant_active,
         )
         _, fin_phase = apply_proposal(
-            approved_rec, fin_world, grant_active=grant_active, grant_trust_generation=grant_trust_generation,
-            recovery_grant=grant,
+            approved_rec, fin_world, grant_active=grant_active,
+            grant_trust_generation=grant_trust_generation, recovery_grant=grant,
         )
     stages.append(fin_phase)
     return decision, tuple(stages)

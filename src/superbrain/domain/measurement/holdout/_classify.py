@@ -12,6 +12,7 @@ from superbrain.domain.measurement.holdout.models import (
     HoldoutArm,
     HoldoutPolicyMode,
     HoldoutTrialObservation,
+    LessonLifecycleState,
     LessonRef,
     ObservationCompleteness,
     PrepareTaskMode,
@@ -43,6 +44,7 @@ def normalize_task_trial(rows: Sequence[HoldoutTrialObservation]) -> tuple[Holdo
         rows,
         key=lambda r: (
             r.delivery_id, -1 if r.delivery_sequence is None else r.delivery_sequence,
+            r.arm.value, r.delivered, r.policy_version, r.policy_mode.value, r.seed,
             r.assignment_probability, r.selection_probability,
             r.exposure_evidence.value, r.observation_completeness.value, r.outcome.value,
             r.carryover_detected, -1 if r.repeat_error is None else int(r.repeat_error),
@@ -70,7 +72,8 @@ def normalize_task_trial(rows: Sequence[HoldoutTrialObservation]) -> tuple[Holdo
     if any(r.arm is HoldoutArm.SHOW and not r.delivered for r in ordered):
         violations.append("show_item_not_delivered")
     within_window = all(r.within_outcome_window for r in ordered)
-    complete_rows = [r for r in ordered if r.observation_completeness is ObservationCompleteness.COMPLETE]
+    in_win_rows = [r for r in ordered if r.within_outcome_window]
+    complete_rows = [r for r in in_win_rows if r.observation_completeness is ObservationCompleteness.COMPLETE]
     complete_outcomes = {r.outcome for r in complete_rows}
     if len(complete_outcomes) > 1:
         violations.append("conflicting_task_outcomes")
@@ -80,16 +83,18 @@ def normalize_task_trial(rows: Sequence[HoldoutTrialObservation]) -> tuple[Holdo
     elif complete_rows:
         comp, outcome = ObservationCompleteness.COMPLETE, complete_rows[0].outcome
     else:
-        comp = max((r.observation_completeness for r in ordered), key=lambda c: _COMPLETENESS_RANK[c])
+        comp = max((r.observation_completeness for r in in_win_rows), key=lambda c: _COMPLETENESS_RANK[c])
         outcome = TaskOutcomeValue.UNKNOWN
-    repeat_err, rep_conflict = _merge_opt_bool([r.repeat_error for r in ordered])
-    user_corr, usr_conflict = _merge_opt_bool([r.user_correction for r in ordered])
+    repeat_err, rep_conflict = _merge_opt_bool([r.repeat_error for r in in_win_rows])
+    user_corr, usr_conflict = _merge_opt_bool([r.user_correction for r in in_win_rows])
     if rep_conflict or usr_conflict:
         violations.append("conflicting_secondary_diagnostics")
     if not within_window:
         repeat_err, user_corr = None, None
+    merged_delivered = (any(r.delivered for r in ordered) if ordered[0].arm is HoldoutArm.HOLDOUT
+                        else ordered[0].delivered)
     return replace(
-        ordered[0], exposure_evidence=best_exposure([r.exposure_evidence for r in ordered]),
+        ordered[0], delivered=merged_delivered, exposure_evidence=best_exposure([r.exposure_evidence for r in ordered]),
         observation_completeness=comp, outcome=outcome, repeat_error=repeat_err, user_correction=user_corr,
         within_outcome_window=within_window, carryover_detected=any(r.carryover_detected for r in ordered),
         in_denominator=True, is_excluded=False, prepare_task_mode=PrepareTaskMode.WORK,
@@ -115,6 +120,9 @@ def classify_observation(obs: HoldoutTrialObservation) -> tuple[str, list[str]]:
         elif (obs.candidate_kind is CandidateKind.HANDOFF and not obs.delivered
               and obs.exposure_evidence is not ExposureEvidence.UNKNOWN):
             viols.append("discover_undelivered_exposure")
+        elif (obs.candidate_kind is CandidateKind.HANDOFF and obs.delivered
+              and obs.lifecycle_state is not LessonLifecycleState.ACTIVE):
+            viols.append("discover_unverified_or_inactive_handoff")
         return "discover", viols
     if obs.arm is HoldoutArm.INELIGIBLE_INACTIVE:
         if obs.delivered:
@@ -164,15 +172,16 @@ def audit_batch_delivery_consistency(
     classified: Sequence[tuple[HoldoutTrialObservation, str]],
 ) -> tuple[set[LessonRef], dict[LessonRef, list[str]], list[str]]:
     """Verify delivery envelope uniqueness, global task outcome consistency, and work-bucket compatibility."""
-    deliv_envelopes: dict[str, set[tuple[str, int, str, HoldoutPolicyMode, PrepareTaskMode]]] = {}
+    deliv_envelopes: dict[str, set[tuple[str, int, str, HoldoutPolicyMode, PrepareTaskMode, int | None]]] = {}
     deliv_refs: dict[str, set[LessonRef]] = {}
     deliv_buckets: dict[tuple[LessonRef, str], set[str]] = {}
     deliv_holdout: set[tuple[LessonRef, str]] = set()
     deliv_delivered: set[tuple[LessonRef, str]] = set()
     non_rand_by_deliv: dict[tuple[LessonRef, str], list[HoldoutTrialObservation]] = {}
     task_work_buckets: dict[tuple[LessonRef, str], set[str]] = {}
+    task_all_work_refs: dict[str, set[LessonRef]] = {}
     task_complete_outcomes: dict[str, set[TaskOutcomeValue]] = {}
-    task_complete_refs: dict[str, set[LessonRef]] = {}
+    task_seq_delivs: dict[tuple[str, int], set[str]] = {}
     inconsistent_refs: set[LessonRef] = set()
     lesson_extra_viols: dict[LessonRef, list[str]] = {}
     batch_viols: list[str] = []
@@ -180,9 +189,11 @@ def audit_batch_delivery_consistency(
     for obs, bucket in classified:
         dkey = (obs.lesson_ref, obs.delivery_id)
         deliv_envelopes.setdefault(obs.delivery_id, set()).add(
-            (obs.task_id, obs.seed, obs.policy_version, obs.policy_mode, obs.prepare_task_mode)
+            (obs.task_id, obs.seed, obs.policy_version, obs.policy_mode, obs.prepare_task_mode, obs.delivery_sequence)
         )
         deliv_refs.setdefault(obs.delivery_id, set()).add(obs.lesson_ref)
+        if obs.delivery_sequence is not None:
+            task_seq_delivs.setdefault((obs.task_id, obs.delivery_sequence), set()).add(obs.delivery_id)
         deliv_buckets.setdefault(dkey, set()).add(bucket)
         if obs.arm is HoldoutArm.HOLDOUT:
             deliv_holdout.add(dkey)
@@ -192,10 +203,11 @@ def audit_batch_delivery_consistency(
             non_rand_by_deliv.setdefault(dkey, []).append(obs)
         if bucket in ("non_focal", "excluded", "skill"):
             task_work_buckets.setdefault((obs.lesson_ref, obs.task_id), set()).add(bucket)
-        if (obs.prepare_task_mode is PrepareTaskMode.WORK
-                and obs.observation_completeness is ObservationCompleteness.COMPLETE):
-            task_complete_outcomes.setdefault(obs.task_id, set()).add(obs.outcome)
-            task_complete_refs.setdefault(obs.task_id, set()).add(obs.lesson_ref)
+        if obs.prepare_task_mode is PrepareTaskMode.WORK:
+            task_all_work_refs.setdefault(obs.task_id, set()).add(obs.lesson_ref)
+            if (obs.within_outcome_window
+                    and obs.observation_completeness is ObservationCompleteness.COMPLETE):
+                task_complete_outcomes.setdefault(obs.task_id, set()).add(obs.outcome)
 
     for did, envs in deliv_envelopes.items():
         if len(envs) > 1:
@@ -206,10 +218,16 @@ def audit_batch_delivery_consistency(
                     lesson_extra_viols.setdefault(lref, []).append("holdout_item_delivered")
                     batch_viols.append("holdout_item_delivered")
 
+    for (_tid, _seq), dids in task_seq_delivs.items():
+        if len(dids) > 1:
+            batch_viols.append("inconsistent_task_assignment")
+            for did in dids:
+                inconsistent_refs.update(deliv_refs[did])
+
     for tid, outs in task_complete_outcomes.items():
         if len(outs) > 1:
             batch_viols.append("conflicting_task_outcomes")
-            for lref in task_complete_refs[tid]:
+            for lref in task_all_work_refs[tid]:
                 lesson_extra_viols.setdefault(lref, []).append("conflicting_task_outcomes")
 
     for (lref, did), bset in deliv_buckets.items():
@@ -238,6 +256,24 @@ def audit_batch_delivery_consistency(
     return inconsistent_refs, lesson_extra_viols, batch_viols
 
 
+def audit_inactive_chronology(
+    inactive_rows_by_key: dict[tuple[LessonRef, str], list[HoldoutTrialObservation]],
+    by_lesson_task: dict[LessonRef, dict[str, list[HoldoutTrialObservation]]],
+    non_rand_rows: dict[tuple[LessonRef, str], list[HoldoutTrialObservation]],
+) -> set[LessonRef]:
+    """Return refs where randomized or non-randomized WORK rows lack strict precedence before INELIGIBLE_INACTIVE."""
+    bad: set[LessonRef] = set()
+    for (lref, tid), inact_rows in inactive_rows_by_key.items():
+        work_rows = [*by_lesson_task.get(lref, {}).get(tid, ()), *non_rand_rows.get((lref, tid), ())]
+        if not work_rows:
+            continue
+        if (any(r.delivery_sequence is None for r in (*work_rows, *inact_rows))
+                or max(r.delivery_sequence for r in work_rows if r.delivery_sequence is not None)
+                >= min(i.delivery_sequence for i in inact_rows if i.delivery_sequence is not None)):
+            bad.add(lref)
+    return bad
+
+
 def format_probability_or_rate(val: float, *, decimals: int = 4) -> str:
     """Format diagnostic probabilities and rates without collapsing tiny positive or near-1 values."""
     if val == 0.0:
@@ -248,5 +284,6 @@ def format_probability_or_rate(val: float, *, decimals: int = 4) -> str:
     if 0.0 < val < thr:
         return f"{val:.6g}"
     if 1.0 - val < thr:
-        return f"{val:.12g}"
+        s = f"{val:.12g}"
+        return f"{val:.17g}" if (s == "1" or float(s) == 1.0) else s
     return f"{val:.{decimals}f}"

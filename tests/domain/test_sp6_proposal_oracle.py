@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import struct
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -55,27 +56,21 @@ from tests.support.fs import digest_tree
 from tests.support.inc2_fixture import open_kernel_job_runtime
 
 BASE_COMMIT, C6_SIGNAL_SCOPES = pg.BASE_COMMIT, pg.C6_SIGNAL_SCOPES
-COMPONENT_ELIGIBILITY_MATRIX = pg.COMPONENT_ELIGIBILITY_MATRIX
-ELIGIBILITY_MATRIX_SPECS, OPEN_POLICY_DECISIONS = pg.ELIGIBILITY_MATRIX_SPECS, pg.OPEN_POLICY_DECISIONS
-RESERVED_SKILL_SCOPE_DIGEST_NAME = pg.RESERVED_SKILL_SCOPE_DIGEST_NAME
+COMPONENT_ELIGIBILITY_MATRIX, ELIGIBILITY_MATRIX_SPECS = pg.COMPONENT_ELIGIBILITY_MATRIX, pg.ELIGIBILITY_MATRIX_SPECS
+OPEN_POLICY_DECISIONS, RESERVED_SKILL_SCOPE_DIGEST_NAME = pg.OPEN_POLICY_DECISIONS, pg.RESERVED_SKILL_SCOPE_DIGEST_NAME
 SPEC_PATH, SPEC_SHA256 = pg.SPEC_PATH, pg.SPEC_SHA256
 ConnectedHarnessState, EligibilityOutcome, LifecyclePhase = (
     pg.ConnectedHarnessState, pg.EligibilityOutcome, pg.LifecyclePhase)
 PolicySnapshot, ProposalRequest, ProposalScope = pg.PolicySnapshot, pg.ProposalRequest, pg.ProposalScope
 apply_proposal, approve_proposal = pg.apply_proposal, pg.approve_proposal
 build_apply_challenge, evaluate_proposal_generation = pg.build_apply_challenge, pg.evaluate_proposal_generation
-evaluate_proposal_to_dto = sp6.evaluate_proposal_to_dto
-build_eligibility_matrix_report, build_proposal_oracle_report = (
-    sp6.build_eligibility_matrix_report, sp6.build_proposal_oracle_report)
-
+evaluate_proposal_to_dto, build_eligibility_matrix_report, build_proposal_oracle_report = (
+    sp6.evaluate_proposal_to_dto, sp6.build_eligibility_matrix_report, sp6.build_proposal_oracle_report)
+D_A, D_B, D_C, D_DRIFT = "sha256:" + "a" * 64, "sha256:" + "b" * 64, "sha256:" + "c" * 64, "sha256:" + "f" * 64
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURE_DIR = REPO_ROOT / "tests" / "fixtures" / "sp6" / "proposal_gen"
 DESIGN_DOC = REPO_ROOT / "docs" / "design" / "sp6-change-proposal-oracle.md"
 IMPROVEMENT_INIT = REPO_ROOT / "src" / "superbrain" / "domain" / "improvement" / "__init__.py"
-D_A = "sha256:" + "a" * 64
-D_B = "sha256:" + "b" * 64
-D_C = "sha256:" + "c" * 64
-D_DRIFT = "sha256:" + "f" * 64
 CHECKOUT_ROOT = str(Path(os.path.abspath(os.sep)) / "repos" / "demo")
 BASE_TIME = datetime(2026, 12, 6, 4, 0, tzinfo=UTC)
 
@@ -140,9 +135,8 @@ def _target_preset(
     rel, fmt, slice_id, present, outside, exe = {
         "claude_md_managed_block": ("CLAUDE.md", ManagedFormat.MARKDOWN, "super-brain-rules", True, False, False),
         "agents_md_managed_block": ("AGENTS.md", ManagedFormat.MARKDOWN, "tool-guidance", True, False, False),
-        "claude_settings_guardrail": (
-            ".claude/settings.local.json", ManagedFormat.JSON, "permissions.ask", True, True, False,
-        ),
+        "claude_settings_guardrail": (".claude/settings.local.json", ManagedFormat.JSON,
+                                      "permissions.ask", True, True, False),
         "claude_subagent_json": (".claude/agents.json", ManagedFormat.JSON, "subagents.verifier", True, True, False),
         "new_repo_script_absent": ("scripts/verify_build.py", ManagedFormat.RAW, "script-1", False, False, True),
         "codex_hooks_json": (".codex/hooks.json", ManagedFormat.JSON, "hooks.PreToolUse", True, True, False),
@@ -152,11 +146,9 @@ def _target_preset(
     return (TargetSpec(
         target_root=CHECKOUT_ROOT, rel_path=rel, managed_format=fmt, slice_id=slice_id, replacement_digest=D_B,
         base_present=present, base_digest=bdig, base_physical_id=bpid, parent_physical_id="vol-1:dir-1",
-        managed_slice_digest=sdig, outside_guidance_block=outside, executable=exe,
-    ),), (TargetSnapshotEntry(
-        target_root=CHECKOUT_ROOT, normalized_rel_path=rel, present=present, file_digest=bdig,
-        file_physical_id=bpid, parent_physical_id="vol-1:dir-1", managed_slice_digest=sdig,
-    ),)
+        managed_slice_digest=sdig, outside_guidance_block=outside, executable=exe),), (TargetSnapshotEntry(
+            target_root=CHECKOUT_ROOT, normalized_rel_path=rel, present=present, file_digest=bdig,
+            file_physical_id=bpid, parent_physical_id="vol-1:dir-1", managed_slice_digest=sdig),)
 
 
 def _skill_preset(name: str | None) -> tuple[SkillRevisionSpec | None, str | None]:
@@ -287,8 +279,10 @@ def test_spec_pin_doc_alignment_and_canonical_matrix_dto() -> None:
     assert (fx_mat["spec_path"], fx_mat["spec_sha256"], fx_mat["base_commit"]) == (SPEC_PATH, SPEC_SHA256, BASE_COMMIT)
     assert [r["row_id"] for r in fx_mat["matrix_rows"]] == [r.row_id for r in matrix_dto.matrix]
     attrs = ("component", "component_name", "channel", "trigger_signals", "requires_change_proposal",
-             "bypass_reason", "default_risk_level", "risk_policy_version", "approval_action", "open_decision_ids")
+             "bypass_reason", "default_risk_level", "risk_policy_version", "approval_action",
+             "open_decision_ids", "q25_constraint", "required_evidence")
     for raw_row, dto_row in zip(fx_mat["matrix_rows"], matrix_dto.matrix, strict=True):
+        assert "public_bundle:manifest" not in raw_row["affected_resources"]
         for attr in attrs:
             exp_val = getattr(dto_row, attr)
             assert raw_row[attr] == (list(exp_val) if isinstance(exp_val, tuple) else exp_val), raw_row["row_id"]
@@ -311,7 +305,9 @@ def test_spec_pin_doc_alignment_and_canonical_matrix_dto() -> None:
             assert raw_row["expected_channels"] == [] and raw_row["terminal_requires_layer2_verified"] is False
     fx_ids = [fd["decision_id"] for fd in fx_mat["open_decisions"]]
     assert len(fx_ids) == len(set(fx_ids)) and set(fx_ids) == {d.decision_id for d in OPEN_POLICY_DECISIONS}
-    assert all(d.decision_id in doc_text for d in OPEN_POLICY_DECISIONS)
+    doc_decs = re.findall(r"^\|\s*`(DEC-SP6-P\d+)`\s*\|\s*[^|]+\|\s*([^|]+?)\s*\|", doc_text, flags=re.MULTILINE)
+    assert [i for i, _ in doc_decs] == [d.decision_id for d in OPEN_POLICY_DECISIONS] and (
+        {i: dl for i, dl in doc_decs} == {d.decision_id: d.deadline for d in OPEN_POLICY_DECISIONS})
     matrix_signals_by_key: dict[tuple[ComponentId, DeliveryChannel], set[SignalKind]] = {}
     for row in COMPONENT_ELIGIBILITY_MATRIX:
         matrix_signals_by_key.setdefault((row.component, row.channel), set()).update(row.trigger_signals)
@@ -323,20 +319,28 @@ def test_spec_pin_doc_alignment_and_canonical_matrix_dto() -> None:
 def test_all_fixture_cases_and_positive_twins_with_canonical_report() -> None:
     """Verify every synthetic valid, evidence, drift, and Q25 case + positive twins & canonical JSON report."""
     all_raw: list[dict[str, Any]] = []
-    for fname in ("valid_and_evidence_cases.json", "drift_and_q25_cases.json"):
+    for fname, exp_n in (("valid_and_evidence_cases.json", 36), ("drift_and_q25_cases.json", 25)):
         payload = json.loads((FIXTURE_DIR / fname).read_text(encoding="utf-8"))
         assert (payload["spec_path"], payload["spec_sha256"], payload["base_commit"]) == (
-            SPEC_PATH, SPEC_SHA256, BASE_COMMIT)
+            SPEC_PATH, SPEC_SHA256, BASE_COMMIT) and len(payload["cases"]) == exp_n
         all_raw.extend(payload["cases"])
-    assert len({c["case_id"] for c in all_raw}) == len(all_raw)
-    by_id = {c["case_id"]: c for c in all_raw}
-    valid_dec_ids = {d.decision_id for d in OPEN_POLICY_DECISIONS}
+    assert len({c["case_id"] for c in all_raw}) == len(all_raw) == 61
+    by_id, valid_dec_ids = {c["case_id"]: c for c in all_raw}, {d.decision_id for d in OPEN_POLICY_DECISIONS}
+    seen_decs: set[str] = set()
     for c in all_raw:
-        assert set(c.get("open_decision_ids", ())) <= valid_dec_ids and c["twin_of"] in by_id and (
+        c_decs = c.get("open_decision_ids", ())
+        assert set(c_decs) <= valid_dec_ids and c["twin_of"] in by_id and (
             c["expected"]["final_accepted"] or by_id[c["twin_of"]]["expected"]["final_accepted"])
+        assert not c["case_id"].startswith("pos_") or c_decs
+        seen_decs.update(c_decs)
+    assert seen_decs == valid_dec_ids and sum(1 for c in all_raw if c.get("open_decision_ids")) == 51
+    assert by_id["pos_c6_publish_public_clean_high_risk"]["open_decision_ids"] == ["DEC-SP6-P03"]
+    assert by_id["neg_c6_publish_public_unclean"]["open_decision_ids"] == ["DEC-SP6-P03"]
     dtos = tuple(_run_fixture_case(c) for c in all_raw)
+    assert all(
+        dto.open_decision_ids == tuple(c.get("open_decision_ids", ())) for dto, c in zip(dtos, all_raw, strict=True))
     report = build_proposal_oracle_report(dtos)
-    assert report.total_cases >= 55 and report.matched_cases == report.total_cases and report.mismatched_cases == 0
+    assert report.total_cases == 61 and report.matched_cases == 61 and report.mismatched_cases == 0
     assert report.to_canonical_bytes() == canonical_json(report.to_dict())
 
 
@@ -359,33 +363,26 @@ def test_real_checkout_zero_mutation_q25_and_review_apply_parity(trusted_tmp: Pa
     spec = TargetSpec(
         target_root=root, rel_path="CLAUDE.md", managed_format=ManagedFormat.MARKDOWN, slice_id="s1",
         replacement_digest=r_dig, base_present=True, base_digest=t_dig, base_physical_id=tid,
-        parent_physical_id=pid, managed_slice_digest=D_C,
-    )
+        parent_physical_id=pid, managed_slice_digest=D_C)
     snap = TargetSnapshotEntry(
         target_root=root, normalized_rel_path="CLAUDE.md", present=True, file_digest=t_dig,
-        file_physical_id=tid, parent_physical_id=pid, managed_slice_digest=D_C,
-    )
+        file_physical_id=tid, parent_physical_id=pid, managed_slice_digest=D_C)
     world = WorldSnapshot(
         policy=PolicySnapshot(
             store_id="store-real-1", owner_id="dan", repo_id="repo-1", trust_generation=1, restore_epoch=0,
             risk_policy_version=RISK_POLICY_VERSION, repo_flags=RepoFlags(),
-            connected_harnesses=(ConnectedHarnessState("claude-code", "2.1.325", D_A, Layer2State.VERIFIED),),
-        ),
-        targets=(snap,), data_root=str(data_root), home_dir=str(home),
-    )
+            connected_harnesses=(ConnectedHarnessState("claude-code", "2.1.325", D_A, Layer2State.VERIFIED),)),
+        targets=(snap,), data_root=str(data_root), home_dir=str(home))
     req = ProposalRequest(
         owner_id="dan", repo_id="repo-1", signal=SignalKind.REPEATED_USER_CORRECTIONS, component=ComponentId.C1,
         scope=ProposalScope.CHECKOUT, reason="Add managed guidance block", evidence=(_ev(1), _ev(2)),
-        targets=(spec,), client_risk_hint="low",
-    )
+        targets=(spec,), client_risk_hint="low")
     dec, rec, gen_phase = evaluate_proposal_generation(req, world, now=BASE_TIME)
     assert dec.outcome is EligibilityOutcome.GENERATE_PROPOSAL and rec is not None and gen_phase.accepted
     assert not gen_phase.checkout_mutated and digest_tree(checkout) == before_tree
-    def _app_term(delta: timedelta, seen: set[str]) -> tuple[Any, Any]:
-        return approve_proposal(
-            rec, world, approval=rec.challenge_preview, channel=ApprovalChannel.TERMINAL,
-            signer_id=None, now=BASE_TIME + delta, consumed_nonces=seen,
-        )
+    def _app_term(delta: timedelta, seen: set[str]) -> tuple[pg.GeneratedProposalRecord | None, pg.PhaseOutcome]:
+        return approve_proposal(rec, world, approval=rec.challenge_preview, channel=ApprovalChannel.TERMINAL,
+                                signer_id=None, now=BASE_TIME + delta, consumed_nonces=seen)
 
     consumed: set[str] = set()
     approved, app_phase = _app_term(timedelta(seconds=30), consumed)
@@ -430,8 +427,8 @@ def test_guard_mutations_and_limit_boundary_fail_closed() -> None:
     over_req = ProposalRequest("dan", "repo-1", SignalKind.REPEATED_USER_CORRECTIONS, ComponentId.C1,
                                ProposalScope.CHECKOUT, "limit+1", evidence=(_ev(1), _ev(2)), targets=many)
     dec, rec, phase = evaluate_proposal_generation(over_req, world, now=BASE_TIME)
-    assert dec.outcome is EligibilityOutcome.REJECT_Q25_FORBIDDEN and rec is None
-    assert phase.error_code is ErrorCode.INVALID_INPUT and phase.error_reason == "target_limit_exceeded"
+    assert dec.outcome is EligibilityOutcome.REJECT_Q25_FORBIDDEN and rec is None and (
+        phase.error_code is ErrorCode.INVALID_INPUT and phase.error_reason == "target_limit_exceeded")
     _, rec_ok, _ = evaluate_proposal_generation(replace(over_req, reason="apply", targets=specs), world, now=BASE_TIME)
     assert rec_ok is not None
     approved, ok_app = approve_proposal(
@@ -443,8 +440,8 @@ def test_guard_mutations_and_limit_boundary_fail_closed() -> None:
                              "apply_channel": ApprovalChannel.SSH_KEY, "apply_signer_id": "s1"}
     assert not apply_proposal(approved, world, grant_active=False, apply_approval=apply_msg, **app_kw)[1].accepted
     swapped = replace(world, targets=(replace(snaps[0], file_physical_id="vol-1:file-swapped"),))
-    err_swap = apply_proposal(approved, swapped, apply_approval=apply_msg, **app_kw)[1].error_reason
-    assert err_swap == "target_drift:physical_identity_changed"
+    assert apply_proposal(approved, swapped, apply_approval=apply_msg,
+                          **app_kw)[1].error_reason == "target_drift:physical_identity_changed"
     with pytest.raises(BrainError):
         replace(apply_msg, recovery_scope=RecoveryScope.NONE)
     bad_msgs = (
@@ -460,9 +457,9 @@ def test_guard_mutations_and_limit_boundary_fail_closed() -> None:
                           consumed_nonces=set(), apply_channel=ApprovalChannel.SSH_KEY,
                           apply_signer_id="s1")[1].error_reason == "approval_expired"
     applied, ok_app2 = apply_proposal(approved, world, apply_approval=apply_msg, **app_kw)
-    assert applied is not None and ok_app2.accepted and ok_app2.checkout_mutated
-    assert apply_proposal(approved, world, apply_approval=apply_msg,
-                          **app_kw)[1].error_reason == "approval_nonce_replayed"
+    assert applied is not None and ok_app2.accepted and ok_app2.checkout_mutated and (
+        apply_proposal(approved, world, apply_approval=apply_msg,
+                       **app_kw)[1].error_reason == "approval_nonce_replayed")
     with pytest.raises(BrainError):
         SkillRevisionSpec(skill_id="s", revision_epoch=1, revision=1, digest=D_A,
                           resource_digests=(ResourceDigest(RESERVED_SKILL_SCOPE_DIGEST_NAME, D_B),))
@@ -480,8 +477,8 @@ def test_guard_mutations_and_limit_boundary_fail_closed() -> None:
     assert p_rec.challenge_preview.canonical_bytes() != o_rec.challenge_preview.canonical_bytes()
     sk_kw: dict[str, Any] = {"channel": ApprovalChannel.SSH_SK, "signer_id": "sk1",
                              "now": BASE_TIME, "consumed_nonces": set()}
-    err_sub = approve_proposal(o_rec, c6_w, approval=p_rec.challenge_preview, **sk_kw)[1].error_reason
-    assert err_sub == "approval_message_subject_mismatch"
+    assert approve_proposal(o_rec, c6_w, approval=p_rec.challenge_preview,
+                            **sk_kw)[1].error_reason == "approval_message_subject_mismatch"
     c6_app, ok_c6 = approve_proposal(p_rec, c6_w, approval=p_rec.challenge_preview, **sk_kw)
     assert c6_app is not None and ok_c6.accepted
     c6_msg = c6_app.challenge_preview

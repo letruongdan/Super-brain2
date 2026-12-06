@@ -35,10 +35,12 @@ def _obs(
     s_prob: float = 1.0, a_prob: float = 0.5, mode: ho.HoldoutPolicyMode = ho.HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK,
     pv: str = "pv-1", seed: int = 1, kind: ho.CandidateKind = ho.CandidateKind.LESSON,
     prep: ho.PrepareTaskMode = ho.PrepareTaskMode.WORK, deliv_seq: int | None = None,
+    lifecycle: ho.LessonLifecycleState | None = None,
 ) -> ho.HoldoutTrialObservation:
     return ho.HoldoutTrialObservation(
         tid, did, seed, pv, mode, ref, arm, delivered, s_prob, a_prob, exp, comp, out,
-        in_denominator=in_denom, candidate_kind=kind, prepare_task_mode=prep, delivery_sequence=deliv_seq)
+        in_denominator=in_denom, candidate_kind=kind, prepare_task_mode=prep,
+        delivery_sequence=deliv_seq, lifecycle_state=lifecycle)
 
 
 def test_ab_r19_p1_1_sticky_inactive_blocks_reactivation_and_enforces_evaluator_chronology() -> None:
@@ -201,7 +203,7 @@ def test_ab_r19_p2_discover_normalization_leakage_fmt_and_numeric_bounds() -> No
              comp=ho.ObservationCompleteness.MISSING, out=ho.TaskOutcomeValue.UNKNOWN, in_denom=asg.in_denominator,
              s_prob=asg.selection_probability, a_prob=asg.assignment_probability, pv=rec_rt.policy_version,
              seed=rec_rt.seed, kind=asg.kind, prep=rec_rt.prepare_task_mode,
-             deliv_seq=rec_rt.delivery_sequence)
+             deliv_seq=rec_rt.delivery_sequence + 100, lifecycle=asg.lifecycle_state)
         for asg in rec_rt.assignments
     )
     assert [row.delivered for row in disc_obs] == [True, False, False]

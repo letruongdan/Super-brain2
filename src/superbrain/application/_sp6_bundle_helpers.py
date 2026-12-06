@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
 from superbrain.application._sp6_bundle_privacy import (
@@ -23,10 +23,13 @@ from superbrain.domain.improvement.public_bundle import (
     PublicBundleManifest,
     PublicFilterFn,
     PublicSkillId,
+    RejectCode,
     ResourceExportMapping,
     SkillCandidate,
     compute_public_skill_bundle_digest,
+    compute_skill_source_digest,
     normalize_bundle_rel_path,
+    require_destination,
     scan_for_internal_leaks,
 )
 
@@ -58,10 +61,32 @@ def is_text_privacy_clean(text: str, filter_policy: FilterPolicy | None = None) 
     return True
 
 
+def sanitize_public_text(
+    text: str, filter_policy: FilterPolicy | None = None, *, placeholder: str = "<redacted>",
+) -> str:
+    """Return ``text`` only when privacy/leak-clean; otherwise replace with ``placeholder``."""
+    return text if is_text_privacy_clean(text, filter_policy) else placeholder
+
+
+def safe_rejected_destination(
+    destination: str | None, *, reject_code: RejectCode | None = None,
+    filter_policy: FilterPolicy | None = None,
+) -> str | None:
+    """Return ``destination`` only when valid, privacy-clean, and not rejected for privacy/leak reasons."""
+    if destination is None or reject_code in (RejectCode.INTERNAL_REF_LEAK, RejectCode.PRIVACY_FILTER_REJECTED):
+        return None
+    try:
+        require_destination(destination)
+    except (BrainError, PublicBundleError):
+        return None
+    return destination if is_text_privacy_clean(destination, filter_policy) else None
+
+
 def are_observed_manifests_privacy_clean(
     observed_manifests: Sequence[PublicBundleManifest], filter_policy: FilterPolicy | None = None,
+    additional_revoked_public_ids: Sequence[PublicSkillId] = (),
 ) -> bool:
-    """Validate observed manifest destinations, skill metadata, paths, and revocations for leak/privacy hygiene."""
+    """Validate observed manifests and external revocation IDs with full archive-level privacy parity."""
     policy, privacy = filter_policy if filter_policy is not None else FilterPolicy(), PrivacyFilter()
     path_policy = replace(policy, entropy_min_length=4096, entropy_min_bits=8.0)
     try:
@@ -69,7 +94,14 @@ def are_observed_manifests_privacy_clean(
             m_dict: JsonValue = manifest.to_dict()
             if scan_for_internal_leaks(m_dict):
                 return False
+            seq_meta: JsonValue = {
+                "bundle_sequence": manifest.bundle_sequence, "bundle_license": manifest.bundle_license,
+            }
+            _apply_strict(privacy, seq_meta, policy, "bad manifest metadata")
+            _apply_strict(privacy, manifest.published_at, path_policy, "bad manifest timestamp")
+            require_destination(manifest.target_destination)
             _check_public_path_privacy(privacy, manifest.target_destination, policy, path_policy, "bad manifest dest")
+            seen_paths: set[str] = set()
             for skill in manifest.skills:
                 s_meta: JsonValue = {
                     "public_name": skill.public_id.public_name, "license_spdx": skill.license_spdx,
@@ -77,16 +109,39 @@ def are_observed_manifests_privacy_clean(
                 }
                 _apply_strict(privacy, s_meta, policy, "bad manifest skill metadata")
                 for res in skill.resources:
-                    _check_public_path_privacy(privacy, res.bundle_path, policy, path_policy, "bad manifest path")
+                    r_meta: JsonValue = {"sha256": res.sha256, "size_bytes": res.size_bytes,
+                                         "license_spdx": res.license_spdx, "attribution": res.attribution}
+                    _apply_strict(privacy, r_meta, policy, "bad manifest resource metadata")
+                    if res.bundle_path not in seen_paths:
+                        seen_paths.add(res.bundle_path)
+                        _check_public_path_privacy(privacy, res.bundle_path, policy, path_policy, "bad manifest path")
+                    if res.bundle_path.startswith("skills/") and len(parts := res.bundle_path.split("/", 2)) == 3:
+                        if parts[2] not in seen_paths:
+                            seen_paths.add(parts[2])
+                            _check_public_path_privacy(privacy, parts[2], policy, path_policy, "bad manifest path")
             for rev in manifest.revocations:
-                r_meta: JsonValue = {
+                rev_meta: JsonValue = {
                     "public_name": rev.public_id.public_name, "reason_code": rev.reason_code.value,
                     "bundle_digest": rev.public_id.bundle_digest,
                 }
-                _apply_strict(privacy, r_meta, policy, "bad manifest revocation")
+                _apply_strict(privacy, rev_meta, policy, "bad manifest revocation")
+                _apply_strict(privacy, rev.revoked_at, path_policy, "bad manifest revocation timestamp")
+        for pid in additional_revoked_public_ids:
+            p_meta: JsonValue = {"public_name": pid.public_name, "bundle_digest": pid.bundle_digest}
+            if scan_for_internal_leaks(p_meta):
+                return False
+            _apply_strict(privacy, p_meta, policy, "bad additional revocation")
     except (BrainError, PublicBundleError):
         return False
     return True
+
+
+def _verify_candidate_digests(cand: SkillCandidate) -> None:
+    for res in cand.resources:
+        if digest_bytes(res.raw_bytes) != res.source_digest:
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "known candidate resource source_digest mismatch")
+    if compute_skill_source_digest(cand.resources) != cand.skill_ref.digest:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "known candidate skill_ref digest mismatch")
 
 
 def match_known_export_records(
@@ -97,6 +152,7 @@ def match_known_export_records(
     eff = fn if fn is not None else make_privacy_public_filter()
     by_pid: dict[PublicSkillId, ExportedSkillRecord] = {}
     for cand in known_candidates:
+        _verify_candidate_digests(cand)
         for entry in (e for m in observed_manifests for e in m.skills):
             if entry.public_id.public_name != cand.public_name or len(entry.resources) != len(cand.resources):
                 continue
@@ -123,3 +179,23 @@ def match_known_export_records(
                         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "ambiguous known_candidates match for public_id")
                     by_pid[entry.public_id] = rec
     return list(by_pid.values())
+
+
+def match_known_export_records_by_sequence(
+    observed_manifests: Sequence[PublicBundleManifest],
+    known_candidates_by_sequence: Mapping[int, Sequence[SkillCandidate]],
+    fn: PublicFilterFn | None = None,
+) -> dict[int, list[ExportedSkillRecord]]:
+    """Resolve per-sequence ``ExportedSkillRecord`` lists when ``PublicSkillId`` repeats across exports."""
+    eff = fn if fn is not None else make_privacy_public_filter()
+    for cands in known_candidates_by_sequence.values():
+        for cand in cands:
+            _verify_candidate_digests(cand)
+    out: dict[int, list[ExportedSkillRecord]] = {}
+    for manifest in observed_manifests:
+        cands = known_candidates_by_sequence.get(manifest.bundle_sequence, ())
+        if cands:
+            matched = match_known_export_records([manifest], cands, eff)
+            if matched:
+                out[manifest.bundle_sequence] = matched
+    return out

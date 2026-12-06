@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from superbrain.core._kernel_approval import ApprovalAction, RecoveryScope
-from superbrain.core._kernel_base import require_opaque_id, require_positive_int
+from superbrain.core._kernel_approval import ApprovalAction, RecoveryScope, TargetFile
+from superbrain.core._kernel_base import ResourceDigest, require_opaque_id, require_positive_int
 from superbrain.core.errors import BrainError, ErrorCode
 
 
 @dataclass(frozen=True)
 class RecoveryGrant:
-    """Scoped policy-store recovery grant bound to journal, proposal, subject, action, and trust generation."""
+    """Scoped policy-store recovery grant bound to journal, proposal, approval receipt, and payload."""
 
     journal_id: str
     proposal_id: str
@@ -19,6 +19,12 @@ class RecoveryGrant:
     action: ApprovalAction
     trust_generation: int
     recovery_scope: RecoveryScope
+    store_id: str
+    owner_id: str
+    subject_revision: int
+    resource_digests: tuple[ResourceDigest, ...]
+    target_files: tuple[TargetFile, ...]
+    approval_receipt_id: str
     active: bool = True
 
     def __post_init__(self) -> None:
@@ -31,5 +37,17 @@ class RecoveryGrant:
         require_positive_int(self.trust_generation)
         if not isinstance(self.recovery_scope, RecoveryScope):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid recovery_scope")
+        require_opaque_id(self.store_id, label="store_id")
+        require_opaque_id(self.owner_id, label="owner_id")
+        require_positive_int(self.subject_revision)
+        if not isinstance(self.resource_digests, tuple) or any(
+            not isinstance(d, ResourceDigest) for d in self.resource_digests
+        ):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid recovery grant resource_digests")
+        if not isinstance(self.target_files, tuple) or any(
+            not isinstance(t, TargetFile) for t in self.target_files
+        ):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid recovery grant target_files")
+        require_opaque_id(self.approval_receipt_id, label="approval_receipt_id")
         if type(self.active) is not bool:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid active flag")

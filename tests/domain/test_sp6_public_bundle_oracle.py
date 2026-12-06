@@ -67,22 +67,19 @@ def _build_resources(
         raw = (base64.b64decode(_s(row, "content_base64"))
                if "content_base64" in row else _s(row, "content_utf8").encode())
         assert digest_bytes(raw) == dig
-        inputs[key] = pb.SkillResourceInput(
-            _s(row, "rel_path"), raw, dig, _b(row, "executable"), _b(row, "command_reference")
-        )
+        inputs[key] = pb.SkillResourceInput(_s(row, "rel_path"), raw, dig, _b(row, "executable"),
+                                            _b(row, "command_reference"))
         mode = _s(row, "rights_source")
         if mode == "standalone":
             standalone.append(pb.ResourceDistributionEntry(
                 dig, pb.ResourceOrigin(_s(row, "origin")), pb.RightsStatus(_s(row, "rights_status")),
                 _os(row, "license_spdx"), _b(row, "redistribution_permitted"),
-                _b(row, "provenance_verified"), _os(row, "attribution"),
-            ))
+                _b(row, "provenance_verified"), _os(row, "attribution")))
         elif mode == "sp5_inventory":
             sp5.append(pb.Sp5InventoryRecord(
                 _s(row, "catalog_entry_id"), dig, _s(row, "sp5_source_kind"), _b(row, "provenance_verified"),
                 _os(row, "license_spdx"), _b(row, "license_verified"), _b(row, "redistribution_allowed"),
-                _os(row, "attribution"),
-            ))
+                _os(row, "attribution")))
     matrix: dict[str, pb.ResourceDistributionEntry] = {r.resource_digest: r.to_distribution_entry() for r in sp5}
     matrix.update({e.resource_digest: e for e in standalone})
     return inputs, matrix, sp5
@@ -91,28 +88,20 @@ def _build_resources(
 def _cand(spec: JsonDict, inputs: dict[str, pb.SkillResourceInput], *, owner_id: str = OWNER_ID) -> pb.SkillCandidate:
     resources = tuple(inputs[k] for k in _sl(spec["resource_keys"]))
     lineage = frozenset(
-        LineageRef(
-            owner_id=owner_id, repo_id=rid,
-            source=ObjectRef(kind="skill_blob", id=f"obj-{rid}-{_s(spec, 'public_name')}",
-                             revision=1, digest=resources[0].source_digest),
-        )
-        for rid in _sl(spec.get("lineage_repos", ["repo-public-ok"]))
-    )
+        LineageRef(owner_id=owner_id, repo_id=rid, source=ObjectRef(
+            kind="skill_blob", id=f"obj-{rid}-{_s(spec, 'public_name')}",
+            revision=1, digest=resources[0].source_digest))
+        for rid in _sl(spec.get("lineage_repos", ["repo-public-ok"])))
     return pb.SkillCandidate(
-        skill_ref=pb.SkillRef(
-            _s(spec, "skill_id"), _i(spec, "revision_epoch"), _i(spec, "revision"),
-            pb.compute_skill_source_digest(resources),
-        ),
+        skill_ref=pb.SkillRef(_s(spec, "skill_id"), _i(spec, "revision_epoch"), _i(spec, "revision"),
+                              pb.compute_skill_source_digest(resources)),
         public_name=_s(spec, "public_name"), summary=_s(spec, "summary"), owner_id=owner_id,
         scope=pb.SkillScope(_s(spec, "scope")) if "scope" in spec else pb.SkillScope.OWNER,
-        lifecycle_state=(
-            pb.SkillLifecycleState(_s(spec, "lifecycle_state"))
-            if "lifecycle_state" in spec else pb.SkillLifecycleState.ACTIVE
-        ),
+        lifecycle_state=(pb.SkillLifecycleState(_s(spec, "lifecycle_state"))
+                         if "lifecycle_state" in spec else pb.SkillLifecycleState.ACTIVE),
         resources=resources, lineage=lineage,
         unknown_source=_b(spec, "unknown_source") if "unknown_source" in spec else False,
-        internal_forbidden_tokens=tuple(_sl(spec.get("internal_forbidden_tokens", []))),
-    )
+        internal_forbidden_tokens=tuple(_sl(spec.get("internal_forbidden_tokens", []))))
 
 
 def _sign_pub(
@@ -134,33 +123,24 @@ def _sign_pub(
 
 def _sign_rec(policy: pb.PolicyBundleState, subject_id: str, *, nonce: str) -> ka.ApprovalMessage:
     return ka.ApprovalMessage(
-        store_id=policy.store_id, owner_id=policy.owner_id, trust_generation=policy.trust_generation,
-        action=ka.ApprovalAction.POLICY_CHANGE, subject_id=subject_id, subject_revision=1,
-        resource_digests=(), target_files=(), risk_level=ka.RiskLevel.HIGH,
-        risk_policy_version=policy.risk_policy_version, recovery_scope=ka.RecoveryScope.NONE,
-        nonce=nonce, expires_at=NOW + timedelta(minutes=5),
-    )
+        policy.store_id, policy.owner_id, policy.trust_generation, ka.ApprovalAction.POLICY_CHANGE, subject_id,
+        1, (), (), ka.RiskLevel.HIGH, policy.risk_policy_version, ka.RecoveryScope.NONE,
+        nonce, NOW + timedelta(minutes=5))
 
 
 def _base_policy(owner_id: str = OWNER_ID) -> pb.PolicyBundleState:
     return pb.PolicyBundleState(
-        store_id=STORE_ID, owner_id=owner_id, trust_generation=1,
-        o1_policy=pb.O1LicensePolicy(pb.O1DecisionStatus.FIXTURE_PROVISIONAL, "Apache-2.0"),
-        repo_policies={
-            "repo-public-ok": pb.RepoExportPolicy("repo-public-ok", owner_id, True, True),
-            "repo-egress-off": pb.RepoExportPolicy("repo-egress-off", owner_id, False, True),
-            "repo-export-off": pb.RepoExportPolicy("repo-export-off", owner_id, True, False),
-        },
-    )
+        STORE_ID, owner_id, 1, pb.O1LicensePolicy(pb.O1DecisionStatus.FIXTURE_PROVISIONAL, "Apache-2.0"),
+        repo_policies={"repo-public-ok": pb.RepoExportPolicy("repo-public-ok", owner_id, True, True),
+                       "repo-egress-off": pb.RepoExportPolicy("repo-egress-off", owner_id, False, True),
+                       "repo-export-off": pb.RepoExportPolicy("repo-export-off", owner_id, True, False)})
 
 
 def _assert_no_leaks(archive_text: str) -> None:
-    for tok in (
-        '"skill_id"', '"revision_epoch"', '"owner_id"', '"repo_id"', '"checkout_id"', '"task_id"',
-        '"evidence"', '"lineage"', '"sp5_inventory_ref"', "sk-internal-secret-99",
-        "chk-internal-01", "ev-internal-02", "own-alpha-1", "repo-public-ok",
-    ):
-        assert tok not in archive_text
+    toks = ('"skill_id"', '"revision_epoch"', '"owner_id"', '"repo_id"', '"checkout_id"', '"task_id"', '"evidence"',
+            '"lineage"', '"sp5_inventory_ref"', "sk-internal-secret-99", "chk-internal-01", "ev-internal-02",
+            "own-alpha-1", "repo-public-ok")
+    assert all(tok not in archive_text for tok in toks)
 
 
 def test_fixtures_pin_spec_and_open_decisions() -> None:
@@ -262,7 +242,7 @@ def test_manifest_rights_matrix_and_fail_closed_twins() -> None:
             assert pub_dto.to_json() == pub_dto.to_json_bytes().decode("utf-8")
             _assert_no_leaks(json.dumps(out.archive.to_dict(), sort_keys=True))
         else:
-            assert out is None and pub_dto.reject_code == _s(case, "expected_reject_code"), cid
+            assert out is None and pub_dto.reject_code == _s(case, "expected_reject_code") and trace == [], cid
 
 
 def test_public_id_ignores_internal_epochs_and_readiness() -> None:
@@ -282,8 +262,8 @@ def test_public_id_ignores_internal_epochs_and_readiness() -> None:
     rdy = app.inspect_public_bundle_readiness(
         [ca], policy=pol, lock=pb.LockHwmState(), rights_matrix=matrix,
         target_destination=DEST, published_at=PUBLISHED_AT)
-    assert rdy.ready_for_staging
-    assert json.loads(rdy.to_json())["real_api_prerequisites"] == list(app.REAL_API_PREREQUISITES)
+    assert rdy.ready_for_staging and json.loads(rdy.to_json())["real_api_prerequisites"] == list(
+        app.REAL_API_PREREQUISITES)
     with pytest.raises(pb.PublicBundleError) as pbe:
         pb.default_public_filter(b"\xff\xfesecret", "assets/bin.dat")
     assert pbe.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
@@ -292,8 +272,7 @@ def test_public_id_ignores_internal_epochs_and_readiness() -> None:
         raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "bad version")
     _, ver_dto = app.stage_public_bundle_for_approval(
         [ca], policy=pol, lock=pb.LockHwmState(), rights_matrix=matrix,
-        target_destination=DEST, published_at=PUBLISHED_AT, filter_fn=bad_ver,
-    )
+        target_destination=DEST, published_at=PUBLISHED_AT, filter_fn=bad_ver)
     assert ver_dto.reject_code is None and ver_dto.error_code == ErrorCode.UNSUPPORTED_VERSION.value
     with pytest.raises(BrainError):
         pb.LockHwmState(schema_version=99)
@@ -348,9 +327,16 @@ def _pub(
     return out.policy, out.lock, out.archive, apr
 
 
+def _scenarios_by_id(rev_fx: JsonDict) -> dict[str, JsonDict]:
+    items = _dl(rev_fx["scenarios"])
+    sids = [_s(s, "scenario_id") for s in items]
+    assert len(sids) == len(set(sids))
+    return dict(zip(sids, items, strict=True))
+
+
 def test_case104_crash_main_restore_and_component_quarantine() -> None:
     rev_fx, inputs, matrix, pol, cands = _rev_ctx()
-    scens = {s["scenario_id"]: s for s in _dl(rev_fx["scenarios"])}
+    scens = _scenarios_by_id(rev_fx)
     s_crash = scens["case104_crash_after_emit_before_complete"]
     s_main = scens["case104_backup_main_export_quarantine_restore_main"]
     s_comp = scens["case104_component_quarantine_restore_main"]
@@ -362,15 +348,13 @@ def test_case104_crash_main_restore_and_component_quarantine() -> None:
     assert p_crash.next_bundle_sequence == _i(s_crash, "expected_next_bundle_sequence")
     revs = pb.compute_required_revocations(
         pb.revoke_skill_id(p_crash, cands["skill_r"].skill_ref.skill_id, revoked_at=COMPLETED_AT),
-        fallback_timestamp=COMPLETED_AT,
-    )
+        fallback_timestamp=COMPLETED_AT)
     assert len(revs) == 1 and revs[0].reason_code.value == _s(s_crash, "expected_revocation_reason_on_withdraw")
     st_r, _ = _st(cands["skill_r"], pol, pb.LockHwmState(), matrix)
     assert st_r is not None
     _, rep_dto = app.publish_public_bundle_checked(
         st_r, export_id="exp-104a-dup", approval=apr, current_candidates=[cands["skill_r"]],
-        policy=p_crash, lock=l_crash, rights_matrix=matrix, now=NOW, completed_at=COMPLETED_AT,
-    )
+        policy=p_crash, lock=l_crash, rights_matrix=matrix, now=NOW, completed_at=COMPLETED_AT)
     assert rep_dto.reject_code == pb.RejectCode.APPROVAL_INVALID.value
     done = pb.record_export_completed(p_crash, export_id="exp-104a", completed_at=COMPLETED_AT)
     assert done.export_intents["exp-104a"].status.value == _s(s_crash, "expected_status_after_replay_complete")
@@ -381,9 +365,8 @@ def test_case104_crash_main_restore_and_component_quarantine() -> None:
                                     {r.source_digest: r.raw_bytes for r in sr.resources})
     pr, lr, arch_r, _ = _pub(sr, pol=pol, lock=pb.LockHwmState(), matrix=matrix,
                              export_id="exp-104b", nonce="n-104b", main_store=bkp)
-    pq = pb.revoke_skill_id(
-        pb.quarantine_digest(pr, sr.skill_ref.digest), sr.skill_ref.skill_id, revoked_at=COMPLETED_AT
-    )
+    pq = pb.revoke_skill_id(pb.quarantine_digest(pr, sr.skill_ref.digest),
+                            sr.skill_ref.skill_id, revoked_at=COMPLETED_AT)
     with pytest.raises(BrainError):
         pb.restore_main_store(bkp, new_writer_epoch=1)
     restored = pb.restore_main_store(bkp, new_writer_epoch=_i(s_main, "restored_writer_epoch"))
@@ -411,7 +394,7 @@ def test_case104_crash_main_restore_and_component_quarantine() -> None:
         pb.RevocationReasonCode.DISTRIBUTION_RIGHTS_REVOKED}
 def test_case104_policy_restore_and_post_sign_revocation() -> None:
     rev_fx, _, matrix, backup_pol, cands = _rev_ctx()
-    scens = {s["scenario_id"]: s for s in _dl(rev_fx["scenarios"])}
+    scens = _scenarios_by_id(rev_fx)
     s_loss = scens["case104_policy_restore_loses_export_history_and_repeats"]
     s_stale = scens["case104_revoke_published_after_next_manifest_signed"]
     reg = [pb.ExternalPublishedRegistry(DEST)]
@@ -436,31 +419,51 @@ def test_case104_policy_restore_and_post_sign_revocation() -> None:
     sc = cands["skill_clean"]
     st2, _ = _st(sc, rec_pol, rec_lock, matrix, ts=COMPLETED_AT)
     assert st2 is not None and not st2.manifest.revocations
-    def pub_c(st: pb.StagedPublicBundle, eid: str, apr: pb.SkillPublishApproval, p: pb.PolicyBundleState) -> str | None:
-        _, dto = app.publish_public_bundle_checked(
-            st, export_id=eid, approval=apr, current_candidates=[sc], policy=p, lock=rec_lock,
-            rights_matrix=matrix, now=NOW, completed_at=COMPLETED_AT)
-        return dto.reject_code if dto.outcome == "rejected" else f"ok:{len(dto.revoked_public_ids)}"
+    def pub_c(
+        st: pb.StagedPublicBundle, eid: str, apr: pb.SkillPublishApproval, p: pb.PolicyBundleState,
+        cand_obj: pb.SkillCandidate = sc, lock_obj: pb.LockHwmState = rec_lock, *, emit: bool = False,
+    ) -> tuple[str | None, app.PublishLifecycleOutcome | None]:
+        trace: list[str] = []
+        kw: dict[str, object] = {}
+        if emit:
+            kw = {"emit_fn": lambda _a: trace.append("emit") or True,
+                  "on_intent_committed": lambda _p, _l: trace.append("commit")}
+        out, dto = app.publish_public_bundle_checked(
+            st, export_id=eid, approval=apr, current_candidates=[cand_obj], policy=p, lock=lock_obj,
+            rights_matrix=matrix, now=NOW, completed_at=COMPLETED_AT, **kw)  # type: ignore[arg-type]
+        if dto.outcome == "rejected":
+            assert not trace
+            return dto.reject_code, out
+        assert trace == ["commit", "emit"] and dto.outcome == "published"
+        return f"ok:{len(dto.revoked_public_ids)}", out
 
     old_apr = _sign_pub(st2, backup_pol, (sc.skill_ref,), nonce="n-og")
-    assert pub_c(st2, "exp-old", old_apr, rec_pol) == pb.RejectCode.APPROVAL_TRUST_GENERATION_MISMATCH.value
+    assert pub_c(st2, "exp-old", old_apr, rec_pol)[0] == pb.RejectCode.APPROVAL_TRUST_GENERATION_MISMATCH.value
     apr2_stale = _sign_pub(st2, rec_pol, (sc.skill_ref,), nonce="n-seq2-stale")
     pol_rev = pb.revoke_skill_id(rec_pol, cands["skill_r"].skill_ref.skill_id, revoked_at=COMPLETED_AT)
-    assert pub_c(st2, "exp-seq2-bad", apr2_stale, pol_rev) == _s(s_stale, "expected_stale_reject_code")
+    assert pub_c(st2, "exp-seq2-bad", apr2_stale, pol_rev)[0] == _s(s_stale, "expected_stale_reject_code")
 
     st2_new, _ = _st(sc, pol_rev, rec_lock, matrix, ts=COMPLETED_AT)
     assert st2_new is not None and st2_new.manifest.revocations[0].public_id == r1_pid
-    assert pub_c(st2_new, "exp-seq2-reuse", apr2_stale, pol_rev) == _s(s_stale, "expected_reused_sig_reject_code")
-    assert pub_c(st2_new, "exp-seq2-ok", _sign_pub(st2_new, pol_rev, (sc.skill_ref,), nonce="n-ok"), pol_rev) == "ok:1"
+    assert pub_c(st2_new, "exp-seq2-mismatch", apr2_stale, pol_rev)[0] == _s(s_stale, "expected_reused_sig_reject_code")
+    ok_res, out_ok = pub_c(st2_new, "exp-seq2-ok", _sign_pub(st2_new, pol_rev, (sc.skill_ref,), nonce="n-ok"),
+                           pol_rev, emit=True)
+    assert ok_res == "ok:1" and out_ok is not None
+    st3, _ = _st(cands["skill_alpha"], out_ok.policy, out_ok.lock, matrix, ts=COMPLETED_AT)
+    assert st3 is not None
+    burn_apr = _sign_pub(st3, out_ok.policy, (cands["skill_alpha"].skill_ref,), nonce="n-ok")
+    assert pub_c(st3, "exp-seq3-reuse", burn_apr, out_ok.policy, cands["skill_alpha"],
+                 out_ok.lock)[0] == pb.RejectCode.APPROVAL_INVALID.value
     bad_dup = [obs[0], pb.PublicBundleManifest(1, COMPLETED_AT, DEST, "Apache-2.0", st2_new.manifest.skills, ())]
-    with pytest.raises(BrainError):
-        _rec(live_pol, live_lock, bad_dup, nonce="n-dup")
+    with pytest.raises(BrainError) as dup_exc:
+        _rec(live_pol, live_lock, bad_dup, nonce="n-dup", known=(cands["skill_r"], sc))
+    assert dup_exc.value.code is ErrorCode.INTEGRITY_FAILURE and "conflicts" in dup_exc.value.message.lower()
     assert isinstance(ResourceDigest, type) and ErrorCode.INVALID_INPUT.value == "invalid_input"
 
 
 def test_case104_marker_restore_hwm_fence_and_reconcile_coverage() -> None:
     rev_fx, inputs, matrix, bkp_pol, cands = _rev_ctx()
-    scens = {s["scenario_id"]: s for s in _dl(rev_fx["scenarios"])}
+    scens = _scenarios_by_id(rev_fx)
     s_mark = scens["case104_policy_restore_marker_regression"]
     s_cov = scens["case104_reconcile_rejects_empty_or_gapped_manifests"]
     q_dig = inputs["res_shared_component"].source_digest
@@ -481,11 +484,14 @@ def test_case104_marker_restore_hwm_fence_and_reconcile_coverage() -> None:
                          export_id="e1", nonce="n1")
     p2, l2, a2, _ = _pub(cands["skill_clean"], pol=p1, lock=l1, matrix=matrix, export_id="e2", nonce="n2")
     lost_pol, lost_lock = pb.restore_policy_store(p2, l2, bkp_pol)
-    bad_cases: list[tuple[list[pb.PublicBundleManifest], str]] = [([], "n-empty"), ([a2.manifest], "n-gap")]
-    for bad_obs, nonce in bad_cases:
+    bad_cases: list[tuple[list[pb.PublicBundleManifest], str, tuple[pb.SkillCandidate, ...]]] = [
+        ([], "n-empty", ()), ([a2.manifest], "n-gap", (cands["skill_clean"],)),
+    ]
+    for bad_obs, nonce, kn in bad_cases:
         with pytest.raises(BrainError) as err:
-            _rec(lost_pol, lost_lock, bad_obs, nonce=nonce)
-        assert err.value.code.value == _s(s_cov, "expected_error_code")
+            _rec(lost_pol, lost_lock, bad_obs, nonce=nonce, known=kn)
+        assert err.value.code.value == _s(s_cov, "expected_error_code") and (
+            not bad_obs or "missing" in err.value.message.lower())
     ok_pol, _, ok_dto = _rec(lost_pol, lost_lock, [a1.manifest, a2.manifest], nonce="n-full",
                              known=(cands["skill_r"], cands["skill_clean"]))
     assert ok_dto.outcome == "reconciled" and not ok_pol.reconciliation_required and ok_pol.next_bundle_sequence == 3

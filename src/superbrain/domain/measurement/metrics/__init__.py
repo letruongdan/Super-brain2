@@ -255,6 +255,7 @@ def _compute_lessons(items: Sequence[LessonBenefitInput]) -> tuple[tuple[LessonB
     for item in sorted(deduped.values(), key=lambda x: (x.lesson_id, x.revision_epoch, x.revision, x.digest)):
         has_est = item.effect_estimate is not None and item.ci_low is not None and item.ci_high is not None
         causal_ok = (item.deployment_mode == "multi_user" and item.quality_gates_passed
+                     and not item.failure_reasons
                      and item.control_n >= _MIN_CAUSAL_ARM_N and item.treatment_n >= _MIN_CAUSAL_ARM_N and has_est)
         label = ClaimLabel.CAUSAL if causal_ok else (
             ClaimLabel.CORRELATIONAL if has_est else ClaimLabel.UNAVAILABLE

@@ -432,7 +432,8 @@ class LessonBenefitInput:
              and (self.ci_low is None or self.ci_high is None or self.ci_low <= self.ci_high)
              and (self.effect_estimate is None or ((self.ci_low is None or self.ci_low <= self.effect_estimate)
                   and (self.ci_high is None or self.effect_estimate <= self.ci_high)))
-             and self.deployment_mode in ("single_user", "multi_user"))
+             and self.deployment_mode in ("single_user", "multi_user")
+             and not (self.quality_gates_passed and self.failure_reasons))
         _oid_tup(self.failure_reasons)
 
 

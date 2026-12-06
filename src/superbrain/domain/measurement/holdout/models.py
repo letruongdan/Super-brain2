@@ -290,13 +290,9 @@ class DeliveryRequest:
             raise BrainError(ErrorCode.INVALID_INPUT, "duplicate candidate lesson_ref in delivery")
         require_sha256_digest(self.request_digest)
         expected = compute_request_digest_for_fields(
-            mode_value=self.mode.value,
-            task_id=self.task_id,
-            principal_id=self.principal_id,
-            repo_id=self.repo_id,
-            checkout_id=self.checkout_id,
-            candidate_dicts=[c.to_dict() for c in self.candidates],
-        )
+            mode_value=self.mode.value, task_id=self.task_id, principal_id=self.principal_id,
+            repo_id=self.repo_id, checkout_id=self.checkout_id,
+            candidate_dicts=[c.to_dict() for c in self.candidates])
         if self.request_digest != expected:
             raise BrainError(ErrorCode.INVALID_INPUT, "request_digest mismatch")
 
@@ -316,12 +312,14 @@ class CandidateAssignment:
     policy_version: str
     in_denominator: bool
     carryover_detected: bool = False
+    lifecycle_state: LessonLifecycleState | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.ref, LessonRef):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid ref")
         _require_enums(
-            (self.kind, CandidateKind), (self.arm, HoldoutArm), (self.exclusion_reason, LessonExclusionReason)
+            (self.kind, CandidateKind), (self.arm, HoldoutArm), (self.exclusion_reason, LessonExclusionReason),
+            *((self.lifecycle_state, LessonLifecycleState),) if self.lifecycle_state is not None else (),
         )
         _require_attrs(self, require_bool, "delivered", "focal_selected", "in_denominator", "carryover_detected")
         _require_attrs(self, require_probability, "selection_probability", "assignment_probability")
@@ -338,7 +336,9 @@ class CandidateAssignment:
                 self.kind is CandidateKind.SKILL and self.delivered and none_excl and not self.in_denominator
             ),
             HoldoutArm.INELIGIBLE_INACTIVE: not self.delivered and not self.in_denominator,
-            HoldoutArm.OUT_OF_SCOPE_DISCOVER: not self.in_denominator,
+            HoldoutArm.OUT_OF_SCOPE_DISCOVER: (
+                not self.in_denominator and (self.kind is CandidateKind.HANDOFF or not self.delivered)
+            ),
         }
         if not arm_checks[self.arm]:
             raise BrainError(ErrorCode.INVALID_INPUT, f"invalid {self.arm.value} arm invariants")
@@ -411,6 +411,7 @@ class HoldoutTrialObservation(_DictMixin):
     candidate_kind: CandidateKind = CandidateKind.LESSON
     consistent_with_prior_task_delivery: bool = True
     delivery_sequence: int | None = None
+    lifecycle_state: LessonLifecycleState | None = None
 
     def __post_init__(self) -> None:
         _require_attrs(self, require_opaque_id, "task_id", "delivery_id", "policy_version")
@@ -423,6 +424,7 @@ class HoldoutTrialObservation(_DictMixin):
             (self.exposure_evidence, ExposureEvidence), (self.observation_completeness, ObservationCompleteness),
             (self.outcome, TaskOutcomeValue), (self.prepare_task_mode, PrepareTaskMode),
             (self.candidate_kind, CandidateKind),
+            *((self.lifecycle_state, LessonLifecycleState),) if self.lifecycle_state is not None else (),
         )
         _require_attrs(self, require_probability, "selection_probability", "assignment_probability")
         for opt_flag, lbl in ((self.repeat_error, "repeat_error"), (self.user_correction, "user_correction")):
@@ -485,6 +487,8 @@ class QualityGateConfig:
         _require_attrs(self, require_probability, "max_srm_chi2_p_floor", "max_missing_rate",
                        "max_differential_missingness", "min_show_read_ack_coverage",
                        "max_holdout_exposure_leakage_rate", "max_carryover_violation_rate")
+        if self.max_holdout_exposure_leakage_rate != 0.0:
+            raise BrainError(ErrorCode.INVALID_INPUT, "max_holdout_exposure_leakage_rate must be 0.0")
         require_bool(self.allow_uncorrected_peeking, label="allow_uncorrected_peeking")
         if not (0.0 < require_probability(self.alpha, label="alpha") < 0.5):
             raise BrainError(ErrorCode.INVALID_INPUT, "alpha must lie in (0, 0.5)")

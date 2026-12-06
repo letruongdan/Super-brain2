@@ -103,6 +103,10 @@ def _parse_observation(raw: dict[str, object]) -> HoldoutTrialObservation:
         is_excluded=cast(bool, raw["is_excluded"]),
         prepare_task_mode=PrepareTaskMode(cast(str, raw["prepare_task_mode"])),
         candidate_kind=CandidateKind(cast(str, raw["candidate_kind"])),
+        delivery_sequence=cast(int | None, raw.get("delivery_sequence")),
+        consistent_with_prior_task_delivery=bool(raw.get("consistent_with_prior_task_delivery", True)),
+        lifecycle_state=LessonLifecycleState(cast(str, raw["lifecycle_state"]))
+        if "lifecycle_state" in raw else LessonLifecycleState.ACTIVE,
     )
 
 
@@ -138,6 +142,8 @@ def test_package_layout_and_exact_measurement_init_bytes() -> None:
 def test_option_i_vs_option_ii_comparison_and_canonical_dto() -> None:
     fixture = _load_fixture("option_comparison_multi_lesson_multi_delivery.json")
     cases = cast(list[dict[str, object]], fixture["cases"])
+    cids = [cast(str, c["case_id"]) for c in cases]
+    assert len(cids) == len(set(cids)) == 2
     for case in cases:
         assert cast(list[str], case["open_policy_decisions"])
         requests = tuple(_parse_request(r) for r in cast(list[dict[str, object]], case["requests"]))
@@ -146,14 +152,18 @@ def test_option_i_vs_option_ii_comparison_and_canonical_dto() -> None:
             holdout_probability=cast(float, case["holdout_probability"]), requests=requests,
             focal_strategy=FocalSelectionStrategy(cast(str, case["focal_strategy"])),
         )
-        assert isinstance(report, OptionComparisonReportDto)
-        assert dataclasses.is_dataclass(report)
+        assert isinstance(report, OptionComparisonReportDto) and dataclasses.is_dataclass(report)
         expected = cast(dict[str, object], case["expected"])
-        assert report.option_i.to_dict() == expected["option_i"]
-        assert report.option_ii.to_dict() == expected["option_ii"]
+        assert report.option_i.to_dict() == expected["option_i"] and report.option_ii.to_dict() == expected["option_ii"]
         assert report.option_i.max_holdouts_per_task <= 1 and report.option_i.tasks_with_multiple_holdouts == 0
         assert report.option_ii.max_holdouts_per_task >= 2 and report.option_ii.tasks_with_multiple_holdouts >= 1
         assert report.option_i.multi_delivery_consistent and report.option_ii.multi_delivery_consistent
+        inv = cast(dict[str, bool] | None, expected.get("invariants"))
+        if inv is not None:
+            assert inv["option_i_max_holdouts_per_task_le_1"] is (report.option_i.max_holdouts_per_task <= 1)
+            assert inv["option_ii_has_multi_holdout_tasks"] is (report.option_ii.tasks_with_multiple_holdouts >= 1)
+            assert inv["both_multi_delivery_consistent"] is (
+                report.option_i.multi_delivery_consistent and report.option_ii.multi_delivery_consistent)
         encoded = report.to_json()
         assert encoded.encode("utf-8") == canonical_json(report.to_dict())
         parsed = json.loads(encoded)
@@ -168,22 +178,15 @@ def test_retry_idempotency_multi_delivery_and_exclusions() -> None:
     conflict_req = _parse_request(cast(dict[str, object], case0["idempotency_conflict_request"]))
 
     for mode in (HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON):
-        sim = HoldoutSimulator(
-            seed=20261206,
-            policy=HoldoutPolicyConfig(policy_version=f"v-{mode.value}", mode=mode, holdout_probability=0.30),
-        )
-        first = sim.assign_delivery(requests[0])
-        retry = sim.assign_delivery(requests[1])
-        second_delivery = sim.assign_delivery(requests[2])
-        assert first.replayed_from_idempotency is False
-        assert retry.replayed_from_idempotency is True
-        assert retry.delivery_id == first.delivery_id
-        assert retry.assignments == first.assignments
-        assert second_delivery.delivery_id != first.delivery_id
-        assert second_delivery.consistent_with_prior_task_delivery is True
+        sim = HoldoutSimulator(seed=20261206, policy=HoldoutPolicyConfig(
+            policy_version=f"v-{mode.value}", mode=mode, holdout_probability=0.30))
+        first, retry, second_delivery = (
+            sim.assign_delivery(requests[0]), sim.assign_delivery(requests[1]), sim.assign_delivery(requests[2]))
+        assert first.replayed_from_idempotency is False and retry.replayed_from_idempotency is True
+        assert retry.delivery_id == first.delivery_id and retry.assignments == first.assignments
+        assert second_delivery.delivery_id != first.delivery_id and second_delivery.consistent_with_prior_task_delivery
         for a1, a2 in zip(first.assignments, second_delivery.assignments, strict=True):
-            assert a1.ref == a2.ref
-            assert a1.arm == a2.arm
+            assert a1.ref == a2.ref and a1.arm == a2.arm
 
         with pytest.raises(BrainError) as exc_info:
             sim.assign_delivery(conflict_req)
@@ -217,7 +220,10 @@ def test_retry_idempotency_multi_delivery_and_exclusions() -> None:
 
 def test_causal_quality_gates_positive_and_negative_twins() -> None:
     fixture = _load_fixture("causal_gates_positive_and_negative_twins.json")
-    for case in cast(list[dict[str, object]], fixture["cases"]):
+    cases = cast(list[dict[str, object]], fixture["cases"])
+    cids = [cast(str, c["case_id"]) for c in cases]
+    assert len(cids) == len(set(cids)) == 9
+    for case in cases:
         assert cast(list[str], case["open_policy_decisions"])
         observations = tuple(_parse_observation(o) for o in cast(list[dict[str, object]], case["observations"]))
         peek_raw = cast(dict[str, object], case["peeking"])
@@ -225,14 +231,11 @@ def test_causal_quality_gates_positive_and_negative_twins() -> None:
             peek_count=cast(int, peek_raw["peek_count"]), allowed_peeks=cast(int, peek_raw["allowed_peeks"]),
             planned_n_per_arm=cast(int, peek_raw["planned_n_per_arm"]),
             stopped_early_on_significance=cast(bool, peek_raw["stopped_early_on_significance"]),
-            sequential_alpha_spent=cast(bool, peek_raw["sequential_alpha_spent"]),
-        )
-        report = build_holdout_report(
-            observations, deployment_mode=DeploymentMode(cast(str, case["deployment_mode"])), peeking=peeking,
-        )
-        assert isinstance(report, HoldoutStudyReportDto)
-        assert report.to_json().encode("utf-8") == canonical_json(report.to_dict())
-        assert len(report.lessons) == 1
+            sequential_alpha_spent=cast(bool, peek_raw["sequential_alpha_spent"]))
+        report = build_holdout_report(observations, deployment_mode=DeploymentMode(cast(str, case["deployment_mode"])),
+                                      peeking=peeking)
+        assert isinstance(report, HoldoutStudyReportDto) and report.to_json().encode("utf-8") == canonical_json(
+            report.to_dict()) and len(report.lessons) == 1
         row = report.lessons[0]
         exp = cast(dict[str, object], case["expected"])
         assert row.pipeline_has_valid_assignments is exp["pipeline_has_valid_assignments"]
@@ -256,31 +259,34 @@ def test_causal_quality_gates_positive_and_negative_twins() -> None:
 
 def test_edge_invariants_restore_epoch_dedup_and_bh_multiplicity() -> None:
     fixture = _load_fixture("edge_invariants_restore_epoch_and_dedup.json")
-    cases = {cast(str, c["case_id"]): c for c in cast(list[dict[str, object]], fixture["cases"])}
+    raw_cases = cast(list[dict[str, object]], fixture["cases"])
+    cids = [cast(str, c["case_id"]) for c in raw_cases]
+    assert len(cids) == len(set(cids)) == 4
+    cases = {cast(str, c["case_id"]): c for c in raw_cases}
+    def _mode(c: dict[str, object]) -> DeploymentMode:
+        return DeploymentMode(cast(str, c["deployment_mode"]))
 
     c_iso = cases["restore_epoch_isolation_dedup_oow_exclusions"]
-    rep_iso = build_holdout_report(_obs_for(c_iso))
+    rep_iso = build_holdout_report(_obs_for(c_iso), deployment_mode=_mode(c_iso))
     assert rep_iso.num_hypotheses_tested == 2
     by_epoch = {row.lesson_ref.revision_epoch: row for row in rep_iso.lessons}
-    assert set(by_epoch) == {0, 1}
-    assert by_epoch[0].deduplicated_delivery_rows == 1 and by_epoch[0].itt.show_assigned_total == 2
-    assert by_epoch[0].itt.show_complete_count == 1 and by_epoch[0].itt.show_incomplete_count == 1
-    assert (rep_iso.exclusions.discover_out_of_scope, rep_iso.exclusions.excluded_always_show,
-            rep_iso.exclusions.skills_not_eligible) == (1, 1, 1)
+    assert set(by_epoch) == {0, 1} and by_epoch[0].deduplicated_delivery_rows == 1 and (
+        by_epoch[0].itt.show_assigned_total, by_epoch[0].itt.show_complete_count, by_epoch[0].itt.show_incomplete_count
+    ) == (2, 1, 1) and (rep_iso.exclusions.discover_out_of_scope, rep_iso.exclusions.excluded_always_show,
+                       rep_iso.exclusions.skills_not_eligible) == (1, 1, 1)
 
     c_flip = cases["negative_inconsistent_task_arm_across_deliveries"]
-    rep_flip = build_holdout_report(_obs_for(c_flip))
-    assert rep_flip.lessons[0].pipeline_has_valid_assignments is False
-    assert rep_flip.lessons[0].conclusion is CausalConclusion.PIPELINE_INVALID_ASSIGNMENTS
-    assert rep_flip.lessons[0].evidence_label is EvidenceLabel.CORRELATIONAL
+    rep_flip = build_holdout_report(_obs_for(c_flip), deployment_mode=_mode(c_flip))
+    assert rep_flip.lessons[0].pipeline_has_valid_assignments is False and (
+        rep_flip.lessons[0].conclusion is CausalConclusion.PIPELINE_INVALID_ASSIGNMENTS
+    ) and rep_flip.lessons[0].evidence_label is EvidenceLabel.CORRELATIONAL
 
     c_excl = cases["negative_excluded_lesson_put_in_holdout"]
-    rep_excl = build_holdout_report(_obs_for(c_excl))
-    assert rep_excl.pipeline_violations == ("excluded_lesson_held_out",)
-    assert rep_excl.lessons == ()
+    rep_excl = build_holdout_report(_obs_for(c_excl), deployment_mode=_mode(c_excl))
+    assert rep_excl.pipeline_violations == ("excluded_lesson_held_out",) and rep_excl.lessons == ()
 
     c_bh = cases["bh_multiplicity_controls_borderline_raw_p"]
-    rep_bh = build_holdout_report(_obs_for(c_bh), deployment_mode=DeploymentMode.MULTI_USER)
+    rep_bh = build_holdout_report(_obs_for(c_bh), deployment_mode=_mode(c_bh))
     assert rep_bh.num_hypotheses_tested == 5
     alpha_row = next(r for r in rep_bh.lessons if r.lesson_ref.lesson_id == "les-alpha")
     assert alpha_row.itt.raw_p_value is not None and alpha_row.itt.raw_p_value < 0.05
@@ -298,22 +304,18 @@ def test_fail_closed_validation_and_mutation_oracles() -> None:
 
     # Missing outcome cannot masquerade as success or complete; skill holdout disabled in rev 17; floor >= 30.
     with pytest.raises(BrainError):
-        HoldoutTrialObservation(
-            "t-1", "d-1", 1, "p-v1", HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, ref, HoldoutArm.SHOW,
-            True, 1.0, 0.5, ExposureEvidence.READ_ACK, ObservationCompleteness.MISSING, TaskOutcomeValue.SUCCESS,
-        )
+        HoldoutTrialObservation("t-1", "d-1", 1, "p-v1", HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, ref,
+                                HoldoutArm.SHOW, True, 1.0, 0.5, ExposureEvidence.READ_ACK,
+                                ObservationCompleteness.MISSING, TaskOutcomeValue.SUCCESS)
     with pytest.raises(BrainError):
-        HoldoutTrialObservation(
-            "t-2", "d-2", 1, "p-v1", HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, ref, HoldoutArm.SHOW,
-            True, 1.0, 0.5, ExposureEvidence.READ_ACK, ObservationCompleteness.COMPLETE, TaskOutcomeValue.UNKNOWN,
-        )
+        HoldoutTrialObservation("t-2", "d-2", 1, "p-v1", HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, ref,
+                                HoldoutArm.SHOW, True, 1.0, 0.5, ExposureEvidence.READ_ACK,
+                                ObservationCompleteness.COMPLETE, TaskOutcomeValue.UNKNOWN)
     for bad_comp in (ObservationCompleteness.PARTIAL, ObservationCompleteness.PENDING):
         for bad_out in (TaskOutcomeValue.SUCCESS, TaskOutcomeValue.FAILURE):
             with pytest.raises(BrainError):
-                HoldoutTrialObservation(
-                    "t-inc", "d-inc", 1, "p-v1", HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, ref,
-                    HoldoutArm.SHOW, True, 1.0, 0.5, ExposureEvidence.READ_ACK, bad_comp, bad_out,
-                )
+                HoldoutTrialObservation("t-inc", "d-inc", 1, "p-v1", HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, ref,
+                                        HoldoutArm.SHOW, True, 1.0, 0.5, ExposureEvidence.READ_ACK, bad_comp, bad_out)
     with pytest.raises(BrainError):
         HoldoutPolicyConfig("p-v1", HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, 0.25, skill_holdout_enabled=True)
     with pytest.raises(BrainError):
@@ -346,20 +348,16 @@ def test_option_i_cross_lesson_per_task_limit_positive_and_negative_twins() -> N
     )
     neg_two_holdouts = evaluate_holdout_batch((
         _mk_obs("t-h", "d-2", ref_a, arm=HoldoutArm.HOLDOUT, delivered=False, in_denom=True),
-        _mk_obs("t-h", "d-2", ref_b, arm=HoldoutArm.HOLDOUT, delivered=False, in_denom=False),
-    ))
+        _mk_obs("t-h", "d-2", ref_b, arm=HoldoutArm.HOLDOUT, delivered=False, in_denom=False)))
     assert {"option_i_multiple_lessons_in_task", "holdout_excluded_from_denominator"} <= set(
-        neg_two_holdouts.pipeline_violations
-    )
+        neg_two_holdouts.pipeline_violations)
     neg_mixed_mode = evaluate_holdout_batch((
         _mk_obs("t-mix", "d-3", ref_a, mode=HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK),
-        _mk_obs("t-mix", "d-3", ref_b, mode=HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON),
-    ))
+        _mk_obs("t-mix", "d-3", ref_b, mode=HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON)))
     assert "mixed_task_policy_modes" in neg_mixed_mode.pipeline_violations
     pos_single_focal = evaluate_holdout_batch((
         _mk_obs("t-shared", "d-4", ref_a, arm=HoldoutArm.HOLDOUT, delivered=False, in_denom=True),
-        _mk_obs("t-shared", "d-4", ref_b, arm=HoldoutArm.SHOW, delivered=True, in_denom=False),
-    ))
+        _mk_obs("t-shared", "d-4", ref_b, arm=HoldoutArm.SHOW, delivered=True, in_denom=False)))
     assert pos_single_focal.pipeline_violations == () and pos_single_focal.excluded_non_focal_count == 1
     assert len(pos_single_focal.evaluations) == 1 and pos_single_focal.evaluations[0].pipeline_has_valid_assignments
 
@@ -372,15 +370,13 @@ def test_out_of_scope_skill_excluded_and_denominator_fail_closed_twins() -> None
         (_mk_obs("t-s2", "d-s2", ref, kind=CandidateKind.SKILL, arm=HoldoutArm.SHOW, delivered=True, in_denom=True),
          {"skill_in_denominator_in_rev17"}),
         (_mk_obs("t-d1", "d-d1", ref, prep_mode=PrepareTaskMode.DISCOVER, arm=HoldoutArm.HOLDOUT,
-                 delivered=False, in_denom=True),
-         {"discover_mode_in_denominator_or_held_out"}),
+                 delivered=False, in_denom=True), {"discover_mode_in_denominator_or_held_out"}),
         (_mk_obs("t-e1", "d-e1", ref, excluded=True, arm=HoldoutArm.SHOW, delivered=True, in_denom=True),
          {"excluded_lesson_in_denominator"}),
         (_mk_obs("t-h1", "d-h1", ref, kind=CandidateKind.HANDOFF, arm=HoldoutArm.SHOW, delivered=True, in_denom=True),
          {"excluded_lesson_in_denominator"}),
         (_mk_obs("t-nh", "d-nh", ref, arm=HoldoutArm.HOLDOUT, delivered=False, in_denom=False),
-         {"holdout_excluded_from_denominator"}),
-    )
+         {"holdout_excluded_from_denominator"}))
     for bad_obs, expected_codes in bad_cases:
         res = evaluate_holdout_batch((bad_obs,))
         assert res.evaluations == () and expected_codes <= set(res.pipeline_violations)
@@ -393,11 +389,10 @@ def test_out_of_scope_skill_excluded_and_denominator_fail_closed_twins() -> None
         _mk_obs("t-ok-h", "d-ok-3", ref, kind=CandidateKind.HANDOFF, arm=HoldoutArm.EXCLUDED_ALWAYS_SHOW,
                 delivered=True, excluded=True, in_denom=False),
         _mk_obs("t-ok-s", "d-ok-4", LessonRef("sk-1", 0, 1, DIGEST_B), kind=CandidateKind.SKILL,
-                arm=HoldoutArm.NOT_ELIGIBLE_SKILL, delivered=True, in_denom=False),
-    ))
-    assert pos_clean.pipeline_violations == () and (
-        pos_clean.excluded_discover_count, pos_clean.excluded_safety_pref_handoff_count, pos_clean.excluded_skill_count
-    ) == (1, 1, 1) and len(pos_clean.evaluations) == 1 and pos_clean.evaluations[0].pipeline_has_valid_assignments
+                arm=HoldoutArm.NOT_ELIGIBLE_SKILL, delivered=True, in_denom=False)))
+    assert pos_clean.pipeline_violations == () and (pos_clean.excluded_discover_count,
+        pos_clean.excluded_safety_pref_handoff_count, pos_clean.excluded_skill_count) == (1, 1, 1) and len(
+        pos_clean.evaluations) == 1 and pos_clean.evaluations[0].pipeline_has_valid_assignments
 
 
 def _mk_req(

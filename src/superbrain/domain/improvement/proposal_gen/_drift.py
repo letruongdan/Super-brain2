@@ -116,11 +116,21 @@ def validate_apply_grant_binding(
     grant_active: bool,
     grant_trust_generation: int | None,
 ) -> tuple[ErrorCode, str] | None:
-    """Validate scoped ``RecoveryGrant`` binding against proposal, subject, direction, and live trust_generation."""
+    """Validate scoped ``RecoveryGrant`` binding against proposal, payload, receipt, and live policy authority."""
     exp_action = ApprovalAction.APPLY if record.change_proposal is not None else record.approval_action
     exp_scopes = (
         (RecoveryScope.CONTINUE, RecoveryScope.CONTINUE_OR_ROLLBACK)
         if record.change_proposal is not None else (RecoveryScope.NONE,)
+    )
+    expected_digests = sorted(record.resource_digests, key=lambda d: (d.name, d.digest))
+    grant_digests = sorted(recovery_grant.resource_digests, key=lambda d: (d.name, d.digest))
+    expected_targets = sorted(
+        record.change_proposal.to_target_files() if record.change_proposal is not None else (),
+        key=lambda f: (f.root_path, f.normalized_rel_path, f.original_digest or ""),
+    )
+    grant_targets = sorted(
+        recovery_grant.target_files,
+        key=lambda f: (f.root_path, f.normalized_rel_path, f.original_digest or ""),
     )
     if (
         recovery_grant.proposal_id != record.proposal_id
@@ -128,6 +138,15 @@ def validate_apply_grant_binding(
         or recovery_grant.subject_id != record.challenge_preview.subject_id
         or recovery_grant.action is not exp_action
         or recovery_grant.recovery_scope not in exp_scopes
+        or recovery_grant.store_id != record.pinned_policy.store_id
+        or recovery_grant.store_id != live.policy.store_id
+        or recovery_grant.owner_id != record.owner_id
+        or recovery_grant.owner_id != live.policy.owner_id
+        or recovery_grant.subject_revision != record.subject_revision
+        or grant_digests != expected_digests
+        or grant_targets != expected_targets
+        or record.approval_receipt_id is None
+        or recovery_grant.approval_receipt_id != record.approval_receipt_id
     ):
         return ErrorCode.UNAUTHENTICATED, "recovery_grant_scope_mismatch"
     if (
@@ -135,6 +154,7 @@ def validate_apply_grant_binding(
         or not grant_active
         or recovery_grant.trust_generation != live.policy.trust_generation
         or (grant_trust_generation is not None and grant_trust_generation != live.policy.trust_generation)
+        or recovery_grant not in live.policy.active_recovery_grants
     ):
         return ErrorCode.UNAUTHENTICATED, "recovery_grant_inactive_or_stale"
     return None

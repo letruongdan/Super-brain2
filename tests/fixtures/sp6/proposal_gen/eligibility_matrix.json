@@ -59,6 +59,8 @@
       "expected_channels": ["passkey_uv", "ssh_key", "ssh_sk", "ssh_sk_verified", "terminal"],
       "terminal_requires_layer2_verified": true,
       "open_decision_ids": ["DEC-SP6-P01", "DEC-SP6-P02", "DEC-SP6-P05"],
+      "q25_constraint": "Managed Markdown block only (CLAUDE.md/AGENTS.md); never inside skill/internal dirs",
+      "required_evidence": ">=2 independent tool_observed (or user_confirmed for preference)",
       "open_policy_notes": "Threshold N=2 and user_confirmed preference allowance await SP6 sign-off."
     },
     {
@@ -77,6 +79,8 @@
       "expected_channels": ["passkey_uv", "ssh_key", "ssh_sk", "ssh_sk_verified"],
       "terminal_requires_layer2_verified": false,
       "open_decision_ids": ["DEC-SP6-P01", "DEC-SP6-P03"],
+      "q25_constraint": "Checkout harness config files only; never inside skill/internal dirs",
+      "required_evidence": ">=2 independent verified tool_observed proofs (failing -> passing)",
       "open_policy_notes": "Always HIGH risk; terminal forbidden regardless of Layer-2 state."
     },
     {
@@ -95,6 +99,8 @@
       "expected_channels": [],
       "terminal_requires_layer2_verified": false,
       "open_decision_ids": ["DEC-SP6-P01"],
+      "q25_constraint": "Never writes harness files; served dynamically via prepare_task / get_artifact",
+      "required_evidence": "verified tool_observed proofs per policy (user_confirmed disallowed; lesson_confirm is separate)",
       "open_policy_notes": "Enters domain.lessons lifecycle; never emits static file ChangeProposal."
     },
     {
@@ -113,6 +119,8 @@
       "expected_channels": [],
       "terminal_requires_layer2_verified": false,
       "open_decision_ids": ["DEC-SP6-P01"],
+      "q25_constraint": "Never writes harness files",
+      "required_evidence": ">=2 independent tool_observed proofs",
       "open_policy_notes": "Dynamic tool guidance is served via MCP Delivery without file writes."
     },
     {
@@ -131,6 +139,8 @@
       "expected_channels": ["passkey_uv", "ssh_key", "ssh_sk", "ssh_sk_verified", "terminal"],
       "terminal_requires_layer2_verified": true,
       "open_decision_ids": ["DEC-SP6-P01", "DEC-SP6-P02", "DEC-SP6-P05"],
+      "q25_constraint": "Managed Markdown block only; upgrades to HIGH if command_ref/exec/outside_block",
+      "required_evidence": ">=2 independent tool_observed (or user_confirmed for preference)",
       "open_policy_notes": "Upgrades to HIGH if command_reference, executable, or outside_guidance_block is set."
     },
     {
@@ -149,6 +159,8 @@
       "expected_channels": ["passkey_uv", "ssh_key", "ssh_sk", "ssh_sk_verified"],
       "terminal_requires_layer2_verified": false,
       "open_decision_ids": ["DEC-SP6-P01", "DEC-SP6-P03"],
+      "q25_constraint": "Harness subagent config only; never inside skill/internal dirs",
+      "required_evidence": ">=2 independent verified tool_observed proofs",
       "open_policy_notes": "Always HIGH risk; signer channel mandatory."
     },
     {
@@ -167,6 +179,8 @@
       "expected_channels": [],
       "terminal_requires_layer2_verified": false,
       "open_decision_ids": ["DEC-SP6-P06"],
+      "q25_constraint": "ZERO filesystem targets; served via MCP Delivery only (Q25)",
+      "required_evidence": "Privacy filter pass + repo scope binding",
       "open_policy_notes": "Immediate project-only serving via MCP; never touches static harness skill dirs (Q25)."
     },
     {
@@ -185,6 +199,8 @@
       "expected_channels": ["passkey_uv", "ssh_key", "ssh_sk", "ssh_sk_verified"],
       "terminal_requires_layer2_verified": false,
       "open_decision_ids": ["DEC-SP6-P01", "DEC-SP6-P03"],
+      "q25_constraint": "Activates store revision head only; NEVER writes to harness skill dirs (Q25, §20#92)",
+      "required_evidence": ">=2 independent verified tool_observed proofs + full 4-tuple skill ref & closure",
       "open_policy_notes": "Requires skill_activate ChangeProposal; never creates files in harness skill dirs (Q25)."
     },
     {
@@ -203,6 +219,8 @@
       "expected_channels": ["passkey_uv", "ssh_key", "ssh_sk", "ssh_sk_verified", "terminal"],
       "terminal_requires_layer2_verified": true,
       "open_decision_ids": ["DEC-SP6-P01", "DEC-SP6-P05"],
+      "q25_constraint": "Promotes store scope only (no harness dir files); mandatory project-content check",
+      "required_evidence": ">=2 independent verified tool_observed proofs + project_content_clean=true",
       "open_policy_notes": "LOW risk when text-only + project_content_clean=true; HIGH if script/exec attached."
     },
     {
@@ -214,14 +232,16 @@
       "requires_change_proposal": true,
       "bypass_reason": null,
       "scope": "public",
-      "affected_resources": ["public_bundle:manifest"],
+      "affected_resources": ["store:skill_public_publish_candidate"],
       "default_risk_level": "high",
       "risk_policy_version": 1,
       "approval_action": "skill_publish",
       "expected_channels": ["passkey_uv", "ssh_key", "ssh_sk", "ssh_sk_verified"],
       "terminal_requires_layer2_verified": false,
       "open_decision_ids": ["DEC-SP6-P03"],
-      "open_policy_notes": "Coordinates with Stream C public bundle manifest, O1 license, and revocation checks."
+      "q25_constraint": "Q25 path check + binds skill.full_ref & sorted resource_digests incl. skill_scope; no direct public egress",
+      "required_evidence": ">=2 verified proofs + project_content_clean=true -> skill_head_updated=True; Stream C enforces O1/manifest/revocation",
+      "open_policy_notes": "Runtime enforces Q25 path check, binds skill.full_ref + sorted resource_digests (incl. skill_scope), requires project_content_clean=true, and outputs skill_head_updated=true; Stream C enforces O1/manifest/rights/revocation egress."
     },
     {
       "row_id": "c7-static-script",
@@ -239,6 +259,8 @@
       "expected_channels": ["passkey_uv", "ssh_key", "ssh_sk", "ssh_sk_verified"],
       "terminal_requires_layer2_verified": false,
       "open_decision_ids": ["DEC-SP6-P01", "DEC-SP6-P03"],
+      "q25_constraint": "Repo-relative script target outside skill/internal dirs; never inside .git/ or skill dirs",
+      "required_evidence": ">=2 independent verified tool_observed proofs",
       "open_policy_notes": "Executable script outside skill/internal dirs; always HIGH risk."
     },
     {
@@ -257,6 +279,8 @@
       "expected_channels": ["passkey_uv", "ssh_key", "ssh_sk", "ssh_sk_verified"],
       "terminal_requires_layer2_verified": false,
       "open_decision_ids": ["DEC-SP6-P01", "DEC-SP6-P03"],
+      "q25_constraint": "Managed JSON/TOML slice outside skill/internal dirs",
+      "required_evidence": ">=2 independent verified tool_observed proofs",
       "open_policy_notes": "Always HIGH risk; managed JSON/TOML slice outside skill/internal dirs."
     }
   ]

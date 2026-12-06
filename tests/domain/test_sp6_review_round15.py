@@ -191,14 +191,24 @@ def test_cd_p1_2_cold_restore_unverified_markers_fail_closed() -> None:
     assert e_cold1.value.code is ErrorCode.INTEGRITY_FAILURE
     assert pb_app.query_revocation_ledger(cold1, clock1).reconciliation_required is True
 
-    # Recover lost quarantine digest with security_markers_reverified=True -> egress opens, digest stays blocked.
-    sub_rec = pb.reconcile_subject_id(
+    # Recovering only 1 marker for 3 lost epochs fails closed; recovering >=3 distinct markers opens egress.
+    sub_one = pb.reconcile_subject_id(
         store_id=cold1.store_id, trust_generation=cold1.trust_generation, observed_manifests=[pub1.archive.manifest],
         known_records=k_recs1, restored_quarantined_digests=(res_dig,), security_markers_reverified=True)
+    with pytest.raises(BrainError, match="recovered markers insufficient"):
+        pb_app.reconcile_public_bundle_history(
+            cold1, clock1, observed_manifests=[pub1.archive.manifest], channel=ka.ApprovalChannel.PASSKEY_UV,
+            approval=_sign_msg(cold1, ka.ApprovalAction.POLICY_CHANGE, sub_one, nonce="rc-short"), now=_NOW,
+            known_candidates=(cand,), restored_quarantined_digests=(res_dig,), security_markers_reverified=True)
+    sub_rec = pb.reconcile_subject_id(
+        store_id=cold1.store_id, trust_generation=cold1.trust_generation, observed_manifests=[pub1.archive.manifest],
+        known_records=k_recs1, restored_quarantined_digests=(res_dig,), restored_revoked_rights_digests=(_D2,),
+        restored_revoked_skill_ids=("sk-lost-1",), security_markers_reverified=True)
     rec_pol, rec_lock, rec_dto = pb_app.reconcile_public_bundle_history(
         cold1, clock1, observed_manifests=[pub1.archive.manifest], channel=ka.ApprovalChannel.PASSKEY_UV,
         approval=_sign_msg(cold1, ka.ApprovalAction.POLICY_CHANGE, sub_rec, nonce="rc-ok"), now=_NOW,
-        known_candidates=(cand,), restored_quarantined_digests=(res_dig,), security_markers_reverified=True)
+        known_candidates=(cand,), restored_quarantined_digests=(res_dig,), restored_revoked_rights_digests=(_D2,),
+        restored_revoked_skill_ids=("sk-lost-1",), security_markers_reverified=True)
     assert pub1.archive.manifest.skills[0].public_id in pb.find_affected_public_ids_for_resource(rec_pol, res_dig)
     assert rec_dto.reconciliation_required is False and res_dig in rec_pol.quarantined_digests
     assert pb_app.stage_public_bundle_for_approval(

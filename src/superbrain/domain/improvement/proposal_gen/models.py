@@ -281,7 +281,7 @@ class SkillRevisionSpec:
     has_script: bool = False
     has_executable: bool = False
     has_indirect_command_ref: bool = False
-    project_content_clean: bool = True
+    project_content_clean: bool = False
     resource_digests: tuple[ResourceDigest, ...] = ()
     target_scope: ProposalScope = ProposalScope.PROJECT
     quarantined: bool = False
@@ -293,7 +293,7 @@ class SkillRevisionSpec:
             raise _invalid()
         require_positive_int(self.revision)
         require_sha256_digest(self.digest)
-        if not isinstance(self.target_scope, ProposalScope):
+        if not isinstance(self.target_scope, ProposalScope) or type(self.project_content_clean) is not bool:
             raise _invalid()
         if any(d.name == RESERVED_SKILL_SCOPE_DIGEST_NAME for d in self.resource_digests):
             raise _invalid("reserved resource digest name")
@@ -337,6 +337,7 @@ class PolicySnapshot:
     min_independent_observations: int = 2
     allow_user_confirmed_for_guidance: bool = True
     invalidate_on_any_repo_flag_change: bool = True
+    active_recovery_grants: tuple[RecoveryGrant, ...] = ()
 
     def __post_init__(self) -> None:
         require_opaque_id(self.store_id, label="store_id")
@@ -356,6 +357,10 @@ class PolicySnapshot:
         ):
             if not isinstance(flag, bool):
                 raise _invalid()
+        if not isinstance(self.active_recovery_grants, tuple) or any(
+            not isinstance(g, RecoveryGrant) for g in self.active_recovery_grants
+        ):
+            raise _invalid()
 
 
 @dataclass(frozen=True)
@@ -464,6 +469,7 @@ class GeneratedProposalRecord:
     skill_base_resources: tuple[ResourceDigest, ...] = ()
     from_post_session_review: bool = False
     uses_capture: bool = False
+    approval_receipt_id: str | None = None
 
 
 @dataclass(frozen=True)

@@ -465,7 +465,7 @@ def publish_approved_bundle(
     current_candidates: Sequence[SkillCandidate], policy: PolicyBundleState, lock: LockHwmState,
     rights_matrix: Mapping[str, ResourceDistributionEntry], now: datetime, completed_at: str,
     filter_fn: PublicFilterFn = default_public_filter, main_store: MainStoreSkillSnapshot | None = None,
-    emit_fn: Callable[[PublicBundleArchive], None] | None = None, crash_after_emit_before_complete: bool = False,
+    emit_fn: Callable[[PublicBundleArchive], bool | None] | None = None, crash_after_emit_before_complete: bool = False,
     on_intent_committed: Callable[[PolicyBundleState, LockHwmState], None] | None = None,
     on_export_completed: Callable[[PolicyBundleState], None] | None = None,
 ) -> PublishLifecycleOutcome:
@@ -482,10 +482,13 @@ def publish_approved_bundle(
         on_intent_committed(p_intent, lock_after)
     if emit_fn is None:
         return PublishLifecycleOutcome(export_id, p_intent, lock_after, staged.archive, False)
-    emit_fn(staged.archive)
-    if crash_after_emit_before_complete:
+    confirmed = emit_fn(staged.archive)
+    if crash_after_emit_before_complete or confirmed is False:
         return PublishLifecycleOutcome(export_id, p_intent, lock_after, staged.archive, False)
     p_done = record_export_completed(p_intent, export_id=export_id, completed_at=completed_at)
     if on_export_completed is not None:
-        on_export_completed(p_done)
+        try:
+            on_export_completed(p_done)
+        except Exception:  # noqa: BLE001 — fail closed to MAYBE_EXPORTED on any post-emit callback error
+            return PublishLifecycleOutcome(export_id, p_intent, lock_after, staged.archive, False)
     return PublishLifecycleOutcome(export_id, p_done, lock_after, staged.archive, True)

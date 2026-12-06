@@ -20,10 +20,12 @@ from superbrain.core._kernel_base import (
 from superbrain.core._kernel_workspace import require_canonical_timestamp
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.domain.improvement.public_bundle._reconcile import (
+    apply_and_verify_recovered_markers,
     collect_manifest_reconciliation,
+    merge_conservative_repo_policies,
+    repo_policies_regressed,
     validate_reconcile_approval_fields,
     validate_recovery_markers,
-    verify_marker_recovery,
 )
 from superbrain.domain.improvement.public_bundle._reconcile import (
     reconcile_subject_id as reconcile_subject_id,
@@ -246,12 +248,12 @@ def commit_export_intent(
         or lock.reconciliation_required
         or policy.security_markers_unverified
         or lock.security_markers_unverified
+        or policy.trust_generation < lock.trust_generation_hwm
+        or policy.next_bundle_sequence <= lock.export_sequence_hwm
+        or policy.security_epoch < lock.security_epoch_hwm
     ):
         raise reject(RejectCode.RECONCILIATION_REQUIRED, ErrorCode.POLICY_UNAVAILABLE)
-    if (nonce in policy.used_nonces or manifest.bundle_sequence != policy.next_bundle_sequence
-            or policy.trust_generation < lock.trust_generation_hwm
-            or policy.next_bundle_sequence <= lock.export_sequence_hwm
-            or policy.security_epoch < lock.security_epoch_hwm):
+    if nonce in policy.used_nonces or manifest.bundle_sequence != policy.next_bundle_sequence:
         raise reject(RejectCode.APPROVAL_INVALID)
     if export_id in policy.export_intents:
         raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "duplicate export intent id")
@@ -364,6 +366,7 @@ def _markers_regressed(live: PolicyBundleState, backup: PolicyBundleState) -> bo
         or any(k not in backup.revoked_skill_refs for k in live.revoked_skill_refs)
         or any(k not in backup.revoked_rights_digests for k in live.revoked_rights_digests)
         or any(k not in backup.revoked_public_ids for k in live.revoked_public_ids)
+        or repo_policies_regressed(live.repo_policies, backup.repo_policies)
         or live.security_epoch > backup.security_epoch
         or live.next_bundle_sequence > backup.next_bundle_sequence
     )
@@ -396,11 +399,14 @@ def restore_policy_store(
     )
     next_seq = max(backup_policy.next_bundle_sequence, live.next_bundle_sequence,
                    lock.export_sequence_hwm + 1, backup_max_seq + 1)
-    sec_epoch = max(live.security_epoch, backup_policy.security_epoch)
-    lock_sec_hwm = max(lock.security_epoch_hwm, sec_epoch)
+    sec_epoch = (min(live.security_epoch, backup_policy.security_epoch) if markers_lost
+                 else max(live.security_epoch, backup_policy.security_epoch))
+    lock_sec_hwm = max(lock.security_epoch_hwm, live.security_epoch, backup_policy.security_epoch)
+    merged_repos = (merge_conservative_repo_policies(live_policy.repo_policies, backup_policy.repo_policies)
+                    if live_policy is not None else dict(backup_policy.repo_policies))
     restored = replace(
         backup_policy, trust_generation=next_gen, next_bundle_sequence=next_seq,
-        reconciliation_required=history_lost, security_epoch=sec_epoch,
+        reconciliation_required=history_lost, security_epoch=sec_epoch, repo_policies=merged_repos,
         used_nonces=backup_policy.used_nonces | live.used_nonces,
         quarantined_digests=backup_policy.quarantined_digests | live.quarantined_digests,
         revoked_skill_ids={**backup_policy.revoked_skill_ids, **live.revoked_skill_ids},
@@ -421,6 +427,8 @@ def reconcile_policy_exports(
     channel: ApprovalChannel, now: datetime,
     additional_revoked_public_ids: Sequence[PublicSkillId] = (),
     known_records: Sequence[ExportedSkillRecord] = (),
+    known_records_by_sequence: Mapping[int, Sequence[ExportedSkillRecord]] | None = None,
+    unemitted_sequences: Sequence[int] = (),
     restored_quarantined_digests: Sequence[str] = (),
     restored_revoked_rights_digests: Sequence[str] = (),
     restored_revoked_skill_ids: Sequence[str] = (),
@@ -440,9 +448,10 @@ def reconcile_policy_exports(
     expected_subject = reconcile_subject_id(
         store_id=policy.store_id, trust_generation=policy.trust_generation,
         observed_manifests=observed_manifests, additional_revoked_public_ids=additional_revoked_public_ids,
-        known_records=known_records, restored_quarantined_digests=q_digs, restored_revoked_rights_digests=r_digs,
-        restored_revoked_skill_ids=s_ids, restored_revoked_skill_refs=s_refs,
-        security_markers_reverified=security_markers_reverified,
+        known_records=known_records, known_records_by_sequence=known_records_by_sequence,
+        unemitted_sequences=unemitted_sequences, restored_quarantined_digests=q_digs,
+        restored_revoked_rights_digests=r_digs, restored_revoked_skill_ids=s_ids,
+        restored_revoked_skill_refs=s_refs, security_markers_reverified=security_markers_reverified,
     )
     err = validate_reconcile_approval_fields(
         approval=approval, channel=channel, store_id=policy.store_id, owner_id=policy.owner_id,
@@ -455,41 +464,26 @@ def reconcile_policy_exports(
     reconciled_intents, reconciled_revs, max_seq = collect_manifest_reconciliation(
         observed_manifests=observed_manifests, existing_intents=policy.export_intents,
         existing_rev_public_ids=policy.revoked_public_ids, expected_hwm=expected_hwm,
-        known_records=known_records, additional_revoked_public_ids=additional_revoked_public_ids,
+        known_records=known_records, known_records_by_sequence=known_records_by_sequence,
+        unemitted_sequences=unemitted_sequences, additional_revoked_public_ids=additional_revoked_public_ids,
     )
     reconciled_ts = max((m.published_at for m in observed_manifests), default=_DEFAULT_EPOCH_TS)
-    for pid in additional_revoked_public_ids:
-        reconciled_revs.setdefault(pid, (RevocationReasonCode.OWNER_REVOKED, reconciled_ts))
-    reconciled_quarantined = policy.quarantined_digests | set(q_digs)
-    reconciled_rights = dict(policy.revoked_rights_digests)
-    for dig in r_digs:
-        reconciled_rights.setdefault(dig, (RevocationReasonCode.DISTRIBUTION_RIGHTS_REVOKED, reconciled_ts))
-    reconciled_sids = dict(policy.revoked_skill_ids)
-    for sid in s_ids:
-        reconciled_sids.setdefault(sid, (RevocationReasonCode.OWNER_REVOKED, reconciled_ts))
-    reconciled_srefs = dict(policy.revoked_skill_refs)
-    for sref in s_refs:
-        reconciled_srefs.setdefault(sref, (RevocationReasonCode.OWNER_REVOKED, reconciled_ts))
-    markers_changed = (
-        reconciled_revs != policy.revoked_public_ids or reconciled_quarantined != policy.quarantined_digests
-        or reconciled_rights != policy.revoked_rights_digests or reconciled_sids != policy.revoked_skill_ids
-        or reconciled_srefs != policy.revoked_skill_refs
-    )
-    epoch_regressed = policy.security_epoch < lock.security_epoch_hwm
-    supplied_rec = bool(q_digs or r_digs or s_ids or s_refs or additional_revoked_public_ids)
-    verify_marker_recovery(
+    rec_q, rec_r, rec_sid, rec_sref, markers_changed = apply_and_verify_recovered_markers(
         needs_marker_reverify=(policy.security_markers_unverified or lock.security_markers_unverified),
-        epoch_regressed=epoch_regressed, security_markers_reverified=security_markers_reverified,
-        supplied_recovery=supplied_rec, markers_changed=markers_changed,
+        security_epoch=policy.security_epoch, security_epoch_hwm=lock.security_epoch_hwm,
+        security_markers_reverified=security_markers_reverified, q_digs=q_digs, r_digs=r_digs, s_ids=s_ids,
+        s_refs=s_refs, additional_revoked_public_ids=additional_revoked_public_ids, reconciled_ts=reconciled_ts,
+        cur_quarantined=policy.quarantined_digests, cur_rights=policy.revoked_rights_digests,
+        cur_sids=policy.revoked_skill_ids, cur_srefs=policy.revoked_skill_refs,
+        reconciled_revs=reconciled_revs, existing_rev_pids=policy.revoked_public_ids,
     )
     sec_epoch = max(lock.security_epoch_hwm, policy.security_epoch) + int(markers_changed)
     return (replace(
         policy, reconciliation_required=False, security_markers_unverified=False,
         next_bundle_sequence=max(policy.next_bundle_sequence, max_seq + 1),
         used_nonces=policy.used_nonces | {approval.nonce}, export_intents=reconciled_intents,
-        quarantined_digests=reconciled_quarantined, revoked_rights_digests=reconciled_rights,
-        revoked_skill_ids=reconciled_sids, revoked_skill_refs=reconciled_srefs,
-        revoked_public_ids=reconciled_revs, security_epoch=sec_epoch,
+        quarantined_digests=rec_q, revoked_rights_digests=rec_r, revoked_skill_ids=rec_sid,
+        revoked_skill_refs=rec_sref, revoked_public_ids=reconciled_revs, security_epoch=sec_epoch,
     ), replace(
         lock, export_sequence_hwm=max_seq, reconciliation_required=False,
         security_markers_unverified=False, security_epoch_hwm=sec_epoch,

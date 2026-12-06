@@ -19,11 +19,12 @@ def _obs(
     tid: str, did: str, ref: ho.LessonRef, *, arm: ho.HoldoutArm = ho.HoldoutArm.SHOW,
     delivered: bool = True, exp: ho.ExposureEvidence = ho.ExposureEvidence.READ_ACK,
     in_denom: bool = True, pv: str = "pv-1", mode: ho.HoldoutPolicyMode = ho.HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK,
-    seed: int = 1, s_prob: float = 1.0, a_prob: float = 0.5,
+    seed: int = 1, s_prob: float = 1.0, a_prob: float = 0.5, deliv_seq: int | None = None,
 ) -> ho.HoldoutTrialObservation:
     return ho.HoldoutTrialObservation(
         tid, did, seed, pv, mode, ref, arm, delivered, s_prob, a_prob, exp,
-        ho.ObservationCompleteness.COMPLETE, ho.TaskOutcomeValue.SUCCESS, in_denominator=in_denom)
+        ho.ObservationCompleteness.COMPLETE, ho.TaskOutcomeValue.SUCCESS,
+        in_denominator=in_denom, delivery_sequence=deliv_seq)
 
 
 def _m_inp(
@@ -147,14 +148,14 @@ def test_r18_p2_2_batch_delivery_task_uniqueness_non_rand_dups_and_work_bucket_c
     # 5. Lawful positive twins: non_focal+discover, D-H3 inactive, Option(ii) same (tx, da) across distinct lessons.
     inact_ok = dataclasses.replace(
         _obs("tx", "d-inact", ref_a, arm=ho.HoldoutArm.INELIGIBLE_INACTIVE, delivered=False,
-             exp=ho.ExposureEvidence.UNKNOWN, in_denom=False),
+             exp=ho.ExposureEvidence.UNKNOWN, in_denom=False, deliv_seq=3),
         observation_completeness=ho.ObservationCompleteness.MISSING, outcome=ho.TaskOutcomeValue.UNKNOWN)
     disc_ok = dataclasses.replace(
         _obs("tx", "db", ref_a, arm=ho.HoldoutArm.OUT_OF_SCOPE_DISCOVER, delivered=False,
-             exp=ho.ExposureEvidence.UNKNOWN, in_denom=False),
+             exp=ho.ExposureEvidence.UNKNOWN, in_denom=False, deliv_seq=2),
         prepare_task_mode=ho.PrepareTaskMode.DISCOVER)
     ev_pos = ho.evaluate_holdout_batch(
-        (*base60, _obs("tx", "da", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False), disc_ok, inact_ok),
+        (*base60, _obs("tx", "da", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False, deliv_seq=1), disc_ok, inact_ok),
         deployment_mode=ho.DeploymentMode.MULTI_USER)
     assert ev_pos.pipeline_violations == () and ev_pos.evaluations[0].evidence_label is ho.EvidenceLabel.CAUSAL
     ev_shared_opt2 = ho.evaluate_holdout_batch((
