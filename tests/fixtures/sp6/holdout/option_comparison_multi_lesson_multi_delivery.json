@@ -1,0 +1,1866 @@
+{
+  "spec_path": "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md",
+  "spec_sha256": "46DC446FC0B7427EA2E14751AB10340E2A872400EE1F82753276CB12091DD344",
+  "base_commit": "ea38307d415a539d7c2194e62f6ecb25585cb760",
+  "fixture_id": "option_comparison_multi_lesson_multi_delivery",
+  "open_policy_decisions": [
+    {
+      "decision_id": "D-H1",
+      "question": "Option (i) max 1 focal lesson/task vs Option (ii) independent per-lesson randomization",
+      "status": "open_owner_signoff",
+      "recommended": "option_i_focal_per_task"
+    },
+    {
+      "decision_id": "D-H2",
+      "question": "Skill (c6) holdout eligibility under rev 17",
+      "status": "open_owner_signoff",
+      "recommended": "exclude_skills_from_holdout"
+    },
+    {
+      "decision_id": "D-H3",
+      "question": "Focal lesson invalidated before 2nd Delivery in same task",
+      "status": "recommended_pending_signoff",
+      "recommended": "no_second_focal_reassignment"
+    }
+  ],
+  "cases": [
+    {
+      "case_id": "top_rank_focal_vs_independent",
+      "seed": 20261206,
+      "policy_version_prefix": "sp6-cmp",
+      "holdout_probability": 0.3,
+      "focal_strategy": "top_rank_deterministic",
+      "open_policy_decisions": [
+        "D-H1",
+        "D-H2",
+        "D-H3"
+      ],
+      "requests": [
+        {
+          "delivery_id": "del-01",
+          "task_id": "task-ml-1",
+          "principal_id": "prin-1",
+          "repo_id": "repo-1",
+          "checkout_id": "co-1",
+          "idempotency_key": "idem-task-ml-000001",
+          "mode": "work",
+          "candidates": [
+            {
+              "ref": {
+                "lesson_id": "les-alpha",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 1,
+              "selector_score": 0.95
+            },
+            {
+              "ref": {
+                "lesson_id": "les-beta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:310a6f9b6985591762eff35682a1c2f62b319aebd8f131b394b2896eaae87f75"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 2,
+              "selector_score": 0.9
+            },
+            {
+              "ref": {
+                "lesson_id": "les-gamma",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:93926317bb00a63b83627f2e6982d54d82fce872ae7005f43bc95fbb6081c95d"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 3,
+              "selector_score": 0.85
+            },
+            {
+              "ref": {
+                "lesson_id": "les-delta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:4f236529ea83a989f05de27c4af468a95ca10d99ae42367dbc76fa190edbd5aa"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 4,
+              "selector_score": 0.8
+            },
+            {
+              "ref": {
+                "lesson_id": "les-safety",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:60319b2994765f636cc51d5c20f5a0d043df4f01530efca0be9cbc66c322dc81"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "safety",
+              "selector_rank": 5,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "skill-c6",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:ee79a4761f3de7771503d8191018883412f07cf6fb58881862c1f6d9ed8eff78"
+              },
+              "kind": "skill",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 6,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "handoff-1",
+                "revision_epoch": 0,
+                "revision": 2,
+                "digest": "sha256:424a7ff62631beb38f4180b743663a24dffdd877ba1f1a83ba6fbab4de129112"
+              },
+              "kind": "handoff",
+              "lifecycle_state": "active",
+              "exclusion_reason": "handoff_ledger",
+              "selector_rank": 7,
+              "selector_score": 1.0
+            }
+          ],
+          "request_digest": "sha256:507a7517829330b6a18e8fbb9b8a001a5d293e1886cfbfc8535525fd83f179ed"
+        },
+        {
+          "delivery_id": "del-01",
+          "task_id": "task-ml-1",
+          "principal_id": "prin-1",
+          "repo_id": "repo-1",
+          "checkout_id": "co-1",
+          "idempotency_key": "idem-task-ml-000001",
+          "mode": "work",
+          "candidates": [
+            {
+              "ref": {
+                "lesson_id": "les-alpha",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 1,
+              "selector_score": 0.95
+            },
+            {
+              "ref": {
+                "lesson_id": "les-beta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:310a6f9b6985591762eff35682a1c2f62b319aebd8f131b394b2896eaae87f75"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 2,
+              "selector_score": 0.9
+            },
+            {
+              "ref": {
+                "lesson_id": "les-gamma",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:93926317bb00a63b83627f2e6982d54d82fce872ae7005f43bc95fbb6081c95d"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 3,
+              "selector_score": 0.85
+            },
+            {
+              "ref": {
+                "lesson_id": "les-delta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:4f236529ea83a989f05de27c4af468a95ca10d99ae42367dbc76fa190edbd5aa"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 4,
+              "selector_score": 0.8
+            },
+            {
+              "ref": {
+                "lesson_id": "les-safety",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:60319b2994765f636cc51d5c20f5a0d043df4f01530efca0be9cbc66c322dc81"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "safety",
+              "selector_rank": 5,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "skill-c6",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:ee79a4761f3de7771503d8191018883412f07cf6fb58881862c1f6d9ed8eff78"
+              },
+              "kind": "skill",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 6,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "handoff-1",
+                "revision_epoch": 0,
+                "revision": 2,
+                "digest": "sha256:424a7ff62631beb38f4180b743663a24dffdd877ba1f1a83ba6fbab4de129112"
+              },
+              "kind": "handoff",
+              "lifecycle_state": "active",
+              "exclusion_reason": "handoff_ledger",
+              "selector_rank": 7,
+              "selector_score": 1.0
+            }
+          ],
+          "request_digest": "sha256:507a7517829330b6a18e8fbb9b8a001a5d293e1886cfbfc8535525fd83f179ed"
+        },
+        {
+          "delivery_id": "del-02",
+          "task_id": "task-ml-1",
+          "principal_id": "prin-1",
+          "repo_id": "repo-1",
+          "checkout_id": "co-1",
+          "idempotency_key": "idem-task-ml-000002",
+          "mode": "work",
+          "candidates": [
+            {
+              "ref": {
+                "lesson_id": "les-alpha",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 1,
+              "selector_score": 0.95
+            },
+            {
+              "ref": {
+                "lesson_id": "les-beta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:310a6f9b6985591762eff35682a1c2f62b319aebd8f131b394b2896eaae87f75"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 2,
+              "selector_score": 0.9
+            },
+            {
+              "ref": {
+                "lesson_id": "les-gamma",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:93926317bb00a63b83627f2e6982d54d82fce872ae7005f43bc95fbb6081c95d"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 3,
+              "selector_score": 0.85
+            },
+            {
+              "ref": {
+                "lesson_id": "les-delta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:4f236529ea83a989f05de27c4af468a95ca10d99ae42367dbc76fa190edbd5aa"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 4,
+              "selector_score": 0.8
+            },
+            {
+              "ref": {
+                "lesson_id": "les-safety",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:60319b2994765f636cc51d5c20f5a0d043df4f01530efca0be9cbc66c322dc81"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "safety",
+              "selector_rank": 5,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "skill-c6",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:ee79a4761f3de7771503d8191018883412f07cf6fb58881862c1f6d9ed8eff78"
+              },
+              "kind": "skill",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 6,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "handoff-1",
+                "revision_epoch": 0,
+                "revision": 2,
+                "digest": "sha256:424a7ff62631beb38f4180b743663a24dffdd877ba1f1a83ba6fbab4de129112"
+              },
+              "kind": "handoff",
+              "lifecycle_state": "active",
+              "exclusion_reason": "handoff_ledger",
+              "selector_rank": 7,
+              "selector_score": 1.0
+            }
+          ],
+          "request_digest": "sha256:507a7517829330b6a18e8fbb9b8a001a5d293e1886cfbfc8535525fd83f179ed"
+        },
+        {
+          "delivery_id": "del-03",
+          "task_id": "task-ml-2",
+          "principal_id": "prin-1",
+          "repo_id": "repo-1",
+          "checkout_id": "co-1",
+          "idempotency_key": "idem-task-ml-000003",
+          "mode": "work",
+          "candidates": [
+            {
+              "ref": {
+                "lesson_id": "les-alpha",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 1,
+              "selector_score": 0.95
+            },
+            {
+              "ref": {
+                "lesson_id": "les-beta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:310a6f9b6985591762eff35682a1c2f62b319aebd8f131b394b2896eaae87f75"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 2,
+              "selector_score": 0.9
+            },
+            {
+              "ref": {
+                "lesson_id": "les-gamma",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:93926317bb00a63b83627f2e6982d54d82fce872ae7005f43bc95fbb6081c95d"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 3,
+              "selector_score": 0.85
+            },
+            {
+              "ref": {
+                "lesson_id": "les-delta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:4f236529ea83a989f05de27c4af468a95ca10d99ae42367dbc76fa190edbd5aa"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 4,
+              "selector_score": 0.8
+            }
+          ],
+          "request_digest": "sha256:b2daaca415cf9afb1225ca93e35e67ce182b4a819438cffa666e81c5389ceefd"
+        },
+        {
+          "delivery_id": "del-04",
+          "task_id": "task-ml-2",
+          "principal_id": "prin-1",
+          "repo_id": "repo-1",
+          "checkout_id": "co-1",
+          "idempotency_key": "idem-task-ml-000004",
+          "mode": "work",
+          "candidates": [
+            {
+              "ref": {
+                "lesson_id": "les-alpha",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "quarantined",
+              "exclusion_reason": "none",
+              "selector_rank": 1,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "les-beta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:310a6f9b6985591762eff35682a1c2f62b319aebd8f131b394b2896eaae87f75"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 2,
+              "selector_score": 0.9
+            },
+            {
+              "ref": {
+                "lesson_id": "les-gamma",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:93926317bb00a63b83627f2e6982d54d82fce872ae7005f43bc95fbb6081c95d"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 3,
+              "selector_score": 0.85
+            }
+          ],
+          "request_digest": "sha256:68a5b4c41738d7f05c74d8d5cbdd7cda395f889beb52134b7ebe9a370d969a79"
+        },
+        {
+          "delivery_id": "del-05",
+          "task_id": "task-ml-3",
+          "principal_id": "prin-1",
+          "repo_id": "repo-1",
+          "checkout_id": "co-1",
+          "idempotency_key": "idem-task-ml-000005",
+          "mode": "work",
+          "candidates": [
+            {
+              "ref": {
+                "lesson_id": "les-alpha",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 1,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "les-beta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:310a6f9b6985591762eff35682a1c2f62b319aebd8f131b394b2896eaae87f75"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 2,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "les-gamma",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:93926317bb00a63b83627f2e6982d54d82fce872ae7005f43bc95fbb6081c95d"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 3,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "les-delta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:4f236529ea83a989f05de27c4af468a95ca10d99ae42367dbc76fa190edbd5aa"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 4,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "les-security",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:d66774151f63d09f1a8531f758dec7d39c977e2ef55b95a3fd4003f8e763bb2a"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "security",
+              "selector_rank": 5,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "les-dataloss",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:1b8c3172e278370e2b5b642d75a2984aaedaa6545ce3f5808da64e11579bb6cf"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "data_loss",
+              "selector_rank": 6,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "les-conv",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:4a7cd241f6bb1c3a683e2a0739893ad3a9ebbf7d5009ca2f1184488eb3c6cc02"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "user_confirmed_convention",
+              "selector_rank": 7,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "les-pref",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:8ad95a095010e8a1ffab80c150bc0b28b7ccfe0dd50b98f37ee4fb25d83a0f15"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "user_confirmed_preference",
+              "selector_rank": 8,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "les-dormant",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:731fbc6a24e38dba0828c5de5fae1f3b3520600684f9fc8f683c664c34c41f7c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "dormant",
+              "exclusion_reason": "none",
+              "selector_rank": 9,
+              "selector_score": 1.0
+            }
+          ],
+          "request_digest": "sha256:6badfed0a290cc0b8cdb155f048992fa6677d5d6ae892b262918cfbe870abbf7"
+        },
+        {
+          "delivery_id": "del-06",
+          "task_id": "task-ml-4",
+          "principal_id": "prin-1",
+          "repo_id": "repo-1",
+          "checkout_id": "co-1",
+          "idempotency_key": "idem-task-ml-000006",
+          "mode": "work",
+          "candidates": [
+            {
+              "ref": {
+                "lesson_id": "les-alpha",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 1,
+              "selector_score": 0.95
+            },
+            {
+              "ref": {
+                "lesson_id": "les-beta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:310a6f9b6985591762eff35682a1c2f62b319aebd8f131b394b2896eaae87f75"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 2,
+              "selector_score": 0.9
+            },
+            {
+              "ref": {
+                "lesson_id": "les-gamma",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:93926317bb00a63b83627f2e6982d54d82fce872ae7005f43bc95fbb6081c95d"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 3,
+              "selector_score": 0.85
+            },
+            {
+              "ref": {
+                "lesson_id": "les-delta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:4f236529ea83a989f05de27c4af468a95ca10d99ae42367dbc76fa190edbd5aa"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 4,
+              "selector_score": 0.8
+            }
+          ],
+          "request_digest": "sha256:4bc6101e0bba203af1f5f9a5a4280853ed51e2c52f744a52c8f91634d48de1bd"
+        },
+        {
+          "delivery_id": "del-07",
+          "task_id": "task-ml-5",
+          "principal_id": "prin-1",
+          "repo_id": "repo-1",
+          "checkout_id": "co-1",
+          "idempotency_key": "idem-task-ml-000007",
+          "mode": "work",
+          "candidates": [
+            {
+              "ref": {
+                "lesson_id": "les-alpha",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 1,
+              "selector_score": 0.95
+            },
+            {
+              "ref": {
+                "lesson_id": "les-beta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:310a6f9b6985591762eff35682a1c2f62b319aebd8f131b394b2896eaae87f75"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 2,
+              "selector_score": 0.9
+            },
+            {
+              "ref": {
+                "lesson_id": "les-gamma",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:93926317bb00a63b83627f2e6982d54d82fce872ae7005f43bc95fbb6081c95d"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 3,
+              "selector_score": 0.85
+            },
+            {
+              "ref": {
+                "lesson_id": "les-delta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:4f236529ea83a989f05de27c4af468a95ca10d99ae42367dbc76fa190edbd5aa"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 4,
+              "selector_score": 0.8
+            }
+          ],
+          "request_digest": "sha256:ca19f28958f438005c9cdbc4f48f48635f08df53caf49cca13105f86988ccad0"
+        },
+        {
+          "delivery_id": "del-08",
+          "task_id": "task-ml-6",
+          "principal_id": "prin-1",
+          "repo_id": "repo-1",
+          "checkout_id": "co-1",
+          "idempotency_key": "idem-task-ml-000008",
+          "mode": "work",
+          "candidates": [
+            {
+              "ref": {
+                "lesson_id": "les-alpha",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 1,
+              "selector_score": 0.95
+            },
+            {
+              "ref": {
+                "lesson_id": "les-beta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:310a6f9b6985591762eff35682a1c2f62b319aebd8f131b394b2896eaae87f75"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 2,
+              "selector_score": 0.9
+            },
+            {
+              "ref": {
+                "lesson_id": "les-gamma",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:93926317bb00a63b83627f2e6982d54d82fce872ae7005f43bc95fbb6081c95d"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 3,
+              "selector_score": 0.85
+            },
+            {
+              "ref": {
+                "lesson_id": "les-delta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:4f236529ea83a989f05de27c4af468a95ca10d99ae42367dbc76fa190edbd5aa"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 4,
+              "selector_score": 0.8
+            }
+          ],
+          "request_digest": "sha256:47233266ad05584e7617d8b506b4494058917aa82bfd3d52543a8a364ccd5259"
+        },
+        {
+          "delivery_id": "del-09",
+          "task_id": "task-ml-7",
+          "principal_id": "prin-1",
+          "repo_id": "repo-1",
+          "checkout_id": "co-1",
+          "idempotency_key": "idem-task-ml-000009",
+          "mode": "work",
+          "candidates": [
+            {
+              "ref": {
+                "lesson_id": "les-alpha",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 1,
+              "selector_score": 0.95
+            },
+            {
+              "ref": {
+                "lesson_id": "les-beta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:310a6f9b6985591762eff35682a1c2f62b319aebd8f131b394b2896eaae87f75"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 2,
+              "selector_score": 0.9
+            },
+            {
+              "ref": {
+                "lesson_id": "les-gamma",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:93926317bb00a63b83627f2e6982d54d82fce872ae7005f43bc95fbb6081c95d"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 3,
+              "selector_score": 0.85
+            },
+            {
+              "ref": {
+                "lesson_id": "les-delta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:4f236529ea83a989f05de27c4af468a95ca10d99ae42367dbc76fa190edbd5aa"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 4,
+              "selector_score": 0.8
+            }
+          ],
+          "request_digest": "sha256:514f56aba1a83e1fadac8db086d87f78ec3034ce969287d926bd13de253d0657"
+        },
+        {
+          "delivery_id": "del-10",
+          "task_id": "task-disc-1",
+          "principal_id": "prin-1",
+          "repo_id": "repo-1",
+          "checkout_id": "co-1",
+          "idempotency_key": null,
+          "mode": "discover",
+          "candidates": [
+            {
+              "ref": {
+                "lesson_id": "handoff-1",
+                "revision_epoch": 0,
+                "revision": 2,
+                "digest": "sha256:424a7ff62631beb38f4180b743663a24dffdd877ba1f1a83ba6fbab4de129112"
+              },
+              "kind": "handoff",
+              "lifecycle_state": "active",
+              "exclusion_reason": "handoff_ledger",
+              "selector_rank": 1,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "les-alpha",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 1,
+              "selector_score": 1.0
+            }
+          ],
+          "request_digest": "sha256:7fb58b805cd08a763aa0d23bebf7bc7c4ca4e97aab6d9b53c07e907a26966a72"
+        }
+      ],
+      "idempotency_conflict_request": {
+        "delivery_id": "del-01b",
+        "task_id": "task-ml-1",
+        "principal_id": "prin-1",
+        "repo_id": "repo-1",
+        "checkout_id": "co-1",
+        "idempotency_key": "idem-task-ml-000001",
+        "mode": "work",
+        "candidates": [
+          {
+            "ref": {
+              "lesson_id": "les-alpha",
+              "revision_epoch": 0,
+              "revision": 1,
+              "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+            },
+            "kind": "lesson",
+            "lifecycle_state": "active",
+            "exclusion_reason": "none",
+            "selector_rank": 1,
+            "selector_score": 0.95
+          },
+          {
+            "ref": {
+              "lesson_id": "les-beta",
+              "revision_epoch": 0,
+              "revision": 1,
+              "digest": "sha256:310a6f9b6985591762eff35682a1c2f62b319aebd8f131b394b2896eaae87f75"
+            },
+            "kind": "lesson",
+            "lifecycle_state": "active",
+            "exclusion_reason": "none",
+            "selector_rank": 2,
+            "selector_score": 0.9
+          }
+        ],
+        "request_digest": "sha256:577610b8fc231636cba6552c37adbe98e81adfb0b072a6e33fcab9934e531731"
+      },
+      "expected": {
+        "option_i": {
+          "policy_mode": "option_i_focal_per_task",
+          "total_requests": 11,
+          "work_deliveries": 10,
+          "discover_deliveries": 1,
+          "idempotent_replays": 1,
+          "randomized_assignments": 8,
+          "distinct_tasks_randomized": 7,
+          "distinct_lessons_randomized": 1,
+          "show_assignments": 6,
+          "holdout_assignments": 2,
+          "max_holdouts_per_task": 1,
+          "tasks_with_multiple_holdouts": 0,
+          "excluded_always_show_count": 8,
+          "skills_never_held_out_count": 2,
+          "multi_delivery_consistent": true
+        },
+        "option_ii": {
+          "policy_mode": "option_ii_independent_per_lesson",
+          "total_requests": 11,
+          "work_deliveries": 10,
+          "discover_deliveries": 1,
+          "idempotent_replays": 1,
+          "randomized_assignments": 34,
+          "distinct_tasks_randomized": 7,
+          "distinct_lessons_randomized": 4,
+          "show_assignments": 24,
+          "holdout_assignments": 10,
+          "max_holdouts_per_task": 3,
+          "tasks_with_multiple_holdouts": 3,
+          "excluded_always_show_count": 8,
+          "skills_never_held_out_count": 2,
+          "multi_delivery_consistent": true
+        },
+        "invariants": {
+          "option_i_max_holdouts_per_task_le_1": true,
+          "option_ii_has_multi_holdout_tasks": true,
+          "both_multi_delivery_consistent": true,
+          "excluded_and_skills_never_held_out": true
+        }
+      }
+    },
+    {
+      "case_id": "uniform_focal_vs_independent",
+      "seed": 20261206,
+      "policy_version_prefix": "sp6-cmp",
+      "holdout_probability": 0.3,
+      "focal_strategy": "uniform_eligible",
+      "open_policy_decisions": [
+        "D-H1",
+        "D-H2",
+        "D-H3"
+      ],
+      "requests": [
+        {
+          "delivery_id": "del-01",
+          "task_id": "task-ml-1",
+          "principal_id": "prin-1",
+          "repo_id": "repo-1",
+          "checkout_id": "co-1",
+          "idempotency_key": "idem-task-ml-000001",
+          "mode": "work",
+          "candidates": [
+            {
+              "ref": {
+                "lesson_id": "les-alpha",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 1,
+              "selector_score": 0.95
+            },
+            {
+              "ref": {
+                "lesson_id": "les-beta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:310a6f9b6985591762eff35682a1c2f62b319aebd8f131b394b2896eaae87f75"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 2,
+              "selector_score": 0.9
+            },
+            {
+              "ref": {
+                "lesson_id": "les-gamma",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:93926317bb00a63b83627f2e6982d54d82fce872ae7005f43bc95fbb6081c95d"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 3,
+              "selector_score": 0.85
+            },
+            {
+              "ref": {
+                "lesson_id": "les-delta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:4f236529ea83a989f05de27c4af468a95ca10d99ae42367dbc76fa190edbd5aa"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 4,
+              "selector_score": 0.8
+            },
+            {
+              "ref": {
+                "lesson_id": "les-safety",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:60319b2994765f636cc51d5c20f5a0d043df4f01530efca0be9cbc66c322dc81"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "safety",
+              "selector_rank": 5,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "skill-c6",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:ee79a4761f3de7771503d8191018883412f07cf6fb58881862c1f6d9ed8eff78"
+              },
+              "kind": "skill",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 6,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "handoff-1",
+                "revision_epoch": 0,
+                "revision": 2,
+                "digest": "sha256:424a7ff62631beb38f4180b743663a24dffdd877ba1f1a83ba6fbab4de129112"
+              },
+              "kind": "handoff",
+              "lifecycle_state": "active",
+              "exclusion_reason": "handoff_ledger",
+              "selector_rank": 7,
+              "selector_score": 1.0
+            }
+          ],
+          "request_digest": "sha256:507a7517829330b6a18e8fbb9b8a001a5d293e1886cfbfc8535525fd83f179ed"
+        },
+        {
+          "delivery_id": "del-01",
+          "task_id": "task-ml-1",
+          "principal_id": "prin-1",
+          "repo_id": "repo-1",
+          "checkout_id": "co-1",
+          "idempotency_key": "idem-task-ml-000001",
+          "mode": "work",
+          "candidates": [
+            {
+              "ref": {
+                "lesson_id": "les-alpha",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 1,
+              "selector_score": 0.95
+            },
+            {
+              "ref": {
+                "lesson_id": "les-beta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:310a6f9b6985591762eff35682a1c2f62b319aebd8f131b394b2896eaae87f75"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 2,
+              "selector_score": 0.9
+            },
+            {
+              "ref": {
+                "lesson_id": "les-gamma",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:93926317bb00a63b83627f2e6982d54d82fce872ae7005f43bc95fbb6081c95d"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 3,
+              "selector_score": 0.85
+            },
+            {
+              "ref": {
+                "lesson_id": "les-delta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:4f236529ea83a989f05de27c4af468a95ca10d99ae42367dbc76fa190edbd5aa"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 4,
+              "selector_score": 0.8
+            },
+            {
+              "ref": {
+                "lesson_id": "les-safety",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:60319b2994765f636cc51d5c20f5a0d043df4f01530efca0be9cbc66c322dc81"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "safety",
+              "selector_rank": 5,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "skill-c6",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:ee79a4761f3de7771503d8191018883412f07cf6fb58881862c1f6d9ed8eff78"
+              },
+              "kind": "skill",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 6,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "handoff-1",
+                "revision_epoch": 0,
+                "revision": 2,
+                "digest": "sha256:424a7ff62631beb38f4180b743663a24dffdd877ba1f1a83ba6fbab4de129112"
+              },
+              "kind": "handoff",
+              "lifecycle_state": "active",
+              "exclusion_reason": "handoff_ledger",
+              "selector_rank": 7,
+              "selector_score": 1.0
+            }
+          ],
+          "request_digest": "sha256:507a7517829330b6a18e8fbb9b8a001a5d293e1886cfbfc8535525fd83f179ed"
+        },
+        {
+          "delivery_id": "del-02",
+          "task_id": "task-ml-1",
+          "principal_id": "prin-1",
+          "repo_id": "repo-1",
+          "checkout_id": "co-1",
+          "idempotency_key": "idem-task-ml-000002",
+          "mode": "work",
+          "candidates": [
+            {
+              "ref": {
+                "lesson_id": "les-alpha",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 1,
+              "selector_score": 0.95
+            },
+            {
+              "ref": {
+                "lesson_id": "les-beta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:310a6f9b6985591762eff35682a1c2f62b319aebd8f131b394b2896eaae87f75"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 2,
+              "selector_score": 0.9
+            },
+            {
+              "ref": {
+                "lesson_id": "les-gamma",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:93926317bb00a63b83627f2e6982d54d82fce872ae7005f43bc95fbb6081c95d"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 3,
+              "selector_score": 0.85
+            },
+            {
+              "ref": {
+                "lesson_id": "les-delta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:4f236529ea83a989f05de27c4af468a95ca10d99ae42367dbc76fa190edbd5aa"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 4,
+              "selector_score": 0.8
+            },
+            {
+              "ref": {
+                "lesson_id": "les-safety",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:60319b2994765f636cc51d5c20f5a0d043df4f01530efca0be9cbc66c322dc81"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "safety",
+              "selector_rank": 5,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "skill-c6",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:ee79a4761f3de7771503d8191018883412f07cf6fb58881862c1f6d9ed8eff78"
+              },
+              "kind": "skill",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 6,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "handoff-1",
+                "revision_epoch": 0,
+                "revision": 2,
+                "digest": "sha256:424a7ff62631beb38f4180b743663a24dffdd877ba1f1a83ba6fbab4de129112"
+              },
+              "kind": "handoff",
+              "lifecycle_state": "active",
+              "exclusion_reason": "handoff_ledger",
+              "selector_rank": 7,
+              "selector_score": 1.0
+            }
+          ],
+          "request_digest": "sha256:507a7517829330b6a18e8fbb9b8a001a5d293e1886cfbfc8535525fd83f179ed"
+        },
+        {
+          "delivery_id": "del-03",
+          "task_id": "task-ml-2",
+          "principal_id": "prin-1",
+          "repo_id": "repo-1",
+          "checkout_id": "co-1",
+          "idempotency_key": "idem-task-ml-000003",
+          "mode": "work",
+          "candidates": [
+            {
+              "ref": {
+                "lesson_id": "les-alpha",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 1,
+              "selector_score": 0.95
+            },
+            {
+              "ref": {
+                "lesson_id": "les-beta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:310a6f9b6985591762eff35682a1c2f62b319aebd8f131b394b2896eaae87f75"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 2,
+              "selector_score": 0.9
+            },
+            {
+              "ref": {
+                "lesson_id": "les-gamma",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:93926317bb00a63b83627f2e6982d54d82fce872ae7005f43bc95fbb6081c95d"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 3,
+              "selector_score": 0.85
+            },
+            {
+              "ref": {
+                "lesson_id": "les-delta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:4f236529ea83a989f05de27c4af468a95ca10d99ae42367dbc76fa190edbd5aa"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 4,
+              "selector_score": 0.8
+            }
+          ],
+          "request_digest": "sha256:b2daaca415cf9afb1225ca93e35e67ce182b4a819438cffa666e81c5389ceefd"
+        },
+        {
+          "delivery_id": "del-04",
+          "task_id": "task-ml-2",
+          "principal_id": "prin-1",
+          "repo_id": "repo-1",
+          "checkout_id": "co-1",
+          "idempotency_key": "idem-task-ml-000004",
+          "mode": "work",
+          "candidates": [
+            {
+              "ref": {
+                "lesson_id": "les-alpha",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "quarantined",
+              "exclusion_reason": "none",
+              "selector_rank": 1,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "les-beta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:310a6f9b6985591762eff35682a1c2f62b319aebd8f131b394b2896eaae87f75"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 2,
+              "selector_score": 0.9
+            },
+            {
+              "ref": {
+                "lesson_id": "les-gamma",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:93926317bb00a63b83627f2e6982d54d82fce872ae7005f43bc95fbb6081c95d"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 3,
+              "selector_score": 0.85
+            }
+          ],
+          "request_digest": "sha256:68a5b4c41738d7f05c74d8d5cbdd7cda395f889beb52134b7ebe9a370d969a79"
+        },
+        {
+          "delivery_id": "del-05",
+          "task_id": "task-ml-3",
+          "principal_id": "prin-1",
+          "repo_id": "repo-1",
+          "checkout_id": "co-1",
+          "idempotency_key": "idem-task-ml-000005",
+          "mode": "work",
+          "candidates": [
+            {
+              "ref": {
+                "lesson_id": "les-alpha",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 1,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "les-beta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:310a6f9b6985591762eff35682a1c2f62b319aebd8f131b394b2896eaae87f75"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 2,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "les-gamma",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:93926317bb00a63b83627f2e6982d54d82fce872ae7005f43bc95fbb6081c95d"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 3,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "les-delta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:4f236529ea83a989f05de27c4af468a95ca10d99ae42367dbc76fa190edbd5aa"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 4,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "les-security",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:d66774151f63d09f1a8531f758dec7d39c977e2ef55b95a3fd4003f8e763bb2a"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "security",
+              "selector_rank": 5,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "les-dataloss",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:1b8c3172e278370e2b5b642d75a2984aaedaa6545ce3f5808da64e11579bb6cf"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "data_loss",
+              "selector_rank": 6,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "les-conv",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:4a7cd241f6bb1c3a683e2a0739893ad3a9ebbf7d5009ca2f1184488eb3c6cc02"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "user_confirmed_convention",
+              "selector_rank": 7,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "les-pref",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:8ad95a095010e8a1ffab80c150bc0b28b7ccfe0dd50b98f37ee4fb25d83a0f15"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "user_confirmed_preference",
+              "selector_rank": 8,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "les-dormant",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:731fbc6a24e38dba0828c5de5fae1f3b3520600684f9fc8f683c664c34c41f7c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "dormant",
+              "exclusion_reason": "none",
+              "selector_rank": 9,
+              "selector_score": 1.0
+            }
+          ],
+          "request_digest": "sha256:6badfed0a290cc0b8cdb155f048992fa6677d5d6ae892b262918cfbe870abbf7"
+        },
+        {
+          "delivery_id": "del-06",
+          "task_id": "task-ml-4",
+          "principal_id": "prin-1",
+          "repo_id": "repo-1",
+          "checkout_id": "co-1",
+          "idempotency_key": "idem-task-ml-000006",
+          "mode": "work",
+          "candidates": [
+            {
+              "ref": {
+                "lesson_id": "les-alpha",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 1,
+              "selector_score": 0.95
+            },
+            {
+              "ref": {
+                "lesson_id": "les-beta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:310a6f9b6985591762eff35682a1c2f62b319aebd8f131b394b2896eaae87f75"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 2,
+              "selector_score": 0.9
+            },
+            {
+              "ref": {
+                "lesson_id": "les-gamma",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:93926317bb00a63b83627f2e6982d54d82fce872ae7005f43bc95fbb6081c95d"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 3,
+              "selector_score": 0.85
+            },
+            {
+              "ref": {
+                "lesson_id": "les-delta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:4f236529ea83a989f05de27c4af468a95ca10d99ae42367dbc76fa190edbd5aa"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 4,
+              "selector_score": 0.8
+            }
+          ],
+          "request_digest": "sha256:4bc6101e0bba203af1f5f9a5a4280853ed51e2c52f744a52c8f91634d48de1bd"
+        },
+        {
+          "delivery_id": "del-07",
+          "task_id": "task-ml-5",
+          "principal_id": "prin-1",
+          "repo_id": "repo-1",
+          "checkout_id": "co-1",
+          "idempotency_key": "idem-task-ml-000007",
+          "mode": "work",
+          "candidates": [
+            {
+              "ref": {
+                "lesson_id": "les-alpha",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 1,
+              "selector_score": 0.95
+            },
+            {
+              "ref": {
+                "lesson_id": "les-beta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:310a6f9b6985591762eff35682a1c2f62b319aebd8f131b394b2896eaae87f75"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 2,
+              "selector_score": 0.9
+            },
+            {
+              "ref": {
+                "lesson_id": "les-gamma",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:93926317bb00a63b83627f2e6982d54d82fce872ae7005f43bc95fbb6081c95d"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 3,
+              "selector_score": 0.85
+            },
+            {
+              "ref": {
+                "lesson_id": "les-delta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:4f236529ea83a989f05de27c4af468a95ca10d99ae42367dbc76fa190edbd5aa"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 4,
+              "selector_score": 0.8
+            }
+          ],
+          "request_digest": "sha256:ca19f28958f438005c9cdbc4f48f48635f08df53caf49cca13105f86988ccad0"
+        },
+        {
+          "delivery_id": "del-08",
+          "task_id": "task-ml-6",
+          "principal_id": "prin-1",
+          "repo_id": "repo-1",
+          "checkout_id": "co-1",
+          "idempotency_key": "idem-task-ml-000008",
+          "mode": "work",
+          "candidates": [
+            {
+              "ref": {
+                "lesson_id": "les-alpha",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 1,
+              "selector_score": 0.95
+            },
+            {
+              "ref": {
+                "lesson_id": "les-beta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:310a6f9b6985591762eff35682a1c2f62b319aebd8f131b394b2896eaae87f75"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 2,
+              "selector_score": 0.9
+            },
+            {
+              "ref": {
+                "lesson_id": "les-gamma",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:93926317bb00a63b83627f2e6982d54d82fce872ae7005f43bc95fbb6081c95d"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 3,
+              "selector_score": 0.85
+            },
+            {
+              "ref": {
+                "lesson_id": "les-delta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:4f236529ea83a989f05de27c4af468a95ca10d99ae42367dbc76fa190edbd5aa"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 4,
+              "selector_score": 0.8
+            }
+          ],
+          "request_digest": "sha256:47233266ad05584e7617d8b506b4494058917aa82bfd3d52543a8a364ccd5259"
+        },
+        {
+          "delivery_id": "del-09",
+          "task_id": "task-ml-7",
+          "principal_id": "prin-1",
+          "repo_id": "repo-1",
+          "checkout_id": "co-1",
+          "idempotency_key": "idem-task-ml-000009",
+          "mode": "work",
+          "candidates": [
+            {
+              "ref": {
+                "lesson_id": "les-alpha",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 1,
+              "selector_score": 0.95
+            },
+            {
+              "ref": {
+                "lesson_id": "les-beta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:310a6f9b6985591762eff35682a1c2f62b319aebd8f131b394b2896eaae87f75"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 2,
+              "selector_score": 0.9
+            },
+            {
+              "ref": {
+                "lesson_id": "les-gamma",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:93926317bb00a63b83627f2e6982d54d82fce872ae7005f43bc95fbb6081c95d"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 3,
+              "selector_score": 0.85
+            },
+            {
+              "ref": {
+                "lesson_id": "les-delta",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:4f236529ea83a989f05de27c4af468a95ca10d99ae42367dbc76fa190edbd5aa"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 4,
+              "selector_score": 0.8
+            }
+          ],
+          "request_digest": "sha256:514f56aba1a83e1fadac8db086d87f78ec3034ce969287d926bd13de253d0657"
+        },
+        {
+          "delivery_id": "del-10",
+          "task_id": "task-disc-1",
+          "principal_id": "prin-1",
+          "repo_id": "repo-1",
+          "checkout_id": "co-1",
+          "idempotency_key": null,
+          "mode": "discover",
+          "candidates": [
+            {
+              "ref": {
+                "lesson_id": "handoff-1",
+                "revision_epoch": 0,
+                "revision": 2,
+                "digest": "sha256:424a7ff62631beb38f4180b743663a24dffdd877ba1f1a83ba6fbab4de129112"
+              },
+              "kind": "handoff",
+              "lifecycle_state": "active",
+              "exclusion_reason": "handoff_ledger",
+              "selector_rank": 1,
+              "selector_score": 1.0
+            },
+            {
+              "ref": {
+                "lesson_id": "les-alpha",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+              },
+              "kind": "lesson",
+              "lifecycle_state": "active",
+              "exclusion_reason": "none",
+              "selector_rank": 1,
+              "selector_score": 1.0
+            }
+          ],
+          "request_digest": "sha256:7fb58b805cd08a763aa0d23bebf7bc7c4ca4e97aab6d9b53c07e907a26966a72"
+        }
+      ],
+      "expected": {
+        "option_i": {
+          "policy_mode": "option_i_focal_per_task",
+          "total_requests": 11,
+          "work_deliveries": 10,
+          "discover_deliveries": 1,
+          "idempotent_replays": 1,
+          "randomized_assignments": 8,
+          "distinct_tasks_randomized": 7,
+          "distinct_lessons_randomized": 3,
+          "show_assignments": 5,
+          "holdout_assignments": 3,
+          "max_holdouts_per_task": 1,
+          "tasks_with_multiple_holdouts": 0,
+          "excluded_always_show_count": 8,
+          "skills_never_held_out_count": 2,
+          "multi_delivery_consistent": true
+        },
+        "option_ii": {
+          "policy_mode": "option_ii_independent_per_lesson",
+          "total_requests": 11,
+          "work_deliveries": 10,
+          "discover_deliveries": 1,
+          "idempotent_replays": 1,
+          "randomized_assignments": 34,
+          "distinct_tasks_randomized": 7,
+          "distinct_lessons_randomized": 4,
+          "show_assignments": 24,
+          "holdout_assignments": 10,
+          "max_holdouts_per_task": 3,
+          "tasks_with_multiple_holdouts": 3,
+          "excluded_always_show_count": 8,
+          "skills_never_held_out_count": 2,
+          "multi_delivery_consistent": true
+        }
+      }
+    }
+  ]
+}
