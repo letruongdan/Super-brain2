@@ -489,3 +489,47 @@ def test_r3_offline_replay_enforces_confidence_threshold_and_standard_served() -
     assert syn_res.passed is True, syn_res.mismatches
     assert syn_res.mismatches == ()
     assert syn_res.report.baseline.no_match_false_positive_rate == 0.0
+
+
+def test_r10_stateful_selector_canonical_task_order_matches_pin() -> None:
+    """Codex F8 twin: identical pinned corpus with reordered tasks yields identical replay outcomes."""
+    corpus_fwd = OfflineEvalCorpus.from_dict(_load_json("eval_corpus_v1.json"))
+    rev_raw = _load_json("eval_corpus_v1.json")
+    rev_tasks = list(cast(list[JsonValue], rev_raw["tasks"]))
+    rev_tasks.reverse()
+    rev_raw["tasks"] = rev_tasks
+    corpus_rev = OfflineEvalCorpus.from_dict(rev_raw)
+    assert compute_corpus_pin(corpus_fwd) == compute_corpus_pin(corpus_rev)
+
+    class _StatefulCounterSelector:
+        def __init__(self, selector_id: str) -> None:
+            self.selector_id = selector_id
+            self._call_idx = 0
+
+        def rank(self, prompt: EvalTaskPrompt, budget: ReplayBudgetConfig) -> SelectorRanking:
+            _ = budget
+            self._call_idx += 1
+            step = 0.05 * self._call_idx
+            ranked = tuple(
+                RankedCandidate(c.candidate_id, min(1.0, max(0.0, 0.95 - (0.1 * idx) - step)))
+                for idx, c in enumerate(prompt.candidates)
+            )
+            return SelectorRanking(prompt.task_id, ranked, latency_ms=1.0 + float(self._call_idx))
+
+    budget = ReplayBudgetConfig(candidate_count_cap=3, context_token_budget=2000, confidence_threshold=0.30)
+    rep_fwd = run_offline_replay(
+        corpus_fwd,
+        baseline_selector=_StatefulCounterSelector("base-stateful"),
+        candidate_selector=_StatefulCounterSelector("cand-stateful"),
+        budget=budget,
+    )
+    rep_rev = run_offline_replay(
+        corpus_rev,
+        baseline_selector=_StatefulCounterSelector("base-stateful"),
+        candidate_selector=_StatefulCounterSelector("cand-stateful"),
+        budget=budget,
+    )
+    assert rep_fwd.per_task_candidate == rep_rev.per_task_candidate
+    assert rep_fwd.per_task_baseline == rep_rev.per_task_baseline
+    assert rep_fwd.candidate == rep_rev.candidate
+    assert rep_fwd.baseline == rep_rev.baseline

@@ -339,7 +339,7 @@ def _evaluate_selector(
     labels: Mapping[str, IndependentLabel], cfg: _p.ReplayBudgetConfig,
 ) -> tuple[SelectorEvalMetrics, tuple[TaskDeliveryEvaluation, ...]]:
     evals = tuple(_score_task(t, labels[t.task_id], selector.rank(t.to_prompt(cands), cfg), cands, cfg)
-                  for t in corpus.tasks)
+                  for t in sorted(corpus.tasks, key=lambda x: x.task_id))
     matched = [e for e in evals if e.recall is not None]
     no_match = [e for e in evals if e.no_match_abstained is not None]
     never = [e for e in matched if e.stratum is EvalTaskStratum.NEVER_SERVED_BY_LEGACY]

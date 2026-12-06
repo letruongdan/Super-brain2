@@ -65,7 +65,12 @@ from superbrain.domain.catalog import (
     detect_indirect_command_references,
     validate_import_candidate,
 )
-from superbrain.domain.catalog._license_evidence import strip_markdown_fenced_blocks
+from superbrain.domain.catalog._license_evidence import (
+    UNRECOGNIZED_LABEL,
+    extract_manifest_license_values,
+    extract_spdx_headers,
+    strip_markdown_fenced_blocks,
+)
 from superbrain.ports.catalog_import import MAX_IMPORT_RESOURCES, MAX_IMPORT_TOTAL_BYTES, parse_iso_utc
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -2298,5 +2303,192 @@ def test_r9_commonmark_dos_duplicate_manifests_notice_parity_and_closed_decision
             write_inventory_reports(no_out, ag_clean, rep9, bad_dec)
         assert exc_coh.value.code is ErrorCode.INTEGRITY_FAILURE and not no_out.exists()
     _ = ag_r9, dec9
+
+
+def test_r10_tildes_nesting_frontmatter_manifests_scripts_and_loader_hardening(tmp_path: Path) -> None:
+    """R10 twins for tilde fences, maxNesting, frontmatter, manifests, SKILL scripts, and duplicate JSON keys."""
+    # 1. Codex F1 & Subagent F4: Valid tilde fences (~~~text~demo) and ~~~foo~~~ never leak permissive MIT,
+    # while ambiguous ~~~foo~~~ with GPL-3.0 still fails closed as RESTRICTED.
+    assert extract_spdx_headers("~~~text~demo\nSPDX-License-Identifier: MIT\n~~~\n", is_markdown=True) == []
+    assert extract_spdx_headers("~~~foo~~~\nSPDX-License-Identifier: MIT\n~~~\n", is_markdown=True) == []
+    assert extract_spdx_headers("~~~foo~~~\n<!-- SPDX-License-Identifier: GPL-3.0-only -->\n", is_markdown=True) == [
+        "GPL-3.0-only"
+    ]
+
+    r10_pack = tmp_path / "r10_pack"
+    r10_pack.mkdir()
+    for nm, body in (
+        ("tilde-attr-mit", "~~~text~demo\nSPDX-License-Identifier: MIT\n~~~\n"),
+        ("tilde-ambig-mit", "~~~foo~~~\nSPDX-License-Identifier: MIT\n~~~\n"),
+        (
+            "nest-list-10",
+            ("- " * 10) + "```text\n" + ("  " * 10) + "SPDX-License-Identifier: MIT\n" + ("  " * 10) + "```\n",
+        ),
+        (
+            "nest-bq-20",
+            ("> " * 20) + "```text\n" + ("> " * 20) + "SPDX-License-Identifier: MIT\n" + ("> " * 20) + "```\n",
+        ),
+        ("over-limit-70", ("- " * 70) + "```text\nSPDX-License-Identifier: MIT\n```\n"),
+    ):
+        (r10_pack / nm).mkdir()
+        (r10_pack / nm / "SKILL.md").write_text(f"---\nname: {nm}\n---\n{body}", encoding="utf-8")
+
+    # Subagent F1 positive twin: normal nested fenced GPL + unfenced MIT stays VERIFIED/MIT
+    (r10_pack / "nest-pos").mkdir()
+    (r10_pack / "nest-pos" / "SKILL.md").write_text(
+        "---\nname: nest-pos\n---\n> - ```text\n>   SPDX-License-Identifier: GPL-3.0\n>   ```\n\n"
+        "SPDX-License-Identifier: MIT\n",
+        encoding="utf-8",
+    )
+
+    # Subagent F2: YAML frontmatter unclosed fence cannot swallow body GPL-3.0; frontmatter MIT example cannot promote.
+    (r10_pack / "fm-fence-gpl").mkdir()
+    (r10_pack / "fm-fence-gpl" / "SKILL.md").write_text(
+        "---\nname: fm-fence-gpl\nexample: |\n  ```sh\n  demo\n---\nSPDX-License-Identifier: GPL-3.0-only\n",
+        encoding="utf-8",
+    )
+    (r10_pack / "fm-fence-pos").mkdir()
+    (r10_pack / "fm-fence-pos" / "SKILL.md").write_text(
+        "---\nname: fm-fence-pos\nlicense: MIT\nexample: |\n  ```sh\n  demo\n---\n# Clean body\n",
+        encoding="utf-8",
+    )
+    (r10_pack / "fm-fence-pos" / "LICENSE").write_text(
+        "MIT License\nPermission is hereby granted, free of charge.\n", encoding="utf-8"
+    )
+    (r10_pack / "fm-smuggle-mit").mkdir()
+    (r10_pack / "fm-smuggle-mit" / "SKILL.md").write_text(
+        "---\nname: fm-smuggle-mit\nexample: |\n  ```sh\n  SPDX-License-Identifier: MIT\n  ```\n---\n",
+        encoding="utf-8",
+    )
+
+    # Codex F2 & Subagent F3: JSON manifest nested "licenses" key and deep nesting
+    (r10_pack / "manifest-nested-licenses").mkdir()
+    (r10_pack / "manifest-nested-licenses" / "SKILL.md").write_text(
+        "---\nname: manifest-nested-licenses\n---\n", encoding="utf-8"
+    )
+    (r10_pack / "manifest-nested-licenses" / "package.json").write_text(
+        '{"license": {"licenses": ["MIT", "GPL-3.0-only"]}}', encoding="utf-8"
+    )
+    (r10_pack / "manifest-licenses-pos").mkdir()
+    (r10_pack / "manifest-licenses-pos" / "SKILL.md").write_text(
+        "---\nname: manifest-licenses-pos\n---\n", encoding="utf-8"
+    )
+    (r10_pack / "manifest-licenses-pos" / "package.json").write_text(
+        '{"license": {"licenses": ["MIT"]}}', encoding="utf-8"
+    )
+    (r10_pack / "manifest-licenses-pos" / "LICENSE").write_text(
+        "MIT License\nPermission is hereby granted, free of charge.\n", encoding="utf-8"
+    )
+    deep_json = ('{"license": ' + ("[" * 1200) + '["MIT", "GPL-3.0-only"]' + ("]" * 1200) + "}").encode("utf-8")
+    assert extract_manifest_license_values(deep_json) == ("MIT", "GPL-3.0-only")
+    very_deep_json = ('{"license": ' + ("[" * 50000) + '"MIT"' + ("]" * 50000) + "}").encode("utf-8")
+    assert extract_manifest_license_values(very_deep_json) in (("MIT",), (UNRECOGNIZED_LABEL,))
+
+    # Codex F3: SKILL.md with shebang sets has_scripts and has_executables
+    (r10_pack / "skill-shebang").mkdir()
+    (r10_pack / "skill-shebang" / "SKILL.md").write_text(
+        "#!/usr/bin/env bash\n---\nname: skill-shebang\n---\n", encoding="utf-8"
+    )
+
+    ag_r10, rep_r10, dec_r10 = scan_catalogs(
+        (SourceRootSpec("r10_p", CatalogKind.LOCAL_SKILLS, "local_skill", r10_pack),),
+        generated_at="2026-12-06T22:30:00Z",
+    )
+    m10 = {e.skill_name: e for e in rep_r10.entries}
+    for nm in ("tilde-attr-mit", "tilde-ambig-mit", "nest-list-10", "nest-bq-20", "over-limit-70", "fm-smuggle-mit"):
+        assert m10[nm].skill_license.status is LicenseStatus.UNKNOWN, nm
+        assert m10[nm].internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED, nm
+        assert m10[nm].sp6_public_export_eligible is False, nm
+    assert m10["nest-pos"].skill_license.status is LicenseStatus.VERIFIED
+    assert m10["nest-pos"].skill_license.spdx_or_label == "MIT"
+    assert m10["fm-fence-gpl"].skill_license.spdx_or_label == "GPL-3.0-only"
+    assert m10["fm-fence-gpl"].internal_import_right is RightClassification.RESTRICTED
+    assert m10["fm-fence-pos"].skill_license.status is LicenseStatus.VERIFIED
+    assert m10["fm-fence-pos"].sp6_public_export_eligible is True
+    assert m10["manifest-nested-licenses"].skill_license.status is LicenseStatus.CONFLICTING
+    assert "GPL-3.0-only" in m10["manifest-nested-licenses"].skill_license.spdx_or_label
+    assert m10["manifest-licenses-pos"].skill_license.status is LicenseStatus.VERIFIED
+    assert m10["manifest-licenses-pos"].internal_import_right is RightClassification.ALLOWED
+    assert extract_manifest_license_values(b'{"license": {"licenses": ["MIT"]}}') == ("MIT",)
+    assert m10["skill-shebang"].has_scripts is True and m10["skill-shebang"].has_executables is True
+    assert m10["fm-fence-pos"].has_scripts is False and m10["fm-fence-pos"].has_executables is False
+
+    # Importer parity: tilde-attr-mit, over-limit-70, fm-fence-gpl fail closed; NOTICE-only PUBLIC accepts.
+    now = datetime(2026, 12, 6, 22, 30, tzinfo=UTC)
+    pol = CatalogPolicySnapshot(trust_generation=1)
+    prov = ProvenanceRecord("local_skills:r10", "local_skill", "upstream:ex/r10@v1", True, "2026-12-06T22:00:00Z")
+    proj = ImportTargetScope("owner-1", ScopeKind.PROJECT, repo_id="r1")
+    pub = ImportTargetScope("owner-1", ScopeKind.PUBLIC, target_registry="public-skill-registry")
+    mit_v = LicenseInfo("MIT", LicenseStatus.VERIFIED, ("skill_md_spdx",))
+    for bad_id, md_bytes in (
+        ("r10-tilde", b"---\nname: r10-tilde\n---\n~~~text~demo\nSPDX-License-Identifier: MIT\n~~~\n"),
+        ("r10-deep", b"---\nname: r10-deep\n---\n" + (b"- " * 70) + b"```text\nSPDX-License-Identifier: MIT\n```\n"),
+        ("r10-fm-gpl", b"---\nname: r10-fm\nexample: |\n  ```sh\n  demo\n---\nSPDX-License-Identifier: GPL-3.0-only\n"),
+    ):
+        res_t = (ImportResourcePayload("SKILL.md", md_bytes, mit_v),)
+        dig_t = compute_skill_bundle_digest((ResourceDigest("SKILL.md", res_t[0].actual_digest()),))
+        cand_bad = ImportCandidate(SkillRef(bad_id, 0, 1, dig_t), mit_v, prov, proj, res_t)
+        out_t = validate_import_candidate(cand_bad, policy=pol, now=now)
+        assert out_t.status is ImportStatus.REJECTED, bad_id
+
+    # Codex F10: Importer positive twin for NOTICE-only ScopeKind.PUBLIC (pending_approval -> accepted)
+    notice_lic = LicenseInfo("MIT", LicenseStatus.VERIFIED, ("notice_file:NOTICE",))
+    notice_only_res = (
+        ImportResourcePayload("SKILL.md", b"---\nname: r10-pub-notice\nlicense: MIT\n---\n", mit_v),
+        ImportResourcePayload("NOTICE", b"MIT License\nPermission is hereby granted, free of charge.\n", notice_lic),
+    )
+    no_digs = tuple(ResourceDigest(r.rel_path, r.actual_digest()) for r in notice_only_res)
+    no_ref = SkillRef("r10-pub-notice", 0, 1, compute_skill_bundle_digest(no_digs))
+    cand_pub = ImportCandidate(no_ref, mit_v, prov, pub, notice_only_res)
+    out_pending = validate_import_candidate(cand_pub, policy=pol, now=now)
+    assert out_pending.status is ImportStatus.PENDING_APPROVAL
+    assert out_pending.redistribution_right is RightClassification.CONDITIONAL
+    assert "missing_full_license_text_file" not in out_pending.missing_evidence_gaps
+    pub_appr = ImportApproval(
+        approval_id="appr-pub-notice", action=ApprovalAction.SKILL_PUBLISH, skill_ref=no_ref, revision=1,
+        all_resource_digests=no_digs, target_scope=pub, risk_level=out_pending.risk_level, trust_generation=1,
+        expires_at="2026-12-07T22:25:00Z",
+    )
+    out_acc = validate_import_candidate(cand_pub, policy=pol, approval=pub_appr, now=now)
+    assert out_acc.status is ImportStatus.ACCEPTED and out_acc.redistribution_right is RightClassification.CONDITIONAL
+
+    # Codex F9 & F10: duplicate JSON key in inventory report rejected; bool True rejected even against count == 1.
+    one_dir = tmp_path / "r10_one"
+    one_dir.mkdir()
+    (one_dir / "s_one").mkdir()
+    (one_dir / "s_one" / "SKILL.md").write_text("---\nname: s_one\n---\n", encoding="utf-8")
+    ag_1, loc_1, dec_1 = scan_catalogs(
+        (SourceRootSpec("r10_1", CatalogKind.LOCAL_SKILLS, "local_skill", one_dir),),
+        generated_at="2026-12-06T22:30:00Z",
+    )
+    assert dec_1.summary["total_decision_items"] == 1
+    bad_true_eq_1 = replace(dec_1, summary={**dict(dec_1.summary), "total_decision_items": True})
+    with pytest.raises(BrainError) as exc_b1:
+        write_inventory_reports(tmp_path / "never_bool1", ag_1, loc_1, bad_true_eq_1)
+    assert exc_b1.value.code is ErrorCode.INTEGRITY_FAILURE
+
+    out_dup = tmp_path / "r10_dup_load"
+    write_inventory_reports(out_dup, ag_r10, rep_r10, dec_r10)
+    assert len(load_verified_inventory_generation(out_dup)[0]["entries"]) >= 0
+    loc_file = out_dup / "inventory_local_skills_v1.json"
+    raw_txt = loc_file.read_text(encoding="utf-8")
+    loc_file.write_text(raw_txt.replace('"entries":', '"entries": [], "entries":', 1), encoding="utf-8")
+    with pytest.raises(BrainError) as exc_dup:
+        load_verified_inventory_generation(out_dup)
+    assert exc_dup.value.code is ErrorCode.INTEGRITY_FAILURE and "duplicate JSON key" in str(exc_dup.value)
+    loc_file.write_text('{"entries": ' + ("[" * 5000) + "1" + ("]" * 5000) + "}", encoding="utf-8")
+    with pytest.raises(BrainError) as exc_rec:
+        load_verified_inventory_generation(out_dup)
+    assert exc_rec.value.code is ErrorCode.INTEGRITY_FAILURE
+
+    # Subagent F1 O(N) linear bound check: 8x deeper list markers remain bounded cleanly well below 1s.
+    t_5k = time.perf_counter()
+    s5k = "---\nname: s5k\n---\n" + ("- " * 5000) + "SPDX-License-Identifier: GPL-3.0\n"
+    assert extract_spdx_headers(s5k, is_markdown=True) == ["GPL-3.0"]
+    dt_5k = time.perf_counter() - t_5k
+    t_40k = time.perf_counter()
+    s40k = "---\nname: s40k\n---\n" + ("- " * 40000) + "SPDX-License-Identifier: GPL-3.0\n"
+    assert extract_spdx_headers(s40k, is_markdown=True) == ["GPL-3.0"]
+    assert (time.perf_counter() - t_40k) < max(0.5, dt_5k * 20.0)
 
 

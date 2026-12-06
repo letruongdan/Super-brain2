@@ -286,16 +286,15 @@ class JevSelectionPolicyEngine:
             dispatched, slot_acquired = False, False
             try:
                 post_snap = self._safe_snapshot()
-                post_stop = self._policy_stop(post_snap, expected_epoch, source_checks)
-                if post_stop is None and post_snap is not None and (
+                if post_snap is None:
+                    return None, JevPolicyStopReason.POLICY_UNAVAILABLE
+                if not post_snap.jev_enabled:
+                    return None, JevPolicyStopReason.JEV_DISABLED
+                if post_snap.policy_epoch != expected_epoch or (
                     post_snap.pinned_model != payload.model or post_snap.pinned_price_per_million_usd != price
                 ):
-                    post_stop = JevPolicyStopReason.POLICY_EPOCH_CHANGED
-                if post_stop is None and self._clock.monotonic_ns() >= deadline_ns:
-                    post_stop = JevPolicyStopReason.DEADLINE_EXCEEDED
-                if post_stop is not None:
-                    return None, post_stop
-                assert post_snap is not None
+                    return None, JevPolicyStopReason.POLICY_EPOCH_CHANGED
+                post_stop: JevPolicyStopReason | None = None
                 with self._concurrency_lock:
                     if len(self._in_flight) >= post_snap.max_concurrent:
                         post_stop = JevPolicyStopReason.CONCURRENCY_OR_QUEUE_FULL
@@ -308,8 +307,14 @@ class JevSelectionPolicyEngine:
                         slot_acquired = True
                 if post_stop is not None:
                     return None, post_stop
-                if self._clock.monotonic_ns() >= deadline_ns:
-                    return None, JevPolicyStopReason.DEADLINE_EXCEEDED
+                live_snap = self._safe_snapshot()
+                live_stop = self._policy_stop(live_snap, expected_epoch, source_checks)
+                if live_stop is None and live_snap != post_snap:
+                    live_stop = JevPolicyStopReason.POLICY_EPOCH_CHANGED
+                if live_stop is None and self._clock.monotonic_ns() >= deadline_ns:
+                    live_stop = JevPolicyStopReason.DEADLINE_EXCEEDED
+                if live_stop is not None:
+                    return None, live_stop
                 self._invocation_delivery[inv_id] = (delivery_id, price)
                 if sent_candidate_ids is not None:
                     for cid in (

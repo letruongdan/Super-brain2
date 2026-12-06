@@ -15,7 +15,9 @@ from superbrain.domain.lessons._lifecycle_types import (
     ServingEligibilityResult,
     TransitionSpec,
     check_user_confirmed_admission,
+    merged_target_map,
     normalize_evidence_submission,
+    uc_proof_subject_error,
 )
 from superbrain.domain.lessons._lifecycle_types import (
     invalid_lesson_input as _invalid,
@@ -137,8 +139,9 @@ def validate_approval_subject(
     expected_content_digest: str,
     expected_store_id: str | None = None,
     current_trust_generation: int | None = None,
+    expected_lesson_revision_epoch: int | None = None,
 ) -> str | None:
-    """Validate approval action, owner, subject identity/revision, digest, store_id, and trust_generation."""
+    """Validate approval action, owner, subject identity/revision/epoch, digest, store_id, and trust_generation."""
     if isinstance(expected_actions, str) or not expected_actions:
         raise _invalid("non-empty approval action set required")
     if approval is None:
@@ -149,6 +152,11 @@ def validate_approval_subject(
         (
             approval.lesson_id != expected_lesson_id or approval.lesson_revision != expected_lesson_revision,
             "rejected_approval_subject_mismatch",
+        ),
+        (
+            expected_lesson_revision_epoch is not None
+            and approval.lesson_revision_epoch != expected_lesson_revision_epoch,
+            "rejected_approval_epoch_mismatch",
         ),
         (approval.content_digest != expected_content_digest, "rejected_approval_digest_mismatch"),
         (expected_store_id is None, "rejected_missing_store_id"),
@@ -171,7 +179,7 @@ def validate_approval_tuple(
     current_trust_generation: int | None = None,
     expected_content_digest: str | None = None,
 ) -> str | None:
-    """Validate action, digest integrity, subject binding, store_id, and trust_generation."""
+    """Validate action, digest integrity, subject/epoch binding, store_id, and trust_generation."""
     if isinstance(expected_actions, str) or not expected_actions:
         raise _invalid("non-empty approval action set required")
     if approval is None:
@@ -188,6 +196,7 @@ def validate_approval_tuple(
         expected_content_digest=target_digest,
         expected_store_id=expected_store_id,
         current_trust_generation=current_trust_generation,
+        expected_lesson_revision_epoch=lesson.revision_epoch,
     )
 
 
@@ -215,60 +224,41 @@ def _check_tool_proof_for_taxonomy(proof: LessonProofRecord, lesson: LessonRecor
     return "rejected_taxonomy_source_mismatch"
 
 
-def _merged_digest_map(lesson: LessonRecord) -> dict[tuple[str, int], str]:
-    targets: dict[tuple[str, int], str] = {}
-    for pid, prev, pdigest in lesson.provenance.merged_from:
-        prev_dig = targets.get((pid, prev))
-        if prev_dig is not None and prev_dig != pdigest:
-            raise _invalid("conflicting merged parent digest")
-        targets[(pid, prev)] = pdigest
-    return targets
-
-
 def _verify_user_confirmed_proof(
     proof: LessonProofRecord,
     lesson: LessonRecord,
     *,
-    merged_targets: Mapping[tuple[str, int], str],
+    merged_targets: Mapping[tuple[str, int], tuple[str, int]],
     expected_store_id: str | None,
     current_trust_generation: int | None,
     merge_approval: LessonApprovalEvidence | None,
 ) -> str | None:
     if (proof.lesson_id, proof.lesson_revision) == (lesson.lesson_id, lesson.revision):
         return validate_approval_tuple(
-            proof.approval,
-            expected_actions=("lesson_confirm",),
-            lesson=lesson,
-            expected_store_id=expected_store_id,
-            current_trust_generation=current_trust_generation,
+            proof.approval, expected_actions=("lesson_confirm",), lesson=lesson,
+            expected_store_id=expected_store_id, current_trust_generation=current_trust_generation,
         )
-    target_digest = merged_targets.get((proof.lesson_id, proof.lesson_revision))
-    if target_digest is None:
+    target = merged_targets.get((proof.lesson_id, proof.lesson_revision))
+    if target is None:
         return "rejected_approval_subject_mismatch"
     if lesson.provenance.merge_rule_status != "owner_approved" or lesson.provenance.merge_approval_id is None:
         return "rejected_missing_merge_approval"
     if merge_approval is None:
         return "rejected_missing_merge_approval"
     m_err = validate_approval_tuple(
-        merge_approval,
-        expected_actions=("approve",),
-        lesson=lesson,
-        expected_store_id=expected_store_id,
-        current_trust_generation=current_trust_generation,
+        merge_approval, expected_actions=("approve",), lesson=lesson,
+        expected_store_id=expected_store_id, current_trust_generation=current_trust_generation,
     )
     if m_err is not None:
         return m_err
     if merge_approval.approval_id != lesson.provenance.merge_approval_id:
         return "rejected_merge_approval_id_mismatch"
+    target_digest, target_epoch = target
     return validate_approval_subject(
-        proof.approval,
-        expected_actions=("lesson_confirm",),
-        expected_owner_id=lesson.owner_id,
-        expected_lesson_id=proof.lesson_id,
-        expected_lesson_revision=proof.lesson_revision,
-        expected_content_digest=target_digest,
-        expected_store_id=expected_store_id,
-        current_trust_generation=current_trust_generation,
+        proof.approval, expected_actions=("lesson_confirm",), expected_owner_id=lesson.owner_id,
+        expected_lesson_id=proof.lesson_id, expected_lesson_revision=proof.lesson_revision,
+        expected_content_digest=target_digest, expected_store_id=expected_store_id,
+        current_trust_generation=current_trust_generation, expected_lesson_revision_epoch=target_epoch,
     )
 
 
@@ -292,10 +282,11 @@ def verify_lesson_proof(
         return ProofVerificationResult(
             False, "rejected_lesson_digest_mismatch", 0, (), False, False, LessonState.CANDIDATE
         )
-    if any(p.source is EvidenceSource.USER_CONFIRMED and not _proof_matches_subject(p, lesson) for p in proofs):
-        return ProofVerificationResult(
-            False, "rejected_approval_subject_mismatch", 0, (), False, False, LessonState.CANDIDATE
-        )
+    merged_targets = merged_target_map(lesson)
+    for p in proofs:
+        if p.source is EvidenceSource.USER_CONFIRMED:
+            if (uc_err := uc_proof_subject_error(p, lesson, merged_targets)) is not None:
+                return ProofVerificationResult(False, uc_err, 0, (), False, False, LessonState.CANDIDATE)
 
     subject_proofs = [p for p in proofs if _proof_matches_subject(p, lesson)]
     if not subject_proofs:
@@ -323,12 +314,12 @@ def verify_lesson_proof(
         if m_err is not None:
             return ProofVerificationResult(False, m_err, 0, (), False, False, LessonState.CANDIDATE)
 
-    merged_targets = _merged_digest_map(lesson)
     agent_count = sum(1 for p in subject_proofs if p.source is EvidenceSource.AGENT_REPORTED)
     qualifying_keys: set[tuple[str, str, str]] = set()
     distinct_tasks: set[str] = set()
     user_confirmed_valid = False
     direct_uc_valid = False
+    direct_uc_failures: list[str] = []
     uc_failures: list[str] = []
     failures: list[str] = []
 
@@ -344,12 +335,15 @@ def verify_lesson_proof(
                 current_trust_generation=current_trust_generation,
                 merge_approval=merge_approval,
             )
+            is_direct = (proof.lesson_id, proof.lesson_revision) == (lesson.lesson_id, lesson.revision)
             if err is None:
                 user_confirmed_valid = True
-                if (proof.lesson_id, proof.lesson_revision) == (lesson.lesson_id, lesson.revision):
+                if is_direct:
                     direct_uc_valid = True
                 qualifying_keys.add(proof.independence_key())
             else:
+                if is_direct:
+                    direct_uc_failures.append(err)
                 uc_failures.append(err)
                 failures.append(err)
             continue
@@ -360,8 +354,9 @@ def verify_lesson_proof(
         else:
             failures.append(err)
 
-    if not direct_uc_valid and uc_failures:
-        return ProofVerificationResult(False, uc_failures[0], 0, (), False, False, LessonState.CANDIDATE)
+    if direct_uc_failures or (not direct_uc_valid and uc_failures):
+        bad_code = direct_uc_failures[0] if direct_uc_failures else uc_failures[0]
+        return ProofVerificationResult(False, bad_code, 0, (), False, False, LessonState.CANDIDATE)
 
     sorted_keys = tuple(sorted(qualifying_keys))
     if is_proposed:

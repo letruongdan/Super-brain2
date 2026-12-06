@@ -213,6 +213,44 @@ def normalize_evidence_submission(
     )
 
 
+def merged_target_map(lesson: LessonRecord) -> dict[tuple[str, int], tuple[str, int]]:
+    """Build ``(lesson_id, revision) -> (content_digest, revision_epoch)`` from merged provenance."""
+    epochs: dict[tuple[str, int], int] = {}
+    for pid, prev, pepoch in lesson.provenance.merged_from_epochs:
+        prev_ep = epochs.get((pid, prev))
+        if prev_ep is not None and prev_ep != pepoch:
+            raise invalid_lesson_input("conflicting merged parent epoch")
+        epochs[(pid, prev)] = pepoch
+    targets: dict[tuple[str, int], tuple[str, int]] = {}
+    for pid, prev, pdigest in lesson.provenance.merged_from:
+        cur = targets.get((pid, prev))
+        ep = epochs.get((pid, prev), 0)
+        if cur is not None and cur != (pdigest, ep):
+            raise invalid_lesson_input("conflicting merged parent digest")
+        targets[(pid, prev)] = (pdigest, ep)
+    return targets
+
+
+def uc_proof_subject_error(
+    proof: LessonProofRecord,
+    lesson: LessonRecord,
+    merged_targets: Mapping[tuple[str, int], tuple[str, int]],
+) -> str | None:
+    """Validate outer proof subject and inner approval subject/revision/epoch before fallback checks."""
+    key = (proof.lesson_id, proof.lesson_revision)
+    direct = key == (lesson.lesson_id, lesson.revision)
+    if not direct and key not in merged_targets:
+        return "rejected_approval_subject_mismatch"
+    if proof.approval is None:
+        return "rejected_missing_approval"
+    if (proof.approval.lesson_id, proof.approval.lesson_revision) != key:
+        return "rejected_approval_subject_mismatch"
+    expected_epoch = lesson.revision_epoch if direct else merged_targets[key][1]
+    if proof.approval.lesson_revision_epoch != expected_epoch:
+        return "rejected_approval_epoch_mismatch"
+    return None
+
+
 def check_user_confirmed_admission(
     lesson: LessonRecord,
     policy: LessonEgressPolicy,
@@ -230,33 +268,14 @@ def check_user_confirmed_admission(
         return None
     if not uc_proofs:
         return "rejected_missing_approval", False
-    merged_targets: dict[tuple[str, int], str] = {}
-    for pid, prev, pdigest in lesson.provenance.merged_from:
-        prev_dig = merged_targets.get((pid, prev))
-        if prev_dig is not None and prev_dig != pdigest:
-            return "rejected_approval_subject_mismatch", False
-        merged_targets[(pid, prev)] = pdigest
-    if any(
-        (p.lesson_id, p.lesson_revision) != (lesson.lesson_id, lesson.revision)
-        and (p.lesson_id, p.lesson_revision) not in merged_targets
-        for p in uc_proofs
-    ):
+    try:
+        merged_targets = merged_target_map(lesson)
+    except BrainError:
         return "rejected_approval_subject_mismatch", False
-    has_live_direct = any(
-        (p.lesson_id, p.lesson_revision) == (lesson.lesson_id, lesson.revision)
-        and validate_tuple_fn(
-            p.approval,
-            expected_actions=("lesson_confirm",),
-            lesson=lesson,
-            expected_store_id=policy.store_id,
-            current_trust_generation=policy.trust_generation,
-        )
-        is None
-        for p in uc_proofs
-    )
-    if has_live_direct:
-        return None
-    has_ancestor_uc = False
+    for uc_p in uc_proofs:
+        if (subj_err := uc_proof_subject_error(uc_p, lesson, merged_targets)) is not None:
+            return subj_err, False
+    has_live_direct = False
     for uc_p in uc_proofs:
         if (uc_p.lesson_id, uc_p.lesson_revision) == (lesson.lesson_id, lesson.revision):
             err = validate_tuple_fn(
@@ -268,23 +287,29 @@ def check_user_confirmed_admission(
             )
             if err is not None:
                 return err, False
-        else:
-            has_ancestor_uc = True
-            target_digest = merged_targets.get((uc_p.lesson_id, uc_p.lesson_revision))
-            if target_digest is None:
-                return "rejected_approval_subject_mismatch", False
-            err = validate_subject_fn(
-                uc_p.approval,
-                expected_actions=("lesson_confirm",),
-                expected_owner_id=lesson.owner_id,
-                expected_lesson_id=uc_p.lesson_id,
-                expected_lesson_revision=uc_p.lesson_revision,
-                expected_content_digest=target_digest,
-                expected_store_id=policy.store_id,
-                current_trust_generation=policy.trust_generation,
-            )
-            if err is not None:
-                return err, False
+            has_live_direct = True
+    if has_live_direct:
+        return None
+    has_ancestor_uc = False
+    for uc_p in uc_proofs:
+        target = merged_targets.get((uc_p.lesson_id, uc_p.lesson_revision))
+        if target is None:
+            return "rejected_approval_subject_mismatch", False
+        has_ancestor_uc = True
+        target_digest, target_epoch = target
+        err = validate_subject_fn(
+            uc_p.approval,
+            expected_actions=("lesson_confirm",),
+            expected_owner_id=lesson.owner_id,
+            expected_lesson_id=uc_p.lesson_id,
+            expected_lesson_revision=uc_p.lesson_revision,
+            expected_content_digest=target_digest,
+            expected_store_id=policy.store_id,
+            current_trust_generation=policy.trust_generation,
+            expected_lesson_revision_epoch=target_epoch,
+        )
+        if err is not None:
+            return err, False
     if has_ancestor_uc:
         if lesson.provenance.merge_rule_status != "owner_approved" or lesson.provenance.merge_approval_id is None:
             return "rejected_missing_merge_approval", False

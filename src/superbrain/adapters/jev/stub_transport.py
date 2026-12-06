@@ -250,6 +250,7 @@ class InMemoryJevAccountingStore(JevAccountingPort):
         self._records: dict[str, JevInvocationAccountingRecord] = {}
         self._order: list[str] = []
         self._budget_denied: set[str] = set()
+        self._budget_admitted: set[str] = set()
 
     def _period_summary_locked(
         self, period_key: str, *, exclude_id: str | None = None
@@ -305,6 +306,7 @@ class InMemoryJevAccountingStore(JevAccountingPort):
             )
             self._records[invocation_id] = rec
             self._budget_denied.discard(invocation_id)
+            self._budget_admitted.discard(invocation_id)
             return rec
 
     def settle_invocation(
@@ -313,8 +315,8 @@ class InMemoryJevAccountingStore(JevAccountingPort):
     ) -> JevInvocationAccountingRecord:
         with self._lock:
             cur = self._records.get(invocation_id)
-            if cur is None:
-                raise _invalid("unknown invocation_id")
+            if cur is None or invocation_id in self._budget_denied:
+                raise _invalid("unknown or budget-denied invocation_id")
             if cur.state is InvocationState.SETTLED:
                 raise _invalid("cannot re-settle already settled invocation")
             if usage is None or not usage.is_known:
@@ -342,8 +344,8 @@ class InMemoryJevAccountingStore(JevAccountingPort):
     def mark_outcome_unknown(self, invocation_id: str, *, late: bool = False) -> JevInvocationAccountingRecord:
         with self._lock:
             cur = self._records.get(invocation_id)
-            if cur is None:
-                raise _invalid("unknown invocation_id")
+            if cur is None or invocation_id in self._budget_denied:
+                raise _invalid("unknown or budget-denied invocation_id")
             if cur.state is InvocationState.SETTLED:
                 raise _invalid("cannot mark already settled invocation outcome_unknown")
             kept_res = cur.reserved_cost_usd if Decimal(cur.reserved_cost_usd) > 0 else JEV_MAX_REQUEST_COST_USD
@@ -389,6 +391,10 @@ class InMemoryJevAccountingStore(JevAccountingPort):
             rec = self._records.get(invocation_id)
             if rec is None or rec.outcome != "pending":
                 raise _invalid("unknown invocation_id")
+            if invocation_id in self._budget_denied:
+                raise _invalid("invocation already budget-denied")
+            if invocation_id in self._budget_admitted:
+                raise _invalid("invocation already budget-admitted")
             cap = Decimal(require_decimal(monthly_cap_usd))
             other_committed = Decimal(
                 self._period_summary_locked(rec.period_key, exclude_id=invocation_id).committed_total_usd
@@ -399,6 +405,7 @@ class InMemoryJevAccountingStore(JevAccountingPort):
             if is_background and other_committed >= cap * JEV_BUDGET_BACKGROUND_CUTOFF_RATIO:
                 self._budget_denied.add(invocation_id)
                 return JevPolicyStopReason.BACKGROUND_CUTOFF_80PCT
+            self._budget_admitted.add(invocation_id)
             return None
 
 

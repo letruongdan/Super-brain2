@@ -1646,11 +1646,19 @@ def test_r9_concurrent_budget_cutoff_admission_and_shared_store_serialization() 
             return rec
 
     class _CountingTransport(StubJevTransport):
-        def __init__(self, *, entered: threading.Event, release: threading.Event, clock: StubMonotonicClock) -> None:
+        def __init__(
+            self,
+            *,
+            entered: threading.Event,
+            release: threading.Event,
+            clock: StubMonotonicClock,
+            barrier: threading.Barrier | None = None,
+        ) -> None:
             super().__init__(outcomes=[], clock=clock)
             self._lock = threading.Lock()
             self._entered = entered
             self._release = release
+            self._barrier = barrier
             self.dispatched_count = 0
             self.peak_in_flight = 0
             self._active = 0
@@ -1664,6 +1672,8 @@ def test_r9_concurrent_budget_cutoff_admission_and_shared_store_serialization() 
                 self.peak_in_flight = max(self.peak_in_flight, self._active)
             try:
                 self._entered.set()
+                if self._barrier is not None:
+                    self._barrier.wait(timeout=2.0)
                 self._release.wait(timeout=2.0)
                 ok_out = ScriptedJevOutcome(
                     status=JevTransportStatus.OK, http_status=200,
@@ -1738,7 +1748,9 @@ def test_r9_concurrent_budget_cutoff_admission_and_shared_store_serialization() 
     )
     release_ok = threading.Event()
     release_ok.set()
-    tr_ok = _CountingTransport(entered=threading.Event(), release=release_ok, clock=clk_ok)
+    tr_ok = _CountingTransport(
+        entered=threading.Event(), release=release_ok, clock=clk_ok, barrier=threading.Barrier(2)
+    )
     eng_ok = JevSelectionPolicyEngine(
         policy_port=pol_ok, accounting_port=InMemoryJevAccountingStore(), transport=tr_ok, clock=clk_ok
     )
@@ -1750,5 +1762,81 @@ def test_r9_concurrent_budget_cutoff_admission_and_shared_store_serialization() 
             eng_ok.select, _task(c1, delivery_id="pos-2", description="Positive task 2"), deadline_ns=5_000
         )
         r_ok1, r_ok2 = p1.result(timeout=2.0), p2.result(timeout=2.0)
-    assert r_ok1.trace.stop_reason is None and r_ok2.trace.stop_reason is None and tr_ok.dispatched_count == 2
+    assert r_ok1.trace.stop_reason is None and r_ok2.trace.stop_reason is None
+    assert tr_ok.dispatched_count == 2 and tr_ok.peak_in_flight == 2
+
+
+def test_r10_denied_invocation_lifecycle_and_post_admission_policy_recheck() -> None:
+    """Codex F7 twins: denied-ID reuse rejected & live policy flip inside commit_budget_admission aborts pre-send."""
+    # 1. Denied & admitted invocation lifecycle guards
+    acc = InMemoryJevAccountingStore()
+    acc.reserve_invocation(
+        invocation_id="inv-seed", delivery_id="d-0", request_kind=JevRequestKind.SELECT,
+        period_key=_PERIOD, policy_epoch=1, max_reservation_usd="0.005",
+    )
+    assert acc.commit_budget_admission("inv-seed", monthly_cap_usd="0.01", is_background=False) is None
+    with pytest.raises(BrainError) as exc_double_adm:
+        acc.commit_budget_admission("inv-seed", monthly_cap_usd="0.01", is_background=False)
+    assert exc_double_adm.value.code is ErrorCode.INVALID_INPUT
+
+    acc.reserve_invocation(
+        invocation_id="inv-den", delivery_id="d-1", request_kind=JevRequestKind.SELECT,
+        period_key=_PERIOD, policy_epoch=1, max_reservation_usd="0.005",
+    )
+    den_stop = acc.commit_budget_admission("inv-den", monthly_cap_usd="0.004", is_background=False)
+    assert den_stop is JevPolicyStopReason.BUDGET_EXHAUSTED
+    for fn in (
+        lambda: acc.commit_budget_admission("inv-den", monthly_cap_usd="1.00", is_background=False),
+        lambda: acc.settle_invocation(
+            "inv-den", outcome="ok", usage=JevUsageReport(10, 5), pinned_price_per_million_usd="0.15"
+        ),
+        lambda: acc.mark_outcome_unknown("inv-den"),
+    ):
+        with pytest.raises(BrainError) as exc_den:
+            fn()
+        assert exc_den.value.code is ErrorCode.INVALID_INPUT
+
+    # 2. Policy flips during commit_budget_admission abort with 0 transport sends and free _in_flight + reservation
+    c1 = _cand("cand-1", score=0.45)
+
+    class _FlippingAccountingStore(InMemoryJevAccountingStore):
+        def __init__(self, on_commit: Callable[[], None]) -> None:
+            super().__init__()
+            self._on_commit = on_commit
+
+        def commit_budget_admission(
+            self, invocation_id: str, *, monthly_cap_usd: str, is_background: bool,
+        ) -> JevPolicyStopReason | None:
+            res = super().commit_budget_admission(
+                invocation_id, monthly_cap_usd=monthly_cap_usd, is_background=is_background
+            )
+            self._on_commit()
+            return res
+
+    for expected_stop, flip_fn in (
+        (JevPolicyStopReason.JEV_DISABLED, lambda p: p.set_jev_enabled(False)),
+        (JevPolicyStopReason.POLICY_EPOCH_CHANGED, lambda p: p.bump_policy_epoch()),
+    ):
+        clk = StubMonotonicClock(initial_ns=1_000)
+        pol = InMemoryJevPolicyStore(
+            jev_enabled=True, max_concurrent=1, monthly_cap_usd="0.05",
+            repo_policies={"repo-ok": _policy("repo-ok", "owner-1", egress=True)},
+        )
+        flip_acc = _FlippingAccountingStore(lambda store=pol, fn=flip_fn: fn(store))
+        tr = StubJevTransport(
+            outcomes=[
+                ScriptedJevOutcome(
+                    status=JevTransportStatus.OK, http_status=200, selected_candidate_ids=("cand-1",),
+                    candidate_confidences={"cand-1": 0.9}, need_skill=False, need_procedure=False,
+                    text_only_sufficient=False, usage=JevUsageReport(100, 10),
+                )
+            ],
+            clock=clk,
+        )
+        eng = JevSelectionPolicyEngine(policy_port=pol, accounting_port=flip_acc, transport=tr, clock=clk)
+        out = eng.select(_task(c1, delivery_id=f"f7-{expected_stop.value}"), deadline_ns=5_000)
+        assert out.delivery.selector_path is SelectorPath.RULES
+        assert out.trace.stop_reason is expected_stop
+        assert len(tr.calls) == 0 and len(eng._in_flight) == 0
+        assert out.invocations[0].outcome == "cancelled_unsent"
 

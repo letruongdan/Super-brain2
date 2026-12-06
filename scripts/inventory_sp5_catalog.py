@@ -51,6 +51,7 @@ from superbrain.domain.catalog._license_evidence import (
     detect_body_restricted_labels,
     extract_license_file_labels,
     extract_manifest_license_values,
+    extract_markdown_body_restricted_labels,
     extract_spdx_headers,
     has_frontmatter_see_license_pointer,
     is_license_filename,
@@ -59,7 +60,6 @@ from superbrain.domain.catalog._license_evidence import (
     parse_frontmatter,
     parse_frontmatter_license_values,
 )
-from superbrain.domain.catalog._markdown_fence import strip_markdown_fenced_blocks
 from superbrain.ports.catalog_import import (
     ATTRIBUTION_OR_NOTICE_LICENSES,
     CATALOG_SCHEMA_VERSION,
@@ -225,9 +225,7 @@ def _detect_skill_license(
                 observations.append(("skill_md_spdx_unrecognized", UNRECOGNIZED_LABEL))
             else:
                 observations.append(("skill_md_spdx", hdr))
-        for clause in detect_body_restricted_labels(
-            strip_markdown_fenced_blocks(skill_md_text).casefold(), include_acronyms=False
-        ):
+        for clause in extract_markdown_body_restricted_labels(skill_md_text, include_acronyms=False):
             observations.append(("skill_md_clause", clause))
 
     # 3. Local package/skill/plugin JSON inside skill_dir (prefer already-hashed bundle bytes)
@@ -636,8 +634,11 @@ def _classify_bundled_resource_license(
     text = raw.decode("utf-8", errors="replace")
     is_md = Path(name).suffix.lower() in {".md", ".markdown"}
     hdr_labels = extract_spdx_headers(text, is_markdown=is_md)
-    scan_text = strip_markdown_fenced_blocks(text) if is_md else text
-    body_restricted = detect_body_restricted_labels(scan_text.casefold(), include_acronyms=False)
+    body_restricted = (
+        extract_markdown_body_restricted_labels(text, include_acronyms=False)
+        if is_md
+        else detect_body_restricted_labels(text.casefold(), include_acronyms=False)
+    )
     asset_labels = tuple(dict.fromkeys([*hdr_labels, *body_restricted]))
     if asset_labels:
         ev_src = f"spdx_header:{name}" if hdr_labels else f"license_clause:{name}"
@@ -726,12 +727,12 @@ def _build_entry(
             command_reference=(name in cmd_refs),
         )
         closure_digests.append(ResourceDigest(name=name, digest=insp.actual_sha256))
-        if name == "SKILL.md":
-            continue
         if insp.is_script or insp.command_reference:
             has_scripts = True
         if insp.is_executable:
             has_executables = True
+        if name == "SKILL.md":
+            continue
         is_lic_file = is_license_filename(name)
         is_not_cand = (not is_lic_file) and is_notice_candidate_name(name)
         if is_not_cand:
@@ -1315,7 +1316,7 @@ def write_inventory_reports(
     local_report: CatalogInventoryReport,
     decisions_report: DecisionsNeededReport,
 ) -> dict[str, str]:
-    """Stage with fsync and atomically replace all three inventory JSON files with linked source digests."""
+    """Stage and swap the three inventory JSON reports via os.replace with linked digests."""
     agency_raw, local_raw, decisions_raw, agency_dig, local_dig, decisions_dig = _validate_coherent_reports(
         agency_report, local_report, decisions_report
     )
@@ -1429,6 +1430,15 @@ _INVENTORY_REPORT_KEYS = frozenset(
 )
 
 
+def _no_duplicate_pairs_hook(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    out: dict[str, object] = {}
+    for k, v in pairs:
+        if k in out:
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
 def load_verified_inventory_generation(
     output_dir: Path,
 ) -> tuple[dict[str, object], dict[str, object], dict[str, object], dict[str, str]]:
@@ -1455,8 +1465,8 @@ def load_verified_inventory_generation(
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"missing inventory report: {name}")
             try:
                 raw = path.read_bytes()
-                doc = json.loads(raw.decode("utf-8"))
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_pairs_hook)
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"corrupt or truncated inventory report: {name}") from exc
             if not isinstance(doc, dict):
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"invalid inventory object: {name}")

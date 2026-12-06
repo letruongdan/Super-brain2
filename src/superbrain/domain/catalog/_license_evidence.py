@@ -7,7 +7,10 @@ import re
 from collections.abc import Sequence
 from pathlib import Path
 
-from superbrain.domain.catalog._markdown_fence import strip_markdown_fenced_blocks as strip_markdown_fenced_blocks
+from superbrain.domain.catalog._markdown_fence import scan_markdown_fences, split_yaml_frontmatter
+from superbrain.domain.catalog._markdown_fence import (
+    strip_markdown_fenced_blocks as strip_markdown_fenced_blocks,
+)
 from superbrain.ports.catalog_import import (
     PERMISSIVE_SPDX_LICENSES,
     RESTRICTED_SPDX_LABELS,
@@ -19,30 +22,14 @@ from superbrain.ports.catalog_import import (
     normalize_bundle_rel_path,
 )
 
-LICENSE_FILENAMES: frozenset[str] = frozenset(
-    {
-        "license",
-        "license.txt",
-        "license.md",
-        "licence",
-        "licence.txt",
-        "licence.md",
-        "copying",
-        "copying.txt",
-        "copying.md",
-    }
-)
+LICENSE_FILENAMES: frozenset[str] = frozenset({
+    "license", "license.txt", "license.md", "licence", "licence.txt", "licence.md",
+    "copying", "copying.txt", "copying.md",
+})
 MANIFEST_FILENAMES: frozenset[str] = frozenset({"skill.json", "package.json", ".claude-plugin/plugin.json"})
-NOTICE_FILENAMES: frozenset[str] = frozenset(
-    {
-        *LICENSE_FILENAMES,
-        "notice",
-        "notice.txt",
-        "notice.md",
-        "third_party_notices",
-        "third_party_notices.txt",
-    }
-)
+NOTICE_FILENAMES: frozenset[str] = frozenset({
+    *LICENSE_FILENAMES, "notice", "notice.txt", "notice.md", "third_party_notices", "third_party_notices.txt",
+})
 UNRECOGNIZED_LABEL = "__UNRECOGNIZED__"
 _ADMITTED_PERMISSIVE_STATUSES = (LicenseStatus.VERIFIED, LicenseStatus.INHERITED_PACK)
 _NON_LEGAL_SUFFIXES: frozenset[str] = SCRIPT_EXTENSIONS | frozenset(
@@ -54,21 +41,10 @@ _NOTICE_NAME_RE = re.compile(
 )
 
 SPDX_ALIAS_MAP: dict[str, str] = {
-    "mit": "MIT",
-    "mit license": "MIT",
-    "apache-2.0": "Apache-2.0",
-    "apache 2.0": "Apache-2.0",
-    "apache license 2.0": "Apache-2.0",
-    "bsd-2-clause": "BSD-2-Clause",
-    "bsd-3-clause": "BSD-3-Clause",
-    "isc": "ISC",
-    "0bsd": "0BSD",
-    "unlicense": "Unlicense",
-    "cc0-1.0": "CC0-1.0",
-    "cc-by-4.0": "CC-BY-4.0",
-    "cc-by-nc-4.0": "CC-BY-NC-4.0",
-    "cc-by-nc-sa-4.0": "CC-BY-NC-SA-4.0",
-    "ofl-1.1": "OFL-1.1",
+    "mit": "MIT", "mit license": "MIT", "apache-2.0": "Apache-2.0", "apache 2.0": "Apache-2.0",
+    "apache license 2.0": "Apache-2.0", "bsd-2-clause": "BSD-2-Clause", "bsd-3-clause": "BSD-3-Clause",
+    "isc": "ISC", "0bsd": "0BSD", "unlicense": "Unlicense", "cc0-1.0": "CC0-1.0", "cc-by-4.0": "CC-BY-4.0",
+    "cc-by-nc-4.0": "CC-BY-NC-4.0", "cc-by-nc-sa-4.0": "CC-BY-NC-SA-4.0", "ofl-1.1": "OFL-1.1",
 }
 _PURE_SEE_LICENSE_RE = re.compile(
     r"^(?:"
@@ -77,7 +53,6 @@ _PURE_SEE_LICENSE_RE = re.compile(
     r"|(?:licen[cs]e|copying)(?:[._-][a-z0-9._-]+|v?\d[a-z0-9._-]*)?\s+has\s+complete\s+terms"
     r")\.?$"
 )
-_FRONTMATTER_RE = re.compile(r"^---\r?\n(.*?)\r?\n---", re.DOTALL)
 _SPDX_HEADER_RE = re.compile(r"SPDX-License-Identifier:\s*([^\r\n]+)")
 _RESTRICTED_TOKEN_RE = re.compile(
     r"(?<![a-z0-9])(?:a?gpl|lgpl|cc-by-nc)(?:v?[0-9]+(?:\.[0-9]+)*)?(?:-(?:sa|nd|only|or-later))?(?![a-z0-9])"
@@ -101,11 +76,11 @@ def is_restricted_license_label(spdx_or_label: str) -> bool:
 
 def parse_frontmatter(text: str) -> dict[str, str]:
     """Extract top-level YAML-like scalar frontmatter fields without executing YAML tags."""
-    match = _FRONTMATTER_RE.match(text)
-    if not match:
+    fm_body, _ = split_yaml_frontmatter(text)
+    if fm_body is None:
         return {}
     out: dict[str, str] = {}
-    for line in match.group(1).splitlines():
+    for line in fm_body.splitlines():
         if ":" not in line or line.startswith((" ", "\t", "-")):
             continue
         key, val = line.split(":", 1)
@@ -151,13 +126,13 @@ def make_bounded_license_info(
 
 def _iter_frontmatter_license_tokens(text: str) -> tuple[tuple[bool, str], ...]:
     """Yield ``(was_empty_placeholder, raw_token)`` pairs from YAML frontmatter ``license`` keys."""
-    match = _FRONTMATTER_RE.match(text)
-    if not match:
+    fm_body, _ = split_yaml_frontmatter(text)
+    if fm_body is None:
         return ()
     tokens: list[tuple[bool, str]] = []
     in_lic_block = False
     block_had_items = False
-    for line in match.group(1).splitlines():
+    for line in fm_body.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
@@ -225,33 +200,32 @@ class _JsonPairs:
 
 
 def _walk_manifest_license(val: object, out: list[str]) -> None:
-    if isinstance(val, str):
-        cleaned = val.strip()
-        if not cleaned:
-            out.append(UNRECOGNIZED_LABEL)
-        else:
-            norm = normalize_license_label(cleaned)
+    stack: list[object] = [val]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, str):
+            cleaned = cur.strip()
+            norm = normalize_license_label(cleaned) if cleaned else None
             out.append(norm if norm is not None else UNRECOGNIZED_LABEL)
-    elif isinstance(val, _JsonPairs):
-        extracted = False
-        for key, sub_val in val.pairs:
-            if key in ("type", "spdx", "id", "name", "license"):
-                _walk_manifest_license(sub_val, out)
-                extracted = True
-        if not extracted:
+        elif isinstance(cur, _JsonPairs):
+            children = [
+                sub for key, sub in cur.pairs if key in ("type", "spdx", "id", "name", "license", "licenses")
+            ]
+            if children:
+                stack.extend(reversed(children))
+            else:
+                out.append(UNRECOGNIZED_LABEL)
+        elif isinstance(cur, list) and cur:
+            stack.extend(reversed(cur))
+        else:
             out.append(UNRECOGNIZED_LABEL)
-    elif isinstance(val, list) and val:
-        for item in val:
-            _walk_manifest_license(item, out)
-    else:
-        out.append(UNRECOGNIZED_LABEL)
 
 
 def extract_manifest_license_values(raw_bytes: bytes) -> tuple[str, ...]:
     """Extract normalized license labels from JSON manifests, keeping duplicate keys and explicit null."""
     try:
         parsed = json.loads(raw_bytes.decode("utf-8", errors="replace"), object_pairs_hook=_JsonPairs)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         return (UNRECOGNIZED_LABEL,)
     if not isinstance(parsed, _JsonPairs):
         return (UNRECOGNIZED_LABEL,)
@@ -284,11 +258,9 @@ def normalize_license_label(raw: str) -> str | None:
     return stripped
 
 
-def extract_spdx_headers(text: str, *, is_markdown: bool = False) -> list[str]:
-    """Extract all non-fenced ``SPDX-License-Identifier:`` headers across an entire file."""
-    scan_text = strip_markdown_fenced_blocks(text) if is_markdown else text
+def _extract_spdx_from_raw(text: str) -> list[str]:
     headers: list[str] = []
-    for match in _SPDX_HEADER_RE.finditer(scan_text):
+    for match in _SPDX_HEADER_RE.finditer(text):
         cleaned = match.group(1).split("-->", 1)[0].split("*/", 1)[0].strip().strip("\"'").strip()
         if not cleaned:
             headers.append(UNRECOGNIZED_LABEL)
@@ -296,6 +268,41 @@ def extract_spdx_headers(text: str, *, is_markdown: bool = False) -> list[str]:
         norm = normalize_license_label(cleaned)
         headers.append(norm if norm is not None else UNRECOGNIZED_LABEL)
     return headers
+
+
+def extract_spdx_headers(text: str, *, is_markdown: bool = False) -> list[str]:
+    """Extract all non-fenced ``SPDX-License-Identifier:`` headers across an entire file."""
+    if not is_markdown:
+        return _extract_spdx_from_raw(text)
+    scan = scan_markdown_fences(text, strip_frontmatter=True)
+    headers: list[str] = []
+    if scan.frontmatter:
+        headers.extend(lbl for lbl in _extract_spdx_from_raw(scan.frontmatter) if is_restricted_license_label(lbl))
+    if scan.depth_exceeded:
+        _, raw_body = split_yaml_frontmatter(text)
+        raw_hdrs = _extract_spdx_from_raw(raw_body)
+        restricted = [lbl for lbl in raw_hdrs if is_restricted_license_label(lbl)]
+        headers.extend(restricted)
+        if not restricted or len(restricted) < len(raw_hdrs):
+            headers.append(UNRECOGNIZED_LABEL)
+        return headers
+    headers.extend(_extract_spdx_from_raw(scan.stripped_body))
+    if scan.ambiguous_tilde_text:
+        headers.extend(
+            lbl for lbl in _extract_spdx_from_raw(scan.ambiguous_tilde_text) if is_restricted_license_label(lbl)
+        )
+    return headers
+
+
+def extract_markdown_body_restricted_labels(text: str, *, include_acronyms: bool = False) -> list[str]:
+    """Detect explicit restricted clauses in non-fenced Markdown plus fail-closed fallback spans."""
+    scan = scan_markdown_fences(text, strip_frontmatter=True)
+    parts: list[str] = [scan.frontmatter or ""]
+    if scan.depth_exceeded:
+        parts.append(split_yaml_frontmatter(text)[1])
+    else:
+        parts.extend((scan.stripped_body, scan.ambiguous_tilde_text))
+    return detect_body_restricted_labels("\n".join(parts).casefold(), include_acronyms=include_acronyms)
 
 
 def detect_body_restricted_labels(folded: str, *, include_acronyms: bool = True) -> list[str]:
@@ -328,29 +335,40 @@ def extract_license_file_labels(
 ) -> tuple[str, ...]:
     """Extract all observed SPDX headers and license body clauses without short-circuiting."""
     raw_text = raw_bytes.decode("utf-8", errors="replace")
-    text = strip_markdown_fenced_blocks(raw_text) if is_markdown else raw_text
-    folded = text.casefold()
-    found: list[str] = extract_spdx_headers(text, is_markdown=False)
-    found.extend(detect_body_restricted_labels(folded, include_acronyms=True))
+    if is_markdown:
+        scan = scan_markdown_fences(raw_text, strip_frontmatter=True)
+        found = extract_spdx_headers(raw_text, is_markdown=True)
+        found.extend(extract_markdown_body_restricted_labels(raw_text, include_acronyms=True))
+        if scan.depth_exceeded:
+            folded = ""
+            prop_folded = f"{scan.frontmatter or ''}\n{split_yaml_frontmatter(raw_text)[1]}".casefold()
+        else:
+            folded = scan.stripped_body.casefold()
+            prop_folded = f"{scan.frontmatter or ''}\n{scan.stripped_body}\n{scan.ambiguous_tilde_text}".casefold()
+    else:
+        found = _extract_spdx_from_raw(raw_text)
+        folded = prop_folded = raw_text.casefold()
+        found.extend(detect_body_restricted_labels(folded, include_acronyms=True))
 
     permissive: list[str] = []
-    if "apache license" in folded and "version 2.0" in folded:
-        permissive.append("Apache-2.0")
-    if "permission is hereby granted, free of charge" in folded or _STANDALONE_MIT_RE.search(folded):
-        permissive.append("MIT")
-    if "redistribution and use in source and binary forms" in folded:
-        permissive.append("BSD-3-Clause" if "neither the name of" in folded else "BSD-2-Clause")
-    if "permission to use, copy, modify, and/or distribute this software" in folded:
-        permissive.append("ISC")
-    if "sil open font license" in folded:
-        permissive.append("OFL-1.1")
-    if "this is free and unencumbered software released into the public domain" in folded:
-        permissive.append("Unlicense")
-    if "cc0 1.0 universal" in folded:
-        permissive.append("CC0-1.0")
+    if folded:
+        if "apache license" in folded and "version 2.0" in folded:
+            permissive.append("Apache-2.0")
+        if "permission is hereby granted, free of charge" in folded or _STANDALONE_MIT_RE.search(folded):
+            permissive.append("MIT")
+        if "redistribution and use in source and binary forms" in folded:
+            permissive.append("BSD-3-Clause" if "neither the name of" in folded else "BSD-2-Clause")
+        if "permission to use, copy, modify, and/or distribute this software" in folded:
+            permissive.append("ISC")
+        if "sil open font license" in folded:
+            permissive.append("OFL-1.1")
+        if "this is free and unencumbered software released into the public domain" in folded:
+            permissive.append("Unlicense")
+        if "cc0 1.0 universal" in folded:
+            permissive.append("CC0-1.0")
 
-    if _PROPRIETARY_WORD_RE.search(folded) or _has_non_copyright_all_rights_reserved(
-        folded, bool(permissive), is_notice=is_notice
+    if _PROPRIETARY_WORD_RE.search(prop_folded) or _has_non_copyright_all_rights_reserved(
+        prop_folded, bool(permissive), is_notice=is_notice
     ):
         found.append("Proprietary")
     found.extend(permissive)
@@ -433,20 +451,36 @@ def _narrow_opt(cur: RightClassification | None, inc: RightClassification | None
     return cur if rank[cur] <= rank[inc] else inc
 
 
+def _reconcile_labels(
+    labels: tuple[str, ...], res_lic: LicenseInfo, skill_license: LicenseInfo,
+    reasons: list[str], gaps: list[str], f_int: RightClassification | None, f_red: RightClassification | None,
+    non_notice_permissive_labels: set[str],
+) -> tuple[RightClassification | None, RightClassification | None]:
+    if labels:
+        ci, cr = _record_contradiction(labels, res_lic, reasons, gaps)
+        f_int, f_red = _narrow_opt(f_int, ci), _narrow_opt(f_red, cr)
+        if ci is None and len(labels) == 1 and labels[0] in PERMISSIVE_SPDX_LICENSES and (
+            res_lic.status in _ADMITTED_PERMISSIVE_STATUSES
+        ):
+            non_notice_permissive_labels.add(labels[0])
+    elif _has_admitted_mismatch(res_lic, skill_license):
+        reasons.append("license_metadata_contradicts_bytes")
+        gaps.append("skill_license_conflict")
+        f_int = _narrow_opt(f_int, RightClassification.UNKNOWN_FAIL_CLOSED)
+        f_red = _narrow_opt(f_red, RightClassification.UNKNOWN_FAIL_CLOSED)
+    return f_int, f_red
+
+
 def reconcile_bundle_license_bytes(
     skill_license: LicenseInfo, resources: Sequence[ImportResourcePayload]
 ) -> tuple[tuple[str, ...], tuple[str, ...], RightClassification | None, RightClassification | None, frozenset[str]]:
     """Verify caller-supplied license metadata agrees with SKILL.md, manifests, notices, and bundled bytes."""
-    reasons: list[str] = []
-    gaps: list[str] = []
+    reasons, gaps, skill_evidence = list[str](), list[str](), list[str]()
     f_int: RightClassification | None = None
     f_red: RightClassification | None = None
-    skill_evidence: list[str] = []
-    verified_notice_labels: set[str] = set()
-    non_notice_permissive_labels: set[str] = set()
-    if (
-        skill_license.status in _ADMITTED_PERMISSIVE_STATUSES
-        and skill_license.spdx_or_label in PERMISSIVE_SPDX_LICENSES
+    verified_notice_labels, non_notice_permissive_labels = set[str](), set[str]()
+    if skill_license.status in _ADMITTED_PERMISSIVE_STATUSES and (
+        skill_license.spdx_or_label in PERMISSIVE_SPDX_LICENSES
     ):
         non_notice_permissive_labels.add(skill_license.spdx_or_label)
     notice_permissive_checks: list[tuple[LicenseInfo, str, bool]] = []
@@ -459,9 +493,7 @@ def reconcile_bundle_license_bytes(
         if norm == "SKILL.md":
             text = res.raw_bytes.decode("utf-8", errors="replace")
             has_root_lic = any(
-                is_license_filename(normalize_bundle_rel_path(r.rel_path))
-                and "/" not in normalize_bundle_rel_path(r.rel_path)
-                for r in resources
+                is_license_filename(nr := normalize_bundle_rel_path(r.rel_path)) and "/" not in nr for r in resources
             )
             if has_frontmatter_see_license_pointer(text) and not has_root_lic:
                 reasons.append("license_metadata_contradicts_bytes")
@@ -470,28 +502,16 @@ def reconcile_bundle_license_bytes(
                 f_red = _narrow_opt(f_red, RightClassification.UNKNOWN_FAIL_CLOSED)
             fm_labels = parse_frontmatter_license_values(text)
             skill_evidence.extend(fm_labels)
-            hdrs = extract_spdx_headers(text, is_markdown=True)
-            body_res = detect_body_restricted_labels(
-                strip_markdown_fenced_blocks(text).casefold(), include_acronyms=False
-            )
-            body_combined = tuple(dict.fromkeys([*hdrs, *body_res]))
+            body_combined = tuple(dict.fromkeys([
+                *extract_spdx_headers(text, is_markdown=True),
+                *extract_markdown_body_restricted_labels(text, include_acronyms=False),
+            ]))
             skill_evidence.extend(body_combined)
             skill_md_labels = tuple(dict.fromkeys([*fm_labels, *body_combined]))
-            if skill_md_labels:
-                ci, cr = _record_contradiction(skill_md_labels, res.license_info, reasons, gaps)
-                f_int, f_red = _narrow_opt(f_int, ci), _narrow_opt(f_red, cr)
-                if (
-                    ci is None
-                    and len(skill_md_labels) == 1
-                    and skill_md_labels[0] in PERMISSIVE_SPDX_LICENSES
-                    and res.license_info.status in _ADMITTED_PERMISSIVE_STATUSES
-                ):
-                    non_notice_permissive_labels.add(skill_md_labels[0])
-            elif _has_admitted_mismatch(res.license_info, skill_license):
-                reasons.append("license_metadata_contradicts_bytes")
-                gaps.append("skill_license_conflict")
-                f_int = _narrow_opt(f_int, RightClassification.UNKNOWN_FAIL_CLOSED)
-                f_red = _narrow_opt(f_red, RightClassification.UNKNOWN_FAIL_CLOSED)
+            f_int, f_red = _reconcile_labels(
+                skill_md_labels, res.license_info, skill_license, reasons, gaps, f_int, f_red,
+                non_notice_permissive_labels,
+            )
         elif is_lic or is_not:
             labels = extract_license_file_labels(res.raw_bytes, is_notice=is_not, is_markdown=is_md)
             if is_lic and "/" not in norm:
@@ -499,11 +519,8 @@ def reconcile_bundle_license_bytes(
             ci, cr = _record_contradiction(labels, res.license_info, reasons, gaps, is_notice=is_not)
             f_int, f_red = _narrow_opt(f_int, ci), _narrow_opt(f_red, cr)
             is_clean_perm = (
-                ci is None
-                and len(labels) == 1
-                and labels[0] in PERMISSIVE_SPDX_LICENSES
-                and res.license_info.spdx_or_label == labels[0]
-                and len(res.raw_bytes.strip()) > 0
+                ci is None and len(labels) == 1 and labels[0] in PERMISSIVE_SPDX_LICENSES
+                and res.license_info.spdx_or_label == labels[0] and len(res.raw_bytes.strip()) > 0
             )
             if is_lic:
                 if is_clean_perm and res.license_info.status in _ADMITTED_PERMISSIVE_STATUSES:
@@ -511,48 +528,27 @@ def reconcile_bundle_license_bytes(
                 if is_clean_perm and res.license_info.status is LicenseStatus.VERIFIED:
                     verified_notice_labels.add(labels[0])
             elif is_not and len(labels) == 1 and labels[0] in PERMISSIVE_SPDX_LICENSES:
-                notice_permissive_checks.append(
-                    (res.license_info, labels[0], is_clean_perm and res.license_info.status is LicenseStatus.VERIFIED)
-                )
+                ok_pub = is_clean_perm and res.license_info.status is LicenseStatus.VERIFIED
+                notice_permissive_checks.append((res.license_info, labels[0], ok_pub))
         elif norm in MANIFEST_FILENAMES:
             ml_vals = extract_manifest_license_values(res.raw_bytes)
             if ml_vals:
                 skill_evidence.extend(ml_vals)
-                ci, cr = _record_contradiction(ml_vals, res.license_info, reasons, gaps)
-                f_int, f_red = _narrow_opt(f_int, ci), _narrow_opt(f_red, cr)
-                if (
-                    ci is None
-                    and len(ml_vals) == 1
-                    and ml_vals[0] in PERMISSIVE_SPDX_LICENSES
-                    and res.license_info.status in _ADMITTED_PERMISSIVE_STATUSES
-                ):
-                    non_notice_permissive_labels.add(ml_vals[0])
-            elif _has_admitted_mismatch(res.license_info, skill_license):
-                reasons.append("license_metadata_contradicts_bytes")
-                gaps.append("skill_license_conflict")
-                f_int = _narrow_opt(f_int, RightClassification.UNKNOWN_FAIL_CLOSED)
-                f_red = _narrow_opt(f_red, RightClassification.UNKNOWN_FAIL_CLOSED)
+            f_int, f_red = _reconcile_labels(
+                ml_vals, res.license_info, skill_license, reasons, gaps, f_int, f_red, non_notice_permissive_labels,
+            )
         else:
             text = res.raw_bytes.decode("utf-8", errors="replace")
             hdrs = extract_spdx_headers(text, is_markdown=is_md)
-            scan = strip_markdown_fenced_blocks(text) if is_md else text
-            body_res = detect_body_restricted_labels(scan.casefold(), include_acronyms=False)
+            body_res = (
+                extract_markdown_body_restricted_labels(text, include_acronyms=False)
+                if is_md else detect_body_restricted_labels(text.casefold(), include_acronyms=False)
+            )
             asset_labels = tuple(dict.fromkeys([*hdrs, *body_res]))
-            if asset_labels:
-                ci, cr = _record_contradiction(asset_labels, res.license_info, reasons, gaps)
-                f_int, f_red = _narrow_opt(f_int, ci), _narrow_opt(f_red, cr)
-                if (
-                    ci is None
-                    and len(asset_labels) == 1
-                    and asset_labels[0] in PERMISSIVE_SPDX_LICENSES
-                    and res.license_info.status in _ADMITTED_PERMISSIVE_STATUSES
-                ):
-                    non_notice_permissive_labels.add(asset_labels[0])
-            elif _has_admitted_mismatch(res.license_info, skill_license):
-                reasons.append("license_metadata_contradicts_bytes")
-                gaps.append("skill_license_conflict")
-                f_int = _narrow_opt(f_int, RightClassification.UNKNOWN_FAIL_CLOSED)
-                f_red = _narrow_opt(f_red, RightClassification.UNKNOWN_FAIL_CLOSED)
+            f_int, f_red = _reconcile_labels(
+                asset_labels, res.license_info, skill_license, reasons, gaps, f_int, f_red,
+                non_notice_permissive_labels,
+            )
 
     for _notice_lic, notice_lbl, valid_pub_notice in notice_permissive_checks:
         if notice_lbl not in non_notice_permissive_labels:

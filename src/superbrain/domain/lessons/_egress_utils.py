@@ -137,6 +137,11 @@ def intersect_conditions(a: ApplicabilityCondition, b: ApplicabilityCondition) -
     )
 
 
+def peer_identity_key(item: LessonRecord) -> tuple[str, int, int, str]:
+    """Return full identity tuple ``(lesson_id, revision, revision_epoch, content_digest)`` for a peer lesson."""
+    return (item.lesson_id, item.revision, item.revision_epoch, item.content_digest)
+
+
 def admissible_overlapping(
     candidate: LessonRecord, active_lessons: Sequence[LessonRecord], policy: LessonEgressPolicy
 ) -> tuple[LessonRecord, ...]:

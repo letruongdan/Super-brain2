@@ -23,11 +23,16 @@ from superbrain.domain.lessons import (
     TRANSITION_TABLE,
     check_policy_admission,
     demote_to_dormant,
+    evaluate_lesson_egress,
     evaluate_lesson_lifecycle_oracle,
     evaluate_serving_eligibility,
+    merge_lessons,
     normalize_evidence_submission,
     reactivate_from_dormant,
+    reactivate_from_suspended,
+    resolve_conflicted_lesson,
     revoke_lesson,
+    run_conflict_review,
     supersede_lesson,
     suspend_lesson,
     validate_approval_tuple,
@@ -803,4 +808,203 @@ def test_r9_policy_none_fail_closed_and_foreign_user_confirmed_proofs() -> None:
         check_user_confirmed_admission(bad_active, policy, None, validate_approval_tuple, validate_approval_tuple)
         == ("rejected_approval_subject_mismatch", False)
     )
+
+
+def test_r10_inner_approval_subject_revision_epoch_and_peer_identity_key() -> None:
+    """R10 twins: Codex F4 inner proof.approval mismatch, F5 revision_epoch binding, and F6 peer_identity_key."""
+    scope = ApplicabilityCondition(topic="pytest", languages=("python",))
+    policy = _policy(jev_enabled=True)
+
+    # 1. Codex F4: valid direct proof + 2nd proof with matching outer (id, rev) and foreign inner proof.approval
+    cand = _candidate_lesson(
+        lesson_id="r10-f4", claim_type=ClaimType.PREFERENCE,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, scope=scope,
+    )
+    ok_appr = LessonApprovalEvidence(
+        approval_id="ap-f4-ok", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="lesson_confirm", lesson_id="r10-f4", lesson_revision=1, content_digest=cand.content_digest,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    p_ok = normalize_evidence_submission(
+        proof_id="p-f4-ok", lesson_id="r10-f4", lesson_revision=1,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+        task_id="t-f4-1", session_ref=None, source_snapshot_id="s1", claim_criterion="Pref ok",
+        conclusion_scope=scope, approval=ok_appr,
+    )
+    other_dig = compute_lesson_content_digest("Other", "Other", scope)
+    bad_inner_appr = LessonApprovalEvidence(
+        approval_id="ap-f4-bad", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="lesson_confirm", lesson_id="other-lesson", lesson_revision=1, content_digest=other_dig,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    p_bad_inner = normalize_evidence_submission(
+        proof_id="p-f4-bad", lesson_id="r10-f4", lesson_revision=1,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+        task_id="t-f4-2", session_ref=None, source_snapshot_id="s2", claim_criterion="Pref spoof",
+        conclusion_scope=scope, approval=bad_inner_appr,
+    )
+    ver_mix = verify_lesson_proof(
+        cand, (p_ok, p_bad_inner), expected_store_id="store-sp5-main", current_trust_generation=1
+    )
+    assert ver_mix.verified is False and ver_mix.reason_code == "rejected_approval_subject_mismatch"
+    active_f4 = evaluate_lesson_lifecycle_oracle(
+        replace(cand, proof_lineage=(p_ok,)), active_lessons=(), policy=policy
+    ).final_lesson
+    tampered_f4 = replace(active_f4, proof_lineage=(p_ok, p_bad_inner))
+    assert evaluate_serving_eligibility(tampered_f4, policy=policy).reason_code == "rejected_approval_subject_mismatch"
+    assert evaluate_lesson_egress(tampered_f4, policy).reason_code == "rejected_approval_subject_mismatch"
+    peer_base = _candidate_lesson(
+        lesson_id="r10-f4-b", claim_type=ClaimType.PREFERENCE,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, scope=scope,
+    )
+    peer_appr = LessonApprovalEvidence(
+        approval_id="ap-f4-b", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="lesson_confirm", lesson_id="r10-f4-b", lesson_revision=1, content_digest=peer_base.content_digest,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    peer_uc = normalize_evidence_submission(
+        proof_id="p-f4-b", lesson_id="r10-f4-b", lesson_revision=1,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+        task_id="t-f4-b", session_ref=None, source_snapshot_id="sb", claim_criterion="Peer ok",
+        conclusion_scope=scope, approval=peer_appr,
+    )
+    peer_act = evaluate_lesson_lifecycle_oracle(
+        replace(peer_base, proof_lineage=(peer_uc,)), active_lessons=(), policy=policy
+    ).final_lesson
+    merge_appr = LessonApprovalEvidence(
+        approval_id="ap-f4-m", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="approve", lesson_id="r10-f4-m", lesson_revision=1,
+        content_digest=compute_lesson_content_digest("Merged", "Merged content", scope),
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    with pytest.raises(BrainError) as exc_mf4:
+        merge_lessons(
+            tampered_f4, peer_act, merged_lesson_id="r10-f4-m", merged_l0="Merged", merged_content="Merged content",
+            merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T22:30:00Z", policy_epoch=1,
+            approval=merge_appr, policy=policy,
+        )
+    assert "rejected_approval_subject_mismatch" in str(exc_mf4.value)
+
+    # 2. Codex F5: lesson_revision_epoch binding across verify, serving, resolve, reactivate, and merge
+    ep_cand = replace(
+        _candidate_lesson(
+            lesson_id="r10-ep", claim_type=ClaimType.PREFERENCE,
+            taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, scope=scope,
+        ),
+        revision_epoch=2,
+    )
+    ep_bad_appr = replace(ok_appr, approval_id="ap-ep-1", lesson_id="r10-ep", lesson_revision_epoch=1)
+    ep_ok_appr = replace(ok_appr, approval_id="ap-ep-2", lesson_id="r10-ep", lesson_revision_epoch=2)
+    ep_bad_p = replace(p_ok, proof_id="p-ep-bad", lesson_id="r10-ep", approval=ep_bad_appr)
+    ep_ok_p = replace(p_ok, proof_id="p-ep-ok", lesson_id="r10-ep", approval=ep_ok_appr)
+    assert verify_lesson_proof(
+        ep_cand, (ep_bad_p,), expected_store_id="store-sp5-main", current_trust_generation=1
+    ).reason_code == "rejected_approval_epoch_mismatch"
+    assert verify_lesson_proof(
+        ep_cand, (ep_ok_p,), expected_store_id="store-sp5-main", current_trust_generation=1
+    ).verified is True
+    ep_active = evaluate_lesson_lifecycle_oracle(
+        replace(ep_cand, proof_lineage=(ep_ok_p,)), active_lessons=(), policy=policy
+    ).final_lesson
+    assert evaluate_serving_eligibility(
+        replace(ep_active, proof_lineage=(ep_bad_p,)), policy=policy
+    ).reason_code == "rejected_approval_epoch_mismatch"
+    assert evaluate_serving_eligibility(ep_active, policy=policy).eligible is True
+    ep_conf = replace(ep_active, state=LessonState.CONFLICTED, conflict_review_passed=False)
+    with pytest.raises(BrainError) as exc_res_ep:
+        resolve_conflicted_lesson(
+            ep_conf, target_state=LessonState.ACTIVE,
+            approval=replace(
+                ok_appr, approval_id="ap-res-1", action="approve", lesson_id="r10-ep", lesson_revision_epoch=1
+            ),
+            policy_epoch=1, recorded_at="2026-12-06T22:30:00Z", policy=policy,
+        )
+    assert "rejected_approval_epoch_mismatch" in str(exc_res_ep.value)
+    ep_susp = suspend_lesson(
+        ep_active, actor="user:cli", reason_code="check", recorded_at="2026-12-06T22:30:00Z", policy_epoch=1
+    ).lesson
+    with pytest.raises(BrainError) as exc_react_ep:
+        reactivate_from_suspended(
+            ep_susp, active_lessons=(),
+            approval=replace(
+                ok_appr, approval_id="ap-re-1", action="approve", lesson_id="r10-ep", lesson_revision_epoch=1
+            ),
+            policy_epoch=1, recorded_at="2026-12-06T22:31:00Z", policy=policy,
+        )
+    assert "rejected_approval_epoch_mismatch" in str(exc_react_ep.value)
+    assert reactivate_from_suspended(
+        ep_susp, active_lessons=(),
+        approval=replace(ok_appr, approval_id="ap-re-2", action="approve", lesson_id="r10-ep", lesson_revision_epoch=2),
+        policy_epoch=1, recorded_at="2026-12-06T22:31:00Z", policy=policy,
+    ).lesson.state is LessonState.ACTIVE
+    m_ep_dig = compute_lesson_content_digest("Merged Ep", "Merged Ep content", scope)
+    m_ep_appr = replace(merge_appr, lesson_id="r10-ep-m", content_digest=m_ep_dig, lesson_revision_epoch=3)
+    m_res = merge_lessons(
+        ep_active, peer_act, merged_lesson_id="r10-ep-m", merged_l0="Merged Ep", merged_content="Merged Ep content",
+        merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T22:32:00Z", policy_epoch=1,
+        revision_epoch=3, approval=m_ep_appr, policy=policy,
+    )
+    assert (ep_active.lesson_id, ep_active.revision, 2) in m_res.merged_lesson.provenance.merged_from_epochs
+    spoof_prov = replace(m_res.merged_lesson.provenance, merged_from_epochs=(("r10-ep", 1, 1),))
+    spoof_anc_m = replace(m_res.merged_lesson, provenance=spoof_prov)
+    assert evaluate_serving_eligibility(
+        spoof_anc_m, policy=policy, merge_approval=m_ep_appr,
+    ).reason_code == "rejected_approval_epoch_mismatch"
+
+    # 3. Codex F6: peer_identity_key catches duplicate lesson_id variants becoming admissible mid-review
+    tp_f6c = _tool_proof(
+        proof_id="tp-f6c", lesson_id="r10-f6-cand", task_id="tf6c",
+        session_ref="sha256:" + ("e" * 64), scope=scope,
+    )
+    f6_cand = _candidate_lesson(lesson_id="r10-f6-cand", scope=scope, proofs=(tp_f6c,))
+    p_pending = verify_and_queue_conflict_check(f6_cand)[1]
+    assert p_pending is not None
+    tp_f61 = _tool_proof(
+        proof_id="tp-f6-1", lesson_id="r10-f6-peer", task_id="tf61",
+        session_ref="sha256:" + ("a" * 64), scope=scope,
+    )
+    peer_r1 = evaluate_lesson_lifecycle_oracle(
+        _candidate_lesson(lesson_id="r10-f6-peer", scope=scope, proofs=(tp_f61,)),
+        active_lessons=(), policy=policy,
+    ).final_lesson
+    peer_r2_dig = compute_lesson_content_digest("Peer rev2", "Peer rev2 body", scope)
+    tp_f62 = replace(
+        _tool_proof(
+            proof_id="tp-f6-2", lesson_id=peer_r1.lesson_id, task_id="tf62",
+            session_ref="sha256:" + ("f" * 64), scope=scope,
+        ),
+        lesson_revision=2,
+    )
+    peer_r2 = evaluate_lesson_lifecycle_oracle(
+        replace(
+            peer_r1, revision=2, state=LessonState.CANDIDATE, conflict_review_passed=False,
+            l0_summary="Peer rev2", content="Peer rev2 body", content_digest=peer_r2_dig, proof_lineage=(tp_f62,),
+        ),
+        active_lessons=(), policy=policy,
+    ).final_lesson
+    assert peer_r2.state is LessonState.ACTIVE
+    pol_r1_only = replace(policy, quarantined_digests=frozenset({peer_r2.content_digest}))
+    calls_f6 = 0
+
+    def _pol_provider() -> LessonEgressPolicy:
+        return pol_r1_only if calls_f6 == 0 else policy
+
+    class _MutatingChecker:
+        def check_conflict(self, payload: Any) -> JevConflictVerdict:
+            nonlocal calls_f6
+            _ = payload
+            calls_f6 += 1
+            return JevConflictVerdict(status="ok", conflicts=False, invocation_id="inv-f6")
+
+    cr_res, cr_tr = run_conflict_review(
+        p_pending.lesson, (peer_r1, peer_r2), policy=pol_r1_only,
+        conflict_checker=_MutatingChecker(), policy_provider=_pol_provider,
+    )
+    assert cr_tr is None and cr_res.reason_code == "rules_overlap_policy_peers_changed"
+    # Positive twin: unchanged peer set clears and activates
+    cr_ok, cr_ok_tr = run_conflict_review(
+        p_pending.lesson, (peer_r1,), policy=policy,
+        conflict_checker=_MutatingChecker(), policy_provider=lambda: policy,
+    )
+    assert cr_ok.passed is True and cr_ok_tr is not None and cr_ok_tr.lesson.state is LessonState.ACTIVE
 

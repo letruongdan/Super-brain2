@@ -32,7 +32,6 @@ MAX_COMMAND_LENGTH, MAX_TEXT_LENGTH = 2048, 4096
 def _invalid(message: str = "invalid lesson input") -> BrainError:
     return BrainError(ErrorCode.INVALID_INPUT, message)
 
-
 def _require_bools(*values: object) -> None:
     if any(type(v) is not bool for v in values):
         raise _invalid("boolean required")
@@ -77,10 +76,9 @@ def _require_instances(*pairs: tuple[object, type]) -> None:
         raise _invalid()
 
 def _require_bounded_tuple(value: object, cls: type, *, limit: int, non_empty: bool = False) -> None:
-    if (
-        not isinstance(value, tuple) or (non_empty and not value)
-        or len(value) > limit or not all(isinstance(item, cls) for item in value)
-    ):
+    if not isinstance(value, tuple) or (non_empty and not value) or len(value) > limit:
+        raise _invalid()
+    if not all(isinstance(item, cls) for item in value):
         raise _invalid()
 
 def _require_texts(*pairs: tuple[object, int]) -> None:
@@ -117,7 +115,7 @@ def record_to_dict(obj: object, *, exclude: frozenset[str] = frozenset()) -> dic
         raise _invalid("dataclass instance required")
     return {
         f.name: _to_json_value(getattr(obj, f.name))
-        for f in sorted(fields(obj), key=lambda fld: fld.name) if f.name not in exclude
+        for f in sorted(fields(obj), key=lambda x: x.name) if f.name not in exclude
     }
 
 class LessonJsonMixin:
@@ -204,7 +202,6 @@ def compute_lesson_content_digest(l0_summary: str, content: str, applicability: 
 @dataclass(frozen=True)
 class CommandObservation(LessonJsonMixin):
     """Observed command execution (exit status, output digest, snapshot digest, UTC timestamp)."""
-
     command: str
     exit_code: int
     output_digest: str
@@ -222,7 +219,6 @@ class CommandObservation(LessonJsonMixin):
 @dataclass(frozen=True)
 class InterveningChange(LessonJsonMixin):
     """Verified code/state change sitting between red and green runs."""
-
     change_digest: str
     changed_at: str
     before_snapshot_digest: str
@@ -236,7 +232,6 @@ class InterveningChange(LessonJsonMixin):
 @dataclass(frozen=True)
 class LessonApprovalEvidence(LessonJsonMixin):
     """Verified ApprovalReceipt projection bound to full lesson identity and trust_generation (§11.3)."""
-
     approval_id: str
     store_id: str
     owner_id: str
@@ -248,6 +243,7 @@ class LessonApprovalEvidence(LessonJsonMixin):
     channel: str
     assurance: str
     actor: str
+    lesson_revision_epoch: int = 0
 
     def __post_init__(self) -> None:
         _require_ids(
@@ -256,6 +252,7 @@ class LessonApprovalEvidence(LessonJsonMixin):
         )
         require_positive_int(self.trust_generation)
         require_positive_int(self.lesson_revision)
+        require_non_negative_int(self.lesson_revision_epoch)
         require_sha256_digest(self.content_digest)
         _require_texts((self.action, 64), (self.channel, 64), (self.assurance, 64), (self.actor, 128))
 
@@ -340,13 +337,14 @@ class LessonProvenance(LessonJsonMixin):
     merge_actor: str | None = None
     merge_approval_id: str | None = None
     merge_rule_status: str = "not_merged"
+    merged_from_epochs: tuple[tuple[str, int, int], ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.origin_lesson_ids, tuple) or not self.origin_lesson_ids:
             raise _invalid("origin_lesson_ids required")
         origins = tuple(sorted({require_opaque_id(lid, label="origin_lesson_id") for lid in self.origin_lesson_ids}))
         object.__setattr__(self, "origin_lesson_ids", origins)
-        if not isinstance(self.merged_from, tuple):
+        if not isinstance(self.merged_from, tuple) or not isinstance(self.merged_from_epochs, tuple):
             raise _invalid()
         parents: set[tuple[str, int, str]] = set()
         for e in self.merged_from:
@@ -354,10 +352,21 @@ class LessonProvenance(LessonJsonMixin):
                 raise _invalid()
             parents.add((
                 require_opaque_id(e[0], label="parent_lesson_id"),
-                require_positive_int(e[1]),
-                require_sha256_digest(e[2]),
+                require_positive_int(e[1]), require_sha256_digest(e[2]),
             ))
-        object.__setattr__(self, "merged_from", tuple(sorted(parents)))
+        sorted_parents = tuple(sorted(parents))
+        object.__setattr__(self, "merged_from", sorted_parents)
+        merged_keys = {(pid, prev) for pid, prev, _ in sorted_parents}
+        epochs: dict[tuple[str, int], int] = {}
+        for item in self.merged_from_epochs:
+            if not isinstance(item, tuple) or len(item) != 3:
+                raise _invalid()
+            k = (require_opaque_id(item[0], label="parent_lesson_id"), require_positive_int(item[1]))
+            ep = require_non_negative_int(item[2])
+            if k not in merged_keys or (k in epochs and epochs[k] != ep):
+                raise _invalid("invalid or conflicting merged_from_epochs")
+            epochs[k] = ep
+        object.__setattr__(self, "merged_from_epochs", tuple(sorted((p, r, e) for (p, r), e in epochs.items())))
         _require_text(self.created_by, max_len=128)
         parse_utc_timestamp(self.created_at)
         if self.merge_actor is not None:
@@ -418,13 +427,11 @@ class LessonRecord(LessonJsonMixin):
             raise _invalid("duplicate proof_id in proof_lineage")
         if not self.provenance.merged_from and self.provenance.origin_lesson_ids != (self.lesson_id,):
             raise _invalid("unmerged lesson origin_lesson_ids must equal (lesson_id,)")
-        if self.provenance.merged_from:
-            pids = {pid for pid, _, _ in self.provenance.merged_from}
-            if (
-                not pids.issubset(set(self.provenance.origin_lesson_ids))
-                or self.provenance.merge_rule_status == "not_merged"
-            ):
-                raise _invalid("invalid merged provenance")
+        if self.provenance.merged_from and (
+            not {pid for pid, _, _ in self.provenance.merged_from}.issubset(set(self.provenance.origin_lesson_ids))
+            or self.provenance.merge_rule_status == "not_merged"
+        ):
+            raise _invalid("invalid merged provenance")
         if self.conflict_checked_epoch is not None:
             require_non_negative_int(self.conflict_checked_epoch)
         if self.state is LessonState.ACTIVE and not self.conflict_review_passed:
@@ -502,7 +509,6 @@ class LessonEgressPolicy:
 @dataclass(frozen=True)
 class JevConflictPayload(LessonJsonMixin):
     """Allowlisted Jev Conflict Review payload: L0 and conditions only, zero internal refs/lineage (§14.2)."""
-
     candidate_l0: str
     candidate_condition: ApplicabilityCondition
     existing_l0: str
@@ -521,7 +527,6 @@ class JevConflictPayload(LessonJsonMixin):
 @dataclass(frozen=True)
 class JevConflictVerdict(LessonJsonMixin):
     """Strict response from an injected Jev conflict checker."""
-
     status: str
     conflicts: bool | None = None
     confidence: float | None = None
@@ -535,9 +540,9 @@ class JevConflictVerdict(LessonJsonMixin):
         elif self.conflicts is not None:
             raise _invalid()
         if self.confidence is not None:
-            conf = self.confidence
-            bad_type = isinstance(conf, bool) or not isinstance(conf, (int, float))
-            if bad_type or not math.isfinite(conf) or not (0.0 <= float(conf) <= 1.0):
+            c = self.confidence
+            bad = isinstance(c, bool) or not isinstance(c, (int, float)) or not math.isfinite(c)
+            if bad or not (0.0 <= float(c) <= 1.0):
                 raise _invalid()
         if self.invocation_id is not None:
             require_opaque_id(self.invocation_id, label="invocation_id")
@@ -546,7 +551,6 @@ class JevConflictVerdict(LessonJsonMixin):
 @dataclass(frozen=True)
 class OutboundEgressLessonItem(LessonJsonMixin):
     """Allowlisted outbound lesson entry: ephemeral candidate_ref, L0, and condition (zero internal refs)."""
-
     candidate_ref: str
     l0_text: str
     applicability: ApplicabilityCondition
@@ -560,7 +564,6 @@ class OutboundEgressLessonItem(LessonJsonMixin):
 @dataclass(frozen=True)
 class OutboundEgressBatch(LessonJsonMixin):
     """Allowlisted batch payload sent to Jev/external receiver (zero internal IDs/lineage, Lens #8)."""
-
     policy_epoch: int
     items: tuple[OutboundEgressLessonItem, ...]
     request_kind: str = "selection_lessons"
@@ -574,13 +577,11 @@ class OutboundEgressBatch(LessonJsonMixin):
 
 class ConflictCheckerPort(Protocol):
     """Injected Jev Noul Conflict Review port (never makes live calls in domain)."""
-
     def check_conflict(self, payload: JevConflictPayload) -> JevConflictVerdict: ...
 
 
 class EgressReceiverPort(Protocol):
     """Injected outbound egress batch receiver (used with FakeEgressReceiver in tests)."""
-
     def send_batch(self, batch: OutboundEgressBatch) -> None: ...
 
 

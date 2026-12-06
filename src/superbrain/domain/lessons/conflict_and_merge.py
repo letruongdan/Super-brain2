@@ -28,6 +28,7 @@ from superbrain.domain.lessons._egress_utils import (
     held_pending_result,
     intersect_conditions,
     not_run_result,
+    peer_identity_key,
     read_live_policy,
     rebind_narrowed_confirm_proof,
     resolve_store_id,
@@ -35,7 +36,12 @@ from superbrain.domain.lessons._egress_utils import (
     validate_outbound_clean,
     verify_live_review_guard,
 )
-from superbrain.domain.lessons._lifecycle_types import invalid_lesson_input as _invalid
+from superbrain.domain.lessons._lifecycle_types import (
+    invalid_lesson_input as _invalid,
+)
+from superbrain.domain.lessons._lifecycle_types import (
+    uc_proof_subject_error,
+)
 from superbrain.ports import lessons as _lp
 from superbrain.ports.lessons import (
     ApplicabilityCondition,
@@ -76,6 +82,7 @@ def run_conflict_review(
         return not_run_result(candidate.state, f"not_run_proof_invalid:{proof_res.reason_code}"), None
     overlapping = admissible_overlapping(candidate, active_lessons, init_pol)
     overlap_ids = tuple(item.lesson_id for item in overlapping)
+    init_peer_keys = {peer_identity_key(item) for item in overlapping}
     if not overlapping:
         zero_pol = read_live_policy(init_pol, policy_provider)
         if (
@@ -111,7 +118,7 @@ def run_conflict_review(
             return held_pending_result(overlap_ids, invocations, guard_err)
         assert cur_pol is not None
         live_overlap = admissible_overlapping(candidate, active_lessons, cur_pol)
-        if {x.lesson_id for x in live_overlap} - set(overlap_ids):
+        if {peer_identity_key(x) for x in live_overlap} - init_peer_keys:
             return held_pending_result(
                 tuple(x.lesson_id for x in live_overlap), invocations, "rules_overlap_policy_peers_changed"
             )
@@ -154,7 +161,7 @@ def run_conflict_review(
         return held_pending_result(overlap_ids, invocations, final_err)
     assert final_pol is not None
     final_overlap = admissible_overlapping(candidate, active_lessons, final_pol)
-    if {x.lesson_id for x in final_overlap} - set(overlap_ids):
+    if {peer_identity_key(x) for x in final_overlap} - init_peer_keys:
         return held_pending_result(
             tuple(x.lesson_id for x in final_overlap), invocations, "rules_overlap_policy_peers_changed"
         )
@@ -213,12 +220,10 @@ def resolve_conflicted_lesson(
             proof_lineage=proof_lineage, provenance=provenance,
             conflict_review_passed=True, conflict_checked_epoch=policy_epoch,
         )
-        post_merge_appr = (
-            approval
-            if (target_digest != lesson.content_digest and lesson.provenance.merge_approval_id is not None)
-            else merge_approval
+        changed = target_digest != lesson.content_digest and lesson.provenance.merge_approval_id is not None
+        post_blocked = _lc.check_policy_admission(
+            updated, policy=policy, merge_approval=(approval if changed else merge_approval)
         )
-        post_blocked = _lc.check_policy_admission(updated, policy=policy, merge_approval=post_merge_appr)
         if post_blocked is not None:
             raise _invalid(post_blocked[0])
     elif target_state is LessonState.SUPERSEDED:
@@ -373,47 +378,45 @@ def _dedupe_proof_lineage(proofs: Sequence[_lp.LessonProofRecord]) -> tuple[_lp.
     return tuple(by_digest.values())
 
 
-def _collect_subject_targets(parents: Sequence[LessonRecord]) -> dict[tuple[str, int], str]:
-    targets: dict[tuple[str, int], str] = {}
+def _collect_subject_targets(parents: Sequence[LessonRecord]) -> dict[tuple[str, int], tuple[str, int]]:
+    targets: dict[tuple[str, int], tuple[str, int]] = {}
     for parent in parents:
-        for pid, prev, pdigest in (
-            (parent.lesson_id, parent.revision, parent.content_digest),
-            *parent.provenance.merged_from,
-        ):
-            prev_dig = targets.get((pid, prev))
-            if prev_dig is not None and prev_dig != pdigest:
-                raise _invalid("conflicting merged parent digest")
-            targets[(pid, prev)] = pdigest
+        anc_epochs = {(pid, prev): pep for pid, prev, pep in parent.provenance.merged_from_epochs}
+        entries = (
+            (parent.lesson_id, parent.revision, parent.content_digest, parent.revision_epoch),
+            *((pid, prev, pdig, anc_epochs.get((pid, prev), 0)) for pid, prev, pdig in parent.provenance.merged_from),
+        )
+        for pid, prev, pdigest, pepoch in entries:
+            prev_val = targets.get((pid, prev))
+            if prev_val is not None and prev_val != (pdigest, pepoch):
+                raise _invalid("conflicting merged parent digest or epoch")
+            targets[(pid, prev)] = (pdigest, pepoch)
     return targets
 
 
 def _parent_confirmed_keys(
-    parents: tuple[LessonRecord, ...],
-    proofs: Sequence[_lp.LessonProofRecord],
-    *,
-    store_id: str | None,
-    trust_gen: int | None,
+    parents: tuple[LessonRecord, ...], proofs: Sequence[_lp.LessonProofRecord],
+    *, store_id: str | None, trust_gen: int | None,
 ) -> tuple[tuple[tuple[str, str, str], ...], tuple[str, ...]]:
-    owner_id = parents[0].owner_id
-    subject_targets = _collect_subject_targets(parents)
+    owner_id, subject_targets = parents[0].owner_id, _collect_subject_targets(parents)
     keys: set[tuple[str, str, str]] = set()
     failures: list[str] = []
     for p in proofs:
         if p.source is not EvidenceSource.USER_CONFIRMED:
             continue
-        target_digest = subject_targets.get((p.lesson_id, p.lesson_revision))
-        if target_digest is None:
-            failures.append("rejected_foreign_branch_proof")
+        target = subject_targets.get((p.lesson_id, p.lesson_revision))
+        if target is None or p.approval is None or (
+            p.approval.lesson_id, p.approval.lesson_revision
+        ) != (p.lesson_id, p.lesson_revision):
+            code = "rejected_foreign_branch_proof" if target is None else "rejected_approval_subject_mismatch"
+            failures.append(code)
             continue
+        target_digest, target_epoch = target
         err = _lc.validate_approval_subject(
-            p.approval,
-            expected_actions=("lesson_confirm",),
-            expected_owner_id=owner_id,
-            expected_lesson_id=p.lesson_id,
-            expected_lesson_revision=p.lesson_revision,
-            expected_content_digest=target_digest,
-            expected_store_id=store_id,
-            current_trust_generation=trust_gen,
+            p.approval, expected_actions=("lesson_confirm",), expected_owner_id=owner_id,
+            expected_lesson_id=p.lesson_id, expected_lesson_revision=p.lesson_revision,
+            expected_content_digest=target_digest, expected_store_id=store_id,
+            current_trust_generation=trust_gen, expected_lesson_revision_epoch=target_epoch,
         )
         if err is None:
             keys.add(p.independence_key())
@@ -457,17 +460,26 @@ def merge_lessons(
     trust_gen = resolve_trust_generation(current_trust_generation, policy)
     combined_targets = _collect_subject_targets((lesson_a, lesson_b))
     for src in (lesson_a, lesson_b):
+        src_targets = _collect_subject_targets((src,))
         for p in src.proof_lineage:
             if (p.lesson_id, p.lesson_revision) not in combined_targets:
                 raise _invalid("rejected_foreign_branch_proof")
+            if p.source is EvidenceSource.USER_CONFIRMED:
+                if (err := uc_proof_subject_error(p, src, src_targets)) is not None:
+                    raise _invalid(err)
     content_digest = _lp.compute_lesson_content_digest(merged_l0, merged_content, merged_applicability)
     deduped_proofs = _dedupe_proof_lineage((*lesson_a.proof_lineage, *lesson_b.proof_lineage))
     p_refs = {(ls.lesson_id, ls.revision, ls.content_digest) for ls in (lesson_a, lesson_b)}
+    p_epochs = {(ls.lesson_id, ls.revision, ls.revision_epoch) for ls in (lesson_a, lesson_b)}
     parents = tuple(sorted(set(lesson_a.provenance.merged_from) | set(lesson_b.provenance.merged_from) | p_refs))
+    parent_epochs = tuple(sorted(
+        set(lesson_a.provenance.merged_from_epochs) | set(lesson_b.provenance.merged_from_epochs) | p_epochs
+    ))
     rule_status = "owner_approved" if approval is not None else MERGE_RULE_PROPOSED_STATUS
     provenance = _lp.LessonProvenance(
         origin_lesson_ids=origins, merged_from=parents, created_by=actor, created_at=merged_at, merge_actor=actor,
         merge_approval_id=approval.approval_id if approval is not None else None, merge_rule_status=rule_status,
+        merged_from_epochs=parent_epochs,
     )
     probe = LessonRecord(
         lesson_id=merged_lesson_id, revision=1, revision_epoch=revision_epoch, owner_id=lesson_a.owner_id,
@@ -507,13 +519,9 @@ def merge_lessons(
         next_state = LessonState.PENDING_CONFLICT_CHECK
         merged_source = EvidenceSource.TOOL_OBSERVED if proof_res.measured_effective else EvidenceSource.USER_CONFIRMED
         measured_eff = proof_res.measured_effective
-        ind_count = proof_res.independent_proof_count
     else:
-        next_state = LessonState.CANDIDATE
-        merged_source = EvidenceSource.AGENT_REPORTED
-        measured_eff = False
-        ind_count = proof_res.independent_proof_count
-
+        next_state, merged_source, measured_eff = LessonState.CANDIDATE, EvidenceSource.AGENT_REPORTED, False
+    ind_count = proof_res.independent_proof_count
     sup_a, sup_b = (
         _lc.supersede_lesson(
             src, superseded_by=merged_lesson_id, actor=actor, reason_code="merged_into_replacement",
@@ -533,6 +541,11 @@ def merge_lessons(
         },
     )
     return LessonMergeResult(merged_lesson, (sup_a, sup_b), entry, len(deduped_proofs), ind_count)
+
+
+def _unavail_batch(ep: int, lessons: Sequence[LessonRecord]) -> EgressBatchDispatchResult:
+    ex = {lesson.lesson_id: "policy_unavailable" for lesson in lessons}
+    return EgressBatchDispatchResult(False, (), (), ex, None, EgressDispatchTrace(ep, False, (), (), ex, 0))
 
 
 def send_egress_lesson_batch(
@@ -556,18 +569,14 @@ def send_egress_lesson_batch(
         raise _invalid("duplicate lesson_id in egress batch")
     cur_pol = read_live_policy(policy, policy_provider)
     if cur_pol is None:
-        excluded = {lesson.lesson_id: "policy_unavailable" for lesson in lessons}
-        trace = EgressDispatchTrace(policy.policy_epoch, False, (), (), excluded, 0)
-        return EgressBatchDispatchResult(False, (), (), excluded, None, trace)
+        return _unavail_batch(policy.policy_epoch, lessons)
     inc, loc, excluded_reasons, batch = filter_egress_batch(lessons, cur_pol, request_kind, merge_approvals)
     trace_pol = cur_pol
     if batch is not None:
         if policy_provider is not None:
             send_pol = read_live_policy(cur_pol, policy_provider)
             if send_pol is None:
-                excluded = {lesson.lesson_id: "policy_unavailable" for lesson in lessons}
-                trace = EgressDispatchTrace(cur_pol.policy_epoch, False, (), (), excluded, 0)
-                return EgressBatchDispatchResult(False, (), (), excluded, None, trace)
+                return _unavail_batch(cur_pol.policy_epoch, lessons)
             if send_pol != cur_pol:
                 trace_pol = send_pol
                 inc, loc, excluded_reasons, batch = filter_egress_batch(
@@ -575,14 +584,8 @@ def send_egress_lesson_batch(
                 )
         if batch is not None:
             receiver.send_batch(batch)
-    trace = EgressDispatchTrace(
-        trace_pol.policy_epoch,
-        trace_pol.jev_enabled,
-        inc,
-        loc,
-        excluded_reasons,
-        0 if batch is None else len(batch.items),
-    )
+    out_count = 0 if batch is None else len(batch.items)
+    trace = EgressDispatchTrace(trace_pol.policy_epoch, trace_pol.jev_enabled, inc, loc, excluded_reasons, out_count)
     return EgressBatchDispatchResult(batch is not None, inc, loc, excluded_reasons, batch, trace)
 
 
