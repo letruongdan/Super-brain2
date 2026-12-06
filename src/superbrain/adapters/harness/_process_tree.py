@@ -12,6 +12,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
+from superbrain.adapters.harness._bounded_pipe import (
+    communicate_bounded_or_timeout,
+    drain_terminated_popen,
+    finalize_cleanup_observation,
+)
 from superbrain.adapters.harness._env_isolation import resolve_validated_scratch_env_dir
 from superbrain.adapters.harness._process_identity import (
     ProcessIdentity,
@@ -42,6 +47,11 @@ from superbrain.adapters.harness._win32_job import (
 )
 from superbrain.core.errors import BrainError, ErrorCode
 
+_drain_terminated_popen = drain_terminated_popen
+
+MAX_PROCESS_OUTPUT_BYTES = 2 * 1024 * 1024
+_REAL_POPEN_COMMUNICATE = subprocess.Popen.communicate
+
 
 @dataclass(frozen=True)
 class BoundedProcessRunResult:
@@ -55,6 +65,7 @@ class BoundedProcessRunResult:
     cleanup_observation: ProcessTreeExitObservation
     containment_established: bool = False
     process_resumed: bool = False
+    process_fully_resumed: bool = False
 
 
 def _capture_popen_root_identity(proc: subprocess.Popen[str]) -> ProcessIdentity | None:
@@ -210,42 +221,6 @@ def _kill_process_tree(
     return drained
 
 
-def _drain_terminated_popen(proc: subprocess.Popen[str], *, timeout_s: float = 1.0) -> None:
-    remaining_s = max(0.0, float(timeout_s))
-    if remaining_s <= 0:
-        try:
-            with contextlib.suppress(subprocess.SubprocessError, OSError):
-                proc.kill()
-                proc.poll()
-        finally:
-            if proc.stdin is not None:
-                with contextlib.suppress(OSError):
-                    proc.stdin.close()
-        return
-    drain_deadline = time.monotonic() + remaining_s
-    try:
-        proc.communicate(timeout=remaining_s)
-    except (subprocess.TimeoutExpired, OSError):
-        with contextlib.suppress(subprocess.SubprocessError, OSError):
-            proc.kill()
-            rem_wait = drain_deadline - time.monotonic()
-            if rem_wait > 0:
-                proc.wait(timeout=rem_wait)
-            else:
-                proc.poll()
-        # Do not call stdout.close()/stderr.close() after TimeoutExpired: Python's
-        # communicate() reader thread holds the BufferedReader lock while any surviving
-        # descendant keeps the write end open, which would block past the cutoff.
-        if proc.stdin is not None:
-            with contextlib.suppress(OSError):
-                proc.stdin.close()
-        return
-    for stream in (proc.stdin, proc.stdout, proc.stderr):
-        if stream is not None:
-            with contextlib.suppress(OSError):
-                stream.close()
-
-
 def _finalize_cleanup_observation(
     collected: Sequence[ProcessIdentity],
     *,
@@ -253,32 +228,54 @@ def _finalize_cleanup_observation(
     drained_empty: bool,
     timeout_s: float,
 ) -> tuple[ProcessTreeExitObservation, bool]:
-    obs = observe_process_tree_exit(collected, timeout_s=timeout_s)
-    if not containment_established:
-        detail = "job_containment_unavailable" if obs.passed else obs.detail_code
-        return (
-            ProcessTreeExitObservation(
-                passed=False,
-                detail_code=detail,
-                observed_identities=obs.observed_identities,
-                surviving_identities=obs.surviving_identities,
-                unverifiable_identities=obs.unverifiable_identities,
-            ),
-            False,
+    return finalize_cleanup_observation(
+        collected,
+        containment_established=containment_established,
+        drained_empty=drained_empty,
+        timeout_s=timeout_s,
+        observer_fn=observe_process_tree_exit,
+    )
+
+
+def _build_observed_result(
+    *,
+    exit_code: int | None,
+    timed_out: bool,
+    stdout: str,
+    stderr: str,
+    collected: Sequence[ProcessIdentity],
+    containment_established: bool,
+    drained_empty: bool,
+    cleanup_deadline: float,
+    process_resumed: bool,
+    process_fully_resumed: bool,
+    override_detail_code: str | None = None,
+) -> BoundedProcessRunResult:
+    cleanup_obs, full_contained = _finalize_cleanup_observation(
+        collected,
+        containment_established=containment_established,
+        drained_empty=drained_empty,
+        timeout_s=max(0.0, cleanup_deadline - time.monotonic()),
+    )
+    if override_detail_code is not None:
+        cleanup_obs = ProcessTreeExitObservation(
+            passed=False,
+            detail_code=override_detail_code,
+            observed_identities=cleanup_obs.observed_identities,
+            surviving_identities=cleanup_obs.surviving_identities,
+            unverifiable_identities=cleanup_obs.unverifiable_identities,
         )
-    if not drained_empty:
-        detail = "job_drain_incomplete" if obs.passed else obs.detail_code
-        return (
-            ProcessTreeExitObservation(
-                passed=False,
-                detail_code=detail,
-                observed_identities=obs.observed_identities,
-                surviving_identities=obs.surviving_identities,
-                unverifiable_identities=obs.unverifiable_identities,
-            ),
-            False,
-        )
-    return obs, obs.passed
+    return BoundedProcessRunResult(
+        exit_code=exit_code,
+        timed_out=timed_out,
+        stdout=stdout,
+        stderr=stderr,
+        observed_identities=tuple(collected),
+        cleanup_observation=cleanup_obs,
+        containment_established=full_contained,
+        process_resumed=process_resumed,
+        process_fully_resumed=process_fully_resumed,
+    )
 
 
 def spawn_bounded_process_observed(
@@ -289,9 +286,18 @@ def spawn_bounded_process_observed(
     stdin_text: str,
     deadline_s: float,
     scratch_pin: PinnedScratchDir | None = None,
+    max_output_bytes: int = MAX_PROCESS_OUTPUT_BYTES,
 ) -> BoundedProcessRunResult:
     """Run ``argv`` inside fail-closed OS containment and observe exit of the entire process tree."""
-    if not argv or isinstance(deadline_s, bool) or not math.isfinite(deadline_s) or deadline_s <= 0:
+    if (
+        not argv
+        or isinstance(deadline_s, bool)
+        or not math.isfinite(deadline_s)
+        or deadline_s <= 0
+        or isinstance(max_output_bytes, bool)
+        or not isinstance(max_output_bytes, int)
+        or max_output_bytes <= 0
+    ):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid subprocess invocation parameters")
     if not cwd.is_dir():
         raise BrainError(ErrorCode.INVALID_INPUT, "review cwd must be an existing directory")
@@ -327,6 +333,7 @@ def spawn_bounded_process_observed(
     cleanup_completed = False
     containment_established = False
     process_resumed = False
+    process_fully_resumed = False
     local_pin = (
         open_pinned_scratch_dir(stdin_scratch)
         if scratch_pin is None and stdin_scratch is not None
@@ -386,20 +393,17 @@ def spawn_bounded_process_observed(
                 proc.kill()
             _drain_terminated_popen(proc, timeout_s=max(0.0, cleanup_deadline - time.monotonic()))
             cleanup_completed = True
-            cleanup_obs, _ = _finalize_cleanup_observation(
-                collected,
-                containment_established=False,
-                drained_empty=False,
-                timeout_s=max(0.0, cleanup_deadline - time.monotonic()),
-            )
-            return BoundedProcessRunResult(
+            return _build_observed_result(
                 exit_code=None,
                 timed_out=False,
                 stdout="",
                 stderr="",
-                observed_identities=tuple(collected),
-                cleanup_observation=cleanup_obs,
+                collected=collected,
                 containment_established=False,
+                drained_empty=False,
+                cleanup_deadline=cleanup_deadline,
+                process_resumed=False,
+                process_fully_resumed=False,
             )
 
         containment_established = True
@@ -408,6 +412,7 @@ def spawn_bounded_process_observed(
 
         resumed, any_resumed = _resume_bounded_win32_process(proc.pid, deadline_monotonic=run_deadline)
         process_resumed = any_resumed
+        process_fully_resumed = bool(resumed)
         if not resumed:
             if run_deadline - time.monotonic() <= 0:
                 raise subprocess.TimeoutExpired(proc.args, timeout=0.0)
@@ -422,30 +427,48 @@ def spawn_bounded_process_observed(
                 proc.kill()
             _drain_terminated_popen(proc, timeout_s=max(0.0, cleanup_deadline - time.monotonic()))
             cleanup_completed = True
-            cleanup_obs, _ = _finalize_cleanup_observation(
-                collected,
-                containment_established=False,
-                drained_empty=False,
-                timeout_s=max(0.0, cleanup_deadline - time.monotonic()),
-            )
-            return BoundedProcessRunResult(
+            return _build_observed_result(
                 exit_code=None,
                 timed_out=False,
                 stdout="",
                 stderr="",
-                observed_identities=tuple(collected),
-                cleanup_observation=cleanup_obs,
+                collected=collected,
                 containment_established=False,
+                drained_empty=False,
+                cleanup_deadline=cleanup_deadline,
                 process_resumed=process_resumed,
+                process_fully_resumed=False,
             )
 
         process_resumed = True
+        process_fully_resumed = True
         remaining_run_s = run_deadline - time.monotonic()
         if remaining_run_s <= 0:
             raise subprocess.TimeoutExpired(proc.args, timeout=0.0)
-        stdout_text, stderr_text = proc.communicate(timeout=remaining_run_s)
-        rc: int | None = int(proc.returncode)
+        rc, stdout_text, stderr_text, output_overflow = communicate_bounded_or_timeout(
+            proc,
+            timeout_s=remaining_run_s,
+            max_output_bytes=max_output_bytes,
+            real_communicate=_REAL_POPEN_COMMUNICATE,
+        )
         cleanup_deadline = time.monotonic() + WIN32_JOB_DRAIN_TIMEOUT_S
+        if output_overflow:
+            drained_empty = _kill_process_tree(proc, win_job_slot, collected, deadline_monotonic=cleanup_deadline)
+            _drain_terminated_popen(proc, timeout_s=max(0.0, cleanup_deadline - time.monotonic()))
+            cleanup_completed = True
+            return _build_observed_result(
+                exit_code=None,
+                timed_out=False,
+                stdout="",
+                stderr="",
+                collected=collected,
+                containment_established=containment_established,
+                drained_empty=drained_empty,
+                cleanup_deadline=cleanup_deadline,
+                process_resumed=process_resumed,
+                process_fully_resumed=process_fully_resumed,
+                override_detail_code="process_output_limit_exceeded",
+            )
         assert win_job_slot[0] is not None
         job_pids = _win32_job_pids(win_job_slot[0])
         should_terminate = bool(job_pids is None or job_pids)
@@ -456,21 +479,17 @@ def spawn_bounded_process_observed(
             deadline_monotonic=cleanup_deadline,
         )
         cleanup_completed = True
-        cleanup_obs, full_contained = _finalize_cleanup_observation(
-            collected,
-            containment_established=containment_established,
-            drained_empty=drained_empty,
-            timeout_s=max(0.0, cleanup_deadline - time.monotonic()),
-        )
-        return BoundedProcessRunResult(
+        return _build_observed_result(
             exit_code=rc,
             timed_out=False,
             stdout=stdout_text,
             stderr=stderr_text,
-            observed_identities=tuple(collected),
-            cleanup_observation=cleanup_obs,
-            containment_established=full_contained,
+            collected=collected,
+            containment_established=containment_established,
+            drained_empty=drained_empty,
+            cleanup_deadline=cleanup_deadline,
             process_resumed=process_resumed,
+            process_fully_resumed=process_fully_resumed,
         )
     except subprocess.TimeoutExpired:
         cleanup_deadline = time.monotonic() + WIN32_JOB_DRAIN_TIMEOUT_S
@@ -478,21 +497,17 @@ def spawn_bounded_process_observed(
         drained_empty = _kill_process_tree(proc, win_job_slot, collected, deadline_monotonic=cleanup_deadline)
         _drain_terminated_popen(proc, timeout_s=max(0.0, cleanup_deadline - time.monotonic()))
         cleanup_completed = True
-        cleanup_obs, full_contained = _finalize_cleanup_observation(
-            collected,
-            containment_established=containment_established,
-            drained_empty=drained_empty,
-            timeout_s=max(0.0, cleanup_deadline - time.monotonic()),
-        )
-        return BoundedProcessRunResult(
+        return _build_observed_result(
             exit_code=None,
             timed_out=True,
             stdout="",
             stderr="",
-            observed_identities=tuple(collected),
-            cleanup_observation=cleanup_obs,
-            containment_established=full_contained,
+            collected=collected,
+            containment_established=containment_established,
+            drained_empty=drained_empty,
+            cleanup_deadline=cleanup_deadline,
             process_resumed=process_resumed,
+            process_fully_resumed=process_fully_resumed,
         )
     except (OSError, subprocess.SubprocessError):
         cleanup_deadline = time.monotonic() + WIN32_JOB_DRAIN_TIMEOUT_S
@@ -502,21 +517,17 @@ def spawn_bounded_process_observed(
         else:
             drained_empty = False
         cleanup_completed = True
-        cleanup_obs, full_contained = _finalize_cleanup_observation(
-            collected,
-            containment_established=containment_established,
-            drained_empty=drained_empty,
-            timeout_s=max(0.0, cleanup_deadline - time.monotonic()),
-        )
-        return BoundedProcessRunResult(
+        return _build_observed_result(
             exit_code=None,
             timed_out=False,
             stdout="",
             stderr="",
-            observed_identities=tuple(collected),
-            cleanup_observation=cleanup_obs,
-            containment_established=full_contained,
+            collected=collected,
+            containment_established=containment_established,
+            drained_empty=drained_empty,
+            cleanup_deadline=cleanup_deadline,
             process_resumed=process_resumed,
+            process_fully_resumed=process_fully_resumed,
         )
     finally:
         with contextlib.ExitStack() as teardown:

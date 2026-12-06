@@ -2,21 +2,20 @@
 
 from __future__ import annotations
 
-import math
 import os
 import sys
 import threading
 import weakref
 from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
+from superbrain.adapters.harness._claude_stream import persist_claude_stream_output_under_pin
 from superbrain.adapters.harness._env_isolation import (
     _is_profile_bound_env_key,
     _validate_env_key,
     assemble_isolated_review_env,
-    reject_case_variant_duplicates,
 )
 from superbrain.adapters.harness._process_identity import (
     ProcessIdentity,
@@ -37,147 +36,43 @@ from superbrain.adapters.harness._profile_binding import (
     VerifiedReviewOutput,
     build_authorized_profile_binding,
     compute_executable_bound_config_digest,
-    match_receipt_command_argv,
     pin_and_verify_profile_for_spawn,
+    pin_readonly_files_for_launch,
     read_verified_run_output,
     verify_runtime_executable_and_binding,
+)
+from superbrain.adapters.harness._profile_binding import (
+    derive_profile_config_digest as derive_profile_config_digest,
+)
+from superbrain.adapters.harness._profile_config_checks import (
+    cli_flag_values,
+    extract_expected_claude_model,
+    validate_authorized_env_allowlist,
+)
+from superbrain.adapters.harness._receipt_verify import (
+    REQUIRED_O9_PROBES as REQUIRED_O9_PROBES,
+)
+from superbrain.adapters.harness._receipt_verify import (
+    verify_review_host_receipt as verify_review_host_receipt,
 )
 from superbrain.adapters.harness._scratch_pin import (
     is_reparse_or_symlink as is_reparse_or_symlink,
 )
-from superbrain.adapters.harness._scratch_pin import open_pinned_scratch_dir
+from superbrain.adapters.harness._scratch_pin import (
+    open_pinned_scratch_dir as open_pinned_scratch_dir,
+)
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.skill_review import (
-    REVIEW_HOST_RECEIPT_SCHEMA_VERSION,
-    O9ProbeKind,
-    O9ProbeObservation,
     ReviewHostReceipt,
     ReviewProfileFingerprint,
     ReviewProfileState,
     ReviewProfileVerdict,
-    ReviewReceiptKind,
     ReviewRunRequest,
     ReviewRunResult,
 )
 
-REQUIRED_O9_PROBES: tuple[O9ProbeKind, ...] = tuple(O9ProbeKind)
-_MAX_FUTURE_SKEW_S = 60.0
-
 SpawnCallable = Callable[..., tuple[int | None, bool, str, str]]
-
-
-def _parse_utc_iso(value: str) -> datetime | None:
-    if not value.endswith("Z"):
-        return None
-    try:
-        parsed = datetime.fromisoformat(value[:-1] + "+00:00")
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        return None
-    return parsed.astimezone(UTC)
-
-
-def _is_valid_win32_deadline_detail(detail_code: str) -> bool:
-    prefix = "ok_win32_job_resumed_contained_n"
-    if not detail_code.startswith(prefix):
-        return False
-    suffix = detail_code[len(prefix) :]
-    return suffix.isdigit() and int(suffix) >= 1
-
-
-def verify_review_host_receipt(
-    receipt: ReviewHostReceipt | None,
-    *,
-    current_fingerprint: ReviewProfileFingerprint,
-    registered_observer_channels: AbstractSet[str],
-    accepted_build_digests: AbstractSet[str] | None = None,
-    allow_fixture: bool = False,
-    now: datetime | None = None,
-    max_age_s: float | None = None,
-) -> ReviewProfileVerdict:
-    """Fail-closed verification of O9 receipt integrity, channel trust, recipient completeness, and drift."""
-    if receipt is None:
-        return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "receipt_missing")
-    if receipt.schema_version != REVIEW_HOST_RECEIPT_SCHEMA_VERSION:
-        return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "schema_version_mismatch")
-    if receipt.compute_digest() != receipt.receipt_digest:
-        return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "invalid_receipt_digest")
-    if not allow_fixture and receipt.receipt_kind is not ReviewReceiptKind.NATIVE:
-        return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "fixture_receipt_not_allowed")
-    if receipt.observer_channel_id not in registered_observer_channels:
-        return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "observer_channel_unregistered")
-    if not accepted_build_digests or receipt.build_digest not in accepted_build_digests:
-        return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "untrusted_build_digest")
-    if (
-        not receipt.fingerprint.recipient_profile.is_complete
-        or not current_fingerprint.recipient_profile.is_complete
-    ):
-        return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "incomplete_recipient_profile")
-
-    rfp = receipt.fingerprint
-    if rfp.os_name != current_fingerprint.os_name:
-        return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "os_changed")
-    if rfp.harness_id != current_fingerprint.harness_id:
-        return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "harness_changed")
-    if rfp.host_version != current_fingerprint.host_version:
-        return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "host_version_changed")
-    if not match_receipt_command_argv(rfp.command_argv, current_fingerprint.command_argv):
-        return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "command_argv_changed")
-    if rfp.profile_config_digest != current_fingerprint.profile_config_digest:
-        return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "profile_config_digest_changed")
-    if rfp.recipient_profile.segment_key() != current_fingerprint.recipient_profile.segment_key():
-        return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "recipient_profile_changed")
-
-    if max_age_s is not None:
-        if (
-            isinstance(max_age_s, bool)
-            or not math.isfinite(max_age_s)
-            or max_age_s <= 0
-            or now is None
-            or now.tzinfo is None
-        ):
-            return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "receipt_expired")
-        observed_dt = _parse_utc_iso(receipt.observed_at)
-        if observed_dt is None:
-            return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "receipt_expired")
-        age_s = (now.astimezone(UTC) - observed_dt).total_seconds()
-        if age_s < -_MAX_FUTURE_SKEW_S or age_s > max_age_s:
-            return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "receipt_expired")
-
-    by_kind: dict[O9ProbeKind, O9ProbeObservation] = {}
-    for probe in receipt.probes:
-        if probe.probe_kind in by_kind:
-            return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "duplicate_probe")
-        by_kind[probe.probe_kind] = probe
-
-    missing = tuple(kind for kind in REQUIRED_O9_PROBES if kind not in by_kind)
-    if missing:
-        return ReviewProfileVerdict(
-            ReviewProfileState.UNKNOWN,
-            "missing_required_probes",
-            missing_probes=missing,
-        )
-
-    failed = tuple(
-        kind
-        for kind in REQUIRED_O9_PROBES
-        if not by_kind[kind].passed
-        or (
-            kind is O9ProbeKind.DEADLINE_CLEANUP
-            and rfp.os_name == "win32"
-            and not _is_valid_win32_deadline_detail(by_kind[kind].detail_code)
-        )
-    )
-    if failed:
-        return ReviewProfileVerdict(
-            ReviewProfileState.UNSUPPORTED,
-            "probe_failed",
-            failed_probes=failed,
-        )
-
-    return ReviewProfileVerdict(ReviewProfileState.VERIFIED, "verified")
 
 
 def build_isolated_review_env(
@@ -221,13 +116,10 @@ class GuardedReviewRunner:
         self._max_age_s = max_age_s
         validated_auth: dict[str, str] = {}
         if authorized_env is not None:
-            checked_auth = reject_case_variant_duplicates(authorized_env)
-            for raw_k, raw_v in checked_auth.items():
-                key = _validate_env_key(raw_k)
+            checked_auth = validate_authorized_env_allowlist(authorized_env)
+            for key, raw_v in checked_auth.items():
                 if key.upper() in {"TMP", "TEMP", "TMPDIR"}:
                     raise BrainError(ErrorCode.INVALID_INPUT, "authorized_env must not override TMP/TEMP/TMPDIR")
-                if not isinstance(raw_v, str) or "\x00" in raw_v:
-                    raise BrainError(ErrorCode.INVALID_INPUT, "invalid authorized_env value")
                 validated_auth[key] = raw_v
         self._authorized_env = validated_auth
         self._profile_binding = profile_binding
@@ -452,7 +344,11 @@ class GuardedReviewRunner:
                 assert self._profile_binding is not None
                 spawn_entered = False
                 try:
-                    with pin_and_verify_profile_for_spawn(self._profile_binding, current_fingerprint):
+                    with pin_and_verify_profile_for_spawn(
+                        self._profile_binding,
+                        current_fingerprint,
+                        authorized_env=self._authorized_env,
+                    ):
                         spawn_entered = True
                         run_res = spawn_bounded_process_observed(
                             current_fingerprint.command_argv,
@@ -501,8 +397,9 @@ class GuardedReviewRunner:
                     )
                 exit_code = run_res.exit_code
                 timed_out = run_res.timed_out
+                stdout_text = run_res.stdout
             else:
-                exit_code, timed_out, _stdout, _stderr = self._custom_spawn_fn(
+                exit_code, timed_out, stdout_text, _stderr = self._custom_spawn_fn(
                     current_fingerprint.command_argv,
                     cwd=request.input_dir,
                     env=isolated_env,
@@ -528,6 +425,28 @@ class GuardedReviewRunner:
                 fallback_reason = "runner_failed"
             else:
                 child_state = scratch_pin.inspect_regular_child("review_output.json", candidate_output)
+                if (
+                    child_state == "missing"
+                    and current_fingerprint.harness_id == "claude-code"
+                    and "stream-json" in cli_flag_values(current_fingerprint.command_argv, ("--output-format",))
+                    and (stdout_text or "").strip()
+                ):
+                    expected_model = extract_expected_claude_model(
+                        current_fingerprint.command_argv,
+                        self._authorized_env,
+                    )
+                    persisted_ok, _ = persist_claude_stream_output_under_pin(
+                        stdout_text,
+                        exit_code,
+                        timed_out,
+                        scratch_pin=scratch_pin,
+                        candidate_output=candidate_output,
+                        expected_model=expected_model,
+                    )
+                    if persisted_ok:
+                        child_state = scratch_pin.inspect_regular_child("review_output.json", candidate_output)
+                    else:
+                        fallback_reason = "runner_failed"
                 if child_state == "unsafe":
                     fallback_reason = "unsafe_output_path"
                 elif child_state == "valid":
@@ -573,8 +492,10 @@ __all__ = [
     "build_isolated_review_env",
     "capture_process_identity",
     "compute_executable_bound_config_digest",
+    "derive_profile_config_digest",
     "is_process_identity_alive",
     "observe_process_tree_exit",
+    "pin_readonly_files_for_launch",
     "process_started_at_for_pid",
     "read_verified_run_output",
     "spawn_bounded_process",
