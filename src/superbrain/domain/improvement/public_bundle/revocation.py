@@ -425,8 +425,8 @@ def _reconcile_manifest_entry(
     return ExportIntentRecord(
         export_id=export_id, bundle_sequence=manifest.bundle_sequence, destination=manifest.target_destination,
         manifest_digest=manifest.manifest_digest(), status=ExportIntentStatus.EXPORTED, skills=skills,
-        revocations_included=manifest.revocations, created_at=manifest.published_at, completed_at=manifest.published_at,
-    )
+        revocations_included=manifest.revocations, created_at=manifest.published_at,
+        completed_at=manifest.published_at)
 
 
 def reconcile_policy_exports(
@@ -441,22 +441,18 @@ def reconcile_policy_exports(
         raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "unsupported policy or lock schema version")
     if channel not in SIGNER_CHANNELS:
         raise reject(RejectCode.APPROVAL_CHANNEL_DISALLOWED)
-    if (
-        approval.action is not ApprovalAction.POLICY_CHANGE
-        or approval.risk_level is not RiskLevel.HIGH
-        or approval.recovery_scope is not RecoveryScope.NONE
-        or bool(approval.target_files)
-        or approval.store_id != policy.store_id
-        or approval.owner_id != policy.owner_id
-        or approval.nonce in policy.used_nonces
-    ):
+    if (approval.action is not ApprovalAction.POLICY_CHANGE or approval.risk_level is not RiskLevel.HIGH
+            or approval.recovery_scope is not RecoveryScope.NONE or bool(approval.target_files)
+            or approval.store_id != policy.store_id or approval.owner_id != policy.owner_id
+            or approval.nonce in policy.used_nonces):
         raise reject(RejectCode.APPROVAL_INVALID)
-    if approval.trust_generation != policy.trust_generation:
-        raise reject(RejectCode.APPROVAL_TRUST_GENERATION_MISMATCH)
-    if approval.risk_policy_version != policy.risk_policy_version:
-        raise reject(RejectCode.APPROVAL_POLICY_VERSION_MISMATCH)
-    if now >= approval.expires_at:
-        raise reject(RejectCode.APPROVAL_EXPIRED)
+    for bad, code in (
+        (approval.trust_generation != policy.trust_generation, RejectCode.APPROVAL_TRUST_GENERATION_MISMATCH),
+        (approval.risk_policy_version != policy.risk_policy_version, RejectCode.APPROVAL_POLICY_VERSION_MISMATCH),
+        (now >= approval.expires_at, RejectCode.APPROVAL_EXPIRED),
+    ):
+        if bad:
+            raise reject(code)
     expected_subject = reconcile_subject_id(
         store_id=policy.store_id, trust_generation=policy.trust_generation,
         observed_manifests=observed_manifests, additional_revoked_public_ids=additional_revoked_public_ids,
@@ -470,7 +466,11 @@ def reconcile_policy_exports(
     expected_hwm = max(lock.export_sequence_hwm, _max_export_sequence(policy), policy.next_bundle_sequence - 1)
     max_seq = expected_hwm
 
-    by_pid = {rec.public_id: rec for rec in known_records}
+    by_pid: dict[PublicSkillId, ExportedSkillRecord] = {}
+    for krec in known_records:
+        if krec.public_id in by_pid and by_pid[krec.public_id] != krec:
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "ambiguous known_records entry for public_id")
+        by_pid[krec.public_id] = krec
     for manifest in sorted(observed_manifests, key=lambda m: m.bundle_sequence):
         if expected_hwm > 0 and manifest.bundle_sequence > expected_hwm:
             raise BrainError(ErrorCode.INTEGRITY_FAILURE, "observed manifest sequence exceeds export HWM")
@@ -480,12 +480,12 @@ def reconcile_policy_exports(
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, "observed manifest conflicts with retained export record")
         else:
             rec = _reconcile_manifest_entry(manifest, by_public_id=by_pid)
-            reconciled_intents[rec.export_id] = rec
-            by_seq[manifest.bundle_sequence] = rec
+            reconciled_intents[rec.export_id], by_seq[manifest.bundle_sequence] = rec, rec
         for rev in manifest.revocations:
             reconciled_revs.setdefault(rev.public_id, (rev.reason_code, rev.revoked_at))
         max_seq = max(max_seq, manifest.bundle_sequence)
-    if set(by_seq) != set(range(1, max_seq + 1)):
+    if (max_seq > 0 and (len(by_seq) != max_seq or any(s < 1 or s > max_seq for s in by_seq))) or (
+            max_seq <= 0 and by_seq):
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "reconciliation missing contiguous bundle sequence coverage")
 
     reconciled_ts = max((m.published_at for m in observed_manifests), default=_DEFAULT_EPOCH_TS)
@@ -493,8 +493,7 @@ def reconcile_policy_exports(
         reconciled_revs.setdefault(pid, (RevocationReasonCode.OWNER_REVOKED, reconciled_ts))
     sec_epoch = max(lock.security_epoch_hwm, policy.security_epoch) + int(reconciled_revs != policy.revoked_public_ids)
     return (replace(
-        policy, reconciliation_required=False,
-        next_bundle_sequence=max(policy.next_bundle_sequence, max_seq + 1),
+        policy, reconciliation_required=False, next_bundle_sequence=max(policy.next_bundle_sequence, max_seq + 1),
         used_nonces=policy.used_nonces | {approval.nonce}, export_intents=reconciled_intents,
         revoked_public_ids=reconciled_revs, security_epoch=sec_epoch,
     ), replace(lock, export_sequence_hwm=max_seq, reconciliation_required=False, security_epoch_hwm=sec_epoch))

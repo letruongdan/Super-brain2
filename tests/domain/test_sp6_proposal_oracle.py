@@ -28,6 +28,7 @@ from superbrain.core._kernel_approval import (
     RiskLevel,
     RiskResource,
     SignerEnrollment,
+    required_channels,
 )
 from superbrain.core._kernel_base import ResourceDigest
 from superbrain.core._kernel_workspace import RepoFlags
@@ -54,19 +55,18 @@ from tests.support.fs import digest_tree
 from tests.support.inc2_fixture import open_kernel_job_runtime
 
 BASE_COMMIT, C6_SIGNAL_SCOPES = pg.BASE_COMMIT, pg.C6_SIGNAL_SCOPES
-COMPONENT_ELIGIBILITY_MATRIX, ELIGIBILITY_MATRIX_SPECS = pg.COMPONENT_ELIGIBILITY_MATRIX, pg.ELIGIBILITY_MATRIX_SPECS
-OPEN_POLICY_DECISIONS, RESERVED_SKILL_SCOPE_DIGEST_NAME = pg.OPEN_POLICY_DECISIONS, pg.RESERVED_SKILL_SCOPE_DIGEST_NAME
+COMPONENT_ELIGIBILITY_MATRIX = pg.COMPONENT_ELIGIBILITY_MATRIX
+ELIGIBILITY_MATRIX_SPECS, OPEN_POLICY_DECISIONS = pg.ELIGIBILITY_MATRIX_SPECS, pg.OPEN_POLICY_DECISIONS
+RESERVED_SKILL_SCOPE_DIGEST_NAME = pg.RESERVED_SKILL_SCOPE_DIGEST_NAME
 SPEC_PATH, SPEC_SHA256 = pg.SPEC_PATH, pg.SPEC_SHA256
 ConnectedHarnessState, EligibilityOutcome, LifecyclePhase = (
-    pg.ConnectedHarnessState, pg.EligibilityOutcome, pg.LifecyclePhase,
-)
+    pg.ConnectedHarnessState, pg.EligibilityOutcome, pg.LifecyclePhase)
 PolicySnapshot, ProposalRequest, ProposalScope = pg.PolicySnapshot, pg.ProposalRequest, pg.ProposalScope
 apply_proposal, approve_proposal = pg.apply_proposal, pg.approve_proposal
 build_apply_challenge, evaluate_proposal_generation = pg.build_apply_challenge, pg.evaluate_proposal_generation
 evaluate_proposal_to_dto = sp6.evaluate_proposal_to_dto
 build_eligibility_matrix_report, build_proposal_oracle_report = (
-    sp6.build_eligibility_matrix_report, sp6.build_proposal_oracle_report,
-)
+    sp6.build_eligibility_matrix_report, sp6.build_proposal_oracle_report)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURE_DIR = REPO_ROOT / "tests" / "fixtures" / "sp6" / "proposal_gen"
@@ -257,9 +257,12 @@ def _run_fixture_case(raw: dict[str, Any]) -> ProposalEvaluationDto:
         "final_status": last.proposal_status, "checkout_mutated": last.checkout_mutated,
         "requires_regeneration": last.requires_regeneration, "skill_head_updated": last.skill_head_updated,
         "bypassed": last.bypassed, "challenge_issued": last.challenge_issued,
+        "risk_policy_version": last.risk_policy_version,
         "error_code": last.error_code, "error_reason": last.error_reason,
     }.items():
         assert k not in exp or actual == exp[k], (raw["case_id"], k, actual, exp[k])
+    phase_world = fin_world if last.phase == "apply" else (app_world if last.phase == "approve" else gen_world)
+    assert last.risk_policy_version == phase_world.policy.risk_policy_version, raw["case_id"]
     assert "requires_change_proposal" not in exp or dto.requires_change_proposal is exp["requires_change_proposal"]
     return dto
 
@@ -287,6 +290,23 @@ def test_spec_pin_doc_alignment_and_canonical_matrix_dto() -> None:
         for attr in attrs:
             exp_val = getattr(dto_row, attr)
             assert raw_row[attr] == (list(exp_val) if isinstance(exp_val, tuple) else exp_val), raw_row["row_id"]
+        raw_sc = {ProposalScope(s) for s in raw_row["scope"].split("|")}
+        if raw_row["row_id"] == "c6-dynamic-project-text-bypass":
+            assert raw_sc == {ProposalScope.PROJECT}
+        elif dto_row.component == "c6":
+            assert raw_sc == set().union(*(C6_SIGNAL_SCOPES[SignalKind(s)] for s in raw_row["trigger_signals"]))
+        else:
+            assert raw_sc == set(ELIGIBILITY_MATRIX_SPECS[(ComponentId(dto_row.component),
+                                                            DeliveryChannel(dto_row.channel))][1])
+        if dto_row.requires_change_proposal:
+            assert dto_row.approval_action is not None and dto_row.default_risk_level is not None
+            act, risk = ApprovalAction(dto_row.approval_action), RiskLevel(dto_row.default_risk_level)
+            ch_t = sorted(c.value for c in required_channels(act, risk, terminal_eligible=True))
+            ch_f = sorted(c.value for c in required_channels(act, risk, terminal_eligible=False))
+            assert sorted(raw_row["expected_channels"]) == ch_t
+            assert raw_row["terminal_requires_layer2_verified"] is ("terminal" in ch_t and "terminal" not in ch_f)
+        else:
+            assert raw_row["expected_channels"] == [] and raw_row["terminal_requires_layer2_verified"] is False
     for d in OPEN_POLICY_DECISIONS:
         assert d.decision_id in doc_text and any(fd["decision_id"] == d.decision_id for fd in fx_mat["open_decisions"])
     matrix_signals_by_key: dict[tuple[ComponentId, DeliveryChannel], set[SignalKind]] = {}
@@ -409,89 +429,72 @@ def test_guard_mutations_and_limit_boundary_fail_closed() -> None:
     """Lens #7/#10: verify limit+1 (>1024 targets), tampered apply approval, and scope binding fail closed."""
     specs, snaps = _target_preset("claude_md_managed_block")
     world = _make_world({"layer2_states": {"claude-code": "verified"}}, snaps, None)
-    many_targets = tuple(replace(specs[0], rel_path=f"dir/f{i}.md", slice_id=f"s{i}") for i in range(1025))
-    over_req = ProposalRequest(
-        owner_id="dan", repo_id="repo-1", signal=SignalKind.REPEATED_USER_CORRECTIONS, component=ComponentId.C1,
-        scope=ProposalScope.CHECKOUT, reason="limit+1", evidence=(_ev(1), _ev(2)), targets=many_targets,
-    )
+    many = tuple(replace(specs[0], rel_path=f"dir/f{i}.md", slice_id=f"s{i}") for i in range(1025))
+    over_req = ProposalRequest("dan", "repo-1", SignalKind.REPEATED_USER_CORRECTIONS, ComponentId.C1,
+                               ProposalScope.CHECKOUT, "limit+1", evidence=(_ev(1), _ev(2)), targets=many)
     dec, rec, phase = evaluate_proposal_generation(over_req, world, now=BASE_TIME)
     assert dec.outcome is EligibilityOutcome.REJECT_Q25_FORBIDDEN and rec is None
     assert phase.error_code is ErrorCode.INVALID_INPUT and phase.error_reason == "target_limit_exceeded"
-    valid_req = replace(over_req, reason="apply guard", targets=specs)
-    _, rec_ok, _ = evaluate_proposal_generation(valid_req, world, now=BASE_TIME)
+    _, rec_ok, _ = evaluate_proposal_generation(replace(over_req, reason="apply", targets=specs), world, now=BASE_TIME)
     assert rec_ok is not None
     approved, ok_app = approve_proposal(
         rec_ok, world, approval=rec_ok.challenge_preview, channel=ApprovalChannel.SSH_KEY,
-        signer_id="s1", now=BASE_TIME, consumed_nonces=set(),
-    )
+        signer_id="s1", now=BASE_TIME, consumed_nonces=set())
     assert approved is not None and ok_app.accepted and approved.change_proposal is not None
     static_cp, apply_msg = approved.change_proposal, build_apply_challenge(approved, nonce="n1", now=BASE_TIME)
-    app_kw: dict[str, Any] = {"now": BASE_TIME, "consumed_nonces": set(), "apply_channel": ApprovalChannel.SSH_KEY,
-                             "apply_signer_id": "s1"}
+    app_kw: dict[str, Any] = {"now": BASE_TIME, "consumed_nonces": set(),
+                             "apply_channel": ApprovalChannel.SSH_KEY, "apply_signer_id": "s1"}
     assert not apply_proposal(approved, world, grant_active=False, apply_approval=apply_msg, **app_kw)[1].accepted
     swapped = replace(world, targets=(replace(snaps[0], file_physical_id="vol-1:file-swapped"),))
-    r_swap = apply_proposal(approved, swapped, apply_approval=apply_msg, **app_kw)[1]
-    assert r_swap.error_reason == "target_drift:physical_identity_changed"
+    err_swap = apply_proposal(approved, swapped, apply_approval=apply_msg, **app_kw)[1].error_reason
+    assert err_swap == "target_drift:physical_identity_changed"
     with pytest.raises(BrainError):
         replace(apply_msg, recovery_scope=RecoveryScope.NONE)
-    for tampered in (
+    bad_msgs = (
         replace(apply_msg, store_id="store-other"), replace(apply_msg, owner_id="other"),
-        replace(apply_msg, trust_generation=99),
-        replace(apply_msg, action=ApprovalAction.ROLLBACK, recovery_scope=RecoveryScope.ROLLBACK),
+        replace(apply_msg, trust_generation=99), replace(apply_msg, risk_level=RiskLevel.HIGH),
         replace(apply_msg, subject_id="other-prop"), replace(apply_msg, subject_revision=9),
-        replace(apply_msg, risk_level=RiskLevel.HIGH), replace(apply_msg, risk_policy_version=2),
-        replace(apply_msg, resource_digests=(ResourceDigest("tampered", D_DRIFT),)),
-        replace(apply_msg, target_files=()),
-    ):
-        r_bad = apply_proposal(approved, world, apply_approval=tampered, **app_kw)[1]
-        assert r_bad.error_reason == "apply_approval_mismatch"
-    exp_res = apply_proposal(
-        approved, world, apply_approval=apply_msg, now=BASE_TIME + timedelta(minutes=11),
-        consumed_nonces=set(), apply_channel=ApprovalChannel.SSH_KEY, apply_signer_id="s1",
-    )[1]
-    assert exp_res.error_reason == "approval_expired"
-    seen_nonces: set[str] = set()
-    ak: dict[str, Any] = {"now": BASE_TIME, "consumed_nonces": seen_nonces, "apply_channel": ApprovalChannel.SSH_KEY,
-                          "apply_signer_id": "s1"}
-    applied, ok_app2 = apply_proposal(approved, world, apply_approval=apply_msg, **ak)
+        replace(apply_msg, action=ApprovalAction.ROLLBACK, recovery_scope=RecoveryScope.ROLLBACK),
+        replace(apply_msg, risk_policy_version=2), replace(apply_msg, target_files=()),
+        replace(apply_msg, resource_digests=(ResourceDigest("tampered", D_DRIFT),)))
+    assert all(apply_proposal(approved, world, apply_approval=m, **app_kw)[1].error_reason == "apply_approval_mismatch"
+               for m in bad_msgs)
+    assert apply_proposal(approved, world, apply_approval=apply_msg, now=BASE_TIME + timedelta(minutes=11),
+                          consumed_nonces=set(), apply_channel=ApprovalChannel.SSH_KEY,
+                          apply_signer_id="s1")[1].error_reason == "approval_expired"
+    applied, ok_app2 = apply_proposal(approved, world, apply_approval=apply_msg, **app_kw)
     assert applied is not None and ok_app2.accepted and ok_app2.checkout_mutated
-    assert apply_proposal(approved, world, apply_approval=apply_msg, **ak)[1].error_reason == "approval_nonce_replayed"
-
+    assert apply_proposal(approved, world, apply_approval=apply_msg,
+                          **app_kw)[1].error_reason == "approval_nonce_replayed"
     with pytest.raises(BrainError):
         SkillRevisionSpec(skill_id="s", revision_epoch=1, revision=1, digest=D_A,
                           resource_digests=(ResourceDigest(RESERVED_SKILL_SCOPE_DIGEST_NAME, D_B),))
     p_skill, p_head = _skill_preset("project_skill_with_script")
     assert p_skill is not None
     c6_w = _make_world({"layer2_states": {"claude-code": "verified"}}, (), p_head, skill=p_skill)
-    ev_s = _evidence_preset("two_independent_tool_observed_strategy")
-    p_req = ProposalRequest(
-        owner_id="dan", repo_id="repo-1", signal=SignalKind.REPEATED_SUCCESSFUL_STRATEGY,
-        component=ComponentId.C6, scope=ProposalScope.PROJECT, reason="s", evidence=ev_s, skill=p_skill,
-    )
+    p_req = ProposalRequest("dan", "repo-1", SignalKind.REPEATED_SUCCESSFUL_STRATEGY, ComponentId.C6,
+                            ProposalScope.PROJECT, "s",
+                            evidence=_evidence_preset("two_independent_tool_observed_strategy"), skill=p_skill)
     o_req = replace(p_req, scope=ProposalScope.OWNER, skill=replace(p_skill, target_scope=ProposalScope.OWNER))
     _, p_rec, _ = evaluate_proposal_generation(p_req, c6_w, now=BASE_TIME, proposal_id="prop-c6-same")
     _, o_rec, _ = evaluate_proposal_generation(o_req, c6_w, now=BASE_TIME, proposal_id="prop-c6-same")
-    assert p_rec is not None and o_rec is not None
-    assert any(d.name == RESERVED_SKILL_SCOPE_DIGEST_NAME for d in p_rec.resource_digests)
+    assert p_rec is not None and o_rec is not None and any(
+        d.name == RESERVED_SKILL_SCOPE_DIGEST_NAME for d in p_rec.resource_digests)
     assert p_rec.challenge_preview.canonical_bytes() != o_rec.challenge_preview.canonical_bytes()
-    sk_kw: dict[str, Any] = {
-        "channel": ApprovalChannel.SSH_SK, "signer_id": "sk1", "now": BASE_TIME, "consumed_nonces": set(),
-    }
-    mis = approve_proposal(o_rec, c6_w, approval=p_rec.challenge_preview, **sk_kw)[1]
-    assert mis.error_reason == "approval_message_subject_mismatch"
+    sk_kw: dict[str, Any] = {"channel": ApprovalChannel.SSH_SK, "signer_id": "sk1",
+                             "now": BASE_TIME, "consumed_nonces": set()}
+    err_sub = approve_proposal(o_rec, c6_w, approval=p_rec.challenge_preview, **sk_kw)[1].error_reason
+    assert err_sub == "approval_message_subject_mismatch"
     c6_app, ok_c6 = approve_proposal(p_rec, c6_w, approval=p_rec.challenge_preview, **sk_kw)
     assert c6_app is not None and ok_c6.accepted
     c6_msg = c6_app.challenge_preview
     with pytest.raises(BrainError):
         replace(c6_msg, recovery_scope=RecoveryScope.CONTINUE)
-    c6_ak: dict[str, Any] = {
-        "now": BASE_TIME, "consumed_nonces": set(), "apply_channel": ApprovalChannel.SSH_SK, "apply_signer_id": "sk1",
-    }
-    for bad_c6 in (
-        replace(c6_msg, store_id="other"), replace(c6_msg, owner_id="other"), replace(c6_msg, trust_generation=9),
-        replace(c6_msg, action=ApprovalAction.SKILL_PROMOTE), replace(c6_msg, resource_digests=()),
-        replace(c6_msg, target_files=static_cp.to_target_files()),
-    ):
+    c6_ak: dict[str, Any] = {"now": BASE_TIME, "consumed_nonces": set(),
+                             "apply_channel": ApprovalChannel.SSH_SK, "apply_signer_id": "sk1"}
+    for bad_c6 in (replace(c6_msg, store_id="other"), replace(c6_msg, owner_id="other"),
+                   replace(c6_msg, trust_generation=9), replace(c6_msg, action=ApprovalAction.SKILL_PROMOTE),
+                   replace(c6_msg, resource_digests=()), replace(c6_msg, target_files=static_cp.to_target_files())):
         assert apply_proposal(c6_app, c6_w, apply_approval=bad_c6, **c6_ak)[1].error_reason == "apply_approval_mismatch"
     c6_done, c6_fin = apply_proposal(c6_app, c6_w, apply_approval=c6_msg, **c6_ak)
     assert c6_done is not None and c6_fin.accepted and c6_fin.skill_head_updated and not c6_fin.checkout_mutated

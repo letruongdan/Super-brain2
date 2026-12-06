@@ -33,15 +33,24 @@ def make_privacy_public_filter(filter_policy: FilterPolicy | None = None) -> Pub
             raise PublicBundleError(
                 RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, "non-utf8 resource rejected"
             ) from exc
+        _check_public_path_privacy(
+            privacy,
+            (rel_path,),
+            policy,
+            "privacy filter rejected resource path",
+        )
         try:
-            safe = privacy.apply({"path": rel_path, "content": text}, policy)
+            safe = privacy.apply({"content": text}, policy)
         except BrainError as exc:
             raise PublicBundleError(
                 RejectCode.PRIVACY_FILTER_REJECTED, exc.code, "privacy filter rejected resource"
             ) from exc
-        if (safe.redacted_count > 0 or safe.stripped_keys_count > 0
-                or not isinstance(safe.value, dict) or safe.value.get("content") != text
-                or safe.value.get("path") != rel_path):
+        if (
+            safe.redacted_count > 0
+            or safe.stripped_keys_count > 0
+            or not isinstance(safe.value, dict)
+            or safe.value.get("content") != text
+        ):
             raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, "privacy rejected")
         return raw_bytes
 
@@ -63,6 +72,43 @@ def _apply_strict(privacy: PrivacyFilter, payload: dict[str, JsonValue], policy:
         raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, exc.code, err_msg) from exc
     if safe.redacted_count > 0 or safe.stripped_keys_count > 0 or safe.value != payload:
         raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, err_msg)
+
+
+def _is_credential_shaped_segment(segment: str) -> bool:
+    if not segment:
+        return False
+    base, dot, ext = segment.rpartition(".")
+    is_ext = bool(dot and base and 1 <= len(ext) <= 5 and ext.isascii() and ext.islower() and ext.isalpha())
+    stem = base if is_ext else segment
+    if any(ch in "+=:@" for ch in stem) or sum(ch.isdigit() for ch in stem) >= 3:
+        return True
+    has_upper = any(ch.isupper() for ch in stem)
+    has_lower = any(ch.islower() for ch in stem)
+    if has_upper and has_lower and any(ch.isdigit() for ch in stem):
+        return True
+    return sum(1 for a, b in zip(stem, stem[1:], strict=False) if a.islower() and b.isupper()) >= 2
+
+
+def _check_public_path_privacy(
+    privacy: PrivacyFilter,
+    paths: tuple[str, ...] | list[str],
+    policy: FilterPolicy,
+    err_msg: str,
+) -> None:
+    if not paths:
+        return
+    path_policy = replace(policy, entropy_min_length=4096, entropy_min_bits=8.0)
+    _apply_strict(privacy, {"paths": _jstrs(paths)}, path_policy, err_msg)
+    segments = [seg for path in paths for seg in path.split("/")]
+    _apply_strict(privacy, {"path_parts": _jstrs(segments)}, policy, err_msg)
+    suspicious_paths = [
+        path
+        for path in paths
+        if len(path.split("/")) > 1
+        and any(_is_credential_shaped_segment(seg) for seg in path.split("/"))
+    ]
+    if suspicious_paths:
+        _apply_strict(privacy, {"suspicious_paths": _jstrs(suspicious_paths)}, policy, err_msg)
 
 
 def assert_archive_privacy_clean(archive: PublicBundleArchive, filter_policy: FilterPolicy | None = None) -> None:
@@ -104,11 +150,19 @@ def assert_archive_privacy_clean(archive: PublicBundleArchive, filter_policy: Fi
         ],
     }
     _apply_strict(privacy, manifest_payload, policy, "privacy filter rejected manifest metadata")
+    all_paths = [
+        manifest.target_destination,
+        *(r.bundle_path for s in manifest.skills for r in s.resources),
+        *(f.bundle_path for f in archive.files),
+    ]
+    _check_public_path_privacy(
+        privacy,
+        all_paths,
+        policy,
+        "privacy filter rejected manifest paths",
+    )
     path_payload: dict[str, JsonValue] = {
-        "target_destination": manifest.target_destination,
         "published_at": manifest.published_at,
-        "bundle_paths": _jstrs(r.bundle_path for s in manifest.skills for r in s.resources),
-        "file_paths": _jstrs(f.bundle_path for f in archive.files),
         "revoked_at": _jstrs(r.revoked_at for r in manifest.revocations),
     }
     _apply_strict(privacy, path_payload, path_policy, "privacy filter rejected manifest paths")

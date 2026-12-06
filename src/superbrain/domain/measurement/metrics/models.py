@@ -394,10 +394,8 @@ class ApprovalAuditRecord:
         _v((self.approval_id,), enums=((self.action, _ka.ApprovalAction), (self.channel, _ka.ApprovalChannel),
                                       (self.assurance, _ka.AssuranceLevel), (self.risk_level, _ka.RiskLevel)))
         _chk(_ka.assurance_for(self.channel) is self.assurance, "assurance mismatch")
-        _chk(
-            self.action not in _ka.ALWAYS_HIGH_ACTIONS or self.risk_level is _ka.RiskLevel.HIGH,
-            "always-high action requires high risk_level",
-        )
+        _chk(self.action not in _ka.ALWAYS_HIGH_ACTIONS or self.risk_level is _ka.RiskLevel.HIGH, "requires HIGH")
+        _chk(self.risk_level is not _ka.RiskLevel.HIGH or self.channel in _ka.SIGNER_CHANNELS, "requires signer")
 
 
 @dataclass(frozen=True, slots=True)
@@ -432,6 +430,10 @@ class LessonBenefitInput:
            fin=(self.control_rate, self.treatment_rate, self.effect_estimate, self.ci_low, self.ci_high))
         _k.require_positive_int(self.revision)
         _k.require_sha256_digest(self.digest)
+        _chk(all(r is None or 0.0 <= r <= 1.0 for r in (self.control_rate, self.treatment_rate)), "rate out of [0,1]")
+        _chk(self.ci_low is None or self.ci_high is None or self.ci_low <= self.ci_high, "ci_low exceeds ci_high")
+        _chk(self.effect_estimate is None or ((self.ci_low is None or self.ci_low <= self.effect_estimate)
+             and (self.ci_high is None or self.effect_estimate <= self.ci_high)), "effect outside CI")
         _oid_tup(self.failure_reasons)
 
 

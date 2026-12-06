@@ -125,7 +125,7 @@ COMPONENT_ELIGIBILITY_MATRIX: tuple[EligibilityRule, ...] = (
         channels="N/A for file ChangeProposal (lesson_confirm is separate)",
         layer2="Not applicable for static file apply",
         q25="Never writes harness files; served dynamically via prepare_task / get_artifact",
-        evidence="tool_observed proof or user_confirmed ApprovalReceipt per §8.2",
+        evidence="verified tool_observed proofs per policy (user_confirmed disallowed; lesson_confirm is separate)",
         refs=("§8.1-§8.5", "§11.1"), decisions=("DEC-SP6-P01",),
     ),
     _rule(
@@ -398,6 +398,8 @@ def apply_proposal(
     )
     if not grant_active or effective_grant_gen != live.policy.trust_generation:
         return None, fail(ErrorCode.UNAUTHENTICATED, "recovery_grant_inactive_or_stale", regen=True)
+    if record.change_proposal is not None and apply_approval is None and grant_trust_generation is None:
+        return None, fail(ErrorCode.UNAUTHENTICATED, "apply_approval_or_grant_required", status="approved")
     drift_code, drift_reason, regen = _detect_policy_and_target_drift(record, live)
     if drift_code is not None:
         return None, fail(drift_code, drift_reason or "drift_detected", regen=regen)
@@ -410,10 +412,7 @@ def apply_proposal(
             return None, fail(ErrorCode.UNAUTHENTICATED, "signer_id_required", status="approved")
         if record.change_proposal is not None:
             expected_action = ApprovalAction.APPLY
-            valid_scopes: tuple[RecoveryScope, ...] = (
-                RecoveryScope.CONTINUE,
-                RecoveryScope.CONTINUE_OR_ROLLBACK,
-            )
+            valid_scopes: tuple[RecoveryScope, ...] = (RecoveryScope.CONTINUE, RecoveryScope.CONTINUE_OR_ROLLBACK)
         else:
             expected_action = record.approval_action
             valid_scopes = (RecoveryScope.NONE,)
@@ -429,11 +428,8 @@ def apply_proposal(
         consumed_nonces.add(apply_approval.nonce)
 
     is_static = record.change_proposal is not None
-    applied_paths = (
-        tuple(t.normalized_rel_path for t in record.change_proposal.targets)
-        if record.change_proposal is not None
-        else ()
-    )
+    cp = record.change_proposal
+    applied_paths = tuple(t.normalized_rel_path for t in cp.targets) if cp is not None else ()
     applied_record = replace(
         record, status=ProposalStatus.APPLIED, allowed_channels=allowed, terminal_eligible=terminal_ok
     )
@@ -471,9 +467,18 @@ def evaluate_end_to_end_oracle(
         return decision, tuple(stages)
 
     fin_world = apply_world or app_world
-    _, fin_phase = apply_proposal(
-        approved_rec, fin_world, grant_active=grant_active, grant_trust_generation=grant_trust_generation
-    )
+    if approved_rec.change_proposal is not None and grant_active and grant_trust_generation is None:
+        apply_msg = build_apply_challenge(
+            approved_rec, nonce=f"apply-{approved_rec.challenge_preview.nonce}", now=app_time
+        )
+        _, fin_phase = apply_proposal(
+            approved_rec, fin_world, grant_active=grant_active, apply_approval=apply_msg,
+            apply_channel=approval_channel, apply_signer_id=signer_id, now=app_time, consumed_nonces=consumed,
+        )
+    else:
+        _, fin_phase = apply_proposal(
+            approved_rec, fin_world, grant_active=grant_active, grant_trust_generation=grant_trust_generation
+        )
     stages.append(fin_phase)
     return decision, tuple(stages)
 

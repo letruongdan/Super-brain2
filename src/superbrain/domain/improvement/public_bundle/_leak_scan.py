@@ -19,9 +19,47 @@ _SECRET_VALUE_RE = re.compile(
     r"|\bxox[baprs]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{35}"
     r"|\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"
     r"|(?i:\b(?:authorization|proxy-authorization)\s*[:=]\s*[^\r\n,;]+)"
-    r"|(?i:\b(?:password|passwd|pwd|passphrase|secret|api[_-]?key|access[_-]?token|private[_-]?key)\s*[=:]\s*\S+)"
-    r"|[a-zA-Z][a-zA-Z0-9+.-]*://[^\s:/?#]+:[^\s@/?#]+@)"
+    r"|(?i:\b(?:password|passwd|pwd|passphrase|secret|api[_-]?key|access[_-]?token|private[_-]?key)\s*[=:]\s*\S+))"
 )
+_BLOCKED_SECRET_FILENAME_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9._-])(?:\.env(?:\.[A-Za-z0-9._-]+)?|\.npmrc|\.pypirc|\.netrc|\.pgpass|\.htpasswd)"
+    r"(?![A-Za-z0-9._-])"
+    r"|\b(?:id_rsa|id_dsa|id_ecdsa|id_ed25519|credentials\.json|secrets\.(?:json|ya?ml)"
+    r"|service[-_]?account\.json)\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_scheme_char(ch: str) -> bool:
+    return ch.isascii() and (ch.isalnum() or ch in "+.-")
+
+
+def _has_url_userinfo(text: str) -> bool:
+    """Linear-time scan for URL authorities containing ``user:pass@`` credentials."""
+    n = len(text)
+    pos = 0
+    while pos < n:
+        sep = text.find("://", pos)
+        if sep < 0:
+            return False
+        scheme_start = sep
+        while scheme_start > 0 and _is_scheme_char(text[scheme_start - 1]):
+            scheme_start -= 1
+        has_valid_scheme = scheme_start < sep and text[scheme_start].isascii() and text[scheme_start].isalpha()
+        auth_start = sep + 3
+        end = auth_start
+        while end < n and not text[end].isspace() and text[end] not in "/?#":
+            end += 1
+        if has_valid_scheme and end > auth_start:
+            authority = text[auth_start:end]
+            if "@" in authority:
+                userinfo, _, host = authority.rpartition("@")
+                if host and ":" in userinfo:
+                    user, _, secret = userinfo.partition(":")
+                    if user and secret:
+                        return True
+        pos = max(end, sep + 3)
+    return False
 _ABS_PATH_RE = re.compile(
     r"(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s\"'<>]+|\\\\[A-Za-z0-9._-]+\\[^\s\"'<>]+"
     r"|(?<![A-Za-z0-9._-])/(?:Users|home|var|tmp|etc|opt)/[^\s\"'<>]+|file:///)"
@@ -47,11 +85,14 @@ def _scan_text_findings(text: str, *, context: str, forbidden_tokens: tuple[str,
     findings: list[str] = []
     for regex, tag in (
         (_PRIVATE_TAG_RE, "private_marker"), (_SECRET_VALUE_RE, "secret_pattern"),
+        (_BLOCKED_SECRET_FILENAME_RE, "blocked_secret_filename"),
         (_ABS_PATH_RE, "absolute_path"), (_INTERNAL_REF_MARKER_RE, "internal_ref_marker"),
         (_INTERNAL_STORE_MARKER_RE, "internal_store_path"),
     ):
         if regex.search(text):
             findings.append(f"{context}:{tag}")
+    if _has_url_userinfo(text):
+        findings.append(f"{context}:secret_pattern")
     if "[redacted]" in text.casefold():
         findings.append(f"{context}:private_marker")
     lowered = text.casefold()
@@ -74,12 +115,13 @@ def scan_for_internal_leaks(payload: object, *, forbidden_tokens: Iterable[str] 
             for idx, item in enumerate(node):
                 visit(item, f"{path}[{idx}]")
         elif isinstance(node, Mapping):
-            for raw_key, child in node.items():
+            for idx, (raw_key, child) in enumerate(node.items()):
                 key = str(raw_key)
+                key_ctx = f"{path}[key#{idx}]"
                 if key.strip().casefold() in _FORBIDDEN_JSON_KEYS:
-                    findings.append(f"{path}.{key}:forbidden_key")
-                findings.extend(_scan_text_findings(key, context=f"{path}.{key}", forbidden_tokens=tokens))
-                visit(child, f"{path}.{key}")
+                    findings.append(f"{key_ctx}:forbidden_key")
+                findings.extend(_scan_text_findings(key, context=key_ctx, forbidden_tokens=tokens))
+                visit(child, key_ctx)
 
     visit(payload, "root")
     return tuple(sorted(set(findings)))

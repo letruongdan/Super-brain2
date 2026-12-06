@@ -9,6 +9,7 @@ from superbrain.domain.measurement.holdout.models import (
     CandidateKind,
     ExposureEvidence,
     HoldoutArm,
+    HoldoutPolicyMode,
     HoldoutTrialObservation,
     ObservationCompleteness,
     PrepareTaskMode,
@@ -64,7 +65,9 @@ def normalize_task_trial(rows: Sequence[HoldoutTrialObservation]) -> tuple[Holdo
     repeat_err, rep_conflict = _merge_opt_bool([r.repeat_error for r in ordered])
     user_corr, usr_conflict = _merge_opt_bool([r.user_correction for r in ordered])
     if rep_conflict or usr_conflict:
-        violations.append("conflicting_task_outcomes")
+        violations.append("conflicting_secondary_diagnostics")
+    if not within_window:
+        repeat_err, user_corr = None, None
     return replace(
         ordered[0], exposure_evidence=best_exposure([r.exposure_evidence for r in ordered]),
         observation_completeness=comp, outcome=outcome, repeat_error=repeat_err, user_correction=user_corr,
@@ -86,6 +89,12 @@ def classify_observation(obs: HoldoutTrialObservation) -> tuple[str, list[str]]:
         elif obs.prepare_task_mode is not PrepareTaskMode.DISCOVER:
             viols.append("unexpected_discover_arm_in_work")
         return "discover", viols
+    if obs.arm is HoldoutArm.INELIGIBLE_INACTIVE:
+        if obs.delivered:
+            viols.append("inactive_lesson_delivered")
+        if obs.in_denominator:
+            viols.append("inactive_lesson_in_denominator")
+        return "inactive", viols
     if obs.is_excluded or obs.candidate_kind is CandidateKind.HANDOFF or obs.arm is HoldoutArm.EXCLUDED_ALWAYS_SHOW:
         if not obs.is_excluded and obs.candidate_kind is not CandidateKind.HANDOFF:
             viols.append("unexcluded_item_in_excluded_arm")
@@ -108,18 +117,15 @@ def classify_observation(obs: HoldoutTrialObservation) -> tuple[str, list[str]]:
         elif obs.arm is not HoldoutArm.NOT_ELIGIBLE_SKILL:
             viols.append("skill_wrong_arm")
         return "skill", viols
-    if obs.arm is HoldoutArm.INELIGIBLE_INACTIVE:
-        if obs.delivered:
-            viols.append("inactive_lesson_delivered")
-        if obs.in_denominator:
-            viols.append("inactive_lesson_in_denominator")
-        return "inactive", viols
     if not obs.in_denominator:
         if obs.arm is HoldoutArm.HOLDOUT:
             viols.append("holdout_excluded_from_denominator")
-        elif obs.arm is HoldoutArm.SHOW and not obs.delivered:
-            viols.append("show_item_not_delivered")
-        elif obs.arm is not HoldoutArm.SHOW:
+        elif obs.arm is HoldoutArm.SHOW:
+            if not obs.delivered:
+                viols.append("show_item_not_delivered")
+            if obs.policy_mode is HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON:
+                viols.append("option_ii_eligible_excluded_from_denominator")
+        else:
             viols.append("unexpected_arm_outside_denominator")
         return "non_focal", viols
     return "randomized", viols

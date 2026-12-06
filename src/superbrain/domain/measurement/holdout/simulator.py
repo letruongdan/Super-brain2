@@ -83,6 +83,12 @@ def _make_assignment(
 def _non_eligible_assignment(
     candidate: HoldoutCandidate, *, policy_version: str, carryover_detected: bool = False
 ) -> CandidateAssignment | None:
+    if candidate.lifecycle_state is not LessonLifecycleState.ACTIVE:
+        return _make_assignment(
+            candidate, arm=HoldoutArm.INELIGIBLE_INACTIVE, delivered=False, selection_probability=0.0,
+            assignment_probability=0.0, focal_selected=False, policy_version=policy_version,
+            in_denominator=False, carryover_detected=carryover_detected,
+        )
     if candidate.is_never_held_out:
         return _make_assignment(
             candidate, arm=HoldoutArm.EXCLUDED_ALWAYS_SHOW, delivered=True, selection_probability=0.0,
@@ -93,12 +99,6 @@ def _non_eligible_assignment(
         return _make_assignment(
             candidate, arm=HoldoutArm.NOT_ELIGIBLE_SKILL, delivered=True, selection_probability=0.0,
             assignment_probability=1.0, focal_selected=False, policy_version=policy_version,
-            in_denominator=False, carryover_detected=carryover_detected,
-        )
-    if candidate.lifecycle_state is not LessonLifecycleState.ACTIVE:
-        return _make_assignment(
-            candidate, arm=HoldoutArm.INELIGIBLE_INACTIVE, delivered=False, selection_probability=0.0,
-            assignment_probability=0.0, focal_selected=False, policy_version=policy_version,
             in_denominator=False, carryover_detected=carryover_detected,
         )
     return None
@@ -120,25 +120,34 @@ class HoldoutSimulator:
         self._task_context: dict[str, tuple[str, str, str]] = {}
         self._task_prior_arms: dict[str, dict[LessonRef, HoldoutArm]] = {}
         self._checkout_task_counter: dict[tuple[str, str, str], int] = {}
+        self._checkout_delivery_counter: dict[tuple[str, str, str], int] = {}
         self._task_seq_by_checkout: dict[tuple[tuple[str, str, str], str], int] = {}
-        self._lesson_shown_seqs: dict[tuple[tuple[str, str, str], LessonRef], set[int]] = {}
+        self._task_first_delivery: dict[tuple[tuple[str, str, str], str], int] = {}
+        self._lesson_recent_shows: dict[tuple[tuple[str, str, str], LessonRef], tuple[tuple[int, str, int], ...]] = {}
 
     def _checkout_and_task_seq(self, request: DeliveryRequest) -> tuple[tuple[str, str, str], int]:
         checkout_key = (request.principal_id, request.repo_id, request.checkout_id)
+        deliv_seq = self._checkout_delivery_counter.get(checkout_key, 0) + 1
+        self._checkout_delivery_counter[checkout_key] = deliv_seq
         seq = self._task_seq_by_checkout.get((checkout_key, request.task_id))
         if seq is None:
             seq = self._checkout_task_counter.get(checkout_key, 0) + 1
             self._checkout_task_counter[checkout_key] = seq
             self._task_seq_by_checkout[(checkout_key, request.task_id)] = seq
+            self._task_first_delivery[(checkout_key, request.task_id)] = deliv_seq
         return checkout_key, seq
 
-    def _has_cooldown_carryover(self, checkout_key: tuple[str, str, str], task_seq: int, ref: LessonRef) -> bool:
+    def _has_cooldown_carryover(
+        self, checkout_key: tuple[str, str, str], task_id: str, task_seq: int, ref: LessonRef
+    ) -> bool:
         cooldown = self.policy.carryover_cooldown_tasks
         if cooldown <= 0:
             return False
-        seqs = self._lesson_shown_seqs.get((checkout_key, ref), set())
-        prior_shown = max((s for s in seqs if s < task_seq), default=None)
-        return prior_shown is not None and 0 < (task_seq - prior_shown) <= cooldown
+        first_deliv = self._task_first_delivery[(checkout_key, task_id)]
+        return any(
+            s_tid != task_id and s_deliv < first_deliv and 0 < (task_seq - s_tseq) <= cooldown
+            for s_deliv, s_tid, s_tseq in self._lesson_recent_shows.get((checkout_key, ref), ())
+        )
 
     def _finalize_work_record(
         self,
@@ -160,9 +169,13 @@ class HoldoutSimulator:
             consistent = (prior_ctx == req_ctx) and all(prior_arms.get(a.ref, a.arm) is a.arm for a in assignments)
             for a in assignments:
                 prior_arms.setdefault(a.ref, a.arm)
+        deliv_seq = self._checkout_delivery_counter[checkout_key]
         for a in assignments:
             if a.delivered:
-                self._lesson_shown_seqs.setdefault((checkout_key, a.ref), set()).add(task_seq)
+                key = (checkout_key, a.ref)
+                existing = self._lesson_recent_shows.get(key, ())
+                if not any(tid == request.task_id for _, tid, _ in existing):
+                    self._lesson_recent_shows[key] = (*existing, (deliv_seq, request.task_id, task_seq))[-2:]
         assign_tuple = tuple(assignments)
         return DeliveryHoldoutRecord(
             delivery_id=request.delivery_id, task_id=request.task_id, seed=self.seed,
@@ -248,7 +261,7 @@ class HoldoutSimulator:
         assignments: list[CandidateAssignment] = []
         p_hold = self.policy.holdout_probability
         for candidate in request.candidates:
-            carryover = self._has_cooldown_carryover(checkout_key, task_seq, candidate.ref)
+            carryover = self._has_cooldown_carryover(checkout_key, request.task_id, task_seq, candidate.ref)
             static_decision = _non_eligible_assignment(
                 candidate, policy_version=self.policy.policy_version, carryover_detected=carryover
             )
@@ -279,7 +292,7 @@ class HoldoutSimulator:
         assignments: list[CandidateAssignment] = []
         p_hold = self.policy.holdout_probability
         for candidate in request.candidates:
-            carryover = self._has_cooldown_carryover(checkout_key, task_seq, candidate.ref)
+            carryover = self._has_cooldown_carryover(checkout_key, request.task_id, task_seq, candidate.ref)
             static_decision = _non_eligible_assignment(
                 candidate, policy_version=self.policy.policy_version, carryover_detected=carryover
             )

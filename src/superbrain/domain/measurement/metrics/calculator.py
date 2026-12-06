@@ -293,9 +293,9 @@ def compute_funnel(
                  rcpt.repo_id, rcpt.harness_id, rcpt.os_name, rcpt.skill_ref.key())].append(rcpt)
     for c in dedup_by_key(inp.agent_claims, lambda x: x.claim_id, "claim_id")[0].values():
         d_rec = work_d.get(c.delivery_id) if c.delivery_id is not None else None
-        ok_deliv = d_rec is not None and (
-            d_rec.task_id, d_rec.principal_id, d_rec.repo_id, d_rec.harness_id, d_rec.os_name
-        ) == (c.task_id, c.principal_id, c.repo_id, c.harness_id, c.os_name)
+        ok_deliv = (d_rec is not None and (c.delivery_id, c.skill_ref.key()) in nom_pairs
+                    and (d_rec.task_id, d_rec.principal_id, d_rec.repo_id, d_rec.harness_id, d_rec.os_name)
+                    == (c.task_id, c.principal_id, c.repo_id, c.harness_id, c.os_name))
         if c.delivery_id is None or ok_deliv:
             a = acc[_sk(c.skill_ref, c.repo_id, c.harness_id, c.os_name)]
             a.clm_d.add((c.task_id, c.delivery_id or ""))
@@ -303,6 +303,9 @@ def compute_funnel(
 
     loc_tot = unv_o = obs_no_ack = 0
     for obs in dedup_by_key(inp.observed_skill_uses, lambda o: o.observation_id, "observation_id")[0].values():
+        if obs.source_verification is not m.CaptureTier.VERIFIED_HOST:
+            unv_o += 1
+            continue
         skey = _sk(obs.skill_ref, obs.repo_id, obs.harness_id, obs.os_name)
         bkey = (obs.delivery_id or "", obs.task_id, obs.principal_id,
                 obs.repo_id, obs.harness_id, obs.os_name, obs.skill_ref.key())
@@ -310,9 +313,10 @@ def compute_funnel(
             r for r in by_bind.get(bkey, []) if _res_key(r.required_resources) == _res_key(obs.resource_digests)
         ]
         if not matched:
-            acc[skey].local_match, loc_tot = acc[skey].local_match + 1, loc_tot + 1
-        elif obs.source_verification is not m.CaptureTier.VERIFIED_HOST:
-            unv_o += 1
+            if obs.resource_digests:
+                acc[skey].local_match, loc_tot = acc[skey].local_match + 1, loc_tot + 1
+            else:
+                unv_o += 1
         else:
             assert obs.delivery_id is not None
             a = acc[skey]
@@ -323,28 +327,21 @@ def compute_funnel(
         a = acc[_sk(p_ev.base_ref, p_ev.repo_id, p_ev.harness_id, p_ev.os_name)]
         (a.p_ack if p_ev.task_id in a.ack_t else a.p_no).add(p_ev.task_id if p_ev.task_id in a.ack_t else p_ev.patch_id)
 
-    slices = tuple(
-        SkillSliceUsage(
-            m.SkillRef(*rk), meta := meta_by_ref.get(rk), meta.variant_id if meta is not None else "unregistered",
-            repo_id, harness_id, os_name,
-            FunnelLevelCounts(len(a.sel_d), len(a.sel_t), len(a.srv_d), len(a.srv_t), ac := len(a.ack_d),
-                              at := len(a.ack_t), len(a.srv_d - a.ack_d), len(a.srv_t - a.ack_t),
-                              len(a.clm_d), len(a.clm_t), len(a.obs_d), len(a.obs_t)),
-            len(a.rules_d), len(a.jev_d), a.explicit, a.blocked, a.local_match,
-            None if meta is None else (ac if repo_id != meta.origin_repo_id else 0),
-            None if meta is None else (ac if harness_id != meta.origin_harness_id else 0),
-            pa := len(a.p_ack), len(a.p_no), (pa / at) if at > 0 else None,
-            m.MetricStatus.OK if at > 0 else m.MetricStatus.INSUFFICIENT_DATA,
-        )
-        for rk, repo_id, harness_id, os_name in sorted(acc) for a in (acc[(rk, repo_id, harness_id, os_name)],)
-    )
-    return (
-        work_d, valid_rcpts, valid_acks, slices,
-        m.FunnelAuditCounts(
-            len(all_d) - len(work_d), deliv_rep, rcpt_rep, dup_a, inv_r, inv_a, blk_tot, unv_s, exp_tot, loc_tot,
-            unv_o, obs_no_ack, sum(len(d.redacted_skill_ids) for d in work_d.values()),
-        ),
-    )
+    slices = tuple(SkillSliceUsage(
+        m.SkillRef(*rk), meta := meta_by_ref.get(rk), meta.variant_id if meta is not None else "unregistered",
+        repo_id, harness_id, os_name,
+        FunnelLevelCounts(len(a.sel_d), len(a.sel_t), len(a.srv_d), len(a.srv_t), ac := len(a.ack_d),
+                          at := len(a.ack_t), len(a.srv_d - a.ack_d), len(a.srv_t - a.ack_t),
+                          len(a.clm_d), len(a.clm_t), len(a.obs_d), len(a.obs_t)),
+        len(a.rules_d), len(a.jev_d), a.explicit, a.blocked, a.local_match,
+        None if meta is None else (ac if repo_id != meta.origin_repo_id else 0),
+        None if meta is None else (ac if harness_id != meta.origin_harness_id else 0),
+        pa := len(a.p_ack), len(a.p_no), (pa / at) if at > 0 else None,
+        m.MetricStatus.OK if at > 0 else m.MetricStatus.INSUFFICIENT_DATA,
+    ) for rk, repo_id, harness_id, os_name in sorted(acc) for a in (acc[(rk, repo_id, harness_id, os_name)],))
+    return (work_d, valid_rcpts, valid_acks, slices, m.FunnelAuditCounts(
+        len(all_d) - len(work_d), deliv_rep, rcpt_rep, dup_a, inv_r, inv_a, blk_tot, unv_s, exp_tot, loc_tot,
+        unv_o, obs_no_ack, sum(len(d.redacted_skill_ids) for d in work_d.values())))
 
 
 def compute_passive(
@@ -362,7 +359,9 @@ def compute_passive(
             if t.capture_tier is not m.CaptureTier.UNAVAILABLE:
                 gaps_h[t.harness_id] += t.capture_gaps_count
     for s in sessions_by_id.values():
-        st_t = tasks_by_id.get(s.task_id)
+        raw_t = tasks_by_id.get(s.task_id)
+        st_t = raw_t if (raw_t is not None and (raw_t.repo_id, raw_t.harness_id, raw_t.os_name)
+                         == (s.repo_id, s.harness_id, s.os_name)) else None
         s_grp[(s.repo_id, s.harness_id, st_t.task_kind if st_t is not None else "unknown")].append(s)
     keys = set(t_grp) | set(s_grp) | {
         (c.repo_id, "all", "all") for c in repo_cfg.values()
@@ -376,8 +375,11 @@ def compute_passive(
         tl, sl = t_grp.get(rk, []), s_grp.get(rk, [])
         nt, ns, tl_on = len(tl), len(sl), (tl if auto_on else [])
         obs_tl = [t for t in tl_on if t.capture_tier is not m.CaptureTier.UNAVAILABLE]
-        sl_obs = [s for s in sl if auto_on and (
-            (st_t := tasks_by_id.get(s.task_id)) is None or st_t.capture_tier is not m.CaptureTier.UNAVAILABLE)]
+        sl_obs = [] if (not auto_on or not obs_tl) else [
+            s for s in sl if (raw_t := tasks_by_id.get(s.task_id)) is None
+            or (raw_t.repo_id, raw_t.harness_id, raw_t.os_name) != (s.repo_id, s.harness_id, s.os_name)
+            or raw_t.capture_tier is not m.CaptureTier.UNAVAILABLE
+        ]
         tiers = {t.capture_tier for t in tl_on}
         tier_s = next(iter(tiers)).value if len(tiers) == 1 else ("mixed" if tiers else m.CaptureTier.UNAVAILABLE.value)
         succ = sum(1 for t in obs_tl if outcome_known(t) and t.observed_outcome is m.OutcomeValue.SUCCESS)

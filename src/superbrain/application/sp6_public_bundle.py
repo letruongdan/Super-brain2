@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -20,6 +21,7 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.improvement.public_bundle import (
     BASE_COMMIT,
+    MAX_BUNDLE_SKILLS,
     SPEC_PATH,
     SPEC_SHA256,
     ExportedSkillRecord,
@@ -307,12 +309,18 @@ def inspect_public_bundle_readiness(
     """Evaluate readiness of candidate owner skills without mutating policy or main store."""
     eff = filter_fn if filter_fn is not None else make_privacy_public_filter(filter_policy)
     eligible, blocked = 0, list[tuple[str, str]]()
-    for cand in sorted(candidates, key=lambda c: c.public_name):
+    ordered = sorted(candidates, key=lambda c: c.public_name)
+    name_counts = Counter(c.public_name for c in ordered)
+    ref_counts = Counter(c.skill_ref for c in ordered)
+    for idx, cand in enumerate(ordered):
+        if idx >= MAX_BUNDLE_SKILLS or name_counts[cand.public_name] > 1 or ref_counts[cand.skill_ref] > 1:
+            blocked.append((cand.public_name, "invalid_scope"))
+            continue
         try:
             staged = stage_public_bundle(
                 [cand], policy=policy, lock=lock, rights_matrix=rights_matrix,
-                target_destination=target_destination, published_at=published_at, filter_fn=eff, main_store=main_store,
-            )
+                target_destination=target_destination, published_at=published_at,
+                filter_fn=eff, main_store=main_store)
             assert_archive_privacy_clean(staged.archive, filter_policy)
             eligible += 1
         except PublicBundleError as err:
@@ -323,12 +331,11 @@ def inspect_public_bundle_readiness(
     exp_cnt = sum(1 for r in policy.export_intents.values() if r.status is ExportIntentStatus.EXPORTED)
     revs = compute_required_revocations(policy, fallback_timestamp=published_at)
     rec_flag = policy.reconciliation_required or lock.reconciliation_required
-    ready = not rec_flag and policy.o1_policy.decision_status.value != "unresolved" and eligible > 0 and not blocked
+    ready = (not rec_flag and policy.o1_policy.decision_status.value != "unresolved"
+             and eligible > 0 and not blocked and len(candidates) <= MAX_BUNDLE_SKILLS)
     return PublicBundleReadinessReport(
         policy.store_id, policy.owner_id, policy.trust_generation, policy.o1_policy.decision_status.value,
-        policy.o1_policy.bundle_license_spdx, rec_flag, maybe_cnt, exp_cnt, len(revs),
-        eligible, tuple(blocked), ready,
-    )
+        policy.o1_policy.bundle_license_spdx, rec_flag, maybe_cnt, exp_cnt, len(revs), eligible, tuple(blocked), ready)
 
 
 def _run_checked(
@@ -393,6 +400,7 @@ def publish_public_bundle_checked(
     filter_fn: PublicFilterFn | None = None, main_store: MainStoreSkillSnapshot | None = None,
     emit_fn: Callable[[PublicBundleArchive], None] | None = None, crash_after_emit_before_complete: bool = False,
     filter_policy: FilterPolicy | None = None,
+    on_intent_committed: Callable[[PolicyBundleState, LockHwmState], None] | None = None,
 ) -> tuple[PublishLifecycleOutcome | None, PublicBundleOperationResult]:
     """Execute pre-publish verification, write-ahead intent commit, emission, and typed result DTO."""
     eff = filter_fn if filter_fn is not None else make_privacy_public_filter(filter_policy)
@@ -404,6 +412,7 @@ def publish_public_bundle_checked(
             policy=policy, lock=lock, rights_matrix=rights_matrix, now=now, completed_at=completed_at,
             filter_fn=eff, main_store=main_store, emit_fn=emit_fn,
             crash_after_emit_before_complete=crash_after_emit_before_complete,
+            on_intent_committed=on_intent_committed,
         )
 
     res = _run_checked(
@@ -414,11 +423,10 @@ def publish_public_bundle_checked(
     if isinstance(res, PublicBundleOperationResult):
         return None, res
     m = res.archive.manifest
-    return res, _op_result(
-        "published" if res.completed else "maybe_exported_after_crash", m,
-        manifest_digest=m.manifest_digest(), archive_digest=res.archive.archive_digest(), export_id=res.export_id,
-        rec_req=res.policy.reconciliation_required, subject_id=staged.approval_subject_id,
-    )
+    return res, _op_result("published" if res.completed else "maybe_exported_after_crash", m,
+                           manifest_digest=m.manifest_digest(), archive_digest=res.archive.archive_digest(),
+                           export_id=res.export_id, rec_req=res.policy.reconciliation_required,
+                           subject_id=staged.approval_subject_id)
 
 
 def query_revocation_ledger(
@@ -426,20 +434,17 @@ def query_revocation_ledger(
 ) -> RevocationLedgerReport:
     """Return a typed query report of all active revocations, export records, and resource mappings."""
     revs = compute_required_revocations(policy, fallback_timestamp=fallback_timestamp)
-    rev_dtos = tuple(RevocationLedgerEntryDto(
-        r.public_id.canonical_id, r.public_id.public_name, r.public_id.bundle_digest, r.reason_code.value, r.revoked_at
-    ) for r in revs)
-    exports = tuple(ExportRecordSummaryDto(
-        rec.export_id, rec.bundle_sequence, rec.destination, rec.status.value,
-        rec.manifest_digest, tuple(s.public_id.canonical_id for s in rec.skills),
-    ) for rec in sorted(policy.export_intents.values(), key=lambda i: (i.bundle_sequence, i.export_id)))
+    rev_dtos = tuple(RevocationLedgerEntryDto(r.public_id.canonical_id, r.public_id.public_name,
+                     r.public_id.bundle_digest, r.reason_code.value, r.revoked_at) for r in revs)
+    exports = tuple(ExportRecordSummaryDto(rec.export_id, rec.bundle_sequence, rec.destination, rec.status.value,
+                    rec.manifest_digest, tuple(s.public_id.canonical_id for s in rec.skills))
+                    for rec in sorted(policy.export_intents.values(), key=lambda i: (i.bundle_sequence, i.export_id)))
     digs = sorted({d for r in policy.export_intents.values() for s in r.skills
                    for m in s.resource_mappings for d in (m.source_resource_digest, m.filtered_digest)})
     res_map = {d: tuple(pid.canonical_id for pid in find_affected_public_ids_for_resource(policy, d)) for d in digs}
-    return RevocationLedgerReport(
-        policy.store_id, policy.owner_id, policy.trust_generation, lock.export_sequence_hwm,
-        policy.reconciliation_required or lock.reconciliation_required, rev_dtos, exports, res_map,
-    )
+    return RevocationLedgerReport(policy.store_id, policy.owner_id, policy.trust_generation, lock.export_sequence_hwm,
+                                  policy.reconciliation_required or lock.reconciliation_required,
+                                  rev_dtos, exports, res_map)
 
 
 def _match_known_records(
@@ -451,14 +456,15 @@ def _match_known_records(
             if entry.public_id.public_name != cand.public_name or len(entry.resources) != len(cand.resources):
                 continue
             by_path = {r.bundle_path: r for r in entry.resources}
-            items: list[tuple[str, bytes, str]] = []
-            mappings: list[ResourceExportMapping] = []
+            items, mappings = [], []
             for res in sorted(cand.resources, key=lambda r: r.rel_path):
                 bp = normalize_bundle_rel_path(f"skills/{cand.public_name}/{res.rel_path}")
                 m_res = by_path.get(bp)
                 try:
+                    res.raw_bytes.decode("utf-8")
                     f_bytes = fn(res.raw_bytes, res.rel_path)
-                except (BrainError, PublicBundleError):
+                    f_bytes.decode("utf-8")
+                except (BrainError, PublicBundleError, UnicodeDecodeError):
                     break
                 f_dig = digest_bytes(f_bytes)
                 if m_res is None or f_dig != m_res.sha256:

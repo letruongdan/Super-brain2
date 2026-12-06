@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from superbrain.core._kernel_approval import Layer2State
 from superbrain.core.errors import ErrorCode
+from superbrain.core.proposals import ManagedFormat
 from superbrain.domain.improvement.proposal_gen.models import (
     ClaimType,
     ComponentId,
@@ -58,11 +59,16 @@ def verify_evidence_for_request(
     if not request.evidence:
         return (), ErrorCode.INVALID_INPUT, "missing_evidence"
     eff_channel = channel if channel is not None else _default_channel(request)
-    has_high_target = any(t.outside_guidance_block or t.executable or t.command_reference for t in request.targets)
+    all_markdown_managed = bool(request.targets) and all(
+        t.managed_format is ManagedFormat.MARKDOWN
+        and t.managed_slice_digest is not None
+        and not (t.outside_guidance_block or t.executable or t.command_reference)
+        for t in request.targets
+    )
     preference_allowed = (
         request.component in (ComponentId.C1, ComponentId.C4)
         and eff_channel is DeliveryChannel.STATIC
-        and not has_high_target
+        and all_markdown_managed
     )
     qualifying: dict[tuple[str, str, str], EvidenceItem] = {}
     flags = {"agent": False, "unverified": False, "user_tech": False, "pref_disallowed": False}
@@ -86,21 +92,20 @@ def verify_evidence_for_request(
             if item.source_verification != "verified_host" or not item.native_host_receipt_id:
                 flags["unverified"] = True
                 continue
-            if not allow_agent_reported:
-                if item.claim_type is ClaimType.PREFERENCE and not preference_allowed:
-                    flags["pref_disallowed"] = True
+            if item.claim_type is ClaimType.PREFERENCE and not preference_allowed:
+                flags["pref_disallowed"] = True
+                continue
+            if request.signal in _FAILURE_FIX_SIGNALS:
+                if not (item.check_failed_before_fix and item.check_passed_after_fix and item.command_matched):
                     continue
-                if request.signal in _FAILURE_FIX_SIGNALS:
-                    if not (item.check_failed_before_fix and item.check_passed_after_fix and item.command_matched):
-                        continue
-                elif not (item.check_passed_after_fix and item.command_matched):
-                    continue
+            elif not (item.check_passed_after_fix and item.command_matched):
+                continue
             qualifying.setdefault(item.independence_key, item)
             continue
         if item.source_verification != "receipt_verified" or not item.approval_receipt_id:
             flags["unverified"] = True
             continue
-        if allow_agent_reported or (
+        if (
             item.claim_type is ClaimType.PREFERENCE
             and policy.allow_user_confirmed_for_guidance
             and preference_allowed

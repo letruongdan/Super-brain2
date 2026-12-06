@@ -167,7 +167,7 @@ def _verify_resource_rights(
     resource: SkillResourceInput, rights_matrix: Mapping[str, ResourceDistributionEntry], o1: O1LicensePolicy
 ) -> ResourceDistributionEntry:
     entry = rights_matrix.get(resource.source_digest)
-    if entry is None:
+    if entry is None or entry.resource_digest != resource.source_digest:
         raise reject(RejectCode.RIGHTS_UNVERIFIED)
     if entry.origin is ResourceOrigin.UNKNOWN or not entry.provenance_verified:
         raise reject(RejectCode.PROVENANCE_UNKNOWN)
@@ -237,6 +237,48 @@ class StagedPublicBundle:
     approval_resource_digests: tuple[ResourceDigest, ...]
     approval_subject_id: str
 
+    def __post_init__(self) -> None:
+        if (self.archive.manifest != self.manifest or self.manifest_digest != self.manifest.manifest_digest()
+                or self.archive_digest != self.archive.archive_digest()
+                or len(self.manifest.skills) != len(self.skill_records)):
+            raise reject(RejectCode.APPROVAL_SUBJECT_MISMATCH)
+        exp_files: list[tuple[str, bytes]] = []
+        for s_entry, s_rec in zip(self.manifest.skills, self.skill_records, strict=True):
+            if s_entry.public_id != s_rec.public_id or len(s_entry.resources) != len(s_rec.resource_mappings):
+                raise reject(RejectCode.APPROVAL_SUBJECT_MISMATCH)
+            items, pfx = [], f"skills/{s_entry.public_id.public_name}/"
+            for m_res, m_map in zip(s_entry.resources, s_rec.resource_mappings, strict=True):
+                raw = self.filtered_bytes_by_path.get(m_res.bundle_path)
+                if (raw is None or not m_res.bundle_path.startswith(pfx)
+                        or m_res.bundle_path != m_map.bundle_path
+                        or digest_bytes(raw) != m_map.filtered_digest
+                        or m_res.sha256 != m_map.filtered_digest or m_res.size_bytes != len(raw)):
+                    raise reject(RejectCode.APPROVAL_SUBJECT_MISMATCH)
+                items.append((m_res.bundle_path.removeprefix(pfx), raw, m_res.license_spdx))
+                exp_files.append((m_res.bundle_path, raw))
+            lics = {it[2] for it in items}
+            exp_lic = next(iter(lics)) if len(lics) == 1 else self.manifest.bundle_license
+            if (s_entry.license_spdx != exp_lic
+                    or compute_public_skill_bundle_digest(s_entry.public_id.public_name, items)
+                    != s_entry.public_id.bundle_digest):
+                raise reject(RejectCode.APPROVAL_SUBJECT_MISMATCH)
+        if (len(self.filtered_bytes_by_path) != len(exp_files)
+                or tuple((f.bundle_path, f.content_bytes) for f in self.archive.files) != tuple(exp_files)):
+            raise reject(RejectCode.APPROVAL_SUBJECT_MISMATCH)
+        exp_digs = tuple(sorted((
+            ResourceDigest("manifest.json", self.manifest_digest),
+            *(ResourceDigest(p, digest_bytes(b)) for p, b in self.filtered_bytes_by_path.items()),
+        ), key=lambda d: d.name))
+        if exp_digs != self.approval_resource_digests:
+            raise reject(RejectCode.APPROVAL_SUBJECT_MISMATCH)
+        exp_sub = skill_publish_subject_id(
+            target_destination=self.manifest.target_destination, manifest_digest=self.manifest_digest,
+            source_skill_refs=[r.source_skill_ref for r in self.skill_records],
+            filtered_resource_digests=self.approval_resource_digests,
+        )
+        if exp_sub != self.approval_subject_id:
+            raise reject(RejectCode.APPROVAL_SUBJECT_MISMATCH)
+
 
 def _stage_one_candidate(
     candidate: SkillCandidate, *, policy: PolicyBundleState, rights_matrix: Mapping[str, ResourceDistributionEntry],
@@ -252,6 +294,7 @@ def _stage_one_candidate(
     filtered_by_path: dict[str, bytes] = {}
     for res in sorted(candidate.resources, key=lambda r: r.rel_path):
         entry = entries[res.rel_path]
+        _require_utf8_bytes(res.raw_bytes)
         f_bytes = filter_fn(res.raw_bytes, res.rel_path)
         _require_utf8_bytes(f_bytes)
         f_digest = digest_bytes(f_bytes)
@@ -356,38 +399,63 @@ def verify_pre_publish(
     now: datetime, filter_fn: PublicFilterFn = default_public_filter, main_store: MainStoreSkillSnapshot | None = None,
 ) -> None:
     """Fail-closed pre-publish gate verifying approval, byte immutability, policy, and fresh revocations."""
-    _require_export_ready(policy, lock)
+    bundle_license = _require_export_ready(policy, lock)
+    if (staged.archive.manifest != staged.manifest or staged.manifest_digest != staged.manifest.manifest_digest()
+            or staged.archive_digest != staged.archive.archive_digest()
+            or staged.manifest.bundle_license != bundle_license):
+        raise reject(RejectCode.APPROVAL_INVALID)
     _verify_approval_binding(staged, approval, policy, now)
     if staged.manifest.bundle_sequence != policy.next_bundle_sequence:
         raise reject(RejectCode.APPROVAL_INVALID)
     candidate_by_ref = {c.skill_ref: c for c in current_candidates}
-    if len(candidate_by_ref) != len(staged.skill_records):
+    if len(candidate_by_ref) != len(staged.skill_records) or len(staged.manifest.skills) != len(staged.skill_records):
         raise reject(RejectCode.RESOURCE_CHANGED_AFTER_APPROVAL)
+    manifest_skills_by_name = {s.public_id.public_name: s for s in staged.manifest.skills}
+    expected_archive_files: list[tuple[str, bytes]] = []
     all_tokens: list[str] = []
     for record in staged.skill_records:
         current = candidate_by_ref.get(record.source_skill_ref)
-        if current is None or current.public_name != record.public_id.public_name:
+        m_skill = manifest_skills_by_name.get(record.public_id.public_name)
+        if (current is None or m_skill is None or current.public_name != record.public_id.public_name
+                or m_skill.public_id != record.public_id or m_skill.summary != current.summary):
             raise reject(RejectCode.RESOURCE_CHANGED_AFTER_APPROVAL)
+        entries = _verify_candidate_eligibility(current, policy, rights_matrix, main_store=main_store)
         pfx = f"skills/{current.public_name}/"
         cur_by_path = {normalize_bundle_rel_path(f"{pfx}{r.rel_path}"): r for r in current.resources}
-        if len(cur_by_path) != len(record.resource_mappings):
+        m_res_by_path = {r.bundle_path: r for r in m_skill.resources}
+        if len(cur_by_path) != len(record.resource_mappings) or len(m_res_by_path) != len(record.resource_mappings):
             raise reject(RejectCode.RESOURCE_CHANGED_AFTER_APPROVAL)
+        res_licenses: set[str] = set()
         for m in record.resource_mappings:
-            cur_res = cur_by_path.get(m.bundle_path)
-            if (cur_res is None or cur_res.source_digest != m.source_resource_digest
+            cur_res, m_res = cur_by_path.get(m.bundle_path), m_res_by_path.get(m.bundle_path)
+            if (cur_res is None or m_res is None or cur_res.source_digest != m.source_resource_digest
                     or digest_bytes(cur_res.raw_bytes) != m.source_resource_digest):
                 raise reject(RejectCode.RESOURCE_CHANGED_AFTER_APPROVAL)
+            _require_utf8_bytes(cur_res.raw_bytes)
             cur_f = filter_fn(cur_res.raw_bytes, cur_res.rel_path)
             _require_utf8_bytes(cur_f)
             cur_f_digest = digest_bytes(cur_f)
             if cur_f != approval.approved_filtered_bytes[m.bundle_path] or cur_f_digest != m.filtered_digest:
                 raise reject(RejectCode.RESOURCE_CHANGED_AFTER_APPROVAL)
+            cur_entry = entries[cur_res.rel_path]
+            fallback = "owner-authored" if cur_entry.origin is ResourceOrigin.OWNER_AUTHORED else "third-party-verified"
+            exp_attr = cur_entry.attribution_label or fallback
+            if (cur_entry.license_spdx is None or m_res.license_spdx != cur_entry.license_spdx
+                    or m_res.attribution != exp_attr or m_res.sha256 != cur_f_digest
+                    or m_res.size_bytes != len(cur_f)):
+                raise reject(RejectCode.RESOURCE_CHANGED_AFTER_APPROVAL)
+            res_licenses.add(cur_entry.license_spdx)
+            expected_archive_files.append((m.bundle_path, cur_f))
             if cur_f_digest in policy.quarantined_digests:
                 raise reject(RejectCode.RESOURCE_QUARANTINED)
             if cur_f_digest in policy.revoked_rights_digests:
                 raise reject(RejectCode.RIGHTS_DISALLOWED)
-        _verify_candidate_eligibility(current, policy, rights_matrix, main_store=main_store)
+        exp_skill_lic = next(iter(res_licenses)) if len(res_licenses) == 1 else bundle_license
+        if m_skill.license_spdx != exp_skill_lic:
+            raise reject(RejectCode.RESOURCE_CHANGED_AFTER_APPROVAL)
         all_tokens.extend(_collect_forbidden_tokens(current))
+    if tuple((f.bundle_path, f.content_bytes) for f in staged.archive.files) != tuple(expected_archive_files):
+        raise reject(RejectCode.RESOURCE_CHANGED_AFTER_APPROVAL)
     expected_revs = compute_required_revocations(policy, fallback_timestamp=staged.manifest.published_at)
     if expected_revs != staged.manifest.revocations:
         raise reject(RejectCode.REVOCATION_LIST_STALE)
@@ -411,6 +479,7 @@ def publish_approved_bundle(
     rights_matrix: Mapping[str, ResourceDistributionEntry], now: datetime, completed_at: str,
     filter_fn: PublicFilterFn = default_public_filter, main_store: MainStoreSkillSnapshot | None = None,
     emit_fn: Callable[[PublicBundleArchive], None] | None = None, crash_after_emit_before_complete: bool = False,
+    on_intent_committed: Callable[[PolicyBundleState, LockHwmState], None] | None = None,
 ) -> PublishLifecycleOutcome:
     """Execute the full crash-safe publish sequence: verify -> durable intent -> emit -> complete."""
     require_opaque_id(export_id, label="export_id")
@@ -418,6 +487,8 @@ def publish_approved_bundle(
                        rights_matrix=rights_matrix, now=now, filter_fn=filter_fn, main_store=main_store)
     p_intent, lock_after = commit_export_intent(policy, lock, export_id=export_id, manifest=staged.manifest,
                                                 skills=staged.skill_records, nonce=approval.message.nonce)
+    if on_intent_committed is not None:
+        on_intent_committed(p_intent, lock_after)
     if emit_fn is not None:
         emit_fn(staged.archive)
     p_done = p_intent if crash_after_emit_before_complete else record_export_completed(

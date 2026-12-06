@@ -182,7 +182,7 @@ Sequence-window carryover detection must inspect strictly preceding deliveries (
 
 ### 2. Sibling Sweep
 - [`src/superbrain/domain/measurement/holdout/simulator.py`](../../src/superbrain/domain/measurement/holdout/simulator.py):
-  - Changed `_lesson_shown_seqs` from `tuple[int | None, int | None]` to `dict[tuple[str, LessonRef], set[int]]`.
+  - Changed `_lesson_shown_seqs` from `tuple[int | None, int | None]` to `dict[tuple[tuple[str, str, str], LessonRef], set[int]]`.
   - Fixed `_has_cooldown_carryover`: `prior_shown = max((s for s in seqs if s < task_seq), default=None); return prior_shown is not None and 0 < (task_seq - prior_shown) <= cooldown`.
   - Checked `_assign_option_i`, `_assign_option_ii`, `_finalize_work_record`, and `simulate_trial_observations`: all call `_has_cooldown_carryover` and append `task_seq` via the same shared set.
 - [`src/superbrain/domain/measurement/holdout/evaluator.py`](../../src/superbrain/domain/measurement/holdout/evaluator.py), [`__init__.py`](../../src/superbrain/domain/measurement/holdout/__init__.py), [`src/superbrain/application/sp6_holdout_report.py`](../../src/superbrain/application/sp6_holdout_report.py):

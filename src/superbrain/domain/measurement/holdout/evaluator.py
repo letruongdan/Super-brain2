@@ -239,6 +239,7 @@ def _evaluate_lesson_preliminary(
 ) -> tuple[LessonHoldoutEvaluation, float | None, list[str]]:
     policy_versions = sorted({t.policy_version for t in trials})
     policy_version = policy_versions[0] if len(policy_versions) == 1 else "mixed_policies"
+    policy_modes = {t.policy_mode for t in trials}
     declared_probs = sorted({
         round(t.assignment_probability if t.arm is HoldoutArm.HOLDOUT else 1.0 - t.assignment_probability, 6)
         for t in trials
@@ -246,8 +247,15 @@ def _evaluate_lesson_preliminary(
     lesson_viols: list[str] = []
     if len(policy_versions) != 1:
         lesson_viols.append("mixed_policy_versions")
+    if len(policy_modes) != 1:
+        lesson_viols.append("mixed_policy_modes")
+    if any(t.selection_probability <= 0.0 or t.selection_probability > 1.0 for t in trials):
+        lesson_viols.append("invalid_selection_probability")
     if len(declared_probs) != 1 or not (0.0 < declared_probs[0] < 1.0):
         lesson_viols.append("heterogeneous_or_invalid_propensity")
+    if (gate_config.expected_holdout_probability is not None and len(declared_probs) == 1
+            and abs(gate_config.expected_holdout_probability - declared_probs[0]) > 1e-6):
+        lesson_viols.append("expected_vs_declared_propensity_mismatch")
     violations = [*task_violations, *lesson_viols]
     pipeline_valid = len(violations) == 0
     show_trials = [t for t in trials if t.arm is HoldoutArm.SHOW]
@@ -376,6 +384,7 @@ def evaluate_holdout_batch(
     counts = {"discover": 0, "excluded": 0, "skill": 0, "inactive": 0, "non_focal": 0}
     pipeline_violations: list[str] = []
     by_lesson_task: dict[LessonRef, dict[str, list[HoldoutTrialObservation]]] = {}
+    non_rand_rows: dict[tuple[LessonRef, str], list[HoldoutTrialObservation]] = {}
     task_modes: dict[str, set[HoldoutPolicyMode]] = {}
     opt1_denom_refs: dict[str, set[LessonRef]] = {}
     opt1_held_refs: dict[str, set[LessonRef]] = {}
@@ -394,17 +403,30 @@ def evaluate_holdout_batch(
             by_lesson_task.setdefault(obs.lesson_ref, {}).setdefault(obs.task_id, []).append(obs)
         else:
             counts[bucket] += 1
+            if bucket != "inactive":
+                non_rand_rows.setdefault((obs.lesson_ref, obs.task_id), []).append(obs)
     if any(len(modes) > 1 for modes in task_modes.values()):
         pipeline_violations.append("mixed_task_policy_modes")
     if any(len(r) > 1 for r in opt1_denom_refs.values()) or any(len(r) > 1 for r in opt1_held_refs.values()):
         pipeline_violations.append("option_i_multiple_lessons_in_task")
+    lesson_extra_viols: dict[LessonRef, list[str]] = {}
     all_batch_violations: set[str] = set(pipeline_violations)
+    for lref, tmap in by_lesson_task.items():
+        for tid, rrows in tmap.items():
+            other = non_rand_rows.get((lref, tid))
+            if other is None:
+                continue
+            lesson_extra_viols.setdefault(lref, []).append("inconsistent_task_assignment")
+            all_batch_violations.add("inconsistent_task_assignment")
+            if any(r.arm is HoldoutArm.HOLDOUT for r in rrows) and any(r.delivered for r in other):
+                lesson_extra_viols[lref].append("holdout_item_delivered")
+                all_batch_violations.add("holdout_item_delivered")
     prelims: list[LessonHoldoutEvaluation] = []
     raw_p_indices: list[int] = []
     raw_p_values: list[float] = []
     for lesson_ref in sorted(by_lesson_task, key=lambda r: r.sort_key()):
         task_map, merged_trials, dedup_removed = by_lesson_task[lesson_ref], [], 0
-        task_violations = list(pipeline_violations)
+        task_violations = [*pipeline_violations, *lesson_extra_viols.get(lesson_ref, ())]
         for task_id in sorted(task_map):
             dedup_removed += max(0, len(task_map[task_id]) - 1)
             merged, row_viols = normalize_task_trial(task_map[task_id])

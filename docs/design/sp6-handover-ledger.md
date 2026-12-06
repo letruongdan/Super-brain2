@@ -21,11 +21,11 @@
 | **B** | Holdout Design & Simulator Oracle | `swarm-holdout-sim-184f63fe` | `d2d930126997d9fe71e5793fdaec0091c86b5436` | `630b4241b975441eef64635da5d0dbb4d53f8584` | 11 *(1 shared w/ A)* | `1..500` | `10` (`19` w/ `test_imports.py`); 15 fixture scenarios |
 | **C** | Public Skill Bundle & Revocation Oracle | `swarm-public-bundle-df54f10a` | `5ba7a7c044075560a2565d36dfe25e5bdd223a32` | `bae6b9c312e2f72c5d2ef30b9011dba1bd4e47cb` | 10 *(1 shared w/ D)* | `1..500` | `6` (`15` w/ `test_imports.py`); 27 rights cases + 7 Case 104 scenarios |
 | **D** | Auto-Generated `ChangeProposal` Oracle | `swarm-proposal-oracle-dd38b44b` | `63c41ac31cd7b3ea6ad1fc41c490c51300f567a2` | `9f5d8051e3831cfaae490d6fb94f83918eae2665` | 11 *(1 shared w/ C)* | `1..500` | `4` (`13` w/ `test_imports.py`); 12 matrix rows + 61 fixture cases |
-| **Integrator + Round-1 Fix** | Cross-stream merge, ledger & Round-1 remediations | `sp6_parallel_work` | `26c28d5bf29838ce71d45eaf13e15993d13cc6bb` | *(this commit)* | 7 added (`4` helpers, `1` test, `1` fix-notes, `1` ledger) | `1..500` | Integrated suite: **`47 passed`** (`9` arch + `38` domain) |
+| **Integrator + Round-1/2 Fix** | Cross-stream merge, ledger & Round-1/2 remediations | `sp6_parallel_work` | `4bb48702` *(Round-1)* | *(this commit)* | 9 added (`4` helpers, `2` tests, `2` fix-notes, `1` ledger) | `1..500` | Integrated suite: **`52 passed`** (`9` arch + `43` domain) |
 
 ### 1.3 Integrated File & Line-Count Verification
 
-Across Streams A–D plus Round-1 remediation, `48` distinct files exist on `sp6_parallel_work`: `30` Python files (`25` original + `4` extracted helpers `_leak_scan.py`, `_sp6_bundle_privacy.py`, `_evidence.py`, `_classify.py` + `test_sp6_review_remediations.py`), `12` JSON fixtures, `4` stream design docs, [`docs/design/sp6-handover-ledger.md`](sp6-handover-ledger.md), and [`docs/reviews/2026-12-06-sp6-round1-fix-notes.md`](../reviews/2026-12-06-sp6-round1-fix-notes.md). All `30` Python files satisfy the `<= 500` line limit (gate warns `> 600`), `tests/domain/__init__.py` does not exist, `src/superbrain/cli/` is untouched, and both shared package markers are exact 1-line docstrings:
+Across Streams A–D plus Round-1/Round-2 remediations, `50` distinct files exist on `sp6_parallel_work`: `31` Python files (`25` original + `4` extracted helpers `_leak_scan.py`, `_sp6_bundle_privacy.py`, `_evidence.py`, `_classify.py` + `test_sp6_review_remediations.py` + `test_sp6_review_round2.py`), `12` JSON fixtures, `4` stream design docs, [`docs/design/sp6-handover-ledger.md`](sp6-handover-ledger.md), [`docs/reviews/2026-12-06-sp6-round1-fix-notes.md`](../reviews/2026-12-06-sp6-round1-fix-notes.md), and [`docs/reviews/2026-12-06-sp6-round2-fix-notes.md`](../reviews/2026-12-06-sp6-round2-fix-notes.md). All `31` Python files satisfy the `<= 500` line limit (gate warns `> 600`), `tests/domain/__init__.py` does not exist, `src/superbrain/cli/` is untouched, and both shared package markers are exact 1-line docstrings:
 
 - [`src/superbrain/domain/measurement/__init__.py`](../../src/superbrain/domain/measurement/__init__.py) — `1` line (`50` bytes): `"""SP6 measurement domain package (spec §12)."""`
 - [`src/superbrain/domain/improvement/__init__.py`](../../src/superbrain/domain/improvement/__init__.py) — `1` line (`57` bytes): `"""SP6 improvement domain package (spec §§8.7, 11)."""`
@@ -33,42 +33,44 @@ Across Streams A–D plus Round-1 remediation, `48` distinct files exist on `sp6
 | Stream | Domain / Application / Test / Doc / Fixture File | Lines / Items |
 | --- | --- | --- |
 | **A** | [`src/superbrain/domain/measurement/metrics/__init__.py`](../../src/superbrain/domain/measurement/metrics/__init__.py) | 397 lines |
-| **A** | [`src/superbrain/domain/measurement/metrics/models.py`](../../src/superbrain/domain/measurement/metrics/models.py) | 498 lines |
-| **A** | [`src/superbrain/domain/measurement/metrics/calculator.py`](../../src/superbrain/domain/measurement/metrics/calculator.py) | 498 lines |
+| **A** | [`src/superbrain/domain/measurement/metrics/models.py`](../../src/superbrain/domain/measurement/metrics/models.py) | 500 lines |
+| **A** | [`src/superbrain/domain/measurement/metrics/calculator.py`](../../src/superbrain/domain/measurement/metrics/calculator.py) | 500 lines |
 | **A** | [`src/superbrain/application/sp6_report.py`](../../src/superbrain/application/sp6_report.py) | 498 lines |
 | **A** | [`tests/domain/test_sp6_metrics_oracle.py`](../../tests/domain/test_sp6_metrics_oracle.py) | 475 lines (11 tests) |
 | **A** | [`docs/design/sp6-metrics-report-oracle.md`](sp6-metrics-report-oracle.md) | 833 lines |
 | **A** | Fixtures: [`funnel_retries_and_dups.json`](../../tests/fixtures/sp6/metrics/funnel_retries_and_dups.json), [`local_file_pin_restore_epochs.json`](../../tests/fixtures/sp6/metrics/local_file_pin_restore_epochs.json), [`passive_missing_capture_flags.json`](../../tests/fixtures/sp6/metrics/passive_missing_capture_flags.json), [`jev_cost_approvals_durability.json`](../../tests/fixtures/sp6/metrics/jev_cost_approvals_durability.json) | 4 fixtures |
 | **B** | [`src/superbrain/domain/measurement/holdout/__init__.py`](../../src/superbrain/domain/measurement/holdout/__init__.py) | 99 lines |
-| **B** | [`src/superbrain/domain/measurement/holdout/_classify.py`](../../src/superbrain/domain/measurement/holdout/_classify.py) | 125 lines |
+| **B** | [`src/superbrain/domain/measurement/holdout/_classify.py`](../../src/superbrain/domain/measurement/holdout/_classify.py) | 131 lines |
 | **B** | [`src/superbrain/domain/measurement/holdout/models.py`](../../src/superbrain/domain/measurement/holdout/models.py) | 497 lines |
-| **B** | [`src/superbrain/domain/measurement/holdout/simulator.py`](../../src/superbrain/domain/measurement/holdout/simulator.py) | 481 lines |
-| **B** | [`src/superbrain/domain/measurement/holdout/evaluator.py`](../../src/superbrain/domain/measurement/holdout/evaluator.py) | 430 lines |
+| **B** | [`src/superbrain/domain/measurement/holdout/simulator.py`](../../src/superbrain/domain/measurement/holdout/simulator.py) | 494 lines |
+| **B** | [`src/superbrain/domain/measurement/holdout/evaluator.py`](../../src/superbrain/domain/measurement/holdout/evaluator.py) | 452 lines |
 | **B** | [`src/superbrain/application/sp6_holdout_report.py`](../../src/superbrain/application/sp6_holdout_report.py) | 480 lines |
 | **B** | [`tests/domain/test_sp6_holdout_oracle.py`](../../tests/domain/test_sp6_holdout_oracle.py) | 499 lines (10 tests) |
 | **B** | [`docs/design/sp6-holdout-design.md`](sp6-holdout-design.md) | 118 lines |
 | **B** | Fixtures: [`option_comparison_multi_lesson_multi_delivery.json`](../../tests/fixtures/sp6/holdout/option_comparison_multi_lesson_multi_delivery.json) (2 cases), [`causal_gates_positive_and_negative_twins.json`](../../tests/fixtures/sp6/holdout/causal_gates_positive_and_negative_twins.json) (9 cases), [`edge_invariants_restore_epoch_and_dedup.json`](../../tests/fixtures/sp6/holdout/edge_invariants_restore_epoch_and_dedup.json) (4 cases) | 3 fixtures (15 cases) |
 | **C** | [`src/superbrain/domain/improvement/public_bundle/__init__.py`](../../src/superbrain/domain/improvement/public_bundle/__init__.py) | 155 lines |
-| **C** | [`src/superbrain/domain/improvement/public_bundle/_leak_scan.py`](../../src/superbrain/domain/improvement/public_bundle/_leak_scan.py) | 85 lines |
+| **C** | [`src/superbrain/domain/improvement/public_bundle/_leak_scan.py`](../../src/superbrain/domain/improvement/public_bundle/_leak_scan.py) | 127 lines |
 | **C** | [`src/superbrain/domain/improvement/public_bundle/models.py`](../../src/superbrain/domain/improvement/public_bundle/models.py) | 496 lines |
-| **C** | [`src/superbrain/domain/improvement/public_bundle/exporter.py`](../../src/superbrain/domain/improvement/public_bundle/exporter.py) | 426 lines |
-| **C** | [`src/superbrain/domain/improvement/public_bundle/revocation.py`](../../src/superbrain/domain/improvement/public_bundle/revocation.py) | 500 lines |
-| **C** | [`src/superbrain/application/_sp6_bundle_privacy.py`](../../src/superbrain/application/_sp6_bundle_privacy.py) | 123 lines |
-| **C** | [`src/superbrain/application/sp6_public_bundle.py`](../../src/superbrain/application/sp6_public_bundle.py) | 494 lines |
+| **C** | [`src/superbrain/domain/improvement/public_bundle/exporter.py`](../../src/superbrain/domain/improvement/public_bundle/exporter.py) | 497 lines |
+| **C** | [`src/superbrain/domain/improvement/public_bundle/revocation.py`](../../src/superbrain/domain/improvement/public_bundle/revocation.py) | 499 lines |
+| **C** | [`src/superbrain/application/_sp6_bundle_privacy.py`](../../src/superbrain/application/_sp6_bundle_privacy.py) | 177 lines |
+| **C** | [`src/superbrain/application/sp6_public_bundle.py`](../../src/superbrain/application/sp6_public_bundle.py) | 500 lines |
 | **C** | [`tests/domain/test_sp6_public_bundle_oracle.py`](../../tests/domain/test_sp6_public_bundle_oracle.py) | 491 lines (6 tests) |
 | **C** | [`docs/design/sp6-public-bundle-revocation.md`](sp6-public-bundle-revocation.md) | 180 lines |
 | **C** | Fixtures: [`manifest_and_rights_cases.json`](../../tests/fixtures/sp6/public_bundle/manifest_and_rights_cases.json) (27 cases, 16 resources), [`revocation_crash_restore_cases.json`](../../tests/fixtures/sp6/public_bundle/revocation_crash_restore_cases.json) (7 scenarios) | 2 fixtures |
 | **D** | [`src/superbrain/domain/improvement/proposal_gen/__init__.py`](../../src/superbrain/domain/improvement/proposal_gen/__init__.py) | 91 lines |
-| **D** | [`src/superbrain/domain/improvement/proposal_gen/_evidence.py`](../../src/superbrain/domain/improvement/proposal_gen/_evidence.py) | 125 lines |
+| **D** | [`src/superbrain/domain/improvement/proposal_gen/_evidence.py`](../../src/superbrain/domain/improvement/proposal_gen/_evidence.py) | 130 lines |
 | **D** | [`src/superbrain/domain/improvement/proposal_gen/models.py`](../../src/superbrain/domain/improvement/proposal_gen/models.py) | 487 lines |
 | **D** | [`src/superbrain/domain/improvement/proposal_gen/generator.py`](../../src/superbrain/domain/improvement/proposal_gen/generator.py) | 411 lines |
-| **D** | [`src/superbrain/domain/improvement/proposal_gen/oracle.py`](../../src/superbrain/domain/improvement/proposal_gen/oracle.py) | 495 lines |
+| **D** | [`src/superbrain/domain/improvement/proposal_gen/oracle.py`](../../src/superbrain/domain/improvement/proposal_gen/oracle.py) | 500 lines |
 | **D** | [`src/superbrain/application/sp6_proposals.py`](../../src/superbrain/application/sp6_proposals.py) | 414 lines |
-| **D** | [`tests/domain/test_sp6_proposal_oracle.py`](../../tests/domain/test_sp6_proposal_oracle.py) | 497 lines (4 tests) |
+| **D** | [`tests/domain/test_sp6_proposal_oracle.py`](../../tests/domain/test_sp6_proposal_oracle.py) | 500 lines (4 tests) |
 | **D** | [`docs/design/sp6-change-proposal-oracle.md`](sp6-change-proposal-oracle.md) | 111 lines |
 | **D** | Fixtures: [`eligibility_matrix.json`](../../tests/fixtures/sp6/proposal_gen/eligibility_matrix.json) (12 rows), [`valid_and_evidence_cases.json`](../../tests/fixtures/sp6/proposal_gen/valid_and_evidence_cases.json) (36 cases), [`drift_and_q25_cases.json`](../../tests/fixtures/sp6/proposal_gen/drift_and_q25_cases.json) (25 cases) | 3 fixtures (61 cases) |
-| **All** | [`tests/domain/test_sp6_review_remediations.py`](../../tests/domain/test_sp6_review_remediations.py) | 435 lines (7 regression suites) |
+| **All** | [`tests/domain/test_sp6_review_remediations.py`](../../tests/domain/test_sp6_review_remediations.py) | 457 lines (7 regression suites) |
+| **All** | [`tests/domain/test_sp6_review_round2.py`](../../tests/domain/test_sp6_review_round2.py) | 417 lines (5 Round-2 suites) |
 | **All** | [`docs/reviews/2026-12-06-sp6-round1-fix-notes.md`](../reviews/2026-12-06-sp6-round1-fix-notes.md) | Round-1 3-part fix notes (`P1-1..P1-4`, `P2-1..P2-3`) |
+| **All** | [`docs/reviews/2026-12-06-sp6-round2-fix-notes.md`](../reviews/2026-12-06-sp6-round2-fix-notes.md) | Round-2 3-part fix notes (`R2-1..R2-5`) |
 
 ---
 
@@ -78,7 +80,7 @@ All IDs, topics/titles, statuses, defaults/recommendations, and options below ma
 
 ### 2.1 Stream B Holdout Decisions (`D-H1..D-H10`, §12.2 & §19) & §12.2 Option (i) vs Option (ii)
 
-In `tests/fixtures/sp6/holdout/option_comparison_multi_lesson_multi_delivery.json` (`seed=20261206`, `holdout_probability=0.30`, `10` work Deliveries + `1` `discover` call + `1` retry):
+In `tests/fixtures/sp6/holdout/option_comparison_multi_lesson_multi_delivery.json` (`seed=20261206`, `holdout_probability=0.30`, `11` total requests = `10` work Deliveries [`9` unique + `1` retry] + `1` `discover` call):
 - **Option (i) `top_rank_deterministic`:** `8` randomized assignments (`6` show / `2` holdout), `7` distinct tasks, `1` distinct lesson, `max_holdouts_per_task = 1`, `tasks_with_multiple_holdouts = 0`.
 - **Option (i) `uniform_eligible`:** `8` randomized assignments (`5` show / `3` holdout), `7` distinct tasks, `3` distinct lessons, `max_holdouts_per_task = 1`, `tasks_with_multiple_holdouts = 0`.
 - **Option (ii) `independent_per_lesson`:** `34` randomized assignments (`24` show / `10` holdout), `7` distinct tasks, `4` distinct lessons, `max_holdouts_per_task = 3`, `tasks_with_multiple_holdouts = 3`.
@@ -190,7 +192,7 @@ Aligned with [spec §15 (M3)](../superpowers/specs/2026-10-30-super-brain2-syste
 
 - [ ] **Real Windows Skill Reuse (`brain report`):** Execute live `prepare_task(mode="work") -> get_artifact (ServedReceipt) -> read_ack -> verified_host observation` across real repos/harnesses; verify `brain report` prints real skill reuse metrics labeled `"tương quan"` and keeps `served_only`, `explicit`, and unattributed local files isolated from `read_ack` and `observed`.
 - [ ] **Standalone SP5 Lesson Verification & Cross-Harness Delivery:** Verify >= 1 standalone lesson via `tool_observed` proof, pass it through SP5 Conflict Review, and deliver it to another harness; log Jev offline comparison (`not_run` if Jev is disabled).
-- [ ] **Missing Data, Durability & Cost Honesty:** Missing/partial/`unavailable` capture stays `unknown`/`unavailable` (`null`, never `0`); `DurabilityObservation` sets `power_loss_claim_allowed=True` only when `DoctorReport` confirms `power_loss_durable`; Jev cost preserves `Decimal` split across `known`, `unknown`, and `unreconciled_reservation`.
+- [ ] **Missing Data, Durability & Cost Honesty:** Missing/partial/`unavailable` capture stays `unknown` (`null` means, never `0`) while `automatic_capture=false` and orphan-only slices with `0` observed tasks yield `status=unavailable` (`null` session/passive means); `DurabilityObservation` sets `power_loss_claim_allowed=True` only when `DoctorReport` confirms `power_loss_durable`; Jev cost preserves `Decimal` split across `known`, `unknown`, and `unreconciled_reservation`.
 - [ ] **Holdout Causal Gate Discipline:** Emit `"nhân quả"` (and consider `dormant` demotion under `D-H9`) **only** when `deployment_mode == multi_user`, `control_n >= 30`, `treatment_n >= 30`, and every quality gate (SRM `p >= 0.001`, missing `<= 0.20`, diff missingness `<= 0.10`, `read_ack >= 0.50`, leakage `0.0`, carryover `<= 0.05`, BH FDR & peeking) passes.
 
 ### 4.2 Windows -> macOS/Linux Full-Gate Unlock Checklist (End of SP6)
@@ -208,7 +210,7 @@ Aligned with [spec §15 (M3)](../superpowers/specs/2026-10-30-super-brain2-syste
 
 | Check Area | Cross-Stream Parity Verification | Integration / Adapter Notes |
 | --- | --- | --- |
-| **Spec & Baseline Pins** | All 4 streams' domain constants, application DTO headers, design docs, and all 12 JSON fixtures pin identical `spec_path`, `spec_sha256` (`46DC446...DD344`), and `base_commit` (`ea38307...cb760`). | **Exact match.** |
+| **Spec & Baseline Pins** | All 4 streams' domain constants, application DTO headers, design docs, and all 12 JSON fixtures pin identical full 3-pin values (`spec_path`, `spec_sha256`=`46DC446...DD344`, `base_commit`=`ea38307...cb760`). | **Exact match.** |
 | **Portable Link Hygiene** | Audited all 4 stream docs + this ledger: zero `file:` URI links, zero drive-letter absolute paths, zero ephemeral worktree links, and all relative markdown links resolve to existing files in this repository. | **Exact match.** |
 | **Open Policy Decisions** | All 27 policy decision IDs (`A-P1..A-P6`, `D-H1..D-H10`, `O1`/`O6`/`SP6-*`, `DEC-SP6-P01..P06`) match verbatim between domain/application definitions and each stream's doc and fixtures (`eligibility_matrix.json` + per-case `open_decision_ids` on Stream D; `open_policy_decisions` on Streams A–C). | **Exact match.** |
 | **Stream A <-> Stream B Bridge** | Both use 4-tuple `(lesson_id, revision_epoch, revision, digest)`, `min_records_per_arm = 30`, and exact `"tương quan"` / `"nhân quả"` labels. | **Adapter note:** Stream B separates `causal_benefit_supported` / `causal_harm_dormant_recommended` / `causal_inconclusive_neutral` (all `"nhân quả"` when quality gates pass, distinguishing benefit vs neutral vs harm), whereas Stream A [`_compute_lessons`](../../src/superbrain/domain/measurement/metrics/__init__.py#L247-L266) emits `"nhân quả"` whenever `quality_gates_passed` and `n >= 30/arm` with finite estimate/CI. Map `HoldoutIttSummaryDto` (`holdout_*` = control, `show_*` = treatment) + `quality_checks` cleanly into `LessonBenefitInput`. |
@@ -222,23 +224,23 @@ Aligned with [spec §15 (M3)](../superpowers/specs/2026-10-30-super-brain2-syste
 | --- | --- | --- | --- |
 | 1 | **Crash between two durable steps** | `holds` | Stream A/B/D keep pure phase-separated or idempotent replayable evaluations (`generate`/`approve` write zero checkout files; retry dedup keys preserved); Stream C writes durable `MAYBE_EXPORTED` intent, advances sequence, burns nonce, and sets `lock.export_sequence_hwm` before `emit_fn`. |
 | 2 | **Restore, rollback and migration rewind state** | `holds` | All streams key knowledge artifacts by restore-safe 4-tuples `(id, revision_epoch, revision, digest)`; Stream C unions live security markers (`used_nonces`, `quarantined_digests`, revocations, rights withdrawals), tracks `security_epoch_hwm`, advances `trust_generation`, and latches `reconciliation_required` across repeated restores; Stream D pins `trust_generation` + `restore_epoch`. |
-| 3 | **Old binaries, old data, version fences** | `holds` | Stream A enforces `spec_sha256 == PINNED_SPEC_SHA256` (`UNSUPPORTED_VERSION`); Stream B enforces single `policy_version` per evaluation cohort; Stream C enforces `POLICY_SCHEMA_VERSION`/`LOCK_SCHEMA_VERSION`/`EXPORT_INTENT_SCHEMA_VERSION`/manifest/archive versions + HWM fences; Stream D enforces `SUPPORTED_RISK_POLICY_VERSIONS`. |
+| 3 | **Old binaries, old data, version fences** | `holds` | Stream A enforces `(spec_path, spec_sha256, base_commit) == (PINNED_SPEC_PATH, PINNED_SPEC_SHA256, PINNED_BASE_COMMIT)` (`UNSUPPORTED_VERSION`, `"spec pin mismatch"`); Stream B enforces single `policy_version` and `policy_mode` per evaluation cohort; Stream C enforces `POLICY_SCHEMA_VERSION`/`LOCK_SCHEMA_VERSION`/`EXPORT_INTENT_SCHEMA_VERSION`/manifest/archive versions + HWM fences; Stream D enforces `SUPPORTED_RISK_POLICY_VERSIONS`. |
 | 4 | **Every path to the same invariant** | `holds` | `CaptureTier.UNAVAILABLE` isolated identically across passive/skill-loop/trends (A); Option (i) cap, exclusions, skills, `discover`, and order-independent multi-delivery normalization enforced across simulator and batch evaluator (B); UTF-8 filter + fail-closed checks enforced across `default_public_filter`, `make_privacy_public_filter`, staging, publish, and reconcile matching (C); Q25, matrix, bypass evidence, and full `apply_approval` checks enforced across static and `c6` paths (D). |
 | 5 | **Concurrency, shutdown and cutoffs** | `holds` | Pure deterministic domain evaluations across A/B/C/D with zero background threads or blocking locks; bounded caps (`_MAX_DIAGNOSTIC_IDS=32`, `MAX_BUNDLE_SKILLS=256`, `MAX_RESOURCE_BYTES=1 MiB`, `<=1024` proposal targets/resources); outcome window (`168h`), cooldown carryover, and `writer.lock` HWM monotonicity enforced. |
 | 6 | **Authority, identity and scope** | `holds` | Server derives evidence source and risk levels (ignoring `client_risk_hint` / `client_claimed_source`); `skill_publish` & `c6` `skill_activate` bind `store_id`, `owner_id`, `trust_generation`, `risk_policy_version`, `SIGNER_CHANNELS`, `skill_scope`, and full resource digests; idempotency keys & cooldowns scoped by `principal_id`. |
 | 7 | **Fail closed at limits and on the unknown** | `holds` | `unknown`/missing/partial/`unavailable` outcomes never become `0` or `"no error"`; non-UTF-8 bytes, unresolved `O1`, unverified `O6` license/provenance, empty/gapped reconciliations, `Q7 single_user`, `<30`/arm or failed causal gates, unknown `Layer2State`, and limit+1 payloads fail closed. |
 | 8 | **What actually left, and to whom** | `holds` | `redacted_skill_ids` count-only & SHA-256 `session_ref` (A); `HoldoutArm.HOLDOUT` `delivered=False` & leakage tracking (B); `PrivacyFilter` + `scan_for_internal_leaks` + zero internal IDs in `PublicSkillId`/manifests (C); static error codes + `project_content_clean=True` on promote/publish (D). |
 | 9 | **The world outside the daemon** | `holds` | Local files without MCP Delivery never count as `observed` (A); external public bundles use append-only revocations and immutable `MainStoreSkillSnapshot` CAS verification before commit/emit (C); static proposals pin `parent_physical_id`, `base_physical_id`, `base_digest`, `managed_slice_digest`, and reject `parent_is_link`/`target_is_link` + identical-byte inode swaps (D). |
-| 10 | **Evidence and oracles** | `holds` | Integrated gate runs `tests/architecture/test_imports.py` + all 5 SP6 test files (**47 tests passed**, including [`test_sp6_review_remediations.py`](../../tests/domain/test_sp6_review_remediations.py) covering Round-1 findings `P1-1..P1-4`, `P2-1..P2-3`), `ruff`, strict `mypy`, and `lint-imports` cleanly; every stream pairs negative cases with positive twins and mutation checks. |
-| 11 | **The document agrees with itself** | `holds` | Cross-stream parity audit in §5.1 + Round-1 remediation verify pins, portable links, verbatim `A-P1..P6` / `D-H1..H10` / `O1`/`O6`/`SP6-*` / `DEC-SP6-P01..P06` policy IDs, `eligibility_matrix.json` / `jev_cost_approvals_durability.json` / `A-P3` parity, SP3/SP4/SP5 contracts, and verified file/line/test counts. |
+| 10 | **Evidence and oracles** | `holds` | Integrated gate runs `tests/architecture/test_imports.py` + all 6 SP6 test files (**52 tests passed**, including [`test_sp6_review_remediations.py`](../../tests/domain/test_sp6_review_remediations.py) and [`test_sp6_review_round2.py`](../../tests/domain/test_sp6_review_round2.py)), `ruff`, strict `mypy`, and `lint-imports` cleanly; every stream pairs negative cases with positive twins and mutation checks. |
+| 11 | **The document agrees with itself** | `holds` | Cross-stream parity audit in §5.1 + Round-1/Round-2 remediations verify pins, portable links, verbatim `A-P1..P6` / `D-H1..H10` / `O1`/`O6`/`SP6-*` / `DEC-SP6-P01..P06` policy IDs, `eligibility_matrix.json` / `jev_cost_approvals_durability.json` / `A-P3` parity, SP3/SP4/SP5 contracts, and verified file/line/test counts. |
 
 ---
 
-## 6. Integrated Verification Receipts & Round-1 Remediation Provenance (`sp6_parallel_work`)
+## 6. Integrated Verification Receipts & Remediation Provenance (`sp6_parallel_work`)
 
-Executed in `sp6_parallel_work` after Round-1 independent review remediation over base `26c28d5` (see [`docs/reviews/2026-12-06-sp6-round1-fix-notes.md`](../reviews/2026-12-06-sp6-round1-fix-notes.md)):
+Executed in `sp6_parallel_work` after Round-2 independent review remediation over Round-1 `4bb48702` (see [`docs/reviews/2026-12-06-sp6-round1-fix-notes.md`](../reviews/2026-12-06-sp6-round1-fix-notes.md) and [`docs/reviews/2026-12-06-sp6-round2-fix-notes.md`](../reviews/2026-12-06-sp6-round2-fix-notes.md)):
 
 - `uv run --locked ruff check src tests scripts` -> **All checks passed!**
-- `uv run --locked mypy` -> **Success: no issues found in 461 source files**
-- `uv run --locked lint-imports` -> **Contracts: 2 kept, 0 broken** (`Analyzed 206 files, 1292 dependencies`)
-- `uv run --locked pytest -q tests/architecture/test_imports.py tests/domain/test_sp6_metrics_oracle.py tests/domain/test_sp6_holdout_oracle.py tests/domain/test_sp6_public_bundle_oracle.py tests/domain/test_sp6_proposal_oracle.py tests/domain/test_sp6_review_remediations.py` -> **47 passed** (`11` pre-existing `>600`-line warnings on untouched SP1/SP2 files; `0` warnings on SP6 files).
+- `uv run --locked mypy` -> **Success: no issues found in 462 source files**
+- `uv run --locked lint-imports` -> **Contracts: 2 kept, 0 broken** (`Analyzed 206 files, 1293 dependencies`)
+- `uv run --locked pytest -q tests/architecture/test_imports.py tests/domain/test_sp6_metrics_oracle.py tests/domain/test_sp6_holdout_oracle.py tests/domain/test_sp6_public_bundle_oracle.py tests/domain/test_sp6_proposal_oracle.py tests/domain/test_sp6_review_remediations.py tests/domain/test_sp6_review_round2.py` -> **52 passed** (`11` pre-existing `>600`-line warnings on untouched SP1/SP2 files; `0` warnings on SP6 files).

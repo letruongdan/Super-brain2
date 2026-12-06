@@ -147,7 +147,7 @@ def test_p1_2_manifest_metadata_leak_fail_closed() -> None:
         lock=pb.LockHwmState(), rights_matrix=mat, now=NOW, completed_at=DONE_TS, emit_fn=emitted.append,
     )
     assert pub_out is None and pub_dto.reject_code == "privacy_filter_rejected" and not emitted
-    # Positive twin passes readiness, staging, and publish.
+    # Positive twin passes readiness, staging, and publish_public_bundle_checked.
     ok_cand, ok_pol, ok_mat, _ = _pub_ctx()
     assert app.inspect_public_bundle_readiness(
         [ok_cand], policy=ok_pol, lock=pb.LockHwmState(), rights_matrix=ok_mat,
@@ -158,6 +158,14 @@ def test_p1_2_manifest_metadata_leak_fail_closed() -> None:
         target_destination=DEST, published_at=TS,
     )
     assert ok_st is not None
+    ok_apr = _sign_pub(ok_st, ok_pol, ok_cand.skill_ref, nonce="n-clean")
+    clean_emitted: list[pb.PublicBundleArchive] = []
+    ok_pub, ok_dto = app.publish_public_bundle_checked(
+        ok_st, export_id="e-clean", approval=ok_apr, current_candidates=[ok_cand], policy=ok_pol,
+        lock=pb.LockHwmState(), rights_matrix=ok_mat, now=NOW, completed_at=DONE_TS,
+        emit_fn=clean_emitted.append,
+    )
+    assert ok_pub is not None and ok_pub.completed and ok_dto.outcome == "published" and len(clean_emitted) == 1
 
 
 def _prop_world(
@@ -197,11 +205,11 @@ def test_p1_3_c2_and_preference_evidence_fail_closed() -> None:
     """P1-3: C2 rejects unproved/preference TOOL_OBSERVED; static/dynamic PREFERENCE blocks high-risk targets."""
     world, spec = _prop_world()
     bad_ev = pg.EligibilityOutcome.REJECT_INSUFFICIENT_EVIDENCE
-    # C2 TOOL_OBSERVED PREFERENCE rejected; C2 TOOL_OBSERVED failing proof checks rejected.
+    # C2 TOOL_OBSERVED PREFERENCE with valid red->green proof rejected; unproved C2 TECHNICAL rejected.
     c2_pref = pg.ProposalRequest(
         "dan", "repo-1", pg.SignalKind.GUARDRAIL_GAP_OBSERVED, pg.ComponentId.C2, pg.ProposalScope.CHECKOUT, "c2-pref",
-        evidence=(_ev(1, claim=pg.ClaimType.PREFERENCE, failed_before=False, passed_after=False, cmd=False),
-                  _ev(2, claim=pg.ClaimType.PREFERENCE, failed_before=False, passed_after=False, cmd=False)),
+        evidence=(_ev(1, claim=pg.ClaimType.PREFERENCE, failed_before=True, passed_after=True, cmd=True),
+                  _ev(2, claim=pg.ClaimType.PREFERENCE, failed_before=True, passed_after=True, cmd=True)),
         targets=(spec,),
     )
     assert pg.evaluate_proposal_generation(c2_pref, world, now=NOW)[0].outcome is bad_ev
@@ -321,10 +329,15 @@ def test_p2_1_ghost_slices_orphan_sessions_and_domain_pins() -> None:
     assert [s.os_name for s in res.skill_slices] == ["linux"]
     sess_by_kind = {p.task_kind: p.session_count for p in res.passive_slices}
     assert sess_by_kind == {"bugfix": 0, "docs": 0, "unknown": 1}
-    with pytest.raises(BrainError) as bad_pin:
-        mt.MetricsOracleInput(mt.PINNED_SPEC_PATH, "0" * 64, mt.PINNED_BASE_COMMIT, (), (), (), (), (), (), (), (), (),
-                              (), (), (), (), mt.DurabilityObservation(None))
-    assert bad_pin.value.code is ErrorCode.UNSUPPORTED_VERSION
+    for bad_path, bad_sha, bad_commit in (
+        ("docs/other.md", mt.PINNED_SPEC_SHA256, mt.PINNED_BASE_COMMIT),
+        (mt.PINNED_SPEC_PATH, "0" * 64, mt.PINNED_BASE_COMMIT),
+        (mt.PINNED_SPEC_PATH, mt.PINNED_SPEC_SHA256, "0" * 40),
+    ):
+        with pytest.raises(BrainError) as bad_pin:
+            mt.MetricsOracleInput(bad_path, bad_sha, bad_commit, (), (), (), (), (), (), (), (), (),
+                                  (), (), (), (), mt.DurabilityObservation(None))
+        assert bad_pin.value.code is ErrorCode.UNSUPPORTED_VERSION
 
 
 def test_p2_2_carryover_interleaved_and_secondary_diagnostics() -> None:
@@ -363,7 +376,7 @@ def test_p2_2_carryover_interleaved_and_secondary_diagnostics() -> None:
     bad_diag = ho.evaluate_holdout_batch((
         _ho_obs("tc", "dc1", ref, rep=True), _ho_obs("tc", "dc2", ref, rep=False),
     ))
-    assert "conflicting_task_outcomes" in bad_diag.pipeline_violations
+    assert "conflicting_secondary_diagnostics" in bad_diag.pipeline_violations
 
 
 def test_p2_3_boundary_and_fail_closed_invariants() -> None:
@@ -387,8 +400,17 @@ def test_p2_3_boundary_and_fail_closed_invariants() -> None:
     )
     assert approved is not None and ok_p.accepted
     ap_msg = pg.build_apply_challenge(approved, nonce="n-eq", now=NOW)
-    miss_meta = pg.apply_proposal(approved, world, apply_approval=ap_msg)[1]
-    assert miss_meta.error_reason == "apply_approval_metadata_required"
+    assert pg.apply_proposal(approved, world)[1].error_reason == "apply_approval_or_grant_required"
+    miss_meta_cases: tuple[tuple[datetime | None, ka.ApprovalChannel | None, set[str] | None], ...] = (
+        (None, ka.ApprovalChannel.SSH_KEY, set()),
+        (NOW, None, set()),
+        (NOW, ka.ApprovalChannel.SSH_KEY, None),
+    )
+    for miss_now, miss_ch, miss_nonces in miss_meta_cases:
+        assert pg.apply_proposal(
+            approved, world, apply_approval=ap_msg, now=miss_now,
+            apply_channel=miss_ch, consumed_nonces=miss_nonces,
+        )[1].error_reason == "apply_approval_metadata_required"
     # High-risk proposal must reject TERMINAL apply_channel at apply phase too.
     hi_req = replace(req, component=pg.ComponentId.C2, signal=pg.SignalKind.GUARDRAIL_GAP_OBSERVED)
     _, hi_rec, _ = pg.evaluate_proposal_generation(hi_req, world, now=NOW)
