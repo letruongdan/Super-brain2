@@ -349,5 +349,127 @@ def test_fail_closed_validation_rejects_corrupt_and_conflicting_inputs() -> None
     os_res = compute_metrics_oracle(parse_metrics_input(raw_os))
     assert os_res.funnel_audit.invalid_send_receipt_count == 1
 
+    # Mismatched spec_sha256 in JSON input must fail closed with UNSUPPORTED_VERSION.
+    bad_spec = _oracle_dict(fx)
+    bad_spec["spec_sha256"] = "0" * 64
+    with pytest.raises(BrainError) as exc_spec:
+        parse_metrics_input(bad_spec)
+    assert exc_spec.value.code is ErrorCode.UNSUPPORTED_VERSION
+
+
+def test_passive_and_trend_exclude_unavailable_capture_tasks() -> None:
+    fx = _load_fixture("passive_missing_capture_flags.json")
+
+    # Mixed (verified_host + unavailable) slice under automatic_capture=True:
+    # unavailable task and its session must not pollute passive rates, handoffs, gaps, or trends.
+    raw_mix = _oracle_dict(fx)
+    raw_mix["tasks"] = [
+        {
+            "task_id": "t-ok-1",
+            "repo_id": "repo-active",
+            "harness_id": "claude-code",
+            "os_name": "windows",
+            "task_kind": "ops",
+            "period_id": "2026-W50",
+            "capture_tier": "verified_host",
+            "observed_outcome": "success",
+            "repeat_error_after_lesson": False,
+            "tool_calls_success": 3,
+            "tool_calls_failed": 1,
+            "tool_calls_unknown": 1,
+            "time_to_green_ms": 500,
+            "handoff_agent_updates": 2,
+            "handoff_worker_refreshes": 1,
+            "handoff_takeover_staleness_s": [10],
+            "handoff_no_agent_takeovers": 0,
+            "user_constraint_change_proposals": 1,
+            "capture_gaps_count": 1,
+            "capture_gaps_estimated_events": 2,
+        },
+        {
+            "task_id": "t-unavail-2",
+            "repo_id": "repo-active",
+            "harness_id": "claude-code",
+            "os_name": "windows",
+            "task_kind": "ops",
+            "period_id": "2026-W50",
+            "capture_tier": "unavailable",
+            "observed_outcome": "failure",
+            "repeat_error_after_lesson": True,
+            "tool_calls_success": 1,
+            "tool_calls_failed": 9,
+            "tool_calls_unknown": 5,
+            "time_to_green_ms": 9000,
+            "handoff_agent_updates": 20,
+            "handoff_worker_refreshes": 10,
+            "handoff_takeover_staleness_s": [999],
+            "handoff_no_agent_takeovers": 5,
+            "user_constraint_change_proposals": 4,
+            "capture_gaps_count": 7,
+            "capture_gaps_estimated_events": 12,
+        },
+    ]
+    raw_mix["sessions"] = [
+        {
+            "session_ref": "sha256:" + ("1" * 64),
+            "task_id": "t-ok-1",
+            "repo_id": "repo-active",
+            "harness_id": "claude-code",
+            "os_name": "windows",
+            "period_id": "2026-W50",
+            "turns": 4,
+            "tokens": 400,
+            "duration_ms": 1000,
+        },
+        {
+            "session_ref": "sha256:" + ("2" * 64),
+            "task_id": "t-unavail-2",
+            "repo_id": "repo-active",
+            "harness_id": "claude-code",
+            "os_name": "windows",
+            "period_id": "2026-W50",
+            "turns": 100,
+            "tokens": 9000,
+            "duration_ms": 50000,
+        },
+    ]
+    mix_res = compute_metrics_oracle(parse_metrics_input(raw_mix))
+    mp = next(p for p in mix_res.passive_slices if p.task_kind == "ops")
+    assert (mp.status, mp.claim_label, mp.capture_tier) == (MetricStatus.OK, ClaimLabel.CORRELATIONAL, "mixed")
+    assert (mp.task_count, mp.known_outcome_count, mp.unknown_outcome_count, mp.success_count, mp.failure_count) == (
+        2, 1, 1, 1, 0,
+    )
+    assert mp.repeat_error_known_tasks == 1 and mp.repeat_error_after_lesson_rate == pytest.approx(0.0)
+    assert (mp.tool_calls_success, mp.tool_calls_failed, mp.tool_calls_unknown) == (3, 1, 1)
+    assert mp.tool_error_rate == pytest.approx(0.25)
+    assert mp.time_to_green_tasks == 1 and mp.time_to_green_mean_ms == pytest.approx(500.0)
+    assert mp.handoff_agent_updates_per_task == pytest.approx(2.0)
+    assert mp.handoff_worker_refreshes_per_task == pytest.approx(1.0)
+    assert mp.handoff_staleness_mean_s == pytest.approx(10.0)
+    assert (mp.handoff_no_agent_takeovers, mp.user_constraint_change_proposals) == (0, 1)
+    assert mp.turns_unavailable_count == 1
+    assert mp.turns_mean == pytest.approx(4.0)
+    assert mp.tokens_mean == pytest.approx(400.0)
+    assert mp.duration_mean_ms == pytest.approx(1000.0)
+    assert (mp.capture_gaps_count, mp.capture_gaps_estimated_events, mp.unavailable_count) == (1, 2, 1)
+    tr0 = mix_res.trends[0]
+    assert (tr0.tasks_observed, tr0.unknown_outcomes) == (1, 1)
+    assert tr0.tool_error_rate == pytest.approx(0.25)
+
+    # All-unavailable slice under automatic_capture=True: must be UNKNOWN + UNAVAILABLE claim + None rates (never 0.0).
+    raw_all_u = copy.deepcopy(raw_mix)
+    raw_all_u["tasks"] = [cast(list[dict[str, JsonValue]], raw_mix["tasks"])[1]]
+    raw_all_u["sessions"] = [cast(list[dict[str, JsonValue]], raw_mix["sessions"])[1]]
+    u_res = compute_metrics_oracle(parse_metrics_input(raw_all_u))
+    up = next(p for p in u_res.passive_slices if p.task_kind == "ops")
+    assert (up.status, up.claim_label, up.capture_tier) == (
+        MetricStatus.UNKNOWN, ClaimLabel.UNAVAILABLE, "unavailable",
+    )
+    assert (up.handoff_agent_updates_per_task, up.handoff_worker_refreshes_per_task, up.tool_error_rate,
+            up.turns_mean, up.turns_unavailable_count, up.capture_gaps_count) == (None, None, None, None, 1, 0)
+    assert (u_res.trends[0].tasks_observed, u_res.trends[0].unknown_outcomes, u_res.trends[0].claim_label) == (
+        0, 1, ClaimLabel.UNAVAILABLE,
+    )
+
     assert SkillRef("skill-x", 0, 1, "sha256:" + ("a" * 64)).key() == ("skill-x", 0, 1, "sha256:" + ("a" * 64))
     assert DurabilityObservation(DurabilityTier.POWER_LOSS).tier is DurabilityTier.POWER_LOSS

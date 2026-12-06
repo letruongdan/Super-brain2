@@ -344,8 +344,7 @@ def compute_funnel(
 
 
 def compute_passive(
-    repo_cfg: dict[str, m.RepoObservationConfig],
-    tasks_by_id: dict[str, m.TaskObservationRecord],
+    repo_cfg: dict[str, m.RepoObservationConfig], tasks_by_id: dict[str, m.TaskObservationRecord],
     sessions_by_id: dict[str, m.SessionTelemetryRecord],
 ) -> tuple[tuple[PassiveSliceMetrics, ...], bool, tuple[str, ...]]:
     t_grp: dict[tuple[str, str, str], list[m.TaskObservationRecord]] = defaultdict(list)
@@ -356,7 +355,8 @@ def compute_passive(
         t_grp[(t.repo_id, t.harness_id, t.task_kind)].append(t)
         if (cfg := repo_cfg.get(t.repo_id)) is not None and cfg.automatic_capture:
             tiers_h[t.harness_id].add(t.capture_tier)
-            gaps_h[t.harness_id] += t.capture_gaps_count
+            if t.capture_tier is not m.CaptureTier.UNAVAILABLE:
+                gaps_h[t.harness_id] += t.capture_gaps_count
     for s in sessions_by_id.values():
         s_grp[(s.repo_id, s.harness_id)].append(s)
     keys = set(t_grp) | {
@@ -368,43 +368,42 @@ def compute_passive(
         repo_id, harness_id, task_kind = rk
         cfg = repo_cfg.get(repo_id)
         auto_on, manual_on = (cfg.automatic_capture, cfg.manual_submission) if cfg is not None else (False, False)
-        tl, sl = t_grp.get(rk, []), s_grp.get((repo_id, harness_id), [])
-        nt, ns = len(tl), len(sl)
-        tl_on, sl_on = (tl, sl) if auto_on else ([], [])
+        tl = t_grp.get(rk, [])
+        sl = [s for s in s_grp.get((repo_id, harness_id), [])
+              if (st_t := tasks_by_id.get(s.task_id)) is None or st_t.task_kind == task_kind]
+        nt, ns, tl_on = len(tl), len(sl), (tl if auto_on else [])
         obs_tl = [t for t in tl_on if t.capture_tier is not m.CaptureTier.UNAVAILABLE]
+        sl_obs = [s for s in sl if auto_on and (
+            (st_t := tasks_by_id.get(s.task_id)) is None or st_t.capture_tier is not m.CaptureTier.UNAVAILABLE)]
         tiers = {t.capture_tier for t in tl_on}
         tier_s = next(iter(tiers)).value if len(tiers) == 1 else ("mixed" if tiers else m.CaptureTier.UNAVAILABLE.value)
-        succ = sum(1 for t in tl_on if outcome_known(t) and t.observed_outcome is m.OutcomeValue.SUCCESS)
-        fail = sum(1 for t in tl_on if outcome_known(t) and t.observed_outcome is m.OutcomeValue.FAILURE)
+        succ = sum(1 for t in obs_tl if outcome_known(t) and t.observed_outcome is m.OutcomeValue.SUCCESS)
+        fail = sum(1 for t in obs_tl if outcome_known(t) and t.observed_outcome is m.OutcomeValue.FAILURE)
         unk, obs_t = nt - succ - fail, len(obs_tl)
-        corr_t = sum(1 for t in obs_tl if t.user_correction_count > 0)
         corr_ev = sum(t.user_correction_count for t in obs_tl)
-        rep_vals = [t.repeat_error_after_lesson for t in tl_on if t.repeat_error_after_lesson is not None]
-        tc_s, tc_f = sum(t.tool_calls_success for t in tl_on), sum(t.tool_calls_failed for t in tl_on)
-        ttg = [t.time_to_green_ms for t in tl_on if t.time_to_green_ms is not None]
-        turns = [s.turns for s in sl_on if s.turns is not None]
-        toks = [s.tokens for s in sl_on if s.tokens is not None]
-        durs = [s.duration_ms for s in sl_on if s.duration_ms is not None]
-        tc_k = tc_s + tc_f
-        st, st_reason, claim = (
-            (m.MetricStatus.UNAVAILABLE, "repo_policy_missing" if cfg is None else "automatic_capture_disabled",
-             m.ClaimLabel.UNAVAILABLE) if not auto_on else
-            (st_on := (m.MetricStatus.OK if obs_t > 0
-                       else (m.MetricStatus.UNKNOWN if unk > 0 else m.MetricStatus.UNAVAILABLE)),
-             "ok" if st_on is m.MetricStatus.OK else "no_observed_tasks", m.ClaimLabel.CORRELATIONAL)
-        )
+        rep_vals = [t.repeat_error_after_lesson for t in obs_tl if t.repeat_error_after_lesson is not None]
+        tc_s, tc_f = sum(t.tool_calls_success for t in obs_tl), sum(t.tool_calls_failed for t in obs_tl)
+        ttg = [t.time_to_green_ms for t in obs_tl if t.time_to_green_ms is not None]
+        turns = [s.turns for s in sl_obs if s.turns is not None]
+        toks = [s.tokens for s in sl_obs if s.tokens is not None]
+        durs = [s.duration_ms for s in sl_obs if s.duration_ms is not None]
+        st = (m.MetricStatus.UNAVAILABLE if not auto_on else m.MetricStatus.OK if obs_t > 0
+              else (m.MetricStatus.UNKNOWN if unk > 0 else m.MetricStatus.UNAVAILABLE))
+        st_reason = (("repo_policy_missing" if cfg is None else "automatic_capture_disabled") if not auto_on
+                     else ("ok" if obs_t > 0 else "no_observed_tasks"))
+        claim = m.ClaimLabel.CORRELATIONAL if (auto_on and obs_t > 0) else m.ClaimLabel.UNAVAILABLE
         out.append(PassiveSliceMetrics(
-            repo_id, harness_id, task_kind, auto_on, manual_on, st, st_reason,
-            nt, succ + fail, unk, succ, fail, (corr_t / obs_t) if obs_t > 0 else None, corr_ev,
+            repo_id, harness_id, task_kind, auto_on, manual_on, st, st_reason, nt, succ + fail, unk, succ, fail,
+            (sum(1 for t in obs_tl if t.user_correction_count > 0) / obs_t) if obs_t > 0 else None, corr_ev,
             (sum(int(v) for v in rep_vals) / len(rep_vals)) if rep_vals else None, len(rep_vals),
-            (tc_f / tc_k) if tc_k > 0 else None, tc_s, tc_f, sum(t.tool_calls_unknown for t in tl_on),
-            _mean(ttg), len(ttg),
-            (sum(t.handoff_agent_updates for t in tl_on) / nt) if (auto_on and nt > 0) else None,
-            (sum(t.handoff_worker_refreshes for t in tl_on) / nt) if (auto_on and nt > 0) else None,
-            _mean([v for t in tl_on for v in t.handoff_takeover_staleness_s]),
-            sum(t.handoff_no_agent_takeovers for t in tl_on), sum(t.user_constraint_change_proposals for t in tl_on),
+            (tc_f / (tc_s + tc_f)) if (tc_s + tc_f) > 0 else None, tc_s, tc_f,
+            sum(t.tool_calls_unknown for t in obs_tl), _mean(ttg), len(ttg),
+            (sum(t.handoff_agent_updates for t in obs_tl) / obs_t) if obs_t > 0 else None,
+            (sum(t.handoff_worker_refreshes for t in obs_tl) / obs_t) if obs_t > 0 else None,
+            _mean([v for t in obs_tl for v in t.handoff_takeover_staleness_s]),
+            sum(t.handoff_no_agent_takeovers for t in obs_tl), sum(t.user_constraint_change_proposals for t in obs_tl),
             ns, _mean(turns), ns - len(turns), _mean(toks), ns - len(toks), _mean(durs), ns - len(durs),
-            tier_s, sum(t.capture_gaps_count for t in tl_on), sum(t.capture_gaps_estimated_events for t in tl_on),
+            tier_s, sum(t.capture_gaps_count for t in obs_tl), sum(t.capture_gaps_estimated_events for t in obs_tl),
             nt, unk, nt - obs_t, claim,
         ))
     reasons: list[str] = []
@@ -417,8 +416,7 @@ def compute_passive(
 
 
 def compute_skill_loop(
-    repo_cfg: dict[str, m.RepoObservationConfig],
-    tasks_by_id: dict[str, m.TaskObservationRecord],
+    repo_cfg: dict[str, m.RepoObservationConfig], tasks_by_id: dict[str, m.TaskObservationRecord],
     rehearsals: Sequence[m.HandoffRehearsalRecord],
 ) -> SkillLoopAggregate:
     mat = ag = rev = unauth = 0

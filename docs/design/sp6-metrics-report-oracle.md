@@ -10,51 +10,58 @@
 
 Owned implementation files:
 
-- [src/superbrain/domain/measurement/__init__.py](file:///C:/Users/letru/.gemini/antigravity/worktrees/8fcf4d1d-c386-4aba-9b98-aad4d9df5fa4/swarm-metrics-oracle-62163427/src/superbrain/domain/measurement/__init__.py) (exact 1-line package marker)
-- [src/superbrain/domain/measurement/metrics/models.py](file:///C:/Users/letru/.gemini/antigravity/worktrees/8fcf4d1d-c386-4aba-9b98-aad4d9df5fa4/swarm-metrics-oracle-62163427/src/superbrain/domain/measurement/metrics/models.py)
-- [src/superbrain/domain/measurement/metrics/calculator.py](file:///C:/Users/letru/.gemini/antigravity/worktrees/8fcf4d1d-c386-4aba-9b98-aad4d9df5fa4/swarm-metrics-oracle-62163427/src/superbrain/domain/measurement/metrics/calculator.py)
-- [src/superbrain/domain/measurement/metrics/__init__.py](file:///C:/Users/letru/.gemini/antigravity/worktrees/8fcf4d1d-c386-4aba-9b98-aad4d9df5fa4/swarm-metrics-oracle-62163427/src/superbrain/domain/measurement/metrics/__init__.py)
-- [src/superbrain/application/sp6_report.py](file:///C:/Users/letru/.gemini/antigravity/worktrees/8fcf4d1d-c386-4aba-9b98-aad4d9df5fa4/swarm-metrics-oracle-62163427/src/superbrain/application/sp6_report.py)
-- [tests/domain/test_sp6_metrics_oracle.py](file:///C:/Users/letru/.gemini/antigravity/worktrees/8fcf4d1d-c386-4aba-9b98-aad4d9df5fa4/swarm-metrics-oracle-62163427/tests/domain/test_sp6_metrics_oracle.py)
-- `tests/fixtures/sp6/metrics/*.json` (4 fixture files; `src/superbrain/cli/` untouched; no `tests/domain/__init__.py`).
+- [src/superbrain/domain/measurement/__init__.py](../../src/superbrain/domain/measurement/__init__.py) (exact 1-line package marker)
+- [src/superbrain/domain/measurement/metrics/models.py](../../src/superbrain/domain/measurement/metrics/models.py)
+- [src/superbrain/domain/measurement/metrics/calculator.py](../../src/superbrain/domain/measurement/metrics/calculator.py)
+- [src/superbrain/domain/measurement/metrics/__init__.py](../../src/superbrain/domain/measurement/metrics/__init__.py)
+- [src/superbrain/application/sp6_report.py](../../src/superbrain/application/sp6_report.py)
+- [tests/domain/test_sp6_metrics_oracle.py](../../tests/domain/test_sp6_metrics_oracle.py)
+- Fixtures:
+  - [tests/fixtures/sp6/metrics/funnel_retries_and_dups.json](../../tests/fixtures/sp6/metrics/funnel_retries_and_dups.json)
+  - [tests/fixtures/sp6/metrics/local_file_pin_restore_epochs.json](../../tests/fixtures/sp6/metrics/local_file_pin_restore_epochs.json)
+  - [tests/fixtures/sp6/metrics/passive_missing_capture_flags.json](../../tests/fixtures/sp6/metrics/passive_missing_capture_flags.json)
+  - [tests/fixtures/sp6/metrics/jev_cost_approvals_durability.json](../../tests/fixtures/sp6/metrics/jev_cost_approvals_durability.json)
+- `src/superbrain/cli/` untouched; no `tests/domain/__init__.py`.
 
 ---
 
 ## 2. Formal Metric Dictionary (`METRIC_DICTIONARY`)
 
-All 25 metrics are defined in `superbrain.domain.measurement.metrics.METRIC_DICTIONARY` and exposed cleanly via `get_metric_dictionary().to_json()`. Every passive, funnel, skill-loop, and trend metric is pinned to `ClaimLabel.CORRELATIONAL` (`"tương quan"`), or `ClaimLabel.UNAVAILABLE` (`"unavailable"`) when `automatic_capture == false` / repo policy is missing. Only `lesson_benefit_holdout` may receive `ClaimLabel.CAUSAL` (`"nhân quả"`) when `quality_gates_passed == true`, `control_n >= 30`, `treatment_n >= 30`, and finite estimate + CI exist.
+All 25 metrics are defined in `superbrain.domain.measurement.metrics.METRIC_DICTIONARY` and exposed cleanly via `get_metric_dictionary().to_json()`. Every row in the table below matches `METRIC_DICTIONARY` verbatim. Every passive, funnel, skill-loop, and trend metric is pinned to `ClaimLabel.CORRELATIONAL` (`"tương quan"`), or `ClaimLabel.UNAVAILABLE` (`"unavailable"`) when `automatic_capture == false`, repo policy is missing, a passive slice has zero observed tasks (`obs_t == 0`), or a trend period has no observed tasks, deliveries, or settled Jev invocations. Only `lesson_benefit_holdout` may receive `ClaimLabel.CAUSAL` (`"nhân quả"`) when `quality_gates_passed == true`, `control_n >= 30`, `treatment_n >= 30`, and finite estimate + CI exist.
 
 | `metric_id` | Category | Definition | Numerator | Denominator | Scope | Dedup Key | Filter Conditions | Observation Coverage Fields | Claim Label |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `skill_selected` | `skill_funnel` | L1 nominations in `prepare_task(mode=work)` | nominated `SkillRef`s | work deliveries | `(skill_ref, variant, repo, harness, os, selector)` | `(delivery_id, skill_ref)` | `mode=="work"`; excludes `discover`/redacted | `denominator`, `served_only_count`, `explicit_served_count`, `unattributed_local_digest_match_count` | `tương quan` |
-| `skill_served_delivery` | `skill_funnel` | L2 flushed Delivery `ServedReceipt`s | delivery `served_only` receipts | nominated deliveries | `(skill_ref, variant, repo, harness, os)` | `(delivery_id, skill_ref)` | `read_mode=="delivery"` & `state=="served_only"` | same as above | `tương quan` |
-| `skill_read_ack` | `skill_funnel` | L3 client-confirmed `ReadAck` bound to Delivery receipt | valid `ReadAck`s | delivery served receipts | `(skill_ref, variant, repo, harness, os)` | `(delivery_id, skill_ref)` | matching `task_id`, `principal_id`, `SkillRef`, `resource_digests` | same as above | `tương quan` |
-| `skill_served_only` | `skill_funnel` | Delivery `ServedReceipt`s without valid `ReadAck` | unacked delivery receipts | delivery served receipts | `(skill_ref, variant, repo, harness, os)` | `(delivery_id, skill_ref)` | never promoted to `read_ack`/`observed` | same as above | `tương quan` |
-| `skill_explicit_served` | `skill_funnel` | Explicit out-of-band reads isolated from delivery funnel | explicit served receipts | explicit read attempts | `(skill_ref, repo, harness, os)` | `served_receipt_id` | `read_mode=="explicit"` & `state=="served_only"` | same as above | `tương quan` |
-| `skill_agent_claimed` | `skill_funnel` | L4 agent-reported skill claims | `AgentSkillClaimRecord`s | tasks / deliveries | `(skill_ref, variant, repo, harness, os)` | `(task_id, delivery_id, skill_ref)` | agent-declared only; never implies loaded | same as above | `tương quan` |
-| `skill_observed` | `skill_funnel` | L5 `verified_host` observations bound to Delivery | `verified_host` delivery obs | delivery tasks | `(skill_ref, variant, repo, harness, os)` | `(delivery_id, skill_ref)` | excludes `local_only_without_delivery` & `unverified` | same as above | `tương quan` |
-| `skill_cross_repo_reuse` | `skill_loop` | Valid Delivery `ReadAck` loads outside `origin_repo_id` | `ReadAck`s with `repo != origin_repo` | valid `ReadAck`s | `(skill_ref, variant, repo, harness, os)` | `(delivery_id, skill_ref)` | excludes `served_only`/explicit/local | same as above | `tương quan` |
-| `skill_cross_harness_reuse` | `skill_loop` | Valid Delivery `ReadAck` loads outside `origin_harness_id` | `ReadAck`s with `harness != origin` | valid `ReadAck`s | `(skill_ref, variant, repo, harness, os)` | `(delivery_id, skill_ref)` | excludes `served_only`/explicit/local | same as above | `tương quan` |
-| `skill_post_use_patch_rate` | `skill_loop` | Skill patch rate after `ReadAck` delivery use | tasks patching `base_ref` after `ReadAck` | tasks with `ReadAck` | `(skill_ref, repo, harness, os)` | `(task_id, base_ref)` | `denominator > 0` else `insufficient_data` | same as above | `tương quan` |
-| `error_signature_repeat_before_after` | `skill_loop` | Repeat error rate before vs after skill | repeat tasks in cohort | observed cohort tasks | `(repo, harness, error_signature)` | `(task_id, error_signature)` | `automatic_capture==true` & `repeat_error_after_lesson != None` | `capture_tier`, `capture_gaps_count`, `capture_gaps_estimated_events`, `denominator`, `unknown_count` | `tương quan` |
-| `agent_vs_review_skill_rate` | `skill_loop` | Agent-authored vs review-authored skill rate | tasks authored per actor | tasks with `has_skill_material` | `(repo, harness)` | `task_id` | `automatic_capture==true` & `has_skill_material` | same as above | `tương quan` |
-| `handoff_rehearsal_results` | `skill_loop` | Handoff rehearsals by outcome & native/fixture | rehearsal counts | total rehearsals | `(direction, evidence_kind)` | `rehearsal_id` | `fixture` never counted as `native` | `denominator` | `tương quan` |
-| `task_observed_outcomes` | `passive_signal` | Known `success`/`failure` vs explicit `unknown` outcomes | complete verified outcomes | all tasks in slice | `(repo, harness, task_kind)` | `task_id` | missing/partial/unavailable stays `unknown` | `capture_tier`, `capture_gaps_count`, `capture_gaps_estimated_events`, `denominator`, `unknown_count` | `tương quan` |
-| `user_correction_rate` | `passive_signal` | Observed tasks with user corrections | tasks with `user_correction_count > 0` | observed tasks | `(repo, harness, task_kind)` | `task_id` | `automatic_capture==true`; `unavailable` excluded | same as above | `tương quan` |
-| `repeat_error_after_lesson_rate` | `passive_signal` | Tasks with repeat error after lesson | tasks with `repeat==true` | tasks with non-null flag | `(repo, harness, task_kind)` | `task_id` | `automatic_capture==true`; `None` stays `unknown` | same as above | `tương quan` |
-| `tool_error_rate` | `passive_signal` | Failed tool calls over known-outcome calls | `sum(failed)` | `sum(success + failed)` | `(repo, harness, task_kind)` | `task_id` | `automatic_capture==true`; `tool_calls_unknown` never `success` | same as above | `tương quan` |
-| `session_turns_tokens_duration` | `passive_signal` | Per-session turns, tokens, and duration means | `sum(available values)` | sessions providing field | `(repo, harness)` | `session_ref` | `automatic_capture==true`; `None` -> `unavailable_count` | `capture_tier`, `denominator`, `unavailable_count` | `tương quan` |
-| `time_to_green_test_ms` | `passive_signal` | Mean ms to first green test | `sum(time_to_green_ms)` | tasks reaching green | `(repo, harness, task_kind)` | `task_id` | `automatic_capture==true`; `None` -> unavailable | `capture_tier`, `capture_gaps_count`, `capture_gaps_estimated_events`, `denominator`, `unknown_count` | `tương quan` |
-| `handoff_updates_staleness_constraints` | `passive_signal` | Handoff updates, refreshes, takeover staleness, constraints | updates / staleness / proposals | tasks / takeovers | `(repo, harness, task_kind)` | `task_id` | `automatic_capture==true` | same as above | `tương quan` |
-| `jev_cost_split` | `cost` | Jev cost split (`known`, `unknown`, `unreconciled_reservation`) + drift | `Decimal` sum per state | Jev invocations (`skill_review` separated) | owner / store | `invocation_id` | unknown never `0`; drift vs pinned price | `denominator`, `unknown_count`, `unreconciled_reservation_count` | `tương quan` |
-| `approval_assurance_distribution` | `governance` | Approvals by `AssuranceLevel`, channel, `RiskLevel` | approval count | all deduped approvals | owner / store | `approval_id` | `assurance == assurance_for(channel)` | `denominator` | `tương quan` |
-| `active_durability_tier` | `storage` | Published OS/filesystem durability tier | active tier | 1 active store | data root | store | `power_loss_claim_allowed` iff `power_loss_durable` | `active_tier` | `tương quan` |
-| `lesson_benefit_holdout` | `holdout` | Standalone lesson ITT benefit + CI | treatment - control | enrolled tasks per arm | `(lesson_id, revision_epoch, revision, digest)` | `task_id` | `nhân quả` iff `quality_gates_passed` & `n>=30`/arm | `control_n`, `treatment_n`, `quality_gates_passed` | `nhân quả` (when gated) |
-| `sp6_period_trends` | `trends` | Period buckets for work deliveries, errors, Jev cost | period-scoped counts & sums | period records | `period_id` | `(period_id, entity_id)` | `insufficient_data` when `< 2` periods | `denominator`, `unknown_count` | `tương quan` |
+| `skill_selected` | `skill_funnel` | L1 nominations in prepare_task(mode=work) | nominated skill_refs | work deliveries | `(skill_ref, variant, repo, harness, os, selector)` | `(delivery_id, skill_ref)` | `mode=='work'; excludes discover/redacted` | `denominator`, `served_only_count`, `explicit_served_count`, `unattributed_local_digest_match_count` | `tương quan` |
+| `skill_served_delivery` | `skill_funnel` | L2 flushed Delivery ServedReceipts | delivery served_only receipts | nominated deliveries | `(skill_ref, variant, repo, harness, os)` | `(delivery_id, skill_ref)` | `read_mode=='delivery' & state=='served_only'` | same as above | `tương quan` |
+| `skill_read_ack` | `skill_funnel` | L3 client-confirmed ReadAcks bound to Delivery receipt | valid ReadAcks | delivery served receipts | `(skill_ref, variant, repo, harness, os)` | `(delivery_id, skill_ref)` | `matching task/principal/ref/resource_digests` | same as above | `tương quan` |
+| `skill_served_only` | `skill_funnel` | Delivery ServedReceipts without valid ReadAck | unacked delivery receipts | delivery served receipts | `(skill_ref, variant, repo, harness, os)` | `(delivery_id, skill_ref)` | `never promoted to read_ack/observed` | same as above | `tương quan` |
+| `skill_explicit_served` | `skill_funnel` | Explicit out-of-band reads isolated from delivery | explicit served receipts | explicit read attempts | `(skill_ref, repo, harness, os)` | `served_receipt_id` | `read_mode=='explicit' & state=='served_only'` | same as above | `tương quan` |
+| `skill_agent_claimed` | `skill_funnel` | L4 agent-reported applied_refs claims | agent_reported claims | tasks/deliveries | `(skill_ref, variant, repo, harness, os)` | `(task_id, delivery_id, skill_ref)` | `agent-declared only` | same as above | `tương quan` |
+| `skill_observed` | `skill_funnel` | L5 verified_host observations bound to Delivery | verified_host delivery obs | delivery tasks | `(skill_ref, variant, repo, harness, os)` | `(delivery_id, skill_ref)` | `excludes local_only_without_delivery & unverified` | same as above | `tương quan` |
+| `skill_cross_repo_reuse` | `skill_loop` | Valid Delivery ReadAck loads outside origin_repo_id | ReadAcks where repo != origin_repo | valid ReadAcks | `(skill_ref, variant, repo, harness, os)` | `(delivery_id, skill_ref)` | `excludes served_only/explicit/local` | same as above | `tương quan` |
+| `skill_cross_harness_reuse` | `skill_loop` | Valid Delivery ReadAck loads outside origin_harness | ReadAcks where harness != origin | valid ReadAcks | `(skill_ref, variant, repo, harness, os)` | `(delivery_id, skill_ref)` | `excludes served_only/explicit/local` | same as above | `tương quan` |
+| `skill_post_use_patch_rate` | `skill_loop` | Skill patch rate after ReadAck delivery use | tasks patching base_ref after ReadAck | tasks with ReadAck | `(skill_ref, repo, harness, os)` | `(task_id, base_ref)` | `denominator>0 else insufficient_data` | same as above | `tương quan` |
+| `error_signature_repeat_before_after` | `skill_loop` | Repeat error rate before vs after skill | repeat tasks in cohort | observed cohort tasks | `(repo, harness, error_signature)` | `(task_id, error_signature)` | `automatic_capture==true` | `capture_tier`, `capture_gaps_count`, `capture_gaps_estimated_events`, `denominator`, `unknown_count` | `tương quan` |
+| `agent_vs_review_skill_rate` | `skill_loop` | Agent-authored vs review-authored skill rate | tasks authored per actor | tasks with skill material | `(repo, harness)` | `task_id` | `automatic_capture==true & has_skill_material` | same as above | `tương quan` |
+| `handoff_rehearsal_results` | `skill_loop` | Handoff rehearsals by outcome & native/fixture | rehearsal counts | total rehearsals | `(direction, evidence_kind)` | `rehearsal_id` | `fixture never counted as native` | `denominator` | `tương quan` |
+| `task_observed_outcomes` | `passive_signal` | Known success/failure vs explicit unknown outcomes | complete verified outcomes | all tasks in slice | `(repo, harness, task_kind)` | `task_id` | `missing/partial/unavailable stays unknown` | `capture_tier`, `capture_gaps_count`, `capture_gaps_estimated_events`, `denominator`, `unknown_count` | `tương quan` |
+| `user_correction_rate` | `passive_signal` | Observed tasks with user corrections | tasks with corrections > 0 | observed tasks | `(repo, harness, task_kind)` | `task_id` | `automatic_capture==true; unavailable->excluded` | same as above | `tương quan` |
+| `repeat_error_after_lesson_rate` | `passive_signal` | Tasks with repeat error after lesson | tasks with repeat==true | tasks with non-null flag | `(repo, harness, task_kind)` | `task_id` | `automatic_capture==true; None->unknown` | same as above | `tương quan` |
+| `tool_error_rate` | `passive_signal` | Failed tool calls over known-outcome calls | sum(failed) | sum(success + failed) | `(repo, harness, task_kind)` | `task_id` | `automatic_capture==true; unknown never success` | same as above | `tương quan` |
+| `session_turns_tokens_duration` | `passive_signal` | Per-session turns, tokens, and duration | sum(available values) | sessions providing field | `(repo, harness)` | `session_ref` | `automatic_capture==true; None->unavailable` | `capture_tier`, `denominator`, `unavailable_count` | `tương quan` |
+| `time_to_green_test_ms` | `passive_signal` | Mean ms to first green test | sum(time_to_green_ms) | tasks reaching green | `(repo, harness, task_kind)` | `task_id` | `automatic_capture==true; None->unavailable` | `capture_tier`, `capture_gaps_count`, `capture_gaps_estimated_events`, `denominator`, `unknown_count` | `tương quan` |
+| `handoff_updates_staleness_constraints` | `passive_signal` | Handoff updates, takeover staleness, proposals | updates/staleness/proposals | tasks/takeovers | `(repo, harness, task_kind)` | `task_id` | `automatic_capture==true` | same as above | `tương quan` |
+| `jev_cost_split` | `cost` | Jev cost split: known, unknown, unreconciled + drift | Decimal sum per state | Jev invocations | `owner/store` | `invocation_id` | `unknown never 0; drift vs pinned price` | `denominator`, `unknown_count`, `unreconciled_reservation_count` | `tương quan` |
+| `approval_assurance_distribution` | `governance` | Approvals by AssuranceLevel, channel, risk | approval count | all approvals | `owner/store` | `approval_id` | `assurance matches channel` | `denominator` | `tương quan` |
+| `active_durability_tier` | `storage` | Published OS/filesystem durability tier | active tier | 1 active store | `data_root` | `store` | `power_loss_durable only if confirmed` | `active_tier` | `tương quan` |
+| `lesson_benefit_holdout` | `holdout` | Standalone lesson ITT benefit + CI | treatment - control | enrolled tasks per arm | `(lesson_ref)` | `task_id` | `causal iff quality_gates_passed & n>=30/arm` | `control_n`, `treatment_n`, `quality_gates_passed` | `nhân quả` |
+| `sp6_period_trends` | `trends` | Period buckets for work deliveries, errors, Jev cost | period-scoped counts & sums | period records | `period_id` | `(period_id, entity_id)` | `insufficient_data when <2 periods` | `denominator`, `unknown_count` | `tương quan` |
+
+> **Implementation note on `automatic_capture == true` filters**: In `compute_passive`, `compute_skill_loop`, and `_compute_trends`, tasks with `capture_tier == CaptureTier.UNAVAILABLE` are always excluded from observed denominators (`obs_tl`, `sl_obs`), skill-loop cohorts (including `error_signature_repeat_before_after`, which additionally requires `repeat_error_after_lesson is not None`), and trend error/correction rates. Unobserved/unavailable tasks remain explicitly accounted for in `unknown_outcome_count` and `unavailable_count` (`nt - obs_t`).
 
 ---
 
-## 3. Strict 5-Level Separation, Full `SkillRef`, and Breakdowns
+## 3. Strict 5-Level Separation, `SkillRef`, Version Fence, and Isolation
 
 1. **Five orthogonal levels (never conflated)**:
    - **Level 1 (`selected`)**: Work deliveries (`mode == "work"`) nominating `SkillRef` in `prepare_task`. `mode == "discover"` deliveries are excluded completely and tracked in `funnel_audit.excluded_discover_count`. Identical retries (`replayed=True/False`, identical semantic fields) dedup cleanly on `delivery_id` (`deduped_delivery_replay_count`); conflicting duplicate payloads fail closed with `BrainError(INTEGRITY_FAILURE)`.
@@ -66,14 +73,22 @@ All 25 metrics are defined in `superbrain.domain.measurement.metrics.METRIC_DICT
    - Every slice keys cleanly on `((skill_id, revision_epoch, revision, digest), repo_id, harness_id, os_name)` and attaches `variant_id` (or `"unregistered"`) plus `rules_selected` / `jev_selected` (`SelectorPath`) counts.
    - Because two `SkillRef`s with identical `(skill_id, revision)` across two `revision_epoch`s after a restore carry distinct 4-tuples, restore collisions never collapse slices.
    - Deduplication unit at delivery level is `(delivery_id, skill_ref)` alongside distinct `task_id` (`*_tasks` fields), guaranteeing `0 <= read_ack <= served <= selected`, `served_only == served - read_ack`, and `observed <= served`.
+3. **Spec-Pin Version Fence (`parse_metrics_input`)**:
+   - When `spec_sha256` is supplied in JSON input, `parse_metrics_input` checks `spec_sha256 == PINNED_SPEC_SHA256`. Any mismatch fails closed with `BrainError(ErrorCode.UNSUPPORTED_VERSION, "spec_sha256 mismatch")` instead of silently computing oracle metrics against stale or foreign spec revisions.
+4. **Passive `task_kind` & `CaptureTier.UNAVAILABLE` Isolation**:
+   - `compute_passive` joins `SessionTelemetryRecord` rows to `TaskObservationRecord` via `tasks_by_id.get(s.task_id)` and restricts `sl` to matching `task_kind` (`or task_kind` when `task_id` is absent from `tasks_by_id`), preventing cross-`task_kind` session double-counting.
+   - Under `automatic_capture == True`, only tasks with `capture_tier != CaptureTier.UNAVAILABLE` enter `obs_tl` (and non-`UNAVAILABLE` sessions enter `sl_obs`), as well as `gaps_h`, `compute_skill_loop`, and trend numerators/denominators.
+   - Tasks with `CaptureTier.UNAVAILABLE` stay counted in `nt` (`denominator`), `unknown_outcome_count`, and `unavailable_count` (`nt - obs_t`) so partial or mixed capture neither hides unavailable tasks nor corrupts observed rates.
+   - When `obs_t == 0` under `automatic_capture == True`, `PassiveSliceMetrics.status` becomes `UNKNOWN` (if `unk > 0`) or `UNAVAILABLE`, `claim_label` stays `ClaimLabel.UNAVAILABLE` (`"unavailable"`), and all rate/mean fields remain `None`. Top-level `PassiveSignalsQueryResult.status` reports `UNKNOWN` over `UNAVAILABLE` deterministically regardless of slice order whenever any non-`OK` condition dominates without an `OK` slice.
+   - Similarly, `TrendBucket.claim_label` is `ClaimLabel.UNAVAILABLE` for empty periods having zero observed tasks, zero deliveries, and zero settled Jev invocations.
 
 ---
 
 ## 4. Typed Application Layer & Verbatim Canonical JSON Report Samples
 
-All application outputs in [src/superbrain/application/sp6_report.py](file:///C:/Users/letru/.gemini/antigravity/worktrees/8fcf4d1d-c386-4aba-9b98-aad4d9df5fa4/swarm-metrics-oracle-62163427/src/superbrain/application/sp6_report.py) are frozen `@dataclass(slots=True)` DTOs (`MetricDictionaryReport`, `SkillUsageQueryResult`, `PassiveSignalsQueryResult`, `JevCostQueryResult`, `Sp6MetricsReport`) serializing deterministically via `superbrain.core.canonical.canonical_json`.
+All application outputs in [src/superbrain/application/sp6_report.py](../../src/superbrain/application/sp6_report.py) are frozen `@dataclass(slots=True)` DTOs (`MetricDictionaryReport`, `SkillUsageQueryResult`, `PassiveSignalsQueryResult`, `JevCostQueryResult`, `Sp6MetricsReport`) serializing deterministically via `superbrain.core.canonical.canonical_json` (`to_json()`). Each sample below is the **exact, un-omitted** `json.dumps(json.loads(...to_json()), indent=2, ensure_ascii=False)` rendering of the real oracle output (identical canonical keys and values, zero omitted fields or slices).
 
-### Sample A: Skill Funnel (`funnel_retries_and_dups.json` via `build_sp6_metrics_report_from_dict(...).skill_usage.to_json()`)
+### Sample A: Skill Funnel (`funnel_retries_and_dups.json` via `query_skill_usage(parse_metrics_input(...)).to_json()`, identical to `build_sp6_metrics_report_from_dict(...).skill_usage.to_json()`)
 
 ```json
 {
@@ -121,6 +136,20 @@ All application outputs in [src/superbrain/application/sp6_report.py](file:///C:
         "served_only_tasks": 1,
         "served_tasks": 2
       },
+      "meta": {
+        "author_kind": "agent",
+        "family_id": "fam-verify",
+        "origin_harness_id": "claude-code",
+        "origin_repo_id": "repo-alpha",
+        "ref": {
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "revision": 2,
+          "revision_epoch": 1,
+          "skill_id": "skill-verify"
+        },
+        "scope": "owner",
+        "variant_id": "var-strict"
+      },
       "os_name": "linux",
       "patches_after_read_ack": 0,
       "patches_without_read_ack": 0,
@@ -146,7 +175,7 @@ All application outputs in [src/superbrain/application/sp6_report.py](file:///C:
 }
 ```
 
-### Sample B: Passive Missing Data & Disabled Capture (`passive_missing_capture_flags.json` via `query_passive_signals(...).to_json()`)
+### Sample B: Passive Missing Data & Disabled Capture (`passive_missing_capture_flags.json` via `query_passive_signals(parse_metrics_input(...)).to_json()`)
 
 ```json
 {
@@ -156,6 +185,11 @@ All application outputs in [src/superbrain/application/sp6_report.py](file:///C:
     "capture_gaps_asymmetric_across_harnesses"
   ],
   "cross_harness_comparability_warning": true,
+  "pins": {
+    "base_commit": "ea38307d415a539d7c2194e62f6ecb25585cb760",
+    "spec_path": "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md",
+    "spec_sha256": "46DC446FC0B7427EA2E14751AB10340E2A872400EE1F82753276CB12091DD344"
+  },
   "slices": [
     {
       "automatic_capture_enabled": true,
@@ -168,7 +202,15 @@ All application outputs in [src/superbrain/application/sp6_report.py](file:///C:
         "unavailable_count": 0,
         "unknown_count": 2
       },
+      "handoffs": {
+        "agent_updates_per_task": 0.6666666666666666,
+        "constraint_proposals": 1,
+        "no_agent_takeovers": 1,
+        "staleness_mean_s": 15.0,
+        "worker_refreshes_per_task": 0.6666666666666666
+      },
       "harness_id": "claude-code",
+      "manual_submission_enabled": true,
       "outcomes": {
         "failure_count": 0,
         "known_outcome_count": 1,
@@ -177,6 +219,8 @@ All application outputs in [src/superbrain/application/sp6_report.py](file:///C:
         "unknown_outcome_count": 2
       },
       "reason": "ok",
+      "repeat_error_after_lesson_rate": 0.5,
+      "repeat_error_known_tasks": 2,
       "repo_id": "repo-active",
       "sessions": {
         "duration_mean_ms": 5000.0,
@@ -189,12 +233,65 @@ All application outputs in [src/superbrain/application/sp6_report.py](file:///C:
       },
       "status": "ok",
       "task_kind": "bugfix",
+      "time_to_green_mean_ms": 1200.0,
+      "time_to_green_tasks": 1,
       "tool_calls_failed": 2,
       "tool_calls_success": 6,
       "tool_calls_unknown": 6,
       "tool_error_rate": 0.25,
       "user_correction_events": 1,
       "user_correction_rate": 0.3333333333333333
+    },
+    {
+      "automatic_capture_enabled": true,
+      "claim_label": "tương quan",
+      "coverage": {
+        "capture_gaps_count": 2,
+        "capture_gaps_estimated_events": 5,
+        "capture_tier": "unverified",
+        "denominator": 1,
+        "unavailable_count": 0,
+        "unknown_count": 0
+      },
+      "handoffs": {
+        "agent_updates_per_task": 0.0,
+        "constraint_proposals": 0,
+        "no_agent_takeovers": 0,
+        "staleness_mean_s": null,
+        "worker_refreshes_per_task": 0.0
+      },
+      "harness_id": "codex",
+      "manual_submission_enabled": true,
+      "outcomes": {
+        "failure_count": 1,
+        "known_outcome_count": 1,
+        "success_count": 0,
+        "task_count": 1,
+        "unknown_outcome_count": 0
+      },
+      "reason": "ok",
+      "repeat_error_after_lesson_rate": null,
+      "repeat_error_known_tasks": 0,
+      "repo_id": "repo-active",
+      "sessions": {
+        "duration_mean_ms": null,
+        "duration_unavailable_count": 0,
+        "session_count": 0,
+        "tokens_mean": null,
+        "tokens_unavailable_count": 0,
+        "turns_mean": null,
+        "turns_unavailable_count": 0
+      },
+      "status": "ok",
+      "task_kind": "bugfix",
+      "time_to_green_mean_ms": null,
+      "time_to_green_tasks": 0,
+      "tool_calls_failed": 1,
+      "tool_calls_success": 3,
+      "tool_calls_unknown": 0,
+      "tool_error_rate": 0.25,
+      "user_correction_events": 0,
+      "user_correction_rate": 0.0
     },
     {
       "automatic_capture_enabled": false,
@@ -207,7 +304,15 @@ All application outputs in [src/superbrain/application/sp6_report.py](file:///C:
         "unavailable_count": 1,
         "unknown_count": 1
       },
+      "handoffs": {
+        "agent_updates_per_task": null,
+        "constraint_proposals": 0,
+        "no_agent_takeovers": 0,
+        "staleness_mean_s": null,
+        "worker_refreshes_per_task": null
+      },
       "harness_id": "claude-code",
+      "manual_submission_enabled": true,
       "outcomes": {
         "failure_count": 0,
         "known_outcome_count": 0,
@@ -216,10 +321,78 @@ All application outputs in [src/superbrain/application/sp6_report.py](file:///C:
         "unknown_outcome_count": 1
       },
       "reason": "automatic_capture_disabled",
+      "repeat_error_after_lesson_rate": null,
+      "repeat_error_known_tasks": 0,
       "repo_id": "repo-disabled",
+      "sessions": {
+        "duration_mean_ms": null,
+        "duration_unavailable_count": 1,
+        "session_count": 1,
+        "tokens_mean": null,
+        "tokens_unavailable_count": 1,
+        "turns_mean": null,
+        "turns_unavailable_count": 1
+      },
       "status": "unavailable",
       "task_kind": "bugfix",
+      "time_to_green_mean_ms": null,
+      "time_to_green_tasks": 0,
+      "tool_calls_failed": 0,
+      "tool_calls_success": 0,
+      "tool_calls_unknown": 0,
       "tool_error_rate": null,
+      "user_correction_events": 0,
+      "user_correction_rate": null
+    },
+    {
+      "automatic_capture_enabled": false,
+      "claim_label": "unavailable",
+      "coverage": {
+        "capture_gaps_count": 0,
+        "capture_gaps_estimated_events": 0,
+        "capture_tier": "unavailable",
+        "denominator": 1,
+        "unavailable_count": 1,
+        "unknown_count": 1
+      },
+      "handoffs": {
+        "agent_updates_per_task": null,
+        "constraint_proposals": 0,
+        "no_agent_takeovers": 0,
+        "staleness_mean_s": null,
+        "worker_refreshes_per_task": null
+      },
+      "harness_id": "claude-code",
+      "manual_submission_enabled": false,
+      "outcomes": {
+        "failure_count": 0,
+        "known_outcome_count": 0,
+        "success_count": 0,
+        "task_count": 1,
+        "unknown_outcome_count": 1
+      },
+      "reason": "repo_policy_missing",
+      "repeat_error_after_lesson_rate": null,
+      "repeat_error_known_tasks": 0,
+      "repo_id": "repo-unlisted",
+      "sessions": {
+        "duration_mean_ms": null,
+        "duration_unavailable_count": 0,
+        "session_count": 0,
+        "tokens_mean": null,
+        "tokens_unavailable_count": 0,
+        "turns_mean": null,
+        "turns_unavailable_count": 0
+      },
+      "status": "unavailable",
+      "task_kind": "bugfix",
+      "time_to_green_mean_ms": null,
+      "time_to_green_tasks": 0,
+      "tool_calls_failed": 0,
+      "tool_calls_success": 0,
+      "tool_calls_unknown": 0,
+      "tool_error_rate": null,
+      "user_correction_events": 0,
       "user_correction_rate": null
     }
   ],
@@ -227,35 +400,10 @@ All application outputs in [src/superbrain/application/sp6_report.py](file:///C:
 }
 ```
 
-### Sample C: Jev Cost Split, Approval Assurance, Durability, Lessons, Trends (`jev_cost_approvals_durability.json`)
+### Sample C: Full `Sp6MetricsReport` (`jev_cost_approvals_durability.json` via `build_sp6_metrics_report_from_dict(...).to_json()`)
 
 ```json
 {
-  "jev_cost": {
-    "status": "ok",
-    "summary": {
-      "conservative_total_exposure": "1.575",
-      "cost_ceiling": "10",
-      "invocation_count": 5,
-      "known_cost": "0.425",
-      "outcome_unknown_amount": "0.25",
-      "outcome_unknown_count": 1,
-      "price_drift_count": 1,
-      "price_drift_ids_truncated": false,
-      "price_drift_invocation_ids": ["inv-known-drift"],
-      "price_drift_warning": true,
-      "reserved_amount": "0.4",
-      "reserved_count": 1,
-      "settled_count": 2,
-      "skill_review_invocation_count": 1,
-      "skill_review_unknown_cost_count": 0,
-      "unknown_cost_count": 1,
-      "unknown_cost_reserved_exposure": "0.5",
-      "unreconciled_reservation_amount": "0.65",
-      "unreconciled_reservation_count": 2,
-      "unresolved_accounting_locks_count": 2
-    }
-  },
   "approval_assurance": {
     "by_assurance": {
       "confirm_only": 1,
@@ -270,7 +418,10 @@ All application outputs in [src/superbrain/application/sp6_report.py](file:///C:
       "ssh_sk_verified": 0,
       "terminal": 1
     },
-    "by_risk": {"high": 1, "low": 2},
+    "by_risk": {
+      "high": 1,
+      "low": 2
+    },
     "confirm_only_count": 1,
     "high_risk_key_authorization_count": 1,
     "total_approvals": 3
@@ -278,36 +429,286 @@ All application outputs in [src/superbrain/application/sp6_report.py](file:///C:
   "durability": {
     "active_tier": "process_crash_durable",
     "power_loss_claim_allowed": false,
-    "reasons": ["windows_fsync_dir_unverified"]
+    "reasons": [
+      "windows_fsync_dir_unverified"
+    ]
   },
-  "lesson_benefits_status": "ok",
+  "jev_cost": {
+    "pins": {
+      "base_commit": "ea38307d415a539d7c2194e62f6ecb25585cb760",
+      "spec_path": "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md",
+      "spec_sha256": "46DC446FC0B7427EA2E14751AB10340E2A872400EE1F82753276CB12091DD344"
+    },
+    "status": "ok",
+    "summary": {
+      "conservative_total_exposure": "1.575",
+      "cost_ceiling": "10",
+      "invocation_count": 5,
+      "known_cost": "0.425",
+      "outcome_unknown_amount": "0.25",
+      "outcome_unknown_count": 1,
+      "price_drift_count": 1,
+      "price_drift_ids_truncated": false,
+      "price_drift_invocation_ids": [
+        "inv-known-drift"
+      ],
+      "price_drift_warning": true,
+      "reserved_amount": "0.4",
+      "reserved_count": 1,
+      "settled_count": 2,
+      "skill_review_invocation_count": 1,
+      "skill_review_unknown_cost_count": 0,
+      "unknown_cost_count": 1,
+      "unknown_cost_reserved_exposure": "0.5",
+      "unreconciled_reservation_amount": "0.65",
+      "unreconciled_reservation_count": 2,
+      "unresolved_accounting_locks_count": 2
+    }
+  },
   "lesson_benefits": [
     {
       "ci_high": -0.1,
       "ci_low": -0.4,
       "claim_label": "nhân quả",
       "control_n": 35,
+      "digest": "sha256:1010101010101010101010101010101010101010101010101010101010101010",
       "effect_estimate": -0.25,
       "failure_reasons": [],
       "lesson_id": "lesson-causal-pass",
       "quality_gates_passed": true,
+      "revision": 1,
+      "revision_epoch": 0,
       "status": "ok",
       "treatment_n": 38
+    },
+    {
+      "ci_high": 0.0,
+      "ci_low": -0.3,
+      "claim_label": "tương quan",
+      "control_n": 50,
+      "digest": "sha256:3030303030303030303030303030303030303030303030303030303030303030",
+      "effect_estimate": -0.15,
+      "failure_reasons": [
+        "multiple_testing_bh_failed"
+      ],
+      "lesson_id": "lesson-failed-gate",
+      "quality_gates_passed": false,
+      "revision": 1,
+      "revision_epoch": 0,
+      "status": "insufficient_data",
+      "treatment_n": 50
     },
     {
       "ci_high": -0.05,
       "ci_low": -0.35,
       "claim_label": "tương quan",
       "control_n": 29,
+      "digest": "sha256:2020202020202020202020202020202020202020202020202020202020202020",
       "effect_estimate": -0.2,
-      "failure_reasons": ["control_n_below_30"],
+      "failure_reasons": [
+        "control_n_below_30"
+      ],
       "lesson_id": "lesson-small-n",
       "quality_gates_passed": true,
+      "revision": 1,
+      "revision_epoch": 0,
       "status": "insufficient_data",
       "treatment_n": 40
     }
   ],
-  "trends_status": "ok",
+  "lesson_benefits_status": "ok",
+  "open_policy_decisions": [
+    {
+      "decision_id": "A-P1",
+      "policy": "Deduplicate deliveries by (delivery_id, skill_ref) alongside task_id; exclude mode=discover.",
+      "status": "locked_default",
+      "topic": "Funnel unit & discover exclusion"
+    },
+    {
+      "decision_id": "A-P2",
+      "policy": "Local files matching SHA-256 without MCP Delivery count only in unattributed_local_digest_match_count.",
+      "status": "locked_default",
+      "topic": "Local-file digest attribution"
+    },
+    {
+      "decision_id": "A-P3",
+      "policy": "Missing outcomes stay unknown; automatic_capture=false yields status=unavailable, never 0.",
+      "status": "locked_default",
+      "topic": "Missing outcomes & disabled capture"
+    },
+    {
+      "decision_id": "A-P4",
+      "policy": "Split known, unknown, unreconciled_reservation; default drift ratio 0.05 vs pinned price.",
+      "status": "locked_default",
+      "topic": "Jev cost split & price-drift tolerance"
+    },
+    {
+      "decision_id": "A-P5",
+      "policy": "Passive/funnel/skill-loop/trends stay 'tương quan'; 'nhân quả' requires gates + n>=30 per arm.",
+      "status": "locked_default",
+      "topic": "Claim labeling threshold"
+    },
+    {
+      "decision_id": "A-P6",
+      "policy": "Sort period_id buckets; warn when capture_tier or capture_gaps differ across harnesses.",
+      "status": "locked_default",
+      "topic": "Trend windowing & cross-harness warning"
+    }
+  ],
+  "passive_signals": {
+    "claim_label": "tương quan",
+    "comparability_reasons": [],
+    "cross_harness_comparability_warning": false,
+    "pins": {
+      "base_commit": "ea38307d415a539d7c2194e62f6ecb25585cb760",
+      "spec_path": "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md",
+      "spec_sha256": "46DC446FC0B7427EA2E14751AB10340E2A872400EE1F82753276CB12091DD344"
+    },
+    "slices": [
+      {
+        "automatic_capture_enabled": true,
+        "claim_label": "tương quan",
+        "coverage": {
+          "capture_gaps_count": 0,
+          "capture_gaps_estimated_events": 0,
+          "capture_tier": "verified_host",
+          "denominator": 2,
+          "unavailable_count": 0,
+          "unknown_count": 1
+        },
+        "handoffs": {
+          "agent_updates_per_task": 0.0,
+          "constraint_proposals": 0,
+          "no_agent_takeovers": 0,
+          "staleness_mean_s": null,
+          "worker_refreshes_per_task": 0.0
+        },
+        "harness_id": "claude-code",
+        "manual_submission_enabled": true,
+        "outcomes": {
+          "failure_count": 0,
+          "known_outcome_count": 1,
+          "success_count": 1,
+          "task_count": 2,
+          "unknown_outcome_count": 1
+        },
+        "reason": "ok",
+        "repeat_error_after_lesson_rate": null,
+        "repeat_error_known_tasks": 0,
+        "repo_id": "repo-alpha",
+        "sessions": {
+          "duration_mean_ms": null,
+          "duration_unavailable_count": 0,
+          "session_count": 0,
+          "tokens_mean": null,
+          "tokens_unavailable_count": 0,
+          "turns_mean": null,
+          "turns_unavailable_count": 0
+        },
+        "status": "ok",
+        "task_kind": "review",
+        "time_to_green_mean_ms": null,
+        "time_to_green_tasks": 0,
+        "tool_calls_failed": 1,
+        "tool_calls_success": 7,
+        "tool_calls_unknown": 0,
+        "tool_error_rate": 0.125,
+        "user_correction_events": 1,
+        "user_correction_rate": 0.5
+      }
+    ],
+    "status": "ok"
+  },
+  "pins": {
+    "base_commit": "ea38307d415a539d7c2194e62f6ecb25585cb760",
+    "spec_path": "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md",
+    "spec_sha256": "46DC446FC0B7427EA2E14751AB10340E2A872400EE1F82753276CB12091DD344"
+  },
+  "skill_loop": {
+    "agent_authored_count": 0,
+    "agent_authored_rate": null,
+    "authoring_status": "insufficient_data",
+    "claim_label": "tương quan",
+    "error_before_after": [],
+    "material_task_count": 0,
+    "rehearsal_fixture_count": 0,
+    "rehearsal_native_failed": 0,
+    "rehearsal_native_not_run": 0,
+    "rehearsal_native_passed": 0,
+    "rehearsal_total": 0,
+    "review_authored_count": 0,
+    "review_authored_rate": null,
+    "unauthored_or_pending_count": 0
+  },
+  "skill_usage": {
+    "claim_label": "tương quan",
+    "funnel_audit": {
+      "blocked_no_longer_eligible_count": 0,
+      "deduped_delivery_replay_count": 0,
+      "deduped_receipt_replay_count": 0,
+      "duplicate_read_ack_ignored_count": 0,
+      "excluded_discover_count": 0,
+      "explicit_served_count": 0,
+      "invalid_read_ack_count": 0,
+      "invalid_send_receipt_count": 0,
+      "observed_without_read_ack_count": 0,
+      "redacted_delivery_items_count": 0,
+      "unattributed_local_digest_match_count": 0,
+      "unverified_observed_count": 0,
+      "unverified_send_attempt_count": 0
+    },
+    "pins": {
+      "base_commit": "ea38307d415a539d7c2194e62f6ecb25585cb760",
+      "spec_path": "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md",
+      "spec_sha256": "46DC446FC0B7427EA2E14751AB10340E2A872400EE1F82753276CB12091DD344"
+    },
+    "slices": [
+      {
+        "blocked_no_longer_eligible_count": 0,
+        "claim_label": "tương quan",
+        "cross_harness_reuse_loads": null,
+        "cross_repo_reuse_loads": null,
+        "explicit_served_count": 0,
+        "harness_id": "claude-code",
+        "jev_selected": 1,
+        "levels": {
+          "agent_claimed": 0,
+          "agent_claimed_tasks": 0,
+          "observed": 0,
+          "observed_tasks": 0,
+          "read_ack": 1,
+          "read_ack_tasks": 1,
+          "selected": 2,
+          "selected_tasks": 2,
+          "served": 2,
+          "served_only": 1,
+          "served_only_tasks": 1,
+          "served_tasks": 2
+        },
+        "meta": null,
+        "os_name": "windows",
+        "patches_after_read_ack": 0,
+        "patches_without_read_ack": 0,
+        "post_use_patch_rate": 0.0,
+        "post_use_patch_status": "ok",
+        "repo_id": "repo-alpha",
+        "rules_selected": 1,
+        "selector_breakdown": {
+          "jev": 1,
+          "rules": 1
+        },
+        "skill_ref": {
+          "digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "skill-verify"
+        },
+        "unattributed_local_digest_match_count": 0,
+        "variant_id": "unregistered"
+      }
+    ],
+    "status": "ok"
+  },
   "trends": [
     {
       "claim_label": "tương quan",
@@ -335,7 +736,8 @@ All application outputs in [src/superbrain/application/sp6_report.py](file:///C:
       "user_correction_rate": 1.0,
       "work_deliveries": 1
     }
-  ]
+  ],
+  "trends_status": "ok"
 }
 ```
 
@@ -346,13 +748,13 @@ All application outputs in [src/superbrain/application/sp6_report.py](file:///C:
 | Oracle Input (`Stream A`) | Locked Source DTOs Verified on `sp3_skill_loop` / `sp4_review_promotion` / `main` | Remaining Store / Stream Adapter Needed at Integration |
 | --- | --- | --- |
 | `SkillRef`, `SkillVersionMeta`, `SkillPatchEventRecord` | `sp3_skill_loop:src/superbrain/core/skills.py`: `SkillRef`, `SkillRefWire`, `SkillDraft`, `SkillPatch`, `SkillStoredResult`, `SkillPendingResult`, `SkillPinResult`, `SkillNotStoredPolicyResult` | Map store skill registry rows (`family_id`, `variant_id`, `scope`, `origin_repo_id`, `origin_harness_id`, `author_kind`) + restore `revision_epoch` into `SkillVersionMeta` |
-| `SkillDeliveryRecord`, `SkillSendReceiptRecord`, `SkillReadAckRecord`, `AgentSkillClaimRecord`, `ObservedSkillUseRecord` | `sp3_skill_loop:src/superbrain/ports/continuity.py` (`ExposureEvidence`, `RecipientProfile`, `SessionRecord`), `src/superbrain/core/kernel.py` (`SelectorPath`, `ResourceDigest`) | Bind `prepare_task` delivery receipts, `get_artifact` `ServedReceipt`s, client `ReadAck`s, and `apply_task`/`capture_ingest` file-digest observations (`local_only_without_delivery`) into Stream A records |
-| `TaskObservationRecord`, `SessionTelemetryRecord` | `sp3_skill_loop:src/superbrain/ports/capture.py` (`CaptureEventRecord`, `ProducerCaptureGap`, `CaptureBatchAck`), `ports/continuity.py` (`SessionRecord`, `SessionSegmentRecord`, `ObservedSummary`, `ErrorSignatureSignal`, `TestRunSignal`, `TaskHandoffRecord`) | Aggregate capture events & `ProducerCaptureGap` per `task_id` / `session_ref`; map repo privacy flags from `application/privacy.py` (`automatic_capture`, `manual_submission`, `provider_egress`) |
-| `RepoObservationConfig` | `main:src/superbrain/application/privacy.py` / `RepoObservationConfig` policy flags (§14.2) | Project repo capture policy tuple cleanly before invoking oracle |
+| `SkillDeliveryRecord`, `SkillSendReceiptRecord`, `SkillReadAckRecord`, `AgentSkillClaimRecord`, `ObservedSkillUseRecord` | `sp3_skill_loop:src/superbrain/ports/continuity.py` (`ExposureEvidence`, `RecipientProfile`, `SessionRecord`), `main:src/superbrain/core/kernel.py` (`SelectorPath`, `ResourceDigest`) | Bind `prepare_task` delivery receipts, `get_artifact` `ServedReceipt`s, client `ReadAck`s, and `apply_task`/`capture_ingest` file-digest observations (`local_only_without_delivery`) into Stream A records |
+| `TaskObservationRecord`, `SessionTelemetryRecord` | `sp3_skill_loop:src/superbrain/ports/capture.py` (`CaptureEventRecord`, `ProducerCaptureGap`, `CaptureBatchAck`), `ports/continuity.py` (`SessionRecord`, `SessionSegmentRecord`, `ObservedSummary`, `ErrorSignatureSignal`, `TestRunSignal`, `TaskHandoffRecord`) | Aggregate capture events & `ProducerCaptureGap` per `task_id` / `session_ref`; join `SessionTelemetryRecord` by `task_id` for `task_kind` and `CaptureTier.UNAVAILABLE` filtering |
+| `RepoObservationConfig` | `main:src/superbrain/core/_kernel_workspace.py` (`RepoFlags`) & `main:src/superbrain/application/privacy.py` (`filter_policy_for`, `PrivacyFilter`) (§14.2) | Project `RepoFlags` (`automatic_capture`, `manual_submission`, `provider_egress`) into `RepoObservationConfig` tuples before invoking oracle |
 | `HandoffRehearsalRecord` | `sp3_skill_loop:src/superbrain/ports/continuity.py` (`ContinuityEventRow`, `TaskHandoffRecord`) | Record native vs fixture rehearsal outcome + `from_harness`/`to_harness` |
-| `JevInvocationRecord` (`skill_review` + `jev`) | `main:src/superbrain/core/kernel.py` (`InvocationState`), `application/_reservation.py`; `sp4_review_promotion:src/superbrain/ports/skill_review.py` (`ReviewHostReceipt`, `ReviewRunResult`, `ReviewProfileState`), `application/review_session.py` (`ReviewSession`) | Join Jev/review reservation ledger + pinned price table (`pinned_expected_amount`) + unresolved accounting lock count |
+| `JevInvocationRecord` (`skill_review` + `jev`) | `main:src/superbrain/core/kernel.py` (`InvocationState`, re-exported from `_kernel_jobs.py`), `application/_reservation.py` (`ReservationTable`); `sp4_review_promotion:src/superbrain/ports/skill_review.py` (`ReviewHostReceipt`, `ReviewRunResult`, `ReviewProfileState`), `application/review_session.py` (`ReviewSession`) | Join Jev/review reservation ledger + pinned price table (`pinned_expected_amount`) + unresolved accounting lock count |
 | `ApprovalAuditRecord` | `main:src/superbrain/core/_kernel_approval.py` (`ApprovalAction`, `ApprovalChannel`, `AssuranceLevel`, `RiskLevel`, `assurance_for`) | Export store approval audit log rows directly to `ApprovalAuditRecord` |
-| `DurabilityObservation` | `main:src/superbrain/ports/os.py` (`DurabilityTier`), `application/doctor.py` | Publish probed active `DurabilityTier` (`power_loss_durable` / `process_crash_durable` / `None`) + probe failure reasons |
+| `DurabilityObservation` | `main:src/superbrain/ports/os.py` (`DurabilityTier`, `DurabilityReport`), `main:src/superbrain/application/doctor.py` (`DoctorReport`, `format_doctor_text`) | Publish probed active `DurabilityTier` (`power_loss_durable` / `process_crash_durable` / `None`) + probe failure reasons |
 | `LessonBenefitInput` | Stream B (`sp6` holdout simulator / store holdout evaluator) | Map SP6 Stream B holdout output `(lesson_id, revision_epoch, revision, digest, control_n, treatment_n, effect_estimate, ci_low, ci_high, quality_gates_passed, failure_reasons)` directly into oracle |
 
 ---
@@ -361,13 +763,13 @@ All application outputs in [src/superbrain/application/sp6_report.py](file:///C:
 
 When integrating Stream A with the SP6 storage adapter and CLI (`report` / `metrics` commands), Milestone **M3** (§15 & parallel dev plan) requires **real Windows end-to-end execution** (not purely synthetic mocks):
 
-1. **Preconditions on host**: `doctor` verifies active durability tier (`DurabilityTier`) and records `power_loss_claim_allowed = (tier == power_loss_durable)`; if Windows `fsync` directory verification is unconfirmed, reports stay honestly on `process_crash_durable` or `unknown`.
+1. **Preconditions on host**: `doctor` (`DoctorReport`) verifies active `DurabilityTier` via `DurabilityReport` and records `power_loss_claim_allowed = (tier == power_loss_durable)`; if Windows `fsync` directory verification is unconfirmed, reports stay honestly on `process_crash_durable` or `unknown`.
 2. **Real task & skill bar (`>= 3` real tasks, `>= 2` real skills)**:
    - Execute at least 3 real developer tasks across real repositories / harness sessions using non-mocked `prepare_task(mode="work")` -> `get_artifact` -> `read_ack` -> host file exposure capture -> `task` telemetry.
    - Verify at least 2 real skills advance through `selected` -> `served` -> `read_ack` -> `observed` (`verified_host`), with >= 1 cross-repo or post-use patch signal, plus >= 1 negative boundary check (a `served_only` read or unattributed local file matching digest without MCP delivery stays strictly out of `read_ack`/`observed`).
 3. **Report honesty assertions during M3 signoff**:
-   - All passive, funnel, skill-loop, and trend report sections print `claim_label = "tương quan"` cleanly in canonical JSON.
-   - Any missing outcome, null session field, or disabled `automatic_capture` repo displays `unknown` / `unavailable` (`null`), never `0`.
+   - All passive, funnel, skill-loop, and trend report sections print `claim_label = "tương quan"` cleanly in canonical JSON (or `"unavailable"` where capture is absent/disabled).
+   - Any missing outcome, null session field, `CaptureTier.UNAVAILABLE` task, or disabled `automatic_capture` repo displays `unknown` / `unavailable` (`null`), never `0`.
    - Jev cost displays exact `Decimal` totals split across `known_cost`, `unknown_cost_reserved_exposure`, and `unreconciled_reservation_amount`, plus `price_drift_warning` if actual exceeds pinned price beyond `0.05`.
    - Approval distribution renders `ssh_key` high-risk count distinctly from `terminal` (`confirm_only`).
 
@@ -379,16 +781,16 @@ When integrating Stream A with the SP6 storage adapter and CLI (`report` / `metr
 | --- | --- | --- | --- |
 | `A-P1` | Funnel denominator & unit | Primary delivery unit `(delivery_id, skill_ref)` paired with distinct `task_id` (`*_tasks`); `mode="discover"` excluded from all 5 levels and trend work counts (`excluded_discover_count`). | `locked_default` |
 | `A-P2` | Local file digest attribution | Local file matches lacking a valid Delivery `ServedReceipt` (same `delivery_id`, `task_id`, `principal_id`, `repo_id`, `harness_id`, `skill_ref`, and non-empty sorted `resource_digests`) NEVER count as `observed`; counted only in `unattributed_local_digest_match_count`. | `locked_default` |
-| `A-P3` | Missing outcomes & disabled capture | Missing `observed_outcome`, incomplete observation, or `capture_tier == unavailable` stay explicit `unknown`/`unavailable`; `automatic_capture == False` or missing repo policy renders `status = "unavailable"`, `claim_label = "unavailable"`, numeric rates `None`. | `locked_default` |
+| `A-P3` | Missing outcomes, unavailable capture & disabled capture | Missing `observed_outcome`, incomplete observation, or `capture_tier == unavailable` stay explicit `unknown`/`unavailable` and are excluded from observed passive denominators and session telemetry means; `automatic_capture == False`, missing repo policy, or zero observed tasks renders `claim_label = "unavailable"` and numeric rates `None`. | `locked_default` |
 | `A-P4` | Jev cost split & price-drift ratio | Separate `known_cost`, `unknown_cost_count`/`reserved_exposure`, and `unreconciled_reservation` (`reserved + outcome_unknown`); default drift tolerance ratio `"0.05"` vs `pinned_expected_amount` (`> 0` when expected == `"0"`). `skill_review` counts tracked separately. | `locked_default` |
-| `A-P5` | Causal vs correlational claim bar | Passive, funnel, skill-loop, and trend outputs stay `"tương quan"`; `"nhân quả"` permitted solely on `LessonBenefitInput` with `quality_gates_passed == True`, `control_n >= 30`, `treatment_n >= 30`, and non-null estimate+CI. | `locked_default` |
-| `A-P6` | Trend bucketing & cross-harness warning | Sort caller-provided `period_id` buckets (`insufficient_data` when `< 2` periods); trigger `cross_harness_comparability_warning` whenever active `capture_tier` sets or `capture_gaps` presence differ across harnesses. | `locked_default` |
+| `A-P5` | Causal vs correlational claim bar | Passive, funnel, skill-loop, and trend outputs stay `"tương quan"` (or `"unavailable"` when uncaptured); `"nhân quả"` permitted solely on `LessonBenefitInput` with `quality_gates_passed == True`, `control_n >= 30`, `treatment_n >= 30`, and non-null estimate+CI. | `locked_default` |
+| `A-P6` | Trend bucketing & cross-harness warning | Sort caller-provided `period_id` buckets (`insufficient_data` when `< 2` periods; empty periods get `claim_label = "unavailable"`); trigger `cross_harness_comparability_warning` whenever active `capture_tier` sets or non-`UNAVAILABLE` `capture_gaps` presence differ across harnesses. | `locked_default` |
 
 ---
 
 ## 8. Positive / Negative Test Twin Inventory
 
-Every negative invariant in `tests/domain/test_sp6_metrics_oracle.py` is paired with its positive twin:
+Every negative invariant in [tests/domain/test_sp6_metrics_oracle.py](../../tests/domain/test_sp6_metrics_oracle.py) (20 pytest cases across oracle & architecture checks) is paired with its positive twin:
 
 1. **Local file vs MCP delivery (`local_file_pin_restore_epochs.json`)**:
    - *Negative*: `local_only_without_delivery=True` and `delivery_id=None` with matching `SKILL.md` digest -> `observed=0`, `selected=0`, `unattributed_local_digest_match_count=2`.
@@ -408,6 +810,9 @@ Every negative invariant in `tests/domain/test_sp6_metrics_oracle.py` is paired 
 6. **Durability & Causal Lesson Gate (`jev_cost_approvals_durability.json`)**:
    - *Negative*: `process_crash_durable` and `tier=None` yield `power_loss_claim_allowed=False`; `control_n=29` or `quality_gates_passed=False` downgrades lesson claim to `"tương quan"`.
    - *Positive*: `tier="power_loss_durable"` yields `power_loss_claim_allowed=True`; `control_n=35, treatment_n=38, quality_gates_passed=True` yields `"nhân quả"`.
+7. **Passive `CaptureTier.UNAVAILABLE` isolation & `PINNED_SPEC_SHA256` fence (`test_passive_and_trend_exclude_unavailable_capture_tasks`)**:
+   - *Negative*: Under `automatic_capture=True`, mixed `(verified_host, unavailable)` excludes `unavailable` tasks/sessions from `obs_tl`/`sl_obs` rates (`user_correction_rate`, `tool_error_rate`, `time_to_green_mean_ms`, `handoffs`) and `gaps_h`; all-`unavailable` slices get `status="unknown"`, `claim_label="unavailable"`; empty trend periods get `claim_label="unavailable"`; mismatched `spec_sha256` raises `BrainError(ErrorCode.UNSUPPORTED_VERSION)`.
+   - *Positive*: Matching `PINNED_SPEC_SHA256` parses cleanly and `verified_host` tasks/sessions compute observed rates without contamination from sibling `unavailable` records.
 
 ---
 
@@ -417,12 +822,12 @@ Every negative invariant in `tests/domain/test_sp6_metrics_oracle.py` is paired 
 | --- | --- | --- | --- |
 | 1 | Crash between two durable steps | `holds` | Pure stateless computation + immutable frozen dataclasses; retries (`replayed=True`) and duplicate `ServedReceipt`/`ReadAck` dedup idempotently by ID/signature, failing closed on conflicting content; `served_only` stays distinct from `read_ack` if crash occurs between send and ack. |
 | 2 | Restore, rollback and migration rewind state | `fixed here` | Full 4-tuple `SkillRef(skill_id, revision_epoch, revision, digest)` keys all funnel slices, version metadata, and lesson evaluations; tested directly with epoch 0 vs epoch 1 same-`(skill_id, revision)` collision fixture. |
-| 3 | Old binaries, old data, version fences | `not applicable` | Pure in-memory oracle over pinned spec DTOs; no binary wire persistence or SQLite schema migrations exist in Stream A (`sp6_report.py` parses strict JSON and pins `spec_path`/`spec_sha256`/`base_commit`). |
-| 4 | Every path to the same invariant | `fixed here` | Applied delivery-level `(delivery_id, skill_ref)` dedup identically across funnel counts AND trend buckets; enforced `automatic_capture` policy gate consistently across `compute_passive`, `compute_skill_loop`, and `_compute_trends`; checked non-empty `resource_digests` on both `SkillReadAckRecord` and `ObservedSkillUseRecord`. |
+| 3 | Old binaries, old data, version fences | `fixed here` | `parse_metrics_input` enforces `spec_sha256 == PINNED_SPEC_SHA256`, failing closed with `BrainError(ErrorCode.UNSUPPORTED_VERSION, "spec_sha256 mismatch")` on mismatched spec hashes (`tests/domain/test_sp6_metrics_oracle.py`), while `SkillRef.revision_epoch` separates pre/post-restore artifacts cleanly. |
+| 4 | Every path to the same invariant | `fixed here` | Applied delivery-level `(delivery_id, skill_ref)` dedup identically across funnel counts AND trend buckets; isolated `CaptureTier.UNAVAILABLE` consistently across `compute_passive` (`obs_tl`, `sl_obs`, `gaps_h`, `claim_label="unavailable"`), `compute_skill_loop`, and `_compute_trends`; filtered `SessionTelemetryRecord` by `task_kind`; gated non-empty `resource_digests` on both `SkillReadAckRecord` and `ObservedSkillUseRecord`. |
 | 5 | Concurrency, shutdown and cutoffs | `not applicable` | Pure synchronous deterministic computation with zero locks, threads, async tasks, or I/O (`_MAX_DIAGNOSTIC_IDS=32` caps drift diagnostic lists deterministically while retaining exact `price_drift_count`). |
 | 6 | Authority, identity and scope | `holds` | `SkillSendReceiptRecord` and `SkillReadAckRecord` verify exact `(delivery_id, task_id, principal_id, repo_id, harness_id, skill_ref, resource_digests)` binding against nominated work deliveries; `ApprovalAuditRecord` enforces `assurance_for(channel) is assurance`. |
-| 7 | Fail closed at limits and on the unknown | `fixed here` | `bool` rejected via `is_strict_int` / `type(x) is bool`; non-finite floats (`NaN`/`Inf`), unknown top-level JSON keys, non-canonical decimals, missing repo policies (`repo_policy_missing`), and conflicting duplicates raise `BrainError`; `unknown` outcomes, tool calls, durability, and missing Jev actual costs never default to `0`/success. |
+| 7 | Fail closed at limits and on the unknown | `fixed here` | `bool` rejected via `is_strict_int` / `type(x) is bool`; non-finite floats (`NaN`/`Inf`), unknown top-level JSON keys, mismatched `spec_sha256` (`UNSUPPORTED_VERSION`), non-canonical decimals, missing repo policies (`repo_policy_missing`), and conflicting duplicates raise `BrainError`; `unknown` outcomes, tool calls, durability, empty trend periods, `unavailable` capture tiers, and missing Jev actual costs never default to `0`/success or `"tương quan"`. |
 | 8 | What actually left, and to whom | `holds` | `SkillDeliveryRecord.redacted_skill_ids` excluded from `nominated_skills` and tracked as count only; `SessionTelemetryRecord` carries SHA-256 `session_ref` only (never raw prompts or paths); `explicit` reads stay isolated from delivery funnel. |
 | 9 | The world outside the daemon | `fixed here` | Local files on disk with matching SHA-256 digest without an MCP Delivery (`local_only_without_delivery=True` or `delivery_id=None` or unverified source) are blocked from `observed` and isolated into `unattributed_local_digest_match_count` / `unverified_observed_count`. |
-| 10 | Evidence and oracles | `fixed here` | All 4 synthetic fixtures + 19 pytest cases include positive/negative twins, permutation invariance, non-zero audit expectations, and mutation checks proving level conflation/default-zero bugs fail. |
-| 11 | The document agrees with itself | `fixed here` | Metric dictionary, code (`METRIC_DICTIONARY`, `sp6_report.py`), JSON fixtures, verbatim JSON report samples, open policy decisions (`A-P1`..`A-P6`), and SP3/SP4 DTO names were cross-verified directly against branch files and executable outputs. |
+| 10 | Evidence and oracles | `fixed here` | All 4 synthetic fixtures + 20 pytest cases include positive/negative twins, permutation invariance, mixed `(verified_host, unavailable)` isolation, `PINNED_SPEC_SHA256` rejection, non-zero audit expectations, and mutation checks proving level conflation/default-zero bugs fail. |
+| 11 | The document agrees with itself | `fixed here` | Every file link uses portable repo-relative paths; all 25 rows of §2 match `METRIC_DICTIONARY` verbatim; Samples A, B, C embed exact un-omitted canonical JSON verified programmatically against `sp6_report.py`; §5 DTO names match verified `main`, `sp3_skill_loop`, and `sp4_review_promotion` sources; §3/§7/§8/§9 reflect `PINNED_SPEC_SHA256`, `SessionTelemetryRecord` `task_kind`, and `CaptureTier.UNAVAILABLE` isolation. |

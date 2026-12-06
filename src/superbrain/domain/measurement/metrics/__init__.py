@@ -303,16 +303,20 @@ def _compute_trends(
             tc_f, tc_k = tc_f + t.tool_calls_failed, tc_k + t.tool_calls_success + t.tool_calls_failed
             uc_obs, uc_t = uc_obs + 1, uc_t + int(t.user_correction_count > 0)
         cost = Decimal(0)
+        jev_settled = 0
         for inv in invocations_by_id.values():
             if inv.invocation_kind == "jev" and inv.period_id == pid:
                 if inv.state is InvocationState.SETTLED and inv.actual_amount is not None:
                     cost += Decimal(inv.actual_amount)
+                    jev_settled += 1
                 else:
                     jev_unk += 1
+        work_p = sum(1 for p in deliv_periods.values() if p == pid)
+        has_signal = obs_c > 0 or work_p > 0 or len(srv_u[pid]) > 0 or jev_settled > 0
         buckets.append(TrendBucket(
-            pid, sum(1 for p in deliv_periods.values() if p == pid), len(ack_u[pid]), len(srv_u[pid] - ack_u[pid]),
+            pid, work_p, len(ack_u[pid]), len(srv_u[pid] - ack_u[pid]),
             obs_c, unk_o, (tc_f / tc_k) if tc_k > 0 else None, (uc_t / uc_obs) if uc_obs > 0 else None,
-            fmt_decimal(cost), jev_unk, ClaimLabel.CORRELATIONAL,
+            fmt_decimal(cost), jev_unk, ClaimLabel.CORRELATIONAL if has_signal else ClaimLabel.UNAVAILABLE,
         ))
     return tuple(buckets), (MetricStatus.OK if len(buckets) >= 2 else MetricStatus.INSUFFICIENT_DATA)
 
