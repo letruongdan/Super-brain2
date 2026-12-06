@@ -192,7 +192,12 @@ def test_receipt_binds_source_phases_and_platform() -> None:
     assert receipt["start"] == receipt["end"]
     assert receipt["python"] == "3.14.3" and receipt["implementation"] == "cpython" and receipt["platform"] == "win32"
     phases = receipt["phases"]
-    assert isinstance(phases, list) and [p["name"] for p in phases if isinstance(p, dict)] == list(REQUIRED_PHASES)
+    assert isinstance(phases, list)
+    phase_names: list[Any] = []
+    for p in phases:
+        assert isinstance(p, dict), phases
+        phase_names.append(p["name"])
+    assert phase_names == list(REQUIRED_PHASES)
 
 
 def interpreter(tmp_path: Path, **changes: str) -> InterpreterInfo:

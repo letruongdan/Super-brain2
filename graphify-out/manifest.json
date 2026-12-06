@@ -2256,9 +2256,9 @@
     "semantic_hash": ""
   },
   "tests/architecture/test_gate_receipt.py": {
-    "mtime": 1796544235.5914106,
-    "seen": 1796544914.8177583,
-    "ast_hash": "02cb05a9e93cc3f381230d08dbf25c82",
+    "mtime": 1796552439.2350774,
+    "seen": 1796552761.9833212,
+    "ast_hash": "4dfc4836368f451d98ffe097ba4b934b",
     "semantic_hash": ""
   },
   "tests/architecture/test_gate_serial_phase.py": {
@@ -4284,9 +4284,9 @@
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-06-sp3-6-gate-typing-fix-note.md": {
-    "mtime": 1796551523.6219687,
-    "seen": 1796551848.3655448,
-    "ast_hash": "6690181b1165f358307b7fc2b2794fa6",
+    "mtime": 1796552691.110734,
+    "seen": 1796552761.9839377,
+    "ast_hash": "8913cc7c40cbbe08e1e912347811d09c",
     "semantic_hash": ""
   }
 }
