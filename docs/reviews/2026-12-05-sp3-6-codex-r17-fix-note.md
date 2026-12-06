@@ -10,13 +10,13 @@ Prepared in accordance with `skills/review-lens/SKILL.md` and `bug-proof-testing
 2. **Sibling sweep.**
    - Checked `src/superbrain/application/skills.py` (`_prepare_skill_patch`, lines 245-263): untouched (`git diff --name-only bb5e0c58..HEAD -- src/` empty).
    - Updated `tests/integration/test_sp3_skill_submission.py`:
-     - In `_assert_full_and_partial_chain(base_ref_emp, base_ref_nonemp, prefix, tag, w_text)` (lines 2653-2769):
+     - In `_assert_full_and_partial_chain(base_ref_emp, base_ref_nonemp, prefix, tag, w_text)` (lines 2653-2767):
        - Retained BOTH independent `sections is None` legacy roots (`emp` -> `""`, `nonemp` -> `f"Notes {tag}"`) with exact 5-key dictionary equality.
        - On the `emp` chain (`procedure="P"`, auto-activated `skill_status == "stored"`), after verifying `part_rev` (`verification`-only partial patch with `harness_notes == ""` on `sections != None`), restored the populated-to-populated transition:
          1. Activates `part_sub` via `act_emp_part = _activate_sub(part_sub, base_ref=act_full)` and asserts all 5 keys with `harness_notes == ""` (`type(...) is str`);
          2. Submits full replacement `skill_patch` on `act_emp_part` updating `harness_notes=""` -> `f"PopNotes {tag}"`, asserting all 5 keys (`type(...) is str`);
          3. Activates `pop_sub` (`act_pop = _activate_sub(pop_sub, base_ref=act_emp_part)`) and runs a `verification`-only partial `skill_patch` (`PopPart-{tag}`), asserting all 5 keys (`harness_notes == f"PopNotes {tag}"`, `type(...) is str`).
-     - Added explicit **approval-required** (`skill_status == "pending_approval"`, `procedure="Run bash -c 'true'"`, `indirect_command=True`) populated transition right after `r12_sd_patch` (lines 2911-2968): submits `skill_draft` with `harness_notes=""`, verifies `PENDING_APPROVAL`, activates via real `SkillService.activate_skill` (`_activate_sub`), updates `""` -> `"PopNotes approval"` via `skill_patch` (`PENDING_APPROVAL`), activates via `SkillService.activate_skill`, and runs `verification`-only partial `skill_patch` (`"V3"`), verifying exact 5-key equality at every step while retaining the `harness_notes=None` omitted control (`r12_draft_sub` -> `r12_sd_patch`).
+     - Added explicit **approval-required** (`skill_status == "pending_approval"`, `procedure="Run bash -c 'true'"`, `indirect_command=True`) populated transition right after `r12_sd_patch` (lines 2911-2976): submits `skill_draft` with `harness_notes=""`, verifies `PENDING_APPROVAL`, activates via real `SkillService.activate_skill` (`_activate_sub`), updates `""` -> `"PopNotes approval"` via `skill_patch` (`PENDING_APPROVAL`), activates via `SkillService.activate_skill`, and runs `verification`-only partial `skill_patch` (`"V3"`), verifying exact 5-key equality at every step while retaining the `harness_notes=None` omitted control (`r12_draft_sub` -> `r12_sd_patch`).
    - Verified `git grep -n "\.sections\[" tests/` -> exit `1` (`0` subset bracket assertions in `tests/`).
 3. **Lens table.**
 
@@ -31,7 +31,7 @@ Prepared in accordance with `skills/review-lens/SKILL.md` and `bug-proof-testing
 | 7. Fail closed at limits and on the unknown | fixed here | Asserts `type(...get("harness_notes")) is str` alongside exact 5-key equality across both empty and populated transitions. |
 | 8. What actually left, and to whom | holds | Prevents silent loss or mis-handling of populated `harness_notes` updates. |
 | 9. The world outside the daemon | not applicable | Store-backed section persistence and approval-gated `submit_episode` patch flow. |
-| 10. Evidence and oracles | fixed here | Isolated `Mutant R17-01` (blanking non-empty `harness_notes` only when `parent.sections.get("harness_notes") == ""`) failed specifically at `_assert_full_and_partial_chain:2739` (`mutants_r18.log:1-98`) and restored cleanly (`mutants_r18.log:100-122`). |
+| 10. Evidence and oracles | fixed here | Isolated `Mutant R17-01` (blanking non-empty `harness_notes` only when `parent.sections.get("harness_notes") == ""`) failed specifically at `_assert_full_and_partial_chain:2739` (`mutants_r18.log:1-98`); logged revert and clean status recorded in `mutants_r18.log:100-109`; post-revert pytest GREEN recorded in `mutants_r18.log:111-122`. |
 | 11. The document agrees with itself | holds | Matches every claimed state transition in `R16-01` and `R17-01`. |
 
 ---
