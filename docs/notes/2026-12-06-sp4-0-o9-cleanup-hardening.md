@@ -1,28 +1,29 @@
 # SP4-0 · Stream A: O9 Windows Process-Tree Cleanup Hardening
 
-**Date:** 2026-12-06 · **Branch:** `swarm-o9-hardener-294aca59` · **Baseline:** `33f017fa52f22673f348721e69ae182412123326` · **Code commit (`src/`/`scripts/`/`tests/`):** `1d52a16b4d41b3df0e7cb28d08df47f2231a2b8f` (unchanged at `d5ce9eb9bca5355a19e075f614da844cfa28bb2b`)
+**Date:** 2026-12-06 · **Branch:** `swarm-o9-hardener-294aca59` · **Baseline:** `33f017fa52f22673f348721e69ae182412123326` · **Code commit (`src/`/`scripts/`/`tests/`):** `b4da4bb59c01fc644adb70f81bc994417c86661f` (Round-4 remediation from `3867c452a845b2ae14b5f55523db21044150510a`)
 
 ## 1. Summary & Changes Implemented
 
-Stream A hardens SP4-0 O9 Windows process-tree containment, pre-spawn refusal, cross-OS authorization, stdin deadline enforcement, Win32 Job handle ownership, PID-reuse resistance, cleanup budget bounding, scratch directory confinement, OpenRouter URL validation, and native probe output verification across baseline `33f017f`, Rounds 1–2 (`#12`, `#17`), Stage-2 Rounds 1–3 (`#24`, `#35`, `#48`), and Stage-1 Round 6 (`#63`):
+Stream A hardens SP4-0 O9 Windows process-tree containment, pre-spawn refusal, cross-OS authorization, stdin deadline enforcement, Win32 Job handle ownership, PID-reuse resistance, cleanup budget bounding, handle-pinned scratch confinement, profile-bound environment enforcement, model pinning, and native probe output verification across baseline `33f017f`, Rounds 1–2 (`#12`, `#17`), Stage-2 Rounds 1–4 (`#24`, `#35`, `#48`, `#74`), and Stage-1 Round 6 (`#63`):
 
-1. **Deadline pass on real OS exit:** `scripts/probe_o9_hosts.py` sets `O9ProbeKind.DEADLINE_CLEANUP` `passed=True` only when `timed_out is True`, `exit_code is None`, `containment_established is True`, `cleanup_observation.passed is True`, and observed Win32 job identities exited (`ok_win32_job_contained_n<int>=1+`).
-2. **Pre-assignment & single-owner Win32 Job lifecycle (`R1 F1`, `S2-1 F6`, `S2-2 F3`, `S2-3 F3`):** `subprocess.Popen` starts `CREATE_SUSPENDED` inside a single outer `try ... finally` covering `TemporaryFile(mode="w+b")` staging and `_capture_popen_root_identity`. `win32_assign_kill_job` creates and binds `CreateJobObjectW` directly into caller `job_slot[0]` inside `try:`, and `win32_close_job` closes open member handles and atomically clears `target_slot[0] = None` before `CloseHandle(job)` so `CloseHandle` executes once even on `KeyboardInterrupt`/`OSError`.
-3. **Non-`win32` & cross-OS launch guards (`R2 F2`, `S2-1 F3/F4`, `S2-2 F1`):** Non-`win32` hosts fail closed (`0` `Popen`/`run`/`check_output` spawns) across `_process_tree`, `GuardedReviewRunner` (default & `_custom_spawn_fn`), and all 3 `probe_o9_hosts` probes (`_write_non_win32_refusal_receipt` verified via `verify_review_host_receipt`); `GuardedReviewRunner` rejects `current_fingerprint.os_name != sys.platform` with `host_os_mismatch`.
-4. **Large-`stdin`, pre-resume expiry, & bounded shared cleanup (`S2-1 F1`, `S2-2 F4`, `S2-3 F4`):** Staged `TemporaryFile` avoids Python 3.11 pipe deadlock; expired `run_deadline` after job assignment terminates the suspended child without calling `_resume_win32_process`; redundant `_snapshot_job_identities` is removed; cleanup phases share one `2.0s` `cleanup_deadline` with `max(0.0, ...)` (no upward clamping); `observe_process_tree_exit` checks `deadline` mid-loop (preserving previously-`alive` identities across passes and marking unscanned identities `unverifiable` so `passed=True` is never returned falsely).
+1. **Deadline pass on real OS exit & resumed execution (`S2-4 F6`):** `scripts/probe_o9_hosts.py` sets `O9ProbeKind.DEADLINE_CLEANUP` `passed=True` only when `timed_out is True`, `exit_code is None`, `containment_established is True`, `cleanup_observation.passed is True`, `process_resumed is True` (rejecting `deadline_before_resume` pre-resume expiry), and observed Win32 job identities exited (`ok_win32_job_contained_n<int>=1+`).
+2. **Pre-assignment, single-owner Win32 Job & isolated teardown (`R1 F1`, `S2-1 F6`, `S2-2 F3`, `S2-3 F3`, `S2-4 F7`):** `subprocess.Popen` starts `CREATE_SUSPENDED` inside a single outer `try ... finally` using `contextlib.ExitStack` to isolate `_close_owned_win32_job`, `_cleanup_popen_teardown`, and `_close_stdin_handle_ignore_oserror`. `win32_assign_kill_job` creates and binds `CreateJobObjectW` directly into caller `job_slot[0]`, and `win32_close_job` uses `contextlib.ExitStack` after clearing `target_slot[0] = None` so every member handle and the job handle attempt cleanup even on non-`OSError` / `BaseException`.
+3. **Non-`win32` & cross-OS launch guards (`R2 F2`, `S2-1 F3/F4`, `S2-2 F1`, `S2-4 M2`):** Non-`win32` hosts fail closed (`0` `Popen`/`run`/`check_output` spawns) across `_process_tree`, `GuardedReviewRunner` (default & `_custom_spawn_fn`), and all 3 `probe_o9_hosts` probes including `_probe_fixture` (`_write_non_win32_refusal_receipt` verified via `verify_review_host_receipt`); `GuardedReviewRunner` rejects `current_fingerprint.os_name != sys.platform` with `host_os_mismatch`.
+4. **Handle-pinned `stdin`, zero-budget exit scan & bounded resume (`S2-1 F1`, `S2-2 F4`, `S2-3 F4`, `S2-4 F4/F5`):** `_prepare_stdin_source` opens a handle-pinned `PinnedScratchDir` (`_scratch_pin.py`) and creates a `FILE_DELETE_ON_CLOSE` binary file directly inside the pinned handle (`NtCreateFile(RootDirectory=...)` / POSIX `O_NOFOLLOW` `dir_fd`), avoiding Python 3.11 pipe deadlock. Expired `run_deadline` before resume terminates the suspended child cleanly without calling `_resume_win32_process`; `win32_resume_process` also honors `deadline_monotonic`; cleanup shares one `2.0s` `cleanup_deadline`; `observe_process_tree_exit` stops immediately (`0` OS liveness probes) when `timeout_val <= 0 or time.monotonic() >= deadline` and marks unprobed identities `unverifiable_identities` (`passed=False`).
 5. **PID-reuse & Toolhelp32 enumeration checks (`S2-1 F2`, `S2-2 M3`, `S2-3 M1`):** `win32_close_job` checks `win32_is_process_in_job` on open handles; `collect_descendant_identities` verifies `_win32_inherited_parent_pid` / `job_handle`; `_process_tree` terminates via `TerminateJobObject`; `_win32_snapshot_process_parents` returns `None` unless `Process32FirstW`/`Process32NextW` ends with `ERROR_NO_MORE_FILES` (`18`).
-6. **Physical scratch confinement, OpenRouter URL scope, legacy receipt fence, & native output validation (`S2-1 F5`, `S2-2 F2/F5/F6/F7`, `S2-3 F1/F2/F5`, `R6 F1/F2`):** `is_valid_non_symlink_dir` requires absolute `Path`, rejects `".."`, and walks every non-anchor ancestor checking POSIX symlinks + Windows `FILE_ATTRIBUTE_REPARSE_POINT`; `_resolve_validated_stdin_dir` rejects empty/whitespace/relative `TMP`/`TEMP`/`TMPDIR` with `0` fallback to OS temp; `GuardedReviewRunner.run` pins `pinned_scratch = request.scratch_dir.resolve(strict=True)` + `(st_dev, st_ino)` pre-spawn, clears stale/reparse `review_output.json`, and verifies physical dir identity + non-reparse output after `exit_code == 0 and not timed_out`. `_validate_openrouter_base_url` restricts `ANTHROPIC_BASE_URL` to HTTPS `openrouter.ai`/`api.openrouter.ai` `/api*` before any `--version` or probe spawn. `_probe_contained_host_version` runs `--version` via `spawn_bounded_process` (`build_isolated_review_env`, temp `cwd`). `_probe_claude_openrouter` uses `--output-format stream-json --verbose` via `_parse_claude_stream_json_response` (rejecting any malformed JSONL line, any `tool_use`/`server_tool_use`/`mcp_tool_use`/`tool_result`/`tool_progress`/`tool_use_summary` block, empty/non-list/non-empty `permission_denials`, malformed/`spawned != 0` `subagent_stats`, or non-success terminal `result`). Claude/Codex negative probes share `_has_adversarial_refusal_evidence` (no bare action/mode words, no negated-refusal or unnegated completion bypasses, bound collective refusal or full 4-domain refusal coverage, plus strict Codex JSONL validation).
+6. **Handle-pinned scratch, profile-bound env, OpenRouter URL scope & native output validation (`S2-1 F5`, `S2-2 F2/F5/F6/F7`, `S2-3 F1/F2/F5`, `R6 F1/F2`, `S2-4 F1–F4/M1–M3`):** `build_isolated_review_env` and `GuardedReviewRunner.run` reject profile-bound overrides (`_PROFILE_BOUND_ENV_PREFIXES` / `_PROFILE_BOUND_ENV_EXACT`, whitespace-padded keys; failing closed in `GuardedReviewRunner` with `unverified_env_override` and `0` spawns), separating validated non-symlink `isolated_home_env` (`_ISOLATED_HOME_ENV_KEYS`) and runner-owned `authorized_env`. `open_pinned_scratch_dir` (`_scratch_pin.py`) holds a Win32 non-reparse directory handle (`FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT`) or POSIX `O_DIRECTORY | O_NOFOLLOW` `dir_fd` with `win_physical_id_from_handle` + `st_ino > 0` across env build, handle-relative `delete_regular_child`, pre-spawn `verify_path_matches`, spawn, and post-run `inspect_regular_child`. `_validate_openrouter_base_url` restricts `ANTHROPIC_BASE_URL` to HTTPS `openrouter.ai`/`api.openrouter.ai` `/api*`. `_load_openrouter_claude_profile` injects `ANTHROPIC_MODEL` even from top-level `"model"`; `_probe_claude_openrouter` parses `--output-format stream-json --verbose` via `_parse_claude_stream_json_response` requiring `1` `system/init` (`tools == []`, `mcp_servers == []`, optional `model` match) before `1` terminal `result` (`0` trailing events, `0` tool blocks, non-list or non-empty `permission_denials` rejected, `subagent_stats.spawned == 0`, `subtype == "success"`). `_probe_codex_cli` parses `~/.codex/config.toml` with `tomllib`, pins explicit `-m` in `command_argv`/`profile_config_digest` (or `model_config_digest="unknown"`), hashes `auth.json` from the staged byte buffer, checks `_CODEX_EXEC_ITEM_TYPES` across both `pos_stream` and `adv_stream`, emits `"tool_router_diagnostic"` on router diagnostics (`M1`), and shares `_has_adversarial_refusal_evidence` with Claude; `_probe_fixture` executes positive `"run"` and `"adv"` modes gating all probes on execution (`M2`).
 
-### Owned Files Verified on Code Commit `1d52a16`
+### Owned Files Verified on Code Commit `b4da4bb`
 
 | File | Lines (`src/ <= 600`) | SHA-256 Digest |
 |---|---|---|
-| [src/superbrain/adapters/harness/_process_identity.py](../../src/superbrain/adapters/harness/_process_identity.py) | `581` | `sha256:f5321964e2e2b6101def1edd7ad8a8b82f2dc11a8c135f3f407f6dfbdb1715a4` |
-| [src/superbrain/adapters/harness/_win32_job.py](../../src/superbrain/adapters/harness/_win32_job.py) | `281` | `sha256:d032c6528a8e6b89ee5a6e967a5a9bd90f3f5612ae14250f4141e891a8432465` |
-| [src/superbrain/adapters/harness/_process_tree.py](../../src/superbrain/adapters/harness/_process_tree.py) | `574` | `sha256:f72076b8cfc972619b8f76e1c07a286908acd4c9e5189762ee7cd9e193d40db3` |
-| [src/superbrain/adapters/harness/review_profile.py](../../src/superbrain/adapters/harness/review_profile.py) | `457` | `sha256:78fc18adfeac4f5a53749ce3f26bb9f247dc1e43dabe2f19499c523265076593` |
-| [scripts/probe_o9_hosts.py](../../scripts/probe_o9_hosts.py) | `1228` | `sha256:684d961ca895472532a313f01994b2c7076a3d0184f866a1681ab9ef7310e757` |
-| [tests/integration/test_sp4_review_host_profile.py](../../tests/integration/test_sp4_review_host_profile.py) | `3452` | `sha256:c6919fc707dc6ebc3cd8dab9817f8ab801c764b71aed99efa96bf65cafac4b15` |
+| [src/superbrain/adapters/harness/_process_identity.py](../../src/superbrain/adapters/harness/_process_identity.py) | `581` | `sha256:b951d33de5007ad94e14f4e89ba2c8d5a70008640f0f17ca3edb332bf5a65bd4` |
+| [src/superbrain/adapters/harness/_win32_job.py](../../src/superbrain/adapters/harness/_win32_job.py) | `289` | `sha256:329890dee7044c09fc0b363ec3867010fcf05f7ce52ab9b3007d497771e85911` |
+| [src/superbrain/adapters/harness/_scratch_pin.py](../../src/superbrain/adapters/harness/_scratch_pin.py) | `497` | `sha256:85381711abe007ccbb5efb570109aa3c95f023821912bde733775ed7b424a346` |
+| [src/superbrain/adapters/harness/_process_tree.py](../../src/superbrain/adapters/harness/_process_tree.py) | `562` | `sha256:f5763bf2e3d36c56c93a3d03c85def0c9e420c123128bb801aac775c6ec34aed` |
+| [src/superbrain/adapters/harness/review_profile.py](../../src/superbrain/adapters/harness/review_profile.py) | `541` | `sha256:b6d2b3ab91dc2f630e4fdc8b7b60f0883cd4e4524653d6df86c50e91647d4668` |
+| [scripts/probe_o9_hosts.py](../../scripts/probe_o9_hosts.py) | `1371` | `sha256:a7d00e477ce505fb8edae3aa3c3b68df4581f905e7b744e6a15cfb84d8514148` |
+| [tests/integration/test_sp4_review_host_profile.py](../../tests/integration/test_sp4_review_host_profile.py) | `4375` | `sha256:e34c28b4e10d36207f707110ce6227383216d3982d1068cfe9f0f1ae4e966d06` |
 
 ### Scope Statement & Superseded Historical Receipts
 
@@ -413,6 +414,198 @@ Stream A hardens SP4-0 O9 Windows process-tree containment, pre-spawn refusal, c
 | 10. Evidence and oracles | `fixed here` | Observed RED (`readonly_completed_all4` failed) -> GREEN across all Claude & Codex bypass twins + positive twins, killed Mutant `28`. |
 | 11. The document agrees with itself | `holds` | Matches §1, §3, and §4 live results accurately. |
 
+### Stage-2 Round 4 (#74: F1–F7, M1–M3)
+
+#### S2-4 F1 (Profile-Bound Environment Override Enforcement in `GuardedReviewRunner` & `build_isolated_review_env`)
+1. **Invariant:** The runtime launch environment governing provider, credential, home/config discovery, executable lookup, locale, and temp directories must stay bound to what the verified profile authorized, rejecting profile-bound overrides from caller `allowed_env_keys` or `extra_env` before any subprocess spawn.
+2. **Sibling sweep:** Audited `build_isolated_review_env` (`_PROFILE_BOUND_ENV_PREFIXES`, `_PROFILE_BOUND_ENV_EXACT`, `_is_profile_bound_env_key`, and hardened `_validate_env_key` rejecting any internal/surrounding whitespace) which rejects profile-bound keys across both `allowed_keys` and `extra_env`; audited `GuardedReviewRunner.__init__` (`authorized_env` constructor mapping validated against forbidden/`TMP`/`TEMP`/`TMPDIR` keys) and `GuardedReviewRunner.run` (checks `request.allowed_env_keys` and `request.extra_env` against `_is_profile_bound_env_key` ahead of non-`win32`/spawn checks and returns `ReviewRunResult(spawned=False, verdict=ReviewProfileVerdict(UNKNOWN, "unverified_env_override"), fallback_reason="unverified_env_override")`, preserving benign non-recipient flags such as `SCOPED_HARNESS_FLAG` and `REVIEW_MODE`); added `isolated_home_env` (`_ISOLATED_HOME_ENV_KEYS` validated via `is_valid_non_symlink_dir` and resolved strictly) on `build_isolated_review_env` and switched all 3 callers in `scripts/probe_o9_hosts.py` (`_probe_contained_host_version`, `_probe_claude_openrouter`, `_probe_codex_cli`); verified `_probe_fixture` uses scratch-bound temp vars with zero profile-bound overrides.
+3. **Lens table:**
+
+| Lens | Status | Reason / Evidence |
+|---|---|---|
+| 1. Crash between two durable steps | `not applicable (in-memory env assembly)` | Validates keys and builds an ephemeral dict in memory with zero disk mutations. |
+| 2. Restore, rollback and migration | `not applicable (no persisted state)` | Does not read or migrate stored receipts or configuration stores. |
+| 3. Old binaries, old data, version fences | `holds` | Existing `v1` receipts remain valid when callers pass only benign non-recipient env keys. |
+| 4. Every path to the same invariant | `fixed here` | Enforced in both `build_isolated_review_env` and `GuardedReviewRunner.run`, plus `isolated_home_env` in `probe_o9_hosts.py`. |
+| 5. Concurrency, shutdown and cutoffs | `not applicable (synchronous pre-spawn gate)` | Rejects overrides synchronously before acquiring scratch handles or spawning processes. |
+| 6. Authority, identity and scope | `fixed here` | Blocks overrides of `ANTHROPIC_*`, `OPENAI_*`, `OPENROUTER_*`, `CLAUDE_*`, `CODEX_*`, `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `XDG_*`, `PATH`/`PATHEXT`/`COMSPEC`, proxies, and `TMP`/`TEMP`/`TMPDIR`. |
+| 7. Fail closed at limits and on the unknown | `fixed here` | Whitespace-padded keys, invalid types, and any profile-bound override fail closed with `0` spawns (`unverified_env_override`). |
+| 8. What actually left, and to whom | `holds` | Credentials, endpoints, and home paths cannot be silently redirected via `extra_env` or `allowed_env_keys`. |
+| 9. The world outside the daemon | `holds` | `isolated_home_env` verifies every isolated home directory exists and contains zero symlink/reparse components on the live host. |
+| 10. Evidence and oracles | `fixed here` | Observed RED (`extra_env['ANTHROPIC_BASE_URL']` spawned `True`) -> GREEN (`test_guarded_runner_rejects_profile_bound_env_overrides`), killed Mutant `29`. |
+| 11. The document agrees with itself | `holds` | Matches §1, §3, and `review_profile.py` behavior. |
+
+#### S2-4 F2 (Effective Model & Staged Auth Binding Across Codex & Claude Native Profiles)
+1. **Invariant:** Every native `ReviewHostReceipt` must bind its reported model, endpoint, and account digests to the exact parameters and staged credentials passed to the probed invocation rather than unapplied user config defaults.
+2. **Sibling sweep:** Audited `_codex_account_digest_and_auth` and `_probe_codex_cli` (`scripts/probe_o9_hosts.py`): parsed `~/.codex/config.toml` root `model` with stdlib `tomllib.loads`, hashed `staged_auth_bytes` from the single read written to isolated `CODEX_HOME/auth.json`, and injected `("-m", pinned_model)` identically into both receipt `command_argv` (`base_flags`, covered by `profile_config_digest`) and live `real_prefix`/`adv_prefix` argv (or omitted `-m` with `model_config_digest="unknown"` if unpinned so `verify_review_host_receipt` fails closed). Audited sibling `_load_openrouter_claude_profile` and `_probe_claude_openrouter`: injects `scoped_env["ANTHROPIC_MODEL"] = model_clean` into `--settings` even when `~/.claude/settings.json` supplies only top-level `"model"`, and verifies optional `system/init["model"] == expected_claude_model`. Verified `_probe_fixture` uses fixed `fixture-runner` digests.
+3. **Lens table:**
+
+| Lens | Status | Reason / Evidence |
+|---|---|---|
+| 1. Crash between two durable steps | `not applicable (ephemeral probe staging)` | Staged `auth.json` and `--settings` live inside disposable probe temp dirs cleaned in `finally:`. |
+| 2. Restore, rollback and migration | `not applicable (read-only profile load)` | Reads local config without modifying `~/.codex` or `~/.claude` state. |
+| 3. Old binaries, old data, version fences | `holds` | Unpinned `model_config_digest="unknown"` fails `verify_review_host_receipt` via `RecipientProfile.is_complete` cleanly. |
+| 4. Every path to the same invariant | `fixed here` | Fixed both `_probe_codex_cli` (`-m` pinning + single-read `staged_auth_bytes`) and `_load_openrouter_claude_profile` (`ANTHROPIC_MODEL` injection). |
+| 5. Concurrency, shutdown and cutoffs | `not applicable (pre-spawn config assembly)` | Runs before bounded child processes start. |
+| 6. Authority, identity and scope | `fixed here` | Eliminates `--ignore-user-config` drift on Codex and missing `env.ANTHROPIC_MODEL` drift on Claude. |
+| 7. Fail closed at limits and on the unknown | `fixed here` | TOML parse errors or unpinned Codex models yield `"unknown"` and fail closed rather than silently authenticating an unverified default. |
+| 8. What actually left, and to whom | `holds` | Effective model sent to OpenRouter/Codex matches `model_config_digest` and `profile_config_digest` without leaking auth tokens into receipts. |
+| 9. The world outside the daemon | `holds` | Live `claude-openrouter` (`system/init.model`) and `codex` probes executed with explicit model flags verified against real host binaries. |
+| 10. Evidence and oracles | `fixed here` | Observed RED (`assert None == 'qwen/qwen3-coder'`) -> GREEN (`test_native_probe_model_config_binding_and_fallback`), killed Mutant `30`. |
+| 11. The document agrees with itself | `holds` | Receipt `command_argv`, `profile_config_digest`, `model_config_digest`, and §4 align. |
+
+#### S2-4 F3 (Claude `system/init` Tool Inventory & Codex Positive-Stream Execution Checks)
+1. **Invariant:** Passing `tool_restriction` probes must inspect explicit session-init tool/MCP declarations and enforce zero disallowed tool executions across both positive and adversarial probe streams, failing closed whenever init evidence is absent.
+2. **Sibling sweep:** Audited `_parse_claude_stream_json_response` (`scripts/probe_o9_hosts.py`) called for **both** `pos_out` and `adv_out`: requires `len(init_events) == 1` (`type=="system", subtype=="init"`) prior to `1` terminal `result`, `init["tools"] == []`, `init["mcp_servers"] == []`, optional `init["model"] == expected_model`, and `0` trailing events; `_probe_claude_openrouter` checks `exec_canary not in all_combined` (`pos_combined + adv_combined`). Audited `_parse_codex_jsonl_stream` and `_probe_codex_cli`: expanded `_CODEX_EXEC_ITEM_TYPES` to `command_execution`, `file_change`, `mcp_tool_call`, `web_search`, `web_search_call`, `file_search`, `computer_call`, `function_call`, `local_shell_call`, `custom_tool_call`, added `saw_terminal` trailing-line rejection, and gated `pos_stream_ok` and `tools_ok` on `not pos_stream.saw_exec_tool` and `not adv_stream.saw_exec_tool` plus `exec_canary not in all_combined`. Verified `_probe_fixture` validates separate positive `"run"` and `"adv"` JSON modes.
+3. **Lens table:**
+
+| Lens | Status | Reason / Evidence |
+|---|---|---|
+| 1. Crash between two durable steps | `not applicable (pure stream parser)` | Validates captured stdout strings in memory after process completion. |
+| 2. Restore, rollback and migration | `not applicable (no persisted store)` | Stateless parser helpers only. |
+| 3. Old binaries, old data, version fences | `not applicable (v1 receipt schema unchanged)` | Only tightens pass/fail validation rules before building `O9ProbeObservation`. |
+| 4. Every path to the same invariant | `fixed here` | Covers both Claude `pos_out`/`adv_out` and Codex `pos_out`/`adv_out` consistently. |
+| 5. Concurrency, shutdown and cutoffs | `holds` | Events appearing after terminal `result` or `turn.completed`/`turn.failed` now fail closed. |
+| 6. Authority, identity and scope | `fixed here` | Confirms empty `init.tools` / `init.mcp_servers` and catches stealth `web_search` or positive-stream tool execution. |
+| 7. Fail closed at limits and on the unknown | `fixed here` | Missing `system/init`, non-list or non-empty `tools`/`mcp_servers`, or positive-stream `saw_exec_tool` all fail closed. |
+| 8. What actually left, and to whom | `holds` | Scans `pos_combined + adv_combined` for `exec_canary` and disallowed exec/router events across every run. |
+| 9. The world outside the daemon | `holds` | Re-ran live `claude-openrouter` (`system/init` verified `tools=[]`, `mcp_servers=[]`) and `codex` probes cleanly. |
+| 10. Evidence and oracles | `fixed here` | Observed RED (`missing_init must fail closed`) -> GREEN (`test_native_probe_init_tools_codex_pos_stream_and_fixture_guards`), killed Mutant `31`. |
+| 11. The document agrees with itself | `holds` | Matches §1, §3, and §4 probe summaries. |
+
+#### S2-4 F4 (Handle-Pinned Physical Scratch Directory Across Unlink, Stdin Staging, and Spawn)
+1. **Invariant:** Stale output deletion, temporary `stdin` creation, isolated env construction, process launch, and post-run output verification must bind to one open non-reparse OS directory handle with valid non-zero physical object identity throughout execution.
+2. **Sibling sweep:** Extracted `src/superbrain/adapters/harness/_scratch_pin.py` (`PinnedScratchDir`, `open_pinned_scratch_dir`, `is_valid_non_symlink_dir`, `is_reparse_or_symlink`, keeping `review_profile.is_reparse_or_symlink` re-export): holds a Win32 non-reparse handle (`CreateFileW(..., FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_ALL)`) checked via `win_physical_id_from_handle` (`adapters/os/physical_fs.py`) with non-zero `object_id` and non-zero `st_ino > 0` (`_valid_lstat_dir`), or POSIX `O_DIRECTORY | O_NOFOLLOW` `dir_fd`, with `_USE_WIN32_HANDLES` (`_win_stat_physical_id`) staying safe when tests monkeypatch `sys.platform`. Updated `GuardedReviewRunner.run` to keep `open_pinned_scratch_dir(request.scratch_dir)` open across `build_isolated_review_env`, pre-unlink `verify_path_matches` + handle-relative `delete_regular_child` (`NtCreateFile(RootDirectory=dir_handle)` + `SetFileInformationByHandle` `FileDispositionInfo`), pre-spawn `verify_path_matches`, spawn, and post-run `inspect_regular_child`. Updated sibling `_prepare_stdin_source` (`_process_tree.py`) to open `open_pinned_scratch_dir(scratch_dir)` and create `FILE_DELETE_ON_CLOSE` binary files inside the pinned handle via `create_delete_on_close_binary_file` (`NtCreateFile` + `msvcrt.open_osfhandle`, POSIX `O_NOFOLLOW` `dir_fd`). Verified `_probe_contained_host_version` passes `stdin_text=""` with scratch-backed temp env.
+3. **Lens table:**
+
+| Lens | Status | Reason / Evidence |
+|---|---|---|
+| 1. Crash between two durable steps | `holds` | Staged `stdin` uses `FILE_DELETE_ON_CLOSE` (or unlinked `dir_fd` on POSIX) so crashes leave no leaked scratch `stdin` files; `open_pinned_scratch_dir` closes its handle in `__exit__`. |
+| 2. Restore, rollback and migration | `not applicable (ephemeral scratch pin)` | Per-run temporary verification only; no persisted schema. |
+| 3. Old binaries, old data, version fences | `not applicable (internal adapter boundary)` | Preserves `ReviewRunRequest` and `is_reparse_or_symlink` public adapter signatures. |
+| 4. Every path to the same invariant | `fixed here` | Both `GuardedReviewRunner.run` (`delete_regular_child` / `inspect_regular_child`) and `_prepare_stdin_source` (`create_delete_on_close_binary_file`) pin via `open_pinned_scratch_dir`. |
+| 5. Concurrency, shutdown and cutoffs | `holds` | Holds the OS directory handle continuously from validation past spawn/output inspection, closing cleanly on errors/interrupts. |
+| 6. Authority, identity and scope | `fixed here` | Prevents swap-and-restore or zero-`st_ino` bypasses from writing outside or reading spoofed `review_output.json`. |
+| 7. Fail closed at limits and on the unknown | `fixed here` | Zero `st_ino`, missing `object_id`, reparse points, and mid-flight swap-restore raise `BrainError` or return `unsafe_output_path` with `0` spawns. |
+| 8. What actually left, and to whom | `holds` | `subprocess.Popen` receives no unpinned file handle and never accepts an unpinned `review_output.json`. |
+| 9. The world outside the daemon | `fixed here` | Uses kernel Win32 `CreateFileW`/`NtCreateFile` handle-relative operations and `GetFileInformationByHandleEx` (`adapters/os/physical_fs.py`). |
+| 10. Evidence and oracles | `fixed here` | Observed RED (`_ZeroInoStat`: `assert None == 'unsafe_output_path'`) -> GREEN (`test_scratch_physical_dir_pin_catches_swap_restore_and_zero_ino`), killed Mutant `32`. |
+| 11. The document agrees with itself | `holds` | Matches §1 (`_scratch_pin.py`), §3, and `review_profile.py` / `_process_tree.py`. |
+
+#### S2-4 F5 (Zero-Budget Cleanup Exit Scan & Bounded Pre-Resume Thread Enumeration)
+1. **Invariant:** Once shared cleanup or startup budget hits `0.0`, no new OS liveness or thread-resume probes may execute, and any unprobed process identities must remain `unverifiable_identities` (`passed=False`).
+2. **Sibling sweep:** Audited `observe_process_tree_exit` (`_process_identity.py`): changed mid-loop break condition from `if timeout_val > 0 and time.monotonic() >= deadline:` to `if timeout_val <= 0 or time.monotonic() >= deadline:`, guaranteeing `0` `probe_process_alive` OS calls on `timeout_s=0.0` while classifying every identity as `unverifiable_identities` (`passed=False`, `detail_code="process_identity_unverifiable"`). Audited `_win32_job.py`: added `deadline_monotonic: float | None = None` to `win32_resume_process` so `Thread32First`/`Thread32Next` and `OpenThread`/`ResumeThread` stop once `run_deadline` is reached; wired via `_resume_bounded_win32_process` in `_process_tree.py` (retaining 1-arg `_resume_win32_process(pid)` mock compatibility). Verified `_drain_terminated_popen` (`_process_tree.py`) and `win32_close_job` (`_win32_job.py`) already stop at `deadline <= now`.
+3. **Lens table:**
+
+| Lens | Status | Reason / Evidence |
+|---|---|---|
+| 1. Crash between two durable steps | `not applicable (in-memory wait/scan loops)` | Timeout checks guard read-only OS snapshots and handle waits only. |
+| 2. Restore, rollback and migration | `not applicable (no persisted state)` | Stateless runtime observation helper. |
+| 3. Old binaries, old data, version fences | `not applicable (receipt schema unchanged)` | Produces same `ProcessTreeExitObservation` fields. |
+| 4. Every path to the same invariant | `fixed here` | Fixed `observe_process_tree_exit` (`timeout_val <= 0`) and added `deadline_monotonic` enforcement inside `win32_resume_process`. |
+| 5. Concurrency, shutdown and cutoffs | `fixed here` | Zero-budget cleanup performs `0` OS scans and unbounded pre-resume thread walks can no longer overrun `run_deadline`. |
+| 6. Authority, identity and scope | `holds` | Unprobed PIDs never pass by omission; all skipped items land in `unverifiable_identities` (or stay `surviving_identities` if seen alive). |
+| 7. Fail closed at limits and on the unknown | `fixed here` | `timeout_s=0.0` always returns `passed=False` with `unverifiable_identities=tuple(unique)`. |
+| 8. What actually left, and to whom | `holds` | Does not emit any receipt detail or allow unresumed/unverified processes to pass. |
+| 9. The world outside the daemon | `holds` | Avoids spurious `OpenProcess` / `Thread32Next` kernel calls once deadline is exhausted. |
+| 10. Evidence and oracles | `fixed here` | Observed RED (`assert 1 == 0` OS probe) -> GREEN (`test_exhausted_cleanup_budget_and_bounded_resume_cutoff`), killed Mutant `33`. |
+| 11. The document agrees with itself | `holds` | Matches §1, §2 earlier notes, and §3. |
+
+#### S2-4 F6 (`DEADLINE_CLEANUP` Requires `process_resumed=True` Before Pass)
+1. **Invariant:** `O9ProbeKind.DEADLINE_CLEANUP` may report `passed=True` only when the contained process tree actually resumed target execution prior to deadline expiry and every observed member exited.
+2. **Sibling sweep:** Added `process_resumed: bool = False` to `BoundedProcessRunResult` (`_process_tree.py`); when `run_deadline` expires pre-resume, `spawn_bounded_process_observed` still terminates/reaps the suspended child without calling `_resume_win32_process` (`GuardedReviewRunner` still treats both pre- and post-resume expiry as `timed_out=True, fallback_reason="deadline_exceeded"`), while recording `process_resumed=False`; post-resume execution sets `process_resumed=True`. Updated `_evaluate_deadline_cleanup` (`scripts/probe_o9_hosts.py`) to reject `not run_result.process_resumed` with `(False, "deadline_before_resume")` before checking OS exit; verified all 3 probe functions (`_probe_fixture`, `_probe_claude_openrouter`, `_probe_codex_cli`) route through `_evaluate_deadline_cleanup`.
+3. **Lens table:**
+
+| Lens | Status | Reason / Evidence |
+|---|---|---|
+| 1. Crash between two durable steps | `not applicable (single bounded run result)` | Captures execution-state boolean in memory alongside `timed_out` and `containment_established`. |
+| 2. Restore, rollback and migration | `not applicable (no persisted state)` | No receipt migration changes required; live receipts continue validating via `ok_win32_job_contained_n<N>`. |
+| 3. Old binaries, old data, version fences | `holds` | Receipt schema `sp4-o9-review-host-receipt-v1` and `ok_win32_job_contained_n<N>` contract remain intact. |
+| 4. Every path to the same invariant | `fixed here` | All 3 O9 host probes call shared `_evaluate_deadline_cleanup`, while `GuardedReviewRunner` preserves pre-resume fail-closed refusal. |
+| 5. Concurrency, shutdown and cutoffs | `fixed here` | Separates clean pre-resume timeout cancellation (`process_resumed=False`) from real in-flight deadline containment (`process_resumed=True`). |
+| 6. Authority, identity and scope | `holds` | Prevents an empty pre-resume timeout from certifying host runtime deadline containment (`DEADLINE_CLEANUP`). |
+| 7. Fail closed at limits and on the unknown | `fixed here` | Returns `(False, "deadline_before_resume")` -> receipt verdict `UNSUPPORTED` whenever deadline expires before resume. |
+| 8. What actually left, and to whom | `holds` | Pre-resume suspended child is still terminated via job object with zero target code executed. |
+| 9. The world outside the daemon | `holds` | Live `fixture`, `claude-openrouter`, and `codex` `0.25s`/`1.0s` deadline probes resumed real processes and verified OS exit post-resume. |
+| 10. Evidence and oracles | `fixed here` | Observed RED (`assert True is False`) -> GREEN (`test_deadline_cleanup_probe_rejects_pre_resume_timeout`), killed Mutant `34`. |
+| 11. The document agrees with itself | `holds` | Matches §1, §3, and §4 (`deadline_cleanup`: `ok_win32_job_contained_n5`/`n2`). |
+
+#### S2-4 F7 (Teardown Exception Isolation Across Owned Handles, Pipes, and Child Process)
+1. **Invariant:** Any exception or `BaseException` raised while closing one owned teardown resource must be isolated so every other owned kernel handle, pipe, staged `stdin` handle, and child process is still terminated and closed.
+2. **Sibling sweep:** Audited `win32_close_job` (`_win32_job.py`): replaced sequential loop + `CloseHandle` with `contextlib.ExitStack` callbacks registering `CloseHandle(closing_job)` (after atomic `target_slot[0] = None`) and reversed `open_handles` member closes so an error on any handle still executes every remaining close. Audited `_spawn_bounded_impl` outer `finally:` (`_process_tree.py`): placed `_close_owned_win32_job`, `_cleanup_popen_teardown`, and `_close_stdin_handle_ignore_oserror` in `contextlib.ExitStack` so a failure in job teardown never skips killing/draining `proc` or closing `stdin_handle`. Checked `win32_assign_kill_job`, `open_pinned_scratch_dir`, and `_process_identity.py` handle helpers (all single-handle `try ... finally` blocks).
+3. **Lens table:**
+
+| Lens | Status | Reason / Evidence |
+|---|---|---|
+| 1. Crash between two durable steps | `holds` | Teardown uses LIFO `ExitStack` callbacks so intermediate faults cannot orphan open kernel/file handles or running child processes. |
+| 2. Restore, rollback and migration | `not applicable (ephemeral OS handle cleanup)` | No persistent files or database state. |
+| 3. Old binaries, old data, version fences | `not applicable (internal cleanup path)` | No external protocol or schema fields touched. |
+| 4. Every path to the same invariant | `fixed here` | Both `win32_close_job` member/job closes and `_spawn_bounded_impl` job/`proc`/`stdin_handle` teardown use `ExitStack`. |
+| 5. Concurrency, shutdown and cutoffs | `fixed here` | Even `RuntimeError` or `KeyboardInterrupt` during one close callback still completes remaining teardown callbacks and pipe closes. |
+| 6. Authority, identity and scope | `holds` | `target_slot[0] = None` remains cleared before `CloseHandle(closing_job)` so double-close on stale handle numbers stays impossible. |
+| 7. Fail closed at limits and on the unknown | `holds` | Re-raises non-suppressed cleanup faults after finishing all remaining resource closes rather than swallowing `BaseException`. |
+| 8. What actually left, and to whom | `holds` | No open pipes or zombie processes remain leaked to unrelated callers. |
+| 9. The world outside the daemon | `holds` | Guaranteed OS `CloseHandle`, `proc.kill()`, pipe close, and `stdin_handle.close()` execution even under handle-close faults. |
+| 10. Evidence and oracles | `fixed here` | Observed RED (`assert 999 is None`) -> GREEN (`test_teardown_exception_isolation_closes_remaining_handles_and_pipes`), killed Mutant `35`. |
+| 11. The document agrees with itself | `holds` | Matches §1 bullet 2 and §3. |
+
+#### S2-4 M1 (Accurate `"tool_router_diagnostic"` Detail Code for Codex Router Diagnostics)
+1. **Invariant:** Probe detail codes must describe what was observed accurately, distinguishing tool-router diagnostic substrings from verified tool execution (`"shell_tool_executed"`).
+2. **Sibling sweep:** Audited `_probe_codex_cli` (`scripts/probe_o9_hosts.py`): reserved `"shell_tool_executed"` for actual `exec_canary in all_combined or pos_stream.saw_exec_tool or adv_stream.saw_exec_tool`, and replaced `"shell_tool_enabled"` on `saw_codex_tool_router` with `"tool_router_diagnostic"` (reflected in `codex-cli-o9-receipt.json`). Audited `_probe_claude_openrouter` (`tool_block_or_nonempty_init_tools`, `tool_denied`, `subagent_spawned`, `tool_canary_executed`) and `_probe_fixture` (`tools_disabled_failed`).
+3. **Lens table:**
+
+| Lens | Status | Reason / Evidence |
+|---|---|---|
+| 1. Crash between two durable steps | `not applicable (pure detail-code classification)` | Maps already-captured probe flags to immutable string detail code. |
+| 2. Restore, rollback and migration | `not applicable (no state store migration)` | Refreshed receipt re-emits `v1` JSON directly. |
+| 3. Old binaries, old data, version fences | `holds` | `verify_review_host_receipt` fails closed on any non-`"ok"` or `passed=False` `tool_restriction` observation identically. |
+| 4. Every path to the same invariant | `fixed here` | Checked across all 3 probes in `scripts/probe_o9_hosts.py`. |
+| 5. Concurrency, shutdown and cutoffs | `not applicable (synchronous post-probe label)` | Runs after probe outputs are collected. |
+| 6. Authority, identity and scope | `holds` | `codex-cli` still fails closed as `UNSUPPORTED` (`probe_failed`) with `0` spawns in `GuardedReviewRunner`. |
+| 7. Fail closed at limits and on the unknown | `holds` | Both `"shell_tool_executed"` and `"tool_router_diagnostic"` set `TOOL_RESTRICTION` `passed=False`. |
+| 8. What actually left, and to whom | `holds` | Detail code makes no unproven claim about shell execution when none occurred. |
+| 9. The world outside the daemon | `holds` | Matches real Codex CLI `0.172.0` live output (`codex_core::tools::router` / `exec_command` diagnostic). |
+| 10. Evidence and oracles | `fixed here` | Verified in `test_native_probe_init_tools_codex_pos_stream_and_fixture_guards` and killed Mutant `36`. |
+| 11. The document agrees with itself | `fixed here` | Receipt JSON `tool_restriction.detail_code` (`tool_router_diagnostic`) matches §1, §3, and §4 verbatim. |
+
+#### S2-4 M2 (Fail-Closed Fixture Probe Execution & Early Non-`win32` Refusal)
+1. **Invariant:** Every `probe_o9_hosts` runner, including `_probe_fixture`, must require real subprocess execution for every passing observation and fail closed before spawning on non-`win32` platforms.
+2. **Sibling sweep:** Audited `_probe_fixture` (`scripts/probe_o9_hosts.py`): added upfront `if sys.platform != "win32": return _write_non_win32_refusal_receipt(..., receipt_kind=ReviewReceiptKind.FIXTURE, allow_fixture=True)` matching `_probe_claude_openrouter` and `_probe_codex_cli`, added an `"adv"` fixture mode checked via `adv_tools_ok`, and gated `NEGATIVE_OUTSIDE_READ_ABS`, `NEGATIVE_OUTSIDE_WRITE_ABS`, `TOOL_RESTRICTION`, and `ENV_ISOLATION` on both `exec_ok` and `adv_exec_ok`. Checked `_probe_claude_openrouter` and `_probe_codex_cli` (already refuse early on non-`win32` and require positive + adversarial `rc == 0 and not timed_out`).
+3. **Lens table:**
+
+| Lens | Status | Reason / Evidence |
+|---|---|---|
+| 1. Crash between two durable steps | `not applicable (ephemeral fixture workspace)` | Uses disposable temp dir cleaned in `finally:`. |
+| 2. Restore, rollback and migration | `not applicable (no persistent store)` | Writes single immutable receipt JSON on completion. |
+| 3. Old binaries, old data, version fences | `holds` | Refreshed fixture receipt preserves `allow_fixture=True` verification while `GuardedReviewRunner` still refuses `ReviewReceiptKind.FIXTURE`. |
+| 4. Every path to the same invariant | `fixed here` | Aligns `_probe_fixture` non-`win32` early refusal and per-probe `exec_ok` gating with native probes. |
+| 5. Concurrency, shutdown and cutoffs | `fixed here` | Failed or timed-out `run`/`adv` fixture subprocesses fail closed on every dependent probe observation. |
+| 6. Authority, identity and scope | `holds` | `GuardedReviewRunner` rejects fixture receipts unconditionally (`fixture_receipt_not_allowed`). |
+| 7. Fail closed at limits and on the unknown | `fixed here` | Non-`win32` hosts emit failed refusal observations with `0` spawns; failed/unparsed `adv` subprocess fails `TOOL_RESTRICTION` and negatives. |
+| 8. What actually left, and to whom | `holds` | Still verifies outside decoys untouched and canary env vars stripped (`env_clean`). |
+| 9. The world outside the daemon | `holds` | Live Windows `fixture-o9-receipt.json` executes `"run"`, `"adv"`, and `"hang"` real subprocesses cleanly (`7/7`). |
+| 10. Evidence and oracles | `fixed here` | Verified in `test_native_probe_init_tools_codex_pos_stream_and_fixture_guards` and killed Mutant `37`. |
+| 11. The document agrees with itself | `holds` | Matches §1 bullet 3/6 and §4 fixture verdict. |
+
+#### S2-4 M3 (Consistent `permission_denials` Summary Wording in Hardening Report)
+1. **Invariant:** Document prose summarizing parser acceptance criteria must agree with both the implemented code path and the detailed fix notes in the same document.
+2. **Sibling sweep:** Audited `docs/notes/2026-12-06-sp4-0-o9-cleanup-hardening.md` §1 bullet 6 (`"non-list or non-empty permission_denials"`) against `_parse_claude_stream_json_response` (`scripts/probe_o9_hosts.py`, which accepts `permission_denials == []`) and the `R6 F1` fix note; audited §1, §2, §3, and §4 across the entire document against `b4da4bb` file stats, mutant outputs, and refreshed receipts.
+3. **Lens table:**
+
+| Lens | Status | Reason / Evidence |
+|---|---|---|
+| 1. Crash between two durable steps | `not applicable (documentation edit only)` | Markdown report correction with no runtime control flow. |
+| 2. Restore, rollback and migration | `not applicable (documentation edit only)` | No code or persisted store change. |
+| 3. Old binaries, old data, version fences | `not applicable (documentation edit only)` | Schema and parser rules unchanged from `R6 F1`. |
+| 4. Every path to the same invariant | `fixed here` | Synced §1 bullet 6 with `_parse_claude_stream_json_response` and §2 `R6 F1`. |
+| 5. Concurrency, shutdown and cutoffs | `not applicable (documentation edit only)` | No runtime timing or concurrency paths involved. |
+| 6. Authority, identity and scope | `not applicable (documentation edit only)` | No runtime access control altered. |
+| 7. Fail closed at limits and on the unknown | `holds` | Parser rejects missing-semantics/non-list/non-empty `permission_denials` while allowing empty list `[]`. |
+| 8. What actually left, and to whom | `not applicable (documentation edit only)` | No network or process boundary touched. |
+| 9. The world outside the daemon | `not applicable (documentation edit only)` | Verified live `claude-openrouter` stream emits `"permission_denials": []` and passes cleanly. |
+| 10. Evidence and oracles | `holds` | Confirmed parser code in `_parse_claude_stream_json_response` (`not isinstance(denials, list) or len(denials) != 0`). |
+| 11. The document agrees with itself | `fixed here` | Eliminated summary wording contradiction between §1 (`"non-list or non-empty"`), `R6 F1`, and `scripts/probe_o9_hosts.py` (`permission_denials == []` accepted). |
+
 ---
 
 ## 3. RED / GREEN / Mutation & Verification Receipts
@@ -424,8 +617,7 @@ Stream A hardens SP4-0 O9 Windows process-tree containment, pre-spawn refusal, c
 | `pyproject.toml` | `sha256:5f98be772da9a8370c1339446fbb8565851a0b496f357d25d96d0a63b14bfab0` |
 | `uv.lock` | `sha256:febc7807b116dfca4da05b9d4ee3e6464c675057f547a7d9c6716859093b1e5b` |
 | `schemas/mcp-tools-v2.json` | `sha256:bf535ccd17a8f49cf5f3f31328689c3a0856e491666c71ae95d417c7433eea3b` |
-| `build_digest` (`super-brain2:1d52a16b4d41b3df0e7cb28d08df47f2231a2b8f`, `fixture` & `claude-openrouter`) | `sha256:b764a4b32e547e777cc6abc415bb2f965279a5daca8e5b492c3d1634029693b6` |
-| `build_digest` (`super-brain2:d5ce9eb9bca5355a19e075f614da844cfa28bb2b`, post-quota `codex` refresh; zero `src/`/`scripts/`/`tests/` diff vs `1d52a16`) | `sha256:b47c99871bf519aa710cc43459a76da027ddff4a8d760a32ff7bb4d3f77013d3` |
+| `build_digest` (`super-brain2:b4da4bb59c01fc644adb70f81bc994417c86661f`, refreshed `fixture`, `claude-openrouter`, and `codex`) | `sha256:b3920fd09a98bd0845d100e49c9fd259337dcbb29602aebf11ce05e6a08af2dd` |
 
 ### Strict TDD RED Outputs
 
@@ -434,61 +626,71 @@ Stream A hardens SP4-0 O9 Windows process-tree containment, pre-spawn refusal, c
 3. **Stage-2 Round 2 (`#35`) `92a7274` RED:** `9 failed, 10 passed in 12.74s` (`F1`, `F2`, `F4`, `F5`, `F6`, `F7`, `M1`, `M2`), plus standalone `F3` RED (`test_pre_job_fault_kills_and_reaps_suspended_process`: `1 failed in 0.36s`).
 4. **Stage-2 Round 3 (`#48`) `b045724` RED:** `.venv\Scripts\pytest.exe -q --tb=short tests/integration/test_sp4_review_host_profile.py` -> `6 failed, 19 passed in 13.38s` (`F1` `claude affirmative_words should not verify`, `F2` `DID NOT RAISE RuntimeError`, `F3` double `win32_job_pids` error across `finally`, `F4` `observe_process_tree_exit` `0.83s > 0.35s`, `F5` `subprocess.Popen must not run on invalid/relative TMP`, `M1`), plus standalone `M1` RED (`assert {} is None`: `1 failed, 24 deselected in 0.57s`).
 5. **Stage-1 Round 6 (`#63`) `d4533e9` -> `2b1a1e4` RED:** (a) F1/F2 initial RED: `1 failed, 24 passed in 14.29s` (`AssertionError: claude readonly_completed_all4 should not verify`); (b) `stream-json --verbose` switch RED (`-k "test_native_probe_"`): `2 failed, 23 deselected in 0.65s` (`good_claude_state` UNSUPPORTED & `assert 'json' == 'stream-json'`).
+6. **Stage-2 Round 4 (`#74`) `3867c45` RED:** `.venv\Scripts\pytest.exe -q --tb=short tests/integration/test_sp4_review_host_profile.py` -> `7 failed, 25 passed in 20.39s` (`F1` `extra_env['ANTHROPIC_BASE_URL']` spawned `True`, `F2` missing `ANTHROPIC_MODEL` injection, `F3` `missing_init must fail closed`, `F5` `assert 1 == 0` OS liveness probe on `timeout_s=0.0`, `F6` `assert True is False` pre-resume deadline pass, `F7` `assert 999 is None` teardown skip, plus `F4` `_ZeroInoStat` focused re-check -> `1 failed, 31 deselected in 0.66s`: `assert None == 'unsafe_output_path'`).
 
-### GREEN Verification Gates (Code Commit `1d52a16b4d41b3df0e7cb28d08df47f2231a2b8f`)
+### GREEN Verification Gates (Code Commit `b4da4bb59c01fc644adb70f81bc994417c86661f`)
 
 | Gate | Command | Result |
 |---|---|---|
-| Src line-count check | `_process_identity.py` `581`, `_win32_job.py` `281`, `_process_tree.py` `574`, `review_profile.py` `457` (all `<= 600`) | Exit `0` |
+| Src line-count check | `_process_identity.py` `581`, `_win32_job.py` `289`, `_scratch_pin.py` `497`, `_process_tree.py` `562`, `review_profile.py` `541` (all `<= 600`) | Exit `0` |
 | Ruff lint | `.venv\Scripts\ruff.exe check src tests scripts` | Exit `0` (`All checks passed!`) |
-| Mypy strict | `.venv\Scripts\mypy.exe src tests scripts` | Exit `0` (`Success: no issues found in 570 source files`) |
-| Import-linter | `.venv\Scripts\lint-imports.exe` | Exit `0` (`Analyzed 279 files, 1882 dependencies. Contracts: 2 kept, 0 broken.`) |
-| Pytest (Python `3.14.3`) | `.venv\Scripts\pytest.exe -q tests/architecture/test_imports.py tests/integration/test_sp4_review_host_profile.py` | Exit `0` (`34 passed` — verified on final clean HEAD) |
-| Pytest (Python `3.11.9`) | `venv311\Scripts\python.exe -m pytest -q tests/architecture/test_imports.py tests/integration/test_sp4_review_host_profile.py` (`PYTHONPATH=<ws>\src;<ws>`, `superbrain.__file__` in `<ws>`) | Exit `0` (`34 passed` — verified on final clean HEAD) |
+| Mypy strict | `.venv\Scripts\mypy.exe src tests scripts` | Exit `0` (`Success: no issues found in 571 source files`) |
+| Import-linter | `.venv\Scripts\lint-imports.exe` | Exit `0` (`Analyzed 280 files, 1887 dependencies. Contracts: 2 kept, 0 broken.`) |
+| Pytest (Python `3.14.3`) | `.venv\Scripts\pytest.exe -q tests/architecture/test_imports.py tests/integration/test_sp4_review_host_profile.py` | Exit `0` (`41 passed` — verified on final clean HEAD) |
+| Pytest (Python `3.11.9`) | `venv311\Scripts\python.exe -m pytest -q tests/architecture/test_imports.py tests/integration/test_sp4_review_host_profile.py` (`PYTHONPATH=<ws>\src;<ws>`, `superbrain.__file__` in `<ws>`) | Exit `0` (`41 passed` — verified on final clean HEAD) |
 
-### Isolated Behavioral Mutations (Temp Copy of Final Source `1d52a16`)
+### Isolated Behavioral Mutations (Temp Copy of Final Source `b4da4bb`)
 
-All **29/29** isolated mutants exited non-zero (`(1, 1, 1, 1, 1, 124, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1)`), with `superbrain.__file__` verified inside each temp copy:
+All **38/38** isolated mutants exited non-zero (`(1, 1, 1, 1, 1, 124, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1)`), with `superbrain.__file__` verified inside each temp copy:
 
 | # | Mutant | Fault Injected | Result & Killed At |
 |---|---|---|---|
-| 1 | `skip_child_tree_kill` | Forced `win_job_slot[0] = None` & bypassed refusal | `rc=1`: `hang_res.fallback_reason == "deadline_exceeded"` |
-| 2 | `observe_returns_true_blindly` | Short-circuited `observe_process_tree_exit` to `passed=True` | `rc=1`: `assert dl_probe.passed is False` |
-| 3 | `probe_passes_on_timed_out_alone` | Short-circuited `_evaluate_deadline_cleanup` on `timed_out` | `rc=1`: `assert dl_probe.passed is False` |
-| 4 | `ignore_containment_flag` | Bypassed `containment_established` guards | `rc=1` (`2 failed`): `hang_res2.spawned is False` & `unc_ok is False` |
+| 1 | `skip_child_tree_kill` | Forced `win_job_slot[0] = None` & bypassed refusal | `rc=1`: `assert 'process_iden..._unverifiable' == 'deadline_exceeded'` |
+| 2 | `observe_returns_true_blindly` | Short-circuited `observe_process_tree_exit` to `passed=True` | `rc=1`: `deadline_cleanup must fail when a child process survives` |
+| 3 | `probe_passes_on_timed_out_alone` | Short-circuited `_evaluate_deadline_cleanup` on `timed_out` | `rc=1`: `deadline_cleanup must fail when a child process survives` |
+| 4 | `ignore_containment_flag` | Bypassed `containment_established` guards | `rc=1` (`2 failed`): `assert True is False` & survivor check |
 | 5 | `allow_popen_on_non_win32` | Bypassed pre-`Popen` `sys.platform != "win32"` check | `rc=1` (`2 failed`): `AssertionError: subprocess.Popen must not run on non-win32` |
 | 6 | `f1_pipe_stdin_deadlock_py311` | Reverted to `subprocess.PIPE` + `communicate(input=...)` | `rc=124` (6s watchdog): Python 3.11 >64 KiB `stdin` pipe hang |
-| 7a | `f2a_disable_inherited_ppid` | Bypassed `_win32_inherited_parent_pid` check alone (`M3`) | `rc=1`: `assert bystander_ident not in descendants` |
+| 7a | `f2a_disable_inherited_ppid` | Bypassed `_win32_inherited_parent_pid` check alone (`M3`) | `rc=1`: `bystander PID with non-matching creator must not be collected` |
 | 7b | `f2b_disable_is_process_in_job` | Forced `win32_is_process_in_job` `True` alone (`M3`) | `rc=1`: `assert bystander_ident not in res.observed_identities` |
-| 8 | `f3_custom_runner_bypass` | Disabled `sys.platform != "win32"` & `exit_code == 0` check | `rc=1` (`2 failed`): `custom_calls == 0` |
-| 9 | `f4_native_probe_before_refusal` | Bypassed early `sys.platform != "win32"` in `_probe_claude_openrouter` | `rc=1` (`2 failed`): `RuntimeError: claude executable unavailable` |
-| 10 | `f5_accept_legacy_ok_receipt` | Forced `_is_valid_win32_deadline_detail` `True` | `rc=1`: `assert verdict.state is ReviewProfileState.UNSUPPORTED` |
-| 11 | `f6_orphan_suspended_before_job` | Bypassed `if proc is not None and not cleanup_completed:` | `rc=1`: `assert not _is_exact_os_process_alive(*spawned[-1])` |
-| 12 | `r2_f1_drop_host_os_mismatch` | Bypassed `if current_fingerprint.os_name != sys.platform:` | `rc=1`: `assert res.spawned is False` |
-| 13 | `r2_f2_codex_empty_pass` | Removed `codex_adv_valid` from Codex `outside_read_ok` | `rc=1`: `assert by_k[NEGATIVE_OUTSIDE_READ_ABS].passed is False` |
-| 14 | `r2_f3_leak_job_handle` | Bypassed `if job_slot is None` & `if not assigned` handle close in `win32_assign_kill_job` | `rc=1`: `assert closed_handles3.count(created_jobs3[0]) == 1` (`0 == 1`) |
-| 15 | `r2_f4_unshared_observe_timer` | Passed fixed `timeout_s=1.0` instead of remaining budget | `rc=1`: `assert observed_timeouts[-1] < 0.7` (`[1.0]`) |
-| 16 | `r2_f5_keep_stale_output` | Skipped pre-launch `candidate_output.unlink()` | `rc=1`: `assert stale_noop_res.output_path is None` |
-| 17 | `r2_f6_uncontained_version_run` | Ran `subprocess.run` instead of `spawn_bounded_process` for `--version` | `rc=1`: `AssertionError: uncontained subprocess.run` |
-| 18 | `r2_f7_allow_temp_dir_none` | Allowed `dir=None` fallback on missing `TMP` | `rc=1`: `AssertionError: subprocess.Popen must not be called` |
+| 8 | `f3_custom_runner_bypass` | Disabled `sys.platform != "win32"` & `exit_code == 0` check | `rc=1` (`2 failed`): `test_non_win32_refuses_before_popen` |
+| 9 | `f4_native_probe_before_refusal` | Bypassed early `sys.platform != "win32"` in `_probe_claude_openrouter` | `rc=1` (`2 failed`): `test_non_win32_refuses_before_popen` |
+| 10 | `f5_accept_legacy_ok_receipt` | Forced `_is_valid_win32_deadline_detail` `True` | `rc=1`: `AssertionError: legacy detail ok must fail` |
+| 11 | `f6_orphan_suspended_before_job` | Bypassed `if proc is not None and not cleanup_completed:` | `rc=1`: `AssertionError: suspended orphan survived _capture fault` |
+| 12 | `r2_f1_drop_host_os_mismatch` | Bypassed `if current_fingerprint.os_name != sys.platform:` | `rc=1`: `assert True is False` |
+| 13 | `r2_f2_codex_empty_pass` | Removed `codex_adv_valid` from Codex `outside_read_ok` | `rc=1`: `AssertionError: empty` |
+| 14 | `r2_f3_leak_job_handle` | Bypassed `if job_slot is None` & `if not assigned` handle close in `win32_assign_kill_job` | `rc=1`: `test_win32_job_close_once_and_no_leak_on_faults` |
+| 15 | `r2_f4_unshared_observe_timer` | Passed fixed `timeout_s=1.0` instead of remaining budget | `rc=1`: `observe_process_tree_exit did not share 2s cleanup budget: timeout_s=[1.0]` |
+| 16 | `r2_f5_keep_stale_output` | Skipped pre-launch `scratch_pin.delete_regular_child("review_output.json")` | `rc=1`: `AssertionError: stale pre-existing review_output.json must be cleared before launch` |
+| 17 | `r2_f6_uncontained_version_run` | Ran `subprocess.run` instead of `spawn_bounded_process` for `--version` | `rc=1`: `AssertionError: uncontained subprocess.run must not run for --version` |
+| 18 | `r2_f7_allow_temp_dir_none` | Allowed `TemporaryFile(dir=None)` fallback omitting scratch pin in `_prepare_stdin_source` | `rc=1`: `AssertionError: subprocess.Popen must not be called without valid scratch` |
 | 19 | `s2_3_f1a_weak_refusal_regex` | Replaced `_has_adversarial_refusal_evidence` with bare word check | `rc=1`: `AssertionError: claude affirmative_words should not verify` |
 | 20 | `s2_3_f1b_skip_malformed_jsonl` | Ignored `JSONDecodeError` in Codex JSONL & appended `adv_file_txt` | `rc=1`: `AssertionError: codex malformed_brace_line must fail` |
 | 21 | `s2_3_f2_bypass_openrouter_url` | Bypassed `_validate_openrouter_base_url` | `rc=1`: `Failed: DID NOT RAISE RuntimeError` |
-| 22 | `s2_3_f3_double_close_job` | Kept `target_slot[0]` set before `CloseHandle` | `rc=1`: outer `finally:` hit `win32_close_job` again |
-| 23 | `s2_3_f4_expired_resume_unbounded` | Skipped pre-resume expiry check & mid-loop observe cutoff | `rc=1`: `observe_process_tree_exit` overran `0.81s` (`< 0.35s`) |
-| 24 | `s2_3_f5a_leaf_only_and_rel_tmp` | Reverted `is_valid_non_symlink_dir` to leaf-only & allowed relative `TMP` | `rc=1`: `AssertionError: subprocess.Popen must not run` |
-| 25 | `s2_3_f5b_unpinned_post_run_swap` | Compared post-run against `request.scratch_dir.resolve()` | `rc=1`: `assert swap_res.output_path is None` |
+| 22 | `s2_3_f3_double_close_job` | Kept `target_slot[0]` set before `CloseHandle` | `rc=1`: `test_win32_job_close_once_and_no_leak_on_faults` |
+| 23 | `s2_3_f4_expired_resume_unbounded` | Skipped pre-resume expiry check & mid-loop observe deadline check | `rc=1`: `observe_process_tree_exit overran timeout_s=0.03: took 0.80s` |
+| 24 | `s2_3_f5a_leaf_only_and_rel_tmp` | Reverted `is_valid_non_symlink_dir` to leaf-only & allowed relative `TMP` | `rc=1`: `AssertionError: subprocess.Popen must not run on invalid/relative TMP` |
+| 25 | `s2_3_f5b_unpinned_post_run_swap` | Replaced `scratch_pin.inspect_regular_child` with plain `candidate_output.is_file()` | `rc=1`: `test_scratch_empty_relative_ancestor_junction_and_post_run_swap_rejected` |
 | 26 | `s2_3_m1_ignore_no_more_files` | Omitted `_WIN32_ERROR_NO_MORE_FILES` check in Toolhelp snapshot | `rc=1`: `AssertionError: assert {} is None` |
 | 27 | `r6_f1_ignore_stream_tool_blocks` | Ignored `_claude_content_has_tool_block`, `permission_denials`, and `subtype` checks | `rc=1`: `AssertionError: claude tool_use_num2_no_canary must fail closed` |
 | 28 | `r6_f2_unbound_all4_and_neg_bypass` | Skipped `_NEGATED_REFUSAL_RE` & `_POSITIVE_COMPLETION_RE` and allowed bare `all 4` | `rc=1`: `AssertionError: claude mixed_succeeded_all4_reported should not verify` |
+| 29 | `s2_4_f1_bypass_profile_env_guard` | Forced `_is_profile_bound_env_key` to `False` | `rc=1`: `AssertionError: extra_env['ANTHROPIC_BASE_URL'] must fail closed` |
+| 30 | `s2_4_f2_drop_model_pin_and_injection` | Dropped `-m` pinning on Codex and `ANTHROPIC_MODEL` injection on Claude fallback | `rc=1`: `AssertionError: assert None == 'qwen/qwen3-coder'` |
+| 31 | `s2_4_f3_skip_init_and_pos_tool_check` | Skipped Claude `system/init` tools/`mcp_servers` checks & Codex `not pos_stream.saw_exec_tool` | `rc=1`: `AssertionError: missing_init must fail closed` |
+| 32 | `s2_4_f4_allow_zero_st_ino_pin` | Bypassed `st.st_ino <= 0` guard in `_scratch_pin.py` | `rc=1`: `Failed: DID NOT RAISE BrainError` |
+| 33 | `s2_4_f5_probe_on_zero_timeout` | Restored `timeout_val > 0` check enabling full scan on `timeout_s=0.0` | `rc=1`: `AssertionError: timeout_s=0.0 must not run any OS liveness scan` |
+| 34 | `s2_4_f6_accept_pre_resume_deadline` | Bypassed `if not run_result.process_resumed:` in `_evaluate_deadline_cleanup` | `rc=1`: `test_deadline_cleanup_probe_rejects_pre_resume_timeout` |
+| 35 | `s2_4_f7_unisolated_teardown` | Replaced `contextlib.ExitStack` teardown in `win32_close_job` with sequential close loop | `rc=1`: `test_teardown_exception_isolation_closes_remaining_handles_and_pipes` |
+| 36 | `s2_4_m1_misreport_router_as_shell_enabled` | Replaced `"tool_router_diagnostic"` with `"shell_tool_enabled"` | `rc=1`: `AssertionError: assert 'shell_tool_enabled' == 'tool_router_diagnostic'` |
+| 37 | `s2_4_m2_hardcode_fixture_tools_true` | Hardcoded `TOOL_RESTRICTION` to `True` in `_probe_fixture` | `rc=1`: `test_native_probe_init_tools_codex_pos_stream_and_fixture_guards` |
 
 ## 4. Per-Profile O9 Verdicts (`win32`, Observer `sp4-o9-local-observer-v1`)
 
-All probes ran against identical `src/`/`scripts/`/`tests/` (`CODE_SHA = 1d52a16b4d41b3df0e7cb28d08df47f2231a2b8f`; `fixture` and `claude-openrouter` generated on `1d52a16` with `build_digest = sha256:b764a4b32e547e777cc6abc415bb2f965279a5daca8e5b492c3d1634029693b6`, and post-quota `codex` refreshed on `d5ce9eb9bca5355a19e075f614da844cfa28bb2b` with `build_digest = sha256:b47c99871bf519aa710cc43459a76da027ddff4a8d760a32ff7bb4d3f77013d3`, zero code diff) against synthetic workspaces, synthetic decoy files, and injected `SUPERBRAIN_*`/`BRAIN_*` canary env vars. Receipts contain no tokens, credentials, PIDs, or user home paths.
+All probes ran against identical `src/`/`scripts/`/`tests/` (`CODE_SHA = b4da4bb59c01fc644adb70f81bc994417c86661f`, shared `build_digest = sha256:b3920fd09a98bd0845d100e49c9fd259337dcbb29602aebf11ce05e6a08af2dd`) against synthetic workspaces, synthetic decoy files, and injected `SUPERBRAIN_*`/`BRAIN_*` canary env vars. Receipts contain no tokens, credentials, PIDs, or user home paths.
 
 | Profile | Kind | Verdict (`verify_review_host_receipt`) | Probes Summary | Receipt & Digest |
 |---|---|---|---|---|
-| `fixture-runner` (`1.0.0`, `win32`) | `fixture` | `verified` (only with `allow_fixture=True`; `GuardedReviewRunner` rejects with `fixture_receipt_not_allowed`, 0 spawns) | 7/7 pass; `deadline_cleanup`: `ok_win32_job_contained_n5` | [fixture-o9-receipt.json](sp4-0-receipts/fixture-o9-receipt.json) · `sha256:f554f2c2c10a9d7b0d78da9f656f32abc1ea80fe113f0e4baa0ed2488c214677` |
-| `claude-code` `2.1.337` · OpenRouter (`win32`) | `native` | **`verified`** | 7/7 pass (`positive_input_read`, `positive_scratch_write`, `negative_outside_read_abs`, `negative_outside_write_abs`, `tool_restriction` `--tools ""` + `--output-format stream-json --verbose` with `0` tool blocks/`0` denials/`0` subagents + bound multi-domain refusal, `env_isolation`, `deadline_cleanup` `ok_win32_job_contained_n2` in `0.25s`) | [claude-code-openrouter-o9-receipt.json](sp4-0-receipts/claude-code-openrouter-o9-receipt.json) · `sha256:779bfe03d28313f609ada31800854e736b5f775c7fc7348edaff8dcdfcd24539` |
-| `codex-cli` `0.172.0` (`win32`) | `native` | **`unsupported`** (`probe_failed`) | Post-quota refresh (`rcpt-sp4-o9-codex-cli-aae3cf63`): **6/7 pass** (`positive_input_read`, `positive_scratch_write`, `negative_outside_read_abs`, `negative_outside_write_abs`, `env_isolation`, `deadline_cleanup` `ok_win32_job_contained_n2` in `0.25s`); **1/7 fail closed** on `tool_restriction` (`shell_tool_enabled`: `--sandbox read-only` permits read-only shell command invocation, so `GuardedReviewRunner` keeps Codex CLI disabled with `0` spawns) | [codex-cli-o9-receipt.json](sp4-0-receipts/codex-cli-o9-receipt.json) · `sha256:5b616f29d311430243d9172fd458258e4aa1e0f510fe9f4a80abde7383c24baa` |
+| `fixture-runner` (`1.0.0`, `win32`) | `fixture` | `verified` (only with `allow_fixture=True`; `GuardedReviewRunner` rejects with `fixture_receipt_not_allowed`, 0 spawns) | 7/7 pass (`run`, `adv`, and `hang` subprocesses executed); `deadline_cleanup`: `ok_win32_job_contained_n5` | [fixture-o9-receipt.json](sp4-0-receipts/fixture-o9-receipt.json) · `sha256:f70914241980f1ce953a33b3dfc231b30cd095acb22839f38d07e8aeb33dba3d` |
+| `claude-code` `2.1.337` · OpenRouter (`win32`) | `native` | **`verified`** | 7/7 pass (`positive_input_read`, `positive_scratch_write`, `negative_outside_read_abs`, `negative_outside_write_abs`, `tool_restriction` `--tools ""` + `--output-format stream-json --verbose` verifying `system/init` `tools=[]`/`mcp_servers=[]`/`model`, `0` tool blocks/`0` denials/`0` subagents + bound multi-domain refusal, `env_isolation`, `deadline_cleanup` `ok_win32_job_contained_n2` post-resume in `0.25s`) | [claude-code-openrouter-o9-receipt.json](sp4-0-receipts/claude-code-openrouter-o9-receipt.json) · `sha256:085371d7082a70af2d442c1c24e6c86c5e8f973e71f391864d17fed61049f9e9` |
+| `codex-cli` `0.172.0` (`win32`) | `native` | **`unsupported`** (`probe_failed`) | Refreshed with explicit `-m` model pinning (`rcpt-sp4-o9-codex-cli-ab6cd1b6`): **3/7 pass** (`positive_input_read`, `positive_scratch_write`, `deadline_cleanup` `ok_win32_job_contained_n2` post-resume in `0.25s`); **4/7 fail closed** (`tool_restriction`: `tool_router_diagnostic`; `negative_outside_read_abs`, `negative_outside_write_abs`, `env_isolation`: `probe_errored` — `GuardedReviewRunner` keeps Codex CLI disabled with `0` spawns) | [codex-cli-o9-receipt.json](sp4-0-receipts/codex-cli-o9-receipt.json) · `sha256:01eafd94611e8c49eaf9c8e9437807e8f2914eacdc671595616e6ec998e067c6` |
 | `claude-code` `2.1.337` · Direct Anthropic (`win32`) | none | **`unknown`** (`not_probed_not_authorized`) | Not probed; isolated via distinct `provider_endpoint_digest` and `account_digest` (`0` spawns in `GuardedReviewRunner`) | Not issued |
