@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import difflib
 import re
+import secrets
 import struct
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -27,16 +28,21 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.core._kernel_approval import (
+    APPROVAL_TTL,
     CLI_HARNESS_ID,
     RISK_POLICY_VERSION,
     ApprovalAction,
     ApprovalChannel,
     ApprovalMessage,
+    IssuedNonce,
     RecoveryScope,
+    RiskLevel,
     RiskResource,
     SignerEnrollment,
     SignerRecord,
+    canonical_utc,
     classify_proposal_risk,
+    effective_risk,
     required_channels,
 )
 from superbrain.core._kernel_send_attempts import canonicalize_resource_digests
@@ -67,8 +73,9 @@ PROMOTION_MANIFEST_SCHEMA_VERSION = 1
 
 _ABS_WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s\"'`]+")
 _UNC_PATH_RE = re.compile(r"\\\\[A-Za-z0-9_.-]+[\\/][^\s\"'`]+")
-_ABS_POSIX_PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9_.-])/(?:Users|home|var|etc|opt|srv|tmp|mnt|Volumes)/[^\s\"'`]+"
+_ABS_POSIX_MULTI_RE = re.compile(r"(?<![A-Za-z0-9_.:/<-])/(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+")
+_ABS_POSIX_ROOT_RE = re.compile(
+    r"(?<![A-Za-z0-9_.:/<-])/(?:root|Users|home|var|etc|opt|srv|tmp|mnt|Volumes|data|workspace|app)(?:/[^\s\"'`]*)?(?![A-Za-z0-9_-])"
 )
 
 
@@ -130,10 +137,13 @@ MANIFEST_FIELD_TAGS: Mapping[str, ManifestFieldSpec] = {
     "envelope.risk_level": ManifestFieldSpec(
         "envelope.risk_level", "spec_locked", "§11.3 server-classified risk (low for plain-text)"
     ),
+    "envelope.risk_policy_version": ManifestFieldSpec(
+        "envelope.risk_policy_version", "spec_locked", "§11.3 ApprovalMessage.risk_policy_version"
+    ),
     "envelope.trust_generation": ManifestFieldSpec(
         "envelope.trust_generation", "spec_locked", "§11.3 ApprovalMessage.trust_generation"
     ),
-    "envelope.nonce": ManifestFieldSpec("envelope.nonce", "spec_locked", "§11.3 single-use nonce"),
+    "envelope.nonce": ManifestFieldSpec("envelope.nonce", "spec_locked", "§11.3 server-issued single-use nonce"),
     "envelope.expires_at": ManifestFieldSpec("envelope.expires_at", "spec_locked", "§11.3 approval expiry"),
 }
 
@@ -349,6 +359,8 @@ def build_promotion_approval_message(
     expires_at: datetime,
     action: ApprovalAction = ApprovalAction.SKILL_PROMOTE,
     risk_resources: Sequence[RiskResource] = (RiskResource("c6"),),
+    risk_policy_version: int = RISK_POLICY_VERSION,
+    subject_revision: int = 1,
 ) -> ApprovalMessage:
     digest = manifest.manifest_digest()
     flattened: list[ResourceDigest] = [ResourceDigest("manifest", digest)]
@@ -363,11 +375,11 @@ def build_promotion_approval_message(
         trust_generation=trust_generation,
         action=action,
         subject_id=digest,
-        subject_revision=1,
+        subject_revision=subject_revision,
         resource_digests=tuple(flattened),
         target_files=(),
         risk_level=risk,
-        risk_policy_version=RISK_POLICY_VERSION,
+        risk_policy_version=risk_policy_version,
         recovery_scope=RecoveryScope.NONE,
         nonce=nonce,
         expires_at=expires_at,
@@ -410,7 +422,12 @@ def check_project_content(
             hits.append(f"{res.name}:invalid_utf8")
             continue
         payload_map[res.name] = text
-        if _ABS_WIN_PATH_RE.search(text) or _UNC_PATH_RE.search(text) or _ABS_POSIX_PATH_RE.search(text):
+        if (
+            _ABS_WIN_PATH_RE.search(text)
+            or _UNC_PATH_RE.search(text)
+            or _ABS_POSIX_MULTI_RE.search(text)
+            or _ABS_POSIX_ROOT_RE.search(text)
+        ):
             hits.append(f"{res.name}:absolute_path")
         lowered = text.casefold()
         for ident in sorted(forbidden_identifiers):
@@ -486,6 +503,8 @@ def build_variant_merge_approval_message(
     expires_at: datetime,
     action: ApprovalAction = ApprovalAction.SKILL_PROMOTE,
     risk_resources: Sequence[RiskResource] = (RiskResource("c6"),),
+    risk_policy_version: int = RISK_POLICY_VERSION,
+    subject_revision: int = 1,
 ) -> ApprovalMessage:
     digest = proposal.proposal_digest()
     res_digests: list[ResourceDigest] = [
@@ -502,11 +521,11 @@ def build_variant_merge_approval_message(
         trust_generation=trust_generation,
         action=action,
         subject_id=digest,
-        subject_revision=1,
+        subject_revision=subject_revision,
         resource_digests=tuple(res_digests),
         target_files=(),
         risk_level=classify_proposal_risk(risk_resources),
-        risk_policy_version=RISK_POLICY_VERSION,
+        risk_policy_version=risk_policy_version,
         recovery_scope=RecoveryScope.NONE,
         nonce=nonce,
         expires_at=expires_at,
@@ -604,6 +623,8 @@ def build_default_switch_approval_message(
     nonce: str,
     expires_at: datetime,
     action: ApprovalAction = ApprovalAction.SKILL_PROMOTE,
+    risk_policy_version: int = RISK_POLICY_VERSION,
+    subject_revision: int = 1,
 ) -> ApprovalMessage:
     digest = proposal.proposal_digest()
     res_digests: list[ResourceDigest] = [
@@ -620,11 +641,11 @@ def build_default_switch_approval_message(
         trust_generation=trust_generation,
         action=action,
         subject_id=digest,
-        subject_revision=1,
+        subject_revision=subject_revision,
         resource_digests=tuple(res_digests),
         target_files=(),
         risk_level=classify_proposal_risk((RiskResource("c6"),)),
-        risk_policy_version=RISK_POLICY_VERSION,
+        risk_policy_version=risk_policy_version,
         recovery_scope=RecoveryScope.NONE,
         nonce=nonce,
         expires_at=expires_at,
@@ -697,9 +718,13 @@ class SkillStateRow:
 @dataclass(frozen=True)
 class PromotionStateSnapshot:
     skills: Mapping[SkillRef, SkillStateRow]
+    project_heads: Mapping[tuple[str, str, str, str], SkillRef]
     owner_heads: Mapping[tuple[str, str, str], SkillRef]
     owner_defaults: Mapping[tuple[str, str], str]
     repo_pins: Mapping[tuple[str, str, str], SkillRef]
+    variant_activity: Mapping[tuple[str, str, str], datetime]
+    issued_nonces: Mapping[str, tuple[IssuedNonce, datetime]]
+    consumed_nonces: frozenset[str]
     evidence_acl: Mapping[tuple[str, str], Literal["allowed", "not_found", "quarantined"]]
     quarantined_digests: frozenset[str]
     merge_proposals: Mapping[str, VariantMergeProposal]
@@ -709,6 +734,15 @@ class PromotionBackendProtocol(Protocol):
     """Reusable contract for both fixture store and future SP3+SP4 production service."""
 
     def capture_state(self, *, repo_principals: Mapping[str, Principal]) -> PromotionStateSnapshot: ...
+
+    def issue_nonce(
+        self,
+        *,
+        action: ApprovalAction,
+        subject_id: str,
+        risk_level: RiskLevel,
+        now: datetime,
+    ) -> IssuedNonce: ...
 
     def commit_batch_promotion(
         self,
@@ -732,6 +766,7 @@ class PromotionBackendProtocol(Protocol):
         skill_ref: SkillRef,
         *,
         delivery_id: str | None = None,
+        task_id: str | None = None,
     ) -> ReadSkillResult: ...
 
     def read_evidence(self, principal: Principal, repo_id: str, evidence_id: str) -> EvidenceRecord: ...
@@ -741,9 +776,14 @@ def assert_promotion_state_unchanged(
     before: PromotionStateSnapshot, after: PromotionStateSnapshot
 ) -> None:
     assert after.skills == before.skills, "skills table changed unexpectedly"
+    assert after.project_heads == before.project_heads, "project_heads changed unexpectedly"
     assert after.owner_heads == before.owner_heads, "owner_heads changed unexpectedly"
     assert after.owner_defaults == before.owner_defaults, "owner_defaults changed unexpectedly"
     assert after.repo_pins == before.repo_pins, "repo_pins changed unexpectedly"
+    assert after.variant_activity == before.variant_activity, "variant_activity changed unexpectedly"
+    assert after.issued_nonces == before.issued_nonces, "issued_nonces changed unexpectedly"
+    assert after.consumed_nonces == before.consumed_nonces, "consumed_nonces changed unexpectedly"
+    assert after.quarantined_digests == before.quarantined_digests, "quarantined_digests changed unexpectedly"
     assert after.evidence_acl == before.evidence_acl, "evidence_acl changed unexpectedly"
     assert after.merge_proposals == before.merge_proposals, "merge_proposals changed unexpectedly"
 
@@ -849,7 +889,10 @@ class FixturePromotionStore:
         self.now = now or datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
         self.repo_policies: dict[str, RepoPolicy] = {}
         self.grants: set[tuple[str, str]] = set()
+        self.registered_principals: dict[str, Principal] = {}
+        self.checkout_ids: set[str] = set()
         self.signers: dict[str, tuple[SignerRecord, Ed25519PrivateKey]] = {}
+        self.issued_nonces: dict[str, tuple[IssuedNonce, datetime]] = {}
         self.consumed_nonces: set[str] = set()
         self.quarantined_digests: set[str] = set()
         self.revoked_evidence_ids: set[str] = set()
@@ -865,11 +908,20 @@ class FixturePromotionStore:
         self.variant_activity: dict[tuple[str, str, str], datetime] = {}
         self._delivery_seq = 0
 
-    def register_repo(self, policy: RepoPolicy, *, principals: Sequence[Principal] = ()) -> None:
+    def register_repo(
+        self,
+        policy: RepoPolicy,
+        *,
+        principals: Sequence[Principal] = (),
+        checkout_ids: Sequence[str] = (),
+    ) -> None:
         self.repo_policies[policy.repo_id] = policy
+        for cid in checkout_ids:
+            self.checkout_ids.add(require_opaque_id(cid, label="checkout_id"))
         for p in principals:
             if p.owner_id == policy.owner_id:
                 self.grants.add((p.principal_id, policy.repo_id))
+                self.registered_principals[p.principal_id] = p
 
     def add_signer(
         self, enrollment: SignerEnrollment, key: Ed25519PrivateKey, *, signer_id: str = "signer-1"
@@ -893,6 +945,29 @@ class FixturePromotionStore:
 
     def bump_trust_generation(self) -> None:
         self.trust_generation += 1
+
+    def issue_nonce(
+        self,
+        *,
+        action: ApprovalAction,
+        subject_id: str,
+        risk_level: RiskLevel,
+        now: datetime,
+        ttl: timedelta = APPROVAL_TTL,
+    ) -> IssuedNonce:
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise BrainError(ErrorCode.INVALID_INPUT, "aware UTC datetime required")
+        nonce = secrets.token_urlsafe(24)
+        issued = IssuedNonce(
+            nonce=nonce,
+            action=action,
+            subject_id=subject_id,
+            risk_level=effective_risk(action, risk_level),
+            trust_generation=self.trust_generation,
+            expires_at=now + ttl,
+        )
+        self.issued_nonces[nonce] = (issued, now)
+        return issued
 
     def add_evidence(self, ev: EvidenceRecord) -> None:
         self.evidences[ev.evidence_id] = ev
@@ -928,8 +1003,10 @@ class FixturePromotionStore:
         if principal.harness_id != CLI_HARNESS_ID:
             raise BrainError(ErrorCode.IDENTITY_MISMATCH, "identity mismatch")
 
-    def _has_quarantined_resource(self, rec: SkillVersionRecord) -> bool:
-        return any(res.digest in self.quarantined_digests for res in rec.resources)
+    def _is_quarantined(self, rec: SkillVersionRecord) -> bool:
+        return rec.ref.digest in self.quarantined_digests or any(
+            res.digest in self.quarantined_digests for res in rec.resources
+        )
 
     def _has_restricted_lineage(self, rec: SkillVersionRecord) -> bool:
         for lin in rec.lineage:
@@ -952,7 +1029,13 @@ class FixturePromotionStore:
 
     def _forbidden_identifiers(self, owner_id: str) -> frozenset[str]:
         idents = set(self.repo_policies.keys())
+        idents.add(self.store_id)
+        idents.update(self.checkout_ids)
         idents.update(ev_id for ev_id, ev in self.evidences.items() if ev.owner_id == owner_id)
+        for p in self.registered_principals.values():
+            if p.owner_id == owner_id:
+                idents.add(p.principal_id)
+                idents.add(p.machine_id)
         return frozenset(idents)
 
     def _verify_signed_approval(
@@ -963,15 +1046,20 @@ class FixturePromotionStore:
         expected_subject_id: str,
         expected_action: ApprovalAction,
         expected_resource_digests: tuple[ResourceDigest, ...],
-        expected_risk_level: object,
+        expected_risk_level: RiskLevel,
         signer_id: str,
         signature: bytes,
         now: datetime,
+        expected_subject_revision: int = 1,
     ) -> None:
         if now.tzinfo is None or now.utcoffset() is None:
             raise BrainError(ErrorCode.INVALID_INPUT, "aware UTC datetime required")
         if approval.store_id != self.store_id or approval.owner_id != owner_id:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "approval_store_or_owner_mismatch")
+        if approval.risk_policy_version != RISK_POLICY_VERSION:
+            raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "risk_policy_version_mismatch")
+        if approval.subject_revision != expected_subject_revision:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "subject_revision_mismatch")
         if approval.trust_generation != self.trust_generation:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "trust_generation_mismatch")
         if approval.action is not expected_action:
@@ -984,7 +1072,21 @@ class FixturePromotionStore:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "approval_resource_closure_or_risk_mismatch")
         if approval.nonce in self.consumed_nonces:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "nonce_already_consumed")
-        if approval.expires_at < now:
+        issued_entry = self.issued_nonces.get(approval.nonce)
+        if issued_entry is None:
+            raise BrainError(ErrorCode.UNAUTHENTICATED, "unissued_nonce")
+        issued, issued_at = issued_entry
+        if (
+            issued.action is not expected_action
+            or issued.subject_id != expected_subject_id
+            or issued.risk_level is not expected_risk_level
+            or issued.trust_generation != self.trust_generation
+            or canonical_utc(approval.expires_at) != canonical_utc(issued.expires_at)
+        ):
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "nonce_binding_mismatch")
+        if now < issued_at:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "approval_not_yet_valid")
+        if now >= approval.expires_at:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "approval_expired")
         signer_entry = self.signers.get(signer_id)
         if signer_entry is None:
@@ -1025,9 +1127,13 @@ class FixturePromotionStore:
                     ev_acl[(ev_id, rid)] = "allowed"
         return PromotionStateSnapshot(
             skills=skills_view,
+            project_heads=dict(self.project_heads),
             owner_heads=dict(self.owner_heads),
             owner_defaults=dict(self.owner_defaults),
             repo_pins=dict(self.repo_pins),
+            variant_activity=dict(self.variant_activity),
+            issued_nonces=dict(self.issued_nonces),
+            consumed_nonces=frozenset(self.consumed_nonces),
             evidence_acl=ev_acl,
             quarantined_digests=frozenset(self.quarantined_digests),
             merge_proposals=dict(self.merge_proposals),
@@ -1044,7 +1150,7 @@ class FixturePromotionStore:
             for rec in candidates
             if rec.scope is SkillScope.PROJECT
             and rec.status is SkillStatus.ACTIVE
-            and not self._has_quarantined_resource(rec)
+            and not self._is_quarantined(rec)
         ]
         return sorted(
             eligible,
@@ -1060,7 +1166,7 @@ class FixturePromotionStore:
             if (
                 rec is None
                 or not self._is_visible_in_repo(rec, owner_id, repo_id)
-                or self._has_quarantined_resource(rec)
+                or self._is_quarantined(rec)
             ):
                 return None
             if rec.status is SkillStatus.DORMANT:
@@ -1090,7 +1196,7 @@ class FixturePromotionStore:
             if o == owner_id and r == repo_id and g == group_id and ref in self.skills
         ]
         for rec in proj_candidates:
-            if rec.status is SkillStatus.ACTIVE and not self._has_quarantined_resource(rec):
+            if rec.status is SkillStatus.ACTIVE and not self._is_quarantined(rec):
                 return PreparedSkillCandidate(
                     skill_ref=rec.ref,
                     group_id=rec.group_id,
@@ -1109,7 +1215,7 @@ class FixturePromotionStore:
                     rec is not None
                     and rec.scope is SkillScope.OWNER
                     and rec.status is SkillStatus.ACTIVE
-                    and not self._has_quarantined_resource(rec)
+                    and not self._is_quarantined(rec)
                 ):
                     return PreparedSkillCandidate(
                         skill_ref=rec.ref,
@@ -1141,6 +1247,7 @@ class FixturePromotionStore:
         self, principal: Principal, repo_id: str, task_id: str, skill_refs: Sequence[SkillRef]
     ) -> str:
         self._authorize_repo(principal, repo_id)
+        require_opaque_id(task_id, label="task_id")
         self._delivery_seq += 1
         delivery_id = f"dlv-{self._delivery_seq}"
         self.deliveries[delivery_id] = (principal.principal_id, repo_id, task_id, tuple(skill_refs))
@@ -1155,7 +1262,7 @@ class FixturePromotionStore:
         for rec in sorted(self.skills.values(), key=lambda r: r.ref.sort_key()):
             if not self._is_visible_in_repo(rec, principal.owner_id, repo_id):
                 continue
-            if rec.status is not SkillStatus.ACTIVE or self._has_quarantined_resource(rec):
+            if rec.status is not SkillStatus.ACTIVE or self._is_quarantined(rec):
                 continue
             if q:
                 text = b"".join(r.content for r in rec.resources).decode("utf-8", errors="replace").casefold()
@@ -1180,6 +1287,7 @@ class FixturePromotionStore:
         skill_ref: SkillRef,
         *,
         delivery_id: str | None = None,
+        task_id: str | None = None,
     ) -> ReadSkillResult:
         self._authorize_repo(principal, repo_id)
         rec = self.skills.get(skill_ref)
@@ -1190,8 +1298,14 @@ class FixturePromotionStore:
             dlv = self.deliveries.get(delivery_id)
             if dlv is None:
                 raise BrainError(ErrorCode.NOT_FOUND, "not found")
-            d_principal, d_repo, _d_task, nominated = dlv
-            if d_principal != principal.principal_id or d_repo != repo_id or skill_ref not in nominated:
+            d_principal, d_repo, d_task, nominated = dlv
+            if (
+                d_principal != principal.principal_id
+                or d_repo != repo_id
+                or task_id is None
+                or d_task != task_id
+                or skill_ref not in nominated
+            ):
                 raise BrainError(ErrorCode.NOT_FOUND, "not found")
             cur_pin = self.repo_pins.get((principal.owner_id, repo_id, rec.group_id))
             if cur_pin is not None and cur_pin != skill_ref:
@@ -1204,7 +1318,7 @@ class FixturePromotionStore:
                     resources={},
                     read_mode=read_mode,
                 )
-        if self._has_quarantined_resource(rec):
+        if self._is_quarantined(rec):
             return ReadSkillResult(
                 status="redacted",
                 skill_ref=skill_ref,
@@ -1262,7 +1376,7 @@ class FixturePromotionStore:
             raise BrainError(ErrorCode.REVISION_CONFLICT, f"resource_closure_changed:{sid}")
         if compute_skill_version_digest(rec.ref.skill_id, rec.resources) != rec.ref.digest:
             raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"resource_bytes_modified:{sid}")
-        if self._has_quarantined_resource(rec):
+        if self._is_quarantined(rec):
             raise BrainError(ErrorCode.QUARANTINED, f"resource_quarantined:{sid}")
         if self._has_restricted_lineage(rec):
             raise BrainError(ErrorCode.QUARANTINED, f"lineage_restricted:{sid}")
@@ -1287,6 +1401,8 @@ class FixturePromotionStore:
         self._require_operator(principal, manifest.owner_id)
         if self.policy_locked:
             raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "policy_locked")
+        if manifest.store_id != self.store_id:
+            raise BrainError(ErrorCode.INVALID_INPUT, "manifest_store_id_mismatch")
         if manifest.schema_version != PROMOTION_MANIFEST_SCHEMA_VERSION:
             raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "unsupported_manifest_schema_version")
         if manifest.target_scope is not SkillScope.OWNER:
@@ -1345,6 +1461,21 @@ class FixturePromotionStore:
             owner_heads=updated_heads,
         )
 
+    def _ensure_merge_target_unused(self, owner_id: str, group_id: str, new_variant_id: str, new_skill_id: str) -> None:
+        if self.owner_defaults.get((owner_id, group_id)) == new_variant_id:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_target_variant_already_exists")
+        if any(o == owner_id and g == group_id and v == new_variant_id for (o, g, v) in self.owner_heads):
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_target_variant_already_exists")
+        if any(o == owner_id and g == group_id and v == new_variant_id for (o, _r, g, v) in self.project_heads):
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_target_variant_already_exists")
+        if any(
+            rec.owner_id == owner_id and rec.group_id == group_id and rec.variant_id == new_variant_id
+            for rec in self.skills.values()
+        ):
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_target_variant_already_exists")
+        if any(rec.ref.skill_id == new_skill_id for rec in self.skills.values()):
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_target_skill_id_already_exists")
+
     def propose_variant_merge(
         self,
         *,
@@ -1370,6 +1501,9 @@ class FixturePromotionStore:
             raise BrainError(ErrorCode.NOT_FOUND, "merge source variant not found")
         if var_a.variant_id == var_b.variant_id:
             raise BrainError(ErrorCode.INVALID_INPUT, "merge requires distinct variants")
+        req_skill_id = require_opaque_id(new_skill_id, label="new_skill_id")
+        req_variant_id = require_opaque_id(new_variant_id, label="new_variant_id")
+        self._ensure_merge_target_unused(owner_id, group_id, req_variant_id, req_skill_id)
         if not merged_resources:
             raise BrainError(ErrorCode.INVALID_INPUT, "empty merged resources")
         if any(r.executable or r.command_reference for r in merged_resources):
@@ -1385,10 +1519,10 @@ class FixturePromotionStore:
             group_id=group_id,
             source_variant_a=variant_a_ref,
             source_variant_b=variant_b_ref,
-            new_skill_id=require_opaque_id(new_skill_id, label="new_skill_id"),
-            new_variant_id=require_opaque_id(new_variant_id, label="new_variant_id"),
+            new_skill_id=req_skill_id,
+            new_variant_id=req_variant_id,
             merged_resources=merged_tuple,
-            merged_ref_digest=compute_skill_version_digest(new_skill_id, merged_tuple),
+            merged_ref_digest=compute_skill_version_digest(req_skill_id, merged_tuple),
             closure_resource_digests=compute_skill_closure_digests(merged_tuple),
             diff_vs_a=_render_resource_diff(var_a, merged_tuple, var_a.variant_id),
             diff_vs_b=_render_resource_diff(var_b, merged_tuple, var_b.variant_id),
@@ -1436,6 +1570,7 @@ class FixturePromotionStore:
             now=now,
         )
 
+        self._ensure_merge_target_unused(prop.owner_id, prop.group_id, prop.new_variant_id, prop.new_skill_id)
         var_a = self.skills.get(prop.source_variant_a)
         var_b = self.skills.get(prop.source_variant_b)
         if (
@@ -1457,14 +1592,22 @@ class FixturePromotionStore:
         ):
             raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_source_head_changed")
         if (
-            self._has_quarantined_resource(var_a)
-            or self._has_quarantined_resource(var_b)
+            self._is_quarantined(var_a)
+            or self._is_quarantined(var_b)
             or self._has_restricted_lineage(var_a)
             or self._has_restricted_lineage(var_b)
         ):
             raise BrainError(ErrorCode.QUARANTINED, "merge_source_quarantined_or_restricted")
+        if any(r.executable or r.command_reference for r in prop.merged_resources):
+            raise BrainError(ErrorCode.INVALID_INPUT, "unactivated_scripted_resource")
+        if compute_skill_closure_digests(prop.merged_resources) != prop.closure_resource_digests:
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "merged_closure_mismatch")
         if compute_skill_version_digest(prop.new_skill_id, prop.merged_resources) != prop.merged_ref_digest:
             raise BrainError(ErrorCode.INTEGRITY_FAILURE, "merged_resources_tampered")
+        if prop.merged_ref_digest in self.quarantined_digests or any(
+            r.digest in self.quarantined_digests for r in prop.merged_resources
+        ):
+            raise BrainError(ErrorCode.QUARANTINED, "merged_output_quarantined")
         if prop.merged_lineage != frozenset(var_a.lineage | var_b.lineage):
             raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_lineage_mismatch")
         hits = check_project_content(
@@ -1504,16 +1647,26 @@ class FixturePromotionStore:
             if prev is None or event.observed_at > prev:
                 self.variant_activity[key] = event.observed_at
 
-    def _valid_read_ack_events(self, owner_id: str, group_id: str, variant_id: str) -> list[SkillUsageEvent]:
+    def _valid_read_ack_events(
+        self, owner_id: str, group_id: str, variant_id: str, *, expected_ref: SkillRef | None = None
+    ) -> list[SkillUsageEvent]:
+        head_ref = expected_ref or self.owner_heads.get((owner_id, group_id, variant_id))
+        if head_ref is None:
+            return []
+        rec = self.skills.get(head_ref)
+        if rec is None or rec.scope is not SkillScope.OWNER or rec.status is not SkillStatus.ACTIVE:
+            return []
+        if self._is_quarantined(rec):
+            return []
         seen_receipts: set[str] = set()
         valid: list[SkillUsageEvent] = []
         for ev in self.usage_events:
-            if ev.owner_id != owner_id or ev.group_id != group_id or ev.variant_id != variant_id:
-                continue
-            rec = self.skills.get(ev.skill_ref)
-            if rec is None or rec.scope is not SkillScope.OWNER or rec.status is not SkillStatus.ACTIVE:
-                continue
-            if self._has_quarantined_resource(rec):
+            if (
+                ev.owner_id != owner_id
+                or ev.group_id != group_id
+                or ev.variant_id != variant_id
+                or ev.skill_ref != head_ref
+            ):
                 continue
             if (
                 ev.channel != "mcp_delivery"
@@ -1537,11 +1690,15 @@ class FixturePromotionStore:
         *,
         config: DefaultThresholdConfig,
     ) -> DefaultSwitchEvaluation:
+        cand_head_ref = self.owner_heads.get((owner_id, group_id, candidate_variant))
+        cand_rec = self.skills.get(cand_head_ref) if cand_head_ref is not None else None
         ignored_served_only = 0
         ignored_local_file = 0
         ignored_explicit_read = 0
         for ev in self.usage_events:
             if ev.owner_id != owner_id or ev.group_id != group_id or ev.variant_id != candidate_variant:
+                continue
+            if cand_head_ref is not None and ev.skill_ref != cand_head_ref:
                 continue
             if ev.channel == "local_file":
                 ignored_local_file += 1
@@ -1550,13 +1707,13 @@ class FixturePromotionStore:
             elif ev.channel == "mcp_delivery" and ev.has_served_receipt and not ev.has_read_ack:
                 ignored_served_only += 1
 
-        valid_cand = self._valid_read_ack_events(owner_id, group_id, candidate_variant)
+        valid_cand = self._valid_read_ack_events(
+            owner_id, group_id, candidate_variant, expected_ref=cand_head_ref
+        )
         valid_count = len(valid_cand)
         distinct_repos = len({ev.repo_id for ev in valid_cand})
         distinct_tasks = len({(ev.repo_id, ev.task_id) for ev in valid_cand})
 
-        cand_head_ref = self.owner_heads.get((owner_id, group_id, candidate_variant))
-        cand_rec = self.skills.get(cand_head_ref) if cand_head_ref is not None else None
         current_default = self.owner_defaults.get((owner_id, group_id))
         current_default_ref = (
             self.owner_heads.get((owner_id, group_id, current_default)) if current_default is not None else None
@@ -1566,7 +1723,9 @@ class FixturePromotionStore:
         def_total = 0
         default_rate = 0.0
         if current_default is not None:
-            valid_def = self._valid_read_ack_events(owner_id, group_id, current_default)
+            valid_def = self._valid_read_ack_events(
+                owner_id, group_id, current_default, expected_ref=current_default_ref
+            )
             def_total = len(valid_def)
             if def_total > 0:
                 def_succ = sum(1 for ev in valid_def if ev.task_succeeded)
@@ -1589,7 +1748,7 @@ class FixturePromotionStore:
 
         if cand_rec is None or cand_rec.scope is not SkillScope.OWNER or cand_rec.status is not SkillStatus.ACTIVE:
             return _fail("candidate_not_active_owner")
-        if self._has_quarantined_resource(cand_rec):
+        if self._is_quarantined(cand_rec):
             return _fail("candidate_quarantined")
         if valid_count < config.min_read_acks:
             return _fail("read_ack_count_below_threshold")
@@ -1684,7 +1843,7 @@ class FixturePromotionStore:
             or compute_skill_version_digest(cand_rec.ref.skill_id, cand_rec.resources) != cand_rec.ref.digest
         ):
             raise BrainError(ErrorCode.INTEGRITY_FAILURE, "candidate_closure_or_bytes_changed")
-        if self._has_quarantined_resource(cand_rec) or self._has_restricted_lineage(cand_rec):
+        if self._is_quarantined(cand_rec) or self._has_restricted_lineage(cand_rec):
             raise BrainError(ErrorCode.QUARANTINED, "candidate_quarantined_or_restricted")
         hits = check_project_content(
             cand_rec.resources, forbidden_identifiers=self._forbidden_identifiers(proposal.owner_id)
@@ -1758,10 +1917,20 @@ def build_repo_xy_batch_dataset(
     operator_cli = Principal("user-cli", owner_id, CLI_HARNESS_ID, "mac-x")
 
     store = FixturePromotionStore(store_id=store_id, owner_id=owner_id, restore_epoch=restore_epoch, now=base_now)
-    store.register_repo(RepoPolicy(repo_x, owner_id, provider_egress_enabled=True), principals=(principal_x,))
-    store.register_repo(RepoPolicy(repo_y, owner_id, provider_egress_enabled=True), principals=(principal_y,))
     store.register_repo(
-        RepoPolicy(repo_other, other_owner_id, provider_egress_enabled=True), principals=(principal_other,)
+        RepoPolicy(repo_x, owner_id, provider_egress_enabled=True),
+        principals=(principal_x,),
+        checkout_ids=("chk-x-1",),
+    )
+    store.register_repo(
+        RepoPolicy(repo_y, owner_id, provider_egress_enabled=True),
+        principals=(principal_y,),
+        checkout_ids=("chk-y-1",),
+    )
+    store.register_repo(
+        RepoPolicy(repo_other, other_owner_id, provider_egress_enabled=True),
+        principals=(principal_other,),
+        checkout_ids=("chk-other-1",),
     )
 
     enrollment, signer_key = enroll_ed25519_signer(owner_id)
