@@ -6559,7 +6559,9 @@ def test_s2_r7_f3_standalone_spawn_rejects_case_dup_and_conflicting_temp_vars(
     bad_envs: list[dict[str, str]] = [
         {"PATH": "", "TMP": str(scratch_dir), "tmp": str(other_dir)},
         {"PATH": "", "TEMP": str(scratch_dir), "temp": str(other_dir)},
+        {"PATH": "", "path": str(other_dir), "TMP": str(scratch_dir)},
         {"PATH": "", "TMP": str(scratch_dir), "TEMP": str(other_dir)},
+        {"PATH": "", "TMP": str(scratch_dir), "TMPDIR": str(other_dir)},
         {"PATH": "", "TMP": str(scratch_dir), "TEMP": "relative/scratch"},
     ]
     if hasattr(sys, "getwindowsversion"):
