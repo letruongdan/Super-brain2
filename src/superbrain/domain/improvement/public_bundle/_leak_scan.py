@@ -13,13 +13,24 @@ _FORBIDDEN_JSON_KEYS: frozenset[str] = frozenset({
     "sp5_inventory_ref", "password", "passwd", "secret", "api_key", "access_token", "private_key",
 })
 _PRIVATE_TAG_RE = re.compile(r"</?private>", re.IGNORECASE)
-_SECRET_VALUE_RE = re.compile(
+_SECRET_FIXED_RE = re.compile(
     r"(?:-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----|\bgithub_pat_[A-Za-z0-9_]{20,}"
     r"|\bgh[pousr]_[A-Za-z0-9_]{16,}|\bsk-[A-Za-z0-9_-]{16,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
-    r"|\bxox[baprs]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{35}"
-    r"|(?i:\b(?:authorization|proxy-authorization)\s*[:=]\s*[^\r\n,;]+)"
-    r"|(?i:\b(?:password|passwd|pwd|passphrase|secret|api[_-]?key|access[_-]?token|private[_-]?key)\s*[=:]\s*\S+))"
+    r"|\bxox[baprs]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{35})"
 )
+_SECRET_AUTH_RE = re.compile(r"\b(?:authorization|proxy-authorization)\s*[:=]\s*[^\r\n,;]+", re.IGNORECASE)
+_SECRET_KV_RE = re.compile(
+    r"\b(?:password|passwd|pwd|passphrase|secret|api[_-]?key|access[_-]?token|private[_-]?key)\s*[=:]\s*\S+",
+    re.IGNORECASE,
+)
+_FIXED_SECRET_NEEDLES = (
+    "-----BEGIN ", "github_pat_", "sk-", "AKIA", "ASIA", "xox", "AIza",
+    "ghp_", "gho_", "ghu_", "ghs_", "ghr_",
+)
+_KV_SECRET_NEEDLES = ("pass", "pwd", "secret", "key", "token")
+_FILENAME_NEEDLES = (".env", ".npmrc", ".pypirc", ".netrc", ".pgpass", ".htpasswd", ".json", "secrets.y")
+_ABS_UNIX_NEEDLES = ("/Users/", "/home/", "/var/", "/tmp/", "/etc/", "/opt/")
+_STORE_NEEDLES = ("writer.lock", "policy.db", "brain.db", ".claude", ".codex", ".agents", ".gemini")
 _JWT_RUN_RE = re.compile(r"[A-Za-z0-9_.-]+")
 _WORD_CHAR_RE = re.compile(r"\w")
 
@@ -116,23 +127,51 @@ def _token_present(token: str, text: str, lowered: str) -> bool:
     return re.search(rf"(?<![A-Za-z0-9_-]){re.escape(token)}(?![A-Za-z0-9_-])", text, re.IGNORECASE) is not None
 
 
+def _has_secret_value(text: str, re_lower: str) -> bool:
+    if any(n in text for n in _FIXED_SECRET_NEEDLES) and _SECRET_FIXED_RE.search(text) is not None:
+        return True
+    if ":" in text or "=" in text:
+        if "authorization" in re_lower and _SECRET_AUTH_RE.search(text) is not None:
+            return True
+        if any(n in re_lower for n in _KV_SECRET_NEEDLES) and _SECRET_KV_RE.search(text) is not None:
+            return True
+    return _has_jwt_token(text) or _has_url_userinfo(text)
+
+
 def _scan_text_findings(text: str, *, context: str, forbidden_tokens: tuple[str, ...]) -> list[str]:
     findings: list[str] = []
-    for regex, tag in (
-        (_PRIVATE_TAG_RE, "private_marker"), (_SECRET_VALUE_RE, "secret_pattern"),
-        (_BLOCKED_SECRET_FILENAME_RE, "blocked_secret_filename"),
-        (_ABS_PATH_RE, "absolute_path"), (_INTERNAL_REF_MARKER_RE, "internal_ref_marker"),
-        (_INTERNAL_STORE_MARKER_RE, "internal_store_path"),
-    ):
-        if regex.search(text):
-            findings.append(f"{context}:{tag}")
-    if _has_jwt_token(text) and f"{context}:secret_pattern" not in findings:
-        findings.append(f"{context}:secret_pattern")
-    if _has_url_userinfo(text):
-        findings.append(f"{context}:secret_pattern")
-    if "[redacted]" in text.casefold():
+    if text.isascii():
+        lowered = re_lower = text.lower()
+    else:
+        lowered = text.casefold()
+        re_lower = (
+            lowered.replace("i\u0307", "i").replace("\u0131", "i")
+            if ("\u0130" in text or "\u0131" in text)
+            else lowered
+        )
+    if ("<" in text and "private>" in re_lower and _PRIVATE_TAG_RE.search(text) is not None) or "[redacted]" in lowered:
         findings.append(f"{context}:private_marker")
-    lowered = text.casefold()
+    if _has_secret_value(text, re_lower):
+        findings.append(f"{context}:secret_pattern")
+    if (("." in text and any(n in re_lower for n in _FILENAME_NEEDLES)) or "id_" in re_lower) and (
+        _BLOCKED_SECRET_FILENAME_RE.search(text) is not None
+    ):
+        findings.append(f"{context}:blocked_secret_filename")
+    if (":/" in text or ":\\" in text or "\\\\" in text or any(p in text for p in _ABS_UNIX_NEEDLES)) and (
+        _ABS_PATH_RE.search(text) is not None
+    ):
+        findings.append(f"{context}:absolute_path")
+    if (
+        (":" in text or "=" in text)
+        and "_" in text
+        and ("_id" in re_lower or "_ref" in re_lower or "revision_epoch" in re_lower)
+        and _INTERNAL_REF_MARKER_RE.search(text) is not None
+    ):
+        findings.append(f"{context}:internal_ref_marker")
+    if "." in text and any(n in re_lower for n in _STORE_NEEDLES) and (
+        _INTERNAL_STORE_MARKER_RE.search(text) is not None
+    ):
+        findings.append(f"{context}:internal_store_path")
     for token in forbidden_tokens:
         if token and _token_present(token, text, lowered):
             findings.append(f"{context}:forbidden_internal_token")

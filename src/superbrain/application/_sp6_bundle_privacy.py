@@ -20,8 +20,8 @@ import re
 from collections.abc import Iterable, Iterator
 from dataclasses import replace
 
-from superbrain.application._privacy_rules import MAX_TEXT_BYTES, _exempt_structural
-from superbrain.application.privacy import PrivacyFilter, _Run
+from superbrain.application import _privacy_rules as _pr
+from superbrain.application.privacy import PrivacyFilter, _json_bytes_within_cap, _Run, project_manual_submission
 from superbrain.core._kernel_workspace import FilterPolicy, blocked_path_components
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
@@ -113,51 +113,77 @@ def _has_sp1_eyj(text: str) -> bool:
     return any(pos == 0 or _WORD_CHAR_RE.match(text[pos - 1]) is None for pos in _build_eyj_spans(text))
 
 
-def _sanitize_eyj_str(privacy: PrivacyFilter, text: str, policy: FilterPolicy, err_msg: str) -> str:
-    if _utf8_len(text, err_msg) > MAX_TEXT_BYTES or _has_sp1_eyj(text):
+def _contains_eyj(node: object, depth: int = 1) -> bool:
+    if depth > _pr.MAX_DEPTH:
+        return False
+    if type(node) is str:
+        return "eyJ" in node
+    if type(node) is list:
+        return any(_contains_eyj(x, depth + 1) for x in node)
+    if type(node) is dict:
+        return any((type(k) is str and "eyJ" in k) or _contains_eyj(v, depth + 1) for k, v in node.items())
+    return False
+
+
+def _mask_eyj_tree(
+    node: JsonValue, run: _Run, policy: FilterPolicy, err_msg: str, extra: list[JsonValue],
+    depth: int = 1, key: str | None = None,
+) -> JsonValue:
+    if depth > _pr.MAX_DEPTH:
         raise _fail(err_msg)
-    run = _Run(policy, privacy._monotonic_ns, None)
-    if run._path_scan and (not text.isascii() or run._path_prefilter.matches(text.lower())):
-        if run._path_token.sub(run._blocked_path, text) != text or run.redacted > 0:
+    if type(node) is str:
+        structural = key is not None and key in policy.structural_id_fields
+        exempt = structural and _pr._exempt_structural(str(key), node, policy.entropy_min_length)
+        if structural and _pr._is_structural_id(node) and exempt:
+            return node
+        if _utf8_len(node, err_msg) > _pr.MAX_TEXT_BYTES or ("eyJ" in node and _has_sp1_eyj(node)):
             raise _fail(err_msg)
-    if run._entropy(text) != text or run.redacted > 0:
-        raise _fail(err_msg)
-    return text.replace("eyJ", "eyK")
+        if run._path_scan and (not node.isascii() or run._path_prefilter.matches(node.lower())) and (
+            run._path_token.sub(run._blocked_path, node) != node or run.redacted > 0
+        ):
+            raise _fail(err_msg)
+        if not exempt and (run._entropy(node) != node or run.redacted > 0):
+            raise _fail(err_msg)
+        return node.replace("eyJ", "eyK") if "eyJ" in node else node
+    if type(node) is list:
+        if len(node) > _pr.MAX_ARRAY_ITEMS:
+            raise _fail(err_msg)
+        return [_mask_eyj_tree(x, run, policy, err_msg, extra, depth + 1) for x in node]
+    if type(node) is dict:
+        if len(node) > _pr.MAX_OBJECT_KEYS:
+            raise _fail(err_msg)
+        out: dict[str, JsonValue] = {}
+        for k, v in node.items():
+            if type(k) is not str or run._sensitive_key(k):
+                raise _fail(err_msg)
+            mk = _mask_eyj_tree(k, run, policy, err_msg, extra, depth)
+            mv = _mask_eyj_tree(v, run, policy, err_msg, extra, depth + 1, k)
+            if type(mk) is not str:
+                raise _fail(err_msg)
+            if mk in out:
+                extra.extend((mk, mv))
+            else:
+                out[mk] = mv
+        return out
+    return node
 
 
 def _apply_strict(privacy: PrivacyFilter, payload: JsonValue, policy: FilterPolicy, err_msg: str) -> None:
-    masked_pol = replace(policy, blocked_path_patterns=(), entropy_min_length=4096, entropy_min_bits=8.0)
-    if isinstance(payload, str) and "eyJ" in payload:
-        _apply_strict_raw(privacy, _sanitize_eyj_str(privacy, payload, policy, err_msg), masked_pol, err_msg)
+    if not _contains_eyj(payload):
+        _apply_strict_raw(privacy, payload, policy, err_msg)
         return
-    if isinstance(payload, list) and any(isinstance(x, str) and "eyJ" in x for x in payload):
-        plain = [x for x in payload if not (isinstance(x, str) and "eyJ" in x)]
-        masked: list[JsonValue] = [
-            _sanitize_eyj_str(privacy, x, policy, err_msg) for x in payload if isinstance(x, str) and "eyJ" in x
-        ]
-        if plain:
-            _apply_strict_raw(privacy, plain, policy, err_msg)
-        _apply_strict_raw(privacy, masked, masked_pol, err_msg)
-        return
-    if isinstance(payload, dict) and any(isinstance(v, str) and "eyJ" in v for v in payload.values()):
-        clean_dict: dict[str, JsonValue] = {}
-        masked_vals: list[JsonValue] = []
-        for k, v in payload.items():
-            if (
-                isinstance(k, str)
-                and isinstance(v, str)
-                and "eyJ" in v
-                and not (k in policy.structural_id_fields and _exempt_structural(k, v, policy.entropy_min_length))
-            ):
-                masked_vals.append(_sanitize_eyj_str(privacy, v, policy, err_msg))
-                clean_dict[k] = " " * _utf8_len(v, err_msg)
-            else:
-                clean_dict[k] = v
-        _apply_strict_raw(privacy, clean_dict, policy, err_msg)
-        if masked_vals:
-            _apply_strict_raw(privacy, masked_vals, masked_pol, err_msg)
-        return
-    _apply_strict_raw(privacy, payload, policy, err_msg)
+    if not policy.manual_submission and project_manual_submission(payload, policy) != payload:
+        raise _fail(err_msg)
+    extra: list[JsonValue] = []
+    masked = _mask_eyj_tree(payload, _Run(policy, privacy._monotonic_ns, None), policy, err_msg, extra)
+    masked_pol = replace(policy, blocked_path_patterns=(), sensitive_keys=frozenset(),
+                         entropy_min_length=4096, entropy_min_bits=8.0, manual_submission=True)
+    _apply_strict_raw(privacy, masked, masked_pol, err_msg)
+    if extra:
+        for i in range(0, len(extra), 512):
+            _apply_strict_raw(privacy, extra[i:i + 512], masked_pol, err_msg)
+        if not _json_bytes_within_cap(payload, _pr.MAX_TOTAL_BYTES):
+            raise _fail(err_msg)
 
 
 def _apply_strict_str_batches(
@@ -183,16 +209,13 @@ def _segment_entropy_variants(segs: list[str]) -> list[str]:
         if seg:
             out[seg] = None
         if "." in seg:
-            parts = seg.split(".")
-            if parts[0]:
-                out[parts[0]] = None
             head = seg
             for _ in range(_MAX_EXT_STRIPS):
                 head, dot, _ext = head.rpartition(".")
                 if not (dot and head):
                     break
                 out[head] = None
-            for part in parts:
+            for part in seg.split("."):
                 if part:
                     out[part] = None
     return list(out)
@@ -366,9 +389,7 @@ def _iter_trigger_snippets(segs: list[str]) -> Iterator[str]:
         return
     joined = "".join(segs)
     total = len(joined)
-    start_set: set[int] = set()
-    end_set: set[int] = set()
-    off = 0
+    start_set, end_set, off = set(), set(), 0
     for seg in segs:
         start_set.add(off)
         off += len(seg)
@@ -386,25 +407,19 @@ def _iter_trigger_snippets(segs: list[str]) -> Iterator[str]:
         if tok in ("AKIA", "ASIA"):
             if (
                 pos + 20 <= total
-                and (pos + 20 in end_set or pos + 20 == total or _WORD_CHAR_RE.match(joined[pos + 20]) is None)
+                and (pos + 20 in end_set or _WORD_CHAR_RE.match(joined[pos + 20]) is None)
                 and _AKIA_AT.match(joined, pos) is not None
             ):
                 snip = joined[pos:pos + 20]
         elif tok == "eyJ":
-            if eyj_spans is None:
-                eyj_spans = _build_eyj_spans(joined)
+            eyj_spans = eyj_spans if eyj_spans is not None else _build_eyj_spans(joined)
             if (end_pos := eyj_spans.get(pos)) is not None:
                 snip = joined[pos:end_pos]
         elif (pref_rx := next((rx for pfx, rx in _TOKEN_PREFIX_RES if tok.startswith(pfx)), None)) is not None:
             if (tok_m := pref_rx.match(joined, pos)) is not None:
                 snip = tok_m.group(0)
-        elif (
-            tok_m := (
-                _AUTH_HEADER_AT.match(joined, pos)
-                or _AUTH_SCHEME_AT.match(joined, pos)
-                or _KV_SECRET_AT.match(joined, pos)
-            )
-        ) is not None:
+        elif (tok_m := (_AUTH_HEADER_AT.match(joined, pos) or _AUTH_SCHEME_AT.match(joined, pos)
+                        or _KV_SECRET_AT.match(joined, pos))) is not None:
             snip = tok_m.group(0)
         if snip and snip not in seen:
             seen.add(snip)
@@ -412,15 +427,11 @@ def _iter_trigger_snippets(segs: list[str]) -> Iterator[str]:
 
 
 def _check_public_path_privacy(
-    privacy: PrivacyFilter,
-    path: str,
-    policy: FilterPolicy,
-    path_policy: FilterPolicy,
-    err_msg: str,
+    privacy: PrivacyFilter, path: str, policy: FilterPolicy, path_policy: FilterPolicy, err_msg: str,
 ) -> None:
     """Validate one public path in ``O(N)`` using SP1 structural/component rules + per-segment entropy."""
     if not isinstance(path, str) or any("\ud800" <= ch <= "\udfff" for ch in path):
-        raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, err_msg)
+        raise _fail(err_msg)
     raw_segs = [seg for seg in path.split("/") if seg]
     norm_segs = [seg for seg in raw_segs if seg != "."]
 
@@ -442,8 +453,7 @@ def _check_public_path_privacy(
                     yield snip
 
     _apply_strict_str_batches(privacy, _iter_non_ent(), path_policy, err_msg)
-    seg_vars = _segment_entropy_variants(norm_segs)
-    if seg_vars:
+    if seg_vars := _segment_entropy_variants(norm_segs):
         _apply_strict_str_batches(privacy, seg_vars, policy, err_msg)
 
 
@@ -458,18 +468,16 @@ def assert_archive_privacy_clean(archive: PublicBundleArchive, filter_policy: Fi
     meta_err, path_err = "privacy filter rejected manifest metadata", "privacy filter rejected manifest paths"
     seq_meta: JsonValue = {"bundle_sequence": manifest.bundle_sequence, "bundle_license": manifest.bundle_license}
     _apply_strict(privacy, seq_meta, policy, meta_err)
+    for s in manifest.skills:
+        s_meta: JsonValue = {"public_name": s.public_id.public_name, "license_spdx": s.license_spdx,
+                             "bundle_digest": s.public_id.bundle_digest, "summary": s.summary}
+        _apply_strict(privacy, s_meta, policy, meta_err)
+        for r in s.resources:
+            r_meta: JsonValue = {"sha256": r.sha256, "size_bytes": r.size_bytes,
+                                 "license_spdx": r.license_spdx, "attribution": r.attribution}
+            _apply_strict(privacy, r_meta, policy, meta_err)
     _apply_strict(privacy, manifest.published_at, path_policy, path_err)
     _check_public_path_privacy(privacy, manifest.target_destination, policy, path_policy, path_err)
-
-    for skill in manifest.skills:
-        skill_meta: JsonValue = {"public_name": skill.public_id.public_name, "license_spdx": skill.license_spdx,
-                                 "bundle_digest": skill.public_id.bundle_digest, "summary": skill.summary}
-        _apply_strict(privacy, skill_meta, policy, meta_err)
-        for res in skill.resources:
-            res_meta: JsonValue = {"sha256": res.sha256, "size_bytes": res.size_bytes,
-                                   "license_spdx": res.license_spdx, "attribution": res.attribution}
-            _apply_strict(privacy, res_meta, policy, meta_err)
-
     for rev in manifest.revocations:
         rev_meta: JsonValue = {"public_name": rev.public_id.public_name, "reason_code": rev.reason_code.value,
                                "bundle_digest": rev.public_id.bundle_digest}
@@ -486,5 +494,5 @@ def assert_archive_privacy_clean(archive: PublicBundleArchive, filter_policy: Fi
             _check_public_path_privacy(privacy, parts[2], policy, path_policy, path_err)
 
     for bundle_file in archive.files:
-        text = _decode_utf8(bundle_file.content_bytes, "non-utf8 public bundle file")
-        _apply_strict(privacy, text, policy, "privacy filter rejected bundle file")
+        _apply_strict(privacy, _decode_utf8(bundle_file.content_bytes, "non-utf8 public bundle file"),
+                      policy, "privacy filter rejected bundle file")
