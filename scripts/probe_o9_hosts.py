@@ -245,7 +245,9 @@ def _probe_fixture(out_path: Path, build_digest: str) -> tuple[ReviewHostReceipt
             hang_argv, cwd=input_dir, env=iso_env, stdin_text="hang", deadline_s=1.0
         )
         recorded_tree = _load_fixture_tree_identities(scratch_dir / "hang_tree_pids.json")
-        if len(recorded_tree) != 2:
+        if not dl_res.containment_established:
+            deadline_ok, deadline_detail = _evaluate_deadline_cleanup(dl_res)
+        elif len(recorded_tree) != 2:
             deadline_ok, deadline_detail = False, "missing_fixture_tree_identities"
         else:
             deadline_ok, deadline_detail = _evaluate_deadline_cleanup(dl_res, extra_identities=recorded_tree)

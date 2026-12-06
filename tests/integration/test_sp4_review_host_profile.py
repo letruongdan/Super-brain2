@@ -317,6 +317,66 @@ def test_unverified_or_drifted_profile_never_spawns(tmp_path: Path) -> None:
     assert spawn_calls == 0
 
 
+def test_isolated_review_env_and_receipt_roundtrip_cross_platform(tmp_path: Path) -> None:
+    """Cross-platform: receipt JSON round-trip/verification and review env secret stripping."""
+    scratch_dir = tmp_path / "scratch"
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    fp = ReviewProfileFingerprint(
+        os_name=sys.platform,
+        harness_id="claude-code",
+        host_version="2.1.337",
+        command_argv=(sys.executable, "-c", "pass"),
+        profile_config_digest=_CONFIG_DIGEST,
+        recipient_profile=_verified_recipient(),
+    )
+    receipt = _build_receipt(fingerprint=fp)
+    roundtripped = ReviewHostReceipt.from_dict(receipt.to_dict())
+    assert roundtripped == receipt
+    assert roundtripped.schema_version == REVIEW_HOST_RECEIPT_SCHEMA_VERSION
+    assert roundtripped.compute_digest() == receipt.receipt_digest
+    verdict = verify_review_host_receipt(
+        roundtripped,
+        current_fingerprint=fp,
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        now=datetime(2026, 12, 5, 15, 0, 0, tzinfo=UTC),
+        max_age_s=3600.0,
+    )
+    assert verdict.state is ReviewProfileState.VERIFIED
+    assert verdict.reason == "verified"
+
+    parent_env = dict(os.environ)
+    parent_env.update(
+        {
+            "SUPERBRAIN_DAEMON_TOKEN": "daemon-secret-token-value",
+            "SUPERBRAIN_DATA_ROOT": str(tmp_path / "brain_data_root"),
+            "BRAIN_API_SECRET": "brain-secret-value",
+            "SCOPED_HARNESS_FLAG": "readonly-1",
+        }
+    )
+    iso_env = build_isolated_review_env(
+        parent_env,
+        scratch_dir=scratch_dir,
+        allowed_keys=("SCOPED_HARNESS_FLAG",),
+    )
+    assert not any(k.upper().startswith(("SUPERBRAIN_", "BRAIN_")) for k in iso_env)
+    assert iso_env["SCOPED_HARNESS_FLAG"] == "readonly-1"
+    resolved_scratch = str(scratch_dir.resolve())
+    for scoped_key in ("TMP", "TEMP", "TMPDIR"):
+        assert iso_env[scoped_key] == resolved_scratch
+
+    with pytest.raises(BrainError) as exc_info:
+        build_isolated_review_env(parent_env, scratch_dir=scratch_dir, allowed_keys=("SUPERBRAIN_DAEMON_TOKEN",))
+    assert exc_info.value.code is ErrorCode.INVALID_INPUT
+
+    with pytest.raises(BrainError) as exc_info2:
+        build_isolated_review_env(parent_env, scratch_dir=scratch_dir, extra_env={"BRAIN_DATA_ROOT": "/tmp/x"})
+    assert exc_info2.value.code is ErrorCode.INVALID_INPUT
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Win32 Job Object containment only verified on win32; non-win32 fails closed before Popen",
+)
 def test_verified_profile_limits_read_write_and_tools(tmp_path: Path) -> None:
     """Positive twin + real subprocess boundary check for O9 isolation, write containment, env strip, and deadline."""
     input_dir = tmp_path / "input"
@@ -616,6 +676,10 @@ def _write_tree_hang_script(script_path: Path) -> None:
     )
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Win32 Job Object containment only verified on win32; non-win32 fails closed before Popen",
+)
 def test_deadline_cleanup_kills_parent_and_child_process_tree(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -852,6 +916,10 @@ def test_cleanup_observer_fails_when_child_process_survives(
         survivor.wait(timeout=5.0)
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Win32 Job Object containment only verified on win32; non-win32 fails closed before Popen",
+)
 def test_probe_fixture_passes_with_verified_parent_and_child_cleanup(tmp_path: Path) -> None:
     """Positive twin: unmocked _probe_fixture spawns parent+child hang tree, kills both, and passes 7/7."""
     receipt_path = tmp_path / "fixture-positive-receipt.json"
@@ -865,6 +933,10 @@ def test_probe_fixture_passes_with_verified_parent_and_child_cleanup(tmp_path: P
     assert int(dl_probe.detail_code.removeprefix("ok_win32_job_contained_n")) >= 2
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Win32 Job Object containment only verified on win32; non-win32 fails closed before Popen",
+)
 def test_detached_grandchild_and_error_paths_contained(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1038,3 +1110,159 @@ def test_detached_grandchild_and_error_paths_contained(
     finally:
         for pid, started_at in tracked:
             _force_kill_test_process(pid, started_at)
+
+
+@pytest.mark.parametrize("fake_os", ["linux", "darwin"])
+def test_non_win32_refuses_before_popen(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_os: str,
+) -> None:
+    """Non-win32 platforms fail closed before calling subprocess.Popen anywhere in O9 execution paths."""
+    input_dir = tmp_path / "input"
+    scratch_dir = tmp_path / "scratch"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+
+    popen_calls = 0
+
+    def fail_if_popen_called(*args: object, **kwargs: object) -> object:
+        nonlocal popen_calls
+        del args, kwargs
+        popen_calls += 1
+        raise AssertionError("subprocess.Popen must not run on non-win32")
+
+    monkeypatch.setattr(subprocess, "Popen", fail_if_popen_called)
+    monkeypatch.setattr(sys, "platform", fake_os)
+
+    observed_res = review_profile.spawn_bounded_process_observed(
+        (sys.executable, "-c", "print('should-not-run')"),
+        cwd=input_dir,
+        env={"PATH": os.environ.get("PATH", "")},
+        stdin_text="",
+        deadline_s=2.0,
+    )
+    assert popen_calls == 0
+    assert observed_res.exit_code is None
+    assert observed_res.timed_out is False
+    assert observed_res.containment_established is False
+    assert observed_res.cleanup_observation.passed is False
+    assert observed_res.cleanup_observation.detail_code == "job_containment_unavailable"
+
+    legacy_res = spawn_bounded_process(
+        (sys.executable, "-c", "print('should-not-run')"),
+        cwd=input_dir,
+        env={"PATH": os.environ.get("PATH", "")},
+        stdin_text="",
+        deadline_s=2.0,
+    )
+    assert popen_calls == 0
+    assert legacy_res == (None, False, "", "")
+
+    fp = ReviewProfileFingerprint(
+        os_name=fake_os,
+        harness_id="claude-code",
+        host_version="2.1.337",
+        command_argv=(sys.executable, "-c", "pass"),
+        profile_config_digest=_CONFIG_DIGEST,
+        recipient_profile=_verified_recipient(),
+    )
+    req = ReviewRunRequest(
+        input_dir=input_dir,
+        scratch_dir=scratch_dir,
+        prompt_text="Must fail closed before Popen on non-win32.",
+        deadline_s=2.0,
+    )
+    runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={"PATH": os.environ.get("PATH", "")},
+        max_age_s=3600.0,
+    )
+    run_res = runner.run(
+        receipt=_build_receipt(fingerprint=fp),
+        current_fingerprint=fp,
+        request=req,
+        now=datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC),
+    )
+    assert popen_calls == 0
+    assert run_res.spawned is False
+    assert run_res.exit_code is None
+    assert run_res.output_path is None
+    assert run_res.fallback_reason == "job_containment_unavailable"
+
+    # Custom spawn_fn delegating to spawn_bounded_process also triggers 0 Popen calls
+    def custom_delegating_spawn(
+        argv: tuple[str, ...],
+        *,
+        cwd: Path,
+        env: Mapping[str, str],
+        stdin_text: str,
+        deadline_s: float,
+    ) -> tuple[int | None, bool, str, str]:
+        return spawn_bounded_process(
+            argv,
+            cwd=cwd,
+            env=env,
+            stdin_text=stdin_text,
+            deadline_s=deadline_s,
+        )
+
+    custom_runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={"PATH": os.environ.get("PATH", "")},
+        spawn_fn=custom_delegating_spawn,
+        max_age_s=3600.0,
+    )
+    custom_res = custom_runner.run(
+        receipt=_build_receipt(fingerprint=fp),
+        current_fingerprint=fp,
+        request=req,
+        now=datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC),
+    )
+    assert popen_calls == 0
+    assert custom_res.exit_code is None
+    assert custom_res.timed_out is False
+    assert custom_res.output_path is None
+
+    # Custom spawn_fn timing out clears output_path even if review_output.json exists
+    (scratch_dir / "review_output.json").write_text('{"partial": true}', encoding="utf-8")
+
+    def custom_timeout_spawn(
+        argv: tuple[str, ...],
+        *,
+        cwd: Path,
+        env: Mapping[str, str],
+        stdin_text: str,
+        deadline_s: float,
+    ) -> tuple[int | None, bool, str, str]:
+        del argv, cwd, env, stdin_text, deadline_s
+        return (None, True, "partial", "timed out")
+
+    timeout_runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={"PATH": os.environ.get("PATH", "")},
+        spawn_fn=custom_timeout_spawn,
+        max_age_s=3600.0,
+    )
+    timeout_res = timeout_runner.run(
+        receipt=_build_receipt(fingerprint=fp),
+        current_fingerprint=fp,
+        request=req,
+        now=datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC),
+    )
+    assert popen_calls == 0
+    assert timeout_res.timed_out is True
+    assert timeout_res.exit_code is None
+    assert timeout_res.output_path is None
+    assert timeout_res.fallback_reason == "deadline_exceeded"
+
+    receipt_path = tmp_path / f"fixture-{fake_os}-receipt.json"
+    probe_receipt, probe_state, _probe_reason = probe_o9_hosts._probe_fixture(
+        receipt_path,
+        digest_bytes(b"non-win32-probe-test"),
+    )
+    assert popen_calls == 0
+    assert probe_state is ReviewProfileState.UNSUPPORTED
+    dl_probe = next(p for p in probe_receipt.probes if p.probe_kind is O9ProbeKind.DEADLINE_CLEANUP)
+    assert dl_probe.passed is False
+    assert dl_probe.detail_code == "job_containment_unavailable"

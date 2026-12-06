@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import math
-import os
-import signal
 import subprocess
 import sys
 import time
@@ -302,20 +300,13 @@ def _kill_process_tree(
     identities: Sequence[ProcessIdentity] = (),
     collected: list[ProcessIdentity] | None = None,
 ) -> bool:
-    if sys.platform == "win32":
-        drained = _close_win32_job(win_job, terminate=True, collected=collected) if win_job is not None else False
-        terminate_verified_identities(identities)
-        with contextlib.suppress(OSError):
-            proc.kill()
-        return drained
-    with contextlib.suppress(OSError):
-        os.killpg(proc.pid, signal.SIGKILL)
-    ident = capture_process_identity(proc.pid)
-    if ident is not None and probe_process_alive(ident) == "alive":
-        with contextlib.suppress(OSError):
-            proc.kill()
+    if sys.platform != "win32":
+        return False
+    drained = _close_win32_job(win_job, terminate=True, collected=collected) if win_job is not None else False
     terminate_verified_identities(identities)
-    return False
+    with contextlib.suppress(OSError):
+        proc.kill()
+    return drained
 
 
 def _drain_terminated_popen(proc: subprocess.Popen[str]) -> None:
@@ -387,16 +378,25 @@ def spawn_bounded_process_observed(
     if not cwd.is_dir():
         raise BrainError(ErrorCode.INVALID_INPUT, "review cwd must be an existing directory")
 
-    win_flags = 0
-    start_new_session = False
-    if sys.platform == "win32":
-        win_flags = (
-            getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            | _WIN32_CREATE_SUSPENDED
+    if sys.platform != "win32":
+        return BoundedProcessRunResult(
+            exit_code=None,
+            timed_out=False,
+            stdout="",
+            stderr="",
+            observed_identities=(),
+            cleanup_observation=ProcessTreeExitObservation(
+                passed=False,
+                detail_code="job_containment_unavailable",
+            ),
+            containment_established=False,
         )
-    else:
-        start_new_session = True
+
+    win_flags = (
+        getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        | _WIN32_CREATE_SUSPENDED
+    )
 
     win_job: int | None = None
     try:
@@ -412,7 +412,6 @@ def spawn_bounded_process_observed(
             errors="replace",
             shell=False,
             creationflags=win_flags,
-            start_new_session=start_new_session,
         )
     except (OSError, subprocess.SubprocessError):
         return BoundedProcessRunResult(
@@ -429,32 +428,12 @@ def spawn_bounded_process_observed(
     collected: list[ProcessIdentity] = [root_identity] if root_identity is not None else []
     containment_established = False
     try:
-        if sys.platform == "win32":
-            win_job = _assign_win32_kill_job(proc)
-            resumed = _resume_win32_process(proc.pid) if win_job is not None else False
-            if win_job is None or not resumed:
-                if win_job is not None:
-                    _close_win32_job(win_job, terminate=True, collected=collected)
-                    win_job = None
-                with contextlib.suppress(OSError):
-                    proc.kill()
-                _drain_terminated_popen(proc)
-                cleanup_obs, _ = _finalize_cleanup_observation(
-                    collected, containment_established=False, drained_empty=False, timeout_s=0.5
-                )
-                return BoundedProcessRunResult(
-                    exit_code=None,
-                    timed_out=False,
-                    stdout="",
-                    stderr="",
-                    observed_identities=tuple(collected),
-                    cleanup_observation=cleanup_obs,
-                    containment_established=False,
-                )
-            containment_established = True
-        else:
-            with contextlib.suppress(OSError):
-                os.killpg(proc.pid, signal.SIGKILL)
+        win_job = _assign_win32_kill_job(proc)
+        resumed = _resume_win32_process(proc.pid) if win_job is not None else False
+        if win_job is None or not resumed:
+            if win_job is not None:
+                _close_win32_job(win_job, terminate=True, collected=collected)
+                win_job = None
             with contextlib.suppress(OSError):
                 proc.kill()
             _drain_terminated_popen(proc)
@@ -470,6 +449,7 @@ def spawn_bounded_process_observed(
                 cleanup_observation=cleanup_obs,
                 containment_established=False,
             )
+        containment_established = True
 
         stdout_text, stderr_text = proc.communicate(input=stdin_text, timeout=deadline_s)
         rc: int | None = int(proc.returncode)
