@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ensemble-agents.local/superbrain/sp7-native-receipt-v1.schema.json",
+  "title": "SP7 Native & Survey Host Receipt Schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "receipt_kind",
+    "receipt_id",
+    "host_id",
+    "host_version",
+    "observed_surface",
+    "os",
+    "shim_build_digest",
+    "config_digest",
+    "contract_pin",
+    "task",
+    "observation_channel",
+    "observed_calls",
+    "layer2_verdict",
+    "outcome",
+    "unverified_points",
+    "observed_at",
+    "receipt_digest"
+  ],
+  "properties": {
+    "schema_version": { "const": "sp7-native-host-receipt-v1" },
+    "receipt_kind": { "type": "string", "enum": ["native", "fixture"] },
+    "receipt_id": { "$ref": "#/$defs/OpaqueId" },
+    "host_id": { "$ref": "#/$defs/OpaqueId" },
+    "host_version": { "$ref": "#/$defs/NonEmptyText" },
+    "observed_surface": { "$ref": "#/$defs/NonEmptyText" },
+    "os": { "$ref": "#/$defs/NonEmptyText" },
+    "shim_build_digest": { "$ref": "#/$defs/DigestOrUnknown" },
+    "config_digest": { "$ref": "#/$defs/DigestOrUnknown" },
+    "contract_pin": { "$ref": "#/$defs/ContractPin" },
+    "task": { "$ref": "#/$defs/NonEmptyText" },
+    "observation_channel": { "$ref": "#/$defs/NonEmptyText" },
+    "observed_calls": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/ObservedCall" }
+    },
+    "layer2_verdict": {
+      "type": "string",
+      "enum": ["unknown", "unsupported", "verified", "not_run"]
+    },
+    "outcome": {
+      "type": "string",
+      "enum": ["passed", "failed", "partial_survey_only", "not_run"]
+    },
+    "unverified_points": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/NonEmptyText" }
+    },
+    "observed_at": { "$ref": "#/$defs/IsoUtcTimestamp" },
+    "receipt_digest": { "$ref": "#/$defs/Sha256Digest" }
+  },
+  "$defs": {
+    "OpaqueId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "Sha256Digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "DigestOrUnknown": {
+      "anyOf": [
+        { "const": "unknown" },
+        { "$ref": "#/$defs/Sha256Digest" }
+      ]
+    },
+    "IsoUtcTimestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,6})?Z$"
+    },
+    "NonEmptyText": {
+      "type": "string",
+      "minLength": 1
+    },
+    "ContractPin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sp2_commit",
+        "mcp_contract",
+        "schema_digest",
+        "schema_canonical_sha256",
+        "sp7_fixture_schema_version"
+      ],
+      "properties": {
+        "sp2_commit": { "const": "bd4ef4bab7e0066589565de88935e0f97e6d683b" },
+        "mcp_contract": { "const": "mcp-tools-v2" },
+        "schema_digest": { "const": "sha256:bf535ccd17a8f49cf5f3f31328689c3a0856e491666c71ae95d417c7433eea3b" },
+        "schema_canonical_sha256": { "const": "sha256:5e5be99f8c9b025bffb4ef2423697f1ef80881faa2f44017c12ff778def5aa1b" },
+        "sp7_fixture_schema_version": { "const": "sp7-harness-fixture-v1" }
+      }
+    },
+    "ObservedCall": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "call_id",
+        "command_redacted",
+        "exit_code",
+        "observed_at",
+        "output_digest"
+      ],
+      "properties": {
+        "call_id": { "$ref": "#/$defs/OpaqueId" },
+        "command_redacted": { "$ref": "#/$defs/NonEmptyText" },
+        "exit_code": { "type": "integer" },
+        "observed_at": { "$ref": "#/$defs/IsoUtcTimestamp" },
+        "output_digest": { "$ref": "#/$defs/Sha256Digest" }
+      }
+    }
+  }
+}

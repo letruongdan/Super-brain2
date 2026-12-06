@@ -1,0 +1,37 @@
+{
+  "schema_version": "sp7-native-host-receipt-v1",
+  "receipt_kind": "fixture",
+  "receipt_id": "rcpt-sp7-positive-fixture-template-01",
+  "host_id": "synthetic-harness",
+  "host_version": "1.0.0",
+  "observed_surface": "synthetic_fixture_template",
+  "os": "win32",
+  "shim_build_digest": "unknown",
+  "config_digest": "unknown",
+  "contract_pin": {
+    "sp2_commit": "bd4ef4bab7e0066589565de88935e0f97e6d683b",
+    "mcp_contract": "mcp-tools-v2",
+    "schema_digest": "sha256:bf535ccd17a8f49cf5f3f31328689c3a0856e491666c71ae95d417c7433eea3b",
+    "schema_canonical_sha256": "sha256:5e5be99f8c9b025bffb4ef2423697f1ef80881faa2f44017c12ff778def5aa1b",
+    "sp7_fixture_schema_version": "sp7-harness-fixture-v1"
+  },
+  "task": "sp7_shared_receipt_schema_template",
+  "observation_channel": "synthetic_fixture_template",
+  "observed_calls": [
+    {
+      "call_id": "call-template-01",
+      "command_redacted": "brain --version",
+      "exit_code": 0,
+      "observed_at": "2026-12-06T04:00:00Z",
+      "output_digest": "sha256:6f7efcd6d1d29fe3e368c9102d05908d8394dc7c7f36a7abd706183165900229"
+    }
+  ],
+  "layer2_verdict": "not_run",
+  "outcome": "not_run",
+  "unverified_points": [
+    "fixture_template_never_counts_as_native_proof",
+    "live_layer2_11_command_gate_not_executed"
+  ],
+  "observed_at": "2026-12-06T04:00:00Z",
+  "receipt_digest": "sha256:5806a56dc70a72addf2c101b662289f280354e701a372b44993c0ab60ea1bc6a"
+}
