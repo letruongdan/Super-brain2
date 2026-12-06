@@ -138,23 +138,27 @@ def test_option_i_vs_option_ii_comparison_and_canonical_dto() -> None:
         assert report.option_i.max_holdouts_per_task <= 1 and report.option_i.tasks_with_multiple_holdouts == 0
         assert report.option_ii.max_holdouts_per_task >= 2 and report.option_ii.tasks_with_multiple_holdouts >= 1
         assert report.option_i.multi_delivery_consistent and report.option_ii.multi_delivery_consistent
+        for m in (HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON):
+            sm = HoldoutSimulator(seed=cast(int, case["seed"]), policy=HoldoutPolicyConfig(
+                "chk", m, cast(float, case["holdout_probability"]),
+                focal_strategy=FocalSelectionStrategy(cast(str, case["focal_strategy"]))))
+            for rq in requests:
+                rc = sm.assign_delivery(rq)
+                for cand, a in zip(rq.candidates, rc.assignments, strict=True):
+                    if rq.mode is PrepareTaskMode.DISCOVER:
+                        assert not rc.in_denominator and a.arm is HoldoutArm.OUT_OF_SCOPE_DISCOVER
+                        assert not a.in_denominator and a.delivered is (
+                            cand.kind is CandidateKind.HANDOFF and cand.lifecycle_state is LessonLifecycleState.ACTIVE)
+                    elif cand.lifecycle_state is not LessonLifecycleState.ACTIVE:
+                        assert a.arm is HoldoutArm.INELIGIBLE_INACTIVE and not a.delivered and not a.in_denominator
+                    elif cand.exclusion_reason is not LessonExclusionReason.NONE:
+                        assert a.arm is HoldoutArm.EXCLUDED_ALWAYS_SHOW and a.delivered and not a.in_denominator
+                    elif cand.kind is CandidateKind.SKILL:
+                        assert a.arm is HoldoutArm.NOT_ELIGIBLE_SKILL and a.delivered and not a.in_denominator
         inv = cast(dict[str, bool] | None, expected.get("invariants"))
         if case["case_id"] == "top_rank_focal_vs_independent":
             assert inv is not None
         if inv is not None:
-            for m in (HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON):
-                sm = HoldoutSimulator(seed=cast(int, case["seed"]), policy=HoldoutPolicyConfig(
-                    "chk", m, cast(float, case["holdout_probability"]),
-                    focal_strategy=FocalSelectionStrategy(cast(str, case["focal_strategy"]))))
-                for rq in requests:
-                    rc = sm.assign_delivery(rq)
-                    for a in rc.assignments:
-                        if rq.mode is PrepareTaskMode.DISCOVER:
-                            assert a.arm is HoldoutArm.OUT_OF_SCOPE_DISCOVER
-                        elif a.exclusion_reason is not LessonExclusionReason.NONE:
-                            assert a.arm is HoldoutArm.EXCLUDED_ALWAYS_SHOW and a.delivered and not a.in_denominator
-                        elif a.kind is CandidateKind.SKILL:
-                            assert a.arm is HoldoutArm.NOT_ELIGIBLE_SKILL and a.delivered and not a.in_denominator
             assert inv["option_i_max_holdouts_per_task_le_1"] is (report.option_i.max_holdouts_per_task <= 1)
             assert inv["option_ii_has_multi_holdout_tasks"] is (report.option_ii.tasks_with_multiple_holdouts >= 1)
             assert inv["both_multi_delivery_consistent"] is (
@@ -198,20 +202,20 @@ def test_retry_idempotency_multi_delivery_and_exclusions() -> None:
             assert all(a.arm is not HoldoutArm.HOLDOUT for a in d4.assignments)
             assert d4.focal_lesson_ref == d3.focal_lesson_ref
 
-        # All excluded classes + skills are NEVER held out across every request; discover stays out of denominator.
+        # All excluded classes + inactive/skills/discover follow delivery & denominator invariants.
         for req in requests[5:]:
             rec = sim.assign_delivery(req)
-            if req.mode is PrepareTaskMode.DISCOVER:
-                assert rec.in_denominator is False
-                assert all(a.arm is HoldoutArm.OUT_OF_SCOPE_DISCOVER and not a.in_denominator for a in rec.assignments)
-            else:
-                for a in rec.assignments:
-                    if a.exclusion_reason is not LessonExclusionReason.NONE:
-                        assert a.arm is HoldoutArm.EXCLUDED_ALWAYS_SHOW
-                        assert a.delivered is True and a.in_denominator is False
-                    if a.kind is CandidateKind.SKILL:
-                        assert a.arm is HoldoutArm.NOT_ELIGIBLE_SKILL
-                        assert a.delivered is True and a.in_denominator is False
+            for cand, a in zip(req.candidates, rec.assignments, strict=True):
+                if req.mode is PrepareTaskMode.DISCOVER:
+                    assert not rec.in_denominator and a.arm is HoldoutArm.OUT_OF_SCOPE_DISCOVER
+                    assert not a.in_denominator and a.delivered is (
+                        cand.kind is CandidateKind.HANDOFF and cand.lifecycle_state is LessonLifecycleState.ACTIVE)
+                elif cand.lifecycle_state is not LessonLifecycleState.ACTIVE:
+                    assert a.arm is HoldoutArm.INELIGIBLE_INACTIVE and not a.delivered and not a.in_denominator
+                elif cand.exclusion_reason is not LessonExclusionReason.NONE:
+                    assert a.arm is HoldoutArm.EXCLUDED_ALWAYS_SHOW and a.delivered and not a.in_denominator
+                elif cand.kind is CandidateKind.SKILL:
+                    assert a.arm is HoldoutArm.NOT_ELIGIBLE_SKILL and a.delivered and not a.in_denominator
 
 
 def test_causal_quality_gates_positive_and_negative_twins() -> None:

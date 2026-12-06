@@ -224,6 +224,7 @@ def test_r23_b_lifecycle_envelope_contamination_and_manski() -> None:
                       exp=ho.ExposureEvidence.UNKNOWN, life=ho.LessonLifecycleState.REVOKED)
     clean_ok = _balanced_cohort(ref_ok, prefix="ok", show_n=32, hold_n=32, show_ok=28, hold_ok=6)
     b_mix = ho.evaluate_holdout_batch((susp_show, susp_hold, *clean_ok), deployment_mode=ho.DeploymentMode.MULTI_USER)
+    assert {e.lesson_ref for e in b_mix.evaluations} == {ref_in, ref_ok}
     ev_in = next(e for e in b_mix.evaluations if e.lesson_ref == ref_in)
     ev_ok = next(e for e in b_mix.evaluations if e.lesson_ref == ref_ok)
     assert (ev_in.itt.show_assigned_total, ev_in.itt.holdout_assigned_total, b_mix.excluded_inactive_count) == (0, 0, 2)

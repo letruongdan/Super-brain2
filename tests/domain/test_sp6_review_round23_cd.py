@@ -213,6 +213,31 @@ def test_r23_c_warm_policy_reconcile_epoch_closure_and_v1_migration() -> None:
     with pytest.raises(BrainError) as exc_v9:
         pb.migrate_v1_store_state({**raw_v1_p, "schema_version": 9}, raw_v1_l)
     assert exc_v9.value.code is ErrorCode.UNSUPPORTED_VERSION
+    base_unres: dict[str, Any] = {**raw_v1_p, "o1_policy": {"decision_status": "unresolved"}}
+    assert pb.migrate_v1_store_state(base_unres, raw_v1_l)[0].o1_policy.compatible_resource_licenses == (
+        pb.O1LicensePolicy(pb.O1DecisionStatus.UNRESOLVED, None).compatible_resource_licenses)
+    oa = {"decision_status": "owner_approved", "bundle_license_spdx": "Apache-2.0"}
+    bad_v1_cases: list[tuple[dict[str, Any], dict[str, Any]]] = [
+        ({**raw_v1_p, "o1_policy": {**oa, "compatible_resource_licenses": c}}, raw_v1_l)
+        for c in ("GPL-3.0", None, [True], [123])
+    ] + [
+        ({**base_unres, "o1_policy": {"decision_status": "unresolved", "compatible_resource_licenses": c}}, raw_v1_l)
+        for c in (None, "GPL-3.0")
+    ] + [
+        ({**raw_v1_p, "o1_policy": oa}, raw_v1_l),
+        ({**raw_v1_p, "repo_policies": {"r1": pb.RepoExportPolicy("r-other", "dan", False, True)}}, raw_v1_l),
+        ({**raw_v1_p, "repo_policies": {"r1": {"repo_id": "r-other", "owner_id": "dan", "provider_egress": False,
+                                               "public_export_allowed": True}}}, raw_v1_l),
+        ({k: v for k, v in raw_v1_p.items() if k != "store_id"}, raw_v1_l),
+        (raw_v1_p, {k: v for k, v in raw_v1_l.items() if k != "trust_generation_hwm"}),
+        ({**raw_v1_p, "export_intents": {"e1": {**v1_placeholder, "status": "bogus"}}}, raw_v1_l),
+        ({**raw_v1_p, "revoked_skill_ids": {"s1": ("bogus", _TS)}}, raw_v1_l),
+        ({**raw_v1_p, "revoked_skill_ids": {"s1": ("owner_revoked", 123)}}, raw_v1_l),
+    ]
+    for bp, bl in bad_v1_cases:
+        with pytest.raises(BrainError) as exc_bad:
+            pb.migrate_v1_store_state(bp, bl)
+        assert exc_bad.value.code is ErrorCode.INVALID_INPUT
 
 
 def test_r23_c_privacy_parity_cross_tokens_and_transport_exceptions() -> None:
