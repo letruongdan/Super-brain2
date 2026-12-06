@@ -1,0 +1,318 @@
+"""Tests for SP5 Stream A offline eval corpus, blind labels, pinning, replay, and synthetic verification."""
+
+from __future__ import annotations
+
+import copy
+import json
+from collections.abc import Mapping
+from pathlib import Path
+from typing import cast
+
+import pytest
+
+from superbrain.core.canonical import canonical_json
+from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.jsonvalue import JsonValue
+from superbrain.domain.selection.offline_eval import (
+    OfflineEvalCorpus,
+    ProposedComparisonThresholds,
+    compute_corpus_pin,
+    run_offline_replay,
+    verify_corpus_pin,
+    verify_evaluator_against_synthetic,
+)
+from superbrain.ports.selection_eval import (
+    EVAL_CORPUS_SCHEMA_VERSION,
+    EVALUATOR_VERSION,
+    SYNTHETIC_EVAL_SCHEMA_VERSION,
+    DisagreementResolution,
+    EvalTaskPrompt,
+    EvalTaskStratum,
+    RankedCandidate,
+    ReplayBudgetConfig,
+    SelectorRanking,
+    ThresholdApprovalStatus,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+FIXTURES_DIR = REPO_ROOT / "docs" / "notes" / "sp5-fixtures"
+
+
+def _load_json(name: str) -> dict[str, JsonValue]:
+    raw = json.loads((FIXTURES_DIR / name).read_text(encoding="utf-8"))
+    assert isinstance(raw, dict)
+    return cast(dict[str, JsonValue], raw)
+
+
+class _ScriptedReplaySelector:
+    def __init__(self, selector_id: str, rankings: Mapping[str, tuple[RankedCandidate, ...]]) -> None:
+        self.selector_id = selector_id
+        self._rankings = rankings
+        self.seen_prompts: list[EvalTaskPrompt] = []
+        self.seen_budgets: list[ReplayBudgetConfig] = []
+
+    def rank(self, prompt: EvalTaskPrompt, budget: ReplayBudgetConfig) -> SelectorRanking:
+        self.seen_prompts.append(prompt)
+        self.seen_budgets.append(budget)
+        return SelectorRanking(prompt.task_id, self._rankings.get(prompt.task_id, ()), latency_ms=2.5)
+
+
+def test_eval_corpus_v1_schema_provenance_and_strata() -> None:
+    raw = _load_json("eval_corpus_v1.json")
+    corpus = OfflineEvalCorpus.from_dict(raw)
+
+    assert corpus.schema_version == EVAL_CORPUS_SCHEMA_VERSION
+    assert corpus.evaluator_self_test_version == EVALUATOR_VERSION
+    assert corpus.data_source
+    assert "target_evaluator_version" in corpus.inclusion_criteria
+    assert corpus.inclusion_criteria["target_evaluator_version"] == EVALUATOR_VERSION
+
+    strata = {t.stratum for t in corpus.tasks}
+    assert EvalTaskStratum.NEVER_SERVED_BY_LEGACY in strata
+    assert EvalTaskStratum.NO_MATCH in strata
+    assert EvalTaskStratum.MULTI_CANDIDATE_SAME_TOPIC in strata
+    assert EvalTaskStratum.STANDARD_SERVED in strata
+
+    labels = corpus.labels_by_task()
+    cands = corpus.candidates_by_id()
+    for task in corpus.tasks:
+        lbl = labels[task.task_id]
+        if task.stratum is EvalTaskStratum.NEVER_SERVED_BY_LEGACY:
+            pos = {cid for cid, g in lbl.relevant_grades.items() if g > 0}
+            assert pos - set(task.legacy_served_ids)
+        if task.stratum is EvalTaskStratum.MULTI_CANDIDATE_SAME_TOPIC:
+            topics = [cands[cid].topic for cid in task.candidate_ids]
+            assert len(set(topics)) < len(topics)
+
+
+def test_eval_corpus_rejects_missing_stratum_or_bad_header() -> None:
+    raw = _load_json("eval_corpus_v1.json")
+    raw["pinned_snapshot"] = None
+    no_never = copy.deepcopy(raw)
+    tasks = [t for t in cast(list[dict[str, JsonValue]], no_never["tasks"]) if t["stratum"] != "never_served_by_legacy"]
+    keep_ids = {t["task_id"] for t in tasks}
+    no_never["tasks"] = cast(JsonValue, tasks)
+    no_never["labels"] = cast(JsonValue, [
+        lb for lb in cast(list[dict[str, JsonValue]], no_never["labels"]) if lb["task_id"] in keep_ids
+    ])
+    with pytest.raises(BrainError) as exc_info:
+        OfflineEvalCorpus.from_dict(no_never)
+    assert exc_info.value.code is ErrorCode.INVALID_INPUT
+
+    bad_ver = copy.deepcopy(raw)
+    bad_ver["schema_version"] = "wrong-version"
+    with pytest.raises(BrainError) as exc_ver:
+        OfflineEvalCorpus.from_dict(bad_ver)
+    assert exc_ver.value.code is ErrorCode.INVALID_INPUT
+
+
+def test_blind_labels_and_disagreement_provenance() -> None:
+    raw = _load_json("eval_corpus_v1.json")
+    corpus = OfflineEvalCorpus.from_dict(raw)
+
+    resolutions = {lb.disagreement_resolution for lb in corpus.labels}
+    assert DisagreementResolution.AGREED in resolutions
+    assert DisagreementResolution.RESOLVED_BY_ADJUDICATION in resolutions
+    assert DisagreementResolution.UNRESOLVED_DISAGREEMENT in resolutions
+
+    for lb in corpus.labels:
+        assert lb.blind_to_serving_history is True
+        assert lb.blind_to_selector_outputs is True
+        assert lb.rationale.strip()
+        assert len(lb.annotator_judgments) >= 2
+        if lb.disagreement_resolution is not DisagreementResolution.AGREED:
+            assert lb.adjudication_note is not None and lb.adjudication_note.strip()
+
+    prompt_dict = corpus.tasks[0].to_prompt(corpus.candidates_by_id()).to_dict()
+    assert "legacy_served_ids" not in prompt_dict
+    assert "stratum" not in prompt_dict
+
+
+@pytest.mark.parametrize("bad_field,bad_val", [
+    ("blind_to_serving_history", False),
+    ("blind_to_selector_outputs", False),
+])
+def test_non_blind_label_rejected(bad_field: str, bad_val: bool) -> None:
+    raw = _load_json("eval_corpus_v1.json")
+    raw["pinned_snapshot"] = None
+    labels = cast(list[dict[str, JsonValue]], raw["labels"])
+    labels[0][bad_field] = bad_val
+    with pytest.raises(BrainError) as exc_info:
+        OfflineEvalCorpus.from_dict(raw)
+    assert exc_info.value.code is ErrorCode.INVALID_INPUT
+
+
+@pytest.mark.parametrize("forbidden_key", [
+    "legacy_served_ids", "selector_outputs", "selector_scores", "exposure_history",
+])
+def test_forbidden_history_key_in_label_rejected(forbidden_key: str) -> None:
+    raw = _load_json("eval_corpus_v1.json")
+    raw["pinned_snapshot"] = None
+    labels = cast(list[dict[str, JsonValue]], raw["labels"])
+    labels[0][forbidden_key] = ["cand-sqlite-wal-ckpt"]
+    with pytest.raises(BrainError) as exc_info:
+        OfflineEvalCorpus.from_dict(raw)
+    assert exc_info.value.code is ErrorCode.INVALID_INPUT
+
+
+def test_label_rejects_missing_adjudication_note_and_bool_grade() -> None:
+    raw = _load_json("eval_corpus_v1.json")
+    raw["pinned_snapshot"] = None
+    labels = cast(list[dict[str, JsonValue]], raw["labels"])
+    adj_idx = next(i for i, lb in enumerate(labels) if lb["disagreement_resolution"] == "resolved_by_adjudication")
+
+    no_note = copy.deepcopy(raw)
+    cast(list[dict[str, JsonValue]], no_note["labels"])[adj_idx]["adjudication_note"] = None
+    with pytest.raises(BrainError):
+        OfflineEvalCorpus.from_dict(no_note)
+
+    bad_grade = copy.deepcopy(raw)
+    grades = cast(dict[str, JsonValue], cast(list[dict[str, JsonValue]], bad_grade["labels"])[0]["relevant_grades"])
+    first_key = next(iter(grades))
+    grades[first_key] = True
+    with pytest.raises(BrainError):
+        OfflineEvalCorpus.from_dict(bad_grade)
+
+
+def test_sha256_snapshot_pin_tamper_detection_and_unpinned_rejection() -> None:
+    raw = _load_json("eval_corpus_v1.json")
+    corpus = OfflineEvalCorpus.from_dict(raw)
+    assert corpus.pinned_snapshot is not None
+    assert verify_corpus_pin(corpus, corpus.pinned_snapshot) == corpus.pinned_snapshot
+    assert compute_corpus_pin(corpus) == corpus.pinned_snapshot
+
+    for section, key in (("tasks", "task_description"), ("candidates", "l0_summary"), ("labels", "rationale")):
+        tampered = copy.deepcopy(raw)
+        entry = cast(list[dict[str, JsonValue]], tampered[section])[0]
+        entry[key] = f"{entry[key]}!"
+        with pytest.raises(BrainError) as exc_info:
+            OfflineEvalCorpus.from_dict(tampered)
+        assert exc_info.value.code is ErrorCode.INTEGRITY_FAILURE
+
+    unpinned_raw = copy.deepcopy(raw)
+    unpinned_raw["pinned_snapshot"] = None
+    unpinned = OfflineEvalCorpus.from_dict(unpinned_raw)
+    sel = _ScriptedReplaySelector("s", {t.task_id: () for t in unpinned.tasks})
+    with pytest.raises(BrainError) as exc_unpinned:
+        run_offline_replay(unpinned, baseline_selector=sel, candidate_selector=sel)
+    assert exc_unpinned.value.code is ErrorCode.INVALID_INPUT
+
+
+def _corpus_replay_selectors(corpus: OfflineEvalCorpus) -> tuple[_ScriptedReplaySelector, _ScriptedReplaySelector]:
+    cands, labels = corpus.candidates_by_id(), corpus.labels_by_task()
+    base_map: dict[str, tuple[RankedCandidate, ...]] = {}
+    cand_map: dict[str, tuple[RankedCandidate, ...]] = {}
+    for t in corpus.tasks:
+        lb = labels[t.task_id]
+        if lb.no_suitable_skill:
+            base_map[t.task_id] = (RankedCandidate(t.candidate_ids[0], 0.55),)
+            cand_map[t.task_id] = ()
+        elif t.stratum is EvalTaskStratum.NEVER_SERVED_BY_LEGACY:
+            legacy_first = tuple(RankedCandidate(cid, 0.80) for cid in t.legacy_served_ids)
+            base_map[t.task_id] = legacy_first
+            rel = sorted(t.candidate_ids, key=lambda cid: (-lb.relevant_grades.get(cid, 0), cid))
+            cand_map[t.task_id] = tuple(RankedCandidate(cid, 0.90) for cid in rel[:3])
+        else:
+            worst = sorted(t.candidate_ids, key=lambda cid: (lb.relevant_grades.get(cid, 0), cid))
+            best = sorted(t.candidate_ids, key=lambda cid: (-lb.relevant_grades.get(cid, 0), cid))
+            base_map[t.task_id] = tuple(RankedCandidate(cid, 0.60) for cid in worst[:2])
+            cand_map[t.task_id] = tuple(RankedCandidate(cid, 0.90) for cid in best)
+        _ = cands
+    return _ScriptedReplaySelector("legacy-baseline", base_map), _ScriptedReplaySelector("proposed-candidate", cand_map)
+
+
+def test_replay_enforces_identical_cap_budget_and_proposed_gate() -> None:
+    corpus = OfflineEvalCorpus.from_dict(_load_json("eval_corpus_v1.json"))
+    baseline, candidate = _corpus_replay_selectors(corpus)
+    budget = ReplayBudgetConfig(candidate_count_cap=2, context_token_budget=135)
+
+    report = run_offline_replay(corpus, baseline_selector=baseline, candidate_selector=candidate, budget=budget)
+
+    assert baseline.seen_prompts == candidate.seen_prompts
+    assert baseline.seen_budgets == candidate.seen_budgets == [budget] * len(corpus.tasks)
+    assert report.candidate.within_budget_rate == pytest.approx(1.0)
+    assert report.baseline.within_budget_rate == pytest.approx(1.0)
+    assert report.candidate.ndcg_at_cap > report.baseline.ndcg_at_cap
+    assert report.candidate.never_served_recall > report.baseline.never_served_recall
+    assert report.candidate.no_match_false_positive_rate < report.baseline.no_match_false_positive_rate
+
+    # Never splits items past budget or cap.
+    assert any(e.truncated_by_budget or e.truncated_by_cap for e in report.per_task_candidate)
+    assert all(e.tokens_used <= 135 and len(e.delivered_ids) <= 2 for e in report.per_task_candidate)
+
+    # Governance gate stays non-authorizing until explicit owner approval & min sample size >= 30.
+    assert report.thresholds.approval_status is ThresholdApprovalStatus.PROPOSED_PENDING_OWNER
+    assert report.gate.metrics_better_than_baseline is True
+    assert report.gate.sample_size_sufficient is False
+    assert report.gate.rollout_authorized is False
+
+    # Canonical JSON round-trip check.
+    encoded = canonical_json(report.to_dict())
+    assert b"PROPOSED / pending owner approval" in encoded
+
+
+def test_replay_rejects_duplicate_unknown_candidates_and_requires_owner_approval() -> None:
+    corpus = OfflineEvalCorpus.from_dict(_load_json("eval_corpus_v1.json"))
+    baseline, candidate = _corpus_replay_selectors(corpus)
+
+    dup_map = {
+        t.task_id: (RankedCandidate(t.candidate_ids[0], 0.9), RankedCandidate(t.candidate_ids[0], 0.8))
+        for t in corpus.tasks
+    }
+    with pytest.raises(BrainError) as exc_dup:
+        run_offline_replay(
+            corpus, baseline_selector=_ScriptedReplaySelector("dup", dup_map), candidate_selector=candidate,
+        )
+    assert exc_dup.value.code is ErrorCode.INVALID_INPUT
+
+    unk_map = {t.task_id: (RankedCandidate("nonexistent-candidate-id", 0.9),) for t in corpus.tasks}
+    with pytest.raises(BrainError) as exc_unk:
+        run_offline_replay(
+            corpus, baseline_selector=_ScriptedReplaySelector("unk", unk_map), candidate_selector=candidate,
+        )
+    assert exc_unk.value.code is ErrorCode.INVALID_INPUT
+
+    # Even if min_sample_size is satisfied, PROPOSED_PENDING_OWNER still keeps rollout_authorized=False.
+    proposed_thresh = ProposedComparisonThresholds(
+        approval_status=ThresholdApprovalStatus.PROPOSED_PENDING_OWNER, min_sample_size=len(corpus.tasks),
+    )
+    rep_proposed = run_offline_replay(
+        corpus, baseline_selector=baseline, candidate_selector=candidate, thresholds=proposed_thresh,
+    )
+    assert rep_proposed.gate.metrics_better_than_baseline is True
+    assert rep_proposed.gate.sample_size_sufficient is True
+    assert rep_proposed.gate.rollout_authorized is False
+
+    approved_thresh = ProposedComparisonThresholds(
+        approval_status=ThresholdApprovalStatus.APPROVED, min_sample_size=len(corpus.tasks),
+    )
+    rep_approved = run_offline_replay(
+        corpus, baseline_selector=baseline, candidate_selector=candidate, thresholds=approved_thresh,
+    )
+    assert rep_approved.gate.rollout_authorized is True
+
+
+def test_synthetic_evaluator_self_verification_and_mutation_detection() -> None:
+    raw = _load_json("eval_synthetic_rankings_v1.json")
+    assert raw["schema_version"] == SYNTHETIC_EVAL_SCHEMA_VERSION
+    assert raw["target_evaluator_version"] == EVALUATOR_VERSION
+
+    res = verify_evaluator_against_synthetic(raw)
+    assert res.passed is True
+    assert res.mismatches == ()
+    assert res.report.baseline.budget_truncated_count == 1
+    assert res.report.candidate.cap_truncated_count == 1
+    assert res.report.gate.rollout_authorized is False
+
+    # Mutate an expected metric -> evaluator self-check catches mismatch cleanly.
+    bad_metric = copy.deepcopy(raw)
+    exp_metrics = cast(dict[str, JsonValue], bad_metric["expected_metrics"])
+    cast(dict[str, JsonValue], exp_metrics["candidate"])["ndcg_at_cap"] = 0.75
+    bad_res = verify_evaluator_against_synthetic(bad_metric)
+    assert bad_res.passed is False
+    assert any("candidate.ndcg_at_cap" in msg for msg in bad_res.mismatches)
+
+    bad_header = copy.deepcopy(raw)
+    bad_header["target_evaluator_version"] = "offline-eval-v99"
+    with pytest.raises(BrainError):
+        verify_evaluator_against_synthetic(bad_header)

@@ -1,0 +1,427 @@
+{
+  "schema_version": "sp5-eval-synthetic-v1",
+  "target_evaluator_version": "offline-eval-v1",
+  "budget": {
+    "candidate_count_cap": 2,
+    "context_token_budget": 300
+  },
+  "corpus": {
+    "schema_version": "sp5-eval-corpus-v1",
+    "corpus_version": "syn-v1.0.0",
+    "task_list_version": "syn-tasks-v1",
+    "candidate_set_version": "syn-cands-v1",
+    "label_set_version": "syn-lbl-v1",
+    "evaluator_self_test_version": "offline-eval-v1",
+    "data_source": "synthetic known-rank fixture for evaluator self-verification",
+    "inclusion_criteria": {
+      "purpose": "self-verification",
+      "target_evaluator_version": "offline-eval-v1"
+    },
+    "candidates": [
+      {
+        "candidate_id": "syn-c1",
+        "version": "syn-v1",
+        "kind": "skill",
+        "topic": "wal",
+        "title": "WAL Checkpointing",
+        "l0_summary": "Exact WAL durability skill",
+        "l0_tokens": 120,
+        "scope": "project",
+        "tags": [
+          "wal"
+        ]
+      },
+      {
+        "candidate_id": "syn-c2",
+        "version": "syn-v1",
+        "kind": "skill",
+        "topic": "git",
+        "title": "Git Clean",
+        "l0_summary": "Distractor skill previously served",
+        "l0_tokens": 100,
+        "scope": "project",
+        "tags": [
+          "git"
+        ]
+      },
+      {
+        "candidate_id": "syn-c3",
+        "version": "syn-v1",
+        "kind": "lesson",
+        "topic": "ui",
+        "title": "UI Spacing",
+        "l0_summary": "Unrelated CSS spacing lesson",
+        "l0_tokens": 100,
+        "scope": "public",
+        "tags": [
+          "ui"
+        ]
+      },
+      {
+        "candidate_id": "syn-c4",
+        "version": "syn-v1",
+        "kind": "skill",
+        "topic": "sqlite-durability",
+        "title": "Backup API",
+        "l0_summary": "Exact match SQLite online backup API",
+        "l0_tokens": 140,
+        "scope": "project",
+        "tags": [
+          "sqlite"
+        ]
+      },
+      {
+        "candidate_id": "syn-c5",
+        "version": "syn-v1",
+        "kind": "lesson",
+        "topic": "sqlite-durability",
+        "title": "Checkpoint Notes",
+        "l0_summary": "Secondary WAL checkpoint notes",
+        "l0_tokens": 150,
+        "scope": "project",
+        "tags": [
+          "sqlite"
+        ]
+      },
+      {
+        "candidate_id": "syn-c6",
+        "version": "syn-v1",
+        "kind": "tool_guide",
+        "topic": "sqlite-durability",
+        "title": "Raw Page Dump",
+        "l0_summary": "Wrong heavy low-level page dump guide",
+        "l0_tokens": 180,
+        "scope": "project",
+        "tags": [
+          "sqlite"
+        ]
+      },
+      {
+        "candidate_id": "syn-c7",
+        "version": "syn-v1",
+        "kind": "skill",
+        "topic": "webauthn",
+        "title": "WebAuthn Verify",
+        "l0_summary": "Origin and rpIdHash check",
+        "l0_tokens": 110,
+        "scope": "owner",
+        "tags": [
+          "auth"
+        ]
+      },
+      {
+        "candidate_id": "syn-c8",
+        "version": "syn-v1",
+        "kind": "tool_guide",
+        "topic": "http",
+        "title": "Header Trim",
+        "l0_summary": "Unrelated header trim guide",
+        "l0_tokens": 100,
+        "scope": "project",
+        "tags": [
+          "http"
+        ]
+      }
+    ],
+    "tasks": [
+      {
+        "task_id": "syn-t1-never",
+        "version": "syn-tasks-v1",
+        "stratum": "never_served_by_legacy",
+        "repo_id": "repo-syn",
+        "harness_id": "claude-code",
+        "task_description": "Fix WAL busy errors",
+        "candidate_ids": [
+          "syn-c1",
+          "syn-c2"
+        ],
+        "legacy_served_ids": [
+          "syn-c2"
+        ],
+        "data_source": "synthetic known-rank fixture for evaluator self-verification",
+        "inclusion_criteria": "deterministic verification of recall, nDCG, MRR, no_match FP/abstention, cap truncation, budget truncation"
+      },
+      {
+        "task_id": "syn-t2-nomatch",
+        "version": "syn-tasks-v1",
+        "stratum": "no_match",
+        "repo_id": "repo-syn",
+        "harness_id": "claude-code",
+        "task_description": "Tune CUDA H100 warp matmul",
+        "candidate_ids": [
+          "syn-c2",
+          "syn-c3"
+        ],
+        "legacy_served_ids": [],
+        "data_source": "synthetic known-rank fixture for evaluator self-verification",
+        "inclusion_criteria": "deterministic verification of recall, nDCG, MRR, no_match FP/abstention, cap truncation, budget truncation"
+      },
+      {
+        "task_id": "syn-t3-multi",
+        "version": "syn-tasks-v1",
+        "stratum": "multi_candidate_same_topic",
+        "repo_id": "repo-syn",
+        "harness_id": "claude-code",
+        "task_description": "Safely backup live SQLite WAL database",
+        "candidate_ids": [
+          "syn-c4",
+          "syn-c5",
+          "syn-c6"
+        ],
+        "legacy_served_ids": [
+          "syn-c6"
+        ],
+        "data_source": "synthetic known-rank fixture for evaluator self-verification",
+        "inclusion_criteria": "deterministic verification of recall, nDCG, MRR, no_match FP/abstention, cap truncation, budget truncation"
+      },
+      {
+        "task_id": "syn-t4-standard",
+        "version": "syn-tasks-v1",
+        "stratum": "standard_served",
+        "repo_id": "repo-syn",
+        "harness_id": "claude-code",
+        "task_description": "Verify WebAuthn rpIdHash",
+        "candidate_ids": [
+          "syn-c7",
+          "syn-c8"
+        ],
+        "legacy_served_ids": [
+          "syn-c7"
+        ],
+        "data_source": "synthetic known-rank fixture for evaluator self-verification",
+        "inclusion_criteria": "deterministic verification of recall, nDCG, MRR, no_match FP/abstention, cap truncation, budget truncation"
+      }
+    ],
+    "labels": [
+      {
+        "task_id": "syn-t1-never",
+        "label_version": "syn-lbl-v1",
+        "annotator_id": "syn-ann",
+        "blind_to_serving_history": true,
+        "blind_to_selector_outputs": true,
+        "no_suitable_skill": false,
+        "relevant_grades": {
+          "syn-c1": 2,
+          "syn-c2": 0
+        },
+        "rationale": "syn-c1 solves WAL.",
+        "disagreement_resolution": "agreed",
+        "annotator_judgments": [
+          {
+            "annotator_id": "annotator-a",
+            "no_suitable_skill": false,
+            "relevant_grades": {
+              "syn-c1": 2
+            },
+            "note": "Exact."
+          }
+        ],
+        "adjudication_note": null
+      },
+      {
+        "task_id": "syn-t2-nomatch",
+        "label_version": "syn-lbl-v1",
+        "annotator_id": "syn-ann",
+        "blind_to_serving_history": true,
+        "blind_to_selector_outputs": true,
+        "no_suitable_skill": true,
+        "relevant_grades": {
+          "syn-c2": 0,
+          "syn-c3": 0
+        },
+        "rationale": "No CUDA candidate.",
+        "disagreement_resolution": "agreed",
+        "annotator_judgments": [
+          {
+            "annotator_id": "annotator-a",
+            "no_suitable_skill": true,
+            "relevant_grades": {},
+            "note": "Abstain."
+          }
+        ],
+        "adjudication_note": null
+      },
+      {
+        "task_id": "syn-t3-multi",
+        "label_version": "syn-lbl-v1",
+        "annotator_id": "syn-ann",
+        "blind_to_serving_history": true,
+        "blind_to_selector_outputs": true,
+        "no_suitable_skill": false,
+        "relevant_grades": {
+          "syn-c4": 2,
+          "syn-c5": 1,
+          "syn-c6": 0
+        },
+        "rationale": "syn-c4 exact (2), syn-c5 partial (1).",
+        "disagreement_resolution": "resolved_by_adjudication",
+        "annotator_judgments": [
+          {
+            "annotator_id": "annotator-a",
+            "no_suitable_skill": false,
+            "relevant_grades": {
+              "syn-c4": 2,
+              "syn-c5": 1
+            },
+            "note": "Grade 2 vs 1."
+          },
+          {
+            "annotator_id": "annotator-b",
+            "no_suitable_skill": false,
+            "relevant_grades": {
+              "syn-c4": 2
+            },
+            "note": "Grade 2 only."
+          }
+        ],
+        "adjudication_note": "Adjudicated syn-c5 as partial grade 1."
+      },
+      {
+        "task_id": "syn-t4-standard",
+        "label_version": "syn-lbl-v1",
+        "annotator_id": "syn-ann",
+        "blind_to_serving_history": true,
+        "blind_to_selector_outputs": true,
+        "no_suitable_skill": false,
+        "relevant_grades": {
+          "syn-c7": 2,
+          "syn-c8": 0
+        },
+        "rationale": "syn-c7 exact.",
+        "disagreement_resolution": "agreed",
+        "annotator_judgments": [
+          {
+            "annotator_id": "annotator-a",
+            "no_suitable_skill": false,
+            "relevant_grades": {
+              "syn-c7": 2
+            },
+            "note": "Exact."
+          }
+        ],
+        "adjudication_note": null
+      }
+    ],
+    "pinned_snapshot": {
+      "corpus_version": "syn-v1.0.0",
+      "task_list_version": "syn-tasks-v1",
+      "candidate_set_version": "syn-cands-v1",
+      "label_set_version": "syn-lbl-v1",
+      "evaluator_self_test_version": "offline-eval-v1",
+      "tasks_digest": "sha256:7da2bafbb4b2b00f662f9a4a6c4e91c1b136321f02c70f6548c8aadb9b80cf7b",
+      "candidates_digest": "sha256:9749dea7853c7732c2d8e6b5538b7e21fc0fd011a991e92131763a3f43627956",
+      "labels_digest": "sha256:aa73c8756778e4552fc068c607d92221eb46b56bb3c778b155101c4bda52d9fd",
+      "snapshot_digest": "sha256:73215678a57f196ba81142b22c25a84f8260bb59c6f2aaf4457a12ffcd03fd98"
+    }
+  },
+  "baseline_rankings": {
+    "syn-t1-never": [
+      {
+        "candidate_id": "syn-c2",
+        "score": 0.8
+      }
+    ],
+    "syn-t2-nomatch": [
+      {
+        "candidate_id": "syn-c2",
+        "score": 0.6
+      }
+    ],
+    "syn-t3-multi": [
+      {
+        "candidate_id": "syn-c6",
+        "score": 0.9
+      },
+      {
+        "candidate_id": "syn-c4",
+        "score": 0.7
+      }
+    ],
+    "syn-t4-standard": [
+      {
+        "candidate_id": "syn-c7",
+        "score": 0.9
+      }
+    ]
+  },
+  "candidate_rankings": {
+    "syn-t1-never": [
+      {
+        "candidate_id": "syn-c1",
+        "score": 0.92
+      }
+    ],
+    "syn-t2-nomatch": [],
+    "syn-t3-multi": [
+      {
+        "candidate_id": "syn-c4",
+        "score": 0.95
+      },
+      {
+        "candidate_id": "syn-c5",
+        "score": 0.75
+      },
+      {
+        "candidate_id": "syn-c6",
+        "score": 0.4
+      }
+    ],
+    "syn-t4-standard": [
+      {
+        "candidate_id": "syn-c7",
+        "score": 0.92
+      }
+    ]
+  },
+  "expected_metrics": {
+    "baseline": {
+      "total_tasks": 4,
+      "matched_tasks_count": 3,
+      "no_match_tasks_count": 1,
+      "never_served_tasks_count": 1,
+      "multi_candidate_tasks_count": 1,
+      "disagreement_task_count": 1,
+      "recall_at_cap": 0.3333333333333333,
+      "ndcg_at_cap": 0.3333333333333333,
+      "mrr": 0.3333333333333333,
+      "no_match_abstention_accuracy": 0.0,
+      "no_match_false_positive_rate": 1.0,
+      "never_served_recall": 0.0,
+      "multi_candidate_ndcg": 0.0,
+      "mean_tokens_used": 122.5,
+      "within_budget_rate": 1.0,
+      "budget_truncated_count": 1,
+      "cap_truncated_count": 0
+    },
+    "candidate": {
+      "total_tasks": 4,
+      "matched_tasks_count": 3,
+      "no_match_tasks_count": 1,
+      "never_served_tasks_count": 1,
+      "multi_candidate_tasks_count": 1,
+      "disagreement_task_count": 1,
+      "recall_at_cap": 1.0,
+      "ndcg_at_cap": 1.0,
+      "mrr": 1.0,
+      "no_match_abstention_accuracy": 1.0,
+      "no_match_false_positive_rate": 0.0,
+      "never_served_recall": 1.0,
+      "multi_candidate_ndcg": 1.0,
+      "mean_tokens_used": 130.0,
+      "within_budget_rate": 1.0,
+      "budget_truncated_count": 0,
+      "cap_truncated_count": 1
+    },
+    "gate": {
+      "approval_status": "PROPOSED / pending owner approval",
+      "ndcg_delta": 0.6666666666666666,
+      "recall_delta": 0.6666666666666666,
+      "mrr_delta": 0.6666666666666666,
+      "never_served_recall_delta": 1.0,
+      "no_match_fp_delta": -1.0,
+      "metrics_better_than_baseline": true,
+      "sample_size_sufficient": false,
+      "rollout_authorized": false
+    }
+  }
+}

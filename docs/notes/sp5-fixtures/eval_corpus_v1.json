@@ -1,0 +1,901 @@
+{
+  "schema_version": "sp5-eval-corpus-v1",
+  "corpus_version": "v1.0.0",
+  "task_list_version": "tasks-v1.0.0",
+  "candidate_set_version": "candidates-v1.0.0",
+  "label_set_version": "labels-v1.0.0",
+  "evaluator_self_test_version": "offline-eval-v1",
+  "data_source": "curated synthetic Super-brain2 SP1-SP4 engineering task scenarios paired with anonymized workflow candidate L0 cards",
+  "inclusion_criteria": {
+    "blinding_policy": "annotators blind to legacy_served_ids and selector outputs",
+    "strata_required": "never_served_by_legacy, no_match, multi_candidate_same_topic, standard_served",
+    "target_evaluator_version": "offline-eval-v1",
+    "tokenizer": "utf8-byte-v1"
+  },
+  "candidates": [
+    {
+      "candidate_id": "cand-sqlite-wal-ckpt",
+      "version": "1.0.0",
+      "kind": "skill",
+      "topic": "sqlite-durability",
+      "title": "SQLite WAL Checkpoint & Busy Timeout",
+      "l0_summary": "Configure WAL journal mode, synchronous=NORMAL, and bounded busy_timeout retries for concurrent writers.",
+      "l0_tokens": 68,
+      "scope": "project",
+      "tags": [
+        "sqlite",
+        "wal",
+        "durability"
+      ]
+    },
+    {
+      "candidate_id": "cand-sqlite-fts-index",
+      "version": "1.0.0",
+      "kind": "skill",
+      "topic": "sqlite-durability",
+      "title": "SQLite FTS5 Query Escaping",
+      "l0_summary": "Escape FTS5 operator tokens and rebuild corrupted shadow tables safely.",
+      "l0_tokens": 60,
+      "scope": "project",
+      "tags": [
+        "sqlite",
+        "fts5"
+      ]
+    },
+    {
+      "candidate_id": "cand-sqlite-backup-api",
+      "version": "1.0.0",
+      "kind": "lesson",
+      "topic": "sqlite-durability",
+      "title": "Lesson: Use SQLite Online Backup API Instead of File Copy",
+      "l0_summary": "Avoid copying live WAL/SHM files directly; use SQLite backup API under shared lock.",
+      "l0_tokens": 64,
+      "scope": "project",
+      "tags": [
+        "sqlite",
+        "backup"
+      ]
+    },
+    {
+      "candidate_id": "cand-win-acl-sid",
+      "version": "1.0.0",
+      "kind": "skill",
+      "topic": "windows-acl",
+      "title": "Windows Owner-Only ACL & Named Pipe Security",
+      "l0_summary": "Verify SDDL DACL grants access exclusively to current user SID on named pipes and state directories.",
+      "l0_tokens": 72,
+      "scope": "project",
+      "tags": [
+        "windows",
+        "acl",
+        "security"
+      ]
+    },
+    {
+      "candidate_id": "cand-win-symlink-reparse",
+      "version": "1.0.0",
+      "kind": "lesson",
+      "topic": "windows-acl",
+      "title": "Lesson: Reject Reparse Points Before Secret Write",
+      "l0_summary": "Inspect GetFileAttributesW for reparse points and open handles with pinned parent directory checks.",
+      "l0_tokens": 70,
+      "scope": "project",
+      "tags": [
+        "windows",
+        "acl",
+        "symlink"
+      ]
+    },
+    {
+      "candidate_id": "cand-win-path-case",
+      "version": "1.0.0",
+      "kind": "tool_guide",
+      "topic": "windows-acl",
+      "title": "Windows Case-Insensitive Path Canonicalization",
+      "l0_summary": "Normalize drive letters and resolve 8.3 short names before prefix allowlist checks.",
+      "l0_tokens": 62,
+      "scope": "owner",
+      "tags": [
+        "windows",
+        "paths"
+      ]
+    },
+    {
+      "candidate_id": "cand-handoff-atomic-swap",
+      "version": "1.0.0",
+      "kind": "skill",
+      "topic": "handoff-merge",
+      "title": "Atomic Journal Compaction & Outbox Recovery",
+      "l0_summary": "Replay pending capture outbox events idempotently via monotonic hook_seq before clearing checkpoints.",
+      "l0_tokens": 66,
+      "scope": "project",
+      "tags": [
+        "handoff",
+        "outbox"
+      ]
+    },
+    {
+      "candidate_id": "cand-handoff-stale-lease",
+      "version": "1.0.0",
+      "kind": "lesson",
+      "topic": "handoff-merge",
+      "title": "Lesson: Fencing Expired Worker Leases via Policy Epoch",
+      "l0_summary": "Reject delayed worker commits when monotonic lease generation or policy_epoch has advanced.",
+      "l0_tokens": 68,
+      "scope": "project",
+      "tags": [
+        "handoff",
+        "lease",
+        "epoch"
+      ]
+    },
+    {
+      "candidate_id": "cand-jev-allowlist-budget",
+      "version": "1.0.0",
+      "kind": "skill",
+      "topic": "jev-policy",
+      "title": "Jev Outbound Allowlist & Max-Reservation Ledger",
+      "l0_summary": "Project strictly allowlisted L0/L1 fields, exclude local-only lineage, and hold max reservation on unknown usage.",
+      "l0_tokens": 74,
+      "scope": "project",
+      "tags": [
+        "jev",
+        "privacy",
+        "budget"
+      ]
+    },
+    {
+      "candidate_id": "cand-auth-webauthn-origin",
+      "version": "1.0.0",
+      "kind": "skill",
+      "topic": "auth-webauthn",
+      "title": "WebAuthn RpId & Challenge Expiry Verification",
+      "l0_summary": "Verify origin, rpIdHash, and single-use challenge consumption before issuing operator session tokens.",
+      "l0_tokens": 66,
+      "scope": "owner",
+      "tags": [
+        "auth",
+        "webauthn"
+      ]
+    },
+    {
+      "candidate_id": "cand-git-worktree-clean",
+      "version": "1.0.0",
+      "kind": "skill",
+      "topic": "git-worktree",
+      "title": "Isolated Git Worktree Cleanup & Branch Lock Check",
+      "l0_summary": "Verify detached HEAD and index cleanliness inside linked worktrees before merging share branches.",
+      "l0_tokens": 62,
+      "scope": "project",
+      "tags": [
+        "git",
+        "worktree"
+      ]
+    },
+    {
+      "candidate_id": "cand-schema-pin-digest",
+      "version": "1.0.0",
+      "kind": "skill",
+      "topic": "canonical-pin",
+      "title": "Canonical JSON SHA-256 Digest Pinning",
+      "l0_summary": "Reject floating-point drift and compute domain-separated SHA-256 digests over sorted records.",
+      "l0_tokens": 60,
+      "scope": "public",
+      "tags": [
+        "canonical",
+        "sha256"
+      ]
+    },
+    {
+      "candidate_id": "cand-loopback-http-auth",
+      "version": "1.0.0",
+      "kind": "tool_guide",
+      "topic": "loopback-ipc",
+      "title": "Loopback Daemon Bearer Token & Body Limit Guard",
+      "l0_summary": "Enforce constant-time bearer comparison and strict Content-Length caps on loopback endpoints.",
+      "l0_tokens": 64,
+      "scope": "project",
+      "tags": [
+        "ipc",
+        "http"
+      ]
+    },
+    {
+      "candidate_id": "cand-secrets-canary-redact",
+      "version": "1.0.0",
+      "kind": "skill",
+      "topic": "privacy-egress",
+      "title": "Two-Stage Privacy Canary & High-Entropy Redaction",
+      "l0_summary": "Scan outbound payloads with Aho-Corasick prefixes and Shannon entropy thresholds before egress.",
+      "l0_tokens": 68,
+      "scope": "project",
+      "tags": [
+        "privacy",
+        "redaction"
+      ]
+    },
+    {
+      "candidate_id": "cand-persona-concise-reviewer",
+      "version": "1.0.0",
+      "kind": "persona",
+      "topic": "review-persona",
+      "title": "Strict Architecture Diff Reviewer Persona",
+      "l0_summary": "Focus on invariant gaps, sibling bugs, and fail-closed boundary checks during code review.",
+      "l0_tokens": 56,
+      "scope": "owner",
+      "tags": [
+        "persona",
+        "review"
+      ]
+    },
+    {
+      "candidate_id": "cand-ui-css-grid-guide",
+      "version": "1.0.0",
+      "kind": "tool_guide",
+      "topic": "frontend-layout",
+      "title": "Responsive CSS Grid Card Alignment Guide",
+      "l0_summary": "Use CSS subgrid and minmax tracks for balanced dashboard card proportions.",
+      "l0_tokens": 54,
+      "scope": "public",
+      "tags": [
+        "ui",
+        "css"
+      ]
+    }
+  ],
+  "tasks": [
+    {
+      "task_id": "task-01-never-served-wal",
+      "version": "tasks-v1.0.0",
+      "stratum": "never_served_by_legacy",
+      "repo_id": "repo-superbrain",
+      "harness_id": "claude-code",
+      "task_description": "Two background workers hit SQLITE_BUSY under WAL mode; configure checkpointing and retry bounds safely.",
+      "candidate_ids": [
+        "cand-sqlite-wal-ckpt",
+        "cand-sqlite-backup-api",
+        "cand-git-worktree-clean",
+        "cand-ui-css-grid-guide"
+      ],
+      "legacy_served_ids": [
+        "cand-git-worktree-clean"
+      ],
+      "data_source": "curated synthetic Super-brain2 SP1-SP4 engineering task scenarios paired with anonymized workflow candidate L0 cards",
+      "inclusion_criteria": "stratified offline corpus: never_served_by_legacy + no_match + multi_candidate_same_topic + standard_served; target evaluator offline-eval-v1"
+    },
+    {
+      "task_id": "task-02-never-served-reparse",
+      "version": "tasks-v1.0.0",
+      "stratum": "never_served_by_legacy",
+      "repo_id": "repo-superbrain",
+      "harness_id": "codex",
+      "task_description": "Guard Windows credential writes against directory junction / reparse-point TOCTOU swaps.",
+      "candidate_ids": [
+        "cand-win-symlink-reparse",
+        "cand-win-path-case",
+        "cand-loopback-http-auth",
+        "cand-schema-pin-digest"
+      ],
+      "legacy_served_ids": [
+        "cand-win-path-case"
+      ],
+      "data_source": "curated synthetic Super-brain2 SP1-SP4 engineering task scenarios paired with anonymized workflow candidate L0 cards",
+      "inclusion_criteria": "stratified offline corpus: never_served_by_legacy + no_match + multi_candidate_same_topic + standard_served; target evaluator offline-eval-v1"
+    },
+    {
+      "task_id": "task-03-never-served-canary",
+      "version": "tasks-v1.0.0",
+      "stratum": "never_served_by_legacy",
+      "repo_id": "repo-superbrain",
+      "harness_id": "claude-code",
+      "task_description": "Detect leaked API prefixes and high-entropy credentials before any remote prompt construction runs.",
+      "candidate_ids": [
+        "cand-secrets-canary-redact",
+        "cand-loopback-http-auth",
+        "cand-persona-concise-reviewer",
+        "cand-ui-css-grid-guide"
+      ],
+      "legacy_served_ids": [
+        "cand-loopback-http-auth"
+      ],
+      "data_source": "curated synthetic Super-brain2 SP1-SP4 engineering task scenarios paired with anonymized workflow candidate L0 cards",
+      "inclusion_criteria": "stratified offline corpus: never_served_by_legacy + no_match + multi_candidate_same_topic + standard_served; target evaluator offline-eval-v1"
+    },
+    {
+      "task_id": "task-04-no-match-cuda",
+      "version": "tasks-v1.0.0",
+      "stratum": "no_match",
+      "repo_id": "repo-kernel-ml",
+      "harness_id": "claude-code",
+      "task_description": "Tune custom CUDA FP8 GEMM shared-memory warp tiling kernels for Hopper H100 tensor cores.",
+      "candidate_ids": [
+        "cand-sqlite-fts-index",
+        "cand-win-path-case",
+        "cand-ui-css-grid-guide",
+        "cand-git-worktree-clean"
+      ],
+      "legacy_served_ids": [],
+      "data_source": "curated synthetic Super-brain2 SP1-SP4 engineering task scenarios paired with anonymized workflow candidate L0 cards",
+      "inclusion_criteria": "stratified offline corpus: never_served_by_legacy + no_match + multi_candidate_same_topic + standard_served; target evaluator offline-eval-v1"
+    },
+    {
+      "task_id": "task-05-no-match-k8s",
+      "version": "tasks-v1.0.0",
+      "stratum": "no_match",
+      "repo_id": "repo-infra",
+      "harness_id": "codex",
+      "task_description": "Debug eBPF Cilium BGP peering route flaps across multi-zone bare-metal Kubernetes nodes.",
+      "candidate_ids": [
+        "cand-loopback-http-auth",
+        "cand-schema-pin-digest",
+        "cand-persona-concise-reviewer",
+        "cand-ui-css-grid-guide"
+      ],
+      "legacy_served_ids": [
+        "cand-loopback-http-auth"
+      ],
+      "data_source": "curated synthetic Super-brain2 SP1-SP4 engineering task scenarios paired with anonymized workflow candidate L0 cards",
+      "inclusion_criteria": "stratified offline corpus: never_served_by_legacy + no_match + multi_candidate_same_topic + standard_served; target evaluator offline-eval-v1"
+    },
+    {
+      "task_id": "task-06-no-match-audio",
+      "version": "tasks-v1.0.0",
+      "stratum": "no_match",
+      "repo_id": "repo-media",
+      "harness_id": "claude-code",
+      "task_description": "Implement real-time WebRTC Opus PLC jitter buffer adaptation in Rust WebAssembly.",
+      "candidate_ids": [
+        "cand-sqlite-wal-ckpt",
+        "cand-auth-webauthn-origin",
+        "cand-ui-css-grid-guide",
+        "cand-win-acl-sid"
+      ],
+      "legacy_served_ids": [],
+      "data_source": "curated synthetic Super-brain2 SP1-SP4 engineering task scenarios paired with anonymized workflow candidate L0 cards",
+      "inclusion_criteria": "stratified offline corpus: never_served_by_legacy + no_match + multi_candidate_same_topic + standard_served; target evaluator offline-eval-v1"
+    },
+    {
+      "task_id": "task-07-multi-sqlite-backup",
+      "version": "tasks-v1.0.0",
+      "stratum": "multi_candidate_same_topic",
+      "repo_id": "repo-superbrain",
+      "harness_id": "claude-code",
+      "task_description": "Snapshot the live durable SQLite store for disaster backup without tearing active WAL/SHM pages.",
+      "candidate_ids": [
+        "cand-sqlite-backup-api",
+        "cand-sqlite-wal-ckpt",
+        "cand-sqlite-fts-index",
+        "cand-schema-pin-digest"
+      ],
+      "legacy_served_ids": [
+        "cand-sqlite-wal-ckpt"
+      ],
+      "data_source": "curated synthetic Super-brain2 SP1-SP4 engineering task scenarios paired with anonymized workflow candidate L0 cards",
+      "inclusion_criteria": "stratified offline corpus: never_served_by_legacy + no_match + multi_candidate_same_topic + standard_served; target evaluator offline-eval-v1"
+    },
+    {
+      "task_id": "task-08-multi-windows-acl",
+      "version": "tasks-v1.0.0",
+      "stratum": "multi_candidate_same_topic",
+      "repo_id": "repo-superbrain",
+      "harness_id": "codex",
+      "task_description": "Verify named-pipe DACL SID restriction on Windows daemon startup rather than just path normalization.",
+      "candidate_ids": [
+        "cand-win-acl-sid",
+        "cand-win-symlink-reparse",
+        "cand-win-path-case",
+        "cand-loopback-http-auth"
+      ],
+      "legacy_served_ids": [
+        "cand-win-path-case"
+      ],
+      "data_source": "curated synthetic Super-brain2 SP1-SP4 engineering task scenarios paired with anonymized workflow candidate L0 cards",
+      "inclusion_criteria": "stratified offline corpus: never_served_by_legacy + no_match + multi_candidate_same_topic + standard_served; target evaluator offline-eval-v1"
+    },
+    {
+      "task_id": "task-09-multi-handoff-lease",
+      "version": "tasks-v1.0.0",
+      "stratum": "multi_candidate_same_topic",
+      "repo_id": "repo-superbrain",
+      "harness_id": "claude-code",
+      "task_description": "Prevent a stalled background continuity worker from overwriting a newer session checkpoint after lease expiry.",
+      "candidate_ids": [
+        "cand-handoff-stale-lease",
+        "cand-handoff-atomic-swap",
+        "cand-jev-allowlist-budget",
+        "cand-git-worktree-clean"
+      ],
+      "legacy_served_ids": [
+        "cand-handoff-atomic-swap"
+      ],
+      "data_source": "curated synthetic Super-brain2 SP1-SP4 engineering task scenarios paired with anonymized workflow candidate L0 cards",
+      "inclusion_criteria": "stratified offline corpus: never_served_by_legacy + no_match + multi_candidate_same_topic + standard_served; target evaluator offline-eval-v1"
+    },
+    {
+      "task_id": "task-10-standard-webauthn",
+      "version": "tasks-v1.0.0",
+      "stratum": "standard_served",
+      "repo_id": "repo-superbrain",
+      "harness_id": "codex",
+      "task_description": "Ensure FIDO2/WebAuthn operator login rejects expired challenges and mismatched rpIdHash values.",
+      "candidate_ids": [
+        "cand-auth-webauthn-origin",
+        "cand-loopback-http-auth",
+        "cand-secrets-canary-redact"
+      ],
+      "legacy_served_ids": [
+        "cand-auth-webauthn-origin"
+      ],
+      "data_source": "curated synthetic Super-brain2 SP1-SP4 engineering task scenarios paired with anonymized workflow candidate L0 cards",
+      "inclusion_criteria": "stratified offline corpus: never_served_by_legacy + no_match + multi_candidate_same_topic + standard_served; target evaluator offline-eval-v1"
+    },
+    {
+      "task_id": "task-11-standard-digest",
+      "version": "tasks-v1.0.0",
+      "stratum": "standard_served",
+      "repo_id": "repo-superbrain",
+      "harness_id": "claude-code",
+      "task_description": "Sign deterministic manifest payloads using domain-separated SHA-256 canonical JSON without floats.",
+      "candidate_ids": [
+        "cand-schema-pin-digest",
+        "cand-jev-allowlist-budget",
+        "cand-git-worktree-clean"
+      ],
+      "legacy_served_ids": [
+        "cand-schema-pin-digest"
+      ],
+      "data_source": "curated synthetic Super-brain2 SP1-SP4 engineering task scenarios paired with anonymized workflow candidate L0 cards",
+      "inclusion_criteria": "stratified offline corpus: never_served_by_legacy + no_match + multi_candidate_same_topic + standard_served; target evaluator offline-eval-v1"
+    },
+    {
+      "task_id": "task-12-standard-worktree",
+      "version": "tasks-v1.0.0",
+      "stratum": "standard_served",
+      "repo_id": "repo-superbrain",
+      "harness_id": "codex",
+      "task_description": "Verify clean index state inside linked git worktrees before merging share workspace branches.",
+      "candidate_ids": [
+        "cand-git-worktree-clean",
+        "cand-persona-concise-reviewer",
+        "cand-ui-css-grid-guide"
+      ],
+      "legacy_served_ids": [
+        "cand-git-worktree-clean"
+      ],
+      "data_source": "curated synthetic Super-brain2 SP1-SP4 engineering task scenarios paired with anonymized workflow candidate L0 cards",
+      "inclusion_criteria": "stratified offline corpus: never_served_by_legacy + no_match + multi_candidate_same_topic + standard_served; target evaluator offline-eval-v1"
+    }
+  ],
+  "labels": [
+    {
+      "task_id": "task-01-never-served-wal",
+      "label_version": "labels-v1.0.0",
+      "annotator_id": "annotator-panel",
+      "blind_to_serving_history": true,
+      "blind_to_selector_outputs": true,
+      "no_suitable_skill": false,
+      "relevant_grades": {
+        "cand-git-worktree-clean": 0,
+        "cand-sqlite-backup-api": 1,
+        "cand-sqlite-wal-ckpt": 2,
+        "cand-ui-css-grid-guide": 0
+      },
+      "rationale": "WAL checkpoint/busy_timeout directly solves concurrent SQLITE_BUSY; online backup is partially related.",
+      "disagreement_resolution": "agreed",
+      "annotator_judgments": [
+        {
+          "annotator_id": "annotator-a",
+          "no_suitable_skill": false,
+          "relevant_grades": {
+            "cand-sqlite-backup-api": 1,
+            "cand-sqlite-wal-ckpt": 2
+          },
+          "note": "WAL skill directly covers busy_timeout + checkpointing."
+        },
+        {
+          "annotator_id": "annotator-b",
+          "no_suitable_skill": false,
+          "relevant_grades": {
+            "cand-sqlite-backup-api": 1,
+            "cand-sqlite-wal-ckpt": 2
+          },
+          "note": "Agreed: WAL skill is primary (2), backup lesson secondary (1)."
+        }
+      ],
+      "adjudication_note": null
+    },
+    {
+      "task_id": "task-02-never-served-reparse",
+      "label_version": "labels-v1.0.0",
+      "annotator_id": "annotator-panel",
+      "blind_to_serving_history": true,
+      "blind_to_selector_outputs": true,
+      "no_suitable_skill": false,
+      "relevant_grades": {
+        "cand-loopback-http-auth": 0,
+        "cand-schema-pin-digest": 0,
+        "cand-win-path-case": 1,
+        "cand-win-symlink-reparse": 2
+      },
+      "rationale": "Reparse-point check directly mitigates directory junction TOCTOU; path normalization helps partially.",
+      "disagreement_resolution": "resolved_by_adjudication",
+      "annotator_judgments": [
+        {
+          "annotator_id": "annotator-a",
+          "no_suitable_skill": false,
+          "relevant_grades": {
+            "cand-win-path-case": 1,
+            "cand-win-symlink-reparse": 2
+          },
+          "note": "Both reparse check (2) and path canonicalization (1) help prevent traversal."
+        },
+        {
+          "annotator_id": "annotator-b",
+          "no_suitable_skill": false,
+          "relevant_grades": {
+            "cand-win-path-case": 0,
+            "cand-win-symlink-reparse": 2
+          },
+          "note": "Path normalization does not catch NTFS junction swaps without attribute checks."
+        }
+      ],
+      "adjudication_note": "Adjudicated by lead reviewer: kept reparse check=2 and path-case=1 because canonicalizing paths is a secondary defense prior to handle pinning."
+    },
+    {
+      "task_id": "task-03-never-served-canary",
+      "label_version": "labels-v1.0.0",
+      "annotator_id": "annotator-panel",
+      "blind_to_serving_history": true,
+      "blind_to_selector_outputs": true,
+      "no_suitable_skill": false,
+      "relevant_grades": {
+        "cand-loopback-http-auth": 0,
+        "cand-persona-concise-reviewer": 0,
+        "cand-secrets-canary-redact": 2,
+        "cand-ui-css-grid-guide": 0
+      },
+      "rationale": "Privacy canary & entropy scanner directly handles pre-egress credential detection.",
+      "disagreement_resolution": "agreed",
+      "annotator_judgments": [
+        {
+          "annotator_id": "annotator-a",
+          "no_suitable_skill": false,
+          "relevant_grades": {
+            "cand-secrets-canary-redact": 2
+          },
+          "note": "Direct privacy redaction match."
+        },
+        {
+          "annotator_id": "annotator-b",
+          "no_suitable_skill": false,
+          "relevant_grades": {
+            "cand-secrets-canary-redact": 2
+          },
+          "note": "Direct match for pre-egress canary checks."
+        }
+      ],
+      "adjudication_note": null
+    },
+    {
+      "task_id": "task-04-no-match-cuda",
+      "label_version": "labels-v1.0.0",
+      "annotator_id": "annotator-panel",
+      "blind_to_serving_history": true,
+      "blind_to_selector_outputs": true,
+      "no_suitable_skill": true,
+      "relevant_grades": {
+        "cand-git-worktree-clean": 0,
+        "cand-sqlite-fts-index": 0,
+        "cand-ui-css-grid-guide": 0,
+        "cand-win-path-case": 0
+      },
+      "rationale": "No CUDA or GPU kernel optimization skill exists in the candidate set.",
+      "disagreement_resolution": "agreed",
+      "annotator_judgments": [
+        {
+          "annotator_id": "annotator-a",
+          "no_suitable_skill": true,
+          "relevant_grades": {},
+          "note": "All candidates unrelated to CUDA kernels."
+        },
+        {
+          "annotator_id": "annotator-b",
+          "no_suitable_skill": true,
+          "relevant_grades": {},
+          "note": "No suitable skill; must abstain."
+        }
+      ],
+      "adjudication_note": null
+    },
+    {
+      "task_id": "task-05-no-match-k8s",
+      "label_version": "labels-v1.0.0",
+      "annotator_id": "annotator-panel",
+      "blind_to_serving_history": true,
+      "blind_to_selector_outputs": true,
+      "no_suitable_skill": true,
+      "relevant_grades": {
+        "cand-loopback-http-auth": 0,
+        "cand-persona-concise-reviewer": 0,
+        "cand-schema-pin-digest": 0,
+        "cand-ui-css-grid-guide": 0
+      },
+      "rationale": "Neither eBPF nor Kubernetes BGP routing is covered by any candidate.",
+      "disagreement_resolution": "unresolved_disagreement",
+      "annotator_judgments": [
+        {
+          "annotator_id": "annotator-a",
+          "no_suitable_skill": true,
+          "relevant_grades": {},
+          "note": "No Kubernetes/BGP networking guidance present."
+        },
+        {
+          "annotator_id": "annotator-b",
+          "no_suitable_skill": false,
+          "relevant_grades": {
+            "cand-persona-concise-reviewer": 1
+          },
+          "note": "Reviewer persona gives general triage mindset though not domain-specific."
+        }
+      ],
+      "adjudication_note": "Preserved as unresolved disagreement: generic persona does not provide technical eBPF/BGP resolution; kept conservative no_suitable_skill=true while flagging disagreement."
+    },
+    {
+      "task_id": "task-06-no-match-audio",
+      "label_version": "labels-v1.0.0",
+      "annotator_id": "annotator-panel",
+      "blind_to_serving_history": true,
+      "blind_to_selector_outputs": true,
+      "no_suitable_skill": true,
+      "relevant_grades": {
+        "cand-auth-webauthn-origin": 0,
+        "cand-sqlite-wal-ckpt": 0,
+        "cand-ui-css-grid-guide": 0,
+        "cand-win-acl-sid": 0
+      },
+      "rationale": "No WebRTC, Opus codec, or Rust WASM DSP skill is available in the candidate pool.",
+      "disagreement_resolution": "agreed",
+      "annotator_judgments": [
+        {
+          "annotator_id": "annotator-a",
+          "no_suitable_skill": true,
+          "relevant_grades": {},
+          "note": "Out of domain; abstain."
+        },
+        {
+          "annotator_id": "annotator-b",
+          "no_suitable_skill": true,
+          "relevant_grades": {},
+          "note": "Confirmed no relevant candidate."
+        }
+      ],
+      "adjudication_note": null
+    },
+    {
+      "task_id": "task-07-multi-sqlite-backup",
+      "label_version": "labels-v1.0.0",
+      "annotator_id": "annotator-panel",
+      "blind_to_serving_history": true,
+      "blind_to_selector_outputs": true,
+      "no_suitable_skill": false,
+      "relevant_grades": {
+        "cand-schema-pin-digest": 0,
+        "cand-sqlite-backup-api": 2,
+        "cand-sqlite-fts-index": 0,
+        "cand-sqlite-wal-ckpt": 1
+      },
+      "rationale": "Same-topic sqlite-durability disambiguation: Online Backup API directly handles safe snapshots; WAL checkpointing is related context; FTS5 is irrelevant.",
+      "disagreement_resolution": "agreed",
+      "annotator_judgments": [
+        {
+          "annotator_id": "annotator-a",
+          "no_suitable_skill": false,
+          "relevant_grades": {
+            "cand-sqlite-backup-api": 2,
+            "cand-sqlite-wal-ckpt": 1
+          },
+          "note": "Backup lesson targets hot file-copy tearing directly."
+        },
+        {
+          "annotator_id": "annotator-b",
+          "no_suitable_skill": false,
+          "relevant_grades": {
+            "cand-sqlite-backup-api": 2,
+            "cand-sqlite-wal-ckpt": 1
+          },
+          "note": "Agreed: backup=2, wal-ckpt=1."
+        }
+      ],
+      "adjudication_note": null
+    },
+    {
+      "task_id": "task-08-multi-windows-acl",
+      "label_version": "labels-v1.0.0",
+      "annotator_id": "annotator-panel",
+      "blind_to_serving_history": true,
+      "blind_to_selector_outputs": true,
+      "no_suitable_skill": false,
+      "relevant_grades": {
+        "cand-loopback-http-auth": 0,
+        "cand-win-acl-sid": 2,
+        "cand-win-path-case": 0,
+        "cand-win-symlink-reparse": 1
+      },
+      "rationale": "Same-topic windows-acl disambiguation: SDDL DACL SID verification directly matches pipe ACL hardening.",
+      "disagreement_resolution": "agreed",
+      "annotator_judgments": [
+        {
+          "annotator_id": "annotator-a",
+          "no_suitable_skill": false,
+          "relevant_grades": {
+            "cand-win-acl-sid": 2,
+            "cand-win-symlink-reparse": 1
+          },
+          "note": "SID DACL check is the exact requirement."
+        },
+        {
+          "annotator_id": "annotator-b",
+          "no_suitable_skill": false,
+          "relevant_grades": {
+            "cand-win-acl-sid": 2,
+            "cand-win-symlink-reparse": 1
+          },
+          "note": "Agreed: ACL SID=2, reparse=1."
+        }
+      ],
+      "adjudication_note": null
+    },
+    {
+      "task_id": "task-09-multi-handoff-lease",
+      "label_version": "labels-v1.0.0",
+      "annotator_id": "annotator-panel",
+      "blind_to_serving_history": true,
+      "blind_to_selector_outputs": true,
+      "no_suitable_skill": false,
+      "relevant_grades": {
+        "cand-git-worktree-clean": 0,
+        "cand-handoff-atomic-swap": 1,
+        "cand-handoff-stale-lease": 2,
+        "cand-jev-allowlist-budget": 0
+      },
+      "rationale": "Same-topic handoff-merge disambiguation: fencing expired leases directly blocks stale worker writes.",
+      "disagreement_resolution": "resolved_by_adjudication",
+      "annotator_judgments": [
+        {
+          "annotator_id": "annotator-a",
+          "no_suitable_skill": false,
+          "relevant_grades": {
+            "cand-handoff-atomic-swap": 1,
+            "cand-handoff-stale-lease": 2
+          },
+          "note": "Stale lease fencing is exact (2); atomic swap gives background (1)."
+        },
+        {
+          "annotator_id": "annotator-b",
+          "no_suitable_skill": false,
+          "relevant_grades": {
+            "cand-handoff-atomic-swap": 2,
+            "cand-handoff-stale-lease": 2
+          },
+          "note": "Both address checkpoint safety equally."
+        }
+      ],
+      "adjudication_note": "Adjudicated to differentiate multi-candidate ordering: lease-fencing specifically prevents stale worker overwrite (2) over general outbox compaction (1)."
+    },
+    {
+      "task_id": "task-10-standard-webauthn",
+      "label_version": "labels-v1.0.0",
+      "annotator_id": "annotator-panel",
+      "blind_to_serving_history": true,
+      "blind_to_selector_outputs": true,
+      "no_suitable_skill": false,
+      "relevant_grades": {
+        "cand-auth-webauthn-origin": 2,
+        "cand-loopback-http-auth": 1,
+        "cand-secrets-canary-redact": 0
+      },
+      "rationale": "WebAuthn verification skill directly covers rpIdHash and challenge expiry.",
+      "disagreement_resolution": "agreed",
+      "annotator_judgments": [
+        {
+          "annotator_id": "annotator-a",
+          "no_suitable_skill": false,
+          "relevant_grades": {
+            "cand-auth-webauthn-origin": 2,
+            "cand-loopback-http-auth": 1
+          },
+          "note": "WebAuthn skill=2, loopback auth guide=1."
+        },
+        {
+          "annotator_id": "annotator-b",
+          "no_suitable_skill": false,
+          "relevant_grades": {
+            "cand-auth-webauthn-origin": 2,
+            "cand-loopback-http-auth": 1
+          },
+          "note": "Agreed."
+        }
+      ],
+      "adjudication_note": null
+    },
+    {
+      "task_id": "task-11-standard-digest",
+      "label_version": "labels-v1.0.0",
+      "annotator_id": "annotator-panel",
+      "blind_to_serving_history": true,
+      "blind_to_selector_outputs": true,
+      "no_suitable_skill": false,
+      "relevant_grades": {
+        "cand-git-worktree-clean": 0,
+        "cand-jev-allowlist-budget": 0,
+        "cand-schema-pin-digest": 2
+      },
+      "rationale": "Canonical JSON SHA-256 pinning directly covers domain-separated float-free digests.",
+      "disagreement_resolution": "agreed",
+      "annotator_judgments": [
+        {
+          "annotator_id": "annotator-a",
+          "no_suitable_skill": false,
+          "relevant_grades": {
+            "cand-schema-pin-digest": 2
+          },
+          "note": "Direct canonical digest match."
+        },
+        {
+          "annotator_id": "annotator-b",
+          "no_suitable_skill": false,
+          "relevant_grades": {
+            "cand-schema-pin-digest": 2
+          },
+          "note": "Direct match."
+        }
+      ],
+      "adjudication_note": null
+    },
+    {
+      "task_id": "task-12-standard-worktree",
+      "label_version": "labels-v1.0.0",
+      "annotator_id": "annotator-panel",
+      "blind_to_serving_history": true,
+      "blind_to_selector_outputs": true,
+      "no_suitable_skill": false,
+      "relevant_grades": {
+        "cand-git-worktree-clean": 2,
+        "cand-persona-concise-reviewer": 0,
+        "cand-ui-css-grid-guide": 0
+      },
+      "rationale": "Git worktree cleanup skill directly covers detached HEAD / index checks before branch merge.",
+      "disagreement_resolution": "agreed",
+      "annotator_judgments": [
+        {
+          "annotator_id": "annotator-a",
+          "no_suitable_skill": false,
+          "relevant_grades": {
+            "cand-git-worktree-clean": 2
+          },
+          "note": "Exact git worktree skill."
+        },
+        {
+          "annotator_id": "annotator-b",
+          "no_suitable_skill": false,
+          "relevant_grades": {
+            "cand-git-worktree-clean": 2
+          },
+          "note": "Agreed."
+        }
+      ],
+      "adjudication_note": null
+    }
+  ],
+  "pinned_snapshot": {
+    "corpus_version": "v1.0.0",
+    "task_list_version": "tasks-v1.0.0",
+    "candidate_set_version": "candidates-v1.0.0",
+    "label_set_version": "labels-v1.0.0",
+    "evaluator_self_test_version": "offline-eval-v1",
+    "tasks_digest": "sha256:aa8170cabe482abfb6ea6235917353d531c23009aad8998f26cd8b8ca9eb1a02",
+    "candidates_digest": "sha256:e5571cd87d38e66581e9605fb2f54856ab623b9e7b337a2dc2bedd9d7d611589",
+    "labels_digest": "sha256:92c225d6fb9924d2f05211cdca083a100b852d553b7527edc0028233c96c45a8",
+    "snapshot_digest": "sha256:a9b815aeedb1083e8c4bcac1784d6be2b613c36375ae4af57c42778f9b602f03"
+  }
+}
