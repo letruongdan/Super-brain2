@@ -2665,15 +2665,29 @@ def _make_win32_proxy_kernel32(
                 return self._hook(self._inner, *args)
             return self._inner(*args)
 
+    non_job_handles: set[int] = set()
+
+    def _track_non_job_open(inner: Any, *args: Any, hook: Any = None) -> Any:
+        res = hook(inner, *args) if hook is not None else inner(*args)
+        if res not in (None, 0):
+            hv = int(getattr(res, "value", res))
+            if hv not in (0, -1, 0xFFFFFFFFFFFFFFFF):
+                non_job_handles.add(hv)
+        return res
+
     def _hook_create(inner: Any, *args: Any) -> Any:
         h = int(inner(*args))
+        non_job_handles.discard(h)
         closed_handles.clear()
         created_jobs.append(h)
         return h
 
     def _hook_close(inner: Any, h: Any) -> Any:
         val = int(getattr(h, "value", h))
-        closed_handles.append(val)
+        if val in non_job_handles:
+            non_job_handles.discard(val)
+        else:
+            closed_handles.append(val)
         return int(inner(h))
 
     class _Proxy:
@@ -2681,12 +2695,16 @@ def _make_win32_proxy_kernel32(
             self._inner = inner
             self.CreateJobObjectW = _FnProxy(inner.CreateJobObjectW, _hook_create)
             self.CloseHandle = _FnProxy(inner.CloseHandle, _hook_close)
+            self.OpenProcess = _FnProxy(
+                inner.OpenProcess,
+                lambda inner_fn, *a: _track_non_job_open(inner_fn, *a, hook=open_proc_hook),
+            )
+            self.OpenThread = _FnProxy(inner.OpenThread, _track_non_job_open)
+            self.CreateToolhelp32Snapshot = _FnProxy(inner.CreateToolhelp32Snapshot, _track_non_job_open)
             if assign_hook is not None:
                 self.AssignProcessToJobObject = _FnProxy(inner.AssignProcessToJobObject, assign_hook)
             if job_query_hook is not None:
                 self.QueryInformationJobObject = _FnProxy(inner.QueryInformationJobObject, job_query_hook)
-            if open_proc_hook is not None:
-                self.OpenProcess = _FnProxy(inner.OpenProcess, open_proc_hook)
 
         def __getattr__(self, name: str) -> Any:
             return getattr(self._inner, name)
