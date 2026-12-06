@@ -207,9 +207,51 @@ def assemble_isolated_review_env(
     return isolated
 
 
+def resolve_validated_scratch_env_dir(env: Mapping[str, str], *, required: bool) -> Path | None:
+    """Validate all present TMP/TEMP/TMPDIR entries and reject Win32 case-variant duplicates."""
+    if sys.platform == "win32":
+        seen_upper: set[str] = set()
+        for raw_key in env:
+            if not isinstance(raw_key, str) or "\x00" in raw_key:
+                raise BrainError(ErrorCode.INVALID_INPUT, "invalid review environment key")
+            upper = raw_key.upper()
+            if upper in seen_upper:
+                raise BrainError(ErrorCode.INVALID_INPUT, "duplicate case-variant review environment key")
+            seen_upper.add(upper)
+    first_path: Path | None = None
+    expected_resolved: Path | None = None
+    for key in ("TMP", "TEMP", "TMPDIR"):
+        cand = _lookup_env_value(env, key)
+        if cand is None:
+            continue
+        if not isinstance(cand, str) or not cand.strip() or "\x00" in cand:
+            raise BrainError(ErrorCode.INVALID_INPUT, "stdin scratch directory must be an existing non-symlink dir")
+        cand_path = Path(cand)
+        if not cand_path.is_absolute() or not is_valid_non_symlink_dir(cand_path):
+            raise BrainError(ErrorCode.INVALID_INPUT, "stdin scratch directory must be an existing non-symlink dir")
+        try:
+            cand_resolved = cand_path.resolve(strict=True)
+        except OSError as exc:
+            raise BrainError(
+                ErrorCode.INVALID_INPUT,
+                "stdin scratch directory must be an existing non-symlink dir",
+            ) from exc
+        if not is_valid_non_symlink_dir(cand_resolved):
+            raise BrainError(ErrorCode.INVALID_INPUT, "stdin scratch directory must be an existing non-symlink dir")
+        if expected_resolved is None:
+            expected_resolved = cand_resolved
+            first_path = cand_path
+        elif cand_resolved != expected_resolved:
+            raise BrainError(ErrorCode.INVALID_INPUT, "conflicting temp scratch directories in env")
+    if first_path is None and required:
+        raise BrainError(ErrorCode.INVALID_INPUT, "non-empty stdin requires an existing non-symlink scratch directory")
+    return first_path
+
+
 __all__ = [
     "_is_profile_bound_env_key",
     "_validate_env_key",
     "assemble_isolated_review_env",
     "reject_case_variant_duplicates",
+    "resolve_validated_scratch_env_dir",
 ]

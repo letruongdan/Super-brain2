@@ -494,25 +494,31 @@ def _load_openrouter_claude_profile() -> tuple[dict[str, JsonValue], str, str, s
         raise RuntimeError("OpenRouter ANTHROPIC_AUTH_TOKEN/BASE_URL/MODEL missing in ~/.claude/settings.json")
     model_clean = model.strip()
     validated_url = _validate_openrouter_base_url(base_url)
-    extra_non_secret_env: dict[str, JsonValue] = {}
     for aux_key in ("ANTHROPIC_SMALL_FAST_MODEL", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"):
         if aux_key in env_map:
             aux_val = env_map[aux_key]
             if not isinstance(aux_val, str) or not aux_val.strip() or "\x00" in aux_val:
                 raise RuntimeError(f"Invalid {aux_key} in ~/.claude/settings.json")
-            extra_non_secret_env[aux_key] = aux_val.strip()
-    scoped_env: dict[str, JsonValue] = dict(extra_non_secret_env)
+    scoped_env: dict[str, JsonValue] = {}
+    for keep_budget_key in ("CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"):
+        if keep_budget_key in env_map:
+            scoped_env[keep_budget_key] = str(env_map[keep_budget_key]).strip()
     scoped_env["ANTHROPIC_BASE_URL"] = validated_url
     scoped_env["ANTHROPIC_MODEL"] = model_clean
     scoped_env["ANTHROPIC_SMALL_FAST_MODEL"] = model_clean
     scoped_env["CLAUDE_CODE_SUBAGENT_MODEL"] = model_clean
     scoped_env["ANTHROPIC_AUTH_TOKEN"] = token.strip()
     isolated_settings: dict[str, JsonValue] = {"env": scoped_env}
+    effective_extra_env: dict[str, JsonValue] = {
+        k: scoped_env[k]
+        for k in sorted(scoped_env)
+        if k not in {"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL"}
+    }
     non_secret_cfg: dict[str, JsonValue] = {
         "harness_id": "claude-code",
         "base_url": validated_url,
         "model": model_clean,
-        "extra_env": extra_non_secret_env,
+        "extra_env": effective_extra_env,
         "mcp_config_sha256": digest_bytes(b'{"mcpServers":{}}'),
         "restricted": True,
         "tools": "",

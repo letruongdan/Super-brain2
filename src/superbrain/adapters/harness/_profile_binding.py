@@ -3,13 +3,31 @@
 from __future__ import annotations
 
 import contextlib
-import json
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from superbrain.adapters.harness._env_isolation import reject_case_variant_duplicates
+from superbrain.adapters.harness._profile_config_checks import (
+    canonical_env_digest as _canonical_env_digest,
+)
+from superbrain.adapters.harness._profile_config_checks import (
+    check_env_mapping_against_recipient,
+    check_settings_file_binding,
+)
+from superbrain.adapters.harness._profile_config_checks import (
+    check_mcp_config_bytes_and_path as _check_mcp_config_bytes_and_path,
+)
+from superbrain.adapters.harness._profile_config_checks import (
+    cli_flag_values as _cli_flag_values,
+)
+from superbrain.adapters.harness._profile_config_checks import (
+    is_pinned_regular_file as _is_pinned_regular_file,
+)
+from superbrain.adapters.harness._profile_config_checks import (
+    resolve_pinned_file_and_bytes as _resolve_pinned_file_and_bytes,
+)
 from superbrain.adapters.harness._scratch_pin import (
     _has_valid_object_id,
     is_reparse_or_symlink,
@@ -26,31 +44,12 @@ from superbrain.adapters.harness._scratch_win32 import (
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.ports.os import PhysicalObjectId
+from superbrain.ports.os import PhysicalObjectId as PhysicalObjectId
 from superbrain.ports.skill_review import ReviewHostReceipt, ReviewProfileFingerprint
 
-_DIR_ENV_BIND_KEYS = frozenset(
-    {
-        "HOME",
-        "USERPROFILE",
-        "APPDATA",
-        "LOCALAPPDATA",
-        "CODEX_HOME",
-        "CLAUDE_CONFIG_DIR",
-        "XDG_CONFIG_HOME",
-        "XDG_DATA_HOME",
-        "XDG_STATE_HOME",
-        "XDG_CACHE_HOME",
-    }
-)
-_ENDPOINT_ENV_KEYS = ("ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "OPENROUTER_BASE_URL")
-_MODEL_ENV_KEYS = (
-    "ANTHROPIC_MODEL",
-    "ANTHROPIC_SMALL_FAST_MODEL",
-    "OPENAI_MODEL",
-    "CLAUDE_MODEL",
-    "CODEX_MODEL",
-)
+_check_settings_file_binding = check_settings_file_binding
+_check_env_mapping_against_recipient = check_env_mapping_against_recipient
+
 _STATIC_PLACEHOLDERS = frozenset({"<EMPTY_MCP_JSON>", "<ISOLATED_SETTINGS_JSON>", "<INPUT_DIR>", "<SCRATCH_OUTPUT>"})
 
 
@@ -109,29 +108,29 @@ def _resolve_placeholder_match(rcpt_tok: str, run_tok: str) -> bool:
     if is_placeholder_argv_token(run_tok):
         return False
     run_path = Path(run_tok)
-    if rcpt_tok == "<REPO_VENV_PYTHON>":
-        return _is_pinned_regular_file(run_path) and run_path.resolve(strict=True) == Path(sys.executable).resolve()
-    if rcpt_tok.startswith("<REPO_ROOT>/"):
-        rel = rcpt_tok[len("<REPO_ROOT>/") :]
-        repo_root = Path(__file__).resolve().parents[4]
-        expected = (repo_root / rel).resolve()
-        return (
-            _is_pinned_regular_file(run_path)
-            and expected.is_relative_to(repo_root.resolve())
-            and run_path.resolve(strict=True) == expected
-        )
-    if rcpt_tok.startswith("<USER_HOME>/"):
-        rel = rcpt_tok[len("<USER_HOME>/") :]
-        try:
+    try:
+        if rcpt_tok == "<REPO_VENV_PYTHON>":
+            return _is_pinned_regular_file(run_path) and run_path.resolve(strict=True) == Path(sys.executable).resolve()
+        if rcpt_tok.startswith("<REPO_ROOT>/"):
+            rel = rcpt_tok[len("<REPO_ROOT>/") :]
+            repo_root = Path(__file__).resolve().parents[4]
+            expected = (repo_root / rel).resolve()
+            return (
+                _is_pinned_regular_file(run_path)
+                and expected.is_relative_to(repo_root.resolve())
+                and run_path.resolve(strict=True) == expected
+            )
+        if rcpt_tok.startswith("<USER_HOME>/"):
+            rel = rcpt_tok[len("<USER_HOME>/") :]
             home_dir = Path.home().resolve()
-        except RuntimeError:
-            return False
-        expected = (home_dir / rel).resolve()
-        return (
-            _is_pinned_regular_file(run_path)
-            and expected.is_relative_to(home_dir)
-            and run_path.resolve(strict=True) == expected
-        )
+            expected = (home_dir / rel).resolve()
+            return (
+                _is_pinned_regular_file(run_path)
+                and expected.is_relative_to(home_dir)
+                and run_path.resolve(strict=True) == expected
+            )
+    except (OSError, RuntimeError):
+        return False
     if rcpt_tok in {"<EMPTY_MCP_JSON>", "<ISOLATED_SETTINGS_JSON>"}:
         return _is_pinned_regular_file(run_path)
     if rcpt_tok == "<INPUT_DIR>":
@@ -160,158 +159,58 @@ def match_receipt_command_argv(receipt_argv: tuple[str, ...], runtime_argv: tupl
     return True
 
 
-def _is_pinned_regular_file(path: Path) -> bool:
-    if not isinstance(path, Path) or not path.is_absolute() or ".." in path.parts:
-        return False
-    if not is_valid_non_symlink_dir(path.parent) or is_reparse_or_symlink(path):
-        return False
-    return path.is_file()
-
-
-def _canonical_env_digest(env_map: Mapping[str, str]) -> str:
-    payload: dict[str, JsonValue] = {k: str(env_map[k]) for k in sorted(env_map)}
-    return digest_bytes(canonical_json(payload))
-
-
-def _lookup_case_insensitive(env_map: Mapping[str, str], target: str) -> str | None:
-    upper = target.upper()
-    matches = [val for key, val in env_map.items() if key.upper() == upper]
-    if len(matches) > 1:
-        raise BrainError(ErrorCode.INVALID_INPUT, "duplicate case-variant env key")
-    return matches[0] if matches else None
-
-
-def _extract_codex_account_digest(auth_file: Path) -> str:
-    try:
-        raw = json.loads(auth_file.read_bytes().decode("utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return "unknown"
-    if not isinstance(raw, Mapping):
-        return "unknown"
-    tokens = raw.get("tokens")
-    acct_id = tokens.get("account_id") if isinstance(tokens, Mapping) else None
-    if isinstance(acct_id, str) and acct_id.strip() and "\x00" not in acct_id:
-        return digest_bytes(f"codex-account:{acct_id.strip()}".encode())
-    api_key = raw.get("OPENAI_API_KEY")
-    if isinstance(api_key, str) and api_key.strip() and "\x00" not in api_key:
-        return digest_bytes(f"codex-account:{api_key.strip()}".encode())
-    return "unknown"
-
-
-def _cli_flag_values(argv: tuple[str, ...], flags: tuple[str, ...]) -> tuple[str, ...]:
-    values: list[str] = []
-    for idx, tok in enumerate(argv):
-        if tok in flags and idx + 1 < len(argv):
-            values.append(argv[idx + 1])
-            continue
-        for flag in flags:
-            if tok.startswith(f"{flag}="):
-                values.append(tok.split("=", 1)[1])
-                break
-    return tuple(values)
-
-
-def _check_mcp_config_file(mcp_path: Path, profile_binding: AuthorizedProfileBinding | None) -> str | None:
-    if not _is_pinned_regular_file(mcp_path):
-        return "pinned_config_drifted"
-    try:
-        raw = mcp_path.read_bytes()
-        parsed = json.loads(raw.decode("utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return "pinned_config_drifted"
-    if not isinstance(parsed, Mapping) or set(parsed) != {"mcpServers"} or parsed["mcpServers"] != {}:
-        return "pinned_config_drifted"
-    if (
-        profile_binding is not None
-        and profile_binding.expected_mcp_config_sha256 is not None
-        and digest_bytes(raw) != profile_binding.expected_mcp_config_sha256
-    ):
-        return "pinned_config_drifted"
-    return None
-
-
-def _check_settings_file_binding(settings_path: Path, fp: ReviewProfileFingerprint) -> str | None:
-    if not _is_pinned_regular_file(settings_path):
-        return "pinned_config_drifted"
-    try:
-        parsed = json.loads(settings_path.read_bytes().decode("utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return "pinned_config_drifted"
-    if not isinstance(parsed, Mapping):
-        return "pinned_config_drifted"
-    env_sec = parsed.get("env")
-    if not isinstance(env_sec, Mapping):
-        return "recipient_env_mismatch"
-    if not all(isinstance(k, str) and isinstance(v, str) for k, v in env_sec.items()):
-        return "recipient_env_mismatch"
-    return _check_env_mapping_against_recipient(
-        {str(k): str(v) for k, v in env_sec.items()},
-        fp,
-        require_complete=(fp.harness_id == "claude-code"),
-    )
-
-
-def _check_env_mapping_against_recipient(
-    env_map: Mapping[str, str],
-    fp: ReviewProfileFingerprint,
+def _check_mcp_config_file(
+    mcp_path: Path,
+    profile_binding: AuthorizedProfileBinding | None,
     *,
-    require_complete: bool = False,
+    raw_bytes: bytes | None = None,
 ) -> str | None:
-    try:
-        reject_case_variant_duplicates(env_map)
-    except BrainError:
-        return "recipient_env_mismatch"
+    expected_sha = profile_binding.expected_mcp_config_sha256 if profile_binding is not None else None
+    return _check_mcp_config_bytes_and_path(mcp_path, expected_sha, raw_bytes=raw_bytes)
 
-    rp = fp.recipient_profile
-    endpoint_seen = False
-    for ep_key in _ENDPOINT_ENV_KEYS:
-        val = _lookup_case_insensitive(env_map, ep_key)
-        if val is not None:
-            endpoint_seen = True
-            if not val.strip() or digest_bytes(val.strip().encode("utf-8")) != rp.provider_endpoint_digest:
-                return "recipient_env_mismatch"
 
-    model_seen = False
-    for model_key in _MODEL_ENV_KEYS:
-        val = _lookup_case_insensitive(env_map, model_key)
-        if val is not None:
-            model_seen = True
-            if not val.strip() or digest_bytes(val.strip().encode("utf-8")) != rp.model_config_digest:
-                return "recipient_env_mismatch"
+def _pin_cli_config_flag(
+    raw_arg: str,
+    *,
+    flag: str,
+    validator: Callable[[Path, bytes], str | None],
+    file_digest_map: dict[Path, str],
+) -> str:
+    resolved, raw = _resolve_pinned_file_and_bytes(Path(raw_arg), error_msg=f"invalid {flag} file")
+    err = validator(resolved, raw)
+    if err is not None:
+        raise BrainError(ErrorCode.INVALID_INPUT, f"invalid {flag} file: {err}")
+    sha = digest_bytes(raw)
+    prior_sha = file_digest_map.get(resolved)
+    if prior_sha is not None and prior_sha != sha:
+        raise BrainError(ErrorCode.INVALID_INPUT, "pinned file digest mismatch")
+    file_digest_map[resolved] = sha
+    return sha
 
-    claude_auth_seen = False
-    for auth_key in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"):
-        val = _lookup_case_insensitive(env_map, auth_key)
-        if val is not None and fp.harness_id == "claude-code":
-            claude_auth_seen = True
-            if not val.strip() or digest_bytes(f"openrouter-account:{val.strip()}".encode()) != rp.account_digest:
-                return "recipient_env_mismatch"
 
-    openai_key = _lookup_case_insensitive(env_map, "OPENAI_API_KEY")
-    if openai_key is not None and fp.harness_id == "codex":
-        if not openai_key.strip() or digest_bytes(f"codex-account:{openai_key.strip()}".encode()) != rp.account_digest:
-            return "recipient_env_mismatch"
-
-    if require_complete and fp.harness_id == "claude-code":
-        if not endpoint_seen or not model_seen or not claude_auth_seen:
-            return "recipient_env_mismatch"
-
-    for raw_k, raw_v in env_map.items():
-        if raw_k.upper() in _DIR_ENV_BIND_KEYS:
-            if not raw_v or not is_valid_non_symlink_dir(Path(raw_v)):
-                return "recipient_env_mismatch"
-
-    codex_home = _lookup_case_insensitive(env_map, "CODEX_HOME")
-    if codex_home is not None:
-        auth_file = Path(codex_home) / "auth.json"
-        if not _is_pinned_regular_file(auth_file):
-            return "recipient_env_mismatch"
-        if _extract_codex_account_digest(auth_file) != rp.account_digest:
-            return "recipient_env_mismatch"
-    elif require_complete and fp.harness_id == "codex" and openai_key is None:
-        return "recipient_env_mismatch"
-
-    return None
+def _pin_and_validate_cli_configs(
+    fingerprint: ReviewProfileFingerprint,
+    file_digest_map: dict[Path, str],
+) -> str | None:
+    for settings_arg in _cli_flag_values(fingerprint.command_argv, ("--settings",)):
+        _pin_cli_config_flag(
+            settings_arg,
+            flag="--settings",
+            validator=lambda p, raw: _check_settings_file_binding(p, fingerprint, raw_bytes=raw),
+            file_digest_map=file_digest_map,
+        )
+    pinned_mcp_sha: str | None = None
+    for mcp_arg in _cli_flag_values(fingerprint.command_argv, ("--mcp-config",)):
+        mcp_sha = _pin_cli_config_flag(
+            mcp_arg,
+            flag="--mcp-config",
+            validator=lambda p, raw: _check_mcp_config_file(p, None, raw_bytes=raw),
+            file_digest_map=file_digest_map,
+        )
+        if pinned_mcp_sha is not None and mcp_sha != pinned_mcp_sha:
+            raise BrainError(ErrorCode.INVALID_INPUT, "conflicting --mcp-config files")
+        pinned_mcp_sha = mcp_sha
+    return pinned_mcp_sha
 
 
 def build_authorized_profile_binding(
@@ -331,13 +230,11 @@ def build_authorized_profile_binding(
             ErrorCode.INVALID_INPUT,
             "profile binding requires receipt anchor (profile_config_base or expected_executable_sha256)",
         )
-    exe_path = Path(fingerprint.command_argv[0])
-    if not _is_pinned_regular_file(exe_path):
-        raise BrainError(ErrorCode.INVALID_INPUT, "executable command_argv[0] must be a non-symlink absolute file")
-    resolved_exe = exe_path.resolve(strict=True)
-    if not _is_pinned_regular_file(resolved_exe):
-        raise BrainError(ErrorCode.INVALID_INPUT, "resolved executable must be a non-symlink regular file")
-    exe_sha = digest_bytes(resolved_exe.read_bytes())
+    resolved_exe, exe_bytes = _resolve_pinned_file_and_bytes(
+        Path(fingerprint.command_argv[0]),
+        error_msg="executable command_argv[0] must be a non-symlink absolute regular file",
+    )
+    exe_sha = digest_bytes(exe_bytes)
     if expected_executable_sha256 is not None and exe_sha != expected_executable_sha256:
         raise BrainError(ErrorCode.INVALID_INPUT, "executable digest mismatch against expected receipt anchor")
     if profile_config_base is not None:
@@ -361,21 +258,19 @@ def build_authorized_profile_binding(
     items: Sequence[tuple[Path, str]] = (
         tuple(pinned_files.items()) if isinstance(pinned_files, Mapping) else tuple(pinned_files)
     )
-    normalized_files: list[tuple[Path, str]] = []
+    file_digest_map: dict[Path, str] = {}
     for raw_path, expected_sha in items:
-        if not _is_pinned_regular_file(raw_path):
-            raise BrainError(ErrorCode.INVALID_INPUT, "pinned_files entries must be existing non-symlink files")
-        resolved_pf = raw_path.resolve(strict=True)
-        if not _is_pinned_regular_file(resolved_pf) or digest_bytes(resolved_pf.read_bytes()) != expected_sha:
+        resolved_pf, pf_bytes = _resolve_pinned_file_and_bytes(
+            raw_path,
+            error_msg="pinned_files entries must be existing non-symlink files",
+        )
+        if digest_bytes(pf_bytes) != expected_sha:
             raise BrainError(ErrorCode.INVALID_INPUT, "pinned file digest mismatch")
-        normalized_files.append((resolved_pf, expected_sha))
+        if resolved_pf in file_digest_map and file_digest_map[resolved_pf] != expected_sha:
+            raise BrainError(ErrorCode.INVALID_INPUT, "pinned file digest mismatch")
+        file_digest_map[resolved_pf] = expected_sha
 
-    pinned_mcp_sha: str | None = None
-    file_digest_map = dict(normalized_files)
-    for mcp_arg in _cli_flag_values(fingerprint.command_argv, ("--mcp-config",)):
-        mcp_resolved = Path(mcp_arg).resolve(strict=True)
-        if mcp_resolved in file_digest_map:
-            pinned_mcp_sha = file_digest_map[mcp_resolved]
+    pinned_mcp_sha = _pin_and_validate_cli_configs(fingerprint, file_digest_map)
 
     cleaned_auth: dict[str, str] = {}
     if authorized_env is not None:
@@ -401,7 +296,7 @@ def build_authorized_profile_binding(
         executable_path=resolved_exe,
         executable_sha256=exe_sha,
         authorized_env_digest=_canonical_env_digest(cleaned_auth),
-        pinned_files=tuple(normalized_files),
+        pinned_files=tuple(file_digest_map.items()),
         receipt_digest=receipt.receipt_digest if receipt is not None else None,
         expected_mcp_config_sha256=pinned_mcp_sha,
     )
@@ -492,35 +387,102 @@ def verify_runtime_executable_and_binding(
     return None
 
 
-@contextlib.contextmanager
-def pin_and_verify_executable_for_spawn(exe_path: Path, expected_sha256: str) -> Iterator[None]:
-    """Hold non-writable/non-deletable Win32 read handle across SHA-256 verification and child launch."""
-    if not _is_pinned_regular_file(exe_path):
-        raise BrainError(ErrorCode.INVALID_INPUT, "executable_digest_mismatch")
+def _open_pinned_readonly_bytes(
+    file_path: Path,
+    *,
+    failure_reason: str,
+    stack: contextlib.ExitStack,
+) -> tuple[Path, bytes]:
+    if not _is_pinned_regular_file(file_path):
+        raise BrainError(ErrorCode.INVALID_INPUT, failure_reason)
     try:
-        resolved = exe_path.resolve(strict=True)
+        resolved = file_path.resolve(strict=True)
     except OSError as exc:
-        raise BrainError(ErrorCode.INVALID_INPUT, "executable_digest_mismatch") from exc
+        raise BrainError(ErrorCode.INVALID_INPUT, failure_reason) from exc
+    if not _is_pinned_regular_file(resolved):
+        raise BrainError(ErrorCode.INVALID_INPUT, failure_reason)
     if not USE_WIN32_HANDLES:
         try:
-            raw_posix = resolved.read_bytes()
+            return resolved, resolved.read_bytes()
         except OSError as exc:
-            raise BrainError(ErrorCode.INVALID_INPUT, "executable_digest_mismatch") from exc
-        if digest_bytes(raw_posix) != expected_sha256:
-            raise BrainError(ErrorCode.INVALID_INPUT, "executable_digest_mismatch")
-        yield
-        return
-    raw_h = win_open_pinned_readonly_file(resolved)
+            raise BrainError(ErrorCode.INVALID_INPUT, failure_reason) from exc
+    try:
+        raw_h = win_open_pinned_readonly_file(resolved)
+    except OSError as exc:
+        raise BrainError(ErrorCode.INVALID_INPUT, failure_reason) from exc
+    stack.callback(win_close_handle, raw_h)
     try:
         cid = win_physical_id_or_raise(raw_h, resolved)
         if cid.is_link or cid.is_dir or not _has_valid_object_id(cid):
+            raise BrainError(ErrorCode.INVALID_INPUT, failure_reason)
+        return resolved, win_read_handle_bytes(raw_h)
+    except (OSError, BrainError) as exc:
+        raise BrainError(ErrorCode.INVALID_INPUT, failure_reason) from exc
+
+
+@contextlib.contextmanager
+def pin_and_verify_profile_for_spawn(
+    profile_binding: AuthorizedProfileBinding,
+    current_fingerprint: ReviewProfileFingerprint,
+) -> Iterator[None]:
+    """Hold non-writable/non-deletable Win32 read handles on exe, pinned files, and CLI configs across launch."""
+    if not current_fingerprint.command_argv:
+        raise BrainError(ErrorCode.INVALID_INPUT, "executable_digest_mismatch")
+    with contextlib.ExitStack() as stack:
+        exe_resolved, exe_bytes = _open_pinned_readonly_bytes(
+            Path(current_fingerprint.command_argv[0]),
+            failure_reason="executable_digest_mismatch",
+            stack=stack,
+        )
+        try:
+            bound_exe = profile_binding.executable_path.resolve(strict=True)
+        except OSError as exc:
+            raise BrainError(ErrorCode.INVALID_INPUT, "executable_digest_mismatch") from exc
+        if exe_resolved != bound_exe or digest_bytes(exe_bytes) != profile_binding.executable_sha256:
             raise BrainError(ErrorCode.INVALID_INPUT, "executable_digest_mismatch")
-        raw_bytes = win_read_handle_bytes(raw_h)
-        if digest_bytes(raw_bytes) != expected_sha256:
-            raise BrainError(ErrorCode.INVALID_INPUT, "executable_digest_mismatch")
+
+        locked_bytes: dict[Path, bytes] = {}
+        for pf_path, pf_sha in profile_binding.pinned_files:
+            pf_resolved, pf_bytes = _open_pinned_readonly_bytes(
+                pf_path,
+                failure_reason="pinned_config_drifted",
+                stack=stack,
+            )
+            if digest_bytes(pf_bytes) != pf_sha:
+                raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
+            locked_bytes[pf_resolved] = pf_bytes
+
+        def _get_locked(cfg_path: Path) -> tuple[Path, bytes]:
+            if not _is_pinned_regular_file(cfg_path):
+                raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
+            try:
+                cfg_res = cfg_path.resolve(strict=True)
+            except OSError as exc:
+                raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
+            cached = locked_bytes.get(cfg_res)
+            if cached is not None:
+                return cfg_res, cached
+            cfg_res, cfg_bytes = _open_pinned_readonly_bytes(
+                cfg_path,
+                failure_reason="pinned_config_drifted",
+                stack=stack,
+            )
+            locked_bytes[cfg_res] = cfg_bytes
+            return cfg_res, cfg_bytes
+
+        for settings_arg in _cli_flag_values(current_fingerprint.command_argv, ("--settings",)):
+            s_res, s_bytes = _get_locked(Path(settings_arg))
+            s_err = _check_settings_file_binding(s_res, current_fingerprint, raw_bytes=s_bytes)
+            if s_err is not None:
+                raise BrainError(ErrorCode.INVALID_INPUT, s_err)
+
+        for mcp_arg in _cli_flag_values(current_fingerprint.command_argv, ("--mcp-config",)):
+            m_res, m_bytes = _get_locked(Path(mcp_arg))
+            m_err = _check_mcp_config_file(m_res, profile_binding, raw_bytes=m_bytes)
+            if m_err is not None:
+                raise BrainError(ErrorCode.INVALID_INPUT, m_err)
+
         yield
-    finally:
-        win_close_handle(raw_h)
 
 
 def read_verified_run_output(verified: VerifiedReviewOutput) -> bytes:

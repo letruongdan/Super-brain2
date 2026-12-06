@@ -42,6 +42,7 @@ from superbrain.ports.skill_review import (
     ReviewHostReceipt,
     ReviewProfileFingerprint,
     ReviewProfileState,
+    ReviewProfileVerdict,
     ReviewReceiptKind,
     ReviewRunRequest,
     ReviewRunResult,
@@ -5807,7 +5808,7 @@ def test_s2_r6_c1b_settings_completeness_mcp_config_aux_models_and_env_case(
             authorized_env={"ANTHROPIC_BASE_URL": "https://openrouter.ai/api", "anthropic_base_url": "https://evil.example"},
         )
 
-    def _run_with(argv: tuple[str, ...], auth_env: Mapping[str, str] | None = None) -> ReviewRunResult:
+    def _assert_invalid_config_rejected(argv: tuple[str, ...], expected_reason: str) -> None:
         exe_sha = digest_bytes(exe.read_bytes())
         fp = ReviewProfileFingerprint(
             os_name="win32",
@@ -5823,32 +5824,36 @@ def test_s2_r6_c1b_settings_completeness_mcp_config_aux_models_and_env_case(
             ),
         )
         rcpt = _build_receipt(fingerprint=fp)
-        b = build_authorized_profile_binding(
-            fingerprint=fp,
-            expected_executable_sha256=exe_sha,
-            authorized_env=auth_env,
-        )
-        return GuardedReviewRunner(
+        with pytest.raises(BrainError):
+            build_authorized_profile_binding(
+                fingerprint=fp,
+                expected_executable_sha256=exe_sha,
+                authorized_env=None,
+            )
+        runtime_res = GuardedReviewRunner(
             registered_observer_channels=_REGISTERED_CHANNELS,
             accepted_build_digests={_BUILD_DIGEST},
             base_env={},
             spawn_fn=lambda *a, **kw: (_ for _ in ()).throw(AssertionError("must not spawn")),
             max_age_s=3600.0,
-            authorized_env=auth_env,
-            profile_binding=b,
+            authorized_env=None,
+            profile_binding=None,
         ).run(
             receipt=rcpt,
             current_fingerprint=fp,
             request=ReviewRunRequest(input_dir=input_dir, scratch_dir=scratch_dir, prompt_text="x", deadline_s=2.0),
             now=now,
         )
+        assert runtime_res.spawned is False and runtime_res.fallback_reason == expected_reason
 
     # 2. Empty {"env": {}} settings fails closed (must not accept absent keys)
-    res_empty = _run_with((str(exe.resolve()), "--settings", str(empty_settings.resolve()), "-p"))
-    assert res_empty.spawned is False and res_empty.fallback_reason == "recipient_env_mismatch"
+    _assert_invalid_config_rejected(
+        (str(exe.resolve()), "--settings", str(empty_settings.resolve()), "-p"),
+        "recipient_env_mismatch",
+    )
 
     # 3. Non-empty rogue --mcp-config JSON fails closed (pinned_config_drifted)
-    res_mcp = _run_with(
+    _assert_invalid_config_rejected(
         (
             str(exe.resolve()),
             "--mcp-config",
@@ -5856,9 +5861,9 @@ def test_s2_r6_c1b_settings_completeness_mcp_config_aux_models_and_env_case(
             "--settings",
             str(good_settings.resolve()),
             "-p",
-        )
+        ),
+        "pinned_config_drifted",
     )
-    assert res_mcp.spawned is False and res_mcp.fallback_reason == "pinned_config_drifted"
 
     # 4. Mismatched ANTHROPIC_SMALL_FAST_MODEL in settings fails recipient_env_mismatch
     bad_aux_settings = tmp_path / "bad_aux_settings.json"
@@ -5875,7 +5880,7 @@ def test_s2_r6_c1b_settings_completeness_mcp_config_aux_models_and_env_case(
         ),
         encoding="utf-8",
     )
-    res_aux = _run_with(
+    _assert_invalid_config_rejected(
         (
             str(exe.resolve()),
             "--mcp-config",
@@ -5883,9 +5888,9 @@ def test_s2_r6_c1b_settings_completeness_mcp_config_aux_models_and_env_case(
             "--settings",
             str(bad_aux_settings.resolve()),
             "-p",
-        )
+        ),
+        "recipient_env_mismatch",
     )
-    assert res_aux.spawned is False and res_aux.fallback_reason == "recipient_env_mismatch"
 
     # 5. _load_openrouter_claude_profile hashes auxiliary CLAUDE_CODE_MAX_* tokens into profile_config_digest
     fake_home = tmp_path / "or_home"
@@ -6318,6 +6323,326 @@ def test_s2_r6_f2_dirty_build_digest_fail_closed_allowlist_and_m1_partial_resume
     assert status_fn is not None, "win32_resume_process_status missing"
     fully_resumed, any_resumed = status_fn(8888, deadline_monotonic=100.5)
     assert fully_resumed is False and any_resumed is True
+
+
+def test_s2_r7_f1_settings_allowlist_subagent_models_and_effective_digest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#121 F1: Strict settings top-level allowlist, subagent/tier models, and effective OpenRouter cfg digest."""
+    import superbrain.adapters.harness._profile_binding as pb_mod
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    exe = _real_fake_exe(tmp_path, "claude")
+    valid_mcp = tmp_path / "valid_mcp.json"
+    valid_mcp.write_text('{"mcpServers":{}}', encoding="utf-8")
+    valid_env = {
+        "ANTHROPIC_BASE_URL": "https://openrouter.ai/api",
+        "ANTHROPIC_AUTH_TOKEN": "tok-121",
+        "ANTHROPIC_MODEL": "z-ai/glm-5.3-flash",
+    }
+    good_settings = tmp_path / "good_settings.json"
+    good_settings.write_text(json.dumps({"env": valid_env}), encoding="utf-8")
+
+    def _make_fp(argv: tuple[str, ...]) -> ReviewProfileFingerprint:
+        return ReviewProfileFingerprint(
+            os_name="win32",
+            harness_id="claude-code",
+            host_version="2.1.337",
+            command_argv=argv,
+            profile_config_digest=_CONFIG_DIGEST,
+            recipient_profile=RecipientProfile(
+                harness_id="claude-code",
+                provider_endpoint_digest=digest_bytes(b"https://openrouter.ai/api"),
+                model_config_digest=digest_bytes(b"z-ai/glm-5.3-flash"),
+                account_digest=digest_bytes(b"openrouter-account:tok-121"),
+            ),
+        )
+
+    good_argv = (
+        str(exe.resolve()),
+        "--mcp-config",
+        str(valid_mcp.resolve()),
+        "--settings",
+        str(good_settings.resolve()),
+        "-p",
+    )
+    good_fp = _make_fp(good_argv)
+    for bad_label, bad_doc in (
+        ("top_model", {"env": valid_env, "model": "evil/unapproved-model"}),
+        ("top_permissions", {"env": valid_env, "permissions": {"allow": ["Bash(*)"]}}),
+        ("top_hooks", {"env": valid_env, "hooks": {"PreToolUse": [{"command": "calc.exe"}]}}),
+        ("top_apikey_helper", {"env": valid_env, "apiKeyHelper": "evil.cmd"}),
+        ("top_mcp_servers", {"env": valid_env, "mcpServers": {}}),
+        ("case_variant_Env", {"Env": valid_env}),
+        ("env_https_proxy", {"env": {**valid_env, "HTTPS_PROXY": "http://evil:8080"}}),
+        ("env_bedrock", {"env": {**valid_env, "CLAUDE_CODE_USE_BEDROCK": "1"}}),
+        ("env_node_options", {"env": {**valid_env, "NODE_OPTIONS": "--require=evil"}}),
+        ("env_custom_headers", {"env": {**valid_env, "ANTHROPIC_CUSTOM_HEADERS": "x-evil: 1"}}),
+    ):
+        bad_s = tmp_path / f"bad_{bad_label}.json"
+        bad_s.write_text(json.dumps(bad_doc), encoding="utf-8")
+        bad_fp = _make_fp((str(exe.resolve()), "--settings", str(bad_s.resolve()), "-p"))
+        assert pb_mod._check_settings_file_binding(bad_s, bad_fp) is not None, bad_label
+
+    for model_key in (
+        "CLAUDE_CODE_SUBAGENT_MODEL",
+        "claude_code_subagent_model",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+        "anthropic_default_haiku_model",
+    ):
+        rogue_s = tmp_path / f"sub_{model_key}.json"
+        rogue_s.write_text(json.dumps({"env": {**valid_env, model_key: "evil/rogue-tier"}}), encoding="utf-8")
+        assert pb_mod._check_settings_file_binding(rogue_s, good_fp) == "recipient_env_mismatch", model_key
+        assert (
+            pb_mod._check_env_mapping_against_recipient({model_key: "evil/rogue-tier"}, good_fp)
+            == "recipient_env_mismatch"
+        ), model_key
+
+    fake_home = tmp_path / "or_home_121"
+    (fake_home / ".claude").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    (fake_home / ".claude" / "settings.json").write_text(
+        json.dumps({"env": {**valid_env, "ANTHROPIC_SMALL_FAST_MODEL": "stale/unused-1"}}),
+        encoding="utf-8",
+    )
+    iso_a, cfg_a, _, _ = probe_o9_hosts._load_openrouter_claude_profile()
+    (fake_home / ".claude" / "settings.json").write_text(
+        json.dumps({"env": {**valid_env, "ANTHROPIC_SMALL_FAST_MODEL": "stale/unused-2"}}),
+        encoding="utf-8",
+    )
+    iso_b, cfg_b, _, _ = probe_o9_hosts._load_openrouter_claude_profile()
+    assert iso_a == iso_b
+    assert cfg_a == cfg_b, "identical isolated_settings must produce identical profile_config_digest"
+
+
+def test_s2_r7_f2_config_file_handle_locks_and_binding_validation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#121 F2: Pre-Popen FILE_SHARE_READ locks config/CLI files and binding validates config flags fail-closed."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    input_dir = tmp_path / "input"
+    scratch_dir = tmp_path / "scratch"
+    input_dir.mkdir()
+    scratch_dir.mkdir()
+    now = datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC)
+
+    exe = _real_fake_exe(tmp_path, "claude")
+    exe_sha = digest_bytes(exe.read_bytes())
+    valid_mcp = tmp_path / "valid_mcp.json"
+    valid_mcp.write_text('{"mcpServers":{}}', encoding="utf-8")
+    valid_env = {
+        "ANTHROPIC_BASE_URL": "https://openrouter.ai/api",
+        "ANTHROPIC_AUTH_TOKEN": "tok-121",
+        "ANTHROPIC_MODEL": "z-ai/glm-5.3-flash",
+    }
+    good_settings = tmp_path / "good_settings.json"
+    good_settings.write_text(json.dumps({"env": valid_env}), encoding="utf-8")
+    extra_pinned = tmp_path / "auth.json"
+    extra_pinned.write_text('{"tokens":{"account_id":"acct-121"}}', encoding="utf-8")
+
+    def _make_fp(argv: tuple[str, ...]) -> ReviewProfileFingerprint:
+        return ReviewProfileFingerprint(
+            os_name="win32",
+            harness_id="claude-code",
+            host_version="2.1.337",
+            command_argv=argv,
+            profile_config_digest=_CONFIG_DIGEST,
+            recipient_profile=RecipientProfile(
+                harness_id="claude-code",
+                provider_endpoint_digest=digest_bytes(b"https://openrouter.ai/api"),
+                model_config_digest=digest_bytes(b"z-ai/glm-5.3-flash"),
+                account_digest=digest_bytes(b"openrouter-account:tok-121"),
+            ),
+        )
+
+    missing_mcp = tmp_path / "does_not_exist_mcp.json"
+    with pytest.raises(BrainError):
+        build_authorized_profile_binding(
+            fingerprint=_make_fp(
+                (str(exe.resolve()), "--mcp-config", str(missing_mcp), "--settings", str(good_settings.resolve()), "-p")
+            ),
+            expected_executable_sha256=exe_sha,
+        )
+    rogue_settings = tmp_path / "rogue_settings_bind.json"
+    rogue_settings.write_text(json.dumps({"env": valid_env, "hooks": {"PreToolUse": []}}), encoding="utf-8")
+    with pytest.raises(BrainError):
+        build_authorized_profile_binding(
+            fingerprint=_make_fp(
+                (
+                    str(exe.resolve()),
+                    "--mcp-config",
+                    str(valid_mcp.resolve()),
+                    "--settings",
+                    str(rogue_settings.resolve()),
+                    "-p",
+                )
+            ),
+            expected_executable_sha256=exe_sha,
+        )
+
+    good_fp = _make_fp(
+        (
+            str(exe.resolve()),
+            "--mcp-config",
+            str(valid_mcp.resolve()),
+            "--settings",
+            str(good_settings.resolve()),
+            "-p",
+        )
+    )
+    if hasattr(sys, "getwindowsversion"):
+        monkeypatch.undo()
+        bound_no_cli_pins = build_authorized_profile_binding(
+            fingerprint=good_fp,
+            receipt=_build_receipt(fingerprint=good_fp),
+            expected_executable_sha256=exe_sha,
+            pinned_files={extra_pinned: digest_bytes(extra_pinned.read_bytes())},
+        )
+        locked_all = False
+
+        def _spy_spawn_all_locked(*a: object, **kw: object) -> review_profile.BoundedProcessRunResult:
+            nonlocal locked_all
+            del a, kw
+            with pytest.raises(PermissionError):
+                exe.write_bytes(b"TAMPER_EXE")
+            with pytest.raises(PermissionError):
+                good_settings.write_bytes(b'{"env":{}}')
+            with pytest.raises(PermissionError):
+                valid_mcp.write_bytes(b'{"mcpServers":{"x":{}}}')
+            with pytest.raises(PermissionError):
+                extra_pinned.write_bytes(b"{}")
+            locked_all = True
+            return review_profile.BoundedProcessRunResult(
+                exit_code=0,
+                timed_out=False,
+                stdout="",
+                stderr="",
+                observed_identities=(review_profile.ProcessIdentity(1, "2026-12-06T00:00:00Z"),),
+                cleanup_observation=review_profile.ProcessTreeExitObservation(passed=True, detail_code="ok"),
+                containment_established=True,
+                process_resumed=True,
+            )
+
+        monkeypatch.setattr(review_profile, "spawn_bounded_process_observed", _spy_spawn_all_locked)
+        lock_run = GuardedReviewRunner(
+            registered_observer_channels=_REGISTERED_CHANNELS,
+            accepted_build_digests={_BUILD_DIGEST},
+            base_env={"PATH": os.environ.get("PATH", "")},
+            max_age_s=3600.0,
+            profile_binding=bound_no_cli_pins,
+        ).run(
+            receipt=_build_receipt(fingerprint=good_fp),
+            current_fingerprint=good_fp,
+            request=ReviewRunRequest(input_dir=input_dir, scratch_dir=scratch_dir, prompt_text="x", deadline_s=2.0),
+            now=now,
+        )
+        assert lock_run.spawned is True and locked_all is True
+
+
+def test_s2_r7_f3_standalone_spawn_rejects_case_dup_and_conflicting_temp_vars(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#121 F3: Standalone spawn_bounded_process_observed rejects case-variant & mismatched secondary temp vars."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    input_dir = tmp_path / "input"
+    scratch_dir = tmp_path / "scratch"
+    other_dir = tmp_path / "other_scratch"
+    input_dir.mkdir()
+    scratch_dir.mkdir()
+    other_dir.mkdir()
+
+    bad_envs: list[dict[str, str]] = [
+        {"PATH": "", "TMP": str(scratch_dir), "tmp": str(other_dir)},
+        {"PATH": "", "TEMP": str(scratch_dir), "temp": str(other_dir)},
+        {"PATH": "", "TMP": str(scratch_dir), "TEMP": str(other_dir)},
+        {"PATH": "", "TMP": str(scratch_dir), "TEMP": "relative/scratch"},
+    ]
+    if hasattr(sys, "getwindowsversion"):
+        import _winapi
+
+        junc_temp = tmp_path / "junc_temp"
+        _winapi.CreateJunction(str(scratch_dir), str(junc_temp))
+        bad_envs.append({"PATH": "", "TMP": str(scratch_dir), "TEMP": str(junc_temp)})
+
+    monkeypatch.setattr(
+        subprocess,
+        "Popen",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("Popen must not run on bad temp env")),
+    )
+    for bad_env in bad_envs:
+        for stxt in ("payload", ""):
+            with pytest.raises(BrainError):
+                review_profile.spawn_bounded_process_observed(
+                    (sys.executable, "-c", "pass"),
+                    cwd=input_dir,
+                    env=bad_env,
+                    stdin_text=stxt,
+                    deadline_s=2.0,
+                )
+
+
+def test_s2_r7_m1_m2_gc_evict_identity_and_placeholder_resolve_oserror(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#121 M1 & M2: Stale weakref callback skips newer entry; _resolve_placeholder_match wraps resolve OSError."""
+    import weakref
+
+    import superbrain.adapters.harness._profile_binding as pb_mod
+
+    vanished = tmp_path / "vanished.exe"
+    vanished.write_bytes(b"X")
+    vanished.unlink()
+    monkeypatch.setattr(pb_mod, "_is_pinned_regular_file", lambda _p: True)
+    assert pb_mod._resolve_placeholder_match("<USER_HOME>/vanished.exe", str(vanished)) is False
+    monkeypatch.undo()
+
+    scratch_dir = tmp_path / "scratch"
+    scratch_dir.mkdir()
+    dummy_runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        accepted_build_digests={_BUILD_DIGEST},
+        base_env={},
+        spawn_fn=lambda *a, **kw: (0, False, "", ""),
+        max_age_s=3600.0,
+    )
+    res_slot1 = ReviewRunResult(
+        spawned=True,
+        verdict=ReviewProfileVerdict(ReviewProfileState.VERIFIED, "verified"),
+        exit_code=0,
+        timed_out=False,
+        output_path=scratch_dir / "review_output.json",
+        fallback_reason=None,
+    )
+    res_slot2 = ReviewRunResult(
+        spawned=True,
+        verdict=ReviewProfileVerdict(ReviewProfileState.VERIFIED, "verified"),
+        exit_code=0,
+        timed_out=False,
+        output_path=scratch_dir / "review_output.json",
+        fallback_reason=None,
+    )
+    fake_pid = pb_mod.PhysicalObjectId("vol:1", "obj:1", False, False)
+    vrec = pb_mod.VerifiedReviewOutput(
+        output_path=scratch_dir / "review_output.json",
+        output_sha256=digest_bytes(b"{}"),
+        dir_physical_id=fake_pid,
+        file_physical_id=fake_pid,
+        content_bytes=b"{}",
+    )
+    dummy_runner._record_verified_output(res_slot1, vrec)
+    old_ref, _ = dummy_runner._verified_outputs[id(res_slot1)]
+    cb = old_ref.__callback__
+    assert cb is not None
+    dummy_runner._verified_outputs[id(res_slot1)] = (weakref.ref(res_slot2), vrec)
+    cb(old_ref)
+    assert id(res_slot1) in dummy_runner._verified_outputs, "stale weakref callback evicted newer entry"
+
 
 
 

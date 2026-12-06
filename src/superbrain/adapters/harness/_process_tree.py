@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
+from superbrain.adapters.harness._env_isolation import resolve_validated_scratch_env_dir
 from superbrain.adapters.harness._process_identity import (
     ProcessIdentity,
     ProcessTreeExitObservation,
@@ -150,36 +151,6 @@ def _close_owned_win32_job(
         )
     finally:
         job_slot[0] = None
-
-
-def _lookup_env_ci(env: Mapping[str, str], key: str) -> str | None:
-    if key in env:
-        return env[key]
-    if sys.platform == "win32":
-        upper = key.upper()
-        for existing_key, value in env.items():
-            if existing_key.upper() == upper:
-                return value
-    return None
-
-
-def _resolve_validated_stdin_dir(env: Mapping[str, str]) -> Path:
-    for key in ("TMP", "TEMP", "TMPDIR"):
-        cand = _lookup_env_ci(env, key)
-        if cand is not None:
-            if not isinstance(cand, str) or not cand.strip() or "\x00" in cand:
-                raise BrainError(ErrorCode.INVALID_INPUT, "stdin scratch directory must be an existing non-symlink dir")
-            cand_path = Path(cand)
-            if cand_path.is_absolute() and is_valid_non_symlink_dir(cand_path):
-                return cand_path
-            raise BrainError(ErrorCode.INVALID_INPUT, "stdin scratch directory must be an existing non-symlink dir")
-    raise BrainError(ErrorCode.INVALID_INPUT, "non-empty stdin requires an existing non-symlink scratch directory")
-
-
-def _resolve_optional_scratch_dir(env: Mapping[str, str]) -> Path | None:
-    if any(_lookup_env_ci(env, key) is not None for key in ("TMP", "TEMP", "TMPDIR")):
-        return _resolve_validated_stdin_dir(env)
-    return None
 
 
 def _write_stdin_with_pin(pin: PinnedScratchDir, scratch_dir: Path, stdin_text: str) -> tuple[IO[bytes], IO[bytes]]:
@@ -325,7 +296,7 @@ def spawn_bounded_process_observed(
     if not cwd.is_dir():
         raise BrainError(ErrorCode.INVALID_INPUT, "review cwd must be an existing directory")
 
-    stdin_scratch = _resolve_validated_stdin_dir(env) if stdin_text != "" else _resolve_optional_scratch_dir(env)
+    stdin_scratch = resolve_validated_scratch_env_dir(env, required=(stdin_text != ""))
 
     if sys.platform != "win32":
         return BoundedProcessRunResult(

@@ -38,7 +38,7 @@ from superbrain.adapters.harness._profile_binding import (
     build_authorized_profile_binding,
     compute_executable_bound_config_digest,
     match_receipt_command_argv,
-    pin_and_verify_executable_for_spawn,
+    pin_and_verify_profile_for_spawn,
     read_verified_run_output,
     verify_runtime_executable_and_binding,
 )
@@ -256,11 +256,13 @@ class GuardedReviewRunner:
         order = self._verified_output_order
         verified_lock = self._verified_lock
 
-        def _evict(_ref: weakref.ref[ReviewRunResult], kid: int = obj_id) -> None:
+        def _evict(ref: weakref.ref[ReviewRunResult], kid: int = obj_id) -> None:
             with verified_lock:
-                verified_map.pop(kid, None)
-                if kid in order:
-                    order.remove(kid)
+                existing = verified_map.get(kid)
+                if existing is not None and existing[0] is ref:
+                    verified_map.pop(kid, None)
+                    if kid in order:
+                        order.remove(kid)
 
         with verified_lock:
             self._purge_verified_output_path(verified.output_path)
@@ -450,10 +452,7 @@ class GuardedReviewRunner:
                 assert self._profile_binding is not None
                 spawn_entered = False
                 try:
-                    with pin_and_verify_executable_for_spawn(
-                        self._profile_binding.executable_path,
-                        self._profile_binding.executable_sha256,
-                    ):
+                    with pin_and_verify_profile_for_spawn(self._profile_binding, current_fingerprint):
                         spawn_entered = True
                         run_res = spawn_bounded_process_observed(
                             current_fingerprint.command_argv,
@@ -463,15 +462,21 @@ class GuardedReviewRunner:
                             deadline_s=request.deadline_s,
                             scratch_pin=scratch_pin,
                         )
-                except BrainError:
+                except BrainError as exc:
                     if not spawn_entered:
+                        allowed_reasons = {
+                            "executable_digest_mismatch",
+                            "pinned_config_drifted",
+                            "recipient_env_mismatch",
+                        }
+                        fail_reason = exc.message if exc.message in allowed_reasons else "executable_digest_mismatch"
                         return ReviewRunResult(
                             spawned=False,
-                            verdict=ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "executable_digest_mismatch"),
+                            verdict=ReviewProfileVerdict(ReviewProfileState.UNKNOWN, fail_reason),
                             exit_code=None,
                             timed_out=False,
                             output_path=None,
-                            fallback_reason="executable_digest_mismatch",
+                            fallback_reason=fail_reason,
                         )
                     raise
                 detail = run_res.cleanup_observation.detail_code
