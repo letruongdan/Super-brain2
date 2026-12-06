@@ -23,8 +23,9 @@ from superbrain.core._kernel_base import (
     require_sha256_digest,
 )
 from superbrain.core._kernel_workspace import require_canonical_timestamp
-from superbrain.core.canonical import canonical_json
+from superbrain.core.canonical import canonical_json, validate_json
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.improvement.public_bundle.models import (
     LOCK_SCHEMA_VERSION,
     POLICY_SCHEMA_VERSION,
@@ -400,14 +401,13 @@ def reconcile_subject_id(
     require_opaque_id(store_id, label="store_id")
     require_positive_int(trust_generation)
     digests = sorted((m.bundle_sequence, m.target_destination, m.manifest_digest()) for m in observed_manifests)
-    body = canonical_json({
+    payload: dict[str, JsonValue] = {
         "kind": "public_bundle_export_reconcile", "store_id": store_id, "trust_generation": trust_generation,
-        "observed_manifests": [
-            {"bundle_sequence": s, "destination": d, "manifest_digest": dig} for s, d, dig in digests
-        ],
-        "additional_revoked_public_ids": sorted(pid.canonical_id for pid in additional_revoked_public_ids),
-    })
-    return "sha256:" + hashlib.sha256(body).hexdigest()
+        "observed_manifests": [{"bundle_sequence": s, "destination": d, "manifest_digest": g} for s, d, g in digests],
+        "additional_revoked_public_ids": [x for x in sorted(pid.canonical_id for pid in additional_revoked_public_ids)],
+    }
+    validate_json(payload, reject_floats=True)
+    return "sha256:" + hashlib.sha256(canonical_json(payload)).hexdigest()
 
 
 def _reconcile_manifest_entry(

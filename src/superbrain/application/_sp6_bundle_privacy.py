@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import replace
 
 from superbrain.application.privacy import PrivacyFilter
@@ -53,7 +53,14 @@ _TOKEN_CHAR_RE: dict[str, re.Pattern[str]] = {
     "AIza": re.compile(r"AIza[0-9A-Za-z_-]{35}"),
     "eyJ": re.compile(r"eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"),
 }
-_KW_SEP_RE = re.compile(r"[ \t]{0,16}[:=]|[ \t]{1,16}\S")
+_AKIA_AT = re.compile(r"(?:AKIA|ASIA)[0-9A-Z]{16}")
+_AUTH_HEADER_AT = re.compile(r"(?i)(?:authorization|proxy-authorization)[ \t]{0,16}[:=][ \t]{0,16}[^\r\n,;]+")
+_AUTH_SCHEME_AT = re.compile(r"(?i)(?:bearer|basic|token)[ \t]{1,16}[A-Za-z0-9._~+/=-]{8,}")
+_KV_SECRET_AT = re.compile(
+    r"(?i)(?:password|passwd|pwd|passphrase|secret|api[_-]?key|access[_-]?token|"
+    r"refresh[_-]?token|client[_-]?secret|auth[_-]?token|private[_-]?key)"
+    r"[ \t]{0,16}[=:][ \t]{0,16}(?:\"[^\"\r\n]{0,512}\"|'[^'\r\n]{0,512}'|[^\s;,&]+)"
+)
 
 
 def make_privacy_public_filter(filter_policy: FilterPolicy | None = None) -> PublicFilterFn:
@@ -199,9 +206,11 @@ def _match_blocked_linear(segs: list[str], policy: FilterPolicy) -> bool:
             is_last = ci == k - 1
             nxt_reach: set[int] = set()
             if kind == "star":
-                if is_last:
-                    return True
-                nxt_reach = set(range(min(reachable) + 1, n + 1))
+                valid = [seg_i for seg_i in reachable if seg_i < n]
+                if valid:
+                    if is_last:
+                        return True
+                    nxt_reach = set(range(min(valid) + 1, n + 1))
             elif kind == "lit":
                 alen = len(arg)
                 for seg_i in reachable:
@@ -281,10 +290,10 @@ def _match_blocked_linear(segs: list[str], policy: FilterPolicy) -> bool:
     return False
 
 
-def _trigger_snippets(segs: list[str]) -> list[str]:
-    """Extract linear-time SP1 trigger substrings across collapsed ``/`` segments."""
+def _iter_trigger_snippets(segs: list[str]) -> Iterator[str]:
+    """Yield SP1-exact trigger substrings lazily in ``O(N)`` without compound-keyword shadowing."""
     if not segs:
-        return []
+        return
     joined = "".join(segs)
     total = len(joined)
     start_set: set[int] = set()
@@ -294,17 +303,20 @@ def _trigger_snippets(segs: list[str]) -> list[str]:
         start_set.add(off)
         off += len(seg)
         end_set.add(off)
-    out: list[str] = []
     seen: set[str] = set()
-    for match in _FIXED_TRIGGER_RE.finditer(joined):
+    cursor = 0
+    while (match := _FIXED_TRIGGER_RE.search(joined, cursor)) is not None:
         pos = match.start()
+        cursor = pos + 1
         if pos not in start_set and pos > 0 and _WORD_CHAR_RE.match(joined[pos - 1]) is not None:
             continue
         tok = match.group(0)
         snip = ""
         if tok in ("AKIA", "ASIA"):
-            if pos + 20 <= total and (
-                pos + 20 in end_set or pos + 20 == total or _WORD_CHAR_RE.match(joined[pos + 20]) is None
+            if (
+                pos + 20 <= total
+                and (pos + 20 in end_set or pos + 20 == total or _WORD_CHAR_RE.match(joined[pos + 20]) is None)
+                and _AKIA_AT.match(joined, pos) is not None
             ):
                 snip = joined[pos:pos + 20]
         elif tok == "github_pat_":
@@ -325,17 +337,19 @@ def _trigger_snippets(segs: list[str]) -> list[str]:
         elif tok == "eyJ":
             if (tok_m := _TOKEN_CHAR_RE["eyJ"].match(joined, pos)) is not None:
                 snip = tok_m.group(0)
-        elif _KW_SEP_RE.match(joined, match.end()) is not None:
-            end_p = total
-            for sep in ("\r", "\n", ",", ";"):
-                idx = joined.find(sep, match.end())
-                if idx != -1 and idx < end_p:
-                    end_p = idx
-            snip = joined[pos:end_p]
+        else:
+            low_tok = tok.lower()
+            if low_tok in ("authorization", "proxy-authorization"):
+                if (tok_m := _AUTH_HEADER_AT.match(joined, pos)) is not None:
+                    snip = tok_m.group(0)
+            elif low_tok in ("bearer", "basic", "token"):
+                if (tok_m := _AUTH_SCHEME_AT.match(joined, pos)) is not None:
+                    snip = tok_m.group(0)
+            elif (tok_m := _KV_SECRET_AT.match(joined, pos)) is not None:
+                snip = tok_m.group(0)
         if snip and snip not in seen:
             seen.add(snip)
-            out.append(snip)
-    return out
+            yield snip
 
 
 def _check_public_path_privacy(
@@ -350,28 +364,28 @@ def _check_public_path_privacy(
         raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, err_msg)
     raw_segs = [seg for seg in path.split("/") if seg]
     norm_segs = [seg for seg in raw_segs if seg != "."]
-    seg_lists = [norm_segs] if len(norm_segs) == len(raw_segs) else [norm_segs, raw_segs]
 
-    for segs in seg_lists:
-        if _match_blocked_linear(segs, policy):
-            raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, err_msg)
+    if _match_blocked_linear(norm_segs, policy):
+        raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, err_msg)
 
-    seen_ne: set[str] = set()
-    non_ent: list[str] = []
+    def _iter_non_ent() -> Iterator[str]:
+        seen_ne: set[str] = set()
+        candidates: list[str] = [path, "".join(norm_segs)]
+        for val in candidates:
+            if val and val not in seen_ne:
+                seen_ne.add(val)
+                yield val
+        for snip in _iter_trigger_snippets(norm_segs):
+            if snip not in seen_ne:
+                seen_ne.add(snip)
+                yield snip
+        if len(norm_segs) != len(raw_segs):
+            for snip in _iter_trigger_snippets(raw_segs):
+                if snip not in seen_ne:
+                    seen_ne.add(snip)
+                    yield snip
 
-    def add_ne(val: str) -> None:
-        if val and val not in seen_ne:
-            seen_ne.add(val)
-            non_ent.append(val)
-
-    add_ne(path)
-    for segs in seg_lists:
-        add_ne("".join(segs))
-        for snip in _trigger_snippets(segs):
-            add_ne(snip)
-
-    if non_ent:
-        _apply_strict_str_batches(privacy, non_ent, path_policy, err_msg)
+    _apply_strict_str_batches(privacy, _iter_non_ent(), path_policy, err_msg)
 
     seg_vars = _segment_entropy_variants(norm_segs)
     if seg_vars:

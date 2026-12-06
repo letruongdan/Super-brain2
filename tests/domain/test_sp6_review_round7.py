@@ -10,6 +10,7 @@ from dataclasses import replace
 import pytest
 
 from superbrain.application import sp6_public_bundle as app
+from superbrain.application import sp6_report
 from superbrain.core._kernel_base import LineageRef, ObjectRef
 from superbrain.core._kernel_workspace import FilterPolicy
 from superbrain.core.canonical import digest_bytes
@@ -278,3 +279,95 @@ def test_round7_p2_target_destination_dot_segments() -> None:
     )
     assert staged is not None and op.outcome == "staged"
     app.assert_archive_privacy_clean(staged.archive)
+
+
+def test_round8_p1_compound_keyword_shadowing_and_linear_keyword_scaling() -> None:
+    """Round-8 P1s: compound keyword suffixes reject cleanly; benign keyword-space paths stay strictly O(N)."""
+    shadow_paths = (
+        ("references/myclient_/sec/ret=hunter2/readme.md", DEST),
+        ("references/myaccess_/to/ken 12345678/readme.md", DEST),
+        ("references/access_/to/ken 12345678/readme.md", DEST),
+        ("references/myrefresh_/to/ken hunter2a/readme.md", DEST),
+        ("references/myauth_/to/ken hunter2a/readme.md", DEST),
+        ("references/myproxy-/authori/zation=x/readme.md", DEST),
+        ("SKILL.md", "github.com/myclient_/sec/ret:hunter2"),
+        ("SKILL.md", "github.com/myproxy-/authori/zation:x"),
+    )
+    priv_fn = app.make_privacy_public_filter()
+    for rel_path, dest in shadow_paths:
+        target = rel_path if dest == DEST else dest
+        with pytest.raises(pb.PublicBundleError) as exc_f:
+            priv_fn(b"# Clean\n", target)
+        assert exc_f.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+        _assert_path_rejected(rel_path, dest=dest)
+
+    for adv_benign in (
+        "token a/" * 8000 + "guide",
+        "token x/" * 8000 + "guide",
+        "secret notes/" * 4000 + "readme.md",
+        "password guide/" * 4000 + "readme.md",
+        "authorization notes/" * 3000 + "readme.md",
+    ):
+        t0 = time.perf_counter()
+        assert priv_fn(b"# Clean\n", adv_benign) == b"# Clean\n"
+        assert time.perf_counter() - t0 < 1.0
+
+    for adv_secret in (
+        "secret=a/" * 4000 + "readme.md",
+        "token abcdefgh/" * 4000 + "guide",
+    ):
+        t0 = time.perf_counter()
+        with pytest.raises(pb.PublicBundleError) as exc_kv:
+            priv_fn(b"# Clean\n", adv_secret)
+        assert exc_kv.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+        assert time.perf_counter() - t0 < 1.0
+
+
+def test_round8_p2_dot_destination_sp1_parity_trailing_star_and_reconcile_surrogate() -> None:
+    """Round-8 P2s: benign /./ destinations pass, trailing /* requires a component, reconcile checks UTF-8."""
+    cand, pol, mat = _cand()
+    for benign_dest in (
+        "github.com/org/./pem",
+        "github.com/org/./key",
+        "github.com/org/./env",
+        "github.com/org/./p12",
+        "github.com/org/./pfx",
+        "github.com/org/./env/repo",
+    ):
+        staged, op = app.stage_public_bundle_for_approval(
+            [cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
+            target_destination=benign_dest, published_at=TS,
+        )
+        assert staged is not None and op.outcome == "staged"
+        app.assert_archive_privacy_clean(staged.archive)
+
+    jwt_dot_dest = (
+        "github.com/eyJhbGciOiJIUzI1NiJ9/./"
+        "eyJzdWIiOiIxMjM0NTY3ODkwIn0/./"
+        "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+    )
+    _assert_path_rejected("SKILL.md", dest=jwt_dot_dest)
+
+    for pattern, allow_path, reject_path in (
+        ("a/*", "references/a", "references/a/b"),
+        ("*/*", "SKILL.md", "dir/file.md"),
+        ("corp/*", "references/corp", "references/corp/keys.json"),
+        ("corp/*/*", "references/corp/readme.md", "references/corp/sub/readme.md"),
+    ):
+        p_fn = app.make_privacy_public_filter(FilterPolicy(blocked_path_patterns=(pattern,)))
+        assert p_fn(b"# Clean\n", allow_path) == b"# Clean\n"
+        with pytest.raises(pb.PublicBundleError) as exc_star:
+            p_fn(b"# Clean\n", reject_path)
+        assert exc_star.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+
+    bad_pid = pb.PublicSkillId("clean-skill", "sha256:" + "a" * 64)
+    object.__setattr__(bad_pid, "public_name", "clean\ud800")
+    with pytest.raises(BrainError) as exc_rec:
+        pb.reconcile_subject_id(
+            store_id="st-1", trust_generation=1, observed_manifests=(), additional_revoked_public_ids=(bad_pid,),
+        )
+    assert exc_rec.value.code is ErrorCode.INVALID_INPUT
+
+    with pytest.raises(BrainError) as exc_rep:
+        sp6_report.OpenPolicyDecision("A-P1\ud800", "t", "p").to_json()
+    assert exc_rep.value.code is ErrorCode.INVALID_INPUT

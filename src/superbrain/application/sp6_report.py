@@ -10,7 +10,7 @@ from typing import TypeVar
 
 import superbrain.domain.measurement.metrics as m
 from superbrain.core._kernel_approval import ApprovalAction, ApprovalChannel, AssuranceLevel, RiskLevel
-from superbrain.core.canonical import canonical_json
+from superbrain.core.canonical import canonical_json, validate_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import InvocationState, ResourceDigest, SelectorPath, is_strict_int
@@ -268,7 +268,9 @@ class _Canonical:
         return _to_dict(self)
 
     def to_json(self) -> str:
-        return canonical_json(self.to_dict()).decode("utf-8")
+        payload = self.to_dict()
+        validate_json(payload)
+        return canonical_json(payload).decode("utf-8")
 
 
 @dataclass(frozen=True, slots=True)
