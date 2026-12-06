@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import dataclasses
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import pytest
 
-from superbrain.core._kernel_base import LineageRef, ObjectRef
+from superbrain.core import _kernel_approval as ka
+from superbrain.core._kernel_base import LineageRef, ObjectRef, ResourceDigest
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.domain.improvement import public_bundle as pb
@@ -19,7 +20,10 @@ _TS = "2026-12-06T00:00:00.000000Z"
 _DEST = "github.com/superbrain/public-skills"
 
 
-def _ctx():
+def _ctx() -> tuple[
+    pb.PolicyBundleState, pb.SkillCandidate, dict[str, pb.ResourceDistributionEntry],
+    pb.SkillResourceInput, pb.SkillRef, pb.O1LicensePolicy,
+]:
     src_d = digest_bytes(b"# Skill\nClean.\n")
     ri = pb.SkillResourceInput("SKILL.md", b"# Skill\nClean.\n", src_d, False)
     sref = pb.SkillRef("sk-1", 0, 1, pb.compute_skill_source_digest((ri,)))
@@ -154,3 +158,117 @@ def test_r27_p2_1_mutators_reconcile_subject_and_v1_duplicate_sequence() -> None
         pb.migrate_v1_store_state(raw_p, {"schema_version": 1, "trust_generation_hwm": 1, "export_sequence_hwm": 1})
     assert exc_dup.value.code is ErrorCode.INTEGRITY_FAILURE
     assert datetime.fromisoformat(_TS).tzinfo is UTC
+
+
+def test_r28_p2_reconcile_containers_and_snapshot_approval_dataclasses_fail_closed() -> None:
+    """Reject invalid reconcile containers and element/type corruption across snapshots, registries & approvals."""
+    pol, cand, mat, _, sref, _ = _ctx()
+    st = pb.stage_public_bundle([cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
+                               target_destination=_DEST, published_at=_TS)
+    now = datetime(2026, 12, 6, 0, 1, tzinfo=UTC)
+    exp_ok = ka.ApprovalMessage(
+        pol.store_id, pol.owner_id, pol.trust_generation, ka.ApprovalAction.POLICY_CHANGE,
+        pb.reconcile_subject_id(store_id=pol.store_id, trust_generation=pol.trust_generation,
+                                observed_manifests=[], repo_policies=pol.repo_policies, o1_policy=pol.o1_policy),
+        1, (ResourceDigest("reconcile", _D1),), (), ka.RiskLevel.HIGH, pol.risk_policy_version,
+        ka.RecoveryScope.NONE, "nr-r28", now + timedelta(minutes=10))
+    cold_pol = dataclasses.replace(pol, reconciliation_required=True)
+    cold_lock = pb.LockHwmState(reconciliation_required=True, export_sequence_hwm=0)
+    apr_msg = ka.ApprovalMessage(
+        pol.store_id, pol.owner_id, pol.trust_generation, ka.ApprovalAction.SKILL_PUBLISH,
+        st.approval_subject_id, 1, st.approval_resource_digests, (), ka.RiskLevel.HIGH,
+        pol.risk_policy_version, ka.RecoveryScope.NONE, "np-r28", now + timedelta(minutes=10))
+    apr = pb.SkillPublishApproval(
+        "apr-r28", "dan", ka.ApprovalChannel.PASSKEY_UV, ka.AssuranceLevel.HUMAN_VERIFIED, apr_msg,
+        _DEST, st.manifest_digest, dict(st.filtered_bytes_by_path), tuple(r.source_skill_ref for r in st.skill_records))
+    out = pb.PublishLifecycleOutcome("exp-r28", pol, pb.LockHwmState(), st.archive, False)
+    bad_sref = pb.SkillRef("sk-other", 0, 1, _D2)
+    tampered_snap = pb.MainStoreSkillSnapshot(1, {sref: cand}, {_D1: b"tampered-cas-bytes"})
+    assert tampered_snap.blob_bytes[_D1] == b"tampered-cas-bytes"
+
+    bad_calls: list[Any] = [
+        lambda: pb.reconcile_subject_id(store_id="st-pb", trust_generation=1, observed_manifests=[],
+                                        known_records_by_sequence=cast(Any, [])),
+        lambda: pb.reconcile_subject_id(store_id="st-pb", trust_generation=1, observed_manifests=[],
+                                        known_records_by_sequence=cast(Any, ["bad"])),
+        lambda: pb.reconcile_subject_id(store_id="st-pb", trust_generation=1, observed_manifests=[],
+                                        known_records_by_sequence=cast(Any, {1: 123})),
+        lambda: pb.reconcile_subject_id(store_id="st-pb", trust_generation=1, observed_manifests=[],
+                                        known_records_by_sequence=cast(Any, {1: "bad"})),
+        lambda: pb.reconcile_policy_exports(
+            cold_pol, cold_lock, observed_manifests=[], approval=exp_ok, channel=ka.ApprovalChannel.PASSKEY_UV,
+            now=now, known_records_by_sequence=cast(Any, [])),
+        lambda: pb.reconcile_policy_exports(
+            cold_pol, cold_lock, observed_manifests=[], approval=exp_ok, channel=ka.ApprovalChannel.PASSKEY_UV,
+            now=now, known_records_by_sequence=cast(Any, ["bad"])),
+        lambda: pb.reconcile_subject_id(store_id="st-pb", trust_generation=1, observed_manifests=cast(Any, 123)),
+        lambda: pb.reconcile_subject_id(store_id="st-pb", trust_generation=1, observed_manifests=[],
+                                        additional_revoked_public_ids=cast(Any, "bad")),
+        lambda: pb.reconcile_subject_id(store_id="st-pb", trust_generation=1, observed_manifests=[],
+                                        known_records=cast(Any, 123)),
+        lambda: pb.reconcile_subject_id(store_id="st-pb", trust_generation=1, observed_manifests=[],
+                                        unemitted_sequences=cast(Any, 123)),
+        lambda: pb.reconcile_subject_id(store_id="st-pb", trust_generation=1, observed_manifests=[],
+                                        unemitted_sequences=cast(Any, "")),
+        lambda: pb.reconcile_subject_id(store_id="st-pb", trust_generation=1, observed_manifests=[],
+                                        restored_quarantined_digests=cast(Any, "sha256:" + "1" * 64)),
+        lambda: pb.reconcile_subject_id(store_id="st-pb", trust_generation=1, observed_manifests=[],
+                                        restored_revoked_rights_digests=cast(Any, {1})),
+        lambda: pb.reconcile_subject_id(store_id="st-pb", trust_generation=1, observed_manifests=[],
+                                        restored_revoked_skill_ids=cast(Any, "sk-1")),
+        lambda: pb.reconcile_subject_id(store_id="st-pb", trust_generation=1, observed_manifests=[],
+                                        restored_revoked_skill_ids=cast(Any, "")),
+        lambda: pb.reconcile_subject_id(store_id="st-pb", trust_generation=1, observed_manifests=[],
+                                        restored_revoked_skill_ids=cast(Any, b"")),
+        lambda: pb.reconcile_subject_id(store_id="st-pb", trust_generation=1, observed_manifests=[],
+                                        restored_revoked_skill_ids=cast(Any, "ab")),
+        lambda: pb.reconcile_subject_id(store_id="st-pb", trust_generation=1, observed_manifests=[],
+                                        restored_revoked_skill_refs=cast(Any, {sref})),
+        lambda: pb_rec.collect_manifest_reconciliation(
+            observed_manifests=[], existing_intents=cast(Any, []), existing_rev_public_ids={},
+            expected_hwm=0, known_records=[]),
+        lambda: pb_rec.collect_manifest_reconciliation(
+            observed_manifests=[], existing_intents={}, existing_rev_public_ids=cast(Any, []),
+            expected_hwm=0, known_records=[]),
+        lambda: pb.MainStoreSkillSnapshot(1, skills=cast(Any, {"bad": cand})),
+        lambda: pb.MainStoreSkillSnapshot(1, skills=cast(Any, {sref: "cand"})),
+        lambda: pb.MainStoreSkillSnapshot(1, skills={bad_sref: cand}),
+        lambda: pb.MainStoreSkillSnapshot(1, blob_bytes={"not-sha": b"x"}),
+        lambda: pb.MainStoreSkillSnapshot(1, blob_bytes={_D1: cast(Any, "not-bytes")}),
+        lambda: pb.MainStoreSkillSnapshot(1, blob_bytes={_D1: b"x" * (pb.MAX_RESOURCE_BYTES + 1)}),
+        lambda: pb.ExternalPublishedRegistry("not a valid destination"),
+        lambda: pb.ExternalPublishedRegistry(_DEST, published_bundles=cast(Any, [])),
+        lambda: pb.ExternalPublishedRegistry(_DEST, published_bundles=cast(Any, ("bad",))),
+        lambda: pb.ExternalPublishedRegistry(_DEST).record_received(cast(Any, "bad")),
+        lambda: dataclasses.replace(apr, channel=cast(Any, "passkey_uv")),
+        lambda: dataclasses.replace(apr, assurance=cast(Any, "human_verified")),
+        lambda: dataclasses.replace(apr, message=cast(Any, "bad-msg")),
+        lambda: dataclasses.replace(apr, approved_filtered_bytes=cast(Any, ["skills/clean-skill/SKILL.md"])),
+        lambda: dataclasses.replace(apr, approved_filtered_bytes=cast(Any, {123: b"x"})),
+        lambda: dataclasses.replace(apr, approved_filtered_bytes=cast(Any, {"skills/clean-skill/SKILL.md": "not-b"})),
+        lambda: dataclasses.replace(apr, approved_source_refs=cast(Any, [sref])),
+        lambda: dataclasses.replace(apr, approved_source_refs=cast(Any, ("bad-ref",))),
+        lambda: dataclasses.replace(st, manifest=cast(Any, "bad")),
+        lambda: dataclasses.replace(st, filtered_bytes_by_path=cast(Any, [])),
+        lambda: dataclasses.replace(st, skill_records=cast(Any, ("bad",))),
+        lambda: dataclasses.replace(out, export_id="bad/id"),
+        lambda: dataclasses.replace(out, policy=cast(Any, "bad")),
+        lambda: dataclasses.replace(out, lock=cast(Any, "bad")),
+        lambda: dataclasses.replace(out, archive=cast(Any, "bad")),
+        lambda: dataclasses.replace(out, completed=cast(Any, 1)),
+        lambda: pb.skill_publish_subject_id(
+            target_destination=_DEST, manifest_digest="bad", source_skill_refs=[sref], filtered_resource_digests=[]),
+        lambda: pb.skill_publish_subject_id(
+            target_destination=_DEST, manifest_digest=_D1,
+            source_skill_refs=cast(Any, 123), filtered_resource_digests=[]),
+        lambda: pb.skill_publish_subject_id(
+            target_destination=_DEST, manifest_digest=_D1,
+            source_skill_refs=[sref], filtered_resource_digests=cast(Any, ["bad"])),
+    ]
+    for fn in bad_calls:
+        with pytest.raises(BrainError) as exc:
+            fn()
+        assert exc.value.code is ErrorCode.INVALID_INPUT
+    with pytest.raises(pb.PublicBundleError) as exc_mm:
+        dataclasses.replace(st, manifest_digest=_D2)
+    assert exc_mm.value.reject_code is pb.RejectCode.APPROVAL_SUBJECT_MISMATCH
