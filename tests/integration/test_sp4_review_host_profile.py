@@ -8377,6 +8377,7 @@ def test_s2_r9_f4b_collective_partial_and_comma_clauses() -> None:
 def test_s2_r9_f2_script_path_and_post_probe_cleanliness(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """#147 F2: Reject out-of-repo script_resolved, source/imported drift, and post-probe dirtying in main()."""
     repo_root = Path(__file__).resolve().parents[2]
@@ -8387,7 +8388,8 @@ def test_s2_r9_f2_script_path_and_post_probe_cleanliness(
         probe_o9_hosts._git_build_digest(repo_root)
     monkeypatch.undo()
 
-    # Post-probe cleanliness re-check in main() must fail if tracked files become dirty after probes finish
+    # Post-probe cleanliness re-check in main() must fail if tracked files become dirty after probes finish,
+    # and MUST NOT create/overwrite any receipt JSON or emit persistence stdout summaries before check passes.
     calls = {"n": 0}
 
     def _digest_flips_after_probe(_repo: Path) -> str:
@@ -8396,21 +8398,34 @@ def test_s2_r9_f2_script_path_and_post_probe_cleanliness(
             raise RuntimeError("working tree dirtied during probe")
         return _BUILD_DIGEST
 
+    rcpt_dir = tmp_path / "rcpts"
+    rcpt_dir.mkdir(parents=True, exist_ok=True)
+    existing_claude = rcpt_dir / "claude-code-openrouter-o9-receipt.json"
+    existing_claude.write_text("BASELINE_EXISTING_RECEIPT", encoding="utf-8")
+    new_fixture = rcpt_dir / "fixture-o9-receipt.json"
+
+    def _writing_stub(out_p: Path, bd: str) -> tuple[ReviewHostReceipt, ReviewProfileState, str]:
+        assert bd == _BUILD_DIGEST
+        rcpt = _build_receipt()
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(rcpt.to_dict(), indent=2) + "\n", encoding="utf-8")
+        return (rcpt, ReviewProfileState.VERIFIED, "verified")
+
     monkeypatch.setattr(probe_o9_hosts, "_git_build_digest", _digest_flips_after_probe)
-    monkeypatch.setattr(
-        probe_o9_hosts,
-        "_probe_fixture",
-        lambda out_p, bd: (_build_receipt(), ReviewProfileState.VERIFIED, "verified"),
-    )
+    monkeypatch.setattr(probe_o9_hosts, "_probe_fixture", _writing_stub)
+    monkeypatch.setattr(probe_o9_hosts, "_probe_claude_openrouter", _writing_stub)
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(
         sys,
         "argv",
-        ["probe_o9_hosts.py", "--out-dir", str(tmp_path / "rcpts"), "--targets", "fixture"],
+        ["probe_o9_hosts.py", "--out-dir", str(rcpt_dir), "--targets", "fixture", "claude-openrouter"],
     )
     with pytest.raises(RuntimeError):
         probe_o9_hosts.main()
     assert calls["n"] >= 2
+    assert not new_fixture.exists(), "post-probe dirty failure must not persist new receipt in out_dir"
+    assert existing_claude.read_text(encoding="utf-8") == "BASELINE_EXISTING_RECEIPT"
+    assert capsys.readouterr().out.strip() == ""
 
 
 def test_s2_r9_bounded_io_and_m1_resume_deadline() -> None:
@@ -8584,6 +8599,174 @@ def test_s2_r9_m1_full_resume_past_deadline(
     assert res_m1.process_fully_resumed is False
     ok_m1, code_m1 = probe_o9_hosts._evaluate_deadline_cleanup(res_m1)
     assert ok_m1 is False and code_m1 == "deadline_before_resume"
+
+
+def test_s2_r10_staged_receipt_persistence_and_spawn_pin_reason(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#162 Imp: Stage main() receipts until post-probe digest check; atomic replace leaves zero temp residue."""
+    rcpt_out = tmp_path / "clean_rcpts"
+
+    def _ok_stub(out_p: Path, bd: str) -> tuple[ReviewHostReceipt, ReviewProfileState, str]:
+        assert bd == _BUILD_DIGEST
+        rcpt = _build_receipt()
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(rcpt.to_dict(), indent=2) + "\n", encoding="utf-8")
+        return (rcpt, ReviewProfileState.VERIFIED, "verified")
+
+    def _boom_second(_out_p: Path, _bd: str) -> tuple[ReviewHostReceipt, ReviewProfileState, str]:
+        raise RuntimeError("second target failed")
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(probe_o9_hosts, "_git_build_digest", lambda _repo: _BUILD_DIGEST)
+    monkeypatch.setattr(probe_o9_hosts, "_probe_fixture", _ok_stub)
+    monkeypatch.setattr(probe_o9_hosts, "_probe_claude_openrouter", _boom_second)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["probe_o9_hosts.py", "--out-dir", str(rcpt_out), "--targets", "fixture", "claude-openrouter"],
+    )
+    with pytest.raises(RuntimeError, match="second target failed"):
+        probe_o9_hosts.main()
+    assert not rcpt_out.exists(), "mid-run multi-target abort must not create out_dir or persist partial receipt"
+    assert capsys.readouterr().out.strip() == ""
+
+    # Positive twin: clean multi-target run persists all receipts to out_dir and prints JSON summaries
+    monkeypatch.setattr(probe_o9_hosts, "_probe_claude_openrouter", _ok_stub)
+    assert probe_o9_hosts.main() == 0
+    assert (rcpt_out / "fixture-o9-receipt.json").is_file()
+    assert (rcpt_out / "claude-code-openrouter-o9-receipt.json").is_file()
+    loaded_fix = json.loads((rcpt_out / "fixture-o9-receipt.json").read_text(encoding="utf-8"))
+    assert loaded_fix["build_digest"] == _BUILD_DIGEST
+    assert '"target": "fixture"' in capsys.readouterr().out
+
+    # Direct helper call still persists out_path cleanly when uncontained non-win32 refusal runs
+    monkeypatch.setattr(sys, "platform", "linux")
+    direct_out = tmp_path / "direct" / "fix.json"
+    probe_o9_hosts._probe_fixture(direct_out, _BUILD_DIGEST)
+    assert direct_out.is_file()
+
+    # Atomic writer preserves baseline target and unlinks temp file if os.replace fails mid-persist
+    atomic_target = tmp_path / "atomic" / "fixture-o9-receipt.json"
+    atomic_target.parent.mkdir(parents=True, exist_ok=True)
+    atomic_target.write_text("BASELINE_ATOMIC", encoding="utf-8")
+    monkeypatch.setattr(os, "replace", lambda *_a: (_ for _ in ()).throw(OSError("simulated replace crash")))
+    with pytest.raises(OSError, match="simulated replace crash"):
+        probe_o9_hosts._persist_receipt_json(atomic_target, _build_receipt())
+    assert atomic_target.read_text(encoding="utf-8") == "BASELINE_ATOMIC"
+    assert [p.name for p in atomic_target.parent.iterdir()] == ["fixture-o9-receipt.json"]
+
+
+def test_s2_r10_spawn_pin_preserves_exact_fallback_reason(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#162 Minor: GuardedReviewRunner preserves profile_binding_mismatch and recipient_env_mismatch."""
+    import superbrain.adapters.harness._profile_binding as pb_mod
+    import superbrain.adapters.harness.review_profile as rp_mod
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    input_dir = tmp_path / "input"
+    scratch_dir = tmp_path / "scratch"
+    input_dir.mkdir()
+    scratch_dir.mkdir()
+    exe = _real_fake_exe(tmp_path, "claude")
+    exe_sha = digest_bytes(exe.read_bytes())
+    mcp_file = tmp_path / "mcp.json"
+    mcp_file.write_text('{"mcpServers":{}}', encoding="utf-8")
+    env_ok = {
+        "ANTHROPIC_BASE_URL": "https://openrouter.ai/api",
+        "ANTHROPIC_AUTH_TOKEN": "tok-r10",
+        "ANTHROPIC_MODEL": "z-ai/glm-5.3-flash",
+    }
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(json.dumps({"env": env_ok}), encoding="utf-8")
+    argv = (
+        str(exe.resolve()),
+        "--restricted",
+        "--tools",
+        "",
+        "--mcp-config",
+        str(mcp_file.resolve()),
+        "--settings",
+        str(settings_file.resolve()),
+        "-p",
+    )
+    auth_env = {"ANTHROPIC_MODEL": "z-ai/glm-5.3-flash"}
+    cfg_digest = derive_profile_config_digest(
+        harness_id="claude-code",
+        command_argv=argv,
+        executable_path=exe,
+        executable_sha256=exe_sha,
+        settings_bytes_list=(settings_file.read_bytes(),),
+        mcp_config_bytes_list=(mcp_file.read_bytes(),),
+        authorized_env=auth_env,
+    )
+    fp = ReviewProfileFingerprint(
+        os_name="win32",
+        harness_id="claude-code",
+        host_version="2.1.337",
+        command_argv=argv,
+        profile_config_digest=cfg_digest,
+        recipient_profile=RecipientProfile(
+            harness_id="claude-code",
+            provider_endpoint_digest=digest_bytes(b"https://openrouter.ai/api"),
+            model_config_digest=digest_bytes(b"z-ai/glm-5.3-flash"),
+            account_digest=digest_bytes(b"openrouter-account:tok-r10"),
+        ),
+    )
+    rcpt = _build_receipt(fingerprint=fp)
+    bound = build_authorized_profile_binding(fingerprint=fp, receipt=rcpt, authorized_env=auth_env)
+    now = datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC)
+
+    # After verify_runtime_executable_and_binding passes, spawn-pin TOCTOU drift -> profile_binding_mismatch
+    monkeypatch.setattr(rp_mod, "verify_runtime_executable_and_binding", lambda **_kw: None)
+    monkeypatch.setattr(
+        pb_mod,
+        "derive_profile_config_digest",
+        lambda *_a, **_kw: digest_bytes(b"spawn-time-toctou-cfg-drift"),
+    )
+    runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        accepted_build_digests={_BUILD_DIGEST},
+        base_env={},
+        authorized_env=auth_env,
+        spawn_fn=None,
+        max_age_s=3600.0,
+        profile_binding=bound,
+    )
+    res_drift = runner.run(
+        receipt=rcpt,
+        current_fingerprint=fp,
+        request=ReviewRunRequest(input_dir=input_dir, scratch_dir=scratch_dir, prompt_text="x", deadline_s=2.0),
+        now=now,
+    )
+    assert res_drift.spawned is False
+    assert res_drift.fallback_reason == "profile_binding_mismatch"
+    assert res_drift.verdict.reason == "profile_binding_mismatch"
+
+    # Also confirm allowlist error inside pin_and_verify_profile_for_spawn normalizes to recipient_env_mismatch
+    monkeypatch.setattr(pb_mod, "derive_profile_config_digest", derive_profile_config_digest)
+    monkeypatch.setattr(
+        pb_mod,
+        "_validate_authorized_env_allowlist",
+        lambda *_a, **_kw: (_ for _ in ()).throw(
+            BrainError(ErrorCode.INVALID_INPUT, "unapproved key in authorized_env")
+        ),
+    )
+    with pytest.raises(BrainError, match="recipient_env_mismatch"):
+        with pb_mod.pin_and_verify_profile_for_spawn(bound, fp, authorized_env=auth_env):
+            pass
+    res_env = runner.run(
+        receipt=rcpt,
+        current_fingerprint=fp,
+        request=ReviewRunRequest(input_dir=input_dir, scratch_dir=scratch_dir, prompt_text="x", deadline_s=2.0),
+        now=now,
+    )
+    assert res_env.spawned is False
+    assert res_env.fallback_reason == "recipient_env_mismatch"
 
 
 

@@ -246,6 +246,34 @@ def _evaluate_deadline_cleanup(
     return True, f"ok_win32_job_resumed_contained_n{len(obs.observed_identities)}"
 
 
+def _persist_receipt_json(out_path: Path, receipt: ReviewHostReceipt) -> None:
+    """Atomically write serialized receipt JSON via temporary sibling file and replace."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(receipt.to_dict(), indent=2) + "\n"
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=out_path.parent,
+            prefix=f".{out_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = handle.name
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, out_path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
 def _probe_fixture(out_path: Path, build_digest: str) -> tuple[ReviewHostReceipt, ReviewProfileState, str]:
     if sys.platform != "win32":
         return _write_non_win32_refusal_receipt(
@@ -467,8 +495,7 @@ def _probe_fixture(out_path: Path, build_digest: str) -> tuple[ReviewHostReceipt
             accepted_build_digests={build_digest},
             allow_fixture=True,
         )
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(receipt.to_dict(), indent=2) + "\n", encoding="utf-8")
+        _persist_receipt_json(out_path, receipt)
         return receipt, verdict.state, verdict.reason
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -910,8 +937,7 @@ def _write_non_win32_refusal_receipt(
         accepted_build_digests={build_digest},
         allow_fixture=allow_fixture,
     )
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(receipt.to_dict(), indent=2) + "\n", encoding="utf-8")
+    _persist_receipt_json(out_path, receipt)
     return receipt, verdict.state, verdict.reason
 
 
@@ -1203,8 +1229,7 @@ def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewH
             accepted_build_digests={build_digest},
             allow_fixture=False,
         )
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(receipt.to_dict(), indent=2) + "\n", encoding="utf-8")
+        _persist_receipt_json(out_path, receipt)
         return receipt, verdict.state, verdict.reason
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -1520,8 +1545,7 @@ def _probe_codex_cli(out_path: Path, build_digest: str) -> tuple[ReviewHostRecei
             accepted_build_digests={build_digest},
             allow_fixture=False,
         )
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(receipt.to_dict(), indent=2) + "\n", encoding="utf-8")
+        _persist_receipt_json(out_path, receipt)
         return receipt, verdict.state, verdict.reason
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -1690,32 +1714,45 @@ def main() -> int:
         else digest_bytes(b"super-brain2:non-win32-uncontained")
     )
     out_dir: Path = args.out_dir
+    target_filenames = {
+        "fixture": "fixture-o9-receipt.json",
+        "claude-openrouter": "claude-code-openrouter-o9-receipt.json",
+        "codex": "codex-cli-o9-receipt.json",
+    }
+    stage_dir = Path(tempfile.mkdtemp(prefix="sp4_o9_rcpt_stage_"))
+    staged_entries: list[tuple[str, ReviewHostReceipt, ReviewProfileState, str, Path]] = []
+    try:
+        for target in args.targets:
+            filename = target_filenames[target]
+            stage_path = stage_dir / filename
+            if target == "fixture":
+                rcpt, state, reason = _probe_fixture(stage_path, build_digest)
+            elif target == "claude-openrouter":
+                rcpt, state, reason = _probe_claude_openrouter(stage_path, build_digest)
+            else:
+                rcpt, state, reason = _probe_codex_cli(stage_path, build_digest)
+            staged_entries.append((target, rcpt, state, reason, out_dir / filename))
 
-    for target in args.targets:
-        if target == "fixture":
-            rcpt, state, reason = _probe_fixture(out_dir / "fixture-o9-receipt.json", build_digest)
-        elif target == "claude-openrouter":
-            rcpt, state, reason = _probe_claude_openrouter(
-                out_dir / "claude-code-openrouter-o9-receipt.json",
-                build_digest,
-            )
-        else:
-            rcpt, state, reason = _probe_codex_cli(out_dir / "codex-cli-o9-receipt.json", build_digest)
+        if sys.platform == "win32":
+            post_digest = _git_build_digest(repo_root)
+            if post_digest != build_digest:
+                raise RuntimeError("build_digest drifted during O9 probe execution")
 
-        summary = {
-            "target": target,
-            "receipt_id": rcpt.receipt_id,
-            "receipt_kind": rcpt.receipt_kind.value,
-            "verdict": state.value,
-            "reason": reason,
-            "receipt_digest": rcpt.receipt_digest,
-            "probes": [p.to_dict() for p in rcpt.probes],
-        }
-        print(json.dumps(summary, indent=2))
-    if sys.platform == "win32":
-        post_digest = _git_build_digest(repo_root)
-        if post_digest != build_digest:
-            raise RuntimeError("build_digest drifted during O9 probe execution")
+        for _target, rcpt, _state, _reason, dest_path in staged_entries:
+            _persist_receipt_json(dest_path, rcpt)
+        for target, rcpt, state, reason, _dest_path in staged_entries:
+            summary = {
+                "target": target,
+                "receipt_id": rcpt.receipt_id,
+                "receipt_kind": rcpt.receipt_kind.value,
+                "verdict": state.value,
+                "reason": reason,
+                "receipt_digest": rcpt.receipt_digest,
+                "probes": [p.to_dict() for p in rcpt.probes],
+            }
+            print(json.dumps(summary, indent=2))
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
     return 0
 
 

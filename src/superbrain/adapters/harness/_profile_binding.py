@@ -547,7 +547,10 @@ def pin_and_verify_profile_for_spawn(
             locked_mcp_bytes.append(m_bytes)
 
         if authorized_env:
-            _validate_authorized_env_allowlist(authorized_env, harness_id=current_fingerprint.harness_id)
+            try:
+                _validate_authorized_env_allowlist(authorized_env, harness_id=current_fingerprint.harness_id)
+            except BrainError as exc:
+                raise BrainError(ErrorCode.INVALID_INPUT, "recipient_env_mismatch") from exc
             env_err = _check_env_mapping_against_recipient(
                 authorized_env,
                 current_fingerprint,

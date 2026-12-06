@@ -361,6 +361,9 @@ class GuardedReviewRunner:
                 except BrainError as exc:
                     if not spawn_entered:
                         allowed_reasons = {
+                            "profile_binding_mismatch",
+                            "unverified_profile_binding",
+                            "unpinned_executable",
                             "executable_digest_mismatch",
                             "pinned_config_drifted",
                             "recipient_env_mismatch",
