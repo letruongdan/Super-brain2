@@ -2511,6 +2511,15 @@ def test_default_switch_isolates_acks_and_rates_to_exact_head_ref() -> None:
         (b"<div><em>/builds/cache/</em></div>\n", "absolute_path"),
         (b"<div><span><em>**/builds/cache/**</em></span></div>\n", "absolute_path"),
         (b"<div><span><em><b>/builds/cache/</b></em></span></div>\n", "absolute_path"),
+        (b"> **Read\n> /builds/cache/**\n", "absolute_path"),
+        (b"> > **Read\n> > /builds/cache/**\n", "absolute_path"),
+        (b"See **/builds/cache/**\n===\nnext\n", "absolute_path"),
+        (b"See **/builds/cache/**\n---\nnext\n", "absolute_path"),
+        (b"- a\n    - **/builds/cache/**\n", "absolute_path"),
+        (b"<a href=/builds/cache/>docs</a>\n", "absolute_path"),
+        (b'<a href="/builds/cache/">docs</a>\n', "absolute_path"),
+        (b"<a href='/build-cache'>docs</a>\n", "absolute_path"),
+        (b"Check **a**<b>/builds/cache/</b>\n", "absolute_path"),
         (b"<a><b><c><d><e><f><g>text</g></f></e></d></c></b></a>\n", "absolute_path"),
         (
             (("**a " * 300) + "/builds/cache/" + (" b**" * 300) + "\n").encode("ascii"),
@@ -2582,6 +2591,16 @@ def test_project_content_gate_allows_clean_relative_paths() -> None:
         b"- item 1 **/file.md\n- item 2 **the runbook** first\n\n"
         b"1. first **/file.md\n2. second **the runbook** first\n\n"
         b"> quote **/file.md\n\n> **the runbook**\n\n"
+        b"> quote 1 **/file.md\n> > quote 2 **the runbook**\n\n"
+        b"> quote 1 **/file.md\n> > quote 2 docs/**\n\n"
+        b"> - **/file.md\n> - docs/**\n\n"
+        b"- a\n    - **/file.md\n    - docs/**\n\n"
+        b"H1\n===\n**/file.md\nSub\n===\ndocs/**\n\n"
+        b"H1\n---\n**/file.md\nSub\n---\ndocs/**\n\n"
+        b"<em>docs</em>/runbook.md, **docs**/runbook.md, <code>my</code>/rel/path, "
+        b"<a href=docs/guide/>docs</a>\n\n"
+        b'<a title="builds/cache/">docs</a>\n\n'
+        b"<br/>docs/runbook.md, "
         b"<div><em>fast</em></div>, <code>**rel/path**</code>, "
         b"<a><b><c><d><e><f>docs/runbook.md</f></e></d></c></b></a>, "
         + ("**a " * 300).encode("ascii")
@@ -2681,9 +2700,21 @@ def test_project_content_gate_allows_clean_relative_paths() -> None:
         b"- item 1 **/file.md\n- item 2 **the runbook** first\n",
         b"1. first **/file.md\n2. second **the runbook** first\n",
         b"> quote **/file.md\n\n> **the runbook**\n",
+        b"> quote 1 **/file.md\n> > quote 2 **the runbook**\n",
+        b"- a\n    - **/file.md\n    - docs/**\n",
+        b"    - **/file.md\n  - docs/**\n",
+        b"H1\n===\n**/file.md\nSub\n===\ndocs/**\n",
+        b"H1\n---\n**/file.md\nSub\n---\ndocs/**\n",
+        b"<em>docs</em>/runbook.md\n",
+        b"**docs**/runbook.md\n",
+        b"<code>my</code>/rel/path\n",
+        b"<a href=docs/guide/>docs</a>\n",
+        b'<a title="builds/cache/">docs</a>\n',
+        b"<br/>docs/runbook.md\n",
         b"<a><b><c><d><e><f>docs/runbook.md</f></e></d></c></b></a>\n",
         (("**a " * 300) + "docs/runbook.md" + (" b**" * 300) + "\n").encode("ascii"),
         ("Check */rel/path _rel/path ~rel/path " * 400).encode("ascii"),
+        ("<em>fast</em> " * 3000).encode("ascii"),
     ):
         assert check_project_content((SkillResource("SKILL.md", clean_block),)) == ()
 
@@ -2739,6 +2770,8 @@ def test_approve_merge_and_default_switch_block_numeric_and_backtick_paths() -> 
             b"Nested **/builds/cache/ (see **the runbook**) first** here.\n",
             b"<div><em>/builds/cache/</em></div>\n",
             b"# **/builds/cache/**\n",
+            b"> **Read\n> /builds/cache/**\n",
+            b"<a href=/builds/cache/>docs</a>\n",
             (("**a " * 200) + "/builds/cache/" + (" b**" * 200) + "\n").encode("ascii"),
         ),
         start=1,
@@ -2794,6 +2827,8 @@ def test_approve_merge_and_default_switch_block_numeric_and_backtick_paths() -> 
             ("wrapnest", b"Nested **/builds/cache/ (see **the runbook**) first** here.\n"),
             ("wrapdiv", b"<div><em>/builds/cache/</em></div>\n"),
             ("wraphd", b"# **/builds/cache/**\n"),
+            ("wrapbq", b"> **Read\n> /builds/cache/**\n"),
+            ("wraphref", b"<a href=/builds/cache/>docs</a>\n"),
             ("wrapdeep", (("**a " * 200) + "/builds/cache/" + (" b**" * 200) + "\n").encode("ascii")),
         )
     ):
@@ -3499,10 +3534,12 @@ def test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpecte
         assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
     store.admitted_owner_delivery_indices.clear()
 
-    store.recorded_usage_event_keys.add((refs.owner_id, refs.repo_y, refs.principal_y.principal_id, "u-snap"))
+    event_keys = getattr(store, "recorded_usage_event_keys", None)
+    assert isinstance(event_keys, set), "expected identity-scoped recorded_usage_event_keys ledger"
+    event_keys.add((refs.owner_id, refs.repo_y, refs.principal_y.principal_id, "u-snap"))
     with pytest.raises(AssertionError, match="recorded_usage_event_keys changed unexpectedly"):
         assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
-    store.recorded_usage_event_keys.clear()
+    event_keys.clear()
     store.trust_generation += 1
     with pytest.raises(AssertionError, match="trust_generation changed unexpectedly"):
         assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
@@ -6567,3 +6604,52 @@ def test_record_usage_verifies_live_repo_ownership_and_prevents_stale_grant_repl
         principal=p_a2,
     )
     assert store.skills[rec_p.ref].reuse_read_ack_count == 1
+
+
+def test_register_repo_failure_keeps_policies_grants_principals_and_checkouts_unchanged() -> None:
+    """Round-12 Imp #4: invalid register_repo refuses atomically before altering state."""
+    store, refs = build_repo_xy_batch_dataset()
+    p_orig = Principal("p-r12-orig", refs.owner_id, "codex", "mac-r12-orig")
+    p_new = Principal("p-r12-new", refs.other_owner_id, "codex", "mac-r12-new")
+    store.register_repo(
+        RepoPolicy("repo-r12-atomic", refs.owner_id),
+        principals=(p_orig,),
+        checkout_ids=("chk-r12-orig",),
+    )
+
+    rp = {refs.repo_x: refs.principal_x, refs.repo_y: refs.principal_y, "repo-r12-atomic": p_orig}
+    before = store.capture_state(repo_principals=rp)
+    with pytest.raises(BrainError) as err:
+        store.register_repo(
+            RepoPolicy("repo-r12-atomic", refs.other_owner_id),
+            principals=(p_new,),
+            checkout_ids=("chk-r12-valid-prefix", "   "),
+        )
+    assert err.value.code is ErrorCode.INVALID_INPUT
+    assert_promotion_state_unchanged(before, store.capture_state(repo_principals=rp))
+    assert store.repo_policies["repo-r12-atomic"].owner_id == refs.owner_id
+    assert (p_orig.principal_id, "repo-r12-atomic") in store.grants
+    assert (p_new.principal_id, "repo-r12-atomic") not in store.grants
+    assert p_new.principal_id not in store.registered_principals
+    assert "chk-r12-valid-prefix" not in store.checkout_ids
+
+    # Brand-new repo failure leaves all tables untouched too
+    with pytest.raises(BrainError) as err_new:
+        store.register_repo(
+            RepoPolicy("repo-r12-brandnew", refs.owner_id),
+            principals=(Principal("p-r12-bn", refs.owner_id, "codex", "mac-r12-bn"),),
+            checkout_ids=("chk-r12-bn-good", ""),
+        )
+    assert err_new.value.code is ErrorCode.INVALID_INPUT
+    assert_promotion_state_unchanged(before, store.capture_state(repo_principals=rp))
+
+    # Positive twin: valid checkout_ids commits cleanly
+    store.register_repo(
+        RepoPolicy("repo-r12-atomic", refs.other_owner_id),
+        principals=(p_new,),
+        checkout_ids=("chk-r12-valid-prefix",),
+    )
+    assert store.repo_policies["repo-r12-atomic"].owner_id == refs.other_owner_id
+    assert (p_orig.principal_id, "repo-r12-atomic") not in store.grants
+    assert (p_new.principal_id, "repo-r12-atomic") in store.grants
+    assert "chk-r12-valid-prefix" in store.checkout_ids

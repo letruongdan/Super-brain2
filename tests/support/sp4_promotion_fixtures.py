@@ -106,51 +106,117 @@ _PAIRED_INLINE_SPECS: tuple[tuple[str, re.Pattern[str], re.Pattern[str], re.Patt
     _compile_inline_spec("_", "_", r"\s(\[\"'=,:<~*", r"\s)\]}}\"'.,;!?:>~*"),
     _compile_inline_spec("~~", "~", r"\s(\[\"'=,:<*_", r"\s)\]}}\"'.,;!?:>*_"),
 )
+_QUOTE_PREFIX_RE = re.compile(r"^(?:[ \t]{0,3}>[ \t]?)+")
 _ATX_HEADING_RE = re.compile(r"^[ \t]{0,3}#{1,6}(?:[ \t]|$)")
-_LIST_OR_QUOTE_START_RE = re.compile(r"^[ \t]{0,3}(?:>|[-*+][ \t]+|\d{1,9}[.)][ \t]+)")
-_FENCE_OR_HR_RE = re.compile(
-    r"^[ \t]{0,3}(?:`{3,}|~{3,}|(?:\*[ \t]*){3,}$|(?:-[ \t]*){3,}$|(?:_[ \t]*){3,}$)"
+_LIST_START_RE = re.compile(r"^[ \t]*(?:[-*+][ \t]+|\d{1,9}[.)][ \t]+)")
+_SETEXT_OR_HR_RE = re.compile(
+    r"^[ \t]{0,3}(?:=+|-+|`{3,}.*|~{3,}.*|(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})[ \t]*$"
 )
-_ANGLE_SPAN_RE = re.compile(r"<([^<>\s][^<>]*?)>")
-_HTML_ELEMENT_SPAN_RE = re.compile(r"(<([A-Za-z][A-Za-z0-9-]*)[^>]*>)([^<]+)(</\2\s*>)")
-_HTML_OPEN_TAG_INNER_RE = re.compile(r"[A-Za-z][A-Za-z0-9-]*(?:\s+[^<>]*)?")
+_HTML_BLOCK_OR_VOID_TAGS = frozenset({
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "br",
+    "dd",
+    "details",
+    "dialog",
+    "div",
+    "dl",
+    "dt",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hgroup",
+    "hr",
+    "img",
+    "li",
+    "main",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "section",
+    "table",
+    "tbody",
+    "td",
+    "tfoot",
+    "th",
+    "thead",
+    "tr",
+    "ul",
+    "wbr",
+})
+_HTML_VOID_TAGS = frozenset({"br", "hr", "img", "wbr"})
+_HTML_TAG_OR_ANGLE_RE = re.compile(
+    r"<(/?)([A-Za-z][A-Za-z0-9-]*)(\s+[^<>]*|/)?>|<([^<>\s][^<>]*?)>"
+)
+_ABS_POSIX_AT_START_MULTI_RE = re.compile(
+    rf"/(?!/)(?:{_POSIX_SEG_CHARS}/)+{_POSIX_SEG_CHARS}/?(?=$|[\s)\]}}\"'.,;!?`:<])"
+)
+_ABS_POSIX_AT_START_ROOT_RE = re.compile(
+    rf"/(?!/)(?:{_POSIX_SEG_CHARS})(?:/?)(?=$|[\s)\]}}\"'.,;!?`:<])"
+)
 _MAX_WRAPPER_PASSES = 6
 
 
 def _iter_inline_blocks(text: str) -> list[str]:
-    """Split text into paragraph/block-bounded inline segments so delimiters never pair across blocks."""
+    """Split Markdown text into paragraph/block-bounded inline segments in a single linear pass."""
     blocks: list[str] = []
     current: list[str] = []
-    for line in text.splitlines():
-        if not line.strip():
-            if current:
-                blocks.append("\n".join(current))
-                current.clear()
-            continue
-        if _ATX_HEADING_RE.match(line) or _FENCE_OR_HR_RE.match(line):
-            if current:
-                blocks.append("\n".join(current))
-                current.clear()
-            blocks.append(line)
-            continue
-        if _LIST_OR_QUOTE_START_RE.match(line) and current:
+    cur_quote_depth = 0
+
+    def _flush() -> None:
+        if current:
             blocks.append("\n".join(current))
             current.clear()
+
+    for raw_line in text.splitlines():
+        quote_m = _QUOTE_PREFIX_RE.match(raw_line)
+        q_depth = quote_m.group(0).count(">") if quote_m else 0
+        line = raw_line[quote_m.end() :] if quote_m else raw_line
+        if q_depth != cur_quote_depth:
+            _flush()
+            cur_quote_depth = q_depth
+        if not line.strip():
+            _flush()
+            continue
+        if _ATX_HEADING_RE.match(line):
+            _flush()
+            blocks.append(line)
+            continue
+        if _SETEXT_OR_HR_RE.match(line):
+            _flush()
+            continue
+        if _LIST_START_RE.match(line):
+            _flush()
         current.append(line)
-    if current:
-        blocks.append("\n".join(current))
+    _flush()
     return blocks
+
+
+def _has_raw_abs_posix(text: str) -> bool:
+    return bool(_ABS_POSIX_MULTI_RE.search(text) or _ABS_POSIX_ROOT_RE.search(text))
 
 
 def _mask_balanced_inline_pairs(
     cur: str,
-    buf: list[str],
+    keep: list[bool],
     adj_char: str,
     run_re: re.Pattern[str],
     pre_re: re.Pattern[str],
     post_re: re.Pattern[str],
 ) -> bool:
-    """Mask balanced inline wrapper delimiters in ``buf`` with spaces in O(N) without slice copies."""
+    """Drop balanced inline wrapper delimiters via ``keep`` in O(N) without phantom spaces or slices."""
     changed = False
     stack: list[tuple[int, int]] = []
     text_len = len(cur)
@@ -175,34 +241,64 @@ def _mask_balanced_inline_pairs(
         elif can_close and stack:
             o_start, o_end = stack.pop()
             for idx in range(o_start, o_end):
-                buf[idx] = " "
+                keep[idx] = False
             for idx in range(start, end):
-                buf[idx] = " "
+                keep[idx] = False
             changed = True
         elif can_open:
             stack.append((start, end))
     return changed
 
 
-def _mask_html_and_angle_wrappers(cur: str, buf: list[str]) -> bool:
-    """Mask balanced HTML element tags and non-tag angle wrappers in ``buf`` with spaces."""
-    changed = False
-    for match in _HTML_ELEMENT_SPAN_RE.finditer(cur):
-        for grp in (1, 4):
-            for idx in range(match.start(grp), match.end(grp)):
-                buf[idx] = " "
-        changed = True
-    for match in _ANGLE_SPAN_RE.finditer(cur):
-        inner = match.group(1)
-        if _HTML_OPEN_TAG_INNER_RE.fullmatch(inner):
-            continue
-        if inner.startswith("/") and "/" not in inner[1:]:
-            if re.search(rf"<{re.escape(inner[1:])}(?=[\s>/])", cur[: match.start()], re.IGNORECASE):
-                continue
-        buf[match.start()] = " "
-        buf[match.end() - 1] = " "
-        changed = True
-    return changed
+def _strip_tags_and_scan_attrs(block: str) -> tuple[str, bool]:
+    """Scan tag attributes, reject over-deep HTML nesting, and strip tags in one linear pass."""
+    open_counts: dict[str, int] = {}
+    open_depth = 0
+    chunks: list[str] = []
+    cursor = 0
+    for match in _HTML_TAG_OR_ANGLE_RE.finditer(block):
+        chunks.append(block[cursor : match.start()])
+        cursor = match.end()
+        raw_name = match.group(2)
+        if raw_name is not None:
+            is_close = bool(match.group(1))
+            tag = raw_name.lower()
+            raw_rest = match.group(3) or ""
+            self_close = (
+                not is_close
+                and raw_rest.endswith("/")
+                and (
+                    len(raw_rest) == 1
+                    or raw_rest[-2].isspace()
+                    or raw_rest[-2] in ('"', "'")
+                    or tag in _HTML_VOID_TAGS
+                )
+            )
+            attrs = raw_rest[:-1] if self_close else raw_rest
+            if attrs and _has_raw_abs_posix(attrs):
+                return "", True
+            if not is_close:
+                if _ABS_POSIX_AT_START_MULTI_RE.match(block, match.end()) or _ABS_POSIX_AT_START_ROOT_RE.match(
+                    block, match.end()
+                ):
+                    return "", True
+                if not self_close and tag not in _HTML_VOID_TAGS:
+                    open_depth += 1
+                    if open_depth > _MAX_WRAPPER_PASSES:
+                        return "", True
+                    open_counts[tag] = open_counts.get(tag, 0) + 1
+                chunks.append(" " if tag in _HTML_BLOCK_OR_VOID_TAGS else "")
+            elif open_counts.get(tag, 0) > 0:
+                open_counts[tag] -= 1
+                open_depth = max(0, open_depth - 1)
+                chunks.append(" " if tag in _HTML_BLOCK_OR_VOID_TAGS else "")
+            else:
+                chunks.append(f" /{raw_name}{attrs} ")
+        else:
+            inner = match.group(4) or ""
+            chunks.append(f" {inner} ")
+    chunks.append(block[cursor:])
+    return "".join(chunks), False
 
 
 class SkillScope(StrEnum):
@@ -579,23 +675,25 @@ def verify_ed25519_signature(private_key: Ed25519PrivateKey, message: ApprovalMe
 
 
 def _block_has_abs_posix_path(block: str) -> bool:
-    if _ABS_POSIX_MULTI_RE.search(block) or _ABS_POSIX_ROOT_RE.search(block):
+    if _has_raw_abs_posix(block):
         return True
-    buf = list(block)
-    cur = block
+    cur, blocked = _strip_tags_and_scan_attrs(block)
+    if blocked:
+        return True
+    if _has_raw_abs_posix(cur):
+        return True
     for pass_idx in range(_MAX_WRAPPER_PASSES + 1):
+        keep = [True] * len(cur)
         changed = False
         for adj_char, run_re, pre_re, post_re in _PAIRED_INLINE_SPECS:
-            if _mask_balanced_inline_pairs(cur, buf, adj_char, run_re, pre_re, post_re):
+            if _mask_balanced_inline_pairs(cur, keep, adj_char, run_re, pre_re, post_re):
                 changed = True
-        if _mask_html_and_angle_wrappers(cur, buf):
-            changed = True
         if not changed:
             return False
         if pass_idx >= _MAX_WRAPPER_PASSES:
             return True
-        cur = "".join(buf)
-        if _ABS_POSIX_MULTI_RE.search(cur) or _ABS_POSIX_ROOT_RE.search(cur):
+        cur = "".join(ch for ch, kept in zip(cur, keep, strict=True) if kept)
+        if _has_raw_abs_posix(cur):
             return True
     return True
 
@@ -1243,8 +1341,8 @@ class FixturePromotionStore:
         principals: Sequence[Principal] = (),
         checkout_ids: Sequence[str] = (),
     ) -> None:
-        self.repo_policies[policy.repo_id] = policy
-        self.grants = {
+        validated_checkouts = [require_opaque_id(cid, label="checkout_id") for cid in checkout_ids]
+        next_grants = {
             (pid, rid)
             for pid, rid in self.grants
             if rid != policy.repo_id
@@ -1253,12 +1351,15 @@ class FixturePromotionStore:
                 and reg.owner_id == policy.owner_id
             )
         }
-        for cid in checkout_ids:
-            self.checkout_ids.add(require_opaque_id(cid, label="checkout_id"))
+        next_principals = dict(self.registered_principals)
         for p in principals:
             if p.owner_id == policy.owner_id:
-                self.grants.add((p.principal_id, policy.repo_id))
-                self.registered_principals[p.principal_id] = p
+                next_grants.add((p.principal_id, policy.repo_id))
+                next_principals[p.principal_id] = p
+        self.repo_policies[policy.repo_id] = policy
+        self.grants = next_grants
+        self.registered_principals = next_principals
+        self.checkout_ids.update(validated_checkouts)
 
     def add_signer(
         self,
