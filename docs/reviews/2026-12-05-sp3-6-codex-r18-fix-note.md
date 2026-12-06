@@ -13,7 +13,7 @@ Prepared in accordance with `skills/review-lens/SKILL.md` and `bug-proof-testing
      - Updated `_assert_full_and_partial_chain` (`lines 2654-2766`) across both independent legacy `sections is None` roots (`emp` and `nonemp`) and the populated transition (`pop_sub`, `pop_part_sub`), asserting `skill_status == "stored"` and `SkillStatus.ACTIVE` alongside all 5 expected `sections` keys directly after each `_call_submit` without calling `_activate_sub`.
      - Updated the approval-required populated `harness_notes` transition branch (`r12_appr_sub`, `r12_appr_pop_sub`, `r12_appr_part_sub`, `lines 2911-2992`) to assert `"pending_approval"` / `SkillStatus.PENDING_APPROVAL` before `_activate_sub` and `SkillStatus.ACTIVE` plus all 5 `sections` keys after each activation.
      - Verified the remaining `_activate_sub` call site (`r12_draft_sub` at `line 2895`, which carries `procedure="Run bash -c 'true'"`) still exercises the `pending_approval` -> `activate_skill` -> `ACTIVE` path, and verified zero `.sections[` subscripting remains across `tests/` (`git grep -n "\.sections\[" tests/` exit `1`).
-   - Checked `src/superbrain/application/skills.py` (`_build_revision_effect`, around `line 367`): zero production changes needed (`0` `src/` edits from `8bd2be69`); low-risk non-indirect revisions persist `"stored"` / `SkillStatus.ACTIVE` directly while `indirect_command` revisions route through `"pending_approval"` / `SkillStatus.PENDING_APPROVAL`.
+   - Checked `src/superbrain/application/skills.py` (`_build_revision_effect`, `line 370`): zero production changes needed (`0` `src/` edits from `8bd2be69`); low-risk non-indirect revisions persist `"stored"` / `SkillStatus.ACTIVE` directly while `indirect_command` revisions route through `"pending_approval"` / `SkillStatus.PENDING_APPROVAL`.
 3. **Lens table.**
 
 | Lens | Status | Notes |
@@ -107,7 +107,7 @@ Archive path: `C:\Users\letru\.gemini\antigravity\brain\23376fef-903b-4c91-84ac-
   - `IMPORTED_MODULE_PATH: C:\Users\letru\AppData\Local\Temp\sb2_r19_iso_mut\src\superbrain\application\skills.py`
 
 - **Mutant R18-01a — Force Low-Risk Auto-Activated `skill_patch` to `PENDING_APPROVAL`:**
-  - **Target:** `src/superbrain/application/skills.py:367` (`index 9c1a1cc..e83afbf 100644`, `MUTATED_SRC_BLOB: e83afbfbd3b905f8abb56fe2471eade58381e038`, `ISO_STATUS_DURING_MUTATION:  M src/superbrain/application/skills.py`).
+  - **Target:** `src/superbrain/application/skills.py:370` (diff hunk `@@ -367,7 +367,7 @@`, `index 9c1a1cc..e83afbf 100644`, `MUTATED_SRC_BLOB: e83afbfbd3b905f8abb56fe2471eade58381e038`, `ISO_STATUS_DURING_MUTATION:  M src/superbrain/application/skills.py`).
   - **Command & RED FAIL (`mutants_r19.log:10-54`):**
     - `"C:\Users\letru\.gemini\antigravity\worktrees\Super-brain2\execute_sprint_3_plan\.venv\Scripts\python.exe" -m pytest -vv --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="C:\Users\letru\AppData\Local\Temp\sb2_r19_mut_a" "tests/integration/test_sp3_skill_submission.py::test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences"`
     - `EXIT_CODE: 1` (`1 failed in 6.54s`): fails at `tests\integration\test_sp3_skill_submission.py:2868` inside `_assert_full_and_partial_chain` (`line 2681`, `AssertionError: assert 'pending_approval' == 'stored'`).
@@ -118,7 +118,7 @@ Archive path: `C:\Users\letru\.gemini\antigravity\brain\23376fef-903b-4c91-84ac-
     - `EXIT_CODE: 0` (`1 passed in 17.79s`).
 
 - **Mutant R18-01b — Route `indirect_command` `skill_patch` Directly to `stored` / `ACTIVE`:**
-  - **Target:** `src/superbrain/application/skills.py:367` (`index 9c1a1cc..7de029b 100644`, `MUTATED_SRC_BLOB: 7de029bf1a58415415b8f77cfc3ce51d6b07192a`, `ISO_STATUS_DURING_MUTATION:  M src/superbrain/application/skills.py`).
+  - **Target:** `src/superbrain/application/skills.py:370` (diff hunk `@@ -367,7 +367,7 @@`, `index 9c1a1cc..7de029b 100644`, `MUTATED_SRC_BLOB: 7de029bf1a58415415b8f77cfc3ce51d6b07192a`, `ISO_STATUS_DURING_MUTATION:  M src/superbrain/application/skills.py`).
   - **Command & RED FAIL (`mutants_r19.log:75-115`):**
     - `"C:\Users\letru\.gemini\antigravity\worktrees\Super-brain2\execute_sprint_3_plan\.venv\Scripts\python.exe" -m pytest -vv --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="C:\Users\letru\AppData\Local\Temp\sb2_r19_mut_b" "tests/integration/test_sp3_skill_submission.py::test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences"`
     - `EXIT_CODE: 1` (`1 failed in 12.92s`): fails at `tests\integration\test_sp3_skill_submission.py:2951` (`assert r12_appr_pop_sub["skill_status"] == "pending_approval"`, `AssertionError: assert 'stored' == 'pending_approval'`).

@@ -81,7 +81,7 @@ index 252731e..9c7b6eb 100644
              "ambiguous legacy skill markdown; supply all content fields in skill_patch",
 ```
 
-**Exact command:** `uv run pytest -q --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r15_mut1" "tests/integration/test_sp3_skill_submission.py::test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences"` *(re-verified un-elided with `-vv` in `mutants_r16.log:1-45`)*
+**Exact command:** `uv run pytest -q --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r15_mut1" "tests/integration/test_sp3_skill_submission.py::test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences"` *(re-verified un-elided FAIL run with `-vv` in `mutants_r16.log:1-33`)*
 
 **Full un-elided FAIL output (`sb2_r15_mut1`):**
 ```text

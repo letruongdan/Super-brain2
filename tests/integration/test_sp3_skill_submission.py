@@ -16,6 +16,7 @@ import sqlite3
 import struct
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -613,11 +614,53 @@ def test_high_risk_classifier_skill_activate_and_proposals_guard(trusted_tmp: Pa
             recovery_scope=RecoveryScope.NONE, nonce=n_exec.nonce, expires_at=n_exec.expires_at,
         )
         svc.activate_skill(ref=ref_exec, approval=apr_exec, signer_id=signer_id, channel=ApprovalChannel.SSH_KEY)
+        exec_act_rev = skills.read_revision_by_ref(ref_exec)
+        assert exec_act_rev is not None and exec_act_rev.status is SkillStatus.ACTIVE
+        exec_expected: dict[str, str | None] = {
+            "when_to_use": "Testing executable flag inheritance",
+            "procedure": "Read manual note.",
+            "pitfalls": "None",
+            "verification": "Ok",
+            "harness_notes": None,
+        }
+        assert exec_act_rev.sections is not None and dict(exec_act_rev.sections) == exec_expected
+        assert exec_act_rev.sections.get("harness_notes") is None
         text_patch_on_exec = _call_submit(
             bridge, rt, cred, task_id=task_id, session_id="sess-hr", scope=scope, idem_key=_k("sub-patch-exec"),
             extra={"skill_patch": {"base_ref": ref_exec.to_dict(), "verification": "Verify executable preserved"}},
         )
         assert text_patch_on_exec["skill_status"] == "pending_approval"
+        ref_patch_exec = SkillRef.from_dict(text_patch_on_exec["skill_ref"])
+        patch_exec_pre = skills.read_revision_by_ref(ref_patch_exec)
+        assert patch_exec_pre is not None and patch_exec_pre.status is SkillStatus.PENDING_APPROVAL
+        patch_exec_expected: dict[str, str | None] = {
+            "when_to_use": "Testing executable flag inheritance",
+            "procedure": "Read manual note.",
+            "pitfalls": "None",
+            "verification": "Verify executable preserved",
+            "harness_notes": None,
+        }
+        assert patch_exec_pre.sections is not None and dict(patch_exec_pre.sections) == patch_exec_expected
+        subj_patch_exec = str(text_patch_on_exec["proposal_ref"])
+        n_patch_exec = rt.policy.issue_nonce(
+            action=ApprovalAction.SKILL_ACTIVATE, subject_id=subj_patch_exec, risk_level=RiskLevel.HIGH
+        )
+        apr_patch_exec = ApprovalMessage(
+            store_id=rt.store.store_id, owner_id="dan", trust_generation=rt.policy.trust_generation(),
+            action=ApprovalAction.SKILL_ACTIVATE, subject_id=subj_patch_exec,
+            subject_revision=ref_patch_exec.revision,
+            resource_digests=_activation_digests(
+                ref_patch_exec, scope_value="project", repo_key=ws.repo_id, base_ref=ref_exec
+            ),
+            target_files=(), risk_level=RiskLevel.HIGH, risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.NONE, nonce=n_patch_exec.nonce, expires_at=n_patch_exec.expires_at,
+        )
+        svc.activate_skill(
+            ref=ref_patch_exec, approval=apr_patch_exec, signer_id=signer_id, channel=ApprovalChannel.SSH_KEY
+        )
+        patch_exec_act = skills.read_revision_by_ref(ref_patch_exec)
+        assert patch_exec_act is not None and patch_exec_act.status is SkillStatus.ACTIVE
+        assert patch_exec_act.sections is not None and dict(patch_exec_act.sections) == patch_exec_expected
 
         # C3 allowlist & indirect execution patterns: .dll, extensionless script, indirect "python3 refs/run.txt"
         c3_cases: tuple[tuple[str, dict[str, JsonValue]], ...] = (
@@ -2616,11 +2659,18 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                 "harness_notes": None,
             }
 
-        def _activate_sub(sub_payload: dict[str, JsonValue], *, base_ref: SkillRef | None = None) -> SkillRef:
+        def _activate_sub(
+            sub_payload: dict[str, JsonValue],
+            *,
+            base_ref: SkillRef | None = None,
+            expected_sections: Mapping[str, str | None],
+        ) -> SkillRef:
             _sub_ref = SkillRef.from_dict(sub_payload["skill_ref"])  # type: ignore[arg-type]
             assert sub_payload.get("skill_status") == "pending_approval", sub_payload
             _cur_rev = skills.read_revision_by_ref(_sub_ref)
             assert _cur_rev is not None and _cur_rev.status is SkillStatus.PENDING_APPROVAL, _cur_rev
+            assert _cur_rev.sections is not None and dict(_cur_rev.sections) == dict(expected_sections), _cur_rev
+            assert type(_cur_rev.sections.get("harness_notes")) is type(expected_sections["harness_notes"])
             _subj = str(
                 sub_payload.get("proposal_ref")
                 or f"skill_activate.{_sub_ref.skill_id}.{_sub_ref.revision_epoch}.{_sub_ref.revision}"
@@ -2649,6 +2699,9 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
             svc.activate_skill(ref=_sub_ref, approval=_msg, signer_id=signer_id, channel=ApprovalChannel.SSH_KEY)
             _act_rev = skills.read_revision_by_ref(_sub_ref)
             assert _act_rev is not None and _act_rev.status is SkillStatus.ACTIVE, _act_rev
+            assert _act_rev.title == _cur_rev.title
+            assert _act_rev.sections is not None and dict(_act_rev.sections) == dict(expected_sections), _act_rev
+            assert type(_act_rev.sections.get("harness_notes")) is type(expected_sections["harness_notes"])
             return _sub_ref
 
         def _assert_full_and_partial_chain(
@@ -2882,32 +2935,37 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                 }
             },
         )
+        assert r12_draft_sub["skill_status"] == "pending_approval"
         r12_sd_ref = SkillRef.from_dict(r12_draft_sub["skill_ref"])
         r12_sd_rev = skills.read_revision_by_ref(r12_sd_ref)
-        assert r12_sd_rev is not None and r12_sd_rev.sections is not None
-        assert dict(r12_sd_rev.sections) == {
+        r12_sd_expected: dict[str, str | None] = {
             "when_to_use": "W",
             "procedure": "Run bash -c 'true'",
             "pitfalls": "Q",
             "verification": "V",
             "harness_notes": None,
         }
-        _activate_sub(r12_draft_sub)
+        assert r12_sd_rev is not None and r12_sd_rev.status is SkillStatus.PENDING_APPROVAL
+        assert r12_sd_rev.sections is not None and dict(r12_sd_rev.sections) == r12_sd_expected
+        r12_sd_ref = _activate_sub(r12_draft_sub, expected_sections=r12_sd_expected)
         r12_sd_patch = _call_submit(
             br, rt, cred, task_id=task_id, session_id="s-r12-sdp", scope=scope, idem_key=_k("r12-sdp"),
             extra={"skill_patch": {"base_ref": r12_sd_ref.to_dict(), "verification": "V2"}},
         )
-        r12_sdp_rev = skills.read_revision_by_ref(SkillRef.from_dict(r12_sd_patch["skill_ref"]))
-        assert r12_sdp_rev is not None and r12_sdp_rev.sections is not None
-        assert r12_sdp_rev.title == r12_draft_title
-        assert dict(r12_sdp_rev.sections) == {
+        assert r12_sd_patch["skill_status"] == "pending_approval"
+        r12_sdp_expected: dict[str, str | None] = {
             "when_to_use": "W",
             "procedure": "Run bash -c 'true'",
             "pitfalls": "Q",
             "verification": "V2",
             "harness_notes": None,
         }
-        # Approval-required (PENDING_APPROVAL via indirect_command) populated harness_notes="" -> non-empty flow:
+        r12_sdp_rev = skills.read_revision_by_ref(SkillRef.from_dict(r12_sd_patch["skill_ref"]))
+        assert r12_sdp_rev is not None and r12_sdp_rev.status is SkillStatus.PENDING_APPROVAL
+        assert r12_sdp_rev.title == r12_draft_title
+        assert r12_sdp_rev.sections is not None and dict(r12_sdp_rev.sections) == r12_sdp_expected
+        _activate_sub(r12_sd_patch, base_ref=r12_sd_ref, expected_sections=r12_sdp_expected)
+        # Approval-required (PENDING_APPROVAL via indirect_command) harness_notes="" -> empty partial -> non-empty flow:
         r12_appr_sub = _call_submit(
             br, rt, cred, task_id=task_id, session_id="s-r12-appr", scope=scope, idem_key=_k("r12-appr"),
             extra={
@@ -2924,22 +2982,42 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
         assert r12_appr_sub["skill_status"] == "pending_approval"
         r12_appr_ref = SkillRef.from_dict(r12_appr_sub["skill_ref"])
         r12_appr_rev = skills.read_revision_by_ref(r12_appr_ref)
-        assert r12_appr_rev is not None and r12_appr_rev.sections is not None
-        assert r12_appr_rev.status is SkillStatus.PENDING_APPROVAL
-        assert dict(r12_appr_rev.sections) == {
+        r12_appr_expected: dict[str, str | None] = {
             "when_to_use": "W",
             "procedure": "Run bash -c 'true'",
             "pitfalls": "Q",
             "verification": "V",
             "harness_notes": "",
         }
+        assert r12_appr_rev is not None and r12_appr_rev.sections is not None
+        assert r12_appr_rev.status is SkillStatus.PENDING_APPROVAL
+        assert dict(r12_appr_rev.sections) == r12_appr_expected
         assert type(r12_appr_rev.sections.get("harness_notes")) is str
-        _activate_sub(r12_appr_sub)
+        r12_appr_ref = _activate_sub(r12_appr_sub, expected_sections=r12_appr_expected)
+        r12_appr_empty_part_sub = _call_submit(
+            br, rt, cred, task_id=task_id, session_id="s-r12-aep", scope=scope, idem_key=_k("r12-aep"),
+            extra={"skill_patch": {"base_ref": r12_appr_ref.to_dict(), "verification": "V1b"}},
+        )
+        assert r12_appr_empty_part_sub["skill_status"] == "pending_approval"
+        r12_appr_ep_pre = skills.read_revision_by_ref(SkillRef.from_dict(r12_appr_empty_part_sub["skill_ref"]))
+        r12_appr_ep_expected: dict[str, str | None] = {
+            "when_to_use": "W",
+            "procedure": "Run bash -c 'true'",
+            "pitfalls": "Q",
+            "verification": "V1b",
+            "harness_notes": "",
+        }
+        assert r12_appr_ep_pre is not None and r12_appr_ep_pre.status is SkillStatus.PENDING_APPROVAL
+        assert r12_appr_ep_pre.sections is not None and dict(r12_appr_ep_pre.sections) == r12_appr_ep_expected
+        assert type(r12_appr_ep_pre.sections.get("harness_notes")) is str
+        r12_appr_empty_part_ref = _activate_sub(
+            r12_appr_empty_part_sub, base_ref=r12_appr_ref, expected_sections=r12_appr_ep_expected
+        )
         r12_appr_pop_sub = _call_submit(
             br, rt, cred, task_id=task_id, session_id="s-r12-apop", scope=scope, idem_key=_k("r12-apop"),
             extra={
                 "skill_patch": {
-                    "base_ref": r12_appr_ref.to_dict(),
+                    "base_ref": r12_appr_empty_part_ref.to_dict(),
                     "when_to_use": "W",
                     "procedure": "Run bash -c 'true'",
                     "pitfalls": "Q",
@@ -2950,46 +3028,33 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
         )
         assert r12_appr_pop_sub["skill_status"] == "pending_approval"
         r12_appr_pop_pre = skills.read_revision_by_ref(SkillRef.from_dict(r12_appr_pop_sub["skill_ref"]))
-        assert r12_appr_pop_pre is not None and r12_appr_pop_pre.status is SkillStatus.PENDING_APPROVAL
-        r12_appr_pop_ref = _activate_sub(r12_appr_pop_sub, base_ref=r12_appr_ref)
-        r12_appr_pop_rev = skills.read_revision_by_ref(r12_appr_pop_ref)
-        assert r12_appr_pop_rev is not None and r12_appr_pop_rev.status is SkillStatus.ACTIVE
-        assert r12_appr_pop_rev.sections is not None
-        assert dict(r12_appr_pop_rev.sections) == {
+        r12_appr_pop_expected: dict[str, str | None] = {
             "when_to_use": "W",
             "procedure": "Run bash -c 'true'",
             "pitfalls": "Q",
             "verification": "V2",
             "harness_notes": "PopNotes approval",
         }
-        assert type(r12_appr_pop_rev.sections.get("harness_notes")) is str
+        assert r12_appr_pop_pre is not None and r12_appr_pop_pre.status is SkillStatus.PENDING_APPROVAL
+        r12_appr_pop_ref = _activate_sub(
+            r12_appr_pop_sub, base_ref=r12_appr_empty_part_ref, expected_sections=r12_appr_pop_expected
+        )
         r12_appr_part_sub = _call_submit(
             br, rt, cred, task_id=task_id, session_id="s-r12-app", scope=scope, idem_key=_k("r12-app"),
             extra={"skill_patch": {"base_ref": r12_appr_pop_ref.to_dict(), "verification": "V3"}},
         )
         assert r12_appr_part_sub["skill_status"] == "pending_approval"
         r12_appr_part_pre = skills.read_revision_by_ref(SkillRef.from_dict(r12_appr_part_sub["skill_ref"]))
+        r12_appr_part_expected: dict[str, str | None] = {
+            "when_to_use": "W",
+            "procedure": "Run bash -c 'true'",
+            "pitfalls": "Q",
+            "verification": "V3",
+            "harness_notes": "PopNotes approval",
+        }
         assert r12_appr_part_pre is not None and r12_appr_part_pre.status is SkillStatus.PENDING_APPROVAL
-        assert r12_appr_part_pre.sections is not None
-        assert dict(r12_appr_part_pre.sections) == {
-            "when_to_use": "W",
-            "procedure": "Run bash -c 'true'",
-            "pitfalls": "Q",
-            "verification": "V3",
-            "harness_notes": "PopNotes approval",
-        }
-        r12_appr_part_ref = _activate_sub(r12_appr_part_sub, base_ref=r12_appr_pop_ref)
-        r12_appr_part_rev = skills.read_revision_by_ref(r12_appr_part_ref)
-        assert r12_appr_part_rev is not None and r12_appr_part_rev.status is SkillStatus.ACTIVE
-        assert r12_appr_part_rev.sections is not None
-        assert dict(r12_appr_part_rev.sections) == {
-            "when_to_use": "W",
-            "procedure": "Run bash -c 'true'",
-            "pitfalls": "Q",
-            "verification": "V3",
-            "harness_notes": "PopNotes approval",
-        }
-        assert type(r12_appr_part_rev.sections.get("harness_notes")) is str
+        assert r12_appr_part_pre.sections is not None and dict(r12_appr_part_pre.sections) == r12_appr_part_expected
+        _activate_sub(r12_appr_part_sub, base_ref=r12_appr_pop_ref, expected_sections=r12_appr_part_expected)
 
         # Codex R13-01 129-char boundary positive control: prefix > MAX_SKILL_TITLE_CHARS leaves 1 valid split
         r13_w129 = "~~~\n" + ("A" * 104) + "\n\n## When to Use\n~~~ md\n~~~"
