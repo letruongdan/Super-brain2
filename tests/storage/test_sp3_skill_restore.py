@@ -2955,6 +2955,34 @@ def test_snapshot_root_tree_junction_and_broken_symlink(
         is False
     )
     assert _matches_symlink_dst([(".", "dir")], "dangling_det", missing_dst) is False
+    assert (
+        _matches_symlink_dst(
+            [(".", "dir"), *([("dangling_det", f"symlink:{missing_dst}")] * 2)],
+            "dangling_det",
+            missing_dst,
+        )
+        is False
+    )
+    assert (
+        _matches_symlink_dst(
+            [
+                (".", "dir"),
+                ("dangling_det", f"symlink:{missing_dst}"),
+                ("dangling_det", f"symlink:{sym_root / 'other'}"),
+            ],
+            "dangling_det",
+            missing_dst,
+        )
+        is False
+    )
+    assert (
+        _matches_symlink_dst(
+            [(".", "dir"), ("dangling_det", f"symlink:{missing_dst}"), ("dangling_det", _UnreadableTarget("symlink"))],
+            "dangling_det",
+            missing_dst,
+        )
+        is False
+    )
 
 
 def test_snapshot_root_tree_real_broken_symlink(trusted_tmp: Path) -> None:

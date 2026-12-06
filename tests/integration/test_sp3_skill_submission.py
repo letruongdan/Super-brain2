@@ -1674,12 +1674,12 @@ def test_codex_remediation_c2_i1_i2_i3_i4_i7_i10(trusted_tmp: Path) -> None:
             with pytest.raises(BrainError) as exc_sig:
                 ed_probe.verify(probe_msg, channel=ApprovalChannel.SSH_KEY, public_key=pub_line, signature=bad_sig)
             assert exc_sig.value.code is exp_code
-        oversized_msg = ApprovalMessage(
+        max_base = ApprovalMessage(
             store_id=store_id,
             owner_id="dan",
             trust_generation=rt.policy.trust_generation(),
             action=ApprovalAction.SKILL_ACTIVATE,
-            subject_id="s" * (8 * 1024 * 1024),
+            subject_id="x",
             subject_revision=1,
             resource_digests=(),
             target_files=(),
@@ -1689,9 +1689,104 @@ def test_codex_remediation_c2_i1_i2_i3_i4_i7_i10(trusted_tmp: Path) -> None:
             nonce="n-big",
             expires_at=clock.now() + dt.timedelta(minutes=5),
         )
+        msg_overhead = len(max_base.canonical_bytes()) - 1
+        max_subject_len = 8 * 1024 * 1024 - msg_overhead
+        exact_max_msg = ApprovalMessage(
+            store_id=store_id,
+            owner_id="dan",
+            trust_generation=rt.policy.trust_generation(),
+            action=ApprovalAction.SKILL_ACTIVATE,
+            subject_id="s" * max_subject_len,
+            subject_revision=1,
+            resource_digests=(),
+            target_files=(),
+            risk_level=RiskLevel.HIGH,
+            risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.NONE,
+            nonce="n-big",
+            expires_at=clock.now() + dt.timedelta(minutes=5),
+        )
+        assert len(exact_max_msg.canonical_bytes()) == 8 * 1024 * 1024
+        exact_max_sig = priv_key.sign(exact_max_msg.canonical_bytes())
+        assert (
+            ed_probe.verify(
+                exact_max_msg, channel=ApprovalChannel.SSH_KEY, public_key=pub_line, signature=exact_max_sig
+            )
+            is AssuranceLevel.KEY_AUTHORIZATION
+        )
+        with pytest.raises(BrainError) as exc_max_bad_sig:
+            ed_probe.verify(
+                exact_max_msg,
+                channel=ApprovalChannel.SSH_KEY,
+                public_key=pub_line,
+                signature=b"\x00" * len(exact_max_sig),
+            )
+        assert exc_max_bad_sig.value.code is ErrorCode.UNAUTHENTICATED
+
+        oversized_msg = ApprovalMessage(
+            store_id=store_id,
+            owner_id="dan",
+            trust_generation=rt.policy.trust_generation(),
+            action=ApprovalAction.SKILL_ACTIVATE,
+            subject_id="s" * (max_subject_len + 1),
+            subject_revision=1,
+            resource_digests=(),
+            target_files=(),
+            risk_level=RiskLevel.HIGH,
+            risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.NONE,
+            nonce="n-big",
+            expires_at=clock.now() + dt.timedelta(minutes=5),
+        )
+        assert len(oversized_msg.canonical_bytes()) == 8 * 1024 * 1024 + 1
+        oversized_sig = priv_key.sign(oversized_msg.canonical_bytes())
         with pytest.raises(BrainError) as exc_big:
-            ed_probe.verify(oversized_msg, channel=ApprovalChannel.SSH_KEY, public_key=pub_line, signature=valid_sig)
+            ed_probe.verify(
+                oversized_msg, channel=ApprovalChannel.SSH_KEY, public_key=pub_line, signature=oversized_sig
+            )
         assert exc_big.value.code is ErrorCode.INVALID_INPUT
+
+        utf8_probe_msg = ApprovalMessage(
+            store_id=store_id,
+            owner_id="dan",
+            trust_generation=rt.policy.trust_generation(),
+            action=ApprovalAction.SKILL_ACTIVATE,
+            subject_id="\u00e9",
+            subject_revision=1,
+            resource_digests=(),
+            target_files=(),
+            risk_level=RiskLevel.HIGH,
+            risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.NONE,
+            nonce="n-big",
+            expires_at=clock.now() + dt.timedelta(minutes=5),
+        )
+        utf8_char_bytes = len(utf8_probe_msg.canonical_bytes()) - msg_overhead
+        assert utf8_char_bytes >= 2
+        utf8_over_id = ("s" * (max_subject_len - utf8_char_bytes + 1)) + "\u00e9"
+        assert len(utf8_over_id) <= max_subject_len
+        utf8_over_msg = ApprovalMessage(
+            store_id=store_id,
+            owner_id="dan",
+            trust_generation=rt.policy.trust_generation(),
+            action=ApprovalAction.SKILL_ACTIVATE,
+            subject_id=utf8_over_id,
+            subject_revision=1,
+            resource_digests=(),
+            target_files=(),
+            risk_level=RiskLevel.HIGH,
+            risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.NONE,
+            nonce="n-big",
+            expires_at=clock.now() + dt.timedelta(minutes=5),
+        )
+        assert len(utf8_over_msg.canonical_bytes()) == 8 * 1024 * 1024 + 1
+        utf8_over_sig = priv_key.sign(utf8_over_msg.canonical_bytes())
+        with pytest.raises(BrainError) as exc_utf8_big:
+            ed_probe.verify(
+                utf8_over_msg, channel=ApprovalChannel.SSH_KEY, public_key=pub_line, signature=utf8_over_sig
+            )
+        assert exc_utf8_big.value.code is ErrorCode.INVALID_INPUT
         trunc_blob = base64.b64encode(struct.pack(">I", 11) + b"ssh-ed25519").decode("ascii")
         short_key_blob = base64.b64encode(
             struct.pack(">I", 11) + b"ssh-ed25519" + struct.pack(">I", 31) + raw_key[:31]
