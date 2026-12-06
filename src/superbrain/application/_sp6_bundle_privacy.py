@@ -45,14 +45,14 @@ _FIXED_TRIGGER_RE = re.compile(
     r"password|passwd|pwd|passphrase|secret|api[_-]?key|access[_-]?token|"
     r"refresh[_-]?token|client[_-]?secret|auth[_-]?token|private[_-]?key)"
 )
-_TOKEN_CHAR_RE: dict[str, re.Pattern[str]] = {
-    "github_pat_": re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
-    "gh": re.compile(r"gh[pousr]_[A-Za-z0-9_]{16,}"),
-    "sk-": re.compile(r"sk-[A-Za-z0-9_-]{16,}"),
-    "xox": re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"),
-    "AIza": re.compile(r"AIza[0-9A-Za-z_-]{35}"),
-    "eyJ": re.compile(r"eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"),
-}
+_TOKEN_PREFIX_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("github_pat_", re.compile(r"github_pat_[A-Za-z0-9_]{20,}")),
+    ("gh", re.compile(r"gh[pousr]_[A-Za-z0-9_]{16,}")),
+    ("sk-", re.compile(r"sk-[A-Za-z0-9_-]{16,}")),
+    ("xox", re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}")),
+    ("AIza", re.compile(r"AIza[0-9A-Za-z_-]{35}")),
+)
+_JWT_RUN_RE = re.compile(r"[A-Za-z0-9_.-]+")
 _AKIA_AT = re.compile(r"(?:AKIA|ASIA)[0-9A-Z]{16}")
 _AUTH_HEADER_AT = re.compile(r"(?i)(?:authorization|proxy-authorization)[ \t]{0,16}[:=][ \t]{0,16}[^\r\n,;]+")
 _AUTH_SCHEME_AT = re.compile(r"(?i)(?:bearer|basic|token)[ \t]{1,16}[A-Za-z0-9._~+/=-]{8,}")
@@ -290,8 +290,32 @@ def _match_blocked_linear(segs: list[str], policy: FilterPolicy) -> bool:
     return False
 
 
+def _build_eyj_spans(joined: str) -> dict[int, int]:
+    """Map every valid SP1 JWT start offset in ``joined`` to its match end in strictly ``O(N)`` time."""
+    spans: dict[int, int] = {}
+    for run in _JWT_RUN_RE.finditer(joined):
+        s, e = run.start(), run.end()
+        if joined.count(".", s, e) < 2 or "eyJ" not in joined[s:e]:
+            continue
+        parts = joined[s:e].split(".")
+        starts = [s]
+        for part in parts[:-1]:
+            starts.append(starts[-1] + len(part) + 1)
+        for j in range(len(parts) - 2):
+            p0, p1, p2 = parts[j], parts[j + 1], parts[j + 2]
+            if len(p1) < 4 or len(p2) < 4 or "eyJ" not in p0:
+                continue
+            p0_base, p0_end, end2 = starts[j], starts[j] + len(p0), starts[j + 2] + len(p2)
+            idx = 0
+            while (hit := p0.find("eyJ", idx)) != -1:
+                if p0_end - (p0_base + hit) >= 7:
+                    spans[p0_base + hit] = end2
+                idx = hit + 1
+    return spans
+
+
 def _iter_trigger_snippets(segs: list[str]) -> Iterator[str]:
-    """Yield SP1-exact trigger substrings lazily in ``O(N)`` without compound-keyword shadowing."""
+    """Yield SP1-exact trigger substrings lazily in ``O(N)`` without casefold or shadowing drift."""
     if not segs:
         return
     joined = "".join(segs)
@@ -304,6 +328,7 @@ def _iter_trigger_snippets(segs: list[str]) -> Iterator[str]:
         off += len(seg)
         end_set.add(off)
     seen: set[str] = set()
+    eyj_spans: dict[int, int] | None = None
     cursor = 0
     while (match := _FIXED_TRIGGER_RE.search(joined, cursor)) is not None:
         pos = match.start()
@@ -319,34 +344,22 @@ def _iter_trigger_snippets(segs: list[str]) -> Iterator[str]:
                 and _AKIA_AT.match(joined, pos) is not None
             ):
                 snip = joined[pos:pos + 20]
-        elif tok == "github_pat_":
-            if (tok_m := _TOKEN_CHAR_RE["github_pat_"].match(joined, pos)) is not None:
-                snip = tok_m.group(0)
-        elif tok.startswith("gh"):
-            if (tok_m := _TOKEN_CHAR_RE["gh"].match(joined, pos)) is not None:
-                snip = tok_m.group(0)
-        elif tok == "sk-":
-            if (tok_m := _TOKEN_CHAR_RE["sk-"].match(joined, pos)) is not None:
-                snip = tok_m.group(0)
-        elif tok.startswith("xox"):
-            if (tok_m := _TOKEN_CHAR_RE["xox"].match(joined, pos)) is not None:
-                snip = tok_m.group(0)
-        elif tok == "AIza":
-            if (tok_m := _TOKEN_CHAR_RE["AIza"].match(joined, pos)) is not None:
-                snip = tok_m.group(0)
         elif tok == "eyJ":
-            if (tok_m := _TOKEN_CHAR_RE["eyJ"].match(joined, pos)) is not None:
+            if eyj_spans is None:
+                eyj_spans = _build_eyj_spans(joined)
+            if (end_pos := eyj_spans.get(pos)) is not None:
+                snip = joined[pos:end_pos]
+        elif (pref_rx := next((rx for pfx, rx in _TOKEN_PREFIX_RES if tok.startswith(pfx)), None)) is not None:
+            if (tok_m := pref_rx.match(joined, pos)) is not None:
                 snip = tok_m.group(0)
-        else:
-            low_tok = tok.lower()
-            if low_tok in ("authorization", "proxy-authorization"):
-                if (tok_m := _AUTH_HEADER_AT.match(joined, pos)) is not None:
-                    snip = tok_m.group(0)
-            elif low_tok in ("bearer", "basic", "token"):
-                if (tok_m := _AUTH_SCHEME_AT.match(joined, pos)) is not None:
-                    snip = tok_m.group(0)
-            elif (tok_m := _KV_SECRET_AT.match(joined, pos)) is not None:
-                snip = tok_m.group(0)
+        elif (
+            tok_m := (
+                _AUTH_HEADER_AT.match(joined, pos)
+                or _AUTH_SCHEME_AT.match(joined, pos)
+                or _KV_SECRET_AT.match(joined, pos)
+            )
+        ) is not None:
+            snip = tok_m.group(0)
         if snip and snip not in seen:
             seen.add(snip)
             yield snip
@@ -370,8 +383,10 @@ def _check_public_path_privacy(
 
     def _iter_non_ent() -> Iterator[str]:
         seen_ne: set[str] = set()
-        candidates: list[str] = [path, "".join(norm_segs)]
-        for val in candidates:
+        joined = "".join(norm_segs)
+        has_struct = "<" in joined or "-----BEGIN " in joined or ("://" in joined and "@" in joined)
+        cands = [path, (joined.replace("eyJ", "exJ") if "eyJ" in joined else joined) if has_struct else ""]
+        for val in cands:
             if val and val not in seen_ne:
                 seen_ne.add(val)
                 yield val

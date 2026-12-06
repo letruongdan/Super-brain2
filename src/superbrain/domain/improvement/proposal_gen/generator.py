@@ -17,8 +17,9 @@ from superbrain.core._kernel_approval import (
     required_channels,
 )
 from superbrain.core._kernel_base import ResourceDigest
-from superbrain.core.canonical import canonical_json, digest_bytes
+from superbrain.core.canonical import canonical_json, digest_bytes, validate_json
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.proposals import (
     ChangeProposal,
     ManagedFormat,
@@ -55,6 +56,11 @@ from superbrain.domain.improvement.proposal_gen.models import (
 
 _MAX_RESOURCES = 1024
 _MAX_TARGETS = 1024
+
+
+def _cjson(payload: JsonValue) -> bytes:
+    validate_json(payload, reject_floats=True)
+    return canonical_json(payload)
 
 
 def _outcome_pair(
@@ -227,7 +233,7 @@ def _generate_c6_skill(
     base_resources = _expected_skill_resources(skill)
     scope_digest = ResourceDigest(
         RESERVED_SKILL_SCOPE_DIGEST_NAME,
-        digest_bytes(canonical_json({"scope": request.scope.value, "skill_ref": skill.full_ref})),
+        digest_bytes(_cjson({"scope": request.scope.value, "skill_ref": skill.full_ref})),
     )
     c6_res = (RiskResource("c6", executable=skill.has_script or skill.has_executable,
                            command_reference=skill.has_indirect_command_ref),)
@@ -276,13 +282,12 @@ def _generate_static(
             ErrorCode.INVALID_INPUT, "resource_limit_exceeded", policy, ("§11.3",),
         )
     server_risk = classify_proposal_risk(resources, client_hint=request.client_risk_hint)
-    res_bytes = canonical_json(
-        [
-            {"component": r.component, "executable": r.executable,
-             "command_reference": r.command_reference, "outside_guidance_block": r.outside_guidance_block}
-            for r in resources
-        ]
-    )
+    res_items: list[JsonValue] = [
+        {"component": r.component, "executable": r.executable,
+         "command_reference": r.command_reference, "outside_guidance_block": r.outside_guidance_block}
+        for r in resources
+    ]
+    res_bytes = _cjson(res_items)
     digests: list[ResourceDigest] = [ResourceDigest("resources", digest_bytes(res_bytes))]
     prop_targets: list[ProposalTarget] = []
     for idx, (t, norm) in enumerate(zip(request.targets, norm_paths, strict=True)):

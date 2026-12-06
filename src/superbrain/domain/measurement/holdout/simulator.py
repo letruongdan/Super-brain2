@@ -6,7 +6,7 @@ import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
-from superbrain.core.canonical import canonical_json, digest_bytes
+from superbrain.core.canonical import canonical_json, digest_bytes, validate_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.measurement.holdout.models import (
@@ -34,8 +34,11 @@ from superbrain.domain.measurement.holdout.models import (
 
 def deterministic_unit_float(seed: int, policy_version: str, domain: str, key_payload: JsonValue) -> float:
     """Return a deterministic uniform float in ``[0.0, 1.0)`` via SHA-256 over canonical JSON."""
-    raw = canonical_json({"seed": seed, "policy_version": policy_version, "domain": domain, "key": key_payload})
-    return int.from_bytes(hashlib.sha256(raw).digest()[:8], "big") / float(1 << 64)
+    payload: dict[str, JsonValue] = {
+        "seed": seed, "policy_version": policy_version, "domain": domain, "key": key_payload,
+    }
+    validate_json(payload, reject_floats=True)
+    return int.from_bytes(hashlib.sha256(canonical_json(payload)).digest()[:8], "big") / float(1 << 64)
 
 
 def compute_request_digest(
@@ -56,6 +59,7 @@ def compute_request_digest(
         "checkout_id": checkout_id,
         "candidates": [c.to_dict() for c in candidates],
     }
+    validate_json(payload)
     return digest_bytes(canonical_json(payload))
 
 

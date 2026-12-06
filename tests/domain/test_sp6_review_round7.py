@@ -6,6 +6,7 @@ import json
 import time
 from collections.abc import Callable
 from dataclasses import replace
+from typing import cast
 
 import pytest
 
@@ -15,7 +16,10 @@ from superbrain.core._kernel_base import LineageRef, ObjectRef
 from superbrain.core._kernel_workspace import FilterPolicy
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.jsonvalue import JsonValue
+from superbrain.domain.improvement import proposal_gen as pg
 from superbrain.domain.improvement import public_bundle as pb
+from superbrain.domain.measurement import holdout as ho
 
 TS = "2026-12-06T12:00:00.000000Z"
 DEST = "github.com/superbrain-public/skills"
@@ -371,3 +375,56 @@ def test_round8_p2_dot_destination_sp1_parity_trailing_star_and_reconcile_surrog
     with pytest.raises(BrainError) as exc_rep:
         sp6_report.OpenPolicyDecision("A-P1\ud800", "t", "p").to_json()
     assert exc_rep.value.code is ErrorCode.INVALID_INPUT
+
+
+def test_round9_unicode_casefold_eyj_linear_and_all_canonical_json_guards() -> None:
+    """Round-9 P1+P2: Unicode re.IGNORECASE parity, O(N) eyJ JWTs, and holdout/proposal validate_json."""
+    priv_fn = app.make_privacy_public_filter()
+    for rel_path in (
+        "references/ba/\u017fic 12345678/readme.md",
+        "references/bas/\u0130c 12345678/readme.md",
+        "references/bas/\u0131c 12345678/readme.md",
+        "references/author/\u0130zation=x/readme.md",
+        "references/author/\u0131zation=x/readme.md",
+        "references/to/\u212aen 12345678/readme.md",
+    ):
+        with pytest.raises(pb.PublicBundleError) as exc_u:
+            priv_fn(b"# Clean\n", rel_path)
+        assert exc_u.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+        _assert_path_rejected(rel_path)
+
+    for eyj_benign in (
+        "eyJ/" * 16000 + "b",
+        "eyJaaaa/" * 5000 + "bbbb",
+        "eyJaaaa." + "eyJaaaa/" * 4000 + "bbbb",
+        "eyJ/" * 15000 + "aaaa.bbbb",
+        "eyJ/" * 15000 + "./b",
+    ):
+        t0 = time.perf_counter()
+        assert priv_fn(b"# Clean\n", eyj_benign) == b"# Clean\n"
+        assert time.perf_counter() - t0 < 0.5
+
+    for eyj_secret in (
+        "references/eyJ123.eyJ1234/5678.9012.3456/readme.md",
+        "references/" + "eyJ/" * 1000 + "eyJ1234/5678.9012/abcd.efgh/readme.md",
+    ):
+        t0 = time.perf_counter()
+        with pytest.raises(pb.PublicBundleError) as exc_j:
+            priv_fn(b"# Clean\n", eyj_secret)
+        assert exc_j.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+        assert time.perf_counter() - t0 < 0.5
+
+    for bad_key in ("bad\ud800", float("nan"), cast(JsonValue, ("a",))):
+        with pytest.raises(BrainError) as exc_duf:
+            ho.deterministic_unit_float(1, "v1", "dom", bad_key)
+        assert exc_duf.value.code is ErrorCode.INVALID_INPUT
+        with pytest.raises(BrainError) as exc_pg:
+            pg.generator._cjson(bad_key)
+        assert exc_pg.value.code is ErrorCode.INVALID_INPUT
+
+    with pytest.raises(BrainError) as exc_crd:
+        ho.compute_request_digest(
+            mode=ho.PrepareTaskMode.WORK, task_id="t\ud800",
+            principal_id="p", repo_id="r", checkout_id="c", candidates=(),
+        )
+    assert exc_crd.value.code is ErrorCode.INVALID_INPUT
