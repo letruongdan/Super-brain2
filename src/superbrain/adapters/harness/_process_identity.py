@@ -21,6 +21,7 @@ from superbrain.ports.capture import require_iso_utc_timestamp
 _FILETIME_EPOCH = datetime(1601, 1, 1, tzinfo=UTC)
 _WIN32_STILL_ACTIVE = 259
 _WIN32_ERROR_ACCESS_DENIED = 5
+_WIN32_ERROR_NO_MORE_FILES = 18
 _WIN32_ERROR_INVALID_PARAMETER = 87
 _WIN32_WAIT_OBJECT_0 = 0
 _WIN32_WAIT_TIMEOUT = 0x102
@@ -197,7 +198,7 @@ def _win32_snapshot_process_parents() -> dict[int, int] | None:
             ("szExeFile", wintypes.WCHAR * 260),
         ]
 
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32 = _win32_kernel32()
     k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
     k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
     k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry32W)]
@@ -214,13 +215,17 @@ def _win32_snapshot_process_parents() -> dict[int, int] | None:
     try:
         entry = _ProcessEntry32W()
         entry.dwSize = ctypes.sizeof(_ProcessEntry32W)
+        ctypes.set_last_error(0)
         if not k32.Process32FirstW(snap, ctypes.byref(entry)):
-            return parents
+            return parents if ctypes.get_last_error() == _WIN32_ERROR_NO_MORE_FILES else None
         while True:
             pid = int(entry.th32ProcessID)
             if pid > 0:
                 parents[pid] = int(entry.th32ParentProcessID)
+            ctypes.set_last_error(0)
             if not k32.Process32NextW(snap, ctypes.byref(entry)):
+                if ctypes.get_last_error() != _WIN32_ERROR_NO_MORE_FILES:
+                    return None
                 break
         return parents
     finally:
@@ -311,26 +316,27 @@ def probe_process_alive(identity: ProcessIdentity) -> ProcessProbeState:
 
         k32 = _win32_kernel32()
         has_sync = True
-        ctypes.set_last_error(0)
-        handle = k32.OpenProcess(0x00101000, False, identity.pid)
-        if not handle:
-            err = ctypes.get_last_error()
-            if err == _WIN32_ERROR_INVALID_PARAMETER:
-                return "exited"
-            if err == _WIN32_ERROR_ACCESS_DENIED:
-                has_sync = False
-                ctypes.set_last_error(0)
-                handle = k32.OpenProcess(0x1000, False, identity.pid)
-                if not handle:
-                    if ctypes.get_last_error() == _WIN32_ERROR_INVALID_PARAMETER:
-                        return "exited"
-                    snap = _win32_snapshot_process_parents()
-                    if snap is not None and identity.pid not in snap:
-                        return "exited"
-                    return "unverifiable"
-            else:
-                return "unverifiable"
+        handle: Any = 0
         try:
+            ctypes.set_last_error(0)
+            handle = k32.OpenProcess(0x00101000, False, identity.pid)
+            if not handle:
+                err = ctypes.get_last_error()
+                if err == _WIN32_ERROR_INVALID_PARAMETER:
+                    return "exited"
+                if err == _WIN32_ERROR_ACCESS_DENIED:
+                    has_sync = False
+                    ctypes.set_last_error(0)
+                    handle = k32.OpenProcess(0x1000, False, identity.pid)
+                    if not handle:
+                        if ctypes.get_last_error() == _WIN32_ERROR_INVALID_PARAMETER:
+                            return "exited"
+                        snap = _win32_snapshot_process_parents()
+                        if snap is not None and identity.pid not in snap:
+                            return "exited"
+                        return "unverifiable"
+                else:
+                    return "unverifiable"
             ticks = win32_creation_ticks_for_handle(int(handle))
             if ticks is None:
                 return "unverifiable"
@@ -346,7 +352,8 @@ def probe_process_alive(identity: ProcessIdentity) -> ProcessProbeState:
                 return "exited" if exit_code.value != _WIN32_STILL_ACTIVE else "alive"
             return "unverifiable"
         finally:
-            k32.CloseHandle(handle)
+            if handle:
+                k32.CloseHandle(handle)
 
     if sys.platform.startswith("linux"):
         if not Path(f"/proc/{identity.pid}").exists():
@@ -412,21 +419,38 @@ def observe_process_tree_exit(
     if not unique:
         return ProcessTreeExitObservation(passed=False, detail_code="no_process_identities_observed")
 
-    deadline = time.monotonic() + float(timeout_s)
+    timeout_val = max(0.0, float(timeout_s))
+    deadline = time.monotonic() + timeout_val
     alive: list[ProcessIdentity] = []
     unverifiable: list[ProcessIdentity] = []
+    completed_pass = False
     while True:
-        alive, unverifiable = [], []
-        for ident in unique:
+        if completed_pass and time.monotonic() >= deadline:
+            break
+        pass_alive: list[ProcessIdentity] = []
+        pass_unverifiable: list[ProcessIdentity] = []
+        prev_alive = set(alive)
+        budget_exhausted = False
+        for idx, ident in enumerate(unique):
+            if timeout_val > 0 and time.monotonic() >= deadline:
+                for rem in unique[idx:]:
+                    if rem in prev_alive:
+                        pass_alive.append(rem)
+                    else:
+                        pass_unverifiable.append(rem)
+                budget_exhausted = True
+                break
             state = probe_process_alive(ident)
             if state == "alive":
-                alive.append(ident)
+                pass_alive.append(ident)
             elif state == "unverifiable":
-                unverifiable.append(ident)
+                pass_unverifiable.append(ident)
+        alive, unverifiable = pass_alive, pass_unverifiable
+        completed_pass = True
         if not alive and not unverifiable:
             return ProcessTreeExitObservation(passed=True, detail_code="ok", observed_identities=tuple(unique))
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        if budget_exhausted or remaining <= 0:
             break
         time.sleep(min(0.01, remaining))
 

@@ -221,7 +221,13 @@ def build_isolated_review_env(
                 raise BrainError(ErrorCode.INVALID_INPUT, "invalid isolated env value")
             isolated[key] = raw_val
 
-    resolved_scratch = str(scratch_dir.resolve())
+    try:
+        resolved_path = scratch_dir.resolve(strict=True)
+    except OSError as exc:
+        raise BrainError(ErrorCode.INVALID_INPUT, "scratch_dir must be an existing non-symlink directory") from exc
+    if not is_valid_non_symlink_dir(resolved_path):
+        raise BrainError(ErrorCode.INVALID_INPUT, "scratch_dir must be an existing non-symlink directory")
+    resolved_scratch = str(resolved_path)
     isolated["TMP"] = resolved_scratch
     isolated["TEMP"] = resolved_scratch
     isolated["TMPDIR"] = resolved_scratch
@@ -272,6 +278,13 @@ class GuardedReviewRunner:
 
         if not is_valid_non_symlink_dir(request.scratch_dir):
             raise BrainError(ErrorCode.INVALID_INPUT, "scratch_dir must be an existing non-symlink directory")
+        try:
+            pinned_scratch = request.scratch_dir.resolve(strict=True)
+            pinned_stat = pinned_scratch.lstat()
+        except OSError as exc:
+            raise BrainError(ErrorCode.INVALID_INPUT, "scratch_dir must be an existing non-symlink directory") from exc
+        if not is_valid_non_symlink_dir(pinned_scratch):
+            raise BrainError(ErrorCode.INVALID_INPUT, "scratch_dir must be an existing non-symlink directory")
         if current_fingerprint.os_name != sys.platform:
             return ReviewRunResult(
                 spawned=False,
@@ -293,11 +306,20 @@ class GuardedReviewRunner:
 
         isolated_env = build_isolated_review_env(
             self._base_env,
-            scratch_dir=request.scratch_dir,
+            scratch_dir=pinned_scratch,
             allowed_keys=request.allowed_env_keys,
             extra_env=request.extra_env,
         )
-        candidate_output = request.scratch_dir / "review_output.json"
+        candidate_output = pinned_scratch / "review_output.json"
+        if not is_valid_non_symlink_dir(pinned_scratch) or not is_valid_non_symlink_dir(request.scratch_dir):
+            return ReviewRunResult(
+                spawned=False,
+                verdict=verdict,
+                exit_code=None,
+                timed_out=False,
+                output_path=None,
+                fallback_reason="unsafe_output_path",
+            )
         if is_reparse_or_symlink(candidate_output) or candidate_output.exists():
             if candidate_output.is_dir() and not is_reparse_or_symlink(candidate_output):
                 return ReviewRunResult(
@@ -374,13 +396,38 @@ class GuardedReviewRunner:
             fallback_reason = "deadline_exceeded"
         elif exit_code != 0:
             fallback_reason = "runner_failed"
-        elif candidate_output.exists() or is_reparse_or_symlink(candidate_output):
-            if is_reparse_or_symlink(candidate_output) or not candidate_output.is_file():
+        elif not is_valid_non_symlink_dir(pinned_scratch) or not is_valid_non_symlink_dir(request.scratch_dir):
+            fallback_reason = "unsafe_output_path"
+        else:
+            try:
+                current_resolved = request.scratch_dir.resolve(strict=True)
+                current_stat = pinned_scratch.lstat()
+            except OSError:
+                current_resolved = None
+                current_stat = None
+            same_dir_identity = (
+                current_resolved == pinned_scratch
+                and current_stat is not None
+                and (
+                    not pinned_stat.st_ino
+                    or (current_stat.st_dev, current_stat.st_ino) == (pinned_stat.st_dev, pinned_stat.st_ino)
+                )
+            )
+            if not same_dir_identity:
                 fallback_reason = "unsafe_output_path"
-            elif candidate_output.resolve().parent != request.scratch_dir.resolve():
-                fallback_reason = "unsafe_output_path"
-            else:
-                output_path = candidate_output
+            elif candidate_output.exists() or is_reparse_or_symlink(candidate_output):
+                if is_reparse_or_symlink(candidate_output) or not candidate_output.is_file():
+                    fallback_reason = "unsafe_output_path"
+                else:
+                    try:
+                        resolved_out = candidate_output.resolve(strict=True)
+                    except OSError:
+                        fallback_reason = "unsafe_output_path"
+                    else:
+                        if resolved_out.parent != pinned_scratch:
+                            fallback_reason = "unsafe_output_path"
+                        else:
+                            output_path = candidate_output
 
         return ReviewRunResult(
             spawned=True,

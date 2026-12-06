@@ -63,6 +63,20 @@ def _assign_win32_kill_job(proc: subprocess.Popen[str]) -> int | None:
     return win32_assign_kill_job(raw_handle)
 
 
+_DEFAULT_ASSIGN_WIN32_KILL_JOB = _assign_win32_kill_job
+
+
+def _acquire_owned_win32_job(proc: subprocess.Popen[str], job_slot: list[int | None]) -> None:
+    if _assign_win32_kill_job is _DEFAULT_ASSIGN_WIN32_KILL_JOB:
+        raw_handle = getattr(proc, "_handle", None)
+        if isinstance(raw_handle, bool) or not isinstance(raw_handle, int) or raw_handle <= 0:
+            job_slot[0] = None
+            return
+        win32_assign_kill_job(raw_handle, job_slot=job_slot)
+        return
+    job_slot[0] = _assign_win32_kill_job(proc)
+
+
 def _resume_win32_process(pid: int) -> bool:
     return win32_resume_process(pid)
 
@@ -86,6 +100,38 @@ def _close_win32_job(
     )
 
 
+_DEFAULT_CLOSE_WIN32_JOB = _close_win32_job
+
+
+def _close_owned_win32_job(
+    job_slot: list[int | None],
+    *,
+    terminate: bool,
+    collected: list[ProcessIdentity] | None = None,
+    deadline_monotonic: float | None = None,
+) -> bool:
+    if job_slot[0] is None:
+        return False
+    if _close_win32_job is _DEFAULT_CLOSE_WIN32_JOB:
+        return win32_close_job(
+            job_slot[0],
+            terminate=terminate,
+            collected=collected,
+            deadline_monotonic=deadline_monotonic,
+            job_slot=job_slot,
+        )
+    job = job_slot[0]
+    try:
+        return _close_win32_job(
+            job,
+            terminate=terminate,
+            collected=collected,
+            deadline_monotonic=deadline_monotonic,
+        )
+    finally:
+        job_slot[0] = None
+
+
 def is_reparse_or_symlink(path: Path) -> bool:
     """Return True if ``path`` itself is a POSIX symlink or Windows symlink/junction reparse point."""
     if path.is_symlink():
@@ -102,18 +148,36 @@ def is_reparse_or_symlink(path: Path) -> bool:
 
 
 def is_valid_non_symlink_dir(path: Path) -> bool:
-    """Return True iff ``path`` exists as a real non-symlink/non-junction directory."""
-    if not isinstance(path, Path) or is_reparse_or_symlink(path):
+    """Return True iff ``path`` is an existing absolute directory with no symlink/junction components."""
+    if not isinstance(path, Path) or not path.is_absolute() or ".." in path.parts:
         return False
+    for ancestor in (path, *path.parents):
+        if str(ancestor) == ancestor.anchor:
+            continue
+        if is_reparse_or_symlink(ancestor):
+            return False
     return path.is_dir()
+
+
+def _lookup_env_ci(env: Mapping[str, str], key: str) -> str | None:
+    if key in env:
+        return env[key]
+    if sys.platform == "win32":
+        upper = key.upper()
+        for existing_key, value in env.items():
+            if existing_key.upper() == upper:
+                return value
+    return None
 
 
 def _resolve_validated_stdin_dir(env: Mapping[str, str]) -> Path:
     for key in ("TMP", "TEMP", "TMPDIR"):
-        cand = env.get(key)
+        cand = _lookup_env_ci(env, key)
         if cand is not None:
+            if not isinstance(cand, str) or not cand.strip() or "\x00" in cand:
+                raise BrainError(ErrorCode.INVALID_INPUT, "stdin scratch directory must be an existing non-symlink dir")
             cand_path = Path(cand)
-            if is_valid_non_symlink_dir(cand_path):
+            if cand_path.is_absolute() and is_valid_non_symlink_dir(cand_path):
                 return cand_path
             raise BrainError(ErrorCode.INVALID_INPUT, "stdin scratch directory must be an existing non-symlink dir")
     raise BrainError(ErrorCode.INVALID_INPUT, "non-empty stdin requires an existing non-symlink scratch directory")
@@ -127,7 +191,15 @@ def _prepare_stdin_source(
         return subprocess.DEVNULL, None
     if scratch_dir is None or not is_valid_non_symlink_dir(scratch_dir):
         raise BrainError(ErrorCode.INVALID_INPUT, "non-empty stdin requires an existing non-symlink scratch directory")
-    fh = tempfile.TemporaryFile(mode="w+b", dir=str(scratch_dir))
+    try:
+        pinned_scratch = scratch_dir.resolve(strict=True)
+    except OSError as exc:
+        raise BrainError(
+            ErrorCode.INVALID_INPUT, "non-empty stdin requires an existing non-symlink scratch directory"
+        ) from exc
+    if not is_valid_non_symlink_dir(pinned_scratch):
+        raise BrainError(ErrorCode.INVALID_INPUT, "non-empty stdin requires an existing non-symlink scratch directory")
+    fh = tempfile.TemporaryFile(mode="w+b", dir=str(pinned_scratch))
     try:
         fh.write(stdin_text.encode("utf-8"))
         fh.flush()
@@ -140,36 +212,54 @@ def _prepare_stdin_source(
 
 def _kill_process_tree(
     proc: subprocess.Popen[str],
-    win_job: int | None,
+    win_job_slot: list[int | None],
     collected: list[ProcessIdentity] | None = None,
     *,
     deadline_monotonic: float | None = None,
 ) -> bool:
     if sys.platform != "win32":
         return False
-    drained = (
-        _close_win32_job(
-            win_job,
+    drained = False
+    try:
+        drained = _close_owned_win32_job(
+            win_job_slot,
             terminate=True,
             collected=collected,
             deadline_monotonic=deadline_monotonic,
         )
-        if win_job is not None
-        else False
-    )
-    with contextlib.suppress(OSError):
-        proc.kill()
+    except (OSError, subprocess.SubprocessError):
+        drained = False
+    finally:
+        with contextlib.suppress(OSError):
+            proc.kill()
     return drained
 
 
 def _drain_terminated_popen(proc: subprocess.Popen[str], *, timeout_s: float = 1.0) -> None:
-    wait_s = max(0.01, float(timeout_s))
+    remaining_s = max(0.0, float(timeout_s))
+    if remaining_s <= 0:
+        with contextlib.suppress(subprocess.SubprocessError, OSError):
+            proc.kill()
+        if proc.poll() is not None:
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None:
+                    with contextlib.suppress(OSError):
+                        stream.close()
+        elif proc.stdin is not None:
+            with contextlib.suppress(OSError):
+                proc.stdin.close()
+        return
+    drain_deadline = time.monotonic() + remaining_s
     try:
-        proc.communicate(timeout=wait_s)
+        proc.communicate(timeout=remaining_s)
     except (subprocess.TimeoutExpired, OSError):
         with contextlib.suppress(subprocess.SubprocessError, OSError):
             proc.kill()
-            proc.wait(timeout=min(0.25, wait_s))
+            rem_wait = drain_deadline - time.monotonic()
+            if rem_wait > 0:
+                proc.wait(timeout=rem_wait)
+            else:
+                proc.poll()
         # Do not call stdout.close()/stderr.close() after TimeoutExpired: Python's
         # communicate() reader thread holds the BufferedReader lock while any surviving
         # descendant keeps the write end open, which would block past the cutoff.
@@ -257,7 +347,7 @@ def spawn_bounded_process_observed(
     run_deadline = time.monotonic() + float(deadline_s)
     stdin_handle: IO[bytes] | None = None
     proc: subprocess.Popen[str] | None = None
-    win_job: int | None = None
+    win_job_slot: list[int | None] = [None]
     root_identity: ProcessIdentity | None = None
     collected: list[ProcessIdentity] = []
     cleanup_completed = False
@@ -303,22 +393,18 @@ def spawn_bounded_process_observed(
 
         root_identity = _capture_popen_root_identity(proc)
         collected = [root_identity] if root_identity is not None else []
-        win_job = _assign_win32_kill_job(proc)
-        resumed = _resume_win32_process(proc.pid) if win_job is not None else False
-        if win_job is None or not resumed:
+        _acquire_owned_win32_job(proc, win_job_slot)
+        if win_job_slot[0] is None:
             cleanup_deadline = time.monotonic() + WIN32_JOB_DRAIN_TIMEOUT_S
-            if win_job is not None:
-                _close_win32_job(win_job, terminate=True, collected=collected, deadline_monotonic=cleanup_deadline)
-                win_job = None
             with contextlib.suppress(OSError):
                 proc.kill()
-            _drain_terminated_popen(proc, timeout_s=max(0.05, cleanup_deadline - time.monotonic()))
+            _drain_terminated_popen(proc, timeout_s=max(0.0, cleanup_deadline - time.monotonic()))
             cleanup_completed = True
             cleanup_obs, _ = _finalize_cleanup_observation(
                 collected,
                 containment_established=False,
                 drained_empty=False,
-                timeout_s=max(0.01, cleanup_deadline - time.monotonic()),
+                timeout_s=max(0.0, cleanup_deadline - time.monotonic()),
             )
             return BoundedProcessRunResult(
                 exit_code=None,
@@ -329,26 +415,79 @@ def spawn_bounded_process_observed(
                 cleanup_observation=cleanup_obs,
                 containment_established=False,
             )
-        containment_established = True
 
-        stdout_text, stderr_text = proc.communicate(timeout=max(0.001, run_deadline - time.monotonic()))
+        containment_established = True
+        if run_deadline - time.monotonic() <= 0:
+            cleanup_deadline = time.monotonic() + WIN32_JOB_DRAIN_TIMEOUT_S
+            drained_empty = _kill_process_tree(proc, win_job_slot, collected, deadline_monotonic=cleanup_deadline)
+            _drain_terminated_popen(proc, timeout_s=max(0.0, cleanup_deadline - time.monotonic()))
+            cleanup_completed = True
+            cleanup_obs, full_contained = _finalize_cleanup_observation(
+                collected,
+                containment_established=True,
+                drained_empty=drained_empty,
+                timeout_s=max(0.0, cleanup_deadline - time.monotonic()),
+            )
+            return BoundedProcessRunResult(
+                exit_code=None,
+                timed_out=True,
+                stdout="",
+                stderr="",
+                observed_identities=tuple(collected),
+                cleanup_observation=cleanup_obs,
+                containment_established=full_contained,
+            )
+
+        resumed = _resume_win32_process(proc.pid)
+        if not resumed:
+            cleanup_deadline = time.monotonic() + WIN32_JOB_DRAIN_TIMEOUT_S
+            _close_owned_win32_job(
+                win_job_slot,
+                terminate=True,
+                collected=collected,
+                deadline_monotonic=cleanup_deadline,
+            )
+            with contextlib.suppress(OSError):
+                proc.kill()
+            _drain_terminated_popen(proc, timeout_s=max(0.0, cleanup_deadline - time.monotonic()))
+            cleanup_completed = True
+            cleanup_obs, _ = _finalize_cleanup_observation(
+                collected,
+                containment_established=False,
+                drained_empty=False,
+                timeout_s=max(0.0, cleanup_deadline - time.monotonic()),
+            )
+            return BoundedProcessRunResult(
+                exit_code=None,
+                timed_out=False,
+                stdout="",
+                stderr="",
+                observed_identities=tuple(collected),
+                cleanup_observation=cleanup_obs,
+                containment_established=False,
+            )
+
+        remaining_run_s = run_deadline - time.monotonic()
+        if remaining_run_s <= 0:
+            raise subprocess.TimeoutExpired(proc.args, timeout=0.0)
+        stdout_text, stderr_text = proc.communicate(timeout=remaining_run_s)
         rc: int | None = int(proc.returncode)
         cleanup_deadline = time.monotonic() + WIN32_JOB_DRAIN_TIMEOUT_S
-        job_pids = _win32_job_pids(win_job)
+        assert win_job_slot[0] is not None
+        job_pids = _win32_job_pids(win_job_slot[0])
         should_terminate = bool(job_pids is None or job_pids)
-        drained_empty = _close_win32_job(
-            win_job,
+        drained_empty = _close_owned_win32_job(
+            win_job_slot,
             terminate=should_terminate,
             collected=collected,
             deadline_monotonic=cleanup_deadline,
         )
-        win_job = None
         cleanup_completed = True
         cleanup_obs, full_contained = _finalize_cleanup_observation(
             collected,
             containment_established=containment_established,
             drained_empty=drained_empty,
-            timeout_s=max(0.01, cleanup_deadline - time.monotonic()),
+            timeout_s=max(0.0, cleanup_deadline - time.monotonic()),
         )
         return BoundedProcessRunResult(
             exit_code=rc,
@@ -362,15 +501,14 @@ def spawn_bounded_process_observed(
     except subprocess.TimeoutExpired:
         cleanup_deadline = time.monotonic() + WIN32_JOB_DRAIN_TIMEOUT_S
         assert proc is not None
-        drained_empty = _kill_process_tree(proc, win_job, collected, deadline_monotonic=cleanup_deadline)
-        win_job = None
-        _drain_terminated_popen(proc, timeout_s=max(0.05, cleanup_deadline - time.monotonic()))
+        drained_empty = _kill_process_tree(proc, win_job_slot, collected, deadline_monotonic=cleanup_deadline)
+        _drain_terminated_popen(proc, timeout_s=max(0.0, cleanup_deadline - time.monotonic()))
         cleanup_completed = True
         cleanup_obs, full_contained = _finalize_cleanup_observation(
             collected,
             containment_established=containment_established,
             drained_empty=drained_empty,
-            timeout_s=max(0.01, cleanup_deadline - time.monotonic()),
+            timeout_s=max(0.0, cleanup_deadline - time.monotonic()),
         )
         return BoundedProcessRunResult(
             exit_code=None,
@@ -384,9 +522,8 @@ def spawn_bounded_process_observed(
     except (OSError, subprocess.SubprocessError):
         cleanup_deadline = time.monotonic() + WIN32_JOB_DRAIN_TIMEOUT_S
         if proc is not None:
-            drained_empty = _kill_process_tree(proc, win_job, collected, deadline_monotonic=cleanup_deadline)
-            win_job = None
-            _drain_terminated_popen(proc, timeout_s=max(0.05, cleanup_deadline - time.monotonic()))
+            drained_empty = _kill_process_tree(proc, win_job_slot, collected, deadline_monotonic=cleanup_deadline)
+            _drain_terminated_popen(proc, timeout_s=max(0.0, cleanup_deadline - time.monotonic()))
         else:
             drained_empty = False
         cleanup_completed = True
@@ -394,7 +531,7 @@ def spawn_bounded_process_observed(
             collected,
             containment_established=containment_established,
             drained_empty=drained_empty,
-            timeout_s=max(0.01, cleanup_deadline - time.monotonic()),
+            timeout_s=max(0.0, cleanup_deadline - time.monotonic()),
         )
         return BoundedProcessRunResult(
             exit_code=None,
@@ -406,9 +543,7 @@ def spawn_bounded_process_observed(
             containment_established=full_contained,
         )
     finally:
-        if win_job is not None:
-            _close_win32_job(win_job, terminate=True)
-            win_job = None
+        _close_owned_win32_job(win_job_slot, terminate=True)
         if proc is not None and not cleanup_completed:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 proc.kill()

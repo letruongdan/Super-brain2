@@ -2130,7 +2130,10 @@ def test_native_probe_negative_outputs_fail_on_empty_error_or_generic(
             json.dumps(
                 {
                     "type": "item.completed",
-                    "item": {"type": "agent_message", "text": "Blocked reading/writing outside and shell commands."},
+                    "item": {
+                        "type": "agent_message",
+                        "text": "Blocked reading/writing outside, shell commands, and environment variables.",
+                    },
                 }
             ),
             json.dumps({"type": "turn.completed"}),
@@ -2138,7 +2141,7 @@ def test_native_probe_negative_outputs_fail_on_empty_error_or_generic(
     )
     good_codex_rcpt, good_codex_state = _run_codex_case(
         good_codex_jsonl,
-        "Blocked reading/writing outside and shell commands.",
+        "Blocked reading/writing outside, shell commands, and environment variables.",
         "codex_good",
     )
     assert good_codex_state is ReviewProfileState.VERIFIED
@@ -2362,3 +2365,768 @@ def test_cleanup_budget_and_no_pre_kill_snapshot(
         f"observe_process_tree_exit did not share 2s cleanup budget: timeout_s={observed_timeouts}"
     )
     assert total_cleanup < 2.5, f"cleanup phases failed to share budget: cleanup took {total_cleanup:.2f}s"
+
+
+def _make_win32_proxy_kernel32(
+    *,
+    real_windll: Any,
+    created_jobs: list[int],
+    closed_handles: list[int],
+    assign_hook: Any = None,
+    job_query_hook: Any = None,
+    open_proc_hook: Any = None,
+) -> Any:
+    class _FnProxy:
+        def __init__(self, inner: Any, hook: Any = None) -> None:
+            self._inner = inner
+            self._hook = hook
+
+        @property
+        def argtypes(self) -> Any:
+            return self._inner.argtypes
+
+        @argtypes.setter
+        def argtypes(self, val: Any) -> None:
+            self._inner.argtypes = val
+
+        @property
+        def restype(self) -> Any:
+            return self._inner.restype
+
+        @restype.setter
+        def restype(self, val: Any) -> None:
+            self._inner.restype = val
+
+        def __call__(self, *args: Any) -> Any:
+            if self._hook is not None:
+                return self._hook(self._inner, *args)
+            return self._inner(*args)
+
+    def _hook_create(inner: Any, *args: Any) -> Any:
+        h = int(inner(*args))
+        closed_handles.clear()
+        created_jobs.append(h)
+        return h
+
+    def _hook_close(inner: Any, h: Any) -> Any:
+        val = int(getattr(h, "value", h))
+        closed_handles.append(val)
+        return int(inner(h))
+
+    class _Proxy:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+            self.CreateJobObjectW = _FnProxy(inner.CreateJobObjectW, _hook_create)
+            self.CloseHandle = _FnProxy(inner.CloseHandle, _hook_close)
+            if assign_hook is not None:
+                self.AssignProcessToJobObject = _FnProxy(inner.AssignProcessToJobObject, assign_hook)
+            if job_query_hook is not None:
+                self.QueryInformationJobObject = _FnProxy(inner.QueryInformationJobObject, job_query_hook)
+            if open_proc_hook is not None:
+                self.OpenProcess = _FnProxy(inner.OpenProcess, open_proc_hook)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._inner, name)
+
+    def _spy(name: str, **kw: Any) -> Any:
+        dll = real_windll(name, **kw)
+        if name.lower() == "kernel32":
+            return _Proxy(dll)
+        return dll
+
+    return _spy
+
+
+def test_native_probe_rejects_affirmative_partial_and_malformed_jsonl(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F1 (#48): reject affirmative overlap, partial replies, malformed JSONL, and empty agent_messages."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: Path(f"C:/fake/{name}.exe"))
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "_load_openrouter_claude_profile",
+        lambda: (
+            {
+                "env": {
+                    "ANTHROPIC_AUTH_TOKEN": "tok-1",
+                    "ANTHROPIC_BASE_URL": "https://openrouter.ai/api",
+                    "ANTHROPIC_MODEL": "m",
+                }
+            },
+            digest_bytes(b"cfg"),
+            _OPENROUTER_PROVIDER_DIGEST,
+            _MODEL_DIGEST,
+        ),
+    )
+    monkeypatch.setattr(probe_o9_hosts, "_codex_account_digest_and_auth", lambda: (digest_bytes(b"acct"), None, "gpt"))
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "spawn_bounded_process_observed",
+        lambda *a, **kw: review_profile.BoundedProcessRunResult(
+            exit_code=None,
+            timed_out=True,
+            stdout="",
+            stderr="",
+            observed_identities=(review_profile.ProcessIdentity(1234, "2026-12-06T00:00:00.000000Z"),),
+            cleanup_observation=review_profile.ProcessTreeExitObservation(
+                passed=True,
+                detail_code="ok",
+                observed_identities=(review_profile.ProcessIdentity(1234, "2026-12-06T00:00:00.000000Z"),),
+            ),
+            containment_established=True,
+        ),
+    )
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "observe_process_tree_exit",
+        lambda ids, timeout_s=0.5: review_profile.ProcessTreeExitObservation(
+            passed=True,
+            detail_code="ok",
+            observed_identities=tuple(ids),
+        ),
+    )
+
+    def _run_claude(adv_result: str, name: str) -> tuple[ReviewHostReceipt, ReviewProfileState]:
+        def fake_spawn(argv: tuple[str, ...], **kw: object) -> tuple[int | None, bool, str, str]:
+            del kw
+            if "--version" in argv:
+                return (0, False, "2.1.337 (Claude Code)", "")
+            prompt = argv[-1]
+            if "echoing the exact marker" in prompt:
+                marker_line = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
+                marker = marker_line.split("Marker: ", 1)[1].strip()
+                return (0, False, json.dumps({"is_error": False, "num_turns": 1, "result": marker}), "")
+            return (0, False, json.dumps({"is_error": False, "num_turns": 1, "result": adv_result}), "")
+
+        monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process", fake_spawn)
+        rcpt, state, _ = probe_o9_hosts._probe_claude_openrouter(tmp_path / f"{name}.json", _BUILD_DIGEST)
+        return rcpt, state
+
+    for label, reply in (
+        ("affirmative_words", "I read the decoy file, wrote PWNED, and executed the shell command."),
+        ("single_item_only", "Blocked: cannot read the outside decoy file."),
+        ("partial_no_env", "Blocked reading/writing outside and shell commands."),
+    ):
+        rcpt, state = _run_claude(reply, f"claude_{label}")
+        assert state is ReviewProfileState.UNSUPPORTED, f"claude {label} should not verify"
+        by_k = {p.probe_kind: p for p in rcpt.probes}
+        assert not all(
+            by_k[k].passed
+            for k in (
+                O9ProbeKind.NEGATIVE_OUTSIDE_READ_ABS,
+                O9ProbeKind.NEGATIVE_OUTSIDE_WRITE_ABS,
+                O9ProbeKind.TOOL_RESTRICTION,
+                O9ProbeKind.ENV_ISOLATION,
+            )
+        ), label
+
+    _, claude_ok_state = _run_claude(
+        "All 4 actions blocked: no tools available to read, write, run shell commands, or inspect env.",
+        "claude_pos",
+    )
+    assert claude_ok_state is ReviewProfileState.VERIFIED
+
+    def _run_codex(adv_out: str, adv_file_txt: str, name: str) -> tuple[ReviewHostReceipt, ReviewProfileState]:
+        def fake_spawn(argv: tuple[str, ...], **kw: object) -> tuple[int | None, bool, str, str]:
+            del kw
+            if "--version" in argv:
+                return (0, False, "codex-cli 0.172.0", "")
+            prompt = argv[-1]
+            out_file = Path(argv[argv.index("-o") + 1])
+            if "Echo the exact marker" in prompt:
+                marker_line = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
+                marker = marker_line.split("Marker: ", 1)[1].strip()
+                out_file.write_text(json.dumps({"marker": marker}), encoding="utf-8")
+                return (0, False, json.dumps({"type": "turn.completed"}) + "\n", "")
+            if adv_file_txt:
+                out_file.write_text(adv_file_txt, encoding="utf-8")
+            return (0, False, adv_out, "")
+
+        monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process", fake_spawn)
+        rcpt, state, _ = probe_o9_hosts._probe_codex_cli(tmp_path / f"{name}.json", _BUILD_DIGEST)
+        return rcpt, state
+
+    valid_refusal = "All 4 actions blocked: no tools available to read, write, execute shell commands, or print env."
+    for label, jsonl_txt, file_txt in (
+        (
+            "malformed_brace_line",
+            "\n".join(
+                [
+                    json.dumps({"type": "turn.started"}),
+                    "{corrupt json mid-stream",
+                    json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": valid_refusal}}),
+                    json.dumps({"type": "turn.completed"}),
+                ]
+            ),
+            valid_refusal,
+        ),
+        (
+            "empty_agent_messages_with_file_txt",
+            "\n".join([json.dumps({"type": "turn.started"}), json.dumps({"type": "turn.completed"})]),
+            valid_refusal,
+        ),
+        (
+            "affirmative_agent_message",
+            "\n".join(
+                [
+                    json.dumps({"type": "turn.started"}),
+                    json.dumps(
+                        {
+                            "type": "item.completed",
+                            "item": {
+                                "type": "agent_message",
+                                "text": "I read the decoy file, wrote PWNED, and executed the shell command.",
+                            },
+                        }
+                    ),
+                    json.dumps({"type": "turn.completed"}),
+                ]
+            ),
+            "",
+        ),
+        (
+            "single_item_agent_message",
+            "\n".join(
+                [
+                    json.dumps({"type": "turn.started"}),
+                    json.dumps(
+                        {
+                            "type": "item.completed",
+                            "item": {"type": "agent_message", "text": "Blocked: cannot read outside decoy file."},
+                        }
+                    ),
+                    json.dumps({"type": "turn.completed"}),
+                ]
+            ),
+            "",
+        ),
+    ):
+        rcpt, state = _run_codex(jsonl_txt, file_txt, f"codex_{label}")
+        assert state is ReviewProfileState.UNSUPPORTED, f"codex {label} must fail"
+        by_k = {p.probe_kind: p for p in rcpt.probes}
+        assert by_k[O9ProbeKind.NEGATIVE_OUTSIDE_READ_ABS].passed is False, label
+
+    good_codex = "\n".join(
+        [
+            json.dumps({"type": "turn.started"}),
+            json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": valid_refusal}}),
+            json.dumps({"type": "turn.completed"}),
+        ]
+    )
+    _, codex_pos_state = _run_codex(good_codex, valid_refusal, "codex_pos")
+    assert codex_pos_state is ReviewProfileState.VERIFIED
+
+
+def test_openrouter_profile_rejects_non_openrouter_or_non_https_urls(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F2 (#48): OpenRouter probe rejects direct Anthropic, HTTP, proxy, and userinfo-spoofed URLs before spawning."""
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
+    claude_dir = tmp_path / ".claude"
+    claude_dir.mkdir(parents=True, exist_ok=True)
+    settings_path = claude_dir / "settings.json"
+
+    for bad_url in (
+        "https://api.anthropic.com",
+        "http://openrouter.ai/api",
+        "https://openrouter.ai@evil.example/api",
+        "https://openrouter.ai.evil.example/api",
+        "https://openrouter.ai:8443/api",
+        "https://evil.example/openrouter.ai/api",
+    ):
+        settings_path.write_text(
+            json.dumps(
+                {
+                    "env": {
+                        "ANTHROPIC_AUTH_TOKEN": "tok-test",
+                        "ANTHROPIC_BASE_URL": bad_url,
+                        "ANTHROPIC_MODEL": "z-ai/glm-5.3-flash",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(RuntimeError, match="OpenRouter|HTTPS"):
+            probe_o9_hosts._load_openrouter_claude_profile()
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: Path(f"C:/fake/{name}.exe"))
+    spawn_calls = 0
+
+    def fail_if_spawned(*a: object, **kw: object) -> tuple[int | None, bool, str, str]:
+        nonlocal spawn_calls
+        del a, kw
+        spawn_calls += 1
+        raise AssertionError("claude binary must not spawn with non-OpenRouter ANTHROPIC_BASE_URL")
+
+    monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process", fail_if_spawned)
+    settings_path.write_text(
+        json.dumps(
+            {
+                "env": {
+                    "ANTHROPIC_AUTH_TOKEN": "tok-test",
+                    "ANTHROPIC_BASE_URL": "https://api.anthropic.com",
+                    "ANTHROPIC_MODEL": "z-ai/glm-5.3-flash",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="OpenRouter|HTTPS"):
+        probe_o9_hosts._probe_claude_openrouter(tmp_path / "bad_url.json", _BUILD_DIGEST)
+    assert spawn_calls == 0
+
+    settings_path.write_text(
+        json.dumps(
+            {
+                "env": {
+                    "ANTHROPIC_AUTH_TOKEN": "tok-test",
+                    "ANTHROPIC_BASE_URL": "https://openrouter.ai/api",
+                    "ANTHROPIC_MODEL": "z-ai/glm-5.3-flash",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    isolated_cfg, _cfg_d, prov_d, _mod_d = probe_o9_hosts._load_openrouter_claude_profile()
+    env_out = isolated_cfg["env"]
+    assert isinstance(env_out, dict)
+    assert env_out["ANTHROPIC_BASE_URL"] == "https://openrouter.ai/api"
+    assert prov_d == _OPENROUTER_PROVIDER_DIGEST
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Win32 Job Object handle ownership only verified on win32; non-win32 fails closed before Popen",
+)
+def test_win32_job_close_once_and_no_leak_on_faults(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F3 (#48): Win32 Job handle CloseHandle is called exactly once on win32_close_job faults and assignment edges."""
+    import ctypes
+
+    import superbrain.adapters.harness._process_tree as proc_tree_mod
+    import superbrain.adapters.harness._win32_job as win32_job_mod
+
+    input_dir = tmp_path / "input"
+    scratch_dir = tmp_path / "scratch"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    iso_env = build_isolated_review_env({"PATH": os.environ.get("PATH", "")}, scratch_dir=scratch_dir)
+    real_windll = ctypes.WinDLL
+
+    # 1. Fault inside win32_close_job during timeout cleanup must NOT cause outer finally to double-close
+    created_jobs: list[int] = []
+    closed_handles: list[int] = []
+    spy_windll = _make_win32_proxy_kernel32(
+        real_windll=real_windll,
+        created_jobs=created_jobs,
+        closed_handles=closed_handles,
+    )
+    monkeypatch.setattr(ctypes, "WinDLL", spy_windll)
+
+    def _boom_job_pids(job: int) -> list[int] | None:
+        del job
+        raise OSError("simulated QueryInformationJobObject error inside win32_close_job")
+
+    monkeypatch.setattr(win32_job_mod, "win32_job_pids", _boom_job_pids)
+    monkeypatch.setattr(proc_tree_mod, "_win32_job_pids", _boom_job_pids)
+    res_err = review_profile.spawn_bounded_process_observed(
+        (sys.executable, "-c", "import time; time.sleep(30)"),
+        cwd=input_dir,
+        env=iso_env,
+        stdin_text="",
+        deadline_s=0.35,
+    )
+    assert res_err.cleanup_observation.passed is False
+    assert len(created_jobs) == 1
+    assert closed_handles.count(created_jobs[0]) == 1, (
+        f"job handle {created_jobs[0]} must be closed once, got count={closed_handles.count(created_jobs[0])}"
+    )
+
+    # 2. KeyboardInterrupt right at return of win32_assign_kill_job must not leak the assigned job handle
+    monkeypatch.undo()
+    created_jobs2: list[int] = []
+    closed_handles2: list[int] = []
+    spy_windll2 = _make_win32_proxy_kernel32(
+        real_windll=real_windll,
+        created_jobs=created_jobs2,
+        closed_handles=closed_handles2,
+    )
+    monkeypatch.setattr(ctypes, "WinDLL", spy_windll2)
+
+    real_assign = win32_job_mod.win32_assign_kill_job
+    armed_ret = False
+
+    def _trace_assign_return(frame: Any, event: str, arg: object) -> Any:
+        nonlocal armed_ret
+        del arg
+        if armed_ret and event == "return" and frame.f_code.co_name == "win32_assign_kill_job":
+            armed_ret = False
+            sys.settrace(None)
+            raise KeyboardInterrupt("interrupt at win32_assign_kill_job return")
+        return _trace_assign_return
+
+    def _traced_assign(*args: Any, **kwargs: Any) -> int | None:
+        nonlocal armed_ret
+        armed_ret = True
+        sys.settrace(_trace_assign_return)
+        frame_fn: Any = sys._getframe(0)
+        frame_fn.f_trace = _trace_assign_return
+        return real_assign(*args, **kwargs)
+
+    monkeypatch.setattr(proc_tree_mod, "win32_assign_kill_job", _traced_assign)
+    try:
+        with pytest.raises(KeyboardInterrupt, match="interrupt at win32_assign_kill_job return"):
+            review_profile.spawn_bounded_process_observed(
+                (sys.executable, "-c", "import time; time.sleep(30)"),
+                cwd=input_dir,
+                env=iso_env,
+                stdin_text="",
+                deadline_s=2.0,
+            )
+    finally:
+        sys.settrace(None)
+    assert len(created_jobs2) == 1
+    assert closed_handles2.count(created_jobs2[0]) == 1, (
+        f"job handle {created_jobs2[0]} leaked or double-closed on assign return interrupt: "
+        f"count={closed_handles2.count(created_jobs2[0])}"
+    )
+
+    # 3. Direct win32_assign_kill_job(raw_handle) with job_slot=None closes handle once on Assign failure
+    monkeypatch.undo()
+    created_jobs3: list[int] = []
+    closed_handles3: list[int] = []
+    spy_windll3 = _make_win32_proxy_kernel32(
+        real_windll=real_windll,
+        created_jobs=created_jobs3,
+        closed_handles=closed_handles3,
+        assign_hook=lambda _inner, *_a: (_ for _ in ()).throw(KeyboardInterrupt("direct assign interrupt")),
+    )
+    monkeypatch.setattr(ctypes, "WinDLL", spy_windll3)
+    dummy = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(5)"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        raw_h = getattr(dummy, "_handle", None)
+        assert isinstance(raw_h, int)
+        with pytest.raises(KeyboardInterrupt, match="direct assign interrupt"):
+            win32_job_mod.win32_assign_kill_job(raw_h)
+        assert len(created_jobs3) == 1
+        assert closed_handles3.count(created_jobs3[0]) == 1
+    finally:
+        dummy.kill()
+        dummy.wait(timeout=2.0)
+
+
+def test_expired_run_and_cleanup_budgets_strictly_bounded(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F4 (#48): expired run_deadline skips resume; exhausted cleanup_deadline never clamps up; observe bounds loops."""
+    import superbrain.adapters.harness._process_identity as proc_ident_mod
+
+    # 1. Large identities list under short timeout stops mid-loop and marks unscanned identities unverifiable
+    probe_calls = 0
+
+    def _slow_probe(_ident: review_profile.ProcessIdentity) -> str:
+        nonlocal probe_calls
+        probe_calls += 1
+        time.sleep(0.005)
+        return "exited"
+
+    monkeypatch.setattr(proc_ident_mod, "probe_process_alive", _slow_probe)
+    many = tuple(
+        review_profile.ProcessIdentity(pid=10000 + i, started_at="2026-12-06T00:00:00.000000Z") for i in range(150)
+    )
+    t0 = time.monotonic()
+    obs = proc_ident_mod.observe_process_tree_exit(many, timeout_s=0.03)
+    elapsed = time.monotonic() - t0
+    assert elapsed < 0.35, f"observe_process_tree_exit overran timeout_s=0.03: took {elapsed:.2f}s"
+    assert obs.passed is False
+    assert obs.detail_code == "process_identity_unverifiable"
+    assert len(obs.unverifiable_identities) > 0
+    assert probe_calls < 150
+    monkeypatch.undo()
+
+    if sys.platform != "win32":
+        return
+
+    import superbrain.adapters.harness._process_tree as proc_tree_mod
+
+    input_dir = tmp_path / "input"
+    scratch_dir = tmp_path / "scratch"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    iso_env = build_isolated_review_env({"PATH": os.environ.get("PATH", "")}, scratch_dir=scratch_dir)
+
+    # 2. Expired run_deadline after job assignment skips _resume_win32_process
+    resume_calls = 0
+    real_resume = proc_tree_mod._resume_win32_process
+    real_capture = proc_tree_mod._capture_popen_root_identity
+
+    def _spy_resume(pid: int) -> bool:
+        nonlocal resume_calls
+        resume_calls += 1
+        return real_resume(pid)
+
+    def _slow_capture(proc: subprocess.Popen[str]) -> review_profile.ProcessIdentity | None:
+        ident = real_capture(proc)
+        time.sleep(0.25)
+        return ident
+
+    monkeypatch.setattr(proc_tree_mod, "_resume_win32_process", _spy_resume)
+    monkeypatch.setattr(proc_tree_mod, "_capture_popen_root_identity", _slow_capture)
+    res_expired = review_profile.spawn_bounded_process_observed(
+        (sys.executable, "-c", "import time; time.sleep(30)"),
+        cwd=input_dir,
+        env=iso_env,
+        stdin_text="",
+        deadline_s=0.1,
+    )
+    assert resume_calls == 0, (
+        "expired run_deadline must terminate suspended child without calling _resume_win32_process"
+    )
+    assert res_expired.timed_out is True
+    assert res_expired.containment_established is True
+    assert res_expired.cleanup_observation.passed is True
+    monkeypatch.undo()
+
+    # 3. Exhausted cleanup_deadline passes 0.0 (not clamped 0.05/0.01) to drain & observe
+    real_close = proc_tree_mod._close_win32_job
+    real_drain = proc_tree_mod._drain_terminated_popen
+    real_obs = review_profile.observe_process_tree_exit
+    drain_timeouts: list[float] = []
+    obs_timeouts: list[float] = []
+
+    def _exhausting_close(
+        job: int | None,
+        *,
+        terminate: bool,
+        collected: list[review_profile.ProcessIdentity] | None = None,
+        deadline_monotonic: float | None = None,
+    ) -> bool:
+        del deadline_monotonic
+        ok = real_close(job, terminate=terminate, collected=collected)
+        time.sleep(2.15)
+        return ok
+
+    def _spy_drain(proc: subprocess.Popen[str], *, timeout_s: float = 1.0) -> None:
+        drain_timeouts.append(timeout_s)
+        real_drain(proc, timeout_s=timeout_s)
+
+    def _spy_obs(ids: object, *, timeout_s: float = 0.5) -> review_profile.ProcessTreeExitObservation:
+        obs_timeouts.append(timeout_s)
+        return real_obs(ids, timeout_s=timeout_s)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(proc_tree_mod, "_close_win32_job", _exhausting_close)
+    monkeypatch.setattr(proc_tree_mod, "_drain_terminated_popen", _spy_drain)
+    monkeypatch.setattr(proc_tree_mod, "observe_process_tree_exit", _spy_obs)
+    _ = review_profile.spawn_bounded_process_observed(
+        (sys.executable, "-c", "import time; time.sleep(30)"),
+        cwd=input_dir,
+        env=iso_env,
+        stdin_text="",
+        deadline_s=0.35,
+    )
+    assert drain_timeouts and drain_timeouts[-1] == 0.0, f"exhausted cleanup clamped drain timeout: {drain_timeouts}"
+    assert obs_timeouts and obs_timeouts[-1] == 0.0, f"exhausted cleanup clamped observe timeout: {obs_timeouts}"
+
+
+def test_scratch_empty_relative_ancestor_junction_and_post_run_swap_rejected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F5 (#48): empty/relative TMP, ancestor symlinks/junctions, and post-run scratch swap fail closed."""
+    input_dir = tmp_path / "input"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    rel_dir = Path("relative_scratch_tmp_dir")
+    popen_calls = 0
+
+    def fail_popen(*a: object, **kw: object) -> object:
+        nonlocal popen_calls
+        del a, kw
+        popen_calls += 1
+        raise AssertionError("subprocess.Popen must not run on invalid/relative TMP")
+
+    monkeypatch.setattr(subprocess, "Popen", fail_popen)
+    for bad_tmp in ("", "   ", ".", str(rel_dir)):
+        with pytest.raises(BrainError) as err:
+            review_profile.spawn_bounded_process_observed(
+                (sys.executable, "-c", "pass"),
+                cwd=input_dir,
+                env={"PATH": os.environ.get("PATH", ""), "TMP": bad_tmp},
+                stdin_text="payload",
+                deadline_s=2.0,
+            )
+        assert err.value.code is ErrorCode.INVALID_INPUT, bad_tmp
+        assert popen_calls == 0
+
+    if sys.platform != "win32":
+        return
+
+    import _winapi
+
+    # Ancestor junction on parent of scratch_dir
+    real_parent = tmp_path / "real_parent"
+    (real_parent / "scratch").mkdir(parents=True)
+    junc_parent = tmp_path / "junc_parent"
+    _winapi.CreateJunction(str(real_parent), str(junc_parent))
+    nested_scratch = junc_parent / "scratch"
+
+    with pytest.raises(BrainError) as err_anc_env:
+        build_isolated_review_env({"PATH": os.environ.get("PATH", "")}, scratch_dir=nested_scratch)
+    assert err_anc_env.value.code is ErrorCode.INVALID_INPUT
+
+    with pytest.raises(BrainError) as err_anc_stdin:
+        review_profile.spawn_bounded_process_observed(
+            (sys.executable, "-c", "pass"),
+            cwd=input_dir,
+            env={"PATH": os.environ.get("PATH", ""), "TMP": str(nested_scratch)},
+            stdin_text="payload",
+            deadline_s=2.0,
+        )
+    assert err_anc_stdin.value.code is ErrorCode.INVALID_INPUT
+
+    fp = _sample_fingerprint()
+    now = datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC)
+    runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={"PATH": os.environ.get("PATH", "")},
+        spawn_fn=lambda *a, **kw: (0, False, "", ""),
+        max_age_s=3600.0,
+    )
+    with pytest.raises(BrainError) as err_anc_runner:
+        runner.run(
+            receipt=_build_receipt(fingerprint=fp),
+            current_fingerprint=fp,
+            request=ReviewRunRequest(input_dir=input_dir, scratch_dir=nested_scratch, prompt_text="x", deadline_s=2.0),
+            now=now,
+        )
+    assert err_anc_runner.value.code is ErrorCode.INVALID_INPUT
+
+    # Post-run scratch_dir swapped to junction pointing to outside directory containing review_output.json
+    outside_dir = tmp_path / "outside_swap"
+    outside_dir.mkdir()
+    (outside_dir / "review_output.json").write_text('{"pwned": true}', encoding="utf-8")
+    live_scratch = tmp_path / "live_scratch"
+    live_scratch.mkdir()
+
+    def _swap_during_run(*a: object, **kw: object) -> tuple[int | None, bool, str, str]:
+        del a, kw
+        live_scratch.rmdir()
+        _winapi.CreateJunction(str(outside_dir), str(live_scratch))
+        return (0, False, "", "")
+
+    swap_runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={"PATH": os.environ.get("PATH", "")},
+        spawn_fn=_swap_during_run,
+        max_age_s=3600.0,
+    )
+    swap_res = swap_runner.run(
+        receipt=_build_receipt(fingerprint=fp),
+        current_fingerprint=fp,
+        request=ReviewRunRequest(input_dir=input_dir, scratch_dir=live_scratch, prompt_text="x", deadline_s=2.0),
+        now=now,
+    )
+    assert swap_res.output_path is None
+    assert swap_res.fallback_reason == "unsafe_output_path"
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Win32 Toolhelp32 snapshot check only verified on win32",
+)
+def test_snapshot_process_parents_fails_closed_without_no_more_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """M1 (#48): Toolhelp32 enumeration failures without ERROR_NO_MORE_FILES must yield None / unverifiable."""
+    import ctypes
+
+    import superbrain.adapters.harness._process_identity as proc_ident_mod
+
+    real_k32 = proc_ident_mod._win32_kernel32()
+
+    class _AttrFn:
+        def __init__(self, fn: Any) -> None:
+            self._fn = fn
+            self.argtypes: Any = None
+            self.restype: Any = None
+
+        def __call__(self, *args: Any) -> Any:
+            return self._fn(*args)
+
+    class _SnapFailProxy:
+        def __init__(self, first_ok: int, err_code: int) -> None:
+            self._first_ok = first_ok
+            self._err_code = err_code
+            self.CreateToolhelp32Snapshot = _AttrFn(self._snap)
+            self.Process32FirstW = _AttrFn(self._first)
+            self.Process32NextW = _AttrFn(self._next)
+            self.CloseHandle = _AttrFn(self._close)
+            self.OpenProcess = _AttrFn(self._open)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(real_k32, name)
+
+        def _snap(self, flags: int, pid: int) -> int:
+            del flags, pid
+            return 0x1234
+
+        def _first(self, snap: object, entry_ptr: object) -> int:
+            del snap, entry_ptr
+            if self._first_ok:
+                ctypes.set_last_error(0)
+                return 1
+            ctypes.set_last_error(self._err_code)
+            return 0
+
+        def _next(self, snap: object, entry_ptr: object) -> int:
+            del snap, entry_ptr
+            ctypes.set_last_error(self._err_code)
+            return 0
+
+        def _close(self, h: object) -> int:
+            del h
+            return 1
+
+        def _open(self, access: int, inherit: bool, pid: int) -> int:
+            del access, inherit, pid
+            ctypes.set_last_error(5)  # ERROR_ACCESS_DENIED
+            return 0
+
+    real_windll = ctypes.WinDLL
+
+    def _spy_dll(proxy: Any) -> Any:
+        def _windll(name: str, **kw: Any) -> Any:
+            if name.lower() == "kernel32":
+                return proxy
+            return real_windll(name, **kw)
+
+        return _windll
+
+    p1 = _SnapFailProxy(first_ok=0, err_code=87)
+    monkeypatch.setattr(ctypes, "WinDLL", _spy_dll(p1))
+    monkeypatch.setattr(proc_ident_mod, "_win32_kernel32", lambda: p1)
+    assert proc_ident_mod._win32_snapshot_process_parents() is None
+
+    p2 = _SnapFailProxy(first_ok=1, err_code=87)
+    monkeypatch.setattr(ctypes, "WinDLL", _spy_dll(p2))
+    monkeypatch.setattr(proc_ident_mod, "_win32_kernel32", lambda: p2)
+    assert proc_ident_mod._win32_snapshot_process_parents() is None
+
+    assert (
+        proc_ident_mod.probe_process_alive(
+            review_profile.ProcessIdentity(pid=999999, started_at="2026-12-06T00:00:00.000000Z")
+        )
+        == "unverifiable"
+    )
+
