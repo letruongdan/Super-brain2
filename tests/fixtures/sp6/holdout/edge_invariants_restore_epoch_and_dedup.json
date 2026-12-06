@@ -48,7 +48,8 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
           "task_id": "t-dedup-1",
@@ -75,7 +76,8 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
           "task_id": "t-e0-h1",
@@ -102,7 +104,8 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
           "task_id": "t-e1-s1",
@@ -129,7 +132,8 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
           "task_id": "t-e1-h1",
@@ -156,7 +160,8 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
           "task_id": "t-oow-1",
@@ -183,7 +188,8 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
           "task_id": "t-safe-1",
@@ -210,7 +216,8 @@
           "carryover_detected": false,
           "in_denominator": false,
           "is_excluded": true,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
           "task_id": "t-disc-1",
@@ -237,7 +244,8 @@
           "carryover_detected": false,
           "in_denominator": false,
           "is_excluded": false,
-          "prepare_task_mode": "discover"
+          "prepare_task_mode": "discover",
+          "candidate_kind": "lesson"
         },
         {
           "task_id": "t-skill-1",
@@ -264,7 +272,8 @@
           "carryover_detected": false,
           "in_denominator": false,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "skill"
         }
       ],
       "expected": {
@@ -312,7 +321,8 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
           "task_id": "t-flip-1",
@@ -339,13 +349,14 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         }
       ],
       "expected": {
         "pipeline_has_valid_assignments": false,
         "conclusion": "pipeline_invalid_assignments",
-        "evidence_label": "tương quan"
+        "evidence_label": "t\u01b0\u01a1ng quan"
       }
     },
     {
@@ -380,7 +391,8 @@
           "carryover_detected": false,
           "in_denominator": false,
           "is_excluded": true,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         }
       ],
       "expected": {
@@ -397,8 +409,8 @@
       ],
       "observations": [
         {
-          "task_id": "t-s-001",
-          "delivery_id": "d-s-001",
+          "task_id": "les-alpha-t-s-001",
+          "delivery_id": "les-alpha-d-s-001",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -421,11 +433,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-002",
-          "delivery_id": "d-s-002",
+          "task_id": "les-alpha-t-s-002",
+          "delivery_id": "les-alpha-d-s-002",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -448,11 +461,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-003",
-          "delivery_id": "d-s-003",
+          "task_id": "les-alpha-t-s-003",
+          "delivery_id": "les-alpha-d-s-003",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -475,11 +489,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-004",
-          "delivery_id": "d-s-004",
+          "task_id": "les-alpha-t-s-004",
+          "delivery_id": "les-alpha-d-s-004",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -502,11 +517,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-005",
-          "delivery_id": "d-s-005",
+          "task_id": "les-alpha-t-s-005",
+          "delivery_id": "les-alpha-d-s-005",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -529,11 +545,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-006",
-          "delivery_id": "d-s-006",
+          "task_id": "les-alpha-t-s-006",
+          "delivery_id": "les-alpha-d-s-006",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -556,11 +573,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-007",
-          "delivery_id": "d-s-007",
+          "task_id": "les-alpha-t-s-007",
+          "delivery_id": "les-alpha-d-s-007",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -583,11 +601,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-008",
-          "delivery_id": "d-s-008",
+          "task_id": "les-alpha-t-s-008",
+          "delivery_id": "les-alpha-d-s-008",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -610,11 +629,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-009",
-          "delivery_id": "d-s-009",
+          "task_id": "les-alpha-t-s-009",
+          "delivery_id": "les-alpha-d-s-009",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -637,11 +657,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-010",
-          "delivery_id": "d-s-010",
+          "task_id": "les-alpha-t-s-010",
+          "delivery_id": "les-alpha-d-s-010",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -664,11 +685,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-011",
-          "delivery_id": "d-s-011",
+          "task_id": "les-alpha-t-s-011",
+          "delivery_id": "les-alpha-d-s-011",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -691,11 +713,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-012",
-          "delivery_id": "d-s-012",
+          "task_id": "les-alpha-t-s-012",
+          "delivery_id": "les-alpha-d-s-012",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -718,11 +741,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-013",
-          "delivery_id": "d-s-013",
+          "task_id": "les-alpha-t-s-013",
+          "delivery_id": "les-alpha-d-s-013",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -745,11 +769,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-014",
-          "delivery_id": "d-s-014",
+          "task_id": "les-alpha-t-s-014",
+          "delivery_id": "les-alpha-d-s-014",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -772,11 +797,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-015",
-          "delivery_id": "d-s-015",
+          "task_id": "les-alpha-t-s-015",
+          "delivery_id": "les-alpha-d-s-015",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -799,11 +825,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-016",
-          "delivery_id": "d-s-016",
+          "task_id": "les-alpha-t-s-016",
+          "delivery_id": "les-alpha-d-s-016",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -826,11 +853,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-017",
-          "delivery_id": "d-s-017",
+          "task_id": "les-alpha-t-s-017",
+          "delivery_id": "les-alpha-d-s-017",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -853,11 +881,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-018",
-          "delivery_id": "d-s-018",
+          "task_id": "les-alpha-t-s-018",
+          "delivery_id": "les-alpha-d-s-018",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -880,11 +909,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-019",
-          "delivery_id": "d-s-019",
+          "task_id": "les-alpha-t-s-019",
+          "delivery_id": "les-alpha-d-s-019",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -907,11 +937,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-020",
-          "delivery_id": "d-s-020",
+          "task_id": "les-alpha-t-s-020",
+          "delivery_id": "les-alpha-d-s-020",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -934,11 +965,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-021",
-          "delivery_id": "d-s-021",
+          "task_id": "les-alpha-t-s-021",
+          "delivery_id": "les-alpha-d-s-021",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -961,11 +993,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-022",
-          "delivery_id": "d-s-022",
+          "task_id": "les-alpha-t-s-022",
+          "delivery_id": "les-alpha-d-s-022",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -988,11 +1021,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-023",
-          "delivery_id": "d-s-023",
+          "task_id": "les-alpha-t-s-023",
+          "delivery_id": "les-alpha-d-s-023",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1015,11 +1049,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-024",
-          "delivery_id": "d-s-024",
+          "task_id": "les-alpha-t-s-024",
+          "delivery_id": "les-alpha-d-s-024",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1042,11 +1077,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-025",
-          "delivery_id": "d-s-025",
+          "task_id": "les-alpha-t-s-025",
+          "delivery_id": "les-alpha-d-s-025",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1069,11 +1105,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-026",
-          "delivery_id": "d-s-026",
+          "task_id": "les-alpha-t-s-026",
+          "delivery_id": "les-alpha-d-s-026",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1096,11 +1133,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-027",
-          "delivery_id": "d-s-027",
+          "task_id": "les-alpha-t-s-027",
+          "delivery_id": "les-alpha-d-s-027",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1123,11 +1161,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-028",
-          "delivery_id": "d-s-028",
+          "task_id": "les-alpha-t-s-028",
+          "delivery_id": "les-alpha-d-s-028",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1150,11 +1189,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-029",
-          "delivery_id": "d-s-029",
+          "task_id": "les-alpha-t-s-029",
+          "delivery_id": "les-alpha-d-s-029",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1177,11 +1217,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-030",
-          "delivery_id": "d-s-030",
+          "task_id": "les-alpha-t-s-030",
+          "delivery_id": "les-alpha-d-s-030",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1204,65 +1245,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-031",
-          "delivery_id": "d-s-031",
-          "seed": 201,
-          "policy_version": "sp6-bh-v1",
-          "policy_mode": "option_i_focal_per_task",
-          "lesson_ref": {
-            "lesson_id": "les-alpha",
-            "revision_epoch": 0,
-            "revision": 1,
-            "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
-          },
-          "arm": "show",
-          "delivered": true,
-          "selection_probability": 1.0,
-          "assignment_probability": 0.5,
-          "exposure_evidence": "served_only",
-          "observation_completeness": "complete",
-          "outcome": "failure",
-          "repeat_error": null,
-          "user_correction": null,
-          "within_outcome_window": true,
-          "carryover_detected": false,
-          "in_denominator": true,
-          "is_excluded": false,
-          "prepare_task_mode": "work"
-        },
-        {
-          "task_id": "t-s-032",
-          "delivery_id": "d-s-032",
-          "seed": 201,
-          "policy_version": "sp6-bh-v1",
-          "policy_mode": "option_i_focal_per_task",
-          "lesson_ref": {
-            "lesson_id": "les-alpha",
-            "revision_epoch": 0,
-            "revision": 1,
-            "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
-          },
-          "arm": "show",
-          "delivered": true,
-          "selection_probability": 1.0,
-          "assignment_probability": 0.5,
-          "exposure_evidence": "served_only",
-          "observation_completeness": "complete",
-          "outcome": "failure",
-          "repeat_error": null,
-          "user_correction": null,
-          "within_outcome_window": true,
-          "carryover_detected": false,
-          "in_denominator": true,
-          "is_excluded": false,
-          "prepare_task_mode": "work"
-        },
-        {
-          "task_id": "t-s-033",
-          "delivery_id": "d-s-033",
+          "task_id": "les-alpha-t-s-031",
+          "delivery_id": "les-alpha-d-s-031",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1285,11 +1273,68 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-034",
-          "delivery_id": "d-s-034",
+          "task_id": "les-alpha-t-s-032",
+          "delivery_id": "les-alpha-d-s-032",
+          "seed": 201,
+          "policy_version": "sp6-bh-v1",
+          "policy_mode": "option_i_focal_per_task",
+          "lesson_ref": {
+            "lesson_id": "les-alpha",
+            "revision_epoch": 0,
+            "revision": 1,
+            "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+          },
+          "arm": "show",
+          "delivered": true,
+          "selection_probability": 1.0,
+          "assignment_probability": 0.5,
+          "exposure_evidence": "served_only",
+          "observation_completeness": "complete",
+          "outcome": "failure",
+          "repeat_error": null,
+          "user_correction": null,
+          "within_outcome_window": true,
+          "carryover_detected": false,
+          "in_denominator": true,
+          "is_excluded": false,
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
+        },
+        {
+          "task_id": "les-alpha-t-s-033",
+          "delivery_id": "les-alpha-d-s-033",
+          "seed": 201,
+          "policy_version": "sp6-bh-v1",
+          "policy_mode": "option_i_focal_per_task",
+          "lesson_ref": {
+            "lesson_id": "les-alpha",
+            "revision_epoch": 0,
+            "revision": 1,
+            "digest": "sha256:eea3f441efea0cdf400686422f4ea781032a6b506c4dd720ca693f9cb354df4c"
+          },
+          "arm": "show",
+          "delivered": true,
+          "selection_probability": 1.0,
+          "assignment_probability": 0.5,
+          "exposure_evidence": "served_only",
+          "observation_completeness": "complete",
+          "outcome": "failure",
+          "repeat_error": null,
+          "user_correction": null,
+          "within_outcome_window": true,
+          "carryover_detected": false,
+          "in_denominator": true,
+          "is_excluded": false,
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
+        },
+        {
+          "task_id": "les-alpha-t-s-034",
+          "delivery_id": "les-alpha-d-s-034",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1312,11 +1357,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-035",
-          "delivery_id": "d-s-035",
+          "task_id": "les-alpha-t-s-035",
+          "delivery_id": "les-alpha-d-s-035",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1339,11 +1385,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-036",
-          "delivery_id": "d-h-036",
+          "task_id": "les-alpha-t-h-036",
+          "delivery_id": "les-alpha-d-h-036",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1366,11 +1413,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-037",
-          "delivery_id": "d-h-037",
+          "task_id": "les-alpha-t-h-037",
+          "delivery_id": "les-alpha-d-h-037",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1393,11 +1441,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-038",
-          "delivery_id": "d-h-038",
+          "task_id": "les-alpha-t-h-038",
+          "delivery_id": "les-alpha-d-h-038",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1420,11 +1469,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-039",
-          "delivery_id": "d-h-039",
+          "task_id": "les-alpha-t-h-039",
+          "delivery_id": "les-alpha-d-h-039",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1447,11 +1497,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-040",
-          "delivery_id": "d-h-040",
+          "task_id": "les-alpha-t-h-040",
+          "delivery_id": "les-alpha-d-h-040",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1474,11 +1525,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-041",
-          "delivery_id": "d-h-041",
+          "task_id": "les-alpha-t-h-041",
+          "delivery_id": "les-alpha-d-h-041",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1501,11 +1553,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-042",
-          "delivery_id": "d-h-042",
+          "task_id": "les-alpha-t-h-042",
+          "delivery_id": "les-alpha-d-h-042",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1528,11 +1581,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-043",
-          "delivery_id": "d-h-043",
+          "task_id": "les-alpha-t-h-043",
+          "delivery_id": "les-alpha-d-h-043",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1555,11 +1609,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-044",
-          "delivery_id": "d-h-044",
+          "task_id": "les-alpha-t-h-044",
+          "delivery_id": "les-alpha-d-h-044",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1582,11 +1637,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-045",
-          "delivery_id": "d-h-045",
+          "task_id": "les-alpha-t-h-045",
+          "delivery_id": "les-alpha-d-h-045",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1609,11 +1665,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-046",
-          "delivery_id": "d-h-046",
+          "task_id": "les-alpha-t-h-046",
+          "delivery_id": "les-alpha-d-h-046",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1636,11 +1693,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-047",
-          "delivery_id": "d-h-047",
+          "task_id": "les-alpha-t-h-047",
+          "delivery_id": "les-alpha-d-h-047",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1663,11 +1721,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-048",
-          "delivery_id": "d-h-048",
+          "task_id": "les-alpha-t-h-048",
+          "delivery_id": "les-alpha-d-h-048",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1690,11 +1749,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-049",
-          "delivery_id": "d-h-049",
+          "task_id": "les-alpha-t-h-049",
+          "delivery_id": "les-alpha-d-h-049",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1717,11 +1777,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-050",
-          "delivery_id": "d-h-050",
+          "task_id": "les-alpha-t-h-050",
+          "delivery_id": "les-alpha-d-h-050",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1744,11 +1805,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-051",
-          "delivery_id": "d-h-051",
+          "task_id": "les-alpha-t-h-051",
+          "delivery_id": "les-alpha-d-h-051",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1771,11 +1833,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-052",
-          "delivery_id": "d-h-052",
+          "task_id": "les-alpha-t-h-052",
+          "delivery_id": "les-alpha-d-h-052",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1798,11 +1861,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-053",
-          "delivery_id": "d-h-053",
+          "task_id": "les-alpha-t-h-053",
+          "delivery_id": "les-alpha-d-h-053",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1825,11 +1889,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-054",
-          "delivery_id": "d-h-054",
+          "task_id": "les-alpha-t-h-054",
+          "delivery_id": "les-alpha-d-h-054",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1852,11 +1917,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-055",
-          "delivery_id": "d-h-055",
+          "task_id": "les-alpha-t-h-055",
+          "delivery_id": "les-alpha-d-h-055",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1879,11 +1945,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-056",
-          "delivery_id": "d-h-056",
+          "task_id": "les-alpha-t-h-056",
+          "delivery_id": "les-alpha-d-h-056",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1906,11 +1973,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-057",
-          "delivery_id": "d-h-057",
+          "task_id": "les-alpha-t-h-057",
+          "delivery_id": "les-alpha-d-h-057",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1933,11 +2001,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-058",
-          "delivery_id": "d-h-058",
+          "task_id": "les-alpha-t-h-058",
+          "delivery_id": "les-alpha-d-h-058",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1960,11 +2029,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-059",
-          "delivery_id": "d-h-059",
+          "task_id": "les-alpha-t-h-059",
+          "delivery_id": "les-alpha-d-h-059",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -1987,11 +2057,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-060",
-          "delivery_id": "d-h-060",
+          "task_id": "les-alpha-t-h-060",
+          "delivery_id": "les-alpha-d-h-060",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2014,11 +2085,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-061",
-          "delivery_id": "d-h-061",
+          "task_id": "les-alpha-t-h-061",
+          "delivery_id": "les-alpha-d-h-061",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2041,11 +2113,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-062",
-          "delivery_id": "d-h-062",
+          "task_id": "les-alpha-t-h-062",
+          "delivery_id": "les-alpha-d-h-062",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2068,11 +2141,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-063",
-          "delivery_id": "d-h-063",
+          "task_id": "les-alpha-t-h-063",
+          "delivery_id": "les-alpha-d-h-063",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2095,11 +2169,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-064",
-          "delivery_id": "d-h-064",
+          "task_id": "les-alpha-t-h-064",
+          "delivery_id": "les-alpha-d-h-064",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2122,11 +2197,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-065",
-          "delivery_id": "d-h-065",
+          "task_id": "les-alpha-t-h-065",
+          "delivery_id": "les-alpha-d-h-065",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2149,11 +2225,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-066",
-          "delivery_id": "d-h-066",
+          "task_id": "les-alpha-t-h-066",
+          "delivery_id": "les-alpha-d-h-066",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2176,11 +2253,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-067",
-          "delivery_id": "d-h-067",
+          "task_id": "les-alpha-t-h-067",
+          "delivery_id": "les-alpha-d-h-067",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2203,11 +2281,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-068",
-          "delivery_id": "d-h-068",
+          "task_id": "les-alpha-t-h-068",
+          "delivery_id": "les-alpha-d-h-068",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2230,11 +2309,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-069",
-          "delivery_id": "d-h-069",
+          "task_id": "les-alpha-t-h-069",
+          "delivery_id": "les-alpha-d-h-069",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2257,11 +2337,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-070",
-          "delivery_id": "d-h-070",
+          "task_id": "les-alpha-t-h-070",
+          "delivery_id": "les-alpha-d-h-070",
           "seed": 201,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2284,11 +2365,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-001",
-          "delivery_id": "d-s-001",
+          "task_id": "les-beta-t-s-001",
+          "delivery_id": "les-beta-d-s-001",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2311,11 +2393,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-002",
-          "delivery_id": "d-s-002",
+          "task_id": "les-beta-t-s-002",
+          "delivery_id": "les-beta-d-s-002",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2338,11 +2421,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-003",
-          "delivery_id": "d-s-003",
+          "task_id": "les-beta-t-s-003",
+          "delivery_id": "les-beta-d-s-003",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2365,11 +2449,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-004",
-          "delivery_id": "d-s-004",
+          "task_id": "les-beta-t-s-004",
+          "delivery_id": "les-beta-d-s-004",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2392,11 +2477,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-005",
-          "delivery_id": "d-s-005",
+          "task_id": "les-beta-t-s-005",
+          "delivery_id": "les-beta-d-s-005",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2419,11 +2505,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-006",
-          "delivery_id": "d-s-006",
+          "task_id": "les-beta-t-s-006",
+          "delivery_id": "les-beta-d-s-006",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2446,11 +2533,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-007",
-          "delivery_id": "d-s-007",
+          "task_id": "les-beta-t-s-007",
+          "delivery_id": "les-beta-d-s-007",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2473,11 +2561,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-008",
-          "delivery_id": "d-s-008",
+          "task_id": "les-beta-t-s-008",
+          "delivery_id": "les-beta-d-s-008",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2500,11 +2589,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-009",
-          "delivery_id": "d-s-009",
+          "task_id": "les-beta-t-s-009",
+          "delivery_id": "les-beta-d-s-009",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2527,11 +2617,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-010",
-          "delivery_id": "d-s-010",
+          "task_id": "les-beta-t-s-010",
+          "delivery_id": "les-beta-d-s-010",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2554,11 +2645,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-011",
-          "delivery_id": "d-s-011",
+          "task_id": "les-beta-t-s-011",
+          "delivery_id": "les-beta-d-s-011",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2581,11 +2673,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-012",
-          "delivery_id": "d-s-012",
+          "task_id": "les-beta-t-s-012",
+          "delivery_id": "les-beta-d-s-012",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2608,11 +2701,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-013",
-          "delivery_id": "d-s-013",
+          "task_id": "les-beta-t-s-013",
+          "delivery_id": "les-beta-d-s-013",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2635,11 +2729,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-014",
-          "delivery_id": "d-s-014",
+          "task_id": "les-beta-t-s-014",
+          "delivery_id": "les-beta-d-s-014",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2662,11 +2757,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-015",
-          "delivery_id": "d-s-015",
+          "task_id": "les-beta-t-s-015",
+          "delivery_id": "les-beta-d-s-015",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2689,11 +2785,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-016",
-          "delivery_id": "d-s-016",
+          "task_id": "les-beta-t-s-016",
+          "delivery_id": "les-beta-d-s-016",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2716,11 +2813,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-017",
-          "delivery_id": "d-s-017",
+          "task_id": "les-beta-t-s-017",
+          "delivery_id": "les-beta-d-s-017",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2743,11 +2841,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-018",
-          "delivery_id": "d-s-018",
+          "task_id": "les-beta-t-s-018",
+          "delivery_id": "les-beta-d-s-018",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2770,11 +2869,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-019",
-          "delivery_id": "d-s-019",
+          "task_id": "les-beta-t-s-019",
+          "delivery_id": "les-beta-d-s-019",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2797,11 +2897,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-020",
-          "delivery_id": "d-s-020",
+          "task_id": "les-beta-t-s-020",
+          "delivery_id": "les-beta-d-s-020",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2824,11 +2925,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-021",
-          "delivery_id": "d-s-021",
+          "task_id": "les-beta-t-s-021",
+          "delivery_id": "les-beta-d-s-021",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2851,11 +2953,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-022",
-          "delivery_id": "d-s-022",
+          "task_id": "les-beta-t-s-022",
+          "delivery_id": "les-beta-d-s-022",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2878,11 +2981,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-023",
-          "delivery_id": "d-s-023",
+          "task_id": "les-beta-t-s-023",
+          "delivery_id": "les-beta-d-s-023",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2905,11 +3009,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-024",
-          "delivery_id": "d-s-024",
+          "task_id": "les-beta-t-s-024",
+          "delivery_id": "les-beta-d-s-024",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2932,11 +3037,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-025",
-          "delivery_id": "d-s-025",
+          "task_id": "les-beta-t-s-025",
+          "delivery_id": "les-beta-d-s-025",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2959,11 +3065,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-026",
-          "delivery_id": "d-s-026",
+          "task_id": "les-beta-t-s-026",
+          "delivery_id": "les-beta-d-s-026",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -2986,11 +3093,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-027",
-          "delivery_id": "d-s-027",
+          "task_id": "les-beta-t-s-027",
+          "delivery_id": "les-beta-d-s-027",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3013,11 +3121,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-028",
-          "delivery_id": "d-s-028",
+          "task_id": "les-beta-t-s-028",
+          "delivery_id": "les-beta-d-s-028",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3040,11 +3149,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-029",
-          "delivery_id": "d-s-029",
+          "task_id": "les-beta-t-s-029",
+          "delivery_id": "les-beta-d-s-029",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3067,11 +3177,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-030",
-          "delivery_id": "d-s-030",
+          "task_id": "les-beta-t-s-030",
+          "delivery_id": "les-beta-d-s-030",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3094,11 +3205,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-031",
-          "delivery_id": "d-s-031",
+          "task_id": "les-beta-t-s-031",
+          "delivery_id": "les-beta-d-s-031",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3121,11 +3233,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-032",
-          "delivery_id": "d-s-032",
+          "task_id": "les-beta-t-s-032",
+          "delivery_id": "les-beta-d-s-032",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3148,11 +3261,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-033",
-          "delivery_id": "d-s-033",
+          "task_id": "les-beta-t-s-033",
+          "delivery_id": "les-beta-d-s-033",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3175,11 +3289,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-034",
-          "delivery_id": "d-s-034",
+          "task_id": "les-beta-t-s-034",
+          "delivery_id": "les-beta-d-s-034",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3202,11 +3317,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-035",
-          "delivery_id": "d-s-035",
+          "task_id": "les-beta-t-s-035",
+          "delivery_id": "les-beta-d-s-035",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3229,11 +3345,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-036",
-          "delivery_id": "d-h-036",
+          "task_id": "les-beta-t-h-036",
+          "delivery_id": "les-beta-d-h-036",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3256,11 +3373,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-037",
-          "delivery_id": "d-h-037",
+          "task_id": "les-beta-t-h-037",
+          "delivery_id": "les-beta-d-h-037",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3283,11 +3401,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-038",
-          "delivery_id": "d-h-038",
+          "task_id": "les-beta-t-h-038",
+          "delivery_id": "les-beta-d-h-038",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3310,11 +3429,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-039",
-          "delivery_id": "d-h-039",
+          "task_id": "les-beta-t-h-039",
+          "delivery_id": "les-beta-d-h-039",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3337,11 +3457,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-040",
-          "delivery_id": "d-h-040",
+          "task_id": "les-beta-t-h-040",
+          "delivery_id": "les-beta-d-h-040",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3364,11 +3485,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-041",
-          "delivery_id": "d-h-041",
+          "task_id": "les-beta-t-h-041",
+          "delivery_id": "les-beta-d-h-041",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3391,11 +3513,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-042",
-          "delivery_id": "d-h-042",
+          "task_id": "les-beta-t-h-042",
+          "delivery_id": "les-beta-d-h-042",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3418,11 +3541,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-043",
-          "delivery_id": "d-h-043",
+          "task_id": "les-beta-t-h-043",
+          "delivery_id": "les-beta-d-h-043",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3445,11 +3569,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-044",
-          "delivery_id": "d-h-044",
+          "task_id": "les-beta-t-h-044",
+          "delivery_id": "les-beta-d-h-044",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3472,11 +3597,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-045",
-          "delivery_id": "d-h-045",
+          "task_id": "les-beta-t-h-045",
+          "delivery_id": "les-beta-d-h-045",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3499,11 +3625,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-046",
-          "delivery_id": "d-h-046",
+          "task_id": "les-beta-t-h-046",
+          "delivery_id": "les-beta-d-h-046",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3526,11 +3653,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-047",
-          "delivery_id": "d-h-047",
+          "task_id": "les-beta-t-h-047",
+          "delivery_id": "les-beta-d-h-047",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3553,11 +3681,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-048",
-          "delivery_id": "d-h-048",
+          "task_id": "les-beta-t-h-048",
+          "delivery_id": "les-beta-d-h-048",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3580,11 +3709,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-049",
-          "delivery_id": "d-h-049",
+          "task_id": "les-beta-t-h-049",
+          "delivery_id": "les-beta-d-h-049",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3607,11 +3737,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-050",
-          "delivery_id": "d-h-050",
+          "task_id": "les-beta-t-h-050",
+          "delivery_id": "les-beta-d-h-050",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3634,11 +3765,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-051",
-          "delivery_id": "d-h-051",
+          "task_id": "les-beta-t-h-051",
+          "delivery_id": "les-beta-d-h-051",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3661,11 +3793,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-052",
-          "delivery_id": "d-h-052",
+          "task_id": "les-beta-t-h-052",
+          "delivery_id": "les-beta-d-h-052",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3688,11 +3821,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-053",
-          "delivery_id": "d-h-053",
+          "task_id": "les-beta-t-h-053",
+          "delivery_id": "les-beta-d-h-053",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3715,11 +3849,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-054",
-          "delivery_id": "d-h-054",
+          "task_id": "les-beta-t-h-054",
+          "delivery_id": "les-beta-d-h-054",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3742,11 +3877,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-055",
-          "delivery_id": "d-h-055",
+          "task_id": "les-beta-t-h-055",
+          "delivery_id": "les-beta-d-h-055",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3769,11 +3905,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-056",
-          "delivery_id": "d-h-056",
+          "task_id": "les-beta-t-h-056",
+          "delivery_id": "les-beta-d-h-056",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3796,11 +3933,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-057",
-          "delivery_id": "d-h-057",
+          "task_id": "les-beta-t-h-057",
+          "delivery_id": "les-beta-d-h-057",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3823,11 +3961,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-058",
-          "delivery_id": "d-h-058",
+          "task_id": "les-beta-t-h-058",
+          "delivery_id": "les-beta-d-h-058",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3850,11 +3989,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-059",
-          "delivery_id": "d-h-059",
+          "task_id": "les-beta-t-h-059",
+          "delivery_id": "les-beta-d-h-059",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3877,11 +4017,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-060",
-          "delivery_id": "d-h-060",
+          "task_id": "les-beta-t-h-060",
+          "delivery_id": "les-beta-d-h-060",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3904,11 +4045,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-061",
-          "delivery_id": "d-h-061",
+          "task_id": "les-beta-t-h-061",
+          "delivery_id": "les-beta-d-h-061",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3931,11 +4073,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-062",
-          "delivery_id": "d-h-062",
+          "task_id": "les-beta-t-h-062",
+          "delivery_id": "les-beta-d-h-062",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3958,11 +4101,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-063",
-          "delivery_id": "d-h-063",
+          "task_id": "les-beta-t-h-063",
+          "delivery_id": "les-beta-d-h-063",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -3985,11 +4129,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-064",
-          "delivery_id": "d-h-064",
+          "task_id": "les-beta-t-h-064",
+          "delivery_id": "les-beta-d-h-064",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4012,11 +4157,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-065",
-          "delivery_id": "d-h-065",
+          "task_id": "les-beta-t-h-065",
+          "delivery_id": "les-beta-d-h-065",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4039,11 +4185,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-066",
-          "delivery_id": "d-h-066",
+          "task_id": "les-beta-t-h-066",
+          "delivery_id": "les-beta-d-h-066",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4066,11 +4213,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-067",
-          "delivery_id": "d-h-067",
+          "task_id": "les-beta-t-h-067",
+          "delivery_id": "les-beta-d-h-067",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4093,11 +4241,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-068",
-          "delivery_id": "d-h-068",
+          "task_id": "les-beta-t-h-068",
+          "delivery_id": "les-beta-d-h-068",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4120,11 +4269,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-069",
-          "delivery_id": "d-h-069",
+          "task_id": "les-beta-t-h-069",
+          "delivery_id": "les-beta-d-h-069",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4147,11 +4297,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-070",
-          "delivery_id": "d-h-070",
+          "task_id": "les-beta-t-h-070",
+          "delivery_id": "les-beta-d-h-070",
           "seed": 202,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4174,11 +4325,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-001",
-          "delivery_id": "d-s-001",
+          "task_id": "les-gamma-t-s-001",
+          "delivery_id": "les-gamma-d-s-001",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4201,11 +4353,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-002",
-          "delivery_id": "d-s-002",
+          "task_id": "les-gamma-t-s-002",
+          "delivery_id": "les-gamma-d-s-002",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4228,11 +4381,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-003",
-          "delivery_id": "d-s-003",
+          "task_id": "les-gamma-t-s-003",
+          "delivery_id": "les-gamma-d-s-003",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4255,11 +4409,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-004",
-          "delivery_id": "d-s-004",
+          "task_id": "les-gamma-t-s-004",
+          "delivery_id": "les-gamma-d-s-004",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4282,11 +4437,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-005",
-          "delivery_id": "d-s-005",
+          "task_id": "les-gamma-t-s-005",
+          "delivery_id": "les-gamma-d-s-005",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4309,11 +4465,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-006",
-          "delivery_id": "d-s-006",
+          "task_id": "les-gamma-t-s-006",
+          "delivery_id": "les-gamma-d-s-006",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4336,11 +4493,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-007",
-          "delivery_id": "d-s-007",
+          "task_id": "les-gamma-t-s-007",
+          "delivery_id": "les-gamma-d-s-007",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4363,11 +4521,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-008",
-          "delivery_id": "d-s-008",
+          "task_id": "les-gamma-t-s-008",
+          "delivery_id": "les-gamma-d-s-008",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4390,11 +4549,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-009",
-          "delivery_id": "d-s-009",
+          "task_id": "les-gamma-t-s-009",
+          "delivery_id": "les-gamma-d-s-009",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4417,11 +4577,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-010",
-          "delivery_id": "d-s-010",
+          "task_id": "les-gamma-t-s-010",
+          "delivery_id": "les-gamma-d-s-010",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4444,11 +4605,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-011",
-          "delivery_id": "d-s-011",
+          "task_id": "les-gamma-t-s-011",
+          "delivery_id": "les-gamma-d-s-011",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4471,11 +4633,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-012",
-          "delivery_id": "d-s-012",
+          "task_id": "les-gamma-t-s-012",
+          "delivery_id": "les-gamma-d-s-012",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4498,11 +4661,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-013",
-          "delivery_id": "d-s-013",
+          "task_id": "les-gamma-t-s-013",
+          "delivery_id": "les-gamma-d-s-013",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4525,11 +4689,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-014",
-          "delivery_id": "d-s-014",
+          "task_id": "les-gamma-t-s-014",
+          "delivery_id": "les-gamma-d-s-014",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4552,11 +4717,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-015",
-          "delivery_id": "d-s-015",
+          "task_id": "les-gamma-t-s-015",
+          "delivery_id": "les-gamma-d-s-015",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4579,11 +4745,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-016",
-          "delivery_id": "d-s-016",
+          "task_id": "les-gamma-t-s-016",
+          "delivery_id": "les-gamma-d-s-016",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4606,11 +4773,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-017",
-          "delivery_id": "d-s-017",
+          "task_id": "les-gamma-t-s-017",
+          "delivery_id": "les-gamma-d-s-017",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4633,11 +4801,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-018",
-          "delivery_id": "d-s-018",
+          "task_id": "les-gamma-t-s-018",
+          "delivery_id": "les-gamma-d-s-018",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4660,11 +4829,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-019",
-          "delivery_id": "d-s-019",
+          "task_id": "les-gamma-t-s-019",
+          "delivery_id": "les-gamma-d-s-019",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4687,11 +4857,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-020",
-          "delivery_id": "d-s-020",
+          "task_id": "les-gamma-t-s-020",
+          "delivery_id": "les-gamma-d-s-020",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4714,11 +4885,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-021",
-          "delivery_id": "d-s-021",
+          "task_id": "les-gamma-t-s-021",
+          "delivery_id": "les-gamma-d-s-021",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4741,11 +4913,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-022",
-          "delivery_id": "d-s-022",
+          "task_id": "les-gamma-t-s-022",
+          "delivery_id": "les-gamma-d-s-022",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4768,11 +4941,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-023",
-          "delivery_id": "d-s-023",
+          "task_id": "les-gamma-t-s-023",
+          "delivery_id": "les-gamma-d-s-023",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4795,11 +4969,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-024",
-          "delivery_id": "d-s-024",
+          "task_id": "les-gamma-t-s-024",
+          "delivery_id": "les-gamma-d-s-024",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4822,11 +4997,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-025",
-          "delivery_id": "d-s-025",
+          "task_id": "les-gamma-t-s-025",
+          "delivery_id": "les-gamma-d-s-025",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4849,11 +5025,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-026",
-          "delivery_id": "d-s-026",
+          "task_id": "les-gamma-t-s-026",
+          "delivery_id": "les-gamma-d-s-026",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4876,11 +5053,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-027",
-          "delivery_id": "d-s-027",
+          "task_id": "les-gamma-t-s-027",
+          "delivery_id": "les-gamma-d-s-027",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4903,11 +5081,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-028",
-          "delivery_id": "d-s-028",
+          "task_id": "les-gamma-t-s-028",
+          "delivery_id": "les-gamma-d-s-028",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4930,11 +5109,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-029",
-          "delivery_id": "d-s-029",
+          "task_id": "les-gamma-t-s-029",
+          "delivery_id": "les-gamma-d-s-029",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4957,11 +5137,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-030",
-          "delivery_id": "d-s-030",
+          "task_id": "les-gamma-t-s-030",
+          "delivery_id": "les-gamma-d-s-030",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -4984,11 +5165,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-031",
-          "delivery_id": "d-s-031",
+          "task_id": "les-gamma-t-s-031",
+          "delivery_id": "les-gamma-d-s-031",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5011,11 +5193,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-032",
-          "delivery_id": "d-s-032",
+          "task_id": "les-gamma-t-s-032",
+          "delivery_id": "les-gamma-d-s-032",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5038,11 +5221,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-033",
-          "delivery_id": "d-s-033",
+          "task_id": "les-gamma-t-s-033",
+          "delivery_id": "les-gamma-d-s-033",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5065,11 +5249,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-034",
-          "delivery_id": "d-s-034",
+          "task_id": "les-gamma-t-s-034",
+          "delivery_id": "les-gamma-d-s-034",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5092,11 +5277,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-035",
-          "delivery_id": "d-s-035",
+          "task_id": "les-gamma-t-s-035",
+          "delivery_id": "les-gamma-d-s-035",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5119,11 +5305,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-036",
-          "delivery_id": "d-h-036",
+          "task_id": "les-gamma-t-h-036",
+          "delivery_id": "les-gamma-d-h-036",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5146,11 +5333,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-037",
-          "delivery_id": "d-h-037",
+          "task_id": "les-gamma-t-h-037",
+          "delivery_id": "les-gamma-d-h-037",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5173,11 +5361,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-038",
-          "delivery_id": "d-h-038",
+          "task_id": "les-gamma-t-h-038",
+          "delivery_id": "les-gamma-d-h-038",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5200,11 +5389,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-039",
-          "delivery_id": "d-h-039",
+          "task_id": "les-gamma-t-h-039",
+          "delivery_id": "les-gamma-d-h-039",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5227,11 +5417,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-040",
-          "delivery_id": "d-h-040",
+          "task_id": "les-gamma-t-h-040",
+          "delivery_id": "les-gamma-d-h-040",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5254,11 +5445,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-041",
-          "delivery_id": "d-h-041",
+          "task_id": "les-gamma-t-h-041",
+          "delivery_id": "les-gamma-d-h-041",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5281,11 +5473,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-042",
-          "delivery_id": "d-h-042",
+          "task_id": "les-gamma-t-h-042",
+          "delivery_id": "les-gamma-d-h-042",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5308,11 +5501,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-043",
-          "delivery_id": "d-h-043",
+          "task_id": "les-gamma-t-h-043",
+          "delivery_id": "les-gamma-d-h-043",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5335,11 +5529,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-044",
-          "delivery_id": "d-h-044",
+          "task_id": "les-gamma-t-h-044",
+          "delivery_id": "les-gamma-d-h-044",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5362,11 +5557,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-045",
-          "delivery_id": "d-h-045",
+          "task_id": "les-gamma-t-h-045",
+          "delivery_id": "les-gamma-d-h-045",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5389,11 +5585,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-046",
-          "delivery_id": "d-h-046",
+          "task_id": "les-gamma-t-h-046",
+          "delivery_id": "les-gamma-d-h-046",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5416,11 +5613,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-047",
-          "delivery_id": "d-h-047",
+          "task_id": "les-gamma-t-h-047",
+          "delivery_id": "les-gamma-d-h-047",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5443,11 +5641,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-048",
-          "delivery_id": "d-h-048",
+          "task_id": "les-gamma-t-h-048",
+          "delivery_id": "les-gamma-d-h-048",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5470,11 +5669,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-049",
-          "delivery_id": "d-h-049",
+          "task_id": "les-gamma-t-h-049",
+          "delivery_id": "les-gamma-d-h-049",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5497,11 +5697,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-050",
-          "delivery_id": "d-h-050",
+          "task_id": "les-gamma-t-h-050",
+          "delivery_id": "les-gamma-d-h-050",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5524,11 +5725,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-051",
-          "delivery_id": "d-h-051",
+          "task_id": "les-gamma-t-h-051",
+          "delivery_id": "les-gamma-d-h-051",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5551,11 +5753,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-052",
-          "delivery_id": "d-h-052",
+          "task_id": "les-gamma-t-h-052",
+          "delivery_id": "les-gamma-d-h-052",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5578,11 +5781,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-053",
-          "delivery_id": "d-h-053",
+          "task_id": "les-gamma-t-h-053",
+          "delivery_id": "les-gamma-d-h-053",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5605,11 +5809,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-054",
-          "delivery_id": "d-h-054",
+          "task_id": "les-gamma-t-h-054",
+          "delivery_id": "les-gamma-d-h-054",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5632,11 +5837,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-055",
-          "delivery_id": "d-h-055",
+          "task_id": "les-gamma-t-h-055",
+          "delivery_id": "les-gamma-d-h-055",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5659,11 +5865,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-056",
-          "delivery_id": "d-h-056",
+          "task_id": "les-gamma-t-h-056",
+          "delivery_id": "les-gamma-d-h-056",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5686,11 +5893,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-057",
-          "delivery_id": "d-h-057",
+          "task_id": "les-gamma-t-h-057",
+          "delivery_id": "les-gamma-d-h-057",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5713,11 +5921,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-058",
-          "delivery_id": "d-h-058",
+          "task_id": "les-gamma-t-h-058",
+          "delivery_id": "les-gamma-d-h-058",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5740,11 +5949,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-059",
-          "delivery_id": "d-h-059",
+          "task_id": "les-gamma-t-h-059",
+          "delivery_id": "les-gamma-d-h-059",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5767,11 +5977,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-060",
-          "delivery_id": "d-h-060",
+          "task_id": "les-gamma-t-h-060",
+          "delivery_id": "les-gamma-d-h-060",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5794,11 +6005,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-061",
-          "delivery_id": "d-h-061",
+          "task_id": "les-gamma-t-h-061",
+          "delivery_id": "les-gamma-d-h-061",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5821,11 +6033,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-062",
-          "delivery_id": "d-h-062",
+          "task_id": "les-gamma-t-h-062",
+          "delivery_id": "les-gamma-d-h-062",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5848,11 +6061,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-063",
-          "delivery_id": "d-h-063",
+          "task_id": "les-gamma-t-h-063",
+          "delivery_id": "les-gamma-d-h-063",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5875,11 +6089,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-064",
-          "delivery_id": "d-h-064",
+          "task_id": "les-gamma-t-h-064",
+          "delivery_id": "les-gamma-d-h-064",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5902,11 +6117,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-065",
-          "delivery_id": "d-h-065",
+          "task_id": "les-gamma-t-h-065",
+          "delivery_id": "les-gamma-d-h-065",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5929,11 +6145,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-066",
-          "delivery_id": "d-h-066",
+          "task_id": "les-gamma-t-h-066",
+          "delivery_id": "les-gamma-d-h-066",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5956,11 +6173,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-067",
-          "delivery_id": "d-h-067",
+          "task_id": "les-gamma-t-h-067",
+          "delivery_id": "les-gamma-d-h-067",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -5983,11 +6201,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-068",
-          "delivery_id": "d-h-068",
+          "task_id": "les-gamma-t-h-068",
+          "delivery_id": "les-gamma-d-h-068",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6010,11 +6229,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-069",
-          "delivery_id": "d-h-069",
+          "task_id": "les-gamma-t-h-069",
+          "delivery_id": "les-gamma-d-h-069",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6037,11 +6257,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-070",
-          "delivery_id": "d-h-070",
+          "task_id": "les-gamma-t-h-070",
+          "delivery_id": "les-gamma-d-h-070",
           "seed": 203,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6064,11 +6285,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-001",
-          "delivery_id": "d-s-001",
+          "task_id": "les-delta-t-s-001",
+          "delivery_id": "les-delta-d-s-001",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6091,11 +6313,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-002",
-          "delivery_id": "d-s-002",
+          "task_id": "les-delta-t-s-002",
+          "delivery_id": "les-delta-d-s-002",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6118,11 +6341,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-003",
-          "delivery_id": "d-s-003",
+          "task_id": "les-delta-t-s-003",
+          "delivery_id": "les-delta-d-s-003",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6145,11 +6369,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-004",
-          "delivery_id": "d-s-004",
+          "task_id": "les-delta-t-s-004",
+          "delivery_id": "les-delta-d-s-004",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6172,11 +6397,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-005",
-          "delivery_id": "d-s-005",
+          "task_id": "les-delta-t-s-005",
+          "delivery_id": "les-delta-d-s-005",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6199,11 +6425,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-006",
-          "delivery_id": "d-s-006",
+          "task_id": "les-delta-t-s-006",
+          "delivery_id": "les-delta-d-s-006",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6226,11 +6453,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-007",
-          "delivery_id": "d-s-007",
+          "task_id": "les-delta-t-s-007",
+          "delivery_id": "les-delta-d-s-007",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6253,11 +6481,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-008",
-          "delivery_id": "d-s-008",
+          "task_id": "les-delta-t-s-008",
+          "delivery_id": "les-delta-d-s-008",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6280,11 +6509,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-009",
-          "delivery_id": "d-s-009",
+          "task_id": "les-delta-t-s-009",
+          "delivery_id": "les-delta-d-s-009",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6307,11 +6537,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-010",
-          "delivery_id": "d-s-010",
+          "task_id": "les-delta-t-s-010",
+          "delivery_id": "les-delta-d-s-010",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6334,11 +6565,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-011",
-          "delivery_id": "d-s-011",
+          "task_id": "les-delta-t-s-011",
+          "delivery_id": "les-delta-d-s-011",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6361,11 +6593,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-012",
-          "delivery_id": "d-s-012",
+          "task_id": "les-delta-t-s-012",
+          "delivery_id": "les-delta-d-s-012",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6388,11 +6621,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-013",
-          "delivery_id": "d-s-013",
+          "task_id": "les-delta-t-s-013",
+          "delivery_id": "les-delta-d-s-013",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6415,11 +6649,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-014",
-          "delivery_id": "d-s-014",
+          "task_id": "les-delta-t-s-014",
+          "delivery_id": "les-delta-d-s-014",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6442,11 +6677,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-015",
-          "delivery_id": "d-s-015",
+          "task_id": "les-delta-t-s-015",
+          "delivery_id": "les-delta-d-s-015",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6469,11 +6705,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-016",
-          "delivery_id": "d-s-016",
+          "task_id": "les-delta-t-s-016",
+          "delivery_id": "les-delta-d-s-016",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6496,11 +6733,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-017",
-          "delivery_id": "d-s-017",
+          "task_id": "les-delta-t-s-017",
+          "delivery_id": "les-delta-d-s-017",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6523,11 +6761,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-018",
-          "delivery_id": "d-s-018",
+          "task_id": "les-delta-t-s-018",
+          "delivery_id": "les-delta-d-s-018",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6550,11 +6789,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-019",
-          "delivery_id": "d-s-019",
+          "task_id": "les-delta-t-s-019",
+          "delivery_id": "les-delta-d-s-019",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6577,11 +6817,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-020",
-          "delivery_id": "d-s-020",
+          "task_id": "les-delta-t-s-020",
+          "delivery_id": "les-delta-d-s-020",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6604,11 +6845,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-021",
-          "delivery_id": "d-s-021",
+          "task_id": "les-delta-t-s-021",
+          "delivery_id": "les-delta-d-s-021",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6631,11 +6873,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-022",
-          "delivery_id": "d-s-022",
+          "task_id": "les-delta-t-s-022",
+          "delivery_id": "les-delta-d-s-022",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6658,11 +6901,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-023",
-          "delivery_id": "d-s-023",
+          "task_id": "les-delta-t-s-023",
+          "delivery_id": "les-delta-d-s-023",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6685,11 +6929,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-024",
-          "delivery_id": "d-s-024",
+          "task_id": "les-delta-t-s-024",
+          "delivery_id": "les-delta-d-s-024",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6712,11 +6957,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-025",
-          "delivery_id": "d-s-025",
+          "task_id": "les-delta-t-s-025",
+          "delivery_id": "les-delta-d-s-025",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6739,11 +6985,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-026",
-          "delivery_id": "d-s-026",
+          "task_id": "les-delta-t-s-026",
+          "delivery_id": "les-delta-d-s-026",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6766,11 +7013,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-027",
-          "delivery_id": "d-s-027",
+          "task_id": "les-delta-t-s-027",
+          "delivery_id": "les-delta-d-s-027",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6793,11 +7041,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-028",
-          "delivery_id": "d-s-028",
+          "task_id": "les-delta-t-s-028",
+          "delivery_id": "les-delta-d-s-028",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6820,11 +7069,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-029",
-          "delivery_id": "d-s-029",
+          "task_id": "les-delta-t-s-029",
+          "delivery_id": "les-delta-d-s-029",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6847,11 +7097,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-030",
-          "delivery_id": "d-s-030",
+          "task_id": "les-delta-t-s-030",
+          "delivery_id": "les-delta-d-s-030",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6874,11 +7125,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-031",
-          "delivery_id": "d-s-031",
+          "task_id": "les-delta-t-s-031",
+          "delivery_id": "les-delta-d-s-031",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6901,11 +7153,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-032",
-          "delivery_id": "d-s-032",
+          "task_id": "les-delta-t-s-032",
+          "delivery_id": "les-delta-d-s-032",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6928,11 +7181,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-033",
-          "delivery_id": "d-s-033",
+          "task_id": "les-delta-t-s-033",
+          "delivery_id": "les-delta-d-s-033",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6955,11 +7209,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-034",
-          "delivery_id": "d-s-034",
+          "task_id": "les-delta-t-s-034",
+          "delivery_id": "les-delta-d-s-034",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -6982,11 +7237,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-035",
-          "delivery_id": "d-s-035",
+          "task_id": "les-delta-t-s-035",
+          "delivery_id": "les-delta-d-s-035",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7009,11 +7265,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-036",
-          "delivery_id": "d-h-036",
+          "task_id": "les-delta-t-h-036",
+          "delivery_id": "les-delta-d-h-036",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7036,11 +7293,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-037",
-          "delivery_id": "d-h-037",
+          "task_id": "les-delta-t-h-037",
+          "delivery_id": "les-delta-d-h-037",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7063,11 +7321,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-038",
-          "delivery_id": "d-h-038",
+          "task_id": "les-delta-t-h-038",
+          "delivery_id": "les-delta-d-h-038",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7090,11 +7349,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-039",
-          "delivery_id": "d-h-039",
+          "task_id": "les-delta-t-h-039",
+          "delivery_id": "les-delta-d-h-039",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7117,11 +7377,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-040",
-          "delivery_id": "d-h-040",
+          "task_id": "les-delta-t-h-040",
+          "delivery_id": "les-delta-d-h-040",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7144,11 +7405,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-041",
-          "delivery_id": "d-h-041",
+          "task_id": "les-delta-t-h-041",
+          "delivery_id": "les-delta-d-h-041",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7171,11 +7433,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-042",
-          "delivery_id": "d-h-042",
+          "task_id": "les-delta-t-h-042",
+          "delivery_id": "les-delta-d-h-042",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7198,11 +7461,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-043",
-          "delivery_id": "d-h-043",
+          "task_id": "les-delta-t-h-043",
+          "delivery_id": "les-delta-d-h-043",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7225,11 +7489,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-044",
-          "delivery_id": "d-h-044",
+          "task_id": "les-delta-t-h-044",
+          "delivery_id": "les-delta-d-h-044",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7252,11 +7517,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-045",
-          "delivery_id": "d-h-045",
+          "task_id": "les-delta-t-h-045",
+          "delivery_id": "les-delta-d-h-045",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7279,11 +7545,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-046",
-          "delivery_id": "d-h-046",
+          "task_id": "les-delta-t-h-046",
+          "delivery_id": "les-delta-d-h-046",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7306,11 +7573,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-047",
-          "delivery_id": "d-h-047",
+          "task_id": "les-delta-t-h-047",
+          "delivery_id": "les-delta-d-h-047",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7333,11 +7601,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-048",
-          "delivery_id": "d-h-048",
+          "task_id": "les-delta-t-h-048",
+          "delivery_id": "les-delta-d-h-048",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7360,11 +7629,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-049",
-          "delivery_id": "d-h-049",
+          "task_id": "les-delta-t-h-049",
+          "delivery_id": "les-delta-d-h-049",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7387,11 +7657,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-050",
-          "delivery_id": "d-h-050",
+          "task_id": "les-delta-t-h-050",
+          "delivery_id": "les-delta-d-h-050",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7414,11 +7685,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-051",
-          "delivery_id": "d-h-051",
+          "task_id": "les-delta-t-h-051",
+          "delivery_id": "les-delta-d-h-051",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7441,11 +7713,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-052",
-          "delivery_id": "d-h-052",
+          "task_id": "les-delta-t-h-052",
+          "delivery_id": "les-delta-d-h-052",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7468,11 +7741,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-053",
-          "delivery_id": "d-h-053",
+          "task_id": "les-delta-t-h-053",
+          "delivery_id": "les-delta-d-h-053",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7495,11 +7769,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-054",
-          "delivery_id": "d-h-054",
+          "task_id": "les-delta-t-h-054",
+          "delivery_id": "les-delta-d-h-054",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7522,11 +7797,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-055",
-          "delivery_id": "d-h-055",
+          "task_id": "les-delta-t-h-055",
+          "delivery_id": "les-delta-d-h-055",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7549,11 +7825,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-056",
-          "delivery_id": "d-h-056",
+          "task_id": "les-delta-t-h-056",
+          "delivery_id": "les-delta-d-h-056",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7576,11 +7853,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-057",
-          "delivery_id": "d-h-057",
+          "task_id": "les-delta-t-h-057",
+          "delivery_id": "les-delta-d-h-057",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7603,11 +7881,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-058",
-          "delivery_id": "d-h-058",
+          "task_id": "les-delta-t-h-058",
+          "delivery_id": "les-delta-d-h-058",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7630,11 +7909,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-059",
-          "delivery_id": "d-h-059",
+          "task_id": "les-delta-t-h-059",
+          "delivery_id": "les-delta-d-h-059",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7657,11 +7937,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-060",
-          "delivery_id": "d-h-060",
+          "task_id": "les-delta-t-h-060",
+          "delivery_id": "les-delta-d-h-060",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7684,11 +7965,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-061",
-          "delivery_id": "d-h-061",
+          "task_id": "les-delta-t-h-061",
+          "delivery_id": "les-delta-d-h-061",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7711,11 +7993,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-062",
-          "delivery_id": "d-h-062",
+          "task_id": "les-delta-t-h-062",
+          "delivery_id": "les-delta-d-h-062",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7738,11 +8021,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-063",
-          "delivery_id": "d-h-063",
+          "task_id": "les-delta-t-h-063",
+          "delivery_id": "les-delta-d-h-063",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7765,11 +8049,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-064",
-          "delivery_id": "d-h-064",
+          "task_id": "les-delta-t-h-064",
+          "delivery_id": "les-delta-d-h-064",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7792,11 +8077,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-065",
-          "delivery_id": "d-h-065",
+          "task_id": "les-delta-t-h-065",
+          "delivery_id": "les-delta-d-h-065",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7819,11 +8105,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-066",
-          "delivery_id": "d-h-066",
+          "task_id": "les-delta-t-h-066",
+          "delivery_id": "les-delta-d-h-066",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7846,11 +8133,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-067",
-          "delivery_id": "d-h-067",
+          "task_id": "les-delta-t-h-067",
+          "delivery_id": "les-delta-d-h-067",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7873,11 +8161,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-068",
-          "delivery_id": "d-h-068",
+          "task_id": "les-delta-t-h-068",
+          "delivery_id": "les-delta-d-h-068",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7900,11 +8189,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-069",
-          "delivery_id": "d-h-069",
+          "task_id": "les-delta-t-h-069",
+          "delivery_id": "les-delta-d-h-069",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7927,11 +8217,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-070",
-          "delivery_id": "d-h-070",
+          "task_id": "les-delta-t-h-070",
+          "delivery_id": "les-delta-d-h-070",
           "seed": 204,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7954,11 +8245,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-001",
-          "delivery_id": "d-s-001",
+          "task_id": "les-eps-t-s-001",
+          "delivery_id": "les-eps-d-s-001",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -7981,11 +8273,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-002",
-          "delivery_id": "d-s-002",
+          "task_id": "les-eps-t-s-002",
+          "delivery_id": "les-eps-d-s-002",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8008,11 +8301,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-003",
-          "delivery_id": "d-s-003",
+          "task_id": "les-eps-t-s-003",
+          "delivery_id": "les-eps-d-s-003",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8035,11 +8329,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-004",
-          "delivery_id": "d-s-004",
+          "task_id": "les-eps-t-s-004",
+          "delivery_id": "les-eps-d-s-004",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8062,11 +8357,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-005",
-          "delivery_id": "d-s-005",
+          "task_id": "les-eps-t-s-005",
+          "delivery_id": "les-eps-d-s-005",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8089,11 +8385,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-006",
-          "delivery_id": "d-s-006",
+          "task_id": "les-eps-t-s-006",
+          "delivery_id": "les-eps-d-s-006",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8116,11 +8413,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-007",
-          "delivery_id": "d-s-007",
+          "task_id": "les-eps-t-s-007",
+          "delivery_id": "les-eps-d-s-007",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8143,11 +8441,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-008",
-          "delivery_id": "d-s-008",
+          "task_id": "les-eps-t-s-008",
+          "delivery_id": "les-eps-d-s-008",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8170,11 +8469,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-009",
-          "delivery_id": "d-s-009",
+          "task_id": "les-eps-t-s-009",
+          "delivery_id": "les-eps-d-s-009",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8197,11 +8497,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-010",
-          "delivery_id": "d-s-010",
+          "task_id": "les-eps-t-s-010",
+          "delivery_id": "les-eps-d-s-010",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8224,11 +8525,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-011",
-          "delivery_id": "d-s-011",
+          "task_id": "les-eps-t-s-011",
+          "delivery_id": "les-eps-d-s-011",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8251,11 +8553,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-012",
-          "delivery_id": "d-s-012",
+          "task_id": "les-eps-t-s-012",
+          "delivery_id": "les-eps-d-s-012",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8278,11 +8581,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-013",
-          "delivery_id": "d-s-013",
+          "task_id": "les-eps-t-s-013",
+          "delivery_id": "les-eps-d-s-013",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8305,11 +8609,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-014",
-          "delivery_id": "d-s-014",
+          "task_id": "les-eps-t-s-014",
+          "delivery_id": "les-eps-d-s-014",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8332,11 +8637,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-015",
-          "delivery_id": "d-s-015",
+          "task_id": "les-eps-t-s-015",
+          "delivery_id": "les-eps-d-s-015",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8359,11 +8665,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-016",
-          "delivery_id": "d-s-016",
+          "task_id": "les-eps-t-s-016",
+          "delivery_id": "les-eps-d-s-016",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8386,11 +8693,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-017",
-          "delivery_id": "d-s-017",
+          "task_id": "les-eps-t-s-017",
+          "delivery_id": "les-eps-d-s-017",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8413,11 +8721,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-018",
-          "delivery_id": "d-s-018",
+          "task_id": "les-eps-t-s-018",
+          "delivery_id": "les-eps-d-s-018",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8440,11 +8749,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-019",
-          "delivery_id": "d-s-019",
+          "task_id": "les-eps-t-s-019",
+          "delivery_id": "les-eps-d-s-019",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8467,11 +8777,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-020",
-          "delivery_id": "d-s-020",
+          "task_id": "les-eps-t-s-020",
+          "delivery_id": "les-eps-d-s-020",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8494,11 +8805,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-021",
-          "delivery_id": "d-s-021",
+          "task_id": "les-eps-t-s-021",
+          "delivery_id": "les-eps-d-s-021",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8521,11 +8833,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-022",
-          "delivery_id": "d-s-022",
+          "task_id": "les-eps-t-s-022",
+          "delivery_id": "les-eps-d-s-022",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8548,11 +8861,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-023",
-          "delivery_id": "d-s-023",
+          "task_id": "les-eps-t-s-023",
+          "delivery_id": "les-eps-d-s-023",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8575,11 +8889,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-024",
-          "delivery_id": "d-s-024",
+          "task_id": "les-eps-t-s-024",
+          "delivery_id": "les-eps-d-s-024",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8602,11 +8917,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-025",
-          "delivery_id": "d-s-025",
+          "task_id": "les-eps-t-s-025",
+          "delivery_id": "les-eps-d-s-025",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8629,11 +8945,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-026",
-          "delivery_id": "d-s-026",
+          "task_id": "les-eps-t-s-026",
+          "delivery_id": "les-eps-d-s-026",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8656,11 +8973,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-027",
-          "delivery_id": "d-s-027",
+          "task_id": "les-eps-t-s-027",
+          "delivery_id": "les-eps-d-s-027",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8683,11 +9001,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-028",
-          "delivery_id": "d-s-028",
+          "task_id": "les-eps-t-s-028",
+          "delivery_id": "les-eps-d-s-028",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8710,11 +9029,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-029",
-          "delivery_id": "d-s-029",
+          "task_id": "les-eps-t-s-029",
+          "delivery_id": "les-eps-d-s-029",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8737,11 +9057,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-030",
-          "delivery_id": "d-s-030",
+          "task_id": "les-eps-t-s-030",
+          "delivery_id": "les-eps-d-s-030",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8764,11 +9085,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-031",
-          "delivery_id": "d-s-031",
+          "task_id": "les-eps-t-s-031",
+          "delivery_id": "les-eps-d-s-031",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8791,11 +9113,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-032",
-          "delivery_id": "d-s-032",
+          "task_id": "les-eps-t-s-032",
+          "delivery_id": "les-eps-d-s-032",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8818,11 +9141,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-033",
-          "delivery_id": "d-s-033",
+          "task_id": "les-eps-t-s-033",
+          "delivery_id": "les-eps-d-s-033",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8845,11 +9169,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-034",
-          "delivery_id": "d-s-034",
+          "task_id": "les-eps-t-s-034",
+          "delivery_id": "les-eps-d-s-034",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8872,11 +9197,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-s-035",
-          "delivery_id": "d-s-035",
+          "task_id": "les-eps-t-s-035",
+          "delivery_id": "les-eps-d-s-035",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8899,11 +9225,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-036",
-          "delivery_id": "d-h-036",
+          "task_id": "les-eps-t-h-036",
+          "delivery_id": "les-eps-d-h-036",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8926,11 +9253,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-037",
-          "delivery_id": "d-h-037",
+          "task_id": "les-eps-t-h-037",
+          "delivery_id": "les-eps-d-h-037",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8953,11 +9281,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-038",
-          "delivery_id": "d-h-038",
+          "task_id": "les-eps-t-h-038",
+          "delivery_id": "les-eps-d-h-038",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -8980,11 +9309,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-039",
-          "delivery_id": "d-h-039",
+          "task_id": "les-eps-t-h-039",
+          "delivery_id": "les-eps-d-h-039",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9007,11 +9337,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-040",
-          "delivery_id": "d-h-040",
+          "task_id": "les-eps-t-h-040",
+          "delivery_id": "les-eps-d-h-040",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9034,11 +9365,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-041",
-          "delivery_id": "d-h-041",
+          "task_id": "les-eps-t-h-041",
+          "delivery_id": "les-eps-d-h-041",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9061,11 +9393,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-042",
-          "delivery_id": "d-h-042",
+          "task_id": "les-eps-t-h-042",
+          "delivery_id": "les-eps-d-h-042",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9088,11 +9421,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-043",
-          "delivery_id": "d-h-043",
+          "task_id": "les-eps-t-h-043",
+          "delivery_id": "les-eps-d-h-043",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9115,11 +9449,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-044",
-          "delivery_id": "d-h-044",
+          "task_id": "les-eps-t-h-044",
+          "delivery_id": "les-eps-d-h-044",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9142,11 +9477,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-045",
-          "delivery_id": "d-h-045",
+          "task_id": "les-eps-t-h-045",
+          "delivery_id": "les-eps-d-h-045",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9169,11 +9505,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-046",
-          "delivery_id": "d-h-046",
+          "task_id": "les-eps-t-h-046",
+          "delivery_id": "les-eps-d-h-046",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9196,11 +9533,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-047",
-          "delivery_id": "d-h-047",
+          "task_id": "les-eps-t-h-047",
+          "delivery_id": "les-eps-d-h-047",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9223,11 +9561,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-048",
-          "delivery_id": "d-h-048",
+          "task_id": "les-eps-t-h-048",
+          "delivery_id": "les-eps-d-h-048",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9250,11 +9589,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-049",
-          "delivery_id": "d-h-049",
+          "task_id": "les-eps-t-h-049",
+          "delivery_id": "les-eps-d-h-049",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9277,11 +9617,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-050",
-          "delivery_id": "d-h-050",
+          "task_id": "les-eps-t-h-050",
+          "delivery_id": "les-eps-d-h-050",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9304,11 +9645,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-051",
-          "delivery_id": "d-h-051",
+          "task_id": "les-eps-t-h-051",
+          "delivery_id": "les-eps-d-h-051",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9331,11 +9673,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-052",
-          "delivery_id": "d-h-052",
+          "task_id": "les-eps-t-h-052",
+          "delivery_id": "les-eps-d-h-052",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9358,11 +9701,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-053",
-          "delivery_id": "d-h-053",
+          "task_id": "les-eps-t-h-053",
+          "delivery_id": "les-eps-d-h-053",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9385,11 +9729,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-054",
-          "delivery_id": "d-h-054",
+          "task_id": "les-eps-t-h-054",
+          "delivery_id": "les-eps-d-h-054",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9412,11 +9757,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-055",
-          "delivery_id": "d-h-055",
+          "task_id": "les-eps-t-h-055",
+          "delivery_id": "les-eps-d-h-055",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9439,11 +9785,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-056",
-          "delivery_id": "d-h-056",
+          "task_id": "les-eps-t-h-056",
+          "delivery_id": "les-eps-d-h-056",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9466,11 +9813,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-057",
-          "delivery_id": "d-h-057",
+          "task_id": "les-eps-t-h-057",
+          "delivery_id": "les-eps-d-h-057",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9493,11 +9841,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-058",
-          "delivery_id": "d-h-058",
+          "task_id": "les-eps-t-h-058",
+          "delivery_id": "les-eps-d-h-058",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9520,11 +9869,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-059",
-          "delivery_id": "d-h-059",
+          "task_id": "les-eps-t-h-059",
+          "delivery_id": "les-eps-d-h-059",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9547,11 +9897,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-060",
-          "delivery_id": "d-h-060",
+          "task_id": "les-eps-t-h-060",
+          "delivery_id": "les-eps-d-h-060",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9574,11 +9925,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-061",
-          "delivery_id": "d-h-061",
+          "task_id": "les-eps-t-h-061",
+          "delivery_id": "les-eps-d-h-061",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9601,11 +9953,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-062",
-          "delivery_id": "d-h-062",
+          "task_id": "les-eps-t-h-062",
+          "delivery_id": "les-eps-d-h-062",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9628,11 +9981,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-063",
-          "delivery_id": "d-h-063",
+          "task_id": "les-eps-t-h-063",
+          "delivery_id": "les-eps-d-h-063",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9655,11 +10009,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-064",
-          "delivery_id": "d-h-064",
+          "task_id": "les-eps-t-h-064",
+          "delivery_id": "les-eps-d-h-064",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9682,11 +10037,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-065",
-          "delivery_id": "d-h-065",
+          "task_id": "les-eps-t-h-065",
+          "delivery_id": "les-eps-d-h-065",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9709,11 +10065,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-066",
-          "delivery_id": "d-h-066",
+          "task_id": "les-eps-t-h-066",
+          "delivery_id": "les-eps-d-h-066",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9736,11 +10093,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-067",
-          "delivery_id": "d-h-067",
+          "task_id": "les-eps-t-h-067",
+          "delivery_id": "les-eps-d-h-067",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9763,11 +10121,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-068",
-          "delivery_id": "d-h-068",
+          "task_id": "les-eps-t-h-068",
+          "delivery_id": "les-eps-d-h-068",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9790,11 +10149,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-069",
-          "delivery_id": "d-h-069",
+          "task_id": "les-eps-t-h-069",
+          "delivery_id": "les-eps-d-h-069",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9817,11 +10177,12 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         },
         {
-          "task_id": "t-h-070",
-          "delivery_id": "d-h-070",
+          "task_id": "les-eps-t-h-070",
+          "delivery_id": "les-eps-d-h-070",
           "seed": 205,
           "policy_version": "sp6-bh-v1",
           "policy_mode": "option_i_focal_per_task",
@@ -9844,7 +10205,8 @@
           "carryover_detected": false,
           "in_denominator": true,
           "is_excluded": false,
-          "prepare_task_mode": "work"
+          "prepare_task_mode": "work",
+          "candidate_kind": "lesson"
         }
       ],
       "expected": {

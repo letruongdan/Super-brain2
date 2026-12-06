@@ -161,6 +161,11 @@ class _DictMixin:
         return dataclass_to_dict(self)
 
 
+class _RoundedDictMixin:
+    def to_dict(self) -> dict[str, JsonValue]:
+        return dataclass_to_dict(self, round_floats=6)
+
+
 def to_json_value(value: object, *, round_floats: int | None = None) -> JsonValue:
     """Recursively encode domain dataclasses, enums, and tuples into canonical ``JsonValue``s."""
     if value is None or isinstance(value, (bool, int, str)):
@@ -236,8 +241,7 @@ class HoldoutCandidate(_DictMixin):
         if not isinstance(self.ref, LessonRef):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid candidate ref")
         _require_enums(
-            (self.kind, CandidateKind),
-            (self.lifecycle_state, LessonLifecycleState),
+            (self.kind, CandidateKind), (self.lifecycle_state, LessonLifecycleState),
             (self.exclusion_reason, LessonExclusionReason),
         )
         require_positive_int(self.selector_rank)
@@ -323,6 +327,7 @@ class CandidateAssignment:
     exclusion_reason: LessonExclusionReason
     policy_version: str
     in_denominator: bool
+    carryover_detected: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.ref, LessonRef):
@@ -330,22 +335,24 @@ class CandidateAssignment:
         _require_enums(
             (self.kind, CandidateKind), (self.arm, HoldoutArm), (self.exclusion_reason, LessonExclusionReason)
         )
-        _require_attrs(self, require_bool, "delivered", "focal_selected", "in_denominator")
+        _require_attrs(self, require_bool, "delivered", "focal_selected", "in_denominator", "carryover_detected")
         _require_attrs(self, require_probability, "selection_probability", "assignment_probability")
         require_opaque_id(self.policy_version, label="policy_version")
+        none_excl = self.exclusion_reason is LessonExclusionReason.NONE
+        is_lesson = self.kind is CandidateKind.LESSON
         arm_checks: dict[HoldoutArm, bool] = {
-            HoldoutArm.HOLDOUT: (
-                not self.delivered and self.kind is CandidateKind.LESSON
-                and self.exclusion_reason is LessonExclusionReason.NONE and self.in_denominator
+            HoldoutArm.SHOW: self.delivered and is_lesson and none_excl,
+            HoldoutArm.HOLDOUT: not self.delivered and is_lesson and none_excl and self.in_denominator,
+            HoldoutArm.EXCLUDED_ALWAYS_SHOW: (
+                self.delivered and not self.in_denominator and (self.kind is CandidateKind.HANDOFF or not none_excl)
             ),
-            HoldoutArm.EXCLUDED_ALWAYS_SHOW: self.delivered and not self.in_denominator,
             HoldoutArm.NOT_ELIGIBLE_SKILL: (
-                self.kind is CandidateKind.SKILL and self.delivered and not self.in_denominator
+                self.kind is CandidateKind.SKILL and self.delivered and none_excl and not self.in_denominator
             ),
             HoldoutArm.INELIGIBLE_INACTIVE: not self.delivered and not self.in_denominator,
             HoldoutArm.OUT_OF_SCOPE_DISCOVER: not self.in_denominator,
         }
-        if not arm_checks.get(self.arm, True):
+        if not arm_checks[self.arm]:
             raise BrainError(ErrorCode.INVALID_INPUT, f"invalid {self.arm.value} arm invariants")
 
     def to_dict(self) -> dict[str, JsonValue]:
@@ -369,20 +376,19 @@ class DeliveryHoldoutRecord(_DictMixin):
     replayed_from_idempotency: bool = False
     focal_lesson_ref: LessonRef | None = None
     consistent_with_prior_task_delivery: bool = True
+    carryover_detected: bool = False
 
     def __post_init__(self) -> None:
         _require_attrs(self, require_opaque_id, "delivery_id", "task_id", "policy_version")
         if not is_strict_int(self.seed):
             raise BrainError(ErrorCode.INVALID_INPUT, "seed must be an integer")
         _require_enums((self.policy_mode, HoldoutPolicyMode), (self.prepare_task_mode, PrepareTaskMode))
-        if not isinstance(self.assignments, tuple) or not all(
-            isinstance(a, CandidateAssignment) for a in self.assignments
-        ):
+        if (not isinstance(self.assignments, tuple)
+                or not all(isinstance(a, CandidateAssignment) for a in self.assignments)):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid assignments")
         require_sha256_digest(self.request_digest)
-        _require_attrs(
-            self, require_bool, "in_denominator", "replayed_from_idempotency", "consistent_with_prior_task_delivery"
-        )
+        _require_attrs(self, require_bool, "in_denominator", "replayed_from_idempotency",
+                       "consistent_with_prior_task_delivery", "carryover_detected")
         if self.prepare_task_mode is PrepareTaskMode.DISCOVER and self.in_denominator:
             raise BrainError(ErrorCode.INVALID_INPUT, "discover delivery cannot be in denominator")
 
@@ -411,6 +417,7 @@ class HoldoutTrialObservation(_DictMixin):
     in_denominator: bool = True
     is_excluded: bool = False
     prepare_task_mode: PrepareTaskMode = PrepareTaskMode.WORK
+    candidate_kind: CandidateKind = CandidateKind.LESSON
 
     def __post_init__(self) -> None:
         _require_attrs(self, require_opaque_id, "task_id", "delivery_id", "policy_version")
@@ -420,21 +427,18 @@ class HoldoutTrialObservation(_DictMixin):
             (self.policy_mode, HoldoutPolicyMode), (self.arm, HoldoutArm),
             (self.exposure_evidence, ExposureEvidence), (self.observation_completeness, ObservationCompleteness),
             (self.outcome, TaskOutcomeValue), (self.prepare_task_mode, PrepareTaskMode),
+            (self.candidate_kind, CandidateKind),
         )
         _require_attrs(self, require_probability, "selection_probability", "assignment_probability")
         for opt_flag, lbl in ((self.repeat_error, "repeat_error"), (self.user_correction, "user_correction")):
             if opt_flag is not None:
                 require_bool(opt_flag, label=lbl)
-        _require_attrs(
-            self, require_bool, "delivered", "within_outcome_window", "carryover_detected",
-            "in_denominator", "is_excluded",
-        )
-        comp, out = self.observation_completeness, self.outcome
-        if (
-            (comp is ObservationCompleteness.MISSING and out is not TaskOutcomeValue.UNKNOWN)
-            or (out is TaskOutcomeValue.UNKNOWN and comp is ObservationCompleteness.COMPLETE)
+        _require_attrs(self, require_bool, "delivered", "within_outcome_window",
+                       "carryover_detected", "in_denominator", "is_excluded")
+        if (self.observation_completeness is ObservationCompleteness.COMPLETE) != (
+            self.outcome in (TaskOutcomeValue.SUCCESS, TaskOutcomeValue.FAILURE)
         ):
-            raise BrainError(ErrorCode.INVALID_INPUT, "missing/unknown outcome state conflict")
+            raise BrainError(ErrorCode.INVALID_INPUT, "observation_completeness/outcome state conflict")
 
 
 @dataclass(frozen=True)
@@ -454,9 +458,8 @@ class PeekingContext:
 
     @property
     def has_violation(self) -> bool:
-        return (
-            self.peek_count > self.allowed_peeks and not self.sequential_alpha_spent
-        ) or self.stopped_early_on_significance
+        unspent = self.peek_count > self.allowed_peeks and not self.sequential_alpha_spent
+        return unspent or self.stopped_early_on_significance
 
 
 @dataclass(frozen=True)
@@ -483,17 +486,12 @@ class QualityGateConfig:
             prob = require_probability(self.expected_holdout_probability, label="expected_holdout_probability")
             if not (0.0 < prob < 1.0):
                 raise BrainError(ErrorCode.INVALID_INPUT, "expected_holdout_probability must lie in (0, 1)")
-        _require_attrs(
-            self, require_probability,
-            "max_srm_chi2_p_floor", "max_missing_rate", "max_differential_missingness",
-            "min_show_read_ack_coverage", "max_holdout_exposure_leakage_rate", "max_carryover_violation_rate",
-        )
+        _require_attrs(self, require_probability, "max_srm_chi2_p_floor", "max_missing_rate",
+                       "max_differential_missingness", "min_show_read_ack_coverage",
+                       "max_holdout_exposure_leakage_rate", "max_carryover_violation_rate")
         require_bool(self.allow_uncorrected_peeking, label="allow_uncorrected_peeking")
-        alpha = require_probability(self.alpha, label="alpha")
-        if not (0.0 < alpha < 0.5):
+        if not (0.0 < require_probability(self.alpha, label="alpha") < 0.5):
             raise BrainError(ErrorCode.INVALID_INPUT, "alpha must lie in (0, 0.5)")
-        if (
-            require_finite_float(self.benefit_margin, label="benefit_margin") < 0.0
-            or require_finite_float(self.harm_margin, label="harm_margin") < 0.0
-        ):
+        if (require_finite_float(self.benefit_margin, label="benefit_margin") < 0.0
+                or require_finite_float(self.harm_margin, label="harm_margin") < 0.0):
             raise BrainError(ErrorCode.INVALID_INPUT, "margins must be non-negative")

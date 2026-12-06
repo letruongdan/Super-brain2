@@ -99,50 +99,40 @@ class OpenPolicyDecisionRef(_CanonicalJsonDto):
     spec_ref: str
 
 
+_DEFAULT_OPEN_DECISIONS: tuple[tuple[str, str, str, str, str], ...] = (
+    ("D-H1", "section_12_2_option_i_vs_option_ii", "open_owner_signoff",
+     "Use Option (i) max-1 focal lesson per task to prevent multi-lesson interference.", "§12.2, §19"),
+    ("D-H2", "skill_holdout_policy", "open_owner_signoff",
+     "Keep c6 skills excluded from holdout in SP6 Phase 1 per rev 17.", "§12.2, §19"),
+    ("D-H3", "focal_lesson_invalidated_mid_task", "recommended_pending_signoff",
+     "Withhold invalidated focal item on Delivery 2; never reassign a second focal lesson mid-task.", "§12.2, §19"),
+    ("D-H4", "outcome_window_hours", "recommended_pending_signoff",
+     "Pin 168h (7-day) outcome window from initial work Delivery; open/late outcomes remain unknown.", "§12.2, §19"),
+    ("D-H5", "cross_task_carryover_washout", "recommended_pending_signoff",
+     "Track checkout cooldown/lineage carryover via carryover_cooldown_tasks; fail causal gate > 5%.", "§12.2, §19"),
+    ("D-H6", "causal_quality_gate_thresholds", "recommended_pending_signoff",
+     "Require n>=30/arm, SRM p>=0.001, missing<=0.20, diff_miss<=0.10, read_ack>=0.50, carryover<=0.05.",
+     "§12.2, §12.3, §19"),
+    ("D-H7", "primary_metric_success_vs_composite", "open_owner_signoff",
+     "Pin binary task_success_rate primary ITT with repeat_error and user_correction secondary diagnostics.",
+     "§12.1, §12.2, §19"),
+    ("D-H8", "multiplicity_and_peeking_governance", "recommended_pending_signoff",
+     "Apply Benjamini-Hochberg FDR across K batch lessons (alpha=0.05) and disallow uncorrected peeking.",
+     "§12.2, §19"),
+    ("D-H9", "dormant_demotion_rule", "open_owner_signoff",
+     "Demote to dormant only when all quality gates pass, adjusted p<=0.05, and 95% CI upper bound < 0.",
+     "§8.4, §12.2, §19"),
+    ("D-H10", "q7_single_user_vs_multi_user_unlock", "spec_pinned",
+     "Defer causal claims (tương quan only) in single_user mode; unlock nhân quả only in multi_user mode.",
+     "§12.2, §19"),
+)
+
+
 def default_open_policy_decisions() -> tuple[OpenPolicyDecisionRef, ...]:
-    """Return the canonical list of open §12.2 / §19 holdout decisions pending owner sign-off."""
-    return (
-        OpenPolicyDecisionRef(
-            decision_id="D-H1",
-            topic="section_12_2_option_i_vs_option_ii",
-            status="recommended_pending_signoff",
-            recommendation="Use Option (i) max-1 focal lesson per task to prevent multi-lesson interference.",
-            spec_ref="§12.2, §19",
-        ),
-        OpenPolicyDecisionRef(
-            decision_id="D-H2",
-            topic="skill_holdout_policy",
-            status="open_owner_signoff",
-            recommendation="Keep c6 skills excluded from holdout in SP6 Phase 1 per rev 17.",
-            spec_ref="§12.2, §19",
-        ),
-        OpenPolicyDecisionRef(
-            decision_id="D-H4",
-            topic="outcome_window_hours",
-            status="recommended_pending_signoff",
-            recommendation="Pin 168h (7-day) outcome window from initial work Delivery; open tasks stay unknown.",
-            spec_ref="§12.2, §19",
-        ),
-        OpenPolicyDecisionRef(
-            decision_id="D-H6",
-            topic="causal_quality_gate_thresholds",
-            status="recommended_pending_signoff",
-            recommendation=(
-                "Require n>=30/arm, SRM p>=0.001, missing<=0.20, diff_miss<=0.10, "
-                "read_ack>=0.50, carryover<=0.05."
-            ),
-            spec_ref="§12.2, §12.3, §19",
-        ),
-        OpenPolicyDecisionRef(
-            decision_id="D-H9",
-            topic="dormant_demotion_rule",
-            status="recommended_pending_signoff",
-            recommendation=(
-                "Demote to dormant only when all quality gates pass, adjusted p<=0.05, "
-                "and 95% CI upper bound < 0."
-            ),
-            spec_ref="§8.4, §12.2, §19",
-        ),
+    """Return the canonical list of all open §12.2 / §19 holdout decisions (D-H1..D-H10)."""
+    return tuple(
+        OpenPolicyDecisionRef(decision_id=d, topic=t, status=s, recommendation=r, spec_ref=sr)
+        for d, t, s, r, sr in _DEFAULT_OPEN_DECISIONS
     )
 
 
