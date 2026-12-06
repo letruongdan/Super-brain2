@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import replace
 from datetime import datetime
@@ -67,10 +67,8 @@ def compute_review_window_digest(
     require_event_refs(source_refs)
     refs: list[jsonvalue.JsonValue] = [r.to_dict() for r in source_refs]
     return canonical.digest_bytes(canonical.canonical_json({
-        "schema_version": REVIEW_WINDOW_DIGEST_SCHEMA_VERSION,
-        "task_id": task_id,
-        "session_ref": session_ref,
-        "event_refs": refs,
+        "schema_version": REVIEW_WINDOW_DIGEST_SCHEMA_VERSION, "task_id": task_id,
+        "session_ref": session_ref, "event_refs": refs,
     }))
 
 
@@ -78,12 +76,7 @@ def verify_review_profile_receipt(
     receipt: skill_review.ReviewHostReceipt | None, *, current_fingerprint: skill_review.ReviewProfileFingerprint,
     registered_observer_channels: AbstractSet[str], now: datetime, max_age_s: float | None = None,
 ) -> skill_review.ReviewProfileVerdict:
-    """Pure fail-closed O9 verification using ``ports.skill_review`` models.
-
-    Rejects ``fixture`` receipts. Trust boundary: SP4-1/SP4-3 runtime must pass
-    ``receipt`` exclusively from the trusted root-owned policy store and supply
-    a finite positive ``max_age_s``.
-    """
+    """Fail-closed O9 check rejecting ``fixture`` receipts; pass trusted root-store receipt & finite ``max_age_s``."""
     now_dt = require_aware_utc(now)
     unk, verdict = skill_review.ReviewProfileState.UNKNOWN, skill_review.ReviewProfileVerdict
     if receipt is None:
@@ -185,7 +178,11 @@ def _source_access_error(
 ) -> ExclusionReason | None:
     refs = (item.source_ref, *(r.source for r in item.lineage))
     hid0 = item.source_ref.id if item.holder_id is None else item.holder_id
-    holders = ((item.holder_kind, hid0), *((r.source.kind, r.source.id) for r in item.lineage))
+    holders = dict.fromkeys((
+        (item.source_ref.kind, item.source_ref.id),
+        (item.holder_kind, hid0),
+        *((r.source.kind, r.source.id) for r in item.lineage),
+    ))
     acls = ((item.owner_id, item.repo_id, item.checkout_id, item.source_ref),
             *((r.owner_id, r.repo_id, None, r.source) for r in item.lineage))
     checks = (
@@ -421,8 +418,7 @@ def _build_outbound_payload(selected: Sequence[SelectedReviewItem]) -> ReviewOut
         for s in selected
     )
     raw = canonical.canonical_json({
-        "schema_version": REVIEW_INPUT_SCHEMA_VERSION,
-        "prompt_version": REVIEW_PROMPT_VERSION,
+        "schema_version": REVIEW_INPUT_SCHEMA_VERSION, "prompt_version": REVIEW_PROMPT_VERSION,
         "items": [i.to_dict() for i in out_items],
     })
     dig = canonical.digest_bytes(raw)
@@ -470,8 +466,8 @@ def prepare_review_job(
     """Filter candidates, verify O9 + policy gates, and build outbound payload + internal Job metadata.
 
     SP4-1/SP4-3 runtime must back ``live.policy_view`` with a fresh per-call SQLite read snapshot,
-    rehydrate authoritative SQLite provenance, and prove event->observation derivation if
-    ``OBSERVED_HANDOFF_ITEM`` content digest ever differs from its backing ``CaptureEventRecord``.
+    rehydrate SQLite provenance, and extend ``ReviewCandidateItem``/digest checks when integrating
+    derived ``OBSERVED_HANDOFF_ITEM`` projections whose bytes differ from backing ``CaptureEventRecord``.
     """
     ordered = tuple(sorted(candidates, key=lambda c: (c.sequence, c.source_ref.id, c.item_id)))
     bind = (live.owner_id, live.repo_id, live.checkout_id, live.task_id, live.session_ref)
@@ -539,6 +535,11 @@ def recheck_before_send(
         meta.job_id, meta.owner_id, meta.repo_id, meta.checkout_id, meta.task_id, meta.session_ref
     ):
         return ReviewSendGateOutcome(False, None, "binding_mismatch", True, None)
+    if job.selected_items:
+        sel0 = tuple(s.candidate.source_ref for s in job.selected_items)
+        pre_win = compute_review_window_digest(task_id=meta.task_id, session_ref=meta.session_ref, source_refs=sel0)
+        if pre_win != meta.window_digest:
+            raise invalid_input("prepared outbound payload or internal metadata tampered")
     reason, discarded, manual = _check_live_execution_gates(live, pinned_fingerprint=meta.pinned_fingerprint)
     if reason is None and live.target_profile.segment_key() != meta.target_profile.segment_key():
         reason = "profile_unverified"
@@ -557,8 +558,7 @@ def recheck_before_send(
     expected = _build_outbound_payload(rechecked)
     payload_items_bytes = canonical.canonical_json({
         "schema_version": job.outbound_payload.schema_version, "prompt_version": job.outbound_payload.prompt_version,
-        "items": [i.to_dict() for i in job.outbound_payload.items],
-    })
+        "items": [i.to_dict() for i in job.outbound_payload.items]})
     sel_refs = tuple(s.candidate.source_ref for s in rechecked)
     win = compute_review_window_digest(task_id=meta.task_id, session_ref=meta.session_ref, source_refs=sel_refs)
     exp_meta = _build_internal_metadata(live, rechecked, win)
@@ -576,14 +576,11 @@ def recheck_before_send(
 
 
 def execute_prepared_review(
-    *,
-    job: PreparedReviewJob,
-    live: ReviewLiveContext,
-    runner: skill_review.ReviewRunnerPort,
-    request_template: skill_review.ReviewRunRequest,
-    fallback_candidates: Sequence[ReviewCandidateItem] | None = None,
+    *, job: PreparedReviewJob, live: ReviewLiveContext, runner: skill_review.ReviewRunnerPort,
+    request_template: skill_review.ReviewRunRequest, fallback_candidates: Sequence[ReviewCandidateItem] | None = None,
+    post_run_policy_view_factory: Callable[[], ReviewPolicyStoreView] | None = None,
 ) -> ReviewSendExecutionOutcome:
-    """Perform live pre-send/retry recheck, invoke runner ONLY when eligible, else build fresh fallback."""
+    """Recheck live gates, run runner if eligible, else build fallback using fresh ``post_run_policy_view_factory``."""
     gate = recheck_before_send(job=job, live=live, fallback_candidates=fallback_candidates)
     if not gate.allowed_to_send:
         return ReviewSendExecutionOutcome(False, gate, None, gate.fallback)
@@ -591,7 +588,12 @@ def execute_prepared_review(
     req = replace(request_template, prompt_text=gate.outbound_bytes.decode("utf-8"))
     res = runner.run(receipt=live.host_receipt, current_fingerprint=live.current_fingerprint, request=req, now=live.now)
     if not res.spawned or res.timed_out or res.exit_code != 0:
-        reason = res.fallback_reason or "runner_failed"
-        fb = _fb(live, job.internal_metadata.window_digest, reason, True, _pool(job, fallback_candidates))
+        if post_run_policy_view_factory is not None:
+            post_view = post_run_policy_view_factory()
+            if post_view is None:
+                raise invalid_input("post-run policy view factory returned None")
+            live = replace(live, policy_view=post_view)
+        fb = _fb(live, job.internal_metadata.window_digest, res.fallback_reason or "runner_failed",
+                 True, _pool(job, fallback_candidates))
         return ReviewSendExecutionOutcome(True, gate, res, fb)
     return ReviewSendExecutionOutcome(True, gate, res, None)

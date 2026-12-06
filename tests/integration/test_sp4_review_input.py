@@ -10,9 +10,11 @@ Requirement sources:
 
 from __future__ import annotations
 
+import copy
 import json
+from collections.abc import Callable
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -40,7 +42,14 @@ from superbrain.domain.improvement.review_input import (
     verify_review_profile_receipt,
 )
 from superbrain.ports.continuity import ExposureEvidence, RecipientProfile, SessionState
-from superbrain.ports.skill_review import ReviewProfileState, ReviewReceiptKind
+from superbrain.ports.skill_review import (
+    ReviewHostReceipt,
+    ReviewProfileFingerprint,
+    ReviewProfileState,
+    ReviewReceiptKind,
+    ReviewRunRequest,
+    ReviewRunResult,
+)
 from tests.support.sp4_review_input_fixtures import (
     ACCOUNT_PRIMARY,
     ACCOUNT_SECONDARY,
@@ -2532,7 +2541,7 @@ def test_stage2_round6_event_refs_digest_tokens_strenum_and_clone(tmp_path: Path
         )
     assert exc_fb_ref.value.code is ErrorCode.INVALID_INPUT
 
-    # recheck_before_send fails closed on non-event SelectedReviewItem candidate
+    # recheck_before_send & execute_prepared_review reject non-event SelectedReviewItem upfront (INVALID_INPUT)
     raw_bad_ref = expected_outbound_bytes([
         {"content_kind": "filtered_turn", "summary_kind": "user_correction", "content": bad_lesson_turn.content}
     ])
@@ -2546,8 +2555,12 @@ def test_stage2_round6_event_refs_digest_tokens_strenum_and_clone(tmp_path: Path
             payload_digest=digest_bytes(raw_bad_ref),
         ),
     )
-    g_bad_ref = recheck_before_send(job=job_bad_ref, live=ctx)
-    assert g_bad_ref.allowed_to_send is False and g_bad_ref.blocked_reason == "source_unavailable"
+    with pytest.raises(BrainError) as exc_bad_ref:
+        recheck_before_send(job=job_bad_ref, live=ctx)
+    assert exc_bad_ref.value.code is ErrorCode.INVALID_INPUT
+    with pytest.raises(BrainError) as exc_bad_exec:
+        execute_prepared_review(job=job_bad_ref, live=ctx, runner=runner, request_template=req)
+    assert exc_bad_exec.value.code is ErrorCode.INVALID_INPUT
     assert runner.invocation_count == 0
 
     # F2: profile_config_digest, RecipientProfile digests, & sibling item_id excluded across both branches & recheck
@@ -2870,23 +2883,68 @@ def test_stage2_round7_token_digests_item_lineages_and_branch_identity(tmp_path:
         )
         assert g_d.allowed_to_send is False and g_d.blocked_reason == "source_unavailable"
 
-    # Also test APPROVED_NEW_RECIPIENT
+    # Also test APPROVED_NEW_RECIPIENT with isolated single-digest candidates (prepare + recheck) & positive twin
     src_prof2 = items2[0].source_segment.profile if items2[0].source_segment else ctx2.target_profile
-    leak_new_dig = make_candidate(
-        item_id="new-leak-excl-dig",
+    leak_new_content_dig = make_candidate(
+        item_id="new-leak-content-dig",
         sequence=5,
         recorded_at="2026-12-06T09:17:00Z",
         source_kind=ReviewSourceKind.FILTERED_TURN,
         summary_kind="user",
-        content={"c": excl_content_dig, "m": excl_mx_dig},
+        content={"c": excl_content_dig},
         profile=src_prof2,
         segment_id="seg-src-01",
     )
-    p2_f2_r7 = prepare_review_job(live=ctx2, candidates=[items2[0], sib_bad_dig, leak_new_dig])
-    assert p2_f2_r7.job is not None
-    assert dict((e.item_id, e.reason) for e in p2_f2_r7.exclusions)["new-leak-excl-dig"] is (
-        ExclusionReason.DERIVED_FIELD_CARRYING_REF
+    leak_new_mx_dig = make_candidate(
+        item_id="new-leak-mx-dig",
+        sequence=6,
+        recorded_at="2026-12-06T09:18:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        content={"m": excl_mx_dig},
+        profile=src_prof2,
+        segment_id="seg-src-01",
     )
+    p2_f2_r7 = prepare_review_job(
+        live=ctx2, candidates=[items2[0], sib_bad_dig, leak_new_content_dig, leak_new_mx_dig]
+    )
+    assert p2_f2_r7.job is not None
+    assert p2_f2_r7.job.outbound_payload.canonical_bytes == expected2
+    assert [(e.item_id, e.reason) for e in p2_f2_r7.exclusions] == [
+        ("excl-bad-digests-r7", ExclusionReason.DIGEST_MISMATCH),
+        ("new-leak-content-dig", ExclusionReason.DERIVED_FIELD_CARRYING_REF),
+        ("new-leak-mx-dig", ExclusionReason.DERIVED_FIELD_CARRYING_REF),
+    ]
+    for bad_new_d in (leak_new_content_dig, leak_new_mx_dig):
+        raw_new_d = expected_outbound_bytes([
+            {"content_kind": "filtered_turn", "summary_kind": "user", "content": bad_new_d.content}
+        ])
+        win_new_d = compute_review_window_digest(
+            task_id=TASK_ID, session_ref=SESSION_REF_B, source_refs=(bad_new_d.source_ref,)
+        )
+        job_new_d = replace(
+            p2_f2_r7.job,
+            internal_metadata=replace(
+                p2_f2_r7.job.internal_metadata,
+                source_refs=(bad_new_d.source_ref,),
+                lineage=bad_new_d.lineage,
+                branch=ReviewSendBranch.APPROVED_NEW_RECIPIENT,
+                internal_receipt_ids=bad_new_d.internal_receipt_ids,
+                item_lineages=((bad_new_d.source_ref, bad_new_d.lineage),),
+                window_digest=win_new_d,
+            ),
+            selected_items=(SelectedReviewItem(bad_new_d, ReviewSendBranch.APPROVED_NEW_RECIPIENT),),
+            outbound_payload=replace(
+                p2_f2_r7.job.outbound_payload,
+                items=(OutboundReviewItem("filtered_turn", "user", bad_new_d.content),),
+                canonical_bytes=raw_new_d,
+                payload_digest=digest_bytes(raw_new_d),
+            ),
+        )
+        g_new_d = recheck_before_send(
+            job=job_new_d, live=replace(ctx2, last_verified_model_call_seq=30), fallback_candidates=[]
+        )
+        assert g_new_d.allowed_to_send is False and g_new_d.blocked_reason == "source_unavailable"
 
     # F3: Moving inherited LineageRef between two selected items preserving union must fail recheck
     repo_lin_a = "repo-lin-a-r7"
@@ -2924,7 +2982,7 @@ def test_stage2_round7_token_digests_item_lineages_and_branch_identity(tmp_path:
             replace(prep_valid.job.internal_metadata, branch=bad_branch)  # type: ignore[arg-type]
         assert exc_mb.value.code is ErrorCode.INVALID_INPUT
 
-    byp_sel = SelectedReviewItem(items[0], ReviewSendBranch.RESEND)
+    byp_sel = SelectedReviewItem(prep_valid.job.selected_items[0].candidate, ReviewSendBranch.RESEND)
     object.__setattr__(byp_sel, "branch", "resend")
     job_byp_branch = replace(prep_valid.job, selected_items=(byp_sel, prep_valid.job.selected_items[1]))
     g_byp_b = recheck_before_send(job=job_byp_branch, live=ctx)
@@ -2988,3 +3046,223 @@ def test_stage2_round7_token_digests_item_lineages_and_branch_identity(tmp_path:
     assert execute_prepared_review(
         job=p_mix_r7.job, live=ctx2, runner=runner, request_template=req
     ).invoked is True
+
+
+def test_stage2_round8_post_run_snapshot_tombstone_and_early_window_digest(tmp_path: Path) -> None:
+    """Round-8 F1/F2/M1: fresh post-run snapshot, canonical event tombstone, and early window_digest."""
+    ctx, store, items, expected_bytes = build_dataset_1_resend()
+    turn_cand = next(i for i in items if i.item_id == "turn-1")
+    obs_cand = next(i for i in items if i.item_id == "obs-2")
+    prep = prepare_review_job(live=ctx, candidates=items)
+    assert prep.job is not None
+    req = make_run_request(tmp_path)
+
+    # F1: post-run fallback in execute_prepared_review uses post_run_policy_view_factory, not frozen view
+    def snapshot_copy(src: FakePolicyStore) -> FakePolicyStore:
+        return copy.deepcopy(src)
+
+    class HookedRunner(FakeSendPointRunner):
+        def __init__(
+            self,
+            *,
+            spawned: bool = True,
+            timed_out: bool = False,
+            exit_code: int = 0,
+            on_run: Callable[[], None] | None = None,
+        ) -> None:
+            super().__init__(exit_code=exit_code, timed_out=timed_out)
+            self._spawned = spawned
+            self._on_run = on_run
+
+        def run(
+            self,
+            *,
+            receipt: ReviewHostReceipt | None,
+            current_fingerprint: ReviewProfileFingerprint,
+            request: ReviewRunRequest,
+            now: datetime | None = None,
+        ) -> ReviewRunResult:
+            res = super().run(receipt=receipt, current_fingerprint=current_fingerprint, request=request, now=now)
+            if self._on_run is not None:
+                self._on_run()
+            if not self._spawned:
+                return replace(res, spawned=False, exit_code=None, fallback_reason="runner_not_spawned")
+            return res
+
+    # (a) exit_code=1 + ACL revoked on obs-2 during runner.run (pre-run snapshot stays frozen permissive)
+    frozen_pre_a = snapshot_copy(store)
+    live_post_a = snapshot_copy(store)
+    calls_a: list[int] = []
+
+    def revoke_obs_acl_during_run() -> None:
+        live_post_a.denied_acl_sources.add((ctx.principal.principal_id, obs_cand.source_ref.id))
+
+    def factory_a() -> FakePolicyStore:
+        calls_a.append(1)
+        return snapshot_copy(live_post_a)
+
+    out_a = execute_prepared_review(
+        job=prep.job,
+        live=replace(ctx, policy_view=frozen_pre_a),
+        runner=HookedRunner(exit_code=1, on_run=revoke_obs_acl_during_run),
+        request_template=req,
+        post_run_policy_view_factory=factory_a,
+    )
+    assert out_a.invoked is True and len(calls_a) == 1
+    assert out_a.fallback is not None and out_a.fallback.reason == "runner_failed"
+    assert out_a.fallback.material_refs == (turn_cand.source_ref,)
+
+    # (b) timed_out=True + turn-1 quarantined & obs-2 expired/tombstoned during runner.run
+    frozen_pre_b = snapshot_copy(store)
+    live_post_b = snapshot_copy(store)
+    out_b = execute_prepared_review(
+        job=prep.job,
+        live=replace(ctx, policy_view=frozen_pre_b),
+        runner=HookedRunner(
+            timed_out=True,
+            on_run=lambda: live_post_b.quarantined_digests.add(turn_cand.source_ref.digest),
+        ),
+        request_template=req,
+        post_run_policy_view_factory=lambda: snapshot_copy(live_post_b),
+    )
+    assert out_b.invoked is True and out_b.fallback is not None
+    assert out_b.fallback.reason == "deadline_exceeded"
+    assert out_b.fallback.material_refs == (obs_cand.source_ref,)
+
+    frozen_pre_b2 = snapshot_copy(store)
+    live_post_b2 = snapshot_copy(store)
+
+    def tombstone_and_expire_during_run() -> None:
+        live_post_b2.tombstoned_holders.add((turn_cand.source_ref.kind, turn_cand.source_ref.id))
+        live_post_b2.expired_digests.add(obs_cand.source_ref.digest)
+
+    out_b2 = execute_prepared_review(
+        job=prep.job,
+        live=replace(ctx, policy_view=frozen_pre_b2),
+        runner=HookedRunner(timed_out=True, on_run=tombstone_and_expire_during_run),
+        request_template=req,
+        post_run_policy_view_factory=lambda: snapshot_copy(live_post_b2),
+    )
+    assert out_b2.invoked is True and out_b2.fallback is not None and out_b2.fallback.material_refs == ()
+
+    # (c) spawned=False + manual_submission_enabled=False toggled during runner.run -> blocked_by_policy
+    frozen_pre_c = snapshot_copy(store)
+    live_post_c = snapshot_copy(store)
+
+    def disable_manual_during_run() -> None:
+        pol = live_post_c.repo_policies[REPO_ID]
+        live_post_c.repo_policies[REPO_ID] = replace(pol, manual_submission_enabled=False)
+
+    out_c = execute_prepared_review(
+        job=prep.job,
+        live=replace(ctx, policy_view=frozen_pre_c),
+        runner=HookedRunner(spawned=False, on_run=disable_manual_during_run),
+        request_template=req,
+        post_run_policy_view_factory=lambda: snapshot_copy(live_post_c),
+    )
+    assert out_c.invoked is True and out_c.fallback is not None
+    assert out_c.fallback.reason == "blocked_by_policy"
+    assert out_c.fallback.material_refs is None and "material_refs" not in out_c.fallback.to_dict()
+    assert out_c.fallback.requires_agent_submission is False
+
+    # (d) Positive twins: clean success does NOT invoke post_run_policy_view_factory; clean fail keeps all refs
+    calls_ok: list[int] = []
+
+    def factory_ok() -> FakePolicyStore:
+        calls_ok.append(1)
+        return snapshot_copy(store)
+
+    out_ok = execute_prepared_review(
+        job=prep.job,
+        live=ctx,
+        runner=FakeSendPointRunner(),
+        request_template=req,
+        post_run_policy_view_factory=factory_ok,
+    )
+    assert out_ok.invoked is True and out_ok.fallback is None and calls_ok == []
+    calls_fail_clean: list[int] = []
+
+    def factory_fail_clean() -> FakePolicyStore:
+        calls_fail_clean.append(1)
+        return snapshot_copy(store)
+
+    out_fail_clean = execute_prepared_review(
+        job=prep.job,
+        live=ctx,
+        runner=FakeSendPointRunner(exit_code=1),
+        request_template=req,
+        post_run_policy_view_factory=factory_fail_clean,
+    )
+    assert out_fail_clean.invoked is True and len(calls_fail_clean) == 1
+    assert out_fail_clean.fallback is not None
+    assert out_fail_clean.fallback.material_refs == (turn_cand.source_ref, obs_cand.source_ref)
+
+    # F2: _source_access_error must check canonical (source_ref.kind, source_ref.id) even when holder & lineage differ
+    sep_lin = LineageRef(OWNER_ID, REPO_ID, ObjectRef("event", "evt-separate-lin-r8", 1, digest_bytes(b"sep-lin-r8")))
+    alt_holder_cand = replace(
+        turn_cand,
+        item_id="turn-alt-holder-r8",
+        holder_kind="handoff_holder",
+        holder_id="holder-separate-r8",
+        lineage=frozenset({sep_lin}),
+    )
+    store.tombstoned_holders.add((alt_holder_cand.source_ref.kind, alt_holder_cand.source_ref.id))
+    p_tomb_prep = prepare_review_job(live=ctx, candidates=[alt_holder_cand])
+    assert p_tomb_prep.job is None
+    assert [(e.item_id, e.reason) for e in p_tomb_prep.exclusions] == [
+        ("turn-alt-holder-r8", ExclusionReason.SOURCE_TOMBSTONED)
+    ]
+    fb_tomb = build_skill_review_fallback(
+        owner_id=OWNER_ID, repo_id=REPO_ID, checkout_id=CHECKOUT_ID, task_id=TASK_ID, session_ref=SESSION_REF_B,
+        reason="profile_unverified", manual_submission_enabled=True, principal=ctx.principal,
+        candidates=[alt_holder_cand, obs_cand], policy_view=store,
+    )
+    assert fb_tomb.material_refs == (obs_cand.source_ref,)
+    store.tombstoned_holders.remove((alt_holder_cand.source_ref.kind, alt_holder_cand.source_ref.id))
+    p_alt_live = prepare_review_job(live=ctx, candidates=[alt_holder_cand])
+    assert p_alt_live.job is not None
+    store.tombstoned_holders.add((alt_holder_cand.source_ref.kind, alt_holder_cand.source_ref.id))
+    r_tomb_retry = FakeSendPointRunner()
+    exec_tomb_retry = execute_prepared_review(job=p_alt_live.job, live=ctx, runner=r_tomb_retry, request_template=req)
+    assert exec_tomb_retry.invoked is False and exec_tomb_retry.gate_outcome.blocked_reason == "source_unavailable"
+    assert r_tomb_retry.invocation_count == 0
+    store.tombstoned_holders.remove((alt_holder_cand.source_ref.kind, alt_holder_cand.source_ref.id))
+    assert (
+        execute_prepared_review(job=p_alt_live.job, live=ctx, runner=r_tomb_retry, request_template=req).invoked is True
+    )
+
+    # M1: Tampered meta.window_digest fails with INVALID_INPUT BEFORE early fail(...) fallbacks fire
+    tampered_win_job = replace(
+        prep.job,
+        internal_metadata=replace(prep.job.internal_metadata, window_digest=digest_bytes(b"tampered-window-r8")),
+    )
+    store_post_off = snapshot_copy(store)
+    store_post_off.repo_policies[REPO_ID] = replace(
+        store_post_off.repo_policies[REPO_ID], post_session_review_enabled=False
+    )
+    store_manual_off = snapshot_copy(store)
+    store_manual_off.repo_policies[REPO_ID] = replace(
+        store_manual_off.repo_policies[REPO_ID], manual_submission_enabled=False
+    )
+    store_acl_rev = snapshot_copy(store)
+    store_acl_rev.denied_acl_sources.add((ctx.principal.principal_id, obs_cand.source_ref.id))
+    early_tamper_contexts = (
+        replace(ctx, quota_remaining=0),
+        replace(ctx, host_receipt=None),
+        replace(ctx, policy_view=store_post_off),
+        replace(ctx, policy_view=store_manual_off),
+        replace(ctx, policy_view=store_acl_rev),
+    )
+    r_m1 = FakeSendPointRunner()
+    for bad_ctx in early_tamper_contexts:
+        with pytest.raises(BrainError) as exc_win:
+            execute_prepared_review(job=tampered_win_job, live=bad_ctx, runner=r_m1, request_template=req)
+        assert exc_win.value.code is ErrorCode.INVALID_INPUT
+    assert r_m1.invocation_count == 0
+    # Positive twin: untampered job under quota_remaining=0 cleanly returns pinned window_digest in fallback
+    g_quota_ok = recheck_before_send(job=prep.job, live=replace(ctx, quota_remaining=0))
+    assert g_quota_ok.allowed_to_send is False and g_quota_ok.blocked_reason == "quota_exhausted"
+    assert g_quota_ok.fallback is not None and g_quota_ok.fallback.source_window_digest == prep.window_digest
+    assert execute_prepared_review(
+        job=prep.job, live=ctx, runner=r_m1, request_template=req
+    ).run_result is not None and r_m1.calls[0].captured_bytes == expected_bytes
