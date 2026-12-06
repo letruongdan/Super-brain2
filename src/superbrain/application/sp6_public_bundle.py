@@ -7,7 +7,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TypeVar
 
-from superbrain.application.privacy import PrivacyFilter
+from superbrain.application._sp6_bundle_privacy import (
+    assert_archive_privacy_clean as assert_archive_privacy_clean,
+)
+from superbrain.application._sp6_bundle_privacy import (
+    make_privacy_public_filter as make_privacy_public_filter,
+)
 from superbrain.core._kernel_approval import ApprovalChannel, ApprovalMessage
 from superbrain.core._kernel_workspace import FilterPolicy
 from superbrain.core.canonical import canonical_json, digest_bytes
@@ -28,7 +33,6 @@ from superbrain.domain.improvement.public_bundle import (
     PublicFilterFn,
     PublicSkillId,
     PublishLifecycleOutcome,
-    RejectCode,
     ResourceDistributionEntry,
     ResourceExportMapping,
     SkillCandidate,
@@ -265,40 +269,17 @@ class RevocationLedgerReport(_JsonDto):
         }
 
 
-def make_privacy_public_filter(filter_policy: FilterPolicy | None = None) -> PublicFilterFn:
-    """Build a fail-closed ``PublicFilterFn`` wired to SP1 ``PrivacyFilter`` (rejects non-UTF-8)."""
-    policy, privacy = filter_policy if filter_policy is not None else FilterPolicy(), PrivacyFilter()
-
-    def apply_filter(raw_bytes: bytes, rel_path: str) -> bytes:
-        if type(raw_bytes) is not bytes:
-            raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, "non-bytes rejected")
-        try:
-            text = raw_bytes.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise PublicBundleError(
-                RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, "non-utf8 resource rejected"
-            ) from exc
-        try:
-            safe = privacy.apply({"path": rel_path, "content": text}, policy)
-        except BrainError as exc:
-            raise PublicBundleError(
-                RejectCode.PRIVACY_FILTER_REJECTED, exc.code, "privacy filter rejected resource"
-            ) from exc
-        if (safe.redacted_count > 0 or safe.stripped_keys_count > 0
-                or not isinstance(safe.value, dict) or safe.value.get("content") != text):
-            raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, "privacy rejected")
-        return raw_bytes
-
-    return apply_filter
-
-
 def build_rights_matrix(
     *, policy: PolicyBundleState, standalone_entries: Sequence[ResourceDistributionEntry] = (),
     sp5_records: Sequence[Sp5InventoryRecord] = (),
 ) -> tuple[dict[str, ResourceDistributionEntry], ResourceRightsMatrixReport]:
     """Assemble the per-resource distribution-rights matrix from SP5 records and standalone fixtures."""
-    matrix: dict[str, ResourceDistributionEntry] = {r.resource_digest: r.to_distribution_entry() for r in sp5_records}
-    matrix.update({e.resource_digest: e for e in standalone_entries})
+    matrix: dict[str, ResourceDistributionEntry] = {}
+    for entry in (*(r.to_distribution_entry() for r in sp5_records), *standalone_entries):
+        existing = matrix.get(entry.resource_digest)
+        if existing is not None and existing != entry:
+            raise BrainError(ErrorCode.INVALID_INPUT, "conflicting rights matrix entry")
+        matrix[entry.resource_digest] = entry
     ordered = sorted(matrix.values(), key=lambda e: e.resource_digest)
     rows = tuple(
         ResourceRightsRowDto(
@@ -321,16 +302,18 @@ def inspect_public_bundle_readiness(
     candidates: Sequence[SkillCandidate], *, policy: PolicyBundleState, lock: LockHwmState,
     rights_matrix: Mapping[str, ResourceDistributionEntry], target_destination: str, published_at: str,
     filter_fn: PublicFilterFn | None = None, main_store: MainStoreSkillSnapshot | None = None,
+    filter_policy: FilterPolicy | None = None,
 ) -> PublicBundleReadinessReport:
     """Evaluate readiness of candidate owner skills without mutating policy or main store."""
-    eff = filter_fn if filter_fn is not None else make_privacy_public_filter()
+    eff = filter_fn if filter_fn is not None else make_privacy_public_filter(filter_policy)
     eligible, blocked = 0, list[tuple[str, str]]()
     for cand in sorted(candidates, key=lambda c: c.public_name):
         try:
-            stage_public_bundle(
+            staged = stage_public_bundle(
                 [cand], policy=policy, lock=lock, rights_matrix=rights_matrix,
                 target_destination=target_destination, published_at=published_at, filter_fn=eff, main_store=main_store,
             )
+            assert_archive_privacy_clean(staged.archive, filter_policy)
             eligible += 1
         except PublicBundleError as err:
             blocked.append((cand.public_name, err.reject_code.value))
@@ -379,14 +362,21 @@ def stage_public_bundle_for_approval(
     candidates: Sequence[SkillCandidate], *, policy: PolicyBundleState, lock: LockHwmState,
     rights_matrix: Mapping[str, ResourceDistributionEntry], target_destination: str, published_at: str,
     filter_fn: PublicFilterFn | None = None, main_store: MainStoreSkillSnapshot | None = None,
+    filter_policy: FilterPolicy | None = None,
 ) -> tuple[StagedPublicBundle | None, PublicBundleOperationResult]:
     """Run privacy filter + domain staging checks and return typed operation result."""
-    eff = filter_fn if filter_fn is not None else make_privacy_public_filter()
-    res = _run_checked(
-        lambda: stage_public_bundle(
+    eff = filter_fn if filter_fn is not None else make_privacy_public_filter(filter_policy)
+
+    def _stage_and_filter() -> StagedPublicBundle:
+        staged = stage_public_bundle(
             candidates, policy=policy, lock=lock, rights_matrix=rights_matrix,
             target_destination=target_destination, published_at=published_at, filter_fn=eff, main_store=main_store,
-        ),
+        )
+        assert_archive_privacy_clean(staged.archive, filter_policy)
+        return staged
+
+    res = _run_checked(
+        _stage_and_filter,
         destination=target_destination, reconcile_flag=policy.reconciliation_required or lock.reconciliation_required,
     )
     if isinstance(res, PublicBundleOperationResult):
@@ -402,16 +392,22 @@ def publish_public_bundle_checked(
     rights_matrix: Mapping[str, ResourceDistributionEntry], now: datetime, completed_at: str,
     filter_fn: PublicFilterFn | None = None, main_store: MainStoreSkillSnapshot | None = None,
     emit_fn: Callable[[PublicBundleArchive], None] | None = None, crash_after_emit_before_complete: bool = False,
+    filter_policy: FilterPolicy | None = None,
 ) -> tuple[PublishLifecycleOutcome | None, PublicBundleOperationResult]:
     """Execute pre-publish verification, write-ahead intent commit, emission, and typed result DTO."""
-    eff = filter_fn if filter_fn is not None else make_privacy_public_filter()
-    res = _run_checked(
-        lambda: publish_approved_bundle(
+    eff = filter_fn if filter_fn is not None else make_privacy_public_filter(filter_policy)
+
+    def _check_and_publish() -> PublishLifecycleOutcome:
+        assert_archive_privacy_clean(staged.archive, filter_policy)
+        return publish_approved_bundle(
             staged, export_id=export_id, approval=approval, current_candidates=current_candidates,
             policy=policy, lock=lock, rights_matrix=rights_matrix, now=now, completed_at=completed_at,
             filter_fn=eff, main_store=main_store, emit_fn=emit_fn,
             crash_after_emit_before_complete=crash_after_emit_before_complete,
-        ),
+        )
+
+    res = _run_checked(
+        _check_and_publish,
         destination=staged.manifest.target_destination,
         reconcile_flag=policy.reconciliation_required or lock.reconciliation_required,
     )

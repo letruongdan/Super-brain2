@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -426,11 +425,11 @@ class PublicBundleFile:
 
     def to_dict(self) -> dict[str, JsonValue]:
         try:
-            enc, content = "utf-8", self.content_bytes.decode("utf-8")
-        except UnicodeDecodeError:
-            enc, content = "base64", base64.b64encode(self.content_bytes).decode("ascii")
+            content = self.content_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise BrainError(ErrorCode.INVALID_INPUT, "non-utf8 public bundle file") from exc
         return {"bundle_path": self.bundle_path, "sha256": self.sha256,
-                "size_bytes": len(self.content_bytes), "encoding": enc, "content": content}
+                "size_bytes": len(self.content_bytes), "encoding": "utf-8", "content": content}
 
 @dataclass(frozen=True)
 class PublicBundleArchive:

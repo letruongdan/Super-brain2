@@ -13,6 +13,10 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.os import DurabilityTier
 
+PINNED_SPEC_PATH = "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md"
+PINNED_SPEC_SHA256 = "46DC446FC0B7427EA2E14751AB10340E2A872400EE1F82753276CB12091DD344"
+PINNED_BASE_COMMIT = "ea38307d415a539d7c2194e62f6ecb25585cb760"
+
 
 def _chk(cond: bool, msg: str = "invalid input") -> None:
     if not cond:
@@ -390,6 +394,10 @@ class ApprovalAuditRecord:
         _v((self.approval_id,), enums=((self.action, _ka.ApprovalAction), (self.channel, _ka.ApprovalChannel),
                                       (self.assurance, _ka.AssuranceLevel), (self.risk_level, _ka.RiskLevel)))
         _chk(_ka.assurance_for(self.channel) is self.assurance, "assurance mismatch")
+        _chk(
+            self.action not in _ka.ALWAYS_HIGH_ACTIONS or self.risk_level is _ka.RiskLevel.HIGH,
+            "always-high action requires high risk_level",
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -452,8 +460,10 @@ class MetricsOracleInput:
     unresolved_accounting_locks_count: int = 0
 
     def __post_init__(self) -> None:
-        _chk(all(isinstance(t, str) and (lo <= len(t) <= hi) and "\x00" not in t
-                 for t, lo, hi in ((self.spec_path, 1, 512), (self.spec_sha256, 64, 64), (self.base_commit, 7, 64))))
+        if (self.spec_path, self.spec_sha256, self.base_commit) != (
+            PINNED_SPEC_PATH, PINNED_SPEC_SHA256, PINNED_BASE_COMMIT,
+        ):
+            raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "spec pin mismatch")
         for val, typ in (
             (self.repo_configs, RepoObservationConfig), (self.skill_versions, SkillVersionMeta),
             (self.deliveries, SkillDeliveryRecord), (self.send_receipts, SkillSendReceiptRecord),

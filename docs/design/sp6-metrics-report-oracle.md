@@ -73,10 +73,10 @@ All 25 metrics are defined in `superbrain.domain.measurement.metrics.METRIC_DICT
    - Every slice keys cleanly on `((skill_id, revision_epoch, revision, digest), repo_id, harness_id, os_name)` and attaches `variant_id` (or `"unregistered"`) plus `rules_selected` / `jev_selected` (`SelectorPath`) counts.
    - Because two `SkillRef`s with identical `(skill_id, revision)` across two `revision_epoch`s after a restore carry distinct 4-tuples, restore collisions never collapse slices.
    - Deduplication unit at delivery level is `(delivery_id, skill_ref)` alongside distinct `task_id` (`*_tasks` fields), guaranteeing `0 <= read_ack <= served <= selected`, `served_only == served - read_ack`, and `observed <= served`.
-3. **Spec-Pin Version Fence (`parse_metrics_input`)**:
-   - When `spec_sha256` is supplied in JSON input, `parse_metrics_input` checks `spec_sha256 == PINNED_SPEC_SHA256`. Any mismatch fails closed with `BrainError(ErrorCode.UNSUPPORTED_VERSION, "spec_sha256 mismatch")` instead of silently computing oracle metrics against stale or foreign spec revisions.
+3. **Spec-Pin Version Fence (`MetricsOracleInput` & `parse_metrics_input`)**:
+   - Both `MetricsOracleInput.__post_init__` (domain layer) and `parse_metrics_input` (application layer) enforce exact match of `(spec_path, spec_sha256, base_commit)` against `(PINNED_SPEC_PATH, PINNED_SPEC_SHA256, PINNED_BASE_COMMIT)`. Any mismatch fails closed with `BrainError(ErrorCode.UNSUPPORTED_VERSION, "spec pin mismatch")` instead of silently computing oracle metrics against stale or foreign spec revisions.
 4. **Passive `task_kind` & `CaptureTier.UNAVAILABLE` Isolation**:
-   - `compute_passive` joins `SessionTelemetryRecord` rows to `TaskObservationRecord` via `tasks_by_id.get(s.task_id)` and restricts `sl` to matching `task_kind` (`or task_kind` when `task_id` is absent from `tasks_by_id`), preventing cross-`task_kind` session double-counting.
+   - `compute_passive` joins `SessionTelemetryRecord` rows to `TaskObservationRecord` via `tasks_by_id.get(s.task_id)` and groups sessions by `(s.repo_id, s.harness_id, st_t.task_kind if st_t is not None else "unknown")`, preventing cross-`task_kind` or orphan-session double-counting across slices.
    - Under `automatic_capture == True`, only tasks with `capture_tier != CaptureTier.UNAVAILABLE` enter `obs_tl` (and non-`UNAVAILABLE` sessions enter `sl_obs`), as well as `gaps_h`, `compute_skill_loop`, and trend numerators/denominators.
    - Tasks with `CaptureTier.UNAVAILABLE` stay counted in `nt` (`denominator`), `unknown_outcome_count`, and `unavailable_count` (`nt - obs_t`) so partial or mixed capture neither hides unavailable tasks nor corrupts observed rates.
    - When `obs_t == 0` under `automatic_capture == True`, `PassiveSliceMetrics.status` becomes `UNKNOWN` (if `unk > 0`) or `UNAVAILABLE`, `claim_label` stays `ClaimLabel.UNAVAILABLE` (`"unavailable"`), and all rate/mean fields remain `None`. Top-level `PassiveSignalsQueryResult.status` reports `UNKNOWN` over `UNAVAILABLE` deterministically regardless of slice order whenever any non-`OK` condition dominates without an `OK` slice.
@@ -419,8 +419,8 @@ All application outputs in [src/superbrain/application/sp6_report.py](../../src/
       "terminal": 1
     },
     "by_risk": {
-      "high": 1,
-      "low": 2
+      "high": 2,
+      "low": 1
     },
     "confirm_only_count": 1,
     "high_risk_key_authorization_count": 1,
@@ -781,7 +781,7 @@ When integrating Stream A with the SP6 storage adapter and CLI (`report` / `metr
 | --- | --- | --- | --- |
 | `A-P1` | Funnel denominator & unit | Primary delivery unit `(delivery_id, skill_ref)` paired with distinct `task_id` (`*_tasks`); `mode="discover"` excluded from all 5 levels and trend work counts (`excluded_discover_count`). | `locked_default` |
 | `A-P2` | Local file digest attribution | Local file matches lacking a valid Delivery `ServedReceipt` (same `delivery_id`, `task_id`, `principal_id`, `repo_id`, `harness_id`, `skill_ref`, and non-empty sorted `resource_digests`) NEVER count as `observed`; counted only in `unattributed_local_digest_match_count`. | `locked_default` |
-| `A-P3` | Missing outcomes, unavailable capture & disabled capture | Missing `observed_outcome`, incomplete observation, or `capture_tier == unavailable` stay explicit `unknown`/`unavailable` and are excluded from observed passive denominators and session telemetry means; `automatic_capture == False`, missing repo policy, or zero observed tasks renders `claim_label = "unavailable"` and numeric rates `None`. | `locked_default` |
+| `A-P3` | Missing outcomes, partial observations & disabled capture | Missing `observed_outcome` or `observation_completeness != complete` keeps terminal outcome explicit `unknown` (excluded from `known_outcome_count`/`success_count`/`failure_count`), while `observation_completeness == partial` with non-`unavailable` `capture_tier` still contributes observed non-terminal events (e.g., `user_correction_count`, `tool_calls`) to `obs_t`; `capture_tier == unavailable` is excluded from observed passive denominators (`obs_tl`) and session telemetry means (`sl_obs`); `automatic_capture == False`, missing repo policy, or zero observed tasks renders `claim_label = "unavailable"` and numeric rates `None`. | `locked_default` |
 | `A-P4` | Jev cost split & price-drift ratio | Separate `known_cost`, `unknown_cost_count`/`reserved_exposure`, and `unreconciled_reservation` (`reserved + outcome_unknown`); default drift tolerance ratio `"0.05"` vs `pinned_expected_amount` (`> 0` when expected == `"0"`). `skill_review` counts tracked separately. | `locked_default` |
 | `A-P5` | Causal vs correlational claim bar | Passive, funnel, skill-loop, and trend outputs stay `"tương quan"` (or `"unavailable"` when uncaptured); `"nhân quả"` permitted solely on `LessonBenefitInput` with `quality_gates_passed == True`, `control_n >= 30`, `treatment_n >= 30`, and non-null estimate+CI. | `locked_default` |
 | `A-P6` | Trend bucketing & cross-harness warning | Sort caller-provided `period_id` buckets (`insufficient_data` when `< 2` periods; empty periods get `claim_label = "unavailable"`); trigger `cross_harness_comparability_warning` whenever active `capture_tier` sets or non-`UNAVAILABLE` `capture_gaps` presence differ across harnesses. | `locked_default` |

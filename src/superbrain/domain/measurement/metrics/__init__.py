@@ -26,6 +26,9 @@ from superbrain.domain.measurement.metrics.calculator import (
     outcome_known,
 )
 from superbrain.domain.measurement.metrics.models import (
+    PINNED_BASE_COMMIT,
+    PINNED_SPEC_PATH,
+    PINNED_SPEC_SHA256,
     AgentSkillClaimRecord,
     ApprovalAuditRecord,
     CaptureTier,
@@ -348,6 +351,9 @@ def compute_metrics_oracle(inp: MetricsOracleInput) -> MetricsOracleResult:
 
 __all__ = [
     "METRIC_DICTIONARY",
+    "PINNED_BASE_COMMIT",
+    "PINNED_SPEC_PATH",
+    "PINNED_SPEC_SHA256",
     "AgentSkillClaimRecord",
     "ApprovalAssuranceSummary",
     "ApprovalAuditRecord",

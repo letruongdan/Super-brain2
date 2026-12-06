@@ -1,5 +1,6 @@
 """SP6 public skill bundle export and revocation domain package (spec §§8.7, 11.3, 14.2, 18 O1, 20#104)."""
 
+from superbrain.domain.improvement.public_bundle._leak_scan import scan_for_internal_leaks
 from superbrain.domain.improvement.public_bundle.exporter import (
     PublicFilterFn,
     PublishLifecycleOutcome,
@@ -9,7 +10,6 @@ from superbrain.domain.improvement.public_bundle.exporter import (
     compute_skill_source_digest,
     default_public_filter,
     publish_approved_bundle,
-    scan_for_internal_leaks,
     skill_publish_subject_id,
     stage_public_bundle,
     verify_pre_publish,

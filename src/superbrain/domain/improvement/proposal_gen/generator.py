@@ -8,7 +8,6 @@ from superbrain.core._kernel_approval import (
     APPROVAL_TTL,
     ApprovalAction,
     ApprovalMessage,
-    Layer2State,
     RecoveryScope,
     RiskLevel,
     RiskResource,
@@ -27,20 +26,20 @@ from superbrain.core.proposals import (
     ProposalTarget,
     assert_not_skill_or_internal_target,
 )
+from superbrain.domain.improvement.proposal_gen._evidence import (
+    compute_terminal_eligibility,
+    verify_evidence_for_request,
+)
 from superbrain.domain.improvement.proposal_gen.models import (
     C6_SIGNAL_SCOPES,
     ELIGIBILITY_MATRIX_SPECS,
     RESERVED_SKILL_SCOPE_DIGEST_NAME,
     SUPPORTED_RISK_POLICY_VERSIONS,
-    ClaimType,
     ComponentId,
     DeliveryChannel,
     EligibilityDecision,
     EligibilityOutcome,
     EvidenceChannel,
-    EvidenceItem,
-    EvidenceSource,
-    EvidenceStatus,
     GeneratedProposalRecord,
     LifecyclePhase,
     PhaseOutcome,
@@ -56,94 +55,6 @@ from superbrain.domain.improvement.proposal_gen.models import (
 
 _MAX_RESOURCES = 1024
 _MAX_TARGETS = 1024
-_FAILURE_FIX_SIGNALS: frozenset[SignalKind] = frozenset(
-    {
-        SignalKind.GUARDRAIL_GAP_OBSERVED,
-        SignalKind.SKILL_SERVED_REPEATED_FAILURES,
-        SignalKind.SCRIPT_AUTOMATION_CANDIDATE,
-    }
-)
-
-
-def compute_terminal_eligibility(policy: PolicySnapshot) -> tuple[bool, str | None]:
-    """Return (terminal_eligible, reason) per §11.3 and SP2 Layer-2 contract (fail closed)."""
-    shell_harnesses = [h for h in policy.connected_harnesses if h.has_shell]
-    if not shell_harnesses:
-        return False, "no_connected_shell_harnesses"
-    for harness in shell_harnesses:
-        if harness.layer2_state is not Layer2State.VERIFIED:
-            return False, f"layer2_{harness.layer2_state.value}:{harness.harness_id}"
-    return True, None
-
-
-def verify_evidence_for_request(
-    request: ProposalRequest,
-    policy: PolicySnapshot,
-    *,
-    allow_agent_reported: bool = False,
-    min_observations_override: int | None = None,
-) -> tuple[tuple[tuple[str, str, str], ...], ErrorCode | None, str | None]:
-    """Validate and deduplicate independent evidence per §8.2, §8.9, and §11.1."""
-    if not request.evidence:
-        return (), ErrorCode.INVALID_INPUT, "missing_evidence"
-    qualifying: dict[tuple[str, str, str], EvidenceItem] = {}
-    flags = {"agent": False, "unverified": False, "user_tech": False}
-    for item in request.evidence:
-        if item.owner_id != request.owner_id or item.owner_id != policy.owner_id:
-            return (), ErrorCode.IDENTITY_MISMATCH, "evidence_owner_mismatch"
-        if item.repo_id != request.repo_id or item.repo_id != policy.repo_id:
-            return (), ErrorCode.IDENTITY_MISMATCH, "evidence_repo_mismatch"
-        if item.status is EvidenceStatus.QUARANTINED:
-            return (), ErrorCode.QUARANTINED, "evidence_quarantined"
-        if item.status is not EvidenceStatus.ACTIVE:
-            return (), ErrorCode.INVALID_INPUT, f"evidence_{item.status.value}"
-        source = item.server_assigned_source
-        if source is EvidenceSource.AGENT_REPORTED:
-            if allow_agent_reported:
-                qualifying.setdefault(item.independence_key, item)
-            else:
-                flags["agent"] = True
-            continue
-        if source is EvidenceSource.TOOL_OBSERVED:
-            if item.source_verification != "verified_host" or not item.native_host_receipt_id:
-                flags["unverified"] = True
-                continue
-            if not allow_agent_reported:
-                needs_rg = request.signal in _FAILURE_FIX_SIGNALS and item.claim_type is ClaimType.TECHNICAL
-                if needs_rg and not (
-                    item.check_failed_before_fix and item.check_passed_after_fix and item.command_matched
-                ):
-                    continue
-                if not needs_rg and item.claim_type is ClaimType.TECHNICAL and not (
-                    item.check_passed_after_fix and item.command_matched
-                ):
-                    continue
-            qualifying.setdefault(item.independence_key, item)
-            continue
-        if item.source_verification != "receipt_verified" or not item.approval_receipt_id:
-            flags["unverified"] = True
-            continue
-        if allow_agent_reported or (
-            item.claim_type is ClaimType.PREFERENCE
-            and policy.allow_user_confirmed_for_guidance
-            and request.component in (ComponentId.C1, ComponentId.C4)
-        ):
-            qualifying.setdefault(item.independence_key, item)
-        else:
-            flags["user_tech"] = True
-    keys = tuple(sorted(qualifying))
-    if not keys:
-        if flags["user_tech"]:
-            return (), ErrorCode.INVALID_INPUT, "user_confirmed_insufficient_for_technical_or_high_risk"
-        if flags["unverified"]:
-            return (), ErrorCode.UNAUTHENTICATED, "unverified_capture_evidence"
-        if flags["agent"]:
-            return (), ErrorCode.INVALID_INPUT, "self_report_only_evidence_rejected"
-        return (), ErrorCode.INVALID_INPUT, "insufficient_qualifying_evidence"
-    min_needed = min_observations_override or policy.min_independent_observations
-    if len(keys) < min_needed:
-        return (), ErrorCode.INVALID_INPUT, "insufficient_independent_observations"
-    return keys, None, None
 
 
 def _outcome_pair(
@@ -456,7 +367,7 @@ def evaluate_proposal_generation(
     ):
         if request.targets or request.skill is not None:
             return fail(r_inv, ErrorCode.INVALID_INPUT, "dynamic_bypass_forbids_static_targets_or_skill", "§11.1")
-        _, ev_code, ev_reason = verify_evidence_for_request(request, policy)
+        _, ev_code, ev_reason = verify_evidence_for_request(request, policy, channel=channel)
         if ev_code is not None:
             return fail(r_ev, ev_code, ev_reason or "insufficient_evidence", "§8.2", "§11.1")
         reason = (
@@ -480,7 +391,7 @@ def evaluate_proposal_generation(
             return fail(r_inv, ErrorCode.REVISION_CONFLICT, "skill_resources_mismatch", "§8.6", "§8.8")
         if request.scope is ProposalScope.PROJECT and not skill.requires_activation_proposal:
             _, b_code, b_reason = verify_evidence_for_request(
-                request, policy, allow_agent_reported=True, min_observations_override=1,
+                request, policy, channel=channel, allow_agent_reported=True, min_observations_override=1,
             )
             if b_code is not None:
                 return fail(r_ev, b_code, b_reason or "insufficient_evidence", "§8.9", "§14.2")
@@ -489,7 +400,7 @@ def evaluate_proposal_generation(
                 "stored", policy, ("§8.6", "§8.7", "§8.9", "§8.11", "§11.1"),
                 bypass_reason="c6_text_only_project_skill_stored_directly_via_mcp",
             )
-    evidence_keys, ev_code, ev_reason = verify_evidence_for_request(request, policy)
+    evidence_keys, ev_code, ev_reason = verify_evidence_for_request(request, policy, channel=channel)
     if ev_code is not None:
         return fail(r_ev, ev_code, ev_reason or "insufficient_evidence", "§8.2", "§11.1", "§20#11")
     expiry = (now or datetime(2026, 12, 6, 0, 0, tzinfo=UTC)) + APPROVAL_TTL

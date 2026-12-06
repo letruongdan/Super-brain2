@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from superbrain.domain.improvement.proposal_gen.generator import (
+from superbrain.domain.improvement.proposal_gen._evidence import (
     compute_terminal_eligibility,
-    evaluate_proposal_generation,
     verify_evidence_for_request,
 )
+from superbrain.domain.improvement.proposal_gen.generator import evaluate_proposal_generation
 from superbrain.domain.improvement.proposal_gen.models import (
     BASE_COMMIT,
     C6_SIGNAL_SCOPES,

@@ -16,9 +16,9 @@ from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import InvocationState, ResourceDigest, SelectorPath, is_strict_int
 from superbrain.ports.os import DurabilityTier
 
-PINNED_SPEC_PATH = "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md"
-PINNED_SPEC_SHA256 = "46DC446FC0B7427EA2E14751AB10340E2A872400EE1F82753276CB12091DD344"
-PINNED_BASE_COMMIT = "ea38307d415a539d7c2194e62f6ecb25585cb760"
+PINNED_SPEC_PATH = m.PINNED_SPEC_PATH
+PINNED_SPEC_SHA256 = m.PINNED_SPEC_SHA256
+PINNED_BASE_COMMIT = m.PINNED_BASE_COMMIT
 _ALLOWED_INPUT_KEYS = frozenset({
     "spec_path", "spec_sha256", "base_commit", "repo_configs", "skill_versions", "deliveries",
     "send_receipts", "read_acks", "agent_claims", "observed_skill_uses", "skill_patches", "tasks",
@@ -146,9 +146,9 @@ def parse_metrics_input(raw: Mapping[str, JsonValue]) -> m.MetricsOracleInput:
     unknown_keys = set(r) - _ALLOWED_INPUT_KEYS
     if unknown_keys:
         raise _bad(f"unknown input keys: {sorted(unknown_keys)}")
-    spec_sha = _s(r, "spec_sha256")
-    if spec_sha != PINNED_SPEC_SHA256:
-        raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "spec_sha256 mismatch")
+    spec_path, spec_sha, base_commit = _s(r, "spec_path"), _s(r, "spec_sha256"), _s(r, "base_commit")
+    if (spec_path, spec_sha, base_commit) != (PINNED_SPEC_PATH, PINNED_SPEC_SHA256, PINNED_BASE_COMMIT):
+        raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "spec pin mismatch")
     dur = _map(r.get("durability"), "durability")
     dur_tier = _os(dur, "tier")
     try:
@@ -156,9 +156,9 @@ def parse_metrics_input(raw: Mapping[str, JsonValue]) -> m.MetricsOracleInput:
     except ValueError as exc:
         raise _bad(f"invalid durability tier: {dur_tier}") from exc
     return m.MetricsOracleInput(
-        spec_path=_s(r, "spec_path"),
+        spec_path=spec_path,
         spec_sha256=spec_sha,
-        base_commit=_s(r, "base_commit"),
+        base_commit=base_commit,
         repo_configs=_seq(r, "repo_configs", lambda o: m.RepoObservationConfig(
             _s(o, "repo_id"), _b(o, "automatic_capture", True), _b(o, "manual_submission", True),
             _b(o, "provider_egress", True),

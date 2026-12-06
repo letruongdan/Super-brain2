@@ -121,7 +121,7 @@ class HoldoutSimulator:
         self._task_prior_arms: dict[str, dict[LessonRef, HoldoutArm]] = {}
         self._checkout_task_counter: dict[tuple[str, str, str], int] = {}
         self._task_seq_by_checkout: dict[tuple[tuple[str, str, str], str], int] = {}
-        self._lesson_shown_seqs: dict[tuple[tuple[str, str, str], LessonRef], tuple[int | None, int | None]] = {}
+        self._lesson_shown_seqs: dict[tuple[tuple[str, str, str], LessonRef], set[int]] = {}
 
     def _checkout_and_task_seq(self, request: DeliveryRequest) -> tuple[tuple[str, str, str], int]:
         checkout_key = (request.principal_id, request.repo_id, request.checkout_id)
@@ -136,9 +136,9 @@ class HoldoutSimulator:
         cooldown = self.policy.carryover_cooldown_tasks
         if cooldown <= 0:
             return False
-        prev_seq, curr_seq = self._lesson_shown_seqs.get((checkout_key, ref), (None, None))
-        prior_shown = curr_seq if (curr_seq is not None and curr_seq < task_seq) else prev_seq
-        return prior_shown is not None and (task_seq - prior_shown) <= cooldown
+        seqs = self._lesson_shown_seqs.get((checkout_key, ref), set())
+        prior_shown = max((s for s in seqs if s < task_seq), default=None)
+        return prior_shown is not None and 0 < (task_seq - prior_shown) <= cooldown
 
     def _finalize_work_record(
         self,
@@ -162,11 +162,7 @@ class HoldoutSimulator:
                 prior_arms.setdefault(a.ref, a.arm)
         for a in assignments:
             if a.delivered:
-                prev_seq, curr_seq = self._lesson_shown_seqs.get((checkout_key, a.ref), (None, None))
-                if curr_seq is None:
-                    self._lesson_shown_seqs[(checkout_key, a.ref)] = (None, task_seq)
-                elif curr_seq < task_seq:
-                    self._lesson_shown_seqs[(checkout_key, a.ref)] = (curr_seq, task_seq)
+                self._lesson_shown_seqs.setdefault((checkout_key, a.ref), set()).add(task_seq)
         assign_tuple = tuple(assignments)
         return DeliveryHoldoutRecord(
             delivery_id=request.delivery_id, task_id=request.task_id, seed=self.seed,

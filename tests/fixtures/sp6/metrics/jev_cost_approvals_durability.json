@@ -239,7 +239,7 @@
         "action": "skill_publish",
         "channel": "passkey_uv",
         "assurance": "human_verified",
-        "risk_level": "low"
+        "risk_level": "high"
       }
     ],
     "durability": {"tier": "process_crash_durable", "reasons": ["windows_fsync_dir_unverified"]},

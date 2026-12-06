@@ -188,8 +188,9 @@ def _select_revocation_for_skill(
     for m in skill.resource_mappings:
         if m.source_resource_digest in policy.quarantined_digests or m.filtered_digest in policy.quarantined_digests:
             return (RevocationReasonCode.COMPONENT_RESOURCE_QUARANTINED, _DEFAULT_EPOCH_TS)
-        if m.source_resource_digest in policy.revoked_rights_digests:
-            return policy.revoked_rights_digests[m.source_resource_digest]
+        for dig in (m.source_resource_digest, m.filtered_digest):
+            if dig in policy.revoked_rights_digests:
+                return policy.revoked_rights_digests[dig]
     return policy.revoked_public_ids.get(skill.public_id)
 
 
@@ -491,10 +492,9 @@ def reconcile_policy_exports(
     for pid in additional_revoked_public_ids:
         reconciled_revs.setdefault(pid, (RevocationReasonCode.OWNER_REVOKED, reconciled_ts))
     sec_epoch = max(lock.security_epoch_hwm, policy.security_epoch) + int(reconciled_revs != policy.revoked_public_ids)
-    return (
-        replace(policy, reconciliation_required=False,
-                next_bundle_sequence=max(policy.next_bundle_sequence, max_seq + 1),
-                used_nonces=policy.used_nonces | {approval.nonce}, export_intents=reconciled_intents,
-                revoked_public_ids=reconciled_revs, security_epoch=sec_epoch),
-        replace(lock, export_sequence_hwm=max_seq, reconciliation_required=False, security_epoch_hwm=sec_epoch),
-    )
+    return (replace(
+        policy, reconciliation_required=False,
+        next_bundle_sequence=max(policy.next_bundle_sequence, max_seq + 1),
+        used_nonces=policy.used_nonces | {approval.nonce}, export_intents=reconciled_intents,
+        revoked_public_ids=reconciled_revs, security_epoch=sec_epoch,
+    ), replace(lock, export_sequence_hwm=max_seq, reconciliation_required=False, security_epoch_hwm=sec_epoch))

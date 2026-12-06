@@ -137,7 +137,7 @@ def _target_preset(
         ),), ()
     if name is None:
         return (), ()
-    presets: dict[str, tuple[str, ManagedFormat, str, bool, bool, bool]] = {
+    rel, fmt, slice_id, present, outside, exe = {
         "claude_md_managed_block": ("CLAUDE.md", ManagedFormat.MARKDOWN, "super-brain-rules", True, False, False),
         "agents_md_managed_block": ("AGENTS.md", ManagedFormat.MARKDOWN, "tool-guidance", True, False, False),
         "claude_settings_guardrail": (
@@ -146,8 +146,7 @@ def _target_preset(
         "claude_subagent_json": (".claude/agents.json", ManagedFormat.JSON, "subagents.verifier", True, True, False),
         "new_repo_script_absent": ("scripts/verify_build.py", ManagedFormat.RAW, "script-1", False, False, True),
         "codex_hooks_json": (".codex/hooks.json", ManagedFormat.JSON, "hooks.PreToolUse", True, True, False),
-    }
-    rel, fmt, slice_id, present, outside, exe = presets[name]
+    }[name]
     sdig = D_C if fmt is not ManagedFormat.RAW else None
     bdig, bpid = (D_A, "vol-1:file-1") if present else (None, None)
     return (TargetSpec(
@@ -203,16 +202,13 @@ def _make_world(
         invalidate_on_any_repo_flag_change=bool(cfg.get("invalidate_on_any_repo_flag_change", True)),
         connected_harnesses=harnesses,
     )
-    mutated_snaps = tuple(
-        replace(
-            s, file_digest=D_DRIFT if cfg.get("target_file_digest") == "drift" else s.file_digest,
-            file_physical_id=str(cfg.get("target_physical_id", s.file_physical_id)),
-            parent_is_link=bool(cfg.get("parent_is_link", s.parent_is_link)),
-            target_is_link=bool(cfg.get("target_is_link", s.target_is_link)),
-            managed_slice_digest=D_DRIFT if cfg.get("managed_slice_digest") == "drift" else s.managed_slice_digest,
-        )
-        for s in snaps
-    )
+    mutated_snaps = tuple(replace(
+        s, file_digest=D_DRIFT if cfg.get("target_file_digest") == "drift" else s.file_digest,
+        file_physical_id=str(cfg.get("target_physical_id", s.file_physical_id)),
+        parent_is_link=bool(cfg.get("parent_is_link", s.parent_is_link)),
+        target_is_link=bool(cfg.get("target_is_link", s.target_is_link)),
+        managed_slice_digest=D_DRIFT if cfg.get("managed_slice_digest") == "drift" else s.managed_slice_digest,
+    ) for s in snaps)
     base_res = () if skill is None else (
         skill.resource_digests or (ResourceDigest(f"skill:{skill.skill_id}", skill.digest),)
     )
@@ -255,7 +251,7 @@ def _run_fixture_case(raw: dict[str, Any]) -> ProposalEvaluationDto:
     assert dto.matched_oracle and dto.outcome == exp["outcome"], (raw["case_id"], dto)
     approve_st = next((s for s in dto.stages if s.phase == "approve"), None)
     assurance = approve_st.assurance_level if approve_st is not None else last.assurance_level
-    for key, actual in {
+    for k, actual in {
         "server_risk_level": last.risk_level, "approval_action": last.approval_action,
         "terminal_eligible": last.terminal_eligible, "assurance_level": assurance,
         "final_status": last.proposal_status, "checkout_mutated": last.checkout_mutated,
@@ -263,10 +259,8 @@ def _run_fixture_case(raw: dict[str, Any]) -> ProposalEvaluationDto:
         "bypassed": last.bypassed, "challenge_issued": last.challenge_issued,
         "error_code": last.error_code, "error_reason": last.error_reason,
     }.items():
-        if key in exp:
-            assert actual == exp[key], (raw["case_id"], key, actual, exp[key])
-    if "requires_change_proposal" in exp:
-        assert dto.requires_change_proposal is exp["requires_change_proposal"], raw["case_id"]
+        assert k not in exp or actual == exp[k], (raw["case_id"], k, actual, exp[k])
+    assert "requires_change_proposal" not in exp or dto.requires_change_proposal is exp["requires_change_proposal"]
     return dto
 
 
@@ -280,24 +274,26 @@ def test_spec_pin_doc_alignment_and_canonical_matrix_dto() -> None:
     """Lens #11: domain, application DTOs, design doc, and JSON fixtures agree on pins, matrix, and twins."""
     assert IMPROVEMENT_INIT.read_bytes() == b'"""SP6 improvement domain package (spec \xc2\xa7\xc2\xa78.7, 11)."""\n'
     doc_text = DESIGN_DOC.read_text(encoding="utf-8")
-    for required in (SPEC_PATH, SPEC_SHA256, BASE_COMMIT):
-        assert required in doc_text
+    assert all(r in doc_text for r in (SPEC_PATH, SPEC_SHA256, BASE_COMMIT))
     matrix_dto = build_eligibility_matrix_report()
     assert matrix_dto.to_json().encode("utf-8") == canonical_json(matrix_dto.to_dict())
     assert {r.component for r in matrix_dto.matrix} == {f"c{i}" for i in range(1, 9)}
-    fixture_matrix = json.loads((FIXTURE_DIR / "eligibility_matrix.json").read_text(encoding="utf-8"))
-    assert fixture_matrix["spec_path"] == SPEC_PATH and fixture_matrix["spec_sha256"] == SPEC_SHA256
-    assert fixture_matrix["base_commit"] == BASE_COMMIT
-    assert [r["row_id"] for r in fixture_matrix["matrix_rows"]] == [r.row_id for r in matrix_dto.matrix]
+    fx_mat = json.loads((FIXTURE_DIR / "eligibility_matrix.json").read_text(encoding="utf-8"))
+    assert (fx_mat["spec_path"], fx_mat["spec_sha256"], fx_mat["base_commit"]) == (SPEC_PATH, SPEC_SHA256, BASE_COMMIT)
+    assert [r["row_id"] for r in fx_mat["matrix_rows"]] == [r.row_id for r in matrix_dto.matrix]
+    attrs = ("component", "component_name", "channel", "trigger_signals", "requires_change_proposal",
+             "bypass_reason", "default_risk_level", "risk_policy_version", "approval_action", "open_decision_ids")
+    for raw_row, dto_row in zip(fx_mat["matrix_rows"], matrix_dto.matrix, strict=True):
+        for attr in attrs:
+            exp_val = getattr(dto_row, attr)
+            assert raw_row[attr] == (list(exp_val) if isinstance(exp_val, tuple) else exp_val), raw_row["row_id"]
     for d in OPEN_POLICY_DECISIONS:
-        assert d.decision_id in doc_text
-        assert any(fd["decision_id"] == d.decision_id for fd in fixture_matrix["open_decisions"])
+        assert d.decision_id in doc_text and any(fd["decision_id"] == d.decision_id for fd in fx_mat["open_decisions"])
     matrix_signals_by_key: dict[tuple[ComponentId, DeliveryChannel], set[SignalKind]] = {}
     for row in COMPONENT_ELIGIBILITY_MATRIX:
         matrix_signals_by_key.setdefault((row.component, row.channel), set()).update(row.trigger_signals)
     assert set(matrix_signals_by_key) == set(ELIGIBILITY_MATRIX_SPECS)
-    for key, (signals, _) in ELIGIBILITY_MATRIX_SPECS.items():
-        assert set(signals) == matrix_signals_by_key[key]
+    assert all(set(sigs) == matrix_signals_by_key[k] for k, (sigs, _) in ELIGIBILITY_MATRIX_SPECS.items())
     assert set(C6_SIGNAL_SCOPES) == set(ELIGIBILITY_MATRIX_SPECS[(ComponentId.C6, DeliveryChannel.DYNAMIC)][0])
 
 
@@ -306,14 +302,14 @@ def test_all_fixture_cases_and_positive_twins_with_canonical_report() -> None:
     all_raw: list[dict[str, Any]] = []
     for fname in ("valid_and_evidence_cases.json", "drift_and_q25_cases.json"):
         payload = json.loads((FIXTURE_DIR / fname).read_text(encoding="utf-8"))
-        assert payload["spec_path"] == SPEC_PATH and payload["spec_sha256"] == SPEC_SHA256
-        assert payload["base_commit"] == BASE_COMMIT
+        assert (payload["spec_path"], payload["spec_sha256"], payload["base_commit"]) == (
+            SPEC_PATH, SPEC_SHA256, BASE_COMMIT,
+        )
         all_raw.extend(payload["cases"])
     by_id = {c["case_id"]: c for c in all_raw}
     for c in all_raw:
-        assert c["twin_of"] in by_id, f"missing positive/negative twin {c['twin_of']} for {c['case_id']}"
-        if not c["expected"]["final_accepted"]:
-            assert by_id[c["twin_of"]]["expected"]["final_accepted"], f"negative {c['case_id']} needs positive twin"
+        t_ok = by_id[c["twin_of"]]["expected"]["final_accepted"]
+        assert c["twin_of"] in by_id and (c["expected"]["final_accepted"] or t_ok)
     dtos = tuple(_run_fixture_case(c) for c in all_raw)
     report = build_proposal_oracle_report(dtos)
     assert report.total_cases >= 55 and report.matched_cases == report.total_cases and report.mismatched_cases == 0
@@ -413,9 +409,7 @@ def test_guard_mutations_and_limit_boundary_fail_closed() -> None:
     """Lens #7/#10: verify limit+1 (>1024 targets), tampered apply approval, and scope binding fail closed."""
     specs, snaps = _target_preset("claude_md_managed_block")
     world = _make_world({"layer2_states": {"claude-code": "verified"}}, snaps, None)
-    many_targets = tuple(
-        replace(specs[0], rel_path=f"dir/f{i}.md", slice_id=f"s{i}") for i in range(1025)
-    )
+    many_targets = tuple(replace(specs[0], rel_path=f"dir/f{i}.md", slice_id=f"s{i}") for i in range(1025))
     over_req = ProposalRequest(
         owner_id="dan", repo_id="repo-1", signal=SignalKind.REPEATED_USER_CORRECTIONS, component=ComponentId.C1,
         scope=ProposalScope.CHECKOUT, reason="limit+1", evidence=(_ev(1), _ev(2)), targets=many_targets,
@@ -432,11 +426,12 @@ def test_guard_mutations_and_limit_boundary_fail_closed() -> None:
     )
     assert approved is not None and ok_app.accepted and approved.change_proposal is not None
     static_cp, apply_msg = approved.change_proposal, build_apply_challenge(approved, nonce="n1", now=BASE_TIME)
-    assert not apply_proposal(approved, world, grant_active=False, apply_approval=apply_msg)[1].accepted
+    app_kw: dict[str, Any] = {"now": BASE_TIME, "consumed_nonces": set(), "apply_channel": ApprovalChannel.SSH_KEY,
+                             "apply_signer_id": "s1"}
+    assert not apply_proposal(approved, world, grant_active=False, apply_approval=apply_msg, **app_kw)[1].accepted
     swapped = replace(world, targets=(replace(snaps[0], file_physical_id="vol-1:file-swapped"),))
-    assert apply_proposal(approved, swapped, apply_approval=apply_msg)[1].error_reason == (
-        "target_drift:physical_identity_changed"
-    )
+    r_swap = apply_proposal(approved, swapped, apply_approval=apply_msg, **app_kw)[1]
+    assert r_swap.error_reason == "target_drift:physical_identity_changed"
     with pytest.raises(BrainError):
         replace(apply_msg, recovery_scope=RecoveryScope.NONE)
     for tampered in (
@@ -448,18 +443,19 @@ def test_guard_mutations_and_limit_boundary_fail_closed() -> None:
         replace(apply_msg, resource_digests=(ResourceDigest("tampered", D_DRIFT),)),
         replace(apply_msg, target_files=()),
     ):
-        assert apply_proposal(approved, world, apply_approval=tampered)[1].error_reason == "apply_approval_mismatch"
-    assert apply_proposal(
+        r_bad = apply_proposal(approved, world, apply_approval=tampered, **app_kw)[1]
+        assert r_bad.error_reason == "apply_approval_mismatch"
+    exp_res = apply_proposal(
         approved, world, apply_approval=apply_msg, now=BASE_TIME + timedelta(minutes=11),
-    )[1].error_reason == "approval_expired"
+        consumed_nonces=set(), apply_channel=ApprovalChannel.SSH_KEY, apply_signer_id="s1",
+    )[1]
+    assert exp_res.error_reason == "approval_expired"
     seen_nonces: set[str] = set()
-    applied, ok_app2 = apply_proposal(
-        approved, world, apply_approval=apply_msg, now=BASE_TIME, consumed_nonces=seen_nonces,
-    )
+    ak: dict[str, Any] = {"now": BASE_TIME, "consumed_nonces": seen_nonces, "apply_channel": ApprovalChannel.SSH_KEY,
+                          "apply_signer_id": "s1"}
+    applied, ok_app2 = apply_proposal(approved, world, apply_approval=apply_msg, **ak)
     assert applied is not None and ok_app2.accepted and ok_app2.checkout_mutated
-    assert apply_proposal(
-        approved, world, apply_approval=apply_msg, now=BASE_TIME, consumed_nonces=seen_nonces,
-    )[1].error_reason == "approval_nonce_replayed"
+    assert apply_proposal(approved, world, apply_approval=apply_msg, **ak)[1].error_reason == "approval_nonce_replayed"
 
     with pytest.raises(BrainError):
         SkillRevisionSpec(skill_id="s", revision_epoch=1, revision=1, digest=D_A,
@@ -481,19 +477,21 @@ def test_guard_mutations_and_limit_boundary_fail_closed() -> None:
     sk_kw: dict[str, Any] = {
         "channel": ApprovalChannel.SSH_SK, "signer_id": "sk1", "now": BASE_TIME, "consumed_nonces": set(),
     }
-    assert approve_proposal(o_rec, c6_w, approval=p_rec.challenge_preview, **sk_kw)[1].error_reason == (
-        "approval_message_subject_mismatch"
-    )
+    mis = approve_proposal(o_rec, c6_w, approval=p_rec.challenge_preview, **sk_kw)[1]
+    assert mis.error_reason == "approval_message_subject_mismatch"
     c6_app, ok_c6 = approve_proposal(p_rec, c6_w, approval=p_rec.challenge_preview, **sk_kw)
     assert c6_app is not None and ok_c6.accepted
     c6_msg = c6_app.challenge_preview
     with pytest.raises(BrainError):
         replace(c6_msg, recovery_scope=RecoveryScope.CONTINUE)
+    c6_ak: dict[str, Any] = {
+        "now": BASE_TIME, "consumed_nonces": set(), "apply_channel": ApprovalChannel.SSH_SK, "apply_signer_id": "sk1",
+    }
     for bad_c6 in (
         replace(c6_msg, store_id="other"), replace(c6_msg, owner_id="other"), replace(c6_msg, trust_generation=9),
         replace(c6_msg, action=ApprovalAction.SKILL_PROMOTE), replace(c6_msg, resource_digests=()),
         replace(c6_msg, target_files=static_cp.to_target_files()),
     ):
-        assert apply_proposal(c6_app, c6_w, apply_approval=bad_c6)[1].error_reason == "apply_approval_mismatch"
-    c6_done, c6_fin = apply_proposal(c6_app, c6_w, apply_approval=c6_msg)
+        assert apply_proposal(c6_app, c6_w, apply_approval=bad_c6, **c6_ak)[1].error_reason == "apply_approval_mismatch"
+    c6_done, c6_fin = apply_proposal(c6_app, c6_w, apply_approval=c6_msg, **c6_ak)
     assert c6_done is not None and c6_fin.accepted and c6_fin.skill_head_updated and not c6_fin.checkout_mutated

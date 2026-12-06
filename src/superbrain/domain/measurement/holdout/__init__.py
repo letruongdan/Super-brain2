@@ -7,6 +7,7 @@ from superbrain.domain.measurement.holdout.evaluator import (
     IttEstimate,
     LessonHoldoutEvaluation,
     QualityCheckResult,
+    SecondaryDiagnostics,
     SupplementaryExposureAnalysis,
     evaluate_holdout_batch,
 )
@@ -86,6 +87,7 @@ __all__ = [
     "PrepareTaskMode",
     "QualityCheckResult",
     "QualityGateConfig",
+    "SecondaryDiagnostics",
     "SupplementaryExposureAnalysis",
     "TaskOutcomeValue",
     "compare_option_i_vs_option_ii",

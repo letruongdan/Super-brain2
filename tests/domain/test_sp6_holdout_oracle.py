@@ -96,6 +96,8 @@ def _parse_observation(raw: dict[str, object]) -> HoldoutTrialObservation:
         exposure_evidence=ExposureEvidence(cast(str, raw["exposure_evidence"])),
         observation_completeness=ObservationCompleteness(cast(str, raw["observation_completeness"])),
         outcome=TaskOutcomeValue(cast(str, raw["outcome"])),
+        repeat_error=cast(bool | None, raw.get("repeat_error")),
+        user_correction=cast(bool | None, raw.get("user_correction")),
         within_outcome_window=cast(bool, raw["within_outcome_window"]),
         carryover_detected=cast(bool, raw["carryover_detected"]), in_denominator=cast(bool, raw["in_denominator"]),
         is_excluded=cast(bool, raw["is_excluded"]),

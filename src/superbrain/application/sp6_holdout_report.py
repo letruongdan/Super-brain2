@@ -30,6 +30,7 @@ from superbrain.domain.measurement.holdout import (
     PolicyExecutionSummary,
     QualityCheckResult,
     QualityGateConfig,
+    SecondaryDiagnostics,
     SupplementaryExposureAnalysis,
     compare_option_i_vs_option_ii,
     evaluate_holdout_batch,
@@ -48,6 +49,7 @@ __all__ = [
     "OptionComparisonReportDto",
     "PinnedSpecMetadata",
     "QualityCheckDto",
+    "SecondaryDiagnosticsDto",
     "build_holdout_report",
     "build_option_comparison_report",
     "default_open_policy_decisions",
@@ -255,6 +257,33 @@ class QualityCheckDto(_CanonicalJsonDto):
 
 
 @dataclass(frozen=True)
+class SecondaryDiagnosticsDto(_CanonicalJsonDto):
+    """Typed D-H7 secondary diagnostic rates for repeat error and user correction."""
+
+    show_repeat_error_known: int
+    show_repeat_error_rate: float | None
+    holdout_repeat_error_known: int
+    holdout_repeat_error_rate: float | None
+    show_user_correction_known: int
+    show_user_correction_rate: float | None
+    holdout_user_correction_known: int
+    holdout_user_correction_rate: float | None
+
+    @classmethod
+    def from_domain(cls, diag: SecondaryDiagnostics) -> SecondaryDiagnosticsDto:
+        return cls(
+            show_repeat_error_known=diag.show_repeat_error_known,
+            show_repeat_error_rate=_round_opt(diag.show_repeat_error_rate),
+            holdout_repeat_error_known=diag.holdout_repeat_error_known,
+            holdout_repeat_error_rate=_round_opt(diag.holdout_repeat_error_rate),
+            show_user_correction_known=diag.show_user_correction_known,
+            show_user_correction_rate=_round_opt(diag.show_user_correction_rate),
+            holdout_user_correction_known=diag.holdout_user_correction_known,
+            holdout_user_correction_rate=_round_opt(diag.holdout_user_correction_rate),
+        )
+
+
+@dataclass(frozen=True)
 class LessonHoldoutReportDto(_CanonicalJsonDto):
     """Typed report row for one evaluated lesson."""
 
@@ -268,6 +297,7 @@ class LessonHoldoutReportDto(_CanonicalJsonDto):
     evidence_label: EvidenceLabel
     conclusion: CausalConclusion
     itt: HoldoutIttSummaryDto
+    secondary_diagnostics: SecondaryDiagnosticsDto
     exposure: HoldoutExposureSummaryDto
     quality_checks: tuple[QualityCheckDto, ...]
     failed_gate_codes: tuple[str, ...]
@@ -286,6 +316,7 @@ class LessonHoldoutReportDto(_CanonicalJsonDto):
             evidence_label=item.evidence_label,
             conclusion=item.conclusion,
             itt=HoldoutIttSummaryDto.from_domain(item.itt),
+            secondary_diagnostics=SecondaryDiagnosticsDto.from_domain(item.secondary_diagnostics),
             exposure=HoldoutExposureSummaryDto.from_domain(item.exposure),
             quality_checks=tuple(QualityCheckDto.from_domain(c) for c in item.quality_checks),
             failed_gate_codes=item.failed_gate_codes,

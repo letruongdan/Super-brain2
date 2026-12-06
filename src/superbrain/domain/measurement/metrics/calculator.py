@@ -241,10 +241,12 @@ def compute_funnel(
     valid_rcpts: dict[str, m.SkillSendReceiptRecord] = {}
     inv_r = unv_s = exp_tot = blk_tot = 0
     for r in rcpts.values():
-        a = acc[_sk(r.skill_ref, r.repo_id, r.harness_id, r.os_name)]
+        skey = _sk(r.skill_ref, r.repo_id, r.harness_id, r.os_name)
         if r.read_mode is m.ReadMode.EXPLICIT:
-            is_srv = r.state is m.SendStatus.SERVED_ONLY
-            a.explicit, exp_tot, unv_s = a.explicit + int(is_srv), exp_tot + int(is_srv), unv_s + int(not is_srv)
+            if r.state is m.SendStatus.SERVED_ONLY:
+                acc[skey].explicit, exp_tot = acc[skey].explicit + 1, exp_tot + 1
+            else:
+                unv_s += 1
             continue
         assert r.delivery_id is not None
         d_rec = work_d.get(r.delivery_id)
@@ -253,11 +255,12 @@ def compute_funnel(
                 != (r.task_id, r.principal_id, r.repo_id, r.harness_id, r.os_name)):
             inv_r += 1
         elif r.state is m.SendStatus.NO_LONGER_ELIGIBLE:
-            a.blocked, blk_tot = a.blocked + 1, blk_tot + 1
+            acc[skey].blocked, blk_tot = acc[skey].blocked + 1, blk_tot + 1
         elif r.state in (m.SendStatus.PENDING, m.SendStatus.UNKNOWN):
             unv_s += 1
         else:
             valid_rcpts[r.served_receipt_id] = r
+            a = acc[skey]
             a.srv_d.add(r.delivery_id)
             a.srv_t.add(r.task_id)
 
@@ -300,18 +303,19 @@ def compute_funnel(
 
     loc_tot = unv_o = obs_no_ack = 0
     for obs in dedup_by_key(inp.observed_skill_uses, lambda o: o.observation_id, "observation_id")[0].values():
-        a = acc[_sk(obs.skill_ref, obs.repo_id, obs.harness_id, obs.os_name)]
+        skey = _sk(obs.skill_ref, obs.repo_id, obs.harness_id, obs.os_name)
         bkey = (obs.delivery_id or "", obs.task_id, obs.principal_id,
                 obs.repo_id, obs.harness_id, obs.os_name, obs.skill_ref.key())
         matched = [] if (obs.local_only_without_delivery or obs.delivery_id is None or not obs.resource_digests) else [
             r for r in by_bind.get(bkey, []) if _res_key(r.required_resources) == _res_key(obs.resource_digests)
         ]
         if not matched:
-            a.local_match, loc_tot = a.local_match + 1, loc_tot + 1
+            acc[skey].local_match, loc_tot = acc[skey].local_match + 1, loc_tot + 1
         elif obs.source_verification is not m.CaptureTier.VERIFIED_HOST:
             unv_o += 1
         else:
             assert obs.delivery_id is not None
+            a = acc[skey]
             a.obs_d.add(obs.delivery_id)
             a.obs_t.add(obs.task_id)
             obs_no_ack += int(not any(r.served_receipt_id in valid_acks for r in matched))
@@ -348,7 +352,7 @@ def compute_passive(
     sessions_by_id: dict[str, m.SessionTelemetryRecord],
 ) -> tuple[tuple[PassiveSliceMetrics, ...], bool, tuple[str, ...]]:
     t_grp: dict[tuple[str, str, str], list[m.TaskObservationRecord]] = defaultdict(list)
-    s_grp: dict[tuple[str, str], list[m.SessionTelemetryRecord]] = defaultdict(list)
+    s_grp: dict[tuple[str, str, str], list[m.SessionTelemetryRecord]] = defaultdict(list)
     tiers_h: dict[str, set[m.CaptureTier]] = defaultdict(set)
     gaps_h: dict[str, int] = defaultdict(int)
     for t in tasks_by_id.values():
@@ -358,8 +362,9 @@ def compute_passive(
             if t.capture_tier is not m.CaptureTier.UNAVAILABLE:
                 gaps_h[t.harness_id] += t.capture_gaps_count
     for s in sessions_by_id.values():
-        s_grp[(s.repo_id, s.harness_id)].append(s)
-    keys = set(t_grp) | {
+        st_t = tasks_by_id.get(s.task_id)
+        s_grp[(s.repo_id, s.harness_id, st_t.task_kind if st_t is not None else "unknown")].append(s)
+    keys = set(t_grp) | set(s_grp) | {
         (c.repo_id, "all", "all") for c in repo_cfg.values()
         if not c.automatic_capture and not any(t.repo_id == c.repo_id for t in tasks_by_id.values())
     }
@@ -368,9 +373,7 @@ def compute_passive(
         repo_id, harness_id, task_kind = rk
         cfg = repo_cfg.get(repo_id)
         auto_on, manual_on = (cfg.automatic_capture, cfg.manual_submission) if cfg is not None else (False, False)
-        tl = t_grp.get(rk, [])
-        sl = [s for s in s_grp.get((repo_id, harness_id), [])
-              if (st_t := tasks_by_id.get(s.task_id)) is None or st_t.task_kind == task_kind]
+        tl, sl = t_grp.get(rk, []), s_grp.get(rk, [])
         nt, ns, tl_on = len(tl), len(sl), (tl if auto_on else [])
         obs_tl = [t for t in tl_on if t.capture_tier is not m.CaptureTier.UNAVAILABLE]
         sl_obs = [s for s in sl if auto_on and (

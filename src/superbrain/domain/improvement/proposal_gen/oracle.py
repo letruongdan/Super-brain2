@@ -16,10 +16,8 @@ from superbrain.core._kernel_approval import (
 )
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.proposals import ProposalStatus, assert_not_skill_or_internal_target
-from superbrain.domain.improvement.proposal_gen.generator import (
-    compute_terminal_eligibility,
-    evaluate_proposal_generation,
-)
+from superbrain.domain.improvement.proposal_gen._evidence import compute_terminal_eligibility
+from superbrain.domain.improvement.proposal_gen.generator import evaluate_proposal_generation
 from superbrain.domain.improvement.proposal_gen.models import (
     SUPPORTED_RISK_POLICY_VERSIONS,
     ComponentId,
@@ -353,7 +351,7 @@ def approve_proposal(
         expected_trust_generation=record.pinned_policy.trust_generation,
     ):
         return None, fail(ErrorCode.REVISION_CONFLICT, "approval_message_subject_mismatch")
-    if now > approval.expires_at:
+    if now >= approval.expires_at:
         return None, fail(ErrorCode.UNAUTHENTICATED, "approval_expired")
     if approval.nonce in consumed_nonces:
         return None, fail(ErrorCode.UNAUTHENTICATED, "approval_nonce_replayed")
@@ -378,6 +376,7 @@ def approve_proposal(
 def apply_proposal(
     record: GeneratedProposalRecord, live: WorldSnapshot, *, grant_active: bool = True,
     grant_trust_generation: int | None = None, apply_approval: ApprovalMessage | None = None,
+    apply_channel: ApprovalChannel | None = None, apply_signer_id: str | None = None,
     now: datetime | None = None, consumed_nonces: set[str] | None = None,
 ) -> tuple[GeneratedProposalRecord | None, PhaseOutcome]:
     """Phase 3 gate: re-verify policy, active grant, full approval binding, and target identity before apply."""
@@ -403,6 +402,12 @@ def apply_proposal(
     if drift_code is not None:
         return None, fail(drift_code, drift_reason or "drift_detected", regen=regen)
     if apply_approval is not None:
+        if now is None or consumed_nonces is None or apply_channel is None:
+            return None, fail(ErrorCode.UNAUTHENTICATED, "apply_approval_metadata_required", status="approved")
+        if apply_channel not in allowed:
+            return None, fail(ErrorCode.UNAUTHENTICATED, "channel_forbidden_for_risk_or_layer2", status="approved")
+        if apply_channel is not ApprovalChannel.TERMINAL and not apply_signer_id:
+            return None, fail(ErrorCode.UNAUTHENTICATED, "signer_id_required", status="approved")
         if record.change_proposal is not None:
             expected_action = ApprovalAction.APPLY
             valid_scopes: tuple[RecoveryScope, ...] = (
@@ -417,12 +422,11 @@ def apply_proposal(
             expected_trust_generation=live.policy.trust_generation,
         ):
             return None, fail(ErrorCode.REVISION_CONFLICT, "apply_approval_mismatch", status="approved")
-        if now is not None and now > apply_approval.expires_at:
+        if now >= apply_approval.expires_at:
             return None, fail(ErrorCode.UNAUTHENTICATED, "approval_expired", status="approved")
-        if consumed_nonces is not None:
-            if apply_approval.nonce in consumed_nonces:
-                return None, fail(ErrorCode.UNAUTHENTICATED, "approval_nonce_replayed", status="approved")
-            consumed_nonces.add(apply_approval.nonce)
+        if apply_approval.nonce in consumed_nonces:
+            return None, fail(ErrorCode.UNAUTHENTICATED, "approval_nonce_replayed", status="approved")
+        consumed_nonces.add(apply_approval.nonce)
 
     is_static = record.change_proposal is not None
     applied_paths = (
@@ -456,7 +460,7 @@ def evaluate_end_to_end_oracle(
         return decision, tuple(stages)
 
     app_world = approve_world or generate_world
-    app_time = approve_at or record.challenge_preview.expires_at
+    app_time = approve_at or now or (record.challenge_preview.expires_at - timedelta(seconds=1))
     consumed: set[str] = set()
     approved_rec, app_phase = approve_proposal(
         record, app_world, approval=record.challenge_preview, channel=approval_channel,
