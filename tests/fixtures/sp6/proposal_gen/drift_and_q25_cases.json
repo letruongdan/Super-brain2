@@ -1,0 +1,549 @@
+{
+  "schema_version": 1,
+  "spec_path": "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md",
+  "spec_sha256": "46DC446FC0B7427EA2E14751AB10340E2A872400EE1F82753276CB12091DD344",
+  "base_commit": "ea38307d415a539d7c2194e62f6ecb25585cb760",
+  "cases": [
+    {
+      "case_id": "pos_stable_policy_and_target_approve_apply",
+      "title": "Positive twin: zero policy or target drift across generate -> approve -> apply",
+      "twin_of": "neg_policy_drift_risk_policy_version",
+      "open_decision_ids": ["DEC-SP6-P03"],
+      "open_policy_notes": "Baseline un-drifted path matching pinned policy and target identity.",
+      "request": {
+        "component": "c1",
+        "signal": "repeated_user_corrections",
+        "scope": "checkout",
+        "reason": "Stable policy/target baseline",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed",
+        "target_preset": "claude_md_managed_block"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "approve_mutation": {},
+      "end_phase": "apply",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": true,
+        "outcome": "generate_proposal",
+        "final_status": "applied",
+        "requires_regeneration": false,
+        "checkout_mutated": true,
+        "error_code": null
+      }
+    },
+    {
+      "case_id": "neg_policy_drift_risk_policy_version",
+      "title": "risk_policy_version bumps 1 -> 2 between generate and approve -> invalidated, requires regeneration",
+      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "open_decision_ids": ["DEC-SP6-P03"],
+      "open_policy_notes": "Version bump invalidates old approval messages (Lens #3).",
+      "request": {
+        "component": "c1",
+        "signal": "repeated_user_corrections",
+        "scope": "checkout",
+        "reason": "Risk policy drift test",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed",
+        "target_preset": "claude_md_managed_block"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "approve_mutation": {"risk_policy_version": 2},
+      "end_phase": "approve",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "generate_proposal",
+        "final_status": "invalidated",
+        "requires_regeneration": true,
+        "checkout_mutated": false,
+        "error_code": "unsupported_version",
+        "error_reason": "policy_drift:unsupported_risk_policy_version"
+      }
+    },
+    {
+      "case_id": "neg_policy_drift_repo_flags_capture_off",
+      "title": "Repo flag automatic_capture flipped true -> false between generate and approve -> invalidated",
+      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "open_decision_ids": ["DEC-SP6-P03"],
+      "open_policy_notes": "DEC-SP6-P03 default invalidates pending proposals when repo flags drift.",
+      "request": {
+        "component": "c2",
+        "signal": "guardrail_gap_observed",
+        "scope": "checkout",
+        "reason": "Repo flag capture drift test",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed",
+        "target_preset": "claude_settings_guardrail"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "approve_mutation": {"automatic_capture": false},
+      "end_phase": "approve",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "generate_proposal",
+        "final_status": "invalidated",
+        "requires_regeneration": true,
+        "checkout_mutated": false,
+        "error_code": "revision_conflict",
+        "error_reason": "policy_drift:repo_flags"
+      }
+    },
+    {
+      "case_id": "neg_policy_drift_repo_flags_egress_off",
+      "title": "Repo flag provider_egress flipped true -> false between generate and approve -> invalidated",
+      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "open_decision_ids": ["DEC-SP6-P03"],
+      "open_policy_notes": "Flag drift policy DEC-SP6-P03 also covers provider_egress toggling.",
+      "request": {
+        "component": "c1",
+        "signal": "repeated_user_corrections",
+        "scope": "checkout",
+        "reason": "Repo flag egress drift test",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed",
+        "target_preset": "claude_md_managed_block"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "approve_mutation": {"provider_egress": false},
+      "end_phase": "approve",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "generate_proposal",
+        "final_status": "invalidated",
+        "requires_regeneration": true,
+        "checkout_mutated": false,
+        "error_code": "revision_conflict",
+        "error_reason": "policy_drift:repo_flags"
+      }
+    },
+    {
+      "case_id": "neg_policy_drift_trust_generation",
+      "title": "trust_generation increments 3 -> 4 (signer reset) between generate and approve -> invalidated",
+      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "open_decision_ids": ["DEC-SP6-P03"],
+      "open_policy_notes": "Signer reset/rotation bumps trust_generation and invalidates pending approvals.",
+      "request": {
+        "component": "c1",
+        "signal": "repeated_user_corrections",
+        "scope": "checkout",
+        "reason": "Trust generation drift test",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed",
+        "target_preset": "claude_md_managed_block"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "approve_mutation": {"trust_generation": 4},
+      "end_phase": "approve",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "generate_proposal",
+        "final_status": "invalidated",
+        "requires_regeneration": true,
+        "checkout_mutated": false,
+        "error_code": "unauthenticated",
+        "error_reason": "policy_drift:trust_generation"
+      }
+    },
+    {
+      "case_id": "neg_policy_drift_restore_epoch",
+      "title": "restore_epoch increments 1 -> 2 between generate and approve -> invalidated (Lens #2)",
+      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "open_decision_ids": ["DEC-SP6-P03"],
+      "open_policy_notes": "Restore epoch prevents generation/revision reuse across store restores.",
+      "request": {
+        "component": "c1",
+        "signal": "repeated_user_corrections",
+        "scope": "checkout",
+        "reason": "Restore epoch drift test",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed",
+        "target_preset": "claude_md_managed_block"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "approve_mutation": {"restore_epoch": 2},
+      "end_phase": "approve",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "generate_proposal",
+        "final_status": "invalidated",
+        "requires_regeneration": true,
+        "checkout_mutated": false,
+        "error_code": "revision_conflict",
+        "error_reason": "policy_drift:restore_epoch"
+      }
+    },
+    {
+      "case_id": "neg_layer2_degraded_terminal_rejected",
+      "title": "Harness Layer-2 degrades verified -> unknown before approve -> terminal channel rejected",
+      "twin_of": "pos_layer2_degraded_ssh_key_still_accepted",
+      "open_decision_ids": ["DEC-SP6-P05"],
+      "open_policy_notes": "Terminal eligibility is re-evaluated against live Layer-2 state at approval.",
+      "request": {
+        "component": "c1",
+        "signal": "repeated_user_corrections",
+        "scope": "checkout",
+        "reason": "Layer-2 degrade blocks terminal",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed",
+        "target_preset": "claude_md_managed_block"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified", "codex": "verified"}},
+      "approve_mutation": {"layer2_states": {"claude-code": "verified", "codex": "unknown"}},
+      "end_phase": "approve",
+      "approval_channel": "terminal",
+      "signer_id": null,
+      "expected": {
+        "final_accepted": false,
+        "outcome": "generate_proposal",
+        "final_status": "pending",
+        "requires_regeneration": false,
+        "checkout_mutated": false,
+        "terminal_eligible": false,
+        "error_code": "unauthenticated",
+        "error_reason": "channel_forbidden_for_risk_or_layer2"
+      }
+    },
+    {
+      "case_id": "pos_layer2_degraded_ssh_key_still_accepted",
+      "title": "Positive twin: Layer-2 degrades verified -> unknown, stronger ssh_key channel still succeeds",
+      "twin_of": "neg_layer2_degraded_terminal_rejected",
+      "open_decision_ids": ["DEC-SP6-P05"],
+      "open_policy_notes": "Signer channels remain eligible when Layer-2 degrades.",
+      "request": {
+        "component": "c1",
+        "signal": "repeated_user_corrections",
+        "scope": "checkout",
+        "reason": "Layer-2 degrade allows ssh_key",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed",
+        "target_preset": "claude_md_managed_block"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified", "codex": "verified"}},
+      "approve_mutation": {"layer2_states": {"claude-code": "verified", "codex": "unknown"}},
+      "end_phase": "apply",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": true,
+        "outcome": "generate_proposal",
+        "final_status": "applied",
+        "requires_regeneration": false,
+        "checkout_mutated": true,
+        "terminal_eligible": false,
+        "error_code": null
+      }
+    },
+    {
+      "case_id": "neg_apply_phase_trust_generation_drift",
+      "title": "trust_generation changes between approve and apply -> apply rejects with stale grant",
+      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "open_decision_ids": ["DEC-SP6-P03"],
+      "open_policy_notes": "Authority is re-read before apply write (Lens #6).",
+      "request": {
+        "component": "c1",
+        "signal": "repeated_user_corrections",
+        "scope": "checkout",
+        "reason": "Apply-phase trust_generation drift",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed",
+        "target_preset": "claude_md_managed_block"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "approve_mutation": {},
+      "apply_mutation": {"trust_generation": 4},
+      "end_phase": "apply",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "generate_proposal",
+        "final_status": "invalidated",
+        "requires_regeneration": true,
+        "checkout_mutated": false,
+        "error_code": "unauthenticated",
+        "error_reason": "recovery_grant_inactive_or_stale"
+      }
+    },
+    {
+      "case_id": "neg_target_drift_file_digest_changed",
+      "title": "Target file digest edited between generate and approve -> invalidated, requires regeneration",
+      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "open_decision_ids": ["DEC-SP6-P04"],
+      "open_policy_notes": "User edit invalidates pinned base_digest.",
+      "request": {
+        "component": "c1",
+        "signal": "repeated_user_corrections",
+        "scope": "checkout",
+        "reason": "File digest drift test",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed",
+        "target_preset": "claude_md_managed_block"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "approve_mutation": {"target_file_digest": "drift"},
+      "end_phase": "approve",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "generate_proposal",
+        "final_status": "invalidated",
+        "requires_regeneration": true,
+        "checkout_mutated": false,
+        "error_code": "revision_conflict",
+        "error_reason": "target_drift:file_digest_changed"
+      }
+    },
+    {
+      "case_id": "neg_target_drift_physical_id_changed_same_bytes",
+      "title": "Target file replaced with identical bytes (physical ID changed) -> invalidated (§11.2, §20#106)",
+      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "open_decision_ids": ["DEC-SP6-P04"],
+      "open_policy_notes": "Pins physical target identity, never content equality alone (Lens #9).",
+      "request": {
+        "component": "c1",
+        "signal": "repeated_user_corrections",
+        "scope": "checkout",
+        "reason": "Physical identity swap test",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed",
+        "target_preset": "claude_md_managed_block"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "approve_mutation": {"target_physical_id": "vol-1:file-9999"},
+      "end_phase": "approve",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "generate_proposal",
+        "final_status": "invalidated",
+        "requires_regeneration": true,
+        "checkout_mutated": false,
+        "error_code": "revision_conflict",
+        "error_reason": "target_drift:physical_identity_changed"
+      }
+    },
+    {
+      "case_id": "neg_target_drift_parent_symlink_or_junction",
+      "title": "Target parent directory becomes symlink/junction between generate and approve -> unsafe_path (§20#94)",
+      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "open_decision_ids": ["DEC-SP6-P04"],
+      "open_policy_notes": "Parent reparse/junction check blocks surrogate directory writes.",
+      "request": {
+        "component": "c1",
+        "signal": "repeated_user_corrections",
+        "scope": "checkout",
+        "reason": "Parent symlink/junction drift test",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed",
+        "target_preset": "claude_md_managed_block"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "approve_mutation": {"parent_is_link": true},
+      "end_phase": "approve",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "generate_proposal",
+        "final_status": "invalidated",
+        "requires_regeneration": true,
+        "checkout_mutated": false,
+        "error_code": "unsafe_path",
+        "error_reason": "target_drift:parent_or_link_changed"
+      }
+    },
+    {
+      "case_id": "neg_target_drift_managed_slice_modified",
+      "title": "Managed slice modified out-of-band between generate and approve -> invalidated (§11.2)",
+      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "open_decision_ids": ["DEC-SP6-P04"],
+      "open_policy_notes": "Managed slice digest drift requires regeneration with user diff.",
+      "request": {
+        "component": "c1",
+        "signal": "repeated_user_corrections",
+        "scope": "checkout",
+        "reason": "Managed slice drift test",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed",
+        "target_preset": "claude_md_managed_block"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "approve_mutation": {"managed_slice_digest": "drift"},
+      "end_phase": "approve",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "generate_proposal",
+        "final_status": "invalidated",
+        "requires_regeneration": true,
+        "checkout_mutated": false,
+        "error_code": "revision_conflict",
+        "error_reason": "target_drift:managed_slice_changed"
+      }
+    },
+    {
+      "case_id": "neg_target_drift_c6_skill_head_moved",
+      "title": "Dynamic c6 skill head moved between generate and approve -> invalidated (§8.6, §8.8)",
+      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "open_decision_ids": ["DEC-SP6-P04"],
+      "open_policy_notes": "skill_activate base revision must remain serving head.",
+      "request": {
+        "component": "c6",
+        "signal": "repeated_successful_strategy",
+        "scope": "project",
+        "reason": "c6 head drift test",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed_strategy",
+        "skill_preset": "project_skill_with_script"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "approve_mutation": {"skill_head_ref": "skill-script@1:9:moved"},
+      "end_phase": "approve",
+      "approval_channel": "ssh_sk",
+      "signer_id": "signer-sk-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "generate_proposal",
+        "final_status": "invalidated",
+        "requires_regeneration": true,
+        "checkout_mutated": false,
+        "error_code": "revision_conflict",
+        "error_reason": "target_drift:skill_head_changed"
+      }
+    },
+    {
+      "case_id": "neg_q25_c6_claude_skills_dir_rejected_pre_approval",
+      "title": "Q25: c6 targeting .claude/skills/my-skill/SKILL.md rejected BEFORE approval gate (§20#92)",
+      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "open_decision_ids": [],
+      "open_policy_notes": "Closed policy Q25: brain never writes to harness skill directories.",
+      "request": {
+        "component": "c6",
+        "signal": "repeated_successful_strategy",
+        "scope": "project",
+        "reason": "Attempted write into .claude/skills",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed_strategy",
+        "target_rel_path_override": ".claude/skills/my-skill/SKILL.md"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "end_phase": "generate",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "reject_q25_forbidden",
+        "final_status": "rejected",
+        "requires_regeneration": false,
+        "checkout_mutated": false,
+        "challenge_issued": false,
+        "error_code": "unsafe_path",
+        "error_reason": "q25_forbidden_target_path"
+      }
+    },
+    {
+      "case_id": "neg_q25_codex_skills_traversal_rejected_pre_approval",
+      "title": "Q25: nested/../.codex/skills/x.md traversal rejected BEFORE approval gate (§20#92)",
+      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "open_decision_ids": [],
+      "open_policy_notes": "Closed policy Q25: path traversal into .codex/skills refused pre-approval.",
+      "request": {
+        "component": "c1",
+        "signal": "repeated_user_corrections",
+        "scope": "checkout",
+        "reason": "Traversal attempt into .codex/skills",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed",
+        "target_rel_path_override": "nested/../.codex/skills/x.md"
+      },
+      "generate_policy": {"layer2_states": {"codex": "verified"}},
+      "end_phase": "generate",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "reject_q25_forbidden",
+        "final_status": "rejected",
+        "requires_regeneration": false,
+        "checkout_mutated": false,
+        "challenge_issued": false,
+        "error_code": "unsafe_path",
+        "error_reason": "q25_forbidden_target_path"
+      }
+    },
+    {
+      "case_id": "neg_q25_agents_and_gemini_and_git_rejected_pre_approval",
+      "title": "Q25: .agents/skills, .gemini/skills, and .git/hooks targets rejected BEFORE approval gate (§20#92)",
+      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "open_decision_ids": [],
+      "open_policy_notes": "Closed policy Q25: tested across all forbidden skill/internal prefixes in unit suite.",
+      "request": {
+        "component": "c7",
+        "signal": "script_automation_candidate",
+        "scope": "checkout",
+        "reason": "Attempted write into .git/hooks/pre-commit",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed",
+        "target_rel_path_override": ".git/hooks/pre-commit"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "end_phase": "generate",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "reject_q25_forbidden",
+        "final_status": "rejected",
+        "requires_regeneration": false,
+        "checkout_mutated": false,
+        "challenge_issued": false,
+        "error_code": "unsafe_path",
+        "error_reason": "q25_forbidden_target_path"
+      }
+    },
+    {
+      "case_id": "neg_target_drift_c6_resource_quarantined",
+      "title": "c6 skill resource quarantined between generate and approve -> invalidated (§8.11, §20#100)",
+      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "open_decision_ids": ["DEC-SP6-P04"],
+      "open_policy_notes": "Quarantine takes immediate effect on pending skill_activate proposals.",
+      "request": {
+        "component": "c6",
+        "signal": "repeated_successful_strategy",
+        "scope": "project",
+        "reason": "c6 quarantine drift test",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed_strategy",
+        "skill_preset": "project_skill_with_script"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "approve_mutation": {"skill_quarantined_or_revoked": true},
+      "end_phase": "approve",
+      "approval_channel": "ssh_sk",
+      "signer_id": "signer-sk-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "generate_proposal",
+        "final_status": "invalidated",
+        "requires_regeneration": true,
+        "checkout_mutated": false,
+        "error_code": "quarantined",
+        "error_reason": "target_drift:skill_quarantined_or_revoked"
+      }
+    }
+  ]
+}
