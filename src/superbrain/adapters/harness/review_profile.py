@@ -4,14 +4,25 @@ from __future__ import annotations
 
 import math
 import os
-import signal
-import subprocess
 import sys
 from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
 from pathlib import Path
 
+from superbrain.adapters.harness._process_identity import (
+    ProcessIdentity,
+    ProcessTreeExitObservation,
+    capture_process_identity,
+    is_process_identity_alive,
+    observe_process_tree_exit,
+    process_started_at_for_pid,
+)
+from superbrain.adapters.harness._process_tree import (
+    BoundedProcessRunResult,
+    spawn_bounded_process,
+    spawn_bounded_process_observed,
+)
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.skill_review import (
     REVIEW_HOST_RECEIPT_SCHEMA_VERSION,
@@ -198,170 +209,6 @@ def build_isolated_review_env(
     return isolated
 
 
-def _assign_win32_kill_job(proc: subprocess.Popen[str]) -> int | None:
-    if sys.platform != "win32":
-        return None
-    raw_handle = getattr(proc, "_handle", None)
-    if isinstance(raw_handle, bool) or not isinstance(raw_handle, int) or raw_handle <= 0:
-        return None
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
-    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
-    kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
-    kernel32.SetInformationJobObject.restype = wintypes.BOOL
-    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel32.CloseHandle.restype = wintypes.BOOL
-
-    class _IoCounters(ctypes.Structure):
-        _fields_ = [(n, ctypes.c_uint64) for n in ("r", "w", "o", "rb", "wb", "ob")]
-
-    class _BasicLimit(ctypes.Structure):
-        _fields_ = [
-            ("PerProcessUserTimeLimit", ctypes.c_int64),
-            ("PerJobUserTimeLimit", ctypes.c_int64),
-            ("LimitFlags", wintypes.DWORD),
-            ("MinimumWorkingSetSize", ctypes.c_size_t),
-            ("MaximumWorkingSetSize", ctypes.c_size_t),
-            ("ActiveProcessLimit", wintypes.DWORD),
-            ("Affinity", ctypes.c_size_t),
-            ("PriorityClass", wintypes.DWORD),
-            ("SchedulingClass", wintypes.DWORD),
-        ]
-
-    class _ExtendedLimit(ctypes.Structure):
-        _fields_ = [
-            ("BasicLimitInformation", _BasicLimit),
-            ("IoInfo", _IoCounters),
-            ("ProcessMemoryLimit", ctypes.c_size_t),
-            ("JobMemoryLimit", ctypes.c_size_t),
-            ("PeakProcessMemoryUsed", ctypes.c_size_t),
-            ("PeakJobMemoryUsed", ctypes.c_size_t),
-        ]
-
-    job = kernel32.CreateJobObjectW(None, None)
-    if not job:
-        return None
-    info = _ExtendedLimit()
-    info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-    if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
-        kernel32.CloseHandle(job)
-        return None
-    if not kernel32.AssignProcessToJobObject(job, raw_handle):
-        kernel32.CloseHandle(job)
-        return None
-    return int(job)
-
-
-def _close_win32_job(job: int | None, *, terminate: bool) -> None:
-    if job is None or sys.platform != "win32":
-        return
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
-    kernel32.TerminateJobObject.restype = wintypes.BOOL
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel32.CloseHandle.restype = wintypes.BOOL
-    try:
-        if terminate:
-            kernel32.TerminateJobObject(wintypes.HANDLE(job), 1)
-    finally:
-        kernel32.CloseHandle(wintypes.HANDLE(job))
-
-
-def _kill_process_tree(proc: subprocess.Popen[str], win_job: int | None) -> None:
-    if sys.platform == "win32":
-        if win_job is not None:
-            _close_win32_job(win_job, terminate=True)
-        try:
-            proc.kill()
-        except OSError:
-            return
-    else:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            try:
-                proc.kill()
-            except OSError:
-                return
-
-
-def spawn_bounded_process(
-    argv: tuple[str, ...],
-    *,
-    cwd: Path,
-    env: Mapping[str, str],
-    stdin_text: str,
-    deadline_s: float,
-) -> tuple[int | None, bool, str, str]:
-    """Run ``argv`` with explicit shell-free process tree isolation and hard deadline termination."""
-    if not argv or not math.isfinite(deadline_s) or deadline_s <= 0:
-        raise BrainError(ErrorCode.INVALID_INPUT, "invalid subprocess invocation parameters")
-    if not cwd.is_dir():
-        raise BrainError(ErrorCode.INVALID_INPUT, "review cwd must be an existing directory")
-
-    win_flags = 0
-    start_new_session = False
-    if sys.platform == "win32":
-        win_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    else:
-        start_new_session = True
-
-    win_job: int | None = None
-    try:
-        proc = subprocess.Popen(
-            list(argv),
-            cwd=str(cwd),
-            env=dict(env),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            shell=False,
-            creationflags=win_flags,
-            start_new_session=start_new_session,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return (None, False, "", "")
-
-    timed_out = False
-    try:
-        win_job = _assign_win32_kill_job(proc)
-        stdout_text, stderr_text = proc.communicate(input=stdin_text, timeout=deadline_s)
-        rc: int | None = int(proc.returncode)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        _kill_process_tree(proc, win_job)
-        win_job = None
-        try:
-            proc.communicate(timeout=2.0)
-        except (subprocess.TimeoutExpired, OSError):
-            try:
-                proc.kill()
-                proc.wait(timeout=2.0)
-            except (subprocess.SubprocessError, OSError):
-                rc = None
-        return (None, True, "", "")
-    except (OSError, subprocess.SubprocessError):
-        _kill_process_tree(proc, win_job)
-        win_job = None
-        return (None, False, "", "")
-    finally:
-        if win_job is not None:
-            _close_win32_job(win_job, terminate=timed_out)
-
-    return (rc, False, stdout_text, stderr_text)
-
-
 class GuardedReviewRunner:
     """Production gate ensuring unverified or drifted profiles never spawn a subprocess."""
 
@@ -437,9 +284,17 @@ class GuardedReviewRunner:
 
 __all__ = [
     "REQUIRED_O9_PROBES",
+    "BoundedProcessRunResult",
     "GuardedReviewRunner",
+    "ProcessIdentity",
+    "ProcessTreeExitObservation",
     "SpawnCallable",
     "build_isolated_review_env",
+    "capture_process_identity",
+    "is_process_identity_alive",
+    "observe_process_tree_exit",
+    "process_started_at_for_pid",
     "spawn_bounded_process",
+    "spawn_bounded_process_observed",
     "verify_review_host_receipt",
 ]

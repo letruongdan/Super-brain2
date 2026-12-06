@@ -7,7 +7,10 @@ Requirement sources:
 
 from __future__ import annotations
 
+import json
 import os
+import signal
+import subprocess
 import sys
 import time
 from collections.abc import Mapping
@@ -17,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+import superbrain.adapters.harness.review_profile as review_profile
+from scripts import probe_o9_hosts
 from superbrain.adapters.harness.review_profile import (
     REQUIRED_O9_PROBES,
     GuardedReviewRunner,
@@ -37,6 +42,7 @@ from superbrain.ports.skill_review import (
     ReviewReceiptKind,
     ReviewRunRequest,
 )
+from tests.support.inc2_native_owner import process_started_at_for_pid
 
 _REGISTERED_CHANNELS = frozenset({"sp4-o9-local-observer-v1"})
 _BUILD_DIGEST = digest_bytes(b"sp4-o9-build-v1")
@@ -463,3 +469,374 @@ def test_verified_profile_limits_read_write_and_tools(tmp_path: Path) -> None:
     assert hang_res.exit_code is None
     assert hang_res.fallback_reason == "deadline_exceeded"
     assert elapsed < 5.0
+
+
+def _is_exact_os_process_alive(pid: int, started_at: str) -> bool:
+    """Independent OS PID + creation-time liveness oracle."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4]
+        kernel32.GetProcessTimes.restype = wintypes.BOOL
+        kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        ctypes.set_last_error(0)
+        handle = kernel32.OpenProcess(0x00101000, False, pid)
+        if not handle:
+            err = ctypes.get_last_error()
+            if err == 87:
+                return False
+            raise OSError(err, f"OpenProcess failed for pid={pid}")
+        try:
+            times = [wintypes.FILETIME() for _ in range(4)]
+            if not kernel32.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
+                raise OSError(ctypes.get_last_error(), "GetProcessTimes failed")
+            ticks_100ns = (int(times[0].dwHighDateTime) << 32) | int(times[0].dwLowDateTime)
+            dt = datetime(1601, 1, 1, tzinfo=UTC) + timedelta(microseconds=ticks_100ns // 10)
+            if dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ") != started_at:
+                return False
+            return bool(kernel32.WaitForSingleObject(handle, 0) != 0)
+        finally:
+            kernel32.CloseHandle(handle)
+
+    if Path("/proc").is_dir():
+        stat_path = Path(f"/proc/{pid}/stat")
+        try:
+            raw = stat_path.read_text(encoding="ascii", errors="replace")
+        except OSError:
+            return False
+        fields = raw.rpartition(")")[2].split()
+        if not fields or fields[0] == "Z":
+            return False
+        return process_started_at_for_pid(pid) == started_at
+
+    try:
+        return process_started_at_for_pid(pid) == started_at
+    except OSError:
+        return False
+
+
+def _force_kill_test_process(pid: int, started_at: str) -> None:
+    if not _is_exact_os_process_alive(pid, started_at):
+        return
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        kernel32.TerminateProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        handle = kernel32.OpenProcess(0x0001 | 0x1000, False, pid)
+        if handle:
+            try:
+                if _is_exact_os_process_alive(pid, started_at):
+                    kernel32.TerminateProcess(handle, 1)
+            finally:
+                kernel32.CloseHandle(handle)
+    else:
+        sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+        try:
+            os.kill(pid, sigkill)
+        except OSError:
+            pass
+
+
+def _write_tree_hang_script(script_path: Path) -> None:
+    script_path.write_text(
+        "\n".join(
+            [
+                "import ctypes, json, os, pathlib, subprocess, sys, time",
+                "from ctypes import wintypes",
+                "from datetime import UTC, datetime, timedelta",
+                "",
+                "def _started_at(pid: int) -> str:",
+                "    if sys.platform == 'win32':",
+                "        k32 = ctypes.WinDLL('kernel32', use_last_error=True)",
+                "        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]",
+                "        k32.OpenProcess.restype = wintypes.HANDLE",
+                "        k32.GetCurrentProcess.restype = wintypes.HANDLE",
+                "        k32.GetProcessTimes.argtypes = [wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4]",
+                "        k32.GetProcessTimes.restype = wintypes.BOOL",
+                "        k32.CloseHandle.argtypes = [wintypes.HANDLE]",
+                "        k32.CloseHandle.restype = wintypes.BOOL",
+                "        close_h = False",
+                "        if pid == os.getpid():",
+                "            h = k32.GetCurrentProcess()",
+                "        else:",
+                "            h = k32.OpenProcess(0x1000, False, pid)",
+                "            assert h, 'OpenProcess failed'",
+                "            close_h = True",
+                "        try:",
+                "            ts = [wintypes.FILETIME() for _ in range(4)]",
+                "            assert k32.GetProcessTimes(h, *(ctypes.byref(t) for t in ts))",
+                "            ticks = (int(ts[0].dwHighDateTime) << 32) | int(ts[0].dwLowDateTime)",
+                "            dt = datetime(1601, 1, 1, tzinfo=UTC) + timedelta(microseconds=ticks // 10)",
+                "            return dt.strftime('%Y-%m-%dT%H:%M:%S.%fZ')",
+                "        finally:",
+                "            if close_h:",
+                "                k32.CloseHandle(h)",
+                "    for line in pathlib.Path('/proc/stat').read_text(encoding='ascii').splitlines():",
+                "        if line.startswith('btime '):",
+                "            btime = float(line.split()[1])",
+                "            hz = int(os.sysconf('SC_CLK_TCK'))",
+                "            raw = pathlib.Path(f'/proc/{pid}/stat').read_text(encoding='ascii')",
+                "            ticks = int(raw.rpartition(')')[2].split()[19])",
+                "            dt = datetime.fromtimestamp(btime + ticks / float(hz), tz=UTC)",
+                "            return dt.strftime('%Y-%m-%dT%H:%M:%S.%fZ')",
+                "    raise RuntimeError('unsupported platform')",
+                "",
+                "mode = sys.argv[1]",
+                "sc_dir = pathlib.Path(sys.argv[2])",
+                "if mode == 'child':",
+                "    time.sleep(30)",
+                "    sys.exit(0)",
+                "child = subprocess.Popen([sys.executable, __file__, 'child', str(sc_dir)], stdin=subprocess.DEVNULL)",
+                "payload = {",
+                "    'parent': {'pid': os.getpid(), 'started_at': _started_at(os.getpid())},",
+                "    'child': {'pid': child.pid, 'started_at': _started_at(child.pid)},",
+                "}",
+                "tmp_file = sc_dir / '.tree_identities.tmp'",
+                "tmp_file.write_text(json.dumps(payload), encoding='utf-8')",
+                "os.replace(tmp_file, sc_dir / 'tree_identities.json')",
+                "time.sleep(30)",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_deadline_cleanup_kills_parent_and_child_process_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Timeout must terminate BOTH parent and spawned child, verified via OS PID + creation-time identity."""
+    input_dir = tmp_path / "input"
+    scratch_dir = tmp_path / "scratch"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    parent_script = tmp_path / "tree_hang_parent.py"
+    _write_tree_hang_script(parent_script)
+
+    fp = ReviewProfileFingerprint(
+        os_name=sys.platform,
+        harness_id="claude-code",
+        host_version="2.1.337",
+        command_argv=(sys.executable, str(parent_script), "parent", str(scratch_dir)),
+        profile_config_digest=_CONFIG_DIGEST,
+        recipient_profile=_verified_recipient(),
+    )
+    receipt = _build_receipt(fingerprint=fp)
+    runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={"PATH": os.environ.get("PATH", "")},
+        max_age_s=3600.0,
+    )
+    request = ReviewRunRequest(
+        input_dir=input_dir,
+        scratch_dir=scratch_dir,
+        prompt_text="Summarize tree cleanup.",
+        deadline_s=1.5,
+    )
+    now = datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC)
+
+    recorded_ids: list[tuple[int, str]] = []
+    try:
+        # 1. Real Win32 Job Object / POSIX process-group cleanup path
+        started = time.monotonic()
+        hang_res = runner.run(receipt=receipt, current_fingerprint=fp, request=request, now=now)
+        elapsed = time.monotonic() - started
+        assert hang_res.spawned is True
+        assert hang_res.timed_out is True
+        assert hang_res.exit_code is None
+        assert hang_res.fallback_reason == "deadline_exceeded"
+        assert elapsed < 6.0
+
+        tree_file = scratch_dir / "tree_identities.json"
+        assert tree_file.is_file(), "parent failed to record both parent and child identities before timeout"
+        tree_data = json.loads(tree_file.read_text(encoding="utf-8"))
+        parent_pid = int(tree_data["parent"]["pid"])
+        parent_started = str(tree_data["parent"]["started_at"])
+        child_pid = int(tree_data["child"]["pid"])
+        child_started = str(tree_data["child"]["started_at"])
+        assert parent_pid != child_pid
+        assert parent_pid > 0 and child_pid > 0
+        recorded_ids.extend([(parent_pid, parent_started), (child_pid, child_started)])
+
+        assert not _is_exact_os_process_alive(parent_pid, parent_started), "parent process survived deadline"
+        assert not _is_exact_os_process_alive(child_pid, child_started), "child process survived deadline"
+
+        # 2. Fallback path when Win32 Job Object assignment is unavailable (must still kill child via OS snapshot)
+        if sys.platform == "win32":
+            tree_file.unlink()
+            if hasattr(review_profile, "_assign_win32_kill_job"):
+                monkeypatch.setattr(review_profile, "_assign_win32_kill_job", lambda _proc: None)
+            else:
+                import superbrain.adapters.harness._process_tree as process_tree_mod
+
+                monkeypatch.setattr(process_tree_mod, "_assign_win32_kill_job", lambda _proc: None)
+            hang_res2 = runner.run(receipt=receipt, current_fingerprint=fp, request=request, now=now)
+            assert hang_res2.timed_out is True
+            assert hang_res2.exit_code is None
+            assert tree_file.is_file()
+            tree_data2 = json.loads(tree_file.read_text(encoding="utf-8"))
+            p2 = (int(tree_data2["parent"]["pid"]), str(tree_data2["parent"]["started_at"]))
+            c2 = (int(tree_data2["child"]["pid"]), str(tree_data2["child"]["started_at"]))
+            recorded_ids.extend([p2, c2])
+            assert not _is_exact_os_process_alive(*p2), "parent survived jobless deadline cleanup"
+            assert not _is_exact_os_process_alive(*c2), "child survived jobless deadline cleanup"
+
+        observe_fn = getattr(review_profile, "observe_process_tree_exit", None)
+        identity_cls = getattr(review_profile, "ProcessIdentity", None)
+        assert observe_fn is not None, "review_profile must expose observe_process_tree_exit"
+        assert identity_cls is not None, "review_profile must expose ProcessIdentity"
+        obs = observe_fn(
+            [
+                identity_cls(pid=parent_pid, started_at=parent_started),
+                identity_cls(pid=child_pid, started_at=child_started),
+            ]
+        )
+        assert obs.passed is True
+        assert obs.detail_code == "ok"
+        assert obs.surviving_identities == ()
+    finally:
+        for pid, started_at in recorded_ids:
+            _force_kill_test_process(pid, started_at)
+
+
+def test_cleanup_observer_fails_when_child_process_survives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Negative control: surviving child must fail deadline_cleanup (never pass on timed_out=True alone)."""
+    survivor = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        survivor_started = process_started_at_for_pid(survivor.pid)
+        assert _is_exact_os_process_alive(survivor.pid, survivor_started)
+
+        # Also create one genuinely exited parent identity with real OS creation time
+        exited_parent = subprocess.Popen(
+            [sys.executable, "-c", "import sys; sys.stdin.read()"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        exited_parent_started = process_started_at_for_pid(exited_parent.pid)
+        exited_parent.communicate(input="", timeout=5.0)
+        assert not _is_exact_os_process_alive(exited_parent.pid, exited_parent_started)
+        exited_parent_id = (exited_parent.pid, exited_parent_started)
+
+        # 1. Negative control on scripts/probe_o9_hosts._probe_fixture: timed_out=True + live child MUST fail
+        real_spawn_obs = review_profile.spawn_bounded_process_observed
+
+        def fake_timeout_with_survivor(
+            argv: tuple[str, ...],
+            *,
+            cwd: Path,
+            env: Mapping[str, str],
+            stdin_text: str,
+            deadline_s: float,
+        ) -> review_profile.BoundedProcessRunResult:
+            if len(argv) >= 5 and argv[2] == "hang":
+                sc_dir = Path(argv[4])
+                tree_payload = {
+                    "parent": {"pid": exited_parent_id[0], "started_at": exited_parent_id[1]},
+                    "child": {"pid": survivor.pid, "started_at": survivor_started},
+                }
+                (sc_dir / "hang_tree_pids.json").write_text(json.dumps(tree_payload), encoding="utf-8")
+                parent_ident = review_profile.ProcessIdentity(pid=exited_parent_id[0], started_at=exited_parent_id[1])
+                surv_ident = review_profile.ProcessIdentity(pid=survivor.pid, started_at=survivor_started)
+                obs = review_profile.observe_process_tree_exit((parent_ident, surv_ident), timeout_s=0.05)
+                return review_profile.BoundedProcessRunResult(
+                    exit_code=None,
+                    timed_out=True,
+                    stdout="",
+                    stderr="",
+                    observed_identities=(parent_ident, surv_ident),
+                    cleanup_observation=obs,
+                )
+            return real_spawn_obs(argv, cwd=cwd, env=env, stdin_text=stdin_text, deadline_s=deadline_s)
+
+        monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process_observed", fake_timeout_with_survivor)
+        receipt, state, _reason = probe_o9_hosts._probe_fixture(
+            tmp_path / "fixture-negative-control.json",
+            digest_bytes(b"negative-control"),
+        )
+        dl_probe = next(p for p in receipt.probes if p.probe_kind is O9ProbeKind.DEADLINE_CLEANUP)
+        assert dl_probe.passed is False, "deadline_cleanup must fail when a child process survives"
+        assert dl_probe.detail_code == "process_tree_survived"
+        assert state is ReviewProfileState.UNSUPPORTED
+
+        # 2. Direct observer negative control + fail-closed empty + PID reuse + non-timeout check
+        observe_fn = getattr(review_profile, "observe_process_tree_exit", None)
+        identity_cls = getattr(review_profile, "ProcessIdentity", None)
+        assert observe_fn is not None
+        assert identity_cls is not None
+
+        surv_ident = identity_cls(pid=survivor.pid, started_at=survivor_started)
+        parent_ident = identity_cls(pid=exited_parent_id[0], started_at=exited_parent_id[1])
+        obs_survived = observe_fn([parent_ident, surv_ident], timeout_s=0.1)
+        assert obs_survived.passed is False
+        assert obs_survived.detail_code == "process_tree_survived"
+        assert obs_survived.surviving_identities == (surv_ident,)
+
+        obs_empty = observe_fn([], timeout_s=0.1)
+        assert obs_empty.passed is False
+        assert obs_empty.detail_code == "no_process_identities_observed"
+
+        # PID reuse: same live PID but older creation time means original process exited
+        reused_ident = identity_cls(pid=survivor.pid, started_at="2020-01-01T00:00:00.000000Z")
+        obs_reused = observe_fn([reused_ident], timeout_s=0.1)
+        assert obs_reused.passed is True
+        assert obs_reused.detail_code == "ok"
+
+        # Missing timeout (exit_code=0, timed_out=False) fails deadline_cleanup even if processes exited
+        non_timeout_res = review_profile.BoundedProcessRunResult(
+            exit_code=0,
+            timed_out=False,
+            stdout="",
+            stderr="",
+            observed_identities=(parent_ident,),
+            cleanup_observation=observe_fn([parent_ident], timeout_s=0.05),
+        )
+        dl_ok, dl_code = probe_o9_hosts._evaluate_deadline_cleanup(non_timeout_res)
+        assert dl_ok is False
+        assert dl_code == "deadline_not_enforced"
+
+        # Unverifiable process identity fails closed (never treated as exited)
+        import superbrain.adapters.harness._process_identity as proc_ident_mod
+
+        monkeypatch.setattr(proc_ident_mod, "probe_process_alive", lambda _ident: "unverifiable")
+        obs_unverifiable = observe_fn([parent_ident], timeout_s=0.05)
+        assert obs_unverifiable.passed is False
+        assert obs_unverifiable.detail_code == "process_identity_unverifiable"
+        assert obs_unverifiable.unverifiable_identities == (parent_ident,)
+    finally:
+        survivor.kill()
+        survivor.wait(timeout=5.0)
+
+
+def test_probe_fixture_passes_with_verified_parent_and_child_cleanup(tmp_path: Path) -> None:
+    """Positive twin: unmocked _probe_fixture spawns parent+child hang tree, kills both, and passes 7/7."""
+    receipt_path = tmp_path / "fixture-positive-receipt.json"
+    receipt, state, reason = probe_o9_hosts._probe_fixture(receipt_path, digest_bytes(b"fixture-positive-test"))
+    assert state is ReviewProfileState.VERIFIED
+    assert reason == "verified"
+    assert receipt_path.is_file()
+    dl_probe = next(p for p in receipt.probes if p.probe_kind is O9ProbeKind.DEADLINE_CLEANUP)
+    assert dl_probe.passed is True
+    assert dl_probe.detail_code == "ok"

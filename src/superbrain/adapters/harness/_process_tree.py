@@ -1,0 +1,399 @@
+"""Bounded subprocess execution and Win32 Job Object / POSIX process-group cleanup."""
+
+from __future__ import annotations
+
+import contextlib
+import math
+import os
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from superbrain.adapters.harness._process_identity import (
+    ProcessIdentity,
+    ProcessTreeExitObservation,
+    capture_process_identity,
+    collect_descendant_identities,
+    filetime_ticks_to_utc_rfc3339,
+    observe_process_tree_exit,
+    probe_process_alive,
+    terminate_verified_identities,
+    win32_creation_ticks_for_handle,
+)
+from superbrain.core.errors import BrainError, ErrorCode
+
+_WIN32_MAX_JOB_PIDS = 16_384
+_WIN32_JOB_DRAIN_TIMEOUT_S = 2.0
+_WIN32_ERROR_MORE_DATA = 234
+
+
+@dataclass(frozen=True)
+class BoundedProcessRunResult:
+    """Outcome of ``spawn_bounded_process_observed`` including tracked process-tree cleanup."""
+
+    exit_code: int | None
+    timed_out: bool
+    stdout: str
+    stderr: str
+    observed_identities: tuple[ProcessIdentity, ...]
+    cleanup_observation: ProcessTreeExitObservation
+
+
+def _capture_popen_root_identity(proc: subprocess.Popen[str]) -> ProcessIdentity | None:
+    if sys.platform == "win32":
+        raw_handle = getattr(proc, "_handle", None)
+        if not isinstance(raw_handle, bool) and isinstance(raw_handle, int) and raw_handle > 0:
+            ticks = win32_creation_ticks_for_handle(raw_handle)
+            if ticks is not None:
+                return ProcessIdentity(pid=proc.pid, started_at=filetime_ticks_to_utc_rfc3339(ticks))
+    return capture_process_identity(proc.pid)
+
+
+def _assign_win32_kill_job(proc: subprocess.Popen[str]) -> int | None:
+    if sys.platform != "win32":
+        return None
+    raw_handle = getattr(proc, "_handle", None)
+    if isinstance(raw_handle, bool) or not isinstance(raw_handle, int) or raw_handle <= 0:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    class _IoCounters(ctypes.Structure):
+        _fields_ = [(n, ctypes.c_uint64) for n in ("r", "w", "o", "rb", "wb", "ob")]
+
+    class _BasicLimit(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class _ExtendedLimit(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _BasicLimit),
+            ("IoInfo", _IoCounters),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    info = _ExtendedLimit()
+    info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+        kernel32.CloseHandle(job)
+        return None
+    if not kernel32.AssignProcessToJobObject(job, raw_handle):
+        kernel32.CloseHandle(job)
+        return None
+    return int(job)
+
+
+def _win32_job_pids(job: int) -> list[int] | None:
+    if sys.platform != "win32":
+        return []
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.QueryInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+    ]
+    kernel32.QueryInformationJobObject.restype = wintypes.BOOL
+    capacity = 64
+    while True:
+        class _ProcessList(ctypes.Structure):
+            _fields_ = [
+                ("assigned", wintypes.DWORD),
+                ("count", wintypes.DWORD),
+                ("ids", ctypes.c_size_t * capacity),
+            ]
+
+        info = _ProcessList()
+        ctypes.set_last_error(0)
+        ok = kernel32.QueryInformationJobObject(wintypes.HANDLE(job), 3, ctypes.byref(info), ctypes.sizeof(info), None)
+        err = ctypes.get_last_error()
+        if not ok and err != _WIN32_ERROR_MORE_DATA:
+            return None
+        if not ok or info.count < info.assigned:
+            needed = max(capacity * 2, int(info.assigned))
+            if needed > _WIN32_MAX_JOB_PIDS:
+                return None
+            capacity = needed
+            continue
+        return [int(info.ids[idx]) for idx in range(info.count) if 0 < int(info.ids[idx]) <= 0xFFFFFFFF]
+
+
+def _snapshot_tree_identities(
+    proc: subprocess.Popen[str],
+    root_identity: ProcessIdentity | None,
+    win_job: int | None,
+) -> list[ProcessIdentity]:
+    seeds: list[ProcessIdentity] = []
+    seen: set[tuple[int, str]] = set()
+
+    def _add(ident: ProcessIdentity | None) -> None:
+        if ident is None:
+            return
+        key = (ident.pid, ident.started_at)
+        if key not in seen:
+            seen.add(key)
+            seeds.append(ident)
+
+    _add(root_identity)
+    _add(capture_process_identity(proc.pid))
+    if sys.platform == "win32" and win_job is not None:
+        for jpid in _win32_job_pids(win_job) or ():
+            _add(capture_process_identity(jpid))
+    for desc in collect_descendant_identities(seeds):
+        _add(desc)
+    return seeds
+
+
+def _close_win32_job(job: int | None, *, terminate: bool, collected: list[ProcessIdentity] | None = None) -> None:
+    if job is None or sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateJobObject.restype = wintypes.BOOL
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    deadline = time.monotonic() + _WIN32_JOB_DRAIN_TIMEOUT_S
+    handles: list[int] = []
+    terminated = False
+    try:
+        while True:
+            pids = _win32_job_pids(job)
+            if pids is None or not pids:
+                if terminate and not terminated:
+                    kernel32.TerminateJobObject(wintypes.HANDLE(job), 1)
+                return
+            if collected is not None:
+                for pid in pids:
+                    ident = capture_process_identity(pid)
+                    if ident is not None and ident not in collected:
+                        collected.append(ident)
+            batch: list[int] = []
+            for pid in pids:
+                handle = kernel32.OpenProcess(0x00100000, False, pid)
+                if handle:
+                    batch.append(int(handle))
+                    handles.append(int(handle))
+            if not terminated:
+                kernel32.TerminateJobObject(wintypes.HANDLE(job), 1)
+                terminated = True
+            for handle in batch:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                kernel32.WaitForSingleObject(handle, max(1, math.ceil(remaining * 1000)))
+            if time.monotonic() >= deadline:
+                return
+    finally:
+        for handle in handles:
+            kernel32.CloseHandle(wintypes.HANDLE(handle))
+        kernel32.CloseHandle(wintypes.HANDLE(job))
+
+
+def _kill_process_tree(
+    proc: subprocess.Popen[str],
+    win_job: int | None,
+    identities: Sequence[ProcessIdentity] = (),
+    collected: list[ProcessIdentity] | None = None,
+) -> None:
+    if sys.platform == "win32":
+        if win_job is not None:
+            _close_win32_job(win_job, terminate=True, collected=collected)
+        terminate_verified_identities(identities)
+        with contextlib.suppress(OSError):
+            proc.kill()
+    else:
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        ident = capture_process_identity(proc.pid)
+        if ident is not None and probe_process_alive(ident) == "alive":
+            with contextlib.suppress(OSError):
+                proc.kill()
+        terminate_verified_identities(identities)
+
+
+def _drain_terminated_popen(proc: subprocess.Popen[str]) -> None:
+    try:
+        proc.communicate(timeout=1.0)
+    except (subprocess.TimeoutExpired, OSError):
+        with contextlib.suppress(subprocess.SubprocessError, OSError):
+            proc.kill()
+            proc.wait(timeout=1.0)
+        # Do not call stdout.close()/stderr.close() after TimeoutExpired: Python's
+        # communicate() reader thread holds the BufferedReader lock while any surviving
+        # descendant keeps the write end open, which would block past the cutoff.
+        if proc.stdin is not None:
+            with contextlib.suppress(OSError):
+                proc.stdin.close()
+        return
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        if stream is not None:
+            with contextlib.suppress(OSError):
+                stream.close()
+
+
+def spawn_bounded_process_observed(
+    argv: tuple[str, ...],
+    *,
+    cwd: Path,
+    env: Mapping[str, str],
+    stdin_text: str,
+    deadline_s: float,
+) -> BoundedProcessRunResult:
+    """Run ``argv`` in an isolated process tree and observe exit of root + descendants via OS identity."""
+    if not argv or isinstance(deadline_s, bool) or not math.isfinite(deadline_s) or deadline_s <= 0:
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid subprocess invocation parameters")
+    if not cwd.is_dir():
+        raise BrainError(ErrorCode.INVALID_INPUT, "review cwd must be an existing directory")
+
+    win_flags = 0
+    start_new_session = False
+    if sys.platform == "win32":
+        win_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        start_new_session = True
+
+    win_job: int | None = None
+    try:
+        proc = subprocess.Popen(
+            list(argv),
+            cwd=str(cwd),
+            env=dict(env),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            shell=False,
+            creationflags=win_flags,
+            start_new_session=start_new_session,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return BoundedProcessRunResult(
+            exit_code=None,
+            timed_out=False,
+            stdout="",
+            stderr="",
+            observed_identities=(),
+            cleanup_observation=ProcessTreeExitObservation(passed=False, detail_code="spawn_failed"),
+        )
+
+    root_identity = _capture_popen_root_identity(proc)
+    collected: list[ProcessIdentity] = []
+    timed_out = False
+    try:
+        win_job = _assign_win32_kill_job(proc)
+        stdout_text, stderr_text = proc.communicate(input=stdin_text, timeout=deadline_s)
+        rc: int | None = int(proc.returncode)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        collected = _snapshot_tree_identities(proc, root_identity, win_job)
+        _kill_process_tree(proc, win_job, collected, collected)
+        win_job = None
+        _drain_terminated_popen(proc)
+        cleanup_obs = observe_process_tree_exit(collected, timeout_s=1.0)
+        return BoundedProcessRunResult(
+            exit_code=None,
+            timed_out=True,
+            stdout="",
+            stderr="",
+            observed_identities=tuple(collected),
+            cleanup_observation=cleanup_obs,
+        )
+    except (OSError, subprocess.SubprocessError):
+        collected = _snapshot_tree_identities(proc, root_identity, win_job)
+        _kill_process_tree(proc, win_job, collected, collected)
+        win_job = None
+        _drain_terminated_popen(proc)
+        cleanup_obs = observe_process_tree_exit(collected, timeout_s=1.0)
+        return BoundedProcessRunResult(
+            exit_code=None,
+            timed_out=False,
+            stdout="",
+            stderr="",
+            observed_identities=tuple(collected),
+            cleanup_observation=cleanup_obs,
+        )
+    finally:
+        if win_job is not None:
+            collected = _snapshot_tree_identities(proc, root_identity, win_job)
+            lingering = [ident for ident in collected if probe_process_alive(ident) == "alive"]
+            _close_win32_job(win_job, terminate=timed_out or bool(lingering), collected=collected)
+            win_job = None
+            if lingering:
+                terminate_verified_identities(lingering)
+
+    if not collected:
+        collected = _snapshot_tree_identities(proc, root_identity, None)
+    lingering_after = [ident for ident in collected if probe_process_alive(ident) == "alive"]
+    if lingering_after:
+        terminate_verified_identities(lingering_after)
+    cleanup_obs = observe_process_tree_exit(collected, timeout_s=0.5)
+    return BoundedProcessRunResult(
+        exit_code=rc,
+        timed_out=False,
+        stdout=stdout_text,
+        stderr=stderr_text,
+        observed_identities=tuple(collected),
+        cleanup_observation=cleanup_obs,
+    )
+
+
+def spawn_bounded_process(
+    argv: tuple[str, ...],
+    *,
+    cwd: Path,
+    env: Mapping[str, str],
+    stdin_text: str,
+    deadline_s: float,
+) -> tuple[int | None, bool, str, str]:
+    """Run ``argv`` with explicit shell-free process tree isolation and hard deadline termination."""
+    res = spawn_bounded_process_observed(
+        argv,
+        cwd=cwd,
+        env=env,
+        stdin_text=stdin_text,
+        deadline_s=deadline_s,
+    )
+    return (res.exit_code, res.timed_out, res.stdout, res.stderr)
