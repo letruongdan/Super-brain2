@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import errno
 import hashlib
 import os
 import shutil
@@ -149,6 +150,23 @@ def _snapshot_root_tree(
                 if kind == "dir":
                     stack.append((child_p, child_parts))
     return sorted(entries)
+
+
+def _matches_symlink_dst(
+    snap: list[tuple[str, str | _UnreadableTarget]],
+    name: str,
+    dst: Path,
+    *,
+    is_win: bool | None = None,
+) -> bool:
+    vals = [v for k, v in snap if k == name]
+    if len(vals) != 1 or not isinstance(vals[0], str):
+        return False
+    win = (sys.platform == "win32") if is_win is None else is_win
+    expected = {f"symlink:{dst}"}
+    if win:
+        expected.add(f"symlink:\\\\?\\{dst}")
+    return vals[0] in expected
 
 
 def _get_attr(obj: object, name: str) -> Any:
@@ -2916,37 +2934,50 @@ def test_snapshot_root_tree_junction_and_broken_symlink(
     snap_sym = _snapshot_root_tree(sym_root)
     assert snap_sym == [(".", "dir"), ("dangling_det", "symlink:missing/target")], snap_sym
 
-    real_sym = sym_root / "real_dangling"
     missing_dst = sym_root / "does_not_exist"
-
-    def _matches_symlink_dst(
-        snap: list[tuple[str, str | _UnreadableTarget]], name: str, dst: Path
-    ) -> bool:
-        expected = {f"symlink:{dst}"}
-        if sys.platform == "win32":
-            expected.add(f"symlink:\\\\?\\{dst}")
-        return any(k == name and v in expected for k, v in snap)
-
     monkeypatch.setattr(
         os,
         "readlink",
         lambda p: f"\\\\?\\{missing_dst}" if Path(p).name == "dangling_det" else orig_readlink(p),
     )
     snap_prefixed = _snapshot_root_tree(sym_root)
+    assert ("dangling_det", f"symlink:\\\\?\\{missing_dst}") in snap_prefixed, snap_prefixed
+    assert _matches_symlink_dst(snap_prefixed, "dangling_det", missing_dst, is_win=True) is True
+    assert _matches_symlink_dst(snap_prefixed, "dangling_det", missing_dst, is_win=False) is False
     assert _matches_symlink_dst(snap_prefixed, "dangling_det", missing_dst) is (sys.platform == "win32"), snap_prefixed
-    assert _matches_symlink_dst(snap_prefixed, "dangling_det", sym_root / "other_does_not_exist") is False
-    monkeypatch.setattr(
-        os,
-        "readlink",
-        lambda p: "missing/target" if Path(p).name == "dangling_det" else orig_readlink(p),
+    assert _matches_symlink_dst(snap_prefixed, "dangling_det", sym_root / "other_does_not_exist", is_win=True) is False
+    assert (
+        _matches_symlink_dst(
+            [(".", "dir"), ("dangling_det", _UnreadableTarget("symlink"))],
+            "dangling_det",
+            missing_dst,
+        )
+        is False
     )
+    assert _matches_symlink_dst([(".", "dir")], "dangling_det", missing_dst) is False
+
+
+def test_snapshot_root_tree_real_broken_symlink(trusted_tmp: Path) -> None:
+    """R10-02 native OS broken-symlink oracle check; never skipped in CI or on unexpected errors."""
+    sym_root = trusted_tmp / "r10-real-broken-symlink"
+    sym_root.mkdir()
+    real_sym = sym_root / "real_dangling"
+    missing_dst = sym_root / "does_not_exist"
     try:
         os.symlink(str(missing_dst), str(real_sym))
-    except (OSError, NotImplementedError):
-        pass
-    else:
-        snap_real = _snapshot_root_tree(sym_root)
-        assert _matches_symlink_dst(snap_real, "real_dangling", missing_dst), snap_real
+    except (OSError, NotImplementedError) as err:
+        privilege_or_unsupported = (
+            isinstance(err, NotImplementedError)
+            or getattr(err, "winerror", None) == 1314
+            or getattr(err, "errno", None)
+            in (errno.EPERM, errno.EACCES, errno.ENOTSUP, getattr(errno, "EOPNOTSUPP", errno.ENOTSUP))
+        )
+        if os.environ.get("GITHUB_ACTIONS") != "true" and privilege_or_unsupported:
+            pytest.skip(f"OS symlink creation unavailable in non-CI host: {type(err).__name__}")
+        raise
+    snap_real = _snapshot_root_tree(sym_root)
+    assert _matches_symlink_dst(snap_real, "real_dangling", missing_dst), snap_real
+    assert _matches_symlink_dst(snap_real, "real_dangling", sym_root / "other_does_not_exist") is False
 
 
 def test_snapshot_root_tree_root_entry_type_and_unreadable_reparse(

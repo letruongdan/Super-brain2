@@ -1561,12 +1561,15 @@ def test_codex_remediation_c2_i1_i2_i3_i4_i7_i10(trusted_tmp: Path) -> None:
     from superbrain.storage.workspaces import KernelWorkspaceStore, StoreSourceRestrictions
 
     class _EdSshVerifier(SshApprovalVerifierPort):
+        _MAX_SIG_BYTES = 16 * 1024
+        _MAX_MSG_BYTES = 8 * 1024 * 1024
+
         def verify(
             self, message: ApprovalMessage, *, channel: ApprovalChannel, public_key: str, signature: bytes
         ) -> AssuranceLevel:
             if not isinstance(message, ApprovalMessage) or channel is not ApprovalChannel.SSH_KEY:
                 raise BrainError(ErrorCode.INVALID_INPUT, "unsupported channel for test verifier")
-            if not isinstance(signature, bytes) or not signature:
+            if not isinstance(signature, bytes) or not signature or len(signature) > self._MAX_SIG_BYTES:
                 raise BrainError(ErrorCode.INVALID_INPUT, "invalid signature input")
             key_type, blob_b64 = parse_ssh_public_key(public_key)
             if key_type != "ssh-ed25519":
@@ -1580,8 +1583,11 @@ def test_codex_remediation_c2_i1_i2_i3_i4_i7_i10(trusted_tmp: Path) -> None:
             raw_pub = blob[pub_len_off + 4 :]
             if len(raw_pub) != pub_len or len(raw_pub) != 32:
                 raise BrainError(ErrorCode.INVALID_INPUT, "invalid ed25519 key length")
+            data = message.canonical_bytes()
+            if len(data) > self._MAX_MSG_BYTES:
+                raise BrainError(ErrorCode.INVALID_INPUT, "approval message exceeds max bytes")
             try:
-                Ed25519PublicKey.from_public_bytes(raw_pub).verify(signature, canonical_json(message.to_dict()))
+                Ed25519PublicKey.from_public_bytes(raw_pub).verify(signature, data)
                 return AssuranceLevel.KEY_AUTHORIZATION
             except InvalidSignature as err:
                 raise BrainError(ErrorCode.UNAUTHENTICATED, "bad ssh signature") from err
@@ -1624,15 +1630,82 @@ def test_codex_remediation_c2_i1_i2_i3_i4_i7_i10(trusted_tmp: Path) -> None:
         priv_key = Ed25519PrivateKey.generate()
         raw_key = priv_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
         blob = struct.pack(">I", 11) + b"ssh-ed25519" + struct.pack(">I", len(raw_key)) + raw_key
+        pub_line = "ssh-ed25519 " + base64.b64encode(blob).decode("ascii") + " codex@dev"
         signer_id = rt.policy.enroll_first_signer(
             SignerEnrollment(
                 owner_id="dan",
                 channel=ApprovalChannel.SSH_KEY,
-                public_key="ssh-ed25519 " + base64.b64encode(blob).decode("ascii") + " codex@dev",
+                public_key=pub_line,
             )
         ).signer_id
         store_id = rt.store.store_id
         rt.store.reconcile_policy()
+
+        ed_probe = _EdSshVerifier()
+        probe_msg = ApprovalMessage(
+            store_id=store_id,
+            owner_id="dan",
+            trust_generation=rt.policy.trust_generation(),
+            action=ApprovalAction.SKILL_ACTIVATE,
+            subject_id="probe-subject",
+            subject_revision=1,
+            resource_digests=(),
+            target_files=(),
+            risk_level=RiskLevel.HIGH,
+            risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.NONE,
+            nonce="n-probe",
+            expires_at=clock.now() + dt.timedelta(minutes=5),
+        )
+        valid_sig = priv_key.sign(probe_msg.canonical_bytes())
+        assert (
+            ed_probe.verify(probe_msg, channel=ApprovalChannel.SSH_KEY, public_key=pub_line, signature=valid_sig)
+            is AssuranceLevel.KEY_AUTHORIZATION
+        )
+        for bad_ch in (ApprovalChannel.TERMINAL, ApprovalChannel.PASSKEY_UV):
+            with pytest.raises(BrainError) as exc_ch:
+                ed_probe.verify(probe_msg, channel=bad_ch, public_key=pub_line, signature=valid_sig)
+            assert exc_ch.value.code is ErrorCode.INVALID_INPUT
+        for bad_sig, exp_code in (
+            (b"", ErrorCode.INVALID_INPUT),
+            (b"\x00" * (16 * 1024), ErrorCode.UNAUTHENTICATED),
+            (b"\x00" * (16 * 1024 + 1), ErrorCode.INVALID_INPUT),
+        ):
+            with pytest.raises(BrainError) as exc_sig:
+                ed_probe.verify(probe_msg, channel=ApprovalChannel.SSH_KEY, public_key=pub_line, signature=bad_sig)
+            assert exc_sig.value.code is exp_code
+        oversized_msg = ApprovalMessage(
+            store_id=store_id,
+            owner_id="dan",
+            trust_generation=rt.policy.trust_generation(),
+            action=ApprovalAction.SKILL_ACTIVATE,
+            subject_id="s" * (8 * 1024 * 1024),
+            subject_revision=1,
+            resource_digests=(),
+            target_files=(),
+            risk_level=RiskLevel.HIGH,
+            risk_policy_version=RISK_POLICY_VERSION,
+            recovery_scope=RecoveryScope.NONE,
+            nonce="n-big",
+            expires_at=clock.now() + dt.timedelta(minutes=5),
+        )
+        with pytest.raises(BrainError) as exc_big:
+            ed_probe.verify(oversized_msg, channel=ApprovalChannel.SSH_KEY, public_key=pub_line, signature=valid_sig)
+        assert exc_big.value.code is ErrorCode.INVALID_INPUT
+        trunc_blob = base64.b64encode(struct.pack(">I", 11) + b"ssh-ed25519").decode("ascii")
+        short_key_blob = base64.b64encode(
+            struct.pack(">I", 11) + b"ssh-ed25519" + struct.pack(">I", 31) + raw_key[:31]
+        ).decode("ascii")
+        trail_blob = base64.b64encode(blob + b"\x00").decode("ascii")
+        for bad_key in (
+            "ssh-ed25519 !!!bad!!!",
+            f"ssh-ed25519 {trunc_blob}",
+            f"ssh-ed25519 {short_key_blob}",
+            f"ssh-ed25519 {trail_blob}",
+        ):
+            with pytest.raises(BrainError) as exc_pk:
+                ed_probe.verify(probe_msg, channel=ApprovalChannel.SSH_KEY, public_key=bad_key, signature=valid_sig)
+            assert exc_pk.value.code is ErrorCode.INVALID_INPUT
 
         scope_a = Scope(ws_a.repo_id, ws_a.checkout_id)
         scope_a2 = Scope(ws_a2.repo_id, ws_a2.checkout_id)

@@ -2874,9 +2874,9 @@
     "semantic_hash": ""
   },
   "tests/integration/test_sp3_skill_submission.py": {
-    "mtime": 1796550162.117156,
-    "seen": 1796550436.183296,
-    "ast_hash": "46f49a3359114080c8cd10cbaf7c4110",
+    "mtime": 1796550877.610542,
+    "seen": 1796551152.6959136,
+    "ast_hash": "03fac139e7f44db33e2555ed231300be",
     "semantic_hash": ""
   },
   "tests/integration/test_sp3_skill_usage.py": {
@@ -3384,9 +3384,9 @@
     "semantic_hash": ""
   },
   "tests/storage/test_sp3_skill_restore.py": {
-    "mtime": 1796550161.952674,
-    "seen": 1796550436.1834724,
-    "ast_hash": "b70e111128f5441343b0041e2fe3ef67",
+    "mtime": 1796550887.8958013,
+    "seen": 1796551152.6960306,
+    "ast_hash": "854a8f0876f98a6586f59f12b9f61cf0",
     "semantic_hash": ""
   },
   "tests/storage/test_swap.py": {
@@ -4284,9 +4284,9 @@
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-06-sp3-6-gate-typing-fix-note.md": {
-    "mtime": 1796549254.4066298,
-    "seen": 1796550436.1836798,
-    "ast_hash": "adec169b63c2398c529e527ff25a6fab",
+    "mtime": 1796550460.1838071,
+    "seen": 1796551152.6962159,
+    "ast_hash": "25469262635275ef922601d9b28b90b0",
     "semantic_hash": ""
   }
 }
