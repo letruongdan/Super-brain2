@@ -126,7 +126,7 @@ def _contains_eyj(node: object, depth: int = 1) -> bool:
 
 
 def _mask_eyj_tree(
-    node: JsonValue, run: _Run, policy: FilterPolicy, err_msg: str, extra: list[JsonValue],
+    node: JsonValue, run: _Run, policy: FilterPolicy, err_msg: str, extra: list[tuple[str, JsonValue]],
     depth: int = 1, key: str | None = None,
 ) -> JsonValue:
     if depth > _pr.MAX_DEPTH:
@@ -161,7 +161,7 @@ def _mask_eyj_tree(
             if type(mk) is not str:
                 raise _fail(err_msg)
             if mk in out:
-                extra.extend((mk, mv))
+                extra.append((mk, mv))
             else:
                 out[mk] = mv
         return out
@@ -175,7 +175,7 @@ def _apply_strict(privacy: PrivacyFilter, payload: JsonValue, policy: FilterPoli
     if not policy.manual_submission and project_manual_submission(payload, policy) != payload:
         raise _fail(err_msg)
     run = _Run(policy, privacy._monotonic_ns, None)
-    extra: list[JsonValue] = []
+    extra: list[tuple[str, JsonValue]] = []
     masked = _mask_eyj_tree(payload, run, policy, err_msg, extra)
     masked_pol = replace(policy, blocked_path_patterns=(), sensitive_keys=frozenset(),
                          entropy_min_length=4096, entropy_min_bits=8.0, manual_submission=True)
@@ -185,8 +185,8 @@ def _apply_strict(privacy: PrivacyFilter, payload: JsonValue, policy: FilterPoli
             run._measure(payload, 1)
         except (_pr._Reject, UnicodeError) as exc:
             raise _fail(err_msg) from exc
-        for i in range(0, len(extra), 512):
-            _apply_strict_raw(privacy, extra[i:i + 512], masked_pol, err_msg)
+        for mk, mv in extra:
+            _apply_strict_raw(privacy, {mk: mv}, masked_pol, err_msg)
         if not _json_bytes_within_cap(payload, _pr.MAX_TOTAL_BYTES):
             raise _fail(err_msg)
 

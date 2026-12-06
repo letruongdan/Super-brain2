@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import itertools
 import time
 
 import pytest
 
 from superbrain.application import sp6_public_bundle as app
 from superbrain.application._sp6_bundle_privacy import _apply_strict
-from superbrain.application.privacy import PrivacyFilter
+from superbrain.application.privacy import PrivacyFilter, _Run
 from superbrain.core._kernel_base import LineageRef, ObjectRef
 from superbrain.core._kernel_workspace import FilterPolicy
 from superbrain.core.canonical import canonical_json, digest_bytes
@@ -209,3 +210,68 @@ def test_round12_p2_colliding_key_input_bytes_and_multi_level_parity() -> None:
     assert not _sp1_allows(pf, chunk2_secret, pol)
     with pytest.raises(pb.PublicBundleError):
         _apply_strict(pf, chunk2_secret, pol, "rejected")
+
+
+def _sp1_input_bytes(pf: PrivacyFilter, pol: FilterPolicy, val: JsonValue) -> int:
+    run = _Run(pol, pf._monotonic_ns, None)
+    run._measure(val, 1)
+    return run._input_bytes
+
+
+def _eyj_eyk_keys(power: int, count: int | None = None) -> list[str]:
+    gen = ("".join(parts) for parts in itertools.product(("eyJ", "eyK"), repeat=power))
+    return list(itertools.islice(gen, count)) if count is not None else list(gen)
+
+
+def _pad_dict_input_bytes(
+    pf: PrivacyFilter, pol: FilterPolicy, base: dict[str, JsonValue], target: int,
+) -> tuple[dict[str, JsonValue], str]:
+    out = dict(base)
+    need = target - _sp1_input_bytes(pf, pol, out)
+    chunks: list[JsonValue] = []
+    while need >= 4100:
+        chunks.append([""] * 1024)
+        need -= 4098
+    if chunks or need > 65000:
+        out["pad_rows"] = chunks
+        need = target - _sp1_input_bytes(pf, pol, out)
+    qk = "pad_tail"
+    fill = need - (len(qk) + 6)
+    assert fill >= 0
+    out[qk] = "a" * fill
+    assert _sp1_input_bytes(pf, pol, out) == target
+    return out, qk
+
+
+def test_round13_p2_same_target_multi_collision_exact_cap_parity() -> None:
+    """Round-13 P2: >=8, nested 16, 257, and 513 same-target collisions match SP1 at <= and > 1,048,576."""
+    pf, pol = PrivacyFilter(), FilterPolicy()
+    cases: tuple[tuple[dict[str, JsonValue], int], ...] = (
+        ({k: "x" for k in _eyj_eyk_keys(3)}, 1048576),
+        ({k: "x" for k in _eyj_eyk_keys(9, 257)}, 1048100),
+        ({k: "x" for k in _eyj_eyk_keys(9, 257)}, 1048576),
+        ({"outer": {k: "x" for k in _eyj_eyk_keys(4)}}, 1048576),
+    )
+    for base, target in cases:
+        d_ok, tail_k = _pad_dict_input_bytes(pf, pol, base, target)
+        assert len(canonical_json(d_ok)) <= 1048576
+        assert _sp1_allows(pf, d_ok, pol)
+        _apply_strict(pf, d_ok, pol, "rejected")
+        if target == 1048576:
+            d_over = dict(d_ok)
+            d_over[tail_k] = f"{d_over[tail_k]}z"
+            assert not _sp1_allows(pf, d_over, pol)
+            with pytest.raises(pb.PublicBundleError) as exc_ov:
+                _apply_strict(pf, d_over, pol, "rejected")
+            assert exc_ov.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+
+    keys_513 = _eyj_eyk_keys(10, 513)
+    d513: dict[str, JsonValue] = {k: "clean" for k in keys_513}
+    assert _sp1_allows(pf, d513, pol)
+    _apply_strict(pf, d513, pol, "rejected")
+    for bad_val in ("<private>x</private>", float("nan"), 2**63, "sk-" + "a" * 20):
+        d513_bad = dict(d513)
+        d513_bad[keys_513[-1]] = bad_val
+        assert not _sp1_allows(pf, d513_bad, pol)
+        with pytest.raises(pb.PublicBundleError):
+            _apply_strict(pf, d513_bad, pol, "rejected")
