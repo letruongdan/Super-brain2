@@ -1,20 +1,22 @@
-"""Regression suite (positive + negative twins) for SP6 Round-4 independent review findings."""
+"""Regression suite (positive + negative twins) for SP6 Round-4/Round-5 Stream C privacy & leak fixes."""
 
 from __future__ import annotations
 
 import time
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from superbrain.application import sp6_public_bundle as app
 from superbrain.application.privacy import PrivacyFilter
+from superbrain.core import _kernel_approval as ka
 from superbrain.core._kernel_base import LineageRef, ObjectRef
 from superbrain.core._kernel_workspace import FilterPolicy
 from superbrain.core.canonical import digest_bytes
 from superbrain.domain.improvement import public_bundle as pb
 
-TS = "2026-12-06T12:00:00.000000Z"
+TS, DONE_TS = "2026-12-06T12:00:00.000000Z", "2026-12-06T12:00:05.000000Z"
 NOW = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
 DEST = "github.com/superbrain-public/skills"
 
@@ -24,6 +26,7 @@ def _cand(
     pname: str = "clean-skill",
     rel_paths: tuple[str, ...] = ("SKILL.md",),
     raw_prefix: bytes = b"# Clean\nGuide.\n",
+    attribution: str = "owner-authored",
     sid: str = "sk-1",
 ) -> tuple[pb.SkillCandidate, pb.PolicyBundleState, dict[str, pb.ResourceDistributionEntry]]:
     resources: list[pb.SkillResourceInput] = []
@@ -33,11 +36,11 @@ def _cand(
         dig = digest_bytes(raw)
         resources.append(pb.SkillResourceInput(rel_path, raw, dig, False, False))
         mat[dig] = pb.ResourceDistributionEntry(
-            dig, pb.ResourceOrigin.OWNER_AUTHORED, pb.RightsStatus.VERIFIED, "Apache-2.0", True, True, "owner-authored"
+            dig, pb.ResourceOrigin.OWNER_AUTHORED, pb.RightsStatus.VERIFIED, "Apache-2.0", True, True, attribution
         )
     sref = pb.SkillRef(sid, 1, 1, pb.compute_skill_source_digest(tuple(resources)))
-    first_dig = resources[0].source_digest
-    lin = frozenset({LineageRef("own-1", "repo-1", ObjectRef("skill_blob", f"obj-{sid}", 1, first_dig))})
+    obj_ref = ObjectRef("skill_blob", f"obj-{sid}", 1, resources[0].source_digest)
+    lin = frozenset({LineageRef("own-1", "repo-1", obj_ref)})
     cand = pb.SkillCandidate(
         sref, pname, "Clean public skill guide.", "own-1", pb.SkillScope.OWNER, pb.SkillLifecycleState.ACTIVE,
         tuple(resources), lin,
@@ -50,52 +53,74 @@ def _cand(
     return cand, pol, mat
 
 
-def test_round4_p1_split_secrets_blocked_across_all_widths_and_tech_slugs_allowed() -> None:
-    """P1: /-split credentials at any chunk width fail; standard tech abbreviations pass."""
+def _sign(st: pb.StagedPublicBundle, pol: pb.PolicyBundleState, refs: tuple[pb.SkillRef, ...], dest: str) -> (
+    pb.SkillPublishApproval
+):
+    msg = ka.ApprovalMessage(
+        store_id=pol.store_id, owner_id=pol.owner_id, action=ka.ApprovalAction.SKILL_PUBLISH,
+        risk_level=ka.RiskLevel.HIGH, risk_policy_version=pol.risk_policy_version,
+        trust_generation=pol.trust_generation, subject_id=st.approval_subject_id, subject_revision=1,
+        resource_digests=st.approval_resource_digests, target_files=(), recovery_scope=ka.RecoveryScope.NONE,
+        expires_at=NOW + timedelta(minutes=10), nonce="n-r5",
+    )
+    return pb.SkillPublishApproval(
+        "apr-r5", "sig-1", ka.ApprovalChannel.PASSKEY_UV, ka.assurance_for(ka.ApprovalChannel.PASSKEY_UV),
+        msg, dest, st.manifest_digest, st.filtered_bytes_by_path, refs,
+    )
+
+
+def test_round4_p1_deep_benign_paths_and_d6_negative_twins() -> None:
+    """Option 1 SP1 D6: deep benign technical paths pass filter/stage/publish; D6 secrets fail all gates."""
     priv_fn = app.make_privacy_public_filter()
     benign_cases = (
-        ("a11y-k8s-guide", "references/a11y-guide/i18n-rules/l10n-check/k8s-setup.md", DEST),
+        ("a11y-k8s-guide", "references/docs/api/v1/sdk/py/src/app/auth/flow/step1/step2/readme.md", DEST),
+        ("a11y-notes", "references/2026/12/06/api/v1/docs/en/us/k8s/s3/a11y/notes.md", DEST),
+        ("i18n-guide", "references/e2e/b2b/p2p/c4/s3/k8s/a11y/i18n/l10n/v1/v2/guide.md", DEST),
+        ("chapter-notes", "references/ch01/sec02/part03/fig04/ex05/tab06/app07/notes.md", DEST),
         (
             "k8s-v2-a11y",
             "references/sha256-utf8-oauth2-s3/guide-2026/rfc-1234.md",
-            "registry.example.org/public/org-2026/bundle-v1",
+            "github.com/org/docs/v1/api/sdk/py/src/app/auth/flow/step1/step2",
         ),
-        ("guide-2026", "references/2026-12-06/org-2026/guide-2026/notes.md", DEST),
-        ("rfc-1234", "references/python3/http2/tls13/aes256-gcm-notes.md", DEST),
-        ("log4j-guide", "references/log4j/base64url/utf8mb4/x86-64-guide.md", DEST),
     )
-    for pname, rel_path, dest in benign_cases:
-        cand, pol, mat = _cand(pname=pname, rel_paths=(rel_path,))
+    for idx, (pname, rel_path, dest) in enumerate(benign_cases):
+        cand, pol, mat = _cand(pname=pname, rel_paths=(rel_path,), sid=f"sk-pos-{idx}")
         assert priv_fn(cand.resources[0].raw_bytes, rel_path) == cand.resources[0].raw_bytes
-        staged, op = app.stage_public_bundle_for_approval(
+        staged, stage_op = app.stage_public_bundle_for_approval(
             [cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
             target_destination=dest, published_at=TS,
         )
-        assert staged is not None and op.outcome == "staged"
+        assert staged is not None and stage_op.outcome == "staged"
         app.assert_archive_privacy_clean(staged.archive)
+        outcome, pub_op = app.publish_public_bundle_checked(
+            staged, export_id=f"exp-{idx}", approval=_sign(staged, pol, (cand.skill_ref,), dest),
+            current_candidates=[cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
+            now=NOW, completed_at=DONE_TS,
+        )
+        assert outcome is not None and pub_op.outcome == "published"
 
-    split_secret_cases = (
-        ("references/JBSW/Y3DP/FQQF/O33S/NRSC/C4TB/MZXW/6YTN.md", None),
-        ("references/JBSWY/3DPFQ/QFO33/SNRSC/C4TBM/ZXW6Y/TN234.md", None),
-        ("references/JBSWY/3DPFQ/QFO33/SNRSC.md", FilterPolicy(entropy_min_length=16, entropy_min_bits=3.5)),
-        ("references/wJal/rXUt/nFEM/IK7M/DENG/bPxR/fiCY/EXAM/PLEK/EY.md", None),
-        ("references/wJa/lrX/Utn/FEM/IK7/MDE/NGb/PxR/fiC/YEX/AMP/LEK/EY.md", None),
-        ("references/deadb/eefca/febab/e1234/56789/0abcd/ef.md", None),
-        ("references/deadb/eefca/docs/febab/e1234/56789/0abcd/ef.md", None),
-        ("references/01234/56789/abcde/f0123/45678/9abcd/ef.md", None),
-        ("references/ab12cdef/gh34ijkl/docs/mn56opqr/st78uvwx.md", None),
-        ("references/ab-12-cd-34/ef-56-gh-78/ij-90-kl-12/mn-34-op-56.md", None),
-        ("references/abc-123-def-456/ghi-789-jkl-012/mno-345-pqr-678.md", None),
-        ("references/qwertyu/iopasdf/ghjklzx/cvbnmqa.md", None),
-        ("references/jbsw/y3dp/fqqf/o33s/nrsc/c4tb/mzxw/6ytn.md", None),
+    d6_secret_cases = (
         ("references/AKIA/IOSF/ODNN/7EXA/MPLE.md", None),
+        ("references/ghp_1234/5678/90ab/cdef/12345678.md", None),
+        ("references/sk-proj-/a1b2/c3d4/e5f6/g7h8/i9j0.md", None),
+        ("references/xoxb-/1234/5678/90ab/cdef.md", None),
+        ("references/AIza/SyDa/GmWK/a4Js/XZ-HjGw7ISLn_3namBGewQe.md", None),
+        ("references/JBSWY3DPFQQFO33SNRSCC4TBMZXW6YTN.md", None),
+        ("references/JBSWY3DPFQQFO33SNRSC.md", FilterPolicy(entropy_min_length=16, entropy_min_bits=3.5)),
     )
-    for sec_path, custom_policy in split_secret_cases:
+    for sec_path, custom_policy in d6_secret_cases:
         sec_fn = app.make_privacy_public_filter(custom_policy)
         cand, pol, mat = _cand(rel_paths=(sec_path,))
         with pytest.raises(pb.PublicBundleError) as exc_filter:
             sec_fn(cand.resources[0].raw_bytes, sec_path)
         assert exc_filter.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+
+        staged_app, op_app = app.stage_public_bundle_for_approval(
+            [cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
+            target_destination=DEST, published_at=TS, filter_policy=custom_policy,
+        )
+        assert staged_app is None and op_app.outcome == "rejected"
+        assert op_app.reject_code == pb.RejectCode.PRIVACY_FILTER_REJECTED.value
 
         raw_staged = pb.stage_public_bundle(
             [cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
@@ -104,53 +129,141 @@ def test_round4_p1_split_secrets_blocked_across_all_widths_and_tech_slugs_allowe
         with pytest.raises(pb.PublicBundleError) as exc_archive:
             app.assert_archive_privacy_clean(raw_staged.archive, custom_policy)
         assert exc_archive.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+        pub_out, pub_op = app.publish_public_bundle_checked(
+            raw_staged, export_id="exp-bad", approval=_sign(raw_staged, pol, (cand.skill_ref,), DEST),
+            current_candidates=[cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
+            now=NOW, completed_at=DONE_TS, filter_policy=custom_policy,
+        )
+        assert pub_out is None and pub_op.outcome == "rejected"
+        assert pub_op.reject_code == pb.RejectCode.PRIVACY_FILTER_REJECTED.value
+
+    # Blocked secret filename rejected at both make_privacy_public_filter and assert_archive_privacy_clean.
+    env_cand, env_pol, env_mat = _cand(rel_paths=("references/.env.local",))
+    with pytest.raises(pb.PublicBundleError) as exc_env_f:
+        priv_fn(env_cand.resources[0].raw_bytes, "references/.env.local")
+    assert exc_env_f.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+    env_staged, env_op = app.stage_public_bundle_for_approval(
+        [env_cand], policy=env_pol, lock=pb.LockHwmState(), rights_matrix=env_mat,
+        target_destination=DEST, published_at=TS,
+    )
+    assert env_staged is None and env_op.reject_code == pb.RejectCode.PRIVACY_FILTER_REJECTED.value
+    env_ok_cand, env_ok_pol, env_ok_mat = _cand(rel_paths=("SKILL.md",))
+    ok_st = pb.stage_public_bundle(
+        [env_ok_cand], policy=env_ok_pol, lock=pb.LockHwmState(), rights_matrix=env_ok_mat,
+        target_destination=DEST, published_at=TS, filter_fn=priv_fn,
+    )
+    env_res = pb.PublicManifestResourceEntry(
+        "skills/clean-skill/references/.env.local", env_ok_cand.resources[0].source_digest,
+        len(env_ok_cand.resources[0].raw_bytes), "Apache-2.0", "owner-authored",
+    )
+    env_man = replace(
+        ok_st.manifest,
+        skills=(replace(ok_st.manifest.skills[0], resources=(env_res,)),),
+    )
+    env_arch = pb.PublicBundleArchive(
+        env_man, (pb.PublicBundleFile("skills/clean-skill/references/.env.local", env_ok_cand.resources[0].raw_bytes),),
+    )
+    with pytest.raises(pb.PublicBundleError) as exc_env_a:
+        app.assert_archive_privacy_clean(env_arch)
+    assert exc_env_a.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
 
 
-def test_round4_p1_cross_boundary_and_large_clean_bundle() -> None:
-    """P1: public_name+rel_path secrets fail; low-entropy pname never dilutes; >1024 segments pass."""
-    for pname, rel_path in (
-        ("sk-a1b2c3d4", "ef56gh78/ij90kl12.md"),
-        ("a1b2c3d4", "ef56gh78/ij90kl12.md"),
-        ("a1a-a1a-a1a-a1a-a1a", "references/ab12cdef/gh34ijkl/docs/mn56opqr/st78uvwx.md"),
+def test_round4_p1_cross_boundary_and_wrapper_key_safety() -> None:
+    """P1+P2: cross-boundary tokens/dest fail; bare wrappers avoid stripping; manifest keys checked."""
+    for pname, rel_path, dest in (
+        ("sk-a1b2c3d4", "ef56gh78/ij90kl12.md", DEST),
+        ("a1a-a1a-a1a-a1a", "references/JBSWY3DPFQQFO33SNRSCC4TBMZXW6YTN.md", DEST),
+        ("clean-skill", "SKILL.md", "github.com/AKIA/IOSF/ODNN/7EXA/MPLE"),
     ):
         cand, pol, mat = _cand(pname=pname, rel_paths=(rel_path,))
         staged, op = app.stage_public_bundle_for_approval(
             [cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
-            target_destination=DEST, published_at=TS,
+            target_destination=dest, published_at=TS,
         )
-        assert staged is None
-        assert op.outcome == "rejected"
+        assert staged is None and op.outcome == "rejected"
         assert op.reject_code == pb.RejectCode.PRIVACY_FILTER_REJECTED.value
 
-        raw_staged = pb.stage_public_bundle(
-            [cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
-            target_destination=DEST, published_at=TS, filter_fn=lambda b, _p: b,
-        )
-        with pytest.raises(pb.PublicBundleError) as exc_arch:
-            app.assert_archive_privacy_clean(raw_staged.archive)
-        assert exc_arch.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+    # Bare str/list wrappers prevent synthetic key stripping under aggressive custom FilterPolicy.
+    tight_fn = app.make_privacy_public_filter(FilterPolicy(entropy_min_length=10, entropy_min_bits=3.0))
+    assert tight_fn(b"# Clean\nSafe.\n", "references/docs/api/readme.md") == b"# Clean\nSafe.\n"
 
-    # Clean large bundle: 1 skill * 150 resources + 14 skills * 10 resources = 290 files (~2030 path segments > 1024).
+    cand, pol, mat = _cand(rel_paths=("SKILL.md",))
+    clean_staged = pb.stage_public_bundle(
+        [cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
+        target_destination=DEST, published_at=TS, filter_fn=app.make_privacy_public_filter(),
+    )
+    app.assert_archive_privacy_clean(clean_staged.archive, FilterPolicy(entropy_min_length=16, entropy_min_bits=3.5))
+    # Real outbound manifest key "bundle_digest" remains governed by SP1 under length=12, bits=3.2.
+    tight_manifest_pol = FilterPolicy(entropy_min_length=12, entropy_min_bits=3.2)
+    with pytest.raises(pb.PublicBundleError) as exc_key:
+        app.assert_archive_privacy_clean(clean_staged.archive, tight_manifest_pol)
+    assert exc_key.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+
+
+def test_round4_p2_batching_single_long_path_and_large_bundle_tail_violations() -> None:
+    """P2: 514-seg single path & 290-file/150-revocation clean bundle pass; equivalent tail violations fail closed."""
+    priv_fn = app.make_privacy_public_filter()
+    prefix_513 = "/".join(["docs"] * 513)
+    assert priv_fn(b"# Clean\n", f"{prefix_513}/guide.md") == b"# Clean\n"
+    with pytest.raises(pb.PublicBundleError) as exc_tail_path:
+        priv_fn(b"# Clean\n", f"{prefix_513}/ghp_1234567890abcdef12345678.md")
+    assert exc_tail_path.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+
     cands: list[pb.SkillCandidate] = []
     merged_mat: dict[str, pb.ResourceDistributionEntry] = {}
-    base_pol: pb.PolicyBundleState | None = None
     for s_idx in range(15):
         n_res = 150 if s_idx == 0 else 10
-        paths = tuple(
-            f"references/a11y-guide/i18n-rules/part-{s_idx:02d}/doc-{r_idx:03d}.md"
-            for r_idx in range(n_res)
-        )
-        cand, pol, mat = _cand(pname=f"clean-skill-{s_idx:02d}", rel_paths=paths, sid=f"sk-{s_idx:02d}")
+        paths = tuple(f"references/a11y-guide/i18n-rules/part-{s_idx:02d}/doc-{r_idx:03d}.md" for r_idx in range(n_res))
+        cand, _p, mat = _cand(pname=f"clean-skill-{s_idx:02d}", rel_paths=paths, sid=f"sk-{s_idx:02d}")
         cands.append(cand)
         merged_mat.update(mat)
-        base_pol = pol
-    assert base_pol is not None
-    staged, op = app.stage_public_bundle_for_approval(
-        cands, policy=base_pol, lock=pb.LockHwmState(), rights_matrix=merged_mat,
-        target_destination=DEST, published_at=TS,
+    revs = tuple(
+        pb.PublicRevocationEntry(
+            pb.PublicSkillId(f"revoked-skill-{i:03d}", "sha256:" + "a" * 64),
+            pb.RevocationReasonCode.OWNER_REVOKED,
+            TS,
+        )
+        for i in range(150)
     )
-    assert staged is not None and op.outcome == "staged"
-    app.assert_archive_privacy_clean(staged.archive)
+    lock_revs = pb.LockHwmState()
+    pol = pb.PolicyBundleState(
+        store_id="st-1", owner_id="own-1", trust_generation=1,
+        o1_policy=pb.O1LicensePolicy(pb.O1DecisionStatus.OWNER_APPROVED, "Apache-2.0"),
+        repo_policies={"repo-1": pb.RepoExportPolicy("repo-1", "own-1", True, True)},
+    )
+    raw_staged = pb.stage_public_bundle(
+        cands, policy=pol, lock=lock_revs, rights_matrix=merged_mat,
+        target_destination=DEST, published_at=TS, filter_fn=lambda b, _p: b,
+    )
+    clean_manifest = replace(raw_staged.manifest, revocations=revs)
+    clean_archive = replace(raw_staged.archive, manifest=clean_manifest)
+    app.assert_archive_privacy_clean(clean_archive)
+
+    # Tail violation 1: secret in very last resource attribution.
+    bad_skills = list(clean_manifest.skills)
+    last_skill = bad_skills[-1]
+    bad_res = list(last_skill.resources)
+    bad_res[-1] = replace(bad_res[-1], attribution="token ghp_1234567890abcdef12345678")
+    bad_skills[-1] = replace(last_skill, resources=tuple(bad_res))
+    m_res_bad = replace(clean_manifest, skills=tuple(bad_skills))
+    with pytest.raises(pb.PublicBundleError) as e_tail_res:
+        app.assert_archive_privacy_clean(replace(clean_archive, manifest=m_res_bad))
+    assert e_tail_res.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+
+    # Tail violation 2: secret in very last revocation public_name.
+    bad_revs = list(revs)
+    bad_revs[-1] = replace(bad_revs[-1], public_id=pb.PublicSkillId("sk-abcdefghij12345678", "sha256:" + "a" * 64))
+    m_rev_bad = replace(clean_manifest, revocations=tuple(bad_revs))
+    with pytest.raises(pb.PublicBundleError) as e_tail_rev:
+        app.assert_archive_privacy_clean(replace(clean_archive, manifest=m_rev_bad))
+    assert e_tail_rev.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+
+    # Tail violation 3: secret in very last archive file content.
+    bad_files = list(clean_archive.files)
+    bad_files[-1] = replace(bad_files[-1], content_bytes=b"secret ghp_1234567890abcdef12345678\n")
+    with pytest.raises(pb.PublicBundleError) as e_tail_file:
+        app.assert_archive_privacy_clean(replace(clean_archive, files=tuple(bad_files)))
+    assert e_tail_file.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
 
 
 def test_round4_p2_url_userinfo_sp1_parity_and_linear_time() -> None:

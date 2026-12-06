@@ -77,16 +77,19 @@ def test_round2_stream_c_privacy_and_leak_scan() -> None:
                                     target_destination=DEST, published_at=TS, filter_fn=priv_fn)
         app.assert_archive_privacy_clean(st.archive)
 
-    split_secret = "references/wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY.md"
-    bad_cand, bad_pol, bad_mat, bad_res = _pub_setup(rel_path=split_secret)
-    with pytest.raises(pb.PublicBundleError) as e_f:
-        priv_fn(bad_res.raw_bytes, split_secret)
-    assert e_f.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
-    bad_st = pb.stage_public_bundle([bad_cand], policy=bad_pol, lock=pb.LockHwmState(), rights_matrix=bad_mat,
-                                    target_destination=DEST, published_at=TS, filter_fn=lambda b, _p: b)
-    with pytest.raises(pb.PublicBundleError) as e_a:
-        app.assert_archive_privacy_clean(bad_st.archive)
-    assert e_a.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+    for split_secret in (
+        "references/ghp_12345678/90abcdef/12345678.md",
+        "references/wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY.md",
+    ):
+        bad_cand, bad_pol, bad_mat, bad_res = _pub_setup(rel_path=split_secret)
+        with pytest.raises(pb.PublicBundleError) as e_f:
+            priv_fn(bad_res.raw_bytes, split_secret)
+        assert e_f.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+        bad_st = pb.stage_public_bundle([bad_cand], policy=bad_pol, lock=pb.LockHwmState(), rights_matrix=bad_mat,
+                                        target_destination=DEST, published_at=TS, filter_fn=lambda b, _p: b)
+        with pytest.raises(pb.PublicBundleError) as e_a:
+            app.assert_archive_privacy_clean(bad_st.archive)
+        assert e_a.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
 
     long_benign = "http://" + "a" * 8000 + ":" + "b" * 8000
     assert pb.scan_for_internal_leaks({"url": long_benign}) == ()

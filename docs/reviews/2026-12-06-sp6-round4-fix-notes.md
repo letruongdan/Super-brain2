@@ -3,7 +3,7 @@
 - **Target branch:** `sp6_parallel_work`
 - **Remediated baseline:** `6adaf2b5fe89ddad14d769d19f5b3f682ee5ae32` (Round-3 remediation commit)
 - **Independent reviewer:** Fresh `research` subagent (`61269ead-cf9d-438b-8f85-8126d73b9d49`)
-- **Regression suite:** [`tests/domain/test_sp6_review_round4.py`](../../tests/domain/test_sp6_review_round4.py)
+- **Regression suite:** [`tests/domain/test_sp6_review_round4.py`](../../tests/domain/test_sp6_review_round4.py) *(Note: Round-4 `P1` heuristic projections were superseded by the owner-approved SP1 D6 boundary in [`2026-12-06-sp6-round5-fix-notes.md`](2026-12-06-sp6-round5-fix-notes.md); Round-4 `P2` `_leak_scan._has_url_userinfo` SP1 parity was verified CLOSED in Round-5 review.)*
 
 All findings below follow the mandatory 3-part structure from [`skills/review-lens/SKILL.md`](../../skills/review-lens/SKILL.md): **Invariant**, **Sibling sweep**, and complete **11-Lens table**.
 

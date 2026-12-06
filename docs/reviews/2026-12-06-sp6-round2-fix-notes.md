@@ -3,7 +3,7 @@
 - **Target branch:** `sp6_parallel_work`
 - **Remediated baseline:** `4bb48702770f5b9599e4c0d152ce45e006c6d237` (Round-1 remediation commit)
 - **Independent reviewers:** `codex exec` (Streams A+B, Streams C+D) + fresh `research` subagent (`088307ef-2da0-4deb-a82e-54026e973c0f`)
-- **Regression suites:** [`tests/domain/test_sp6_review_remediations.py`](../../tests/domain/test_sp6_review_remediations.py), [`tests/domain/test_sp6_review_round2.py`](../../tests/domain/test_sp6_review_round2.py), [`tests/domain/test_sp6_proposal_oracle.py`](../../tests/domain/test_sp6_proposal_oracle.py)
+- **Regression suites:** [`tests/domain/test_sp6_review_remediations.py`](../../tests/domain/test_sp6_review_remediations.py), [`tests/domain/test_sp6_review_round2.py`](../../tests/domain/test_sp6_review_round2.py), [`tests/domain/test_sp6_proposal_oracle.py`](../../tests/domain/test_sp6_proposal_oracle.py) *(Note: the prefixless path-splitting heuristic in `R2-1` was superseded by the owner-approved SP1 D6 boundary in [`2026-12-06-sp6-round5-fix-notes.md`](2026-12-06-sp6-round5-fix-notes.md), while `R2-1` `_leak_scan` and `R2-2..R2-5` remain intact.)*
 
 All findings below follow the mandatory 3-part structure from [`skills/review-lens/SKILL.md`](../../skills/review-lens/SKILL.md): **Invariant**, **Sibling sweep**, and complete **11-Lens table**.
 

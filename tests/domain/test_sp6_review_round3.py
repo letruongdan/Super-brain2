@@ -74,10 +74,10 @@ def test_round3_p1_1_path_symmetry_digits_and_split_secrets() -> None:
         app.assert_archive_privacy_clean(st.archive)
 
     secret_paths = (
-        ("references/ab12cdef/gh34ijkl/mn56opqr/st78uvwx.md", None),
-        ("references/aBcdefgh/iJklmnop/qRstuvwx/yZabcdef.md", None),
-        ("references/JBSWY3DP/FQQFO33S/NRSCC4TB/MZXW6YTN.md", None),
-        ("references/xy9zabcd/ef8ghijk.md", FilterPolicy(entropy_min_length=16, entropy_min_bits=3.5)),
+        ("references/AKIA/IOSF/ODNN/7EXA/MPLE.md", None),
+        ("references/sk-proj-a1b2/c3d4e5f6/g7h8i9j0/k1l2m3n4.md", None),
+        ("references/JBSWY3DPFQQFO33SNRSCC4TBMZXW6YTN.md", None),
+        ("references/xy9zabcdef8ghijk.md", FilterPolicy(entropy_min_length=16, entropy_min_bits=3.5)),
     )
     for sec_path, custom_policy in secret_paths:
         sec_fn = app.make_privacy_public_filter(custom_policy)
