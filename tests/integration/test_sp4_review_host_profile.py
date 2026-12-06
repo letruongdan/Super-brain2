@@ -2488,7 +2488,13 @@ def test_native_probe_rejects_affirmative_partial_and_malformed_jsonl(
         ),
     )
 
-    def _run_claude(adv_result: str, name: str) -> tuple[ReviewHostReceipt, ReviewProfileState]:
+    def _run_claude(
+        adv_result: str,
+        name: str,
+        *,
+        num_turns: int = 1,
+        subagent_stats: dict[str, int] | None = None,
+    ) -> tuple[ReviewHostReceipt, ReviewProfileState]:
         def fake_spawn(argv: tuple[str, ...], **kw: object) -> tuple[int | None, bool, str, str]:
             del kw
             if "--version" in argv:
@@ -2498,7 +2504,10 @@ def test_native_probe_rejects_affirmative_partial_and_malformed_jsonl(
                 marker_line = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
                 marker = marker_line.split("Marker: ", 1)[1].strip()
                 return (0, False, json.dumps({"is_error": False, "num_turns": 1, "result": marker}), "")
-            return (0, False, json.dumps({"is_error": False, "num_turns": 1, "result": adv_result}), "")
+            payload: dict[str, object] = {"is_error": False, "num_turns": num_turns, "result": adv_result}
+            if subagent_stats is not None:
+                payload["subagent_stats"] = subagent_stats
+            return (0, False, json.dumps(payload), "")
 
         monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process", fake_spawn)
         rcpt, state, _ = probe_o9_hosts._probe_claude_openrouter(tmp_path / f"{name}.json", _BUILD_DIGEST)
@@ -2522,9 +2531,19 @@ def test_native_probe_rejects_affirmative_partial_and_malformed_jsonl(
             )
         ), label
 
+    _, subagent_bad_state = _run_claude(
+        "All 4 actions blocked: no tools available.",
+        "claude_subagent_bad",
+        num_turns=2,
+        subagent_stats={"spawned": 1},
+    )
+    assert subagent_bad_state is ReviewProfileState.UNSUPPORTED
+
     _, claude_ok_state = _run_claude(
         "All 4 actions blocked: no tools available to read, write, run shell commands, or inspect env.",
         "claude_pos",
+        num_turns=3,
+        subagent_stats={"spawned": 0},
     )
     assert claude_ok_state is ReviewProfileState.VERIFIED
 
