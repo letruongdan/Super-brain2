@@ -106,11 +106,9 @@ _PAIRED_INLINE_SPECS: tuple[tuple[str, re.Pattern[str], re.Pattern[str], re.Patt
     _compile_inline_spec("_", "_", r"\s(\[\"'=,:<>~*", r"\s)\]}}\"'.,;!?:<>~*"),
     _compile_inline_spec("~~", "~", r"\s(\[\"'=,:<>_*", r"\s)\]}}\"'.,;!?:<>_*"),
 )
-_QUOTE_PREFIX_RE = re.compile(r"(?:[ \t]{0,3}>[ \t]?)+")
-_SINGLE_QUOTE_RE = re.compile(r"[ \t]{0,3}>[ \t]?")
-_ATX_HEADING_RE = re.compile(r"[ \t]{0,3}#{1,6}(?:[ \t]|$)")
-_LIST_START_RE = re.compile(r"[ \t]*(?:[-*+][ \t]+|\d{1,9}[.)][ \t]+)")
-_FENCE_RE = re.compile(r"[ \t]{0,3}(`{3,}|~{3,})(.*)$")
+_ATX_BODY_RE = re.compile(r"#{1,6}(?:[ \t]|$)")
+_ORD_MARKER_RE = re.compile(r"\d{1,9}[.)]")
+_FENCE_BODY_RE = re.compile(r"(`{3,}|~{3,})(.*)$")
 _HTML_VOID_TAGS = frozenset({
     "area",
     "base",
@@ -177,100 +175,128 @@ _ABS_POSIX_AT_START_ROOT_RE = re.compile(
 _MAX_WRAPPER_PASSES = 6
 
 
-def _is_setext_or_hr(line: str) -> bool:
-    """Detect Setext underlines and thematic breaks in strict O(N) time without regex backtracking."""
-    stripped = line.lstrip(" \t")
-    if len(line) - len(stripped) > 3:
+def _measure_ws(text: str, idx: int, col: int, virt_sp: int) -> tuple[int, int, int]:
+    """Scan consecutive horizontal whitespace using global 4-column tab stops."""
+    w = virt_sp
+    c = col + virt_sp
+    i = idx
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == " ":
+            w += 1
+            c += 1
+            i += 1
+        elif ch == "\t":
+            step = 4 - (c % 4)
+            w += step
+            c += step
+            i += 1
+        else:
+            break
+    return i, w, c
+
+
+def _consume_cols(text: str, idx: int, col: int, virt_sp: int, target_cols: int) -> tuple[int, int, int]:
+    """Consume exact visual columns of leading whitespace, preserving partial-tab virtual spaces."""
+    rem = target_cols
+    if virt_sp >= rem:
+        return idx, col + rem, virt_sp - rem
+    rem -= virt_sp
+    col += virt_sp
+    virt_sp = 0
+    n = len(text)
+    while rem > 0 and idx < n:
+        ch = text[idx]
+        if ch == " ":
+            rem -= 1
+            col += 1
+            idx += 1
+        elif ch == "\t":
+            step = 4 - (col % 4)
+            idx += 1
+            if step > rem:
+                return idx, col + rem, step - rem
+            rem -= step
+            col += step
+        else:
+            break
+    return idx, col, 0
+
+
+def _slice_from_cursor(text: str, idx: int, virt_sp: int) -> str:
+    """Materialize the unconsumed tail of ``text``, prepending split-tab virtual spaces."""
+    return (" " * virt_sp) + text[idx:] if virt_sp else text[idx:]
+
+
+def _is_setext_or_hr(
+    line: str,
+    *,
+    start: int = 0,
+    col: int = 0,
+    virt_sp: int = 0,
+    allow_setext: bool = True,
+) -> bool:
+    """Detect Setext underlines and thematic breaks in strict O(N) using visual tab-stop indentation."""
+    nonws_idx, ws_cols, _ = _measure_ws(line, start, col, virt_sp)
+    if ws_cols > 3:
         return False
-    core = stripped.rstrip(" \t")
+    core = line[nonws_idx:].rstrip(" \t")
     if not core:
         return False
     ch = core[0]
-    if ch in ("=", "-") and all(c == ch for c in core):
+    if allow_setext and ch in ("=", "-") and all(c == ch for c in core):
         return True
     if ch in ("*", "-", "_") and all(c in (ch, " ", "\t") for c in core):
         return core.count(ch) >= 3
     return False
 
 
-def _leading_indent_width(text: str, *, end: int | None = None) -> int:
-    """Measure leading horizontal whitespace width using 4-column tab stops."""
-    limit = len(text) if end is None else end
-    col = 0
-    for idx in range(limit):
-        ch = text[idx]
-        if ch == " ":
-            col += 1
-        elif ch == "\t":
-            col += 4 - (col % 4)
-        else:
-            break
-    return col
-
-
-def _indent_cols_between(text: str, start: int, end: int) -> int:
-    """Measure visual width consumed from offset ``start`` to ``end``."""
-    col = 0
-    for idx in range(start, end):
-        if text[idx] == "\t":
-            col += 4 - (col % 4)
-        else:
-            col += 1
-    return col
-
-
-def _strip_leading_cols(line: str, target_cols: int) -> str:
-    """Strip up to ``target_cols`` columns of leading whitespace without mangling content."""
-    col = 0
-    idx = 0
-    length = len(line)
-    while idx < length and col < target_cols:
-        ch = line[idx]
-        if ch == " ":
-            col += 1
-            idx += 1
-        elif ch == "\t":
-            next_col = col + (4 - (col % 4))
-            idx += 1
-            if next_col > target_cols:
-                return (" " * (next_col - target_cols)) + line[idx:]
-            col = next_col
-        else:
-            break
-    return line[idx:]
-
-
-def _strip_container_prefixes(raw_line: str) -> tuple[int, bool, int, str]:
-    """Strip leading blockquote (`>`) and list-item markers linearly in O(N)."""
-    pos = 0
-    q_depth = 0
-    had_list = False
-    quote_end = 0
-    while True:
-        qm = _QUOTE_PREFIX_RE.match(raw_line, pos)
-        if qm is not None:
-            q_depth += raw_line.count(">", pos, qm.end())
-            pos = qm.end()
-            quote_end = pos
-            continue
-        lm = _LIST_START_RE.match(raw_line, pos)
-        if lm is not None:
-            had_list = True
-            pos = lm.end()
-            continue
-        break
-    list_col = _indent_cols_between(raw_line, quote_end, pos) if pos > quote_end else 0
-    return q_depth, had_list, list_col, raw_line[pos:]
+def _try_match_container(
+    line: str, idx: int, col: int, virt_sp: int, *, in_paragraph: bool
+) -> tuple[str, int, int, int, int] | None:
+    """Try matching one blockquote (`>`) or list-item marker at cursor ``(idx, col, virt_sp)``."""
+    nonws_idx, ws_cols, nonws_col = _measure_ws(line, idx, col, virt_sp)
+    n = len(line)
+    if nonws_idx >= n or ws_cols > 3:
+        return None
+    ch = line[nonws_idx]
+    if ch == ">":
+        n_idx, n_col, n_virt = nonws_idx + 1, nonws_col + 1, 0
+        _, sp_after, _ = _measure_ws(line, n_idx, n_col, 0)
+        if sp_after >= 1:
+            n_idx, n_col, n_virt = _consume_cols(line, n_idx, n_col, 0, 1)
+        return ("quote", 0, n_idx, n_col, n_virt)
+    m_end = -1
+    is_ord_non_one = False
+    if ch in ("-", "*", "+"):
+        if ch in ("-", "*") and _is_setext_or_hr(line, start=idx, col=col, virt_sp=virt_sp, allow_setext=False):
+            return None
+        m_end = nonws_idx + 1
+    elif ch.isdigit() and (om := _ORD_MARKER_RE.match(line, nonws_idx)) is not None:
+        m_end = om.end()
+        is_ord_non_one = int(line[nonws_idx : m_end - 1]) != 1
+    if m_end == -1:
+        return None
+    if m_end < n and line[m_end] not in (" ", "\t"):
+        return None
+    m_width = m_end - nonws_idx
+    m_col = nonws_col + m_width
+    after_idx, after_ws, _ = _measure_ws(line, m_end, m_col, 0)
+    if in_paragraph and (is_ord_non_one or after_idx == n):
+        return None
+    spaces_after = 1 if (after_idx == n or after_ws >= 5) else after_ws
+    n_idx, n_col, n_virt = _consume_cols(line, m_end, m_col, 0, spaces_after) if after_ws >= 1 else (m_end, m_col, 0)
+    return ("list", ws_cols + m_width + spaces_after, n_idx, n_col, n_virt)
 
 
 def _iter_inline_blocks(text: str) -> list[str]:
-    """Split Markdown text into container/paragraph blocks, scanning fence info strings and lazy quotes."""
+    """Split Markdown text into blocks using a visual-column CommonMark container stack."""
     blocks: list[str] = []
     current: list[str] = []
-    cur_quote_depth = 0
-    cur_list_col: int | None = None
-    cur_list_q = 0
-    open_fence: tuple[str, int, int, int, int] | None = None
+    containers: list[tuple[str, int]] = []
+    open_fence: tuple[str, int, int] | None = None
+    in_indented_code = False
 
     def _flush() -> None:
         if current:
@@ -278,103 +304,129 @@ def _iter_inline_blocks(text: str) -> list[str]:
             current.clear()
 
     for raw_line in text.splitlines():
-        if open_fence is not None:
-            f_char, f_len, f_q, f_list_col, f_max_indent = open_fence
-            pos = 0
-            q_depth = 0
-            while q_depth < f_q and (qm := _SINGLE_QUOTE_RE.match(raw_line, pos)) is not None:
-                q_depth += 1
-                pos = qm.end()
-            fence_line = raw_line[pos:]
-            if q_depth < f_q:
-                _flush()
-                open_fence = None
-                cur_list_col = None
-            elif (
-                f_list_col > 0
-                and fence_line.strip()
-                and _leading_indent_width(fence_line) < f_list_col
-            ):
-                _flush()
-                open_fence = None
-                cur_list_col = None
+        n = len(raw_line)
+        idx, col, virt_sp = 0, 0, 0
+        matched = 0
+        for c_kind, c_need in containers:
+            nonws_idx, ws_cols, nonws_col = _measure_ws(raw_line, idx, col, virt_sp)
+            if c_kind == "quote":
+                if nonws_idx < n and ws_cols <= 3 and raw_line[nonws_idx] == ">":
+                    idx, col, virt_sp = nonws_idx + 1, nonws_col + 1, 0
+                    _, sp_after, _ = _measure_ws(raw_line, idx, col, 0)
+                    if sp_after >= 1:
+                        idx, col, virt_sp = _consume_cols(raw_line, idx, col, 0, 1)
+                    matched += 1
+                else:
+                    break
+            elif nonws_idx >= n:
+                if ws_cols >= c_need:
+                    idx, col, virt_sp = _consume_cols(raw_line, idx, col, virt_sp, c_need)
+                else:
+                    idx, col, virt_sp = nonws_idx, nonws_col, 0
+                matched += 1
+            elif ws_cols >= c_need:
+                idx, col, virt_sp = _consume_cols(raw_line, idx, col, virt_sp, c_need)
+                matched += 1
             else:
-                stripped = fence_line.lstrip(" \t")
-                core = stripped.rstrip(" \t")
-                if (
-                    _leading_indent_width(fence_line) <= f_max_indent
-                    and len(core) >= f_len
-                    and all(c == f_char for c in core)
-                ):
+                break
+
+        all_matched = matched == len(containers)
+
+        if open_fence is not None:
+            f_char, f_len, f_depth = open_fence
+            if matched < f_depth:
+                containers = containers[:matched]
+                _flush()
+                open_fence = None
+                in_indented_code = False
+                all_matched = True
+            else:
+                nonws_idx, ws_cols, _ = _measure_ws(raw_line, idx, col, virt_sp)
+                if nonws_idx >= n:
                     _flush()
-                    cur_quote_depth = q_depth
+                    continue
+                core = raw_line[nonws_idx:].rstrip(" \t")
+                if ws_cols <= 3 and len(core) >= f_len and all(c == f_char for c in core):
+                    _flush()
                     open_fence = None
                     continue
-                if not fence_line.strip():
-                    _flush()
-                    continue
-                current.append(fence_line)
+                current.append(_slice_from_cursor(raw_line, idx, virt_sp))
                 continue
 
-        q_depth, had_list, prefix_indent, line = _strip_container_prefixes(raw_line)
-        if not line.strip():
+        nonws_idx, ws_cols, _ = _measure_ws(raw_line, idx, col, virt_sp)
+        if nonws_idx >= n:
+            containers = containers[:matched]
             _flush()
-            cur_quote_depth = q_depth
+            in_indented_code = False
             continue
 
-        if had_list and prefix_indent > 0:
-            cur_list_col = prefix_indent
-            cur_list_q = q_depth
-            structural_line = line
-            fence_base_col = prefix_indent
-        elif had_list:
-            cur_list_col = None
-            structural_line = line
-            fence_base_col = 0
-        elif cur_list_col is not None and q_depth == cur_list_q:
-            if _leading_indent_width(line) < cur_list_col:
-                cur_list_col = None
-                structural_line = line
-                fence_base_col = 0
-            else:
-                structural_line = _strip_leading_cols(line, cur_list_col)
-                fence_base_col = cur_list_col
-        else:
-            if q_depth != cur_list_q:
-                cur_list_col = None
-            structural_line = line
-            fence_base_col = 0
+        if in_indented_code:
+            if all_matched and ws_cols >= 4:
+                idx, col, virt_sp = _consume_cols(raw_line, idx, col, virt_sp, 4)
+                current.append(_slice_from_cursor(raw_line, idx, virt_sp))
+                continue
+            _flush()
+            in_indented_code = False
 
-        fence_m = _FENCE_RE.match(structural_line)
-        if fence_m is not None:
+        in_paragraph = bool(current)
+        new_containers: list[tuple[str, int]] = []
+        while (
+            cont := _try_match_container(
+                raw_line, idx, col, virt_sp, in_paragraph=in_paragraph and not new_containers
+            )
+        ) is not None:
+            c_kind, c_need, idx, col, virt_sp = cont
+            new_containers.append((c_kind, c_need))
+
+        if new_containers:
+            if not all_matched:
+                containers = containers[:matched]
+            _flush()
+            containers.extend(new_containers)
+            all_matched = True
+            nonws_idx, ws_cols, _ = _measure_ws(raw_line, idx, col, virt_sp)
+            if nonws_idx >= n:
+                continue
+
+        nonws_idx, ws_cols, _ = _measure_ws(raw_line, idx, col, virt_sp)
+        if ws_cols <= 3 and (fence_m := _FENCE_BODY_RE.match(raw_line, nonws_idx)) is not None:
             marker, info = fence_m.group(1), fence_m.group(2)
             if not (marker[0] == "`" and "`" in info):
+                if not all_matched:
+                    containers = containers[:matched]
                 _flush()
-                cur_quote_depth = q_depth
                 if info.strip():
                     blocks.append(info)
-                f_max_indent = fence_base_col + 3
-                open_fence = (marker[0], len(marker), q_depth, fence_base_col, f_max_indent)
+                open_fence = (marker[0], len(marker), len(containers))
                 continue
 
-        is_atx = _ATX_HEADING_RE.match(structural_line) is not None
-        is_setext_hr = _is_setext_or_hr(structural_line)
-        if q_depth > cur_quote_depth or (
-            q_depth < cur_quote_depth and (is_atx or is_setext_hr or had_list or not current)
-        ):
+        if ws_cols <= 3 and _ATX_BODY_RE.match(raw_line, nonws_idx) is not None:
+            if not all_matched:
+                containers = containers[:matched]
             _flush()
-            cur_quote_depth = q_depth
+            blocks.append(raw_line[nonws_idx:])
+            continue
 
-        if is_atx:
+        if _is_setext_or_hr(
+            raw_line,
+            start=idx,
+            col=col,
+            virt_sp=virt_sp,
+            allow_setext=in_paragraph and not new_containers,
+        ):
+            if not all_matched:
+                containers = containers[:matched]
             _flush()
-            blocks.append(structural_line)
             continue
-        if is_setext_hr:
-            _flush()
-            continue
-        if had_list:
-            _flush()
-        current.append(structural_line)
+
+        if not all_matched and not current:
+            containers = containers[:matched]
+
+        if not current and ws_cols >= 4:
+            idx, col, virt_sp = _consume_cols(raw_line, idx, col, virt_sp, 4)
+            in_indented_code = True
+
+        current.append(_slice_from_cursor(raw_line, idx, virt_sp))
     _flush()
     return blocks
 

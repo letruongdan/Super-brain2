@@ -2573,7 +2573,7 @@ def test_default_switch_isolates_acks_and_rates_to_exact_head_ref() -> None:
         (b"- ```\n  **Read\n  - bullet\n  /builds/cache/**\n  ```\n", "absolute_path"),
         (b"1. ~~~\n   **Read\n   ---\n   /builds/cache/**\n   ~~~\n", "absolute_path"),
         (b"> - ```\n>   **Read\n>   # heading\n>   /builds/cache/**\n>   ```\n", "absolute_path"),
-        (b"  - > ~~~\n  > **Read\n  > - item\n  > /builds/cache/**\n  > ~~~\n", "absolute_path"),
+        (b"  - > ~~~\n    > **Read\n    > - item\n    > /builds/cache/**\n    > ~~~\n", "absolute_path"),
         (b'<a title="x <b title=">" href="**/builds/cache/**">docs</a>\n', "absolute_path"),
         (b'<a title="x <b title=">" href="</builds/cache/>">docs</a>\n', "absolute_path"),
         (b'<a title="x <b title=">" href="<!--**/builds/cache/**-->">docs</a>\n', "absolute_path"),
@@ -2595,6 +2595,21 @@ def test_default_switch_isolates_acks_and_rates_to_exact_head_ref() -> None:
         (b"docs<em><span/>/2026</em>(note)\n", "absolute_path"),
         (b"docs<em><div>clean</div>/2026</em>(note)\n", "absolute_path"),
         (b"docs<em><!--note-->/2026</em>(note)\n", "absolute_path"),
+        (b"\n**Read\n\t---\n/builds/cache/**\n", "absolute_path"),
+        (b"\n**Read\n\t===\n/builds/cache/**\n", "absolute_path"),
+        (b"\n**Read\n \t---\n/builds/cache/**\n", "absolute_path"),
+        (b"\n**Read\n  \t---\n/builds/cache/**\n", "absolute_path"),
+        (b"\n**Read\n   \t***\n/builds/cache/**\n", "absolute_path"),
+        (b"\n**Read\n \t# clean\n/builds/cache/**\n", "absolute_path"),
+        (b"\n**Read\n  \t# clean\n/builds/cache/**\n", "absolute_path"),
+        (b"\n**Read\n\t```\n/builds/cache/**\n", "absolute_path"),
+        (b"\n\t**Read\n\t/builds/cache/**\n", "absolute_path"),
+        (b"> **Read\n> \t\t---\n> /builds/cache/**\n", "absolute_path"),
+        (b"- **Read\n  \t\t---\n  /builds/cache/**\n", "absolute_path"),
+        (b"- > **Read\n  > \t\t---\n  > /builds/cache/**\n", "absolute_path"),
+        (b"- item\n  \t**Read\n  \t/builds/cache/**\n", "absolute_path"),
+        (b"\n**Read\n2. /builds/cache/**\n", "absolute_path"),
+        (b"\n**Read\n*   \n/builds/cache/**\n", "absolute_path"),
     ],
 )
 def test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources(
@@ -2896,6 +2911,34 @@ def test_project_content_gate_allows_clean_relative_paths() -> None:
             ),
             id="list_fence_dedent_continuation_and_nested_void_clean",
         ),
+        pytest.param(
+            "container_exit_and_tab_stop_clean",
+            (
+                b"- > ```\n  > code\n> # **/file.md\n> docs/**\n\n"
+                b"- item\n  > ```\n  > code\n> # **/file.md\n> docs/**\n\n"
+                b"1. > ```\n   > code\n> # **/file.md\n> docs/**\n\n"
+                b"> - > ```\n>   > code\n> > # **/file.md\n> > docs/**\n\n"
+                b"> - ```\n>   code\n> - # **/file.md\n> docs/**\n\n"
+                b"  - > ~~~\n  > code\n  > - # **/file.md\n  > docs/**\n\n"
+                b"- item\n  \t\t```\n  # **/file.md\n  docs/**\n\n"
+                b"- item\n \t\t```\n  # **/file.md\n  docs/**\n\n"
+                b"1. item\n\t\t```\n   # **/file.md\n   docs/**\n\n"
+                b"- item\n    \t```\n  # **/file.md\n  docs/**\n\n"
+                b"\t```\n# **/file.md\ndocs/**\n\n"
+                b" \t```\n# **/file.md\ndocs/**\n\n"
+                b"  \t```\n# **/file.md\ndocs/**\n\n"
+                b"   \t```\n# **/file.md\ndocs/**\n\n"
+                b"> \t\t```\n> # **/file.md\n> docs/**\n\n"
+                b"-\t\t```\n  # **/file.md\n  docs/**\n\n"
+                b"1.\t\t```\n   # **/file.md\n   docs/**\n\n"
+                b"> \t```\n> **/file.md\n> ```\n# **/file.md\ndocs/**\n\n"
+                b"- item\n\t```\n\t**/file.md\n\t```\n\tdocs/**\n\n"
+                b"1. item\n \t```\n   **/file.md\n   ```\n   docs/**\n\n"
+                b"- See **/file.md\n  \t---\n  docs/**\n\n"
+                b"> See **/file.md\n> \t---\n> docs/**\n"
+            ),
+            id="container_exit_and_tab_stop_clean",
+        ),
     ],
 )
 def test_project_content_gate_allows_markdown_and_html_clean_blocks(
@@ -3100,6 +3143,9 @@ def test_project_content_gate_linear_scaling_ratio_on_large_html_inputs(
         ("wrap_nested_void_root", b"docs<em><br/>/2026</em>(note)\n"),
         ("wrap_nested_void_trailing", b"docs<em><br/>/builds/cache/</em>(note)\n"),
         ("wrap_close_block_root", b"docs<em><div>clean</div>/2026</em>(note)\n"),
+        ("wrap_tab_setext_paragraph", b"**Read\n\t---\n/builds/cache/**\n"),
+        ("wrap_tab_atx_paragraph", b"**Read\n \t# clean\n/builds/cache/**\n"),
+        ("wrap_list_quote_4sp_fence", b"  - > ~~~\n    > **Read\n    > - item\n    > /builds/cache/**\n    > ~~~\n"),
     ],
 )
 def test_approve_merge_and_default_switch_block_numeric_and_backtick_paths(
