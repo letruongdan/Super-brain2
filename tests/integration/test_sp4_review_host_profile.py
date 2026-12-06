@@ -9826,6 +9826,20 @@ def test_s2_r12_c1b_isolated_home_parity_and_clean_tree(
     assert res_dirty.spawned is False and dirty_spawns == 0
     assert res_dirty.fallback_reason == "pinned_config_drifted"
     assert rogue_file.exists(), "dirty pre-existing isolated_home must fail closed cleanly without silent wipe"
+    assert (
+        pb_mod.verify_runtime_executable_and_binding(
+            current_fingerprint=fp_iso,
+            authorized_env={},
+            profile_binding=bound_iso,
+            is_custom_spawn=True,
+            receipt=rcpt_iso,
+            isolated_home_env=pre_map,
+            isolated_home_root=pre_root,
+        )
+        == "pinned_config_drifted"
+    )
+    with pytest.raises(BrainError):
+        env_iso_mod.validate_clean_isolated_home_tree(pre_root, harness_id="claude-code")
 
     # Codex isolated_home with rogue config.toml next to valid auth.json must also fail closed with 0 spawns
     exe_x = _real_fake_exe(tmp_path, "codex")
