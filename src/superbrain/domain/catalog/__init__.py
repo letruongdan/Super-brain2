@@ -10,12 +10,12 @@ from superbrain.core._kernel_base import is_strict_int, require_positive_int, re
 from superbrain.core.canonical import validate_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
+from superbrain.domain.catalog._license_evidence import is_restricted_license_label
 from superbrain.domain.catalog.import_validator import (
     InertResourceInspection,
     classify_license_rights,
     detect_indirect_command_references,
     inspect_resource_inertly,
-    is_restricted_license_label,
     validate_import_candidate,
 )
 from superbrain.ports.catalog_import import (

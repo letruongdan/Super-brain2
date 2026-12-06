@@ -10,7 +10,7 @@ import argparse
 import hashlib
 import json
 import os
-import re
+import tempfile
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -18,6 +18,7 @@ from pathlib import Path
 
 from superbrain.core._kernel_base import ResourceDigest
 from superbrain.core.canonical import digest_bytes
+from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.catalog import (
     BundledResourceSpec,
@@ -37,6 +38,17 @@ from superbrain.domain.catalog import (
     is_restricted_license_label,
     normalize_bundle_rel_path,
 )
+from superbrain.domain.catalog._license_evidence import (
+    LICENSE_FILENAMES,
+    UNRECOGNIZED_LABEL,
+    detect_body_restricted_labels,
+    extract_license_file_labels,
+    extract_spdx_headers,
+    is_notice_candidate_name,
+    normalize_license_label,
+    parse_frontmatter,
+    strip_markdown_fenced_blocks,
+)
 from superbrain.ports.catalog_import import (
     ATTRIBUTION_OR_NOTICE_LICENSES,
     CATALOG_SCHEMA_VERSION,
@@ -46,41 +58,6 @@ from superbrain.ports.catalog_import import (
 
 SKIP_DIR_NAMES: frozenset[str] = frozenset(
     {".git", "node_modules", "__pycache__", ".venv", ".curator_backups", ".hub", ".locks"}
-)
-LICENSE_FILENAMES: frozenset[str] = frozenset(
-    {"license", "license.txt", "license.md", "licence", "licence.txt", "licence.md", "copying", "copying.txt"}
-)
-MANIFEST_FILENAMES: frozenset[str] = frozenset({"skill.json", "package.json", ".claude-plugin/plugin.json"})
-
-_FRONTMATTER_RE = re.compile(r"^---\r?\n(.*?)\r?\n---", re.DOTALL)
-_SPDX_HEADER_RE = re.compile(r"SPDX-License-Identifier:\s*([^\r\n]+)")
-_UNRECOGNIZED_LABEL = "__UNRECOGNIZED__"
-_AGPL_RE = re.compile(r"(?<![a-z0-9])agpl(?:v?[0-9]+(?:\.[0-9]+)*)?(?:-(?:only|or-later))?(?![a-z0-9])")
-_LGPL_RE = re.compile(r"(?<![a-z0-9])lgpl(?:v?[0-9]+(?:\.[0-9]+)*)?(?:-(?:only|or-later))?(?![a-z0-9])")
-_GPL_RE = re.compile(r"(?<![a-z0-9])gpl(?:v?[0-9]+(?:\.[0-9]+)*)?(?:-(?:only|or-later))?(?![a-z0-9])")
-_GNU_GPL_RE = re.compile(r"(?<![a-z0-9])gnu\s+general\s+public\s+license(?![a-z0-9])")
-_PROPRIETARY_WORD_RE = re.compile(r"(?<![a-z0-9])proprietary(?![a-z0-9])")
-_SPDX_ALIAS_MAP: dict[str, str] = {
-    "mit": "MIT",
-    "mit license": "MIT",
-    "apache-2.0": "Apache-2.0",
-    "apache 2.0": "Apache-2.0",
-    "apache license 2.0": "Apache-2.0",
-    "bsd-2-clause": "BSD-2-Clause",
-    "bsd-3-clause": "BSD-3-Clause",
-    "isc": "ISC",
-    "0bsd": "0BSD",
-    "unlicense": "Unlicense",
-    "cc0-1.0": "CC0-1.0",
-    "cc-by-4.0": "CC-BY-4.0",
-    "cc-by-nc-4.0": "CC-BY-NC-4.0",
-    "cc-by-nc-sa-4.0": "CC-BY-NC-SA-4.0",
-    "ofl-1.1": "OFL-1.1",
-}
-_SEE_LICENSE_FILE_HINTS = (
-    "complete terms in license.txt",
-    "license.txt has complete terms",
-    "see license",
 )
 
 
@@ -180,115 +157,13 @@ def _normalize_rel_for_portable_id(rel_posix: str) -> str:
     return rel_posix
 
 
-def _parse_frontmatter(text: str) -> dict[str, str]:
-    match = _FRONTMATTER_RE.match(text)
-    if not match:
-        return {}
-    out: dict[str, str] = {}
-    for line in match.group(1).splitlines():
-        if ":" not in line or line.startswith((" ", "\t", "-")):
-            continue
-        key, val = line.split(":", 1)
-        cleaned = val.split(" #", 1)[0].strip().strip("\"'")
-        if cleaned:
-            out[key.strip()] = cleaned
-    return out
-
-
-def _normalize_license_label(raw: str) -> str | None:
-    stripped = raw.strip()
-    if not stripped:
-        return None
-    folded = stripped.casefold()
-    if folded in _SPDX_ALIAS_MAP:
-        return _SPDX_ALIAS_MAP[folded]
-    if folded in {"proprietary", "all rights reserved", "all-rights-reserved"}:
-        return "Proprietary"
-    if any(hint in folded for hint in _SEE_LICENSE_FILE_HINTS):
-        if "proprietary" in folded or "all rights reserved" in folded:
-            return "Proprietary"
-        return None
-    return stripped
-
-
-def _clean_spdx_header_value(raw_val: str) -> str:
-    cleaned = raw_val.split("-->", 1)[0].split("*/", 1)[0].strip()
-    return cleaned.strip("\"'").strip()
-
-
-def _extract_spdx_headers(text: str) -> list[str]:
-    headers: list[str] = []
-    for match in _SPDX_HEADER_RE.finditer(text):
-        cleaned = _clean_spdx_header_value(match.group(1))
-        if not cleaned:
-            headers.append(_UNRECOGNIZED_LABEL)
-            continue
-        norm = _normalize_license_label(cleaned)
-        headers.append(norm if norm is not None else _UNRECOGNIZED_LABEL)
-    return headers
-
-
-def _detect_body_restricted_labels(folded: str, *, include_acronyms: bool = True) -> list[str]:
-    hits: list[str] = []
-    if "gnu affero general public license" in folded or (include_acronyms and _AGPL_RE.search(folded)):
-        hits.append("AGPL-3.0")
-    elif "gnu lesser general public license" in folded or (include_acronyms and _LGPL_RE.search(folded)):
-        hits.append("LGPL-3.0")
-    elif _GNU_GPL_RE.search(folded) or (include_acronyms and _GPL_RE.search(folded)):
-        hits.append("GPL-3.0")
-    if "creative commons attribution-noncommercial" in folded or "cc-by-nc" in folded:
-        hits.append("CC-BY-NC-4.0")
-    return hits
-
-
-def _extract_license_file_labels(raw_bytes: bytes) -> tuple[str, ...]:
-    """Extract all observed SPDX headers and license body clauses without short-circuiting."""
-    text = raw_bytes.decode("utf-8", errors="replace")
-    folded = text.casefold()
-    found: list[str] = _extract_spdx_headers(text)
-    found.extend(_detect_body_restricted_labels(folded))
-    if (
-        _PROPRIETARY_WORD_RE.search(folded)
-        or (
-            "all rights reserved" in folded
-            and "permission is hereby granted" not in folded
-            and "apache license" not in folded
-        )
-    ):
-        found.append("Proprietary")
-    if "apache license" in folded and "version 2.0" in folded:
-        found.append("Apache-2.0")
-    if "permission is hereby granted, free of charge" in folded:
-        found.append("MIT")
-    if "redistribution and use in source and binary forms" in folded:
-        found.append("BSD-3-Clause" if "neither the name of" in folded else "BSD-2-Clause")
-    if "permission to use, copy, modify, and/or distribute this software" in folded:
-        found.append("ISC")
-    if "sil open font license" in folded:
-        found.append("OFL-1.1")
-    if "this is free and unencumbered software released into the public domain" in folded:
-        found.append("Unlicense")
-    if "cc0 1.0 universal" in folded:
-        found.append("CC0-1.0")
-    return tuple(dict.fromkeys(found))
-
-
-def _classify_license_file_bytes(raw_bytes: bytes) -> str | None:
-    labels = _extract_license_file_labels(raw_bytes)
-    if not labels:
-        return None
-    if len(labels) == 1:
-        return None if labels[0] == _UNRECOGNIZED_LABEL else labels[0]
-    cleaned = [lbl if lbl != _UNRECOGNIZED_LABEL else "unrecognized" for lbl in labels]
-    return " / ".join(cleaned)
-
-
 def _detect_skill_license(
     skill_dir: Path,
     root_spec: SourceRootSpec,
     frontmatter: dict[str, str],
+    skill_md_text: str = "",
 ) -> tuple[LicenseInfo, tuple[str, ...]]:
-    """Determine skill license strictly from observed files, frontmatter, and spec cross-refs."""
+    """Determine skill license strictly from observed files, SKILL.md SPDX/clauses, frontmatter, and spec cross-refs."""
     gaps: list[str] = []
     observations: list[tuple[str, str]] = []  # (source_tag, normalized_label)
 
@@ -296,24 +171,35 @@ def _detect_skill_license(
     local_license_texts = False
     for child in sorted(skill_dir.iterdir(), key=lambda p: p.name.casefold()):
         if child.is_file() and child.name.casefold() in LICENSE_FILENAMES:
-            labels = _extract_license_file_labels(child.read_bytes())
+            labels = extract_license_file_labels(child.read_bytes(), is_notice=False)
             if not labels:
                 gaps.append("unrecognized_license_file_text")
-                observations.append((f"license_file_unrecognized:{child.name}", _UNRECOGNIZED_LABEL))
+                observations.append((f"license_file_unrecognized:{child.name}", UNRECOGNIZED_LABEL))
             else:
                 local_license_texts = True
                 for lbl in labels:
-                    if lbl == _UNRECOGNIZED_LABEL:
+                    if lbl == UNRECOGNIZED_LABEL:
                         gaps.append("unrecognized_license_file_text")
-                        observations.append((f"license_file_unrecognized:{child.name}", _UNRECOGNIZED_LABEL))
+                        observations.append((f"license_file_unrecognized:{child.name}", UNRECOGNIZED_LABEL))
                     else:
                         observations.append((f"license_file:{child.name}", lbl))
 
-    # 2. Frontmatter license declaration
+    # 2. Frontmatter license declaration + non-fenced SKILL.md SPDX / copyleft body clauses
     fm_license_raw = frontmatter.get("license")
-    fm_license = _normalize_license_label(fm_license_raw) if fm_license_raw else None
+    fm_license = normalize_license_label(fm_license_raw) if fm_license_raw else None
     if fm_license is not None:
         observations.append(("skill_frontmatter", fm_license))
+    if skill_md_text:
+        for hdr in extract_spdx_headers(skill_md_text, is_markdown=True):
+            if hdr == UNRECOGNIZED_LABEL:
+                gaps.append("unrecognized_license_file_text")
+                observations.append(("skill_md_spdx_unrecognized", UNRECOGNIZED_LABEL))
+            else:
+                observations.append(("skill_md_spdx", hdr))
+        for clause in detect_body_restricted_labels(
+            strip_markdown_fenced_blocks(skill_md_text).casefold(), include_acronyms=False
+        ):
+            observations.append(("skill_md_clause", clause))
 
     # 3. Local package/skill/plugin JSON inside skill_dir
     for manifest_rel in ("skill.json", "package.json", ".claude-plugin/plugin.json"):
@@ -324,12 +210,12 @@ def _detect_skill_license(
             except json.JSONDecodeError:
                 parsed = {}
             if isinstance(parsed, dict) and isinstance(parsed.get("license"), str):
-                ml = _normalize_license_label(parsed["license"])
+                ml = normalize_license_label(parsed["license"])
                 if ml is not None:
                     observations.append((f"manifest:{manifest_rel}", ml))
 
-    # 4. Agency-agents spec §3 cross-reference handling (always unverified locally without LICENSE file)
-    if root_spec.catalog_kind is CatalogKind.AGENCY_AGENTS:
+    # 4. Agency-agents spec §3 cross-reference handling only when no explicit local evidence exists
+    if root_spec.catalog_kind is CatalogKind.AGENCY_AGENTS and not observations:
         gaps.append("missing_local_license_file")
         gaps.append("upstream_commit_b37b5bb_not_locally_verified")
         ev = [f"spec_s3:{root_spec.cross_reference_origin}"]
@@ -345,7 +231,7 @@ def _detect_skill_license(
             tuple(gaps),
         )
 
-    # 5. Enclosing pack/repo LICENSE walking up (within allowed depth, or resolved junction repo)
+    # 5. Enclosing pack/repo LICENSE walking up (inspecting all LICENSE* files in the nearest matching directory)
     inherited: list[tuple[str, str]] = []
     if not observations:
         resolved_dir = skill_dir.resolve()
@@ -356,7 +242,6 @@ def _detect_skill_license(
             if cur == root_spec.path or cur.parent == cur:
                 break
             cur = cur.parent
-        # Also inspect immediate resolved target ancestors if skill_dir is a junction/symlink
         if _is_link_or_junction(skill_dir):
             rcur = resolved_dir.parent
             for _ in range(3):
@@ -370,18 +255,17 @@ def _detect_skill_license(
                 continue
             for child in sorted(anc.iterdir(), key=lambda p: p.name.casefold()):
                 if child.is_file() and child.name.casefold() in LICENSE_FILENAMES:
-                    labels = _extract_license_file_labels(child.read_bytes())
+                    labels = extract_license_file_labels(child.read_bytes(), is_notice=False)
                     if not labels:
                         gaps.append("unrecognized_license_file_text")
-                        inherited.append((f"enclosing_license_unrecognized:{child.name}", _UNRECOGNIZED_LABEL))
+                        inherited.append((f"enclosing_license_unrecognized:{child.name}", UNRECOGNIZED_LABEL))
                     else:
                         for lbl in labels:
-                            if lbl == _UNRECOGNIZED_LABEL:
+                            if lbl == UNRECOGNIZED_LABEL:
                                 gaps.append("unrecognized_license_file_text")
-                                inherited.append((f"enclosing_license_unrecognized:{child.name}", _UNRECOGNIZED_LABEL))
+                                inherited.append((f"enclosing_license_unrecognized:{child.name}", UNRECOGNIZED_LABEL))
                             else:
                                 inherited.append((f"enclosing_license:{child.name}", lbl))
-                    break
             if inherited:
                 break
 
@@ -394,8 +278,8 @@ def _detect_skill_license(
 
     unique_labels = list(dict.fromkeys(lbl for _, lbl in all_obs))
     ev_sources = tuple(src for src, _ in all_obs)
-    if _UNRECOGNIZED_LABEL in unique_labels:
-        named = [lbl for lbl in unique_labels if lbl != _UNRECOGNIZED_LABEL]
+    if UNRECOGNIZED_LABEL in unique_labels:
+        named = [lbl for lbl in unique_labels if lbl != UNRECOGNIZED_LABEL]
         if not named:
             gaps.append("skill_license_unknown_or_missing")
             return (
@@ -403,7 +287,7 @@ def _detect_skill_license(
                 tuple(gaps),
             )
         conflicts = tuple(
-            f"{src}:{'unrecognized' if lbl == _UNRECOGNIZED_LABEL else lbl}" for src, lbl in all_obs
+            f"{src}:{'unrecognized' if lbl == UNRECOGNIZED_LABEL else lbl}" for src, lbl in all_obs
         )
         gaps.append("skill_license_conflict")
         return (
@@ -413,6 +297,20 @@ def _detect_skill_license(
                 evidence_sources=ev_sources,
                 conflicts=conflicts,
             ),
+            tuple(gaps),
+        )
+    if all(lbl != UNRECOGNIZED_LABEL and is_restricted_license_label(lbl) for lbl in unique_labels):
+        chosen_restricted = (
+            unique_labels[0]
+            if all(
+                lbl.casefold() in unique_labels[0].casefold() or unique_labels[0].casefold() in lbl.casefold()
+                for lbl in unique_labels
+            )
+            else " / ".join(unique_labels)
+        )
+        gaps.append("restricted_or_proprietary_license")
+        return (
+            LicenseInfo(spdx_or_label=chosen_restricted, status=LicenseStatus.RESTRICTED, evidence_sources=ev_sources),
             tuple(gaps),
         )
     if len(unique_labels) > 1:
@@ -558,13 +456,13 @@ def _resolve_resource_label_set(
     """Resolve restricted/conflicting/unrecognized label tuples fail-closed; return None for single valid SPDX."""
     if not labels:
         return None
-    cleaned = [lbl if lbl != _UNRECOGNIZED_LABEL else "unrecognized" for lbl in labels]
+    cleaned = [lbl if lbl != UNRECOGNIZED_LABEL else "unrecognized" for lbl in labels]
     if any(is_restricted_license_label(lbl) for lbl in labels):
         return (
             LicenseInfo(spdx_or_label=" / ".join(cleaned), status=LicenseStatus.RESTRICTED, evidence_sources=(ev_src,)),
             (restricted_gap,),
         )
-    if len(labels) > 1 or _UNRECOGNIZED_LABEL in labels:
+    if len(labels) > 1 or UNRECOGNIZED_LABEL in labels:
         return (
             LicenseInfo(
                 spdx_or_label=" / ".join(cleaned) + " (conflict)",
@@ -592,7 +490,7 @@ def _classify_bundled_resource_license(
 ) -> tuple[LicenseInfo, tuple[str, ...], bool]:
     """Evaluate a bundled file's own license evidence fail-closed without overwriting explicit declarations."""
     if is_license_file:
-        labels = _extract_license_file_labels(raw)
+        labels = extract_license_file_labels(raw, is_notice=False)
         if not labels:
             return (
                 LicenseInfo(
@@ -626,9 +524,9 @@ def _classify_bundled_resource_license(
         )
 
     if is_notice_candidate:
-        labels = _extract_license_file_labels(raw)
+        labels = extract_license_file_labels(raw, is_notice=True)
         if any(is_restricted_license_label(lbl) for lbl in labels):
-            cleaned = [lbl if lbl != _UNRECOGNIZED_LABEL else "unrecognized" for lbl in labels]
+            cleaned = [lbl if lbl != UNRECOGNIZED_LABEL else "unrecognized" for lbl in labels]
             return (
                 LicenseInfo(
                     spdx_or_label=" / ".join(cleaned),
@@ -654,13 +552,23 @@ def _classify_bundled_resource_license(
                 len(raw.strip()) > 0,
             )
         if len(labels) > 1 or (len(labels) == 1 and labels[0] in PERMISSIVE_SPDX_LICENSES):
-            cleaned = [lbl if lbl != _UNRECOGNIZED_LABEL else "unrecognized" for lbl in labels]
+            cleaned = [lbl if lbl != UNRECOGNIZED_LABEL else "unrecognized" for lbl in labels]
             return (
                 LicenseInfo(
                     spdx_or_label=" / ".join(cleaned) + " (conflict)",
                     status=LicenseStatus.CONFLICTING,
                     evidence_sources=(f"notice_file:{name}",),
                     conflicts=tuple(f"notice_file:{name}:{lbl}" for lbl in cleaned),
+                ),
+                ("bundled_notice_requires_license_review",),
+                False,
+            )
+        if len(labels) == 1 and labels[0] != UNRECOGNIZED_LABEL:
+            return (
+                LicenseInfo(
+                    spdx_or_label=labels[0],
+                    status=LicenseStatus.UNKNOWN,
+                    evidence_sources=(f"notice_file:{name}",),
                 ),
                 ("bundled_notice_requires_license_review",),
                 False,
@@ -676,18 +584,13 @@ def _classify_bundled_resource_license(
         )
 
     text = raw.decode("utf-8", errors="replace")
-    top_hdr_labels = _extract_spdx_headers(text[:4096])
-    all_hdr_labels = _extract_spdx_headers(text)
-    body_restricted = _detect_body_restricted_labels(text.casefold(), include_acronyms=False)
-    extra_hdrs = all_hdr_labels if len(set(all_hdr_labels)) > 1 else []
-    restricted_or_extra = [
-        lbl
-        for lbl in (*all_hdr_labels, *body_restricted)
-        if is_restricted_license_label(lbl) or lbl == _UNRECOGNIZED_LABEL or lbl not in PERMISSIVE_SPDX_LICENSES
-    ]
-    asset_labels = tuple(dict.fromkeys([*top_hdr_labels, *extra_hdrs, *restricted_or_extra]))
+    is_md = Path(name).suffix.lower() in {".md", ".markdown"}
+    hdr_labels = extract_spdx_headers(text, is_markdown=is_md)
+    scan_text = strip_markdown_fenced_blocks(text) if is_md else text
+    body_restricted = detect_body_restricted_labels(scan_text.casefold(), include_acronyms=False)
+    asset_labels = tuple(dict.fromkeys([*hdr_labels, *body_restricted]))
     if asset_labels:
-        ev_src = f"spdx_header:{name}" if (top_hdr_labels or all_hdr_labels) else f"license_clause:{name}"
+        ev_src = f"spdx_header:{name}" if hdr_labels else f"license_clause:{name}"
         non_permissive = _resolve_resource_label_set(
             asset_labels,
             ev_src,
@@ -734,11 +637,12 @@ def _build_entry(
     files = _collect_bundle_files(skill_dir)
 
     skill_md_bytes = next(raw for name, raw, _ in files if name == "SKILL.md")
-    fm = _parse_frontmatter(skill_md_bytes.decode("utf-8", errors="replace"))
+    skill_md_text = skill_md_bytes.decode("utf-8", errors="replace")
+    fm = parse_frontmatter(skill_md_text)
     skill_name = fm.get("name") or Path(rel_posix).name
     version = fm.get("version")
 
-    skill_license, skill_gaps = _detect_skill_license(skill_dir, root_spec, fm)
+    skill_license, skill_gaps = _detect_skill_license(skill_dir, root_spec, fm, skill_md_text=skill_md_text)
 
     payloads = [
         ImportResourcePayload(
@@ -757,7 +661,6 @@ def _build_entry(
     has_executables = False
     notice_present = False
     extra_gaps: list[str] = []
-    notice_names = LICENSE_FILENAMES | {"notice", "notice.txt", "notice.md", "copying.md"}
     for name, raw, exec_flag in files:
         insp = inspect_resource_inertly(
             name,
@@ -769,17 +672,12 @@ def _build_entry(
         if name == "SKILL.md":
             continue
         fname = Path(name).name.casefold()
-        is_notice_candidate = (
-            fname in (notice_names - LICENSE_FILENAMES)
-            or "third_party" in fname
-            or "third-party" in fname
-        )
         res_license, res_gaps, res_notice = _classify_bundled_resource_license(
             name,
             raw,
             skill_license,
             is_license_file=(fname in LICENSE_FILENAMES),
-            is_notice_candidate=is_notice_candidate,
+            is_notice_candidate=is_notice_candidate_name(name),
         )
         extra_gaps.extend(res_gaps)
         if res_notice:
@@ -1094,18 +992,100 @@ def write_inventory_reports(
     local_report: CatalogInventoryReport,
     decisions_report: DecisionsNeededReport,
 ) -> dict[str, str]:
-    """Write the three inventory JSON files with deterministic formatting and return SHA-256 digests."""
+    """Stage with fsync and atomically replace all three inventory JSON files with linked source digests."""
     output_dir.mkdir(parents=True, exist_ok=True)
-    targets = {
-        "inventory_agency_agents_v1.json": agency_report.to_dict(),
-        "inventory_local_skills_v1.json": local_report.to_dict(),
-        "inventory_decisions_needed_v1.json": decisions_report.to_dict(),
+    agency_raw = (
+        json.dumps(agency_report.to_dict(), ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    ).encode("utf-8")
+    local_raw = (
+        json.dumps(local_report.to_dict(), ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    ).encode("utf-8")
+    agency_dig = digest_bytes(agency_raw)
+    local_dig = digest_bytes(local_raw)
+    linked_summary = dict(decisions_report.summary)
+    linked_summary["source_report_digests"] = {
+        "inventory_agency_agents_v1.json": agency_dig,
+        "inventory_local_skills_v1.json": local_dig,
     }
+    linked_decisions = DecisionsNeededReport(
+        schema_version=decisions_report.schema_version,
+        generated_at=decisions_report.generated_at,
+        owner_approval_required=decisions_report.owner_approval_required,
+        summary=linked_summary,
+        decisions=decisions_report.decisions,
+    )
+    decisions_raw = (
+        json.dumps(linked_decisions.to_dict(), ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    ).encode("utf-8")
+    decisions_dig = digest_bytes(decisions_raw)
+    payloads = (
+        ("inventory_agency_agents_v1.json", agency_raw),
+        ("inventory_local_skills_v1.json", local_raw),
+        ("inventory_decisions_needed_v1.json", decisions_raw),
+    )
+    staged: list[tuple[Path, Path]] = []
+    try:
+        for filename, raw in payloads:
+            fd, tmp_name = tempfile.mkstemp(prefix=f".{filename}.", suffix=".tmp", dir=str(output_dir))
+            tmp_path = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(raw)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            except BaseException:
+                tmp_path.unlink(missing_ok=True)
+                raise
+            staged.append((tmp_path, output_dir / filename))
+        for tmp_path, dest_path in staged:
+            os.replace(tmp_path, dest_path)
+    finally:
+        for tmp_path, _ in staged:
+            tmp_path.unlink(missing_ok=True)
+    return {
+        "inventory_agency_agents_v1.json": agency_dig,
+        "inventory_local_skills_v1.json": local_dig,
+        "inventory_decisions_needed_v1.json": decisions_dig,
+    }
+
+
+def verify_inventory_generation(output_dir: Path) -> dict[str, str]:
+    """Verify the three published inventory JSON reports exist, parse cleanly, and match one coherent generation."""
+    names = (
+        "inventory_agency_agents_v1.json",
+        "inventory_local_skills_v1.json",
+        "inventory_decisions_needed_v1.json",
+    )
     digests: dict[str, str] = {}
-    for filename, payload in targets.items():
-        raw = (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
-        (output_dir / filename).write_bytes(raw)
-        digests[filename] = digest_bytes(raw)
+    parsed: dict[str, dict[str, object]] = {}
+    for name in names:
+        path = output_dir / name
+        if not path.is_file():
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"missing inventory report: {name}")
+        try:
+            raw = path.read_bytes()
+            doc = json.loads(raw.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"corrupt or truncated inventory report: {name}") from exc
+        if not isinstance(doc, dict):
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"invalid inventory object: {name}")
+        digests[name] = digest_bytes(raw)
+        parsed[name] = doc
+
+    dec_doc = parsed["inventory_decisions_needed_v1.json"]
+    summary = dec_doc.get("summary")
+    if not isinstance(summary, dict):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "missing decisions summary")
+    linked = summary.get("source_report_digests")
+    expected_linked = {
+        "inventory_agency_agents_v1.json": digests["inventory_agency_agents_v1.json"],
+        "inventory_local_skills_v1.json": digests["inventory_local_skills_v1.json"],
+    }
+    if linked != expected_linked:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "mixed or partial inventory generation detected")
+    gens = {doc.get("generated_at") for doc in parsed.values()}
+    if len(gens) != 1 or not isinstance(next(iter(gens)), str):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "inconsistent generated_at across inventory reports")
     return digests
 
 

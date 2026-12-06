@@ -26,6 +26,7 @@ from superbrain.domain.lessons._egress_utils import (
     intersect_conditions,
     not_run_result,
     resolve_store_id,
+    resolve_trust_generation,
     validate_outbound_clean,
 )
 from superbrain.domain.lessons._lifecycle_types import invalid_lesson_input as _invalid
@@ -131,6 +132,7 @@ def resolve_conflicted_lesson(
         raise _invalid("resolve_conflicted_lesson requires conflicted lesson")
     spec = _lc.require_transition(LessonState.CONFLICTED, target_state, approval.actor)
     store_id = resolve_store_id(expected_store_id, policy)
+    trust_gen = resolve_trust_generation(current_trust_generation, policy)
     if target_state is LessonState.ACTIVE:
         blocked = _lc.check_policy_admission(lesson, policy=policy)
         if blocked is not None:
@@ -145,7 +147,7 @@ def resolve_conflicted_lesson(
         target_digest = lesson.content_digest
     err = _lc.validate_approval_tuple(
         approval, expected_actions=_CONFLICT_ACTIONS[target_state], lesson=lesson, expected_store_id=store_id,
-        current_trust_generation=current_trust_generation, expected_content_digest=target_digest,
+        current_trust_generation=trust_gen, expected_content_digest=target_digest,
     )
     if err is not None:
         raise _invalid(err)
@@ -179,12 +181,13 @@ def reactivate_from_suspended(
     if not isinstance(active_lessons, Sequence) or not all(isinstance(x, LessonRecord) for x in active_lessons):
         raise _invalid("active_lessons must be a sequence of LessonRecord")
     store_id = resolve_store_id(expected_store_id, policy)
+    trust_gen = resolve_trust_generation(current_trust_generation, policy)
     blocked = _lc.check_policy_admission(lesson, policy=policy)
     if blocked is not None:
         raise _invalid(blocked[0])
     err = _lc.validate_approval_tuple(
         approval, expected_actions=("approve",), lesson=lesson,
-        expected_store_id=store_id, current_trust_generation=current_trust_generation,
+        expected_store_id=store_id, current_trust_generation=trust_gen,
     )
     if err is not None:
         raise _invalid(err)
@@ -214,22 +217,25 @@ def evaluate_lesson_lifecycle_oracle(
     lesson: LessonRecord, *, active_lessons: Sequence[LessonRecord], policy: LessonEgressPolicy,
     conflict_checker: _lp.ConflictCheckerPort | None = None, expected_store_id: str | None = None,
     current_trust_generation: int | None = None, allow_proposed_taxonomy: bool = False,
-    recorded_at: str = "2026-12-06T00:00:00Z",
+    recorded_at: str = "2026-12-06T00:00:00Z", merge_approval: _lp.LessonApprovalEvidence | None = None,
 ) -> LessonOracleAssessment:
     """Evaluate proof verification, Conflict Review, serving, and egress as independent assertions."""
     store_id = resolve_store_id(expected_store_id, policy)
+    trust_gen = resolve_trust_generation(current_trust_generation, policy)
     current = lesson
     if current.state is LessonState.CANDIDATE:
         proof_res, queued = _lc.verify_and_queue_conflict_check(
             current, policy_epoch=policy.policy_epoch, recorded_at=recorded_at, expected_store_id=store_id,
-            current_trust_generation=current_trust_generation, allow_proposed_taxonomy=allow_proposed_taxonomy,
+            current_trust_generation=trust_gen, allow_proposed_taxonomy=allow_proposed_taxonomy,
+            merge_approval=merge_approval,
         )
         if queued is not None:
             current = queued.lesson
     else:
         proof_res = _lc.verify_lesson_proof(
             current, current.proof_lineage, expected_store_id=store_id,
-            current_trust_generation=current_trust_generation, allow_proposed_taxonomy=allow_proposed_taxonomy,
+            current_trust_generation=trust_gen, allow_proposed_taxonomy=allow_proposed_taxonomy,
+            merge_approval=merge_approval,
         )
     if current.state is LessonState.PENDING_CONFLICT_CHECK:
         conflict_res, reviewed = run_conflict_review(
@@ -268,28 +274,31 @@ def _dedupe_proof_lineage(proofs: Sequence[_lp.LessonProofRecord]) -> tuple[_lp.
     return tuple(by_digest.values())
 
 
+def _collect_subject_targets(parents: Sequence[LessonRecord]) -> dict[tuple[str, int], str]:
+    targets: dict[tuple[str, int], str] = {}
+    for parent in parents:
+        for pid, prev, pdigest in (
+            (parent.lesson_id, parent.revision, parent.content_digest),
+            *parent.provenance.merged_from,
+        ):
+            prev_dig = targets.get((pid, prev))
+            if prev_dig is not None and prev_dig != pdigest:
+                raise _invalid("conflicting merged parent digest")
+            targets[(pid, prev)] = pdigest
+    return targets
+
+
 def _parent_confirmed_keys(
-    parents: tuple[LessonRecord, LessonRecord],
+    parents: tuple[LessonRecord, ...],
     proofs: Sequence[_lp.LessonProofRecord],
     *,
     store_id: str | None,
     trust_gen: int | None,
-) -> tuple[tuple[str, str, str], ...]:
+) -> tuple[tuple[tuple[str, str, str], ...], tuple[str, ...]]:
     owner_id = parents[0].owner_id
-    subject_targets: dict[tuple[str, int], str] = {}
-    for parent in parents:
-        key = (parent.lesson_id, parent.revision)
-        prev_digest = subject_targets.get(key)
-        if prev_digest is not None and prev_digest != parent.content_digest:
-            raise _invalid("conflicting merged parent digest")
-        subject_targets[key] = parent.content_digest
-        for pid, prev, pdigest in parent.provenance.merged_from:
-            akey = (pid, prev)
-            existing = subject_targets.get(akey)
-            if existing is not None and existing != pdigest:
-                raise _invalid("conflicting merged parent digest")
-            subject_targets[akey] = pdigest
+    subject_targets = _collect_subject_targets(parents)
     keys: set[tuple[str, str, str]] = set()
+    failures: list[str] = []
     for p in proofs:
         if p.source is not EvidenceSource.USER_CONFIRMED:
             continue
@@ -308,7 +317,9 @@ def _parent_confirmed_keys(
         )
         if err is None:
             keys.add(p.independence_key())
-    return tuple(sorted(keys))
+        else:
+            failures.append(err)
+    return tuple(sorted(keys)), tuple(failures)
 
 
 def merge_lessons(
@@ -343,6 +354,8 @@ def merge_lessons(
             raise _invalid(blocked[0])
         _lc.require_transition(src.state, LessonState.SUPERSEDED, actor)
     store_id = resolve_store_id(expected_store_id, policy)
+    trust_gen = resolve_trust_generation(current_trust_generation, policy)
+    _collect_subject_targets((lesson_a, lesson_b))
     content_digest = _lp.compute_lesson_content_digest(merged_l0, merged_content, merged_applicability)
     deduped_proofs = _dedupe_proof_lineage((*lesson_a.proof_lineage, *lesson_b.proof_lineage))
     p_refs = {(ls.lesson_id, ls.revision, ls.content_digest) for ls in (lesson_a, lesson_b)}
@@ -364,28 +377,28 @@ def merge_lessons(
     if approval is not None:
         err = _lc.validate_approval_tuple(
             approval, expected_actions=("approve",), lesson=probe,
-            expected_store_id=store_id, current_trust_generation=current_trust_generation,
+            expected_store_id=store_id, current_trust_generation=trust_gen,
         )
         if err is not None:
             raise _invalid(err)
     proof_res = _lc.verify_lesson_proof(
         probe, deduped_proofs, expected_store_id=store_id,
-        current_trust_generation=current_trust_generation, allow_proposed_taxonomy=allow_proposed_taxonomy,
+        current_trust_generation=trust_gen, allow_proposed_taxonomy=allow_proposed_taxonomy,
+        merge_approval=approval,
     )
-    parent_uc_keys = _parent_confirmed_keys(
-        (lesson_a, lesson_b), deduped_proofs, store_id=store_id, trust_gen=current_trust_generation
-    )
-    verified_uc_parents = any(
-        src.source is EvidenceSource.USER_CONFIRMED and src.state is not LessonState.CANDIDATE
-        for src in (lesson_a, lesson_b)
-    )
+    keys_a, errs_a = _parent_confirmed_keys((lesson_a,), lesson_a.proof_lineage, store_id=store_id, trust_gen=trust_gen)
+    keys_b, errs_b = _parent_confirmed_keys((lesson_b,), lesson_b.proof_lineage, store_id=store_id, trust_gen=trust_gen)
+    parent_uc_keys = tuple(sorted(set(keys_a) | set(keys_b)))
+    any_uc_parent = False
+    for src, src_keys, src_errs in ((lesson_a, keys_a, errs_a), (lesson_b, keys_b, errs_b)):
+        if src.source is EvidenceSource.USER_CONFIRMED and src.state is not LessonState.CANDIDATE:
+            any_uc_parent = True
+            if not src_keys or src_errs:
+                raise _invalid(src_errs[0] if src_errs else "invalid or stale parent user_confirmed approval")
+    if (any_uc_parent or parent_uc_keys) and approval is None:
+        raise _invalid("merging user_confirmed lessons requires owner approval binding merged content")
     is_proposed = lesson_a.taxonomy_kind in (ProofTaxonomyKind.WORLD, ProofTaxonomyKind.SUCCESSFUL_STRATEGY)
     uc_allowed = (not is_proposed) or (lesson_a.taxonomy_kind is ProofTaxonomyKind.WORLD and allow_proposed_taxonomy)
-    if not (proof_res.verified and proof_res.measured_effective) and (verified_uc_parents or parent_uc_keys):
-        if approval is None:
-            raise _invalid("merging user_confirmed lessons requires owner approval binding merged content")
-        if verified_uc_parents and not parent_uc_keys:
-            raise _invalid("invalid or stale parent user_confirmed approval")
     if proof_res.verified:
         next_state = LessonState.PENDING_CONFLICT_CHECK
         merged_source = EvidenceSource.TOOL_OBSERVED if proof_res.measured_effective else EvidenceSource.USER_CONFIRMED

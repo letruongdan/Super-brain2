@@ -1073,6 +1073,10 @@
     "agency_pack_decisions": 2,
     "all_status_proposed": true,
     "local_skill_decisions": 18,
+    "source_report_digests": {
+      "inventory_agency_agents_v1.json": "sha256:aecde157bc8bdab017c17f55217a143c6fc34bed6d43c0109086a6bbf11e014d",
+      "inventory_local_skills_v1.json": "sha256:8a318614c255a5b9e16200929dec0d88d66f2389bef14b33bd3024fa7aea5856"
+    },
     "total_affected_entries": 637,
     "total_decision_items": 20
   }

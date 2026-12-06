@@ -8,10 +8,19 @@ from types import MappingProxyType
 
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.lessons import (
+    ApplicabilityCondition,
+    CommandObservation,
+    EvidenceSource,
+    IngestionChannel,
+    InterveningChange,
+    LessonApprovalEvidence,
     LessonJsonMixin,
     LessonLedgerEntry,
+    LessonProofRecord,
     LessonRecord,
     LessonState,
+    ProofTaxonomyKind,
+    SourceVerification,
 )
 
 
@@ -137,3 +146,67 @@ class LessonTransitionResult(LessonJsonMixin):
     lesson: LessonRecord
     ledger_entry: LessonLedgerEntry
     policy_epoch_incremented: bool = False
+
+
+def normalize_evidence_submission(
+    *,
+    proof_id: str,
+    lesson_id: str,
+    lesson_revision: int,
+    taxonomy_kind: ProofTaxonomyKind,
+    channel: IngestionChannel,
+    task_id: str,
+    session_ref: str | None,
+    source_snapshot_id: str,
+    claim_criterion: str,
+    conclusion_scope: ApplicabilityCondition,
+    native_host_receipt_verified: bool = False,
+    client_claimed_source: str | None = None,
+    red_run: CommandObservation | None = None,
+    intervening_change: InterveningChange | None = None,
+    green_run: CommandObservation | None = None,
+    approval: LessonApprovalEvidence | None = None,
+    observation_summary: str | None = None,
+) -> LessonProofRecord:
+    """Assign ``source`` and ``source_verification`` strictly from channel/receipts; ignore client claims."""
+    _ = client_claimed_source  # Untrusted client claims are never honored (§8.2).
+    if type(native_host_receipt_verified) is not bool:
+        raise invalid_lesson_input("boolean native_host_receipt_verified required")
+    if channel is IngestionChannel.SUBMIT_EPISODE:
+        if session_ref is None:
+            raise invalid_lesson_input("submit_episode requires session_ref")
+        source, verification = EvidenceSource.AGENT_REPORTED, SourceVerification.UNAVAILABLE
+    elif channel is IngestionChannel.CAPTURE_ADAPTER:
+        if session_ref is None:
+            raise invalid_lesson_input("capture_adapter requires session_ref")
+        source = EvidenceSource.TOOL_OBSERVED
+        verification = (
+            SourceVerification.VERIFIED_HOST if native_host_receipt_verified else SourceVerification.UNVERIFIED
+        )
+    elif channel is IngestionChannel.APPROVAL_GATE:
+        if approval is None or approval.action != "lesson_confirm":
+            raise invalid_lesson_input("approval_gate submission requires lesson_confirm approval")
+        source, verification = EvidenceSource.USER_CONFIRMED, SourceVerification.VERIFIED_HOST
+    else:
+        raise invalid_lesson_input("invalid ingestion channel")
+
+    is_gate = channel is IngestionChannel.APPROVAL_GATE
+    return LessonProofRecord(
+        proof_id=proof_id,
+        lesson_id=lesson_id,
+        lesson_revision=lesson_revision,
+        taxonomy_kind=taxonomy_kind,
+        channel=channel,
+        source=source,
+        source_verification=verification,
+        task_id=task_id,
+        session_ref=session_ref,
+        source_snapshot_id=source_snapshot_id,
+        claim_criterion=claim_criterion,
+        conclusion_scope=conclusion_scope,
+        red_run=None if is_gate else red_run,
+        intervening_change=None if is_gate else intervening_change,
+        green_run=None if is_gate else green_run,
+        approval=approval,
+        observation_summary=observation_summary,
+    )

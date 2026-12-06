@@ -2656,7 +2656,8 @@
           "license_info": {
             "conflicts": [],
             "evidence_sources": [
-              "skill_frontmatter"
+              "skill_frontmatter",
+              "skill_md_clause"
             ],
             "obligations": [],
             "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
@@ -2690,7 +2691,8 @@
           "license_info": {
             "conflicts": [],
             "evidence_sources": [
-              "skill_frontmatter"
+              "skill_frontmatter",
+              "skill_md_clause"
             ],
             "obligations": [],
             "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
@@ -2707,7 +2709,8 @@
           "license_info": {
             "conflicts": [],
             "evidence_sources": [
-              "skill_frontmatter"
+              "skill_frontmatter",
+              "skill_md_clause"
             ],
             "obligations": [],
             "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
@@ -2724,7 +2727,8 @@
           "license_info": {
             "conflicts": [],
             "evidence_sources": [
-              "skill_frontmatter"
+              "skill_frontmatter",
+              "skill_md_clause"
             ],
             "obligations": [],
             "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
@@ -2741,7 +2745,8 @@
           "license_info": {
             "conflicts": [],
             "evidence_sources": [
-              "skill_frontmatter"
+              "skill_frontmatter",
+              "skill_md_clause"
             ],
             "obligations": [],
             "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
@@ -2758,7 +2763,8 @@
           "license_info": {
             "conflicts": [],
             "evidence_sources": [
-              "skill_frontmatter"
+              "skill_frontmatter",
+              "skill_md_clause"
             ],
             "obligations": [],
             "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
@@ -2775,7 +2781,8 @@
           "license_info": {
             "conflicts": [],
             "evidence_sources": [
-              "skill_frontmatter"
+              "skill_frontmatter",
+              "skill_md_clause"
             ],
             "obligations": [],
             "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
@@ -2792,7 +2799,8 @@
           "license_info": {
             "conflicts": [],
             "evidence_sources": [
-              "skill_frontmatter"
+              "skill_frontmatter",
+              "skill_md_clause"
             ],
             "obligations": [],
             "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
@@ -2809,7 +2817,8 @@
           "license_info": {
             "conflicts": [],
             "evidence_sources": [
-              "skill_frontmatter"
+              "skill_frontmatter",
+              "skill_md_clause"
             ],
             "obligations": [],
             "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
@@ -2826,7 +2835,8 @@
           "license_info": {
             "conflicts": [],
             "evidence_sources": [
-              "skill_frontmatter"
+              "skill_frontmatter",
+              "skill_md_clause"
             ],
             "obligations": [],
             "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
@@ -2843,7 +2853,8 @@
           "license_info": {
             "conflicts": [],
             "evidence_sources": [
-              "skill_frontmatter"
+              "skill_frontmatter",
+              "skill_md_clause"
             ],
             "obligations": [],
             "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
@@ -2860,7 +2871,8 @@
           "license_info": {
             "conflicts": [],
             "evidence_sources": [
-              "skill_frontmatter"
+              "skill_frontmatter",
+              "skill_md_clause"
             ],
             "obligations": [],
             "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
@@ -2877,7 +2889,8 @@
           "license_info": {
             "conflicts": [],
             "evidence_sources": [
-              "skill_frontmatter"
+              "skill_frontmatter",
+              "skill_md_clause"
             ],
             "obligations": [],
             "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",
@@ -2904,7 +2917,8 @@
       "skill_license": {
         "conflicts": [],
         "evidence_sources": [
-          "skill_frontmatter"
+          "skill_frontmatter",
+          "skill_md_clause"
         ],
         "obligations": [],
         "spdx_or_label": "CC-BY-NC-4.0 (dữ liệu từ FinLang/investopedia-embedding-dataset)",

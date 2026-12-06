@@ -29,10 +29,12 @@ from superbrain.domain.lessons import (
     intersect_conditions,
     merge_lessons,
     normalize_evidence_submission,
+    reactivate_from_dormant,
     reactivate_from_suspended,
     resolve_conflicted_lesson,
     run_conflict_review,
     send_egress_lesson_batch,
+    verify_lesson_proof,
 )
 from superbrain.ports.lessons import (
     ApplicabilityCondition,
@@ -1131,3 +1133,197 @@ def test_r2_f2_multi_hop_merge_preserves_origins_and_ancestor_user_confirmations
     assert pos_pc.merged_lesson.source is EvidenceSource.USER_CONFIRMED
     assert pos_pc.independent_proof_count == 3
     assert pos_pc.merged_lesson.provenance.origin_lesson_ids == ("p-a", "p-b", "p-c", "pm1")
+
+
+def test_r3_lifecycle_reassessment_per_branch_authority_and_diamond_merge() -> None:
+    scope = ApplicabilityCondition(topic="r3_merge_reassess", os_families=("windows",))
+    pol = _policy()
+
+    def _pref_leaf(lid: str, appr_id: str, trust_gen: int = 1) -> LessonRecord:
+        base = replace(
+            _make_lesson(lesson_id=lid, repo_id="repo-alpha", l0=f"Pref {lid}", scope=scope, proofs=()),
+            claim_type=ClaimType.PREFERENCE,
+            taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION,
+        )
+        appr = LessonApprovalEvidence(
+            approval_id=appr_id, store_id="store-sp5-main", owner_id="owner-dan", trust_generation=trust_gen,
+            action="lesson_confirm", lesson_id=lid, lesson_revision=1, content_digest=base.content_digest,
+            channel="passkey_uv", assurance="human_verified", actor="user:cli",
+        )
+        proof = normalize_evidence_submission(
+            proof_id=f"pr-{lid}", lesson_id=lid, lesson_revision=1,
+            taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+            task_id=f"tk-{lid}", session_ref=None, source_snapshot_id="snap-1", claim_criterion="Pref",
+            conclusion_scope=scope, approval=appr,
+        )
+        return replace(
+            base, state=LessonState.ACTIVE, source=EvidenceSource.USER_CONFIRMED,
+            proof_lineage=(proof,), conflict_review_passed=True,
+        )
+
+    pa = _pref_leaf("r3-pa", "ap-r3-a", trust_gen=1)
+    pb = _pref_leaf("r3-pb", "ap-r3-b", trust_gen=1)
+    pm1_dig = compute_lesson_content_digest("Pref M1", "A+B", scope)
+    pm1_appr = LessonApprovalEvidence(
+        approval_id="ap-r3-pm1", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="approve", lesson_id="r3-pm1", lesson_revision=1, content_digest=pm1_dig,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    pm1_pending = merge_lessons(
+        pa, pb, merged_lesson_id="r3-pm1", merged_l0="Pref M1", merged_content="A+B",
+        merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T14:00:00Z",
+        policy_epoch=1, approval=pm1_appr, policy=pol, current_trust_generation=1,
+    ).merged_lesson
+
+    # 1. Lifecycle oracle reassessment on merged child (both pending & active) MUST verify consistently.
+    reassessed_pending = evaluate_lesson_lifecycle_oracle(pm1_pending, active_lessons=(), policy=pol)
+    assert reassessed_pending.proof_verification.verified is True
+    assert reassessed_pending.proof_verification.independent_proof_count == 2
+    assert reassessed_pending.serving_eligibility.eligible is True
+    assert reassessed_pending.final_lesson.state is LessonState.ACTIVE
+
+    reassessed_active = evaluate_lesson_lifecycle_oracle(
+        reassessed_pending.final_lesson, active_lessons=(), policy=pol, merge_approval=pm1_appr
+    )
+    assert reassessed_active.proof_verification.verified is True
+    assert reassessed_active.proof_verification.independent_proof_count == 2
+
+    # Unapproved CANDIDATE merged record fails unless merge_approval is supplied; dormant reactivation succeeds.
+    cand_forged = replace(pm1_pending, state=LessonState.CANDIDATE)
+    cand_res = evaluate_lesson_lifecycle_oracle(cand_forged, active_lessons=(), policy=pol)
+    assert cand_res.proof_verification.verified is False
+    assert (
+        verify_lesson_proof(
+            cand_forged, cand_forged.proof_lineage, expected_store_id="store-sp5-main",
+            current_trust_generation=1, merge_approval=pm1_appr,
+        ).verified
+        is True
+    )
+    dormant = replace(reassessed_pending.final_lesson, state=LessonState.DORMANT, conflict_review_passed=False)
+    dorm_appr = LessonApprovalEvidence(
+        approval_id="ap-r3-dorm", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="lesson_confirm", lesson_id="r3-pm1", lesson_revision=1, content_digest=dormant.content_digest,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    dorm_proof = normalize_evidence_submission(
+        proof_id="pr-dorm", lesson_id="r3-pm1", lesson_revision=1,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+        task_id="tk-dorm", session_ref=None, source_snapshot_id="snap-2", claim_criterion="Re-confirmed",
+        conclusion_scope=scope, approval=dorm_appr,
+    )
+    dorm_requeued = reactivate_from_dormant(
+        dormant, dorm_proof, policy_epoch=1, recorded_at="2026-12-06T14:05:00Z", policy=pol
+    ).lesson
+    assert dorm_requeued.state is LessonState.PENDING_CONFLICT_CHECK
+
+    # 2. Omitting store_id / trust_generation fails closed; valid branch cannot mask stale branch under live gen=2.
+    with pytest.raises(BrainError):
+        merge_lessons(
+            pa, pb, merged_lesson_id="r3-no-ctx", merged_l0="Pref M1", merged_content="A+B",
+            merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T14:00:00Z",
+            policy_epoch=1, approval=pm1_appr,
+        )
+
+    pol_gen2 = replace(_policy(), trust_generation=2)
+    pc_gen2 = _pref_leaf("r3-pc2", "ap-r3-c2", trust_gen=2)
+    pm1_active_gen1 = reassessed_pending.final_lesson
+    pm2_dig = compute_lesson_content_digest("Pref M2", "M1+C", scope)
+    pm2_appr_gen2 = LessonApprovalEvidence(
+        approval_id="ap-r3-pm2", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=2,
+        action="approve", lesson_id="r3-pm2", lesson_revision=1, content_digest=pm2_dig,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    with pytest.raises(BrainError):
+        merge_lessons(
+            pm1_active_gen1, pc_gen2, merged_lesson_id="r3-pm2", merged_l0="Pref M2", merged_content="M1+C",
+            merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T14:10:00Z",
+            policy_epoch=1, approval=pm2_appr_gen2, policy=pol_gen2,
+        )
+
+    # 3. Empirical tool proof on WORLD lesson never bypasses owner merge approval when other parent is USER_CONFIRMED.
+    w_uc_base = replace(
+        _make_lesson(lesson_id="w-uc", repo_id="repo-alpha", l0="World UC", scope=scope, proofs=()),
+        kind=LessonKind.WORLD, taxonomy_kind=ProofTaxonomyKind.WORLD, claim_type=ClaimType.PREFERENCE,
+    )
+    w_uc_appr = LessonApprovalEvidence(
+        approval_id="ap-w-uc", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="lesson_confirm", lesson_id="w-uc", lesson_revision=1, content_digest=w_uc_base.content_digest,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    w_uc_proof = normalize_evidence_submission(
+        proof_id="pr-w-uc", lesson_id="w-uc", lesson_revision=1, taxonomy_kind=ProofTaxonomyKind.WORLD,
+        channel=IngestionChannel.APPROVAL_GATE, task_id="tk-w-uc", session_ref=None,
+        source_snapshot_id="snap-w", claim_criterion="Pref world", conclusion_scope=scope, approval=w_uc_appr,
+    )
+    w_uc = replace(
+        w_uc_base, state=LessonState.ACTIVE, source=EvidenceSource.USER_CONFIRMED,
+        proof_lineage=(w_uc_proof,), conflict_review_passed=True,
+    )
+    wt1 = replace(
+        _tool_proof(proof_id="wt1", lesson_id="w-tool", task_id="tw1", session_ref="sha256:" + ("5" * 64), scope=scope),
+        taxonomy_kind=ProofTaxonomyKind.WORLD, observation_summary="Observed 1",
+    )
+    wt2 = replace(
+        _tool_proof(proof_id="wt2", lesson_id="w-tool", task_id="tw2", session_ref="sha256:" + ("6" * 64), scope=scope),
+        taxonomy_kind=ProofTaxonomyKind.WORLD, observation_summary="Observed 2",
+    )
+    w_tool = replace(
+        _make_lesson(lesson_id="w-tool", repo_id="repo-alpha", l0="World Tool", scope=scope, proofs=(wt1, wt2)),
+        kind=LessonKind.WORLD, taxonomy_kind=ProofTaxonomyKind.WORLD, claim_type=ClaimType.PREFERENCE,
+        state=LessonState.ACTIVE, source=EvidenceSource.TOOL_OBSERVED, conflict_review_passed=True,
+    )
+    with pytest.raises(BrainError):
+        merge_lessons(
+            w_uc, w_tool, merged_lesson_id="w-mix", merged_l0="World Mix", merged_content="Mix",
+            merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T14:15:00Z",
+            policy_epoch=1, policy=pol, allow_proposed_taxonomy=True,
+        )
+
+    # 4. Shared-ancestor diamond merge(merge(A, B), merge(A, C)) dedupes A cleanly; tampered digest fails.
+    def _act_tool(lid: str, pid: str, tid: str, ch: str) -> LessonRecord:
+        pr = _tool_proof(proof_id=pid, lesson_id=lid, task_id=tid, session_ref="sha256:" + (ch * 64), scope=scope)
+        return replace(
+            _make_lesson(lesson_id=lid, repo_id="repo-alpha", l0=f"Tool {lid}", scope=scope, proofs=(pr,)),
+            state=LessonState.ACTIVE, conflict_review_passed=True,
+        )
+
+    da = _act_tool("d-a", "dp-a", "dt-a", "a")
+    db = _act_tool("d-b", "dp-b", "dt-b", "b")
+    dc = _act_tool("d-c", "dp-c", "dt-c", "c")
+    dm1 = evaluate_lesson_lifecycle_oracle(
+        merge_lessons(
+            da, db, merged_lesson_id="d-m1", merged_l0="DM1", merged_content="A+B",
+            merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T14:20:00Z", policy_epoch=1, policy=pol,
+        ).merged_lesson,
+        active_lessons=(),
+        policy=pol,
+    ).final_lesson
+    dm2 = evaluate_lesson_lifecycle_oracle(
+        merge_lessons(
+            da, dc, merged_lesson_id="d-m2", merged_l0="DM2", merged_content="A+C",
+            merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T14:20:30Z", policy_epoch=1, policy=pol,
+        ).merged_lesson,
+        active_lessons=(),
+        policy=pol,
+    ).final_lesson
+    diamond = merge_lessons(
+        dm1, dm2, merged_lesson_id="d-top", merged_l0="Diamond", merged_content="M1+M2",
+        merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T14:21:00Z", policy_epoch=1, policy=pol,
+    )
+    assert diamond.merged_lesson.provenance.origin_lesson_ids == ("d-a", "d-b", "d-c", "d-m1", "d-m2")
+    assert diamond.deduped_proof_count == 3
+    assert diamond.independent_proof_count == 3
+
+    bad_dm2_prov = replace(
+        dm2.provenance,
+        merged_from=tuple(
+            (pid, rev, "sha256:" + ("f" * 64) if pid == "d-a" else dig) for pid, rev, dig in dm2.provenance.merged_from
+        ),
+    )
+    with pytest.raises(BrainError) as exc_diamond:
+        merge_lessons(
+            dm1, replace(dm2, provenance=bad_dm2_prov), merged_lesson_id="d-bad", merged_l0="Bad",
+            merged_content="Bad", merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T14:22:00Z",
+            policy_epoch=1, policy=pol,
+        )
+    assert exc_diamond.value.code is ErrorCode.INVALID_INPUT

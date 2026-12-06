@@ -14,6 +14,7 @@ from superbrain.domain.lessons._lifecycle_types import (
     ProofVerificationResult,
     ServingEligibilityResult,
     TransitionSpec,
+    normalize_evidence_submission,
 )
 from superbrain.domain.lessons._lifecycle_types import (
     invalid_lesson_input as _invalid,
@@ -21,10 +22,7 @@ from superbrain.domain.lessons._lifecycle_types import (
 from superbrain.ports.lessons import (
     ApplicabilityCondition,
     ClaimType,
-    CommandObservation,
     EvidenceSource,
-    IngestionChannel,
-    InterveningChange,
     LessonApprovalEvidence,
     LessonEgressPolicy,
     LessonLedgerEntry,
@@ -36,70 +34,6 @@ from superbrain.ports.lessons import (
     compute_lesson_content_digest,
     parse_utc_timestamp,
 )
-
-
-def normalize_evidence_submission(
-    *,
-    proof_id: str,
-    lesson_id: str,
-    lesson_revision: int,
-    taxonomy_kind: ProofTaxonomyKind,
-    channel: IngestionChannel,
-    task_id: str,
-    session_ref: str | None,
-    source_snapshot_id: str,
-    claim_criterion: str,
-    conclusion_scope: ApplicabilityCondition,
-    native_host_receipt_verified: bool = False,
-    client_claimed_source: str | None = None,
-    red_run: CommandObservation | None = None,
-    intervening_change: InterveningChange | None = None,
-    green_run: CommandObservation | None = None,
-    approval: LessonApprovalEvidence | None = None,
-    observation_summary: str | None = None,
-) -> LessonProofRecord:
-    """Assign ``source`` and ``source_verification`` strictly from channel/receipts; ignore client claims."""
-    _ = client_claimed_source  # Untrusted client claims are never honored (§8.2).
-    if type(native_host_receipt_verified) is not bool:
-        raise _invalid("boolean native_host_receipt_verified required")
-    if channel is IngestionChannel.SUBMIT_EPISODE:
-        if session_ref is None:
-            raise _invalid("submit_episode requires session_ref")
-        source, verification = EvidenceSource.AGENT_REPORTED, SourceVerification.UNAVAILABLE
-    elif channel is IngestionChannel.CAPTURE_ADAPTER:
-        if session_ref is None:
-            raise _invalid("capture_adapter requires session_ref")
-        source = EvidenceSource.TOOL_OBSERVED
-        verification = (
-            SourceVerification.VERIFIED_HOST if native_host_receipt_verified else SourceVerification.UNVERIFIED
-        )
-    elif channel is IngestionChannel.APPROVAL_GATE:
-        if approval is None or approval.action != "lesson_confirm":
-            raise _invalid("approval_gate submission requires lesson_confirm approval")
-        source, verification = EvidenceSource.USER_CONFIRMED, SourceVerification.VERIFIED_HOST
-    else:
-        raise _invalid("invalid ingestion channel")
-
-    is_gate = channel is IngestionChannel.APPROVAL_GATE
-    return LessonProofRecord(
-        proof_id=proof_id,
-        lesson_id=lesson_id,
-        lesson_revision=lesson_revision,
-        taxonomy_kind=taxonomy_kind,
-        channel=channel,
-        source=source,
-        source_verification=verification,
-        task_id=task_id,
-        session_ref=session_ref,
-        source_snapshot_id=source_snapshot_id,
-        claim_criterion=claim_criterion,
-        conclusion_scope=conclusion_scope,
-        red_run=None if is_gate else red_run,
-        intervening_change=None if is_gate else intervening_change,
-        green_run=None if is_gate else green_run,
-        approval=approval,
-        observation_summary=observation_summary,
-    )
 
 
 def scope_covers_lesson(
@@ -203,7 +137,9 @@ def validate_approval_subject(
             "rejected_approval_subject_mismatch",
         ),
         (approval.content_digest != expected_content_digest, "rejected_approval_digest_mismatch"),
+        (expected_store_id is None, "rejected_missing_store_id"),
         (expected_store_id is not None and approval.store_id != expected_store_id, "rejected_approval_store_mismatch"),
+        (current_trust_generation is None, "rejected_missing_trust_generation"),
         (
             current_trust_generation is not None and approval.trust_generation != current_trust_generation,
             "rejected_stale_trust_generation",
@@ -265,6 +201,64 @@ def _check_tool_proof_for_taxonomy(proof: LessonProofRecord, lesson: LessonRecor
     return "rejected_taxonomy_source_mismatch"
 
 
+def _merged_digest_map(lesson: LessonRecord) -> dict[tuple[str, int], str]:
+    targets: dict[tuple[str, int], str] = {}
+    for pid, prev, pdigest in lesson.provenance.merged_from:
+        prev_dig = targets.get((pid, prev))
+        if prev_dig is not None and prev_dig != pdigest:
+            raise _invalid("conflicting merged parent digest")
+        targets[(pid, prev)] = pdigest
+    return targets
+
+
+def _verify_user_confirmed_proof(
+    proof: LessonProofRecord,
+    lesson: LessonRecord,
+    *,
+    merged_targets: Mapping[tuple[str, int], str],
+    expected_store_id: str | None,
+    current_trust_generation: int | None,
+    merge_approval: LessonApprovalEvidence | None,
+) -> str | None:
+    if (proof.lesson_id, proof.lesson_revision) == (lesson.lesson_id, lesson.revision):
+        return validate_approval_tuple(
+            proof.approval,
+            expected_actions=("lesson_confirm",),
+            lesson=lesson,
+            expected_store_id=expected_store_id,
+            current_trust_generation=current_trust_generation,
+        )
+    target_digest = merged_targets.get((proof.lesson_id, proof.lesson_revision))
+    if target_digest is None:
+        return "rejected_approval_subject_mismatch"
+    if lesson.provenance.merge_rule_status != "owner_approved" or lesson.provenance.merge_approval_id is None:
+        return "rejected_missing_merge_approval"
+    if merge_approval is not None:
+        m_err = validate_approval_tuple(
+            merge_approval,
+            expected_actions=("approve",),
+            lesson=lesson,
+            expected_store_id=expected_store_id,
+            current_trust_generation=current_trust_generation,
+        )
+        if m_err is not None:
+            return m_err
+        if merge_approval.approval_id != lesson.provenance.merge_approval_id:
+            return "rejected_merge_approval_id_mismatch"
+    elif lesson.state in (LessonState.CANDIDATE, LessonState.DORMANT):
+        return "rejected_missing_merge_approval"
+    return validate_approval_subject(
+        proof.approval,
+        expected_actions=("lesson_confirm",),
+        expected_owner_id=lesson.owner_id,
+        expected_lesson_id=proof.lesson_id,
+        expected_lesson_revision=proof.lesson_revision,
+        expected_content_digest=target_digest,
+        expected_store_id=expected_store_id,
+        current_trust_generation=current_trust_generation,
+    )
+
+
 def verify_lesson_proof(
     lesson: LessonRecord,
     proofs: Sequence[LessonProofRecord],
@@ -272,6 +266,7 @@ def verify_lesson_proof(
     expected_store_id: str | None = None,
     current_trust_generation: int | None = None,
     allow_proposed_taxonomy: bool = False,
+    merge_approval: LessonApprovalEvidence | None = None,
 ) -> ProofVerificationResult:
     """Evaluate proof verification strictly separating proof checks from Conflict Review and serving."""
     if not isinstance(lesson, LessonRecord) or type(allow_proposed_taxonomy) is not bool:
@@ -294,24 +289,34 @@ def verify_lesson_proof(
             False, "rejected_proposed_taxonomy_unapproved", 0, (), False, False, LessonState.CANDIDATE
         )
 
+    merged_targets = _merged_digest_map(lesson)
     agent_count = sum(1 for p in subject_proofs if p.source is EvidenceSource.AGENT_REPORTED)
     qualifying_keys: set[tuple[str, str, str]] = set()
     distinct_tasks: set[str] = set()
     user_confirmed_valid = False
+    direct_uc_valid = False
+    uc_failures: list[str] = []
     failures: list[str] = []
 
     for proof in subject_proofs:
         if proof.source is EvidenceSource.AGENT_REPORTED:
             continue
         if proof.source is EvidenceSource.USER_CONFIRMED:
-            err = validate_approval_tuple(
-                proof.approval, expected_actions=("lesson_confirm",), lesson=lesson,
-                expected_store_id=expected_store_id, current_trust_generation=current_trust_generation,
+            err = _verify_user_confirmed_proof(
+                proof,
+                lesson,
+                merged_targets=merged_targets,
+                expected_store_id=expected_store_id,
+                current_trust_generation=current_trust_generation,
+                merge_approval=merge_approval,
             )
             if err is None:
                 user_confirmed_valid = True
+                if (proof.lesson_id, proof.lesson_revision) == (lesson.lesson_id, lesson.revision):
+                    direct_uc_valid = True
                 qualifying_keys.add(proof.independence_key())
             else:
+                uc_failures.append(err)
                 failures.append(err)
             continue
         err = _check_tool_proof_for_taxonomy(proof, lesson)
@@ -320,6 +325,9 @@ def verify_lesson_proof(
             distinct_tasks.add(proof.task_id)
         else:
             failures.append(err)
+
+    if user_confirmed_valid and not direct_uc_valid and uc_failures:
+        user_confirmed_valid = False
 
     sorted_keys = tuple(sorted(qualifying_keys))
     if is_proposed:
@@ -375,7 +383,7 @@ def _transition(
 def verify_and_queue_conflict_check(
     lesson: LessonRecord, *, actor: str = "system:verifier", recorded_at: str = "2026-12-06T00:00:00Z",
     policy_epoch: int = 0, expected_store_id: str | None = None, current_trust_generation: int | None = None,
-    allow_proposed_taxonomy: bool = False,
+    allow_proposed_taxonomy: bool = False, merge_approval: LessonApprovalEvidence | None = None,
 ) -> tuple[ProofVerificationResult, LessonTransitionResult | None]:
     """Verify ``candidate`` lesson and queue into ``pending_conflict_check`` on pass; else fail closed."""
     if lesson.state is not LessonState.CANDIDATE:
@@ -383,6 +391,7 @@ def verify_and_queue_conflict_check(
     ver = verify_lesson_proof(
         lesson, lesson.proof_lineage, expected_store_id=expected_store_id,
         current_trust_generation=current_trust_generation, allow_proposed_taxonomy=allow_proposed_taxonomy,
+        merge_approval=merge_approval,
     )
     if not ver.verified:
         return ver, None
@@ -421,6 +430,7 @@ def reactivate_from_dormant(
     recorded_at: str = "2026-12-06T00:00:00Z", policy_epoch: int = 0,
     expected_store_id: str | None = None, current_trust_generation: int | None = None,
     policy: LessonEgressPolicy | None = None, allow_proposed_taxonomy: bool = False,
+    merge_approval: LessonApprovalEvidence | None = None,
 ) -> LessonTransitionResult:
     """Reactivate ``dormant -> pending_conflict_check`` ONLY with genuinely new independent qualifying proof."""
     spec = require_transition(lesson.state, LessonState.PENDING_CONFLICT_CHECK, actor)
@@ -431,7 +441,14 @@ def reactivate_from_dormant(
         raise _invalid(blocked[0])
     if policy is not None and expected_store_id is not None and expected_store_id != policy.store_id:
         raise _invalid("expected_store_id does not match policy.store_id")
+    if (
+        policy is not None
+        and current_trust_generation is not None
+        and current_trust_generation != policy.trust_generation
+    ):
+        raise _invalid("current_trust_generation does not match policy.trust_generation")
     store_id = expected_store_id if policy is None else (expected_store_id or policy.store_id)
+    trust_gen = current_trust_generation if policy is None else policy.trust_generation
     if lesson.claim_type is ClaimType.TECHNICAL and new_proof.source is EvidenceSource.USER_CONFIRMED:
         raise _invalid("dormant technical lesson reactivation requires tool_observed evidence")
     if (
@@ -440,8 +457,8 @@ def reactivate_from_dormant(
     ):
         raise _invalid("dormant reactivation requires new independent evidence")
     ver = verify_lesson_proof(
-        lesson, (new_proof,), expected_store_id=store_id, current_trust_generation=current_trust_generation,
-        allow_proposed_taxonomy=allow_proposed_taxonomy,
+        lesson, (new_proof,), expected_store_id=store_id, current_trust_generation=trust_gen,
+        allow_proposed_taxonomy=allow_proposed_taxonomy, merge_approval=merge_approval,
     )
     if not ver.verified:
         raise _invalid(f"dormant reactivation proof invalid: {ver.reason_code}")
@@ -482,14 +499,24 @@ def supersede_lesson(
 def revoke_lesson(
     lesson: LessonRecord, *, actor: str, reason_code: str, recorded_at: str, policy_epoch: int,
     approval: LessonApprovalEvidence | None = None, expected_store_id: str | None = None,
-    current_trust_generation: int | None = None,
+    current_trust_generation: int | None = None, policy: LessonEgressPolicy | None = None,
 ) -> LessonTransitionResult:
     """Terminally revoke a lesson and signal a monotonic ``policy_epoch`` bump."""
     spec = require_transition(lesson.state, LessonState.REVOKED, actor)
+    if policy is not None and expected_store_id is not None and expected_store_id != policy.store_id:
+        raise _invalid("expected_store_id does not match policy.store_id")
+    if (
+        policy is not None
+        and current_trust_generation is not None
+        and current_trust_generation != policy.trust_generation
+    ):
+        raise _invalid("current_trust_generation does not match policy.trust_generation")
+    store_id = expected_store_id if policy is None else (expected_store_id or policy.store_id)
+    trust_gen = current_trust_generation if policy is None else policy.trust_generation
     if approval is not None:
         err = validate_approval_tuple(
             approval, expected_actions=("reject", "policy_change"), lesson=lesson,
-            expected_store_id=expected_store_id, current_trust_generation=current_trust_generation,
+            expected_store_id=store_id, current_trust_generation=trust_gen,
         )
         if err is not None:
             raise _invalid(err)
@@ -523,5 +550,6 @@ __all__ = [
     "ProofVerificationResult", "ServingEligibilityResult", "TransitionSpec", "check_policy_admission",
     "demote_to_dormant", "evaluate_serving_eligibility", "has_valid_content_digest", "normalize_evidence_submission",
     "reactivate_from_dormant", "require_transition", "revoke_lesson", "scope_covers_lesson", "supersede_lesson",
-    "suspend_lesson", "validate_approval_tuple", "verify_and_queue_conflict_check", "verify_lesson_proof",
+    "suspend_lesson", "validate_approval_subject", "validate_approval_tuple",
+    "verify_and_queue_conflict_check", "verify_lesson_proof",
 ]

@@ -22,11 +22,16 @@ from typing import Any
 
 import pytest
 
-from scripts.inventory_sp5_catalog import SourceRootSpec, scan_catalogs
+from scripts.inventory_sp5_catalog import (
+    SourceRootSpec,
+    scan_catalogs,
+    verify_inventory_generation,
+    write_inventory_reports,
+)
 from superbrain.core._kernel_approval import ApprovalAction, RiskLevel
 from superbrain.core._kernel_base import ResourceDigest
 from superbrain.core.canonical import digest_bytes
-from superbrain.core.errors import BrainError
+from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.domain.catalog import (
     CATALOG_SCHEMA_VERSION,
     CatalogInventoryReport,
@@ -706,6 +711,14 @@ def test_committed_o6_inventory_fixtures_consistency() -> None:
     assert local["summary"]["by_redistribution_right"]["conditional"] == 16
     assert local["summary"]["by_redistribution_right"]["unknown_fail_closed"] == 163
     assert local["summary"]["sp6_public_export_eligible_count"] == 1
+    assert verify_inventory_generation(FIXTURES_DIR) == {
+        name: digest_bytes((FIXTURES_DIR / name).read_bytes())
+        for name in (
+            "inventory_agency_agents_v1.json",
+            "inventory_local_skills_v1.json",
+            "inventory_decisions_needed_v1.json",
+        )
+    }
 
     for entry in local["entries"]:
         if entry["skill_license"]["status"] == "inherited_pack":
@@ -846,3 +859,212 @@ def test_scanner_preserves_compound_spdx_notices_and_explicit_asset_licenses(tmp
     assert direct_ir is RightClassification.RESTRICTED
     assert direct_rr is RightClassification.RESTRICTED
     assert "restricted_or_proprietary_license" in direct_gaps
+
+
+def test_r3_catalog_skill_md_spdx_mixed_notice_deep_asset_direct_import_and_atomic_publish(tmp_path: Path) -> None:
+    local_root = tmp_path / "local_r3"
+
+    # 1. SKILL.md non-fenced GPL SPDX header contradicts MIT frontmatter & LICENSE -> CONFLICTING, not SP6 eligible.
+    skill_gpl = local_root / "skillmd-gpl"
+    skill_gpl.mkdir(parents=True)
+    (skill_gpl / "SKILL.md").write_text(
+        "---\nname: skillmd-gpl\nlicense: MIT\n---\n<!-- SPDX-License-Identifier: GPL-3.0-only -->\n# Body\n",
+        encoding="utf-8",
+    )
+    (skill_gpl / "LICENSE").write_text(
+        "MIT License\nPermission is hereby granted, free of charge, to any person obtaining a copy\n", encoding="utf-8"
+    )
+
+    # Positive twin: fenced markdown snippet mentioning SPDX GPL is sample docs, not file declaration.
+    skill_fenced = local_root / "skillmd-fenced-ok"
+    skill_fenced.mkdir(parents=True)
+    (skill_fenced / "SKILL.md").write_text(
+        "---\nname: skillmd-fenced-ok\nlicense: MIT\n---\n"
+        "Example:\n```python\n# SPDX-License-Identifier: GPL-3.0-only\n```\n",
+        encoding="utf-8",
+    )
+    (skill_fenced / "LICENSE").write_text(
+        "MIT License\nPermission is hereby granted, free of charge, to any person obtaining a copy\n", encoding="utf-8"
+    )
+
+    # 2. NOTICE.txt with MIT grant AND "All rights reserved" must fail closed as RESTRICTED.
+    mixed_notice = local_root / "mixed-notice"
+    mixed_notice.mkdir(parents=True)
+    (mixed_notice / "SKILL.md").write_text("---\nname: mixed-notice\nlicense: MIT\n---\n", encoding="utf-8")
+    (mixed_notice / "LICENSE").write_text(
+        "MIT License\nPermission is hereby granted, free of charge, to any person obtaining a copy\n", encoding="utf-8"
+    )
+    (mixed_notice / "NOTICE.txt").write_text(
+        "SPDX-License-Identifier: MIT\nPermission is hereby granted, free of charge, to any person.\n"
+        "Vendor module: All rights reserved.\n",
+        encoding="utf-8",
+    )
+
+    # 3. Restricted label combined with "(see LICENSE)" must stay RESTRICTED instead of inheriting INHERITED_PACK.
+    encl_dir = local_root / "pack"
+    gpl_hint = encl_dir / "gpl-hint"
+    gpl_hint.mkdir(parents=True)
+    (encl_dir / "LICENSE").write_text(
+        "MIT License\nPermission is hereby granted, free of charge, to any person obtaining a copy\n", encoding="utf-8"
+    )
+    (gpl_hint / "SKILL.md").write_text(
+        "---\nname: gpl-hint\nlicense: GPL-3.0-only (see LICENSE)\n---\n", encoding="utf-8"
+    )
+
+    # 4. Lone unrecognized notice expression preserves its string instead of collapsing to "unknown".
+    notice_custom = local_root / "notice-custom"
+    notice_custom.mkdir(parents=True)
+    (notice_custom / "SKILL.md").write_text("---\nname: notice-custom\nlicense: MIT\n---\n", encoding="utf-8")
+    (notice_custom / "LICENSE").write_text(
+        "MIT License\nPermission is hereby granted, free of charge, to any person obtaining a copy\n", encoding="utf-8"
+    )
+    (notice_custom / "NOTICE.txt").write_text(
+        "SPDX-License-Identifier: Custom-Unapproved-Notice\n", encoding="utf-8"
+    )
+
+    # 5. Deep asset (>4096 chars) carrying explicit Apache-2.0 header is preserved cleanly and requires decision.
+    deep_asset = local_root / "deep-asset"
+    deep_asset.mkdir(parents=True)
+    (deep_asset / "SKILL.md").write_text("---\nname: deep-asset\nlicense: MIT\n---\n", encoding="utf-8")
+    (deep_asset / "LICENSE").write_text(
+        "MIT License\nPermission is hereby granted, free of charge, to any person obtaining a copy\n", encoding="utf-8"
+    )
+    (deep_asset / "deep_notes.txt").write_text(
+        ("# Line padding for byte offset test\n" * 160) + "// SPDX-License-Identifier: Apache-2.0\n",
+        encoding="utf-8",
+    )
+
+    agency, local, decisions = scan_catalogs(
+        (SourceRootSpec("local_test", CatalogKind.LOCAL_SKILLS, "local_skill", local_root),),
+        generated_at="2026-12-06T07:42:00Z",
+    )
+    by_name = {e.skill_name: e for e in local.entries}
+
+    assert by_name["skillmd-gpl"].skill_license.status is LicenseStatus.CONFLICTING
+    assert by_name["skillmd-gpl"].sp6_public_export_eligible is False
+
+    assert by_name["skillmd-fenced-ok"].skill_license.status is LicenseStatus.VERIFIED
+    assert by_name["skillmd-fenced-ok"].sp6_public_export_eligible is True
+
+    notice_mix_res = next(b for b in by_name["mixed-notice"].bundled_resources if b.rel_path == "NOTICE.txt")
+    assert notice_mix_res.license_info.status is LicenseStatus.RESTRICTED
+    assert by_name["mixed-notice"].redistribution_right is RightClassification.RESTRICTED
+    assert by_name["mixed-notice"].sp6_public_export_eligible is False
+
+    assert by_name["gpl-hint"].skill_license.status is LicenseStatus.RESTRICTED
+    assert by_name["gpl-hint"].skill_license.spdx_or_label == "GPL-3.0-only (see LICENSE)"
+    assert by_name["gpl-hint"].internal_import_right is RightClassification.RESTRICTED
+
+    custom_res = next(b for b in by_name["notice-custom"].bundled_resources if b.rel_path == "NOTICE.txt")
+    assert custom_res.license_info.status is LicenseStatus.UNKNOWN
+    assert custom_res.license_info.spdx_or_label == "Custom-Unapproved-Notice"
+
+    deep_res = next(b for b in by_name["deep-asset"].bundled_resources if b.rel_path == "deep_notes.txt")
+    assert deep_res.license_info.status is LicenseStatus.VERIFIED
+    assert deep_res.license_info.spdx_or_label == "Apache-2.0"
+    assert by_name["deep-asset"].redistribution_right is RightClassification.CONDITIONAL
+    assert by_name["deep-asset"].needs_decision is True
+    assert by_name["deep-asset"].sp6_public_export_eligible is False
+
+    # 6. Atomic publication & generation verifier: empty dir, truncated file, mixed old/new generation, clean recovery.
+    pub_dir = tmp_path / "published_o6"
+    with pytest.raises(BrainError) as exc_empty:
+        verify_inventory_generation(pub_dir)
+    assert exc_empty.value.code is ErrorCode.INTEGRITY_FAILURE
+
+    pub_digests = write_inventory_reports(pub_dir, agency, local, decisions)
+    assert verify_inventory_generation(pub_dir) == pub_digests
+
+    # Simulate mixed old/new generation (valid JSON in local report from a different timestamp/generation)
+    new_agency, new_local, _ = scan_catalogs(
+        (SourceRootSpec("local_test", CatalogKind.LOCAL_SKILLS, "local_skill", local_root),),
+        generated_at="2026-12-06T08:00:00Z",
+    )
+    mixed_dir = tmp_path / "mixed_pub_dir"
+    write_inventory_reports(mixed_dir, agency, local, decisions)
+    (mixed_dir / "inventory_local_skills_v1.json").write_text(
+        json.dumps(new_local.to_dict(), sort_keys=True), encoding="utf-8"
+    )
+    with pytest.raises(BrainError) as exc_mixed:
+        verify_inventory_generation(mixed_dir)
+    assert exc_mixed.value.code is ErrorCode.INTEGRITY_FAILURE
+
+    # Truncation fails closed, then clean rerun recovers.
+    (pub_dir / "inventory_local_skills_v1.json").write_text("{truncated", encoding="utf-8")
+    with pytest.raises(BrainError) as exc_trunc:
+        verify_inventory_generation(pub_dir)
+    assert exc_trunc.value.code is ErrorCode.INTEGRITY_FAILURE
+
+    write_inventory_reports(pub_dir, agency, local, decisions)
+    assert verify_inventory_generation(pub_dir) == pub_digests
+
+    # 7. Direct validate_import_candidate byte-vs-metadata reconciliation across project/owner/public + approval replay.
+    now = datetime(2026, 12, 6, 5, 0, tzinfo=UTC)
+    mit = LicenseInfo("MIT", LicenseStatus.VERIFIED, ("license_file:LICENSE",))
+    zero_bsd = LicenseInfo("0BSD", LicenseStatus.VERIFIED, ("license_file:LICENSE",))
+    prov = ProvenanceRecord("local_skills:pub_r3", "local_skill", "upstream:ex/r3@v1", True, "2026-12-06T04:50:00Z")
+    pol = CatalogPolicySnapshot(trust_generation=1)
+    good_md = b"---\nname: pub-r3\nlicense: MIT\n---\n# Clean\n"
+    good_lic = b"MIT License\nPermission is hereby granted, free of charge.\n"
+    bad_notice = b"Copyright (c) 2026 Vendor. All rights reserved.\nBundled under GNU General Public License v3.\n"
+
+    for scope_kind, action in (
+        (ScopeKind.PROJECT, None),
+        (ScopeKind.OWNER, ApprovalAction.SKILL_PROMOTE),
+        (ScopeKind.PUBLIC, ApprovalAction.SKILL_PUBLISH),
+    ):
+        t_scope = ImportTargetScope(
+            "owner-1",
+            scope_kind,
+            repo_id=("r1" if scope_kind is ScopeKind.PROJECT else None),
+            target_registry=("public" if scope_kind is ScopeKind.PUBLIC else None),
+        )
+        bad_res = (
+            ImportResourcePayload("SKILL.md", good_md, mit),
+            ImportResourcePayload("LICENSE", good_lic, mit),
+            ImportResourcePayload("NOTICE.txt", bad_notice, mit),
+        )
+        bad_closure = tuple(ResourceDigest(r.rel_path, r.actual_digest()) for r in bad_res)
+        bad_ref = SkillRef("cat-r3-bad", 0, 1, compute_skill_bundle_digest(bad_closure))
+        bad_cand = ImportCandidate(bad_ref, mit, prov, t_scope, bad_res)
+        appr = (
+            None
+            if action is None
+            else ImportApproval(
+                "appr-bad-notice", action, bad_ref, 1, bad_closure, t_scope, RiskLevel.HIGH, 1, "2026-12-06T06:00:00Z"
+            )
+        )
+        res_bad = validate_import_candidate(bad_cand, policy=pol, approval=appr, now=now)
+        assert res_bad.status is ImportStatus.REJECTED
+        assert "license_metadata_contradicts_bytes" in res_bad.reason_codes
+
+    # Positive twin in PUBLIC scope vs approval replay mutating resource license metadata over identical bytes.
+    ok_res = (
+        ImportResourcePayload("SKILL.md", good_md, mit),
+        ImportResourcePayload("LICENSE", good_lic, mit),
+        ImportResourcePayload("refs/guide.md", b"# Unannotated helper\n", mit),
+    )
+    ok_closure = tuple(ResourceDigest(r.rel_path, r.actual_digest()) for r in ok_res)
+    ok_scope = ImportTargetScope("owner-1", ScopeKind.PUBLIC, target_registry="public")
+    ok_ref = SkillRef("cat-r3-ok", 0, 1, compute_skill_bundle_digest(ok_closure))
+    ok_cand = ImportCandidate(ok_ref, mit, prov, ok_scope, ok_res)
+    ok_appr = ImportApproval(
+        "appr-ok-pub",
+        ApprovalAction.SKILL_PUBLISH,
+        ok_ref,
+        1,
+        ok_closure,
+        ok_scope,
+        RiskLevel.HIGH,
+        1,
+        "2026-12-06T06:00:00Z",
+    )
+    assert validate_import_candidate(ok_cand, policy=pol, approval=ok_appr, now=now).status is ImportStatus.ACCEPTED
+
+    replay_cand = replace(
+        ok_cand,
+        resources=(ok_res[0], ok_res[1], replace(ok_res[2], license_info=zero_bsd)),
+    )
+    replay_out = validate_import_candidate(replay_cand, policy=pol, approval=ok_appr, now=now)
+    assert replay_out.status is ImportStatus.REJECTED
+    assert "license_metadata_contradicts_bytes" in replay_out.reason_codes

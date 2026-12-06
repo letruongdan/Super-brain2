@@ -21,6 +21,10 @@ from superbrain.core._kernel_approval import (
 from superbrain.core._kernel_base import ResourceDigest
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.domain.catalog._license_evidence import (
+    is_restricted_license_label,
+    reconcile_bundle_license_bytes,
+)
 from superbrain.ports.catalog_import import (
     ATTRIBUTION_OR_NOTICE_LICENSES,
     CATALOG_SCHEMA_VERSION,
@@ -29,7 +33,6 @@ from superbrain.ports.catalog_import import (
     MAX_IMPORT_TOTAL_BYTES,
     MAX_SINGLE_RESOURCE_BYTES,
     PERMISSIVE_SPDX_LICENSES,
-    RESTRICTED_SPDX_LABELS,
     SCRIPT_EXTENSIONS,
     CatalogPolicySnapshot,
     ImportApproval,
@@ -47,22 +50,6 @@ from superbrain.ports.catalog_import import (
     parse_iso_utc,
 )
 
-_NOTICE_FILENAMES: frozenset[str] = frozenset(
-    {
-        "license",
-        "license.txt",
-        "license.md",
-        "licence",
-        "licence.txt",
-        "licence.md",
-        "copying",
-        "copying.txt",
-        "copying.md",
-        "notice",
-        "notice.txt",
-        "notice.md",
-    }
-)
 _TEXT_DOC_EXTS: frozenset[str] = frozenset({".md", ".txt", ".yaml", ".yml", ".json"})
 _COMMAND_STARTERS: frozenset[str] = frozenset(
     {
@@ -108,20 +95,6 @@ class InertResourceInspection:
     is_script: bool
     is_executable: bool
     command_reference: bool
-
-
-_RESTRICTED_TOKEN_RE = re.compile(
-    r"(?<![a-z0-9])(?:a?gpl|lgpl|cc-by-nc)(?:v?[0-9]+(?:\.[0-9]+)*)?(?:-(?:sa|nd|only|or-later))?(?![a-z0-9])"
-)
-
-
-def is_restricted_license_label(spdx_or_label: str) -> bool:
-    """Return True when a license label or expression contains restricted/copyleft terms."""
-    folded = spdx_or_label.casefold()
-    if spdx_or_label in RESTRICTED_SPDX_LABELS:
-        return True
-    markers = ("proprietary", "all rights reserved", "all-rights-reserved", "-nc-", "noncommercial")
-    return any(tok in folded for tok in markers) or bool(_RESTRICTED_TOKEN_RE.search(folded))
 
 
 _is_restricted_label = is_restricted_license_label
@@ -440,13 +413,23 @@ def validate_import_candidate(
         [r.license_info for r in candidate.resources],
         allow_internal_restricted=policy.allow_internal_restricted,
     )
+    byte_reasons, byte_gaps, forced_int, forced_red, verified_notice = reconcile_bundle_license_bytes(
+        candidate.skill_license,
+        candidate.resources,
+    )
+    if forced_int is not None:
+        internal_right = _narrow_right(internal_right, forced_int)
+    if forced_red is not None:
+        redist_right = _narrow_right(redist_right, forced_red)
     gaps.extend(lic_gaps)
+    gaps.extend(byte_gaps)
     if internal_right in (
         RightClassification.UNKNOWN_FAIL_CLOSED,
         RightClassification.RESTRICTED,
         RightClassification.DENIED,
     ):
         reasons.extend(lic_gaps or ("license_fail_closed",))
+    reasons.extend(byte_reasons)
 
     if candidate.target_scope.scope is ScopeKind.PUBLIC:
         all_licenses = (candidate.skill_license, *(r.license_info for r in candidate.resources))
@@ -455,14 +438,9 @@ def validate_import_candidate(
             gaps.append("public_export_requires_verified_per_skill_license")
         if redist_right not in (RightClassification.ALLOWED, RightClassification.CONDITIONAL):
             reasons.append("redistribution_not_permitted")
-        elif redist_right is RightClassification.CONDITIONAL:
-            notice_present = any(
-                Path(r.rel_path).name.casefold() in _NOTICE_FILENAMES and len(r.raw_bytes.strip()) > 0
-                for r in candidate.resources
-            )
-            if not notice_present:
-                reasons.append("missing_notice_or_license_file_for_public_export")
-                gaps.append("missing_notice_or_license_file")
+        if candidate.skill_license.spdx_or_label in ATTRIBUTION_OR_NOTICE_LICENSES and not verified_notice:
+            reasons.append("missing_notice_or_license_file_for_public_export")
+            gaps.append("missing_notice_or_license_file")
 
     has_exec_or_script = any(i.is_script or i.is_executable or i.command_reference for i in inspections)
     has_scripts_or_executables = has_exec_or_script or candidate.has_indirect_command_refs
@@ -538,5 +516,6 @@ __all__ = [
     "classify_license_rights",
     "detect_indirect_command_references",
     "inspect_resource_inertly",
+    "is_restricted_license_label",
     "validate_import_candidate",
 ]

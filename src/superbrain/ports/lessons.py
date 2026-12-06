@@ -477,10 +477,12 @@ class LessonEgressPolicy:
     repo_policies: Mapping[str, RepoPolicy] = field(default_factory=dict)
     quarantined_digests: frozenset[str] = frozenset()
     tombstoned_holders: frozenset[tuple[str, str]] = frozenset()
+    trust_generation: int = 1
 
     def __post_init__(self) -> None:
         _require_ids((self.store_id, "store_id"), (self.owner_id, "owner_id"))
         require_non_negative_int(self.policy_epoch)
+        require_positive_int(self.trust_generation)
         _require_bools(self.jev_enabled)
         if not isinstance(self.repo_policies, Mapping):
             raise _invalid()

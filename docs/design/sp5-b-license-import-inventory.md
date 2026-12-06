@@ -133,7 +133,7 @@ SP5 hands off the canonical JSON reports (`inventory_agency_agents_v1.json`, `in
 
 | Lens | Check Outcome | How Verified / Addressed |
 |---|---|---|
-| 1. Crash between durable steps | `not applicable` (pure oracle & read-only scan; atomic fixture write in CLI) | Domain validator is pure; `inventory_sp5_catalog.py` writes only owned JSON fixture outputs |
+| 1. Crash between durable steps | `not applicable` (pure domain validator; staged atomic CLI publication) | Domain validator is pure; `write_inventory_reports` writes `fsync`ed temp files with `os.replace` and links `source_report_digests` across reports (`verify_inventory_generation` rejects missing/truncated/mixed sets) |
 | 2. Restore / rollback / epoch | `holds` | `SkillRef` includes `revision_epoch`; stale `revision_epoch` or `trust_generation` in `ImportApproval` is rejected |
 | 3. Old binaries / version fences | `holds` | All fixtures & `ImportValidationResult` pin `schema_version = 1`; non-v1 rejected fail-closed |
 | 4. Every path to the same invariant | `holds` | Checks applied on both unapproved staging and approved activation; casefolded duplicate paths, Windows traversal, BOM shebangs, magic bytes, and indirect command refs all checked |

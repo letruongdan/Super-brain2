@@ -6,136 +6,29 @@ import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import TypeVar
 
 from superbrain.core import kernel as _k
 from superbrain.core.canonical import canonical_digest, canonical_json, digest_bytes, validate_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
+from superbrain.domain.selection._eval_helpers import (
+    AnnotatorJudgment,
+    IndependentLabel,
+    candidate_from_dict,
+    parse_obj_list,
+    req_fields,
+    req_str,
+    req_str_list,
+    require_all_strata,
+    validate_stratum_constraints,
+)
+from superbrain.domain.selection._eval_helpers import (
+    invalid_offline_eval as _invalid,
+)
 from superbrain.ports import selection_eval as _p
 from superbrain.ports.selection_eval import DisagreementResolution, EvalCandidateView, EvalTaskStratum, JsonDictMixin
 
-_T = TypeVar("_T")
-_FORBIDDEN_LABEL_KEYS = frozenset({"legacy_served_ids", "selector_outputs", "selector_scores", "exposure_history"})
-
-
-def _invalid(message: str = "invalid offline eval data") -> BrainError:
-    return BrainError(ErrorCode.INVALID_INPUT, message)
-
-def _req(raw: object, spec: str | None, label: str) -> Mapping[str, JsonValue]:
-    if not isinstance(raw, Mapping) or (spec is not None and set(raw) != set(spec.split())):
-        raise _invalid(f"{label} fields")
-    return raw
-
-def _s(raw: Mapping[str, JsonValue], key: str) -> str:
-    if not isinstance(val := raw.get(key), str):
-        raise _invalid(f"invalid str {key}")
-    return val
-
-def _b(raw: Mapping[str, JsonValue], key: str) -> bool:
-    if type(val := raw.get(key)) is not bool:
-        raise _invalid(f"invalid bool {key}")
-    return val
-
-def _sl(raw: Mapping[str, JsonValue], key: str, *, allow_empty: bool = False) -> tuple[str, ...]:
-    val = raw.get(key)
-    if (not isinstance(val, list) or (not allow_empty and not val)
-            or any(not isinstance(x, str) or not x.strip() for x in val)):
-        raise _invalid(f"invalid string list {key}")
-    return tuple(x for x in val if isinstance(x, str))
-
-def _clean_grades(raw: object) -> Mapping[str, int]:
-    m, clean = _req(raw, None, "relevant_grades"), dict[str, int]()
-    for cid in m:
-        _k.require_opaque_id(cid, label="candidate_id")
-    for cid, grade in sorted(m.items()):
-        if not _k.is_strict_int(grade) or grade not in (0, 1, 2):
-            raise _invalid("relevance grade must be 0, 1, or 2")
-        assert isinstance(grade, int)
-        clean[cid] = grade
-    return MappingProxyType(clean)
-
-def _parse_list(raw: object, parser: Callable[[Mapping[str, JsonValue]], _T], label: str) -> tuple[_T, ...]:
-    if not isinstance(raw, list) or any(not isinstance(e, Mapping) for e in raw):
-        raise _invalid(label)
-    return tuple(parser(e) for e in raw if isinstance(e, Mapping))
-
-
-@dataclass(frozen=True)
-class AnnotatorJudgment(JsonDictMixin):
-    """One independent annotator's blinded judgment for a task."""
-    annotator_id: str
-    no_suitable_skill: bool
-    relevant_grades: Mapping[str, int]
-    note: str
-
-    def __post_init__(self) -> None:
-        _k.require_opaque_id(self.annotator_id, label="annotator_id")
-        if type(self.no_suitable_skill) is not bool:
-            raise _invalid("no_suitable_skill")
-        _p.require_non_empty_text(self.note, label="note", max_len=2048)
-        clean = _clean_grades(self.relevant_grades)
-        if self.no_suitable_skill and any(g > 0 for g in clean.values()):
-            raise _invalid("no_suitable_skill judgment cannot have positive grades")
-        object.__setattr__(self, "relevant_grades", clean)
-
-    @classmethod
-    def from_dict(cls, raw: Mapping[str, JsonValue]) -> AnnotatorJudgment:
-        r = _req(raw, "annotator_id no_suitable_skill relevant_grades note", "judgment")
-        grades = _clean_grades(r["relevant_grades"])
-        return cls(_s(r, "annotator_id"), _b(r, "no_suitable_skill"), grades, _s(r, "note"))
-
-
-@dataclass(frozen=True)
-class IndependentLabel(JsonDictMixin):
-    """Independent ground-truth label blind to serving history and selector outputs (§12.2)."""
-    task_id: str
-    label_version: str
-    annotator_id: str
-    blind_to_serving_history: bool
-    blind_to_selector_outputs: bool
-    no_suitable_skill: bool
-    relevant_grades: Mapping[str, int]
-    rationale: str
-    disagreement_resolution: DisagreementResolution
-    annotator_judgments: tuple[AnnotatorJudgment, ...]
-    adjudication_note: str | None = None
-
-    def __post_init__(self) -> None:
-        _k.require_opaque_id(self.task_id, label="task_id")
-        _k.require_opaque_id(self.annotator_id, label="annotator_id")
-        _p.require_non_empty_text(self.label_version, label="label_version", max_len=128)
-        _p.require_non_empty_text(self.rationale, label="rationale", max_len=4096)
-        if self.blind_to_serving_history is not True or self.blind_to_selector_outputs is not True:
-            raise _invalid("labels must be strictly blind")
-        if (type(self.no_suitable_skill) is not bool
-                or not isinstance(self.disagreement_resolution, DisagreementResolution)
-                or not self.annotator_judgments
-                or not all(isinstance(j, AnnotatorJudgment) for j in self.annotator_judgments)):
-            raise _invalid("label flags or annotator_judgments")
-        if self.disagreement_resolution is not DisagreementResolution.AGREED or self.adjudication_note is not None:
-            _p.require_non_empty_text(self.adjudication_note, label="adjudication_note", max_len=4096)
-        clean = _clean_grades(self.relevant_grades)
-        if self.no_suitable_skill == any(g > 0 for g in clean.values()):
-            raise _invalid("no_suitable_skill conflicts with relevant_grades")
-        object.__setattr__(self, "relevant_grades", clean)
-
-    @classmethod
-    def from_dict(cls, raw: Mapping[str, JsonValue]) -> IndependentLabel:
-        if any(k in _FORBIDDEN_LABEL_KEYS for k in raw):
-            raise _invalid("label contains forbidden non-blind keys")
-        r = _req(raw, "task_id label_version annotator_id blind_to_serving_history blind_to_selector_outputs "
-                 "no_suitable_skill relevant_grades rationale disagreement_resolution annotator_judgments "
-                 "adjudication_note", "label")
-        adj = r["adjudication_note"]
-        if adj is not None and not isinstance(adj, str):
-            raise _invalid("adjudication_note")
-        return cls(
-            _s(r, "task_id"), _s(r, "label_version"), _s(r, "annotator_id"), _b(r, "blind_to_serving_history"),
-            _b(r, "blind_to_selector_outputs"), _b(r, "no_suitable_skill"), _clean_grades(r["relevant_grades"]),
-            _s(r, "rationale"), DisagreementResolution(_s(r, "disagreement_resolution")),
-            _parse_list(r["annotator_judgments"], AnnotatorJudgment.from_dict, "judgments"), adj,
-        )
+_s, _sl, _req, _parse_list = req_str, req_str_list, req_fields, parse_obj_list
 
 
 @dataclass(frozen=True)
@@ -212,42 +105,14 @@ class CorpusSnapshotPin(JsonDictMixin):
         r = _req(raw, spec, "snapshot pin")
         return cls(**{k: _s(r, k) for k in spec.split()})
 
-def _candidate_from_dict(raw: Mapping[str, JsonValue]) -> EvalCandidateView:
-    r = _req(raw, "candidate_id version kind topic title l0_summary l0_tokens scope tags", "candidate")
-    kind, scope, tokens = _s(r, "kind"), _s(r, "scope"), r["l0_tokens"]
-    if (kind not in ("skill", "lesson", "tool_guide", "persona")
-            or scope not in ("project", "owner", "public") or not _k.is_strict_int(tokens)):
-        raise _invalid("candidate kind/scope/tokens")
-    assert isinstance(tokens, int)
-    return EvalCandidateView(
-        _s(r, "candidate_id"), _s(r, "version"), kind, _s(r, "topic"), _s(r, "title"),  # type: ignore[arg-type]
-        _s(r, "l0_summary"), tokens, scope, _sl(r, "tags", allow_empty=True),  # type: ignore[arg-type]
-    )
-
-
 def _validate_corpus_tasks(
     tasks: Sequence[EvalTaskRecord], cands: Mapping[str, EvalCandidateView], labels: Mapping[str, IndependentLabel],
 ) -> None:
     seen: set[EvalTaskStratum] = set()
     for t in tasks:
         seen.add(t.stratum)
-        lbl = labels[t.task_id]
-        if not (set(t.candidate_ids) <= set(cands) and set(t.legacy_served_ids) <= set(cands)
-                and set(lbl.relevant_grades) <= set(t.candidate_ids)):
-            raise _invalid("unknown candidate_id in task or label")
-        if t.stratum is EvalTaskStratum.NEVER_SERVED_BY_LEGACY:
-            pos = {cid for cid, g in lbl.relevant_grades.items() if g > 0}
-            if lbl.no_suitable_skill or not (pos - set(t.legacy_served_ids)):
-                raise _invalid("never_served_by_legacy needs relevant unserved skill")
-        elif t.stratum is EvalTaskStratum.NO_MATCH and not lbl.no_suitable_skill:
-            raise _invalid("no_match task requires no_suitable_skill=True")
-        elif t.stratum is EvalTaskStratum.MULTI_CANDIDATE_SAME_TOPIC and (
-            len({cands[cid].topic for cid in t.candidate_ids}) == len(t.candidate_ids)
-        ):
-            raise _invalid("multi_candidate_same_topic needs >= 2 candidates sharing topic")
-    req = {EvalTaskStratum.NEVER_SERVED_BY_LEGACY, EvalTaskStratum.NO_MATCH, EvalTaskStratum.MULTI_CANDIDATE_SAME_TOPIC}
-    if not req <= seen:
-        raise _invalid("corpus missing required strata")
+        validate_stratum_constraints(t.stratum, t.candidate_ids, t.legacy_served_ids, labels[t.task_id], cands)
+    require_all_strata(seen)
 
 
 @dataclass(frozen=True)
@@ -303,7 +168,7 @@ class OfflineEvalCorpus(JsonDictMixin):
         return cls(
             _s(r, "schema_version"), _s(r, "corpus_version"), _s(r, "task_list_version"),
             _s(r, "candidate_set_version"), _s(r, "label_set_version"), _s(r, "evaluator_self_test_version"),
-            _s(r, "data_source"), criteria, _parse_list(r["candidates"], _candidate_from_dict, "candidates"),
+            _s(r, "data_source"), criteria, _parse_list(r["candidates"], candidate_from_dict, "candidates"),
             _parse_list(r["tasks"], EvalTaskRecord.from_dict, "tasks"),
             _parse_list(r["labels"], IndependentLabel.from_dict, "labels"), pin)
 
@@ -433,8 +298,9 @@ def _score_task(
         if entry.candidate_id not in pool or entry.candidate_id in seen:
             raise _invalid(f"selector emitted unknown or duplicate candidate_id {entry.candidate_id}")
         seen.add(entry.candidate_id)
+    qualifying = [entry for entry in ranking.ranked if entry.score >= budget.confidence_threshold]
     tokens_used, trunc_cap, trunc_budget, kept = 0, False, False, list[str]()
-    for entry in ranking.ranked:
+    for entry in qualifying:
         if len(kept) >= budget.candidate_count_cap:
             trunc_cap = True
             break
@@ -457,7 +323,7 @@ def _score_task(
         idcg = sum(((2**g) - 1) / math.log2(idx + 2) for idx, g in enumerate(ideal))
         ndcg, rr = (dcg / idcg if idcg > 0.0 else 0.0), rr_val
     return TaskDeliveryEvaluation(
-        task.task_id, task.stratum, delivered, len(ranking.ranked), tokens_used,
+        task.task_id, task.stratum, delivered, len(qualifying), tokens_used,
         trunc_cap, trunc_budget, recall, ndcg, rr, abstained, ranking.latency_ms,
     )
 
@@ -558,16 +424,22 @@ def verify_evaluator_against_synthetic(raw_fixture: Mapping[str, JsonValue]) -> 
         raise _invalid("synthetic fixture header")
     corpus = OfflineEvalCorpus.from_dict(_req(f.get("corpus"), None, "corpus"))
     pin = corpus.pinned_snapshot if corpus.pinned_snapshot is not None else compute_corpus_pin(corpus)
-    b_raw = _req(f.get("budget"), "candidate_count_cap context_token_budget", "budget")
+    b_raw = _req(f.get("budget"), None, "budget")
+    allowed_b = {"candidate_count_cap", "context_token_budget", "confidence_threshold"}
+    if not ({"candidate_count_cap", "context_token_budget"} <= set(b_raw) <= allowed_b):
+        raise _invalid("budget fields")
     exp_raw = _req(f.get("expected_metrics"), "baseline candidate gate", "expected_metrics")
     cap, tok = b_raw["candidate_count_cap"], b_raw["context_token_budget"]
     if not _k.is_strict_int(cap) or not _k.is_strict_int(tok):
         raise _invalid("synthetic budget ints")
+    conf_raw = b_raw.get("confidence_threshold", _p.JEV_DEFAULT_CONFIDENCE_THRESHOLD)
+    conf_thr = _p.require_unit_score(conf_raw, label="confidence_threshold")
     assert isinstance(cap, int) and isinstance(tok, int)
     report = run_offline_replay(
         corpus, baseline_selector=_ScriptedSelector("synthetic-baseline", f.get("baseline_rankings")),
         candidate_selector=_ScriptedSelector("synthetic-candidate", f.get("candidate_rankings")),
-        budget=_p.ReplayBudgetConfig(candidate_count_cap=cap, context_token_budget=tok), expected_pin=pin,
+        budget=_p.ReplayBudgetConfig(candidate_count_cap=cap, context_token_budget=tok, confidence_threshold=conf_thr),
+        expected_pin=pin,
     )
     mismatches: list[str] = []
     checks = (("baseline", report.baseline.to_dict(), _REQ_METRIC_KEYS),

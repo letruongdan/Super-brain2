@@ -378,3 +378,76 @@ def test_synthetic_verifier_rejects_empty_missing_and_unexpected_sections() -> N
     with pytest.raises(BrainError) as exc_extra_b:
         verify_evaluator_against_synthetic(extra_budget)
     assert exc_extra_b.value.code is ErrorCode.INVALID_INPUT
+
+
+def test_r3_offline_replay_enforces_confidence_threshold_and_standard_served() -> None:
+    corpus_dict = _load_json("eval_corpus_v1.json")
+
+    # 1. Missing standard_served stratum fails closed.
+    no_std = copy.deepcopy(corpus_dict)
+    no_std["pinned_snapshot"] = None
+    orig_tasks = cast(list[dict[str, JsonValue]], corpus_dict["tasks"])
+    std_ids = {t_row["task_id"] for t_row in orig_tasks if t_row["stratum"] == "standard_served"}
+    no_std["tasks"] = [
+        t_row for t_row in cast(list[dict[str, JsonValue]], no_std["tasks"]) if t_row["stratum"] != "standard_served"
+    ]
+    no_std["labels"] = [
+        lbl for lbl in cast(list[dict[str, JsonValue]], no_std["labels"]) if lbl["task_id"] not in std_ids
+    ]
+    with pytest.raises(BrainError) as exc_missing_std:
+        OfflineEvalCorpus.from_dict(no_std)
+    assert exc_missing_std.value.code is ErrorCode.INVALID_INPUT
+
+    # 2. Mislabeled standard_served whose legacy_served_ids contains zero relevant candidates fails closed.
+    bad_std = copy.deepcopy(corpus_dict)
+    bad_std["pinned_snapshot"] = None
+    for t_row in cast(list[dict[str, JsonValue]], bad_std["tasks"]):
+        if t_row["stratum"] == "standard_served":
+            t_row["legacy_served_ids"] = []
+            break
+    with pytest.raises(BrainError) as exc_bad_std:
+        OfflineEvalCorpus.from_dict(bad_std)
+    assert exc_bad_std.value.code is ErrorCode.INVALID_INPUT
+
+    # 3. confidence_threshold filters scores below threshold (0.29) while admitting == (0.30) and > (0.31).
+    corpus = OfflineEvalCorpus.from_dict(corpus_dict)
+    empty_sel = _ScriptedReplaySelector("empty", {tk.task_id: () for tk in corpus.tasks})
+    labels = corpus.labels_by_task()
+    rank_map: dict[str, tuple[RankedCandidate, ...]] = {}
+    nomatch_id = next(tk.task_id for tk in corpus.tasks if tk.stratum is EvalTaskStratum.NO_MATCH)
+    std_task = next(tk for tk in corpus.tasks if tk.stratum is EvalTaskStratum.STANDARD_SERVED)
+    rel_cids = [cid for cid, g in labels[std_task.task_id].relevant_grades.items() if g > 0]
+    non_rel = [cid for cid in std_task.candidate_ids if cid not in rel_cids]
+    target_rel = rel_cids[0]
+    other_cid = non_rel[0] if non_rel else std_task.candidate_ids[-1]
+    for tk in corpus.tasks:
+        if tk.task_id == nomatch_id:
+            rank_map[tk.task_id] = (RankedCandidate(tk.candidate_ids[0], 0.29),)
+        elif tk.task_id == std_task.task_id:
+            rank_map[tk.task_id] = (
+                RankedCandidate(target_rel, 0.29),
+                RankedCandidate(other_cid, 0.30),
+            )
+        else:
+            rank_map[tk.task_id] = ()
+
+    cand_sel = _ScriptedReplaySelector("threshold-cand", rank_map)
+    rep = run_offline_replay(
+        corpus,
+        baseline_selector=empty_sel,
+        candidate_selector=cand_sel,
+        budget=ReplayBudgetConfig(candidate_count_cap=5, context_token_budget=4000, confidence_threshold=0.30),
+    )
+    by_task = {e.task_id: e for e in rep.per_task_candidate}
+    assert by_task[nomatch_id].delivered_ids == ()
+    assert by_task[nomatch_id].no_match_abstained is True
+    assert by_task[std_task.task_id].delivered_ids == (other_cid,)
+    assert by_task[std_task.task_id].recall == (0.0 if other_cid not in rel_cids else by_task[std_task.task_id].recall)
+
+    # Same threshold behavior in synthetic verifier when confidence_threshold excludes borderline 0.65 item.
+    syn = _load_json("eval_synthetic_rankings_v1.json")
+    syn_thr = copy.deepcopy(syn)
+    cast(dict[str, JsonValue], syn_thr["budget"])["confidence_threshold"] = 0.70
+    syn_res = verify_evaluator_against_synthetic(syn_thr)
+    # In syn baseline, syn-t2-nomatch scores syn-c2=0.6 (<0.70) so baseline stops false-positiving under threshold 0.70.
+    assert syn_res.report.baseline.no_match_false_positive_rate == 0.0

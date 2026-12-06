@@ -251,7 +251,7 @@ class JevSelectionPolicyEngine:
     def _send_with_retry(
         self, payload: _p.JevOutboundPayload, *, delivery_id: str | None, period_key: str, is_background: bool,
         expected_epoch: int, deadline_ns: int, source_checks: Sequence[tuple[_k.LineageSet, bool, bool]],
-        invocation_ids: list[str],
+        invocation_ids: list[str], sent_candidate_ids: list[str] | None = None,
     ) -> tuple[_p.JevTransportResponse | None, JevPolicyStopReason | None]:
         for attempt in range(1, self._max_retries + 2):
             snap = self._safe_snapshot()
@@ -264,9 +264,29 @@ class JevSelectionPolicyEngine:
             self._accounting.reserve_invocation(
                 invocation_id=inv_id, delivery_id=delivery_id, request_kind=payload.request_kind, period_key=period_key,
                 policy_epoch=snap.policy_epoch, max_reservation_usd=_p.JEV_MAX_REQUEST_COST_USD, attempt_number=attempt)
+            invocation_ids.append(inv_id)
+            post_snap = self._safe_snapshot()
+            post_stop = self._policy_stop(post_snap, expected_epoch, source_checks)
+            if post_stop is None and post_snap is not None and (
+                post_snap.pinned_model != payload.model or post_snap.pinned_price_per_million_usd != price
+            ):
+                post_stop = JevPolicyStopReason.POLICY_EPOCH_CHANGED
+            if post_stop is None and post_snap is not None and len(self._in_flight) >= post_snap.max_concurrent:
+                post_stop = JevPolicyStopReason.CONCURRENCY_OR_QUEUE_FULL
+            if post_stop is None and self._clock.monotonic_ns() >= deadline_ns:
+                post_stop = JevPolicyStopReason.DEADLINE_EXCEEDED
+            if post_stop is not None:
+                self._accounting.cancel_unsent_reservation(inv_id)
+                return None, post_stop
             self._invocation_delivery[inv_id] = (delivery_id, price)
             self._in_flight.add(inv_id)
-            invocation_ids.append(inv_id)
+            if sent_candidate_ids is not None:
+                for cid in (
+                    *(c.candidate_id for c in payload.candidates),
+                    *(s.skill_id for s in payload.rerank_skills),
+                ):
+                    if cid not in sent_candidate_ids:
+                        sent_candidate_ids.append(cid)
             resp, err_stop = self._dispatch_once(payload, inv_id, price, deadline_ns)
             if resp is None:
                 return None, err_stop
@@ -330,7 +350,7 @@ class JevSelectionPolicyEngine:
 
     def _run_remote_select(
         self, task: SelectionTaskInput, snap: _p.JevPolicySnapshot, jev_cands: Sequence[SelectionCandidateRecord],
-        deadline_ns: int, inv_ids: list[str],
+        deadline_ns: int, inv_ids: list[str], sent_ids: list[str],
     ) -> tuple[tuple[str, ...] | None, dict[str, float], bool, bool, bool, JevPolicyStopReason | None, str | None]:
         l0s = tuple(_p.JevAllowlistedCandidate(c.candidate_id, c.kind, c.l0_text) for c in jev_cands)  # type: ignore[arg-type]
         p1 = _p.JevOutboundPayload(_p.JevRequestKind.SELECT, snap.pinned_model,
@@ -348,7 +368,7 @@ class JevSelectionPolicyEngine:
         resp1, stop1 = self._send_with_retry(
             p1, delivery_id=task.delivery_id, period_key=task.period_key, is_background=task.is_background,
             expected_epoch=snap.policy_epoch, deadline_ns=deadline_ns,
-            source_checks=_source_checks(task, jev_cands), invocation_ids=inv_ids)
+            source_checks=_source_checks(task, jev_cands), invocation_ids=inv_ids, sent_candidate_ids=sent_ids)
         if resp1 is None:
             return None, {}, False, False, False, stop1, None
         parsed1 = _validate_candidate_scores(resp1, {c.candidate_id for c in jev_cands}, require_gates=True)
@@ -367,7 +387,7 @@ class JevSelectionPolicyEngine:
             resp2, stop2 = self._send_with_retry(
                 p2, delivery_id=task.delivery_id, period_key=task.period_key, is_background=task.is_background,
                 expected_epoch=snap.policy_epoch, deadline_ns=deadline_ns,
-                source_checks=_source_checks(task, rerank), invocation_ids=inv_ids)
+                source_checks=_source_checks(task, rerank), invocation_ids=inv_ids, sent_candidate_ids=sent_ids)
             if resp2 is None and stop2 in _POLICY_ABORT_STOPS:
                 return None, {}, False, r2a, False, stop2, None
             rerank_ids = {c.candidate_id for c in rerank}
@@ -408,8 +428,11 @@ class JevSelectionPolicyEngine:
             return self._rules_fallback(task, eligible, stop_reason=JevPolicyStopReason.EGRESS_INELIGIBLE,
                                         policy_epoch=snap.policy_epoch, local_only_ids=all_ids)
         local_ids = tuple(c.candidate_id for c in local_only)
-        jev_ids, inv_ids = tuple(c.candidate_id for c in jev_cands), list[str]()
-        sel, scores, hit, r2a, r2o, stop, put_key = self._run_remote_select(task, snap, jev_cands, deadline_ns, inv_ids)
+        inv_ids, sent_ids = list[str](), list[str]()
+        sel, scores, hit, r2a, r2o, stop, put_key = self._run_remote_select(
+            task, snap, jev_cands, deadline_ns, inv_ids, sent_ids
+        )
+        jev_ids = tuple(sent_ids)
         live, stop6 = (self._safe_snapshot(), stop) if sel is None else self._step6_verify(
             task, snap_epoch=snap.policy_epoch, expected_epoch=expected_epoch,
             jev_cands=jev_cands, deadline_ns=deadline_ns)

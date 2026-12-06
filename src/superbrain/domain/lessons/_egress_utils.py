@@ -205,6 +205,15 @@ def resolve_store_id(expected_store_id: str | None, policy: LessonEgressPolicy |
     return expected_store_id or policy.store_id
 
 
+def resolve_trust_generation(current_trust_generation: int | None, policy: LessonEgressPolicy | None) -> int | None:
+    """Resolve and cross-check ``current_trust_generation`` against ``policy.trust_generation``."""
+    if policy is None:
+        return current_trust_generation
+    if current_trust_generation is not None and current_trust_generation != policy.trust_generation:
+        raise _invalid("current_trust_generation does not match policy.trust_generation")
+    return policy.trust_generation
+
+
 def not_run_result(state: LessonState, reason: str) -> ConflictReviewResult:
     """Return unverified/not-run ConflictReviewResult."""
     return ConflictReviewResult(

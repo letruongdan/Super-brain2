@@ -637,6 +637,7 @@ def test_approval_action_digest_integrity_and_oracle_store_binding() -> None:
     revoked = revoke_lesson(
         active, actor="user:cli", reason_code="owner_reject", recorded_at="2026-12-06T12:30:00Z",
         policy_epoch=1, approval=replace(confirm, action="reject"), expected_store_id="store-sp5-main",
+        current_trust_generation=1,
     ).lesson
     assert revoked.state is LessonState.REVOKED
 
