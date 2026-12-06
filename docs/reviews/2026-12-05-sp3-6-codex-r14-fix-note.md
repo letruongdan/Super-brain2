@@ -16,7 +16,7 @@ Prepared in accordance with `skills/review-lens/SKILL.md` and `bug-proof-testing
        2. `extract_sections_strict` raises `BrainError(ErrorCode.REVISION_CONFLICT)`;
        3. `SkillStore.create_and_activate_revision(sections=None)` and `SkillStore.tx_create_revision(sections=None)` store `sections is None`;
        4. legacy `sections_json = NULL` `verification`-only partial `skill_patch` fails with `ErrorCode.REVISION_CONFLICT`;
-       5. full 5-field replacement `skill_patch` succeeds cleanly and persists exact `sections_json`.
+       5. full 5-field replacement `skill_patch` succeeds cleanly (initially asserted on `when_to_use` at `a8e54822`; upgraded to full 5-key dictionary equality with empty/non-empty `harness_notes` and partial-patch follow-up in `docs/reviews/2026-12-05-sp3-6-codex-r15-fix-note.md`).
 3. **Lens table.**
 
 | Lens | Status | Notes |
@@ -40,7 +40,7 @@ Prepared in accordance with `skills/review-lens/SKILL.md` and `bug-proof-testing
 1. **Invariant.** Mutation receipts supporting test-oracle claims must state the exact diff applied and the exact assertion line observed to fail under that diff, matching reproducible execution.
 2. **Sibling sweep.**
    - Audited `tests/storage/test_sp3_skill_restore.py` (`test_codex_remediation_c1_c3_i6_i9_m2`, lines 2231-2269): confirmed Case A full-tree baseline (`:2232`), extra quarantined dir insertion (`:2235`), quarantined dir rename (`:2239`), post-restore equality (`:2241`), and post-reopen equality (`:2265`) + exact dir-list assertion (`:2266`) operate cleanly without `exclude_top_prefixes` masking `store.restoring.abandoned-*`.
-   - Executed and recorded verbatim `git diff` and exact `pytest` failure outputs for all 4 Case A mutation cases (`Mutant 2a` `:2235`, `Mutant 2b1` `:2241`, `Mutant 2b2` `:2239`, `Mutant 2c` `:2265`), restoring via `git checkout -- tests/storage/test_sp3_skill_restore.py` after each run.
+   - Executed and recorded verbatim `git diff`, exact runnable `uv run pytest` commands, and **elided pytest excerpts** (full un-elided `-vv` outputs archived in `C:\Users\letru\.gemini\antigravity\brain\23376fef-903b-4c91-84ac-152c15b9323f\scratch\mutants_r16.log`, updated in Round 16) for all 4 Case A mutation cases (`Mutant 2a` `:2235`, `Mutant 2b1` `:2241`, `Mutant 2b2` `:2239`, `Mutant 2c` `:2265`), restoring via `git checkout -- tests/storage/test_sp3_skill_restore.py` after each run.
    - Updated `docs/reviews/2026-12-05-sp3-6-codex-r13-fix-note.md` (line 115) with a concise factual correction pointing to the exact `:2232` + `:2235` diff and this note.
 3. **Lens table.**
 
@@ -81,7 +81,9 @@ index 252731e..9c7b6eb 100644
              "ambiguous legacy skill markdown; supply all content fields in skill_patch",
 ```
 
-**Observed FAIL trace (`sb2_r15_mut1`):**
+**Exact command:** `uv run pytest -q --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r15_mut1" "tests/integration/test_sp3_skill_submission.py::test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences"` *(re-verified un-elided with `-vv` in `mutants_r16.log:1-45`)*
+
+**Full un-elided FAIL output (`sb2_r15_mut1`):**
 ```text
 F                                                                        [100%]
 ================================== FAILURES ===================================
@@ -94,7 +96,7 @@ E   Failed: DID NOT RAISE BrainError
 FAILED tests/integration/test_sp3_skill_submission.py::test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
 1 failed in 5.46s
 ```
-**Restored (`git checkout -- src/superbrain/core/_kernel_skills.py`) & re-verified (`task-3074`):** `1 passed in 10.55s`.
+**Restored (`git checkout -- src/superbrain/core/_kernel_skills.py`) & re-verified (`task-3074`):** `uv run pytest -q --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r15_mut1_ok" "tests/integration/test_sp3_skill_submission.py::test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences"` -> `1 passed in 10.55s` (`-vv` post-revert GREEN archived in `mutants_r16.log:34-45`).
 
 ---
 
@@ -121,7 +123,9 @@ index b6c4a56..0cdf4dc 100644
      abandoned_dirs[0].rename(_ab_renamed)
 ```
 
-**Observed FAIL trace (`task-3082`, `sb2_r15_mut2a`):**
+**Exact command:** `uv run pytest -q --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r15_mut2a" "tests/storage/test_sp3_skill_restore.py::test_codex_remediation_c1_c3_i6_i9_m2"` *(re-verified un-elided with `-vv` in `mutants_r16.log:145-182`)*
+
+**Elided pytest excerpt (`task-3082`, `sb2_r15_mut2a`; see `mutants_r16.log:145-182` for complete `-vv` diff):**
 ```text
 F                                                                        [100%]
 ================================== FAILURES ===================================
@@ -156,7 +160,9 @@ index b6c4a56..5f69016 100644
      assert _snapshot_root_tree(staged_root) != post_stage_a_full
 ```
 
-**Observed FAIL trace (`task-3090`, `sb2_r15_mut2b1`):**
+**Exact command:** `uv run pytest -q --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r15_mut2b1" "tests/storage/test_sp3_skill_restore.py::test_codex_remediation_c1_c3_i6_i9_m2"` *(re-verified un-elided with `-vv` in `mutants_r16.log:184-525`)*
+
+**Elided pytest excerpt (`task-3090`, `sb2_r15_mut2b1`; see `mutants_r16.log:184-525` for complete `-vv` diff):**
 ```text
 F                                                                        [100%]
 ================================== FAILURES ===================================
@@ -199,7 +205,9 @@ index b6c4a56..d539456 100644
      assert _snapshot_root_tree(staged_root) == post_stage_a_full
 ```
 
-**Observed FAIL trace (`task-3098`, `sb2_r15_mut2b2`):**
+**Exact command:** `uv run pytest -q --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r15_mut2b2" "tests/storage/test_sp3_skill_restore.py::test_codex_remediation_c1_c3_i6_i9_m2"` *(re-verified un-elided with `-vv` in `mutants_r16.log:527-568`)*
+
+**Elided pytest excerpt (`task-3098`, `sb2_r15_mut2b2`; see `mutants_r16.log:527-568` for complete `-vv` diff):**
 ```text
 F                                                                        [100%]
 ================================== FAILURES ===================================
@@ -234,7 +242,9 @@ index b6c4a56..a43c8a4 100644
      ]
 ```
 
-**Observed FAIL trace (`task-3106`, `sb2_r15_mut2c`):**
+**Exact command:** `uv run pytest -q --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r15_mut2c" "tests/storage/test_sp3_skill_restore.py::test_codex_remediation_c1_c3_i6_i9_m2"` *(re-verified un-elided with `-vv` in `mutants_r16.log:570-924`)*
+
+**Elided pytest excerpt (`task-3106`, `sb2_r15_mut2c`; see `mutants_r16.log:570-924` for complete `-vv` diff):**
 ```text
 F                                                                        [100%]
 ================================== FAILURES ===================================

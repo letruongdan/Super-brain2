@@ -2247,7 +2247,13 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                 )
                 rev_full = skills.read_revision_by_ref(SkillRef.from_dict(res_full["skill_ref"]))
                 assert rev_full is not None and rev_full.sections is not None
-                assert rev_full.sections["procedure"] == "Full replace proc"
+                assert dict(rev_full.sections) == {
+                    "when_to_use": "Full replace when",
+                    "procedure": "Full replace proc",
+                    "pitfalls": "Full replace pitfalls",
+                    "verification": "Full replace verify",
+                    "harness_notes": "Full replace notes",
+                }
 
         # 1b. Cross-section backtick & tilde fences + 50x-header O(N) strict bound + storage/skills.py raw-MD guard
         import time as _t_i10
@@ -2371,7 +2377,13 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
             )
             cf_rev = skills.read_revision_by_ref(cf_ref)
             assert cf_rev is not None and cf_rev.sections is not None
-            assert cf_rev.sections["procedure"] == cf_proc and cf_rev.sections["pitfalls"] == "Real pitfall"
+            assert dict(cf_rev.sections) == {
+                "when_to_use": "Closed when",
+                "procedure": cf_proc,
+                "pitfalls": "Real pitfall",
+                "verification": "Real verify",
+                "harness_notes": None,
+            }
             with rt.store.transaction() as txn:
                 txn.db.execute(
                     "UPDATE skill_revisions SET sections_json = NULL "
@@ -2385,8 +2397,13 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
             )
             rev_cf_ok = skills.read_revision_by_ref(SkillRef.from_dict(res_cf_ok["skill_ref"]))
             assert rev_cf_ok is not None and rev_cf_ok.sections is not None
-            assert rev_cf_ok.sections["procedure"] == cf_proc
-            assert rev_cf_ok.sections["pitfalls"] == "Real pitfall"
+            assert dict(rev_cf_ok.sections) == {
+                "when_to_use": "Closed when",
+                "procedure": cf_proc,
+                "pitfalls": "Real pitfall",
+                "verification": "Real verify",
+                "harness_notes": None,
+            }
 
         # Ambiguous ## When to Use split within MAX_SKILL_TITLE_CHARS -> REVISION_CONFLICT;
         # plus 128/129-char boundaries, whitespace-padded prefix, and 800-heading O(N) bound (< 0.05s).
@@ -2490,7 +2507,13 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
             )
             ml_rev = skills.read_revision_by_ref(ml_ref)
             assert ml_rev is not None and ml_rev.sections is not None
-            assert ml_rev.sections["when_to_use"] == "When ml"
+            assert dict(ml_rev.sections) == {
+                "when_to_use": "When ml",
+                "procedure": "Step 1",
+                "pitfalls": "Pit 1",
+                "verification": "Ver 1",
+                "harness_notes": None,
+            }
             with rt.store.transaction() as txn:
                 txn.db.execute(
                     "UPDATE skill_revisions SET sections_json = NULL "
@@ -2504,7 +2527,14 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
             )
             rev_ml_p = skills.read_revision_by_ref(SkillRef.from_dict(res_ml_p["skill_ref"]))
             assert rev_ml_p is not None and rev_ml_p.title == ml_title
-            assert rev_ml_p.sections is not None and rev_ml_p.sections["when_to_use"] == "When ml"
+            assert rev_ml_p.sections is not None
+            assert dict(rev_ml_p.sections) == {
+                "when_to_use": "When ml",
+                "procedure": "Step 1",
+                "pitfalls": "Pit 1",
+                "verification": f"Ver {ml_tag}",
+                "harness_notes": None,
+            }
 
         for sec_name in ("when_to_use", "procedure", "pitfalls", "verification", "harness_notes"):
             sec_kw: dict[str, str] = {
@@ -2565,7 +2595,97 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
             )
             cf_w_rev = skills.read_revision_by_ref(cf_w_ref)
             assert cf_w_rev is not None and cf_w_rev.sections is not None
-            assert cf_w_rev.sections["when_to_use"] == cf_wtu
+            assert dict(cf_w_rev.sections) == {
+                "when_to_use": cf_wtu,
+                "procedure": "P",
+                "pitfalls": "Q",
+                "verification": "V",
+                "harness_notes": None,
+            }
+
+        def _activate_sub(sub_payload: dict[str, JsonValue], *, base_ref: SkillRef | None = None) -> SkillRef:
+            _sub_ref = SkillRef.from_dict(sub_payload["skill_ref"])  # type: ignore[arg-type]
+            _cur_rev = skills.read_revision_by_ref(_sub_ref)
+            assert _cur_rev is not None
+            if _cur_rev.status is SkillStatus.ACTIVE:
+                return _sub_ref
+            _subj = str(
+                sub_payload.get("proposal_ref")
+                or f"skill_activate.{_sub_ref.skill_id}.{_sub_ref.revision_epoch}.{_sub_ref.revision}"
+            )
+            _nonce = rt.policy.issue_nonce(
+                action=ApprovalAction.SKILL_ACTIVATE,
+                subject_id=_subj,
+                risk_level=RiskLevel.HIGH,
+            )
+            _dig_items = [
+                ResourceDigest("skill_closure", _sub_ref.digest),
+                ResourceDigest("skill_scope", digest_bytes(f"project:{ws.repo_id}".encode())),
+            ]
+            if base_ref is not None:
+                from superbrain.core.canonical import canonical_json as _cj_r16
+
+                _dig_items.append(ResourceDigest("skill_base_ref", digest_bytes(_cj_r16(base_ref.to_dict()))))
+            _ord, _ = _crd(_dig_items)
+            _msg = ApprovalMessage(
+                store_id=rt.store.store_id, owner_id="dan", trust_generation=rt.policy.trust_generation(),
+                action=ApprovalAction.SKILL_ACTIVATE, subject_id=_subj,
+                subject_revision=_sub_ref.revision, resource_digests=_ord, target_files=(),
+                risk_level=RiskLevel.HIGH, risk_policy_version=RISK_POLICY_VERSION, recovery_scope=RecoveryScope.NONE,
+                nonce=_nonce.nonce, expires_at=_nonce.expires_at,
+            )
+            svc.activate_skill(ref=_sub_ref, approval=_msg, signer_id=signer_id, channel=ApprovalChannel.SSH_KEY)
+            return _sub_ref
+
+        def _assert_full_and_partial_chain(base_ref: SkillRef, prefix: str, tag: str, w_text: str) -> None:
+            cur_ref = base_ref
+            for step_tag, hn_val in (("emp", ""), ("nonemp", f"Notes {tag}")):
+                full_sub = _call_submit(
+                    br, rt, cred, task_id=task_id, session_id=f"s-{prefix}-{tag}-{step_tag}", scope=scope,
+                    idem_key=_k(f"{prefix}-{tag}-{step_tag}-full"),
+                    extra={
+                        "skill_patch": {
+                            "base_ref": cur_ref.to_dict(),
+                            "when_to_use": w_text,
+                            "procedure": "P",
+                            "pitfalls": "Q",
+                            "verification": f"Full-{step_tag}-{tag}",
+                            "harness_notes": hn_val,
+                        }
+                    },
+                )
+                full_rev = skills.read_revision_by_ref(SkillRef.from_dict(full_sub["skill_ref"]))
+                assert full_rev is not None and full_rev.sections is not None
+                assert dict(full_rev.sections) == {
+                    "when_to_use": w_text,
+                    "procedure": "P",
+                    "pitfalls": "Q",
+                    "verification": f"Full-{step_tag}-{tag}",
+                    "harness_notes": hn_val,
+                }
+                assert type(full_rev.sections["harness_notes"]) is str
+                act_full = _activate_sub(full_sub, base_ref=cur_ref)
+                part_sub = _call_submit(
+                    br, rt, cred, task_id=task_id, session_id=f"s-{prefix}-{tag}-{step_tag}-p", scope=scope,
+                    idem_key=_k(f"{prefix}-{tag}-{step_tag}-part"),
+                    extra={
+                        "skill_patch": {
+                            "base_ref": act_full.to_dict(),
+                            "verification": f"Part-{step_tag}-{tag}",
+                        }
+                    },
+                )
+                part_rev = skills.read_revision_by_ref(SkillRef.from_dict(part_sub["skill_ref"]))
+                assert part_rev is not None and part_rev.sections is not None
+                assert dict(part_rev.sections) == {
+                    "when_to_use": w_text,
+                    "procedure": "P",
+                    "pitfalls": "Q",
+                    "verification": f"Part-{step_tag}-{tag}",
+                    "harness_notes": hn_val,
+                }
+                assert type(part_rev.sections["harness_notes"]) is str
+                cur_ref = _activate_sub(part_sub, base_ref=act_full)
 
         # Codex R12-01: Without persisted sections_json, any markdown whose title opens a fence (fence_t is not None)
         # AND contains >1 "## When to Use" (len(raw_w) > 1) MUST fail closed with REVISION_CONFLICT regardless of
@@ -2661,24 +2781,8 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
             assert r12_part_res["ok"] is False and r12_part_res["error"]["code"] == ErrorCode.REVISION_CONFLICT.value, (
                 r12_tag, r12_part_res
             )
-            # Full-field replacement skill_patch on the sections_json=NULL row MUST succeed and persist exact sections!
-            r12_full_res = _call_submit(
-                br, rt, cred, task_id=task_id, session_id=f"s-r12-full-{r12_tag}", scope=scope,
-                idem_key=_k(f"r12-full-{r12_tag}"),
-                extra={
-                    "skill_patch": {
-                        "base_ref": r12_act_ref.to_dict(),
-                        "when_to_use": r12_w,
-                        "procedure": "P",
-                        "pitfalls": "Q",
-                        "verification": f"Full {r12_tag}",
-                        "harness_notes": "",
-                    }
-                },
-            )
-            r12_full_rev = skills.read_revision_by_ref(SkillRef.from_dict(r12_full_res["skill_ref"]))
-            assert r12_full_rev is not None and r12_full_rev.sections is not None
-            assert r12_full_rev.sections["when_to_use"] == r12_w
+            # Full-field replacement skill_patch (empty and non-empty harness_notes) + partial patch chain MUST persist!
+            _assert_full_and_partial_chain(r12_act_ref, "r12", r12_tag, r12_w)
 
         # Normal skill_draft persistence (sections_json non-NULL) preserves closed-fence ## When to Use in title
         # cleanly across subsequent verification-only partial skill_patch; simple promoted titles still recover cleanly.
@@ -2698,34 +2802,28 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
         r12_sd_ref = SkillRef.from_dict(r12_draft_sub["skill_ref"])
         r12_sd_rev = skills.read_revision_by_ref(r12_sd_ref)
         assert r12_sd_rev is not None and r12_sd_rev.sections is not None
-        assert r12_sd_rev.sections["when_to_use"] == "W"
-        # Approve + activate r12_sd_ref via real SkillService so verification-only partial patch succeeds
-        _n_r12_sd = rt.policy.issue_nonce(
-            action=ApprovalAction.SKILL_ACTIVATE,
-            subject_id=str(r12_draft_sub["proposal_ref"]),
-            risk_level=RiskLevel.HIGH,
-        )
-        _ord_r12_sd, _ = _crd(
-            (
-                ResourceDigest("skill_closure", r12_sd_ref.digest),
-                ResourceDigest("skill_scope", digest_bytes(f"project:{ws.repo_id}".encode())),
-            )
-        )
-        _m_r12_sd = ApprovalMessage(
-            store_id=rt.store.store_id, owner_id="dan", trust_generation=rt.policy.trust_generation(),
-            action=ApprovalAction.SKILL_ACTIVATE, subject_id=str(r12_draft_sub["proposal_ref"]),
-            subject_revision=r12_sd_ref.revision, resource_digests=_ord_r12_sd, target_files=(),
-            risk_level=RiskLevel.HIGH, risk_policy_version=RISK_POLICY_VERSION, recovery_scope=RecoveryScope.NONE,
-            nonce=_n_r12_sd.nonce, expires_at=_n_r12_sd.expires_at,
-        )
-        svc.activate_skill(ref=r12_sd_ref, approval=_m_r12_sd, signer_id=signer_id, channel=ApprovalChannel.SSH_KEY)
+        assert dict(r12_sd_rev.sections) == {
+            "when_to_use": "W",
+            "procedure": "Run bash -c 'true'",
+            "pitfalls": "Q",
+            "verification": "V",
+            "harness_notes": None,
+        }
+        _activate_sub(r12_draft_sub)
         r12_sd_patch = _call_submit(
             br, rt, cred, task_id=task_id, session_id="s-r12-sdp", scope=scope, idem_key=_k("r12-sdp"),
             extra={"skill_patch": {"base_ref": r12_sd_ref.to_dict(), "verification": "V2"}},
         )
         r12_sdp_rev = skills.read_revision_by_ref(SkillRef.from_dict(r12_sd_patch["skill_ref"]))
         assert r12_sdp_rev is not None and r12_sdp_rev.sections is not None
-        assert r12_sdp_rev.title == r12_draft_title and r12_sdp_rev.sections["when_to_use"] == "W"
+        assert r12_sdp_rev.title == r12_draft_title
+        assert dict(r12_sdp_rev.sections) == {
+            "when_to_use": "W",
+            "procedure": "Run bash -c 'true'",
+            "pitfalls": "Q",
+            "verification": "V2",
+            "harness_notes": None,
+        }
 
         # Codex R13-01 129-char boundary positive control: prefix > MAX_SKILL_TITLE_CHARS leaves 1 valid split
         r13_w129 = "~~~\n" + ("A" * 104) + "\n\n## When to Use\n~~~ md\n~~~"
@@ -2742,7 +2840,13 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
         )
         r13_rev129 = skills.read_revision_by_ref(r13_ref129)
         assert r13_rev129 is not None and r13_rev129.sections is not None
-        assert r13_rev129.sections["when_to_use"] == r13_w129
+        assert dict(r13_rev129.sections) == {
+            "when_to_use": r13_w129,
+            "procedure": "P",
+            "pitfalls": "Q",
+            "verification": "V",
+            "harness_notes": None,
+        }
         r13_dr129 = _kws_r9.transact(
             lambda _tx13: skills.tx_create_revision(
                 _tx13,  # type: ignore[arg-type]
@@ -2756,7 +2860,13 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
         )
         r13_dr_rev129 = skills.read_revision_by_ref(r13_dr129)
         assert r13_dr_rev129 is not None and r13_dr_rev129.sections is not None
-        assert r13_dr_rev129.sections["when_to_use"] == r13_w129
+        assert dict(r13_dr_rev129.sections) == {
+            "when_to_use": r13_w129,
+            "procedure": "P",
+            "pitfalls": "Q",
+            "verification": "V",
+            "harness_notes": None,
+        }
         with rt.store.transaction() as _tx_n129:
             _tx_n129.db.execute(
                 "UPDATE skill_revisions SET sections_json = NULL "
@@ -2769,7 +2879,13 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
         )
         r13_pv129 = skills.read_revision_by_ref(SkillRef.from_dict(r13_p129["skill_ref"]))
         assert r13_pv129 is not None and r13_pv129.sections is not None
-        assert r13_pv129.sections["when_to_use"] == r13_w129
+        assert dict(r13_pv129.sections) == {
+            "when_to_use": r13_w129,
+            "procedure": "P",
+            "pitfalls": "Q",
+            "verification": "V129",
+            "harness_notes": None,
+        }
 
         # Codex R14-01: [1, 0, 1] 3-candidate cases where only candidate 2 yields a second valid split
         from superbrain.core._kernel_skills import _ORDERED_SECTION_HEADERS as _OSH_R14
@@ -2842,23 +2958,7 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
                 r14_tag, r14_part_res
             )
 
-            r14_full_res = _call_submit(
-                br, rt, cred, task_id=task_id, session_id=f"s-r14-full-{r14_tag}", scope=scope,
-                idem_key=_k(f"r14-full-{r14_tag}"),
-                extra={
-                    "skill_patch": {
-                        "base_ref": r14_act_ref.to_dict(),
-                        "when_to_use": r14_w,
-                        "procedure": "P",
-                        "pitfalls": "Q",
-                        "verification": f"Full {r14_tag}",
-                        "harness_notes": "",
-                    }
-                },
-            )
-            r14_full_rev = skills.read_revision_by_ref(SkillRef.from_dict(r14_full_res["skill_ref"]))
-            assert r14_full_rev is not None and r14_full_rev.sections is not None
-            assert r14_full_rev.sections["when_to_use"] == r14_w
+            _assert_full_and_partial_chain(r14_act_ref, "r14", r14_tag, r14_w)
 
         for r12_s_tag, r12_s_ren, r12_s_w, r12_s_meta in (
             ("simple-match", "Simple Head", "Simple W", "Simple Head"),
@@ -2877,7 +2977,13 @@ def test_r4_i10_lossless_sections_concurrent_reject_activate_and_recovery_fences
             )
             r12_s_rev = skills.read_revision_by_ref(r12_s_ref)
             assert r12_s_rev is not None and r12_s_rev.sections is not None
-            assert r12_s_rev.sections["when_to_use"] == r12_s_w
+            assert dict(r12_s_rev.sections) == {
+                "when_to_use": r12_s_w,
+                "procedure": "P",
+                "pitfalls": "Q",
+                "verification": "V",
+                "harness_notes": None,
+            }
 
         # 2. Concurrent activation + rejection grants -> REJECTED skill closes activation grant with base_head_conflict
         p_conc = _call_submit(
