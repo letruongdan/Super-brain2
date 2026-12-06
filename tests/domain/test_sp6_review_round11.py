@@ -166,3 +166,46 @@ def test_round11_p2_apply_strict_container_manual_submission_and_escape_parity()
         assert not _sp1_allows(pf, nested_bad, FilterPolicy())
         with pytest.raises(pb.PublicBundleError):
             _apply_strict(pf, nested_bad, FilterPolicy(), "rejected")
+
+
+def test_round12_p2_colliding_key_input_bytes_and_multi_level_parity() -> None:
+    """Round-12 P2: colliding eyJ/eyK dict keys enforce SP1 _input_bytes alongside canonical_json <= 1 MiB."""
+    pf, pol = PrivacyFilter(), FilterPolicy()
+
+    over_inputs: tuple[JsonValue, ...] = (
+        {"eyJ": [[""] * 1024 for _ in range(135)], "eyK": [[""] * 1024 for _ in range(135)]},
+        {"eyJ": [["a"] * 1024 for _ in range(108)], "eyK": [["a"] * 1024 for _ in range(108)]},
+        {
+            "outer": {"eyJ": [[""] * 1024 for _ in range(70)], "eyK": [[""] * 1024 for _ in range(70)]},
+            "eyJ": [[""] * 1024 for _ in range(70)],
+            "eyK": [[""] * 1024 for _ in range(70)],
+        },
+        {**{f"eyJ{i}": [""] * 450 for i in range(300)}, **{f"eyK{i}": [""] * 450 for i in range(300)}},
+    )
+    for item in over_inputs:
+        assert len(canonical_json(item)) <= 1024 * 1024
+        assert not _sp1_allows(pf, item, pol)
+        with pytest.raises(pb.PublicBundleError) as exc_oi:
+            _apply_strict(pf, item, pol, "rejected")
+        assert exc_oi.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+
+    under_inputs: tuple[JsonValue, ...] = (
+        {"eyJ": [[""] * 1024 for _ in range(120)], "eyK": [[""] * 1024 for _ in range(120)]},
+        {
+            "outer": {"eyJ": [[""] * 1024 for _ in range(50)], "eyK": [[""] * 1024 for _ in range(50)]},
+            "eyJ": [[""] * 1024 for _ in range(50)],
+            "eyK": [[""] * 1024 for _ in range(50)],
+        },
+        {**{f"eyJ{i}": "clean" for i in range(300)}, **{f"eyK{i}": "clean" for i in range(300)}},
+    )
+    for item in under_inputs:
+        assert _sp1_allows(pf, item, pol)
+        _apply_strict(pf, item, pol, "rejected")
+
+    chunk2_secret: JsonValue = {
+        **{f"eyJ{i}": "clean" for i in range(300)},
+        **{f"eyK{i}": ("<private>x</private>" if i == 299 else "clean") for i in range(300)},
+    }
+    assert not _sp1_allows(pf, chunk2_secret, pol)
+    with pytest.raises(pb.PublicBundleError):
+        _apply_strict(pf, chunk2_secret, pol, "rejected")

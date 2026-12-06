@@ -120,9 +120,9 @@ def _contains_eyj(node: object, depth: int = 1) -> bool:
         return "eyJ" in node
     if type(node) is list:
         return any(_contains_eyj(x, depth + 1) for x in node)
-    if type(node) is dict:
-        return any((type(k) is str and "eyJ" in k) or _contains_eyj(v, depth + 1) for k, v in node.items())
-    return False
+    return type(node) is dict and any(
+        (type(k) is str and "eyJ" in k) or _contains_eyj(v, depth + 1) for k, v in node.items()
+    )
 
 
 def _mask_eyj_tree(
@@ -174,21 +174,24 @@ def _apply_strict(privacy: PrivacyFilter, payload: JsonValue, policy: FilterPoli
         return
     if not policy.manual_submission and project_manual_submission(payload, policy) != payload:
         raise _fail(err_msg)
+    run = _Run(policy, privacy._monotonic_ns, None)
     extra: list[JsonValue] = []
-    masked = _mask_eyj_tree(payload, _Run(policy, privacy._monotonic_ns, None), policy, err_msg, extra)
+    masked = _mask_eyj_tree(payload, run, policy, err_msg, extra)
     masked_pol = replace(policy, blocked_path_patterns=(), sensitive_keys=frozenset(),
                          entropy_min_length=4096, entropy_min_bits=8.0, manual_submission=True)
     _apply_strict_raw(privacy, masked, masked_pol, err_msg)
     if extra:
+        try:
+            run._measure(payload, 1)
+        except (_pr._Reject, UnicodeError) as exc:
+            raise _fail(err_msg) from exc
         for i in range(0, len(extra), 512):
             _apply_strict_raw(privacy, extra[i:i + 512], masked_pol, err_msg)
         if not _json_bytes_within_cap(payload, _pr.MAX_TOTAL_BYTES):
             raise _fail(err_msg)
 
 
-def _apply_strict_str_batches(
-    privacy: PrivacyFilter, items: Iterable[str], policy: FilterPolicy, err_msg: str
-) -> None:
+def _apply_strict_str_batches(privacy: PrivacyFilter, items: Iterable[str], policy: FilterPolicy, err_msg: str) -> None:
     batch: list[JsonValue] = []
     cur_bytes = 0
     for item in items:
@@ -251,8 +254,7 @@ def _match_blocked_linear(segs: list[str], policy: FilterPolicy) -> bool:
     lows = [s.lower() for s in segs]
     joined = "".join(lows)
     total = len(joined)
-    starts = [0] * n
-    ends = [0] * n
+    starts, ends = [0] * n, [0] * n
     end_to_next: dict[int, int] = {}
     seg_at = [0] * (total + 1)
     off = 0
@@ -272,17 +274,15 @@ def _match_blocked_linear(segs: list[str], policy: FilterPolicy) -> bool:
         chain = blocked_path_components(pat)
         if not chain:
             continue
-        k = len(chain)
         kinds = [_classify_comp(comp) for comp in chain]
         reachable: set[int] = set(range(n))
         for ci, (kind, arg, arg2) in enumerate(kinds):
             if not reachable:
                 break
-            is_last = ci == k - 1
+            is_last = ci == len(kinds) - 1
             nxt_reach: set[int] = set()
             if kind == "star":
-                valid = [seg_i for seg_i in reachable if seg_i < n]
-                if valid:
+                if valid := [seg_i for seg_i in reachable if seg_i < n]:
                     if is_last:
                         return True
                     nxt_reach = set(range(min(valid) + 1, n + 1))
@@ -493,6 +493,6 @@ def assert_archive_privacy_clean(archive: PublicBundleArchive, filter_policy: Fi
             seen_paths.add(parts[2])
             _check_public_path_privacy(privacy, parts[2], policy, path_policy, path_err)
 
-    for bundle_file in archive.files:
-        _apply_strict(privacy, _decode_utf8(bundle_file.content_bytes, "non-utf8 public bundle file"),
+    for bf in archive.files:
+        _apply_strict(privacy, _decode_utf8(bf.content_bytes, "non-utf8 public bundle file"),
                       policy, "privacy filter rejected bundle file")
