@@ -1481,12 +1481,24 @@ def test_custom_runner_enforces_platform_and_zero_exit_for_output(
     )
     receipt_win = _build_receipt(fingerprint=fp_win)
 
-    # 1. exit_code == 1 must hide stale/partial review_output.json
+    # 1. exit_code == 1 must hide partial review_output.json even when written during failed run
+    def write_partial_and_fail(
+        argv: tuple[str, ...],
+        *,
+        cwd: Path,
+        env: Mapping[str, str],
+        stdin_text: str,
+        deadline_s: float,
+    ) -> tuple[int | None, bool, str, str]:
+        del argv, cwd, env, stdin_text, deadline_s
+        output_file.write_text('{"partial_failed": true}', encoding="utf-8")
+        return (1, False, "", "boom")
+
     err_runner = GuardedReviewRunner(
         registered_observer_channels=_REGISTERED_CHANNELS,
         accepted_build_digests={_BUILD_DIGEST},
         base_env={"PATH": os.environ.get("PATH", "")},
-        spawn_fn=lambda *a, **kw: (1, False, "", "boom"),
+        spawn_fn=write_partial_and_fail,
         max_age_s=3600.0,
     )
     err_res = err_runner.run(receipt=receipt_win, current_fingerprint=fp_win, request=req, now=now)
@@ -3484,6 +3496,8 @@ def test_scratch_empty_relative_ancestor_junction_and_post_run_swap_rejected(
     import superbrain.adapters.harness._scratch_pin as scratch_pin_mod
 
     assert scratch_pin_mod.is_valid_non_symlink_dir(Path(".")) is False
+    dotdot_dir = tmp_path / ".." / tmp_path.name
+    assert scratch_pin_mod.is_valid_non_symlink_dir(dotdot_dir) is False
     with pytest.raises(BrainError):
         scratch_pin_mod.open_pinned_scratch_dir(Path("."))
     with pytest.raises(BrainError):
