@@ -28,6 +28,7 @@ BASE_COMMIT = "ea38307d415a539d7c2194e62f6ecb25585cb760"
 PUBLIC_MANIFEST_VERSION = "superbrain-public-bundle-manifest-v1"
 PUBLIC_SKILL_FORMAT = "superbrain-public-skill-v1"
 PUBLIC_ARCHIVE_VERSION = "superbrain-public-bundle-archive-v1"
+POLICY_SCHEMA_VERSION = LOCK_SCHEMA_VERSION = EXPORT_INTENT_SCHEMA_VERSION = 1
 MAX_BUNDLE_SKILLS, MAX_SKILL_RESOURCES, MAX_RESOURCE_BYTES = 256, 256, 1024 * 1024
 _PUBLIC_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _SPDX_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+-]{0,63}$")
@@ -481,8 +482,11 @@ class ExportIntentRecord:
     revocations_included: tuple[PublicRevocationEntry, ...]
     created_at: str
     completed_at: str | None = None
+    schema_version: int = EXPORT_INTENT_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
+        if self.schema_version != EXPORT_INTENT_SCHEMA_VERSION:
+            raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "unsupported export intent schema version")
         require_opaque_id(self.export_id, label="export_id")
         require_positive_int(self.bundle_sequence)
         require_destination(self.destination)

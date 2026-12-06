@@ -196,6 +196,46 @@
           "blocking_for_real_api": false
         }
       ]
+    },
+    {
+      "scenario_id": "case104_policy_restore_marker_regression",
+      "spec_ref": "\u00a75.7, \u00a78.7, \u00a720#104 (security marker non-rewinding)",
+      "expected_reconciliation_required": true,
+      "expected_security_markers_preserved": true,
+      "open_policy_decisions": [
+        {
+          "decision_id": "O1",
+          "status": "open_before_first_github_public_release",
+          "summary": "Project and public bundle license must be approved by owner before release.",
+          "blocking_for_real_api": true
+        },
+        {
+          "decision_id": "SP6-REVOCATION-GRANULARITY",
+          "status": "provisional_dual_key",
+          "summary": "Supports skill_id, immutable SkillRef, and component digest revocation.",
+          "blocking_for_real_api": false
+        }
+      ]
+    },
+    {
+      "scenario_id": "case104_reconcile_rejects_empty_or_gapped_manifests",
+      "spec_ref": "\u00a75.7, \u00a78.7, \u00a720#104 (contiguous 1..hwm reconciliation coverage)",
+      "expected_error_code": "integrity_failure",
+      "expected_reconciliation_remains_true": true,
+      "open_policy_decisions": [
+        {
+          "decision_id": "O1",
+          "status": "open_before_first_github_public_release",
+          "summary": "Project and public bundle license must be approved by owner before release.",
+          "blocking_for_real_api": true
+        },
+        {
+          "decision_id": "SP6-REVOCATION-GRANULARITY",
+          "status": "provisional_dual_key",
+          "summary": "Supports skill_id, immutable SkillRef, and component digest revocation.",
+          "blocking_for_real_api": false
+        }
+      ]
     }
   ]
 }

@@ -26,6 +26,8 @@ from superbrain.core._kernel_workspace import require_canonical_timestamp
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.domain.improvement.public_bundle.models import (
+    LOCK_SCHEMA_VERSION,
+    POLICY_SCHEMA_VERSION,
     ExportedSkillRecord,
     ExportIntentRecord,
     ExportIntentStatus,
@@ -65,10 +67,15 @@ class LockHwmState:
     trust_generation_hwm: int = 1
     export_sequence_hwm: int = 0
     reconciliation_required: bool = False
+    security_epoch_hwm: int = 0
+    schema_version: int = LOCK_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
+        if self.schema_version != LOCK_SCHEMA_VERSION:
+            raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "unsupported lock schema version")
         require_positive_int(self.trust_generation_hwm)
         require_non_negative_int(self.export_sequence_hwm)
+        require_non_negative_int(self.security_epoch_hwm)
         if type(self.reconciliation_required) is not bool:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
 
@@ -92,13 +99,18 @@ class PolicyBundleState:
     revoked_public_ids: Mapping[PublicSkillId, tuple[RevocationReasonCode, str]] = field(default_factory=dict)
     repo_policies: Mapping[str, RepoExportPolicy] = field(default_factory=dict)
     export_intents: Mapping[str, ExportIntentRecord] = field(default_factory=dict)
+    security_epoch: int = 0
+    schema_version: int = POLICY_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
+        if self.schema_version != POLICY_SCHEMA_VERSION:
+            raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "unsupported policy schema version")
         require_opaque_id(self.store_id, label="store_id")
         require_opaque_id(self.owner_id, label="owner_id")
         require_positive_int(self.trust_generation)
         require_positive_int(self.risk_policy_version)
         require_positive_int(self.next_bundle_sequence)
+        require_non_negative_int(self.security_epoch)
         if type(self.reconciliation_required) is not bool:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
 
@@ -222,9 +234,13 @@ def commit_export_intent(
 ) -> tuple[PolicyBundleState, LockHwmState]:
     """Durably record a ``maybe_exported`` intent in policy store BEFORE bundle bytes can be emitted."""
     require_opaque_id(export_id, label="export_id")
+    if policy.schema_version != POLICY_SCHEMA_VERSION or lock.schema_version != LOCK_SCHEMA_VERSION:
+        raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "unsupported policy or lock schema version")
     if policy.reconciliation_required or lock.reconciliation_required:
         raise reject(RejectCode.RECONCILIATION_REQUIRED, ErrorCode.POLICY_UNAVAILABLE)
-    if nonce in policy.used_nonces or manifest.bundle_sequence != policy.next_bundle_sequence:
+    if (nonce in policy.used_nonces or manifest.bundle_sequence != policy.next_bundle_sequence
+            or policy.trust_generation < lock.trust_generation_hwm
+            or policy.next_bundle_sequence <= lock.export_sequence_hwm):
         raise reject(RejectCode.APPROVAL_INVALID)
     if export_id in policy.export_intents:
         raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "duplicate export intent id")
@@ -240,7 +256,8 @@ def commit_export_intent(
             policy, next_bundle_sequence=policy.next_bundle_sequence + 1,
             used_nonces=policy.used_nonces | {nonce}, export_intents=new_intents,
         ),
-        replace(lock, export_sequence_hwm=max(lock.export_sequence_hwm, manifest.bundle_sequence)),
+        replace(lock, export_sequence_hwm=max(lock.export_sequence_hwm, manifest.bundle_sequence),
+                security_epoch_hwm=max(lock.security_epoch_hwm, policy.security_epoch)),
     )
 
 
@@ -261,36 +278,35 @@ def record_export_completed(policy: PolicyBundleState, *, export_id: str, comple
 def quarantine_digest(policy: PolicyBundleState, digest: str) -> PolicyBundleState:
     """Quarantine a blob digest in policy store (blocks future export and triggers revocation)."""
     require_sha256_digest(digest)
-    return replace(policy, quarantined_digests=policy.quarantined_digests | {digest})
+    return replace(policy, quarantined_digests=policy.quarantined_digests | {digest},
+                   security_epoch=policy.security_epoch + 1)
+
+
+def _revoke_entry(
+    policy: PolicyBundleState,
+) -> int:
+    return policy.security_epoch + 1
 
 
 def revoke_skill_id(
-    policy: PolicyBundleState,
-    skill_id: str,
-    *,
-    revoked_at: str,
+    policy: PolicyBundleState, skill_id: str, *, revoked_at: str,
     reason: RevocationReasonCode = RevocationReasonCode.OWNER_REVOKED,
 ) -> PolicyBundleState:
     """Revoke every version of ``skill_id`` in the policy store."""
     require_opaque_id(skill_id, label="skill_id")
     require_canonical_timestamp(revoked_at)
-    updated = dict(policy.revoked_skill_ids)
-    updated[skill_id] = (reason, revoked_at)
-    return replace(policy, revoked_skill_ids=updated)
+    return replace(policy, revoked_skill_ids={**policy.revoked_skill_ids, skill_id: (reason, revoked_at)},
+                   security_epoch=_revoke_entry(policy))
 
 
 def revoke_skill_ref(
-    policy: PolicyBundleState,
-    skill_ref: SkillRef,
-    *,
-    revoked_at: str,
+    policy: PolicyBundleState, skill_ref: SkillRef, *, revoked_at: str,
     reason: RevocationReasonCode = RevocationReasonCode.OWNER_REVOKED,
 ) -> PolicyBundleState:
     """Revoke a specific immutable ``SkillRef`` in the policy store."""
     require_canonical_timestamp(revoked_at)
-    updated = dict(policy.revoked_skill_refs)
-    updated[skill_ref] = (reason, revoked_at)
-    return replace(policy, revoked_skill_refs=updated)
+    return replace(policy, revoked_skill_refs={**policy.revoked_skill_refs, skill_ref: (reason, revoked_at)},
+                   security_epoch=_revoke_entry(policy))
 
 
 def revoke_distribution_rights(
@@ -299,23 +315,21 @@ def revoke_distribution_rights(
     """Record withdrawn distribution rights for ``resource_digest`` in the policy store."""
     require_sha256_digest(resource_digest)
     require_canonical_timestamp(revoked_at)
-    updated = dict(policy.revoked_rights_digests)
-    updated[resource_digest] = (RevocationReasonCode.DISTRIBUTION_RIGHTS_REVOKED, revoked_at)
-    return replace(policy, revoked_rights_digests=updated)
+    entry = (RevocationReasonCode.DISTRIBUTION_RIGHTS_REVOKED, revoked_at)
+    return replace(
+        policy, revoked_rights_digests={**policy.revoked_rights_digests, resource_digest: entry},
+        security_epoch=policy.security_epoch + 1,
+    )
 
 
 def revoke_public_id(
-    policy: PolicyBundleState,
-    public_id: PublicSkillId,
-    *,
-    revoked_at: str,
+    policy: PolicyBundleState, public_id: PublicSkillId, *, revoked_at: str,
     reason: RevocationReasonCode = RevocationReasonCode.OWNER_REVOKED,
 ) -> PolicyBundleState:
     """Revoke a public skill ID directly (e.g. after reconciling against published bundles)."""
     require_canonical_timestamp(revoked_at)
-    updated = dict(policy.revoked_public_ids)
-    updated[public_id] = (reason, revoked_at)
-    return replace(policy, revoked_public_ids=updated)
+    return replace(policy, revoked_public_ids={**policy.revoked_public_ids, public_id: (reason, revoked_at)},
+                   security_epoch=_revoke_entry(policy))
 
 
 def restore_main_store(backup: MainStoreSkillSnapshot, *, new_writer_epoch: int) -> MainStoreSkillSnapshot:
@@ -326,62 +340,72 @@ def restore_main_store(backup: MainStoreSkillSnapshot, *, new_writer_epoch: int)
     return replace(backup, restore_epoch=new_writer_epoch)
 
 
+def _markers_regressed(live: PolicyBundleState, backup: PolicyBundleState) -> bool:
+    return (
+        not live.used_nonces.issubset(backup.used_nonces)
+        or not live.quarantined_digests.issubset(backup.quarantined_digests)
+        or any(k not in backup.revoked_skill_ids for k in live.revoked_skill_ids)
+        or any(k not in backup.revoked_skill_refs for k in live.revoked_skill_refs)
+        or any(k not in backup.revoked_rights_digests for k in live.revoked_rights_digests)
+        or any(k not in backup.revoked_public_ids for k in live.revoked_public_ids)
+        or live.security_epoch > backup.security_epoch
+        or live.next_bundle_sequence > backup.next_bundle_sequence
+    )
+
+
 def restore_policy_store(
     live_policy: PolicyBundleState | None, lock: LockHwmState, backup_policy: PolicyBundleState
 ) -> tuple[PolicyBundleState, LockHwmState]:
-    """Restore policy store, advancing ``trust_generation`` and latching ``reconciliation_required``."""
-    if live_policy is not None and live_policy.store_id != backup_policy.store_id:
-        raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store_id mismatch on policy restore")
-    live_gen = live_policy.trust_generation if live_policy is not None else 0
-    next_gen = max(lock.trust_generation_hwm, live_gen, backup_policy.trust_generation) + 1
+    """Restore policy store, preserving security markers and latching ``reconciliation_required``."""
+    if (backup_policy.schema_version != POLICY_SCHEMA_VERSION or lock.schema_version != LOCK_SCHEMA_VERSION
+            or (live_policy is not None and live_policy.schema_version != POLICY_SCHEMA_VERSION)):
+        raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "unsupported policy or lock schema version")
+    if live_policy is not None and (live_policy.store_id != backup_policy.store_id
+                                    or live_policy.owner_id != backup_policy.owner_id):
+        raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store_id or owner_id mismatch on policy restore")
+    live = live_policy if live_policy is not None else backup_policy
+    next_gen = max(lock.trust_generation_hwm, live_policy.trust_generation if live_policy else 0,
+                   backup_policy.trust_generation) + 1
     live_max_seq, backup_max_seq = _max_export_sequence(live_policy), _max_export_sequence(backup_policy)
-    missing_live = (
-        live_policy is not None and not set(live_policy.export_intents).issubset(set(backup_policy.export_intents))
-    )
     history_lost = (
-        live_policy is None
-        or live_policy.reconciliation_required
-        or lock.reconciliation_required
-        or live_max_seq > backup_max_seq
-        or lock.export_sequence_hwm > backup_max_seq
-        or missing_live
+        live_policy is None or live_policy.reconciliation_required or lock.reconciliation_required
+        or live_max_seq > backup_max_seq or lock.export_sequence_hwm > backup_max_seq
+        or not set(live_policy.export_intents).issubset(set(backup_policy.export_intents))
+        or _markers_regressed(live_policy, backup_policy) or lock.security_epoch_hwm > backup_policy.security_epoch
     )
-    next_seq = max(backup_policy.next_bundle_sequence, lock.export_sequence_hwm + 1, backup_max_seq + 1)
+    next_seq = max(backup_policy.next_bundle_sequence, live.next_bundle_sequence,
+                   lock.export_sequence_hwm + 1, backup_max_seq + 1)
+    sec_epoch = max(lock.security_epoch_hwm, live.security_epoch, backup_policy.security_epoch)
     restored = replace(
-        backup_policy, trust_generation=next_gen, next_bundle_sequence=next_seq, reconciliation_required=history_lost
+        backup_policy, trust_generation=next_gen, next_bundle_sequence=next_seq,
+        reconciliation_required=history_lost, security_epoch=sec_epoch,
+        used_nonces=backup_policy.used_nonces | live.used_nonces,
+        quarantined_digests=backup_policy.quarantined_digests | live.quarantined_digests,
+        revoked_skill_ids={**backup_policy.revoked_skill_ids, **live.revoked_skill_ids},
+        revoked_skill_refs={**backup_policy.revoked_skill_refs, **live.revoked_skill_refs},
+        revoked_rights_digests={**backup_policy.revoked_rights_digests, **live.revoked_rights_digests},
+        revoked_public_ids={**backup_policy.revoked_public_ids, **live.revoked_public_ids},
     )
-    new_lock = LockHwmState(
-        trust_generation_hwm=next_gen,
-        export_sequence_hwm=max(lock.export_sequence_hwm, backup_max_seq),
-        reconciliation_required=history_lost,
+    return restored, LockHwmState(
+        next_gen, max(lock.export_sequence_hwm, backup_max_seq), history_lost, sec_epoch,
     )
-    return restored, new_lock
 
 
 def reconcile_subject_id(
-    *,
-    store_id: str,
-    trust_generation: int,
-    observed_manifests: Sequence[PublicBundleManifest],
+    *, store_id: str, trust_generation: int, observed_manifests: Sequence[PublicBundleManifest],
     additional_revoked_public_ids: Sequence[PublicSkillId] = (),
 ) -> str:
     """Compute canonical ``policy_change`` subject ID for reconciling lost policy export history."""
     require_opaque_id(store_id, label="store_id")
     require_positive_int(trust_generation)
-    digests = sorted(
-        (m.bundle_sequence, m.target_destination, m.manifest_digest()) for m in observed_manifests
-    )
-    body = canonical_json(
-        {
-            "kind": "public_bundle_export_reconcile",
-            "store_id": store_id,
-            "trust_generation": trust_generation,
-            "observed_manifests": [
-                {"bundle_sequence": s, "destination": d, "manifest_digest": dig} for s, d, dig in digests
-            ],
-            "additional_revoked_public_ids": sorted(pid.canonical_id for pid in additional_revoked_public_ids),
-        }
-    )
+    digests = sorted((m.bundle_sequence, m.target_destination, m.manifest_digest()) for m in observed_manifests)
+    body = canonical_json({
+        "kind": "public_bundle_export_reconcile", "store_id": store_id, "trust_generation": trust_generation,
+        "observed_manifests": [
+            {"bundle_sequence": s, "destination": d, "manifest_digest": dig} for s, d, dig in digests
+        ],
+        "additional_revoked_public_ids": sorted(pid.canonical_id for pid in additional_revoked_public_ids),
+    })
     return "sha256:" + hashlib.sha256(body).hexdigest()
 
 
@@ -390,19 +414,10 @@ def _reconcile_manifest_entry(
 ) -> ExportIntentRecord:
     export_id = f"reconciled-seq-{manifest.bundle_sequence}"
     skills = tuple(
-        by_public_id[entry.public_id]
-        if entry.public_id in by_public_id
-        else ExportedSkillRecord(
-            source_skill_ref=SkillRef(
-                skill_id=f"reconciled-{entry.public_id.public_name}",
-                revision_epoch=0,
-                revision=1,
-                digest=entry.public_id.bundle_digest,
-            ),
-            public_id=entry.public_id,
-            resource_mappings=tuple(
-                ResourceExportMapping(r.bundle_path, r.sha256, r.sha256) for r in entry.resources
-            ),
+        by_public_id[entry.public_id] if entry.public_id in by_public_id else ExportedSkillRecord(
+            SkillRef(f"reconciled-{entry.public_id.public_name}", 0, 1, entry.public_id.bundle_digest),
+            entry.public_id,
+            tuple(ResourceExportMapping(r.bundle_path, r.sha256, r.sha256) for r in entry.resources),
         )
         for entry in manifest.skills
     )
@@ -421,6 +436,8 @@ def reconcile_policy_exports(
     known_records: Sequence[ExportedSkillRecord] = (),
 ) -> tuple[PolicyBundleState, LockHwmState]:
     """Owner reconciliation clearing ``reconciliation_required`` after verifying published bundle manifests."""
+    if policy.schema_version != POLICY_SCHEMA_VERSION or lock.schema_version != LOCK_SCHEMA_VERSION:
+        raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "unsupported policy or lock schema version")
     if channel not in SIGNER_CHANNELS:
         raise reject(RejectCode.APPROVAL_CHANNEL_DISALLOWED)
     if (
@@ -449,10 +466,13 @@ def reconcile_policy_exports(
     reconciled_intents = dict(policy.export_intents)
     by_seq = {rec.bundle_sequence: rec for rec in reconciled_intents.values()}
     reconciled_revs = dict(policy.revoked_public_ids)
-    max_seq = max(lock.export_sequence_hwm, _max_export_sequence(policy))
+    expected_hwm = max(lock.export_sequence_hwm, _max_export_sequence(policy), policy.next_bundle_sequence - 1)
+    max_seq = expected_hwm
 
     by_pid = {rec.public_id: rec for rec in known_records}
     for manifest in sorted(observed_manifests, key=lambda m: m.bundle_sequence):
+        if expected_hwm > 0 and manifest.bundle_sequence > expected_hwm:
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "observed manifest sequence exceeds export HWM")
         existing = by_seq.get(manifest.bundle_sequence)
         if existing is not None:
             if existing.manifest_digest != manifest.manifest_digest():
@@ -464,16 +484,17 @@ def reconcile_policy_exports(
         for rev in manifest.revocations:
             reconciled_revs.setdefault(rev.public_id, (rev.reason_code, rev.revoked_at))
         max_seq = max(max_seq, manifest.bundle_sequence)
+    if set(by_seq) != set(range(1, max_seq + 1)):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "reconciliation missing contiguous bundle sequence coverage")
 
     reconciled_ts = max((m.published_at for m in observed_manifests), default=_DEFAULT_EPOCH_TS)
     for pid in additional_revoked_public_ids:
         reconciled_revs.setdefault(pid, (RevocationReasonCode.OWNER_REVOKED, reconciled_ts))
-
+    sec_epoch = max(lock.security_epoch_hwm, policy.security_epoch) + int(reconciled_revs != policy.revoked_public_ids)
     return (
-        replace(
-            policy, reconciliation_required=False, next_bundle_sequence=max(policy.next_bundle_sequence, max_seq + 1),
-            used_nonces=policy.used_nonces | {approval.nonce}, export_intents=reconciled_intents,
-            revoked_public_ids=reconciled_revs,
-        ),
-        replace(lock, export_sequence_hwm=max_seq, reconciliation_required=False),
+        replace(policy, reconciliation_required=False,
+                next_bundle_sequence=max(policy.next_bundle_sequence, max_seq + 1),
+                used_nonces=policy.used_nonces | {approval.nonce}, export_intents=reconciled_intents,
+                revoked_public_ids=reconciled_revs, security_epoch=sec_epoch),
+        replace(lock, export_sequence_hwm=max_seq, reconciliation_required=False, security_epoch_hwm=sec_epoch),
     )

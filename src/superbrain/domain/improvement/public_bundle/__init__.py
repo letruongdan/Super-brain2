@@ -16,9 +16,12 @@ from superbrain.domain.improvement.public_bundle.exporter import (
 )
 from superbrain.domain.improvement.public_bundle.models import (
     BASE_COMMIT,
+    EXPORT_INTENT_SCHEMA_VERSION,
+    LOCK_SCHEMA_VERSION,
     MAX_BUNDLE_SKILLS,
     MAX_RESOURCE_BYTES,
     MAX_SKILL_RESOURCES,
+    POLICY_SCHEMA_VERSION,
     PUBLIC_ARCHIVE_VERSION,
     PUBLIC_MANIFEST_VERSION,
     PUBLIC_SKILL_FORMAT,
@@ -78,9 +81,12 @@ from superbrain.domain.improvement.public_bundle.revocation import (
 
 __all__ = [
     "BASE_COMMIT",
+    "EXPORT_INTENT_SCHEMA_VERSION",
+    "LOCK_SCHEMA_VERSION",
     "MAX_BUNDLE_SKILLS",
     "MAX_RESOURCE_BYTES",
     "MAX_SKILL_RESOURCES",
+    "POLICY_SCHEMA_VERSION",
     "PUBLIC_ARCHIVE_VERSION",
     "PUBLIC_MANIFEST_VERSION",
     "PUBLIC_SKILL_FORMAT",

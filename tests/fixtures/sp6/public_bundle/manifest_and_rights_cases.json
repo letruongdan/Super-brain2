@@ -51,7 +51,9 @@
       "provenance_verified": true,
       "attribution": "owner-authored",
       "sp5_source_kind": "local_skill",
-      "catalog_entry_id": null
+      "catalog_entry_id": null,
+      "license_verified": true,
+      "redistribution_allowed": true
     },
     {
       "resource_key": "res_third_party_mit",
@@ -68,7 +70,9 @@
       "provenance_verified": true,
       "attribution": "Upstream Catalog Author",
       "sp5_source_kind": "local_skill",
-      "catalog_entry_id": null
+      "catalog_entry_id": null,
+      "license_verified": true,
+      "redistribution_allowed": true
     },
     {
       "resource_key": "res_sp5_verified",
@@ -85,7 +89,9 @@
       "provenance_verified": true,
       "attribution": "Local Skill Catalog",
       "sp5_source_kind": "local_skill",
-      "catalog_entry_id": "sp5-cat-local-001"
+      "catalog_entry_id": "sp5-cat-local-001",
+      "license_verified": true,
+      "redistribution_allowed": true
     },
     {
       "resource_key": "res_sp5_unverified",
@@ -102,7 +108,9 @@
       "provenance_verified": false,
       "attribution": "Unaudited Local Skill",
       "sp5_source_kind": "local_skill",
-      "catalog_entry_id": "sp5-cat-local-002"
+      "catalog_entry_id": "sp5-cat-local-002",
+      "license_verified": false,
+      "redistribution_allowed": false
     },
     {
       "resource_key": "res_unknown_prov",
@@ -119,7 +127,9 @@
       "provenance_verified": false,
       "attribution": null,
       "sp5_source_kind": "local_skill",
-      "catalog_entry_id": null
+      "catalog_entry_id": null,
+      "license_verified": false,
+      "redistribution_allowed": false
     },
     {
       "resource_key": "res_missing_rights",
@@ -136,7 +146,9 @@
       "provenance_verified": false,
       "attribution": null,
       "sp5_source_kind": "local_skill",
-      "catalog_entry_id": null
+      "catalog_entry_id": null,
+      "license_verified": false,
+      "redistribution_allowed": false
     },
     {
       "resource_key": "res_disallowed",
@@ -153,7 +165,9 @@
       "provenance_verified": true,
       "attribution": "Restricted Vendor",
       "sp5_source_kind": "local_skill",
-      "catalog_entry_id": null
+      "catalog_entry_id": null,
+      "license_verified": false,
+      "redistribution_allowed": false
     },
     {
       "resource_key": "res_incompatible_lic",
@@ -170,7 +184,9 @@
       "provenance_verified": true,
       "attribution": "Copyleft Author",
       "sp5_source_kind": "local_skill",
-      "catalog_entry_id": null
+      "catalog_entry_id": null,
+      "license_verified": true,
+      "redistribution_allowed": true
     },
     {
       "resource_key": "res_shared_component",
@@ -187,7 +203,9 @@
       "provenance_verified": true,
       "attribution": "owner-authored",
       "sp5_source_kind": "local_skill",
-      "catalog_entry_id": null
+      "catalog_entry_id": null,
+      "license_verified": true,
+      "redistribution_allowed": true
     },
     {
       "resource_key": "res_private_tag",
@@ -204,7 +222,9 @@
       "provenance_verified": true,
       "attribution": "owner-authored",
       "sp5_source_kind": "local_skill",
-      "catalog_entry_id": null
+      "catalog_entry_id": null,
+      "license_verified": true,
+      "redistribution_allowed": true
     },
     {
       "resource_key": "res_internal_ref",
@@ -221,7 +241,9 @@
       "provenance_verified": true,
       "attribution": "owner-authored",
       "sp5_source_kind": "local_skill",
-      "catalog_entry_id": null
+      "catalog_entry_id": null,
+      "license_verified": true,
+      "redistribution_allowed": true
     },
     {
       "resource_key": "res_abs_path",
@@ -238,7 +260,9 @@
       "provenance_verified": true,
       "attribution": "owner-authored",
       "sp5_source_kind": "local_skill",
-      "catalog_entry_id": null
+      "catalog_entry_id": null,
+      "license_verified": true,
+      "redistribution_allowed": true
     },
     {
       "resource_key": "res_secret_pat",
@@ -253,6 +277,65 @@
       "license_spdx": "Apache-2.0",
       "redistribution_permitted": true,
       "provenance_verified": true,
+      "attribution": "owner-authored",
+      "sp5_source_kind": "local_skill",
+      "catalog_entry_id": null,
+      "license_verified": true,
+      "redistribution_allowed": true
+    },
+    {
+      "resource_key": "res_sp5_origin_only_unverified_lic",
+      "rel_path": "notes/sp5-unverified-license.md",
+      "content_utf8": "# Local Import Unverified License\nSP5 confirmed origin but license audit pending.\n",
+      "source_digest": "sha256:9b36e1337ded78be78d1de1d5ab7515f558cb8224a58a5f252a18ae605f596af",
+      "executable": false,
+      "command_reference": false,
+      "rights_source": "sp5_inventory",
+      "origin": "local_import",
+      "rights_status": "unverified",
+      "license_spdx": "MIT",
+      "redistribution_permitted": true,
+      "provenance_verified": true,
+      "license_verified": false,
+      "redistribution_allowed": true,
+      "attribution": "Local Skill Catalog",
+      "sp5_source_kind": "local_skill",
+      "catalog_entry_id": "sp5-cat-local-003"
+    },
+    {
+      "resource_key": "res_non_utf8_binary",
+      "rel_path": "assets/blob.bin",
+      "content_base64": "//5YOXE3TG0yS3A0Vnc4UnQ1WW4zWmI2SGM5RGYxR2o0S2w3TW4yUHE1UnM4",
+      "source_digest": "sha256:12a1cecb57b65b99a0e50c8f632ed04e192592aaca30d41f0f40e62e51d923d2",
+      "executable": false,
+      "command_reference": false,
+      "rights_source": "standalone",
+      "origin": "owner_authored",
+      "rights_status": "verified",
+      "license_spdx": "Apache-2.0",
+      "redistribution_permitted": true,
+      "provenance_verified": true,
+      "license_verified": true,
+      "redistribution_allowed": true,
+      "attribution": "owner-authored",
+      "sp5_source_kind": "local_skill",
+      "catalog_entry_id": null
+    },
+    {
+      "resource_key": "res_high_entropy_utf8",
+      "rel_path": "notes/high-entropy.md",
+      "content_utf8": "Credential-like high entropy blob: X9q7Lm2Kp4Vw8Rt5Yn3Zb6Hc9Df1Gj4Kl7Mn2Pq5Rs8\n",
+      "source_digest": "sha256:ec06904a1da653edb39613afdbd2a3882b43586be642ebde42c64afb39a5f53e",
+      "executable": false,
+      "command_reference": false,
+      "rights_source": "standalone",
+      "origin": "owner_authored",
+      "rights_status": "verified",
+      "license_spdx": "Apache-2.0",
+      "redistribution_permitted": true,
+      "provenance_verified": true,
+      "license_verified": true,
+      "redistribution_allowed": true,
       "attribution": "owner-authored",
       "sp5_source_kind": "local_skill",
       "catalog_entry_id": null
@@ -2211,6 +2294,219 @@
           "status": "provisional_fail_closed",
           "summary": "Checks provider_egress (spec \u00a714.2) and public_export_allowed; owner confirms 6th flag need.",
           "blocking_for_real_api": false
+        }
+      ]
+    },
+    {
+      "case_id": "neg_sp5_origin_ok_license_unverified_o6",
+      "twin_group": "T-PROV",
+      "kind": "negative",
+      "expected_reject_code": "rights_unverified",
+      "expected_public_id": null,
+      "o1_policy": {
+        "decision_status": "fixture_provisional",
+        "bundle_license_spdx": "Apache-2.0"
+      },
+      "policy_owner_id": "own-alpha-1",
+      "repo_policies": [
+        {
+          "repo_id": "repo-public-ok",
+          "owner_id": "own-alpha-1",
+          "provider_egress": true,
+          "public_export_allowed": true
+        },
+        {
+          "repo_id": "repo-egress-off",
+          "owner_id": "own-alpha-1",
+          "provider_egress": false,
+          "public_export_allowed": true
+        },
+        {
+          "repo_id": "repo-export-off",
+          "owner_id": "own-alpha-1",
+          "provider_egress": true,
+          "public_export_allowed": false
+        }
+      ],
+      "candidate": {
+        "skill_id": "sk-internal-secret-99",
+        "revision_epoch": 3,
+        "revision": 7,
+        "source_digest": "sha256:202ce4c7b8f1f0d99dc7524cffb0a00127d4371f75c571a8ee24b1140fe671cd",
+        "public_name": "clean-guide",
+        "summary": "Deterministic public guide with verified rights and zero internal refs.",
+        "owner_id": "own-alpha-1",
+        "scope": "owner",
+        "lifecycle_state": "active",
+        "resource_keys": [
+          "res_clean_skill",
+          "res_sp5_origin_only_unverified_lic"
+        ],
+        "lineage_repos": [
+          "repo-public-ok"
+        ],
+        "unknown_source": false,
+        "internal_forbidden_tokens": [
+          "sk-internal-secret-99",
+          "chk-internal-01",
+          "ev-internal-02"
+        ]
+      },
+      "quarantine_resource_keys": [],
+      "revoke_skill_ref": false,
+      "revoke_skill_id": false,
+      "post_sign_mutation": null,
+      "approval_override": null,
+      "open_policy_decisions": [
+        {
+          "decision_id": "O1",
+          "status": "open_before_first_github_public_release",
+          "summary": "Project and public bundle license must be approved by owner before release.",
+          "blocking_for_real_api": true
+        },
+        {
+          "decision_id": "O6",
+          "status": "open_until_sp5_local_skill_import",
+          "summary": "Local skill licenses (~70) stay unverified until SP5; unverified blocks export.",
+          "blocking_for_real_api": true
+        }
+      ]
+    },
+    {
+      "case_id": "neg_non_utf8_binary_bypass",
+      "twin_group": "T-LEAK",
+      "kind": "negative",
+      "expected_reject_code": "privacy_filter_rejected",
+      "expected_public_id": null,
+      "o1_policy": {
+        "decision_status": "fixture_provisional",
+        "bundle_license_spdx": "Apache-2.0"
+      },
+      "policy_owner_id": "own-alpha-1",
+      "repo_policies": [
+        {
+          "repo_id": "repo-public-ok",
+          "owner_id": "own-alpha-1",
+          "provider_egress": true,
+          "public_export_allowed": true
+        },
+        {
+          "repo_id": "repo-egress-off",
+          "owner_id": "own-alpha-1",
+          "provider_egress": false,
+          "public_export_allowed": true
+        },
+        {
+          "repo_id": "repo-export-off",
+          "owner_id": "own-alpha-1",
+          "provider_egress": true,
+          "public_export_allowed": false
+        }
+      ],
+      "candidate": {
+        "skill_id": "sk-internal-secret-99",
+        "revision_epoch": 3,
+        "revision": 7,
+        "source_digest": "sha256:75455b80d5107d9b20a462a773c6649bd341dcfa7dab9f6f0b1a52ad9e61b93f",
+        "public_name": "clean-guide",
+        "summary": "Deterministic public guide with verified rights and zero internal refs.",
+        "owner_id": "own-alpha-1",
+        "scope": "owner",
+        "lifecycle_state": "active",
+        "resource_keys": [
+          "res_clean_skill",
+          "res_non_utf8_binary"
+        ],
+        "lineage_repos": [
+          "repo-public-ok"
+        ],
+        "unknown_source": false,
+        "internal_forbidden_tokens": [
+          "sk-internal-secret-99",
+          "chk-internal-01",
+          "ev-internal-02"
+        ]
+      },
+      "quarantine_resource_keys": [],
+      "revoke_skill_ref": false,
+      "revoke_skill_id": false,
+      "post_sign_mutation": null,
+      "approval_override": null,
+      "open_policy_decisions": [
+        {
+          "decision_id": "O1",
+          "status": "open_before_first_github_public_release",
+          "summary": "Project and public bundle license must be approved by owner before release.",
+          "blocking_for_real_api": true
+        }
+      ]
+    },
+    {
+      "case_id": "neg_leak_high_entropy_utf8",
+      "twin_group": "T-LEAK",
+      "kind": "negative",
+      "expected_reject_code": "privacy_filter_rejected",
+      "expected_public_id": null,
+      "o1_policy": {
+        "decision_status": "fixture_provisional",
+        "bundle_license_spdx": "Apache-2.0"
+      },
+      "policy_owner_id": "own-alpha-1",
+      "repo_policies": [
+        {
+          "repo_id": "repo-public-ok",
+          "owner_id": "own-alpha-1",
+          "provider_egress": true,
+          "public_export_allowed": true
+        },
+        {
+          "repo_id": "repo-egress-off",
+          "owner_id": "own-alpha-1",
+          "provider_egress": false,
+          "public_export_allowed": true
+        },
+        {
+          "repo_id": "repo-export-off",
+          "owner_id": "own-alpha-1",
+          "provider_egress": true,
+          "public_export_allowed": false
+        }
+      ],
+      "candidate": {
+        "skill_id": "sk-internal-secret-99",
+        "revision_epoch": 3,
+        "revision": 7,
+        "source_digest": "sha256:f1e3923e44034bb789fe82b63fb882ba0f0a932e2e634c31f4ab2eec73003473",
+        "public_name": "clean-guide",
+        "summary": "Deterministic public guide with verified rights and zero internal refs.",
+        "owner_id": "own-alpha-1",
+        "scope": "owner",
+        "lifecycle_state": "active",
+        "resource_keys": [
+          "res_clean_skill",
+          "res_high_entropy_utf8"
+        ],
+        "lineage_repos": [
+          "repo-public-ok"
+        ],
+        "unknown_source": false,
+        "internal_forbidden_tokens": [
+          "sk-internal-secret-99",
+          "chk-internal-01",
+          "ev-internal-02"
+        ]
+      },
+      "quarantine_resource_keys": [],
+      "revoke_skill_ref": false,
+      "revoke_skill_id": false,
+      "post_sign_mutation": null,
+      "approval_override": null,
+      "open_policy_decisions": [
+        {
+          "decision_id": "O1",
+          "status": "open_before_first_github_public_release",
+          "summary": "Project and public bundle license must be approved by owner before release.",
+          "blocking_for_real_api": true
         }
       ]
     }

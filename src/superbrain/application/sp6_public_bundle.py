@@ -53,8 +53,11 @@ class _JsonDto:
     def to_dict(self) -> dict[str, JsonValue]:
         raise NotImplementedError
 
-    def to_json(self) -> bytes:
+    def to_json_bytes(self) -> bytes:
         return canonical_json(self.to_dict())
+
+    def to_json(self) -> str:
+        return self.to_json_bytes().decode("utf-8")
 
     @staticmethod
     def _spec_header() -> dict[str, JsonValue]:
@@ -263,19 +266,27 @@ class RevocationLedgerReport(_JsonDto):
 
 
 def make_privacy_public_filter(filter_policy: FilterPolicy | None = None) -> PublicFilterFn:
-    """Build a fail-closed ``PublicFilterFn`` wired to SP1 ``PrivacyFilter`` (D6, spec §§8.7, 14.2)."""
+    """Build a fail-closed ``PublicFilterFn`` wired to SP1 ``PrivacyFilter`` (rejects non-UTF-8)."""
     policy, privacy = filter_policy if filter_policy is not None else FilterPolicy(), PrivacyFilter()
 
     def apply_filter(raw_bytes: bytes, rel_path: str) -> bytes:
+        if type(raw_bytes) is not bytes:
+            raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, "non-bytes rejected")
         try:
             text = raw_bytes.decode("utf-8")
-        except UnicodeDecodeError:
-            return raw_bytes
-        safe = privacy.apply({"path": rel_path, "content": text}, policy)
-        if safe.redacted_count > 0 or safe.stripped_keys_count > 0:
-            raise BrainError(ErrorCode.INVALID_INPUT, "privacy filter redacted content")
-        if not isinstance(safe.value, dict) or safe.value.get("content") != text:
-            raise BrainError(ErrorCode.INVALID_INPUT, "privacy filter modified content")
+        except UnicodeDecodeError as exc:
+            raise PublicBundleError(
+                RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, "non-utf8 resource rejected"
+            ) from exc
+        try:
+            safe = privacy.apply({"path": rel_path, "content": text}, policy)
+        except BrainError as exc:
+            raise PublicBundleError(
+                RejectCode.PRIVACY_FILTER_REJECTED, exc.code, "privacy filter rejected resource"
+            ) from exc
+        if (safe.redacted_count > 0 or safe.stripped_keys_count > 0
+                or not isinstance(safe.value, dict) or safe.value.get("content") != text):
+            raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, "privacy rejected")
         return raw_bytes
 
     return apply_filter
@@ -343,15 +354,11 @@ def _run_checked(
     try:
         return fn()
     except PublicBundleError as err:
-        return PublicBundleOperationResult(
-            "rejected", err.reject_code.value, err.code.value, destination,
-            None, None, None, None, (), (), False, reconcile_flag, None,
-        )
+        return PublicBundleOperationResult("rejected", err.reject_code.value, err.code.value, destination,
+                                           None, None, None, None, (), (), False, reconcile_flag, None)
     except BrainError as err:
-        return PublicBundleOperationResult(
-            "rejected", RejectCode.PRIVACY_FILTER_REJECTED.value, err.code.value, destination,
-            None, None, None, None, (), (), False, reconcile_flag, None,
-        )
+        return PublicBundleOperationResult("rejected", None, err.code.value, destination,
+                                           None, None, None, None, (), (), False, reconcile_flag, None)
 
 
 def _op_result(
@@ -385,10 +392,8 @@ def stage_public_bundle_for_approval(
     if isinstance(res, PublicBundleOperationResult):
         return None, res
     leaks = scan_for_internal_leaks(res.archive.to_dict())
-    return res, _op_result(
-        "staged", res.manifest, manifest_digest=res.manifest_digest, archive_digest=res.archive_digest,
-        leak_ok=not leaks, subject_id=res.approval_subject_id,
-    )
+    return res, _op_result("staged", res.manifest, manifest_digest=res.manifest_digest,
+                           archive_digest=res.archive_digest, leak_ok=not leaks, subject_id=res.approval_subject_id)
 
 
 def publish_public_bundle_checked(
@@ -425,21 +430,16 @@ def query_revocation_ledger(
 ) -> RevocationLedgerReport:
     """Return a typed query report of all active revocations, export records, and resource mappings."""
     revs = compute_required_revocations(policy, fallback_timestamp=fallback_timestamp)
-    rev_dtos = tuple(
-        RevocationLedgerEntryDto(r.public_id.canonical_id, r.public_id.public_name, r.public_id.bundle_digest,
-                                 r.reason_code.value, r.revoked_at)
-        for r in revs
-    )
-    exports = tuple(
-        ExportRecordSummaryDto(rec.export_id, rec.bundle_sequence, rec.destination, rec.status.value,
-                               rec.manifest_digest, tuple(s.public_id.canonical_id for s in rec.skills))
-        for rec in sorted(policy.export_intents.values(), key=lambda i: (i.bundle_sequence, i.export_id))
-    )
-    digests = sorted({
-        d for rec in policy.export_intents.values() for s in rec.skills
-        for m in s.resource_mappings for d in (m.source_resource_digest, m.filtered_digest)
-    })
-    res_map = {d: tuple(pid.canonical_id for pid in find_affected_public_ids_for_resource(policy, d)) for d in digests}
+    rev_dtos = tuple(RevocationLedgerEntryDto(
+        r.public_id.canonical_id, r.public_id.public_name, r.public_id.bundle_digest, r.reason_code.value, r.revoked_at
+    ) for r in revs)
+    exports = tuple(ExportRecordSummaryDto(
+        rec.export_id, rec.bundle_sequence, rec.destination, rec.status.value,
+        rec.manifest_digest, tuple(s.public_id.canonical_id for s in rec.skills),
+    ) for rec in sorted(policy.export_intents.values(), key=lambda i: (i.bundle_sequence, i.export_id)))
+    digs = sorted({d for r in policy.export_intents.values() for s in r.skills
+                   for m in s.resource_mappings for d in (m.source_resource_digest, m.filtered_digest)})
+    res_map = {d: tuple(pid.canonical_id for pid in find_affected_public_ids_for_resource(policy, d)) for d in digs}
     return RevocationLedgerReport(
         policy.store_id, policy.owner_id, policy.trust_generation, lock.export_sequence_hwm,
         policy.reconciliation_required or lock.reconciliation_required, rev_dtos, exports, res_map,
@@ -462,7 +462,7 @@ def _match_known_records(
                 m_res = by_path.get(bp)
                 try:
                     f_bytes = fn(res.raw_bytes, res.rel_path)
-                except BrainError:
+                except (BrainError, PublicBundleError):
                     break
                 f_dig = digest_bytes(f_bytes)
                 if m_res is None or f_dig != m_res.sha256:
@@ -484,15 +484,15 @@ def reconcile_public_bundle_history(
     """Reconcile lost policy export history against published manifests with typed canonical report."""
     eff = filter_fn if filter_fn is not None else make_privacy_public_filter()
     recs = _match_known_records(observed_manifests, known_candidates, eff) if known_candidates else []
-    new_policy, new_lock = reconcile_policy_exports(
+    new_pol, new_lock = reconcile_policy_exports(
         policy, lock, observed_manifests=observed_manifests, approval=approval, channel=channel, now=now,
         additional_revoked_public_ids=additional_revoked_public_ids, known_records=recs,
     )
-    revs = compute_required_revocations(new_policy)
-    return new_policy, new_lock, PublicBundleOperationResult(
+    revs = compute_required_revocations(new_pol)
+    return new_pol, new_lock, PublicBundleOperationResult(
         "reconciled", None, None, observed_manifests[0].target_destination if observed_manifests else None,
         new_lock.export_sequence_hwm if new_lock.export_sequence_hwm > 0 else None, None, None, None,
         tuple(s.public_id.canonical_id for m in observed_manifests for s in m.skills),
         tuple(r.public_id.canonical_id for r in revs), True,
-        new_policy.reconciliation_required or new_lock.reconciliation_required, approval.subject_id,
+        new_pol.reconciliation_required or new_lock.reconciliation_required, approval.subject_id,
     )
