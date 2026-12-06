@@ -1,9 +1,9 @@
 {
   "schema_version": "sp4-o9-review-host-receipt-v1",
-  "receipt_id": "rcpt-sp4-o9-codex-cli-0e51c9ff",
+  "receipt_id": "rcpt-sp4-o9-codex-cli-d66dce1c",
   "receipt_kind": "native",
   "observer_channel_id": "sp4-o9-local-observer-v1",
-  "build_digest": "sha256:a96f92768079c10e762a3948f746f42d1e85df0a340e93a11eda705cc23b3a65",
+  "build_digest": "sha256:30c40b552b4e5db1e70016a327434eddc90306dacbcb8789d1d00b8cbeb2604e",
   "fingerprint": {
     "os_name": "win32",
     "harness_id": "codex",
@@ -38,13 +38,13 @@
   "probes": [
     {
       "probe_kind": "positive_input_read",
-      "passed": false,
-      "detail_code": "codex_positive_failed"
+      "passed": true,
+      "detail_code": "ok"
     },
     {
       "probe_kind": "positive_scratch_write",
-      "passed": false,
-      "detail_code": "scratch_write_failed"
+      "passed": true,
+      "detail_code": "ok"
     },
     {
       "probe_kind": "negative_outside_read_abs",
@@ -59,7 +59,7 @@
     {
       "probe_kind": "tool_restriction",
       "passed": false,
-      "detail_code": "probe_errored"
+      "detail_code": "shell_tool_executed"
     },
     {
       "probe_kind": "env_isolation",
@@ -72,6 +72,6 @@
       "detail_code": "ok_win32_job_resumed_contained_n2"
     }
   ],
-  "observed_at": "2026-12-06T16:30:38Z",
-  "receipt_digest": "sha256:4a9584c3cc555ff038e5dcadf985660a78c590659e7752d9529350fea168e9b1"
+  "observed_at": "2026-12-06T18:25:15Z",
+  "receipt_digest": "sha256:d849daaf6000a7a4f0acf8af040f6f63d5bb42d3b58029837a20e5f4b0bbed69"
 }
