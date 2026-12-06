@@ -4074,9 +4074,9 @@
     "semantic_hash": ""
   },
   "docs/superpowers/plans/2026-11-26-sp3-skill-loop.md": {
-    "mtime": 1796384222.7087471,
-    "seen": 1796389977.1542363,
-    "ast_hash": "336b21a0c895e5fab8eb16fd6a19c69b",
+    "mtime": 1796560401.7858794,
+    "seen": 1796560450.1792264,
+    "ast_hash": "457ae6958c01344ae688cdf731435bfc",
     "semantic_hash": ""
   },
   "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md": {
@@ -4290,9 +4290,33 @@
     "semantic_hash": ""
   },
   "docs/notes/2026-12-06-sp3-6-acceptance-handover.md": {
-    "mtime": 1796558831.0058439,
-    "seen": 1796558906.3730688,
-    "ast_hash": "8ba215e547d0f0059265018e57d6d875",
+    "mtime": 1796560401.7516246,
+    "seen": 1796560450.1791048,
+    "ast_hash": "a97993443b434ab56aa837b06d9f07c4",
+    "semantic_hash": ""
+  },
+  "docs/notes/sp3-6-receipts/o5-selector-report-4f39930.json": {
+    "mtime": 1796560339.9619386,
+    "seen": 1796560450.1781116,
+    "ast_hash": "78cd77f17fdc065634f2f93d004f3875",
+    "semantic_hash": ""
+  },
+  "docs/notes/sp3-6-receipts/receipt-local-win-py311-4f39930.json": {
+    "mtime": 1796560339.9608655,
+    "seen": 1796560450.1781137,
+    "ast_hash": "807b27b7d9d7aac152ac5a8a45439a0a",
+    "semantic_hash": ""
+  },
+  "docs/notes/sp3-6-receipts/receipt-local-win-py314-4f39930.json": {
+    "mtime": 1796560339.9619386,
+    "seen": 1796560450.1781154,
+    "ast_hash": "428829b6c0393f94c7bb184ff93a7f75",
+    "semantic_hash": ""
+  },
+  "docs/reviews/2026-12-06-sp3-6-codex-r7-approval.md": {
+    "mtime": 1796560339.9619386,
+    "seen": 1796560450.1792123,
+    "ast_hash": "02f80d6bb0f09a46e37c7ad76733b9c2",
     "semantic_hash": ""
   }
 }

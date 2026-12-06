@@ -1,0 +1,172 @@
+{
+  "corpus_path": "docs\\notes\\sp3-0-fixtures\\o5-selector-corpus.json",
+  "skill_count": 62,
+  "lesson_count": 50,
+  "query_count": 14,
+  "passed_count": 14,
+  "accuracy_rate": 1.0,
+  "jev_enabled": false,
+  "total_provider_invocations": 0,
+  "latency_target_ms": 50.0,
+  "latency_min_ms": 0.4643,
+  "latency_mean_ms": 0.7359,
+  "latency_median_ms": 0.7342,
+  "latency_max_ms": 0.863,
+  "max_wire_utf8_bytes": 7753,
+  "per_query": [
+    {
+      "query_id": "q01-sqlite-pin",
+      "passed": true,
+      "elapsed_ms": 0.823,
+      "returned_skills": 4,
+      "returned_lessons": 0,
+      "truncated": false,
+      "wire_utf8_bytes": 1731,
+      "context_budget_tokens": 4000,
+      "provider_invocations": 0
+    },
+    {
+      "query_id": "q02-sqlite-unpinned",
+      "passed": true,
+      "elapsed_ms": 0.7683,
+      "returned_skills": 7,
+      "returned_lessons": 0,
+      "truncated": false,
+      "wire_utf8_bytes": 3067,
+      "context_budget_tokens": 4000,
+      "provider_invocations": 0
+    },
+    {
+      "query_id": "q03-vietnamese-utf8",
+      "passed": true,
+      "elapsed_ms": 0.863,
+      "returned_skills": 5,
+      "returned_lessons": 1,
+      "truncated": false,
+      "wire_utf8_bytes": 2644,
+      "context_budget_tokens": 4000,
+      "provider_invocations": 0
+    },
+    {
+      "query_id": "q04-cas-variants",
+      "passed": true,
+      "elapsed_ms": 0.8066,
+      "returned_skills": 4,
+      "returned_lessons": 0,
+      "truncated": false,
+      "wire_utf8_bytes": 1741,
+      "context_budget_tokens": 4000,
+      "provider_invocations": 0
+    },
+    {
+      "query_id": "q05-cross-repo-y",
+      "passed": true,
+      "elapsed_ms": 0.4643,
+      "returned_skills": 3,
+      "returned_lessons": 1,
+      "truncated": false,
+      "wire_utf8_bytes": 1475,
+      "context_budget_tokens": 4000,
+      "provider_invocations": 0
+    },
+    {
+      "query_id": "q06-capability-shell",
+      "passed": true,
+      "elapsed_ms": 0.7344,
+      "returned_skills": 1,
+      "returned_lessons": 0,
+      "truncated": false,
+      "wire_utf8_bytes": 431,
+      "context_budget_tokens": 4000,
+      "provider_invocations": 0
+    },
+    {
+      "query_id": "q07-capability-shell-enabled",
+      "passed": true,
+      "elapsed_ms": 0.7133,
+      "returned_skills": 2,
+      "returned_lessons": 0,
+      "truncated": false,
+      "wire_utf8_bytes": 830,
+      "context_budget_tokens": 4000,
+      "provider_invocations": 0
+    },
+    {
+      "query_id": "q08-quarantined-pin-blocked",
+      "passed": true,
+      "elapsed_ms": 0.6906,
+      "returned_skills": 10,
+      "returned_lessons": 0,
+      "truncated": false,
+      "wire_utf8_bytes": 4438,
+      "context_budget_tokens": 4000,
+      "provider_invocations": 0
+    },
+    {
+      "query_id": "q09-o5-top10-cap",
+      "passed": true,
+      "elapsed_ms": 0.8558,
+      "returned_skills": 10,
+      "returned_lessons": 10,
+      "truncated": false,
+      "wire_utf8_bytes": 7720,
+      "context_budget_tokens": 4000,
+      "provider_invocations": 0
+    },
+    {
+      "query_id": "q10a-budget-exact-fit",
+      "passed": true,
+      "elapsed_ms": 0.697,
+      "returned_skills": 1,
+      "returned_lessons": 1,
+      "truncated": false,
+      "wire_utf8_bytes": 874,
+      "context_budget_tokens": 219,
+      "provider_invocations": 0
+    },
+    {
+      "query_id": "q10b-budget-one-unit-short",
+      "passed": true,
+      "elapsed_ms": 0.6772,
+      "returned_skills": 1,
+      "returned_lessons": 0,
+      "truncated": true,
+      "wire_utf8_bytes": 499,
+      "context_budget_tokens": 218,
+      "provider_invocations": 0
+    },
+    {
+      "query_id": "q11-pre-scoring-candidate-cap",
+      "passed": true,
+      "elapsed_ms": 0.7777,
+      "returned_skills": 10,
+      "returned_lessons": 10,
+      "truncated": false,
+      "wire_utf8_bytes": 7753,
+      "context_budget_tokens": 4000,
+      "provider_invocations": 0
+    },
+    {
+      "query_id": "q12a-pin-head-epoch2",
+      "passed": true,
+      "elapsed_ms": 0.7339,
+      "returned_skills": 1,
+      "returned_lessons": 0,
+      "truncated": false,
+      "wire_utf8_bytes": 424,
+      "context_budget_tokens": 4000,
+      "provider_invocations": 0
+    },
+    {
+      "query_id": "q12b-pin-historical-epoch1-while-epoch2-is-head",
+      "passed": true,
+      "elapsed_ms": 0.6978,
+      "returned_skills": 1,
+      "returned_lessons": 0,
+      "truncated": false,
+      "wire_utf8_bytes": 424,
+      "context_budget_tokens": 4000,
+      "provider_invocations": 0
+    }
+  ]
+}

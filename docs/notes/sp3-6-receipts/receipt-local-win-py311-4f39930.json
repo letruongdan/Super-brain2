@@ -1,0 +1,212 @@
+{
+  "accepted": true,
+  "counts": {
+    "error": 0,
+    "failed": 0,
+    "passed": 4451,
+    "skipped": 60,
+    "xfailed": 0,
+    "xpassed": 0
+  },
+  "end": {
+    "commit": "4f399307e099ecd7906bb7bfc094c5c22052c22b",
+    "config_digest": "sha256:5f98be772da9a8370c1339446fbb8565851a0b496f357d25d96d0a63b14bfab0",
+    "lock_digest": "sha256:febc7807b116dfca4da05b9d4ee3e6464c675057f547a7d9c6716859093b1e5b",
+    "tracked_digest": "sha256:fa8491b9b72906f21b159f17fc9fde5396c5151633d1432edfc3a2ae39c837a4",
+    "tree_clean": true
+  },
+  "environment": {
+    "accepted": true,
+    "app_container": false,
+    "integrity_level": "medium",
+    "paths": {
+      "default_data_root": {
+        "ancestor_problems": [],
+        "configured": "C:\\Users\\letru\\AppData\\Local\\ensemble-brain",
+        "error": null,
+        "exists": false,
+        "resolved": "C:\\Users\\letru\\AppData\\Local\\ensemble-brain",
+        "root_problems": []
+      },
+      "trusted_test_root": {
+        "ancestor_problems": [],
+        "configured": "C:\\Users\\letru\\AppData\\Local\\superbrain-tests",
+        "error": null,
+        "exists": true,
+        "resolved": "C:\\Users\\letru\\AppData\\Local\\superbrain-tests",
+        "root_problems": []
+      }
+    },
+    "platform": "win32",
+    "problems": []
+  },
+  "evidence": {
+    "attempt_dir": "C:\\Users\\letru\\.gemini\\antigravity\\brain\\23376fef-903b-4c91-84ac-152c15b9323f\\scratch\\sp3_6_acceptance\\local_win_py311_8part\\agg\\attempt-20261206T114112261656Z-74f221f4",
+    "manifest": {
+      "source.json": "sha256:fa65296fbd11e392c37c22a77da1832edac6ece24c7ac173f7a99a6b1a9d4d16"
+    }
+  },
+  "full_collected_count": 4511,
+  "host": {
+    "machine": "AMD64",
+    "node": "TruongDan-Pc",
+    "platform": "win32",
+    "release": "10",
+    "system": "Windows",
+    "version": "10.0.26300"
+  },
+  "implementation": "cpython",
+  "junit_inventory_digest": "sha256:4c3b830bea1b3eae1b507f0f5c5ce3e3a33cb020de0ad331f26b8b50cbadca3a",
+  "platform": "win32",
+  "python": "3.11.9",
+  "reasons": [],
+  "receipt_digest": "sha256:15d1847da44f0848886acb46701a04c12b9dddac1f8cc329c87f2a92e12eeb4c",
+  "requested_python": "3.11",
+  "resolved_commit": "4f399307e099ecd7906bb7bfc094c5c22052c22b",
+  "start": {
+    "commit": "4f399307e099ecd7906bb7bfc094c5c22052c22b",
+    "config_digest": "sha256:5f98be772da9a8370c1339446fbb8565851a0b496f357d25d96d0a63b14bfab0",
+    "lock_digest": "sha256:febc7807b116dfca4da05b9d4ee3e6464c675057f547a7d9c6716859093b1e5b",
+    "tracked_digest": "sha256:fa8491b9b72906f21b159f17fc9fde5396c5151633d1432edfc3a2ae39c837a4",
+    "tree_clean": true
+  },
+  "test_count": 4511,
+  "test_inventory_digest": "sha256:4c3b830bea1b3eae1b507f0f5c5ce3e3a33cb020de0ad331f26b8b50cbadca3a",
+  "test_job_seconds": 209.875,
+  "time_budget_s": 300.0,
+  "timing_contract": "parallel_max_per_worker_bounded_300s",
+  "total_junit_seconds": 1858.6290000000008,
+  "worker_sum_seconds": 1329.7810000000754,
+  "worker_test_job_seconds": [
+    182.56299999996554,
+    147.4220000000205,
+    175.76599999994505,
+    152.56200000003446,
+    149.68700000003446,
+    139.64000000001397,
+    209.875,
+    172.26600000006147
+  ],
+  "workers": [
+    {
+      "accepted": true,
+      "attempt_dir": "C:\\Users\\letru\\.gemini\\antigravity\\brain\\23376fef-903b-4c91-84ac-152c15b9323f\\scratch\\sp3_6_acceptance\\local_win_py311_8part\\workers\\attempt-20261206T111733494160Z-36757c89",
+      "counts": {
+        "error": 0,
+        "failed": 0,
+        "passed": 543,
+        "skipped": 8,
+        "xfailed": 0,
+        "xpassed": 0
+      },
+      "index": 0,
+      "receipt_digest": "sha256:d2276f45aae8987bf54fcca2510ae001c411dad3e95e37c85fe0fd024121693e",
+      "test_job_seconds": 182.56299999996554
+    },
+    {
+      "accepted": true,
+      "attempt_dir": "C:\\Users\\letru\\.gemini\\antigravity\\brain\\23376fef-903b-4c91-84ac-152c15b9323f\\scratch\\sp3_6_acceptance\\local_win_py311_8part\\workers\\attempt-20261206T112043873673Z-dc514332",
+      "counts": {
+        "error": 0,
+        "failed": 0,
+        "passed": 621,
+        "skipped": 21,
+        "xfailed": 0,
+        "xpassed": 0
+      },
+      "index": 1,
+      "receipt_digest": "sha256:f8770e2de473b520afda1e5cca61c8fee000f3a02767cc30a576af2728663682",
+      "test_job_seconds": 147.4220000000205
+    },
+    {
+      "accepted": true,
+      "attempt_dir": "C:\\Users\\letru\\.gemini\\antigravity\\brain\\23376fef-903b-4c91-84ac-152c15b9323f\\scratch\\sp3_6_acceptance\\local_win_py311_8part\\workers\\attempt-20261206T112321009768Z-de24c667",
+      "counts": {
+        "error": 0,
+        "failed": 0,
+        "passed": 529,
+        "skipped": 17,
+        "xfailed": 0,
+        "xpassed": 0
+      },
+      "index": 2,
+      "receipt_digest": "sha256:79903681a5d26d810f875573be5a843b0f912c506c9ce6fbd1011d10407da3ff",
+      "test_job_seconds": 175.76599999994505
+    },
+    {
+      "accepted": true,
+      "attempt_dir": "C:\\Users\\letru\\.gemini\\antigravity\\brain\\23376fef-903b-4c91-84ac-152c15b9323f\\scratch\\sp3_6_acceptance\\local_win_py311_8part\\workers\\attempt-20261206T112627796607Z-f281546b",
+      "counts": {
+        "error": 0,
+        "failed": 0,
+        "passed": 434,
+        "skipped": 1,
+        "xfailed": 0,
+        "xpassed": 0
+      },
+      "index": 3,
+      "receipt_digest": "sha256:74a0c90ab73b28a4ce5c96b2b7cc14e1ebfe1e7904e9e0b6c9fa00b831844c51",
+      "test_job_seconds": 152.56200000003446
+    },
+    {
+      "accepted": true,
+      "attempt_dir": "C:\\Users\\letru\\.gemini\\antigravity\\brain\\23376fef-903b-4c91-84ac-152c15b9323f\\scratch\\sp3_6_acceptance\\local_win_py311_8part\\workers\\attempt-20261206T112910929371Z-b71e2bb0",
+      "counts": {
+        "error": 0,
+        "failed": 0,
+        "passed": 504,
+        "skipped": 5,
+        "xfailed": 0,
+        "xpassed": 0
+      },
+      "index": 4,
+      "receipt_digest": "sha256:7f90ea04b3c45206b61b3fd21382037ff980d31c8d82017369ef7d9a005be752",
+      "test_job_seconds": 149.68700000003446
+    },
+    {
+      "accepted": true,
+      "attempt_dir": "C:\\Users\\letru\\.gemini\\antigravity\\brain\\23376fef-903b-4c91-84ac-152c15b9323f\\scratch\\sp3_6_acceptance\\local_win_py311_8part\\workers\\attempt-20261206T113154138616Z-452e37e6",
+      "counts": {
+        "error": 0,
+        "failed": 0,
+        "passed": 785,
+        "skipped": 0,
+        "xfailed": 0,
+        "xpassed": 0
+      },
+      "index": 5,
+      "receipt_digest": "sha256:552c6ad2fbcd3c44cd36cd84921c9525b956f63ce024f272602fbe1b4f81c28b",
+      "test_job_seconds": 139.64000000001397
+    },
+    {
+      "accepted": true,
+      "attempt_dir": "C:\\Users\\letru\\.gemini\\antigravity\\brain\\23376fef-903b-4c91-84ac-152c15b9323f\\scratch\\sp3_6_acceptance\\local_win_py311_8part\\workers\\attempt-20261206T113427050366Z-7341cee7",
+      "counts": {
+        "error": 0,
+        "failed": 0,
+        "passed": 292,
+        "skipped": 2,
+        "xfailed": 0,
+        "xpassed": 0
+      },
+      "index": 6,
+      "receipt_digest": "sha256:d103da2ac1a30fb20474465f7a846c2324f7f5dc8a243f6fb5fc61b0b951c6cc",
+      "test_job_seconds": 209.875
+    },
+    {
+      "accepted": true,
+      "attempt_dir": "C:\\Users\\letru\\.gemini\\antigravity\\brain\\23376fef-903b-4c91-84ac-152c15b9323f\\scratch\\sp3_6_acceptance\\local_win_py311_8part\\workers\\attempt-20261206T113807152723Z-08a821aa",
+      "counts": {
+        "error": 0,
+        "failed": 0,
+        "passed": 743,
+        "skipped": 6,
+        "xfailed": 0,
+        "xpassed": 0
+      },
+      "index": 7,
+      "receipt_digest": "sha256:a17c85ae0afbbcb0b09a1d6a259efccb110f6e7f92077cd6594daaf9db099789",
+      "test_job_seconds": 172.26600000006147
+    }
+  ]
+}
