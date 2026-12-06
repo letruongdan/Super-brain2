@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import difflib
+import hashlib
 import re
 import secrets
 import struct
@@ -23,7 +24,7 @@ from enum import StrEnum
 from typing import Literal, Protocol
 
 from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from superbrain.application.privacy import PrivacyFilter
@@ -43,6 +44,7 @@ from superbrain.core._kernel_approval import (
     canonical_utc,
     classify_proposal_risk,
     effective_risk,
+    parse_ssh_public_key,
     required_channels,
 )
 from superbrain.core._kernel_send_attempts import canonicalize_resource_digests
@@ -73,9 +75,12 @@ PROMOTION_MANIFEST_SCHEMA_VERSION = 1
 
 _ABS_WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s\"'`]+")
 _UNC_PATH_RE = re.compile(r"\\\\[A-Za-z0-9_.-]+[\\/][^\s\"'`]+")
-_ABS_POSIX_MULTI_RE = re.compile(r"(?<![A-Za-z0-9_.:/<-])/(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+")
+_POSIX_SEG_CHARS = r"[\w\u0300-\u036f\u1dc0-\u1dff.%~+-]+"
+_ABS_POSIX_MULTI_RE = re.compile(
+    rf"(?:^|(?<=[\s(\[\"'=,:`]))/(?!/)(?:{_POSIX_SEG_CHARS}/)+{_POSIX_SEG_CHARS}(?=$|[\s)\]}}\"'.,;!?`:])"
+)
 _ABS_POSIX_ROOT_RE = re.compile(
-    r"(?:^|(?<=[\s(\[\"'=,:`]))/(?!/)(?!\d+\.\d+)(?:[A-Za-z0-9._-]+)(?:/?)(?=$|[\s)\]}\"'.,;!?`])"
+    rf"(?:^|(?<=[\s(\[\"'=,:`]))/(?!/)(?:{_POSIX_SEG_CHARS})(?:/?)(?=$|[\s)\]}}\"'.,;!?`:])"
 )
 
 
@@ -401,6 +406,46 @@ def sign_approval_message(message: ApprovalMessage, private_key: Ed25519PrivateK
     return private_key.sign(message.canonical_bytes())
 
 
+def _expected_signer_key_digest(signer: SignerRecord) -> str | None:
+    if signer.channel is ApprovalChannel.PASSKEY_UV:
+        return None
+    try:
+        key_type, blob = parse_ssh_public_key(signer.public_key)
+    except BrainError:
+        return None
+    cred = signer.credential_id or ""
+    return "sha256:" + hashlib.sha256(f"{key_type} {blob}\n{cred}".encode()).hexdigest()
+
+
+def verify_enrolled_signer_signature(
+    signer: SignerRecord, message: ApprovalMessage, signature: bytes
+) -> bool:
+    """Verify Ed25519 approval signature strictly against SignerRecord.public_key and key_digest."""
+    expected_digest = _expected_signer_key_digest(signer)
+    if expected_digest is None or signer.key_digest != expected_digest:
+        return False
+    try:
+        key_type, blob = parse_ssh_public_key(signer.public_key)
+        if key_type != "ssh-ed25519":
+            return False
+        wire = base64.b64decode(blob, validate=True)
+        if len(wire) < 8:
+            return False
+        (type_len,) = struct.unpack(">I", wire[:4])
+        pos = 4 + type_len
+        if pos + 4 > len(wire) or wire[4:pos] != b"ssh-ed25519":
+            return False
+        (raw_len,) = struct.unpack(">I", wire[pos : pos + 4])
+        pos += 4
+        if raw_len != 32 or pos + raw_len != len(wire):
+            return False
+        pub_key = Ed25519PublicKey.from_public_bytes(wire[pos : pos + raw_len])
+        pub_key.verify(signature, message.canonical_bytes())
+        return True
+    except (BrainError, ValueError, struct.error, InvalidSignature):
+        return False
+
+
 def verify_ed25519_signature(private_key: Ed25519PrivateKey, message: ApprovalMessage, signature: bytes) -> bool:
     try:
         private_key.public_key().verify(signature, message.canonical_bytes())
@@ -602,9 +647,15 @@ class DefaultSwitchProposal:
     candidate_total_count: int
     default_succeeded_count: int
     default_total_count: int
-    candidate_success_rate: float
-    default_success_rate: float
     threshold_config: DefaultThresholdConfig
+
+    @property
+    def candidate_success_rate(self) -> float:
+        return (self.candidate_succeeded_count / self.candidate_total_count) if self.candidate_total_count > 0 else 0.0
+
+    @property
+    def default_success_rate(self) -> float:
+        return (self.default_succeeded_count / self.default_total_count) if self.default_total_count > 0 else 0.0
 
     def proposal_digest(self) -> str:
         return canonical_digest(
@@ -699,6 +750,19 @@ class PreparedSkillCandidate:
 
 
 @dataclass(frozen=True)
+class ServedReceiptRecord:
+    """Server-issued delivery receipt tied 1-to-1 to a single OK delivery get_artifact read."""
+
+    served_receipt_id: str
+    delivery_id: str
+    principal_id: str
+    repo_id: str
+    task_id: str
+    skill_ref: SkillRef
+    issued_after_usage_index: int
+
+
+@dataclass(frozen=True)
 class ReadSkillResult:
     status: Literal["ok", "redacted", "no_longer_eligible"]
     skill_ref: SkillRef
@@ -707,6 +771,7 @@ class ReadSkillResult:
     promoted: bool | None = None
     resources: Mapping[str, bytes] = field(default_factory=dict)
     read_mode: Literal["delivery", "explicit"] = "explicit"
+    served_receipt_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -751,6 +816,9 @@ class PromotionStateSnapshot:
     quarantined_digests: frozenset[str]
     merge_proposals: Mapping[str, VariantMergeProposal]
     usage_events: tuple[SkillUsageEvent, ...]
+    deliveries: Mapping[str, tuple[str, str, str, tuple[SkillRef, ...]]]
+    issued_served_receipts: Mapping[str, ServedReceiptRecord]
+    dormancy_refreshed_receipts: frozenset[str]
 
 
 class PromotionBackendProtocol(Protocol):
@@ -812,6 +880,11 @@ def assert_promotion_state_unchanged(
     assert after.evidence_acl == before.evidence_acl, "evidence_acl changed unexpectedly"
     assert after.merge_proposals == before.merge_proposals, "merge_proposals changed unexpectedly"
     assert after.usage_events == before.usage_events, "usage_events changed unexpectedly"
+    assert after.deliveries == before.deliveries, "deliveries changed unexpectedly"
+    assert after.issued_served_receipts == before.issued_served_receipts, "issued_served_receipts changed unexpectedly"
+    assert after.dormancy_refreshed_receipts == before.dormancy_refreshed_receipts, (
+        "dormancy_refreshed_receipts changed unexpectedly"
+    )
 
 
 def assert_batch_promotion_transition(
@@ -917,7 +990,7 @@ class FixturePromotionStore:
         self.grants: set[tuple[str, str]] = set()
         self.registered_principals: dict[str, Principal] = {}
         self.checkout_ids: set[str] = set()
-        self.signers: dict[str, tuple[SignerRecord, Ed25519PrivateKey]] = {}
+        self.signers: dict[str, SignerRecord] = {}
         self.issued_nonces: dict[str, tuple[IssuedNonce, datetime]] = {}
         self.consumed_nonces: set[str] = set()
         self.quarantined_digests: set[str] = set()
@@ -931,9 +1004,11 @@ class FixturePromotionStore:
         self.merge_proposals: dict[str, VariantMergeProposal] = {}
         self.usage_events: list[SkillUsageEvent] = []
         self.deliveries: dict[str, tuple[str, str, str, tuple[SkillRef, ...]]] = {}
-        self.verified_delivery_reads: set[tuple[str, str, str, SkillRef]] = set()
+        self.issued_served_receipts: dict[str, ServedReceiptRecord] = {}
+        self.dormancy_refreshed_receipts: set[str] = set()
         self.variant_activity: dict[tuple[str, str, str], datetime] = {}
         self._delivery_seq = 0
+        self._receipt_seq = 0
 
     def register_repo(
         self,
@@ -951,8 +1026,13 @@ class FixturePromotionStore:
                 self.registered_principals[p.principal_id] = p
 
     def add_signer(
-        self, enrollment: SignerEnrollment, key: Ed25519PrivateKey, *, signer_id: str = "signer-1"
+        self,
+        enrollment: SignerEnrollment,
+        key: Ed25519PrivateKey | None = None,
+        *,
+        signer_id: str = "signer-1",
     ) -> SignerRecord:
+        _ = key
         rec = SignerRecord(
             signer_id=signer_id,
             owner_id=enrollment.owner_id,
@@ -963,12 +1043,11 @@ class FixturePromotionStore:
             public_key=enrollment.public_key,
             credential_id=enrollment.credential_id,
         )
-        self.signers[signer_id] = (rec, key)
+        self.signers[signer_id] = rec
         return rec
 
     def revoke_signer(self, signer_id: str) -> None:
-        rec, key = self.signers[signer_id]
-        self.signers[signer_id] = (replace(rec, revoked=True), key)
+        self.signers[signer_id] = replace(self.signers[signer_id], revoked=True)
 
     def bump_trust_generation(self) -> None:
         self.trust_generation += 1
@@ -1119,16 +1198,17 @@ class FixturePromotionStore:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "approval_not_yet_valid")
         if now >= approval.expires_at:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "approval_expired")
-        signer_entry = self.signers.get(signer_id)
-        if signer_entry is None:
+        signer = self.signers.get(signer_id)
+        if signer is None:
             raise BrainError(ErrorCode.UNAUTHENTICATED, "unknown_signer")
-        signer, key = signer_entry
         if signer.revoked:
             raise BrainError(ErrorCode.UNAUTHENTICATED, "signer_revoked")
         if signer.owner_id != owner_id:
             raise BrainError(ErrorCode.UNAUTHENTICATED, "signer_unauthorized")
         allowed_channels = required_channels(expected_action, approval.risk_level, terminal_eligible=False)
-        if signer.channel not in allowed_channels or not verify_ed25519_signature(key, approval, signature):
+        if signer.channel not in allowed_channels or not verify_enrolled_signer_signature(
+            signer, approval, signature
+        ):
             raise BrainError(ErrorCode.UNAUTHENTICATED, "invalid_approval_signature")
 
     def capture_state(self, *, repo_principals: Mapping[str, Principal]) -> PromotionStateSnapshot:
@@ -1181,6 +1261,9 @@ class FixturePromotionStore:
             quarantined_digests=frozenset(self.quarantined_digests),
             merge_proposals=dict(self.merge_proposals),
             usage_events=tuple(self.usage_events),
+            deliveries=dict(self.deliveries),
+            issued_served_receipts=dict(self.issued_served_receipts),
+            dormancy_refreshed_receipts=frozenset(self.dormancy_refreshed_receipts),
         )
 
     def promotion_queue(self, owner_id: str, source_repo_id: str) -> list[SkillVersionRecord]:
@@ -1362,7 +1445,9 @@ class FixturePromotionStore:
                     read_mode=read_mode,
                 )
             cur_pin = self.repo_pins.get((principal.owner_id, repo_id, rec.group_id))
-            if cur_pin is not None and cur_pin != skill_ref:
+            if (cur_pin is not None and cur_pin != skill_ref) or (
+                cur_pin is None and rec.status is not SkillStatus.ACTIVE
+            ):
                 return ReadSkillResult(
                     status="no_longer_eligible",
                     skill_ref=skill_ref,
@@ -1382,8 +1467,19 @@ class FixturePromotionStore:
                 resources={},
                 read_mode=read_mode,
             )
+        served_receipt_id: str | None = None
         if delivery_id is not None and task_id is not None:
-            self.verified_delivery_reads.add((delivery_id, repo_id, task_id, skill_ref))
+            self._receipt_seq += 1
+            served_receipt_id = f"rcpt-{self._receipt_seq}"
+            self.issued_served_receipts[served_receipt_id] = ServedReceiptRecord(
+                served_receipt_id=served_receipt_id,
+                delivery_id=delivery_id,
+                principal_id=principal.principal_id,
+                repo_id=repo_id,
+                task_id=task_id,
+                skill_ref=skill_ref,
+                issued_after_usage_index=len(self.usage_events),
+            )
         return ReadSkillResult(
             status="ok",
             skill_ref=skill_ref,
@@ -1392,6 +1488,7 @@ class FixturePromotionStore:
             promoted=rec.promoted,
             resources={r.name: r.content for r in rec.resources},
             read_mode=read_mode,
+            served_receipt_id=served_receipt_id,
         )
 
     def read_evidence(self, principal: Principal, repo_id: str, evidence_id: str) -> EvidenceRecord:
@@ -1718,12 +1815,20 @@ class FixturePromotionStore:
         self.add_skill(merged_rec, set_project_head=False, set_owner_head=True)
         return merged_rec
 
-    def _is_verified_delivery_event(self, ev: SkillUsageEvent) -> bool:
+    def _is_verified_delivery_event(self, ev: SkillUsageEvent, usage_idx: int) -> bool:
         if ev.channel != "mcp_delivery" or not ev.task_id.strip():
             return False
         if not ev.has_served_receipt or not ev.served_receipt_id or ev.delivery_id is None:
             return False
-        if (ev.delivery_id, ev.repo_id, ev.task_id, ev.skill_ref) not in self.verified_delivery_reads:
+        rcpt = self.issued_served_receipts.get(ev.served_receipt_id)
+        if (
+            rcpt is None
+            or rcpt.delivery_id != ev.delivery_id
+            or rcpt.repo_id != ev.repo_id
+            or rcpt.task_id != ev.task_id
+            or rcpt.skill_ref != ev.skill_ref
+            or usage_idx < rcpt.issued_after_usage_index
+        ):
             return False
         rec = self.skills.get(ev.skill_ref)
         if (
@@ -1739,12 +1844,15 @@ class FixturePromotionStore:
         return True
 
     def record_usage(self, event: SkillUsageEvent) -> None:
+        usage_idx = len(self.usage_events)
         self.usage_events.append(event)
-        if self._is_verified_delivery_event(event):
-            key = (event.owner_id, event.group_id, event.variant_id)
-            prev = self.variant_activity.get(key)
-            if prev is None or event.observed_at > prev:
-                self.variant_activity[key] = event.observed_at
+        if self._is_verified_delivery_event(event, usage_idx) and event.served_receipt_id is not None:
+            if event.served_receipt_id not in self.dormancy_refreshed_receipts:
+                self.dormancy_refreshed_receipts.add(event.served_receipt_id)
+                key = (event.owner_id, event.group_id, event.variant_id)
+                prev = self.variant_activity.get(key)
+                if prev is None or event.observed_at > prev:
+                    self.variant_activity[key] = event.observed_at
 
     def _valid_read_ack_events(
         self, owner_id: str, group_id: str, variant_id: str, *, expected_ref: SkillRef | None = None
@@ -1760,7 +1868,7 @@ class FixturePromotionStore:
         seen_receipts: set[str] = set()
         seen_acks: set[str] = set()
         valid: list[SkillUsageEvent] = []
-        for ev in self.usage_events:
+        for usage_idx, ev in enumerate(self.usage_events):
             if (
                 ev.owner_id != owner_id
                 or ev.group_id != group_id
@@ -1769,7 +1877,7 @@ class FixturePromotionStore:
             ):
                 continue
             if (
-                not self._is_verified_delivery_event(ev)
+                not self._is_verified_delivery_event(ev, usage_idx)
                 or not ev.has_read_ack
                 or not ev.served_receipt_id
                 or not ev.read_ack_id
@@ -1795,7 +1903,7 @@ class FixturePromotionStore:
         ignored_served_only = 0
         ignored_local_file = 0
         ignored_explicit_read = 0
-        for ev in self.usage_events:
+        for usage_idx, ev in enumerate(self.usage_events):
             if ev.owner_id != owner_id or ev.group_id != group_id or ev.variant_id != candidate_variant:
                 continue
             if cand_head_ref is not None and ev.skill_ref != cand_head_ref:
@@ -1804,7 +1912,7 @@ class FixturePromotionStore:
                 ignored_local_file += 1
             elif ev.channel == "mcp_explicit":
                 ignored_explicit_read += 1
-            elif not ev.has_read_ack and self._is_verified_delivery_event(ev):
+            elif not ev.has_read_ack and self._is_verified_delivery_event(ev, usage_idx):
                 ignored_served_only += 1
 
         valid_cand = self._valid_read_ack_events(
@@ -1875,8 +1983,6 @@ class FixturePromotionStore:
             candidate_total_count=valid_count,
             default_succeeded_count=def_succ,
             default_total_count=def_total,
-            candidate_success_rate=cand_rate,
-            default_success_rate=default_rate,
             threshold_config=config,
         )
         return DefaultSwitchEvaluation(
@@ -2220,6 +2326,7 @@ __all__ = [
     "PromotionBackendProtocol",
     "PromotionStateSnapshot",
     "ReadSkillResult",
+    "ServedReceiptRecord",
     "SkillPinRecord",
     "SkillRef",
     "SkillResource",
@@ -2243,4 +2350,5 @@ __all__ = [
     "sign_approval_message",
     "skill_ref_digest",
     "verify_ed25519_signature",
+    "verify_enrolled_signer_signature",
 ]
