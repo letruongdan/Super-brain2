@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from superbrain.domain.improvement.review_input import (
+    ALLOWED_SUMMARY_KINDS,
     FORBIDDEN_OUTBOUND_CONTENT_KEYS,
     MAX_REVIEW_OUTBOUND_BYTES,
     REVIEW_INPUT_SCHEMA_VERSION,
@@ -34,6 +35,7 @@ from superbrain.domain.improvement.review_input import (
 )
 
 __all__ = [
+    "ALLOWED_SUMMARY_KINDS",
     "FORBIDDEN_OUTBOUND_CONTENT_KEYS",
     "MAX_REVIEW_OUTBOUND_BYTES",
     "REVIEW_INPUT_SCHEMA_VERSION",

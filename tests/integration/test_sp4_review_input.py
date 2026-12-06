@@ -21,7 +21,6 @@ from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.kernel import LineageRef, ObjectRef, Principal, RepoPolicy
 from superbrain.domain.improvement.review_input import (
-    MAX_REVIEW_OUTBOUND_BYTES,
     ExclusionReason,
     NewRecipientApproval,
     OutboundReviewItem,
@@ -34,9 +33,10 @@ from superbrain.domain.improvement.review_input import (
     execute_prepared_review,
     prepare_review_job,
     recheck_before_send,
+    verify_review_profile_receipt,
 )
 from superbrain.ports.continuity import ExposureEvidence, RecipientProfile, SessionState
-from superbrain.ports.skill_review import ReviewReceiptKind
+from superbrain.ports.skill_review import ReviewProfileState, ReviewReceiptKind
 from tests.support.sp4_review_input_fixtures import (
     ACCOUNT_PRIMARY,
     ACCOUNT_SECONDARY,
@@ -56,6 +56,7 @@ from tests.support.sp4_review_input_fixtures import (
     SESSION_REF_A,
     SESSION_REF_B,
     TASK_ID,
+    FakePolicyStore,
     FakeSendPointRunner,
     build_dataset_1_resend,
     build_dataset_2_new_recipient,
@@ -653,7 +654,7 @@ def test_missing_target_profile_and_zero_eligible_fallback_contract(tmp_path: Pa
     assert runner.invocation_count == 0
 
     # Oversize outbound payload (> 32 KiB) fails closed with input_too_large and 0 invocations.
-    big_text = "X" * (MAX_REVIEW_OUTBOUND_BYTES + 1024)
+    big_text = "X" * (32 * 1024 + 1024)
     big_item = make_candidate(
         item_id="oversize-item",
         sequence=1,
@@ -1427,3 +1428,355 @@ def test_stage2_live_sibling_tokens_quota_fallback_policy_and_digest_atomicity(t
     store.repo_policies[REPO_ID] = replace(store.repo_policies[REPO_ID], post_session_review_enabled=True)
     pos_run = execute_prepared_review(job=prep_valid.job, live=ctx, runner=runner, request_template=req)
     assert pos_run.invoked is True and runner.calls[0].captured_bytes == expected_bytes
+
+
+def test_stage2_round3_codex_boundaries_metadata_cutoffs_and_policy_invariants(tmp_path: Path) -> None:
+    """Stage-2 Round-3 F1-F8 + M1: token pool invariance, summary_kind allowlist, metadata, cutoffs, policy, quota."""
+    ctx, store, items, expected_bytes = build_dataset_1_resend()
+    runner = FakeSendPointRunner()
+    req = make_run_request(tmp_path)
+
+    # F1: Optional fallback_candidates=[] or partial list must NOT drop job.fallback_pool sibling tokens
+    sib_item = make_candidate(
+        item_id="sib-f1-host",
+        sequence=3,
+        recorded_at="2026-12-06T09:12:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="assistant",
+        content={"text": "Sibling host item"},
+        profile=ctx.target_profile,
+        segment_id="seg-sib-r3",
+        model_call_id="mcall-sib-r3",
+    )
+    ctx_hi = replace(ctx, last_verified_model_call_seq=50)
+    prep_f1_pool = prepare_review_job(live=ctx_hi, candidates=[*items, sib_item])
+    assert prep_f1_pool.job is not None
+    leaking_cand = make_candidate(
+        item_id="leaking-sib-f1",
+        sequence=6,
+        recorded_at="2026-12-06T09:18:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        content={"leak": "mcall-sib-r3"},
+        profile=ctx.target_profile,
+        segment_id="seg-01",
+    )
+    raw_leak = expected_outbound_bytes([
+        {"content_kind": "filtered_turn", "summary_kind": "user", "content": leaking_cand.content}
+    ])
+    win_leak = compute_review_window_digest(
+        task_id=TASK_ID, session_ref=SESSION_REF_B, source_refs=(leaking_cand.source_ref,)
+    )
+    job_f1_leak = replace(
+        prep_f1_pool.job,
+        internal_metadata=replace(
+            prep_f1_pool.job.internal_metadata,
+            source_refs=(leaking_cand.source_ref,),
+            lineage=leaking_cand.lineage,
+            branch=ReviewSendBranch.RESEND,
+            internal_receipt_ids=(),
+            window_digest=win_leak,
+        ),
+        selected_items=(SelectedReviewItem(leaking_cand, ReviewSendBranch.RESEND),),
+        outbound_payload=replace(
+            prep_f1_pool.job.outbound_payload,
+            items=(OutboundReviewItem("filtered_turn", "user", leaking_cand.content),),
+            canonical_bytes=raw_leak,
+            payload_digest=digest_bytes(raw_leak),
+        ),
+    )
+    for override_fc in ([], [items[0]]):
+        gate_fc = recheck_before_send(job=job_f1_leak, live=ctx_hi, fallback_candidates=override_fc)
+        assert gate_fc.allowed_to_send is False
+        assert gate_fc.blocked_reason == "source_unavailable"
+        exec_fc = execute_prepared_review(
+            job=job_f1_leak, live=ctx_hi, runner=runner, request_template=req, fallback_candidates=override_fc
+        )
+        assert exec_fc.invoked is False
+    # Clean positive job with fallback_candidates=[] still sends
+    assert recheck_before_send(job=prep_f1_pool.job, live=ctx_hi, fallback_candidates=[]).allowed_to_send is True
+
+    # F2: Caller-supplied untrusted summary_kind outside schema allowlist rejected on RESEND, NEW_RECIPIENT, & recheck
+    untrusted_summary = make_candidate(
+        item_id="untrusted-summary-resend",
+        sequence=6,
+        recorded_at="2026-12-06T09:19:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="system",
+        content={"role": "user", "text": "Clean digest-verified content with relabeled summary_kind"},
+        profile=ctx.target_profile,
+        segment_id="seg-01",
+    )
+    prep_f2_resend = prepare_review_job(live=ctx, candidates=[*items, untrusted_summary])
+    assert prep_f2_resend.job is not None
+    assert [(e.item_id, e.reason) for e in prep_f2_resend.exclusions] == [
+        ("untrusted-summary-resend", ExclusionReason.DISALLOWED_CONTENT_KIND)
+    ]
+    ctx2, _store2, items2, _ = build_dataset_2_new_recipient()
+    src_prof2 = items2[0].source_segment.profile if items2[0].source_segment else ctx2.target_profile
+    untrusted_new = make_candidate(
+        item_id="untrusted-summary-new",
+        sequence=5,
+        recorded_at="2026-12-06T09:17:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="prompt_override",
+        content={"role": "user", "text": "Relabeled on new recipient"},
+        profile=src_prof2,
+        segment_id="seg-src-01",
+    )
+    prep_f2_new = prepare_review_job(live=ctx2, candidates=[items2[0], untrusted_new])
+    assert prep_f2_new.job is not None
+    assert [(e.item_id, e.reason) for e in prep_f2_new.exclusions] == [
+        ("untrusted-summary-new", ExclusionReason.DISALLOWED_CONTENT_KIND)
+    ]
+    # Tampering selected_items[0].candidate.summary_kind directly at recheck_before_send fails closed
+    prep_single = prepare_review_job(live=ctx, candidates=[items[0]])
+    assert prep_single.job is not None
+    relabel_cand = replace(prep_single.job.selected_items[0].candidate, summary_kind="system")
+    recheck_relabel = recheck_before_send(
+        job=replace(prep_single.job, selected_items=(SelectedReviewItem(relabel_cand, ReviewSendBranch.RESEND),)),
+        live=ctx,
+    )
+    assert recheck_relabel.allowed_to_send is False and recheck_relabel.blocked_reason == "source_unavailable"
+
+    # F3: Tampered internal_metadata (source_refs, lineage, branch, internal_receipt_ids) raises INVALID_INPUT
+    prep_meta = prepare_review_job(live=ctx, candidates=items)
+    assert prep_meta.job is not None
+    bad_meta_cases = [
+        replace(prep_meta.job.internal_metadata, source_refs=(items[0].source_ref,)),
+        replace(prep_meta.job.internal_metadata, lineage=frozenset()),
+        replace(prep_meta.job.internal_metadata, branch=ReviewSendBranch.APPROVED_NEW_RECIPIENT),
+        replace(prep_meta.job.internal_metadata, internal_receipt_ids=()),
+    ]
+    retry_meta_runner = FakeSendPointRunner(exit_code=1)
+    assert execute_prepared_review(
+        job=prep_meta.job, live=ctx, runner=retry_meta_runner, request_template=req
+    ).invoked is True
+    for bad_meta in bad_meta_cases:
+        tampered_meta_job = replace(prep_meta.job, internal_metadata=bad_meta)
+        with pytest.raises(BrainError) as exc_meta:
+            recheck_before_send(job=tampered_meta_job, live=ctx)
+        assert exc_meta.value.code is ErrorCode.INVALID_INPUT
+        with pytest.raises(BrainError):
+            execute_prepared_review(job=tampered_meta_job, live=ctx, runner=retry_meta_runner, request_template=req)
+    assert retry_meta_runner.invocation_count == 1
+
+    # F4: max_receipt_age_s None / NaN / inf / <= 0 / bool fail closed; exact boundary age == max_age_s allowed
+    assert ctx.host_receipt is not None
+    bad_ages: tuple[float | None, ...] = (None, float("nan"), float("inf"), 0.0, -5.0, True)
+    for bad_age in bad_ages:
+        v = verify_review_profile_receipt(
+            ctx.host_receipt,
+            current_fingerprint=ctx.current_fingerprint,
+            registered_observer_channels=ctx.registered_observer_channels,
+            now=ctx.now,
+            max_age_s=bad_age,
+        )
+        assert v.state is ReviewProfileState.UNKNOWN and v.reason == "receipt_expired"
+        ctx_bad_ttl = replace(ctx, max_receipt_age_s=bad_age)
+        p_ttl = prepare_review_job(live=ctx_bad_ttl, candidates=items)
+        assert p_ttl.job is None and p_ttl.blocked_reason == "profile_unverified"
+        g_ttl = recheck_before_send(job=prep_meta.job, live=ctx_bad_ttl)
+        assert g_ttl.allowed_to_send is False and g_ttl.blocked_reason == "profile_unverified"
+    # Receipt observed_at in fixture is 09:50:00Z vs BASE_TIME 10:00:00Z -> age == 600.0s
+    exact_age_ctx = replace(ctx, max_receipt_age_s=600.0)
+    over_age_ctx = replace(ctx, max_receipt_age_s=599.9)
+    assert prepare_review_job(live=exact_age_ctx, candidates=items).job is not None
+    assert prepare_review_job(live=over_age_ctx, candidates=items).blocked_reason == "profile_unverified"
+    assert recheck_before_send(job=prep_meta.job, live=exact_age_ctx).allowed_to_send is True
+    assert recheck_before_send(job=prep_meta.job, live=over_age_ctx).blocked_reason == "profile_unverified"
+
+    # F5: Missing last_verified_model_call_seq or last_verified_model_call_at fails closed on prepare & retry
+    for cutoff_ctx in (
+        replace(ctx, last_verified_model_call_seq=None),
+        replace(ctx, last_verified_model_call_at=None),
+        replace(ctx, last_verified_model_call_seq=None, last_verified_model_call_at=None),
+        replace(ctx, last_verified_model_call_seq=0),
+    ):
+        prep_cut = prepare_review_job(live=cutoff_ctx, candidates=items)
+        assert prep_cut.job is None and prep_cut.blocked_reason == "no_eligible_material"
+        assert all(e.reason is ExclusionReason.AFTER_LAST_VERIFIED_MODEL_CALL for e in prep_cut.exclusions)
+        retry_cut = execute_prepared_review(job=prep_meta.job, live=cutoff_ctx, runner=runner, request_template=req)
+        assert retry_cut.invoked is False and retry_cut.gate_outcome.blocked_reason == "source_unavailable"
+    # Positive exact-boundary cutoff match passes
+    exact_cut_ctx = replace(
+        ctx,
+        last_verified_model_call_seq=max(i.sequence for i in items),
+        last_verified_model_call_at=max(i.recorded_at for i in items),
+    )
+    assert prepare_review_job(live=exact_cut_ctx, candidates=items).job is not None
+
+    # F6: Live manual_submission_enabled revocation during _readable_binding_refs suppresses material_refs
+    class RevokingDuringRefsPolicyView(ReviewPolicyStoreView):
+        def __init__(self, inner: FakePolicyStore) -> None:
+            self._inner = inner
+
+        def get_repo_policy(self, repo_id: str) -> RepoPolicy | None:
+            return self._inner.get_repo_policy(repo_id)
+
+        def is_quarantined(self, digest: str) -> bool:
+            return self._inner.is_quarantined(digest)
+
+        def is_tombstoned(self, holder_kind: str, holder_id: str) -> bool:
+            return self._inner.is_tombstoned(holder_kind, holder_id)
+
+        def has_read_acl(
+            self, principal: Principal, *, owner_id: str, repo_id: str, checkout_id: str | None, source_ref: ObjectRef
+        ) -> bool:
+            # Flip manual_submission_enabled=False mid-collection!
+            if REPO_ID in self._inner.repo_policies:
+                self._inner.repo_policies[REPO_ID] = replace(
+                    self._inner.repo_policies[REPO_ID], manual_submission_enabled=False
+                )
+            return self._inner.has_read_acl(
+                principal, owner_id=owner_id, repo_id=repo_id, checkout_id=checkout_id, source_ref=source_ref
+            )
+
+        def is_source_expired(self, source_ref: ObjectRef) -> bool:
+            return self._inner.is_source_expired(source_ref)
+
+        def find_new_recipient_approval(
+            self, *, owner_id: str, repo_id: str, target_profile: RecipientProfile
+        ) -> NewRecipientApproval | None:
+            return self._inner.find_new_recipient_approval(
+                owner_id=owner_id, repo_id=repo_id, target_profile=target_profile
+            )
+
+    revoking_proxy = RevokingDuringRefsPolicyView(store)
+    # (1) gate_reason path (post_session_review_enabled=False) + manual revoked during prelim collection
+    store.repo_policies[REPO_ID] = replace(
+        store.repo_policies[REPO_ID], post_session_review_enabled=False, manual_submission_enabled=True
+    )
+    p_rev_gate = prepare_review_job(live=replace(ctx, policy_view=revoking_proxy), candidates=items)
+    assert p_rev_gate.fallback is not None and p_rev_gate.fallback.reason == "blocked_by_policy"
+    assert p_rev_gate.fallback.material_refs is None and p_rev_gate.blocked_reason == "blocked_by_policy"
+    # (2) zero-eligible path (all unapproved) + manual revoked during prelim collection
+    store.repo_policies[REPO_ID] = replace(
+        store.repo_policies[REPO_ID], post_session_review_enabled=True, manual_submission_enabled=True
+    )
+    diff_acc = make_profile(account_digest=ACCOUNT_SECONDARY)
+    ctx_unapp = replace(
+        ctx, target_profile=diff_acc, current_fingerprint=make_fingerprint(profile=diff_acc), policy_view=revoking_proxy
+    )
+    p_rev_zero = prepare_review_job(live=ctx_unapp, candidates=items)
+    assert p_rev_zero.fallback is not None and p_rev_zero.fallback.reason == "blocked_by_policy"
+    assert p_rev_zero.fallback.material_refs is None and p_rev_zero.blocked_reason == "blocked_by_policy"
+    # (3) input_too_large path + manual revoked during _readable_binding_refs
+    store.repo_policies[REPO_ID] = replace(
+        store.repo_policies[REPO_ID], post_session_review_enabled=True, manual_submission_enabled=True
+    )
+    big_cand_rev = make_candidate(
+        item_id="big-rev-f6",
+        sequence=1,
+        recorded_at="2026-12-06T09:10:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        content={"role": "user", "text": "Z" * (32 * 1024 + 64)},
+        profile=ctx.target_profile,
+        segment_id="seg-01",
+    )
+    p_rev_big = prepare_review_job(live=replace(ctx, policy_view=revoking_proxy), candidates=[big_cand_rev])
+    assert p_rev_big.fallback is not None and p_rev_big.fallback.reason == "blocked_by_policy"
+    assert p_rev_big.fallback.material_refs is None and p_rev_big.blocked_reason == "blocked_by_policy"
+    # (4) direct build_skill_review_fallback with manual revoked during _readable_binding_refs
+    store.repo_policies[REPO_ID] = replace(store.repo_policies[REPO_ID], manual_submission_enabled=True)
+    fb_rev_direct = build_skill_review_fallback(
+        owner_id=OWNER_ID,
+        repo_id=REPO_ID,
+        checkout_id=CHECKOUT_ID,
+        task_id=TASK_ID,
+        session_ref=SESSION_REF_B,
+        source_window_digest=digest_bytes(b"rev-direct"),
+        reason="profile_unverified",
+        manual_submission_enabled=True,
+        principal=ctx.principal,
+        candidates=items,
+        policy_view=revoking_proxy,
+    )
+    assert fb_rev_direct.reason == "blocked_by_policy" and fb_rev_direct.material_refs is None
+    store.repo_policies[REPO_ID] = replace(store.repo_policies[REPO_ID], manual_submission_enabled=True)
+
+    # F7: Mismatched RepoPolicy.repo_id (same owner_id, wrong repo_id) fails closed on manual & lineage checks
+    store.repo_policies[REPO_ID] = replace(store.repo_policies[REPO_ID], repo_id=OTHER_REPO_ID)
+    prep_wrong_rp_id = prepare_review_job(live=ctx, candidates=items)
+    assert prep_wrong_rp_id.job is None and prep_wrong_rp_id.blocked_reason == "blocked_by_policy"
+    assert prep_wrong_rp_id.fallback is not None and prep_wrong_rp_id.fallback.material_refs is None
+    fb_wrong_rp = build_skill_review_fallback(
+        owner_id=OWNER_ID,
+        repo_id=REPO_ID,
+        checkout_id=CHECKOUT_ID,
+        task_id=TASK_ID,
+        session_ref=SESSION_REF_B,
+        source_window_digest=digest_bytes(b"wrong-rp"),
+        reason="profile_unverified",
+        manual_submission_enabled=True,
+        principal=ctx.principal,
+        candidates=items,
+        policy_view=store,
+    )
+    assert fb_wrong_rp.reason == "blocked_by_policy" and fb_wrong_rp.material_refs is None
+    store.repo_policies[REPO_ID] = replace(store.repo_policies[REPO_ID], repo_id=REPO_ID)
+    miskeyed_sec_repo = "repo-miskeyed-sec"
+    store.repo_policies[miskeyed_sec_repo] = RepoPolicy(
+        repo_id=OTHER_REPO_ID, owner_id=OWNER_ID, provider_egress_enabled=True
+    )
+    miskeyed_ref = ObjectRef(kind="lesson", id="lesson-miskeyed", revision=1, digest=digest_bytes(b"mk"))
+    miskeyed_item = replace(
+        items[0],
+        item_id="miskeyed-sec-resend",
+        sequence=6,
+        lineage=items[0].lineage | frozenset({LineageRef(OWNER_ID, miskeyed_sec_repo, miskeyed_ref)}),
+    )
+    prep_miskeyed = prepare_review_job(live=ctx, candidates=[items[1], miskeyed_item])
+    assert prep_miskeyed.job is not None
+    assert [(e.item_id, e.reason) for e in prep_miskeyed.exclusions] == [
+        ("miskeyed-sec-resend", ExclusionReason.FORBIDDEN_LINEAGE_SOURCE)
+    ]
+
+    # F8: Non-integer quota_remaining (0.5, nan, inf, True, False) fails closed as quota_exhausted
+    for bad_quota in (0.5, float("nan"), float("inf"), True, False):
+        ctx_bad_q = replace(ctx, quota_remaining=bad_quota)  # type: ignore[arg-type]
+        prep_q = prepare_review_job(live=ctx_bad_q, candidates=items)
+        assert prep_q.job is None and prep_q.blocked_reason == "quota_exhausted"
+        retry_q = execute_prepared_review(job=prep_meta.job, live=ctx_bad_q, runner=runner, request_template=req)
+        assert retry_q.invoked is False and retry_q.gate_outcome.blocked_reason == "quota_exhausted"
+
+    # M1 (Minor): Exact canonical payload UTF-8 byte boundary (32768 allowed vs 32769 input_too_large, with "é")
+    base_bytes = expected_outbound_bytes([
+        {"content_kind": "filtered_turn", "summary_kind": "user", "content": {"role": "user", "text": ""}}
+    ])
+    pad_len = 32 * 1024 - len(base_bytes)
+    exact_32768_text = "é" + ("A" * (pad_len - 2))
+    over_32769_text = "é" + ("A" * (pad_len - 1))
+    assert len(exact_32768_text) < pad_len  # char count < byte pad due to 2-byte UTF-8 "é"
+    exact_cand = make_candidate(
+        item_id="exact-32k-item",
+        sequence=1,
+        recorded_at="2026-12-06T09:10:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        content={"role": "user", "text": exact_32768_text},
+        profile=ctx.target_profile,
+        segment_id="seg-01",
+    )
+    over_cand = make_candidate(
+        item_id="over-32k-item",
+        sequence=1,
+        recorded_at="2026-12-06T09:10:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        content={"role": "user", "text": over_32769_text},
+        profile=ctx.target_profile,
+        segment_id="seg-01",
+    )
+    prep_exact_32k = prepare_review_job(live=ctx, candidates=[exact_cand])
+    assert prep_exact_32k.job is not None
+    assert len(prep_exact_32k.job.outbound_payload.canonical_bytes) == 32 * 1024
+    pos_32k_runner = FakeSendPointRunner()
+    assert execute_prepared_review(
+        job=prep_exact_32k.job, live=ctx, runner=pos_32k_runner, request_template=req
+    ).invoked is True
+    assert len(pos_32k_runner.calls[0].captured_bytes) == 32 * 1024
+    prep_over_32k = prepare_review_job(live=ctx, candidates=[over_cand])
+    assert prep_over_32k.job is None and prep_over_32k.blocked_reason == "input_too_large"
+    assert runner.invocation_count == 0

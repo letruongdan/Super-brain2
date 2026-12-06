@@ -40,6 +40,14 @@ FORBIDDEN_OUTBOUND_CONTENT_KEYS: frozenset[str] = frozenset({
     "source_refs",
 })
 ALLOWED_SOURCE_KINDS: frozenset[str] = frozenset({"filtered_turn", "observed_handoff_item"})
+ALLOWED_SUMMARY_KINDS: frozenset[str] = frozenset({
+    "user_correction",
+    "user",
+    "assistant",
+    "command_exit",
+    "file_changed",
+    "error",
+})
 
 
 class ReviewSourceKind(StrEnum):
