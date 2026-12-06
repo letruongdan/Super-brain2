@@ -77,10 +77,10 @@ _ABS_WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s\"'`]+")
 _UNC_PATH_RE = re.compile(r"\\\\[A-Za-z0-9_.-]+[\\/][^\s\"'`]+")
 _POSIX_SEG_CHARS = r"[\w\u0300-\u036f\u1dc0-\u1dff.%~+-]+"
 _ABS_POSIX_MULTI_RE = re.compile(
-    rf"(?:^|(?<=[\s(\[\"'=,:`]))/(?!/)(?:{_POSIX_SEG_CHARS}/)+{_POSIX_SEG_CHARS}/?(?=$|[\s)\]}}\"'.,;!?`:])"
+    rf"(?:^|(?<=[\s(\[\"'=,:`]))/(?!/)(?:{_POSIX_SEG_CHARS}/)+{_POSIX_SEG_CHARS}/?(?=$|[\s)\]}}\"'.,;!?`:<>])"
 )
 _ABS_POSIX_ROOT_RE = re.compile(
-    rf"(?:^|(?<=[\s(\[\"'=,:`]))/(?!/)(?:{_POSIX_SEG_CHARS})(?:/?)(?=$|[\s)\]}}\"'.,;!?`:])"
+    rf"(?:^|(?<=[\s(\[\"'=,:`]))/(?!/)(?:{_POSIX_SEG_CHARS})(?:/?)(?=$|[\s)\]}}\"'.,;!?`:<>])"
 )
 
 
@@ -267,6 +267,8 @@ def _iter_inline_blocks(text: str) -> list[str]:
 
 
 def _has_raw_abs_posix(text: str) -> bool:
+    if "/" not in text:
+        return False
     return bool(_ABS_POSIX_MULTI_RE.search(text) or _ABS_POSIX_ROOT_RE.search(text))
 
 
@@ -279,6 +281,8 @@ def _mask_balanced_inline_pairs(
     post_re: re.Pattern[str],
 ) -> bool:
     """Drop balanced inline wrapper delimiters via ``keep`` in O(N) without phantom spaces or slices."""
+    if adj_char not in cur:
+        return False
     changed = False
     stack: list[tuple[int, int]] = []
     text_len = len(cur)
@@ -317,12 +321,26 @@ def _find_html_tag_end(
 ) -> int | None:
     """Scan an HTML tag header linearly in O(N), skipping `>`/`<` inside quoted attribute values."""
     quote: str | None = None
+    seen_embedded_tag = False
+    saw_eq_ws = False
     limit = min(len(text), last_gt + 1)
     for idx in range(start, limit):
         ch = text[idx]
         if quote is not None:
             if ch == quote:
+                if seen_embedded_tag and saw_eq_ws:
+                    return None
                 quote = None
+                seen_embedded_tag = False
+                saw_eq_ws = False
+            elif ch == "<" and _HTML_TAG_START_RE.match(text, idx) is not None:
+                seen_embedded_tag = True
+                saw_eq_ws = False
+            elif seen_embedded_tag:
+                if ch == "=":
+                    saw_eq_ws = True
+                elif not ch.isspace():
+                    saw_eq_ws = False
         elif ch in ('"', "'") and ch not in unclosed_quotes:
             quote = ch
         elif ch == ">":
@@ -334,6 +352,63 @@ def _find_html_tag_end(
     return None
 
 
+def _extract_html_attr_values(attrs: str) -> list[str]:
+    """Extract quoted and unquoted HTML attribute values (plus bare tokens) linearly in O(N)."""
+    values: list[str] = []
+    idx = 0
+    length = len(attrs)
+    while idx < length:
+        while idx < length and attrs[idx].isspace():
+            idx += 1
+        if idx >= length:
+            break
+        tok_start = idx
+        while idx < length and not attrs[idx].isspace() and attrs[idx] not in ("=", '"', "'"):
+            idx += 1
+        token = attrs[tok_start:idx]
+        while idx < length and attrs[idx].isspace():
+            idx += 1
+        if idx < length and attrs[idx] == "=":
+            idx += 1
+            while idx < length and attrs[idx].isspace():
+                idx += 1
+            if idx < length and attrs[idx] in ('"', "'"):
+                q = attrs[idx]
+                idx += 1
+                close_q = attrs.find(q, idx)
+                if close_q == -1:
+                    values.append(attrs[idx:])
+                    break
+                values.append(attrs[idx:close_q])
+                idx = close_q + 1
+            else:
+                val_start = idx
+                while idx < length and not attrs[idx].isspace():
+                    idx += 1
+                if val_start < idx:
+                    values.append(attrs[val_start:idx])
+        elif idx < length and attrs[idx] in ('"', "'"):
+            if token:
+                values.append(token)
+            q = attrs[idx]
+            idx += 1
+            close_q = attrs.find(q, idx)
+            if close_q == -1:
+                values.append(attrs[idx:])
+                break
+            values.append(attrs[idx:close_q])
+            idx = close_q + 1
+        elif token:
+            values.append(token)
+    return values
+
+
+def _html_attrs_have_abs_posix(attrs: str, *, _depth: int) -> bool:
+    if _has_raw_abs_posix(attrs):
+        return True
+    return any(_has_abs_posix_path(val, _depth=_depth) for val in _extract_html_attr_values(attrs))
+
+
 def _peel_markdown_and_boundaries(cur: str) -> tuple[str, bool, set[int], set[int]]:
     """Peel balanced inline Markdown wrappers while recording adjacent `<`/`>` wrapper boundaries."""
     keep = [True] * len(cur)
@@ -341,8 +416,16 @@ def _peel_markdown_and_boundaries(cur: str) -> tuple[str, bool, set[int], set[in
     for adj_char, run_re, pre_re, post_re in _PAIRED_INLINE_SPECS:
         if _mask_balanced_inline_pairs(cur, keep, adj_char, run_re, pre_re, post_re):
             md_changed = True
+    if not md_changed:
+        sep_before: set[int] = set()
+        pos = 0
+        while (lt := cur.find("<", pos)) != -1:
+            if lt == 0 or not (cur[lt - 1].isalnum() or cur[lt - 1] in "._-"):
+                sep_before.add(lt)
+            pos = lt + 1
+        return cur, False, sep_before, set()
     out: list[str] = []
-    sep_before: set[int] = set()
+    sep_before = set()
     sep_after: set[int] = set()
     text_len = len(cur)
     for idx, ch in enumerate(cur):
@@ -356,13 +439,15 @@ def _peel_markdown_and_boundaries(cur: str) -> tuple[str, bool, set[int], set[in
             if idx + 1 < text_len and not keep[idx + 1]:
                 sep_after.add(out_idx + 1)
         out.append(ch)
-    return "".join(out), md_changed, sep_before, sep_after
+    return "".join(out), True, sep_before, sep_after
 
 
 def _strip_tags_and_scan_attrs(
-    block: str, sep_before: set[int], sep_after: set[int]
+    block: str, sep_before: set[int], sep_after: set[int], *, _depth: int = 0
 ) -> tuple[str, bool, bool]:
     """Scan comments, quoted-attr HTML tags, and angle wrappers linearly without O(N^2) slicing."""
+    if _depth > _MAX_WRAPPER_PASSES:
+        return "", True, True
     open_counts: dict[str, int] = {}
     open_depth = 0
     chunks: list[str] = []
@@ -370,6 +455,7 @@ def _strip_tags_and_scan_attrs(
     html_changed = False
     text_len = len(block)
     last_gt = block.rfind(">")
+    last_comment_end = block.rfind("-->")
     unclosed_quotes: set[str] = set()
     while last_gt != -1:
         lt = block.find("<", cursor)
@@ -377,9 +463,13 @@ def _strip_tags_and_scan_attrs(
             break
         chunks.append(block[cursor:lt])
         if block.startswith("<!--", lt):
-            end_c = block.find("-->", lt + 4)
+            end_c = (
+                block.find("-->", lt + 4, last_comment_end + 3)
+                if last_comment_end != -1 and lt + 4 <= last_comment_end
+                else -1
+            )
             if end_c != -1:
-                if _has_raw_abs_posix(block[lt + 4 : end_c]):
+                if _has_abs_posix_path(block[lt + 4 : end_c], _depth=_depth + 1):
                     return "", True, True
                 chunks.append(" ")
                 cursor = end_c + 3
@@ -401,11 +491,10 @@ def _strip_tags_and_scan_attrs(
                             len(raw_rest) == 1
                             or raw_rest[-2].isspace()
                             or raw_rest[-2] in ('"', "'")
-                            or tag in _HTML_VOID_TAGS
                         )
                     )
                     attrs = raw_rest[:-1] if self_close else raw_rest
-                    if attrs and _has_raw_abs_posix(attrs):
+                    if attrs and _html_attrs_have_abs_posix(attrs, _depth=_depth + 1):
                         return "", True, True
                     if not is_close:
                         if lt in sep_before and (
@@ -431,9 +520,11 @@ def _strip_tags_and_scan_attrs(
                     html_changed = True
                     continue
         if lt + 1 < text_len and not block[lt + 1].isspace():
-            gt = block.find(">", lt + 1)
-            next_lt = block.find("<", lt + 1)
-            if gt != -1 and (next_lt == -1 or gt < next_lt) and gt > lt + 1:
+            search_end = min(text_len, last_gt + 1)
+            next_lt = block.find("<", lt + 1, search_end)
+            gt_end = next_lt if next_lt != -1 else search_end
+            gt = block.find(">", lt + 1, gt_end)
+            if gt != -1 and gt > lt + 1:
                 inner = block[lt + 1 : gt]
                 chunks.append(f" {inner} ")
                 cursor = gt + 1
@@ -818,7 +909,9 @@ def verify_ed25519_signature(private_key: Ed25519PrivateKey, message: ApprovalMe
         return False
 
 
-def _block_has_abs_posix_path(block: str) -> bool:
+def _block_has_abs_posix_path(block: str, *, _depth: int = 0) -> bool:
+    if _depth > _MAX_WRAPPER_PASSES:
+        return True
     if _has_raw_abs_posix(block):
         return True
     cur = block
@@ -826,7 +919,9 @@ def _block_has_abs_posix_path(block: str) -> bool:
         md_cur, md_changed, sep_before, sep_after = _peel_markdown_and_boundaries(cur)
         if md_changed and _has_raw_abs_posix(md_cur):
             return True
-        next_cur, blocked, html_changed = _strip_tags_and_scan_attrs(md_cur, sep_before, sep_after)
+        next_cur, blocked, html_changed = _strip_tags_and_scan_attrs(
+            md_cur, sep_before, sep_after, _depth=_depth
+        )
         if blocked:
             return True
         if _has_raw_abs_posix(next_cur):
@@ -839,8 +934,10 @@ def _block_has_abs_posix_path(block: str) -> bool:
     return True
 
 
-def _has_abs_posix_path(text: str) -> bool:
-    return any(_block_has_abs_posix_path(block) for block in _iter_inline_blocks(text))
+def _has_abs_posix_path(text: str, *, _depth: int = 0) -> bool:
+    if _depth > _MAX_WRAPPER_PASSES:
+        return True
+    return any(_block_has_abs_posix_path(block, _depth=_depth) for block in _iter_inline_blocks(text))
 
 
 def _scan_text_for_paths_and_idents(

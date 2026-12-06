@@ -62,6 +62,7 @@ from tests.support.sp4_promotion_fixtures import (
     SkillUsageEvent,
     SkillVersionRecord,
     VariantMergeProposal,
+    _has_abs_posix_path,
     assert_batch_promotion_transition,
     assert_promotion_state_unchanged,
     build_batch_promotion_manifest,
@@ -2542,6 +2543,28 @@ def test_default_switch_isolates_acks_and_rates_to_exact_head_ref() -> None:
             (("**a " * 300) + "/builds/cache/" + (" b**" * 300) + "\n").encode("ascii"),
             "absolute_path",
         ),
+        (b"<!--**/builds/cache/**-->\n", "absolute_path"),
+        (b"<!--<em>/builds/cache/</em>-->\n", "absolute_path"),
+        (b"<!--</builds/cache/>-->\n", "absolute_path"),
+        (b"<!--_/builds/cache/_-->\n", "absolute_path"),
+        (b"<!--~~/builds/cache/~~-->\n", "absolute_path"),
+        (b"<!--<em>**/builds/cache/**</em>-->\n", "absolute_path"),
+        (b"<!--**/etc/**-->\n", "absolute_path"),
+        (b"<!--\n> **Read\n/builds/cache/**\n-->\n", "absolute_path"),
+        (b'<a title="</builds/cache/>">docs</a>\n', "absolute_path"),
+        (b'<a title="</etc>">docs</a>\n', "absolute_path"),
+        (b'<a title="**/builds/cache/**">docs</a>\n', "absolute_path"),
+        (b'<a title="<em>**/builds/cache/**</em>">docs</a>\n', "absolute_path"),
+        (b'<a title="x <b title=">" href=/builds/cache/>docs</a>\n', "absolute_path"),
+        (b'<a title="x> <b title=">" href=/builds/cache/>docs</a>\n', "absolute_path"),
+        (b"<a title='x <b title='>' href=/builds/cache/>docs</a>\n", "absolute_path"),
+        (b'<a title="x <b title = ">" href=/builds/cache/>docs</a>\n', "absolute_path"),
+        (b'<a title="x <b alt="clean" title=">" href=/builds/cache/>docs</a>\n', "absolute_path"),
+        (b'<a title="x <b title=">" href=/etc>docs</a>\n', "absolute_path"),
+        (b"<input value=/etc/>docs\n", "absolute_path"),
+        (b"See href=/builds/cache/>docs\n", "absolute_path"),
+        (b"See href=/etc>docs\n", "absolute_path"),
+        (b"See =/etc> here.\n", "absolute_path"),
     ],
 )
 def test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources(
@@ -2773,6 +2796,7 @@ def test_project_content_gate_allows_clean_relative_paths() -> None:
             "html_quoted_gt_and_void_tags",
             (
                 b'<a title=">" href=docs/guide/>docs</a>\n\n'
+                b'<a title="> <b>">docs</a><em><c><d><e><f><g>docs/runbook.md</g></f></e></d></c></em>\n\n'
                 b"<area> <base> <br> <col> <embed> <hr> <img> <input> <link> <meta> "
                 b"<param> <source> <track> <wbr> docs/runbook.md\n\n"
                 + (b"<input type=text>" * 7)
@@ -2784,6 +2808,27 @@ def test_project_content_gate_allows_clean_relative_paths() -> None:
             "linear_scale_3000_tags",
             ("<em>fast</em> " * 3000).encode("ascii") + b"docs/runbook.md\n",
             id="linear_scale_3000_tags",
+        ),
+        pytest.param(
+            "comment_and_attr_clean_wrappers",
+            (
+                b"<!-- docs/runbook.md -->\n"
+                b"<!-- <em>docs</em>/runbook.md -->\n"
+                b"<!-- **builds/cache/** -->\n"
+                b'<a title="builds/cache/">docs</a>\n'
+                b'<a title="docs/**/file.md" alt="**the runbook**">docs</a>\n'
+                b"<a href=docs/guide/>docs</a>\n"
+            ),
+            id="comment_and_attr_clean_wrappers",
+        ),
+        pytest.param(
+            "angle_gt_and_quote_clean",
+            (
+                b"See docs/runbook.md> next, <rel/path>, <em>docs</em>/runbook.md, "
+                b'<a title="use <b>" alt="x=" href=docs/guide/>docs</a>, and '
+                b'<a title="x <img title=">" src=docs/rel/><b><c><d><e><f><g>docs/runbook.md</g></f></e></d></c></b>\n'
+            ),
+            id="angle_gt_and_quote_clean",
         ),
     ],
 )
@@ -2826,6 +2871,48 @@ def test_project_content_gate_allows_markdown_and_html_clean_blocks(
         pytest.param(
             "inline_3000_tags", (("<em>fast</em> " * 3000) + "\n").encode("ascii"), (), id="inline_3000_tags"
         ),
+        pytest.param(
+            "comment_unclosed_with_gt",
+            (("<!--" * 15000) + ">\n").encode("ascii"),
+            (),
+            id="comment_unclosed_with_gt",
+        ),
+        pytest.param(
+            "comment_early_close_then_unclosed",
+            ("<!--ok-->" + ("<!--" * 14997) + ">\n").encode("ascii"),
+            (),
+            id="comment_early_close_then_unclosed",
+        ),
+        pytest.param(
+            "comment_closed_at_end",
+            (("<!--" * 15000) + "-->\n").encode("ascii"),
+            (),
+            id="comment_closed_at_end",
+        ),
+        pytest.param(
+            "angle_numeric_unclosed_with_gt",
+            (("<1" * 28000) + ">\n").encode("ascii"),
+            (),
+            id="angle_numeric_unclosed_with_gt",
+        ),
+        pytest.param(
+            "html_attr_unclosed_with_gt",
+            (("<a " * 20000) + ">\n").encode("ascii"),
+            (),
+            id="html_attr_unclosed_with_gt",
+        ),
+        pytest.param(
+            "html_unclosed_quote_cross_tag",
+            ('<a title="' + ("<b " * 19000) + '=">\n').encode("ascii"),
+            (),
+            id="html_unclosed_quote_cross_tag",
+        ),
+        pytest.param(
+            "html_2000_quoted_attrs",
+            (('<a title="rel/path">ok</a> ' * 2000) + "\n").encode("ascii"),
+            (),
+            id="html_2000_quoted_attrs",
+        ),
     ],
 )
 def test_project_content_gate_linear_scaling_on_matching_and_nonmatching_inputs(
@@ -2839,6 +2926,63 @@ def test_project_content_gate_linear_scaling_on_matching_and_nonmatching_inputs(
     elapsed = time.perf_counter() - started
     assert got == expected, f"{label}: unexpected hits {got!r}"
     assert elapsed < 0.25, f"{label}: non-linear scan took {elapsed:.3f}s"
+
+
+@pytest.mark.parametrize(
+    ("label", "n_small", "n_large", "factory"),
+    [
+        pytest.param(
+            "comment_unclosed_with_gt",
+            2000,
+            20000,
+            lambda n: ("<!--" + ("x" * 180)) * n + ">",
+            id="comment_unclosed_with_gt",
+        ),
+        pytest.param(
+            "comment_early_close_then_unclosed",
+            2000,
+            20000,
+            lambda n: "<!--ok-->" + ("<!--" + ("x" * 180)) * n + ">",
+            id="comment_early_close_then_unclosed",
+        ),
+        pytest.param(
+            "angle_numeric_unclosed_with_gt",
+            2000,
+            20000,
+            lambda n: ("<1" + ("x" * 180)) * n + ">",
+            id="angle_numeric_unclosed_with_gt",
+        ),
+        pytest.param(
+            "html_attr_unclosed_with_gt",
+            2000,
+            20000,
+            lambda n: ("<a " + ("x" * 180)) * n + ">",
+            id="html_attr_unclosed_with_gt",
+        ),
+    ],
+)
+def test_project_content_gate_linear_scaling_ratio_on_large_html_inputs(
+    label: str,
+    n_small: int,
+    n_large: int,
+    factory: Any,
+) -> None:
+    """Round-14 Imp #3: unclosed HTML comment and angle fallback scans scale strictly O(N)."""
+    small_payload = factory(n_small)
+    large_payload = factory(n_large)
+    t_small_start = time.perf_counter()
+    assert _has_abs_posix_path(small_payload) is False
+    dt_small = time.perf_counter() - t_small_start
+
+    t_large_start = time.perf_counter()
+    assert _has_abs_posix_path(large_payload) is False
+    dt_large = time.perf_counter() - t_large_start
+
+    scale = n_large / n_small
+    assert dt_large < 0.70, f"{label}: O(N) large payload took {dt_large:.3f}s"
+    assert dt_large <= max(dt_small, 0.03) * (scale * 1.8), (
+        f"{label}: superlinear scaling small={dt_small:.4f}s large={dt_large:.4f}s scale={scale:.1f}x"
+    )
 
 
 @pytest.mark.parametrize("gate", ("approve_merge", "apply_default_switch"))
@@ -2863,6 +3007,10 @@ def test_project_content_gate_linear_scaling_on_matching_and_nonmatching_inputs(
         ("wrap_attr_quoted_gt", b'<a title=">" href=/builds/cache/>docs</a>\n'),
         ("wrap_bold_before_em", b"**/builds/cache/**<em>next</em>\n"),
         ("wrap_deep_bold", (("**a " * 200) + "/builds/cache/" + (" b**" * 200) + "\n").encode("ascii")),
+        ("wrap_comment_md", b"<!--**/builds/cache/**-->\n"),
+        ("wrap_attr_angle", b'<a title="</builds/cache/>">docs</a>\n'),
+        ("wrap_unclosed_quote_tag", b'<a title="x <b title=">" href=/builds/cache/>docs</a>\n'),
+        ("wrap_unquoted_gt", b"See href=/builds/cache/>docs\n"),
     ],
 )
 def test_approve_merge_and_default_switch_block_numeric_and_backtick_paths(
