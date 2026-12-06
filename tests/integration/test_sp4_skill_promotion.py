@@ -2565,6 +2565,25 @@ def test_default_switch_isolates_acks_and_rates_to_exact_head_ref() -> None:
         (b"See href=/builds/cache/>docs\n", "absolute_path"),
         (b"See href=/etc>docs\n", "absolute_path"),
         (b"See =/etc> here.\n", "absolute_path"),
+        (b"```\n**Read\n/builds/cache/**\n```\n", "absolute_path"),
+        (b"~~~\n**Read\n/builds/cache/**\n~~~\n", "absolute_path"),
+        (b"```\n**Read\n# h1\n---\n- item\n/builds/cache/**\n```\n", "absolute_path"),
+        (b"- ```text /builds/cache/\n  rel\n  ```\n", "absolute_path"),
+        (b"1. ~~~bash /builds/cache/\n   rel\n   ~~~\n", "absolute_path"),
+        (b"- ```\n  **Read\n  - bullet\n  /builds/cache/**\n  ```\n", "absolute_path"),
+        (b"1. ~~~\n   **Read\n   ---\n   /builds/cache/**\n   ~~~\n", "absolute_path"),
+        (b"> - ```\n>   **Read\n>   # heading\n>   /builds/cache/**\n>   ```\n", "absolute_path"),
+        (b"  - > ~~~\n  > **Read\n  > - item\n  > /builds/cache/**\n  > ~~~\n", "absolute_path"),
+        (b'<a title="x <b title=">" href="**/builds/cache/**">docs</a>\n', "absolute_path"),
+        (b'<a title="x <b title=">" href="</builds/cache/>">docs</a>\n', "absolute_path"),
+        (b'<a title="x <b title=">" href="<!--**/builds/cache/**-->">docs</a>\n', "absolute_path"),
+        (b"Check **a**<em><b>/builds/cache/</b></em>\n", "absolute_path"),
+        (b"<em>a</em><em><b>/builds/cache/</b></em>\n", "absolute_path"),
+        (b"docs<br><b>/builds/cache/</b>\n", "absolute_path"),
+        (b"docs<div><b>/builds/cache/</b></div>\n", "absolute_path"),
+        (b"docs<em><br>/builds/cache/</em>\n", "absolute_path"),
+        (b"docs<em> <b>/builds/cache/</b></em>\n", "absolute_path"),
+        (b"docs<span/><b>/builds/cache/</b>\n", "absolute_path"),
     ],
 )
 def test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources(
@@ -2825,10 +2844,30 @@ def test_project_content_gate_allows_clean_relative_paths() -> None:
             "angle_gt_and_quote_clean",
             (
                 b"See docs/runbook.md> next, <rel/path>, <em>docs</em>/runbook.md, "
-                b'<a title="use <b>" alt="x=" href=docs/guide/>docs</a>, and '
-                b'<a title="x <img title=">" src=docs/rel/><b><c><d><e><f><g>docs/runbook.md</g></f></e></d></c></b>\n'
+                b'<a title="use <b>" alt="x=" href=docs/guide/>docs</a>, '
+                b'<a title="example <b attr=">docs</a>, '
+                b"<a title='example <b attr='>docs</a>, "
+                b'<a title="example <b attr=" alt="x=">docs</a>, '
+                b'Click <a title="example <b attr=">see "docs"</a>, and '
+                b'<a title="x <img title=">" src=docs/rel/></a>'
+                b"<b><c><d><e><f><g>docs/runbook.md</g></f></e></d></c></b>\n"
             ),
             id="angle_gt_and_quote_clean",
+        ),
+        pytest.param(
+            "nested_inline_html_and_list_fence_clean",
+            (
+                b"docs<em><strong>/runbook.md</strong></em>\n"
+                b"docs<span><em><strong>/runbook.md</strong></em></span>\n"
+                b"**docs<em><strong>/runbook.md</strong></em>**\n"
+                b"docs<b></b>/runbook.md\n"
+                b"docs/<br/>runbook.md\n"
+                b"<em>docs</em><br/><em>sub/runbook.md</em>\n\n"
+                b"- ```text docs/guide.md\n  Check **/file.md\n\n  Then match docs/**\n  ```\n\n"
+                b"  - ~~~\n    rel/path\n    ~~~\n# Check **/file.md\nThen the runbook** first\n\n"
+                b"```\nCheck **/file.md\n\nThen match docs/**\n```\n"
+            ),
+            id="nested_inline_html_and_list_fence_clean",
         ),
     ],
 )
@@ -2838,8 +2877,8 @@ def test_project_content_gate_allows_markdown_and_html_clean_blocks(
     snippet: bytes,
 ) -> None:
     """Round-12/13 positive twins: each block/HTML structural case passes every promotion gate independently."""
-    assert check_project_content((SkillResource("SKILL.md", snippet),)) == ()
     _run_clean_content_through_gate(gate, snippet, case_id)
+    assert check_project_content((SkillResource("SKILL.md", snippet),)) == ()
 
 
 @pytest.mark.parametrize(
@@ -2912,6 +2951,18 @@ def test_project_content_gate_allows_markdown_and_html_clean_blocks(
             (('<a title="rel/path">ok</a> ' * 2000) + "\n").encode("ascii"),
             (),
             id="html_2000_quoted_attrs",
+        ),
+        pytest.param(
+            "list_quote_prefix_stress",
+            ((("- > " * 4000) + "docs/runbook.md\n").encode("ascii")),
+            (),
+            id="list_quote_prefix_stress",
+        ),
+        pytest.param(
+            "repeated_empty_inline_tags_stress",
+            (("<b></b>" * 4000) + "docs/runbook.md\n").encode("ascii"),
+            (),
+            id="repeated_empty_inline_tags_stress",
         ),
     ],
 )
@@ -2989,11 +3040,14 @@ def test_project_content_gate_linear_scaling_ratio_on_large_html_inputs(
 @pytest.mark.parametrize(
     ("case_id", "ex_body"),
     [
-        (
-            "numeric_and_backtick_bundle",
-            b"Cache `/build-cache`, `/2026.1`, **/builds/cache/**, */2026.1*, "
-            b"~~/~~cache/file.md~~, </builds/cache/>, /~~cache/file.md, and `/donn\xc3\xa9es` logs.\n",
-        ),
+        ("backtick_root", b"Cache `/build-cache` logs.\n"),
+        ("backtick_dotted_numeric", b"Release `/2026.1` tag.\n"),
+        ("bold_multi_trailing", b"Danger **/builds/cache/** here.\n"),
+        ("italic_dotted_numeric", b"Danger */2026.1* here.\n"),
+        ("strike_tilde", b"Strike ~~/~~cache/file.md~~ here.\n"),
+        ("angle_multi_trailing", b"Danger </builds/cache/> here.\n"),
+        ("tilde_seg_path", b"Cache /~~cache/file.md here.\n"),
+        ("backtick_unicode", b"Sync `/donn\xc3\xa9es` cache.\n"),
         ("wrap_triple_star", b"Danger ***/builds/cache/*** here.\n"),
         ("wrap_triple_under", b"Danger ___/builds/cache/___ here.\n"),
         ("wrap_under_star", b"Danger _**/builds/cache/**_ here.\n"),
@@ -3011,6 +3065,10 @@ def test_project_content_gate_linear_scaling_ratio_on_large_html_inputs(
         ("wrap_attr_angle", b'<a title="</builds/cache/>">docs</a>\n'),
         ("wrap_unclosed_quote_tag", b'<a title="x <b title=">" href=/builds/cache/>docs</a>\n'),
         ("wrap_unquoted_gt", b"See href=/builds/cache/>docs\n"),
+        ("wrap_fence_multiline", b"```\n**Read\n/builds/cache/**\n```\n"),
+        ("wrap_list_fence_info", b"- ```text /builds/cache/\n  rel\n  ```\n"),
+        ("wrap_list_fence_multiline", b"- ```\n  **Read\n  - bullet\n  /builds/cache/**\n  ```\n"),
+        ("wrap_mixed_nested_inline", b"Check **a**<em><b>/builds/cache/</b></em>\n"),
     ],
 )
 def test_approve_merge_and_default_switch_block_numeric_and_backtick_paths(
@@ -3756,6 +3814,12 @@ def test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpecte
     with pytest.raises(AssertionError, match="admitted_owner_delivery_indices changed unexpectedly"):
         assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
     store.admitted_owner_delivery_indices.clear()
+
+    snap_key = (refs.owner_id, refs.repo_y, refs.principal_y.principal_id, "u-snap-key-check")
+    store.recorded_usage_event_keys.add(snap_key)
+    with pytest.raises(AssertionError, match="recorded_usage_event_keys changed unexpectedly"):
+        assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
+    store.recorded_usage_event_keys.remove(snap_key)
 
     # Behavioral replay-lock check: an authenticated local_file event prevents mcp_delivery replay mutation
     snap_store, snap_refs = build_repo_xy_batch_dataset()

@@ -106,10 +106,10 @@ _PAIRED_INLINE_SPECS: tuple[tuple[str, re.Pattern[str], re.Pattern[str], re.Patt
     _compile_inline_spec("_", "_", r"\s(\[\"'=,:<>~*", r"\s)\]}}\"'.,;!?:<>~*"),
     _compile_inline_spec("~~", "~", r"\s(\[\"'=,:<>_*", r"\s)\]}}\"'.,;!?:<>_*"),
 )
-_QUOTE_PREFIX_RE = re.compile(r"^(?:[ \t]{0,3}>[ \t]?)+")
-_ATX_HEADING_RE = re.compile(r"^[ \t]{0,3}#{1,6}(?:[ \t]|$)")
-_LIST_START_RE = re.compile(r"^[ \t]*(?:[-*+][ \t]+|\d{1,9}[.)][ \t]+)")
-_FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})(.*)$")
+_QUOTE_PREFIX_RE = re.compile(r"(?:[ \t]{0,3}>[ \t]?)+")
+_ATX_HEADING_RE = re.compile(r"[ \t]{0,3}#{1,6}(?:[ \t]|$)")
+_LIST_START_RE = re.compile(r"[ \t]*(?:[-*+][ \t]+|\d{1,9}[.)][ \t]+)")
+_FENCE_RE = re.compile(r"[ \t]{0,3}(`{3,}|~{3,})(.*)$")
 _HTML_VOID_TAGS = frozenset({
     "area",
     "base",
@@ -192,12 +192,34 @@ def _is_setext_or_hr(line: str) -> bool:
     return False
 
 
+def _strip_container_prefixes(raw_line: str) -> tuple[int, bool, int, str]:
+    """Strip leading blockquote (`>`) and list-item markers linearly in O(N)."""
+    pos = 0
+    q_depth = 0
+    had_list = False
+    quote_end = 0
+    while True:
+        qm = _QUOTE_PREFIX_RE.match(raw_line, pos)
+        if qm is not None:
+            q_depth += raw_line.count(">", pos, qm.end())
+            pos = qm.end()
+            quote_end = pos
+            continue
+        lm = _LIST_START_RE.match(raw_line, pos)
+        if lm is not None:
+            had_list = True
+            pos = lm.end()
+            continue
+        break
+    return q_depth, had_list, max(0, pos - quote_end), raw_line[pos:]
+
+
 def _iter_inline_blocks(text: str) -> list[str]:
     """Split Markdown text into container/paragraph blocks, scanning fence info strings and lazy quotes."""
     blocks: list[str] = []
     current: list[str] = []
     cur_quote_depth = 0
-    open_fence: tuple[str, int, int] | None = None
+    open_fence: tuple[str, int, int, int] | None = None
 
     def _flush() -> None:
         if current:
@@ -205,28 +227,36 @@ def _iter_inline_blocks(text: str) -> list[str]:
             current.clear()
 
     for raw_line in text.splitlines():
-        quote_m = _QUOTE_PREFIX_RE.match(raw_line)
-        q_depth = quote_m.group(0).count(">") if quote_m else 0
-        line = raw_line[quote_m.end() :] if quote_m else raw_line
-
         if open_fence is not None:
-            f_char, f_len, f_q = open_fence
+            f_char, f_len, f_q, f_max_indent = open_fence
+            pos = 0
+            q_depth = 0
+            while (qm := _QUOTE_PREFIX_RE.match(raw_line, pos)) is not None:
+                q_depth += raw_line.count(">", pos, qm.end())
+                pos = qm.end()
             if q_depth < f_q:
                 _flush()
                 open_fence = None
             else:
-                stripped = line.lstrip(" \t")
+                fence_line = raw_line[pos:]
+                stripped = fence_line.lstrip(" \t")
                 core = stripped.rstrip(" \t")
-                if len(line) - len(stripped) <= 3 and len(core) >= f_len and all(c == f_char for c in core):
+                if (
+                    len(fence_line) - len(stripped) <= f_max_indent
+                    and len(core) >= f_len
+                    and all(c == f_char for c in core)
+                ):
                     _flush()
                     cur_quote_depth = q_depth
                     open_fence = None
                     continue
-                _flush()
-                if line.strip():
-                    blocks.append(line)
+                if not fence_line.strip():
+                    _flush()
+                    continue
+                current.append(fence_line)
                 continue
 
+        q_depth, had_list, prefix_indent, line = _strip_container_prefixes(raw_line)
         if not line.strip():
             _flush()
             cur_quote_depth = q_depth
@@ -240,14 +270,15 @@ def _iter_inline_blocks(text: str) -> list[str]:
                 cur_quote_depth = q_depth
                 if info.strip():
                     blocks.append(info)
-                open_fence = (marker[0], len(marker), q_depth)
+                marker_indent = len(line) - len(line.lstrip(" \t"))
+                f_max_indent = prefix_indent + marker_indent + 3 if had_list else 3
+                open_fence = (marker[0], len(marker), q_depth, f_max_indent)
                 continue
 
         is_atx = _ATX_HEADING_RE.match(line) is not None
         is_setext_hr = _is_setext_or_hr(line)
-        is_list = _LIST_START_RE.match(line) is not None
         if q_depth > cur_quote_depth or (
-            q_depth < cur_quote_depth and (is_atx or is_setext_hr or is_list or not current)
+            q_depth < cur_quote_depth and (is_atx or is_setext_hr or had_list or not current)
         ):
             _flush()
             cur_quote_depth = q_depth
@@ -259,7 +290,7 @@ def _iter_inline_blocks(text: str) -> list[str]:
         if is_setext_hr:
             _flush()
             continue
-        if is_list:
+        if had_list:
             _flush()
         current.append(line)
     _flush()
@@ -321,26 +352,12 @@ def _find_html_tag_end(
 ) -> int | None:
     """Scan an HTML tag header linearly in O(N), skipping `>`/`<` inside quoted attribute values."""
     quote: str | None = None
-    seen_embedded_tag = False
-    saw_eq_ws = False
     limit = min(len(text), last_gt + 1)
     for idx in range(start, limit):
         ch = text[idx]
         if quote is not None:
             if ch == quote:
-                if seen_embedded_tag and saw_eq_ws:
-                    return None
                 quote = None
-                seen_embedded_tag = False
-                saw_eq_ws = False
-            elif ch == "<" and _HTML_TAG_START_RE.match(text, idx) is not None:
-                seen_embedded_tag = True
-                saw_eq_ws = False
-            elif seen_embedded_tag:
-                if ch == "=":
-                    saw_eq_ws = True
-                elif not ch.isspace():
-                    saw_eq_ws = False
         elif ch in ('"', "'") and ch not in unclosed_quotes:
             quote = ch
         elif ch == ">":
@@ -453,6 +470,9 @@ def _strip_tags_and_scan_attrs(
     chunks: list[str] = []
     cursor = 0
     html_changed = False
+    prev_open_end = -1
+    prev_open_sep = False
+    prev_close_end = -1
     text_len = len(block)
     last_gt = block.rfind(">")
     last_comment_end = block.rfind("-->")
@@ -497,7 +517,13 @@ def _strip_tags_and_scan_attrs(
                     if attrs and _html_attrs_have_abs_posix(attrs, _depth=_depth + 1):
                         return "", True, True
                     if not is_close:
-                        if lt in sep_before and (
+                        if lt == prev_open_end:
+                            effective_sep_before = prev_open_sep
+                        elif lt == prev_close_end:
+                            effective_sep_before = True
+                        else:
+                            effective_sep_before = lt in sep_before
+                        if effective_sep_before and (
                             _ABS_POSIX_AT_START_MULTI_RE.match(block, gt + 1)
                             or _ABS_POSIX_AT_START_ROOT_RE.match(block, gt + 1)
                         ):
@@ -507,14 +533,28 @@ def _strip_tags_and_scan_attrs(
                             if open_depth > _MAX_WRAPPER_PASSES:
                                 return "", True, True
                             open_counts[tag] = open_counts.get(tag, 0) + 1
-                        if tag in _HTML_BLOCK_OR_VOID_TAGS or lt in sep_before or (gt + 1) in sep_after:
+                            if tag in _HTML_BLOCK_OR_VOID_TAGS:
+                                prev_open_end = -1
+                                prev_close_end = gt + 1
+                            else:
+                                prev_open_end = gt + 1
+                                prev_open_sep = effective_sep_before
+                                prev_close_end = -1
+                        else:
+                            prev_open_end = -1
+                            prev_close_end = gt + 1
+                        if tag in _HTML_BLOCK_OR_VOID_TAGS or effective_sep_before or (gt + 1) in sep_after:
                             chunks.append(" ")
                     elif open_counts.get(tag, 0) > 0:
                         open_counts[tag] -= 1
                         open_depth = max(0, open_depth - 1)
+                        prev_open_end = -1
+                        prev_close_end = gt + 1
                         if tag in _HTML_BLOCK_OR_VOID_TAGS or (gt + 1) in sep_after:
                             chunks.append(" ")
                     else:
+                        prev_open_end = -1
+                        prev_close_end = gt + 1
                         chunks.append(f" /{raw_name}{attrs} ")
                     cursor = gt + 1
                     html_changed = True
