@@ -77,6 +77,7 @@ def test_round4_p1_deep_benign_paths_and_d6_negative_twins() -> None:
         ("a11y-notes", "references/2026/12/06/api/v1/docs/en/us/k8s/s3/a11y/notes.md", DEST),
         ("i18n-guide", "references/e2e/b2b/p2p/c4/s3/k8s/a11y/i18n/l10n/v1/v2/guide.md", DEST),
         ("chapter-notes", "references/ch01/sec02/part03/fig04/ex05/tab06/app07/notes.md", DEST),
+        ("release-tar", "references/v1.2.3/release.tar.gz", DEST),
         (
             "k8s-v2-a11y",
             "references/sha256-utf8-oauth2-s3/guide-2026/rfc-1234.md",
@@ -101,10 +102,28 @@ def test_round4_p1_deep_benign_paths_and_d6_negative_twins() -> None:
 
     d6_secret_cases = (
         ("references/AKIA/IOSF/ODNN/7EXA/MPLE.md", None),
+        ("references/AKIA/IOSF/ODNN/7EXA/MPLE/readme.md", None),
+        ("references/A/K/I/A/I/O/S/F/O/D/N/N/7/E/X/A/M/P/L/E/readme.md", None),
+        ("references/ASIA/IOSF/ODNN/7EXA/MPLE/SKILL.md", None),
         ("references/ghp_1234/5678/90ab/cdef/12345678.md", None),
         ("references/sk-proj-/a1b2/c3d4/e5f6/g7h8/i9j0.md", None),
         ("references/xoxb-/1234/5678/90ab/cdef.md", None),
         ("references/AIza/SyDa/GmWK/a4Js/XZ-HjGw7ISLn_3namBGewQe.md", None),
+        ("references/id_/rsa/readme.md", None),
+        ("references/.en/v/readme.md", None),
+        ("references/cert.pe/m/readme.md", None),
+        ("references/.aws/cred/entials", None),
+        ("references/.a/w/s/c/r/e/d/e/n/t/i/a/l/s/readme.md", None),
+        ("references/.ss/h/config", None),
+        ("references/.ss/h/id_/rsa", None),
+        (
+            "references/co/rp/sec/ret/ke/ys.json/readme.md",
+            FilterPolicy(blocked_path_patterns=("corp/secret/keys.json",)),
+        ),
+        ("references/aabbccddeeffggijklmnopqr.aaaaaa", None),
+        ("references/MMDDaabbccddpqrstuvwxyz1.aaaaaa/guide.md", None),
+        ("references/aabbccddeeffggijklmnopqr.MD", None),
+        ("references/aabbccddeeffggijklmnopqr.tar.gz", None),
         ("references/JBSWY3DPFQQFO33SNRSCC4TBMZXW6YTN.md", None),
         ("references/JBSWY3DPFQQFO33SNRSC.md", FilterPolicy(entropy_min_length=16, entropy_min_bits=3.5)),
     )
@@ -172,8 +191,10 @@ def test_round4_p1_cross_boundary_and_wrapper_key_safety() -> None:
     """P1+P2: cross-boundary tokens/dest fail; bare wrappers avoid stripping; manifest keys checked."""
     for pname, rel_path, dest in (
         ("sk-a1b2c3d4", "ef56gh78/ij90kl12.md", DEST),
+        ("id", "_rsa/readme.md", DEST),
         ("a1a-a1a-a1a-a1a", "references/JBSWY3DPFQQFO33SNRSCC4TBMZXW6YTN.md", DEST),
         ("clean-skill", "SKILL.md", "github.com/AKIA/IOSF/ODNN/7EXA/MPLE"),
+        ("clean-skill", "SKILL.md", "github.com/AKIA/IOSF/ODNN/7EXA/MPLE/repo"),
     ):
         cand, pol, mat = _cand(pname=pname, rel_paths=(rel_path,))
         staged, op = app.stage_public_bundle_for_approval(
@@ -182,6 +203,19 @@ def test_round4_p1_cross_boundary_and_wrapper_key_safety() -> None:
         )
         assert staged is None and op.outcome == "rejected"
         assert op.reject_code == pb.RejectCode.PRIVACY_FILTER_REJECTED.value
+
+        raw_staged = pb.stage_public_bundle(
+            [cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
+            target_destination=dest, published_at=TS, filter_fn=lambda b, _p: b,
+        )
+        with pytest.raises(pb.PublicBundleError) as exc_cross:
+            app.assert_archive_privacy_clean(raw_staged.archive)
+        assert exc_cross.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+
+    # Unpaired surrogates fail closed with PublicBundleError (never raw UnicodeEncodeError).
+    with pytest.raises(pb.PublicBundleError) as exc_sur_f:
+        app.make_privacy_public_filter()(b"# Clean\n", "references/\ud800.md")
+    assert exc_sur_f.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
 
     # Bare str/list wrappers prevent synthetic key stripping under aggressive custom FilterPolicy.
     tight_fn = app.make_privacy_public_filter(FilterPolicy(entropy_min_length=10, entropy_min_bits=3.0))
@@ -193,7 +227,21 @@ def test_round4_p1_cross_boundary_and_wrapper_key_safety() -> None:
         target_destination=DEST, published_at=TS, filter_fn=app.make_privacy_public_filter(),
     )
     app.assert_archive_privacy_clean(clean_staged.archive, FilterPolicy(entropy_min_length=16, entropy_min_bits=3.5))
-    # Real outbound manifest key "bundle_digest" remains governed by SP1 under length=12, bits=3.2.
+    # Real outbound manifest key "bundle_digest" remains governed by SP1 under length=12, bits=3.2;
+    # unpaired surrogates inside archive paths fail closed cleanly with PublicBundleError.
+    sur_file = pb.PublicBundleFile("skills/clean-skill/SKILL.md", clean_staged.archive.files[0].content_bytes)
+    object.__setattr__(sur_file, "bundle_path", "skills/clean-skill/\ud800.md")
+    sur_res = clean_staged.archive.manifest.skills[0].resources[0]
+    sur_res_bad = replace(sur_res)
+    object.__setattr__(sur_res_bad, "bundle_path", "skills/clean-skill/\ud800.md")
+    sur_man = replace(
+        clean_staged.archive.manifest,
+        skills=(replace(clean_staged.archive.manifest.skills[0], resources=(sur_res_bad,)),),
+    )
+    with pytest.raises(pb.PublicBundleError) as exc_sur_a:
+        app.assert_archive_privacy_clean(pb.PublicBundleArchive(sur_man, (sur_file,)))
+    assert exc_sur_a.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+
     tight_manifest_pol = FilterPolicy(entropy_min_length=12, entropy_min_bits=3.2)
     with pytest.raises(pb.PublicBundleError) as exc_key:
         app.assert_archive_privacy_clean(clean_staged.archive, tight_manifest_pol)
@@ -203,11 +251,12 @@ def test_round4_p1_cross_boundary_and_wrapper_key_safety() -> None:
 def test_round4_p2_batching_single_long_path_and_large_bundle_tail_violations() -> None:
     """P2: 514-seg single path & 290-file/150-revocation clean bundle pass; equivalent tail violations fail closed."""
     priv_fn = app.make_privacy_public_filter()
-    prefix_513 = "/".join(["docs"] * 513)
-    assert priv_fn(b"# Clean\n", f"{prefix_513}/guide.md") == b"# Clean\n"
-    with pytest.raises(pb.PublicBundleError) as exc_tail_path:
-        priv_fn(b"# Clean\n", f"{prefix_513}/ghp_1234567890abcdef12345678.md")
-    assert exc_tail_path.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+    for seg_count in (513, 1024):
+        prefix = "/".join(["docs"] * seg_count)
+        assert priv_fn(b"# Clean\n", f"{prefix}/guide.md") == b"# Clean\n"
+        with pytest.raises(pb.PublicBundleError) as exc_tail_path:
+            priv_fn(b"# Clean\n", f"{prefix}/ghp_1234567890abcdef12345678.md")
+        assert exc_tail_path.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
 
     cands: list[pb.SkillCandidate] = []
     merged_mat: dict[str, pb.ResourceDistributionEntry] = {}
@@ -231,12 +280,13 @@ def test_round4_p2_batching_single_long_path_and_large_bundle_tail_violations() 
         o1_policy=pb.O1LicensePolicy(pb.O1DecisionStatus.OWNER_APPROVED, "Apache-2.0"),
         repo_policies={"repo-1": pb.RepoExportPolicy("repo-1", "own-1", True, True)},
     )
-    raw_staged = pb.stage_public_bundle(
+    staged_290, stage_op = app.stage_public_bundle_for_approval(
         cands, policy=pol, lock=lock_revs, rights_matrix=merged_mat,
-        target_destination=DEST, published_at=TS, filter_fn=lambda b, _p: b,
+        target_destination=DEST, published_at=TS,
     )
-    clean_manifest = replace(raw_staged.manifest, revocations=revs)
-    clean_archive = replace(raw_staged.archive, manifest=clean_manifest)
+    assert staged_290 is not None and stage_op.outcome == "staged"
+    clean_manifest = replace(staged_290.manifest, revocations=revs)
+    clean_archive = replace(staged_290.archive, manifest=clean_manifest)
     app.assert_archive_privacy_clean(clean_archive)
 
     # Tail violation 1: secret in very last resource attribution.

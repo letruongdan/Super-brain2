@@ -4,7 +4,7 @@
 - **Remediated baseline:** `7a6f3b9fc741940880b5e5bddc1200aaaa08bc1d` (Round-4 remediation commit)
 - **Independent reviewer:** Fresh `research` subagent (`c34c9cbe-419c-4726-9113-7334d15084dd`)
 - **Owner design sign-off:** Option 1 (pure SP1 D6 path privacy without split heuristics; bare internal wrappers; per-record metadata scan + byte/item path batching; explicit D6 boundary docs and oracle reseal ledger)
-- **Regression suites:** [`tests/domain/test_sp6_review_round2.py`](../../tests/domain/test_sp6_review_round2.py), [`tests/domain/test_sp6_review_round3.py`](../../tests/domain/test_sp6_review_round3.py), [`tests/domain/test_sp6_review_round4.py`](../../tests/domain/test_sp6_review_round4.py)
+- **Regression suites:** [`tests/domain/test_sp6_review_round2.py`](../../tests/domain/test_sp6_review_round2.py), [`tests/domain/test_sp6_review_round3.py`](../../tests/domain/test_sp6_review_round3.py), [`tests/domain/test_sp6_review_round4.py`](../../tests/domain/test_sp6_review_round4.py) *(Note: Round-6 follow-ups closing non-terminal interior spans, split multi-component blocked paths, surrogate handling, and multi-extension entropy variants in `_sp6_bundle_privacy.py` are recorded in [`2026-12-06-sp6-round6-fix-notes.md`](2026-12-06-sp6-round6-fix-notes.md); `P2(a)` wrapper/chunking and `P2(b)` doc parity were verified closed in Round-6.)*
 
 All findings below follow the mandatory 3-part structure from [`skills/review-lens/SKILL.md`](../../skills/review-lens/SKILL.md): **Invariant**, **Sibling sweep**, and complete **11-Lens table**.
 

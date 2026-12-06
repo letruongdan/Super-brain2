@@ -2,9 +2,10 @@
 
 Path privacy enforces SP1 D6 strictly per-input without ad-hoc split-token heuristics:
 - Non-entropy SP1 rules (fixed secret prefixes, credentials, URL userinfo, ``<private>``,
-  and blocked paths) are checked on each path as written and on all ``/``-collapsed suffixes.
+  and blocked paths) are checked on each path as written, contiguous ``/``-collapsed spans,
+  and split multi-component blocked paths reconstructed via ``blocked_path_components``.
 - Full SP1 policy (including Shannon entropy thresholds) is evaluated on each individual ``/``
-  segment and final extension-stripped filename stem.
+  segment alongside extension-stripped segment variants.
 
 Known D6 boundary: manually fragmenting a prefixless secret across ``/`` into sub-threshold
 chunks (or diluting it with low-entropy decoy segments) falls outside automated D6 detection and is
@@ -13,11 +14,12 @@ mitigated by owner-signed ``HIGH``-risk ``skill_publish`` manifest review.
 
 from __future__ import annotations
 
+import fnmatch
 from collections.abc import Iterable
 from dataclasses import replace
 
 from superbrain.application.privacy import PrivacyFilter
-from superbrain.core._kernel_workspace import FilterPolicy
+from superbrain.core._kernel_workspace import FilterPolicy, blocked_path_components
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.improvement.public_bundle import (
@@ -31,6 +33,10 @@ from superbrain.domain.improvement.public_bundle import (
 
 _MAX_BATCH_ITEMS = 128
 _MAX_BATCH_BYTES = 256 * 1024
+_MAX_SPAN_SEGS = 64
+_MAX_SPAN_CHARS = 256
+_MAX_FULL_SUFFIX_BYTES = 4096
+_MAX_EXT_STRIPS = 4
 
 
 def make_privacy_public_filter(filter_policy: FilterPolicy | None = None) -> PublicFilterFn:
@@ -75,7 +81,10 @@ def _apply_strict_str_batches(
     batch: list[JsonValue] = []
     cur_bytes = 0
     for item in items:
-        item_bytes = len(item.encode("utf-8")) + 4
+        try:
+            item_bytes = len(item.encode("utf-8")) + 4
+        except UnicodeEncodeError as exc:
+            raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, err_msg) from exc
         if batch and (len(batch) >= _MAX_BATCH_ITEMS or cur_bytes + item_bytes > _MAX_BATCH_BYTES):
             _apply_strict(privacy, batch, policy, err_msg)
             batch = []
@@ -86,11 +95,78 @@ def _apply_strict_str_batches(
         _apply_strict(privacy, batch, policy, err_msg)
 
 
-def _strip_benign_ext(segment: str) -> str:
-    base, dot, ext = segment.rpartition(".")
-    if dot and base and 1 <= len(ext) <= 5 and ext.isascii() and ext.islower() and ext.isalpha():
-        return base
-    return segment
+def _segment_entropy_variants(segs: list[str]) -> list[str]:
+    """Return deduplicated path segments plus extension-stripped variants across all segments."""
+    seen: set[str] = set()
+    out: list[str] = []
+
+    def add(val: str) -> None:
+        if val and val not in seen:
+            seen.add(val)
+            out.append(val)
+
+    for seg in segs:
+        add(seg)
+        if "." in seg:
+            parts = seg.split(".")
+            add(parts[0])
+            head = seg
+            for _ in range(_MAX_EXT_STRIPS):
+                base, dot, _ext = head.rpartition(".")
+                if not (dot and base):
+                    break
+                add(base)
+                head = base
+            for part in parts:
+                add(part)
+    return out
+
+
+def _split_multi_component_hits(segs: list[str], policy: FilterPolicy) -> list[str]:
+    """Reconstruct multi-component blocked paths (e.g. ``.aws/credentials``) split within components."""
+    chains = [comp for pat in policy.blocked_path_patterns if len(comp := blocked_path_components(pat)) >= 2]
+    if not chains or len(segs) < 2:
+        return []
+    n = len(segs)
+    lows = [seg.lower() for seg in segs]
+    hits: list[str] = []
+    for chain in chains:
+        k = len(chain)
+        failed: set[tuple[int, int]] = set()
+
+        def dfs(
+            pos: int,
+            ci: int,
+            acc: list[str],
+            *,
+            _chain: tuple[str, ...] = chain,
+            _k: int = k,
+            _failed: set[tuple[int, int]] = failed,
+        ) -> bool:
+            if ci == _k:
+                hits.append("/".join(acc))
+                return True
+            if (pos, ci) in _failed:
+                return False
+            pat = _chain[ci]
+            merged = ""
+            limit = min(n, pos + _MAX_SPAN_SEGS)
+            for end in range(pos + 1, limit + 1):
+                merged += lows[end - 1]
+                if len(merged) > _MAX_SPAN_CHARS:
+                    break
+                if fnmatch.fnmatchcase(merged, pat):
+                    acc.append(merged)
+                    if dfs(end, ci + 1, acc):
+                        return True
+                    acc.pop()
+            _failed.add((pos, ci))
+            return False
+
+        for start in range(n):
+            if dfs(start, 0, []):
+                break
+    return hits
 
 
 def _check_public_path_privacy(
@@ -100,20 +176,53 @@ def _check_public_path_privacy(
     path_policy: FilterPolicy,
     err_msg: str,
 ) -> None:
-    """Validate one public path using shared SP1 non-entropy suffix rules + per-segment full policy."""
+    """Validate one public path using SP1 structural span/component rules + per-segment entropy."""
     segs = path.split("/") if path else []
-    stems = [*segs[:-1], _strip_benign_ext(segs[-1])] if segs else []
+    last_stem = ""
+    if segs:
+        base, dot, _ext = segs[-1].rpartition(".")
+        last_stem = base if (dot and base) else segs[-1]
+    stems = [*segs[:-1], last_stem] if segs else []
 
-    non_ent = [path]
-    for idx in range(len(segs)):
-        if len(segs) - idx >= 2:
-            non_ent.append("".join(segs[idx:]))
-            non_ent.append("".join(stems[idx:]))
-    _apply_strict_str_batches(privacy, non_ent, path_policy, err_msg)
+    seen_ne: set[str] = set()
+    non_ent: list[str] = []
 
-    seg_checks = [*segs, stems[-1]] if stems and stems[-1] != segs[-1] else segs
-    if seg_checks:
-        _apply_strict_str_batches(privacy, seg_checks, policy, err_msg)
+    def add_ne(val: str) -> None:
+        if val and val not in seen_ne:
+            seen_ne.add(val)
+            non_ent.append(val)
+
+    add_ne(path)
+    add_ne("".join(segs))
+    add_ne("".join(stems))
+    check_full_suffix = len(path) <= _MAX_FULL_SUFFIX_BYTES
+    n = len(segs)
+    for idx in range(n):
+        if check_full_suffix and n - idx >= 2:
+            add_ne("".join(segs[idx:]))
+            add_ne("".join(stems[idx:]))
+        cur = segs[idx]
+        limit = min(n, idx + _MAX_SPAN_SEGS)
+        for end in range(idx + 2, limit + 1):
+            cur += segs[end - 1]
+            if len(cur) > _MAX_SPAN_CHARS:
+                break
+            add_ne(cur)
+            if end == n and last_stem != segs[-1]:
+                add_ne(cur[: len(cur) - len(segs[-1])] + last_stem)
+
+    for hit in _split_multi_component_hits(segs, policy):
+        add_ne(hit)
+    if segs and last_stem != segs[-1]:
+        for hit in _split_multi_component_hits(stems, policy):
+            add_ne(hit)
+
+    if non_ent:
+        _apply_strict_str_batches(privacy, non_ent, path_policy, err_msg)
+
+    seg_vars = _segment_entropy_variants(segs)
+    if seg_vars:
+        _apply_strict_str_batches(privacy, seg_vars, policy, err_msg)
 
 
 def assert_archive_privacy_clean(archive: PublicBundleArchive, filter_policy: FilterPolicy | None = None) -> None:
