@@ -3,8 +3,8 @@
 Requirement sources:
 - docs/superpowers/specs/2026-10-30-super-brain2-system-design.md
   (§8.6-8.8, §11.3, §14.2, §20 cases 83-86, 92, 96, 99-100)
-- docs/superpowers/plans/2026-12-05-sp4-review-promotion.md (SP4-4)
 - docs/notes/2026-12-05-sp4-0-o9-and-decisions.md (§3 #5 Promotion, #6 Default & Dormant)
+- docs/superpowers/plans/2026-11-10-super-brain2-parallel-development.md (SP4 integration boundaries)
 
 Scope note:
     Exercises the ``fixture`` promotion/variant store and reusable
@@ -56,6 +56,7 @@ from tests.support.sp4_promotion_fixtures import (
     build_default_switch_approval_message,
     build_promotion_approval_message,
     build_repo_xy_batch_dataset,
+    build_variant_merge_approval_message,
     compute_skill_version_digest,
     sign_approval_message,
 )
@@ -124,13 +125,14 @@ def test_promotion_keeps_source_evidence_private_and_repo_pin_stable() -> None:
             store.read_evidence(refs.principal_y, refs.repo_y, ev_id)
         assert ev_err.value.code is ErrorCode.NOT_FOUND
 
-    before = store.capture_state(repo_ids=(refs.repo_x, refs.repo_y))
+    repo_principals = {refs.repo_x: refs.principal_x, refs.repo_y: refs.principal_y}
+    before = store.capture_state(repo_principals=repo_principals)
     manifest, sig, msg = _signed_batch(store, refs, (refs.alpha_v2, refs.beta_v1))
     result = store.commit_batch_promotion(
         refs.operator_cli, manifest, msg, refs.signer.signer_id, sig, now=store.now
     )
     assert set(result.promoted_refs) == {refs.alpha_v2.ref, refs.beta_v1.ref}
-    after = store.capture_state(repo_ids=(refs.repo_x, refs.repo_y))
+    after = store.capture_state(repo_principals=repo_principals)
 
     assert_batch_promotion_transition(
         before,
@@ -184,11 +186,11 @@ def test_promotion_keeps_source_evidence_private_and_repo_pin_stable() -> None:
 
 
 def test_batch_approval_rejects_changed_epoch_or_resource() -> None:
-    """Plan anchor: mutating revision_epoch or resource bytes/digest on item 2 rejects whole batch atomically."""
+    """Plan anchor: mutating epoch/resource on item 2 rejects batch; surviving epoch-1 promotes with fresh approval."""
     # 1. Restore bumps revision_epoch of item 2 with SAME skill_id, revision, and digest (§8.7, §20 case 96)
+    # Item 1 (alpha_v2) survives intact at epoch=1 while item 2 (beta) is re-stored at epoch=2.
     store1, refs1 = build_repo_xy_batch_dataset(restore_epoch=1)
     manifest1, sig1, msg1 = _signed_batch(store1, refs1, (refs1.alpha_v2, refs1.beta_v1), nonce="nonce-epoch-01")
-    # Simulate restore to epoch 2 re-storing beta_v1 with identical revision=1 and digest
     store1.restore_epoch = 2
     beta_replayed = replace(
         refs1.beta_v1,
@@ -196,14 +198,29 @@ def test_batch_approval_rejects_changed_epoch_or_resource() -> None:
     )
     del store1.skills[refs1.beta_v1.ref]
     store1.add_skill(beta_replayed, set_project_head=True)
-    before1 = store1.capture_state(repo_ids=(refs1.repo_x, refs1.repo_y))
+    rp1 = {refs1.repo_x: refs1.principal_x, refs1.repo_y: refs1.principal_y}
+    before1 = store1.capture_state(repo_principals=rp1)
 
     with pytest.raises(BrainError) as epoch_err:
         store1.commit_batch_promotion(
             refs1.operator_cli, manifest1, msg1, refs1.signer.signer_id, sig1, now=store1.now
         )
-    assert epoch_err.value.code in {ErrorCode.REVISION_CONFLICT, ErrorCode.NOT_FOUND}
-    assert_promotion_state_unchanged(before1, store1.capture_state(repo_ids=(refs1.repo_x, refs1.repo_y)))
+    assert epoch_err.value.code is ErrorCode.REVISION_CONFLICT
+    assert "skill_ref_missing_or_epoch_changed:skill-beta" in epoch_err.value.message
+    assert_promotion_state_unchanged(before1, store1.capture_state(repo_principals=rp1))
+
+    # Positive twin after restore: surviving epoch-1 + epoch-2 beta_replayed promote cleanly with FRESH approval
+    fresh_manifest, fresh_sig, fresh_msg = _signed_batch(
+        store1, refs1, (refs1.alpha_v2, beta_replayed), nonce="nonce-epoch-02"
+    )
+    fresh_res = store1.commit_batch_promotion(
+        refs1.operator_cli, fresh_manifest, fresh_msg, refs1.signer.signer_id, fresh_sig, now=store1.now
+    )
+    assert set(fresh_res.promoted_refs) == {refs1.alpha_v2.ref, beta_replayed.ref}
+    assert store1.skills[refs1.alpha_v2.ref].scope is SkillScope.OWNER
+    assert store1.skills[refs1.alpha_v2.ref].ref.revision_epoch == 1
+    assert store1.skills[beta_replayed.ref].scope is SkillScope.OWNER
+    assert store1.skills[beta_replayed.ref].ref.revision_epoch == 2
 
     # 2. Mutate resource bytes / digest on item 2 after signing approval
     store2, refs2 = build_repo_xy_batch_dataset()
@@ -214,41 +231,53 @@ def test_batch_approval_rejects_changed_epoch_or_resource() -> None:
         SkillResource("examples.md", b"TAMPERED_RESOURCE_BYTES\n"),
     )
     store2.skills[refs2.beta_v1.ref] = replace(refs2.beta_v1, resources=tampered_res)
-    before2 = store2.capture_state(repo_ids=(refs2.repo_x, refs2.repo_y))
+    rp2 = {refs2.repo_x: refs2.principal_x, refs2.repo_y: refs2.principal_y}
+    before2 = store2.capture_state(repo_principals=rp2)
 
     with pytest.raises(BrainError) as res_err:
         store2.commit_batch_promotion(
             refs2.operator_cli, manifest2, msg2, refs2.signer.signer_id, sig2, now=store2.now
         )
-    assert res_err.value.code in {ErrorCode.REVISION_CONFLICT, ErrorCode.INTEGRITY_FAILURE}
-    assert_promotion_state_unchanged(before2, store2.capture_state(repo_ids=(refs2.repo_x, refs2.repo_y)))
+    assert res_err.value.code is ErrorCode.REVISION_CONFLICT
+    assert "resource_closure_changed:skill-beta" in res_err.value.message
+    assert_promotion_state_unchanged(before2, store2.capture_state(repo_principals=rp2))
 
 
 @pytest.mark.parametrize(
-    "mutation_kind",
+    ("mutation_kind", "expected_code", "expected_reason"),
     [
-        "head_revision_source_advanced",
-        "owner_head_expected_conflict",
-        "signer_revoked",
-        "approval_expired",
-        "nonce_replayed",
-        "wrong_action",
-        "policy_disabled",
-        "policy_locked",
-        "project_content_repo_name",
-        "project_content_abs_path",
-        "project_content_secret",
-        "resource_quarantined",
-        "wrong_target_scope",
-        "wrong_source_repo",
-        "mixed_repo_batch",
-        "wrong_owner_item",
-        "pending_approval_scripted_item",
-        "unsupported_schema_version",
+        ("head_revision_source_advanced", ErrorCode.REVISION_CONFLICT, "source_head_revision_changed:skill-beta"),
+        ("owner_head_expected_conflict", ErrorCode.REVISION_CONFLICT, "owner_head_mismatch:skill-beta"),
+        ("signer_revoked", ErrorCode.UNAUTHENTICATED, "signer_revoked"),
+        ("trust_generation_bumped", ErrorCode.REVISION_CONFLICT, "trust_generation_mismatch"),
+        ("signature_tampered", ErrorCode.UNAUTHENTICATED, "invalid_approval_signature"),
+        ("approval_expired", ErrorCode.REVISION_CONFLICT, "approval_expired"),
+        ("nonce_replayed", ErrorCode.REVISION_CONFLICT, "nonce_already_consumed"),
+        ("wrong_action", ErrorCode.REVISION_CONFLICT, "approval_action_mismatch"),
+        ("policy_disabled", ErrorCode.POLICY_UNAVAILABLE, "repo_policy_disabled"),
+        ("policy_locked", ErrorCode.POLICY_UNAVAILABLE, "policy_locked"),
+        (
+            "project_content_repo_name",
+            ErrorCode.INVALID_INPUT,
+            "project_content_rejected:SKILL.md:forbidden_identifier:repo-x",
+        ),
+        ("project_content_abs_path", ErrorCode.INVALID_INPUT, "project_content_rejected:SKILL.md:absolute_path"),
+        ("project_content_secret", ErrorCode.INVALID_INPUT, "project_content_rejected:privacy_filter_redacted"),
+        ("resource_quarantined", ErrorCode.QUARANTINED, "resource_quarantined:skill-beta"),
+        ("lineage_restricted", ErrorCode.QUARANTINED, "lineage_restricted:skill-beta"),
+        ("wrong_target_scope", ErrorCode.INVALID_INPUT, "invalid_target_scope"),
+        ("wrong_source_repo", ErrorCode.INVALID_INPUT, "source_repo_mismatch:skill-alpha"),
+        ("mixed_repo_batch", ErrorCode.INVALID_INPUT, "source_repo_mismatch:skill-y-only"),
+        ("wrong_owner_item", ErrorCode.NOT_FOUND, "wrong_owner:skill-alien"),
+        ("pending_approval_scripted_item", ErrorCode.REVISION_CONFLICT, "skill_not_active:skill-script"),
+        ("scripted_resource_unactivated", ErrorCode.INVALID_INPUT, "unactivated_scripted_resource:skill-exec"),
+        ("unsupported_schema_version", ErrorCode.UNSUPPORTED_VERSION, "unsupported_manifest_schema_version"),
     ],
 )
-def test_atomic_whole_batch_refusal_matrix(mutation_kind: str) -> None:
-    """Every single post-sign mutation refuses the whole batch and leaves BOTH alpha and beta untouched."""
+def test_atomic_whole_batch_refusal_matrix(
+    mutation_kind: str, expected_code: ErrorCode, expected_reason: str
+) -> None:
+    """Every single post-sign mutation refuses with its own code/reason and leaves BOTH items untouched."""
     store, refs = build_repo_xy_batch_dataset()
     manifest, sig, msg = _signed_batch(store, refs, (refs.alpha_v2, refs.beta_v1), nonce="nonce-matrix-1")
     actor = refs.operator_cli
@@ -285,6 +314,10 @@ def test_atomic_whole_batch_refusal_matrix(mutation_kind: str) -> None:
         store.add_skill(beta_owner_0, set_project_head=False, set_owner_head=True)
     elif mutation_kind == "signer_revoked":
         store.revoke_signer(refs.signer.signer_id)
+    elif mutation_kind == "trust_generation_bumped":
+        store.bump_trust_generation()
+    elif mutation_kind == "signature_tampered":
+        sig = bytes([sig[0] ^ 0xFF]) + sig[1:]
     elif mutation_kind == "approval_expired":
         now = store.now + timedelta(minutes=11)
     elif mutation_kind == "nonce_replayed":
@@ -339,6 +372,8 @@ def test_atomic_whole_batch_refusal_matrix(mutation_kind: str) -> None:
         manifest, sig, msg = _signed_batch(store, refs, (refs.alpha_v2, bad_beta), nonce="nonce-pc-sec")
     elif mutation_kind == "resource_quarantined":
         store.quarantine_digest(refs.beta_v1.resources[1].digest)
+    elif mutation_kind == "lineage_restricted":
+        store.revoked_evidence_ids.add(refs.ev_beta_1.evidence_id)
     elif mutation_kind == "wrong_target_scope":
         manifest = replace(manifest, target_scope=SkillScope.PUBLIC)
         msg = build_promotion_approval_message(
@@ -374,11 +409,12 @@ def test_atomic_whole_batch_refusal_matrix(mutation_kind: str) -> None:
         second_ref = y_rec.ref
         manifest, sig, msg = _signed_batch(store, refs, (refs.alpha_v2, y_rec), nonce="nonce-mixed-repo")
     elif mutation_kind == "wrong_owner_item":
+        # Deliberately set source_repo_id=refs.repo_x so ONLY the owner_id guard distinguishes it
         alien_res = (SkillResource("SKILL.md", b"# Alien Skill\nClean text.\n"),)
         alien_rec = SkillVersionRecord(
             ref=SkillRef("skill-alien", 1, 1, compute_skill_version_digest("skill-alien", alien_res)),
             owner_id=refs.other_owner_id,
-            source_repo_id=refs.repo_other,
+            source_repo_id=refs.repo_x,
             group_id="grp-alien",
             variant_id="var-alien",
             scope=SkillScope.PROJECT,
@@ -408,6 +444,25 @@ def test_atomic_whole_batch_refusal_matrix(mutation_kind: str) -> None:
         store.add_skill(pending_rec, set_project_head=False)
         second_ref = pending_rec.ref
         manifest, sig, msg = _signed_batch(store, refs, (refs.alpha_v2, pending_rec), nonce="nonce-script")
+    elif mutation_kind == "scripted_resource_unactivated":
+        exec_res = (
+            SkillResource("SKILL.md", b"# Exec Skill\nRun helper.py.\n"),
+            SkillResource("helper.py", b"print('hi')\n", executable=True),
+        )
+        exec_rec = SkillVersionRecord(
+            ref=SkillRef("skill-exec", 1, 1, compute_skill_version_digest("skill-exec", exec_res)),
+            owner_id=refs.owner_id,
+            source_repo_id=refs.repo_x,
+            group_id="grp-exec",
+            variant_id="var-exec",
+            scope=SkillScope.PROJECT,
+            status=SkillStatus.ACTIVE,
+            resources=exec_res,
+            lineage=refs.beta_v1.lineage,
+        )
+        store.add_skill(exec_rec, set_project_head=True)
+        second_ref = exec_rec.ref
+        manifest, sig, msg = _signed_batch(store, refs, (refs.alpha_v2, exec_rec), nonce="nonce-exec")
     elif mutation_kind == "unsupported_schema_version":
         manifest = build_batch_promotion_manifest(
             store_id=refs.store_id,
@@ -424,36 +479,56 @@ def test_atomic_whole_batch_refusal_matrix(mutation_kind: str) -> None:
         )
         sig = sign_approval_message(msg, refs.signer_key)
 
-    before = store.capture_state(repo_ids=(refs.repo_x, refs.repo_y))
-    with pytest.raises(BrainError):
+    rp = {refs.repo_x: refs.principal_x, refs.repo_y: refs.principal_y}
+    before = store.capture_state(repo_principals=rp)
+    with pytest.raises(BrainError) as err:
         store.commit_batch_promotion(actor, manifest, msg, refs.signer.signer_id, sig, now=now)
-    after = store.capture_state(repo_ids=(refs.repo_x, refs.repo_y))
+    assert err.value.code is expected_code
+    assert expected_reason in err.value.message
+    after = store.capture_state(repo_principals=rp)
     assert_promotion_state_unchanged(before, after)
     assert after.skills[refs.alpha_v2.ref].scope is SkillScope.PROJECT
     assert after.skills[second_ref].scope is SkillScope.PROJECT
 
 
 def test_quarantine_blocks_across_all_scopes_and_pins() -> None:
-    """§8.7 & §20 cases 86, 100: quarantining a resource digest blocks pinned X and owner Y reads as redacted."""
+    """§8.7 & §20 cases 86, 100: quarantine blocks prepare_task, search_knowledge, queue, and get_artifact."""
     store, refs = build_repo_xy_batch_dataset()
     manifest, sig, msg = _signed_batch(store, refs, (refs.alpha_v2, refs.beta_v1), nonce="nonce-q-1")
     store.commit_batch_promotion(refs.operator_cli, manifest, msg, refs.signer.signer_id, sig, now=store.now)
+    dlv_x = store.create_delivery(refs.principal_x, refs.repo_x, "task-q-x", (refs.alpha_v1.ref,))
+    dlv_y = store.create_delivery(refs.principal_y, refs.repo_y, "task-q-y", (refs.beta_v1.ref,))
 
     # Quarantine alpha_v1's SKILL.md (pinned in X) and beta_v1's checklist.md (owner scope in Y)
     store.quarantine_digest(refs.alpha_v1.resources[0].digest)
     store.quarantine_digest(refs.beta_v1.resources[1].digest)
 
-    x_read = store.get_artifact(refs.principal_x, refs.repo_x, refs.alpha_v1.ref)
-    assert x_read.status == "redacted"
-    assert x_read.resources == {}
+    # Direct read (explicit and delivery) -> redacted, zero bytes
+    for read_res in (
+        store.get_artifact(refs.principal_x, refs.repo_x, refs.alpha_v1.ref),
+        store.get_artifact(refs.principal_x, refs.repo_x, refs.alpha_v1.ref, delivery_id=dlv_x),
+        store.get_artifact(refs.principal_y, refs.repo_y, refs.beta_v1.ref),
+        store.get_artifact(refs.principal_y, refs.repo_y, refs.beta_v1.ref, delivery_id=dlv_y),
+    ):
+        assert read_res.status == "redacted"
+        assert read_res.resources == {}
 
-    y_read = store.get_artifact(refs.principal_y, refs.repo_y, refs.beta_v1.ref)
-    assert y_read.status == "redacted"
-    assert y_read.resources == {}
+    # prepare_task: quarantined pinned alpha_v1 does NOT fall back to alpha_v2; Y excludes beta_v1
+    assert store.prepare_task(refs.principal_x, refs.repo_x, group_id="grp-alpha") == []
+    assert [c.skill_ref for c in store.prepare_task(refs.principal_y, refs.repo_y)] == [refs.alpha_v2.ref]
+
+    # search_knowledge and promotion_queue exclude quarantined skills
+    assert {c.skill_ref for c in store.search_knowledge(refs.principal_x, refs.repo_x)} == {
+        refs.alpha_v2.ref,
+        refs.gamma_v1.ref,
+    }
+    assert {c.skill_ref for c in store.search_knowledge(refs.principal_y, refs.repo_y)} == {refs.alpha_v2.ref}
+    assert [r.ref for r in store.promotion_queue(refs.owner_id, refs.repo_x)] == [refs.gamma_v1.ref]
 
 
-def test_variant_merge_proposal_diffs_union_lineage_and_separation_from_batch_promotion() -> None:
-    """§8.8, §14.2, §20 case 97: merge proposal diffs BOTH variants and unions lineages before approval."""
+def _setup_deploy_merge_fixture() -> tuple[
+    FixturePromotionStore, DatasetRefs, SkillVersionRecord, SkillVersionRecord
+]:
     store, refs = build_repo_xy_batch_dataset()
     ev_var_a = EvidenceRecord("ev-var-a", refs.owner_id, refs.repo_x, "evidence", b"EVID_A", digest_bytes(b"EVID_A"))
     ev_var_b = EvidenceRecord("ev-var-b", refs.owner_id, refs.repo_y, "evidence", b"EVID_B", digest_bytes(b"EVID_B"))
@@ -491,8 +566,14 @@ def test_variant_merge_proposal_diffs_union_lineage_and_separation_from_batch_pr
     store.set_owner_default(refs.owner_id, "grp-deploy", "var-a")
     store.set_pin(SkillPinRecord(refs.owner_id, refs.repo_x, "grp-deploy", var_a.ref))
     store.set_pin(SkillPinRecord(refs.owner_id, refs.repo_y, "grp-deploy", var_b.ref))
+    return store, refs, var_a, var_b
 
-    before = store.capture_state(repo_ids=(refs.repo_x, refs.repo_y))
+
+def test_variant_merge_proposal_diffs_union_lineage_and_separation_from_batch_promotion() -> None:
+    """§8.8, §14.2, §20 case 97: merge proposal diffs BOTH variants, unions lineages, and requires signed approval."""
+    store, refs, var_a, var_b = _setup_deploy_merge_fixture()
+    rp = {refs.repo_x: refs.principal_x, refs.repo_y: refs.principal_y}
+    before = store.capture_state(repo_principals=rp)
     merged_res = (
         SkillResource(
             "SKILL.md",
@@ -505,6 +586,8 @@ def test_variant_merge_proposal_diffs_union_lineage_and_separation_from_batch_pr
         group_id="grp-deploy",
         variant_a_ref=var_a.ref,
         variant_b_ref=var_b.ref,
+        new_skill_id="skill-deploy-merged",
+        new_variant_id="var-merged",
         merged_resources=merged_res,
     )
 
@@ -516,7 +599,7 @@ def test_variant_merge_proposal_diffs_union_lineage_and_separation_from_batch_pr
     assert merge_prop.status == "pending_review"
 
     # Before approval: both variants, pins, and owner default remain untouched!
-    after_propose = store.capture_state(repo_ids=(refs.repo_x, refs.repo_y))
+    after_propose = store.capture_state(repo_principals=rp)
     assert after_propose.skills == before.skills
     assert after_propose.owner_heads == before.owner_heads
     assert after_propose.owner_defaults == before.owner_defaults
@@ -524,27 +607,123 @@ def test_variant_merge_proposal_diffs_union_lineage_and_separation_from_batch_pr
 
     # Batch promotion rejects already-owner variants / merge separation
     bad_manifest, bad_sig, bad_msg = _signed_batch(store, refs, (var_a, var_b), nonce="nonce-merge-sep")
-    with pytest.raises(BrainError):
+    with pytest.raises(BrainError) as sep_err:
         store.commit_batch_promotion(
             refs.operator_cli, bad_manifest, bad_msg, refs.signer.signer_id, bad_sig, now=store.now
         )
+    assert sep_err.value.code is ErrorCode.INVALID_INPUT
 
-    # Explicit merge approval creates merged version inheriting BOTH lineages and keeps pins untouched
+    # Explicit signed merge approval creates merged version inheriting BOTH lineages and keeps pins untouched
+    merge_msg = build_variant_merge_approval_message(
+        refs.store_id,
+        merge_prop,
+        trust_generation=store.trust_generation,
+        nonce="nonce-merge-approve-1",
+        expires_at=store.now + timedelta(minutes=10),
+    )
+    merge_sig = sign_approval_message(merge_msg, refs.signer_key)
     merged_rec = store.approve_variant_merge(
         refs.operator_cli,
         merge_prop.proposal_id,
-        new_skill_id="skill-deploy-merged",
-        new_variant_id="var-merged",
+        merge_msg,
+        refs.signer.signer_id,
+        merge_sig,
+        now=store.now,
     )
     assert merged_rec.lineage == (var_a.lineage | var_b.lineage)
-    after_approve = store.capture_state(repo_ids=(refs.repo_x, refs.repo_y))
+    assert store.merge_proposals[merge_prop.proposal_id].status == "approved"
+    after_approve = store.capture_state(repo_principals=rp)
     assert after_approve.repo_pins[(refs.owner_id, refs.repo_x, "grp-deploy")] == var_a.ref
     assert after_approve.repo_pins[(refs.owner_id, refs.repo_y, "grp-deploy")] == var_b.ref
     assert after_approve.owner_defaults[(refs.owner_id, "grp-deploy")] == "var-a"
 
+    # Second approval of same proposal is rejected
+    merge_msg2 = build_variant_merge_approval_message(
+        refs.store_id,
+        merge_prop,
+        trust_generation=store.trust_generation,
+        nonce="nonce-merge-approve-2",
+        expires_at=store.now + timedelta(minutes=10),
+    )
+    merge_sig2 = sign_approval_message(merge_msg2, refs.signer_key)
+    with pytest.raises(BrainError) as second_err:
+        store.approve_variant_merge(
+            refs.operator_cli, merge_prop.proposal_id, merge_msg2, refs.signer.signer_id, merge_sig2, now=store.now
+        )
+    assert second_err.value.code is ErrorCode.REVISION_CONFLICT
+    assert "merge_proposal_not_pending" in second_err.value.message
+
+
+@pytest.mark.parametrize(
+    ("case_kind", "expected_code", "expected_reason"),
+    [
+        ("source_variant_advanced", ErrorCode.REVISION_CONFLICT, "merge_source_head_changed"),
+        ("merged_resources_tampered", ErrorCode.INTEGRITY_FAILURE, "merged_resources_tampered"),
+        ("source_quarantined", ErrorCode.QUARANTINED, "merge_source_quarantined_or_restricted"),
+        ("wrong_action", ErrorCode.REVISION_CONFLICT, "approval_action_mismatch"),
+        ("invalid_signature", ErrorCode.UNAUTHENTICATED, "invalid_approval_signature"),
+        ("signer_revoked", ErrorCode.UNAUTHENTICATED, "signer_revoked"),
+    ],
+)
+def test_approve_variant_merge_refuses_stale_quarantined_or_unsigned(
+    case_kind: str, expected_code: ErrorCode, expected_reason: str
+) -> None:
+    """Lens 6: merge approval rechecks source heads, merged bytes integrity, quarantine, and signature."""
+    store, refs, var_a, var_b = _setup_deploy_merge_fixture()
+    merged_res = (SkillResource("SKILL.md", b"# Deploy\nMerged clean workflow.\n"),)
+    prop = store.propose_variant_merge(
+        proposal_id="merge-neg-1",
+        owner_id=refs.owner_id,
+        group_id="grp-deploy",
+        variant_a_ref=var_a.ref,
+        variant_b_ref=var_b.ref,
+        new_skill_id="skill-deploy-merged",
+        new_variant_id="var-merged",
+        merged_resources=merged_res,
+    )
+    msg = build_variant_merge_approval_message(
+        refs.store_id,
+        prop,
+        trust_generation=store.trust_generation,
+        nonce="nonce-merge-neg",
+        expires_at=store.now + timedelta(minutes=10),
+        action=ApprovalAction.SKILL_ACTIVATE if case_kind == "wrong_action" else ApprovalAction.SKILL_PROMOTE,
+    )
+    sig = sign_approval_message(msg, refs.signer_key)
+
+    if case_kind == "source_variant_advanced":
+        res_a2 = (SkillResource("SKILL.md", b"# Deploy A2\nUpdated.\n"),)
+        var_a2 = replace(
+            var_a,
+            ref=SkillRef("skill-deploy-a", 1, 2, compute_skill_version_digest("skill-deploy-a", res_a2)),
+            resources=res_a2,
+            parent_refs=(var_a.ref,),
+        )
+        store.add_skill(var_a2, set_project_head=False, set_owner_head=True)
+    elif case_kind == "merged_resources_tampered":
+        store.merge_proposals[prop.proposal_id] = replace(
+            prop,
+            merged_resources=(SkillResource("SKILL.md", b"# Deploy\nTAMPERED MERGED BYTES.\n"),),
+        )
+    elif case_kind == "source_quarantined":
+        store.quarantine_digest(var_b.resources[0].digest)
+    elif case_kind == "invalid_signature":
+        sig = bytes([sig[0] ^ 0xFF]) + sig[1:]
+    elif case_kind == "signer_revoked":
+        store.revoke_signer(refs.signer.signer_id)
+
+    rp = {refs.repo_x: refs.principal_x, refs.repo_y: refs.principal_y}
+    before = store.capture_state(repo_principals=rp)
+    with pytest.raises(BrainError) as err:
+        store.approve_variant_merge(refs.operator_cli, prop.proposal_id, msg, refs.signer.signer_id, sig, now=store.now)
+    assert err.value.code is expected_code
+    assert expected_reason in err.value.message
+    after = store.capture_state(repo_principals=rp)
+    assert_promotion_state_unchanged(before, after)
+
 
 def test_change_proposal_targeting_harness_skill_dir_rejected_pre_approval(trusted_tmp: Path) -> None:
-    """§8.11 (Q25) & §20 case 92: ChangeProposal targeting any harness skill dir is rejected pre-approval."""
+    """§8.11 (Q25) & §20 case 92: ChangeProposal targeting harness skill dir fails pre-approval; non-skill succeeds."""
     clock = FakeClock(datetime(2026, 12, 6, 10, 0, tzinfo=UTC))
     os_ = os_adapters(clock=clock)
     data_root = trusted_tmp / "data"
@@ -572,6 +751,16 @@ def test_change_proposal_targeting_harness_skill_dir_rejected_pre_approval(trust
         authority = PolicyApplyAuthority(rt.policy)
         svc = ReviewApplyService(proposals, authority, os_, data_root=data_root, home_dir=home)
 
+        # Positive twin: legitimate non-skill target (CLAUDE.md guidance block) creates a PENDING proposal
+        ok_prop = svc.create_proposal(
+            owner_id="owner-dan",
+            kind="bootstrap",
+            reason="add non-skill guidance block",
+            resources=(RiskResource("c1"),),
+            targets=(TargetWriteInput(checkout, "CLAUDE.md", b"# Guidance\nClean.\n", ManagedFormat.RAW, "c1-ok"),),
+        )
+        assert len(svc.list_proposals()) == 1
+
         for target_root, rel_path in harness_skill_targets:
             with pytest.raises(BrainError) as path_err:
                 assert_not_skill_or_internal_target(
@@ -590,17 +779,15 @@ def test_change_proposal_targeting_harness_skill_dir_rejected_pre_approval(trust
             assert svc_err.value.code is ErrorCode.UNSAFE_PATH
             assert not (target_root / rel_path).exists()
 
-        assert svc.list_proposals() == ()
+        assert [p.proposal_id for p in svc.list_proposals()] == [ok_prop.proposal_id]
     finally:
         rt.close()
 
 
-@pytest.mark.parametrize("threshold_n", [DEFAULT_MIN_READ_ACKS, 3])
-@pytest.mark.parametrize("offset", [-1, 0, 1])
-def test_default_switch_threshold_boundary_read_ack_only(threshold_n: int, offset: int) -> None:
-    """§19 Default evidence boundary (n-1, n, n+1): only verified MCP Delivery ReadAck counts; pins stay stable."""
+def _setup_default_group_with_evidence(
+    threshold_n: int, ack_count: int
+) -> tuple[FixturePromotionStore, DatasetRefs, SkillVersionRecord, SkillVersionRecord]:
     store, refs = build_repo_xy_batch_dataset()
-    # Set up grp-deploy with old default var-a (100% success) and candidate var-b
     res_a = (SkillResource("SKILL.md", b"# Default A\nClean.\n"),)
     res_b = (SkillResource("SKILL.md", b"# Candidate B\nClean.\n"),)
     var_a = SkillVersionRecord(
@@ -630,7 +817,6 @@ def test_default_switch_threshold_boundary_read_ack_only(threshold_n: int, offse
     store.set_owner_default(refs.owner_id, "grp-def", "var-a")
     store.set_pin(SkillPinRecord(refs.owner_id, refs.repo_x, "grp-def", var_a.ref))
 
-    # Give current default var-a 2 baseline successes (rate=1.0)
     for i in range(2):
         store.record_usage(
             SkillUsageEvent(
@@ -651,7 +837,6 @@ def test_default_switch_threshold_boundary_read_ack_only(threshold_n: int, offse
             )
         )
 
-    # Always add non-counting noise (ServedReceipt-only, local_file, explicit_read)
     for j in range(threshold_n):
         store.record_usage(
             SkillUsageEvent(
@@ -705,7 +890,6 @@ def test_default_switch_threshold_boundary_read_ack_only(threshold_n: int, offse
             )
         )
 
-    ack_count = threshold_n + offset
     for k in range(ack_count):
         store.record_usage(
             SkillUsageEvent(
@@ -725,6 +909,15 @@ def test_default_switch_threshold_boundary_read_ack_only(threshold_n: int, offse
                 read_ack_id=f"ack-cand-{k}",
             )
         )
+    return store, refs, var_a, var_b
+
+
+@pytest.mark.parametrize("threshold_n", [DEFAULT_MIN_READ_ACKS, 3])
+@pytest.mark.parametrize("offset", [-1, 0, 1])
+def test_default_switch_threshold_boundary_read_ack_only(threshold_n: int, offset: int) -> None:
+    """§19 Default evidence boundary (n-1, n, n+1): only verified MCP Delivery ReadAck counts; pins stay stable."""
+    ack_count = threshold_n + offset
+    store, refs, var_a, var_b = _setup_default_group_with_evidence(threshold_n, ack_count)
 
     cfg = DefaultThresholdConfig(min_read_acks=threshold_n)
     ev = store.evaluate_default_switch(refs.owner_id, "grp-def", "var-b", config=cfg)
@@ -739,6 +932,8 @@ def test_default_switch_threshold_boundary_read_ack_only(threshold_n: int, offse
     else:
         assert ev.eligible is True
         assert ev.proposal is not None
+        assert ev.proposal.candidate_ref == var_b.ref
+        assert ev.proposal.current_default_ref == var_a.ref
         # Proposal alone never mutates default or pins
         assert store.owner_defaults[(refs.owner_id, "grp-def")] == "var-a"
         assert store.repo_pins[(refs.owner_id, refs.repo_x, "grp-def")] == var_a.ref
@@ -747,7 +942,6 @@ def test_default_switch_threshold_boundary_read_ack_only(threshold_n: int, offse
         msg = build_default_switch_approval_message(
             refs.store_id,
             ev.proposal,
-            var_b.ref,
             trust_generation=store.trust_generation,
             nonce=f"nonce-def-{threshold_n}-{offset}",
             expires_at=store.now + timedelta(minutes=10),
@@ -765,6 +959,110 @@ def test_default_switch_threshold_boundary_read_ack_only(threshold_n: int, offse
         assert [c.skill_ref for c in store.prepare_task(refs.principal_y, refs.repo_y, group_id="grp-def")] == [
             var_b.ref
         ]
+
+
+@pytest.mark.parametrize(
+    ("case_kind", "expected_code", "expected_reason"),
+    [
+        ("default_changed", ErrorCode.REVISION_CONFLICT, "default_changed_since_proposal"),
+        ("candidate_head_advanced", ErrorCode.REVISION_CONFLICT, "candidate_head_or_epoch_changed"),
+        ("candidate_epoch_changed_same_digest", ErrorCode.REVISION_CONFLICT, "candidate_head_or_epoch_changed"),
+        ("candidate_quarantined", ErrorCode.QUARANTINED, "candidate_quarantined_or_restricted"),
+        ("policy_locked", ErrorCode.POLICY_UNAVAILABLE, "policy_locked"),
+        ("signer_revoked", ErrorCode.UNAUTHENTICATED, "signer_revoked"),
+        ("nonce_replayed", ErrorCode.REVISION_CONFLICT, "nonce_already_consumed"),
+        ("approval_expired", ErrorCode.REVISION_CONFLICT, "approval_expired"),
+        ("threshold_no_longer_met", ErrorCode.REVISION_CONFLICT, "threshold_no_longer_met:inferior_success_rate"),
+    ],
+)
+def test_apply_default_switch_refuses_stale_state_and_keeps_pin_stable(
+    case_kind: str, expected_code: ErrorCode, expected_reason: str
+) -> None:
+    """Lens 6: apply_default_switch rechecks live default, candidate ref/epoch, quarantine, and thresholds."""
+    store, refs, var_a, var_b = _setup_default_group_with_evidence(DEFAULT_MIN_READ_ACKS, DEFAULT_MIN_READ_ACKS)
+    ev = store.evaluate_default_switch(refs.owner_id, "grp-def", "var-b", config=DefaultThresholdConfig())
+    assert ev.eligible is True and ev.proposal is not None
+    proposal = ev.proposal
+
+    now = store.now
+    msg = build_default_switch_approval_message(
+        refs.store_id,
+        proposal,
+        trust_generation=store.trust_generation,
+        nonce="nonce-def-neg-1",
+        expires_at=now + timedelta(minutes=10),
+    )
+    sig = sign_approval_message(msg, refs.signer_key)
+
+    if case_kind == "default_changed":
+        res_c = (SkillResource("SKILL.md", b"# Default C\nClean.\n"),)
+        var_c = SkillVersionRecord(
+            ref=SkillRef("skill-def-c", 1, 1, compute_skill_version_digest("skill-def-c", res_c)),
+            owner_id=refs.owner_id,
+            source_repo_id=refs.repo_y,
+            group_id="grp-def",
+            variant_id="var-c",
+            scope=SkillScope.OWNER,
+            status=SkillStatus.ACTIVE,
+            resources=res_c,
+            lineage=frozenset(),
+        )
+        store.add_skill(var_c, set_project_head=False, set_owner_head=True)
+        store.set_owner_default(refs.owner_id, "grp-def", "var-c")
+    elif case_kind == "candidate_head_advanced":
+        res_b2 = (SkillResource("SKILL.md", b"# Candidate B2\nClean.\n"),)
+        var_b2 = replace(
+            var_b,
+            ref=SkillRef("skill-def-b", 1, 2, compute_skill_version_digest("skill-def-b", res_b2)),
+            resources=res_b2,
+            parent_refs=(var_b.ref,),
+        )
+        store.add_skill(var_b2, set_project_head=False, set_owner_head=True)
+    elif case_kind == "candidate_epoch_changed_same_digest":
+        store.restore_epoch = 2
+        var_b_ep2 = replace(
+            var_b,
+            ref=SkillRef(var_b.ref.skill_id, 2, var_b.ref.revision, var_b.ref.digest),
+        )
+        del store.skills[var_b.ref]
+        store.add_skill(var_b_ep2, set_project_head=False, set_owner_head=True)
+    elif case_kind == "candidate_quarantined":
+        store.quarantine_digest(var_b.resources[0].digest)
+    elif case_kind == "policy_locked":
+        store.policy_locked = True
+    elif case_kind == "signer_revoked":
+        store.revoke_signer(refs.signer.signer_id)
+    elif case_kind == "nonce_replayed":
+        store.consumed_nonces.add(msg.nonce)
+    elif case_kind == "approval_expired":
+        now = store.now + timedelta(minutes=11)
+    elif case_kind == "threshold_no_longer_met":
+        store.record_usage(
+            SkillUsageEvent(
+                event_id="u-cand-fail-late",
+                owner_id=refs.owner_id,
+                repo_id=refs.repo_y,
+                task_id="task-cand-late-fail",
+                group_id="grp-def",
+                variant_id="var-b",
+                skill_ref=var_b.ref,
+                channel="mcp_delivery",
+                has_served_receipt=True,
+                has_read_ack=True,
+                task_succeeded=False,
+                observed_at=store.now,
+                served_receipt_id="sr-cand-late-fail",
+                read_ack_id="ack-cand-late-fail",
+            )
+        )
+
+    expected_default = "var-c" if case_kind == "default_changed" else "var-a"
+    with pytest.raises(BrainError) as err:
+        store.apply_default_switch(refs.operator_cli, proposal, msg, refs.signer.signer_id, sig, now=now)
+    assert err.value.code is expected_code
+    assert expected_reason in err.value.message
+    assert store.owner_defaults[(refs.owner_id, "grp-def")] == expected_default
+    assert store.repo_pins[(refs.owner_id, refs.repo_x, "grp-def")] == var_a.ref
 
 
 @pytest.mark.parametrize("idle_days_threshold", [DEFAULT_DORMANT_IDLE_DAYS, 30])
@@ -886,8 +1184,8 @@ def test_delivery_no_longer_eligible_after_pin_change_and_explicit_read() -> Non
     assert stale.resources == {}
 
 
-def test_default_switch_rejects_low_diversity_duplicate_ack_and_inferior_success() -> None:
-    """§19 Default evidence: deduplicates repeated served_receipt_id, enforces diversity and non-inferior success."""
+def test_default_switch_rejects_low_diversity_duplicate_ack_cross_epoch_and_inferior_success() -> None:
+    """§19 Default evidence: deduplicates served_receipt_id, blocks cross-epoch acks, enforces diversity & success."""
     store, refs = build_repo_xy_batch_dataset()
     res_a = (SkillResource("SKILL.md", b"# Default A\nClean.\n"),)
     res_b = (SkillResource("SKILL.md", b"# Candidate B\nClean.\n"),)
@@ -903,7 +1201,7 @@ def test_default_switch_rejects_low_diversity_duplicate_ack_and_inferior_success
         lineage=frozenset(),
     )
     var_b = SkillVersionRecord(
-        ref=SkillRef("skill-div-b", 1, 1, compute_skill_version_digest("skill-div-b", res_b)),
+        ref=SkillRef("skill-div-b", 2, 1, compute_skill_version_digest("skill-div-b", res_b)),
         owner_id=refs.owner_id,
         source_repo_id=refs.repo_y,
         group_id="grp-div",
@@ -913,6 +1211,7 @@ def test_default_switch_rejects_low_diversity_duplicate_ack_and_inferior_success
         resources=res_b,
         lineage=frozenset(),
     )
+    store.restore_epoch = 2
     store.add_skill(var_a, set_project_head=False, set_owner_head=True)
     store.add_skill(var_b, set_project_head=False, set_owner_head=True)
     store.set_owner_default(refs.owner_id, "grp-div", "var-a")
@@ -935,6 +1234,32 @@ def test_default_switch_rejects_low_diversity_duplicate_ack_and_inferior_success
             read_ack_id="ack-base-a",
         )
     )
+    # Cross-epoch ReadAck (epoch=1 ref vs epoch=2 skill) MUST NOT count (§8.8 / Lens 2)
+    stale_epoch_ref = SkillRef(var_b.ref.skill_id, 1, var_b.ref.revision, var_b.ref.digest)
+    for idx in range(5):
+        store.record_usage(
+            SkillUsageEvent(
+                f"u-old-ep-{idx}",
+                refs.owner_id,
+                refs.repo_x if idx % 2 == 0 else refs.repo_y,
+                f"task-old-ep-{idx}",
+                "grp-div",
+                "var-b",
+                stale_epoch_ref,
+                "mcp_delivery",
+                True,
+                True,
+                True,
+                store.now,
+                served_receipt_id=f"sr-old-ep-{idx}",
+                read_ack_id=f"ack-old-ep-{idx}",
+            )
+        )
+    ev_old_ep = store.evaluate_default_switch(
+        refs.owner_id, "grp-div", "var-b", config=DefaultThresholdConfig()
+    )
+    assert ev_old_ep.valid_read_ack_count == 0
+
     # 5 duplicate ReadAcks for the SAME served_receipt_id on 1 repo -> deduplicated to 1
     for i in range(5):
         store.record_usage(
