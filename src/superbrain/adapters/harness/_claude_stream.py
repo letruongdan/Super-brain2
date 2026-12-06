@@ -17,6 +17,7 @@ from superbrain.core.errors import BrainError
 
 _CLAUDE_FORBIDDEN_BLOCK_TYPES = frozenset({"tool_use", "server_tool_use", "mcp_tool_use", "tool_result"})
 _ALLOWED_CLAUDE_TOP_TYPES = frozenset({"system", "assistant", "result"})
+_ALLOWED_CLAUDE_POST_INIT_SYSTEM_SUBTYPES = frozenset({"thinking_tokens"})
 
 
 def _claude_content_is_valid_and_tool_free(content: object) -> bool:
@@ -85,9 +86,19 @@ def parse_claude_stream_json_response(
         if isinstance(msg, Mapping) and not _claude_content_is_valid_and_tool_free(msg.get("content")):
             return None
         if evt_type == "system":
-            if subtype != "init" or init_events:
+            if subtype == "init":
+                if init_events or saw_terminal_result:
+                    return None
+                init_events.append(evt)
+            elif (
+                isinstance(subtype, str)
+                and subtype in _ALLOWED_CLAUDE_POST_INIT_SYSTEM_SUBTYPES
+                and init_events
+                and not saw_terminal_result
+            ):
+                continue
+            else:
                 return None
-            init_events.append(evt)
         elif evt_type == "assistant":
             if not init_events or saw_terminal_result:
                 return None

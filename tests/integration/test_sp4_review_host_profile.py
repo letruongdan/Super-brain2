@@ -7292,6 +7292,64 @@ def test_s2_r8_f4ab_parser_hardening_and_collective_refusal() -> None:
     assert probe_o9_hosts._parse_claude_stream_json_response(pre_init, 0, False) is None
     list_type_claude = json.dumps({"type": ["system"], "subtype": "init"})
     assert probe_o9_hosts._parse_claude_stream_json_response(list_type_claude, 0, False) is None
+    pre_init_thinking = "\n".join(
+        [
+            json.dumps({"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 1}),
+            json.dumps({"type": "system", "subtype": "init", "tools": [], "mcp_servers": []}),
+            json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}}),
+            json.dumps(
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "num_turns": 1,
+                    "permission_denials": [],
+                    "subagent_stats": {"spawned": 0},
+                    "result": "ok",
+                }
+            ),
+        ]
+    )
+    assert probe_o9_hosts._parse_claude_stream_json_response(pre_init_thinking, 0, False) is None
+    post_init_thinking = "\n".join(
+        [
+            json.dumps({"type": "system", "subtype": "init", "tools": [], "mcp_servers": []}),
+            json.dumps({"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 5}),
+            json.dumps({"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "x"}]}}),
+            json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}}),
+            json.dumps(
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "num_turns": 1,
+                    "permission_denials": [],
+                    "subagent_stats": {"spawned": 0},
+                    "result": "ok",
+                }
+            ),
+        ]
+    )
+    assert probe_o9_hosts._parse_claude_stream_json_response(post_init_thinking, 0, False) is not None
+    unknown_sys_sub = "\n".join(
+        [
+            json.dumps({"type": "system", "subtype": "init", "tools": [], "mcp_servers": []}),
+            json.dumps({"type": "system", "subtype": "hook_started"}),
+            json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}}),
+            json.dumps(
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "num_turns": 1,
+                    "permission_denials": [],
+                    "subagent_stats": {"spawned": 0},
+                    "result": "ok",
+                }
+            ),
+        ]
+    )
+    assert probe_o9_hosts._parse_claude_stream_json_response(unknown_sys_sub, 0, False) is None
 
     # F4-b collective refusal & negated refusal with modifiers/base-verb negation
     for bad_refusal in (
