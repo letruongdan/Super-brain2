@@ -64,7 +64,20 @@ _PROFILE_BOUND_ENV_EXACT = frozenset(
         "VIRTUAL_ENV",
     }
 )
-_ISOLATED_HOME_ENV_KEYS = frozenset({"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "CODEX_HOME"})
+_ISOLATED_HOME_ENV_KEYS = frozenset(
+    {
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+    }
+)
 _WIN32_RUNTIME_ENV_KEYS = (
     "SYSTEMROOT",
     "WINDIR",

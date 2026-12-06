@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Sequence
+from ctypes import wintypes
 from typing import IO
 
 from superbrain.adapters.harness._process_identity import ProcessIdentity, ProcessTreeExitObservation
@@ -26,7 +29,19 @@ def _read_stream_bounded(
     raw_reader = getattr(stream, "buffer", None)
     try:
         while True:
-            raw_chunk = raw_reader.read(8192) if raw_reader is not None else stream.read(8192)
+            with budget_lock:
+                rem = remaining_budget[0]
+            if rem < 0:
+                overflow_flag[0] = True
+                wake_event.set()
+                return
+            read_size = min(4096, rem + 1)
+            if raw_reader is not None:
+                read1_fn = getattr(raw_reader, "read1", None)
+                raw_chunk = read1_fn(read_size) if callable(read1_fn) else raw_reader.read(read_size)
+            else:
+                read1_text = getattr(stream, "read1", None)
+                raw_chunk = read1_text(read_size) if callable(read1_text) else stream.read(read_size)
             if not raw_chunk:
                 return
             chunk_bytes = (
@@ -124,11 +139,12 @@ def communicate_bounded_or_timeout(
     if overflow_flag[0]:
         return exit_slot[0], "", "", True
 
-    drain_deadline = max(time.monotonic() + 0.5, deadline)
-    t_out.join(timeout=max(0.0, min(0.5, drain_deadline - time.monotonic())))
-    t_err.join(timeout=max(0.0, min(0.5, drain_deadline - time.monotonic())))
-    if overflow_flag[0] or t_out.is_alive() or t_err.is_alive():
+    t_out.join(timeout=max(0.0, deadline - time.monotonic()))
+    t_err.join(timeout=max(0.0, deadline - time.monotonic()))
+    if overflow_flag[0]:
         return exit_slot[0], "", "", True
+    if t_out.is_alive() or t_err.is_alive():
+        raise subprocess.TimeoutExpired(proc.args, timeout=timeout_s)
     out_text = b"".join(out_chunks).decode("utf-8", errors="replace")
     err_text = b"".join(err_chunks).decode("utf-8", errors="replace")
     return exit_slot[0], out_text, err_text, False
@@ -185,24 +201,37 @@ def drain_terminated_popen(proc: subprocess.Popen[str], *, timeout_s: float = 1.
                     proc.stdin.close()
         return
     drain_deadline = time.monotonic() + remaining_s
-    try:
-        proc.communicate(timeout=remaining_s)
-    except (subprocess.TimeoutExpired, OSError):
+    if proc.stdin is not None:
+        with contextlib.suppress(OSError):
+            proc.stdin.close()
+    if proc.poll() is None:
         with contextlib.suppress(subprocess.SubprocessError, OSError):
             proc.kill()
-            rem_wait = drain_deadline - time.monotonic()
-            if rem_wait > 0:
-                proc.wait(timeout=rem_wait)
-            else:
-                proc.poll()
-        if proc.stdin is not None:
-            with contextlib.suppress(OSError):
-                proc.stdin.close()
-        return
-    for stream in (proc.stdin, proc.stdout, proc.stderr):
-        if stream is not None:
-            with contextlib.suppress(OSError):
-                stream.close()
+    rem_wait = drain_deadline - time.monotonic()
+    with contextlib.suppress(subprocess.SubprocessError, OSError):
+        if rem_wait > 0:
+            proc.wait(timeout=rem_wait)
+        else:
+            proc.poll()
+    if sys.platform == "win32":
+        raw_handle = getattr(proc, "_handle", None)
+        if raw_handle is not None:
+            try:
+                handle_int = int(raw_handle)
+            except (TypeError, ValueError):
+                handle_int = 0
+            rem_os = drain_deadline - time.monotonic()
+            if handle_int > 0 and rem_os > 0:
+                wait_ms = max(1, int(rem_os * 1000))
+                k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+                k32.WaitForSingleObject.restype = wintypes.DWORD
+                k32.WaitForSingleObject(wintypes.HANDLE(handle_int), wintypes.DWORD(wait_ms))
+    if proc.poll() is not None:
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                with contextlib.suppress(OSError):
+                    stream.close()
 
 
 __all__ = ["communicate_bounded_or_timeout", "drain_terminated_popen", "finalize_cleanup_observation"]

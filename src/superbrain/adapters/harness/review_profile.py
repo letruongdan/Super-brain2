@@ -424,11 +424,19 @@ class GuardedReviewRunner:
             elif exit_code != 0:
                 fallback_reason = "runner_failed"
             else:
-                child_state = scratch_pin.inspect_regular_child("review_output.json", candidate_output)
-                if (
-                    child_state == "missing"
-                    and current_fingerprint.harness_id == "claude-code"
+                is_claude_stream_json = (
+                    current_fingerprint.harness_id == "claude-code"
                     and "stream-json" in cli_flag_values(current_fingerprint.command_argv, ("--output-format",))
+                )
+                child_state = scratch_pin.inspect_regular_child("review_output.json", candidate_output)
+                if is_claude_stream_json and child_state != "missing":
+                    if child_state == "valid":
+                        scratch_pin.delete_regular_child("review_output.json")
+                    fallback_reason = "unsafe_output_path" if child_state == "unsafe" else "unexpected_child_output"
+                    child_state = "missing"
+                elif (
+                    is_claude_stream_json
+                    and child_state == "missing"
                     and (stdout_text or "").strip()
                 ):
                     expected_model = extract_expected_claude_model(
@@ -449,7 +457,7 @@ class GuardedReviewRunner:
                         fallback_reason = "runner_failed"
                 if child_state == "unsafe":
                     fallback_reason = "unsafe_output_path"
-                elif child_state == "valid":
+                elif child_state == "valid" and fallback_reason is None:
                     try:
                         file_phys, raw_out = scratch_pin.read_regular_child_verified(
                             "review_output.json", candidate_output

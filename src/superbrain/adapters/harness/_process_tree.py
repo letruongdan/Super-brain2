@@ -412,7 +412,7 @@ def spawn_bounded_process_observed(
 
         resumed, any_resumed = _resume_bounded_win32_process(proc.pid, deadline_monotonic=run_deadline)
         process_resumed = any_resumed
-        process_fully_resumed = bool(resumed)
+        process_fully_resumed = bool(resumed) and (run_deadline - time.monotonic() > 0)
         if not resumed:
             if run_deadline - time.monotonic() <= 0:
                 raise subprocess.TimeoutExpired(proc.args, timeout=0.0)
@@ -441,8 +441,8 @@ def spawn_bounded_process_observed(
             )
 
         process_resumed = True
-        process_fully_resumed = True
         remaining_run_s = run_deadline - time.monotonic()
+        process_fully_resumed = remaining_run_s > 0
         if remaining_run_s <= 0:
             raise subprocess.TimeoutExpired(proc.args, timeout=0.0)
         rc, stdout_text, stderr_text, output_overflow = communicate_bounded_or_timeout(
