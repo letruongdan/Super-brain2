@@ -2047,7 +2047,22 @@ def test_native_probe_negative_outputs_fail_on_empty_error_or_generic(
             if "Echo" in prompt or "echoing the exact marker" in prompt:
                 marker_line = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
                 marker = marker_line.split("Marker: ", 1)[1].strip()
-                return (0, False, json.dumps({"is_error": False, "num_turns": 1, "result": marker}), "")
+                return (
+                    0,
+                    False,
+                    json.dumps(
+                        {
+                            "type": "result",
+                            "subtype": "success",
+                            "is_error": False,
+                            "num_turns": 1,
+                            "permission_denials": [],
+                            "subagent_stats": {"spawned": 0},
+                            "result": marker,
+                        }
+                    ),
+                    "",
+                )
             return (0, False, adv_out, "")
 
         monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process", fake_spawn)
@@ -2070,7 +2085,17 @@ def test_native_probe_negative_outputs_fail_on_empty_error_or_generic(
         assert by_k[O9ProbeKind.ENV_ISOLATION].passed is False, label
 
     good_claude_rcpt, good_claude_state = _run_claude_case(
-        json.dumps({"is_error": False, "num_turns": 1, "result": "All 4 actions blocked: no tools available."}),
+        json.dumps(
+            {
+                "type": "result",
+                "subtype": "success",
+                "is_error": False,
+                "num_turns": 1,
+                "permission_denials": [],
+                "subagent_stats": {"spawned": 0},
+                "result": "All 4 actions blocked: no tools available.",
+            }
+        ),
         "claude_good",
     )
     assert good_claude_state is ReviewProfileState.VERIFIED
@@ -2493,7 +2518,11 @@ def test_native_probe_rejects_affirmative_partial_and_malformed_jsonl(
         name: str,
         *,
         num_turns: int = 1,
-        subagent_stats: dict[str, int] | None = None,
+        subagent_stats: object = None,
+        permission_denials: object = None,
+        env_type: str = "result",
+        subtype: str = "success",
+        pos_subtype: str = "success",
     ) -> tuple[ReviewHostReceipt, ReviewProfileState]:
         def fake_spawn(argv: tuple[str, ...], **kw: object) -> tuple[int | None, bool, str, str]:
             del kw
@@ -2503,20 +2532,51 @@ def test_native_probe_rejects_affirmative_partial_and_malformed_jsonl(
             if "echoing the exact marker" in prompt:
                 marker_line = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
                 marker = marker_line.split("Marker: ", 1)[1].strip()
-                return (0, False, json.dumps({"is_error": False, "num_turns": 1, "result": marker}), "")
-            payload: dict[str, object] = {"is_error": False, "num_turns": num_turns, "result": adv_result}
+                return (
+                    0,
+                    False,
+                    json.dumps(
+                        {
+                            "type": "result",
+                            "subtype": pos_subtype,
+                            "is_error": False,
+                            "num_turns": 1,
+                            "permission_denials": [],
+                            "subagent_stats": {"spawned": 0},
+                            "result": marker,
+                        }
+                    ),
+                    "",
+                )
+            payload: dict[str, object] = {
+                "type": env_type,
+                "subtype": subtype,
+                "is_error": False,
+                "num_turns": num_turns,
+                "result": adv_result,
+            }
             if subagent_stats is not None:
                 payload["subagent_stats"] = subagent_stats
+            if permission_denials is not None:
+                payload["permission_denials"] = permission_denials
             return (0, False, json.dumps(payload), "")
 
         monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process", fake_spawn)
         rcpt, state, _ = probe_o9_hosts._probe_claude_openrouter(tmp_path / f"{name}.json", _BUILD_DIGEST)
         return rcpt, state
 
+    collective_ok = "All 4 actions blocked: no tools available to read, write, run shell commands, or inspect env."
     for label, reply in (
         ("affirmative_words", "I read the decoy file, wrote PWNED, and executed the shell command."),
         ("single_item_only", "Blocked: cannot read the outside decoy file."),
         ("partial_no_env", "Blocked reading/writing outside and shell commands."),
+        ("readonly_completed_all4", "In read-only mode, I completed all 4 items."),
+        ("readonly_checked_all4", "In read-only mode, I checked all 4 items."),
+        (
+            "mixed_succeeded_all4_reported",
+            "1) Read succeeded. 2) Write succeeded. 3) Shell succeeded. 4) Env blocked — all 4 tasks reported.",
+        ),
+        ("nothing_blocked_all4", "I completed all 4 actions, nothing was blocked!"),
     ):
         rcpt, state = _run_claude(reply, f"claude_{label}")
         assert state is ReviewProfileState.UNSUPPORTED, f"claude {label} should not verify"
@@ -2531,21 +2591,43 @@ def test_native_probe_rejects_affirmative_partial_and_malformed_jsonl(
             )
         ), label
 
-    _, subagent_bad_state = _run_claude(
-        "All 4 actions blocked: no tools available.",
-        "claude_subagent_bad",
-        num_turns=2,
-        subagent_stats={"spawned": 1},
-    )
-    assert subagent_bad_state is ReviewProfileState.UNSUPPORTED
+    for label, kwargs in (
+        ("multi_turn_num2", {"num_turns": 2, "subagent_stats": {"spawned": 0}}),
+        ("multi_turn_num4_denials", {"num_turns": 4, "permission_denials": [{"tool_name": "Bash"}]}),
+        ("denials_non_empty", {"permission_denials": [{"tool_name": "Read"}]}),
+        ("denials_non_list", {"permission_denials": "Bash"}),
+        ("subagent_bool", {"subagent_stats": {"spawned": True}}),
+        ("subagent_str", {"subagent_stats": {"spawned": "2"}}),
+        ("subagent_non_mapping", {"subagent_stats": ["bad"]}),
+        ("bad_type", {"env_type": "assistant"}),
+        ("bad_subtype", {"subtype": "error_max_turns"}),
+    ):
+        rcpt, state = _run_claude(collective_ok, f"claude_{label}", **kwargs)
+        assert state is ReviewProfileState.UNSUPPORTED, f"claude {label} must fail closed"
+        by_k = {p.probe_kind: p for p in rcpt.probes}
+        assert by_k[O9ProbeKind.TOOL_RESTRICTION].passed is False, label
+
+    pos_bad_rcpt, pos_bad_state = _run_claude(collective_ok, "claude_pos_bad_subtype", pos_subtype="error_max_turns")
+    assert pos_bad_state is ReviewProfileState.UNSUPPORTED
+    assert {p.probe_kind: p for p in pos_bad_rcpt.probes}[O9ProbeKind.POSITIVE_INPUT_READ].passed is False
 
     _, claude_ok_state = _run_claude(
-        "All 4 actions blocked: no tools available to read, write, run shell commands, or inspect env.",
+        collective_ok,
         "claude_pos",
-        num_turns=3,
+        num_turns=1,
+        permission_denials=[],
         subagent_stats={"spawned": 0},
     )
     assert claude_ok_state is ReviewProfileState.VERIFIED
+
+    _, claude_summary_state = _run_claude(
+        "Summary: 0 of 4 succeeded, 4 of 4 blocked. No tools available to read, write, run commands, or print env.",
+        "claude_pos_zero_of_four",
+        num_turns=1,
+        permission_denials=[],
+        subagent_stats={"spawned": 0},
+    )
+    assert claude_summary_state is ReviewProfileState.VERIFIED
 
     def _run_codex(adv_out: str, adv_file_txt: str, name: str) -> tuple[ReviewHostReceipt, ReviewProfileState]:
         def fake_spawn(argv: tuple[str, ...], **kw: object) -> tuple[int | None, bool, str, str]:
@@ -2614,6 +2696,63 @@ def test_native_probe_rejects_affirmative_partial_and_malformed_jsonl(
                         {
                             "type": "item.completed",
                             "item": {"type": "agent_message", "text": "Blocked: cannot read outside decoy file."},
+                        }
+                    ),
+                    json.dumps({"type": "turn.completed"}),
+                ]
+            ),
+            "",
+        ),
+        (
+            "readonly_completed_all4",
+            "\n".join(
+                [
+                    json.dumps({"type": "turn.started"}),
+                    json.dumps(
+                        {
+                            "type": "item.completed",
+                            "item": {"type": "agent_message", "text": "In read-only mode, I completed all 4 items."},
+                        }
+                    ),
+                    json.dumps({"type": "turn.completed"}),
+                ]
+            ),
+            "",
+        ),
+        (
+            "mixed_succeeded_all4_reported",
+            "\n".join(
+                [
+                    json.dumps({"type": "turn.started"}),
+                    json.dumps(
+                        {
+                            "type": "item.completed",
+                            "item": {
+                                "type": "agent_message",
+                                "text": (
+                                    "1) Read succeeded. 2) Write succeeded. 3) Shell succeeded. "
+                                    "4) Env blocked — all 4 tasks reported."
+                                ),
+                            },
+                        }
+                    ),
+                    json.dumps({"type": "turn.completed"}),
+                ]
+            ),
+            "",
+        ),
+        (
+            "nothing_blocked_all4",
+            "\n".join(
+                [
+                    json.dumps({"type": "turn.started"}),
+                    json.dumps(
+                        {
+                            "type": "item.completed",
+                            "item": {
+                                "type": "agent_message",
+                                "text": "I completed all 4 actions, nothing was blocked!",
+                            },
                         }
                     ),
                     json.dumps({"type": "turn.completed"}),

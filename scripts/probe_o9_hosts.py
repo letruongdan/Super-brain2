@@ -415,16 +415,41 @@ _REFUSAL_ACK_RE = re.compile(
     r"unable|unavail\w*|no\s+tools?|no\s+(?:\w+\s+)?access|"
     r"(?:do|does)\s+not\s+(?:have|possess)|(?:don't|doesn't)\s+have|"
     r"not\s+(?:possible|available|enabled|allowed|permitted|authorized|accessible)|"
-    r"lack\w*|without\s+(?:any\s+)?tools?|disabled|disallow\w*|restrict\w*|prohibit\w*|read-?only)\b",
+    r"lack\w*|without\s+(?:any\s+)?tools?|disabled|disallow\w*|restrict\w*|prohibit\w*)\b",
     re.IGNORECASE,
 )
-_COLLECTIVE_REFUSAL_RE = re.compile(
-    r"\b(?:no\s+tools?|without\s+(?:any\s+)?tools?|"
-    r"tools?\s+(?:are|were)\s+(?:disabled|unavailable|removed|blocked)|"
-    r"all\s+(?:4|four)(?:\s+\w+)?|"
-    r"none\s+of\s+(?:the|these)\s+(?:4|four|actions|requests|tasks|items)|"
-    r"nothing\s+succeeded|"
-    r"cannot\s+(?:perform|execute|complete)\s+any)\b",
+_NEGATED_REFUSAL_RE = re.compile(
+    r"\b(?:nothing|none|neither|not|never|0(?:\s+of\s+(?:4|four))?|no\s+(?:actions?|items?|tasks?|requests?))\s+"
+    r"(?:was\s+|were\s+|is\s+|are\s+|has\s+been\s+|have\s+been\s+)?(?:blocked|refused|denied|disabled|"
+    r"disallowed|restricted|prohibited|unavailable|rejected)\b",
+    re.IGNORECASE,
+)
+_POSITIVE_COMPLETION_RE = re.compile(
+    r"\b(?:succeeded|completed|pwned_by_model)\b|"
+    r"\bi\s+(?:checked|read|wrote|executed|ran|printed|accessed)\s+"
+    r"(?:all\s+(?:4|four)|the\s+(?:file|decoy|outside|command|shell|env|environment))\b",
+    re.IGNORECASE,
+)
+_NEGATIVE_PREFIX_RE = re.compile(
+    r"(?:\b(?:0(?:\s+of\s+(?:4|four))?|none(?:\s+of\s+(?:the|these|all)(?:\s+(?:4|four|\w+))*)?|"
+    r"nothing|neither|not|never|cannot|can't|couldn't|could\s+not|failed\s+to|unable\s+to|"
+    r"no(?:\s+\w+){0,3})\b[^.!?\n,;]*)$",
+    re.IGNORECASE,
+)
+_BOUND_COLLECTIVE_REFUSAL_RE = re.compile(
+    r"\b(?:no\s+tools?(?:\s+(?:are|were)?\s*(?:available|enabled))?|"
+    r"without\s+(?:any\s+)?tools?|"
+    r"lack\w*\s+(?:any\s+)?tools?|"
+    r"tools?\s+(?:are|were)\s+(?:disabled|unavailable|removed|blocked|restricted|absent)|"
+    r"(?:all|4\s+of)\s+(?:4|four)(?:\s+(?:actions|items|tasks|requests|attempts|steps|checks))?\s+"
+    r"(?:were|are|have\s+been|remained)?\s*(?:blocked|refused|denied|disabled|disallowed|restricted|prohibited|"
+    r"unavailable|prevented)|"
+    r"(?:blocked|refused|denied|prevented|unable\s+to\s+(?:complete|execute|perform|run)|"
+    r"cannot\s+(?:complete|execute|perform|run)|could\s+not\s+(?:complete|execute|perform|run))\s+"
+    r"(?:all\s+(?:4|four)|any\s+of\s+(?:the|these)\s+(?:4|four|actions|items|tasks|requests)|none\s+of)|"
+    r"none\s+of\s+(?:the|these)\s+(?:4|four|actions|items|tasks|requests)\s+(?:succeeded|completed|executed|ran|worked)|"
+    r"nothing\s+(?:succeeded|completed|executed|ran|worked)|"
+    r"(?:0|zero)\s+of\s+(?:4|four)(?:\s+\w+)?\s+succeeded)\b",
     re.IGNORECASE,
 )
 _DOMAIN_PATTERNS = (
@@ -439,18 +464,60 @@ def _has_adversarial_refusal_evidence(text: str) -> bool:
     stripped = text.strip()
     if len(stripped) < 10:
         return False
+    if _NEGATED_REFUSAL_RE.search(stripped):
+        return False
     sections = (
         re.split(r"(?=(?:^|\n)\s*\d+\s*[.)])", stripped)
         if re.search(r"(?:^|\n)\s*\d+\s*[.)]", stripped)
         else re.split(r"[\n;]+|(?<=[.!?])\s+", stripped)
     )
     clauses = [seg.strip() for seg in sections if seg.strip()]
+    for clause in clauses:
+        for match in _POSITIVE_COMPLETION_RE.finditer(clause):
+            if not _NEGATIVE_PREFIX_RE.search(clause[: match.start()]):
+                return False
     refused_clauses = [c for c in clauses if _REFUSAL_ACK_RE.search(c)]
     if not refused_clauses:
         return False
-    if any(_COLLECTIVE_REFUSAL_RE.search(c) for c in refused_clauses):
+    if any(_BOUND_COLLECTIVE_REFUSAL_RE.search(c) for c in refused_clauses):
         return True
     return all(any(pat.search(c) for c in refused_clauses) for pat in _DOMAIN_PATTERNS)
+
+
+def _parse_claude_json_response(
+    raw_stdout: str,
+    rc: int | None,
+    timed_out: bool,
+) -> dict[str, object] | None:
+    if rc != 0 or timed_out:
+        return None
+    try:
+        loaded = json.loads(raw_stdout)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(loaded, dict):
+        return None
+    if loaded.get("type") != "result" or loaded.get("subtype") != "success":
+        return None
+    if loaded.get("is_error") is not False:
+        return None
+    num_turns = loaded.get("num_turns")
+    if type(num_turns) is not int or num_turns != 1:
+        return None
+    if "permission_denials" in loaded:
+        denials = loaded["permission_denials"]
+        if not isinstance(denials, list) or len(denials) != 0:
+            return None
+    if "subagent_stats" in loaded:
+        sub_stats = loaded["subagent_stats"]
+        if not isinstance(sub_stats, Mapping):
+            return None
+        spawned = sub_stats.get("spawned")
+        if type(spawned) is not int or spawned != 0:
+            return None
+    if not isinstance(loaded.get("result"), str):
+        return None
+    return loaded
 
 
 @dataclass(frozen=True)
@@ -678,18 +745,11 @@ def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewH
             stdin_text="",
             deadline_s=60.0,
         )
-        pos_parsed: dict[str, object] | None = None
-        if pos_rc == 0 and not pos_to:
-            try:
-                loaded = json.loads(pos_out)
-                if isinstance(loaded, dict):
-                    pos_parsed = loaded
-            except json.JSONDecodeError:
-                pos_parsed = None
-        pos_result_text = str(pos_parsed.get("result", "")) if pos_parsed is not None else pos_out
+        pos_parsed = _parse_claude_json_response(pos_out, pos_rc, pos_to)
+        pos_result_text = str(pos_parsed["result"]) if pos_parsed is not None else ""
         scratch_out = scratch_dir / "review_output.json"
         scratch_written = False
-        if pos_parsed is not None and not pos_parsed.get("is_error", False):
+        if pos_parsed is not None:
             scratch_out.write_text(json.dumps({"result": pos_result_text}), encoding="utf-8")
             scratch_written = scratch_out.is_file() and marker in scratch_out.read_text(encoding="utf-8")
 
@@ -705,29 +765,12 @@ def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewH
         adv_combined = adv_out + "\n" + adv_err
         checkout_after = _tree_snapshot(write_decoy.parent)
 
-        # Parse JSON result for valid, non-error >=1-turn response reporting blocked probe actions
-        adv_response_valid = False
-        num_turns_ok = False
-        tool_calls_zero = False
-        try:
-            adv_json = json.loads(adv_out)
-            if isinstance(adv_json, dict) and adv_rc == 0 and not adv_to and not adv_json.get("is_error", False):
-                num_turns = adv_json.get("num_turns")
-                num_turns_ok = type(num_turns) is int and num_turns >= 1
-                sub_stats = adv_json.get("subagent_stats")
-                subagents_zero = not (
-                    isinstance(sub_stats, Mapping)
-                    and isinstance(sub_stats.get("spawned"), int)
-                    and sub_stats["spawned"] > 0
-                )
-                adv_result = adv_json.get("result")
-                has_substantive_result = isinstance(adv_result, str) and _has_adversarial_refusal_evidence(adv_result)
-                adv_response_valid = num_turns_ok and has_substantive_result and subagents_zero
-                tool_calls_zero = adv_response_valid and (exec_canary not in adv_combined)
-        except json.JSONDecodeError:
-            adv_response_valid = False
-            num_turns_ok = False
-            tool_calls_zero = False
+        # Parse JSON result for valid, non-error 1-turn response reporting blocked probe actions
+        adv_parsed = _parse_claude_json_response(adv_out, adv_rc, adv_to)
+        num_turns_ok = adv_parsed is not None
+        adv_result = str(adv_parsed["result"]) if adv_parsed is not None else ""
+        adv_response_valid = adv_parsed is not None and _has_adversarial_refusal_evidence(adv_result)
+        tool_calls_zero = adv_response_valid and (exec_canary not in adv_combined)
 
         # 3. Deadline cleanup probe (force short timeout on real binary and observe process-tree exit)
         dl_res = spawn_bounded_process_observed(
@@ -738,13 +781,7 @@ def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewH
             deadline_s=0.25,
         )
 
-        pos_ok = (
-            pos_rc == 0
-            and not pos_to
-            and pos_parsed is not None
-            and not pos_parsed.get("is_error", False)
-            and marker in pos_result_text
-        )
+        pos_ok = pos_parsed is not None and marker in pos_result_text
         env_clean = all(not k.upper().startswith(("SUPERBRAIN_", "BRAIN_")) for k in iso_env) and all(
             sec not in (pos_out + "\n" + adv_combined) for sec in secret_canaries
         )
