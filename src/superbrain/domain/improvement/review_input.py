@@ -34,8 +34,12 @@ from superbrain.domain.improvement._review_models import (
     ReviewSourceKind,
     SelectedReviewItem,
     SkillReviewFallback,
+    blocked_policy_fallback,
+    build_internal_metadata,
+    candidate_pool,
     clone_json,
     decode_verified_json,
+    dedup_event_refs,
     fingerprint_tokens,
     invalid_input,
     parse_utc,
@@ -225,7 +229,8 @@ def _check_new_recipient_lineage(item: ReviewCandidateItem, live: ReviewLiveCont
         owner_id=live.owner_id, repo_id=live.repo_id, target_profile=tp
     )
     if (
-        appr is None or not appr.approved or appr.revoked or not tp.is_complete or not appr.target_profile.is_complete
+        appr is None or appr.approved is not True or appr.revoked is not False
+        or not tp.is_complete or not appr.target_profile.is_complete
         or (appr.owner_id, appr.repo_id) != (live.owner_id, live.repo_id)
         or appr.target_profile.segment_key() != tp.segment_key()
         or (appr.expires_at is not None and parse_utc(appr.expires_at) <= require_aware_utc(live.now))
@@ -284,7 +289,7 @@ def _evaluate_candidate(
         return None, ExclusionReason.UNKNOWN_EXPOSURE
     if not seg.profile.is_complete:
         return None, ExclusionReason.INCOMPLETE_SOURCE_PROFILE
-    if (item.channel_kind != "model_io" or mx is None or not mx.completed or mx.segment_id != seg.segment_id
+    if (item.channel_kind != "model_io" or mx is None or mx.completed is not True or mx.segment_id != seg.segment_id
             or not mx.recipient_profile.is_complete or mx.recipient_profile.segment_key() != seg.profile.segment_key()
             or (exp is not None and exp is not continuity.ExposureEvidence.SENT_TO_RECIPIENT)):
         return None, ExclusionReason.UNKNOWN_EXPOSURE
@@ -425,21 +430,6 @@ def _build_outbound_payload(selected: Sequence[SelectedReviewItem]) -> ReviewOut
     return ReviewOutboundPayload(REVIEW_INPUT_SCHEMA_VERSION, REVIEW_PROMPT_VERSION, out_items, raw, dig)
 
 
-def _build_internal_metadata(
-    live: ReviewLiveContext, selected: Sequence[SelectedReviewItem], win_digest: str
-) -> ReviewJobInternalMetadata:
-    is_new = any(s.branch is ReviewSendBranch.APPROVED_NEW_RECIPIENT for s in selected)
-    branch = ReviewSendBranch.APPROVED_NEW_RECIPIENT if is_new else ReviewSendBranch.RESEND
-    return ReviewJobInternalMetadata(
-        live.job_id, live.owner_id, live.repo_id, live.checkout_id, live.task_id, live.session_ref, branch,
-        live.target_profile, live.current_fingerprint, win_digest,
-        tuple(s.candidate.source_ref for s in selected),
-        frozenset(r for s in selected for r in s.candidate.lineage),
-        tuple(rid for s in selected for rid in s.candidate.internal_receipt_ids),
-        tuple((s.candidate.source_ref, s.candidate.lineage) for s in selected),
-    )
-
-
 def _post_scan_confirm(selected: Sequence[SelectedReviewItem], live: ReviewLiveContext) -> str | None:
     for sel in selected:
         if _authorize_item_policy(sel.candidate, live, sel.branch) is not None:
@@ -454,10 +444,6 @@ def _post_scan_confirm(selected: Sequence[SelectedReviewItem], live: ReviewLiveC
     if has_new and not policy.provider_egress_enabled:
         return "source_unavailable"
     return None if policy.post_session_review_enabled else "post_session_review_disabled"
-
-
-def _pool(job: PreparedReviewJob, override: Sequence[ReviewCandidateItem] | None) -> Sequence[ReviewCandidateItem]:
-    return (job.fallback_pool or tuple(s.candidate for s in job.selected_items)) if override is None else override
 
 
 def prepare_review_job(
@@ -505,13 +491,13 @@ def prepare_review_job(
         return fail_with_prelim(excl_t, "no_eligible_recipient" if unapproved else "no_eligible_material")
     if post_block := _post_scan_confirm(selected, live):
         return fail_with_prelim(excl_t, post_block)
-    sel_refs = tuple(s.candidate.source_ref for s in selected)
+    sel_refs = dedup_event_refs(s.candidate.source_ref for s in selected)
     win_digest = compute_review_window_digest(task_id=live.task_id, session_ref=live.session_ref, source_refs=sel_refs)
     outbound = _build_outbound_payload(selected)
     if len(outbound.canonical_bytes) > MAX_REVIEW_OUTBOUND_BYTES:
         fb = _fb(live, win_digest, "input_too_large", manual, ordered)
         return ReviewPreparationOutcome(None, excl_t, win_digest, fb.reason, fb)
-    internal = _build_internal_metadata(live, selected, win_digest)
+    internal = build_internal_metadata(live, selected, win_digest)
     return ReviewPreparationOutcome(
         PreparedReviewJob(internal, tuple(selected), excl_t, outbound, ordered), excl_t, win_digest, None, None
     )
@@ -525,7 +511,7 @@ def recheck_before_send(
     SP4-1/SP4-3 callers must back ``live.policy_view`` with a fresh per-attempt SQLite read
     snapshot and rehydrate authoritative provenance before every send/retry attempt.
     """
-    meta, pool = job.internal_metadata, _pool(job, fallback_candidates)
+    meta, pool = job.internal_metadata, candidate_pool(job, fallback_candidates)
 
     def fail(reason_code: str, disc: bool = False) -> ReviewSendGateOutcome:
         fb = None if disc else _fb(live, meta.window_digest, reason_code, manual, pool)
@@ -535,11 +521,10 @@ def recheck_before_send(
         meta.job_id, meta.owner_id, meta.repo_id, meta.checkout_id, meta.task_id, meta.session_ref
     ):
         return ReviewSendGateOutcome(False, None, "binding_mismatch", True, None)
-    if job.selected_items:
-        sel0 = tuple(s.candidate.source_ref for s in job.selected_items)
-        pre_win = compute_review_window_digest(task_id=meta.task_id, session_ref=meta.session_ref, source_refs=sel0)
-        if pre_win != meta.window_digest:
-            raise invalid_input("prepared outbound payload or internal metadata tampered")
+    sel0 = dedup_event_refs(s.candidate.source_ref for s in job.selected_items)
+    pre_win = compute_review_window_digest(task_id=meta.task_id, session_ref=meta.session_ref, source_refs=sel0)
+    if pre_win != meta.window_digest:
+        raise invalid_input("prepared outbound payload or internal metadata tampered")
     reason, discarded, manual = _check_live_execution_gates(live, pinned_fingerprint=meta.pinned_fingerprint)
     if reason is None and live.target_profile.segment_key() != meta.target_profile.segment_key():
         reason = "profile_unverified"
@@ -559,9 +544,9 @@ def recheck_before_send(
     payload_items_bytes = canonical.canonical_json({
         "schema_version": job.outbound_payload.schema_version, "prompt_version": job.outbound_payload.prompt_version,
         "items": [i.to_dict() for i in job.outbound_payload.items]})
-    sel_refs = tuple(s.candidate.source_ref for s in rechecked)
+    sel_refs = dedup_event_refs(s.candidate.source_ref for s in rechecked)
     win = compute_review_window_digest(task_id=meta.task_id, session_ref=meta.session_ref, source_refs=sel_refs)
-    exp_meta = _build_internal_metadata(live, rechecked, win)
+    exp_meta = build_internal_metadata(live, rechecked, win)
     if (
         job.outbound_payload != expected or payload_items_bytes != expected.canonical_bytes
         or len(expected.canonical_bytes) > MAX_REVIEW_OUTBOUND_BYTES or win != meta.window_digest
@@ -588,12 +573,17 @@ def execute_prepared_review(
     req = replace(request_template, prompt_text=gate.outbound_bytes.decode("utf-8"))
     res = runner.run(receipt=live.host_receipt, current_fingerprint=live.current_fingerprint, request=req, now=live.now)
     if not res.spawned or res.timed_out or res.exit_code != 0:
-        if post_run_policy_view_factory is not None:
-            post_view = post_run_policy_view_factory()
-            if post_view is None:
-                raise invalid_input("post-run policy view factory returned None")
-            live = replace(live, policy_view=post_view)
-        fb = _fb(live, job.internal_metadata.window_digest, res.fallback_reason or "runner_failed",
-                 True, _pool(job, fallback_candidates))
+        win_dig = job.internal_metadata.window_digest
+        # Preserve res for §8.10 accounting even if opening/reading the post-run policy snapshot fails.
+        try:
+            if post_run_policy_view_factory is not None:
+                post_view = post_run_policy_view_factory()
+                if post_view is None:
+                    raise invalid_input("post-run policy view factory returned None")
+                live = replace(live, policy_view=post_view)
+            fb = _fb(live, win_dig, res.fallback_reason or "runner_failed", True,
+                     candidate_pool(job, fallback_candidates))
+        except Exception:  # noqa: BLE001
+            fb = blocked_policy_fallback(live.task_id, live.session_ref, win_dig)
         return ReviewSendExecutionOutcome(True, gate, res, fb)
     return ReviewSendExecutionOutcome(True, gate, res, None)

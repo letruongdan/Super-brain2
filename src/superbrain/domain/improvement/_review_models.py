@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -137,6 +137,11 @@ def require_event_refs(refs: Sequence[kernel.ObjectRef]) -> None:
     """Require all source/material ObjectRefs to have ``kind == 'event'``."""
     if any(not isinstance(r, kernel.ObjectRef) or r.kind != "event" for r in refs):
         raise invalid_input("event_refs must reference event ObjectRefs")
+
+
+def dedup_event_refs(refs: Iterable[kernel.ObjectRef]) -> tuple[kernel.ObjectRef, ...]:
+    """Return distinct ObjectRefs preserving first-seen deterministic order."""
+    return tuple(dict.fromkeys(refs))
 
 
 def profile_digests(rp: continuity.RecipientProfile) -> tuple[str, ...]:
@@ -452,3 +457,33 @@ class ReviewSendExecutionOutcome:
     gate_outcome: ReviewSendGateOutcome
     run_result: skill_review.ReviewRunResult | None
     fallback: SkillReviewFallback | None
+
+
+def build_internal_metadata(
+    live: ReviewLiveContext, selected: Sequence[SelectedReviewItem], win_digest: str
+) -> ReviewJobInternalMetadata:
+    """Project verified selection and live context into internal-only Job metadata."""
+    is_new = any(s.branch is ReviewSendBranch.APPROVED_NEW_RECIPIENT for s in selected)
+    branch = ReviewSendBranch.APPROVED_NEW_RECIPIENT if is_new else ReviewSendBranch.RESEND
+    return ReviewJobInternalMetadata(
+        live.job_id, live.owner_id, live.repo_id, live.checkout_id, live.task_id, live.session_ref, branch,
+        live.target_profile, live.current_fingerprint, win_digest,
+        dedup_event_refs(s.candidate.source_ref for s in selected),
+        frozenset(r for s in selected for r in s.candidate.lineage),
+        tuple(rid for s in selected for rid in s.candidate.internal_receipt_ids),
+        tuple((s.candidate.source_ref, s.candidate.lineage) for s in selected),
+    )
+
+
+def candidate_pool(
+    job: PreparedReviewJob, override: Sequence[ReviewCandidateItem] | None
+) -> Sequence[ReviewCandidateItem]:
+    """Return override candidate sequence or the job's prepared fallback pool."""
+    return (job.fallback_pool or tuple(s.candidate for s in job.selected_items)) if override is None else override
+
+
+def blocked_policy_fallback(task_id: str, session_ref: str, win_digest: str) -> SkillReviewFallback:
+    """Return fail-closed ``blocked_by_policy`` fallback omitting ``material_refs``."""
+    return SkillReviewFallback(
+        "skill_review_pending", task_id, session_ref, win_digest, "blocked_by_policy", None, False
+    )

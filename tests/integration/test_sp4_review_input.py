@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import copy
 import json
+import sqlite3
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -3266,3 +3267,233 @@ def test_stage2_round8_post_run_snapshot_tombstone_and_early_window_digest(tmp_p
     assert execute_prepared_review(
         job=prep.job, live=ctx, runner=r_m1, request_template=req
     ).run_result is not None and r_m1.calls[0].captured_bytes == expected_bytes
+
+
+def test_stage2_round9_execution_accounting_empty_dedup_and_bool(tmp_path: Path) -> None:
+    """Round-9 F1/M1/M2/M3: preserve run_result on fallback error, empty window digest, dedup sel_refs, bool check."""
+    ctx, store, items, expected_bytes = build_dataset_1_resend()
+    turn_cand = next(i for i in items if i.item_id == "turn-1")
+    obs_cand = next(i for i in items if i.item_id == "obs-2")
+    prep = prepare_review_job(live=ctx, candidates=items)
+    assert prep.job is not None
+    req = make_run_request(tmp_path)
+
+    # F1: execute_prepared_review preserves run_result when post_run_policy_view_factory or _fb reads fail
+    class FailingPolicyReadStore(FakePolicyStore):
+        def __init__(self, src: FakePolicyStore, *, fail_in: str) -> None:
+            copied = copy.deepcopy(src)
+            super().__init__(
+                repo_policies=copied.repo_policies,
+                quarantined_digests=copied.quarantined_digests,
+                tombstoned_holders=copied.tombstoned_holders,
+                denied_acl_sources=copied.denied_acl_sources,
+                denied_acl_checkouts=copied.denied_acl_checkouts,
+                expired_digests=copied.expired_digests,
+                approvals=copied.approvals,
+                unfiltered_approval_override=copied.unfiltered_approval_override,
+            )
+            self._fail_in = fail_in
+
+        def get_repo_policy(self, repo_id: str) -> RepoPolicy | None:
+            if self._fail_in == "get_repo_policy":
+                raise sqlite3.OperationalError("database is locked")
+            return super().get_repo_policy(repo_id)
+
+        def has_read_acl(
+            self,
+            principal: Principal,
+            *,
+            owner_id: str,
+            repo_id: str,
+            checkout_id: str | None,
+            source_ref: ObjectRef,
+        ) -> bool:
+            if self._fail_in == "has_read_acl":
+                raise OSError("acl read i/o failure")
+            return super().has_read_acl(
+                principal, owner_id=owner_id, repo_id=repo_id, checkout_id=checkout_id, source_ref=source_ref
+            )
+
+    class OutcomeRunner(FakeSendPointRunner):
+        def __init__(self, *, spawned: bool = True, timed_out: bool = False, exit_code: int = 0) -> None:
+            super().__init__(exit_code=exit_code, timed_out=timed_out)
+            self._spawned = spawned
+
+        def run(
+            self,
+            *,
+            receipt: ReviewHostReceipt | None,
+            current_fingerprint: ReviewProfileFingerprint,
+            request: ReviewRunRequest,
+            now: datetime | None = None,
+        ) -> ReviewRunResult:
+            res = super().run(receipt=receipt, current_fingerprint=current_fingerprint, request=request, now=now)
+            if not self._spawned:
+                return replace(res, spawned=False, exit_code=None, fallback_reason="runner_not_spawned")
+            return res
+
+    def _raise_sqlite() -> ReviewPolicyStoreView:
+        raise sqlite3.OperationalError("snapshot open locked")
+
+    def _return_none() -> ReviewPolicyStoreView:
+        return None  # type: ignore[return-value]
+
+    def _fail_repo_view() -> ReviewPolicyStoreView:
+        return FailingPolicyReadStore(store, fail_in="get_repo_policy")
+
+    def _fail_acl_view() -> ReviewPolicyStoreView:
+        return FailingPolicyReadStore(store, fail_in="has_read_acl")
+
+    runner_specs: tuple[
+        tuple[str, Callable[[], OutcomeRunner], Callable[[ReviewRunResult], bool]], ...
+    ] = (
+        ("exit_code", lambda: OutcomeRunner(exit_code=1), lambda r: r.spawned is True and r.exit_code == 1),
+        ("timed_out", lambda: OutcomeRunner(timed_out=True), lambda r: r.spawned is True and r.timed_out is True),
+        ("non_spawn", lambda: OutcomeRunner(spawned=False), lambda r: r.spawned is False and r.exit_code is None),
+    )
+    failure_factories: tuple[Callable[[], ReviewPolicyStoreView], ...] = (
+        _return_none,
+        _raise_sqlite,
+        _fail_repo_view,
+        _fail_acl_view,
+    )
+    for _, mk_runner, check_res in runner_specs:
+        for bad_factory in failure_factories:
+            r_fail = mk_runner()
+            out_f1 = execute_prepared_review(
+                job=prep.job,
+                live=ctx,
+                runner=r_fail,
+                request_template=req,
+                post_run_policy_view_factory=bad_factory,
+            )
+            assert out_f1.invoked is True and r_fail.invocation_count == 1
+            assert out_f1.run_result is not None and check_res(out_f1.run_result)
+            assert out_f1.fallback is not None and out_f1.fallback.reason == "blocked_by_policy"
+            assert out_f1.fallback.material_refs is None
+            assert "material_refs" not in out_f1.fallback.to_dict()
+            assert out_f1.fallback.requires_agent_submission is False
+
+    # Also protect when default live.policy_view fails post-run without factory override (+ clean positive twin)
+    switch_store = FailingPolicyReadStore(store, fail_in="none")
+
+    class ToggleFailRunner(OutcomeRunner):
+        def run(
+            self,
+            *,
+            receipt: ReviewHostReceipt | None,
+            current_fingerprint: ReviewProfileFingerprint,
+            request: ReviewRunRequest,
+            now: datetime | None = None,
+        ) -> ReviewRunResult:
+            res = super().run(receipt=receipt, current_fingerprint=current_fingerprint, request=request, now=now)
+            switch_store._fail_in = "get_repo_policy"
+            return res
+
+    out_direct_err = execute_prepared_review(
+        job=prep.job,
+        live=replace(ctx, policy_view=switch_store),
+        runner=ToggleFailRunner(timed_out=True),
+        request_template=req,
+    )
+    assert out_direct_err.invoked is True and out_direct_err.run_result is not None
+    assert out_direct_err.run_result.timed_out is True and out_direct_err.fallback is not None
+    assert out_direct_err.fallback.reason == "blocked_by_policy"
+    assert out_direct_err.fallback.material_refs is None
+
+    out_direct_ok = execute_prepared_review(
+        job=prep.job,
+        live=replace(ctx, policy_view=copy.deepcopy(store)),
+        runner=OutcomeRunner(exit_code=1),
+        request_template=req,
+        post_run_policy_view_factory=lambda: copy.deepcopy(store),
+    )
+    assert out_direct_ok.invoked is True and out_direct_ok.fallback is not None
+    assert out_direct_ok.fallback.material_refs == (turn_cand.source_ref, obs_cand.source_ref)
+
+    # M1: Empty selected_items=() validates meta.window_digest upfront against empty window
+    empty_win = compute_review_window_digest(task_id=TASK_ID, session_ref=SESSION_REF_B, source_refs=())
+    empty_tampered_job = replace(
+        prep.job,
+        selected_items=(),
+        internal_metadata=replace(
+            prep.job.internal_metadata,
+            source_refs=(),
+            item_lineages=(),
+            window_digest=digest_bytes(b"tampered-empty-window-r9"),
+        ),
+    )
+    r_m1 = FakeSendPointRunner()
+    for empty_ctx in (ctx, replace(ctx, quota_remaining=0)):
+        with pytest.raises(BrainError) as exc_emp:
+            recheck_before_send(job=empty_tampered_job, live=empty_ctx)
+        assert exc_emp.value.code is ErrorCode.INVALID_INPUT
+        with pytest.raises(BrainError) as exc_emp_exec:
+            execute_prepared_review(job=empty_tampered_job, live=empty_ctx, runner=r_m1, request_template=req)
+        assert exc_emp_exec.value.code is ErrorCode.INVALID_INPUT
+    assert r_m1.invocation_count == 0
+    empty_valid_job = replace(
+        empty_tampered_job,
+        internal_metadata=replace(empty_tampered_job.internal_metadata, window_digest=empty_win),
+    )
+    g_empty_ok = recheck_before_send(job=empty_valid_job, live=ctx)
+    assert g_empty_ok.allowed_to_send is False and g_empty_ok.blocked_reason == "no_eligible_material"
+    assert g_empty_ok.fallback is not None and g_empty_ok.fallback.source_window_digest == empty_win
+
+    # M2: Duplicate eligible candidates / shared source_ref deduplicate sel_refs like _readable_binding_refs
+    dup_turn = replace(turn_cand, item_id="turn-1-dup")
+    p_dup_fail = prepare_review_job(live=replace(ctx, host_receipt=None), candidates=[turn_cand, dup_turn, obs_cand])
+    p_dup_ok = prepare_review_job(live=ctx, candidates=[turn_cand, dup_turn, obs_cand])
+    assert p_dup_ok.job is not None
+    assert p_dup_ok.window_digest == p_dup_fail.window_digest
+    assert p_dup_ok.job.internal_metadata.source_refs == (turn_cand.source_ref, obs_cand.source_ref)
+    g_dup = recheck_before_send(job=p_dup_ok.job, live=ctx)
+    assert g_dup.allowed_to_send is True and g_dup.outbound_bytes == p_dup_ok.job.outbound_payload.canonical_bytes
+    assert execute_prepared_review(job=p_dup_ok.job, live=ctx, runner=r_m1, request_template=req).invoked is True
+
+    # M3: mx.completed is not True rejects truthy non-bool strings/ints (aligned with exposure.py:60)
+    for bad_completed in ("yes", 1):
+        assert turn_cand.model_exchange is not None
+        bad_mx_cand = replace(
+            turn_cand,
+            item_id="bad-mx-bool-r9",
+            declared_exposure=None,
+            model_exchange=replace(turn_cand.model_exchange),
+        )
+        assert bad_mx_cand.model_exchange is not None
+        object.__setattr__(bad_mx_cand.model_exchange, "completed", bad_completed)
+        p_bool = prepare_review_job(live=ctx, candidates=[bad_mx_cand, obs_cand])
+        assert p_bool.job is not None
+        assert [(e.item_id, e.reason) for e in p_bool.exclusions] == [
+            ("bad-mx-bool-r9", ExclusionReason.UNKNOWN_EXPOSURE)
+        ]
+        raw_bm = expected_outbound_bytes([
+            {"content_kind": "filtered_turn", "summary_kind": "user_correction", "content": bad_mx_cand.content}
+        ])
+        win_bm = compute_review_window_digest(
+            task_id=TASK_ID, session_ref=SESSION_REF_B, source_refs=(bad_mx_cand.source_ref,)
+        )
+        job_bm = replace(
+            prep.job,
+            internal_metadata=replace(
+                prep.job.internal_metadata,
+                source_refs=(bad_mx_cand.source_ref,),
+                lineage=bad_mx_cand.lineage,
+                branch=ReviewSendBranch.RESEND,
+                internal_receipt_ids=bad_mx_cand.internal_receipt_ids,
+                item_lineages=((bad_mx_cand.source_ref, bad_mx_cand.lineage),),
+                window_digest=win_bm,
+            ),
+            selected_items=(SelectedReviewItem(bad_mx_cand, ReviewSendBranch.RESEND),),
+            outbound_payload=replace(
+                prep.job.outbound_payload,
+                items=(OutboundReviewItem("filtered_turn", "user_correction", bad_mx_cand.content),),
+                canonical_bytes=raw_bm,
+                payload_digest=digest_bytes(raw_bm),
+            ),
+        )
+        g_bm = recheck_before_send(job=job_bm, live=ctx)
+        assert g_bm.allowed_to_send is False and g_bm.blocked_reason == "source_unavailable"
+    assert execute_prepared_review(
+        job=prep.job, live=ctx, runner=r_m1, request_template=req
+    ).run_result is not None and r_m1.calls[-1].captured_bytes == expected_bytes
