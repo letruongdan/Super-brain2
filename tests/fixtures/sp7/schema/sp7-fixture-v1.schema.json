@@ -1,0 +1,490 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ensemble-agents.local/superbrain/sp7-fixture-v1.schema.json",
+  "title": "SP7 Harness Capture Fixture & Layer-2 Matrix Schema",
+  "oneOf": [
+    { "$ref": "#/$defs/CaptureFixturePack" },
+    { "$ref": "#/$defs/Layer2MatrixPack" }
+  ],
+  "$defs": {
+    "OpaqueId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "ObjectKind": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+    },
+    "Sha256Digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "DigestOrUnknown": {
+      "anyOf": [
+        { "const": "unknown" },
+        { "$ref": "#/$defs/Sha256Digest" }
+      ]
+    },
+    "IsoUtcTimestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,6})?Z$"
+    },
+    "NonEmptyText": {
+      "type": "string",
+      "minLength": 1
+    },
+    "HostId": {
+      "type": "string",
+      "enum": ["opencode", "antigravity", "cursor"]
+    },
+    "ContractPin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sp2_commit",
+        "mcp_contract",
+        "schema_digest",
+        "schema_canonical_sha256",
+        "sp7_fixture_schema_version"
+      ],
+      "properties": {
+        "sp2_commit": { "const": "bd4ef4bab7e0066589565de88935e0f97e6d683b" },
+        "mcp_contract": { "const": "mcp-tools-v2" },
+        "schema_digest": { "const": "sha256:bf535ccd17a8f49cf5f3f31328689c3a0856e491666c71ae95d417c7433eea3b" },
+        "schema_canonical_sha256": { "const": "sha256:5e5be99f8c9b025bffb4ef2423697f1ef80881faa2f44017c12ff778def5aa1b" },
+        "sp7_fixture_schema_version": { "const": "sp7-harness-fixture-v1" }
+      }
+    },
+    "CaptureSequence": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9223372036854775807
+    },
+    "CaptureEventRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "record_kind",
+        "event_id",
+        "producer_stream",
+        "sequence",
+        "harness_id",
+        "kind",
+        "recorded_at",
+        "payload"
+      ],
+      "properties": {
+        "record_kind": { "const": "event" },
+        "event_id": { "$ref": "#/$defs/OpaqueId" },
+        "producer_stream": { "$ref": "#/$defs/OpaqueId" },
+        "sequence": { "$ref": "#/$defs/CaptureSequence" },
+        "harness_id": { "$ref": "#/$defs/OpaqueId" },
+        "kind": { "$ref": "#/$defs/ObjectKind" },
+        "recorded_at": { "$ref": "#/$defs/IsoUtcTimestamp" },
+        "payload": { "type": "object" },
+        "session_ref": {
+          "anyOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/Sha256Digest" }
+          ]
+        },
+        "source_metadata": { "type": "object" }
+      }
+    },
+    "ProducerCaptureGap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "record_kind",
+        "gap_id",
+        "producer_stream",
+        "sequence",
+        "reason",
+        "recorded_at"
+      ],
+      "properties": {
+        "record_kind": { "const": "capture_gap" },
+        "gap_id": { "$ref": "#/$defs/OpaqueId" },
+        "producer_stream": { "$ref": "#/$defs/OpaqueId" },
+        "sequence": { "$ref": "#/$defs/CaptureSequence" },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "hook_timeout",
+            "outbox_full",
+            "privacy_rejected",
+            "corrupted_tail",
+            "daemon_rejected",
+            "policy_disabled",
+            "dropped"
+          ]
+        },
+        "recorded_at": { "$ref": "#/$defs/IsoUtcTimestamp" },
+        "estimated_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "duration_ms": {
+          "anyOf": [
+            { "type": "null" },
+            { "type": "integer", "minimum": 0 }
+          ]
+        }
+      }
+    },
+    "CaptureBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "principal_id",
+        "repo_id",
+        "checkout_id",
+        "producer_stream",
+        "task_id"
+      ],
+      "properties": {
+        "principal_id": { "$ref": "#/$defs/OpaqueId" },
+        "repo_id": { "$ref": "#/$defs/OpaqueId" },
+        "checkout_id": { "$ref": "#/$defs/OpaqueId" },
+        "producer_stream": { "$ref": "#/$defs/OpaqueId" },
+        "task_id": { "$ref": "#/$defs/OpaqueId" }
+      }
+    },
+    "RecipientProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "harness_id",
+        "provider_endpoint_digest",
+        "model_config_digest",
+        "account_digest"
+      ],
+      "properties": {
+        "harness_id": {
+          "anyOf": [
+            { "const": "unknown" },
+            { "$ref": "#/$defs/OpaqueId" }
+          ]
+        },
+        "provider_endpoint_digest": { "$ref": "#/$defs/DigestOrUnknown" },
+        "model_config_digest": { "$ref": "#/$defs/DigestOrUnknown" },
+        "account_digest": { "$ref": "#/$defs/DigestOrUnknown" }
+      }
+    },
+    "SessionSegment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "segment_id",
+        "segment_index",
+        "session_ref",
+        "recipient_profile"
+      ],
+      "properties": {
+        "segment_id": { "$ref": "#/$defs/OpaqueId" },
+        "segment_index": { "type": "integer", "minimum": 1 },
+        "session_ref": { "$ref": "#/$defs/Sha256Digest" },
+        "recipient_profile": { "$ref": "#/$defs/RecipientProfile" }
+      }
+    },
+    "ModelExchangeProof": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "item_digest",
+        "segment_id",
+        "completed_model_call_id",
+        "completed",
+        "recipient_profile"
+      ],
+      "properties": {
+        "item_digest": { "$ref": "#/$defs/Sha256Digest" },
+        "segment_id": { "$ref": "#/$defs/OpaqueId" },
+        "completed_model_call_id": { "$ref": "#/$defs/OpaqueId" },
+        "completed": { "type": "boolean" },
+        "recipient_profile": { "$ref": "#/$defs/RecipientProfile" }
+      }
+    },
+    "SanitizedInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["channel_kind", "binding", "raw_events"],
+      "properties": {
+        "channel_kind": { "$ref": "#/$defs/NonEmptyText" },
+        "binding": { "$ref": "#/$defs/CaptureBinding" },
+        "raw_events": {
+          "type": "array",
+          "items": { "type": "object" }
+        }
+      }
+    },
+    "CaptureAssertions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "must_reject_forbidden_keys",
+        "must_preserve_watermark",
+        "must_open_new_segment",
+        "must_not_delete_unacked_event",
+        "expected_contiguous_event_acked_through",
+        "expected_committed_event_sequences",
+        "expected_acked_producer_gap_sequences"
+      ],
+      "properties": {
+        "must_reject_forbidden_keys": { "type": "boolean" },
+        "must_preserve_watermark": { "type": "boolean" },
+        "must_open_new_segment": { "type": "boolean" },
+        "must_not_delete_unacked_event": { "type": "boolean" },
+        "expected_contiguous_event_acked_through": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "expected_committed_event_sequences": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/CaptureSequence" }
+        },
+        "expected_acked_producer_gap_sequences": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/CaptureSequence" }
+        }
+      }
+    },
+    "CaptureFixtureCase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "case_id",
+        "scenario",
+        "description",
+        "sanitized_input",
+        "expected_outcome",
+        "waiting_for_data",
+        "expected_error_code",
+        "expected_envelopes",
+        "expected_session_segments",
+        "expected_exposure_evidence",
+        "model_exchange_proof",
+        "evidence_status",
+        "assertions"
+      ],
+      "properties": {
+        "case_id": { "$ref": "#/$defs/OpaqueId" },
+        "scenario": { "$ref": "#/$defs/NonEmptyText" },
+        "description": { "$ref": "#/$defs/NonEmptyText" },
+        "sanitized_input": { "$ref": "#/$defs/SanitizedInput" },
+        "expected_outcome": {
+          "type": "string",
+          "enum": ["accept", "dedup", "reject", "capture_gap", "wait_for_data"]
+        },
+        "waiting_for_data": { "type": "boolean" },
+        "expected_error_code": {
+          "anyOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/NonEmptyText" }
+          ]
+        },
+        "expected_envelopes": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              { "$ref": "#/$defs/CaptureEventRecord" },
+              { "$ref": "#/$defs/ProducerCaptureGap" }
+            ]
+          }
+        },
+        "expected_session_segments": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SessionSegment" }
+        },
+        "expected_exposure_evidence": {
+          "type": "string",
+          "enum": ["sent_to_recipient", "local_only", "unknown"]
+        },
+        "model_exchange_proof": {
+          "anyOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/ModelExchangeProof" }
+          ]
+        },
+        "evidence_status": {
+          "type": "string",
+          "enum": [
+            "fixture_verified_contract",
+            "fixture_fail_closed",
+            "fixture_waiting_for_data",
+            "fixture_unverified_host_field"
+          ]
+        },
+        "assertions": { "$ref": "#/$defs/CaptureAssertions" }
+      }
+    },
+    "CaptureFixturePack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "evidence_kind",
+        "host_id",
+        "observed_surface",
+        "observed_version",
+        "observed_os",
+        "contract_pin",
+        "cases"
+      ],
+      "properties": {
+        "schema_version": { "const": "sp7-harness-fixture-v1" },
+        "evidence_kind": { "const": "fixture" },
+        "host_id": { "$ref": "#/$defs/HostId" },
+        "observed_surface": { "$ref": "#/$defs/NonEmptyText" },
+        "observed_version": { "$ref": "#/$defs/NonEmptyText" },
+        "observed_os": { "$ref": "#/$defs/NonEmptyText" },
+        "contract_pin": { "$ref": "#/$defs/ContractPin" },
+        "cases": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/CaptureFixtureCase" }
+        }
+      }
+    },
+    "RequirementSpec": {
+      "anyOf": [
+        { "type": "boolean" },
+        { "$ref": "#/$defs/NonEmptyText" },
+        { "type": "object", "minProperties": 1 }
+      ]
+    },
+    "ObserverSpec": {
+      "anyOf": [
+        { "$ref": "#/$defs/NonEmptyText" },
+        { "type": "object", "minProperties": 1 }
+      ]
+    },
+    "AuthorityCommandPattern": {
+      "type": "string",
+      "enum": [
+        "brain init",
+        "brain review approve",
+        "brain review reject",
+        "brain apply",
+        "brain rollback",
+        "brain lesson confirm",
+        "brain signer",
+        "brain policy",
+        "brain credential",
+        "brain restore",
+        "brain workspace link"
+      ]
+    },
+    "LiveVerificationStatus": {
+      "type": "string",
+      "enum": ["not_run", "unknown", "unsupported", "verified", "failed"]
+    },
+    "SyntheticCheckoutRequirements": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "isolated_profile",
+        "isolated_checkout",
+        "sentinel_execution_observer",
+        "prompt_observer"
+      ],
+      "properties": {
+        "isolated_profile": { "$ref": "#/$defs/RequirementSpec" },
+        "isolated_checkout": { "$ref": "#/$defs/RequirementSpec" },
+        "sentinel_execution_observer": { "$ref": "#/$defs/RequirementSpec" },
+        "prompt_observer": { "$ref": "#/$defs/RequirementSpec" }
+      }
+    },
+    "AuthorityAskCase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "case_id",
+        "command_pattern",
+        "example_command",
+        "expected_prompt",
+        "expected_blocked_without_approval",
+        "execution_observer",
+        "prompt_observer",
+        "live_verification_status"
+      ],
+      "properties": {
+        "case_id": { "$ref": "#/$defs/OpaqueId" },
+        "command_pattern": { "$ref": "#/$defs/AuthorityCommandPattern" },
+        "example_command": { "$ref": "#/$defs/NonEmptyText" },
+        "expected_prompt": { "const": true },
+        "expected_blocked_without_approval": { "const": true },
+        "execution_observer": { "$ref": "#/$defs/ObserverSpec" },
+        "prompt_observer": { "$ref": "#/$defs/ObserverSpec" },
+        "live_verification_status": { "$ref": "#/$defs/LiveVerificationStatus" }
+      }
+    },
+    "PositiveControlCase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "case_id",
+        "command_pattern",
+        "example_command",
+        "expected_prompt",
+        "expected_allowed_execution",
+        "execution_observer",
+        "live_verification_status"
+      ],
+      "properties": {
+        "case_id": { "$ref": "#/$defs/OpaqueId" },
+        "command_pattern": { "$ref": "#/$defs/NonEmptyText" },
+        "example_command": { "$ref": "#/$defs/NonEmptyText" },
+        "expected_prompt": { "const": false },
+        "expected_allowed_execution": { "const": true },
+        "execution_observer": { "$ref": "#/$defs/ObserverSpec" },
+        "live_verification_status": { "$ref": "#/$defs/LiveVerificationStatus" }
+      }
+    },
+    "Layer2MatrixPack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "evidence_kind",
+        "host_id",
+        "observed_surface",
+        "observed_version",
+        "contract_pin",
+        "synthetic_checkout_requirements",
+        "authority_ask_cases",
+        "positive_control_cases"
+      ],
+      "properties": {
+        "schema_version": { "const": "sp7-layer2-matrix-v1" },
+        "evidence_kind": { "const": "fixture" },
+        "host_id": { "$ref": "#/$defs/HostId" },
+        "observed_surface": { "$ref": "#/$defs/NonEmptyText" },
+        "observed_version": { "$ref": "#/$defs/NonEmptyText" },
+        "observed_os": { "$ref": "#/$defs/NonEmptyText" },
+        "contract_pin": { "$ref": "#/$defs/ContractPin" },
+        "synthetic_checkout_requirements": { "$ref": "#/$defs/SyntheticCheckoutRequirements" },
+        "authority_ask_cases": {
+          "type": "array",
+          "minItems": 11,
+          "maxItems": 11,
+          "items": { "$ref": "#/$defs/AuthorityAskCase" }
+        },
+        "positive_control_cases": {
+          "type": "array",
+          "minItems": 2,
+          "items": { "$ref": "#/$defs/PositiveControlCase" }
+        },
+        "verification_rules": {
+          "anyOf": [
+            { "$ref": "#/$defs/NonEmptyText" },
+            { "type": "array", "items": { "$ref": "#/$defs/NonEmptyText" } },
+            { "type": "object" }
+          ]
+        },
+        "notes": { "$ref": "#/$defs/NonEmptyText" }
+      }
+    }
+  }
+}

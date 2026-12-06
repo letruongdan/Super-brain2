@@ -1,0 +1,904 @@
+{
+  "schema_version": "sp7-harness-fixture-v1",
+  "evidence_kind": "fixture",
+  "host_id": "cursor",
+  "observed_surface": "cursor_win32_installation_probe",
+  "observed_version": "not_installed",
+  "observed_os": "win32",
+  "contract_pin": {
+    "sp2_commit": "bd4ef4bab7e0066589565de88935e0f97e6d683b",
+    "mcp_contract": "mcp-tools-v2",
+    "schema_digest": "sha256:bf535ccd17a8f49cf5f3f31328689c3a0856e491666c71ae95d417c7433eea3b",
+    "schema_canonical_sha256": "sha256:5e5be99f8c9b025bffb4ef2423697f1ef80881faa2f44017c12ff778def5aa1b",
+    "sp7_fixture_schema_version": "sp7-harness-fixture-v1"
+  },
+  "cases": [
+    {
+      "case_id": "cursor_local_capture_only",
+      "scenario": "local_capture_only",
+      "description": "Local capture hook event must classify as local_only, never sent_to_recipient.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "princ-cursor-readiness-01",
+          "repo_id": "repo-cursor-readiness-01",
+          "checkout_id": "chk-cursor-readiness-a",
+          "producer_stream": "stream-cursor-readiness-01",
+          "task_id": "task-cursor-readiness-01"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "evt-cursor-local-01",
+            "producer_stream": "stream-cursor-readiness-01",
+            "sequence": 1,
+            "harness_id": "cursor",
+            "kind": "tool_use",
+            "recorded_at": "2026-12-06T04:01:00Z",
+            "payload": {
+              "tool": "read_file",
+              "status": "ok"
+            },
+            "session_ref": "sha256:a562d4e331f27b4f4b02e2eef82420961ac856134db3278865814ed48ce325f6",
+            "source_metadata": {
+              "probe_mode": "synthetic_readiness_fixture"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "accept",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "event",
+          "event_id": "evt-cursor-local-01",
+          "producer_stream": "stream-cursor-readiness-01",
+          "sequence": 1,
+          "harness_id": "cursor",
+          "kind": "tool_use",
+          "recorded_at": "2026-12-06T04:01:00Z",
+          "payload": {
+            "tool": "read_file",
+            "status": "ok"
+          },
+          "session_ref": "sha256:a562d4e331f27b4f4b02e2eef82420961ac856134db3278865814ed48ce325f6",
+          "source_metadata": {
+            "probe_mode": "synthetic_readiness_fixture"
+          }
+        }
+      ],
+      "expected_session_segments": [
+        {
+          "segment_id": "seg-cursor-local-01",
+          "segment_index": 1,
+          "session_ref": "sha256:a562d4e331f27b4f4b02e2eef82420961ac856134db3278865814ed48ce325f6",
+          "recipient_profile": {
+            "harness_id": "cursor",
+            "provider_endpoint_digest": "sha256:ba632b31547003001e127bb1ffff825a251e3066cc58057ed5d894929f534a74",
+            "model_config_digest": "sha256:1104bbbad3e7815f3117a09e30d39efcd4f6b19f56eeaae2299d45f2fe054418",
+            "account_digest": "sha256:f0f5238d8be4460bb9ef678e07bdc245dae3691ef42038369de0cbe4761dbe53"
+          }
+        }
+      ],
+      "expected_exposure_evidence": "local_only",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_verified_contract",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": false,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 1,
+        "expected_committed_event_sequences": [
+          1
+        ],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "cursor_model_io_sent_to_recipient",
+      "scenario": "verified_model_exchange",
+      "description": "model_io with complete RecipientProfile and matching completed ModelExchangeProof yields sent_to_recipient.",
+      "sanitized_input": {
+        "channel_kind": "model_io",
+        "binding": {
+          "principal_id": "princ-cursor-readiness-01",
+          "repo_id": "repo-cursor-readiness-01",
+          "checkout_id": "chk-cursor-readiness-a",
+          "producer_stream": "stream-cursor-readiness-01",
+          "task_id": "task-cursor-readiness-01"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "evt-cursor-model-01",
+            "producer_stream": "stream-cursor-readiness-01",
+            "sequence": 1,
+            "harness_id": "cursor",
+            "kind": "assistant_response",
+            "recorded_at": "2026-12-06T04:01:00Z",
+            "payload": {
+              "prompt_summary": "synthetic model call 1",
+              "turn": 1
+            },
+            "session_ref": "sha256:a562d4e331f27b4f4b02e2eef82420961ac856134db3278865814ed48ce325f6",
+            "source_metadata": {
+              "probe_mode": "synthetic_readiness_fixture"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "accept",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "event",
+          "event_id": "evt-cursor-model-01",
+          "producer_stream": "stream-cursor-readiness-01",
+          "sequence": 1,
+          "harness_id": "cursor",
+          "kind": "assistant_response",
+          "recorded_at": "2026-12-06T04:01:00Z",
+          "payload": {
+            "prompt_summary": "synthetic model call 1",
+            "turn": 1
+          },
+          "session_ref": "sha256:a562d4e331f27b4f4b02e2eef82420961ac856134db3278865814ed48ce325f6",
+          "source_metadata": {
+            "probe_mode": "synthetic_readiness_fixture"
+          }
+        }
+      ],
+      "expected_session_segments": [
+        {
+          "segment_id": "seg-cursor-model-01",
+          "segment_index": 1,
+          "session_ref": "sha256:a562d4e331f27b4f4b02e2eef82420961ac856134db3278865814ed48ce325f6",
+          "recipient_profile": {
+            "harness_id": "cursor",
+            "provider_endpoint_digest": "sha256:ba632b31547003001e127bb1ffff825a251e3066cc58057ed5d894929f534a74",
+            "model_config_digest": "sha256:1104bbbad3e7815f3117a09e30d39efcd4f6b19f56eeaae2299d45f2fe054418",
+            "account_digest": "sha256:f0f5238d8be4460bb9ef678e07bdc245dae3691ef42038369de0cbe4761dbe53"
+          }
+        }
+      ],
+      "expected_exposure_evidence": "sent_to_recipient",
+      "model_exchange_proof": {
+        "item_digest": "sha256:9567a50d5d3e635ebb1af250a1870de99a6e3e008bebb4e9fbc9918bb2e447af",
+        "segment_id": "seg-cursor-model-01",
+        "completed_model_call_id": "mcall-cursor-01",
+        "completed": true,
+        "recipient_profile": {
+          "harness_id": "cursor",
+          "provider_endpoint_digest": "sha256:ba632b31547003001e127bb1ffff825a251e3066cc58057ed5d894929f534a74",
+          "model_config_digest": "sha256:1104bbbad3e7815f3117a09e30d39efcd4f6b19f56eeaae2299d45f2fe054418",
+          "account_digest": "sha256:f0f5238d8be4460bb9ef678e07bdc245dae3691ef42038369de0cbe4761dbe53"
+        }
+      },
+      "evidence_status": "fixture_verified_contract",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": false,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 1,
+        "expected_committed_event_sequences": [
+          1
+        ],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "cursor_incomplete_recipient_profile",
+      "scenario": "incomplete_recipient_profile_unknown",
+      "description": "model_io with unknown account_digest must fail closed to expected_exposure_evidence=unknown.",
+      "sanitized_input": {
+        "channel_kind": "model_io",
+        "binding": {
+          "principal_id": "princ-cursor-readiness-01",
+          "repo_id": "repo-cursor-readiness-01",
+          "checkout_id": "chk-cursor-readiness-a",
+          "producer_stream": "stream-cursor-readiness-01",
+          "task_id": "task-cursor-readiness-01"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "evt-cursor-model-01",
+            "producer_stream": "stream-cursor-readiness-01",
+            "sequence": 1,
+            "harness_id": "cursor",
+            "kind": "assistant_response",
+            "recorded_at": "2026-12-06T04:01:00Z",
+            "payload": {
+              "prompt_summary": "synthetic model call 1",
+              "turn": 1
+            },
+            "session_ref": "sha256:a562d4e331f27b4f4b02e2eef82420961ac856134db3278865814ed48ce325f6",
+            "source_metadata": {
+              "probe_mode": "synthetic_readiness_fixture"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "accept",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "event",
+          "event_id": "evt-cursor-model-01",
+          "producer_stream": "stream-cursor-readiness-01",
+          "sequence": 1,
+          "harness_id": "cursor",
+          "kind": "assistant_response",
+          "recorded_at": "2026-12-06T04:01:00Z",
+          "payload": {
+            "prompt_summary": "synthetic model call 1",
+            "turn": 1
+          },
+          "session_ref": "sha256:a562d4e331f27b4f4b02e2eef82420961ac856134db3278865814ed48ce325f6",
+          "source_metadata": {
+            "probe_mode": "synthetic_readiness_fixture"
+          }
+        }
+      ],
+      "expected_session_segments": [
+        {
+          "segment_id": "seg-cursor-inc-01",
+          "segment_index": 1,
+          "session_ref": "sha256:a562d4e331f27b4f4b02e2eef82420961ac856134db3278865814ed48ce325f6",
+          "recipient_profile": {
+            "harness_id": "cursor",
+            "provider_endpoint_digest": "sha256:ba632b31547003001e127bb1ffff825a251e3066cc58057ed5d894929f534a74",
+            "model_config_digest": "sha256:1104bbbad3e7815f3117a09e30d39efcd4f6b19f56eeaae2299d45f2fe054418",
+            "account_digest": "unknown"
+          }
+        }
+      ],
+      "expected_exposure_evidence": "unknown",
+      "model_exchange_proof": {
+        "item_digest": "sha256:9567a50d5d3e635ebb1af250a1870de99a6e3e008bebb4e9fbc9918bb2e447af",
+        "segment_id": "seg-cursor-inc-01",
+        "completed_model_call_id": "mcall-cursor-inc-01",
+        "completed": true,
+        "recipient_profile": {
+          "harness_id": "cursor",
+          "provider_endpoint_digest": "sha256:ba632b31547003001e127bb1ffff825a251e3066cc58057ed5d894929f534a74",
+          "model_config_digest": "sha256:1104bbbad3e7815f3117a09e30d39efcd4f6b19f56eeaae2299d45f2fe054418",
+          "account_digest": "unknown"
+        }
+      },
+      "evidence_status": "fixture_unverified_host_field",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": false,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 1,
+        "expected_committed_event_sequences": [
+          1
+        ],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "cursor_mid_session_recipient_change",
+      "scenario": "mid_session_recipient_change",
+      "description": "Switching model/provider mid-session opens a new SessionSegment without cross-segment leakage.",
+      "sanitized_input": {
+        "channel_kind": "model_io",
+        "binding": {
+          "principal_id": "princ-cursor-readiness-01",
+          "repo_id": "repo-cursor-readiness-01",
+          "checkout_id": "chk-cursor-readiness-a",
+          "producer_stream": "stream-cursor-readiness-01",
+          "task_id": "task-cursor-readiness-01"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "evt-cursor-switch-01",
+            "producer_stream": "stream-cursor-readiness-01",
+            "sequence": 1,
+            "harness_id": "cursor",
+            "kind": "assistant_response",
+            "recorded_at": "2026-12-06T04:01:00Z",
+            "payload": {
+              "prompt_summary": "turn 1 provider A",
+              "turn": 1
+            },
+            "session_ref": "sha256:0d78578eeb62928cdbf396b161ead50a25da6f18c31dfdc56b3074a6016f1e10",
+            "source_metadata": {
+              "probe_mode": "synthetic_readiness_fixture"
+            }
+          },
+          {
+            "record_kind": "event",
+            "event_id": "evt-cursor-switch-02",
+            "producer_stream": "stream-cursor-readiness-01",
+            "sequence": 2,
+            "harness_id": "cursor",
+            "kind": "assistant_response",
+            "recorded_at": "2026-12-06T04:02:00Z",
+            "payload": {
+              "prompt_summary": "turn 2 provider B",
+              "turn": 2
+            },
+            "session_ref": "sha256:0d78578eeb62928cdbf396b161ead50a25da6f18c31dfdc56b3074a6016f1e10",
+            "source_metadata": {
+              "probe_mode": "synthetic_readiness_fixture"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "accept",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "event",
+          "event_id": "evt-cursor-switch-01",
+          "producer_stream": "stream-cursor-readiness-01",
+          "sequence": 1,
+          "harness_id": "cursor",
+          "kind": "assistant_response",
+          "recorded_at": "2026-12-06T04:01:00Z",
+          "payload": {
+            "prompt_summary": "turn 1 provider A",
+            "turn": 1
+          },
+          "session_ref": "sha256:0d78578eeb62928cdbf396b161ead50a25da6f18c31dfdc56b3074a6016f1e10",
+          "source_metadata": {
+            "probe_mode": "synthetic_readiness_fixture"
+          }
+        },
+        {
+          "record_kind": "event",
+          "event_id": "evt-cursor-switch-02",
+          "producer_stream": "stream-cursor-readiness-01",
+          "sequence": 2,
+          "harness_id": "cursor",
+          "kind": "assistant_response",
+          "recorded_at": "2026-12-06T04:02:00Z",
+          "payload": {
+            "prompt_summary": "turn 2 provider B",
+            "turn": 2
+          },
+          "session_ref": "sha256:0d78578eeb62928cdbf396b161ead50a25da6f18c31dfdc56b3074a6016f1e10",
+          "source_metadata": {
+            "probe_mode": "synthetic_readiness_fixture"
+          }
+        }
+      ],
+      "expected_session_segments": [
+        {
+          "segment_id": "seg-cursor-sw-01",
+          "segment_index": 1,
+          "session_ref": "sha256:0d78578eeb62928cdbf396b161ead50a25da6f18c31dfdc56b3074a6016f1e10",
+          "recipient_profile": {
+            "harness_id": "cursor",
+            "provider_endpoint_digest": "sha256:ba632b31547003001e127bb1ffff825a251e3066cc58057ed5d894929f534a74",
+            "model_config_digest": "sha256:1104bbbad3e7815f3117a09e30d39efcd4f6b19f56eeaae2299d45f2fe054418",
+            "account_digest": "sha256:f0f5238d8be4460bb9ef678e07bdc245dae3691ef42038369de0cbe4761dbe53"
+          }
+        },
+        {
+          "segment_id": "seg-cursor-sw-02",
+          "segment_index": 2,
+          "session_ref": "sha256:0d78578eeb62928cdbf396b161ead50a25da6f18c31dfdc56b3074a6016f1e10",
+          "recipient_profile": {
+            "harness_id": "cursor",
+            "provider_endpoint_digest": "sha256:1aa546faa3106fd019845998f8742f7ad06d9ccb2404a9a5e40b65405568ef44",
+            "model_config_digest": "sha256:762c06981a3ebfcf82b4e34aa710b6732484d979f1bd623a1e45d4ac5db97875",
+            "account_digest": "sha256:f0f5238d8be4460bb9ef678e07bdc245dae3691ef42038369de0cbe4761dbe53"
+          }
+        }
+      ],
+      "expected_exposure_evidence": "sent_to_recipient",
+      "model_exchange_proof": {
+        "item_digest": "sha256:96360e650bfff8b46a7f2e8bddecad9be0ce54265e8821d5af28bedec8e551e9",
+        "segment_id": "seg-cursor-sw-02",
+        "completed_model_call_id": "mcall-cursor-sw-02",
+        "completed": true,
+        "recipient_profile": {
+          "harness_id": "cursor",
+          "provider_endpoint_digest": "sha256:1aa546faa3106fd019845998f8742f7ad06d9ccb2404a9a5e40b65405568ef44",
+          "model_config_digest": "sha256:762c06981a3ebfcf82b4e34aa710b6732484d979f1bd623a1e45d4ac5db97875",
+          "account_digest": "sha256:f0f5238d8be4460bb9ef678e07bdc245dae3691ef42038369de0cbe4761dbe53"
+        }
+      },
+      "evidence_status": "fixture_verified_contract",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": false,
+        "must_open_new_segment": true,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 2,
+        "expected_committed_event_sequences": [
+          1,
+          2
+        ],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "cursor_duplicate_exact_retry",
+      "scenario": "duplicate_exact_retry",
+      "description": "Exact duplicate event on (producer_stream, sequence) deduplicates cleanly.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "princ-cursor-readiness-01",
+          "repo_id": "repo-cursor-readiness-01",
+          "checkout_id": "chk-cursor-readiness-a",
+          "producer_stream": "stream-cursor-readiness-01",
+          "task_id": "task-cursor-readiness-01"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "evt-cursor-dup-01",
+            "producer_stream": "stream-cursor-readiness-01",
+            "sequence": 1,
+            "harness_id": "cursor",
+            "kind": "user_prompt",
+            "recorded_at": "2026-12-06T04:01:00Z",
+            "payload": {
+              "text": "retry payload"
+            },
+            "session_ref": "sha256:a562d4e331f27b4f4b02e2eef82420961ac856134db3278865814ed48ce325f6",
+            "source_metadata": {
+              "probe_mode": "synthetic_readiness_fixture"
+            }
+          },
+          {
+            "record_kind": "event",
+            "event_id": "evt-cursor-dup-01",
+            "producer_stream": "stream-cursor-readiness-01",
+            "sequence": 1,
+            "harness_id": "cursor",
+            "kind": "user_prompt",
+            "recorded_at": "2026-12-06T04:01:00Z",
+            "payload": {
+              "text": "retry payload"
+            },
+            "session_ref": "sha256:a562d4e331f27b4f4b02e2eef82420961ac856134db3278865814ed48ce325f6",
+            "source_metadata": {
+              "probe_mode": "synthetic_readiness_fixture"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "dedup",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "event",
+          "event_id": "evt-cursor-dup-01",
+          "producer_stream": "stream-cursor-readiness-01",
+          "sequence": 1,
+          "harness_id": "cursor",
+          "kind": "user_prompt",
+          "recorded_at": "2026-12-06T04:01:00Z",
+          "payload": {
+            "text": "retry payload"
+          },
+          "session_ref": "sha256:a562d4e331f27b4f4b02e2eef82420961ac856134db3278865814ed48ce325f6",
+          "source_metadata": {
+            "probe_mode": "synthetic_readiness_fixture"
+          }
+        }
+      ],
+      "expected_session_segments": [],
+      "expected_exposure_evidence": "local_only",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_verified_contract",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": false,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 1,
+        "expected_committed_event_sequences": [
+          1
+        ],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "cursor_duplicate_conflict_reject",
+      "scenario": "duplicate_conflicting_sequence",
+      "description": "Conflicting payload at same (producer_stream, sequence) rejects with idempotency_conflict.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "princ-cursor-readiness-01",
+          "repo_id": "repo-cursor-readiness-01",
+          "checkout_id": "chk-cursor-readiness-a",
+          "producer_stream": "stream-cursor-readiness-01",
+          "task_id": "task-cursor-readiness-01"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "evt-cursor-dup-01",
+            "producer_stream": "stream-cursor-readiness-01",
+            "sequence": 1,
+            "harness_id": "cursor",
+            "kind": "user_prompt",
+            "recorded_at": "2026-12-06T04:01:00Z",
+            "payload": {
+              "text": "retry payload"
+            },
+            "session_ref": "sha256:a562d4e331f27b4f4b02e2eef82420961ac856134db3278865814ed48ce325f6",
+            "source_metadata": {
+              "probe_mode": "synthetic_readiness_fixture"
+            }
+          },
+          {
+            "record_kind": "event",
+            "event_id": "evt-cursor-dup-01",
+            "producer_stream": "stream-cursor-readiness-01",
+            "sequence": 1,
+            "harness_id": "cursor",
+            "kind": "user_prompt",
+            "recorded_at": "2026-12-06T04:01:00Z",
+            "payload": {
+              "text": "DIFFERENT conflicting payload"
+            },
+            "session_ref": "sha256:a562d4e331f27b4f4b02e2eef82420961ac856134db3278865814ed48ce325f6",
+            "source_metadata": {
+              "probe_mode": "synthetic_readiness_fixture"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "reject",
+      "waiting_for_data": false,
+      "expected_error_code": "idempotency_conflict",
+      "expected_envelopes": [],
+      "expected_session_segments": [],
+      "expected_exposure_evidence": "unknown",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_fail_closed",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 0,
+        "expected_committed_event_sequences": [],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "cursor_missing_required_fields_reject",
+      "scenario": "missing_required_fields",
+      "description": "Event missing recorded_at and payload fails closed with invalid_input.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "princ-cursor-readiness-01",
+          "repo_id": "repo-cursor-readiness-01",
+          "checkout_id": "chk-cursor-readiness-a",
+          "producer_stream": "stream-cursor-readiness-01",
+          "task_id": "task-cursor-readiness-01"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "evt-cursor-bad-01",
+            "producer_stream": "stream-cursor-readiness-01",
+            "sequence": 1,
+            "harness_id": "cursor"
+          }
+        ]
+      },
+      "expected_outcome": "reject",
+      "waiting_for_data": false,
+      "expected_error_code": "invalid_input",
+      "expected_envelopes": [],
+      "expected_session_segments": [],
+      "expected_exposure_evidence": "unknown",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_fail_closed",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": false,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 0,
+        "expected_committed_event_sequences": [],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "cursor_forged_client_attribution_reject",
+      "scenario": "forged_client_attribution",
+      "description": "Client-supplied FORBIDDEN_CLIENT_CAPTURE_KEYS reject fail-closed with empty envelopes.",
+      "sanitized_input": {
+        "channel_kind": "model_io",
+        "binding": {
+          "principal_id": "princ-cursor-readiness-01",
+          "repo_id": "repo-cursor-readiness-01",
+          "checkout_id": "chk-cursor-readiness-a",
+          "producer_stream": "stream-cursor-readiness-01",
+          "task_id": "task-cursor-readiness-01"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "evt-cursor-forged-01",
+            "producer_stream": "stream-cursor-readiness-01",
+            "sequence": 1,
+            "harness_id": "cursor",
+            "kind": "user_prompt",
+            "recorded_at": "2026-12-06T04:01:00Z",
+            "payload": {
+              "text": "forged",
+              "exposure_evidence": "sent_to_recipient"
+            },
+            "session_ref": "sha256:a562d4e331f27b4f4b02e2eef82420961ac856134db3278865814ed48ce325f6",
+            "source_metadata": {
+              "probe_mode": "synthetic_readiness_fixture"
+            },
+            "source": "tool_observed",
+            "session_id": "FORBIDDEN_RAW_SESSION_ID_CANARY"
+          }
+        ]
+      },
+      "expected_outcome": "reject",
+      "waiting_for_data": false,
+      "expected_error_code": "invalid_input",
+      "expected_envelopes": [],
+      "expected_session_segments": [],
+      "expected_exposure_evidence": "unknown",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_fail_closed",
+      "assertions": {
+        "must_reject_forbidden_keys": true,
+        "must_preserve_watermark": false,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 0,
+        "expected_committed_event_sequences": [],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "cursor_out_of_order_watermark_gap",
+      "scenario": "out_of_order_late_sequence",
+      "description": "Seq 1 and 3 commit while seq 2 is pending; contiguous watermark stays at 1 and seq 2 stays unacked.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "princ-cursor-readiness-01",
+          "repo_id": "repo-cursor-readiness-01",
+          "checkout_id": "chk-cursor-readiness-a",
+          "producer_stream": "stream-cursor-readiness-01",
+          "task_id": "task-cursor-readiness-01"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "evt-cursor-ooo-01",
+            "producer_stream": "stream-cursor-readiness-01",
+            "sequence": 1,
+            "harness_id": "cursor",
+            "kind": "user_prompt",
+            "recorded_at": "2026-12-06T04:01:00Z",
+            "payload": {
+              "step": 1
+            },
+            "session_ref": "sha256:a562d4e331f27b4f4b02e2eef82420961ac856134db3278865814ed48ce325f6",
+            "source_metadata": {
+              "probe_mode": "synthetic_readiness_fixture"
+            }
+          },
+          {
+            "record_kind": "event",
+            "event_id": "evt-cursor-ooo-03",
+            "producer_stream": "stream-cursor-readiness-01",
+            "sequence": 3,
+            "harness_id": "cursor",
+            "kind": "command_result",
+            "recorded_at": "2026-12-06T04:03:00Z",
+            "payload": {
+              "step": 3
+            },
+            "session_ref": "sha256:a562d4e331f27b4f4b02e2eef82420961ac856134db3278865814ed48ce325f6",
+            "source_metadata": {
+              "probe_mode": "synthetic_readiness_fixture"
+            }
+          }
+        ]
+      },
+      "expected_outcome": "accept",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "event",
+          "event_id": "evt-cursor-ooo-01",
+          "producer_stream": "stream-cursor-readiness-01",
+          "sequence": 1,
+          "harness_id": "cursor",
+          "kind": "user_prompt",
+          "recorded_at": "2026-12-06T04:01:00Z",
+          "payload": {
+            "step": 1
+          },
+          "session_ref": "sha256:a562d4e331f27b4f4b02e2eef82420961ac856134db3278865814ed48ce325f6",
+          "source_metadata": {
+            "probe_mode": "synthetic_readiness_fixture"
+          }
+        },
+        {
+          "record_kind": "event",
+          "event_id": "evt-cursor-ooo-03",
+          "producer_stream": "stream-cursor-readiness-01",
+          "sequence": 3,
+          "harness_id": "cursor",
+          "kind": "command_result",
+          "recorded_at": "2026-12-06T04:03:00Z",
+          "payload": {
+            "step": 3
+          },
+          "session_ref": "sha256:a562d4e331f27b4f4b02e2eef82420961ac856134db3278865814ed48ce325f6",
+          "source_metadata": {
+            "probe_mode": "synthetic_readiness_fixture"
+          }
+        }
+      ],
+      "expected_session_segments": [],
+      "expected_exposure_evidence": "local_only",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_verified_contract",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 1,
+        "expected_committed_event_sequences": [
+          1,
+          3
+        ],
+        "expected_acked_producer_gap_sequences": []
+      }
+    },
+    {
+      "case_id": "cursor_producer_gap_separated_ack",
+      "scenario": "producer_capture_gap_ack_separation",
+      "description": "ProducerCaptureGap seq 2 ACKs into acked_producer_gap_sequences without advancing contiguous Event watermark.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "princ-cursor-readiness-01",
+          "repo_id": "repo-cursor-readiness-01",
+          "checkout_id": "chk-cursor-readiness-a",
+          "producer_stream": "stream-cursor-readiness-01",
+          "task_id": "task-cursor-readiness-01"
+        },
+        "raw_events": [
+          {
+            "record_kind": "event",
+            "event_id": "evt-cursor-ooo-01",
+            "producer_stream": "stream-cursor-readiness-01",
+            "sequence": 1,
+            "harness_id": "cursor",
+            "kind": "user_prompt",
+            "recorded_at": "2026-12-06T04:01:00Z",
+            "payload": {
+              "step": 1
+            },
+            "session_ref": "sha256:a562d4e331f27b4f4b02e2eef82420961ac856134db3278865814ed48ce325f6",
+            "source_metadata": {
+              "probe_mode": "synthetic_readiness_fixture"
+            }
+          },
+          {
+            "record_kind": "capture_gap",
+            "gap_id": "gap-cursor-02",
+            "producer_stream": "stream-cursor-readiness-01",
+            "sequence": 2,
+            "reason": "hook_timeout",
+            "recorded_at": "2026-12-06T04:02:00Z",
+            "estimated_count": 1,
+            "duration_ms": 2005
+          }
+        ]
+      },
+      "expected_outcome": "capture_gap",
+      "waiting_for_data": false,
+      "expected_error_code": null,
+      "expected_envelopes": [
+        {
+          "record_kind": "event",
+          "event_id": "evt-cursor-ooo-01",
+          "producer_stream": "stream-cursor-readiness-01",
+          "sequence": 1,
+          "harness_id": "cursor",
+          "kind": "user_prompt",
+          "recorded_at": "2026-12-06T04:01:00Z",
+          "payload": {
+            "step": 1
+          },
+          "session_ref": "sha256:a562d4e331f27b4f4b02e2eef82420961ac856134db3278865814ed48ce325f6",
+          "source_metadata": {
+            "probe_mode": "synthetic_readiness_fixture"
+          }
+        },
+        {
+          "record_kind": "capture_gap",
+          "gap_id": "gap-cursor-02",
+          "producer_stream": "stream-cursor-readiness-01",
+          "sequence": 2,
+          "reason": "hook_timeout",
+          "recorded_at": "2026-12-06T04:02:00Z",
+          "estimated_count": 1,
+          "duration_ms": 2005
+        }
+      ],
+      "expected_session_segments": [],
+      "expected_exposure_evidence": "unknown",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_verified_contract",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 1,
+        "expected_committed_event_sequences": [
+          1
+        ],
+        "expected_acked_producer_gap_sequences": [
+          2
+        ]
+      }
+    },
+    {
+      "case_id": "cursor_truncated_tail_wait_for_data",
+      "scenario": "partial_truncated_write",
+      "description": "Partial/truncated JSONL record sets waiting_for_data=true and preserves watermark without dropping bytes.",
+      "sanitized_input": {
+        "channel_kind": "local_capture",
+        "binding": {
+          "principal_id": "princ-cursor-readiness-01",
+          "repo_id": "repo-cursor-readiness-01",
+          "checkout_id": "chk-cursor-readiness-a",
+          "producer_stream": "stream-cursor-readiness-01",
+          "task_id": "task-cursor-readiness-01"
+        },
+        "raw_events": [
+          {
+            "partial_line_detected": true,
+            "byte_offset": 128
+          }
+        ]
+      },
+      "expected_outcome": "wait_for_data",
+      "waiting_for_data": true,
+      "expected_error_code": null,
+      "expected_envelopes": [],
+      "expected_session_segments": [],
+      "expected_exposure_evidence": "unknown",
+      "model_exchange_proof": null,
+      "evidence_status": "fixture_waiting_for_data",
+      "assertions": {
+        "must_reject_forbidden_keys": false,
+        "must_preserve_watermark": true,
+        "must_open_new_segment": false,
+        "must_not_delete_unacked_event": true,
+        "expected_contiguous_event_acked_through": 0,
+        "expected_committed_event_sequences": [],
+        "expected_acked_producer_gap_sequences": []
+      }
+    }
+  ]
+}

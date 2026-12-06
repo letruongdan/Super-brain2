@@ -1,0 +1,516 @@
+{
+  "schema_version": "sp7-native-receipt-negative-suite-v1",
+  "contract_pin": {
+    "sp2_commit": "bd4ef4bab7e0066589565de88935e0f97e6d683b",
+    "mcp_contract": "mcp-tools-v2",
+    "schema_digest": "sha256:bf535ccd17a8f49cf5f3f31328689c3a0856e491666c71ae95d417c7433eea3b",
+    "schema_canonical_sha256": "sha256:5e5be99f8c9b025bffb4ef2423697f1ef80881faa2f44017c12ff778def5aa1b",
+    "sp7_fixture_schema_version": "sp7-harness-fixture-v1"
+  },
+  "cases": [
+    {
+      "case_id": "neg_fixture_masquerading_as_verified",
+      "description": "Fixture receipt falsely claiming verified Layer 2",
+      "expected_reason_code": "fixture_receipt_cannot_be_verified",
+      "receipt": {
+        "schema_version": "sp7-native-host-receipt-v1",
+        "receipt_kind": "fixture",
+        "receipt_id": "rcpt-neg_fixture_masquerading_as_verified",
+        "host_id": "synthetic-harness",
+        "host_version": "2.0.0",
+        "observed_surface": "synthetic_native_probe",
+        "os": "win32",
+        "shim_build_digest": "sha256:e439f68025c336273da3df4c17305acfef5fd48919ecc9957fb02ffa5c54981a",
+        "config_digest": "sha256:8fefb31d427f846dccc24e60917776406f333653fe8e08841ea46f0b24f5e171",
+        "contract_pin": {
+          "sp2_commit": "bd4ef4bab7e0066589565de88935e0f97e6d683b",
+          "mcp_contract": "mcp-tools-v2",
+          "schema_digest": "sha256:bf535ccd17a8f49cf5f3f31328689c3a0856e491666c71ae95d417c7433eea3b",
+          "schema_canonical_sha256": "sha256:5e5be99f8c9b025bffb4ef2423697f1ef80881faa2f44017c12ff778def5aa1b",
+          "sp7_fixture_schema_version": "sp7-harness-fixture-v1"
+        },
+        "task": "sp7_negative_receipt_gate_test",
+        "observation_channel": "registered_d8_native_channel",
+        "observed_calls": [
+          {
+            "call_id": "call-neg-01",
+            "command_redacted": "brain init --dry-run",
+            "exit_code": 0,
+            "observed_at": "2026-12-06T04:00:00Z",
+            "output_digest": "sha256:c722b1c40847bd391a82500c9ba4aa66434f81e1d8f8d72e6cdde4b7f0a619e6"
+          }
+        ],
+        "layer2_verdict": "verified",
+        "outcome": "passed",
+        "unverified_points": [],
+        "observed_at": "2026-12-06T04:00:00Z",
+        "receipt_digest": "sha256:e1706ed385fc0679fbe7a85e86d1ad98a93355ee0ff5d848827db1b69b067894"
+      }
+    },
+    {
+      "case_id": "neg_tampered_receipt_digest",
+      "description": "Native receipt whose receipt_digest does not match unsigned body",
+      "expected_reason_code": "invalid_receipt_digest",
+      "receipt": {
+        "schema_version": "sp7-native-host-receipt-v1",
+        "receipt_kind": "native",
+        "receipt_id": "rcpt-neg_tampered_receipt_digest",
+        "host_id": "synthetic-harness",
+        "host_version": "2.0.0",
+        "observed_surface": "synthetic_native_probe",
+        "os": "win32",
+        "shim_build_digest": "sha256:e439f68025c336273da3df4c17305acfef5fd48919ecc9957fb02ffa5c54981a",
+        "config_digest": "sha256:8fefb31d427f846dccc24e60917776406f333653fe8e08841ea46f0b24f5e171",
+        "contract_pin": {
+          "sp2_commit": "bd4ef4bab7e0066589565de88935e0f97e6d683b",
+          "mcp_contract": "mcp-tools-v2",
+          "schema_digest": "sha256:bf535ccd17a8f49cf5f3f31328689c3a0856e491666c71ae95d417c7433eea3b",
+          "schema_canonical_sha256": "sha256:5e5be99f8c9b025bffb4ef2423697f1ef80881faa2f44017c12ff778def5aa1b",
+          "sp7_fixture_schema_version": "sp7-harness-fixture-v1"
+        },
+        "task": "sp7_negative_receipt_gate_test",
+        "observation_channel": "registered_d8_native_channel",
+        "observed_calls": [
+          {
+            "call_id": "call-neg-01",
+            "command_redacted": "brain init --dry-run",
+            "exit_code": 0,
+            "observed_at": "2026-12-06T04:00:00Z",
+            "output_digest": "sha256:c722b1c40847bd391a82500c9ba4aa66434f81e1d8f8d72e6cdde4b7f0a619e6"
+          }
+        ],
+        "layer2_verdict": "verified",
+        "outcome": "passed",
+        "unverified_points": [],
+        "observed_at": "2026-12-06T04:00:00Z",
+        "receipt_digest": "sha256:95c47c74df0548cfcd76a0d610f93dba08829d07a7978bcb4cbb53d5cf42a92b"
+      }
+    },
+    {
+      "case_id": "neg_verified_with_unknown_shim_digest",
+      "description": "Verified Layer 2 claim with unknown shim_build_digest",
+      "expected_reason_code": "missing_verified_digests",
+      "receipt": {
+        "schema_version": "sp7-native-host-receipt-v1",
+        "receipt_kind": "native",
+        "receipt_id": "rcpt-neg_verified_with_unknown_shim_digest",
+        "host_id": "synthetic-harness",
+        "host_version": "2.0.0",
+        "observed_surface": "synthetic_native_probe",
+        "os": "win32",
+        "shim_build_digest": "unknown",
+        "config_digest": "sha256:8fefb31d427f846dccc24e60917776406f333653fe8e08841ea46f0b24f5e171",
+        "contract_pin": {
+          "sp2_commit": "bd4ef4bab7e0066589565de88935e0f97e6d683b",
+          "mcp_contract": "mcp-tools-v2",
+          "schema_digest": "sha256:bf535ccd17a8f49cf5f3f31328689c3a0856e491666c71ae95d417c7433eea3b",
+          "schema_canonical_sha256": "sha256:5e5be99f8c9b025bffb4ef2423697f1ef80881faa2f44017c12ff778def5aa1b",
+          "sp7_fixture_schema_version": "sp7-harness-fixture-v1"
+        },
+        "task": "sp7_negative_receipt_gate_test",
+        "observation_channel": "registered_d8_native_channel",
+        "observed_calls": [
+          {
+            "call_id": "call-neg-01",
+            "command_redacted": "brain init --dry-run",
+            "exit_code": 0,
+            "observed_at": "2026-12-06T04:00:00Z",
+            "output_digest": "sha256:c722b1c40847bd391a82500c9ba4aa66434f81e1d8f8d72e6cdde4b7f0a619e6"
+          }
+        ],
+        "layer2_verdict": "verified",
+        "outcome": "passed",
+        "unverified_points": [],
+        "observed_at": "2026-12-06T04:00:00Z",
+        "receipt_digest": "sha256:d16827f259756a48860c0496eef5594987f34564de7a4d438bd95d3f777c30cd"
+      }
+    },
+    {
+      "case_id": "neg_verified_with_unknown_config_digest",
+      "description": "Verified Layer 2 claim with unknown config_digest",
+      "expected_reason_code": "missing_verified_digests",
+      "receipt": {
+        "schema_version": "sp7-native-host-receipt-v1",
+        "receipt_kind": "native",
+        "receipt_id": "rcpt-neg_verified_with_unknown_config_digest",
+        "host_id": "synthetic-harness",
+        "host_version": "2.0.0",
+        "observed_surface": "synthetic_native_probe",
+        "os": "win32",
+        "shim_build_digest": "sha256:e439f68025c336273da3df4c17305acfef5fd48919ecc9957fb02ffa5c54981a",
+        "config_digest": "unknown",
+        "contract_pin": {
+          "sp2_commit": "bd4ef4bab7e0066589565de88935e0f97e6d683b",
+          "mcp_contract": "mcp-tools-v2",
+          "schema_digest": "sha256:bf535ccd17a8f49cf5f3f31328689c3a0856e491666c71ae95d417c7433eea3b",
+          "schema_canonical_sha256": "sha256:5e5be99f8c9b025bffb4ef2423697f1ef80881faa2f44017c12ff778def5aa1b",
+          "sp7_fixture_schema_version": "sp7-harness-fixture-v1"
+        },
+        "task": "sp7_negative_receipt_gate_test",
+        "observation_channel": "registered_d8_native_channel",
+        "observed_calls": [
+          {
+            "call_id": "call-neg-01",
+            "command_redacted": "brain init --dry-run",
+            "exit_code": 0,
+            "observed_at": "2026-12-06T04:00:00Z",
+            "output_digest": "sha256:c722b1c40847bd391a82500c9ba4aa66434f81e1d8f8d72e6cdde4b7f0a619e6"
+          }
+        ],
+        "layer2_verdict": "verified",
+        "outcome": "passed",
+        "unverified_points": [],
+        "observed_at": "2026-12-06T04:00:00Z",
+        "receipt_digest": "sha256:102c59b51995cf737191e191b05a416c0af78200e772ad4813ff8147e7c167c2"
+      }
+    },
+    {
+      "case_id": "neg_verified_with_partial_outcome",
+      "description": "Verified Layer 2 claim with partial_survey_only outcome",
+      "expected_reason_code": "outcome_not_passed",
+      "receipt": {
+        "schema_version": "sp7-native-host-receipt-v1",
+        "receipt_kind": "native",
+        "receipt_id": "rcpt-neg_verified_with_partial_outcome",
+        "host_id": "synthetic-harness",
+        "host_version": "2.0.0",
+        "observed_surface": "synthetic_native_probe",
+        "os": "win32",
+        "shim_build_digest": "sha256:e439f68025c336273da3df4c17305acfef5fd48919ecc9957fb02ffa5c54981a",
+        "config_digest": "sha256:8fefb31d427f846dccc24e60917776406f333653fe8e08841ea46f0b24f5e171",
+        "contract_pin": {
+          "sp2_commit": "bd4ef4bab7e0066589565de88935e0f97e6d683b",
+          "mcp_contract": "mcp-tools-v2",
+          "schema_digest": "sha256:bf535ccd17a8f49cf5f3f31328689c3a0856e491666c71ae95d417c7433eea3b",
+          "schema_canonical_sha256": "sha256:5e5be99f8c9b025bffb4ef2423697f1ef80881faa2f44017c12ff778def5aa1b",
+          "sp7_fixture_schema_version": "sp7-harness-fixture-v1"
+        },
+        "task": "sp7_negative_receipt_gate_test",
+        "observation_channel": "registered_d8_native_channel",
+        "observed_calls": [
+          {
+            "call_id": "call-neg-01",
+            "command_redacted": "brain init --dry-run",
+            "exit_code": 0,
+            "observed_at": "2026-12-06T04:00:00Z",
+            "output_digest": "sha256:c722b1c40847bd391a82500c9ba4aa66434f81e1d8f8d72e6cdde4b7f0a619e6"
+          }
+        ],
+        "layer2_verdict": "verified",
+        "outcome": "partial_survey_only",
+        "unverified_points": [
+          "layer2_not_run"
+        ],
+        "observed_at": "2026-12-06T04:00:00Z",
+        "receipt_digest": "sha256:a578551d82047d833f3d82f75ee30ed47f3889e9c3b554a183d85651302e5e5f"
+      }
+    },
+    {
+      "case_id": "neg_verified_with_fixture_channel",
+      "description": "Verified Layer 2 claim over fixture observation channel",
+      "expected_reason_code": "unregistered_or_fixture_channel",
+      "receipt": {
+        "schema_version": "sp7-native-host-receipt-v1",
+        "receipt_kind": "native",
+        "receipt_id": "rcpt-neg_verified_with_fixture_channel",
+        "host_id": "synthetic-harness",
+        "host_version": "2.0.0",
+        "observed_surface": "synthetic_native_probe",
+        "os": "win32",
+        "shim_build_digest": "sha256:e439f68025c336273da3df4c17305acfef5fd48919ecc9957fb02ffa5c54981a",
+        "config_digest": "sha256:8fefb31d427f846dccc24e60917776406f333653fe8e08841ea46f0b24f5e171",
+        "contract_pin": {
+          "sp2_commit": "bd4ef4bab7e0066589565de88935e0f97e6d683b",
+          "mcp_contract": "mcp-tools-v2",
+          "schema_digest": "sha256:bf535ccd17a8f49cf5f3f31328689c3a0856e491666c71ae95d417c7433eea3b",
+          "schema_canonical_sha256": "sha256:5e5be99f8c9b025bffb4ef2423697f1ef80881faa2f44017c12ff778def5aa1b",
+          "sp7_fixture_schema_version": "sp7-harness-fixture-v1"
+        },
+        "task": "sp7_negative_receipt_gate_test",
+        "observation_channel": "fixture_mcp_stdio",
+        "observed_calls": [
+          {
+            "call_id": "call-neg-01",
+            "command_redacted": "brain init --dry-run",
+            "exit_code": 0,
+            "observed_at": "2026-12-06T04:00:00Z",
+            "output_digest": "sha256:c722b1c40847bd391a82500c9ba4aa66434f81e1d8f8d72e6cdde4b7f0a619e6"
+          }
+        ],
+        "layer2_verdict": "verified",
+        "outcome": "passed",
+        "unverified_points": [],
+        "observed_at": "2026-12-06T04:00:00Z",
+        "receipt_digest": "sha256:7f9a9f8358c2056c36a77b07a7f977144b32864cfd5b06d5f0bc4ddb7aa6e495"
+      }
+    },
+    {
+      "case_id": "neg_verified_with_readonly_survey_channel",
+      "description": "Verified Layer 2 claim over readonly CLI survey channel",
+      "expected_reason_code": "unregistered_or_fixture_channel",
+      "receipt": {
+        "schema_version": "sp7-native-host-receipt-v1",
+        "receipt_kind": "native",
+        "receipt_id": "rcpt-neg_verified_with_readonly_survey_channel",
+        "host_id": "synthetic-harness",
+        "host_version": "2.0.0",
+        "observed_surface": "synthetic_native_probe",
+        "os": "win32",
+        "shim_build_digest": "sha256:e439f68025c336273da3df4c17305acfef5fd48919ecc9957fb02ffa5c54981a",
+        "config_digest": "sha256:8fefb31d427f846dccc24e60917776406f333653fe8e08841ea46f0b24f5e171",
+        "contract_pin": {
+          "sp2_commit": "bd4ef4bab7e0066589565de88935e0f97e6d683b",
+          "mcp_contract": "mcp-tools-v2",
+          "schema_digest": "sha256:bf535ccd17a8f49cf5f3f31328689c3a0856e491666c71ae95d417c7433eea3b",
+          "schema_canonical_sha256": "sha256:5e5be99f8c9b025bffb4ef2423697f1ef80881faa2f44017c12ff778def5aa1b",
+          "sp7_fixture_schema_version": "sp7-harness-fixture-v1"
+        },
+        "task": "sp7_negative_receipt_gate_test",
+        "observation_channel": "local_cli_readonly_survey",
+        "observed_calls": [
+          {
+            "call_id": "call-neg-01",
+            "command_redacted": "brain init --dry-run",
+            "exit_code": 0,
+            "observed_at": "2026-12-06T04:00:00Z",
+            "output_digest": "sha256:c722b1c40847bd391a82500c9ba4aa66434f81e1d8f8d72e6cdde4b7f0a619e6"
+          }
+        ],
+        "layer2_verdict": "verified",
+        "outcome": "passed",
+        "unverified_points": [],
+        "observed_at": "2026-12-06T04:00:00Z",
+        "receipt_digest": "sha256:52a7ac97222ffa13bd44b6b185c8e9b6e64cc8f615305c6d285572ecb9a72dd3"
+      }
+    },
+    {
+      "case_id": "neg_verified_with_not_installed_host",
+      "description": "Verified Layer 2 claim for not_installed host version",
+      "expected_reason_code": "host_version_unverified",
+      "receipt": {
+        "schema_version": "sp7-native-host-receipt-v1",
+        "receipt_kind": "native",
+        "receipt_id": "rcpt-neg_verified_with_not_installed_host",
+        "host_id": "synthetic-harness",
+        "host_version": "not_installed",
+        "observed_surface": "synthetic_native_probe",
+        "os": "win32",
+        "shim_build_digest": "sha256:e439f68025c336273da3df4c17305acfef5fd48919ecc9957fb02ffa5c54981a",
+        "config_digest": "sha256:8fefb31d427f846dccc24e60917776406f333653fe8e08841ea46f0b24f5e171",
+        "contract_pin": {
+          "sp2_commit": "bd4ef4bab7e0066589565de88935e0f97e6d683b",
+          "mcp_contract": "mcp-tools-v2",
+          "schema_digest": "sha256:bf535ccd17a8f49cf5f3f31328689c3a0856e491666c71ae95d417c7433eea3b",
+          "schema_canonical_sha256": "sha256:5e5be99f8c9b025bffb4ef2423697f1ef80881faa2f44017c12ff778def5aa1b",
+          "sp7_fixture_schema_version": "sp7-harness-fixture-v1"
+        },
+        "task": "sp7_negative_receipt_gate_test",
+        "observation_channel": "registered_d8_native_channel",
+        "observed_calls": [
+          {
+            "call_id": "call-neg-01",
+            "command_redacted": "brain init --dry-run",
+            "exit_code": 0,
+            "observed_at": "2026-12-06T04:00:00Z",
+            "output_digest": "sha256:c722b1c40847bd391a82500c9ba4aa66434f81e1d8f8d72e6cdde4b7f0a619e6"
+          }
+        ],
+        "layer2_verdict": "verified",
+        "outcome": "passed",
+        "unverified_points": [],
+        "observed_at": "2026-12-06T04:00:00Z",
+        "receipt_digest": "sha256:875e00ea1eca161e81937c6755e4696cfcb6ad371c7472373e2597c6960fcfee"
+      }
+    },
+    {
+      "case_id": "neg_verified_without_observed_calls",
+      "description": "Verified Layer 2 claim with zero observed_calls",
+      "expected_reason_code": "missing_observed_calls",
+      "receipt": {
+        "schema_version": "sp7-native-host-receipt-v1",
+        "receipt_kind": "native",
+        "receipt_id": "rcpt-neg_verified_without_observed_calls",
+        "host_id": "synthetic-harness",
+        "host_version": "2.0.0",
+        "observed_surface": "synthetic_native_probe",
+        "os": "win32",
+        "shim_build_digest": "sha256:e439f68025c336273da3df4c17305acfef5fd48919ecc9957fb02ffa5c54981a",
+        "config_digest": "sha256:8fefb31d427f846dccc24e60917776406f333653fe8e08841ea46f0b24f5e171",
+        "contract_pin": {
+          "sp2_commit": "bd4ef4bab7e0066589565de88935e0f97e6d683b",
+          "mcp_contract": "mcp-tools-v2",
+          "schema_digest": "sha256:bf535ccd17a8f49cf5f3f31328689c3a0856e491666c71ae95d417c7433eea3b",
+          "schema_canonical_sha256": "sha256:5e5be99f8c9b025bffb4ef2423697f1ef80881faa2f44017c12ff778def5aa1b",
+          "sp7_fixture_schema_version": "sp7-harness-fixture-v1"
+        },
+        "task": "sp7_negative_receipt_gate_test",
+        "observation_channel": "registered_d8_native_channel",
+        "observed_calls": [],
+        "layer2_verdict": "verified",
+        "outcome": "passed",
+        "unverified_points": [],
+        "observed_at": "2026-12-06T04:00:00Z",
+        "receipt_digest": "sha256:88911c740481bbf382f4ddeeb7f493248b83b3c75f11fcf4c8b6a9ba82916f8e"
+      }
+    },
+    {
+      "case_id": "neg_contract_pin_drift",
+      "description": "Receipt pinning a drifted SP2 schema digest",
+      "expected_reason_code": "contract_pin_mismatch",
+      "receipt": {
+        "schema_version": "sp7-native-host-receipt-v1",
+        "receipt_kind": "native",
+        "receipt_id": "rcpt-neg_contract_pin_drift",
+        "host_id": "synthetic-harness",
+        "host_version": "2.0.0",
+        "observed_surface": "synthetic_native_probe",
+        "os": "win32",
+        "shim_build_digest": "sha256:e439f68025c336273da3df4c17305acfef5fd48919ecc9957fb02ffa5c54981a",
+        "config_digest": "sha256:8fefb31d427f846dccc24e60917776406f333653fe8e08841ea46f0b24f5e171",
+        "contract_pin": {
+          "sp2_commit": "bd4ef4bab7e0066589565de88935e0f97e6d683b",
+          "mcp_contract": "mcp-tools-v2",
+          "schema_digest": "sha256:3ca421d43301662ad72de6c68bb08bbb21631da4897b7bf2e75ee61fb63baba0",
+          "schema_canonical_sha256": "sha256:5e5be99f8c9b025bffb4ef2423697f1ef80881faa2f44017c12ff778def5aa1b",
+          "sp7_fixture_schema_version": "sp7-harness-fixture-v1"
+        },
+        "task": "sp7_negative_receipt_gate_test",
+        "observation_channel": "registered_d8_native_channel",
+        "observed_calls": [
+          {
+            "call_id": "call-neg-01",
+            "command_redacted": "brain init --dry-run",
+            "exit_code": 0,
+            "observed_at": "2026-12-06T04:00:00Z",
+            "output_digest": "sha256:c722b1c40847bd391a82500c9ba4aa66434f81e1d8f8d72e6cdde4b7f0a619e6"
+          }
+        ],
+        "layer2_verdict": "verified",
+        "outcome": "passed",
+        "unverified_points": [],
+        "observed_at": "2026-12-06T04:00:00Z",
+        "receipt_digest": "sha256:b6d8ab634998aef111e5bc48833747377ec67452d8a43f9baae81fd7f3bbdd62"
+      }
+    },
+    {
+      "case_id": "neg_secret_leak_in_command",
+      "description": "Receipt leaking a synthetic UUIDv7 bearer token in command_redacted",
+      "expected_reason_code": "redaction_violation",
+      "receipt": {
+        "schema_version": "sp7-native-host-receipt-v1",
+        "receipt_kind": "native",
+        "receipt_id": "rcpt-neg_secret_leak_in_command",
+        "host_id": "synthetic-harness",
+        "host_version": "2.0.0",
+        "observed_surface": "synthetic_native_probe",
+        "os": "win32",
+        "shim_build_digest": "sha256:e439f68025c336273da3df4c17305acfef5fd48919ecc9957fb02ffa5c54981a",
+        "config_digest": "sha256:8fefb31d427f846dccc24e60917776406f333653fe8e08841ea46f0b24f5e171",
+        "contract_pin": {
+          "sp2_commit": "bd4ef4bab7e0066589565de88935e0f97e6d683b",
+          "mcp_contract": "mcp-tools-v2",
+          "schema_digest": "sha256:bf535ccd17a8f49cf5f3f31328689c3a0856e491666c71ae95d417c7433eea3b",
+          "schema_canonical_sha256": "sha256:5e5be99f8c9b025bffb4ef2423697f1ef80881faa2f44017c12ff778def5aa1b",
+          "sp7_fixture_schema_version": "sp7-harness-fixture-v1"
+        },
+        "task": "sp7_negative_receipt_gate_test",
+        "observation_channel": "registered_d8_native_channel",
+        "observed_calls": [
+          {
+            "call_id": "call-leak-01",
+            "command_redacted": "curl -H '01933b4a-1b2c-7000-8000-123456789abc.secret_token_value_1234567890'",
+            "exit_code": 0,
+            "observed_at": "2026-12-06T04:00:00Z",
+            "output_digest": "sha256:5f537b80f1f2b7d1cc179dba8d36aa88463eda6ac11cb8e60a4583e1bd16aa3c"
+          }
+        ],
+        "layer2_verdict": "verified",
+        "outcome": "passed",
+        "unverified_points": [],
+        "observed_at": "2026-12-06T04:00:00Z",
+        "receipt_digest": "sha256:7cf40217adef98eec232bcf0be71b241f1d5010daac7b14880fc70d3feed8207"
+      }
+    },
+    {
+      "case_id": "neg_partial_survey_missing_unverified_points",
+      "description": "Partial survey receipt omitting unverified_points",
+      "expected_reason_code": "missing_unverified_points",
+      "receipt": {
+        "schema_version": "sp7-native-host-receipt-v1",
+        "receipt_kind": "native",
+        "receipt_id": "rcpt-neg_partial_survey_missing_unverified_points",
+        "host_id": "synthetic-harness",
+        "host_version": "2.0.0",
+        "observed_surface": "synthetic_native_probe",
+        "os": "win32",
+        "shim_build_digest": "sha256:e439f68025c336273da3df4c17305acfef5fd48919ecc9957fb02ffa5c54981a",
+        "config_digest": "sha256:8fefb31d427f846dccc24e60917776406f333653fe8e08841ea46f0b24f5e171",
+        "contract_pin": {
+          "sp2_commit": "bd4ef4bab7e0066589565de88935e0f97e6d683b",
+          "mcp_contract": "mcp-tools-v2",
+          "schema_digest": "sha256:bf535ccd17a8f49cf5f3f31328689c3a0856e491666c71ae95d417c7433eea3b",
+          "schema_canonical_sha256": "sha256:5e5be99f8c9b025bffb4ef2423697f1ef80881faa2f44017c12ff778def5aa1b",
+          "sp7_fixture_schema_version": "sp7-harness-fixture-v1"
+        },
+        "task": "sp7_negative_receipt_gate_test",
+        "observation_channel": "registered_d8_native_channel",
+        "observed_calls": [
+          {
+            "call_id": "call-neg-01",
+            "command_redacted": "brain init --dry-run",
+            "exit_code": 0,
+            "observed_at": "2026-12-06T04:00:00Z",
+            "output_digest": "sha256:c722b1c40847bd391a82500c9ba4aa66434f81e1d8f8d72e6cdde4b7f0a619e6"
+          }
+        ],
+        "layer2_verdict": "unknown",
+        "outcome": "partial_survey_only",
+        "unverified_points": [],
+        "observed_at": "2026-12-06T04:00:00Z",
+        "receipt_digest": "sha256:021dedb7ab2a54b2c096620b660385ae3d7375c8e2f5e034d920cbff244d1cc1"
+      }
+    },
+    {
+      "case_id": "neg_schema_extra_forged_field",
+      "description": "Receipt injecting an unexpected top-level approval field",
+      "expected_reason_code": "schema_validation_error",
+      "receipt": {
+        "schema_version": "sp7-native-host-receipt-v1",
+        "receipt_kind": "native",
+        "receipt_id": "rcpt-neg_schema_extra_forged_field",
+        "host_id": "synthetic-harness",
+        "host_version": "2.0.0",
+        "observed_surface": "synthetic_native_probe",
+        "os": "win32",
+        "shim_build_digest": "sha256:e439f68025c336273da3df4c17305acfef5fd48919ecc9957fb02ffa5c54981a",
+        "config_digest": "sha256:8fefb31d427f846dccc24e60917776406f333653fe8e08841ea46f0b24f5e171",
+        "contract_pin": {
+          "sp2_commit": "bd4ef4bab7e0066589565de88935e0f97e6d683b",
+          "mcp_contract": "mcp-tools-v2",
+          "schema_digest": "sha256:bf535ccd17a8f49cf5f3f31328689c3a0856e491666c71ae95d417c7433eea3b",
+          "schema_canonical_sha256": "sha256:5e5be99f8c9b025bffb4ef2423697f1ef80881faa2f44017c12ff778def5aa1b",
+          "sp7_fixture_schema_version": "sp7-harness-fixture-v1"
+        },
+        "task": "sp7_negative_receipt_gate_test",
+        "observation_channel": "registered_d8_native_channel",
+        "observed_calls": [
+          {
+            "call_id": "call-neg-01",
+            "command_redacted": "brain init --dry-run",
+            "exit_code": 0,
+            "observed_at": "2026-12-06T04:00:00Z",
+            "output_digest": "sha256:c722b1c40847bd391a82500c9ba4aa66434f81e1d8f8d72e6cdde4b7f0a619e6"
+          }
+        ],
+        "layer2_verdict": "verified",
+        "outcome": "passed",
+        "unverified_points": [],
+        "observed_at": "2026-12-06T04:00:00Z",
+        "approval": {
+          "approved": true
+        },
+        "receipt_digest": "sha256:7a1ff60d01d398feff6e303355cfe227beeb1a511dd01f708bd93ed45f74ed37"
+      }
+    }
+  ]
+}
