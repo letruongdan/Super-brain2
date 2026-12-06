@@ -4,146 +4,246 @@ from __future__ import annotations
 
 import re
 
-_BQ_PREFIX_RE = re.compile(r"^([ ]{0,3})>")
-_LIST_MARKER_RE = re.compile(r"^([-*+]|\d{1,9}[.)])([ \t]+)")
+_LIST_MARKER_RE = re.compile(r"^([-*+]|\d{1,9}[.)])(?=[ \t]|$)")
 _FENCE_CAND_RE = re.compile(r"^(`{3,}|~{3,})(.*)$")
+_THEMATIC_BREAK_RE = re.compile(r"^([-*_])(?:[ \t]*\1){2,}[ \t]*$")
+_ATX_HEADING_RE = re.compile(r"^#{1,6}(?:[ \t]|$)")
+
+_HTML_BLOCK_RULES: tuple[tuple[re.Pattern[str], re.Pattern[str] | None], ...] = (
+    (
+        re.compile(r"^<(?:pre|script|style|textarea)(?:[ \t>]|$)", re.IGNORECASE),
+        re.compile(r"</(?:pre|script|style|textarea)>", re.IGNORECASE),
+    ),
+    (re.compile(r"^<!--"), re.compile(r"-->")),
+    (re.compile(r"^<\?"), re.compile(r"\?>")),
+    (re.compile(r"^<![A-Za-z]"), re.compile(r">")),
+    (re.compile(r"^<!\[CDATA\["), re.compile(r"\]\]>")),
+    (
+        re.compile(
+            r"^</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|"
+            r"dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|"
+            r"h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|"
+            r"optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|"
+            r"tr|track|ul)(?:[ \t]|/?>|$)",
+            re.IGNORECASE,
+        ),
+        None,
+    ),
+)
+
+_Container = tuple[str, int, bool]
 
 
-def _expand_cols_from(text: str, start_col: int) -> int:
-    col = start_col
-    for ch in text:
+def _measure_indent(line: str, pos: int, col: int, virt: int) -> tuple[int, int, int, int]:
+    start_col = col
+    if virt > 0:
+        col += virt
+        virt = 0
+    n = len(line)
+    while pos < n:
+        ch = line[pos]
         if ch == " ":
             col += 1
+            pos += 1
         elif ch == "\t":
             col += 4 - (col % 4)
+            pos += 1
         else:
             break
-    return col
+    return col - start_col, pos, col, 0
 
 
-def _peel_blockquotes(line: str, max_depth: int | None = None) -> tuple[int, str]:
-    depth, rest = 0, line
-    while max_depth is None or depth < max_depth:
-        m = _BQ_PREFIX_RE.match(rest)
-        if m is None:
-            break
-        depth += 1
-        after_gt = rest[m.end() :]
-        if after_gt.startswith(" "):
-            rest = after_gt[1:]
-        elif after_gt.startswith("\t"):
-            col_after_gt = len(m.group(1)) + 1
-            tab_w = 4 - (col_after_gt % 4)
-            rest = (" " * (tab_w - 1)) + after_gt[1:]
-        else:
-            rest = after_gt
-    return depth, rest
-
-
-def _leading_cols(text: str) -> tuple[int, int]:
-    cols = chars = 0
-    for ch in text:
+def _advance_cols(line: str, pos: int, col: int, virt: int, count: int) -> tuple[int, int, int]:
+    rem = count
+    if rem > 0 and virt > 0:
+        take = min(virt, rem)
+        col += take
+        virt -= take
+        rem -= take
+    n = len(line)
+    while rem > 0 and pos < n:
+        ch = line[pos]
         if ch == " ":
-            cols += 1
-            chars += 1
+            pos += 1
+            col += 1
+            rem -= 1
         elif ch == "\t":
-            cols += 4 - (cols % 4)
-            chars += 1
+            tab_w = 4 - (col % 4)
+            if tab_w <= rem:
+                pos += 1
+                col += tab_w
+                rem -= tab_w
+            else:
+                pos += 1
+                col += rem
+                virt = tab_w - rem
+                rem = 0
         else:
             break
-    return cols, chars
+    return pos, col, virt
+
+
+def _match_containers(body: str, containers: list[_Container]) -> tuple[int, int, int, int]:
+    matched = pos = col = virt = 0
+    for kind, req_indent, is_empty in containers:
+        indent, npos, ncol, _ = _measure_indent(body, pos, col, virt)
+        is_blank = npos == len(body)
+        if kind == "bq":
+            if indent <= 3 and npos < len(body) and body[npos] == ">":
+                pos, col, virt = npos + 1, ncol + 1, 0
+                if pos < len(body) and body[pos] in (" ", "\t"):
+                    pos, col, virt = _advance_cols(body, pos, col, virt, 1)
+                matched += 1
+            else:
+                break
+        elif is_blank:
+            if is_empty:
+                break
+            pos, col, virt = npos, ncol, 0
+            matched += 1
+        elif indent >= req_indent:
+            pos, col, virt = _advance_cols(body, pos, col, virt, req_indent)
+            matched += 1
+        else:
+            break
+    return matched, pos, col, virt
 
 
 def strip_markdown_fenced_blocks(text: str) -> str:
-    """Strip CommonMark fenced blocks while preserving HTML comments, blockquotes, and nested-list stacks."""
+    """Strip CommonMark fenced blocks while preserving HTML blocks and exact tab-stop containers."""
     kept: list[str] = []
-    fence_char: str | None = None
-    fence_len = fence_bq_depth = fence_min_indent = prev_bq_depth = 0
-    comment_bq_depth = comment_min_indent = 0
-    list_indents: list[int] = []
-    in_html_comment = False
+    containers: list[_Container] = []
+    leaf: str | None = None
+    fence_char = ""
+    fence_len = 0
+    html_end_re: re.Pattern[str] | None = None
+    in_paragraph = False
     lines = text.splitlines(keepends=True)
     idx = 0
     while idx < len(lines):
-        line = lines[idx]
-        if fence_char is not None:
-            bq_depth, rest = _peel_blockquotes(line, max_depth=fence_bq_depth)
-            lead_cols, lead_chars = _leading_cols(rest)
-            if bq_depth < fence_bq_depth or (fence_min_indent > 0 and rest.strip() and lead_cols < fence_min_indent):
-                fence_char, fence_len, fence_bq_depth, fence_min_indent = None, 0, 0, 0
+        raw_line = lines[idx]
+        body = raw_line.rstrip("\r\n")
+
+        if leaf == "fence":
+            matched, pos, col, virt = _match_containers(body, containers)
+            if matched < len(containers):
+                containers = containers[:matched]
+                leaf = None
+                in_paragraph = False
                 continue
-            close_m = _FENCE_CAND_RE.match(rest[lead_chars:].rstrip("\r\n"))
+            rem_indent, npos, _, _ = _measure_indent(body, pos, col, virt)
+            close_m = _FENCE_CAND_RE.match(body[npos:]) if rem_indent <= 3 else None
             if (
                 close_m is not None
-                and lead_cols <= fence_min_indent + 3
                 and close_m.group(1)[0] == fence_char
                 and len(close_m.group(1)) >= fence_len
                 and not close_m.group(2).strip()
             ):
-                fence_char, fence_len, fence_bq_depth, fence_min_indent = None, 0, 0, 0
+                leaf = None
             idx += 1
             continue
 
-        if in_html_comment:
-            c_bq, c_rest = _peel_blockquotes(line, max_depth=comment_bq_depth)
-            c_cols, _ = _leading_cols(c_rest)
-            if c_bq < comment_bq_depth or (
-                comment_min_indent > 0 and c_rest.strip() and c_cols < comment_min_indent
-            ):
-                in_html_comment, comment_bq_depth, comment_min_indent = False, 0, 0
+        if leaf == "html":
+            matched, pos, col, virt = _match_containers(body, containers)
+            if matched < len(containers):
+                containers = containers[:matched]
+                leaf = None
+                html_end_re = None
+                in_paragraph = False
                 continue
-            kept.append(line)
-            if "-->" in c_rest:
-                in_html_comment, comment_bq_depth, comment_min_indent = False, 0, 0
-            idx += 1
-            continue
-
-        bq_depth, rest = _peel_blockquotes(line)
-        if bq_depth != prev_bq_depth:
-            list_indents.clear()
-        prev_bq_depth = bq_depth
-
-        lead_cols, lead_chars = _leading_cols(rest)
-        if rest.strip():
-            while list_indents and lead_cols < list_indents[-1]:
-                list_indents.pop()
-            cur_base = list_indents[-1] if list_indents else 0
-            list_m = _LIST_MARKER_RE.match(rest[lead_chars:]) if lead_cols - cur_base <= 3 else None
-            if list_m is not None:
-                after_marker_col = lead_cols + len(list_m.group(1))
-                ws_cols = _expand_cols_from(list_m.group(2), after_marker_col) - after_marker_col
-                after = rest[lead_chars + len(list_m.group(0)) :]
-                if ws_cols >= 5:
-                    new_col = after_marker_col + 1
-                    after_cols, after_text = ws_cols - 1, after
-                else:
-                    new_col = after_marker_col + ws_cols
-                    after_cols, after_chars = _leading_cols(after)
-                    after_text = after[after_chars:]
-                list_indents.append(new_col)
-                if after_cols <= 3 and after_text.startswith("<!--"):
-                    kept.append(line)
-                    if "-->" not in after_text:
-                        in_html_comment, comment_bq_depth, comment_min_indent = True, bq_depth, new_col
-                    idx += 1
-                    continue
-                open_m = _FENCE_CAND_RE.match(after_text.rstrip("\r\n")) if after_cols <= 3 else None
-                min_indent = new_col
-            else:
-                tail = rest[lead_chars:]
-                if lead_cols <= cur_base + 3 and tail.startswith("<!--"):
-                    kept.append(line)
-                    if "-->" not in tail:
-                        in_html_comment, comment_bq_depth, comment_min_indent = True, bq_depth, cur_base
-                    idx += 1
-                    continue
-                open_m = _FENCE_CAND_RE.match(tail.rstrip("\r\n")) if lead_cols <= cur_base + 3 else None
-                min_indent = cur_base
-            if open_m is not None and open_m.group(1)[0] not in open_m.group(2):
-                fence_char, fence_len = open_m.group(1)[0], len(open_m.group(1))
-                fence_bq_depth, fence_min_indent = bq_depth, min_indent
+            _, npos, _, _ = _measure_indent(body, pos, col, virt)
+            if html_end_re is None and npos == len(body):
+                leaf = None
+                kept.append(raw_line)
                 idx += 1
                 continue
-        kept.append(line)
+            kept.append(raw_line)
+            if html_end_re is not None and html_end_re.search(body[pos:]) is not None:
+                leaf = None
+                html_end_re = None
+            idx += 1
+            continue
+
+        matched, pos, col, virt = _match_containers(body, containers)
+        if matched < len(containers):
+            containers = containers[:matched]
+            in_paragraph = False
+
+        _, npos, _, _ = _measure_indent(body, pos, col, virt)
+        if npos == len(body):
+            in_paragraph = False
+            kept.append(raw_line)
+            idx += 1
+            continue
+
+        containers = [(k, r, False) for k, r, _ in containers]
+        while True:
+            rem_indent, npos, ncol, _ = _measure_indent(body, pos, col, virt)
+            if npos == len(body) or rem_indent > 3:
+                break
+            if body[npos] == ">":
+                in_paragraph = False
+                pos, col, virt = npos + 1, ncol + 1, 0
+                if pos < len(body) and body[pos] in (" ", "\t"):
+                    pos, col, virt = _advance_cols(body, pos, col, virt, 1)
+                containers.append(("bq", 0, False))
+                continue
+            if _THEMATIC_BREAK_RE.match(body[npos:]):
+                in_paragraph = False
+                break
+            lm = _LIST_MARKER_RE.match(body[npos:])
+            if lm is not None:
+                marker = lm.group(1)
+                after_pos = npos + len(marker)
+                after_col = ncol + len(marker)
+                ws_cols, content_pos, content_col, _ = _measure_indent(body, after_pos, after_col, 0)
+                is_empty = content_pos == len(body)
+                if in_paragraph and (is_empty or (marker[0].isdigit() and marker not in ("1.", "1)"))):
+                    break
+                in_paragraph = False
+                if is_empty or ws_cols >= 5:
+                    req_indent = rem_indent + len(marker) + 1
+                    if is_empty:
+                        pos, col, virt = content_pos, content_col, 0
+                    else:
+                        pos, col, virt = _advance_cols(body, after_pos, after_col, 0, 1)
+                else:
+                    req_indent = rem_indent + len(marker) + ws_cols
+                    pos, col, virt = content_pos, content_col, 0
+                containers.append(("list", req_indent, is_empty))
+                if is_empty:
+                    break
+                continue
+            break
+
+        rem_indent, npos, _, _ = _measure_indent(body, pos, col, virt)
+        if npos < len(body) and rem_indent <= 3:
+            tail = body[npos:]
+            matched_html = False
+            for start_re, end_re in _HTML_BLOCK_RULES:
+                if start_re.match(tail):
+                    in_paragraph = False
+                    kept.append(raw_line)
+                    if end_re is None or end_re.search(tail) is None:
+                        leaf = "html"
+                        html_end_re = end_re
+                    matched_html = True
+                    break
+            if matched_html:
+                idx += 1
+                continue
+            open_m = _FENCE_CAND_RE.match(tail)
+            if open_m is not None and open_m.group(1)[0] not in open_m.group(2):
+                in_paragraph = False
+                leaf = "fence"
+                fence_char = open_m.group(1)[0]
+                fence_len = len(open_m.group(1))
+                idx += 1
+                continue
+            in_paragraph = not (_ATX_HEADING_RE.match(tail) or _THEMATIC_BREAK_RE.match(tail))
+        elif npos == len(body):
+            in_paragraph = False
+
+        kept.append(raw_line)
         idx += 1
     return "".join(kept)

@@ -7,7 +7,6 @@ transcripts, or host usernames/absolute user paths into portable inventory artif
 from __future__ import annotations
 
 import argparse
-import errno
 import hashlib
 import json
 import os
@@ -1132,30 +1131,52 @@ def _inventory_publish_lock(resolved_dir: Path) -> Iterator[None]:
     lock_file = resolved_dir / ".inventory_sp5_catalog.lock"
     with tlock:
         if sys.platform == "win32":
-            import msvcrt
+            import ctypes
+            from ctypes import wintypes
 
-            with lock_file.open("a+b") as handle:
-                if handle.seek(0, os.SEEK_END) == 0:
-                    handle.write(b"\0")
-                    handle.flush()
-                handle.seek(0)
-                while True:
-                    try:
-                        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-                        break
-                    except OSError as exc:
-                        if exc.errno not in (errno.EACCES, errno.EDEADLK):
-                            raise
-                        time.sleep(0.01)
-                try:
-                    yield
-                finally:
-                    handle.seek(0)
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateFileW.argtypes = [
+                wintypes.LPCWSTR,
+                wintypes.DWORD,
+                wintypes.DWORD,
+                wintypes.LPVOID,
+                wintypes.DWORD,
+                wintypes.DWORD,
+                wintypes.HANDLE,
+            ]
+            k32.CreateFileW.restype = wintypes.HANDLE
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            k32.CloseHandle.restype = wintypes.BOOL
+            invalid_handle = ctypes.c_void_p(-1).value
+            win_path = str(lock_file)
+            if len(win_path) >= 248 and not win_path.startswith("\\\\"):
+                win_path = "\\\\?\\" + win_path
+            access_denied = 0
+            while True:
+                win_handle = k32.CreateFileW(
+                    win_path,
+                    0x80000000 | 0x40000000,
+                    0,
+                    None,
+                    4,
+                    0x00000080 | 0x04000000,
+                    None,
+                )
+                if win_handle != invalid_handle:
+                    break
+                err = ctypes.get_last_error()
+                if err == 32:
+                    access_denied = 0
+                    time.sleep(0.005)
+                elif err == 5 and access_denied < 200:
+                    access_denied += 1
+                    time.sleep(0.005)
+                else:
+                    raise ctypes.WinError(err)
             try:
-                lock_file.unlink(missing_ok=True)
-            except OSError:
-                pass
+                yield
+            finally:
+                k32.CloseHandle(win_handle)
         else:
             import fcntl  # type: ignore[import-not-found,unused-ignore]
 

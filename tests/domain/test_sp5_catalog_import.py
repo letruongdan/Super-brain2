@@ -2067,3 +2067,80 @@ def test_r7_commonmark_tabs_container_comments_bounds_and_report_validation(tmp_
         load_verified_inventory_generation(pub7)
     assert exc_top.value.code is ErrorCode.INTEGRITY_FAILURE
     _ = rep7, dec7
+
+
+def test_r8_commonmark_blockquote_tab_columns_and_nested_containers(tmp_path: Path) -> None:
+    """R8-1 positive/negative twins for unified CommonMark tab-stop & container stack parsing."""
+    r8_pack = tmp_path / "r8_pack"
+    r8_pack.mkdir()
+
+    # Positive twins (fenced MIT stripped -> LicenseStatus.UNKNOWN / UNKNOWN_FAIL_CLOSED)
+    fenced_cases = (
+        ("bq-sp-tab", "> \t```sh\n> \tSPDX-License-Identifier: MIT\n> \t```\n"),
+        ("sp1-bq-sp-tab", " > \t```sh\n > \tSPDX-License-Identifier: MIT\n > \t```\n"),
+        ("sp3-bq-sp-tab", "   > \t```sh\n   > \tSPDX-License-Identifier: MIT\n   > \t```\n"),
+        ("bq-sp2-tab", ">  \t```sh\n>  \tSPDX-License-Identifier: MIT\n>  \t```\n"),
+        ("bq-sp-tab-tilde", "> \t~~~sh\n> \tSPDX-License-Identifier: MIT\n> \t~~~\n"),
+        ("bq2-sp2-tab", ">  > \t```sh\n>  > \tSPDX-License-Identifier: MIT\n>  > \t```\n"),
+        ("bq-list-tab", "> -\t```sh\n> \tSPDX-License-Identifier: MIT\n> \t```\n"),
+        ("list-bq-fence", "- > ```sh\n  > SPDX-License-Identifier: MIT\n  > ```\n"),
+        ("nested-list-fence", "- - ```sh\n    SPDX-License-Identifier: MIT\n    ```\n"),
+        ("bq-list-bq-fence", "> - > ```sh\n>   > SPDX-License-Identifier: MIT\n>   > ```\n"),
+        ("ordered-empty-fence", "10.\n    ```sh\n    SPDX-License-Identifier: MIT\n    ```\n"),
+    )
+    for nm, body in fenced_cases:
+        (r8_pack / nm).mkdir()
+        (r8_pack / nm / "SKILL.md").write_text(f"---\nname: {nm}\n---\n{body}", encoding="utf-8")
+
+    # Negative twins (non-fence / closed-fence / HTML-comment-protected GPL kept -> GPL-3.0 / RESTRICTED)
+    unprotected_gpl_cases = (
+        ("bq-tab-comment-gpl", "> \t<!--\n> ```\n> -->\n> SPDX-License-Identifier: GPL-3.0\n"),
+        ("bq-tab-close-gpl", "> ```sh\n> SPDX-License-Identifier: MIT\n> \t```\n> SPDX-License-Identifier: GPL-3.0\n"),
+        ("nested-bq-tab-4sp", ">\t>\t  ```sh\n>\t>\t  SPDX-License-Identifier: GPL-3.0\n"),
+        ("sp2-bq-tab-4sp", "  > \t```sh\n  > \tSPDX-License-Identifier: GPL-3.0\n"),
+        ("bq2-sp-tab-4sp", "> > \t```sh\n> > \tSPDX-License-Identifier: GPL-3.0\n"),
+        ("bq-list-tab-short", ">  - ```sh\n> \tSPDX-License-Identifier: GPL-3.0\n> \t```\n"),
+        ("bq-list-tab-ws3", "> -\t  ```sh\n>   SPDX-License-Identifier: GPL-3.0\n>   ```\n"),
+        ("pre-block-gpl", "<pre>\n```sh\n</pre>\nSPDX-License-Identifier: GPL-3.0\n"),
+        ("ordered-2blank-gpl", "10.\n\n    ```sh\n    SPDX-License-Identifier: GPL-3.0\n"),
+    )
+    for nm, body in unprotected_gpl_cases:
+        (r8_pack / nm).mkdir()
+        (r8_pack / nm / "SKILL.md").write_text(f"---\nname: {nm}\n---\n{body}", encoding="utf-8")
+
+    _, rep8, _ = scan_catalogs(
+        (SourceRootSpec("r8_p", CatalogKind.LOCAL_SKILLS, "local_skill", r8_pack),),
+        generated_at="2026-12-06T21:40:00Z",
+    )
+    m8 = {e.skill_name: e for e in rep8.entries}
+    for nm, _ in fenced_cases:
+        assert m8[nm].skill_license.status is LicenseStatus.UNKNOWN, nm
+        assert m8[nm].internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED, nm
+    for nm, _ in unprotected_gpl_cases:
+        assert m8[nm].skill_license.spdx_or_label == "GPL-3.0", nm
+        assert m8[nm].internal_import_right is RightClassification.RESTRICTED, nm
+
+    # Importer parity check (claimed MIT overridden by copyleft outside > \t<!-- comment)
+    now = datetime(2026, 12, 6, 21, 40, tzinfo=UTC)
+    pol = CatalogPolicySnapshot(trust_generation=1)
+    prov = ProvenanceRecord("local_skills:r8_imp", "local_skill", "upstream:ex/r8@v1", True, "2026-12-06T21:30:00Z")
+    proj = ImportTargetScope("owner-1", ScopeKind.PROJECT, repo_id="r1")
+    mit_v = LicenseInfo("MIT", LicenseStatus.VERIFIED, ("frontmatter:license",))
+    imp_res = (
+        ImportResourcePayload(
+            "SKILL.md",
+            b"---\nname: r8-imp\nlicense: MIT\n---\n> \t<!--\n> ```\n> -->\n> SPDX-License-Identifier: GPL-3.0\n",
+            mit_v,
+        ),
+    )
+    imp_digs = tuple(ResourceDigest(r.rel_path, r.actual_digest()) for r in imp_res)
+    imp_out = validate_import_candidate(
+        ImportCandidate(SkillRef("s-r8-imp", 0, 1, compute_skill_bundle_digest(imp_digs)), mit_v, prov, proj, imp_res),
+        policy=pol, now=now,
+    )
+    assert imp_out.status is ImportStatus.REJECTED
+    assert {
+        "restricted_or_proprietary_license",
+        "license_metadata_contradicts_bytes",
+    }.issubset(imp_out.reason_codes)
+
