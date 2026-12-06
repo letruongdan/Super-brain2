@@ -9,6 +9,7 @@ Requirement sources:
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,7 @@ from superbrain.domain.lessons import (
     revoke_lesson,
     supersede_lesson,
     suspend_lesson,
+    validate_approval_tuple,
     verify_and_queue_conflict_check,
     verify_lesson_proof,
 )
@@ -573,3 +575,74 @@ def test_fail_closed_limits_and_malformed_values() -> None:
         JevConflictVerdict(status="error", conflicts=None, confidence=float("nan"))
     with pytest.raises(BrainError):
         ApplicabilityCondition(topic="   ")
+
+
+def test_approval_action_digest_integrity_and_oracle_store_binding() -> None:
+    scope = ApplicabilityCondition(topic="approval_hardening", os_families=("windows",))
+    base = _candidate_lesson(
+        lesson_id="lesson-appr", claim_type=ClaimType.PREFERENCE,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, scope=scope,
+    )
+    confirm = LessonApprovalEvidence(
+        approval_id="appr-ok", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="lesson_confirm", lesson_id="lesson-appr", lesson_revision=1, content_digest=base.content_digest,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    proof = normalize_evidence_submission(
+        proof_id="p-appr", lesson_id="lesson-appr", lesson_revision=1,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+        task_id="t-appr", session_ref=None, source_snapshot_id="snap-a", claim_criterion="Pref",
+        conclusion_scope=scope, approval=confirm,
+    )
+    with_proof = replace(base, proof_lineage=(proof,))
+    policy = _policy()
+
+    # Oracle binds policy.store_id even when expected_store_id is omitted
+    ok_assessed = evaluate_lesson_lifecycle_oracle(with_proof, active_lessons=(), policy=policy)
+    assert ok_assessed.proof_verification.verified is True
+    assert ok_assessed.final_lesson.state is LessonState.ACTIVE
+
+    wrong_store_confirm = replace(confirm, approval_id="appr-other", store_id="other-store")
+    wrong_store_proof = normalize_evidence_submission(
+        proof_id="p-appr-bad", lesson_id="lesson-appr", lesson_revision=1,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+        task_id="t-appr", session_ref=None, source_snapshot_id="snap-a", claim_criterion="Pref",
+        conclusion_scope=scope, approval=wrong_store_confirm,
+    )
+    bad_assessed = evaluate_lesson_lifecycle_oracle(
+        replace(base, proof_lineage=(wrong_store_proof,)), active_lessons=(), policy=policy
+    )
+    assert bad_assessed.proof_verification.verified is False
+    assert bad_assessed.proof_verification.reason_code == "rejected_approval_store_mismatch"
+    assert bad_assessed.serving_eligibility.eligible is False
+
+    # Mutating l0_summary without updating content_digest fails closed across proof, approval, and serving
+    tampered = replace(with_proof, l0_summary="Tampered text")
+    assert verify_lesson_proof(tampered, (proof,)).reason_code == "rejected_lesson_digest_mismatch"
+    assert (
+        validate_approval_tuple(confirm, expected_actions=("lesson_confirm",), lesson=tampered)
+        == "rejected_lesson_digest_mismatch"
+    )
+    assert evaluate_serving_eligibility(
+        replace(ok_assessed.final_lesson, l0_summary="Tampered"), policy=policy
+    ).reason_code == "ineligible_digest_mismatch"
+
+    # revoke_lesson rejects action="approve" / "lesson_confirm", accepts "reject" / "policy_change"
+    active = ok_assessed.final_lesson
+    with pytest.raises(BrainError):
+        revoke_lesson(
+            active, actor="user:cli", reason_code="bad_action", recorded_at="2026-12-06T12:30:00Z",
+            policy_epoch=1, approval=replace(confirm, action="approve"),
+        )
+    revoked = revoke_lesson(
+        active, actor="user:cli", reason_code="owner_reject", recorded_at="2026-12-06T12:30:00Z",
+        policy_epoch=1, approval=replace(confirm, action="reject"), expected_store_id="store-sp5-main",
+    ).lesson
+    assert revoked.state is LessonState.REVOKED
+
+    # Self-supersession rejected
+    with pytest.raises(BrainError):
+        supersede_lesson(
+            active, superseded_by=active.lesson_id, actor="user:cli",
+            reason_code="self", recorded_at="2026-12-06T12:31:00Z", policy_epoch=1,
+        )

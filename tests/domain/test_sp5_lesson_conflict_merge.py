@@ -51,6 +51,7 @@ from superbrain.ports.lessons import (
     LessonState,
     OutboundEgressBatch,
     ProofTaxonomyKind,
+    compute_lesson_content_digest,
 )
 
 FIXTURE_PATH = (
@@ -341,14 +342,15 @@ def test_case_normalization_and_jev_error_egress_fallback_cannot_bypass() -> Non
 
 
 def test_conflicted_resolution_and_suspended_reactivation() -> None:
-    cond = ApplicabilityCondition(topic="git_worktree", os_families=("windows",))
-    p1 = _tool_proof(proof_id="p1", lesson_id="l-old", task_id="t1", session_ref="sha256:" + ("1" * 64), scope=cond)
-    p2 = _tool_proof(proof_id="p2", lesson_id="l-new", task_id="t2", session_ref="sha256:" + ("2" * 64), scope=cond)
+    cond_old = ApplicabilityCondition(topic="git_worktree", os_families=("windows",), languages=("python",))
+    cond_new = ApplicabilityCondition(topic="git_worktree", os_families=("windows",))
+    p1 = _tool_proof(proof_id="p1", lesson_id="l-old", task_id="t1", session_ref="sha256:" + ("1" * 64), scope=cond_old)
+    p2 = _tool_proof(proof_id="p2", lesson_id="l-new", task_id="t2", session_ref="sha256:" + ("2" * 64), scope=cond_new)
     old_active = _make_lesson(
         lesson_id="l-old",
         repo_id="repo-alpha",
         l0="Always run worktree prune",
-        scope=cond,
+        scope=cond_old,
         proofs=(p1,),
         state=LessonState.ACTIVE,
         conflict_review_passed=True,
@@ -357,7 +359,7 @@ def test_conflicted_resolution_and_suspended_reactivation() -> None:
         lesson_id="l-new",
         repo_id="repo-beta",
         l0="Never prune worktrees mid-run",
-        scope=cond,
+        scope=cond_new,
         proofs=(p2,),
     )
 
@@ -368,42 +370,73 @@ def test_conflicted_resolution_and_suspended_reactivation() -> None:
     conflicted = conflicted_tr.lesson
     assert conflicted.state is LessonState.CONFLICTED
 
-    # Owner resolves conflict by narrowing applicability -> active
-    narrowed = ApplicabilityCondition(topic="git_worktree", os_families=("linux",))
-    approval = LessonApprovalEvidence(
-        approval_id="appr-resolve", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+    # Narrowing within original scope + signing narrowed digest succeeds; stale/widened/wrong-action fail closed
+    narrowed = ApplicabilityCondition(topic="git_worktree", os_families=("windows",), languages=("rust",))
+    narrowed_digest = compute_lesson_content_digest(conflicted.l0_summary, conflicted.content, narrowed)
+    stale_approval = LessonApprovalEvidence(
+        approval_id="appr-stale", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
         action="approve", lesson_id="l-new", lesson_revision=1, content_digest=conflicted.content_digest,
         channel="passkey_uv", assurance="human_verified", actor="user:cli",
     )
+    with pytest.raises(BrainError):
+        resolve_conflicted_lesson(
+            conflicted, target_state=LessonState.ACTIVE, approval=stale_approval,
+            policy_epoch=1, recorded_at="2026-12-06T12:00:00Z", narrowed_applicability=narrowed, policy=policy,
+        )
+
+    approval = replace(stale_approval, approval_id="appr-resolve", content_digest=narrowed_digest)
+    for bad_narrow in (
+        ApplicabilityCondition(topic="*"),
+        ApplicabilityCondition(topic="git_worktree", os_families=("linux",)),
+    ):
+        bad_dig = compute_lesson_content_digest(conflicted.l0_summary, conflicted.content, bad_narrow)
+        with pytest.raises(BrainError):
+            resolve_conflicted_lesson(
+                conflicted, target_state=LessonState.ACTIVE,
+                approval=replace(approval, content_digest=bad_dig),
+                policy_epoch=1, recorded_at="2026-12-06T12:00:00Z",
+                narrowed_applicability=bad_narrow, policy=policy,
+            )
+
+    for bad_action in ("reject", "lesson_confirm"):
+        with pytest.raises(BrainError):
+            resolve_conflicted_lesson(
+                conflicted, target_state=LessonState.ACTIVE,
+                approval=replace(approval, action=bad_action),
+                policy_epoch=1, recorded_at="2026-12-06T12:00:00Z",
+                narrowed_applicability=narrowed, policy=policy,
+            )
+
     resolved = resolve_conflicted_lesson(
         conflicted, target_state=LessonState.ACTIVE, approval=approval,
-        policy_epoch=1, recorded_at="2026-12-06T12:00:00Z", narrowed_applicability=narrowed,
+        policy_epoch=1, recorded_at="2026-12-06T12:00:00Z",
+        narrowed_applicability=narrowed, policy=policy,
     ).lesson
     assert resolved.state is LessonState.ACTIVE
     assert resolved.applicability == narrowed
 
-    # Suspended reactivation routes back to pending_conflict_check if overlapping active lesson now exists
+    # Suspended reactivation rejects wrong actions/quarantine, and routes back to pending on overlap
     susp = replace(old_active, state=LessonState.SUSPENDED)
     susp_appr = LessonApprovalEvidence(
         approval_id="appr-react", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
         action="approve", lesson_id="l-old", lesson_revision=1, content_digest=susp.content_digest,
         channel="passkey_uv", assurance="human_verified", actor="user:cli",
     )
-    overlapping_other = replace(resolved, applicability=cond)
+    for bad_action in ("reject", "lesson_confirm"):
+        with pytest.raises(BrainError):
+            reactivate_from_suspended(
+                susp, active_lessons=(), approval=replace(susp_appr, action=bad_action),
+                policy_epoch=1, recorded_at="2026-12-06T12:05:00Z", policy=policy,
+            )
+    overlapping_other = replace(resolved, applicability=cond_old)
     requeued = reactivate_from_suspended(
-        susp,
-        active_lessons=(overlapping_other,),
-        approval=susp_appr,
-        policy_epoch=1,
-        recorded_at="2026-12-06T12:05:00Z",
+        susp, active_lessons=(overlapping_other,), approval=susp_appr,
+        policy_epoch=1, recorded_at="2026-12-06T12:05:00Z", policy=policy,
     ).lesson
     assert requeued.state is LessonState.PENDING_CONFLICT_CHECK
     direct = reactivate_from_suspended(
-        susp,
-        active_lessons=(resolved,),
-        approval=susp_appr,
-        policy_epoch=1,
-        recorded_at="2026-12-06T12:05:00Z",
+        susp, active_lessons=(resolved,), approval=susp_appr,
+        policy_epoch=1, recorded_at="2026-12-06T12:05:00Z", policy=policy,
     ).lesson
     assert direct.state is LessonState.ACTIVE
 
@@ -609,10 +642,12 @@ def test_merge_same_independence_key_never_double_counts_and_egress_fail_closed(
         lineage=_lineage("owner-dan", "repo-unknown"),
         provenance=LessonProvenance(origin_lesson_ids=("lmis",)),
     )
+    leak_text = "Lesson for Repo-Gamma"
     leaking_l0 = replace(
         active_twin,
         lesson_id="lleak",
-        l0_summary="Lesson for repo-gamma",
+        l0_summary=leak_text,
+        content_digest=compute_lesson_content_digest(leak_text, active_twin.content, cond),
         provenance=LessonProvenance(origin_lesson_ids=("lleak",)),
     )
 
@@ -628,7 +663,7 @@ def test_merge_same_independence_key_never_double_counts_and_egress_fail_closed(
         assert res_bad.excluded_reasons[bad_lesson.lesson_id] == exp_reason
     assert receiver.sent_batches == []
 
-    # Duplicate lesson_id, invalid request_kind, quarantined activation, or claim_type merge mismatch fail closed
+    # Duplicate lesson_id, invalid request_kind, merge approval/self-id violations fail closed
     with pytest.raises(BrainError):
         send_egress_lesson_batch((active_twin, active_twin), policy=jev_on_policy, receiver=receiver)
     with pytest.raises(BrainError):
@@ -639,3 +674,94 @@ def test_merge_same_independence_key_never_double_counts_and_egress_fail_closed(
             la, pref_lb, merged_lesson_id="lm-mix", merged_l0="Mixed", merged_content="Mixed",
             merged_applicability=cond, actor="user:cli", merged_at="2026-12-06T12:45:00Z", policy_epoch=1,
         )
+    with pytest.raises(BrainError):
+        merge_lessons(
+            la, lb, merged_lesson_id=la.lesson_id, merged_l0="Self", merged_content="Self",
+            merged_applicability=cond, actor="user:cli", merged_at="2026-12-06T12:45:00Z", policy_epoch=1,
+        )
+    merge_dig = compute_lesson_content_digest("Approved", "Combined", cond)
+    merge_appr = LessonApprovalEvidence(
+        approval_id="appr-m", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="reject", lesson_id="lm-appr", lesson_revision=1, content_digest=merge_dig,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    with pytest.raises(BrainError):
+        merge_lessons(
+            la, lb, merged_lesson_id="lm-appr", merged_l0="Approved", merged_content="Combined",
+            merged_applicability=cond, actor="user:cli", merged_at="2026-12-06T12:45:00Z",
+            policy_epoch=1, approval=merge_appr,
+        )
+    with pytest.raises(BrainError):
+        merge_lessons(
+            la, lb, merged_lesson_id="lm-appr", merged_l0="Approved", merged_content="Combined",
+            merged_applicability=cond, actor="user:cli", merged_at="2026-12-06T12:45:00Z",
+            policy_epoch=1, approval=replace(merge_appr, action="approve", lesson_revision=2),
+        )
+
+
+def test_conflict_review_policy_guards_and_outbound_applicability_leak_blocking() -> None:
+    clean_scope = ApplicabilityCondition(topic="safe_ops", os_families=("windows",))
+    ex_proof = _tool_proof(
+        proof_id="p-ex", lesson_id="l-ex", task_id="t-ex", session_ref="sha256:" + ("1" * 64), scope=clean_scope
+    )
+    cand_proof = _tool_proof(
+        proof_id="p-cnd", lesson_id="l-cnd", task_id="t-cnd", session_ref="sha256:" + ("2" * 64), scope=clean_scope
+    )
+    cand = _make_lesson(lesson_id="l-cnd", repo_id="repo-beta", l0="Safe rule", scope=clean_scope, proofs=(cand_proof,))
+    base_pol = _policy(jev_enabled=True)
+
+    # Disjoint candidate blocked by policy quarantine, tombstone, owner mismatch, or tampered digest
+    q_pol = _policy(jev_enabled=True, quarantined_digests=frozenset({cand.content_digest}))
+    t_pol = _policy(jev_enabled=True, tombstoned_holders=frozenset({("lesson", cand.lesson_id)}))
+    o_pol = _policy(owner_id="other-owner", jev_enabled=True)
+    for bad_pol, exp_code in (
+        (q_pol, "ineligible_policy_quarantined"),
+        (t_pol, "ineligible_tombstoned"),
+        (o_pol, "ineligible_owner_mismatch"),
+    ):
+        res_blk, tr_blk = run_conflict_review(cand, (), policy=bad_pol)
+        assert tr_blk is None
+        assert res_blk.outcome is ConflictReviewOutcome.NOT_RUN_UNVERIFIED
+        assert res_blk.reason_code == exp_code
+
+    assert run_conflict_review(replace(cand, l0_summary="Edited"), (), policy=base_pol)[0].reason_code == (
+        "ineligible_digest_mismatch"
+    )
+    # Positive twin: identical clean disjoint candidate activates
+    ok_res, ok_tr = run_conflict_review(cand, (), policy=base_pol)
+    assert ok_tr is not None and ok_tr.lesson.state is LessonState.ACTIVE and ok_res.passed is True
+
+    # Applicability fields or mixed-case internal tokens/<private> block BOTH Jev conflict review and batch egress
+    active_ex = _make_lesson(
+        lesson_id="l-ex", repo_id="repo-alpha", l0="Existing guidance", scope=clean_scope,
+        proofs=(ex_proof,), state=LessonState.ACTIVE, conflict_review_passed=True,
+    )
+    checker = FakeConflictChecker()
+    receiver = FakeEgressReceiver()
+    for bad_scope in (
+        ApplicabilityCondition(topic="safe_ops", os_families=("windows",), tags=("repo-beta",)),
+        ApplicabilityCondition(topic="<PRIVATE>", os_families=("windows",)),
+        ApplicabilityCondition(topic="safe_ops", os_families=("windows",), languages=("sha256:abc",)),
+    ):
+        p_leak = _tool_proof(
+            proof_id="p-lk", lesson_id="l-lk", task_id="t-lk", session_ref="sha256:" + ("3" * 64), scope=bad_scope
+        )
+        cand_leak = _make_lesson(
+            lesson_id="l-lk", repo_id="repo-beta", l0="Clean text", scope=bad_scope, proofs=(p_leak,)
+        )
+        # Overlap check against broad active lesson catches applicability leak before Jev call
+        broad_ex = replace(
+            active_ex,
+            applicability=ApplicabilityCondition(topic="*"),
+            content_digest=compute_lesson_content_digest(
+                active_ex.l0_summary, active_ex.content, ApplicabilityCondition(topic="*")
+            ),
+        )
+        rev_lk, tr_lk = run_conflict_review(cand_leak, (broad_ex,), policy=base_pol, conflict_checker=checker)
+        assert tr_lk is None and rev_lk.reason_code == "rules_overlap_egress_sanitization_blocked"
+
+        active_leak = replace(cand_leak, state=LessonState.ACTIVE, conflict_review_passed=True)
+        batch_res = send_egress_lesson_batch((active_leak, active_ex), policy=base_pol, receiver=receiver)
+        assert batch_res.excluded_reasons["l-lk"] == "outbound_privacy_or_ref_leak"
+        assert batch_res.included_lesson_ids == ("l-ex",)
+    assert checker.received_payloads == []

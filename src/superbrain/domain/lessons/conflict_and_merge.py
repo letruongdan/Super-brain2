@@ -8,37 +8,9 @@ from enum import StrEnum
 from types import MappingProxyType
 
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.domain.lessons.lifecycle import (
-    LessonTransitionResult,
-    ProofVerificationResult,
-    ServingEligibilityResult,
-    evaluate_serving_eligibility,
-    require_transition,
-    supersede_lesson,
-    validate_approval_tuple,
-    verify_and_queue_conflict_check,
-    verify_lesson_proof,
-)
-from superbrain.ports.lessons import (
-    MAX_BATCH_LESSONS,
-    ApplicabilityCondition,
-    ConflictCheckerPort,
-    EgressReceiverPort,
-    EvidenceSource,
-    JevConflictPayload,
-    JevConflictVerdict,
-    LessonApprovalEvidence,
-    LessonEgressPolicy,
-    LessonJsonMixin,
-    LessonLedgerEntry,
-    LessonProofRecord,
-    LessonProvenance,
-    LessonRecord,
-    LessonState,
-    OutboundEgressBatch,
-    OutboundEgressLessonItem,
-    compute_lesson_content_digest,
-)
+from superbrain.domain.lessons import lifecycle as _lc
+from superbrain.ports import lessons as _lp
+from superbrain.ports.lessons import ApplicabilityCondition, LessonEgressPolicy, LessonRecord, LessonState
 
 MERGE_RULE_PROPOSED_STATUS = "proposed_pending_owner_approval"
 
@@ -63,7 +35,7 @@ class ConflictReviewMode(StrEnum):
 
 
 @dataclass(frozen=True)
-class ConflictReviewResult(LessonJsonMixin):
+class ConflictReviewResult(_lp.LessonJsonMixin):
     """Assertion (2): deterministic Conflict Review verdict independent of proof & serving."""
 
     outcome: ConflictReviewOutcome
@@ -77,7 +49,7 @@ class ConflictReviewResult(LessonJsonMixin):
 
 
 @dataclass(frozen=True)
-class EgressEligibilityResult(LessonJsonMixin):
+class EgressEligibilityResult(_lp.LessonJsonMixin):
     """Live provider egress eligibility checked against current policy of every lineage source."""
 
     eligible: bool
@@ -87,29 +59,29 @@ class EgressEligibilityResult(LessonJsonMixin):
 
 
 @dataclass(frozen=True)
-class LessonOracleAssessment(LessonJsonMixin):
+class LessonOracleAssessment(_lp.LessonJsonMixin):
     """Pure oracle output separating proof verification, Conflict Review, serving, and egress."""
 
-    proof_verification: ProofVerificationResult
+    proof_verification: _lc.ProofVerificationResult
     conflict_review: ConflictReviewResult
-    serving_eligibility: ServingEligibilityResult
+    serving_eligibility: _lc.ServingEligibilityResult
     egress_eligibility: EgressEligibilityResult
     final_lesson: LessonRecord
 
 
 @dataclass(frozen=True)
-class LessonMergeResult(LessonJsonMixin):
+class LessonMergeResult(_lp.LessonJsonMixin):
     """Merged lesson output preserving full provenance, source lineage, and deduped proof lineage."""
 
     merged_lesson: LessonRecord
-    superseded_parents: tuple[LessonTransitionResult, LessonTransitionResult]
-    ledger_entry: LessonLedgerEntry
+    superseded_parents: tuple[_lc.LessonTransitionResult, _lc.LessonTransitionResult]
+    ledger_entry: _lp.LessonLedgerEntry
     deduped_proof_count: int
     independent_proof_count: int
 
 
 @dataclass(frozen=True)
-class EgressDispatchTrace(LessonJsonMixin):
+class EgressDispatchTrace(_lp.LessonJsonMixin):
     """Internal-only dispatch trace containing IDs, epoch, and exclusion codes (never content/lineage)."""
 
     policy_epoch: int
@@ -124,14 +96,14 @@ class EgressDispatchTrace(LessonJsonMixin):
 
 
 @dataclass(frozen=True)
-class EgressBatchDispatchResult(LessonJsonMixin):
+class EgressBatchDispatchResult(_lp.LessonJsonMixin):
     """Result of dispatching an outbound egress batch via ``EgressReceiverPort``."""
 
     sent: bool
     included_lesson_ids: tuple[str, ...]
     local_only_lesson_ids: tuple[str, ...]
     excluded_reasons: Mapping[str, str]
-    outbound_batch: OutboundEgressBatch | None
+    outbound_batch: _lp.OutboundEgressBatch | None
     trace: EgressDispatchTrace
 
     def __post_init__(self) -> None:
@@ -148,7 +120,7 @@ def conditions_overlap(a: ApplicabilityCondition, b: ApplicabilityCondition) -> 
         raise _invalid()
     if a.topic != b.topic and "*" not in (a.topic, b.topic):
         return False
-    return all(_dim_overlaps(left, right) for left, right in (
+    return all(_dim_overlaps(x, y) for x, y in (
         (a.os_families, b.os_families), (a.harnesses, b.harnesses), (a.languages, b.languages), (a.tags, b.tags),
     ))
 
@@ -165,8 +137,7 @@ def intersect_conditions(a: ApplicabilityCondition, b: ApplicabilityCondition) -
         topic=b.topic if a.topic == "*" else a.topic,
         os_families=_intersect_dim(a.os_families, b.os_families),
         harnesses=_intersect_dim(a.harnesses, b.harnesses),
-        languages=_intersect_dim(a.languages, b.languages),
-        tags=_intersect_dim(a.tags, b.tags),
+        languages=_intersect_dim(a.languages, b.languages), tags=_intersect_dim(a.tags, b.tags),
     )
 
 
@@ -188,8 +159,7 @@ def _check_lineage_egress(lesson: LessonRecord, policy: LessonEgressPolicy) -> t
         if not repo_pol.provider_egress_enabled:
             return False, "egress_denied_provider_egress_disabled", (ref.repo_id,)
         is_q = ref.source.digest in policy.quarantined_digests
-        is_t = (ref.source.kind, ref.source.id) in policy.tombstoned_holders
-        if is_q or is_t:
+        if is_q or (ref.source.kind, ref.source.id) in policy.tombstoned_holders:
             return False, "egress_denied_source_restricted", (ref.repo_id,)
     return True, "egress_allowed", ()
 
@@ -198,25 +168,43 @@ def evaluate_lesson_egress(lesson: LessonRecord, policy: LessonEgressPolicy) -> 
     """Check current ``provider_egress`` across EVERY source in ``lesson.lineage`` (§9, §14.2)."""
     if not isinstance(lesson, LessonRecord) or not isinstance(policy, LessonEgressPolicy):
         raise _invalid()
-    serving = evaluate_serving_eligibility(lesson, policy=policy)
+    serving = _lc.evaluate_serving_eligibility(lesson, policy=policy)
     if not serving.eligible:
         return EgressEligibilityResult(False, serving.reason_code, policy.policy_epoch)
     ok, reason, blocked = _check_lineage_egress(lesson, policy)
     return EgressEligibilityResult(ok, reason, policy.policy_epoch, blocked)
 
 
-def _validate_clean_l0_for_egress(lesson: LessonRecord) -> bool:
-    low = lesson.l0_summary.lower()
-    if "<private>" in low or "</private>" in low:
-        return False
-    forbidden_tokens = {
-        lesson.lesson_id, lesson.owner_id, lesson.repo_id, *lesson.provenance.origin_lesson_ids,
-        *(ref.repo_id for ref in lesson.lineage), *(ref.source.id for ref in lesson.lineage),
-        *(p.proof_id for p in lesson.proof_lineage), *(p.task_id for p in lesson.proof_lineage),
-        *(p.source_snapshot_id for p in lesson.proof_lineage),
-        *(p.session_ref for p in lesson.proof_lineage if p.session_ref),
-    }
-    return not any(tok in lesson.l0_summary for tok in forbidden_tokens)
+def _forbidden_lows(lessons: Sequence[LessonRecord], policy: LessonEgressPolicy | None = None) -> set[str]:
+    toks: set[str] = {policy.store_id, policy.owner_id, *policy.repo_policies.keys()} if policy else set()
+    for ls in lessons:
+        toks.update((ls.lesson_id, ls.owner_id, ls.repo_id, *ls.provenance.origin_lesson_ids))
+        toks.update(pid for pid, _, _ in ls.provenance.merged_from)
+        toks.update(x for ref in ls.lineage for x in (ref.repo_id, ref.source.id))
+        toks.update(x for p in ls.proof_lineage for x in (p.proof_id, p.task_id, p.source_snapshot_id))
+        toks.update(p.session_ref for p in ls.proof_lineage if p.session_ref)
+        toks.update(x for p in ls.proof_lineage if p.approval for x in (p.approval.approval_id, p.approval.store_id))
+        if ls.provenance.merge_approval_id:
+            toks.add(ls.provenance.merge_approval_id)
+    return {t.lower() for t in toks if t}
+
+
+def _validate_outbound_clean(lesson: LessonRecord, forbidden_lows: set[str]) -> bool:
+    app = lesson.applicability
+    fields = (lesson.l0_summary, app.topic, *app.os_families, *app.harnesses, *app.languages, *app.tags)
+    for raw in fields:
+        low = raw.lower()
+        if "<private>" in low or "</private>" in low or "sha256:" in low or any(t in low for t in forbidden_lows):
+            return False
+    return True
+
+
+def _resolve_store_id(expected_store_id: str | None, policy: LessonEgressPolicy | None) -> str | None:
+    if policy is None:
+        return expected_store_id
+    if expected_store_id is not None and expected_store_id != policy.store_id:
+        raise _invalid("expected_store_id does not match policy.store_id")
+    return expected_store_id or policy.store_id
 
 
 def _not_run(state: LessonState, reason: str) -> ConflictReviewResult:
@@ -228,47 +216,48 @@ def _not_run(state: LessonState, reason: str) -> ConflictReviewResult:
 def _held_pending(
     overlap_ids: tuple[str, ...], invocations: int, reason_code: str
 ) -> tuple[ConflictReviewResult, None]:
-    res = ConflictReviewResult(
+    return ConflictReviewResult(
         ConflictReviewOutcome.PENDING_RULES_OVERLAP, False, ConflictReviewMode.RULES_OVERLAP_HELD,
         overlap_ids, (), LessonState.PENDING_CONFLICT_CHECK, invocations, reason_code,
-    )
-    return res, None
+    ), None
 
 
 def _activate_checked(
     candidate: LessonRecord, *, mode: ConflictReviewMode, overlap_ids: tuple[str, ...], invocations: int,
     reason: str, actor: str, policy: LessonEgressPolicy, recorded_at: str,
-) -> tuple[ConflictReviewResult, LessonTransitionResult]:
-    if candidate.quarantined:
-        raise _invalid("cannot activate quarantined lesson")
-    spec = require_transition(LessonState.PENDING_CONFLICT_CHECK, LessonState.ACTIVE, actor)
+) -> tuple[ConflictReviewResult, _lc.LessonTransitionResult]:
+    blocked = _lc.check_policy_admission(candidate, policy=policy)
+    if blocked is not None:
+        raise _invalid(blocked[0])
+    spec = _lc.require_transition(LessonState.PENDING_CONFLICT_CHECK, LessonState.ACTIVE, actor)
     activated = replace(
         candidate, state=LessonState.ACTIVE, conflict_review_passed=True, conflict_checked_epoch=policy.policy_epoch
     )
-    entry = LessonLedgerEntry(
+    entry = _lp.LessonLedgerEntry(
         spec.ledger_event, candidate.lesson_id, candidate.revision, LessonState.PENDING_CONFLICT_CHECK,
         LessonState.ACTIVE, actor, reason, (), policy.policy_epoch, recorded_at,
     )
     res = ConflictReviewResult(
         ConflictReviewOutcome.PASSED, True, mode, overlap_ids, (), LessonState.ACTIVE, invocations, reason
     )
-    return res, LessonTransitionResult(activated, entry)
+    return res, _lc.LessonTransitionResult(activated, entry)
 
 
 def run_conflict_review(
     candidate: LessonRecord, active_lessons: Sequence[LessonRecord], *, policy: LessonEgressPolicy,
-    conflict_checker: ConflictCheckerPort | None = None, actor: str = "system:worker:conflict-review",
+    conflict_checker: _lp.ConflictCheckerPort | None = None, actor: str = "system:worker:conflict-review",
     recorded_at: str = "2026-12-06T00:00:00Z",
-) -> tuple[ConflictReviewResult, LessonTransitionResult | None]:
+) -> tuple[ConflictReviewResult, _lc.LessonTransitionResult | None]:
     """Run §8.3 Conflict Review for ``pending_conflict_check`` lesson without altering active lessons."""
     if not isinstance(candidate, LessonRecord) or not isinstance(policy, LessonEgressPolicy):
         raise _invalid()
     if not isinstance(active_lessons, Sequence) or not all(isinstance(x, LessonRecord) for x in active_lessons):
         raise _invalid("active_lessons must be a sequence of LessonRecord")
-    if candidate.quarantined:
-        return _not_run(candidate.state, "not_run_quarantined"), None
     if candidate.state is not LessonState.PENDING_CONFLICT_CHECK:
         return _not_run(candidate.state, f"not_run_state_{candidate.state.value}"), None
+    blocked = _lc.check_policy_admission(candidate, policy=policy)
+    if blocked is not None:
+        return _not_run(candidate.state, blocked[0]), None
     overlapping = [
         item for item in active_lessons
         if item.state is LessonState.ACTIVE
@@ -287,15 +276,15 @@ def run_conflict_review(
         not _check_lineage_egress(e, policy)[0] for e in overlapping
     ):
         return _held_pending(overlap_ids, 0, "rules_overlap_egress_denied")
-    if not _validate_clean_l0_for_egress(candidate) or any(not _validate_clean_l0_for_egress(e) for e in overlapping):
-        return _held_pending(overlap_ids, 0, "rules_overlap_egress_sanitization_blocked")
-
     invocations = 0
     for existing in overlapping:
+        forb = _forbidden_lows((candidate, existing), policy)
+        if not _validate_outbound_clean(candidate, forb) or not _validate_outbound_clean(existing, forb):
+            return _held_pending(overlap_ids, invocations, "rules_overlap_egress_sanitization_blocked")
         overlap_cond = intersect_conditions(candidate.applicability, existing.applicability)
         if overlap_cond is None:
             continue
-        payload = JevConflictPayload(
+        payload = _lp.JevConflictPayload(
             candidate.l0_summary, candidate.applicability, existing.l0_summary, existing.applicability, overlap_cond
         )
         invocations += 1
@@ -303,13 +292,13 @@ def run_conflict_review(
             verdict = conflict_checker.check_conflict(payload)
         except BrainError:
             return _held_pending(overlap_ids, invocations, "jev_error_fallback_pending")
-        if not isinstance(verdict, JevConflictVerdict) or verdict.status != "ok" or verdict.conflicts is None:
+        if not isinstance(verdict, _lp.JevConflictVerdict) or verdict.status != "ok" or verdict.conflicts is None:
             return _held_pending(overlap_ids, invocations, "jev_invalid_fallback_pending")
         if verdict.conflicts is True:
-            spec = require_transition(LessonState.PENDING_CONFLICT_CHECK, LessonState.CONFLICTED, actor)
+            spec = _lc.require_transition(LessonState.PENDING_CONFLICT_CHECK, LessonState.CONFLICTED, actor)
             conflicted = replace(candidate, state=LessonState.CONFLICTED, conflict_review_passed=False)
             refs = (verdict.invocation_id,) if verdict.invocation_id else ()
-            entry = LessonLedgerEntry(
+            entry = _lp.LessonLedgerEntry(
                 spec.ledger_event, candidate.lesson_id, candidate.revision, LessonState.PENDING_CONFLICT_CHECK,
                 LessonState.CONFLICTED, actor, "jev_conflict_detected", refs, policy.policy_epoch, recorded_at,
                 metadata={"conflicting_active_lesson_id": existing.lesson_id},
@@ -318,67 +307,84 @@ def run_conflict_review(
                 ConflictReviewOutcome.CONFLICTED, False, ConflictReviewMode.JEV_CONFLICT,
                 overlap_ids, (existing.lesson_id,), LessonState.CONFLICTED, invocations, "jev_conflict_detected",
             )
-            return res, LessonTransitionResult(conflicted, entry)
+            return res, _lc.LessonTransitionResult(conflicted, entry)
     return _activate_checked(
         candidate, mode=ConflictReviewMode.JEV_CLEARED, overlap_ids=overlap_ids, invocations=invocations,
         reason="jev_cleared", actor=actor, policy=policy, recorded_at=recorded_at,
     )
 
 
+_CONFLICT_ACTIONS: Mapping[LessonState, tuple[str, ...]] = MappingProxyType({
+    LessonState.ACTIVE: ("approve",), LessonState.SUSPENDED: ("reject", "policy_change"),
+    LessonState.SUPERSEDED: ("approve", "reject"), LessonState.REVOKED: ("reject", "policy_change"),
+})
+
+
 def resolve_conflicted_lesson(
-    lesson: LessonRecord, *, target_state: LessonState, approval: LessonApprovalEvidence, policy_epoch: int,
+    lesson: LessonRecord, *, target_state: LessonState, approval: _lp.LessonApprovalEvidence, policy_epoch: int,
     recorded_at: str, narrowed_applicability: ApplicabilityCondition | None = None, superseded_by: str | None = None,
     expected_store_id: str | None = None, current_trust_generation: int | None = None,
-) -> LessonTransitionResult:
+    policy: LessonEgressPolicy | None = None,
+) -> _lc.LessonTransitionResult:
     """Resolve a ``conflicted`` lesson under owner approval (PROPOSED / pending owner approval, §19)."""
     if lesson.state is not LessonState.CONFLICTED:
         raise _invalid("resolve_conflicted_lesson requires conflicted lesson")
-    spec = require_transition(LessonState.CONFLICTED, target_state, approval.actor)
-    err = validate_approval_tuple(
-        approval, expected_action=approval.action, lesson=lesson,
-        expected_store_id=expected_store_id, current_trust_generation=current_trust_generation,
+    spec = _lc.require_transition(LessonState.CONFLICTED, target_state, approval.actor)
+    store_id = _resolve_store_id(expected_store_id, policy)
+    if target_state is LessonState.ACTIVE:
+        blocked = _lc.check_policy_admission(lesson, policy=policy)
+        if blocked is not None:
+            raise _invalid(blocked[0])
+        new_app = narrowed_applicability if narrowed_applicability is not None else lesson.applicability
+        if narrowed_applicability is not None and not _lc.scope_covers_lesson(
+            lesson.applicability, narrowed_applicability, allow_wildcard_parent=True
+        ):
+            raise _invalid("narrowed_applicability widens original scope")
+        target_digest = _lp.compute_lesson_content_digest(lesson.l0_summary, lesson.content, new_app)
+    else:
+        target_digest = lesson.content_digest
+    err = _lc.validate_approval_tuple(
+        approval, expected_actions=_CONFLICT_ACTIONS[target_state], lesson=lesson, expected_store_id=store_id,
+        current_trust_generation=current_trust_generation, expected_content_digest=target_digest,
     )
     if err is not None:
         raise _invalid(err)
     if target_state is LessonState.ACTIVE:
-        if lesson.quarantined:
-            raise _invalid("cannot activate quarantined lesson")
-        new_app = narrowed_applicability if narrowed_applicability is not None else lesson.applicability
-        new_digest = compute_lesson_content_digest(lesson.l0_summary, lesson.content, new_app)
         updated = replace(
-            lesson, state=LessonState.ACTIVE, applicability=new_app, content_digest=new_digest,
+            lesson, state=LessonState.ACTIVE, applicability=new_app, content_digest=target_digest,
             conflict_review_passed=True, conflict_checked_epoch=policy_epoch,
         )
     elif target_state is LessonState.SUPERSEDED:
-        if superseded_by is None:
-            raise _invalid("superseded_by required")
-        updated = replace(
-            lesson, state=LessonState.SUPERSEDED, superseded_by=superseded_by, conflict_review_passed=False
-        )
+        if superseded_by is None or superseded_by == lesson.lesson_id:
+            raise _invalid("valid distinct superseded_by required")
+        updated = replace(lesson, state=target_state, superseded_by=superseded_by, conflict_review_passed=False)
     else:
         updated = replace(lesson, state=target_state, conflict_review_passed=False)
     bump = target_state is LessonState.REVOKED
-    entry = LessonLedgerEntry(
-        spec.ledger_event, lesson.lesson_id, lesson.revision, LessonState.CONFLICTED, target_state,
-        approval.actor, f"owner_resolved_{target_state.value}", (approval.approval_id,),
-        policy_epoch + (1 if bump else 0), recorded_at,
+    entry = _lp.LessonLedgerEntry(
+        spec.ledger_event, lesson.lesson_id, lesson.revision, LessonState.CONFLICTED, target_state, approval.actor,
+        f"owner_resolved_{target_state.value}", (approval.approval_id,), policy_epoch + (1 if bump else 0), recorded_at,
     )
-    return LessonTransitionResult(updated, entry, policy_epoch_incremented=bump)
+    return _lc.LessonTransitionResult(updated, entry, policy_epoch_incremented=bump)
 
 
 def reactivate_from_suspended(
-    lesson: LessonRecord, *, active_lessons: Sequence[LessonRecord], approval: LessonApprovalEvidence,
+    lesson: LessonRecord, *, active_lessons: Sequence[LessonRecord], approval: _lp.LessonApprovalEvidence,
     policy_epoch: int, recorded_at: str, expected_store_id: str | None = None,
-    current_trust_generation: int | None = None,
-) -> LessonTransitionResult:
+    current_trust_generation: int | None = None, policy: LessonEgressPolicy | None = None,
+) -> _lc.LessonTransitionResult:
     """Reactivate ``suspended`` directly to ``active`` only if conflict-safe; else ``pending_conflict_check``."""
     if lesson.state is not LessonState.SUSPENDED:
         raise _invalid("reactivate_from_suspended requires suspended lesson")
     if not isinstance(active_lessons, Sequence) or not all(isinstance(x, LessonRecord) for x in active_lessons):
         raise _invalid("active_lessons must be a sequence of LessonRecord")
-    err = validate_approval_tuple(
-        approval, expected_action=approval.action, lesson=lesson,
-        expected_store_id=expected_store_id, current_trust_generation=current_trust_generation,
+    store_id = _resolve_store_id(expected_store_id, policy)
+    blocked = _lc.check_policy_admission(lesson, policy=policy)
+    if blocked is not None:
+        raise _invalid(blocked[0])
+    err = _lc.validate_approval_tuple(
+        approval, expected_actions=("approve",), lesson=lesson,
+        expected_store_id=store_id, current_trust_generation=current_trust_generation,
     )
     if err is not None:
         raise _invalid(err)
@@ -387,42 +393,42 @@ def reactivate_from_suspended(
         and item.owner_id == lesson.owner_id and conditions_overlap(lesson.applicability, item.applicability)
         for item in active_lessons
     )
-    safe_direct = lesson.conflict_review_passed and not lesson.quarantined and not has_overlap
-    target = LessonState.ACTIVE if safe_direct else LessonState.PENDING_CONFLICT_CHECK
-    spec = require_transition(LessonState.SUSPENDED, target, approval.actor)
-    updated = replace(
-        lesson, state=target, conflict_review_passed=target is LessonState.ACTIVE,
-        conflict_checked_epoch=policy_epoch if target is LessonState.ACTIVE else None,
-    )
+    direct = lesson.conflict_review_passed and not has_overlap
+    target = LessonState.ACTIVE if direct else LessonState.PENDING_CONFLICT_CHECK
+    spec = _lc.require_transition(LessonState.SUSPENDED, target, approval.actor)
+    if target is LessonState.ACTIVE:
+        updated = replace(lesson, state=target, conflict_review_passed=True, conflict_checked_epoch=policy_epoch)
+    else:
+        updated = replace(lesson, state=target, conflict_review_passed=False, conflict_checked_epoch=None)
     reason = "reactivated_conflict_free" if target is LessonState.ACTIVE else "reactivation_requires_conflict_check"
-    entry = LessonLedgerEntry(
-        spec.ledger_event, lesson.lesson_id, lesson.revision, LessonState.SUSPENDED, target,
-        approval.actor, reason, (approval.approval_id,), policy_epoch, recorded_at,
+    entry = _lp.LessonLedgerEntry(
+        spec.ledger_event, lesson.lesson_id, lesson.revision, LessonState.SUSPENDED, target, approval.actor,
+        reason, (approval.approval_id,), policy_epoch, recorded_at,
     )
-    return LessonTransitionResult(updated, entry)
+    return _lc.LessonTransitionResult(updated, entry)
 
 
 def evaluate_lesson_lifecycle_oracle(
     lesson: LessonRecord, *, active_lessons: Sequence[LessonRecord], policy: LessonEgressPolicy,
-    conflict_checker: ConflictCheckerPort | None = None, expected_store_id: str | None = None,
+    conflict_checker: _lp.ConflictCheckerPort | None = None, expected_store_id: str | None = None,
     current_trust_generation: int | None = None, allow_proposed_taxonomy: bool = False,
     recorded_at: str = "2026-12-06T00:00:00Z",
 ) -> LessonOracleAssessment:
     """Evaluate proof verification, Conflict Review, serving, and egress as independent assertions."""
+    store_id = _resolve_store_id(expected_store_id, policy)
     current = lesson
     if current.state is LessonState.CANDIDATE:
-        proof_res, queued = verify_and_queue_conflict_check(
-            current, policy_epoch=policy.policy_epoch, recorded_at=recorded_at, expected_store_id=expected_store_id,
+        proof_res, queued = _lc.verify_and_queue_conflict_check(
+            current, policy_epoch=policy.policy_epoch, recorded_at=recorded_at, expected_store_id=store_id,
             current_trust_generation=current_trust_generation, allow_proposed_taxonomy=allow_proposed_taxonomy,
         )
         if queued is not None:
             current = queued.lesson
     else:
-        proof_res = verify_lesson_proof(
-            current, current.proof_lineage, expected_store_id=expected_store_id,
+        proof_res = _lc.verify_lesson_proof(
+            current, current.proof_lineage, expected_store_id=store_id,
             current_trust_generation=current_trust_generation, allow_proposed_taxonomy=allow_proposed_taxonomy,
         )
-
     if current.state is LessonState.PENDING_CONFLICT_CHECK:
         conflict_res, reviewed = run_conflict_review(
             current, active_lessons, policy=policy, conflict_checker=conflict_checker, recorded_at=recorded_at
@@ -431,24 +437,24 @@ def evaluate_lesson_lifecycle_oracle(
             current = reviewed.lesson
     elif current.state is LessonState.ACTIVE and current.conflict_review_passed:
         conflict_res = ConflictReviewResult(
-            ConflictReviewOutcome.PASSED, True, ConflictReviewMode.RULES_NO_OVERLAP,
-            (), (), LessonState.ACTIVE, 0, "already_conflict_checked",
+            ConflictReviewOutcome.PASSED, True, ConflictReviewMode.RULES_NO_OVERLAP, (), (),
+            LessonState.ACTIVE, 0, "already_conflict_checked",
         )
     elif current.state is LessonState.CONFLICTED:
         conflict_res = ConflictReviewResult(
-            ConflictReviewOutcome.CONFLICTED, False, ConflictReviewMode.JEV_CONFLICT,
-            (), (), LessonState.CONFLICTED, 0, "awaiting_conflict_resolution",
+            ConflictReviewOutcome.CONFLICTED, False, ConflictReviewMode.JEV_CONFLICT, (), (),
+            LessonState.CONFLICTED, 0, "awaiting_conflict_resolution",
         )
     else:
         conflict_res = _not_run(current.state, f"not_run_state_{current.state.value}")
     return LessonOracleAssessment(
-        proof_res, conflict_res, evaluate_serving_eligibility(current, policy=policy),
+        proof_res, conflict_res, _lc.evaluate_serving_eligibility(current, policy=policy),
         evaluate_lesson_egress(current, policy), current,
     )
 
 
-def _dedupe_proof_lineage(proofs: Sequence[LessonProofRecord]) -> tuple[LessonProofRecord, ...]:
-    by_digest: dict[str, LessonProofRecord] = {}
+def _dedupe_proof_lineage(proofs: Sequence[_lp.LessonProofRecord]) -> tuple[_lp.LessonProofRecord, ...]:
+    by_digest: dict[str, _lp.LessonProofRecord] = {}
     by_id_digest: dict[str, str] = {}
     for proof in proofs:
         dig = proof.proof_digest()
@@ -463,7 +469,7 @@ def _dedupe_proof_lineage(proofs: Sequence[LessonProofRecord]) -> tuple[LessonPr
 def merge_lessons(
     lesson_a: LessonRecord, lesson_b: LessonRecord, *, merged_lesson_id: str, merged_l0: str, merged_content: str,
     merged_applicability: ApplicabilityCondition, actor: str, merged_at: str, policy_epoch: int,
-    revision_epoch: int = 0, approval: LessonApprovalEvidence | None = None,
+    revision_epoch: int = 0, approval: _lp.LessonApprovalEvidence | None = None,
     expected_store_id: str | None = None, current_trust_generation: int | None = None,
 ) -> LessonMergeResult:
     """Merge two lessons preserving provenance, source lineage, and deduped proof lineage (PROPOSED §19)."""
@@ -473,59 +479,50 @@ def merge_lessons(
         raise _invalid("merge requires two distinct same-owner lessons")
     if lesson_a.claim_type is not lesson_b.claim_type or lesson_a.taxonomy_kind is not lesson_b.taxonomy_kind:
         raise _invalid("merge requires matching claim_type and taxonomy_kind")
-    if lesson_a.quarantined or lesson_b.quarantined:
-        raise _invalid("cannot merge quarantined lessons")
-    content_digest = compute_lesson_content_digest(merged_l0, merged_content, merged_applicability)
-    if approval is not None:
-        if (
-            approval.owner_id != lesson_a.owner_id or approval.lesson_id != merged_lesson_id
-            or approval.content_digest != content_digest
-        ):
-            raise _invalid("merge approval subject or digest mismatch")
-        if expected_store_id is not None and approval.store_id != expected_store_id:
-            raise _invalid("merge approval store mismatch")
-        if current_trust_generation is not None and approval.trust_generation != current_trust_generation:
-            raise _invalid("merge approval stale trust_generation")
-
-    sup_a, sup_b = (
-        supersede_lesson(
-            src, superseded_by=merged_lesson_id, actor=actor,
-            reason_code="merged_into_replacement", recorded_at=merged_at, policy_epoch=policy_epoch,
-        )
-        for src in (lesson_a, lesson_b)
-    )
+    if lesson_a.quarantined or lesson_b.quarantined or merged_lesson_id in (lesson_a.lesson_id, lesson_b.lesson_id):
+        raise _invalid("cannot merge quarantined or self-referential lessons")
+    content_digest = _lp.compute_lesson_content_digest(merged_l0, merged_content, merged_applicability)
     deduped_proofs = _dedupe_proof_lineage((*lesson_a.proof_lineage, *lesson_b.proof_lineage))
     origins = tuple(sorted(set(lesson_a.provenance.origin_lesson_ids) | set(lesson_b.provenance.origin_lesson_ids)))
-    parent_refs = {
-        (lesson_a.lesson_id, lesson_a.revision, lesson_a.content_digest),
-        (lesson_b.lesson_id, lesson_b.revision, lesson_b.content_digest),
-    }
-    parents = tuple(sorted(set(lesson_a.provenance.merged_from) | set(lesson_b.provenance.merged_from) | parent_refs))
+    p_refs = {(ls.lesson_id, ls.revision, ls.content_digest) for ls in (lesson_a, lesson_b)}
+    parents = tuple(sorted(set(lesson_a.provenance.merged_from) | set(lesson_b.provenance.merged_from) | p_refs))
     rule_status = "owner_approved" if approval is not None else MERGE_RULE_PROPOSED_STATUS
-    provenance = LessonProvenance(
-        origin_lesson_ids=origins, merged_from=parents, created_by=actor, created_at=merged_at,
-        merge_actor=actor, merge_approval_id=approval.approval_id if approval is not None else None,
-        merge_rule_status=rule_status,
+    provenance = _lp.LessonProvenance(
+        origin_lesson_ids=origins, merged_from=parents, created_by=actor, created_at=merged_at, merge_actor=actor,
+        merge_approval_id=approval.approval_id if approval is not None else None, merge_rule_status=rule_status,
     )
-    has_tool = any(p.source is EvidenceSource.TOOL_OBSERVED for p in deduped_proofs)
+    has_tool = any(p.source is _lp.EvidenceSource.TOOL_OBSERVED for p in deduped_proofs)
     probe = LessonRecord(
         lesson_id=merged_lesson_id, revision=1, revision_epoch=revision_epoch, owner_id=lesson_a.owner_id,
         repo_id=lesson_a.repo_id, kind=lesson_a.kind, claim_type=lesson_a.claim_type,
         taxonomy_kind=lesson_a.taxonomy_kind, l0_summary=merged_l0, content=merged_content,
         content_digest=content_digest, applicability=merged_applicability, state=LessonState.CANDIDATE,
-        source=EvidenceSource.TOOL_OBSERVED if has_tool else lesson_a.source,
+        source=_lp.EvidenceSource.TOOL_OBSERVED if has_tool else lesson_a.source,
         lineage=frozenset((*lesson_a.lineage, *lesson_b.lineage)),
         unknown_source=lesson_a.unknown_source or lesson_b.unknown_source,
         proof_lineage=deduped_proofs, provenance=provenance,
     )
-    proof_res = verify_lesson_proof(probe, deduped_proofs)
+    if approval is not None:
+        err = _lc.validate_approval_tuple(
+            approval, expected_actions=("approve",), lesson=probe,
+            expected_store_id=expected_store_id, current_trust_generation=current_trust_generation,
+        )
+        if err is not None:
+            raise _invalid(err)
+    sup_a, sup_b = (
+        _lc.supersede_lesson(
+            src, superseded_by=merged_lesson_id, actor=actor, reason_code="merged_into_replacement",
+            recorded_at=merged_at, policy_epoch=policy_epoch,
+        )
+        for src in (lesson_a, lesson_b)
+    )
+    proof_res = _lc.verify_lesson_proof(probe, deduped_proofs)
     next_state = LessonState.PENDING_CONFLICT_CHECK if proof_res.verified else LessonState.CANDIDATE
     merged_lesson = replace(
-        probe, state=next_state,
-        source=EvidenceSource.TOOL_OBSERVED if proof_res.measured_effective else probe.source,
-        measured_effective=proof_res.measured_effective, conflict_review_passed=False,
+        probe, state=next_state, conflict_review_passed=False, measured_effective=proof_res.measured_effective,
+        source=_lp.EvidenceSource.TOOL_OBSERVED if proof_res.measured_effective else probe.source,
     )
-    entry = LessonLedgerEntry(
+    entry = _lp.LessonLedgerEntry(
         "lesson.merged", merged_lesson_id, 1, None, next_state, actor, rule_status,
         tuple(p.proof_id for p in deduped_proofs), policy_epoch, merged_at,
         metadata={
@@ -539,13 +536,13 @@ def merge_lessons(
 
 
 def send_egress_lesson_batch(
-    lessons: Sequence[LessonRecord], *, policy: LessonEgressPolicy, receiver: EgressReceiverPort,
+    lessons: Sequence[LessonRecord], *, policy: LessonEgressPolicy, receiver: _lp.EgressReceiverPort,
     request_kind: str = "selection_lessons",
 ) -> EgressBatchDispatchResult:
     """Filter batch against live egress policy immediately before send; never leak internal refs."""
     if not isinstance(policy, LessonEgressPolicy) or not isinstance(lessons, Sequence):
         raise _invalid()
-    if request_kind != "selection_lessons" or len(lessons) > MAX_BATCH_LESSONS:
+    if request_kind != "selection_lessons" or len(lessons) > _lp.MAX_BATCH_LESSONS:
         raise _invalid("invalid batch request_kind or length")
     if not all(isinstance(lesson, LessonRecord) for lesson in lessons):
         raise _invalid()
@@ -553,10 +550,10 @@ def send_egress_lesson_batch(
         raise _invalid("duplicate lesson_id in egress batch")
     included_ids, local_only_ids = [], []
     excluded_reasons: dict[str, str] = {}
-    outbound_items: list[OutboundEgressLessonItem] = []
+    outbound_items: list[_lp.OutboundEgressLessonItem] = []
 
     for lesson in lessons:
-        serving = evaluate_serving_eligibility(lesson, policy=policy)
+        serving = _lc.evaluate_serving_eligibility(lesson, policy=policy)
         if not serving.eligible:
             excluded_reasons[lesson.lesson_id] = serving.reason_code
             continue
@@ -569,16 +566,16 @@ def send_egress_lesson_batch(
             local_only_ids.append(lesson.lesson_id)
             excluded_reasons[lesson.lesson_id] = egress.reason_code
             continue
-        if not _validate_clean_l0_for_egress(lesson):
+        if not _validate_outbound_clean(lesson, _forbidden_lows((lesson,), policy)):
             local_only_ids.append(lesson.lesson_id)
             excluded_reasons[lesson.lesson_id] = "outbound_privacy_or_ref_leak"
             continue
         cand_ref = f"cand-{len(outbound_items)}"
-        outbound_items.append(OutboundEgressLessonItem(cand_ref, lesson.l0_summary, lesson.applicability))
+        outbound_items.append(_lp.OutboundEgressLessonItem(cand_ref, lesson.l0_summary, lesson.applicability))
         included_ids.append(lesson.lesson_id)
 
     batch = (
-        OutboundEgressBatch(policy.policy_epoch, tuple(outbound_items), request_kind)
+        _lp.OutboundEgressBatch(policy.policy_epoch, tuple(outbound_items), request_kind)
         if policy.jev_enabled and outbound_items else None
     )
     if batch is not None:

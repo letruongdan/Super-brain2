@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 
@@ -24,6 +24,7 @@ from superbrain.ports.lessons import (
     LessonState,
     ProofTaxonomyKind,
     SourceVerification,
+    compute_lesson_content_digest,
     parse_utc_timestamp,
 )
 
@@ -215,16 +216,45 @@ def normalize_evidence_submission(
     )
 
 
-def _scope_covers_lesson(proof_scope: ApplicabilityCondition, lesson_scope: ApplicabilityCondition) -> bool:
-    if proof_scope.topic != lesson_scope.topic:
+def scope_covers_lesson(
+    broader: ApplicabilityCondition, narrower: ApplicabilityCondition, *, allow_wildcard_parent: bool = False
+) -> bool:
+    """Return True iff ``broader`` covers every context matched by ``narrower``."""
+    if not (allow_wildcard_parent and broader.topic == "*") and broader.topic != narrower.topic:
         return False
     dims = (
-        (proof_scope.os_families, lesson_scope.os_families),
-        (proof_scope.harnesses, lesson_scope.harnesses),
-        (proof_scope.languages, lesson_scope.languages),
-        (proof_scope.tags, lesson_scope.tags),
+        (broader.os_families, narrower.os_families),
+        (broader.harnesses, narrower.harnesses),
+        (broader.languages, narrower.languages),
+        (broader.tags, narrower.tags),
     )
     return not any(p_vals and (not l_vals or not set(l_vals).issubset(set(p_vals))) for p_vals, l_vals in dims)
+
+
+def has_valid_content_digest(lesson: LessonRecord) -> bool:
+    """Verify ``lesson.content_digest`` matches ``(l0_summary, content, applicability)``."""
+    computed = compute_lesson_content_digest(lesson.l0_summary, lesson.content, lesson.applicability)
+    return computed == lesson.content_digest
+
+
+def check_policy_admission(
+    lesson: LessonRecord, *, policy: LessonEgressPolicy | None = None, requesting_owner_id: str | None = None
+) -> tuple[str, bool] | None:
+    """Return ``(reason_code, quarantined_flag)`` if policy, ownership, quarantine, tombstone, or digest blocks."""
+    if not has_valid_content_digest(lesson):
+        return "ineligible_digest_mismatch", False
+    if lesson.quarantined:
+        return "ineligible_quarantined", True
+    if policy is not None:
+        if lesson.owner_id != policy.owner_id:
+            return "ineligible_owner_mismatch", False
+        if lesson.content_digest in policy.quarantined_digests:
+            return "ineligible_policy_quarantined", True
+        if ("lesson", lesson.lesson_id) in policy.tombstoned_holders:
+            return "ineligible_tombstoned", False
+    if requesting_owner_id is not None and lesson.owner_id != requesting_owner_id:
+        return "ineligible_owner_mismatch", False
+    return None
 
 
 def _proof_matches_subject(proof: LessonProofRecord, lesson: LessonRecord) -> bool:
@@ -258,7 +288,7 @@ def _validate_bugfix_tool_proof(proof: LessonProofRecord, lesson: LessonRecord) 
         or chg.before_snapshot_digest == chg.after_snapshot_digest
     ):
         return "rejected_missing_intervening_change"
-    if not _scope_covers_lesson(proof.conclusion_scope, lesson.applicability):
+    if not scope_covers_lesson(proof.conclusion_scope, lesson.applicability):
         return "rejected_scope_mismatch"
     return None
 
@@ -266,22 +296,28 @@ def _validate_bugfix_tool_proof(proof: LessonProofRecord, lesson: LessonRecord) 
 def validate_approval_tuple(
     approval: LessonApprovalEvidence | None,
     *,
-    expected_action: str,
+    expected_actions: Collection[str],
     lesson: LessonRecord,
     expected_store_id: str | None = None,
     current_trust_generation: int | None = None,
+    expected_content_digest: str | None = None,
 ) -> str | None:
-    """Validate full approval subject binding including store_id, owner_id, and trust_generation."""
+    """Validate action, digest integrity, subject binding, store_id, and trust_generation."""
+    if isinstance(expected_actions, str) or not expected_actions:
+        raise _invalid("non-empty approval action set required")
     if approval is None:
         return "rejected_missing_approval"
+    if not has_valid_content_digest(lesson):
+        return "rejected_lesson_digest_mismatch"
+    target_digest = expected_content_digest if expected_content_digest is not None else lesson.content_digest
     checks = (
-        (approval.action != expected_action, "rejected_approval_action_mismatch"),
+        (approval.action not in expected_actions, "rejected_approval_action_mismatch"),
         (approval.owner_id != lesson.owner_id, "rejected_approval_owner_mismatch"),
         (
             approval.lesson_id != lesson.lesson_id or approval.lesson_revision != lesson.revision,
             "rejected_approval_subject_mismatch",
         ),
-        (approval.content_digest != lesson.content_digest, "rejected_approval_digest_mismatch"),
+        (approval.content_digest != target_digest, "rejected_approval_digest_mismatch"),
         (expected_store_id is not None and approval.store_id != expected_store_id, "rejected_approval_store_mismatch"),
         (
             current_trust_generation is not None and approval.trust_generation != current_trust_generation,
@@ -303,13 +339,13 @@ def _check_tool_proof_for_taxonomy(proof: LessonProofRecord, lesson: LessonRecor
     if lesson.taxonomy_kind is ProofTaxonomyKind.BUGFIX:
         return _validate_bugfix_tool_proof(proof, lesson)
     if lesson.taxonomy_kind is ProofTaxonomyKind.WORLD:
-        ok = bool(proof.observation_summary) and _scope_covers_lesson(proof.conclusion_scope, lesson.applicability)
+        ok = bool(proof.observation_summary) and scope_covers_lesson(proof.conclusion_scope, lesson.applicability)
         return None if ok else "rejected_incomplete_world_observation"
     if lesson.taxonomy_kind is ProofTaxonomyKind.SUCCESSFUL_STRATEGY:
         ok = (
             proof.green_run is not None
             and proof.green_run.exit_code == 0
-            and _scope_covers_lesson(proof.conclusion_scope, lesson.applicability)
+            and scope_covers_lesson(proof.conclusion_scope, lesson.applicability)
         )
         return None if ok else "rejected_incomplete_strategy_observation"
     return "rejected_taxonomy_source_mismatch"
@@ -330,6 +366,10 @@ def verify_lesson_proof(
         raise _invalid("proofs must be a sequence of LessonProofRecord")
     if not proofs:
         return ProofVerificationResult(False, "rejected_no_evidence", 0, (), False, False, LessonState.CANDIDATE)
+    if not has_valid_content_digest(lesson):
+        return ProofVerificationResult(
+            False, "rejected_lesson_digest_mismatch", 0, (), False, False, LessonState.CANDIDATE
+        )
 
     subject_proofs = [p for p in proofs if _proof_matches_subject(p, lesson)]
     if not subject_proofs:
@@ -351,7 +391,7 @@ def verify_lesson_proof(
             continue
         if proof.source is EvidenceSource.USER_CONFIRMED:
             err = validate_approval_tuple(
-                proof.approval, expected_action="lesson_confirm", lesson=lesson,
+                proof.approval, expected_actions=("lesson_confirm",), lesson=lesson,
                 expected_store_id=expected_store_id, current_trust_generation=current_trust_generation,
             )
             if err is None:
@@ -439,15 +479,13 @@ def verify_and_queue_conflict_check(
         lesson, state=LessonState.PENDING_CONFLICT_CHECK, source=primary,
         measured_effective=ver.measured_effective, conflict_review_passed=False,
     )
+    refs = tuple(p.proof_id for p in lesson.proof_lineage)
     meta: dict[str, JsonValue] = {
-        "independent_proof_count": ver.independent_proof_count,
-        "measured_effective": ver.measured_effective,
+        "independent_proof_count": ver.independent_proof_count, "measured_effective": ver.measured_effective
     }
-    res = _transition(
-        "lesson.conflict_check_queued", lesson, updated, actor, ver.reason_code,
-        recorded_at, policy_epoch, tuple(p.proof_id for p in lesson.proof_lineage), meta,
+    return ver, _transition(
+        "lesson.conflict_check_queued", lesson, updated, actor, ver.reason_code, recorded_at, policy_epoch, refs, meta
     )
-    return ver, res
 
 
 def demote_to_dormant(
@@ -503,11 +541,13 @@ def supersede_lesson(
     lesson: LessonRecord, *, superseded_by: str, actor: str, reason_code: str, recorded_at: str, policy_epoch: int
 ) -> LessonTransitionResult:
     """Terminally supersede a lesson with ``superseded_by``."""
+    if superseded_by == lesson.lesson_id:
+        raise _invalid("cannot supersede lesson with itself")
     spec = require_transition(lesson.state, LessonState.SUPERSEDED, actor)
     updated = replace(lesson, state=LessonState.SUPERSEDED, superseded_by=superseded_by)
     return _transition(
-        spec.ledger_event, lesson, updated, actor, reason_code, recorded_at,
-        policy_epoch, (superseded_by,), {"superseded_by": superseded_by},
+        spec.ledger_event, lesson, updated, actor, reason_code, recorded_at, policy_epoch, (superseded_by,),
+        {"superseded_by": superseded_by},
     )
 
 
@@ -520,7 +560,7 @@ def revoke_lesson(
     spec = require_transition(lesson.state, LessonState.REVOKED, actor)
     if approval is not None:
         err = validate_approval_tuple(
-            approval, expected_action=approval.action, lesson=lesson,
+            approval, expected_actions=("reject", "policy_change"), lesson=lesson,
             expected_store_id=expected_store_id, current_trust_generation=current_trust_generation,
         )
         if err is not None:
@@ -538,27 +578,9 @@ def evaluate_serving_eligibility(
     """Assertion (3): pure local serving eligibility check (independent of proof & egress checks)."""
     if not isinstance(lesson, LessonRecord):
         raise _invalid()
-    if lesson.quarantined:
-        return ServingEligibilityResult(
-            False, "ineligible_quarantined", lesson.state, lesson.conflict_review_passed, True
-        )
-    if policy is not None:
-        if lesson.owner_id != policy.owner_id:
-            return ServingEligibilityResult(
-                False, "ineligible_owner_mismatch", lesson.state, lesson.conflict_review_passed, False
-            )
-        if lesson.content_digest in policy.quarantined_digests:
-            return ServingEligibilityResult(
-                False, "ineligible_policy_quarantined", lesson.state, lesson.conflict_review_passed, True
-            )
-        if ("lesson", lesson.lesson_id) in policy.tombstoned_holders:
-            return ServingEligibilityResult(
-                False, "ineligible_tombstoned", lesson.state, lesson.conflict_review_passed, False
-            )
-    if requesting_owner_id is not None and lesson.owner_id != requesting_owner_id:
-        return ServingEligibilityResult(
-            False, "ineligible_owner_mismatch", lesson.state, lesson.conflict_review_passed, False
-        )
+    blocked = check_policy_admission(lesson, policy=policy, requesting_owner_id=requesting_owner_id)
+    if blocked is not None:
+        return ServingEligibilityResult(False, blocked[0], lesson.state, lesson.conflict_review_passed, blocked[1])
     if lesson.state is not LessonState.ACTIVE:
         return ServingEligibilityResult(
             False, f"ineligible_state_{lesson.state.value}", lesson.state, lesson.conflict_review_passed, False
@@ -570,8 +592,8 @@ def evaluate_serving_eligibility(
 
 __all__ = [
     "ALLOWED_TRANSITIONS", "TERMINAL_LESSON_STATES", "TRANSITION_TABLE", "LessonTransitionResult",
-    "ProofVerificationResult", "ServingEligibilityResult", "TransitionSpec", "demote_to_dormant",
-    "evaluate_serving_eligibility", "normalize_evidence_submission", "reactivate_from_dormant",
-    "require_transition", "revoke_lesson", "supersede_lesson", "suspend_lesson", "validate_approval_tuple",
-    "verify_and_queue_conflict_check", "verify_lesson_proof",
+    "ProofVerificationResult", "ServingEligibilityResult", "TransitionSpec", "check_policy_admission",
+    "demote_to_dormant", "evaluate_serving_eligibility", "has_valid_content_digest", "normalize_evidence_submission",
+    "reactivate_from_dormant", "require_transition", "revoke_lesson", "scope_covers_lesson", "supersede_lesson",
+    "suspend_lesson", "validate_approval_tuple", "verify_and_queue_conflict_check", "verify_lesson_proof",
 ]
