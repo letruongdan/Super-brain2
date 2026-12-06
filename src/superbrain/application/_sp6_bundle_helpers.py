@@ -188,12 +188,17 @@ def match_known_export_records_by_sequence(
 ) -> dict[int, list[ExportedSkillRecord]]:
     """Resolve per-sequence ``ExportedSkillRecord`` lists when ``PublicSkillId`` repeats across exports."""
     eff = fn if fn is not None else make_privacy_public_filter()
-    for cands in known_candidates_by_sequence.values():
+    valid_by_seq: dict[int, Sequence[SkillCandidate]] = {}
+    for seq, cands in known_candidates_by_sequence.items():
+        if type(seq) is not int or seq < 1:
+            raise BrainError(ErrorCode.INVALID_INPUT,
+                             "sequence key in known_candidates_by_sequence must be positive int")
         for cand in cands:
             _verify_candidate_digests(cand)
+        valid_by_seq[seq] = cands
     out: dict[int, list[ExportedSkillRecord]] = {}
     for manifest in observed_manifests:
-        cands = known_candidates_by_sequence.get(manifest.bundle_sequence, ())
+        cands = valid_by_seq.get(manifest.bundle_sequence, ())
         if cands:
             matched = match_known_export_records([manifest], cands, eff)
             if matched:

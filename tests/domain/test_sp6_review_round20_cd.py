@@ -178,6 +178,26 @@ def test_r20_c_p1_3_4_sequence_disambiguation_dup_seq_unemitted_and_digest_check
     with pytest.raises(BrainError, match="mismatch"):
         pb_app.match_known_export_records(obs, [bad_cand])
 
+    # Non-positive / bool / str keys in known_candidates_by_sequence and unemitted_sequences fail closed.
+    for bad_key in (True, False, 0, -1, "1"):
+        with pytest.raises(BrainError) as exc_seq_k:
+            pb_app.match_known_export_records_by_sequence(obs, {bad_key: [ca]})  # type: ignore[dict-item]
+        assert exc_seq_k.value.code is ErrorCode.INVALID_INPUT
+        with pytest.raises(BrainError) as exc_rec_k:
+            pb_app.reconcile_public_bundle_history(
+                cold, clock, observed_manifests=obs, approval=_sign_pol(cold, sub_u, nonce="bk"),
+                channel=ka.ApprovalChannel.PASSKEY_UV, now=_NOW,
+                known_candidates_by_sequence={bad_key: [ca]},  # type: ignore[dict-item]
+                unemitted_sequences=(2,), security_markers_reverified=True)
+        assert exc_rec_k.value.code is ErrorCode.INVALID_INPUT
+    for bad_unem in (True, False, 0, -1):
+        with pytest.raises(BrainError) as exc_un:
+            pb_app.reconcile_public_bundle_history(
+                cold, clock, observed_manifests=obs, approval=_sign_pol(cold, sub_u, nonce="bu"),
+                channel=ka.ApprovalChannel.PASSKEY_UV, now=_NOW, known_candidates_by_sequence={1: [ca], 3: [cb]},
+                unemitted_sequences=(bad_unem,), security_markers_reverified=True)
+        assert exc_un.value.code is ErrorCode.INVALID_INPUT
+
 
 def test_r20_c_p1_5_p2_emit_unconfirmed_hwm_skew_and_privacy_surfaces() -> None:
     """C-P1-5 / C-P2-1 / C-P2-2: emit_fn->False, commit_export_intent HWM skew, full manifest/ledger privacy."""

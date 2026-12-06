@@ -210,26 +210,45 @@ def test_r20_b_p1_inactive_chronology_dup_seq_and_work_partial_conflict() -> Non
     assert ho.evaluate_holdout_batch(
         (*base, non_rand_w, inact_ok), deployment_mode=ho.DeploymentMode.MULTI_USER).pipeline_violations == ()
 
-    # 2. Duplicate delivery_sequence on same task_id across distinct delivery_ids fails closed.
+    # 2. Duplicate delivery_sequence across distinct delivery_ids & split sequence on same delivery_id fail closed.
     dup_seq = ho.evaluate_holdout_batch((
         _obs("t-dup", "d1", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False, deliv_seq=4),
         _obs("t-dup", "d2", ref_b, arm=ho.HoldoutArm.OUT_OF_SCOPE_DISCOVER, delivered=False,
              exp=ho.ExposureEvidence.UNKNOWN, comp=ho.ObservationCompleteness.MISSING,
-             out=ho.TaskOutcomeValue.UNKNOWN, in_denom=False, prep=ho.PrepareTaskMode.DISCOVER, deliv_seq=4),
-    ))
+             out=ho.TaskOutcomeValue.UNKNOWN, in_denom=False, prep=ho.PrepareTaskMode.DISCOVER, deliv_seq=4)))
     assert "inconsistent_task_assignment" in dup_seq.pipeline_violations
+    for bad_s in (2, None):
+        split_ev = ho.evaluate_holdout_batch((
+            _obs("t-spl", "d-spl", ref_a, mode=ho.HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON, deliv_seq=1),
+            _obs("t-spl", "d-spl", ref_b, mode=ho.HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON,
+                 deliv_seq=bad_s)))
+        assert "inconsistent_task_assignment" in split_ev.pipeline_violations
+        assert all(not e.pipeline_has_valid_assignments
+                   and "inconsistent_task_assignment" in e.quality_checks[0].observed for e in split_ev.evaluations)
+    ok_opt2 = ho.evaluate_holdout_batch((
+        _obs("t-spl", "d-spl", ref_a, mode=ho.HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON, deliv_seq=1),
+        _obs("t-spl", "d-spl", ref_b, mode=ho.HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON, deliv_seq=1)))
+    assert ok_opt2.pipeline_violations == () and all(e.pipeline_has_valid_assignments for e in ok_opt2.evaluations)
 
-    # 3. Conflicting WORK COMPLETE outcomes flag ALL WORK refs on task_id including MISSING/PARTIAL rows.
+    # 3. Conflicting WORK COMPLETE outcomes flag ALL WORK refs on task_id incl. non-COMPLETE-only cohorts.
+    ref_c, ref_d = ho.LessonRef("les-c", 0, 1, _D3), ho.LessonRef("les-d", 0, 1, _D4)
     ev_conf = ho.evaluate_holdout_batch((
         _obs("t-c", "dc1", ref_a, comp=ho.ObservationCompleteness.COMPLETE, out=ho.TaskOutcomeValue.SUCCESS),
         _obs("t-c", "dc2", ref_b, comp=ho.ObservationCompleteness.COMPLETE, out=ho.TaskOutcomeValue.FAILURE,
              in_denom=False),
-        _obs("t-c", "dc3", ref_b, comp=ho.ObservationCompleteness.PARTIAL, out=ho.TaskOutcomeValue.UNKNOWN,
+        _obs("t-c-ok", "dc-ok", ref_c, comp=ho.ObservationCompleteness.COMPLETE, out=ho.TaskOutcomeValue.SUCCESS),
+        _obs("t-c", "dc3", ref_c, comp=ho.ObservationCompleteness.PARTIAL, out=ho.TaskOutcomeValue.UNKNOWN,
              in_denom=False),
-    ))
+        _obs("t-other", "do1", ref_d, comp=ho.ObservationCompleteness.COMPLETE, out=ho.TaskOutcomeValue.SUCCESS)))
     assert "conflicting_task_outcomes" in ev_conf.pipeline_violations
-    assert {e.lesson_ref for e in ev_conf.evaluations} == {ref_a, ref_b}
-    assert all("conflicting_task_outcomes" in ev_conf.pipeline_violations for _ in ev_conf.evaluations)
+    by_r = {e.lesson_ref: e for e in ev_conf.evaluations}
+    assert set(by_r) == {ref_a, ref_b, ref_c, ref_d}
+    for r_bad in (ref_a, ref_b, ref_c):
+        assert not by_r[r_bad].pipeline_has_valid_assignments and not by_r[r_bad].causal_claim_permitted
+        assert by_r[r_bad].evidence_label is ho.EvidenceLabel.CORRELATIONAL
+        assert "conflicting_task_outcomes" in by_r[r_bad].quality_checks[0].observed
+    assert by_r[ref_d].pipeline_has_valid_assignments and (
+        "conflicting_task_outcomes" not in by_r[ref_d].quality_checks[0].observed)
 
 
 def test_r20_b_p1_4_simulator_per_lesson_carryover_and_inactive_isolation() -> None:
@@ -308,3 +327,23 @@ def test_r20_b_p2_discover_handoff_lifecycle_post_window_and_sort_order() -> Non
     m1, _ = normalize_task_trial((v1, v2))
     m2, _ = normalize_task_trial((v2, v1))
     assert m1 == m2
+
+    # Direct deterministic_unit_float strict-int check + 2-delivery HOLDOUT delivered=True order-independent merge.
+    for bad_seed in (True, False, 1.5, "3"):
+        with pytest.raises(BrainError) as exc_uf:
+            ho.deterministic_unit_float(bad_seed, "pv-1", "dom", "k")  # type: ignore[arg-type]
+        assert exc_uf.value.code is ErrorCode.INVALID_INPUT
+    assert 0.0 <= ho.deterministic_unit_float(7, "pv-1", "dom", "k") < 1.0
+
+    h_false = _obs("th-m", "dh1", ref, arm=ho.HoldoutArm.HOLDOUT, delivered=False,
+                   exp=ho.ExposureEvidence.UNKNOWN, deliv_seq=1)
+    h_true = _obs("th-m", "dh2", ref, arm=ho.HoldoutArm.HOLDOUT, delivered=True,
+                  exp=ho.ExposureEvidence.UNKNOWN, deliv_seq=2)
+    base_h = ho.simulate_trial_observations(
+        seed=5, policy=ho.HoldoutPolicyConfig("pv-1", ho.HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, 0.5),
+        lesson_ref=ref, num_tasks=80, baseline_success_rate=0.25, true_effect=0.5,
+        read_ack_rate=0.9, served_only_rate=0.05)
+    for pair in ((h_false, h_true), (h_true, h_false)):
+        ev_m = ho.evaluate_holdout_batch((*base_h, *pair), deployment_mode=ho.DeploymentMode.MULTI_USER).evaluations[0]
+        assert ev_m.exposure.holdout_leakage_count == 1 and not ev_m.causal_claim_permitted
+        assert "holdout_contamination" in ev_m.failed_gate_codes
