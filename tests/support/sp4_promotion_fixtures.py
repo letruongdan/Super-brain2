@@ -77,7 +77,7 @@ _ABS_WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s\"'`]+")
 _UNC_PATH_RE = re.compile(r"\\\\[A-Za-z0-9_.-]+[\\/][^\s\"'`]+")
 _POSIX_SEG_CHARS = r"[\w\u0300-\u036f\u1dc0-\u1dff.%~+-]+"
 _ABS_POSIX_MULTI_RE = re.compile(
-    rf"(?:^|(?<=[\s(\[\"'=,:`]))/(?!/)(?:{_POSIX_SEG_CHARS}/)+{_POSIX_SEG_CHARS}(?=$|[\s)\]}}\"'.,;!?`:])"
+    rf"(?:^|(?<=[\s(\[\"'=,:`]))/(?!/)(?:{_POSIX_SEG_CHARS}/)+{_POSIX_SEG_CHARS}/?(?=$|[\s)\]}}\"'.,;!?`:])"
 )
 _ABS_POSIX_ROOT_RE = re.compile(
     rf"(?:^|(?<=[\s(\[\"'=,:`]))/(?!/)(?:{_POSIX_SEG_CHARS})(?:/?)(?=$|[\s)\]}}\"'.,;!?`:])"
@@ -413,6 +413,9 @@ def _expected_signer_key_digest(signer: SignerRecord) -> str | None:
         key_type, blob = parse_ssh_public_key(signer.public_key)
     except BrainError:
         return None
+    is_sk = key_type.startswith("sk-")
+    if is_sk != (signer.channel in (ApprovalChannel.SSH_SK, ApprovalChannel.SSH_SK_VERIFIED)):
+        return None
     cred = signer.credential_id or ""
     return "sha256:" + hashlib.sha256(f"{key_type} {blob}\n{cred}".encode()).hexdigest()
 
@@ -608,6 +611,13 @@ class SkillUsageEvent:
     served_receipt_id: str | None = None
     read_ack_id: str | None = None
     delivery_id: str | None = None
+    principal_id: str | None = None
+
+
+def _require_strict_positive_int(val: object, *, label: str) -> int:
+    if isinstance(val, bool) or not isinstance(val, int) or val < 1:
+        raise BrainError(ErrorCode.INVALID_INPUT, f"invalid threshold {label}")
+    return val
 
 
 @dataclass(frozen=True)
@@ -618,6 +628,13 @@ class DefaultThresholdConfig:
     min_distinct_repos: int = DEFAULT_MIN_DISTINCT_REPOS
     min_distinct_tasks_single_repo: int = DEFAULT_MIN_DISTINCT_TASKS_SINGLE_REPO
     require_non_inferior_success_rate: bool = True
+
+    def __post_init__(self) -> None:
+        _require_strict_positive_int(self.min_read_acks, label="min_read_acks")
+        _require_strict_positive_int(self.min_distinct_repos, label="min_distinct_repos")
+        _require_strict_positive_int(self.min_distinct_tasks_single_repo, label="min_distinct_tasks_single_repo")
+        if not isinstance(self.require_non_inferior_success_rate, bool):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid threshold require_non_inferior_success_rate")
 
     def to_dict(self) -> dict[str, JsonValue]:
         return {
@@ -737,6 +754,9 @@ class DormantThresholdConfig:
 
     idle_days: int = DEFAULT_DORMANT_IDLE_DAYS
 
+    def __post_init__(self) -> None:
+        _require_strict_positive_int(self.idle_days, label="idle_days")
+
 
 @dataclass(frozen=True)
 class PreparedSkillCandidate:
@@ -760,6 +780,7 @@ class ServedReceiptRecord:
     task_id: str
     skill_ref: SkillRef
     issued_after_usage_index: int
+    served_at: datetime
 
 
 @dataclass(frozen=True)
@@ -819,6 +840,20 @@ class PromotionStateSnapshot:
     deliveries: Mapping[str, tuple[str, str, str, tuple[SkillRef, ...]]]
     issued_served_receipts: Mapping[str, ServedReceiptRecord]
     dormancy_refreshed_receipts: frozenset[str]
+    repo_policies: Mapping[str, RepoPolicy]
+    grants: frozenset[tuple[str, str]]
+    registered_principals: Mapping[str, Principal]
+    checkout_ids: frozenset[str]
+    signers: Mapping[str, SignerRecord]
+    trust_generation: int
+    restore_epoch: int
+    policy_locked: bool
+    default_threshold_config: DefaultThresholdConfig
+    consumed_project_ack_receipts: frozenset[str]
+    consumed_project_ack_ids: frozenset[str]
+    authenticated_usage_indices: frozenset[int]
+    delivery_seq: int
+    receipt_seq: int
 
 
 class PromotionBackendProtocol(Protocol):
@@ -885,6 +920,28 @@ def assert_promotion_state_unchanged(
     assert after.dormancy_refreshed_receipts == before.dormancy_refreshed_receipts, (
         "dormancy_refreshed_receipts changed unexpectedly"
     )
+    assert after.repo_policies == before.repo_policies, "repo_policies changed unexpectedly"
+    assert after.grants == before.grants, "grants changed unexpectedly"
+    assert after.registered_principals == before.registered_principals, "registered_principals changed unexpectedly"
+    assert after.checkout_ids == before.checkout_ids, "checkout_ids changed unexpectedly"
+    assert after.signers == before.signers, "signers changed unexpectedly"
+    assert after.trust_generation == before.trust_generation, "trust_generation changed unexpectedly"
+    assert after.restore_epoch == before.restore_epoch, "restore_epoch changed unexpectedly"
+    assert after.policy_locked == before.policy_locked, "policy_locked changed unexpectedly"
+    assert after.default_threshold_config == before.default_threshold_config, (
+        "default_threshold_config changed unexpectedly"
+    )
+    assert after.consumed_project_ack_receipts == before.consumed_project_ack_receipts, (
+        "consumed_project_ack_receipts changed unexpectedly"
+    )
+    assert after.consumed_project_ack_ids == before.consumed_project_ack_ids, (
+        "consumed_project_ack_ids changed unexpectedly"
+    )
+    assert after.authenticated_usage_indices == before.authenticated_usage_indices, (
+        "authenticated_usage_indices changed unexpectedly"
+    )
+    assert after.delivery_seq == before.delivery_seq, "delivery_seq changed unexpectedly"
+    assert after.receipt_seq == before.receipt_seq, "receipt_seq changed unexpectedly"
 
 
 def assert_batch_promotion_transition(
@@ -979,6 +1036,7 @@ class FixturePromotionStore:
         trust_generation: int = 1,
         restore_epoch: int = 1,
         now: datetime | None = None,
+        default_threshold_config: DefaultThresholdConfig | None = None,
     ) -> None:
         self.store_id = store_id
         self.owner_id = owner_id
@@ -986,6 +1044,7 @@ class FixturePromotionStore:
         self.restore_epoch = restore_epoch
         self.policy_locked = False
         self.now = now or datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
+        self.default_threshold_config = default_threshold_config or DefaultThresholdConfig()
         self.repo_policies: dict[str, RepoPolicy] = {}
         self.grants: set[tuple[str, str]] = set()
         self.registered_principals: dict[str, Principal] = {}
@@ -1006,9 +1065,15 @@ class FixturePromotionStore:
         self.deliveries: dict[str, tuple[str, str, str, tuple[SkillRef, ...]]] = {}
         self.issued_served_receipts: dict[str, ServedReceiptRecord] = {}
         self.dormancy_refreshed_receipts: set[str] = set()
+        self.consumed_project_ack_receipts: set[str] = set()
+        self.consumed_project_ack_ids: set[str] = set()
+        self.authenticated_usage_indices: set[int] = set()
         self.variant_activity: dict[tuple[str, str, str], datetime] = {}
         self._delivery_seq = 0
         self._receipt_seq = 0
+
+    def set_default_threshold_config(self, config: DefaultThresholdConfig) -> None:
+        self.default_threshold_config = config
 
     def register_repo(
         self,
@@ -1264,6 +1329,20 @@ class FixturePromotionStore:
             deliveries=dict(self.deliveries),
             issued_served_receipts=dict(self.issued_served_receipts),
             dormancy_refreshed_receipts=frozenset(self.dormancy_refreshed_receipts),
+            repo_policies=dict(self.repo_policies),
+            grants=frozenset(self.grants),
+            registered_principals=dict(self.registered_principals),
+            checkout_ids=frozenset(self.checkout_ids),
+            signers=dict(self.signers),
+            trust_generation=self.trust_generation,
+            restore_epoch=self.restore_epoch,
+            policy_locked=self.policy_locked,
+            default_threshold_config=self.default_threshold_config,
+            consumed_project_ack_receipts=frozenset(self.consumed_project_ack_receipts),
+            consumed_project_ack_ids=frozenset(self.consumed_project_ack_ids),
+            authenticated_usage_indices=frozenset(self.authenticated_usage_indices),
+            delivery_seq=self._delivery_seq,
+            receipt_seq=self._receipt_seq,
         )
 
     def promotion_queue(self, owner_id: str, source_repo_id: str) -> list[SkillVersionRecord]:
@@ -1375,6 +1454,15 @@ class FixturePromotionStore:
     ) -> str:
         self._authorize_repo(principal, repo_id)
         require_opaque_id(task_id, label="task_id")
+        if not skill_refs:
+            raise BrainError(ErrorCode.INVALID_INPUT, "empty_delivery_refs")
+        nominated = {c.skill_ref for c in self.prepare_task(principal, repo_id)}
+        for ref in skill_refs:
+            rec = self.skills.get(ref)
+            if rec is None or not self._is_visible_in_repo(rec, principal.owner_id, repo_id):
+                raise BrainError(ErrorCode.NOT_FOUND, "not found")
+            if ref not in nominated:
+                raise BrainError(ErrorCode.INVALID_INPUT, f"skill_ref_not_nominated:{ref.skill_id}")
         self._delivery_seq += 1
         delivery_id = f"dlv-{self._delivery_seq}"
         self.deliveries[delivery_id] = (principal.principal_id, repo_id, task_id, tuple(skill_refs))
@@ -1415,7 +1503,11 @@ class FixturePromotionStore:
         *,
         delivery_id: str | None = None,
         task_id: str | None = None,
+        now: datetime | None = None,
     ) -> ReadSkillResult:
+        served_at = now if now is not None else self.now
+        if served_at.tzinfo is None or served_at.utcoffset() is None:
+            raise BrainError(ErrorCode.INVALID_INPUT, "aware UTC datetime required")
         self._authorize_repo(principal, repo_id)
         rec = self.skills.get(skill_ref)
         if rec is None or not self._is_visible_in_repo(rec, principal.owner_id, repo_id):
@@ -1444,10 +1536,8 @@ class FixturePromotionStore:
                     resources={},
                     read_mode=read_mode,
                 )
-            cur_pin = self.repo_pins.get((principal.owner_id, repo_id, rec.group_id))
-            if (cur_pin is not None and cur_pin != skill_ref) or (
-                cur_pin is None and rec.status is not SkillStatus.ACTIVE
-            ):
+            cand = self._candidate_for_group(principal.owner_id, repo_id, rec.group_id, include_dormant_pinned=True)
+            if cand is None or cand.skill_ref != skill_ref:
                 return ReadSkillResult(
                     status="no_longer_eligible",
                     skill_ref=skill_ref,
@@ -1479,6 +1569,7 @@ class FixturePromotionStore:
                 task_id=task_id,
                 skill_ref=skill_ref,
                 issued_after_usage_index=len(self.usage_events),
+                served_at=served_at,
             )
         return ReadSkillResult(
             status="ok",
@@ -1815,44 +1906,83 @@ class FixturePromotionStore:
         self.add_skill(merged_rec, set_project_head=False, set_owner_head=True)
         return merged_rec
 
-    def _is_verified_delivery_event(self, ev: SkillUsageEvent, usage_idx: int) -> bool:
+    def _verify_receipt_binding(
+        self, ev: SkillUsageEvent, usage_idx: int
+    ) -> tuple[ServedReceiptRecord, SkillVersionRecord] | None:
+        if usage_idx not in self.authenticated_usage_indices:
+            return None
         if ev.channel != "mcp_delivery" or not ev.task_id.strip():
-            return False
-        if not ev.has_served_receipt or not ev.served_receipt_id or ev.delivery_id is None:
-            return False
+            return None
+        if not ev.has_served_receipt or not ev.served_receipt_id or ev.delivery_id is None or not ev.principal_id:
+            return None
         rcpt = self.issued_served_receipts.get(ev.served_receipt_id)
         if (
             rcpt is None
             or rcpt.delivery_id != ev.delivery_id
+            or rcpt.principal_id != ev.principal_id
             or rcpt.repo_id != ev.repo_id
             or rcpt.task_id != ev.task_id
             or rcpt.skill_ref != ev.skill_ref
             or usage_idx < rcpt.issued_after_usage_index
+            or ev.observed_at < rcpt.served_at
         ):
-            return False
+            return None
         rec = self.skills.get(ev.skill_ref)
         if (
             rec is None
             or rec.owner_id != ev.owner_id
             or rec.group_id != ev.group_id
             or rec.variant_id != ev.variant_id
-            or rec.scope is not SkillScope.OWNER
             or rec.status is not SkillStatus.ACTIVE
             or self._is_quarantined(rec)
         ):
-            return False
-        return True
+            return None
+        return rcpt, rec
 
-    def record_usage(self, event: SkillUsageEvent) -> None:
+    def _is_verified_delivery_event(self, ev: SkillUsageEvent, usage_idx: int) -> bool:
+        verified = self._verify_receipt_binding(ev, usage_idx)
+        return verified is not None and verified[1].scope is SkillScope.OWNER
+
+    def record_usage(self, event: SkillUsageEvent, *, principal: Principal | None = None) -> None:
         usage_idx = len(self.usage_events)
         self.usage_events.append(event)
-        if self._is_verified_delivery_event(event, usage_idx) and event.served_receipt_id is not None:
-            if event.served_receipt_id not in self.dormancy_refreshed_receipts:
-                self.dormancy_refreshed_receipts.add(event.served_receipt_id)
+        if event.channel != "mcp_delivery":
+            return
+        if (
+            principal is None
+            or not event.principal_id
+            or event.principal_id != principal.principal_id
+            or self.registered_principals.get(principal.principal_id) != principal
+            or principal.owner_id != event.owner_id
+            or (principal.principal_id, event.repo_id) not in self.grants
+        ):
+            return
+        self.authenticated_usage_indices.add(usage_idx)
+        verified = self._verify_receipt_binding(event, usage_idx)
+        if verified is None:
+            return
+        rcpt, rec = verified
+        if rec.scope is SkillScope.OWNER:
+            if rcpt.served_receipt_id not in self.dormancy_refreshed_receipts:
+                self.dormancy_refreshed_receipts.add(rcpt.served_receipt_id)
                 key = (event.owner_id, event.group_id, event.variant_id)
                 prev = self.variant_activity.get(key)
-                if prev is None or event.observed_at > prev:
-                    self.variant_activity[key] = event.observed_at
+                if prev is None or rcpt.served_at > prev:
+                    self.variant_activity[key] = rcpt.served_at
+        elif rec.scope is SkillScope.PROJECT:
+            proj_head = self.project_heads.get((rec.owner_id, rec.source_repo_id, rec.group_id, rec.variant_id))
+            if (
+                event.repo_id == rec.source_repo_id
+                and proj_head == rec.ref
+                and event.has_read_ack
+                and event.read_ack_id
+                and event.task_succeeded
+                and rcpt.served_receipt_id not in self.consumed_project_ack_receipts
+                and event.read_ack_id not in self.consumed_project_ack_ids
+            ):
+                self.consumed_project_ack_receipts.add(rcpt.served_receipt_id)
+                self.consumed_project_ack_ids.add(event.read_ack_id)
+                self.skills[rec.ref] = replace(rec, reuse_read_ack_count=rec.reuse_read_ack_count + 1)
 
     def _valid_read_ack_events(
         self, owner_id: str, group_id: str, variant_id: str, *, expected_ref: SkillRef | None = None
@@ -1896,8 +2026,10 @@ class FixturePromotionStore:
         group_id: str,
         candidate_variant: str,
         *,
-        config: DefaultThresholdConfig,
+        config: DefaultThresholdConfig | None = None,
     ) -> DefaultSwitchEvaluation:
+        live_cfg = self.default_threshold_config
+        eff_cfg = config if config is not None else live_cfg
         cand_head_ref = self.owner_heads.get((owner_id, group_id, candidate_variant))
         cand_rec = self.skills.get(cand_head_ref) if cand_head_ref is not None else None
         ignored_served_only = 0
@@ -1954,17 +2086,27 @@ class FixturePromotionStore:
                 ignored_explicit_read_count=ignored_explicit_read,
             )
 
+        if (
+            eff_cfg.min_read_acks < live_cfg.min_read_acks
+            or eff_cfg.min_distinct_repos < live_cfg.min_distinct_repos
+            or eff_cfg.min_distinct_tasks_single_repo < live_cfg.min_distinct_tasks_single_repo
+            or (live_cfg.require_non_inferior_success_rate and not eff_cfg.require_non_inferior_success_rate)
+        ):
+            return _fail("threshold_below_store_policy")
         if cand_rec is None or cand_rec.scope is not SkillScope.OWNER or cand_rec.status is not SkillStatus.ACTIVE:
             return _fail("candidate_not_active_owner")
         if any(r.executable or r.command_reference for r in cand_rec.resources):
             return _fail("unactivated_scripted_resource")
         if self._is_quarantined(cand_rec):
             return _fail("candidate_quarantined")
-        if valid_count < config.min_read_acks:
+        if valid_count < eff_cfg.min_read_acks:
             return _fail("read_ack_count_below_threshold")
-        if distinct_repos < config.min_distinct_repos and distinct_tasks < config.min_distinct_tasks_single_repo:
+        if (
+            distinct_repos < eff_cfg.min_distinct_repos
+            and distinct_tasks < eff_cfg.min_distinct_tasks_single_repo
+        ):
             return _fail("insufficient_repo_or_task_diversity")
-        if config.require_non_inferior_success_rate and cand_rate < default_rate:
+        if eff_cfg.require_non_inferior_success_rate and cand_rate < default_rate:
             return _fail("inferior_success_rate")
 
         proposal = DefaultSwitchProposal(
@@ -1983,7 +2125,7 @@ class FixturePromotionStore:
             candidate_total_count=valid_count,
             default_succeeded_count=def_succ,
             default_total_count=def_total,
-            threshold_config=config,
+            threshold_config=eff_cfg,
         )
         return DefaultSwitchEvaluation(
             eligible=True,
@@ -2061,11 +2203,13 @@ class FixturePromotionStore:
         if hits:
             raise BrainError(ErrorCode.INVALID_INPUT, f"project_content_rejected:{hits[0]}")
 
+        if proposal.threshold_config != self.default_threshold_config:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "threshold_policy_changed")
         live_eval = self.evaluate_default_switch(
             proposal.owner_id,
             proposal.group_id,
             proposal.candidate_variant,
-            config=proposal.threshold_config,
+            config=self.default_threshold_config,
         )
         if not live_eval.eligible or live_eval.proposal is None:
             raise BrainError(ErrorCode.REVISION_CONFLICT, f"threshold_no_longer_met:{live_eval.reason}")

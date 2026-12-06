@@ -28,6 +28,7 @@ from superbrain.application.review_apply import ReviewApplyService, TargetWriteI
 from superbrain.core._kernel_approval import (
     RISK_POLICY_VERSION,
     ApprovalAction,
+    ApprovalChannel,
     ApprovalMessage,
     RiskResource,
     classify_proposal_risk,
@@ -227,9 +228,20 @@ def test_manifest_tags_spec_locked_and_pending_s19_fields() -> None:
 
 
 def test_approval_wire_roundtrip_across_batch_merge_and_default_switch() -> None:
-    """Round-3/4/5 F1 & M1: wire roundtrip succeeds across all 3 ops with colliding reserved resource names."""
-    # 1. Batch promotion with wire-roundtripped ApprovalMessage, reordered closure & reserved resource names (M1)
+    """Round-3/4/5/6 F1 & M1/M4: wire roundtrip succeeds with exact key-sets across all reserved names."""
+    # 1. Batch promotion: exact resource_digests keys across both item:0 and item:1 (M1/M4)
     store, refs = build_repo_xy_batch_dataset()
+    alpha_named_res = (
+        SkillResource("SKILL.md", b"# Alpha Skill Named\nClean item 0.\n"),
+        SkillResource("manifest", b"Safe item 0 file literally named manifest.\n"),
+        SkillResource("skill_ref", b"Safe item 0 file literally named skill_ref.\n"),
+    )
+    alpha_named = replace(
+        refs.alpha_v2,
+        ref=SkillRef("skill-alpha", 1, 3, compute_skill_version_digest("skill-alpha", alpha_named_res)),
+        resources=alpha_named_res,
+        parent_refs=(refs.alpha_v2.ref,),
+    )
     named_res = (
         SkillResource("SKILL.md", b"# Gamma Skill\nNamed resource safety.\n"),
         SkillResource("manifest", b"Safe accompanying file literally named manifest.\n"),
@@ -241,13 +253,24 @@ def test_approval_wire_roundtrip_across_batch_merge_and_default_switch() -> None
         resources=named_res,
         parent_refs=(refs.gamma_v1.ref,),
     )
+    store.add_skill(alpha_named, set_project_head=True)
     store.add_skill(gamma_named, set_project_head=True)
-    manifest, sig, msg = _signed_batch(store, refs, (refs.alpha_v2, gamma_named))
+    manifest, sig, msg = _signed_batch(store, refs, (alpha_named, gamma_named))
     rt_msg = ApprovalMessage.from_dict(msg.to_dict())
     b_names = {d.name for d in rt_msg.resource_digests}
-    assert {"manifest", "item:1:res:manifest", "item:1:skill_ref", "item:1:res:skill_ref"}.issubset(b_names)
+    assert b_names == {
+        "manifest",
+        "item:0:skill_ref",
+        "item:0:res:SKILL.md",
+        "item:0:res:manifest",
+        "item:0:res:skill_ref",
+        "item:1:skill_ref",
+        "item:1:res:SKILL.md",
+        "item:1:res:manifest",
+        "item:1:res:skill_ref",
+    }
     res = store.commit_batch_promotion(refs.operator_cli, manifest, rt_msg, refs.signer.signer_id, sig, now=store.now)
-    assert set(res.promoted_refs) == {refs.alpha_v2.ref, gamma_named.ref}
+    assert set(res.promoted_refs) == {alpha_named.ref, gamma_named.ref}
 
     u_store, u_refs = build_repo_xy_batch_dataset()
     u_manifest, u_sig, u_msg = _signed_batch(u_store, u_refs, (u_refs.alpha_v2, u_refs.beta_v1))
@@ -258,7 +281,7 @@ def test_approval_wire_roundtrip_across_batch_merge_and_default_switch() -> None
     )
     assert set(u_res.promoted_refs) == {u_refs.alpha_v2.ref, u_refs.beta_v1.ref}
 
-    # 2. Variant merge with wire-roundtripped ApprovalMessage & reserved resource names (M1)
+    # 2. Variant merge: exact resource_digests keys across all reserved names (M1/M4)
     m_store, m_refs, var_a, var_b = _setup_deploy_merge_fixture()
     prop = m_store.propose_variant_merge(
         m_refs.operator_cli,
@@ -273,23 +296,36 @@ def test_approval_wire_roundtrip_across_batch_merge_and_default_switch() -> None
             SkillResource("SKILL.md", b"# Deploy\nMerged round-trip.\n"),
             SkillResource("merge_proposal", b"Clean example notes colliding with merge_proposal.\n"),
             SkillResource("source_a_ref", b"Clean example notes colliding with source_a_ref.\n"),
+            SkillResource("source_b_ref", b"Clean example notes colliding with source_b_ref.\n"),
+            SkillResource("merged_skill", b"Clean example notes colliding with merged_skill.\n"),
         ),
     )
     m_sig, m_msg = _signed_merge(m_store, m_refs, prop)
     m_rt = ApprovalMessage.from_dict(m_msg.to_dict())
     m_names = {d.name for d in m_rt.resource_digests}
-    assert {"merge_proposal", "merged:res:merge_proposal", "source_a_ref", "merged:res:source_a_ref"}.issubset(m_names)
+    assert m_names == {
+        "merge_proposal",
+        "source_a_ref",
+        "source_b_ref",
+        "merged_skill",
+        "merged:res:SKILL.md",
+        "merged:res:merge_proposal",
+        "merged:res:source_a_ref",
+        "merged:res:source_b_ref",
+        "merged:res:merged_skill",
+    }
     merged_rec = m_store.approve_variant_merge(
         m_refs.operator_cli, prop.proposal_id, m_rt, m_refs.signer.signer_id, m_sig, now=m_store.now
     )
     assert merged_rec.variant_id == "var-rt"
 
-    # 3. Default switch with wire-roundtripped ApprovalMessage & reserved resource names (M1)
+    # 3. Default switch: exact resource_digests keys across all reserved names (M1/M4)
     d_store, d_refs, _da, _db = _setup_default_group_with_evidence(DEFAULT_MIN_READ_ACKS, DEFAULT_MIN_READ_ACKS)
     cand_named_res = (
         SkillResource("SKILL.md", b"# Candidate Named\nClean workflow.\n"),
         SkillResource("proposal", b"Safe resource body colliding with proposal.\n"),
         SkillResource("candidate_ref", b"Safe resource body colliding with candidate_ref.\n"),
+        SkillResource("current_default_ref", b"Safe resource body colliding with current_default_ref.\n"),
     )
     cand_named = SkillVersionRecord(
         ref=SkillRef("skill-def-named", 1, 1, compute_skill_version_digest("skill-def-named", cand_named_res)),
@@ -303,10 +339,13 @@ def test_approval_wire_roundtrip_across_batch_merge_and_default_switch() -> None
         lineage=frozenset(),
     )
     d_store.add_skill(cand_named, set_project_head=False, set_owner_head=True)
-    p_z = d_store.registered_principals["p-z-codex"]
+    p_cand1 = d_store.registered_principals["p-cand-1"]
+    p_cand2 = d_store.registered_principals["p-cand-2"]
+    d_store.set_pin(SkillPinRecord(d_refs.owner_id, "repo-cand-1", "grp-def", cand_named.ref))
+    d_store.set_pin(SkillPinRecord(d_refs.owner_id, "repo-cand-2", "grp-def", cand_named.ref))
     for idx in range(DEFAULT_MIN_READ_ACKS):
-        r_id = d_refs.repo_y if idx % 2 == 0 else "repo-z"
-        r_p = d_refs.principal_y if idx % 2 == 0 else p_z
+        r_id = "repo-cand-1" if idx % 2 == 0 else "repo-cand-2"
+        r_p = p_cand1 if idx % 2 == 0 else p_cand2
         _record_delivery_usage(
             d_store,
             r_p,
@@ -325,7 +364,15 @@ def test_approval_wire_roundtrip_across_batch_merge_and_default_switch() -> None
     d_sig, d_msg = _signed_default_switch(d_store, d_refs, ev.proposal)
     d_rt = ApprovalMessage.from_dict(d_msg.to_dict())
     d_names = {d.name for d in d_rt.resource_digests}
-    assert {"proposal", "candidate:res:proposal", "candidate_ref", "candidate:res:candidate_ref"}.issubset(d_names)
+    assert d_names == {
+        "proposal",
+        "candidate_ref",
+        "current_default_ref",
+        "candidate:res:SKILL.md",
+        "candidate:res:proposal",
+        "candidate:res:candidate_ref",
+        "candidate:res:current_default_ref",
+    }
     assert (
         d_store.apply_default_switch(
             d_refs.operator_cli, ev.proposal, d_rt, d_refs.signer.signer_id, d_sig, now=d_store.now
@@ -360,11 +407,17 @@ def test_unpinned_source_repo_receives_owner_default_switch_and_owner_head_updat
         lineage=frozenset(),
     )
     store.add_skill(beta_alt_v1, set_project_head=False, set_owner_head=True)
+    p_ba1 = Principal("p-ba-1", refs.owner_id, "codex", "mac-ba-1")
+    p_ba2 = Principal("p-ba-2", refs.owner_id, "codex", "mac-ba-2")
+    store.register_repo(RepoPolicy("repo-ba-1", refs.owner_id), principals=(p_ba1,), checkout_ids=("chk-ba-1",))
+    store.register_repo(RepoPolicy("repo-ba-2", refs.owner_id), principals=(p_ba2,), checkout_ids=("chk-ba-2",))
+    store.set_pin(SkillPinRecord(refs.owner_id, "repo-ba-1", "grp-beta", beta_alt_v1.ref))
+    store.set_pin(SkillPinRecord(refs.owner_id, "repo-ba-2", "grp-beta", beta_alt_v1.ref))
     for idx in range(DEFAULT_MIN_READ_ACKS):
         _record_delivery_usage(
             store,
-            refs.principal_x if idx % 2 == 0 else refs.principal_y,
-            refs.repo_x if idx % 2 == 0 else refs.repo_y,
+            p_ba1 if idx % 2 == 0 else p_ba2,
+            "repo-ba-1" if idx % 2 == 0 else "repo-ba-2",
             beta_alt_v1,
             event_id=f"u-beta-alt-{idx}",
             task_id=f"task-beta-alt-{idx}",
@@ -1039,7 +1092,9 @@ def test_variant_merge_refuses_existing_variant_or_skill_id_and_racing_proposals
     store.add_skill(var_proj, set_project_head=True, set_owner_head=False)
     merged_res = (SkillResource("SKILL.md", b"# Deploy\nSafe merged rollout.\n"),)
 
+    rp = {refs.repo_x: refs.principal_x, refs.repo_y: refs.principal_y}
     for colliding_variant in ("var-a", "var-b", "var-c", "var-proj"):
+        before_col = store.capture_state(repo_principals=rp)
         with pytest.raises(BrainError) as var_err:
             store.propose_variant_merge(
                 refs.operator_cli,
@@ -1054,7 +1109,9 @@ def test_variant_merge_refuses_existing_variant_or_skill_id_and_racing_proposals
             )
         assert var_err.value.code is ErrorCode.REVISION_CONFLICT
         assert "merge_target_variant_already_exists" in var_err.value.message
+        assert_promotion_state_unchanged(before_col, store.capture_state(repo_principals=rp))
 
+    before_sid = store.capture_state(repo_principals=rp)
     with pytest.raises(BrainError) as sid_err:
         store.propose_variant_merge(
             refs.operator_cli,
@@ -1069,6 +1126,7 @@ def test_variant_merge_refuses_existing_variant_or_skill_id_and_racing_proposals
         )
     assert sid_err.value.code is ErrorCode.REVISION_CONFLICT
     assert "merge_target_skill_id_already_exists" in sid_err.value.message
+    assert_promotion_state_unchanged(before_sid, store.capture_state(repo_principals=rp))
 
     # Concurrent pending proposals targeting the same new_variant_id: second approval refuses cleanly
     prop1 = store.propose_variant_merge(
@@ -1397,7 +1455,9 @@ def _record_delivery_usage(
 ) -> tuple[str, str]:
     """Issue a real Delivery, verify get_artifact status, and record the resulting usage event."""
     dlv_id = store.create_delivery(principal, repo_id, task_id, (rec.ref,))
-    read_res = store.get_artifact(principal, repo_id, rec.ref, delivery_id=dlv_id, task_id=task_id)
+    read_res = store.get_artifact(
+        principal, repo_id, rec.ref, delivery_id=dlv_id, task_id=task_id, now=observed_at
+    )
     assert read_res.status == expect_status
     actual_receipt_id = (
         read_res.served_receipt_id
@@ -1421,7 +1481,9 @@ def _record_delivery_usage(
             served_receipt_id=actual_receipt_id,
             read_ack_id=read_ack_id,
             delivery_id=dlv_id,
-        )
+            principal_id=principal.principal_id,
+        ),
+        principal=principal,
     )
     return dlv_id, actual_receipt_id
 
@@ -1431,10 +1493,22 @@ def _setup_default_group_with_evidence(
 ) -> tuple[FixturePromotionStore, DatasetRefs, SkillVersionRecord, SkillVersionRecord]:
     store, refs = build_repo_xy_batch_dataset()
     principal_z = Principal("p-z-codex", refs.owner_id, "codex", "mac-z-def")
+    principal_cand1 = Principal("p-cand-1", refs.owner_id, "codex", "mac-cand-1")
+    principal_cand2 = Principal("p-cand-2", refs.owner_id, "codex", "mac-cand-2")
     store.register_repo(
         RepoPolicy("repo-z", refs.owner_id, provider_egress_enabled=True),
         principals=(principal_z,),
         checkout_ids=("chk-z-def",),
+    )
+    store.register_repo(
+        RepoPolicy("repo-cand-1", refs.owner_id, provider_egress_enabled=True),
+        principals=(principal_cand1,),
+        checkout_ids=("chk-cand-1",),
+    )
+    store.register_repo(
+        RepoPolicy("repo-cand-2", refs.owner_id, provider_egress_enabled=True),
+        principals=(principal_cand2,),
+        checkout_ids=("chk-cand-2",),
     )
     res_a = (SkillResource("SKILL.md", b"# Default A\nClean.\n"),)
     res_b = (SkillResource("SKILL.md", b"# Candidate B\nClean.\n"),)
@@ -1464,6 +1538,8 @@ def _setup_default_group_with_evidence(
     store.add_skill(var_b, set_project_head=False, set_owner_head=True)
     store.set_owner_default(refs.owner_id, "grp-def", "var-a")
     store.set_pin(SkillPinRecord(refs.owner_id, refs.repo_x, "grp-def", var_a.ref))
+    store.set_pin(SkillPinRecord(refs.owner_id, "repo-cand-1", "grp-def", var_b.ref))
+    store.set_pin(SkillPinRecord(refs.owner_id, "repo-cand-2", "grp-def", var_b.ref))
 
     for i in range(2):
         _record_delivery_usage(
@@ -1483,8 +1559,8 @@ def _setup_default_group_with_evidence(
     for j in range(threshold_n):
         _record_delivery_usage(
             store,
-            refs.principal_y,
-            refs.repo_y,
+            principal_cand1,
+            "repo-cand-1",
             var_b,
             event_id=f"u-served-only-{j}",
             task_id=f"task-noise-s-{j}",
@@ -1526,15 +1602,17 @@ def _setup_default_group_with_evidence(
                 observed_at=store.now,
                 served_receipt_id=f"sr-exp-{j}",
                 read_ack_id=f"ack-exp-{j}",
-            )
+                principal_id=refs.principal_y.principal_id,
+            ),
+            principal=refs.principal_y,
         )
 
-    # Round-4 F1: var_b ReadAcks originate strictly from eligible OK Delivery reads on unpinned repos (repo-y, repo-z)
+    # Round-6 F1: var_b ReadAcks come from pinned candidate-consumer repos so repo-y stays unpinned
     for k in range(ack_count):
         _record_delivery_usage(
             store,
-            refs.principal_y if k % 2 == 0 else principal_z,
-            refs.repo_y if k % 2 == 0 else "repo-z",
+            principal_cand1 if k % 2 == 0 else principal_cand2,
+            "repo-cand-1" if k % 2 == 0 else "repo-cand-2",
             var_b,
             event_id=f"u-ack-{k}",
             task_id=f"task-cand-{k}",
@@ -1555,6 +1633,7 @@ def test_default_switch_threshold_boundary_read_ack_only(threshold_n: int, offse
     store, refs, var_a, var_b = _setup_default_group_with_evidence(threshold_n, ack_count)
 
     cfg = DefaultThresholdConfig(min_read_acks=threshold_n)
+    store.set_default_threshold_config(cfg)
     ev = store.evaluate_default_switch(refs.owner_id, "grp-def", "var-b", config=cfg)
     assert ev.valid_read_ack_count == ack_count
     assert ev.ignored_served_only_count == threshold_n
@@ -1695,8 +1774,8 @@ def test_apply_default_switch_refuses_stale_state_and_keeps_pin_stable(
     elif case_kind == "threshold_no_longer_met":
         _record_delivery_usage(
             store,
-            refs.principal_y,
-            refs.repo_y,
+            store.registered_principals["p-cand-2"],
+            "repo-cand-2",
             var_b,
             event_id="u-cand-fail-late",
             task_id="task-cand-late-fail",
@@ -1709,8 +1788,8 @@ def test_apply_default_switch_refuses_stale_state_and_keeps_pin_stable(
     elif case_kind == "candidate_evidence_drifted_still_eligible":
         _record_delivery_usage(
             store,
-            refs.principal_y,
-            refs.repo_y,
+            store.registered_principals["p-cand-2"],
+            "repo-cand-2",
             var_b,
             event_id="u-cand-extra-ok",
             task_id="task-cand-extra-ok",
@@ -1813,11 +1892,14 @@ def test_dormant_idle_threshold_and_restore_without_shifting_pins(idle_days_thre
             observed_at=mid_time,
         )
     )
-    # Valid ServedReceipt via real OK delivery refreshes var-b so var-b stays active
+    # Valid ServedReceipt via pinned consumer repo-b refreshes var-b while keeping repo-y unpinned
+    p_b = Principal("p-b-dorm", refs.owner_id, "codex", "mac-b-dorm")
+    store.register_repo(RepoPolicy("repo-b", refs.owner_id), principals=(p_b,), checkout_ids=("chk-b-dorm",))
+    store.set_pin(SkillPinRecord(refs.owner_id, "repo-b", "grp-dorm", var_b.ref))
     _record_delivery_usage(
         store,
-        refs.principal_y,
-        refs.repo_y,
+        p_b,
+        "repo-b",
         var_b,
         event_id="u-dorm-served-b",
         task_id="task-dorm-b",
@@ -1963,9 +2045,14 @@ def test_default_switch_rejects_low_diversity_duplicate_ack_cross_epoch_and_infe
         lineage=frozenset(),
     )
     store.restore_epoch = 2
+    p_cand1 = Principal("p-cand-div-1", refs.owner_id, "codex", "mac-cand-div-1")
+    store.register_repo(RepoPolicy("repo-cand-1", refs.owner_id), principals=(p_cand1,))
     store.add_skill(var_a, set_project_head=False, set_owner_head=True)
     store.add_skill(var_b, set_project_head=False, set_owner_head=True)
     store.set_owner_default(refs.owner_id, "grp-div", "var-a")
+    store.set_pin(SkillPinRecord(refs.owner_id, refs.repo_x, "grp-div", var_a.ref))
+    store.set_pin(SkillPinRecord(refs.owner_id, "repo-cand-1", "grp-div", var_b.ref))
+    store.set_pin(SkillPinRecord(refs.owner_id, refs.repo_y, "grp-div", var_b.ref))
 
     _record_delivery_usage(
         store,
@@ -1983,11 +2070,12 @@ def test_default_switch_rejects_low_diversity_duplicate_ack_cross_epoch_and_infe
     # Cross-epoch ReadAck (epoch=1 ref vs epoch=2 skill) MUST NOT count (§8.8 / Lens 2)
     stale_epoch_ref = SkillRef(var_b.ref.skill_id, 1, var_b.ref.revision, var_b.ref.digest)
     for idx in range(5):
+        use_c1 = idx % 2 == 0
         store.record_usage(
             SkillUsageEvent(
                 f"u-old-ep-{idx}",
                 refs.owner_id,
-                refs.repo_x if idx % 2 == 0 else refs.repo_y,
+                "repo-cand-1" if use_c1 else refs.repo_y,
                 f"task-old-ep-{idx}",
                 "grp-div",
                 "var-b",
@@ -1999,7 +2087,9 @@ def test_default_switch_rejects_low_diversity_duplicate_ack_cross_epoch_and_infe
                 store.now,
                 served_receipt_id=f"sr-old-ep-{idx}",
                 read_ack_id=f"ack-old-ep-{idx}",
-            )
+                principal_id=p_cand1.principal_id if use_c1 else refs.principal_y.principal_id,
+            ),
+            principal=p_cand1 if use_c1 else refs.principal_y,
         )
     ev_old_ep = store.evaluate_default_switch(
         refs.owner_id, "grp-div", "var-b", config=DefaultThresholdConfig()
@@ -2009,8 +2099,8 @@ def test_default_switch_rejects_low_diversity_duplicate_ack_cross_epoch_and_infe
     # 5 duplicate ReadAcks for the SAME server-issued served_receipt_id on 1 repo -> deduplicated to 1
     dlv_dup, rcpt_dup = _record_delivery_usage(
         store,
-        refs.principal_x,
-        refs.repo_x,
+        p_cand1,
+        "repo-cand-1",
         var_b,
         event_id="u-dup-0",
         task_id="task-dup-1",
@@ -2024,7 +2114,7 @@ def test_default_switch_rejects_low_diversity_duplicate_ack_cross_epoch_and_infe
             SkillUsageEvent(
                 f"u-dup-{i}",
                 refs.owner_id,
-                refs.repo_x,
+                "repo-cand-1",
                 "task-dup-1",
                 "grp-div",
                 "var-b",
@@ -2037,7 +2127,9 @@ def test_default_switch_rejects_low_diversity_duplicate_ack_cross_epoch_and_infe
                 served_receipt_id=rcpt_dup,
                 read_ack_id="ack-dup-only",
                 delivery_id=dlv_dup,
-            )
+                principal_id=p_cand1.principal_id,
+            ),
+            principal=p_cand1,
         )
     cfg = DefaultThresholdConfig()
     ev_dup = store.evaluate_default_switch(refs.owner_id, "grp-div", "var-b", config=cfg)
@@ -2061,7 +2153,7 @@ def test_default_switch_rejects_low_diversity_duplicate_ack_cross_epoch_and_infe
         SkillUsageEvent(
             "u-reuse-sr",
             refs.owner_id,
-            refs.repo_x,
+            "repo-cand-1",
             "task-dup-1",
             "grp-div",
             "var-b",
@@ -2074,22 +2166,26 @@ def test_default_switch_rejects_low_diversity_duplicate_ack_cross_epoch_and_infe
             served_receipt_id=rcpt_dup,
             read_ack_id="ack-distinct-for-dup-sr",
             delivery_id=dlv_dup,
-        )
+            principal_id=p_cand1.principal_id,
+        ),
+        principal=p_cand1,
     )
+    store.deliveries["dlv-empty"] = (p_cand1.principal_id, "repo-cand-1", "", (var_b.ref,))
     store.issued_served_receipts["rcpt-empty-task"] = ServedReceiptRecord(
         served_receipt_id="rcpt-empty-task",
         delivery_id="dlv-empty",
-        principal_id=refs.principal_x.principal_id,
-        repo_id=refs.repo_x,
+        principal_id=p_cand1.principal_id,
+        repo_id="repo-cand-1",
         task_id="",
         skill_ref=var_b.ref,
         issued_after_usage_index=len(store.usage_events),
+        served_at=store.now,
     )
     store.record_usage(
         SkillUsageEvent(
             "u-empty-task",
             refs.owner_id,
-            refs.repo_x,
+            "repo-cand-1",
             "",
             "grp-div",
             "var-b",
@@ -2102,18 +2198,20 @@ def test_default_switch_rejects_low_diversity_duplicate_ack_cross_epoch_and_infe
             served_receipt_id="rcpt-empty-task",
             read_ack_id="ack-empty-task",
             delivery_id="dlv-empty",
-        )
+            principal_id=p_cand1.principal_id,
+        ),
+        principal=p_cand1,
     )
     ev_reuse = store.evaluate_default_switch(refs.owner_id, "grp-div", "var-b", config=cfg)
     assert ev_reuse.valid_read_ack_count == 1
     assert ev_reuse.eligible is False
 
-    # Add 4 more distinct ReadAcks on SAME repo_x and ONLY 2 distinct tasks (< 2 repos and < 3 tasks)
+    # Add 4 more distinct ReadAcks on SAME repo-cand-1 and ONLY 2 distinct tasks (< 2 repos and < 3 tasks)
     for i in range(4):
         _record_delivery_usage(
             store,
-            refs.principal_x,
-            refs.repo_x,
+            p_cand1,
+            "repo-cand-1",
             var_b,
             event_id=f"u-lowdiv-{i}",
             task_id="task-dup-1" if i < 2 else "task-dup-2",
@@ -2188,16 +2286,26 @@ def test_default_switch_isolates_acks_and_rates_to_exact_head_ref() -> None:
         resources=res_b2,
         parent_refs=(var_b_v1.ref,),
     )
-    for rec, is_head in ((var_a_v1, False), (var_a_v2, True), (var_b_v1, False), (var_b_v2, True)):
-        store.add_skill(rec, set_project_head=False, set_owner_head=is_head)
-    store.set_owner_default(refs.owner_id, "grp-head", "var-a")
+    p_a1 = Principal("p-a1-hd", refs.owner_id, "codex", "mac-a1-hd")
+    p_b1 = Principal("p-b1-hd", refs.owner_id, "codex", "mac-b1-hd")
+    p_b2 = Principal("p-b2-hd", refs.owner_id, "codex", "mac-b2-hd")
+    store.register_repo(RepoPolicy("repo-a1", refs.owner_id), principals=(p_a1,))
+    store.register_repo(RepoPolicy("repo-b1", refs.owner_id), principals=(p_b1,))
+    store.register_repo(RepoPolicy("repo-b2", refs.owner_id), principals=(p_b2,))
 
-    # Surviving OWNER/ACTIVE var_b_v1 accumulates 5 succeeded ReadAcks across 2 repos, while new var_b_v2 has 0
+    store.add_skill(var_a_v1, set_project_head=False, set_owner_head=True)
+    store.add_skill(var_b_v1, set_project_head=False, set_owner_head=True)
+    store.set_owner_default(refs.owner_id, "grp-head", "var-a")
+    store.set_pin(SkillPinRecord(refs.owner_id, "repo-a1", "grp-head", var_a_v1.ref))
+    store.set_pin(SkillPinRecord(refs.owner_id, "repo-b1", "grp-head", var_b_v1.ref))
+    store.set_pin(SkillPinRecord(refs.owner_id, "repo-b2", "grp-head", var_b_v1.ref))
+
+    # Surviving OWNER/ACTIVE var_b_v1 accumulates 5 succeeded ReadAcks across 2 repos before var_b_v2 supersedes it
     for i in range(5):
         _record_delivery_usage(
             store,
-            refs.principal_x if i % 2 == 0 else refs.principal_y,
-            refs.repo_x if i % 2 == 0 else refs.repo_y,
+            p_b1 if i % 2 == 0 else p_b2,
+            "repo-b1" if i % 2 == 0 else "repo-b2",
             var_b_v1,
             event_id=f"u-b1-{i}",
             task_id=f"task-b1-{i}",
@@ -2207,6 +2315,23 @@ def test_default_switch_isolates_acks_and_rates_to_exact_head_ref() -> None:
             served_receipt_id=f"sr-b1-{i}",
             read_ack_id=f"ack-b1-{i}",
         )
+    # Incumbent old revision accumulates 3 failed acks before var_a_v2 becomes head
+    for j in range(3):
+        _record_delivery_usage(
+            store,
+            p_a1,
+            "repo-a1",
+            var_a_v1,
+            event_id=f"u-a1-fail-{j}",
+            task_id=f"task-a1-fail-{j}",
+            observed_at=store.now,
+            has_read_ack=True,
+            task_succeeded=False,
+            served_receipt_id=f"sr-a1-fail-{j}",
+            read_ack_id=f"ack-a1-fail-{j}",
+        )
+    store.add_skill(var_a_v2, set_project_head=False, set_owner_head=True)
+    store.add_skill(var_b_v2, set_project_head=False, set_owner_head=True)
     ev_same_epoch = store.evaluate_default_switch(refs.owner_id, "grp-head", "var-b", config=DefaultThresholdConfig())
     assert ev_same_epoch.valid_read_ack_count == 0
     assert ev_same_epoch.eligible is False
@@ -2218,6 +2343,8 @@ def test_default_switch_isolates_acks_and_rates_to_exact_head_ref() -> None:
         ref=SkillRef("skill-head-b", 2, 2, var_b_v2.ref.digest),
     )
     store.add_skill(var_b_ep2, set_project_head=False, set_owner_head=True)
+    store.set_pin(SkillPinRecord(refs.owner_id, "repo-b1", "grp-head", var_b_ep2.ref))
+    store.set_pin(SkillPinRecord(refs.owner_id, "repo-b2", "grp-head", var_b_ep2.ref))
     ev_post_restore = store.evaluate_default_switch(
         refs.owner_id, "grp-head", "var-b", config=DefaultThresholdConfig()
     )
@@ -2226,20 +2353,6 @@ def test_default_switch_isolates_acks_and_rates_to_exact_head_ref() -> None:
 
     # Incumbent isolation: var_a_v1 (surviving OWNER/ACTIVE) has 3 failures, incumbent head var_a_v2 is 2/2 (100%);
     # candidate head var_b_ep2 gets 5 succeeded + 1 failed (83.3%) -> must fail inferior_success_rate!
-    for j in range(3):
-        _record_delivery_usage(
-            store,
-            refs.principal_x,
-            refs.repo_x,
-            var_a_v1,
-            event_id=f"u-a1-fail-{j}",
-            task_id=f"task-a1-fail-{j}",
-            observed_at=store.now,
-            has_read_ack=True,
-            task_succeeded=False,
-            served_receipt_id=f"sr-a1-fail-{j}",
-            read_ack_id=f"ack-a1-fail-{j}",
-        )
     for j in range(2):
         _record_delivery_usage(
             store,
@@ -2257,8 +2370,8 @@ def test_default_switch_isolates_acks_and_rates_to_exact_head_ref() -> None:
     for k in range(6):
         _record_delivery_usage(
             store,
-            refs.principal_x if k % 2 == 0 else refs.principal_y,
-            refs.repo_x if k % 2 == 0 else refs.repo_y,
+            p_b1 if k % 2 == 0 else p_b2,
+            "repo-b1" if k % 2 == 0 else "repo-b2",
             var_b_ep2,
             event_id=f"u-bep2-{k}",
             task_id=f"task-bep2-{k}",
@@ -2299,6 +2412,10 @@ def test_default_switch_isolates_acks_and_rates_to_exact_head_ref() -> None:
         (b"Sync /donn\xc3\xa9es cache.\n", "absolute_path"),
         (b"Sync `/donn\xc3\xa9es` cache.\n", "absolute_path"),
         (b"Read /team/donn\xc3\xa9es/file.md.\n", "absolute_path"),
+        (b"Sync /team/donn\xc3\xa9es/ dir.\n", "absolute_path"),
+        (b"Sync `/team/donn\xc3\xa9es/` dir.\n", "absolute_path"),
+        (b"Cache /builds/cache/ tmp.\n", "absolute_path"),
+        (b"Cache `/builds/cache/` tmp.\n", "absolute_path"),
         (b"Open /d\xe1\xbb\xb1-\xc3\xa1n/notes.\n", "absolute_path"),
         (b"Key at /root/.ssh/id_ed25519.\n", "absolute_path"),
         (b"Dump /data/cache/items.json.\n", "absolute_path"),
@@ -2359,7 +2476,7 @@ def test_project_content_gate_covers_all_identifiers_paths_and_accompanying_reso
 def test_project_content_gate_allows_clean_relative_paths() -> None:
     """Round-4/5 F3-F4 positive twin: clean relative/Unicode/ratio prose passes batch and merge."""
     rel_body = (
-        b"See docs/runbook.md, notes/checklist.md, "
+        b"See docs/runbook.md, notes/checklist.md, builds/cache/, notes/donn\xc3\xa9es/, "
         b"notes/donn\xc3\xa9es/r\xc3\xa9sum\xc3\xa9.md, v2.1, ratio 1/2.5.\n"
     )
     store, refs = build_repo_xy_batch_dataset()
@@ -2442,7 +2559,7 @@ def test_approve_merge_and_default_switch_block_numeric_and_backtick_paths() -> 
     d_store, d_refs, _da, _db = _setup_default_group_with_evidence(DEFAULT_MIN_READ_ACKS, DEFAULT_MIN_READ_ACKS)
     cand_res = (
         SkillResource("SKILL.md", b"# Candidate Path\nClean.\n"),
-        SkillResource("examples.md", b"Dump `/2026.1` and /donn\xc3\xa9es artifacts.\n"),
+        SkillResource("examples.md", b"Dump `/2026.1`, `/builds/cache/`, and /donn\xc3\xa9es artifacts.\n"),
     )
     cand_rec = SkillVersionRecord(
         ref=SkillRef("skill-def-path", 1, 1, compute_skill_version_digest("skill-def-path", cand_res)),
@@ -2456,12 +2573,15 @@ def test_approve_merge_and_default_switch_block_numeric_and_backtick_paths() -> 
         lineage=frozenset(),
     )
     d_store.add_skill(cand_rec, set_project_head=False, set_owner_head=True)
-    p_z = d_store.registered_principals["p-z-codex"]
+    p_cand1 = d_store.registered_principals["p-cand-1"]
+    p_cand2 = d_store.registered_principals["p-cand-2"]
+    d_store.set_pin(SkillPinRecord(d_refs.owner_id, "repo-cand-1", "grp-def", cand_rec.ref))
+    d_store.set_pin(SkillPinRecord(d_refs.owner_id, "repo-cand-2", "grp-def", cand_rec.ref))
     for idx in range(DEFAULT_MIN_READ_ACKS):
         _record_delivery_usage(
             d_store,
-            d_refs.principal_y if idx % 2 == 0 else p_z,
-            d_refs.repo_y if idx % 2 == 0 else "repo-z",
+            p_cand1 if idx % 2 == 0 else p_cand2,
+            "repo-cand-1" if idx % 2 == 0 else "repo-cand-2",
             cand_rec,
             event_id=f"u-path-d-{idx}",
             task_id=f"task-path-d-{idx}",
@@ -2548,12 +2668,15 @@ def test_project_content_gate_rejects_forbidden_resource_filenames() -> None:
         lineage=frozenset(),
     )
     d_store.add_skill(cand_fn, set_project_head=False, set_owner_head=True)
-    p_z = d_store.registered_principals["p-z-codex"]
+    p_cand1 = d_store.registered_principals["p-cand-1"]
+    p_cand2 = d_store.registered_principals["p-cand-2"]
+    d_store.set_pin(SkillPinRecord(d_refs.owner_id, "repo-cand-1", "grp-def", cand_fn.ref))
+    d_store.set_pin(SkillPinRecord(d_refs.owner_id, "repo-cand-2", "grp-def", cand_fn.ref))
     for k in range(DEFAULT_MIN_READ_ACKS):
         _record_delivery_usage(
             d_store,
-            d_refs.principal_y if k % 2 == 0 else p_z,
-            d_refs.repo_y if k % 2 == 0 else "repo-z",
+            p_cand1 if k % 2 == 0 else p_cand2,
+            "repo-cand-1" if k % 2 == 0 else "repo-cand-2",
             cand_fn,
             event_id=f"u-fn-{k}",
             task_id=f"task-fn-{k}",
@@ -2611,11 +2734,17 @@ def test_default_switch_rejects_accompanying_resource_forbidden_identifier() -> 
     store.add_skill(var_a, set_project_head=False, set_owner_head=True)
     store.add_skill(var_b, set_project_head=False, set_owner_head=True)
     store.set_owner_default(refs.owner_id, "grp-pcdef", "var-a")
+    p_pc1 = Principal("p-pc-1", refs.owner_id, "codex", "mac-pc-1")
+    p_pc2 = Principal("p-pc-2", refs.owner_id, "codex", "mac-pc-2")
+    store.register_repo(RepoPolicy("repo-pc-1", refs.owner_id), principals=(p_pc1,))
+    store.register_repo(RepoPolicy("repo-pc-2", refs.owner_id), principals=(p_pc2,))
+    store.set_pin(SkillPinRecord(refs.owner_id, "repo-pc-1", "grp-pcdef", var_b.ref))
+    store.set_pin(SkillPinRecord(refs.owner_id, "repo-pc-2", "grp-pcdef", var_b.ref))
     for idx in range(DEFAULT_MIN_READ_ACKS):
         _record_delivery_usage(
             store,
-            refs.principal_x if idx % 2 == 0 else refs.principal_y,
-            refs.repo_x if idx % 2 == 0 else refs.repo_y,
+            p_pc1 if idx % 2 == 0 else p_pc2,
+            "repo-pc-1" if idx % 2 == 0 else "repo-pc-2",
             var_b,
             event_id=f"u-pcdef-{idx}",
             task_id=f"task-pcdef-{idx}",
@@ -2782,11 +2911,13 @@ def test_dormant_pin_isolated_from_active_default_and_unauthorized_restore_rejec
     y_items = store.prepare_task(refs.principal_y, refs.repo_y, group_id="grp-iso")
     assert [c.skill_ref for c in y_items] == [var_b.ref]
 
-    # Unauthorized principal cannot restore dormant variant
-    with pytest.raises(BrainError):
-        store.restore_dormant_variant(refs.principal_other, refs.owner_id, "grp-iso", "var-a", now=dorm_time)
-    with pytest.raises(BrainError):
-        store.restore_dormant_variant(refs.principal_y, refs.owner_id, "grp-iso", "var-a", now=dorm_time)
+    # Unauthorized principal cannot restore dormant variant (F6: snapshot unchanged)
+    rp_iso = {refs.repo_x: refs.principal_x, refs.repo_y: refs.principal_y}
+    for bad_principal in (refs.principal_other, refs.principal_y):
+        before_unauth = store.capture_state(repo_principals=rp_iso)
+        with pytest.raises(BrainError):
+            store.restore_dormant_variant(bad_principal, refs.owner_id, "grp-iso", "var-a", now=dorm_time)
+        assert_promotion_state_unchanged(before_unauth, store.capture_state(repo_principals=rp_iso))
 
     # Owner restores var_a; immediate re-sweep does NOT re-dormant it; pin remains untouched
     restored = store.restore_dormant_variant(refs.operator_cli, refs.owner_id, "grp-iso", "var-a", now=dorm_time)
@@ -2847,21 +2978,44 @@ def test_refused_and_synthetic_delivery_reads_never_count_or_refresh_dormancy() 
     store.set_pin(SkillPinRecord(refs.owner_id, refs.repo_x, "grp-rf", var_a.ref))
 
     mid_time = store.now + timedelta(days=DEFAULT_DORMANT_IDLE_DAYS - 2)
-    # 1. Refused no_longer_eligible Delivery reads on repo-x (pinned to var-a) never count or refresh dormancy
-    for k in range(5):
-        _record_delivery_usage(
-            store,
+    # 1. Refused no_longer_eligible Delivery reads on repo-x (pin moved from var_b -> var_a) never count or refresh
+    store.set_pin(SkillPinRecord(refs.owner_id, refs.repo_x, "grp-rf", var_b.ref))
+    refused_dlvs = [
+        store.create_delivery(refs.principal_x, refs.repo_x, f"task-refused-pin-{k}", (var_b.ref,))
+        for k in range(5)
+    ]
+    store.set_pin(SkillPinRecord(refs.owner_id, refs.repo_x, "grp-rf", var_a.ref))
+    for k, dlv_refused in enumerate(refused_dlvs):
+        ref_res = store.get_artifact(
             refs.principal_x,
             refs.repo_x,
-            var_b,
-            event_id=f"u-refused-pin-{k}",
+            var_b.ref,
+            delivery_id=dlv_refused,
             task_id=f"task-refused-pin-{k}",
-            observed_at=mid_time,
-            has_read_ack=True,
-            task_succeeded=True,
-            served_receipt_id=f"sr-refused-pin-{k}",
-            read_ack_id=f"ack-refused-pin-{k}",
-            expect_status="no_longer_eligible",
+            now=mid_time,
+        )
+        assert ref_res.status == "no_longer_eligible"
+        assert ref_res.served_receipt_id is None
+        store.record_usage(
+            SkillUsageEvent(
+                f"u-refused-pin-{k}",
+                refs.owner_id,
+                refs.repo_x,
+                f"task-refused-pin-{k}",
+                "grp-rf",
+                "var-b",
+                var_b.ref,
+                "mcp_delivery",
+                True,
+                True,
+                True,
+                mid_time,
+                served_receipt_id=f"sr-refused-pin-{k}",
+                read_ack_id=f"ack-refused-pin-{k}",
+                delivery_id=dlv_refused,
+                principal_id=refs.principal_x.principal_id,
+            ),
+            principal=refs.principal_x,
         )
     # 2. Fabricated mcp_delivery event with no Delivery / OK get_artifact never counts or refreshes dormancy
     store.record_usage(
@@ -2881,27 +3035,44 @@ def test_refused_and_synthetic_delivery_reads_never_count_or_refresh_dormancy() 
             served_receipt_id="sr-synth",
             read_ack_id="ack-synth",
             delivery_id="dlv-does-not-exist",
-        )
+            principal_id=refs.principal_y.principal_id,
+        ),
+        principal=refs.principal_y,
     )
     ev = store.evaluate_default_switch(refs.owner_id, "grp-rf", "var-b", config=DefaultThresholdConfig())
     assert ev.valid_read_ack_count == 0
     assert ev.eligible is False
 
     # 3. Refused redacted Delivery read on quarantined var_c never refreshes dormancy
+    store.set_owner_default(refs.owner_id, "grp-rf2", "var-c")
+    dlv_q = store.create_delivery(refs.principal_y, refs.repo_y, "task-refused-q", (var_c.ref,))
+    del store.owner_defaults[(refs.owner_id, "grp-rf2")]
     store.quarantine_digest(var_c.ref.digest)
-    _record_delivery_usage(
-        store,
-        refs.principal_y,
-        refs.repo_y,
-        var_c,
-        event_id="u-refused-q",
-        task_id="task-refused-q",
-        observed_at=mid_time,
-        has_read_ack=True,
-        task_succeeded=True,
-        served_receipt_id="sr-refused-q",
-        read_ack_id="ack-refused-q",
-        expect_status="redacted",
+    q_res = store.get_artifact(
+        refs.principal_y, refs.repo_y, var_c.ref, delivery_id=dlv_q, task_id="task-refused-q", now=mid_time
+    )
+    assert q_res.status == "redacted"
+    assert q_res.served_receipt_id is None
+    store.record_usage(
+        SkillUsageEvent(
+            "u-refused-q",
+            refs.owner_id,
+            refs.repo_y,
+            "task-refused-q",
+            "grp-rf",
+            "var-c",
+            var_c.ref,
+            "mcp_delivery",
+            True,
+            True,
+            True,
+            mid_time,
+            served_receipt_id="sr-refused-q",
+            read_ack_id="ack-refused-q",
+            delivery_id=dlv_q,
+            principal_id=refs.principal_y.principal_id,
+        ),
+        principal=refs.principal_y,
     )
 
     dorm_at = store.now + timedelta(days=DEFAULT_DORMANT_IDLE_DAYS)
@@ -2931,15 +3102,15 @@ def test_dormant_sweep_and_restore_apply_across_all_owner_revisions_of_variant()
         resources=res_2,
         parent_refs=(rev1.ref,),
     )
-    store.add_skill(rev1, set_project_head=False, set_owner_head=False)
-    store.add_skill(rev2, set_project_head=False, set_owner_head=True)
+    store.add_skill(rev1, set_project_head=False, set_owner_head=True)
     store.set_owner_default(refs.owner_id, "grp-mdorm", "var-a")
     store.set_pin(SkillPinRecord(refs.owner_id, refs.repo_x, "grp-mdorm", rev1.ref))
-
-    # Issue pre-sweep Deliveries BEFORE sweep_dormant_variants (Round-5 F2)
-    dlv_y_rev2 = store.create_delivery(refs.principal_y, refs.repo_y, "task-pre-sweep-y2", (rev2.ref,))
+    # Issue pre-sweep Deliveries BEFORE rev2 supersedes rev1 and BEFORE sweep_dormant_variants (Round-5/6 F1/F2)
     dlv_y_rev1 = store.create_delivery(refs.principal_y, refs.repo_y, "task-pre-sweep-y1", (rev1.ref,))
     dlv_x_rev1 = store.create_delivery(refs.principal_x, refs.repo_x, "task-pre-sweep-x1", (rev1.ref,))
+
+    store.add_skill(rev2, set_project_head=False, set_owner_head=True)
+    dlv_y_rev2 = store.create_delivery(refs.principal_y, refs.repo_y, "task-pre-sweep-y2", (rev2.ref,))
 
     dorm_time = store.now + timedelta(days=DEFAULT_DORMANT_IDLE_DAYS)
     transitioned = store.sweep_dormant_variants(refs.owner_id, now=dorm_time, config=DormantThresholdConfig())
@@ -2983,6 +3154,17 @@ def test_dormant_sweep_and_restore_apply_across_all_owner_revisions_of_variant()
     assert [c.skill_ref for c in store.prepare_task(refs.principal_y, refs.repo_y, group_id="grp-mdorm")] == [
         rev2.ref
     ]
+    # Round-6 M3: retrying original pre-restore Delivery dlv_y_rev2 succeeds now that rev2 is active head;
+    # retrying superseded dlv_y_rev1 remains no_longer_eligible while rev2 is head
+    retry_rev2 = store.get_artifact(
+        refs.principal_y, refs.repo_y, rev2.ref, delivery_id=dlv_y_rev2, task_id="task-pre-sweep-y2"
+    )
+    assert retry_rev2.status == "ok" and retry_rev2.resources == {r.name: r.content for r in rev2.resources}
+    assert isinstance(getattr(retry_rev2, "served_receipt_id", None), str)
+    retry_rev1 = store.get_artifact(
+        refs.principal_y, refs.repo_y, rev1.ref, delivery_id=dlv_y_rev1, task_id="task-pre-sweep-y1"
+    )
+    assert retry_rev1.status == "no_longer_eligible" and retry_rev1.resources == {}
     dlv_after = store.create_delivery(refs.principal_y, refs.repo_y, "task-post-restore", (rev2.ref,))
     after_res = store.get_artifact(
         refs.principal_y, refs.repo_y, rev2.ref, delivery_id=dlv_after, task_id="task-post-restore"
@@ -3018,13 +3200,14 @@ def test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpecte
 
     # Round-5 F6: capture_state detects mutations to deliveries, issued_served_receipts, & dormancy refresh
     store.revoked_evidence_ids.clear()
-    dlv_snap = store.create_delivery(refs.principal_y, refs.repo_y, "task-snap", (refs.beta_v1.ref,))
+    dlv_snap = store.create_delivery(refs.principal_x, refs.repo_x, "task-snap", (refs.beta_v1.ref,))
     with pytest.raises(AssertionError, match="deliveries changed unexpectedly"):
         assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
     del store.deliveries[dlv_snap]
+    store._delivery_seq -= 1
 
     store.issued_served_receipts["rcpt-snap"] = ServedReceiptRecord(
-        "rcpt-snap", "dlv-snap", refs.principal_y.principal_id, refs.repo_y, "task-snap", refs.beta_v1.ref, 0
+        "rcpt-snap", "dlv-snap", refs.principal_y.principal_id, refs.repo_y, "task-snap", refs.beta_v1.ref, 0, store.now
     )
     with pytest.raises(AssertionError, match="issued_served_receipts changed unexpectedly"):
         assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
@@ -3034,6 +3217,62 @@ def test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpecte
     with pytest.raises(AssertionError, match="dormancy_refreshed_receipts changed unexpectedly"):
         assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
     store.dormancy_refreshed_receipts.clear()
+
+    # Round-6 F6: snapshot detects authority, policy, epoch, ack-ledger, and monotonic seq mutations
+    store.set_default_threshold_config(DefaultThresholdConfig(min_read_acks=7))
+    with pytest.raises(AssertionError, match="default_threshold_config changed unexpectedly"):
+        assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
+    store.set_default_threshold_config(DefaultThresholdConfig())
+
+    store.consumed_project_ack_receipts.add("rcpt-proj-snap")
+    with pytest.raises(AssertionError, match="consumed_project_ack_receipts changed unexpectedly"):
+        assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
+    store.consumed_project_ack_receipts.clear()
+
+    store.consumed_project_ack_ids.add("ack-proj-snap")
+    with pytest.raises(AssertionError, match="consumed_project_ack_ids changed unexpectedly"):
+        assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
+    store.consumed_project_ack_ids.clear()
+
+    store.authenticated_usage_indices.add(999)
+    with pytest.raises(AssertionError, match="authenticated_usage_indices changed unexpectedly"):
+        assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
+    store.authenticated_usage_indices.clear()
+    store.trust_generation += 1
+    with pytest.raises(AssertionError, match="trust_generation changed unexpectedly"):
+        assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
+    store.trust_generation -= 1
+
+    store.restore_epoch += 1
+    with pytest.raises(AssertionError, match="restore_epoch changed unexpectedly"):
+        assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
+    store.restore_epoch -= 1
+
+    store.policy_locked = True
+    with pytest.raises(AssertionError, match="policy_locked changed unexpectedly"):
+        assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
+    store.policy_locked = False
+
+    orig_pol = store.repo_policies[refs.repo_x]
+    store.repo_policies[refs.repo_x] = replace(orig_pol, manual_submission_enabled=False)
+    with pytest.raises(AssertionError, match="repo_policies changed unexpectedly"):
+        assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
+    store.repo_policies[refs.repo_x] = orig_pol
+
+    store.revoke_signer(refs.signer.signer_id)
+    with pytest.raises(AssertionError, match="signers changed unexpectedly"):
+        assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
+    store.signers[refs.signer.signer_id] = refs.signer
+
+    store._delivery_seq += 1
+    with pytest.raises(AssertionError, match="delivery_seq changed unexpectedly"):
+        assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
+    store._delivery_seq -= 1
+
+    store._receipt_seq += 1
+    with pytest.raises(AssertionError, match="receipt_seq changed unexpectedly"):
+        assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
+    store._receipt_seq -= 1
 
     class FailingAclStore(FixturePromotionStore):
         def read_evidence(self, principal: Principal, repo_id: str, evidence_id: str) -> EvidenceRecord:
@@ -3076,6 +3315,7 @@ def test_delivery_read_issues_unique_receipt_one_to_one_and_blocks_retroactive_e
     store.add_skill(var_a, set_project_head=False, set_owner_head=True)
     store.add_skill(var_b, set_project_head=False, set_owner_head=True)
     store.set_owner_default(refs.owner_id, "grp-r5-dlv", "var-a")
+    store.set_pin(SkillPinRecord(refs.owner_id, refs.repo_y, "grp-r5-dlv", var_b.ref))
 
     # 1. Pre-read usage BEFORE get_artifact cannot become valid retroactively (even predicting next rcpt ID)
     mid_t = store.now + timedelta(days=5)
@@ -3097,9 +3337,13 @@ def test_delivery_read_issues_unique_receipt_one_to_one_and_blocks_retroactive_e
             served_receipt_id="rcpt-1",
             read_ack_id="ack-retro",
             delivery_id=dlv_pre,
-        )
+            principal_id=refs.principal_y.principal_id,
+        ),
+        principal=refs.principal_y,
     )
-    pre_read = store.get_artifact(refs.principal_y, refs.repo_y, var_b.ref, delivery_id=dlv_pre, task_id="task-pre")
+    pre_read = store.get_artifact(
+        refs.principal_y, refs.repo_y, var_b.ref, delivery_id=dlv_pre, task_id="task-pre", now=mid_t
+    )
     assert pre_read.status == "ok"
     rcpt_pre = getattr(pre_read, "served_receipt_id", None)
     assert isinstance(rcpt_pre, str) and rcpt_pre
@@ -3121,17 +3365,53 @@ def test_delivery_read_issues_unique_receipt_one_to_one_and_blocks_retroactive_e
             served_receipt_id="sr-forged-1",
             read_ack_id="ack-forged-1",
             delivery_id=dlv_pre,
-        )
+            principal_id=refs.principal_y.principal_id,
+        ),
+        principal=refs.principal_y,
     )
     ev_0 = store.evaluate_default_switch(refs.owner_id, "grp-r5-dlv", "var-b", config=DefaultThresholdConfig())
     assert ev_0.valid_read_ack_count == 0
     assert store.variant_activity[(refs.owner_id, "grp-r5-dlv", "var-b")] == store.now
 
-    # 2. Consuming server-issued receipt once at mid_t refreshes activity once; replay later cannot extend timer
+    # 2. Same delivery_id issues distinct receipts per OK read; unused receipt fails wrong-task unshadowed (M1)
     dlv_1 = store.create_delivery(refs.principal_y, refs.repo_y, "task-once", (var_b.ref,))
-    r1 = store.get_artifact(refs.principal_y, refs.repo_y, var_b.ref, delivery_id=dlv_1, task_id="task-once")
+    r1 = store.get_artifact(
+        refs.principal_y, refs.repo_y, var_b.ref, delivery_id=dlv_1, task_id="task-once", now=mid_t
+    )
+    r1_again = store.get_artifact(
+        refs.principal_y, refs.repo_y, var_b.ref, delivery_id=dlv_1, task_id="task-once", now=mid_t
+    )
     rcpt_1 = getattr(r1, "served_receipt_id", None)
-    assert isinstance(rcpt_1, str) and rcpt_1 != rcpt_pre
+    rcpt_1b = getattr(r1_again, "served_receipt_id", None)
+    assert isinstance(rcpt_1, str) and isinstance(rcpt_1b, str)
+    assert rcpt_1 != rcpt_pre and rcpt_1b != rcpt_1
+
+    # Fresh UNUSED receipt rcpt_1b with wrong task_id must fail unshadowed before rcpt_1 is ever consumed
+    store.record_usage(
+        SkillUsageEvent(
+            "u-wrong-task-unused",
+            refs.owner_id,
+            refs.repo_y,
+            "task-wrong",
+            "grp-r5-dlv",
+            "var-b",
+            var_b.ref,
+            "mcp_delivery",
+            True,
+            True,
+            True,
+            mid_t,
+            served_receipt_id=rcpt_1b,
+            read_ack_id="ack-wrong-task",
+            delivery_id=dlv_1,
+            principal_id=refs.principal_y.principal_id,
+        ),
+        principal=refs.principal_y,
+    )
+    ev_wrong_task = store.evaluate_default_switch(refs.owner_id, "grp-r5-dlv", "var-b", config=DefaultThresholdConfig())
+    assert ev_wrong_task.valid_read_ack_count == 0
+    assert store.variant_activity[(refs.owner_id, "grp-r5-dlv", "var-b")] == store.now
+
     store.record_usage(
         SkillUsageEvent(
             "u-real-1",
@@ -3149,7 +3429,9 @@ def test_delivery_read_issues_unique_receipt_one_to_one_and_blocks_retroactive_e
             served_receipt_id=rcpt_1,
             read_ack_id="ack-real-1",
             delivery_id=dlv_1,
-        )
+            principal_id=refs.principal_y.principal_id,
+        ),
+        principal=refs.principal_y,
     )
     assert store.variant_activity[(refs.owner_id, "grp-r5-dlv", "var-b")] == mid_t
     # Retry same rcpt_1 later with new task/ack/later timestamp: neither counts nor advances variant_activity!
@@ -3175,12 +3457,54 @@ def test_delivery_read_issues_unique_receipt_one_to_one_and_blocks_retroactive_e
                 served_receipt_id=rcpt_1,
                 read_ack_id=ack_id,
                 delivery_id=dlv_1,
-            )
+                principal_id=refs.principal_y.principal_id,
+            ),
+            principal=refs.principal_y,
         )
     ev_1 = store.evaluate_default_switch(refs.owner_id, "grp-r5-dlv", "var-b", config=DefaultThresholdConfig())
     assert ev_1.valid_read_ack_count == 1
     assert store.variant_activity[(refs.owner_id, "grp-r5-dlv", "var-b")] == mid_t
-    dorm_at = mid_t + timedelta(days=DEFAULT_DORMANT_IDLE_DAYS)
+
+    # Newer delivery at mid_t + 2d advances activity; replaying stale rcpt_1 must NOT regress variant_activity
+    mid_t2 = mid_t + timedelta(days=2)
+    _record_delivery_usage(
+        store,
+        refs.principal_y,
+        refs.repo_y,
+        var_b,
+        event_id="u-real-2",
+        task_id="task-twice",
+        observed_at=mid_t2,
+        has_read_ack=True,
+        task_succeeded=True,
+        read_ack_id="ack-real-2",
+    )
+    assert store.variant_activity[(refs.owner_id, "grp-r5-dlv", "var-b")] == mid_t2
+    store.record_usage(
+        SkillUsageEvent(
+            "u-replay-stale-after-newer",
+            refs.owner_id,
+            refs.repo_y,
+            "task-once",
+            "grp-r5-dlv",
+            "var-b",
+            var_b.ref,
+            "mcp_delivery",
+            True,
+            True,
+            True,
+            mid_t2 + timedelta(days=5),
+            served_receipt_id=rcpt_1,
+            read_ack_id="ack-stale-replay",
+            delivery_id=dlv_1,
+            principal_id=refs.principal_y.principal_id,
+        ),
+        principal=refs.principal_y,
+    )
+    ev_2 = store.evaluate_default_switch(refs.owner_id, "grp-r5-dlv", "var-b", config=DefaultThresholdConfig())
+    assert ev_2.valid_read_ack_count == 2
+    assert store.variant_activity[(refs.owner_id, "grp-r5-dlv", "var-b")] == mid_t2
+    dorm_at = mid_t2 + timedelta(days=DEFAULT_DORMANT_IDLE_DAYS)
     assert var_b.ref in store.sweep_dormant_variants(refs.owner_id, now=dorm_at, config=DormantThresholdConfig())
 
 
@@ -3194,6 +3518,7 @@ def test_approval_rejects_mismatched_signer_public_key_or_key_digest_across_all_
         for tampered_rec in (
             replace(base_rec, public_key=other_enrollment.public_key),
             replace(base_rec, key_digest=other_enrollment.key_digest),
+            replace(base_rec, channel=ApprovalChannel.SSH_SK),
             replace(base_rec, public_key=other_enrollment.public_key, key_digest=other_enrollment.key_digest),
         ):
             store.signers[signer_id] = tampered_rec
@@ -3284,6 +3609,8 @@ def test_default_switch_proposal_derives_rates_from_signed_counts_and_handles_ze
     store.add_skill(var_a, set_project_head=False, set_owner_head=True)
     store.add_skill(var_b, set_project_head=False, set_owner_head=True)
     store.set_owner_default(refs.owner_id, "grp-f5", "var-a")
+    store.set_pin(SkillPinRecord(refs.owner_id, refs.repo_y, "grp-f5", var_b.ref))
+    store.set_pin(SkillPinRecord(refs.owner_id, "repo-z", "grp-f5", var_b.ref))
 
     for i in range(DEFAULT_MIN_READ_ACKS):
         _record_delivery_usage(
@@ -3355,3 +3682,460 @@ def test_promotion_queue_orders_by_reuse_count_before_insertion_and_skill_id() -
         ("skill-beta-mid", 1, 1, 3),
         ("skill-alpha-low", 1, 1, 1),
     ]
+
+
+def test_create_delivery_refuses_unnominated_cross_repo_superseded_or_dormant_refs() -> None:
+    """Round-6 F1: create_delivery only accepts SkillRefs nominated by prepare_task (§8.8)."""
+    store, refs = build_repo_xy_batch_dataset()
+    res_a1 = (SkillResource("SKILL.md", b"# Default A v1\nInitial.\n"),)
+    res_a2 = (SkillResource("SKILL.md", b"# Default A v2\nLatest head.\n"),)
+    res_b = (SkillResource("SKILL.md", b"# Non-Default B\nCandidate.\n"),)
+    res_d = (SkillResource("SKILL.md", b"# Dormant D\nIdle.\n"),)
+    var_a1 = SkillVersionRecord(
+        ref=SkillRef("skill-nom-a", 1, 1, compute_skill_version_digest("skill-nom-a", res_a1)),
+        owner_id=refs.owner_id,
+        source_repo_id=refs.repo_x,
+        group_id="grp-nom",
+        variant_id="var-a",
+        scope=SkillScope.OWNER,
+        status=SkillStatus.ACTIVE,
+        resources=res_a1,
+        lineage=frozenset(),
+    )
+    var_a2 = replace(
+        var_a1,
+        ref=SkillRef("skill-nom-a", 1, 2, compute_skill_version_digest("skill-nom-a", res_a2)),
+        resources=res_a2,
+        parent_refs=(var_a1.ref,),
+    )
+    var_b = SkillVersionRecord(
+        ref=SkillRef("skill-nom-b", 1, 1, compute_skill_version_digest("skill-nom-b", res_b)),
+        owner_id=refs.owner_id,
+        source_repo_id=refs.repo_y,
+        group_id="grp-nom",
+        variant_id="var-b",
+        scope=SkillScope.OWNER,
+        status=SkillStatus.ACTIVE,
+        resources=res_b,
+        lineage=frozenset(),
+    )
+    var_dorm = SkillVersionRecord(
+        ref=SkillRef("skill-nom-d", 1, 1, compute_skill_version_digest("skill-nom-d", res_d)),
+        owner_id=refs.owner_id,
+        source_repo_id=refs.repo_y,
+        group_id="grp-nom-dorm",
+        variant_id="var-d",
+        scope=SkillScope.OWNER,
+        status=SkillStatus.DORMANT,
+        resources=res_d,
+        lineage=frozenset(),
+    )
+    store.add_skill(var_a1, set_project_head=False, set_owner_head=True)
+    store.add_skill(var_a2, set_project_head=False, set_owner_head=True)
+    store.add_skill(var_b, set_project_head=False, set_owner_head=True)
+    store.add_skill(var_dorm, set_project_head=False, set_owner_head=True)
+    store.set_owner_default(refs.owner_id, "grp-nom", "var-a")
+    store.set_owner_default(refs.owner_id, "grp-nom-dorm", "var-d")
+    store.set_pin(SkillPinRecord(refs.owner_id, refs.repo_x, "grp-nom", var_a2.ref))
+
+    rp = {refs.repo_x: refs.principal_x, refs.repo_y: refs.principal_y}
+    # 1. Empty skill_refs refused
+    before = store.capture_state(repo_principals=rp)
+    with pytest.raises(BrainError) as empty_err:
+        store.create_delivery(refs.principal_y, refs.repo_y, "task-empty-dlv", ())
+    assert empty_err.value.code is ErrorCode.INVALID_INPUT
+    assert_promotion_state_unchanged(before, store.capture_state(repo_principals=rp))
+
+    # 2. Cross-repo private PROJECT skill fails NOT_FOUND (never leaks existence)
+    before = store.capture_state(repo_principals=rp)
+    with pytest.raises(BrainError) as cross_err:
+        store.create_delivery(refs.principal_y, refs.repo_y, "task-cross-dlv", (refs.gamma_v1.ref,))
+    assert cross_err.value.code is ErrorCode.NOT_FOUND
+    assert_promotion_state_unchanged(before, store.capture_state(repo_principals=rp))
+
+    # 3. Non-default OWNER variant, superseded revision, overridden repo_x pin, and DORMANT unpinned default refused
+    for bad_principal, bad_repo, bad_ref in (
+        (refs.principal_y, refs.repo_y, var_b.ref),
+        (refs.principal_y, refs.repo_y, var_a1.ref),
+        (refs.principal_x, refs.repo_x, var_b.ref),
+        (refs.principal_y, refs.repo_y, var_dorm.ref),
+    ):
+        before = store.capture_state(repo_principals=rp)
+        with pytest.raises(BrainError) as nom_err:
+            store.create_delivery(bad_principal, bad_repo, "task-bad-nom", (bad_ref,))
+        assert nom_err.value.code is ErrorCode.INVALID_INPUT
+        assert "skill_ref_not_nominated" in nom_err.value.message
+        assert_promotion_state_unchanged(before, store.capture_state(repo_principals=rp))
+
+    # 4. Positive twin: legitimately nominated refs succeed
+    dlv_ok = store.create_delivery(refs.principal_y, refs.repo_y, "task-ok-nom", (var_a2.ref,))
+    ok_res = store.get_artifact(refs.principal_y, refs.repo_y, var_a2.ref, delivery_id=dlv_ok, task_id="task-ok-nom")
+    assert ok_res.status == "ok"
+
+
+def test_usage_authenticates_principal_and_uses_server_served_at_for_dormancy() -> None:
+    """Round-6 F2: record_usage authenticates principal_id/principal and advances dormancy strictly by served_at."""
+    store, refs = build_repo_xy_batch_dataset()
+    p_y_alt = Principal("p-y-alt", refs.owner_id, "codex", "mac-y-alt")
+    store.register_repo(RepoPolicy(refs.repo_y, refs.owner_id), principals=(refs.principal_y, p_y_alt))
+    res_b = (SkillResource("SKILL.md", b"# Server Time Cand\nClean.\n"),)
+    var_b = SkillVersionRecord(
+        ref=SkillRef("skill-srv-b", 1, 1, compute_skill_version_digest("skill-srv-b", res_b)),
+        owner_id=refs.owner_id,
+        source_repo_id=refs.repo_y,
+        group_id="grp-srv",
+        variant_id="var-b",
+        scope=SkillScope.OWNER,
+        status=SkillStatus.ACTIVE,
+        resources=res_b,
+        lineage=frozenset(),
+    )
+    store.add_skill(var_b, set_project_head=False, set_owner_head=True)
+    store.set_owner_default(refs.owner_id, "grp-srv", "var-b")
+
+    # 1. Backdated observed_at (< server served_at) never counts or moves activity
+    dlv_back = store.create_delivery(refs.principal_y, refs.repo_y, "task-backdate", (var_b.ref,))
+    r_back = store.get_artifact(
+        refs.principal_y, refs.repo_y, var_b.ref, delivery_id=dlv_back, task_id="task-backdate", now=store.now
+    )
+    rcpt_back = getattr(r_back, "served_receipt_id", None)
+    assert isinstance(rcpt_back, str)
+    store.record_usage(
+        SkillUsageEvent(
+            "u-backdate",
+            refs.owner_id,
+            refs.repo_y,
+            "task-backdate",
+            "grp-srv",
+            "var-b",
+            var_b.ref,
+            "mcp_delivery",
+            True,
+            True,
+            True,
+            store.now - timedelta(seconds=1),
+            served_receipt_id=rcpt_back,
+            read_ack_id="ack-backdate",
+            delivery_id=dlv_back,
+            principal_id=refs.principal_y.principal_id,
+        ),
+        principal=refs.principal_y,
+    )
+    ev_back = store.evaluate_default_switch(refs.owner_id, "grp-srv", "var-b", config=DefaultThresholdConfig())
+    assert ev_back.valid_read_ack_count == 0
+
+    # 2. Wrong / missing / mismatched principal_id never counts or moves activity and leaves receipt unconsumed
+    dlv_fwd = store.create_delivery(refs.principal_y, refs.repo_y, "task-fwd", (var_b.ref,))
+    r_fwd = store.get_artifact(
+        refs.principal_y, refs.repo_y, var_b.ref, delivery_id=dlv_fwd, task_id="task-fwd", now=store.now
+    )
+    rcpt_fwd = getattr(r_fwd, "served_receipt_id", None)
+    assert isinstance(rcpt_fwd, str)
+    later_claim = store.now + timedelta(days=DEFAULT_DORMANT_IDLE_DAYS - 1)
+    for eid, ev_pid, caller_p, ack in (
+        ("u-wrong-pid", p_y_alt.principal_id, p_y_alt, "ack-wrong-pid"),
+        ("u-none-pid", None, None, "ack-none-pid"),
+        ("u-no-caller-auth", refs.principal_y.principal_id, None, "ack-no-caller"),
+        ("u-spoof-caller", refs.principal_y.principal_id, p_y_alt, "ack-spoof-caller"),
+    ):
+        store.record_usage(
+            SkillUsageEvent(
+                eid,
+                refs.owner_id,
+                refs.repo_y,
+                "task-fwd",
+                "grp-srv",
+                "var-b",
+                var_b.ref,
+                "mcp_delivery",
+                True,
+                True,
+                True,
+                later_claim,
+                served_receipt_id=rcpt_fwd,
+                read_ack_id=ack,
+                delivery_id=dlv_fwd,
+                principal_id=ev_pid,
+            ),
+            principal=caller_p,
+        )
+    ev_bad_p = store.evaluate_default_switch(refs.owner_id, "grp-srv", "var-b", config=DefaultThresholdConfig())
+    assert ev_bad_p.valid_read_ack_count == 0
+    assert store.variant_activity[(refs.owner_id, "grp-srv", "var-b")] == store.now
+
+    # 3. Genuine principal_id counts rcpt_fwd, yet observed_at = t0 + 89d cannot defer dormancy past server served_at
+    store.record_usage(
+        SkillUsageEvent(
+            "u-fwd-claim",
+            refs.owner_id,
+            refs.repo_y,
+            "task-fwd",
+            "grp-srv",
+            "var-b",
+            var_b.ref,
+            "mcp_delivery",
+            True,
+            True,
+            True,
+            later_claim,
+            served_receipt_id=rcpt_fwd,
+            read_ack_id="ack-fwd",
+            delivery_id=dlv_fwd,
+            principal_id=refs.principal_y.principal_id,
+        ),
+        principal=refs.principal_y,
+    )
+    ev_fwd = store.evaluate_default_switch(refs.owner_id, "grp-srv", "var-b", config=DefaultThresholdConfig())
+    assert ev_fwd.valid_read_ack_count == 1
+    assert store.variant_activity[(refs.owner_id, "grp-srv", "var-b")] == store.now
+    assert var_b.ref in store.sweep_dormant_variants(
+        refs.owner_id, now=store.now + timedelta(days=DEFAULT_DORMANT_IDLE_DAYS), config=DormantThresholdConfig()
+    )
+
+
+def test_promotion_queue_tracks_verified_project_read_acks_via_record_usage() -> None:
+    """Round-6 F3: promotion_queue reflects live verified in-repo PROJECT ReadAcks updated by record_usage."""
+    store, refs = build_repo_xy_batch_dataset()
+    q_store = FixturePromotionStore(store_id=refs.store_id, owner_id=refs.owner_id, now=store.now)
+    p_x_alt = Principal("p-x-alt", refs.owner_id, "codex", "mac-x-alt")
+    q_store.register_repo(RepoPolicy(refs.repo_x, refs.owner_id), principals=(refs.principal_x, p_x_alt))
+    q_store.register_repo(RepoPolicy(refs.repo_y, refs.owner_id), principals=(refs.principal_y,))
+
+    def _add_proj(sid: str, gid: str, rev: int = 1, set_head: bool = True) -> SkillVersionRecord:
+        res = (SkillResource("SKILL.md", f"# {sid} r{rev}\nQueue rank.\n".encode()),)
+        rec = SkillVersionRecord(
+            ref=SkillRef(sid, 1, rev, compute_skill_version_digest(sid, res)),
+            owner_id=refs.owner_id,
+            source_repo_id=refs.repo_x,
+            group_id=gid,
+            variant_id="var-1",
+            scope=SkillScope.PROJECT,
+            status=SkillStatus.ACTIVE,
+            resources=res,
+            lineage=frozenset(),
+            reuse_read_ack_count=0,
+        )
+        q_store.add_skill(rec, set_project_head=set_head)
+        return rec
+
+    low_v1 = _add_proj("skill-alpha-live", "grp-lq1", rev=1, set_head=True)
+    low_v2 = _add_proj("skill-alpha-live", "grp-lq1", rev=2, set_head=True)
+    mid_v1 = _add_proj("skill-beta-live", "grp-lq2")
+    high_v1 = _add_proj("skill-zeta-live", "grp-lq3")
+
+    # Controls: unacknowledged (has_read_ack=False), failed task (task_succeeded=False), wrong principal
+    dlv_noop = q_store.create_delivery(refs.principal_x, refs.repo_x, "t-noop", (low_v2.ref,))
+    r_noop = q_store.get_artifact(
+        refs.principal_x, refs.repo_x, low_v2.ref, delivery_id=dlv_noop, task_id="t-noop", now=q_store.now
+    )
+    q_store.record_usage(
+        SkillUsageEvent(
+            "u-no-ack",
+            refs.owner_id,
+            refs.repo_x,
+            "t-noop",
+            "grp-lq1",
+            "var-1",
+            low_v2.ref,
+            "mcp_delivery",
+            True,
+            False,
+            True,
+            q_store.now,
+            served_receipt_id=getattr(r_noop, "served_receipt_id", None),
+            delivery_id=dlv_noop,
+            principal_id=refs.principal_x.principal_id,
+        ),
+        principal=refs.principal_x,
+    )
+    dlv_fail = q_store.create_delivery(refs.principal_x, refs.repo_x, "t-fail", (low_v2.ref,))
+    r_fail = q_store.get_artifact(
+        refs.principal_x, refs.repo_x, low_v2.ref, delivery_id=dlv_fail, task_id="t-fail", now=q_store.now
+    )
+    q_store.record_usage(
+        SkillUsageEvent(
+            "u-fail",
+            refs.owner_id,
+            refs.repo_x,
+            "t-fail",
+            "grp-lq1",
+            "var-1",
+            low_v2.ref,
+            "mcp_delivery",
+            True,
+            True,
+            False,
+            q_store.now,
+            served_receipt_id=getattr(r_fail, "served_receipt_id", None),
+            read_ack_id="ack-fail",
+            delivery_id=dlv_fail,
+            principal_id=refs.principal_x.principal_id,
+        ),
+        principal=refs.principal_x,
+    )
+    dlv_wrong_p = q_store.create_delivery(refs.principal_x, refs.repo_x, "t-wrong-p", (low_v2.ref,))
+    r_wrong_p = q_store.get_artifact(
+        refs.principal_x, refs.repo_x, low_v2.ref, delivery_id=dlv_wrong_p, task_id="t-wrong-p", now=q_store.now
+    )
+    q_store.record_usage(
+        SkillUsageEvent(
+            "u-wrong-p",
+            refs.owner_id,
+            refs.repo_x,
+            "t-wrong-p",
+            "grp-lq1",
+            "var-1",
+            low_v2.ref,
+            "mcp_delivery",
+            True,
+            True,
+            True,
+            q_store.now,
+            served_receipt_id=getattr(r_wrong_p, "served_receipt_id", None),
+            read_ack_id="ack-wrong-p",
+            delivery_id=dlv_wrong_p,
+            principal_id=p_x_alt.principal_id,
+        ),
+        principal=p_x_alt,
+    )
+    assert q_store.skills[low_v2.ref].reuse_read_ack_count == 0
+
+    def _drive_proj_ack(rec: SkillVersionRecord, ack_id: str, task_id: str, idx: int) -> None:
+        dlv = q_store.create_delivery(refs.principal_x, refs.repo_x, task_id, (rec.ref,))
+        rd = q_store.get_artifact(
+            refs.principal_x, refs.repo_x, rec.ref, delivery_id=dlv, task_id=task_id, now=q_store.now
+        )
+        rcpt = getattr(rd, "served_receipt_id", None)
+        assert isinstance(rcpt, str)
+        q_store.record_usage(
+            SkillUsageEvent(
+                f"u-{rec.ref.skill_id}-{idx}",
+                refs.owner_id,
+                refs.repo_x,
+                task_id,
+                rec.group_id,
+                rec.variant_id,
+                rec.ref,
+                "mcp_delivery",
+                True,
+                True,
+                True,
+                q_store.now,
+                served_receipt_id=rcpt,
+                read_ack_id=ack_id,
+                delivery_id=dlv,
+                principal_id=refs.principal_x.principal_id,
+            ),
+            principal=refs.principal_x,
+        )
+        # Replaying same rcpt with new ack_id or reusing same ack_id with fresh delivery stays 1-to-1!
+        q_store.record_usage(
+            SkillUsageEvent(
+                f"u-{rec.ref.skill_id}-dup-{idx}",
+                refs.owner_id,
+                refs.repo_x,
+                task_id,
+                rec.group_id,
+                rec.variant_id,
+                rec.ref,
+                "mcp_delivery",
+                True,
+                True,
+                True,
+                q_store.now,
+                served_receipt_id=rcpt,
+                read_ack_id=f"{ack_id}-replay",
+                delivery_id=dlv,
+                principal_id=refs.principal_x.principal_id,
+            ),
+            principal=refs.principal_x,
+        )
+
+    nom_refs = [c.skill_ref for c in q_store.prepare_task(refs.principal_x, refs.repo_x, group_id="grp-lq1")]
+    assert nom_refs == [low_v2.ref]
+    _drive_proj_ack(low_v2, "ack-low-0", "task-low-0", 0)
+    # Cross-repo delivery for low_v2 is denied (NOT_FOUND); non-head low_v1 stays uncounted
+    with pytest.raises(BrainError):
+        q_store.create_delivery(refs.principal_y, refs.repo_y, "task-cross", (low_v2.ref,))
+    assert q_store.skills[low_v1.ref].reuse_read_ack_count == 0
+    for k in range(3):
+        _drive_proj_ack(mid_v1, f"ack-mid-{k}", f"task-mid-{k}", k)
+    for k in range(6):
+        _drive_proj_ack(high_v1, f"ack-high-{k}", f"task-high-{k}", k)
+    # Reusing already-consumed read_ack_id on a new delivery for low_v2 does NOT increment count
+    dlv_dup_ack = q_store.create_delivery(refs.principal_x, refs.repo_x, "task-low-dup-ack", (low_v2.ref,))
+    rd_dup_ack = q_store.get_artifact(
+        refs.principal_x, refs.repo_x, low_v2.ref, delivery_id=dlv_dup_ack, task_id="task-low-dup-ack", now=q_store.now
+    )
+    q_store.record_usage(
+        SkillUsageEvent(
+            "u-low-dup-ack",
+            refs.owner_id,
+            refs.repo_x,
+            "task-low-dup-ack",
+            low_v2.group_id,
+            low_v2.variant_id,
+            low_v2.ref,
+            "mcp_delivery",
+            True,
+            True,
+            True,
+            q_store.now,
+            served_receipt_id=getattr(rd_dup_ack, "served_receipt_id", None),
+            read_ack_id="ack-high-0",
+            delivery_id=dlv_dup_ack,
+            principal_id=refs.principal_x.principal_id,
+        ),
+        principal=refs.principal_x,
+    )
+
+    ranked = q_store.promotion_queue(refs.owner_id, refs.repo_x)
+    assert [(r.ref.skill_id, r.reuse_read_ack_count) for r in ranked] == [
+        ("skill-zeta-live", 6),
+        ("skill-beta-live", 3),
+        ("skill-alpha-live", 1),
+    ]
+
+
+def test_default_threshold_config_bounds_and_apply_enforces_live_store_policy() -> None:
+    """Round-6 F4: threshold bounds reject <1/bools and evaluate/apply enforce live store policy."""
+    bad_zero: Any = 0
+    bad_neg: Any = -1
+    bad_bool: Any = True
+    for kwargs in (
+        {"min_read_acks": bad_zero},
+        {"min_read_acks": bad_neg},
+        {"min_read_acks": bad_bool},
+        {"min_distinct_repos": bad_zero},
+        {"min_distinct_tasks_single_repo": bad_bool},
+    ):
+        with pytest.raises(BrainError) as cfg_err:
+            DefaultThresholdConfig(**kwargs)
+        assert cfg_err.value.code is ErrorCode.INVALID_INPUT
+    for bad_idle in (0, -5, True):
+        with pytest.raises(BrainError) as dorm_cfg_err:
+            DormantThresholdConfig(idle_days=bad_idle)
+        assert dorm_cfg_err.value.code is ErrorCode.INVALID_INPUT
+
+    # Evaluate against default store policy (5) using weak caller config (3) -> threshold_below_store_policy
+    store, refs, _var_a, var_b = _setup_default_group_with_evidence(3, 3)
+    weak_cfg = DefaultThresholdConfig(min_read_acks=3)
+    ev_below = store.evaluate_default_switch(refs.owner_id, "grp-def", "var-b", config=weak_cfg)
+    assert ev_below.eligible is False
+    assert ev_below.reason == "threshold_below_store_policy"
+    assert ev_below.proposal is None
+
+    # Allow 3 temporarily to sign a proposal, then tighten store threshold policy -> apply refuses
+    store.set_default_threshold_config(weak_cfg)
+    ev = store.evaluate_default_switch(refs.owner_id, "grp-def", "var-b", config=weak_cfg)
+    assert ev.eligible is True and ev.proposal is not None
+    sig, msg = _signed_default_switch(store, refs, ev.proposal)
+
+    store.set_default_threshold_config(DefaultThresholdConfig(min_read_acks=5))
+    rp = {refs.repo_x: refs.principal_x, refs.repo_y: refs.principal_y}
+    before = store.capture_state(repo_principals=rp)
+    with pytest.raises(BrainError) as pol_err:
+        store.apply_default_switch(refs.operator_cli, ev.proposal, msg, refs.signer.signer_id, sig, now=store.now)
+    assert pol_err.value.code is ErrorCode.REVISION_CONFLICT
+    assert "threshold_policy_changed" in pol_err.value.message
+    assert_promotion_state_unchanged(before, store.capture_state(repo_principals=rp))

@@ -7,8 +7,8 @@
 - **Scope:** Strictly **`fixture`** only (`tests/support/sp4_promotion_fixtures.py` and `tests/integration/test_sp4_skill_promotion.py`).
 - SP3 skill storage tables (`SkillVersion`, `SkillPin`, `SkillUsage`, `ReadAck`, `SkillRef` with `revision_epoch`) and SP4-4 production `application/skill_promotion.py` do not exist yet on baseline `33f017f`.
 - **Requirement sources in this checkout:** `docs/superpowers/specs/2026-10-30-super-brain2-system-design.md`, `docs/notes/2026-12-05-sp4-0-o9-and-decisions.md`, and `docs/superpowers/plans/2026-11-10-super-brain2-parallel-development.md` (note: the SP4 implementation plan file is external to this `33f017f` checkout).
-- **Reusability & `PromotionBackendProtocol` boundary:** `PromotionBackendProtocol` defines the core transaction/read contract (`capture_state`, `issue_nonce`, `commit_batch_promotion`, `prepare_task`, `get_artifact`, `read_evidence`) shared by `CanonicalPromotionManifest`, `build_batch_promotion_manifest`, `build_promotion_approval_message`, `assert_promotion_state_unchanged`, and `assert_batch_promotion_transition`. Queue/discovery/variant-lifecycle APIs (`promotion_queue`, `search_knowledge`, `create_delivery`, `propose_variant_merge`, `approve_variant_merge`, `record_usage`, `evaluate_default_switch`, `apply_default_switch`, `sweep_dormant_variants`, `restore_dormant_variant`) and test setup/fault-injection seams (`register_repo`, `add_skill`, `set_pin`, `quarantine_digest`, `skills`, `consumed_nonces`, `merge_proposals`, `restore_epoch`, `policy_locked`) are currently concrete methods/attributes on `FixturePromotionStore` and will bind to real SP3+SP4 port adapters once SP3 lands. Note that `capture_state(repo_principals=...)` probes `read_evidence` directly through the backend contract instead of deriving ACL booleans from internal dictionaries, and only tolerates expected ACL errors (`NOT_FOUND`, `QUARANTINED`), propagating unexpected faults such as `STORAGE_CORRUPT`.
-- **§8.7 path regex tradeoff (`pending_§19` heuristic):** `_ABS_POSIX_MULTI_RE` and `_ABS_POSIX_ROOT_RE` share Unicode/accented segment matching (`[\w\u0300-\u036f\u1dc0-\u1dff.%~+-]+`) and flag single-component, dotted numeric (`/2026`, `/2026.1`), Unicode (`/données`, `/team/données/file.md`, `/dự-án/notes`), and Markdown inline backtick (`` `/build-cache` ``, `` `/2026.1` ``, `` `/données` ``) root-prefixed tokens while allowing clean relative paths (`docs/runbook.md`, `notes/checklist.md`, `notes/données/résumé.md`), versions (`v2.1`), and ratios (`1/2.5`). Because `_ABS_POSIX_ROOT_RE` scans root-prefixed tokens conservatively, slash-command prose such as `` `/plan` `` or `" /plan"` also fails closed inside fixture scope; narrowing non-filesystem slash prose belongs to SP4-4/§19 confirmation.
+- **Reusability & `PromotionBackendProtocol` boundary:** `PromotionBackendProtocol` defines the core transaction/read contract (`capture_state`, `issue_nonce`, `commit_batch_promotion`, `prepare_task`, `get_artifact`, `read_evidence`) shared by `CanonicalPromotionManifest`, `build_batch_promotion_manifest`, `build_promotion_approval_message`, `assert_promotion_state_unchanged`, and `assert_batch_promotion_transition`. Queue/discovery/variant-lifecycle APIs (`promotion_queue`, `search_knowledge`, `create_delivery`, `propose_variant_merge`, `approve_variant_merge`, `record_usage`, `evaluate_default_switch`, `apply_default_switch`, `sweep_dormant_variants`, `restore_dormant_variant`) and test setup/fault-injection seams (`register_repo`, `add_skill`, `set_pin`, `set_default_threshold_config`, `quarantine_digest`, `skills`, `consumed_nonces`, `merge_proposals`, `restore_epoch`, `policy_locked`) are currently concrete methods/attributes on `FixturePromotionStore` and will bind to real SP3+SP4 port adapters once SP3 lands. Note that `capture_state(repo_principals=...)` probes `read_evidence` directly through the backend contract instead of deriving ACL booleans from internal dictionaries, snapshots store authority/policy/threshold/ack-ledger/sequence state, and only tolerates expected ACL errors (`NOT_FOUND`, `QUARANTINED`), propagating unexpected faults such as `POLICY_UNAVAILABLE` or `STORAGE_CORRUPT`.
+- **§8.7 path regex tradeoff (`pending_§19` heuristic):** `_ABS_POSIX_MULTI_RE` and `_ABS_POSIX_ROOT_RE` share Unicode/accented segment matching (`[\w\u0300-\u036f\u1dc0-\u1dff.%~+-]+`) and optional trailing `/` (`/?`), flagging single-component, dotted numeric (`/2026`, `/2026.1`), multi-segment trailing-slash directory (`/builds/cache/`, `/team/données/`), Unicode (`/données`, `/team/données/file.md`, `/dự-án/notes`), and Markdown inline backtick (`` `/build-cache` ``, `` `/2026.1` ``, `` `/données` ``, `` `/team/données/` ``, `` `/builds/cache/` ``) root-prefixed tokens while allowing clean relative paths (`docs/runbook.md`, `notes/checklist.md`, `builds/cache/`, `notes/données/`, `notes/données/résumé.md`), versions (`v2.1`), and ratios (`1/2.5`). Because `_ABS_POSIX_ROOT_RE` scans root-prefixed tokens conservatively, slash-command prose such as `` `/plan` `` or `" /plan"` also fails closed inside fixture scope; narrowing non-filesystem slash prose belongs to SP4-4/§19 confirmation.
 - **Native production check already exercised:** `test_change_proposal_targeting_harness_skill_dir_rejected_pre_approval` exercises the real `superbrain.core.proposals.assert_not_skill_or_internal_target` and `superbrain.application.review_apply.ReviewApplyService.create_proposal` against real SQLite/policy storage (`trusted_tmp`), including a non-skill positive twin (`CLAUDE.md`).
 
 ## 2. Repo X / Repo Y 2-Skill Batch Dataset
@@ -65,7 +65,7 @@ Defined in `MANIFEST_FIELD_TAGS` in `tests/support/sp4_promotion_fixtures.py`:
 
 ## 5. Atomic Whole-Batch Refusal Matrix
 
-Every case signs a server-issued approval for 2 skills (`skill-alpha` v2 + `skill-beta` v1), mutates **one** condition, invokes `commit_batch_promotion`, asserts BOTH the exact `ErrorCode` AND exact reason substring, and asserts `assert_promotion_state_unchanged(before, after)` (including `skills` with resource `executable`/`command_reference` flags, `parent_refs`/`evidence_ids`, `reuse_read_ack_count`, & `source_label`, `evidences`, `revoked_evidence_ids`, `project_heads`, `owner_heads`, `owner_defaults`, `repo_pins`, `variant_activity`, `issued_nonces`, `consumed_nonces`, `quarantined_digests`, `merge_proposals`, `usage_events`, `deliveries`, `issued_served_receipts`, `dormancy_refreshed_receipts`, and evidence ACLs):
+Every case signs a server-issued approval for 2 skills (`skill-alpha` v2 + `skill-beta` v1), mutates **one** condition, invokes `commit_batch_promotion`, asserts BOTH the exact `ErrorCode` AND exact reason substring, and asserts `assert_promotion_state_unchanged(before, after)` (including `skills` with resource `executable`/`command_reference` flags, `parent_refs`/`evidence_ids`, `reuse_read_ack_count`, & `source_label`, `evidences`, `revoked_evidence_ids`, `project_heads`, `owner_heads`, `owner_defaults`, `repo_pins`, `variant_activity`, `issued_nonces`, `consumed_nonces`, `quarantined_digests`, `merge_proposals`, `usage_events`, `deliveries`, `issued_served_receipts`, `dormancy_refreshed_receipts`, `repo_policies`, `grants`, `registered_principals`, `checkout_ids`, `signers`, `trust_generation`, `restore_epoch`, `policy_locked`, `default_threshold_config`, `consumed_project_ack_receipts`, `consumed_project_ack_ids`, `authenticated_usage_indices`, `delivery_seq`, `receipt_seq`, and evidence ACLs):
 
 | Case / Mutation | Test Function | Asserted `(ErrorCode, reason)` | Verified Outcome |
 |---|---|---|---|
@@ -107,106 +107,134 @@ Every case signs a server-issued approval for 2 skills (`skill-alpha` v2 + `skil
 ## 6. Variant Merge, Delivery Binding, Project-Content Sweep, and Parameterized §19 Thresholds
 
 - **Wire Canonical Round-Trip & Signer Key Pinning:**
-  - `test_approval_wire_roundtrip_across_batch_merge_and_default_switch`: verifies `ApprovalMessage.from_dict(msg.to_dict())` (which sorts `resource_digests` by `d.name`) commits cleanly on batch promotion, variant merge, and default switch; verifies reordered canonical-equivalent `ApprovalMessage` (`reversed(resource_digests)` with identical `canonical_bytes()`) succeeds cleanly; and verifies collision-free synthetic resource digest key prefixes (`item:{idx}:res:{res.name}`, `merged:res:{res.name}`, `candidate:res:{res.name}`) alongside both top-level and indexed reserved resource filenames (`manifest`/`skill_ref`, `merge_proposal`/`source_a_ref`, `proposal`/`candidate_ref`).
-  - `test_approval_rejects_mismatched_signer_public_key_or_key_digest_across_all_ops`: verifies `verify_enrolled_signer_signature` parses `SignerRecord.public_key`, verifies `SignerRecord.key_digest`, and checks the Ed25519 signature against the enrolled public key (zero private keys stored in `self.signers`) across batch promotion, variant merge, and default switch.
-- **Unpinned Source Repo & Queue Ranking (`test_unpinned_source_repo_receives_owner_default_switch_and_owner_head_updates`, `test_promotion_queue_orders_by_reuse_count_before_insertion_and_skill_id`):**
-  - Verifies `commit_batch_promotion` clears stale `project_heads` so unpinned `repo-x` receives subsequent `owner_defaults` switches and `owner_heads` advances, while pinned `grp-alpha` stays exact on `alpha_v1`, and proves `promotion_queue` orders highest `reuse_read_ack_count` ahead of insertion and lexical `skill_id` order (`skill-zeta-high` outranking `skill-alpha-low`) with deterministic tie-breakers (`skill_id`, `revision_epoch`, `revision`).
+  - `test_approval_wire_roundtrip_across_batch_merge_and_default_switch`: verifies `ApprovalMessage.from_dict(msg.to_dict())` (which sorts `resource_digests` by `d.name`) commits cleanly on batch promotion, variant merge, and default switch; verifies reordered canonical-equivalent `ApprovalMessage` (`reversed(resource_digests)` with identical `canonical_bytes()`) succeeds cleanly; and verifies exact `resource_digests` key-set equality with collision-free synthetic prefixes (`item:{idx}:res:{res.name}`, `merged:res:{res.name}`, `candidate:res:{res.name}`) across ALL reserved subject keys (`manifest`, `item:0:skill_ref`, `item:1:skill_ref`, `merge_proposal`, `source_a_ref`, `source_b_ref`, `merged_skill`, `proposal`, `candidate_ref`, `current_default_ref`).
+  - `test_approval_rejects_mismatched_signer_public_key_or_key_digest_across_all_ops`: verifies `verify_enrolled_signer_signature` and `_expected_signer_key_digest` parse `SignerRecord.public_key`, enforce strict SK-vs-non-SK `ApprovalChannel` pairing, verify `SignerRecord.key_digest`, and verify the Ed25519 signature against the enrolled public key (zero private keys stored in `self.signers`) across batch promotion, variant merge, and default switch.
+- **Unpinned Source Repo, `promotion_queue` Reuse Updates & Deterministic Ranking (`test_unpinned_source_repo_receives_owner_default_switch_and_owner_head_updates`, `test_promotion_queue_orders_by_reuse_count_before_insertion_and_skill_id`, `test_promotion_queue_tracks_verified_project_read_acks_via_record_usage`):**
+  - Verifies `commit_batch_promotion` clears stale `project_heads` so unpinned `repo-x` receives subsequent `owner_defaults` switches and `owner_heads` advances, while pinned `grp-alpha` stays exact on `alpha_v1`.
+  - Proves `record_usage` increments `reuse_read_ack_count` 1-to-1 strictly on verified in-repo successful `SkillScope.PROJECT` head `ReadAck`s (blocking `has_read_ack=False`, `task_succeeded=False`, wrong principal, duplicate `served_receipt_id` / `read_ack_id`, cross-repo, and non-head reads while isolating `OWNER` scope from `PROJECT` queues) and `promotion_queue` orders highest `reuse_read_ack_count` ahead of insertion and lexical `skill_id` order (`skill-zeta-high` outranking `skill-alpha-low`) with deterministic tie-breakers (`skill_id`, `revision_epoch`, `revision`).
 - **Variant Merge Authority, Pre-Checks & Target Collision Protection:**
   - `test_variant_merge_proposal_diffs_union_lineage_and_separation_from_batch_promotion`: requires operator CLI `principal`, diffs against **both** `var-a` and `var-b`, binds full source refs + `merged_ref_digest` + `closure_resource_digests`, and inherits `var_a.lineage | var_b.lineage` (including `provider_egress=False` taint from `repo-y`, §20 case 97).
   - `test_variant_merge_refuses_existing_variant_or_skill_id_and_racing_proposals`: `propose_variant_merge` refuses colliding `new_variant_id` across `var-a` (`owner_default`), `var-b`, `var-c`, `var-proj`, and `new_skill_id`; concurrent pending proposals targeting `var-race` commit the first and refuse the second (`merge_target_variant_already_exists`).
   - `test_propose_variant_merge_refuses_unauthorized_project_pending_nonhead_quarantined` (10 parameterized cases): enforces operator CLI authority and `OWNER`/`ACTIVE`/head/non-quarantined/non-restricted-lineage eligibility *as well as* merged-output quarantine checks (`merged_resources`, `merged_ref_digest`) via shared `_check_merged_output_quarantined` *before* computing diffs or storing `merge_proposals`.
   - `test_approve_variant_merge_refuses_stale_quarantined_or_unsigned` (16 parameterized cases): checks live `owner_heads`, closure/bytes integrity (`merged_closure_mismatch`), live `executable`/`command_reference` on `merged_resources`, quarantine on newly added merged resource digest and `merged_ref_digest`, source quarantine, post-proposal live `project-content` identifier failures in `examples.md`, single-use `pending_review`, signature/signer, server nonce/binding, `exact_expiry_instant`, `risk_policy_version`, and `subject_revision`.
-- **Quarantine Scope & Delivery Precedence (`test_quarantine_blocks_across_all_scopes_and_pins`, `test_delivery_no_longer_eligible_after_pin_change_and_explicit_read`):**
+- **Quarantine Scope, Delivery Nomination & Precedence (`test_quarantine_blocks_across_all_scopes_and_pins`, `test_delivery_no_longer_eligible_after_pin_change_and_explicit_read`, `test_create_delivery_refuses_unnominated_cross_repo_superseded_or_dormant_refs`):**
   - Quarantining component digests or `SkillRef.digest` redacts explicit and pre-existing `delivery_id` reads and excludes from `prepare_task`, `search_knowledge`, and `promotion_queue`.
-  - On Delivery retry when BOTH pin changed AND revision/resource was quarantined, `status="redacted"` (`resources={}`) beats `status="no_longer_eligible"`.
-  - Delivery binding checks `(principal_id, repo_id, task_id, nominated SkillRef)` with 5 unshadowed single-field negative cases (failing `NOT_FOUND`).
+  - `create_delivery` enforces §8.8 `prepare_task` nomination: non-empty `skill_refs`, repo-visible (`NOT_FOUND` on cross-repo private `PROJECT` refs), and legitimately nominated (`skill_ref_not_nominated` for non-default `OWNER` variants, superseded revisions, overridden pinned groups, or unpinned `DORMANT` variants).
+  - Delivery retries (`get_artifact(..., delivery_id=...)`) enforce quarantine precedence (`redacted`) and live `_candidate_for_group(..., include_dormant_pinned=True)` eligibility (`no_longer_eligible` when pin moved, superseded by newer head, or unpinned variant swept `DORMANT`), plus `(principal_id, repo_id, task_id, nominated SkillRef)` bindings (`NOT_FOUND` on mismatch).
 - **Full §8.7 Project-Content Gate Sweep:**
-  - `test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources` (18 parameterized snippets inside `checklist.md` & `examples.md`, asserting `assert_promotion_state_unchanged`) + `test_project_content_gate_allows_clean_relative_paths` (`docs/runbook.md`, `notes/checklist.md`, `notes/données/résumé.md`, `v2.1`, `ratio 1/2.5`) + `test_approve_merge_and_default_switch_block_numeric_and_backtick_paths` (`/2026.1`, `/données`, `` `/build-cache` ``, `` `/2026.1` ``, `` `/données` ``) + `test_project_content_gate_rejects_forbidden_resource_filenames` (`repo-x.md`, `mac-x.md`, `chk-late-fn.md` across batch, merge, default switch) + `test_default_switch_rejects_accompanying_resource_forbidden_identifier` cover `mac-x`, `p-x-claude`, `store-sp4-4-fixture`, `chk-x-1`, single-component `/build-cache`, numeric `/2026`, dotted numeric `/2026.1`, backticked `` `/build-cache` `` / `` `/2026` `` / `` `/2026.1` `` / `` `/données` ``, Unicode `/données`, `/team/données/file.md`, `/dự-án/notes`, and multi-segment paths (`/root/...`, `/data/...`, `/workspace/...`, `/app/...`).
+  - `test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources` (22 parameterized snippets inside `checklist.md` & `examples.md`, asserting `assert_promotion_state_unchanged`) + `test_project_content_gate_allows_clean_relative_paths` (`docs/runbook.md`, `notes/checklist.md`, `builds/cache/`, `notes/données/`, `notes/données/résumé.md`, `v2.1`, `ratio 1/2.5`) + `test_approve_merge_and_default_switch_block_numeric_and_backtick_paths` (`/2026.1`, `/données`, `` `/build-cache` ``, `` `/2026.1` ``, `` `/données` ``) + `test_project_content_gate_rejects_forbidden_resource_filenames` (`repo-x.md`, `mac-x.md`, `chk-late-fn.md` across batch, merge, default switch) + `test_default_switch_rejects_accompanying_resource_forbidden_identifier` cover `mac-x`, `p-x-claude`, `store-sp4-4-fixture`, `chk-x-1`, single-component `/build-cache`, numeric `/2026`, dotted numeric `/2026.1`, backticked `` `/build-cache` `` / `` `/2026` `` / `` `/2026.1` `` / `` `/données` `` / `` `/team/données/` `` / `` `/builds/cache/` ``, Unicode `/données`, `/team/données/file.md`, `/team/données/`, `/builds/cache/`, `/dự-án/notes`, and multi-segment paths (`/root/...`, `/data/...`, `/workspace/...`, `/app/...`).
 - **Q25 Harness Skill Directory Pre-Approval Ban (`test_change_proposal_targeting_harness_skill_dir_rejected_pre_approval`):**
   - Positive twin (`checkout / "CLAUDE.md"`) succeeds (`1` pending proposal), while real `assert_not_skill_or_internal_target` and `ReviewApplyService.create_proposal` reject checkout-relative and home-relative harness skill paths with `ErrorCode.UNSAFE_PATH` and `0` files on disk.
 - **Parameterized `default` Evidence Boundaries (`pending_§19` defaults: `min_read_acks=5`, `min_distinct_repos=2` / `min_distinct_tasks_single_repo=3`, `require_non_inferior_success_rate=True`):**
-  - `test_default_switch_threshold_boundary_read_ack_only` (`threshold_n in [5, 3]`, `offset in [-1, 0, 1]`): counts only deduplicated `mcp_delivery` events backed by unique server-issued `ServedReceiptRecord` receipts from `get_artifact(..., read_mode="delivery")` (`status="ok"`) on exact head `SkillRef` with unique `read_ack_id` and non-empty `task_id` (real deliveries sent to unpinned `repo-y` and `repo-z` while `repo-x` stays pinned).
-  - `test_delivery_read_issues_unique_receipt_one_to_one_and_blocks_retroactive_events` verifies 1-to-1 per-read server-issued `ServedReceiptRecord` consumption (replaying the same receipt never counts twice or extends `variant_activity`, cross-task reuse fails, forged caller receipt strings fail, and pre-read `SkillUsageEvent`s recorded prior to `get_artifact` never become retroactively valid).
+  - `test_default_switch_threshold_boundary_read_ack_only` (`threshold_n in [5, 3]`, `offset in [-1, 0, 1]`): counts only deduplicated `mcp_delivery` events backed by unique server-issued `ServedReceiptRecord` receipts from `get_artifact(..., read_mode="delivery")` (`status="ok"`) on exact head `SkillRef` with authenticated caller `principal`, unique `read_ack_id`, and non-empty `task_id` (candidate deliveries sent to pinned consumer repos `repo-cand-1` / `repo-cand-2` while `repo-x` stays pinned on `var-a` and `repo-y` remains genuinely unpinned until `apply_default_switch` switches it to `var-b`).
+  - `test_delivery_read_issues_unique_receipt_one_to_one_and_blocks_retroactive_events` verifies distinct per-read server-issued `ServedReceiptRecord` minting even on the same `delivery_id`, unshadowed wrong-`task_id` rejection on a fresh unused receipt, non-regression when stale `rcpt_1` replays after newer `dlv_2` (`mid_t2`), and retroactive immunity prior to `get_artifact`.
+  - `test_usage_authenticates_principal_and_uses_server_served_at_for_dormancy` verifies `record_usage` authenticates `SkillUsageEvent.principal_id` and caller `principal` (`wrong`, `None`, missing caller, or spoofed caller fail cleanly without consuming the receipt) and advances `variant_activity` strictly by server `rcpt.served_at` (rejecting backdated `observed_at < served_at` and ignoring forward-claimed `observed_at = t0 + 89d`).
+  - `test_default_threshold_config_bounds_and_apply_enforces_live_store_policy` enforces strict positive integer bounds (`< 1` or `bool` -> `INVALID_INPUT`) on `DefaultThresholdConfig` / `DormantThresholdConfig`, refuses weak caller configs (`threshold_below_store_policy`) in `evaluate_default_switch`, and refuses signed proposals when live `default_threshold_config` tightens before commit (`REVISION_CONFLICT`, `threshold_policy_changed`).
   - `test_refused_and_synthetic_delivery_reads_never_count_or_refresh_dormancy` verifies refused Delivery reads (`no_longer_eligible`, `redacted`) return `served_receipt_id=None`, and refused/synthetic/unissued `delivery_id` usage events neither update `variant_activity`/`reuse_read_ack_count` in `record_usage` nor count during `evaluate_default_switch` (`ignored_served_only`).
   - `test_default_switch_proposal_derives_rates_from_signed_counts_and_handles_zero_samples` verifies `candidate_success_rate` and `default_success_rate` are derived `@property`s on `DefaultSwitchProposal` (impossible to store untrusted float rates out of sync with signed integer counts, returning `0.0` cleanly on `total_count == 0`).
   - `test_default_switch_rejects_low_diversity_duplicate_ack_cross_epoch_and_inferior_success` verifies reused `read_ack_id`, reused `served_receipt_id`, and whitespace/empty `task_id` (`u-empty-task`) deduplicate/reject cleanly.
   - `test_default_switch_isolates_acks_and_rates_to_exact_head_ref` verifies surviving `OWNER/ACTIVE` older revisions never donate `ReadAck`s or success-rate failures to `owner_head`, and `evaluate_default_switch` blocks scripted candidates.
   - `test_apply_default_switch_refuses_stale_state_and_keeps_pin_stable` (20 parameterized cases): asserts exact `(ErrorCode, reason)`, `assert_promotion_state_unchanged`, and stable `repo-x` pin across stale state, resource/skill-digest quarantine, post-proposal `executable`/`command_reference` mutations, challenge-envelope failures, and live attested-count drift (`candidate_evidence_drifted_still_eligible`, `default_evidence_drifted_still_eligible`, `default_failure_only_drifted_still_eligible` -> `default_switch_evidence_drifted`) even while `live_eval.eligible` remains `True`.
 - **Parameterized `dormant` Idle Boundaries, Multi-Revision Dormancy & Refusal Nonce Preservation:**
-  - `test_dormant_idle_threshold_and_restore_without_shifting_pins` (`idle_days_threshold in [90, 30]`, `offset in [-1, 0, 1]`), `test_dormant_sweep_and_restore_apply_across_all_owner_revisions_of_variant` (verifies `sweep_dormant_variants` and `restore_dormant_variant` transition **all** `SkillScope.OWNER` revisions `(v1..vN)` of `(o, g, v)`, stop serving pre-sweep Deliveries on unpinned `repo-y` for both head and older dormant revisions via `no_longer_eligible` while keeping pinned `repo-x` Deliveries working with `pinned_variant_dormant` warnings on `prepare_task`, allow historical explicit reads, and restore both revisions without shifting `repo-x` pin), `test_dormant_pin_isolated_from_active_default_and_unauthorized_restore_rejected`, `test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors`, and `test_refused_batch_merge_and_default_keep_nonce_unconsumed_for_retry`.
+  - `test_dormant_idle_threshold_and_restore_without_shifting_pins` (`idle_days_threshold in [90, 30]`, `offset in [-1, 0, 1]`), `test_dormant_sweep_and_restore_apply_across_all_owner_revisions_of_variant` (verifies `sweep_dormant_variants` and `restore_dormant_variant` transition **all** `SkillScope.OWNER` revisions `(v1..vN)` of `(o, g, v)`, stop serving pre-sweep Deliveries on unpinned `repo-y` for both head and older dormant revisions via `no_longer_eligible` while keeping pinned `repo-x` Deliveries working with `pinned_variant_dormant` warnings on `prepare_task`, allow historical explicit reads, restore both revisions without shifting `repo-x` pin, and re-enable original pre-restore Delivery `dlv_y_rev2` on restored active head while keeping superseded `dlv_y_rev1` `no_longer_eligible`), `test_dormant_pin_isolated_from_active_default_and_unauthorized_restore_rejected`, `test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors`, and `test_refused_batch_merge_and_default_keep_nonce_unconsumed_for_retry`.
 
 ## 7. TDD RED, Gates & Traceable Behavioral Mutation Receipts
 
 - **Initial RED (stubbed `FixturePromotionStore` baseline):**
   - Command: `.venv\Scripts\pytest.exe -q tests/integration/test_sp4_skill_promotion.py`
   - Result: `37 failed, 2 passed` (`NotImplementedError("stub baseline")`).
-- **Stage-2 Round-5 RED (commit `c61c23b` fixture + new Round-5 `F1`–`F6` test cases before fixture fixes):**
+- **Stage-2 Round-5 RED (commit `c61c23b` fixture + Round-5 `F1`–`F6` test overlay before Round-5 fixture fixes):**
   - Command: `.venv\Scripts\pytest.exe -q tests/integration/test_sp4_skill_promotion.py`
   - Result: `11 failed, 122 passed in 2.09s` (`F1` receipt reuse/retroactive usage, `F2` pre-sweep unpinned dormant Delivery, `F3` `/2026.1` / `/données` / `/dự-án/notes` regexes, `F4` mismatched signer `public_key`/`key_digest`, `F5` stored float field mutability, `F6` missing `deliveries` snapshot check).
-- **Traceable Config & Verified Artifact SHA-256 Digests (`M2` / §20 case 15):**
+- **Stage-2 Round-6 RED (commit `bb1fa98` fixture + Round-6 `F1`–`F6` & `M1`–`M4` test additions before fixture fixes):**
+  - Baseline `bb1fa98` + Round-6 failing test suite command: `.venv\Scripts\pytest.exe -q tests/integration/test_sp4_skill_promotion.py`
+  - Observed Result: **`11 failed, 130 passed in 2.70s`**, failing on exact pinned node IDs:
+    1. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Sync /team/donn\xc3\xa9es/ dir.\n-absolute_path]` (`F5`)
+    2. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Sync `/team/donn\xc3\xa9es/` dir.\n-absolute_path]` (`F5`)
+    3. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Cache /builds/cache/ tmp.\n-absolute_path]` (`F5`)
+    4. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Cache `/builds/cache/` tmp.\n-absolute_path]` (`F5`)
+    5. `tests/integration/test_sp4_skill_promotion.py::test_dormant_sweep_and_restore_apply_across_all_owner_revisions_of_variant` (`M3`)
+    6. `tests/integration/test_sp4_skill_promotion.py::test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors` (`F6`)
+    7. `tests/integration/test_sp4_skill_promotion.py::test_approval_rejects_mismatched_signer_public_key_or_key_digest_across_all_ops` (`M2`)
+    8. `tests/integration/test_sp4_skill_promotion.py::test_create_delivery_refuses_unnominated_cross_repo_superseded_or_dormant_refs` (`F1`)
+    9. `tests/integration/test_sp4_skill_promotion.py::test_usage_authenticates_principal_and_uses_server_served_at_for_dormancy` (`F2`)
+    10. `tests/integration/test_sp4_skill_promotion.py::test_promotion_queue_tracks_verified_project_read_acks_via_record_usage` (`F3`)
+    11. `tests/integration/test_sp4_skill_promotion.py::test_default_threshold_config_bounds_and_apply_enforces_live_store_policy` (`F4`)
+- **Traceable Config & Verified Artifact SHA-256 Digests (`F7` / §20 case 15):**
   - `pyproject.toml`: `sha256:5f98be772da9a8370c1339446fbb8565851a0b496f357d25d96d0a63b14bfab0`
-  - `tests/support/sp4_promotion_fixtures.py`: `sha256:e35280e7b82b0b790326313e81fa556243adc90d641bd39e459c56e40575d76a`
-  - `tests/integration/test_sp4_skill_promotion.py`: `sha256:4efba0f92bba9d68855b42d4c9731836cfdc5d0926472713f68576d36aee30ff`
-  - External mutation harness (`<scratch>/run_mutations.py`, updated for 51 mutants): executed via `.venv\Scripts\python.exe` against isolated temp copies using `--import-mode=importlib -p no:cacheprovider`.
+  - `tests/support/sp4_promotion_fixtures.py`: `sha256:ebc5835db467161eb04d6b13de12852345c215c972a5160d80324eb6d14d2284`
+  - `tests/integration/test_sp4_skill_promotion.py`: `sha256:be4a9379d0d367d34c3b4f0c997d751bf3932e754a1d4f0e38a7faf316d8bfbd`
+  - External mutation harness (`<scratch>/run_mutations.py`): `sha256:f6ef1bfb63dd90540138a212c8672c491b1335fa3a4d890de0a464ffb948f8eb` (`62` mutants; verified upfront unique `old` match count `== 1` against `sp4_promotion_fixtures.py` and executed inside isolated temp copies under `PYTHONPATH=<tmp_case>;<ws>/src` via `.venv\Scripts\python.exe -m pytest -q --import-mode=importlib -p no:cacheprovider -k <test_filter> <tmp_case>/tests/integration/test_sp4_skill_promotion.py`).
 - **GREEN & Architecture Gates (post-final-edit):**
   - `uv sync --frozen --offline` -> exit `0`
   - `.venv\Scripts\ruff.exe check src tests scripts` -> `All checks passed!` (exit `0`)
   - `.venv\Scripts\mypy.exe src tests scripts` -> `Success: no issues found in 569 source files` (exit `0`)
   - `.venv\Scripts\lint-imports.exe` -> `Analyzed 276 files, 1874 dependencies. Contracts: 2 kept, 0 broken.` (exit `0`)
-  - Python 3.14.3 run (`.venv\Scripts\pytest.exe -q tests/architecture/test_imports.py tests/integration/test_sp4_skill_promotion.py`, `superbrain.__file__` verified inside `<ws>\src\superbrain\__init__.py`): `142 passed` (`133` in `tests/integration/test_sp4_skill_promotion.py` + `9` in `tests/architecture/test_imports.py`).
-  - Isolated Python 3.11.9 run (`PYTHONPATH=<ws>\src;<ws>` + `<venv311>\Scripts\python.exe -m pytest -q tests/architecture/test_imports.py tests/integration/test_sp4_skill_promotion.py`, `superbrain.__file__` verified inside `<ws>\src\superbrain\__init__.py`): `142 passed`.
-- **Isolated Behavioral Mutations (51/51 killed at target assertions in temp copies via `.venv\Scripts\python.exe <scratch>/run_mutations.py`):**
-  1. `partial_commit_on_epoch_fail` -> KILLED (`AssertionError: skills table changed unexpectedly`).
-  2. `leak_repo_x_evidence_to_repo_y` -> KILLED (`Failed: DID NOT RAISE BrainError`).
-  3. `leak_repo_x_evidence_after_promotion` -> KILLED inside `assert_batch_promotion_transition` via `capture_state` probing `read_evidence`.
-  4. `shift_repo_pin_on_default_change` -> KILLED (`test_default_switch_threshold_boundary_read_ack_only`).
-  5. `count_served_only_as_read_ack` -> KILLED (`test_default_switch_threshold_boundary_read_ack_only`).
-  6. `drop_project_content_check` -> KILLED (`test_atomic_whole_batch_refusal_matrix[project_content_*]`).
-  7. `shift_pin_when_variant_goes_dormant` -> KILLED (`test_dormant_idle_threshold_and_restore_without_shifting_pins`).
+  - Python 3.14.3 run (`.venv\Scripts\pytest.exe -q tests/architecture/test_imports.py tests/integration/test_sp4_skill_promotion.py`, `superbrain.__file__` verified inside `<ws>\src\superbrain\__init__.py`): `150 passed` (`141` in `tests/integration/test_sp4_skill_promotion.py` + `9` in `tests/architecture/test_imports.py`).
+  - Isolated Python 3.11.9 run (`PYTHONPATH=<ws>\src;<ws>` + `<venv311>\Scripts\python.exe -m pytest -q tests/architecture/test_imports.py tests/integration/test_sp4_skill_promotion.py`, `superbrain.__file__` verified inside `<ws>\src\superbrain\__init__.py`): `150 passed`.
+- **Isolated Behavioral Mutations (62/62 killed in isolated temp copies via `.venv\Scripts\python.exe <scratch>/run_mutations.py`):**
+  1. `partial_commit_on_epoch_fail` -> KILLED (`test_batch_approval_rejects_changed_epoch_or_resource`, `AssertionError: skills table changed unexpectedly`).
+  2. `leak_repo_x_evidence_to_repo_y` -> KILLED (`test_promotion_keeps_source_evidence_private_and_repo_pin_stable`, `Failed: DID NOT RAISE BrainError`).
+  3. `leak_repo_x_evidence_after_promotion` -> KILLED (`test_promotion_keeps_source_evidence_private_and_repo_pin_stable`, `AssertionError` in `assert_batch_promotion_transition`).
+  4. `shift_repo_pin_on_default_change` -> KILLED (`test_default_switch_threshold_boundary_read_ack_only`, 4/6 cases fail).
+  5. `count_served_only_as_read_ack` -> KILLED (`test_default_switch_threshold_boundary_read_ack_only`, 6/6 cases fail).
+  6. `drop_project_content_check` -> KILLED (`test_atomic_whole_batch_refusal_matrix`, 5 `project_content_*` cases fail).
+  7. `shift_pin_when_variant_goes_dormant` -> KILLED (`test_dormant_idle_threshold_and_restore_without_shifting_pins`, 4/6 cases fail).
   8. `drop_signer_revoked_guard` -> KILLED (`test_atomic_whole_batch_refusal_matrix[signer_revoked]`).
   9. `drop_wrong_owner_item_guard` -> KILLED (`test_atomic_whole_batch_refusal_matrix[wrong_owner_item]`).
-  10. `drop_status_active_guard` -> KILLED (`test_atomic_whole_batch_refusal_matrix[pending_approval_scripted_item]`).
+  10. `drop_status_active_guard` -> KILLED (`test_atomic_whole_batch_refusal_matrix[pending_approval_scripted_item]`, `AssertionError`).
   11. `drop_default_changed_guard_on_default_switch` -> KILLED (`test_apply_default_switch_refuses_stale_state_and_keeps_pin_stable[default_changed]`).
   12. `drop_source_head_guard_on_merge_approve` -> KILLED (`test_approve_variant_merge_refuses_stale_quarantined_or_unsigned[source_variant_advanced]`).
   13. `accept_exact_expiry_instant` -> KILLED (`test_atomic_whole_batch_refusal_matrix[exact_expiry_instant]`).
   14. `drop_issued_nonce_check` -> KILLED (`test_atomic_whole_batch_refusal_matrix[unissued_nonce]`).
   15. `drop_risk_policy_version_check` -> KILLED (`test_atomic_whole_batch_refusal_matrix[risk_policy_version_mismatch]`).
-  16. `drop_manifest_store_id_check` -> KILLED (`test_atomic_whole_batch_refusal_matrix[manifest_store_id_mismatch]`).
-  17. `consume_nonce_before_batch_validation` -> KILLED (`test_refused_batch_merge_and_default_keep_nonce_unconsumed_for_retry`).
-  18. `drop_read_ack_head_ref_check` -> KILLED (`test_default_switch_isolates_acks_and_rates_to_exact_head_ref`).
+  16. `drop_manifest_store_id_check` -> KILLED (`test_atomic_whole_batch_refusal_matrix[manifest_store_id_mismatch]`, `AssertionError`).
+  17. `consume_nonce_before_batch_validation` -> KILLED (`test_refused_batch_merge_and_default_keep_nonce_unconsumed_for_retry`, `AssertionError`).
+  18. `drop_read_ack_head_ref_check` -> KILLED (`test_default_switch_isolates_acks_and_rates_to_exact_head_ref`, `AssertionError: assert 5 == 0`).
   19. `drop_merge_target_unused_check` -> KILLED (`test_variant_merge_refuses_existing_variant_or_skill_id_and_racing_proposals`).
-  20. `drop_skill_digest_quarantine_check` -> KILLED (`test_quarantine_blocks_across_all_scopes_and_pins`).
+  20. `drop_skill_digest_quarantine_check` -> KILLED (`test_quarantine_blocks_across_all_scopes_and_pins`, `AssertionError`).
   21. `drop_merge_output_exec_and_quarantine_check` -> KILLED (`test_approve_variant_merge_refuses_stale_quarantined_or_unsigned`).
-  22. `drop_machine_id_from_forbidden_idents` -> KILLED (`test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`).
-  23. `drop_delivery_task_id_check` -> KILLED (`test_delivery_no_longer_eligible_after_pin_change_and_explicit_read`).
-  24. `reject_unsorted_wire_approval` -> KILLED (`test_approval_wire_roundtrip_across_batch_merge_and_default_switch`).
-  25. `keep_stale_project_head_after_promotion` -> KILLED (`test_unpinned_source_repo_receives_owner_default_switch_and_owner_head_updates`).
-  26. `skip_merge_propose_precheck` -> KILLED (`test_propose_variant_merge_refuses_unauthorized_project_pending_nonhead_quarantined`).
-  27. `stale_pin_beats_quarantine_on_delivery` -> KILLED (`test_delivery_no_longer_eligible_after_pin_change_and_explicit_read`).
+  22. `drop_machine_id_from_forbidden_idents` -> KILLED (`test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[...mac-x...]`, `Failed: DID NOT RAISE BrainError`).
+  23. `drop_delivery_task_id_check` -> KILLED (`test_delivery_no_longer_eligible_after_pin_change_and_explicit_read`, `Failed: DID NOT RAISE BrainError`).
+  24. `reject_unsorted_wire_approval` -> KILLED (`test_approval_wire_roundtrip_across_batch_merge_and_default_switch`, `BrainError: revision_conflict: approval_resource_closure_or_risk_mismatch`).
+  25. `keep_stale_project_head_after_promotion` -> KILLED (`test_unpinned_source_repo_receives_owner_default_switch_and_owner_head_updates`, `AssertionError`).
+  26. `skip_merge_propose_precheck` -> KILLED (`test_propose_variant_merge_refuses_unauthorized_project_pending_nonhead_quarantined`, 8/10 cases fail).
+  27. `stale_pin_beats_quarantine_on_delivery` -> KILLED (`test_delivery_no_longer_eligible_after_pin_change_and_explicit_read`, `AssertionError`).
   28. `drop_single_component_root_path_regex` -> KILLED (`test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`).
   29. `drop_resource_filename_content_check` -> KILLED (`test_project_content_gate_rejects_forbidden_resource_filenames`).
-  30. `drop_read_ack_id_uniqueness_check` -> KILLED (`test_default_switch_rejects_low_diversity_duplicate_ack_cross_epoch_and_inferior_success`).
-  31. `drop_default_switch_script_metadata_check` -> KILLED (`test_apply_default_switch_refuses_stale_state_and_keeps_pin_stable`).
+  30. `drop_read_ack_id_uniqueness_check` -> KILLED (`test_default_switch_rejects_low_diversity_duplicate_ack_cross_epoch_and_inferior_success`, `AssertionError: assert 2 == 1`).
+  31. `drop_default_switch_script_metadata_check` -> KILLED (`test_apply_default_switch_refuses_stale_state_and_keeps_pin_stable`, `AssertionError`).
   32. `drop_delivery_principal_check` -> KILLED (`test_delivery_no_longer_eligible_after_pin_change_and_explicit_read`).
   33. `drop_delivery_repo_check` -> KILLED (`test_delivery_no_longer_eligible_after_pin_change_and_explicit_read`).
-  34. `allow_refused_or_synthetic_delivery_usage` -> KILLED (`test_refused_and_synthetic_delivery_reads_never_count_or_refresh_dormancy`).
+  34. `allow_refused_or_synthetic_delivery_usage` -> KILLED (`test_refused_and_synthetic_delivery_reads_never_count_or_refresh_dormancy`, `AssertionError: assert 6 == 0`).
   35. `drop_merge_propose_output_quarantine_check` -> KILLED (`test_propose_variant_merge_refuses_unauthorized_project_pending_nonhead_quarantined`).
   36. `drop_default_switch_evidence_drift_check` -> KILLED (`test_apply_default_switch_refuses_stale_state_and_keeps_pin_stable`).
   37. `drop_backtick_and_numeric_path_regex` -> KILLED (`test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`).
-  38. `mark_only_head_dormant` -> KILLED (`test_dormant_sweep_and_restore_apply_across_all_owner_revisions_of_variant`).
-  39. `swallow_unexpected_acl_errors` -> KILLED (`test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors`).
-  40. `drop_ack_task_required` -> KILLED (`test_default_switch_rejects_low_diversity_duplicate_ack_cross_epoch_and_inferior_success`).
-  41. `collide_resource_digest_keys_with_skill_ref` -> KILLED (`test_approval_wire_roundtrip_across_batch_merge_and_default_switch`).
-  42. `drop_unicode_and_dotted_numeric_path_regex` -> KILLED (`test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`).
-  43. `collide_merge_and_default_resource_digest_keys` -> KILLED (`test_approval_wire_roundtrip_across_batch_merge_and_default_switch`).
-  44. `collide_default_switch_resource_digest_keys` -> KILLED (`test_approval_wire_roundtrip_across_batch_merge_and_default_switch`).
-  45. `drop_receipt_binding_and_retroactive_check` -> KILLED (`test_delivery_read_issues_unique_receipt_one_to_one_and_blocks_retroactive_events`).
-  46. `allow_receipt_dormancy_replay` -> KILLED (`test_delivery_read_issues_unique_receipt_one_to_one_and_blocks_retroactive_events`).
-  47. `serve_dormant_preexisting_delivery_unpinned` -> KILLED (`test_dormant_sweep_and_restore_apply_across_all_owner_revisions_of_variant`).
-  48. `drop_signer_key_digest_check` -> KILLED (`test_approval_rejects_mismatched_signer_public_key_or_key_digest_across_all_ops`).
-  49. `drop_signer_enrolled_pubkey_verify` -> KILLED (`test_approval_rejects_mismatched_signer_public_key_or_key_digest_across_all_ops`).
-  50. `drop_deliveries_and_receipts_snapshot_check` -> KILLED (`test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors`).
-  51. `drop_promotion_queue_reuse_sort` -> KILLED (`test_promotion_queue_orders_by_reuse_count_before_insertion_and_skill_id`).
+  38. `drop_unicode_and_dotted_numeric_path_regex` -> KILLED (`test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`).
+  39. `mark_only_head_dormant` -> KILLED (`test_dormant_sweep_and_restore_apply_across_all_owner_revisions_of_variant`, `AssertionError`).
+  40. `swallow_unexpected_acl_errors` -> KILLED (`test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors`, `Failed: DID NOT RAISE BrainError`).
+  41. `drop_ack_task_required` -> KILLED (`test_default_switch_rejects_low_diversity_duplicate_ack_cross_epoch_and_inferior_success`, `AssertionError: assert 2 == 1`).
+  42. `collide_resource_digest_keys_with_skill_ref` -> KILLED (`test_approval_wire_roundtrip_across_batch_merge_and_default_switch`, `BrainError: invalid_input: duplicate resource digest name`).
+  43. `collide_merge_and_default_resource_digest_keys` -> KILLED (`test_approval_wire_roundtrip_across_batch_merge_and_default_switch`, `BrainError: invalid_input: duplicate resource digest name`).
+  44. `collide_default_switch_resource_digest_keys` -> KILLED (`test_approval_wire_roundtrip_across_batch_merge_and_default_switch`, `BrainError: invalid_input: duplicate resource digest name`).
+  45. `drop_receipt_binding_and_retroactive_check` -> KILLED (`test_delivery_read_issues_unique_receipt_one_to_one_and_blocks_retroactive_events`, `AssertionError: assert 1 == 0`).
+  46. `allow_receipt_dormancy_replay` -> KILLED (`test_delivery_read_issues_unique_receipt_one_to_one_and_blocks_retroactive_events`, `AssertionError: variant_activity == mid_t2` regressed to `mid_t`).
+  47. `serve_dormant_preexisting_delivery_unpinned` -> KILLED (`test_dormant_sweep_and_restore_apply_across_all_owner_revisions_of_variant`, `AssertionError: 'ok' != 'no_longer_eligible'`).
+  48. `drop_signer_key_digest_check` -> KILLED (`test_approval_rejects_mismatched_signer_public_key_or_key_digest_across_all_ops`, `Failed: DID NOT RAISE BrainError`).
+  49. `drop_signer_enrolled_pubkey_verify` -> KILLED (`test_approval_rejects_mismatched_signer_public_key_or_key_digest_across_all_ops`, `Failed: DID NOT RAISE BrainError`).
+  50. `drop_deliveries_and_receipts_snapshot_check` -> KILLED (`test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors`, `AssertionError: Regex 'deliveries changed unexpectedly'`).
+  51. `drop_promotion_queue_reuse_sort` -> KILLED (`test_promotion_queue_orders_by_reuse_count_before_insertion_and_skill_id`, `AssertionError: ('skill-alpha-low', 1, 1, 1) != ('skill-zeta-high', 1, 1, 9)`).
+  52. `drop_create_delivery_nomination_check` -> KILLED (`test_create_delivery_refuses_unnominated_cross_repo_superseded_or_dormant_refs`, `Failed: DID NOT RAISE BrainError`).
+  53. `drop_usage_principal_check` -> KILLED (`test_usage_authenticates_principal_and_uses_server_served_at_for_dormancy`, `AssertionError: assert 1 == 0`).
+  54. `use_caller_observed_at_for_dormancy` -> KILLED (`test_usage_authenticates_principal_and_uses_server_served_at_for_dormancy`, `AssertionError: 2027-03-05 != store.now`).
+  55. `drop_project_reuse_ack_increment` -> KILLED (`test_promotion_queue_tracks_verified_project_read_acks_via_record_usage`, `AssertionError: ('skill-alpha-live', 0) != ('skill-zeta-live', 6)`).
+  56. `drop_threshold_config_positive_bounds` -> KILLED (`test_default_threshold_config_bounds_and_apply_enforces_live_store_policy`, `Failed: DID NOT RAISE BrainError`).
+  57. `drop_evaluate_and_apply_live_threshold_policy_check` -> KILLED (`test_default_threshold_config_bounds_and_apply_enforces_live_store_policy`, `AssertionError: assert True is False`).
+  58. `drop_apply_live_threshold_policy_check` -> KILLED (`test_default_threshold_config_bounds_and_apply_enforces_live_store_policy`, `AssertionError: 'threshold_policy_changed'` vs `'threshold_no_longer_met:read_ack_count_below_threshold'`).
+  59. `drop_multi_segment_trailing_slash_regex` -> KILLED (`test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, 4/22 trailing-slash cases fail).
+  60. `drop_authority_and_seq_snapshot_check` -> KILLED (`test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors`, `Failed: DID NOT RAISE AssertionError`).
+  61. `drop_signer_sk_channel_pair_check` -> KILLED (`test_approval_rejects_mismatched_signer_public_key_or_key_digest_across_all_ops`, `Failed: DID NOT RAISE BrainError`).
+  62. `allow_superseded_delivery_retry_post_restore` -> KILLED (`test_dormant_sweep_and_restore_apply_across_all_owner_revisions_of_variant`, `AssertionError: 'ok' != 'no_longer_eligible'`).
 
 ## 8. Review Remediation Fix Notes (3-Part Notes) & 11-Lens Check
 
@@ -853,7 +881,7 @@ Every case signs a server-issued approval for 2 skills (`skill-alpha` v2 + `skil
 2. **Sibling sweep:** Updated `get_artifact` Delivery branch to refuse `cur_pin is None and rec.status is not SkillStatus.ACTIVE` with `status="no_longer_eligible"` after quarantine check (`redacted` still beats `no_longer_eligible`); audited `prepare_task` (already filters unpinned `DORMANT` and emits `pinned_variant_dormant` on pinned ref — holds), `search_knowledge` (already skips `rec.status is not SkillStatus.ACTIVE` — holds), `sweep_dormant_variants` / `restore_dormant_variant` (updates all `OWNER` revisions via `_variant_owner_records` — holds), and explicit `get_artifact(..., delivery_id=None)` (still returns historical `status="ok"` — holds).
 3. **Lens table:**
    1. Crash between durable steps: `not applicable` (read-only guard inside `get_artifact` checking committed `rec.status`).
-   2. Restore, rollback, migration: `fixed here` (`restore_dormant_variant` re-enables fresh `ACTIVE` Deliveries while pre-restore `DORMANT` Deliveries stay refused).
+   2. Restore, rollback, migration: `fixed here` (`restore_dormant_variant` re-enables pre-restore Deliveries on the restored active head `rev2` while superseded `rev1` and non-restored `DORMANT` Deliveries remain `no_longer_eligible` — cross-checked under `Stage-2 Round-6 F1` & `M3`).
    3. Old binaries/data, version fences: `holds` (`rec.status` is inspected on exact resolved `SkillRef`).
    4. Every path to same invariant: `fixed here` (`search_knowledge`, `prepare_task`, and now Delivery `get_artifact` all block unpinned `DORMANT` delivery while allowing explicit historical lookup & pinned refs).
    5. Concurrency, shutdown, cutoffs: `not applicable` (single-threaded read against committed store status).
@@ -973,5 +1001,183 @@ Every case signs a server-issued approval for 2 skills (`skill-alpha` v2 + `skil
    7. Fail closed at limits/unknown: `not applicable` (documentation traceability table only).
    8. What actually left and to whom: `not applicable` (documentation traceability table only).
    9. World outside daemon: `not applicable` (documentation traceability table only).
-   10. Evidence and oracles: `fixed here` (all SHA-256 hashes, `142 passed`, RED counts, and `51/51` mutant receipts match observed tool output).
-   11. Document agrees with itself: `fixed here` (all 47 fix notes contain explicit 1..11 reasoned rows and updated §1–§8).
+   10. Evidence and oracles: `fixed here` (historical Round-5 receipts updated alongside Stage-2 Round-6 `F7` receipts in §7).
+   11. Document agrees with itself: `fixed here` (all 58 fix notes Stage-1..Round-6 contain explicit 1..11 reasoned rows and match §1–§8).
+
+### Stage-2 Round-6 Fix Notes (`@codex-reviewer` `#73`: F1–F7, M1–M4)
+
+#### Stage-2 Round-6 F1 (Lens 4, 6, 10: `create_delivery` enforces `prepare_task` nomination; Delivery retry tracks live eligibility)
+1. **Invariant:** Delivery creation may only mint bundles for `SkillRef`s currently nominated by §8.8 resolution (`pin` > `project head` > `owner default`), separate from pre-existing Delivery retry checks against live quarantine and nomination.
+2. **Sibling sweep:** Audited `create_delivery` (`tests/support/sp4_promotion_fixtures.py`: now checks non-empty `skill_refs`, repo visibility `NOT_FOUND`, and `ref in {c.skill_ref for c in self.prepare_task(principal, repo_id)}` raising `skill_ref_not_nominated`), Delivery `get_artifact` (checks `_is_quarantined` then `_candidate_for_group(..., include_dormant_pinned=True)` returning `no_longer_eligible` when pin shifts, head supersedes, or unpinned variant goes dormant), `_candidate_for_group`, and all test helpers (`_setup_default_group_with_evidence` pins `repo-cand-1`/`repo-cand-2` for `var_b` evidence while keeping `repo-y` unpinned; added `test_create_delivery_refuses_unnominated_cross_repo_superseded_or_dormant_refs` and updated existing pre-existing-delivery retry setup).
+3. **Lens table:**
+   1. Crash between durable steps: `holds` (validation runs before incrementing `_delivery_seq` or writing `self.deliveries`).
+   2. Restore, rollback, migration: `holds` (`prepare_task` and `_candidate_for_group` resolve across live `restore_epoch`, `repo_pins`, `owner_heads`, and `owner_defaults`).
+   3. Old binaries/data, version fences: `holds` (nomination matches full 4-tuple `SkillRef`).
+   4. Every path to same invariant: `fixed here` (`create_delivery` delegates directly to `prepare_task` and visibility checks, while Delivery `get_artifact` checks `_candidate_for_group(..., include_dormant_pinned=True)`).
+   5. Concurrency, shutdown, cutoffs: `fixed here` (deliveries created *before* supersession, pin change, or dormancy still fail safely at `get_artifact` retry time).
+   6. Authority, identity, scope: `fixed here` (cross-repo private `PROJECT` refs fail `NOT_FOUND`; unnominated/superseded/dormant refs fail `INVALID_INPUT`).
+   7. Fail closed at limits/unknown: `fixed here` (empty `skill_refs`, non-default candidate, older revision, and unpinned dormant ref fail closed).
+   8. What actually left and to whom: `holds` (`redacted` still beats `no_longer_eligible`, returning `{}` resources and `served_receipt_id=None`).
+   9. World outside daemon: `not applicable` (in-memory delivery table without host IPC).
+   10. Evidence and oracles: `fixed here` (`test_create_delivery_refuses_unnominated_cross_repo_superseded_or_dormant_refs` + `drop_create_delivery_nomination_check` mutant killed).
+   11. Document agrees with itself: `fixed here` (§6 & §7 updated, eliminating `Stage-2 Round-5 F2` contradiction under `M3`).
+
+#### Stage-2 Round-6 F2 (Lens 5, 6, 8, 10: `principal_id` authentication & server `served_at` dormancy attribution)
+1. **Invariant:** Usage attribution and dormancy refresh must authenticate the reporting principal against the server-issued `ServedReceiptRecord` and compute idle timing solely from server-recorded `served_at`, never trusting unauthenticated `principal_id`s or caller-chosen `observed_at` timestamps.
+2. **Sibling sweep:** Added `principal_id: str | None = None` to `SkillUsageEvent`, `served_at: datetime` to `ServedReceiptRecord`, `now: datetime | None = None` to `get_artifact`, `authenticated_usage_indices: set[int]` to `FixturePromotionStore`, shared `_verify_receipt_binding(ev, usage_idx)` helper used by both `record_usage(..., principal=...)` and `_is_verified_delivery_event`, rejected backdated `ev.observed_at < rcpt.served_at`, enforced `rcpt.served_at > prev` in `record_usage` using `rcpt.served_at`, updated all `mcp_delivery` callers (`_record_delivery_usage`, `u-empty-task`, etc.), and added `test_usage_authenticates_principal_and_uses_server_served_at_for_dormancy` plus `mid_t2` stale-receipt non-regression check.
+3. **Lens table:**
+   1. Crash between durable steps: `holds` (`issued_served_receipts` records server `served_at` atomically during `ok` Delivery reads).
+   2. Restore, rollback, migration: `holds` (`restore_dormant_variant(..., now=...)` and server `rcpt.served_at` remain monotonic).
+   3. Old binaries/data, version fences: `holds` (`principal_id` defaults `None` safely; unauthenticated `mcp_delivery` events do not count).
+   4. Every path to same invariant: `fixed here` (`record_usage`, `evaluate_default_switch`, and `sweep_dormant_variants` all depend on `_verify_receipt_binding` + server `rcpt.served_at`).
+   5. Concurrency, shutdown, cutoffs: `fixed here` (dormancy timing uses `rcpt.served_at`, immune to caller-backdated or forward-claimed `observed_at = t0 + 89d` or stale `rcpt_1` out-of-order replay).
+   6. Authority, identity, scope: `fixed here` (`record_usage` authenticates `principal`, registered identity, `owner_id`, repo `grants`, and `rcpt.principal_id`).
+   7. Fail closed at limits/unknown: `fixed here` (wrong `principal_id`, `None` `principal_id`, missing `principal` caller, or spoofed caller fail cleanly without consuming the receipt or advancing `variant_activity`).
+   8. What actually left and to whom: `holds` (unauthorized principals cannot consume another principal's `ServedReceiptRecord` or refresh group dormancy).
+   9. World outside daemon: `not applicable` (in-memory store with deterministic injected `now` clock).
+   10. Evidence and oracles: `fixed here` (`test_usage_authenticates_principal_and_uses_server_served_at_for_dormancy` + `drop_usage_principal_check`, `use_caller_observed_at_for_dormancy`, & updated `allow_receipt_dormancy_replay` killed).
+   11. Document agrees with itself: `fixed here` (§6 & §7 updated).
+
+#### Stage-2 Round-6 F3 (Lens 4, 10: `record_usage` updates live `reuse_read_ack_count` on `SkillScope.PROJECT` heads)
+1. **Invariant:** `promotion_queue` priority must reflect live successful verified in-repo `ReadAck`s accrued through `record_usage` on eligible `SkillScope.PROJECT` head revisions, isolated from `OWNER`-scope default-switch and dormancy ledgers.
+2. **Sibling sweep:** Refactored `_verify_receipt_binding` (scope-agnostic receipt verification) vs `_is_verified_delivery_event` (`OWNER` scope only for `evaluate_default_switch` & `variant_activity`); extended `record_usage` `elif rec.scope is SkillScope.PROJECT:` branch to enforce `event.repo_id == rec.source_repo_id`, active `project_heads` match, `has_read_ack`, non-empty `read_ack_id`, `task_succeeded`, and 1-to-1 deduplication via `consumed_project_ack_receipts` / `consumed_project_ack_ids` before incrementing `reuse_read_ack_count`; checked `promotion_queue` (reads live `self.skills[ref].reuse_read_ack_count` — holds) and added `test_promotion_queue_tracks_verified_project_read_acks_via_record_usage`.
+3. **Lens table:**
+   1. Crash between durable steps: `not applicable` (in-memory dict update; deduplication sets populate alongside `self.skills[rec.ref]`).
+   2. Restore, rollback, migration: `holds` (`project_heads` & `SkillRef` match exact repo head revision).
+   3. Old binaries/data, version fences: `holds` (existing seeded fixture counters and live incremented counters share `reuse_read_ack_count`).
+   4. Every path to same invariant: `fixed here` (`record_usage` shares `_verify_receipt_binding` across `OWNER` and `PROJECT`, keeping `OWNER` default-switch/dormancy isolated from `PROJECT` queues).
+   5. Concurrency, shutdown, cutoffs: `fixed here` (duplicate `served_receipt_id` & `read_ack_id` retries stay 1-to-1 idempotent).
+   6. Authority, identity, scope: `fixed here` (cross-repo `create_delivery` denied `NOT_FOUND`; wrong caller principal ignored; non-head project revision excluded).
+   7. Fail closed at limits/unknown: `fixed here` (`has_read_ack=False`, `task_succeeded=False`, reused receipt, and reused `read_ack_id` leave `reuse_read_ack_count == 0`).
+   8. What actually left and to whom: `not applicable` (`PROJECT` counters remain owner/source-repo internal queue metadata).
+   9. World outside daemon: `not applicable` (in-memory store ledger).
+   10. Evidence and oracles: `fixed here` (`test_promotion_queue_tracks_verified_project_read_acks_via_record_usage` + `drop_project_reuse_ack_increment` mutant killed).
+   11. Document agrees with itself: `fixed here` (§6 & §7 updated).
+
+#### Stage-2 Round-6 F4 (Lens 4, 6, 7: Threshold config bounds `< 1`/`bool` & live store policy enforcement)
+1. **Invariant:** Both `evaluate_default_switch` and `apply_default_switch` must reject malformed (`< 1` or boolean) threshold configurations and enforce the store's live configured policy thresholds rather than trusting weaker caller-supplied or previously signed proposal configurations.
+2. **Sibling sweep:** Added `_require_strict_positive_int` + `__post_init__` validation to `DefaultThresholdConfig` (`min_read_acks`, `min_distinct_repos`, `min_distinct_tasks_single_repo`, `isinstance(..., bool)` guard on `require_non_inferior_success_rate`) and `DormantThresholdConfig` (`idle_days`), added `self.default_threshold_config` and `set_default_threshold_config` on `FixturePromotionStore`, enforced live store floor checks (`threshold_below_store_policy`) inside `evaluate_default_switch`, enforced `proposal.threshold_config != self.default_threshold_config` (`threshold_policy_changed`) + `config=self.default_threshold_config` inside `apply_default_switch`, updated `test_default_switch_threshold_boundary_read_ack_only(threshold_n=3)` to configure the store explicitly, and added `test_default_threshold_config_bounds_and_apply_enforces_live_store_policy`.
+3. **Lens table:**
+   1. Crash between durable steps: `holds` (policy checks precede `consumed_nonces` and `owner_defaults` mutations).
+   2. Restore, rollback, migration: `fixed here` (tightening `default_threshold_config` after proposal signing invalidates stale weak proposals at `apply_default_switch`).
+   3. Old binaries/data, version fences: `holds` (`threshold_config` serialized canonically inside `DefaultSwitchProposal.proposal_digest()`).
+   4. Every path to same invariant: `fixed here` (`DefaultThresholdConfig`, `DormantThresholdConfig`, `evaluate_default_switch`, and `apply_default_switch` all enforce positive integer bounds and store policy).
+   5. Concurrency, shutdown, cutoffs: `fixed here` (TOCTOU window where store policy tightens between evaluation and commit fails closed `REVISION_CONFLICT`).
+   6. Authority, identity, scope: `fixed here` (caller/proposal config cannot undercut `store.default_threshold_config`).
+   7. Fail closed at limits/unknown: `fixed here` (`0`, `-1`, and `bool` values raise `INVALID_INPUT`; weaker configs return `threshold_below_store_policy` / raise `threshold_policy_changed`).
+   8. What actually left and to whom: `holds` (`owner_defaults` & `repo_pins` unchanged on refusal).
+   9. World outside daemon: `not applicable` (in-memory store configuration).
+   10. Evidence and oracles: `fixed here` (`test_default_threshold_config_bounds_and_apply_enforces_live_store_policy` + `drop_threshold_config_positive_bounds`, `drop_evaluate_and_apply_live_threshold_policy_check`, `drop_apply_live_threshold_policy_check` mutants killed).
+   11. Document agrees with itself: `fixed here` (§1, §6, & §7 updated).
+
+#### Stage-2 Round-6 F5 (Lens 4, 7, 8: Trailing `/` on multi-segment POSIX paths in §8.7 `project-content` gate)
+1. **Invariant:** The §8.7 `project-content` gate must detect multi-segment absolute POSIX directory paths ending in `/` identically to paths without trailing slashes, in both raw prose and inline backticks, across all promotion/merge/default-switch gates while allowing clean relative directory paths.
+2. **Sibling sweep:** Updated `_ABS_POSIX_MULTI_RE` in `sp4_promotion_fixtures.py` with optional trailing `/?` before the shared boundary lookahead; verified `_ABS_POSIX_ROOT_RE`, `_scan_text_for_paths_and_idents`, `check_project_content` (shared by `_validate_promotion_item`, `propose_variant_merge`, `approve_variant_merge`, and `apply_default_switch` — holds); added 4 failing trailing-slash cases (`/team/données/`, `` `/team/données/` ``, `/builds/cache/`, `` `/builds/cache/` ``) to `test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources` and verified `builds/cache/` / `notes/données/` positive controls in `test_project_content_gate_allows_clean_relative_paths`.
+3. **Lens table:**
+   1. Crash between durable steps: `not applicable` (stateless regex validation helper).
+   2. Restore, rollback, migration: `not applicable` (stateless regex validation helper).
+   3. Old binaries/data, version fences: `not applicable` (fixture-scope regex; production patterns finalize in §19).
+   4. Every path to same invariant: `fixed here` (single `_ABS_POSIX_MULTI_RE` invoked across batch, merge propose/approve, and default switch on both resource names and bodies).
+   5. Concurrency, shutdown, cutoffs: `not applicable` (pure synchronous string scan).
+   6. Authority, identity, scope: `holds` (`owner` scope content boundary).
+   7. Fail closed at limits/unknown: `fixed here` (arbitrary multi-segment POSIX directory paths with trailing `/` fail closed raw and backticked while `builds/cache/` and `notes/données/` pass).
+   8. What actually left and to whom: `fixed here` (prevents project directory path leaks such as `/builds/cache/` and `/team/données/`).
+   9. World outside daemon: `not applicable` (in-memory string scan, no host filesystem calls).
+   10. Evidence and oracles: `fixed here` (22-case gate sweep + `drop_multi_segment_trailing_slash_regex` mutant killed).
+   11. Document agrees with itself: `fixed here` (§1, §6, & §7 updated).
+
+#### Stage-2 Round-6 F6 (Lens 1, 4, 6, 10, 11: Full authority/policy/seq/ledger snapshot coverage & complete refusal assertions)
+1. **Invariant:** Refusal state snapshots must cover all mutable authority, policy, configuration, ledger, and monotonic sequence fields alongside skills/deliveries/ACLs, and every negative-path test must snapshot *after* test tampering setup and assert complete state preservation.
+2. **Sibling sweep:** Added `repo_policies`, `grants`, `registered_principals`, `checkout_ids`, `signers`, `trust_generation`, `restore_epoch`, `policy_locked`, `default_threshold_config`, `consumed_project_ack_receipts`, `consumed_project_ack_ids`, `authenticated_usage_indices`, `delivery_seq`, and `receipt_seq` to `PromotionStateSnapshot`, `capture_state`, and `assert_promotion_state_unchanged`; verified `_run_tamper_cases` captures `before` *after* mutating `store.signers[signer_id]`; verified merge-target collisions (`test_variant_merge_refuses_existing_variant_or_skill_id_and_racing_proposals`), unauthorized `restore_dormant_variant`, and `test_default_threshold_config_bounds_and_apply_enforces_live_store_policy` capture before-state and call `assert_promotion_state_unchanged`; extended `test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors` across all new snapshot fields.
+3. **Lens table:**
+   1. Crash between durable steps: `fixed here` (any silent mutation to signers, repo policies, trust generation, restore epoch, policy lock, threshold config, ack ledgers, or monotonic sequence counters is caught).
+   2. Restore, rollback, migration: `holds` (`restore_epoch`, `trust_generation`, `policy_locked` verified unchanged on refusal).
+   3. Old binaries/data, version fences: `not applicable` (test-oracle snapshot dataclass in `sp4_promotion_fixtures.py`).
+   4. Every path to same invariant: `fixed here` (single shared `capture_state` + `assert_promotion_state_unchanged` across all negative suites).
+   5. Concurrency, shutdown, cutoffs: `fixed here` (monotonic `_delivery_seq` & `_receipt_seq` mutations caught too).
+   6. Authority, identity, scope: `fixed here` (`signers`, `repo_policies`, `grants`, `registered_principals`, `checkout_ids` all covered; `_run_tamper_cases` captures `before` with tampered signer already staged).
+   7. Fail closed at limits/unknown: `holds` (exact equality checks fail closed on any diff).
+   8. What actually left and to whom: `holds` (`evidence_acl` probes and ACL error propagation retained).
+   9. World outside daemon: `not applicable` (in-memory store attributes).
+   10. Evidence and oracles: `fixed here` (`test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors` + `drop_authority_and_seq_snapshot_check` mutant killed).
+   11. Document agrees with itself: `fixed here` (§1, §5, & §7 match exact snapshot fields).
+
+#### Stage-2 Round-6 F7 (Lens 10, 11: Reproducible RED, SHA-256 artifact digests, & per-mutant command/assertion receipts in §7)
+1. **Invariant:** Verification and mutation receipts in §7 must record reproducible baseline/RED node IDs, immutable SHA-256 digests of the verified files and external mutation script, and exact per-mutant target filters and failure observations without leaking host paths or committing scratch scripts.
+2. **Sibling sweep:** Audited §7 against `tests/support/sp4_promotion_fixtures.py`, `tests/integration/test_sp4_skill_promotion.py`, `pyproject.toml`, and external `<scratch>/run_mutations.py`; added Round-6 RED `11 failed, 130 passed in 2.70s` exact failing node IDs on `bb1fa98`, added SHA-256 digest of `run_mutations.py`, documented exact per-mutant isolation and `pytest` command template, and expanded §7 mutation receipts to all `62/62` killed mutants with observed assertion failure summaries.
+3. **Lens table:**
+   1. Crash between durable steps: `not applicable` (verification traceability documentation only).
+   2. Restore, rollback, migration: `not applicable` (verification traceability documentation only).
+   3. Old binaries/data, version fences: `not applicable` (verification traceability documentation only).
+   4. Every path to same invariant: `fixed here` (Initial RED, Round-5 RED, Round-6 RED, Py 3.14 & Py 3.11 GREEN, static checks, and 62/62 mutant runs all aligned).
+   5. Concurrency, shutdown, cutoffs: `not applicable` (verification traceability documentation only).
+   6. Authority, identity, scope: `holds` (`0` `src/` edits; strictly 3 owned files tracked in git; `<scratch>` / `<ws>` placeholders preserve privacy).
+   7. Fail closed at limits/unknown: `not applicable` (verification traceability documentation only).
+   8. What actually left and to whom: `holds` (external scratch harness NOT committed to git).
+   9. World outside daemon: `holds` (exact `PYTHONPATH` and interpreter targets documented cleanly).
+   10. Evidence and oracles: `fixed here` (all SHA-256 digests, `150 passed`, `11 failed, 130 passed` node IDs, and `62/62` mutant receipts verified directly from tool output).
+   11. Document agrees with itself: `fixed here` (§7 & §8 align 1-to-1).
+
+#### Stage-2 Round-6 M1 (Lens 10: Distinct receipts per `delivery_id` read & unshadowed unused-receipt wrong-`task_id` assertion)
+1. **Invariant:** Multiple `ok` reads on the same `delivery_id` must issue distinct `ServedReceiptRecord` IDs, and single-field negative tests (`rcpt.task_id != ev.task_id`) must test an unused receipt so replay deduplication cannot mask a binding failure.
+2. **Sibling sweep:** Verified `get_artifact` (`_receipt_seq` issues fresh `rcpt-{seq}` per OK delivery read — holds), and `test_delivery_read_issues_unique_receipt_one_to_one_and_blocks_retroactive_events` (`r1` & `r1_again` assert `rcpt_1 != rcpt_pre and rcpt_1b != rcpt_1`; `u-wrong-task-unused` tests `rcpt_1b` BEFORE `rcpt_1` is consumed, then checks `u-real-1`, `u-replay-*`, and stale `rcpt_1` replay after `dlv_2`).
+3. **Lens table:**
+   1. Crash between durable steps: `not applicable` (test oracle strengthening over existing `_receipt_seq`).
+   2. Restore, rollback, migration: `holds` (receipt binding preserves `SkillRef` epoch/revision/digest).
+   3. Old binaries/data, version fences: `not applicable` (fixture test coverage).
+   4. Every path to same invariant: `fixed here` (fresh unused `rcpt_1b` proves wrong-`task_id` fails cleanly without `seen_receipts` masking).
+   5. Concurrency, shutdown, cutoffs: `holds` (two concurrent reads on one `delivery_id` mint distinct receipts).
+   6. Authority, identity, scope: `holds` (`task_id` mismatch never counts or moves `variant_activity`).
+   7. Fail closed at limits/unknown: `holds` (`valid_read_ack_count == 0` when `rcpt_1b` tested with wrong `task_id`).
+   8. What actually left and to whom: `not applicable` (ledger attribution test only).
+   9. World outside daemon: `not applicable` (in-memory store test).
+   10. Evidence and oracles: `fixed here` (`drop_receipt_binding_and_retroactive_check` killed cleanly).
+   11. Document agrees with itself: `fixed here` (§6 & §7 updated).
+
+#### Stage-2 Round-6 M2 (Lens 6, 7, 10: Enforce SK-vs-non-SK key/channel pairing on `SignerRecord`)
+1. **Invariant:** Signer verification must reject mismatches between `SignerRecord.channel` (`SSH_SK`/`SSH_SK_VERIFIED` vs plain `SSH_KEY`) and the OpenSSH key algorithm prefix (`sk-*` vs `ssh-*`), aligning with `_kernel_approval.py`.
+2. **Sibling sweep:** Updated `_expected_signer_key_digest` in `sp4_promotion_fixtures.py` to enforce `is_sk == (signer.channel in (ApprovalChannel.SSH_SK, ApprovalChannel.SSH_SK_VERIFIED))`, checked `verify_enrolled_signer_signature` (checks `expected_digest is None or signer.key_digest != expected_digest` — holds), and added `replace(base_rec, channel=ApprovalChannel.SSH_SK)` across all 3 operations in `test_approval_rejects_mismatched_signer_public_key_or_key_digest_across_all_ops`.
+3. **Lens table:**
+   1. Crash between durable steps: `not applicable` (pure signature-verification helper).
+   2. Restore, rollback, migration: `holds` (enrolled `SignerRecord`s enforce exact channel/key-type binding).
+   3. Old binaries/data, version fences: `holds` (matches `src/superbrain/core/_kernel_approval.py:491-494`).
+   4. Every path to same invariant: `fixed here` (batch, merge, and default switch all verify via `_verify_signed_approval` -> `verify_enrolled_signer_signature` -> `_expected_signer_key_digest`).
+   5. Concurrency, shutdown, cutoffs: `not applicable` (stateless cryptographic check).
+   6. Authority, identity, scope: `fixed here` (plain `ssh-ed25519` signer cannot masquerade as `SSH_SK` or `SSH_SK_VERIFIED`).
+   7. Fail closed at limits/unknown: `fixed here` (returns `None` -> `(UNAUTHENTICATED, "invalid_approval_signature")`).
+   8. What actually left and to whom: `not applicable` (verification-only check).
+   9. World outside daemon: `not applicable` (in-memory OpenSSH key check).
+   10. Evidence and oracles: `fixed here` (`test_approval_rejects_mismatched_signer_public_key_or_key_digest_across_all_ops` + `drop_signer_sk_channel_pair_check` mutant killed).
+   11. Document agrees with itself: `fixed here` (§6 & §7 updated).
+
+#### Stage-2 Round-6 M3 (Lens 2, 4, 10, 11: Align `restore_dormant_variant` pre-restore Delivery retry lifecycle)
+1. **Invariant:** When a dormant variant is restored to `ACTIVE`, pre-restore unpinned Deliveries targeting its live active head become eligible again (`ok`), whereas superseded non-head Deliveries stay `no_longer_eligible` and pinned Deliveries follow their pinned revision.
+2. **Sibling sweep:** Checked Delivery `get_artifact` (enforces live `_candidate_for_group(..., include_dormant_pinned=True)`), `prepare_task`, `sweep_dormant_variants`, `restore_dormant_variant`, `docs/notes/2026-12-06-sp4-4-promotion-test-pack.md:856` (`Stage-2 Round-5 F2` row 2 reconciled), and `test_dormant_sweep_and_restore_apply_across_all_owner_revisions_of_variant` (retried original `dlv_y_rev2` -> `ok` and original superseded `dlv_y_rev1` -> `no_longer_eligible` post-restore).
+3. **Lens table:**
+   1. Crash between durable steps: `not applicable` (read-only Delivery check over committed store head & status).
+   2. Restore, rollback, migration: `fixed here` (`restore_dormant_variant` re-enables pre-restore active-head `dlv_y_rev2` while superseded `dlv_y_rev1` stays refused).
+   3. Old binaries/data, version fences: `holds` (checks exact `SkillRef` against live `_candidate_for_group`).
+   4. Every path to same invariant: `fixed here` (`get_artifact` Delivery retry and `prepare_task` share live `_candidate_for_group(..., include_dormant_pinned=True)`).
+   5. Concurrency, shutdown, cutoffs: `holds` (superseded pre-restore `dlv_y_rev1` cannot resurrect past `rev2` head).
+   6. Authority, identity, scope: `holds` (pinned `repo-x` stays on `rev1`; unpinned `repo-y` tracks live active head `rev2`).
+   7. Fail closed at limits/unknown: `fixed here` (superseded or still-dormant refs return `no_longer_eligible` with `served_receipt_id=None`).
+   8. What actually left and to whom: `holds` (`dlv_y_rev1` returns `resources={}` and `served_receipt_id=None`).
+   9. World outside daemon: `not applicable` (in-memory store delivery checks).
+   10. Evidence and oracles: `fixed here` (`test_dormant_sweep_and_restore_apply_across_all_owner_revisions_of_variant` + `allow_superseded_delivery_retry_post_restore` & `serve_dormant_preexisting_delivery_unpinned` killed).
+   11. Document agrees with itself: `fixed here` (§6, §7, `Stage-2 Round-5 F2`, and `M3` aligned cleanly).
+
+#### Stage-2 Round-6 M4 (Lens 3, 4, 10, 11: Exact `resource_digests` key sets across all three approval builders)
+1. **Invariant:** Wire approval tests must assert exact full `resource_digests` key sets—covering every top-level subject key and indexed closure key—across batch, variant merge, and default switch builders rather than only subset containment.
+2. **Sibling sweep:** Replaced `.issubset(...)` with exact `==` key-set assertions in `test_approval_wire_roundtrip_across_batch_merge_and_default_switch` across batch (`manifest`, `item:0:skill_ref`, `item:0:res:*`, `item:1:skill_ref`, `item:1:res:*`), merge (`merge_proposal`, `source_a_ref`, `source_b_ref`, `merged_skill`, `merged:res:*`), and default switch (`proposal`, `candidate_ref`, `current_default_ref`, `candidate:res:*`).
+3. **Lens table:**
+   1. Crash between durable steps: `not applicable` (wire key-set test assertion).
+   2. Restore, rollback, migration: `not applicable` (wire key-set test assertion).
+   3. Old binaries/data, version fences: `fixed here` (all canonical wire keys asserted explicitly across `to_dict()`/`from_dict()`).
+   4. Every path to same invariant: `fixed here` (batch, merge, and default switch builders all tested with exact `==` sets).
+   5. Concurrency, shutdown, cutoffs: `not applicable` (deterministic pure builder).
+   6. Authority, identity, scope: `holds` (every top-level and item-prefixed resource digest binds unambiguously into `ApprovalMessage`).
+   7. Fail closed at limits/unknown: `holds` (any missing or colliding digest key fails exact set equality).
+   8. What actually left and to whom: `not applicable` (approval metadata key names only).
+   9. World outside daemon: `not applicable` (in-memory JSON round-trip test).
+   10. Evidence and oracles: `fixed here` (`collide_resource_digest_keys_with_skill_ref`, `collide_merge_and_default_resource_digest_keys`, `collide_default_switch_resource_digest_keys` killed).
+   11. Document agrees with itself: `fixed here` (§6 & §7 aligned cleanly).
