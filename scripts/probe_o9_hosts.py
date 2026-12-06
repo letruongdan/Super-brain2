@@ -23,6 +23,7 @@ from superbrain.adapters.harness._claude_stream import (
     persist_claude_stream_output_under_pin,
 )
 from superbrain.adapters.harness._env_isolation import reject_case_variant_duplicates
+from superbrain.adapters.harness._profile_config_checks import extract_codex_account_digest_bytes
 from superbrain.adapters.harness._scratch_pin import (
     MAX_REVIEW_OUTPUT_BYTES,
     PinnedScratchDir,
@@ -1164,20 +1165,7 @@ def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewH
 
 
 def _codex_account_digest_from_bytes(raw_bytes: bytes) -> str:
-    try:
-        raw = json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return "unknown"
-    if not isinstance(raw, Mapping):
-        return "unknown"
-    tokens = raw.get("tokens")
-    acct_id = tokens.get("account_id") if isinstance(tokens, Mapping) else None
-    if isinstance(acct_id, str) and acct_id.strip() and "\x00" not in acct_id:
-        return digest_bytes(f"codex-account:{acct_id.strip()}".encode())
-    api_key = raw.get("OPENAI_API_KEY")
-    if isinstance(api_key, str) and api_key.strip() and "\x00" not in api_key:
-        return digest_bytes(f"codex-account:{api_key.strip()}".encode())
-    return "unknown"
+    return extract_codex_account_digest_bytes(raw_bytes)
 
 
 def _codex_account_digest_and_auth() -> tuple[str, Path | None, str]:

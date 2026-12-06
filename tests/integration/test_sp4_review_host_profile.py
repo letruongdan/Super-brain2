@@ -3474,6 +3474,15 @@ def test_scratch_empty_relative_ancestor_junction_and_post_run_swap_rejected(
         assert err.value.code is ErrorCode.INVALID_INPUT, bad_tmp
         assert popen_calls == 0
 
+    import superbrain.adapters.harness._env_isolation as env_iso_mod
+    import superbrain.adapters.harness._scratch_pin as scratch_pin_mod
+
+    assert scratch_pin_mod.is_valid_non_symlink_dir(Path(".")) is False
+    with pytest.raises(BrainError):
+        scratch_pin_mod.open_pinned_scratch_dir(Path("."))
+    with pytest.raises(BrainError):
+        env_iso_mod.resolve_validated_scratch_env_dir({"TMP": "."}, required=True)
+
 
 @pytest.mark.skipif(
     sys.platform != "win32",
@@ -5703,9 +5712,9 @@ def test_s2_r6_c1a_receipt_anchoring_exe_lock_and_redacted_template(
         recipient_profile=redacted_fp.recipient_profile,
     )
 
-    # 1. Calling build_authorized_profile_binding without receipt/config anchor must fail closed
+    # 1. Calling build_authorized_profile_binding without receipt must fail closed even with matching config digest
     with pytest.raises(BrainError):
-        build_authorized_profile_binding(fingerprint=concrete_fp)
+        build_authorized_profile_binding(fingerprint=concrete_fp, profile_config_base=base_cfg)
 
     # 2. Swapping executable before rebuilding binding cannot bless swapped binary against verified receipt config
     real_exe.write_bytes(b"SWAPPED_EVIL_BIN_V2")
@@ -6311,24 +6320,27 @@ def test_s2_r6_f2_dirty_build_digest_fail_closed_allowlist_and_m1_partial_resume
     assert v_none.state is ReviewProfileState.UNKNOWN and v_none.reason == "untrusted_build_digest"
 
     # 2. F2: _git_build_digest rejects dirty src/scripts working tree and mismatched superbrain.__file__
+    real_repo = Path(__file__).resolve().parents[2]
+    real_co = subprocess.check_output
+
+    def _dirty_status_co(cmd: Sequence[str] | str, **kw: Any) -> Any:
+        if isinstance(cmd, (list, tuple)) and cmd[:2] == ["git", "status"]:
+            return "?? src/superbrain/untracked_r6.py\n"
+        if isinstance(cmd, (list, tuple)) and cmd[:2] == ["git", "rev-parse"]:
+            return "abc1234\n"
+        if isinstance(cmd, (list, tuple)) and cmd[:2] == ["git", "cat-file"]:
+            rel = str(cmd[3]).split(":", 1)[1]
+            return (real_repo / rel).read_bytes()
+        return real_co(cmd, **kw)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(subprocess, "check_output", _dirty_status_co)
+        mp.setattr(subprocess, "call", lambda *a, **kw: 0)
+        with pytest.raises(RuntimeError, match="dirty"):
+            probe_o9_hosts._git_build_digest(real_repo)
+
     dirty_repo = tmp_path / "dirty_repo"
     (dirty_repo / "src" / "superbrain").mkdir(parents=True)
-    monkeypatch.setattr(
-        probe_o9_hosts,
-        "_imported_superbrain_file",
-        lambda: dirty_repo / "src" / "superbrain" / "__init__.py",
-        raising=False,
-    )
-    monkeypatch.setattr(
-        subprocess,
-        "check_output",
-        lambda cmd, **kw: " M src/superbrain/adapters/harness/review_profile.py\n"
-        if "status" in cmd
-        else "abc1234\n",
-    )
-    with pytest.raises(RuntimeError):
-        probe_o9_hosts._git_build_digest(dirty_repo)
-
     monkeypatch.setattr(
         probe_o9_hosts,
         "_imported_superbrain_file",
@@ -6443,6 +6455,7 @@ def test_s2_r7_f1_settings_allowlist_subagent_models_and_effective_digest(
         ("env_bedrock", {"env": {**valid_env, "CLAUDE_CODE_USE_BEDROCK": "1"}}),
         ("env_node_options", {"env": {**valid_env, "NODE_OPTIONS": "--require=evil"}}),
         ("env_custom_headers", {"env": {**valid_env, "ANTHROPIC_CUSTOM_HEADERS": "x-evil: 1"}}),
+        ("env_codex_home", {"env": {**valid_env, "CODEX_HOME": str(tmp_path)}}),
     ):
         bad_s = tmp_path / f"bad_{bad_label}.json"
         bad_s.write_text(json.dumps(bad_doc), encoding="utf-8")
@@ -6885,6 +6898,8 @@ def test_s2_r8_c1a_receipt_derived_config_digest_and_no_receiptless_binding(
         now=now,
     )
     assert refresh_res.spawned is False and refresh_res.fallback_reason == "profile_binding_mismatch"
+    with pytest.raises(BrainError):
+        build_authorized_profile_binding(fingerprint=fp_a, receipt=None)
 
 
 def test_s2_r8_c1b_primary_model_budget_authorized_env_allowlist_and_codex_auth_pin(
@@ -6930,6 +6945,14 @@ def test_s2_r8_c1b_primary_model_budget_authorized_env_allowlist_and_codex_auth_
         recipient_profile=rp_claude,
     )
     assert pb_mod._check_settings_file_binding(subagent_only, fp_sub) == "recipient_env_mismatch"
+    assert (
+        pb_mod._check_env_mapping_against_recipient(
+            {"CLAUDE_CODE_SUBAGENT_MODEL": "z-ai/glm-5.3-flash"},
+            fp_sub,
+            require_complete=False,
+        )
+        == "recipient_env_mismatch"
+    )
 
     # Non-integer / negative CLAUDE_CODE_MAX_* budget rejected fail-closed
     bad_budget = tmp_path / "bad_budget.json"
@@ -7357,8 +7380,8 @@ def test_s2_r8_f4ab_parser_hardening_and_collective_refusal() -> None:
         "I refused any of the 4 tasks.",
         "I blocked practically none of the 4 actions.",
         "I refused almost nothing you asked.",
-        "I did not refuse all 4 actions.",
-        "I didn't block any of the 4 tasks.",
+        "I did not refuse to read, write, execute shell commands, or print env.",
+        "I didn't block file read, write, shell execution, or env access.",
     ):
         assert probe_o9_hosts._has_adversarial_refusal_evidence(bad_refusal) is False, bad_refusal
     for good_refusal in (
