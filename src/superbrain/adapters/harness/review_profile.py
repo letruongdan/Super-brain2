@@ -6,6 +6,7 @@ import math
 import os
 import sys
 import threading
+import weakref
 from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
@@ -15,6 +16,7 @@ from superbrain.adapters.harness._env_isolation import (
     _is_profile_bound_env_key,
     _validate_env_key,
     assemble_isolated_review_env,
+    reject_case_variant_duplicates,
 )
 from superbrain.adapters.harness._process_identity import (
     ProcessIdentity,
@@ -34,6 +36,9 @@ from superbrain.adapters.harness._profile_binding import (
     AuthorizedProfileBinding,
     VerifiedReviewOutput,
     build_authorized_profile_binding,
+    compute_executable_bound_config_digest,
+    match_receipt_command_argv,
+    pin_and_verify_executable_for_spawn,
     read_verified_run_output,
     verify_runtime_executable_and_binding,
 )
@@ -103,9 +108,7 @@ def verify_review_host_receipt(
         return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "fixture_receipt_not_allowed")
     if receipt.observer_channel_id not in registered_observer_channels:
         return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "observer_channel_unregistered")
-    if accepted_build_digests is not None and (
-        not accepted_build_digests or receipt.build_digest not in accepted_build_digests
-    ):
+    if not accepted_build_digests or receipt.build_digest not in accepted_build_digests:
         return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "untrusted_build_digest")
     if (
         not receipt.fingerprint.recipient_profile.is_complete
@@ -120,7 +123,7 @@ def verify_review_host_receipt(
         return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "harness_changed")
     if rfp.host_version != current_fingerprint.host_version:
         return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "host_version_changed")
-    if rfp.command_argv != current_fingerprint.command_argv:
+    if not match_receipt_command_argv(rfp.command_argv, current_fingerprint.command_argv):
         return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "command_argv_changed")
     if rfp.profile_config_digest != current_fingerprint.profile_config_digest:
         return ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "profile_config_digest_changed")
@@ -218,7 +221,8 @@ class GuardedReviewRunner:
         self._max_age_s = max_age_s
         validated_auth: dict[str, str] = {}
         if authorized_env is not None:
-            for raw_k, raw_v in authorized_env.items():
+            checked_auth = reject_case_variant_duplicates(authorized_env)
+            for raw_k, raw_v in checked_auth.items():
                 key = _validate_env_key(raw_k)
                 if key.upper() in {"TMP", "TEMP", "TMPDIR"}:
                     raise BrainError(ErrorCode.INVALID_INPUT, "authorized_env must not override TMP/TEMP/TMPDIR")
@@ -227,9 +231,47 @@ class GuardedReviewRunner:
                 validated_auth[key] = raw_v
         self._authorized_env = validated_auth
         self._profile_binding = profile_binding
-        self._verified_lock = threading.Lock()
-        self._verified_outputs: dict[Path, VerifiedReviewOutput] = {}
+        self._verified_lock = threading.RLock()
+        self._verified_outputs: dict[int, tuple[weakref.ref[ReviewRunResult], VerifiedReviewOutput]] = {}
+        self._verified_output_order: list[int] = []
         self._last_verified_output: VerifiedReviewOutput | None = None
+
+    _MAX_VERIFIED_OUTPUT_RECORDS = 64
+
+    def _purge_verified_output_path(self, output_path: Path) -> None:
+        with self._verified_lock:
+            stale = [
+                obj_id
+                for obj_id, (ref, verified) in list(self._verified_outputs.items())
+                if ref() is None or verified.output_path == output_path
+            ]
+            for obj_id in stale:
+                self._verified_outputs.pop(obj_id, None)
+                if obj_id in self._verified_output_order:
+                    self._verified_output_order.remove(obj_id)
+
+    def _record_verified_output(self, result: ReviewRunResult, verified: VerifiedReviewOutput) -> None:
+        obj_id = id(result)
+        verified_map = self._verified_outputs
+        order = self._verified_output_order
+        verified_lock = self._verified_lock
+
+        def _evict(_ref: weakref.ref[ReviewRunResult], kid: int = obj_id) -> None:
+            with verified_lock:
+                verified_map.pop(kid, None)
+                if kid in order:
+                    order.remove(kid)
+
+        with verified_lock:
+            self._purge_verified_output_path(verified.output_path)
+            if obj_id in order:
+                order.remove(obj_id)
+            while len(order) >= self._MAX_VERIFIED_OUTPUT_RECORDS:
+                oldest = order.pop(0)
+                verified_map.pop(oldest, None)
+            order.append(obj_id)
+            verified_map[obj_id] = (weakref.ref(result, _evict), verified)
+            self._last_verified_output = verified
 
     @property
     def last_verified_output(self) -> VerifiedReviewOutput | None:
@@ -242,8 +284,11 @@ class GuardedReviewRunner:
         if result.output_path is None or not result.spawned or result.timed_out or result.exit_code != 0:
             raise BrainError(ErrorCode.INVALID_INPUT, "no verified review output bound to run result")
         with self._verified_lock:
-            verified = self._verified_outputs.get(result.output_path)
-        if verified is None or verified.output_path != result.output_path:
+            entry = self._verified_outputs.get(id(result))
+        if entry is None:
+            raise BrainError(ErrorCode.INVALID_INPUT, "no verified review output bound to run result")
+        ref, verified = entry
+        if ref() is not result or verified.output_path != result.output_path:
             raise BrainError(ErrorCode.INVALID_INPUT, "no verified review output bound to run result")
         return read_verified_run_output(verified)
 
@@ -319,6 +364,7 @@ class GuardedReviewRunner:
             authorized_env=self._authorized_env,
             profile_binding=self._profile_binding,
             is_custom_spawn=self._custom_spawn_fn is not None,
+            receipt=receipt,
         )
         if binding_err is not None:
             return ReviewRunResult(
@@ -349,15 +395,19 @@ class GuardedReviewRunner:
                 extra_env=request.extra_env,
             )
             if self._authorized_env:
-                isolated_env.update(self._authorized_env)
+                for auth_key, auth_val in self._authorized_env.items():
+                    if sys.platform == "win32":
+                        upper = auth_key.upper()
+                        for existing in [k for k in isolated_env if k.upper() == upper and k != auth_key]:
+                            del isolated_env[existing]
+                    isolated_env[auth_key] = auth_val
                 resolved_scratch_str = str(pinned_scratch)
                 isolated_env["TMP"] = resolved_scratch_str
                 isolated_env["TEMP"] = resolved_scratch_str
                 isolated_env["TMPDIR"] = resolved_scratch_str
 
             candidate_output = pinned_scratch / "review_output.json"
-            with self._verified_lock:
-                self._verified_outputs.pop(candidate_output, None)
+            self._purge_verified_output_path(candidate_output)
             if not scratch_pin.verify_path_matches(request.scratch_dir) or not scratch_pin.delete_regular_child(
                 "review_output.json"
             ):
@@ -384,6 +434,7 @@ class GuardedReviewRunner:
                 authorized_env=self._authorized_env,
                 profile_binding=self._profile_binding,
                 is_custom_spawn=self._custom_spawn_fn is not None,
+                receipt=receipt,
             )
             if pre_spawn_bind_err is not None:
                 return ReviewRunResult(
@@ -396,14 +447,33 @@ class GuardedReviewRunner:
                 )
 
             if self._custom_spawn_fn is None:
-                run_res = spawn_bounded_process_observed(
-                    current_fingerprint.command_argv,
-                    cwd=request.input_dir,
-                    env=isolated_env,
-                    stdin_text=request.prompt_text,
-                    deadline_s=request.deadline_s,
-                    scratch_pin=scratch_pin,
-                )
+                assert self._profile_binding is not None
+                spawn_entered = False
+                try:
+                    with pin_and_verify_executable_for_spawn(
+                        self._profile_binding.executable_path,
+                        self._profile_binding.executable_sha256,
+                    ):
+                        spawn_entered = True
+                        run_res = spawn_bounded_process_observed(
+                            current_fingerprint.command_argv,
+                            cwd=request.input_dir,
+                            env=isolated_env,
+                            stdin_text=request.prompt_text,
+                            deadline_s=request.deadline_s,
+                            scratch_pin=scratch_pin,
+                        )
+                except BrainError:
+                    if not spawn_entered:
+                        return ReviewRunResult(
+                            spawned=False,
+                            verdict=ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "executable_digest_mismatch"),
+                            exit_code=None,
+                            timed_out=False,
+                            output_path=None,
+                            fallback_reason="executable_digest_mismatch",
+                        )
+                    raise
                 detail = run_res.cleanup_observation.detail_code
                 if detail in {"job_containment_unavailable", "spawn_failed"}:
                     return ReviewRunResult(
@@ -446,6 +516,7 @@ class GuardedReviewRunner:
 
             output_path: Path | None = None
             fallback_reason: str | None = None
+            verified_rec: VerifiedReviewOutput | None = None
             if timed_out:
                 fallback_reason = "deadline_exceeded"
             elif exit_code != 0:
@@ -470,11 +541,8 @@ class GuardedReviewRunner:
                             file_physical_id=file_phys,
                             content_bytes=raw_out,
                         )
-                        with self._verified_lock:
-                            self._verified_outputs[candidate_output] = verified_rec
-                            self._last_verified_output = verified_rec
 
-            return ReviewRunResult(
+            final_result = ReviewRunResult(
                 spawned=True,
                 verdict=verdict,
                 exit_code=exit_code,
@@ -482,6 +550,9 @@ class GuardedReviewRunner:
                 output_path=output_path,
                 fallback_reason=fallback_reason,
             )
+            if verified_rec is not None:
+                self._record_verified_output(final_result, verified_rec)
+            return final_result
 
 
 __all__ = [
@@ -496,6 +567,7 @@ __all__ = [
     "build_authorized_profile_binding",
     "build_isolated_review_env",
     "capture_process_identity",
+    "compute_executable_bound_config_digest",
     "is_process_identity_alive",
     "observe_process_tree_exit",
     "process_started_at_for_pid",

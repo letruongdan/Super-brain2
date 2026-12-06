@@ -37,6 +37,7 @@ from superbrain.adapters.harness._win32_job import (
     win32_close_job,
     win32_job_pids,
     win32_resume_process,
+    win32_resume_process_status,
 )
 from superbrain.core.errors import BrainError, ErrorCode
 
@@ -93,10 +94,11 @@ def _resume_win32_process(pid: int) -> bool:
 _DEFAULT_RESUME_WIN32_PROCESS = _resume_win32_process
 
 
-def _resume_bounded_win32_process(pid: int, *, deadline_monotonic: float) -> bool:
+def _resume_bounded_win32_process(pid: int, *, deadline_monotonic: float) -> tuple[bool, bool]:
     if _resume_win32_process is _DEFAULT_RESUME_WIN32_PROCESS:
-        return win32_resume_process(pid, deadline_monotonic=deadline_monotonic)
-    return _resume_win32_process(pid)
+        return win32_resume_process_status(pid, deadline_monotonic=deadline_monotonic)
+    resumed = bool(_resume_win32_process(pid))
+    return (resumed, resumed)
 
 
 def _win32_job_pids(job: int) -> list[int] | None:
@@ -172,6 +174,12 @@ def _resolve_validated_stdin_dir(env: Mapping[str, str]) -> Path:
                 return cand_path
             raise BrainError(ErrorCode.INVALID_INPUT, "stdin scratch directory must be an existing non-symlink dir")
     raise BrainError(ErrorCode.INVALID_INPUT, "non-empty stdin requires an existing non-symlink scratch directory")
+
+
+def _resolve_optional_scratch_dir(env: Mapping[str, str]) -> Path | None:
+    if any(_lookup_env_ci(env, key) is not None for key in ("TMP", "TEMP", "TMPDIR")):
+        return _resolve_validated_stdin_dir(env)
+    return None
 
 
 def _write_stdin_with_pin(pin: PinnedScratchDir, scratch_dir: Path, stdin_text: str) -> tuple[IO[bytes], IO[bytes]]:
@@ -317,7 +325,7 @@ def spawn_bounded_process_observed(
     if not cwd.is_dir():
         raise BrainError(ErrorCode.INVALID_INPUT, "review cwd must be an existing directory")
 
-    stdin_scratch = _resolve_validated_stdin_dir(env) if stdin_text != "" else None
+    stdin_scratch = _resolve_validated_stdin_dir(env) if stdin_text != "" else _resolve_optional_scratch_dir(env)
 
     if sys.platform != "win32":
         return BoundedProcessRunResult(
@@ -348,11 +356,19 @@ def spawn_bounded_process_observed(
     cleanup_completed = False
     containment_established = False
     process_resumed = False
+    local_pin = (
+        open_pinned_scratch_dir(stdin_scratch)
+        if scratch_pin is None and stdin_scratch is not None
+        else None
+    )
+    active_pin = scratch_pin if scratch_pin is not None else local_pin
     try:
-        if scratch_pin is not None:
-            stdin_arg, stdin_handle = _prepare_stdin_source(stdin_text, stdin_scratch, scratch_pin=scratch_pin)
-        else:
-            stdin_arg, stdin_handle = _prepare_stdin_source(stdin_text, stdin_scratch)
+        if active_pin is not None and stdin_scratch is not None and not active_pin.verify_path_matches(stdin_scratch):
+            raise BrainError(
+                ErrorCode.INVALID_INPUT,
+                "stdin scratch directory must match pinned scratch directory",
+            )
+        stdin_arg, stdin_handle = _prepare_stdin_source(stdin_text, stdin_scratch, scratch_pin=active_pin)
         if run_deadline - time.monotonic() <= 0:
             cleanup_completed = True
             return BoundedProcessRunResult(
@@ -419,7 +435,8 @@ def spawn_bounded_process_observed(
         if run_deadline - time.monotonic() <= 0:
             raise subprocess.TimeoutExpired(proc.args, timeout=0.0)
 
-        resumed = _resume_bounded_win32_process(proc.pid, deadline_monotonic=run_deadline)
+        resumed, any_resumed = _resume_bounded_win32_process(proc.pid, deadline_monotonic=run_deadline)
+        process_resumed = any_resumed
         if not resumed:
             if run_deadline - time.monotonic() <= 0:
                 raise subprocess.TimeoutExpired(proc.args, timeout=0.0)
@@ -448,7 +465,7 @@ def spawn_bounded_process_observed(
                 observed_identities=tuple(collected),
                 cleanup_observation=cleanup_obs,
                 containment_established=False,
-                process_resumed=False,
+                process_resumed=process_resumed,
             )
 
         process_resumed = True
@@ -532,6 +549,8 @@ def spawn_bounded_process_observed(
         )
     finally:
         with contextlib.ExitStack() as teardown:
+            if local_pin is not None:
+                teardown.callback(local_pin.__exit__, None, None, None)
             if stdin_handle is not None:
                 teardown.callback(_close_stdin_handle_ignore_oserror, stdin_handle)
             if proc is not None and not cleanup_completed:

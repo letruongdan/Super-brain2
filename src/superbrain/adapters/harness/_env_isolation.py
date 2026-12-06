@@ -104,14 +104,42 @@ def _validate_env_key(key: object) -> str:
 
 
 def _lookup_env_value(base_env: Mapping[str, str], key: str) -> str | None:
-    if key in base_env:
+    if key in base_env and sys.platform != "win32":
         return base_env[key]
     if sys.platform == "win32":
         upper = key.upper()
-        for existing_key, value in base_env.items():
-            if existing_key.upper() == upper:
-                return value
-    return None
+        matches = [value for existing_key, value in base_env.items() if existing_key.upper() == upper]
+        if len(matches) > 1:
+            raise BrainError(ErrorCode.INVALID_INPUT, "duplicate case-variant review environment key")
+        return matches[0] if matches else None
+    return base_env.get(key)
+
+
+def reject_case_variant_duplicates(mapping: Mapping[str, str]) -> dict[str, str]:
+    """Validate keys/values and fail closed if any two keys differ only by ASCII case."""
+    seen_upper: dict[str, str] = {}
+    cleaned: dict[str, str] = {}
+    for raw_key, raw_val in mapping.items():
+        key = _validate_env_key(raw_key)
+        if not isinstance(raw_val, str) or "\x00" in raw_val:
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid review environment value")
+        upper = key.upper()
+        if upper in seen_upper:
+            raise BrainError(ErrorCode.INVALID_INPUT, "duplicate case-variant review environment key")
+        seen_upper[upper] = key
+        cleaned[key] = raw_val
+    return cleaned
+
+
+def _assign_unique_case_key(target: dict[str, str], seen_upper: set[str], key: str, value: str) -> None:
+    upper = key.upper()
+    if upper in seen_upper:
+        raise BrainError(ErrorCode.INVALID_INPUT, "duplicate case-variant review environment key")
+    for existing in list(target):
+        if existing.upper() == upper:
+            del target[existing]
+    seen_upper.add(upper)
+    target[key] = value
 
 
 def assemble_isolated_review_env(
@@ -126,6 +154,7 @@ def assemble_isolated_review_env(
     if not isinstance(scratch_dir, Path) or not is_valid_non_symlink_dir(scratch_dir):
         raise BrainError(ErrorCode.INVALID_INPUT, "scratch_dir must be an existing non-symlink directory")
     isolated: dict[str, str] = {}
+    assigned_caller_upper: set[str] = set()
     runtime_keys = _WIN32_RUNTIME_ENV_KEYS if sys.platform == "win32" else _POSIX_RUNTIME_ENV_KEYS
     for key in runtime_keys:
         value = _lookup_env_value(base_env, key)
@@ -133,16 +162,16 @@ def assemble_isolated_review_env(
             isolated[key] = value
 
     if isolated_home_env is not None:
-        for raw_key, raw_val in isolated_home_env.items():
-            key = _validate_env_key(raw_key)
+        cleaned_home = reject_case_variant_duplicates(isolated_home_env)
+        for key, raw_val in cleaned_home.items():
             if key.upper() not in _ISOLATED_HOME_ENV_KEYS:
                 raise BrainError(ErrorCode.INVALID_INPUT, "isolated_home_env may only bind home directory vars")
-            if not isinstance(raw_val, str) or not raw_val or "\x00" in raw_val:
+            if not raw_val:
                 raise BrainError(ErrorCode.INVALID_INPUT, "invalid isolated_home_env directory value")
             dir_path = Path(raw_val)
             if not is_valid_non_symlink_dir(dir_path):
                 raise BrainError(ErrorCode.INVALID_INPUT, "isolated_home_env values must be existing non-symlink dirs")
-            isolated[key] = str(dir_path.resolve(strict=True))
+            _assign_unique_case_key(isolated, assigned_caller_upper, key, str(dir_path.resolve(strict=True)))
 
     for raw_key in allowed_keys:
         key = _validate_env_key(raw_key)
@@ -150,16 +179,18 @@ def assemble_isolated_review_env(
             raise BrainError(ErrorCode.INVALID_INPUT, "profile-bound review environment key cannot be overridden")
         value = _lookup_env_value(base_env, key)
         if value is not None and "\x00" not in value:
-            isolated[key] = value
+            _assign_unique_case_key(isolated, assigned_caller_upper, key, value)
+        elif key.upper() in assigned_caller_upper:
+            raise BrainError(ErrorCode.INVALID_INPUT, "duplicate case-variant review environment key")
+        else:
+            assigned_caller_upper.add(key.upper())
 
     if extra_env is not None:
-        for raw_key, raw_val in extra_env.items():
-            key = _validate_env_key(raw_key)
+        cleaned_extra = reject_case_variant_duplicates(extra_env)
+        for key, raw_val in cleaned_extra.items():
             if _is_profile_bound_env_key(key):
                 raise BrainError(ErrorCode.INVALID_INPUT, "profile-bound review environment key cannot be overridden")
-            if not isinstance(raw_val, str) or "\x00" in raw_val:
-                raise BrainError(ErrorCode.INVALID_INPUT, "invalid isolated env value")
-            isolated[key] = raw_val
+            _assign_unique_case_key(isolated, assigned_caller_upper, key, raw_val)
 
     try:
         resolved_path = scratch_dir.resolve(strict=True)
@@ -168,9 +199,11 @@ def assemble_isolated_review_env(
     if not is_valid_non_symlink_dir(resolved_path):
         raise BrainError(ErrorCode.INVALID_INPUT, "scratch_dir must be an existing non-symlink directory")
     resolved_scratch = str(resolved_path)
-    isolated["TMP"] = resolved_scratch
-    isolated["TEMP"] = resolved_scratch
-    isolated["TMPDIR"] = resolved_scratch
+    for tmp_k in ("TMP", "TEMP", "TMPDIR"):
+        for existing in list(isolated):
+            if existing.upper() == tmp_k:
+                del isolated[existing]
+        isolated[tmp_k] = resolved_scratch
     return isolated
 
 
@@ -178,4 +211,5 @@ __all__ = [
     "_is_profile_bound_env_key",
     "_validate_env_key",
     "assemble_isolated_review_env",
+    "reject_case_variant_duplicates",
 ]

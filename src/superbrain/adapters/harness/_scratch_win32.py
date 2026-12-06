@@ -26,7 +26,10 @@ if sys.platform == "win32":
     _DIR_OPEN_ACCESS = 0x0001 | 0x0080 | 0x00100000  # FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE
     FILE_SHARE_ALL = 0x1 | 0x2 | 0x4
     FILE_SHARE_PIN_DIR = 0x1 | 0x2  # Exclude FILE_SHARE_DELETE so pinned dir cannot move/unlink
+    FILE_SHARE_READ_ONLY = 0x1  # Exclude FILE_SHARE_WRITE and FILE_SHARE_DELETE for binary locks
     _FILE_FLAGS_NOFOLLOW_DIR = 0x02000000 | 0x00200000  # BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+    _FILE_FLAGS_NOFOLLOW_REG = 0x00200000  # OPEN_REPARSE_POINT
+    _FILE_READ_ACCESS = 0x80000000 | 0x0080 | 0x00100000  # GENERIC_READ | FILE_READ_ATTRIBUTES | SYNCHRONIZE
     _NT_OBJ_CASE_INSENSITIVE = 0x00000040
     NT_FILE_OPEN = 1
     NT_FILE_CREATE = 2
@@ -77,6 +80,18 @@ if sys.platform == "win32":
     _CLOSE_HANDLE = _K32.CloseHandle
     _CLOSE_HANDLE.argtypes = [wintypes.HANDLE]
     _CLOSE_HANDLE.restype = wintypes.BOOL
+    _READ_FILE = _K32.ReadFile
+    _READ_FILE.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_void_p,
+    ]
+    _READ_FILE.restype = wintypes.BOOL
+    _SET_FILE_POINTER_EX = _K32.SetFilePointerEx
+    _SET_FILE_POINTER_EX.argtypes = [wintypes.HANDLE, ctypes.c_int64, ctypes.POINTER(ctypes.c_int64), wintypes.DWORD]
+    _SET_FILE_POINTER_EX.restype = wintypes.BOOL
     _NT_CREATE_FILE = _NTDLL.NtCreateFile
     _NT_CREATE_FILE.argtypes = [
         ctypes.POINTER(wintypes.HANDLE),
@@ -187,6 +202,38 @@ if sys.platform == "win32":
 
     def win_physical_id_or_raise(handle: int, path: Path) -> PhysicalObjectId:
         return win_physical_id_from_handle(handle, path)
+
+    def win_open_pinned_readonly_file(resolved: Path) -> int:
+        raw_h = _CREATE_FILE_W(
+            str(resolved),
+            _FILE_READ_ACCESS,
+            FILE_SHARE_READ_ONLY,
+            None,
+            _OPEN_EXISTING,
+            _FILE_FLAGS_NOFOLLOW_REG,
+            None,
+        )
+        if raw_h == _INVALID_HANDLE or not raw_h:
+            raise BrainError(ErrorCode.INVALID_INPUT, "pinned regular file unreadable or locked")
+        return int(raw_h)
+
+    def win_read_handle_bytes(handle: int, *, max_bytes: int | None = None) -> bytes:
+        if not _SET_FILE_POINTER_EX(wintypes.HANDLE(handle), 0, None, 0):
+            raise BrainError(ErrorCode.INVALID_INPUT, "cannot rewind pinned file handle")
+        chunk = ctypes.create_string_buffer(65536)
+        n_read = wintypes.DWORD(0)
+        out = bytearray()
+        while True:
+            ok = _READ_FILE(wintypes.HANDLE(handle), chunk, 65536, ctypes.byref(n_read), None)
+            if not ok:
+                raise BrainError(ErrorCode.INVALID_INPUT, "failed reading pinned file handle")
+            count = int(n_read.value)
+            if count == 0:
+                break
+            out.extend(chunk.raw[:count])
+            if max_bytes is not None and len(out) > max_bytes:
+                raise BrainError(ErrorCode.INVALID_INPUT, "verified content exceeds maximum size limit")
+        return bytes(out)
 else:
     USE_WIN32_HANDLES = False
     FILE_SHARE_ALL = 0x1 | 0x2 | 0x4
@@ -224,6 +271,12 @@ else:
     def win_physical_id_or_raise(handle: int, path: Path) -> PhysicalObjectId:
         return stat_physical_identity(path)
 
+    def win_open_pinned_readonly_file(resolved: Path) -> int:
+        raise RuntimeError("win32 only")
+
+    def win_read_handle_bytes(handle: int, *, max_bytes: int | None = None) -> bytes:
+        raise RuntimeError("win32 only")
+
 
 __all__ = [
     "FILE_ATTRIBUTE_NORMAL",
@@ -245,6 +298,8 @@ __all__ = [
     "win_mark_delete_on_close",
     "win_open_osfhandle",
     "win_open_pinned_dir_handle",
+    "win_open_pinned_readonly_file",
     "win_physical_id_or_raise",
+    "win_read_handle_bytes",
     "win_stat_physical_id",
 ]

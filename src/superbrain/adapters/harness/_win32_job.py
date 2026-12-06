@@ -95,12 +95,12 @@ def win32_assign_kill_job(raw_handle: int, *, job_slot: list[int | None] | None 
             kernel32.CloseHandle(wintypes.HANDLE(closing))
 
 
-def win32_resume_process(pid: int, *, deadline_monotonic: float | None = None) -> bool:
-    """Resume all initial threads of a newly spawned suspended Win32 process within an optional deadline."""
+def win32_resume_process_status(pid: int, *, deadline_monotonic: float | None = None) -> tuple[bool, bool]:
+    """Resume newly spawned suspended Win32 threads; return ``(fully_resumed, any_resumed)``."""
     if sys.platform != "win32" or isinstance(pid, bool) or pid <= 0:
-        return False
+        return False, False
     if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
-        return False
+        return False, False
     import ctypes
     from ctypes import wintypes
 
@@ -131,7 +131,7 @@ def win32_resume_process(pid: int, *, deadline_monotonic: float | None = None) -
 
     snap = k32.CreateToolhelp32Snapshot(_WIN32_TH32CS_SNAPTHREAD, 0)
     if not snap or int(snap) == ctypes.c_void_p(-1).value:
-        return False
+        return False, False
     resumed = 0
     still_suspended = 0
     deadline_expired = False
@@ -139,7 +139,7 @@ def win32_resume_process(pid: int, *, deadline_monotonic: float | None = None) -
         entry = _ThreadEntry32()
         entry.dwSize = ctypes.sizeof(_ThreadEntry32)
         if not k32.Thread32First(snap, ctypes.byref(entry)):
-            return False
+            return False, False
         while True:
             if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
                 deadline_expired = True
@@ -161,9 +161,15 @@ def win32_resume_process(pid: int, *, deadline_monotonic: float | None = None) -
                         k32.CloseHandle(th)
             if not k32.Thread32Next(snap, ctypes.byref(entry)):
                 break
-        return not deadline_expired and still_suspended == 0 and resumed >= 1
+        return (not deadline_expired and still_suspended == 0 and resumed >= 1), (resumed >= 1)
     finally:
         k32.CloseHandle(snap)
+
+
+def win32_resume_process(pid: int, *, deadline_monotonic: float | None = None) -> bool:
+    """Resume all initial threads of a newly spawned suspended Win32 process within an optional deadline."""
+    fully_resumed, _any = win32_resume_process_status(pid, deadline_monotonic=deadline_monotonic)
+    return fully_resumed
 
 
 def win32_job_pids(job: int) -> list[int] | None:

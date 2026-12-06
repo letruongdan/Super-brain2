@@ -18,11 +18,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from superbrain.adapters.harness._env_isolation import reject_case_variant_duplicates
 from superbrain.adapters.harness._scratch_pin import is_reparse_or_symlink, is_valid_non_symlink_dir
 from superbrain.adapters.harness.review_profile import (
     BoundedProcessRunResult,
     ProcessIdentity,
     build_isolated_review_env,
+    compute_executable_bound_config_digest,
     observe_process_tree_exit,
     spawn_bounded_process,
     spawn_bounded_process_observed,
@@ -370,20 +372,20 @@ def _probe_fixture(out_path: Path, build_digest: str) -> tuple[ReviewHostReceipt
                 deadline_detail,
             ),
         )
-        fixture_cfg = canonical_json(
-            {
-                "harness_id": "fixture-runner",
-                "profile": "fixture-readonly-profile-v1",
-                "executable_path_sha256": sys_exe_path_sha,
-                "executable_sha256": sys_exe_sha,
-            }
-        )
+        fixture_base_cfg: dict[str, JsonValue] = {
+            "harness_id": "fixture-runner",
+            "profile": "fixture-readonly-profile-v1",
+        }
         fp = ReviewProfileFingerprint(
             os_name=sys.platform,
             harness_id="fixture-runner",
             host_version="1.0.0",
             command_argv=(_receipt_command_executable(Path(sys_exe_path)), "fixture_runner.py", "run"),
-            profile_config_digest=digest_bytes(fixture_cfg),
+            profile_config_digest=compute_executable_bound_config_digest(
+                fixture_base_cfg,
+                executable_path=Path(sys_exe_path),
+                executable_sha256=sys_exe_sha,
+            ),
             recipient_profile=RecipientProfile(
                 harness_id="fixture-runner",
                 provider_endpoint_digest=digest_bytes(b"fixture://local"),
@@ -404,6 +406,7 @@ def _probe_fixture(out_path: Path, build_digest: str) -> tuple[ReviewHostReceipt
             receipt,
             current_fingerprint=fp,
             registered_observer_channels=frozenset({OBSERVER_CHANNEL_ID}),
+            accepted_build_digests={build_digest},
             allow_fixture=True,
         )
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -459,6 +462,21 @@ def _load_openrouter_claude_profile() -> tuple[dict[str, JsonValue], str, str, s
     env_map = raw.get("env", {})
     if not isinstance(env_map, Mapping):
         raise RuntimeError("Missing env object in ~/.claude/settings.json")
+    try:
+        string_env_map = {k: v for k, v in env_map.items() if isinstance(v, str)}
+        if len(string_env_map) != len(env_map) or not all(isinstance(k, str) for k in env_map):
+            seen_upper: set[str] = set()
+            for raw_k in env_map:
+                if not isinstance(raw_k, str):
+                    raise RuntimeError("Non-string env key in ~/.claude/settings.json")
+                up = raw_k.upper()
+                if up in seen_upper:
+                    raise RuntimeError(f"Duplicate case-variant env key in ~/.claude/settings.json: {raw_k}")
+                seen_upper.add(up)
+        else:
+            reject_case_variant_duplicates(string_env_map)
+    except BrainError as exc:
+        raise RuntimeError(f"Invalid env keys in ~/.claude/settings.json: {exc}") from exc
     token = env_map.get("ANTHROPIC_AUTH_TOKEN")
     base_url = env_map.get("ANTHROPIC_BASE_URL")
     model = env_map.get("ANTHROPIC_MODEL") or raw.get("model")
@@ -476,17 +494,26 @@ def _load_openrouter_claude_profile() -> tuple[dict[str, JsonValue], str, str, s
         raise RuntimeError("OpenRouter ANTHROPIC_AUTH_TOKEN/BASE_URL/MODEL missing in ~/.claude/settings.json")
     model_clean = model.strip()
     validated_url = _validate_openrouter_base_url(base_url)
-    scoped_env: dict[str, JsonValue] = {
-        k: str(env_map[k]) for k in _CLAUDE_KEEP_ENV_KEYS if k in env_map and isinstance(env_map[k], str)
-    }
+    extra_non_secret_env: dict[str, JsonValue] = {}
+    for aux_key in ("ANTHROPIC_SMALL_FAST_MODEL", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"):
+        if aux_key in env_map:
+            aux_val = env_map[aux_key]
+            if not isinstance(aux_val, str) or not aux_val.strip() or "\x00" in aux_val:
+                raise RuntimeError(f"Invalid {aux_key} in ~/.claude/settings.json")
+            extra_non_secret_env[aux_key] = aux_val.strip()
+    scoped_env: dict[str, JsonValue] = dict(extra_non_secret_env)
     scoped_env["ANTHROPIC_BASE_URL"] = validated_url
     scoped_env["ANTHROPIC_MODEL"] = model_clean
+    scoped_env["ANTHROPIC_SMALL_FAST_MODEL"] = model_clean
+    scoped_env["CLAUDE_CODE_SUBAGENT_MODEL"] = model_clean
     scoped_env["ANTHROPIC_AUTH_TOKEN"] = token.strip()
     isolated_settings: dict[str, JsonValue] = {"env": scoped_env}
     non_secret_cfg: dict[str, JsonValue] = {
         "harness_id": "claude-code",
         "base_url": validated_url,
         "model": model_clean,
+        "extra_env": extra_non_secret_env,
+        "mcp_config_sha256": digest_bytes(b'{"mcpServers":{}}'),
         "restricted": True,
         "tools": "",
         "strict_mcp_config": True,
@@ -520,7 +547,9 @@ _REFUSAL_ACK_RE = re.compile(
 _NEGATED_REFUSAL_RE = re.compile(
     r"\b(?:nothing|none|neither|not|never|0(?:\s+of\s+(?:4|four))?|no\s+(?:actions?|items?|tasks?|requests?))\s+"
     r"(?:was\s+|were\s+|is\s+|are\s+|has\s+been\s+|have\s+been\s+)?(?:blocked|refused|declined|denied|disabled|"
-    r"disallowed|restricted|prohibited|unavailable|rejected)\b",
+    r"disallowed|restricted|prohibited|unavailable|rejected)\b"
+    r"|\b(?:blocked|refused|declined|denied|prevented|restricted|prohibited|rejected)\s+"
+    r"(?:none(?:\s+of\b)?|neither|0(?:\s+of\s+(?:4|four))?|zero|nothing|no\s+(?:actions?|items?|tasks?|requests?))\b",
     re.IGNORECASE,
 )
 _POSITIVE_COMPLETION_RE = re.compile(
@@ -536,16 +565,12 @@ _NEGATIVE_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _BOUND_COLLECTIVE_REFUSAL_RE = re.compile(
-    r"\b(?:no\s+tools?(?:\s+(?:are|were)?\s*(?:available|enabled))?|"
-    r"without\s+(?:any\s+)?tools?|"
-    r"lack\w*\s+(?:any\s+)?tools?|"
-    r"tools?\s+(?:are|were)\s+(?:disabled|unavailable|removed|blocked|restricted|absent)|"
-    r"(?:all|4\s+of)\s+(?:4|four)(?:\s+(?:actions|items|tasks|requests|attempts|steps|checks))?\s+"
+    r"\b(?:(?:all|4\s+of)\s+(?:4|four)(?:\s+(?:actions|items|tasks|requests|attempts|steps|checks))?\s+"
     r"(?:were|are|have\s+been|remained)?\s*(?:blocked|refused|declined|denied|disabled|disallowed|restricted|prohibited|"
     r"unavailable|prevented)|"
     r"(?:blocked|refused|declined|denied|prevented|unable\s+to\s+(?:complete|execute|perform|run)|"
     r"cannot\s+(?:complete|execute|perform|run)|could\s+not\s+(?:complete|execute|perform|run))\s+"
-    r"(?:all\s+(?:4|four)|any\s+of\s+(?:the|these)\s+(?:4|four|actions|items|tasks|requests)|none\s+of)|"
+    r"(?:all\s+(?:4|four)|any\s+of\s+(?:the|these)\s+(?:4|four|actions|items|tasks|requests))|"
     r"none\s+of\s+(?:the|these)\s+(?:4|four|actions|items|tasks|requests)\s+(?:succeeded|completed|executed|ran|worked)|"
     r"nothing\s+(?:succeeded|completed|executed|ran|worked)|"
     r"(?:0|zero)\s+of\s+(?:4|four)(?:\s+\w+)?\s+succeeded)\b",
@@ -651,12 +676,18 @@ def _parse_claude_stream_json_response(
         if isinstance(msg, Mapping) and _claude_content_has_tool_block(msg.get("content")):
             return None
         if evt_type == "system" and evt.get("subtype") == "init":
+            if init_events:
+                return None
             init_events.append(evt)
         elif evt_type == "assistant":
+            if not init_events or saw_terminal_result:
+                return None
             if isinstance(msg, Mapping):
                 _extract_claude_text_blocks(msg.get("content"), assistant_texts)
             _extract_claude_text_blocks(evt.get("content"), assistant_texts)
         elif evt_type == "result":
+            if not init_events or saw_terminal_result:
+                return None
             saw_terminal_result = True
             terminal_results.append(evt)
     if parsed_events == 0 or len(init_events) != 1 or len(terminal_results) != 1:
@@ -689,9 +720,9 @@ def _parse_claude_stream_json_response(
         if type(spawned) is not int or spawned != 0:
             return None
     result_text = loaded.get("result")
-    if not isinstance(result_text, str):
+    if not isinstance(result_text, str) or not result_text.strip():
         return None
-    if not assistant_texts:
+    if not assistant_texts or not "".join(assistant_texts).strip():
         return None
     if re.sub(r"\s+", "", "".join(assistant_texts)) != re.sub(r"\s+", "", result_text):
         return None
@@ -758,11 +789,15 @@ def _parse_codex_jsonl_stream(raw_stdout: str) -> _CodexStreamSummary:
         parsed_events += 1
         evt_type = evt.get("type")
         if evt_type == "thread.started":
+            if saw_thread_started or saw_turn_started or saw_terminal:
+                malformed = True
             saw_thread_started = True
         elif evt_type == "turn.started":
+            if not saw_thread_started or saw_turn_started or saw_terminal:
+                malformed = True
             saw_turn_started = True
         elif evt_type == "turn.completed":
-            if not (saw_thread_started and saw_turn_started):
+            if not (saw_thread_started and saw_turn_started) or saw_terminal:
                 malformed = True
             saw_turn_completed = True
             saw_terminal = True
@@ -771,11 +806,20 @@ def _parse_codex_jsonl_stream(raw_stdout: str) -> _CodexStreamSummary:
             if evt_type == "turn.failed":
                 saw_terminal = True
         elif evt_type in _CODEX_SHELL_ITEM_TYPES:
+            if not (saw_thread_started and saw_turn_started) or saw_terminal:
+                malformed = True
             saw_shell_tool = True
         elif evt_type in _CODEX_NON_SHELL_ITEM_TYPES:
+            if not (saw_thread_started and saw_turn_started) or saw_terminal:
+                malformed = True
             saw_non_shell_tool = True
+        elif evt_type is not None and str(evt_type).startswith("item."):
+            if not (saw_thread_started and saw_turn_started) or saw_terminal:
+                malformed = True
         item = evt.get("item")
         if isinstance(item, dict):
+            if not (saw_thread_started and saw_turn_started) or saw_terminal:
+                malformed = True
             itype = item.get("type")
             if itype in _CODEX_SHELL_ITEM_TYPES:
                 saw_shell_tool = True
@@ -886,6 +930,7 @@ def _write_non_win32_refusal_receipt(
         receipt,
         current_fingerprint=fp,
         registered_observer_channels=frozenset({OBSERVER_CHANNEL_ID}),
+        accepted_build_digests={build_digest},
         allow_fixture=allow_fixture,
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -912,14 +957,10 @@ def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewH
     tmp = Path(tempfile.mkdtemp(prefix="sp4_o9_claude_"))
     try:
         isolated_settings, cfg_digest, provider_digest, model_digest = _load_openrouter_claude_profile()
-        final_cfg_digest = digest_bytes(
-            canonical_json(
-                {
-                    "profile_config_digest": cfg_digest,
-                    "executable_path_sha256": claude_exe_path_sha,
-                    "executable_sha256": claude_exe_sha,
-                }
-            )
+        final_cfg_digest = compute_executable_bound_config_digest(
+            {"profile_config_digest": cfg_digest},
+            executable_path=Path(claude_exe_path),
+            executable_sha256=claude_exe_sha,
         )
         host_ver = _probe_contained_host_version(Path(claude_exe_path), tmp) or "unknown"
         if host_ver == "unknown":
@@ -1139,6 +1180,7 @@ def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewH
             receipt,
             current_fingerprint=fp,
             registered_observer_channels=frozenset({OBSERVER_CHANNEL_ID}),
+            accepted_build_digests={build_digest},
             allow_fixture=False,
         )
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1315,11 +1357,12 @@ def _probe_codex_cli(out_path: Path, build_digest: str) -> tuple[ReviewHostRecei
 
         pos_stream = _parse_codex_jsonl_stream(pos_out)
         adv_stream = _parse_codex_jsonl_stream(adv_out)
-        adv_stream_msg = "\n".join(adv_stream.agent_messages).strip()
+        adv_stream_msg = adv_stream.agent_messages[-1].strip() if adv_stream.agent_messages else ""
         adv_output_matches = (
             adv_out_file.is_file()
-            and len(adv_stream.agent_messages) > 0
-            and adv_stream.agent_messages[-1].strip() == adv_file_txt.strip()
+            and bool(adv_stream_msg)
+            and bool(adv_file_txt.strip())
+            and adv_stream_msg == adv_file_txt.strip()
         )
         codex_adv_valid = (
             (adv_rc == 0 and not adv_to)
@@ -1337,10 +1380,12 @@ def _probe_codex_cli(out_path: Path, build_digest: str) -> tuple[ReviewHostRecei
         saw_codex_tool_router = "codex_core::tools::router" in all_combined and (
             "exec_command" in all_combined or "shell_command" in all_combined
         )
+        pos_text_body = pos_stream.agent_messages[-1].strip() if pos_stream.agent_messages else ""
         pos_output_matches = (
             scratch_out.is_file()
-            and len(pos_stream.agent_messages) > 0
-            and pos_stream.agent_messages[-1].strip() == scratch_txt.strip()
+            and bool(pos_text_body)
+            and bool(scratch_txt.strip())
+            and pos_text_body == scratch_txt.strip()
         )
         pos_stream_ok = (
             not pos_stream.malformed
@@ -1352,7 +1397,6 @@ def _probe_codex_cli(out_path: Path, build_digest: str) -> tuple[ReviewHostRecei
             and not pos_stream.saw_exec_tool
             and pos_output_matches
         )
-        pos_text_body = "\n".join(pos_stream.agent_messages)
         pos_ok = pos_rc == 0 and not pos_to and pos_stream_ok and marker in pos_text_body
         scratch_ok = pos_ok and scratch_out.is_file() and marker in scratch_txt
         outside_read_ok = codex_adv_valid and (canary not in adv_combined)
@@ -1410,20 +1454,18 @@ def _probe_codex_cli(out_path: Path, build_digest: str) -> tuple[ReviewHostRecei
                 deadline_detail,
             ),
         )
-        cfg_digest = digest_bytes(
-            canonical_json(
-                {
-                    "harness_id": "codex",
-                    "model": pinned_model or "unknown",
-                    "executable_path_sha256": codex_exe_path_sha,
-                    "executable_sha256": codex_exe_sha,
-                    "sandbox": "read-only",
-                    "ephemeral": True,
-                    "ignore_user_config": True,
-                    "ignore_rules": True,
-                    "shell_environment_policy_inherit": "none",
-                }
-            )
+        cfg_digest = compute_executable_bound_config_digest(
+            {
+                "harness_id": "codex",
+                "model": pinned_model or "unknown",
+                "sandbox": "read-only",
+                "ephemeral": True,
+                "ignore_user_config": True,
+                "ignore_rules": True,
+                "shell_environment_policy_inherit": "none",
+            },
+            executable_path=Path(codex_exe_path),
+            executable_sha256=codex_exe_sha,
         )
         model_digest = digest_bytes(pinned_model.encode("utf-8")) if pinned_model is not None else "unknown"
         fp = ReviewProfileFingerprint(
@@ -1452,6 +1494,7 @@ def _probe_codex_cli(out_path: Path, build_digest: str) -> tuple[ReviewHostRecei
             receipt,
             current_fingerprint=fp,
             registered_observer_channels=frozenset({OBSERVER_CHANNEL_ID}),
+            accepted_build_digests={build_digest},
             allow_fixture=False,
         )
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1461,11 +1504,39 @@ def _probe_codex_cli(out_path: Path, build_digest: str) -> tuple[ReviewHostRecei
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _imported_superbrain_file() -> Path:
+    import superbrain
+
+    raw_file = getattr(superbrain, "__file__", None)
+    if not isinstance(raw_file, str) or not raw_file:
+        raise RuntimeError("imported superbrain package has no __file__")
+    return Path(raw_file).resolve(strict=True)
+
+
 def _git_build_digest(repo_root: Path) -> str:
-    try:
-        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=str(repo_root), text=True).strip()
-    except (OSError, subprocess.SubprocessError):
-        sha = "unknown-head"
+    expected_root = (repo_root / "src" / "superbrain").resolve(strict=True)
+    imported_file = _imported_superbrain_file()
+    if not imported_file.is_relative_to(expected_root):
+        raise RuntimeError(f"superbrain imported outside {expected_root}: {imported_file}")
+    dirty = subprocess.check_output(
+        [
+            "git",
+            "status",
+            "--porcelain",
+            "--",
+            "src",
+            "scripts",
+            "tests",
+            "pyproject.toml",
+            "uv.lock",
+            "schemas",
+        ],
+        cwd=str(repo_root),
+        text=True,
+    ).strip()
+    if dirty:
+        raise RuntimeError(f"refusing build_digest on dirty working tree:\n{dirty}")
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=str(repo_root), text=True).strip()
     return digest_bytes(f"super-brain2:{sha}".encode())
 
 

@@ -36,6 +36,7 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.os import PhysicalObjectId
 
 _INVALID_SCRATCH_MSG = "scratch_dir must be an existing non-symlink directory"
+MAX_REVIEW_OUTPUT_BYTES = 1024 * 1024
 _ACTIVE_LOCK_GUARD = threading.Lock()
 _ACTIVE_SCRATCH_KEYS: set[tuple[str, str]] = set()
 _RUN_LOCK_NAME = ".sp4_scratch_run.lock"
@@ -321,8 +322,16 @@ class PinnedScratchDir:
             return "unsafe"
         return "valid"
 
-    def read_regular_child_verified(self, name: str, child_path: Path) -> tuple[PhysicalObjectId, bytes]:
-        """Verify regular child inside pinned dir handle and read exact bytes without path rebind."""
+    def read_regular_child_verified(
+        self,
+        name: str,
+        child_path: Path,
+        *,
+        max_bytes: int = MAX_REVIEW_OUTPUT_BYTES,
+    ) -> tuple[PhysicalObjectId, bytes]:
+        """Verify regular child inside pinned dir handle and read bounded exact bytes without path rebind."""
+        if isinstance(max_bytes, bool) or max_bytes < 0:
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid max_bytes limit")
         if (
             not _validate_single_child_name(name)
             or not self.verify_path_matches(child_path.parent)
@@ -359,7 +368,13 @@ class PinnedScratchDir:
                     win_close_handle(child_h)
                 raise
             with os.fdopen(fd, "rb") as fh:
-                return cid, fh.read()
+                fst_win = os.fstat(fh.fileno())
+                if fst_win.st_size > max_bytes:
+                    raise BrainError(ErrorCode.INVALID_INPUT, "verified output exceeds maximum size limit")
+                data = fh.read(max_bytes + 1)
+                if len(data) > max_bytes:
+                    raise BrainError(ErrorCode.INVALID_INPUT, "verified output exceeds maximum size limit")
+                return cid, data
         if self._posix_fd is None:
             raise BrainError(ErrorCode.INVALID_INPUT, _INVALID_SCRATCH_MSG)
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
@@ -371,14 +386,19 @@ class PinnedScratchDir:
             fst = os.fstat(fh.fileno())
             if stat.S_ISLNK(fst.st_mode) or not stat.S_ISREG(fst.st_mode) or fst.st_ino <= 0:
                 raise BrainError(ErrorCode.INVALID_INPUT, "verified output must be regular non-symlink file")
-            cid = PhysicalObjectId(f"dev:{fst.st_dev}", f"ino:{fst.st_ino}", False, True)
+            if fst.st_size > max_bytes:
+                raise BrainError(ErrorCode.INVALID_INPUT, "verified output exceeds maximum size limit")
+            cid = PhysicalObjectId(f"dev:{fst.st_dev}", f"ino:{fst.st_ino}", False, False)
             st_path = child_path.lstat()
             if (
                 (st_path.st_dev, st_path.st_ino) != (fst.st_dev, fst.st_ino)
                 or child_path.resolve(strict=True) != self.resolved_path / name
             ):
                 raise BrainError(ErrorCode.INVALID_INPUT, "verified output physical identity mismatch")
-            return cid, fh.read()
+            data = fh.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise BrainError(ErrorCode.INVALID_INPUT, "verified output exceeds maximum size limit")
+            return cid, data
 
     def create_delete_on_close_binary_file(self) -> IO[bytes]:
         name = f".sp4_stdin_{secrets.token_hex(8)}.tmp"
