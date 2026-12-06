@@ -120,8 +120,9 @@ def is_unknown_marker(value: str) -> bool:
 
 
 _HOST_PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9])[A-Za-z]:[/\\]|(?:\\\\|(?<!:)//)[^/\\\s]+[/\\][^/\\\s]+|\bfile://"
-    r"|(?:^|[\s\"'=(:])/(?:users|home|root|var|tmp|etc|opt|mnt|volumes)(?:/|$)",
+    r"(?<![A-Za-z0-9])[A-Za-z]:[/\\]|(?:\\\\|(?<!:)//)[^/\\\s]+[/\\][^/\\\s]+|\bfile://|\\users\\"
+    r"|(?:^|[\s\"'=(\[:])[/\\](?:users|home|root|var|tmp|etc|opt|mnt|volumes|windows|programdata"
+    r"|program files|private|proc|sys|dev|usr|bin|sbin|lib|srv|run)(?:[/\\]|$)",
     re.IGNORECASE,
 )
 
@@ -323,7 +324,7 @@ class ProvenanceRecord:
         require_non_empty_text(self.origin_ref, max_len=256)
         if is_unknown_marker(self.portable_source_id) or is_unknown_marker(self.source_category):
             raise _invalid("unknown provenance source metadata")
-        if contains_host_path(self.portable_source_id) or contains_host_path(self.origin_ref):
+        if any(contains_host_path(v) for v in (self.portable_source_id, self.source_category, self.origin_ref)):
             raise BrainError(ErrorCode.UNSAFE_PATH, "host path not allowed in portable provenance")
         require_bool(self.upstream_verified)
         if self.upstream_verified and is_unknown_marker(self.origin_ref):
@@ -375,6 +376,15 @@ class BundledResourceSpec:
         require_non_negative_int(self.byte_size)
         if not isinstance(self.license_info, LicenseInfo):
             raise _invalid()
+        lic_vals = (
+            self.rel_path,
+            self.license_info.spdx_or_label,
+            *self.license_info.evidence_sources,
+            *self.license_info.conflicts,
+            *self.license_info.obligations,
+        )
+        if any(contains_host_path(val) for val in lic_vals):
+            raise _invalid("host path prohibited in bundled resource metadata")
         for flag in (self.is_script, self.is_executable, self.command_reference):
             require_bool(flag)
 

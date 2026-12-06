@@ -1228,15 +1228,15 @@ def test_r11_lesson_lifecycle_and_conflict_hardening() -> None:
     assert peer_identity_key(sw_e1) != peer_identity_key(sw_e2)
     live_peers = [sw_e1]
 
-    class _AppendPeerChecker:
+    class _ReplacePeerChecker:
         def check_conflict(self, payload: Any) -> JevConflictVerdict:
             _ = payload
-            live_peers.append(sw_e2)
+            live_peers[0] = sw_e2
             return JevConflictVerdict(status="ok", conflicts=False, invocation_id="inv-sw-ep")
 
     sw_res, sw_tr = run_conflict_review(
         cand_p.lesson, live_peers, policy=pol_jev,
-        conflict_checker=_AppendPeerChecker(), policy_provider=lambda: pol_jev,
+        conflict_checker=_ReplacePeerChecker(), policy_provider=lambda: pol_jev,
     )
     assert sw_tr is None and sw_res.reason_code == "rules_overlap_policy_peers_changed"
 

@@ -61,6 +61,7 @@ from superbrain.domain.catalog._license_evidence import (
     parse_frontmatter,
     parse_frontmatter_license_values,
 )
+from superbrain.domain.catalog._markdown_fence import scan_markdown_fences
 from superbrain.ports.catalog_import import (
     ATTRIBUTION_OR_NOTICE_LICENSES,
     CATALOG_SCHEMA_VERSION,
@@ -224,11 +225,12 @@ def _detect_skill_license(
         for clause in clauses:
             observations.append(("skill_md_clause", clause))
         has_rest_clause = any(is_restricted_license_label(c) for c in clauses)
+        stripped_md = scan_markdown_fences(skill_md_text, strip_frontmatter=True).stripped_body
         for hdr in extract_spdx_headers(skill_md_text, is_markdown=True):
             if (
                 hdr == UNRECOGNIZED_LABEL
                 and has_rest_clause
-                and "spdx-license-identifier:" not in skill_md_text.casefold()
+                and "spdx-license-identifier:" not in stripped_md.casefold()
             ):
                 continue
             if hdr == UNRECOGNIZED_LABEL:

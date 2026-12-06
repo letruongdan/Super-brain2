@@ -72,8 +72,10 @@ from superbrain.domain.catalog._license_evidence import (
     extract_manifest_license_values,
     extract_markdown_body_restricted_labels,
     extract_spdx_headers,
+    parse_frontmatter,
     strip_markdown_fenced_blocks,
 )
+from superbrain.domain.catalog._markdown_fence import split_yaml_frontmatter
 from superbrain.ports.catalog_import import MAX_IMPORT_RESOURCES, MAX_IMPORT_TOTAL_BYTES, parse_iso_utc
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -2478,7 +2480,15 @@ def test_r10_tildes_nesting_frontmatter_manifests_scripts_and_loader_hardening(t
     assert loaded_ag["entries"] == [e.to_dict() for e in ag_r10.entries]
     assert loaded_loc["entries"] == [e.to_dict() for e in rep_r10.entries]
     assert loaded_dec["decisions"] == [d.to_dict() for d in dec_r10.decisions]
-    assert len(loaded_digs) == 3
+    expected_digs = {
+        fn: digest_bytes((out_dup / fn).read_bytes())
+        for fn in (
+            "inventory_agency_agents_v1.json",
+            "inventory_local_skills_v1.json",
+            "inventory_decisions_needed_v1.json",
+        )
+    }
+    assert loaded_digs == expected_digs
     loc_file = out_dup / "inventory_local_skills_v1.json"
     raw_txt = loc_file.read_text(encoding="utf-8")
     loc_file.write_text(raw_txt.replace('"entries":', '"entries": [], "entries":', 1), encoding="utf-8")
@@ -2518,17 +2528,35 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
 
     r11_pack = tmp_path / "r11_pack"
     r11_pack.mkdir()
-    for sname, content in (
-        ("tilde-gpl", tilde_gpl),
-        ("tilde-arr", tilde_arr),
-        ("deep-prop", deep_prop),
-        ("fenced-clean", safe_fenced + "SPDX-License-Identifier: MIT\n"),
+    for sname, content, with_lic in (
+        ("tilde-gpl", tilde_gpl, True),
+        ("tilde-arr", tilde_arr, True),
+        ("deep-prop", deep_prop, True),
+        ("tilde-gpl-pure", "---\nname: r12-tilde-gpl-pure\n---\n~~~foo~~~\nGPL-3.0-only\n", False),
+        ("tilde-arr-pure", "---\nname: r12-tilde-arr-pure\n---\n~~~foo~~~\nAll rights reserved\n", False),
+        ("deep-prop-pure", "---\nname: r12-deep-prop-pure\n---\n" + ("- " * 70) + "Proprietary\n", False),
+        ("fenced-clean", safe_fenced + "SPDX-License-Identifier: MIT\n", True),
+        (
+            "fenced-spdx-deep-prop",
+            "---\nname: fenced-spdx-deep-prop\n---\n```text\nSPDX-License-Identifier: MIT\n```\n"
+            + ("- " * 70)
+            + "Proprietary\n",
+            False,
+        ),
+        (
+            "real-bad-spdx-deep-prop",
+            "---\nname: real-bad-spdx-deep-prop\n---\nSPDX-License-Identifier: CustomBad\n"
+            + ("- " * 70)
+            + "Proprietary\n",
+            False,
+        ),
     ):
         (r11_pack / sname).mkdir()
         (r11_pack / sname / "SKILL.md").write_text(content, encoding="utf-8")
-        (r11_pack / sname / "LICENSE").write_text(
-            "MIT License\nPermission is hereby granted, free of charge.\n", encoding="utf-8"
-        )
+        if with_lic:
+            (r11_pack / sname / "LICENSE").write_text(
+                "MIT License\nPermission is hereby granted, free of charge.\n", encoding="utf-8"
+            )
     (r11_pack / "asset-tilde-gpl").mkdir()
     (r11_pack / "asset-tilde-gpl" / "SKILL.md").write_text(
         "---\nname: asset-tilde-gpl\nlicense: MIT\n---\nSPDX-License-Identifier: MIT\n", encoding="utf-8"
@@ -2551,29 +2579,53 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         "---\nname: clean-skill-v1\nversion: 1.2.3\n---\n", encoding="utf-8"
     )
 
-    # R11-8: Frontmatter BOM, CRLF, trailing spaces, empty frontmatter, and unclosed frontmatter.
+    # R11-8 / R12-5: Frontmatter-only BOM/CRLF/trailing-spaces (no LICENSE fallback) + empty/unclosed checks.
     for edge_dir, raw_bytes in (
-        ("edge-bom", b"\xef\xbb\xbf---\nname: edge-bom\nlicense: MIT\n---\n"),
-        ("edge-crlf", b"---\r\nname: edge-crlf\r\nlicense: MIT\r\n---\r\n"),
-        ("edge-spaces", b"---   \nname: edge-spaces\nlicense: MIT\n---   \n"),
+        ("edge-bom", b"\xef\xbb\xbf---\nname: fm-bom-only\nversion: 2.0.1\nlicense: MIT\n---\n"),
+        ("edge-crlf", b"---\r\nname: fm-crlf-only\r\nversion: 2.0.2\r\nlicense: MIT\r\n---\r\n"),
+        ("edge-spaces", b"---   \nname: fm-spaces-only\nversion: 2.0.3\nlicense: MIT\n---   \n"),
         ("edge-empty", b"---\n---\n"),
-        ("edge-unclosed", b"---\nname: edge-unclosed\nlicense: MIT\n"),
+        ("edge-unclosed", b"---\nname: fm-unclosed-ignored\nlicense: MIT\n"),
     ):
         (r11_pack / edge_dir).mkdir()
         (r11_pack / edge_dir / "SKILL.md").write_bytes(raw_bytes)
-        if edge_dir in ("edge-bom", "edge-crlf", "edge-spaces"):
-            (r11_pack / edge_dir / "LICENSE").write_text(
-                "MIT License\nPermission is hereby granted, free of charge.\n", encoding="utf-8"
-            )
 
     _, r11_rep, r11_dec = scan_catalogs(
         (SourceRootSpec("r11_p", CatalogKind.LOCAL_SKILLS, "local_skill", r11_pack),),
         generated_at="2026-12-06T22:55:00Z",
     )
     by_rel = {e.portable_source_id.split(":", 1)[1]: e for e in r11_rep.entries}
-    for blocked_key in ("tilde-gpl", "tilde-arr", "deep-prop"):
-        assert by_rel[blocked_key].skill_license.status is not LicenseStatus.VERIFIED, blocked_key
-        assert by_rel[blocked_key].internal_import_right is not RightClassification.ALLOWED, blocked_key
+    for blocked_key, exp_rest in (("tilde-gpl", "GPL-3.0"), ("tilde-arr", "Proprietary"), ("deep-prop", "Proprietary")):
+        blk_e = by_rel[blocked_key]
+        assert blk_e.skill_license.status is LicenseStatus.CONFLICTING, blocked_key
+        assert f"skill_md_clause:{exp_rest}" in blk_e.skill_license.conflicts, blocked_key
+        assert "skill_frontmatter:MIT" in blk_e.skill_license.conflicts, blocked_key
+        assert blk_e.internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED, blocked_key
+        assert blk_e.redistribution_right is RightClassification.UNKNOWN_FAIL_CLOSED, blocked_key
+        assert blk_e.missing_evidence_gaps == ("skill_license_conflict",), blocked_key
+        assert "unrecognized_license_file_text" not in blk_e.missing_evidence_gaps, blocked_key
+    for pure_key, exp_rest in (
+        ("tilde-gpl-pure", "GPL-3.0"),
+        ("tilde-arr-pure", "Proprietary"),
+        ("deep-prop-pure", "Proprietary"),
+    ):
+        pe = by_rel[pure_key]
+        assert pe.skill_license.status is LicenseStatus.RESTRICTED, pure_key
+        assert pe.skill_license.spdx_or_label == exp_rest, pure_key
+        assert "skill_md_clause" in pe.skill_license.evidence_sources, pure_key
+        assert pe.internal_import_right is RightClassification.RESTRICTED, pure_key
+        assert pe.redistribution_right is RightClassification.RESTRICTED, pure_key
+        assert "unrecognized_license_file_text" not in pe.missing_evidence_gaps, pure_key
+    fspdx_e = by_rel["fenced-spdx-deep-prop"]
+    assert fspdx_e.skill_license.status is LicenseStatus.RESTRICTED
+    assert "Proprietary" in fspdx_e.skill_license.spdx_or_label
+    assert fspdx_e.internal_import_right is RightClassification.RESTRICTED
+    assert "unrecognized_license_file_text" not in fspdx_e.missing_evidence_gaps
+    rspdx_e = by_rel["real-bad-spdx-deep-prop"]
+    assert rspdx_e.skill_license.status is LicenseStatus.CONFLICTING
+    assert rspdx_e.internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED
+    assert "unrecognized_license_file_text" in rspdx_e.missing_evidence_gaps
+    assert "skill_md_clause:Proprietary" in rspdx_e.skill_license.conflicts
     asset_e = by_rel["asset-tilde-gpl"]
     assert "bundled_resource_license_restricted" in asset_e.missing_evidence_gaps
     assert asset_e.internal_import_right is RightClassification.RESTRICTED
@@ -2618,19 +2670,18 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
     # Direct domain __post_init__ rejects Windows, UNC (\\ & //), POSIX, and file:// paths across catalog fields.
     sample_dec = r11_dec.decisions[0]
     def _assert_host_paths_rejected(bp: str) -> None:
-        bad_res = BundledResourceSpec(
-            "references/guide.md",
-            digest_bytes(b"doc"),
-            3,
-            LicenseInfo(bp, LicenseStatus.UNKNOWN, (bp,)),
-        )
+        with pytest.raises(BrainError) as exc_br:
+            BundledResourceSpec(
+                "references/guide.md", digest_bytes(b"doc"), 3, LicenseInfo(bp, LicenseStatus.UNKNOWN, (bp,))
+            )
+        assert exc_br.value.code is ErrorCode.INVALID_INPUT, bp
         for fn in (
             lambda: replace(clean_e, entry_id=bp),
             lambda: replace(clean_e, skill_name=bp),
             lambda: replace(clean_e, version=bp),
             lambda: replace(clean_e, portable_source_id=bp),
             lambda: replace(clean_e, source_origin=bp),
-            lambda: replace(clean_e, bundled_resources=(bad_res,)),
+            lambda: replace(clean_e, missing_evidence_gaps=(bp,)),
             lambda: replace(sample_dec, decision_id=bp),
             lambda: replace(sample_dec, subject_name=bp),
             lambda: replace(sample_dec, proposed_action=f"See {bp}"),
@@ -2641,36 +2692,70 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
 
     for bad_path in (
         "C:\\Users\\alice\\skill",
+        "\\Users\\alice\\skill",
+        "[\\Users\\alice\\skill]",
+        "foo\\Users\\bar",
         "\\\\srv\\share\\priv",
         "//srv/share/priv",
         "/home/alice/x",
+        "[/etc/passwd]",
+        "/usr/local/bin/tool",
         "foo(/Users/alice)",
         "file:///etc/passwd",
         "local_skills:D:\\secret",
     ):
         _assert_host_paths_rejected(bad_path)
-        with pytest.raises(BrainError) as exc_pv1:
-            ProvenanceRecord(bad_path, "local_skill", "upstream:ex/ok@v1", True, "2026-12-06T22:50:00Z")
-        assert exc_pv1.value.code is ErrorCode.UNSAFE_PATH, bad_path
-        with pytest.raises(BrainError) as exc_pv2:
-            ProvenanceRecord("local_skills:ok", "local_skill", bad_path, True, "2026-12-06T22:50:00Z")
-        assert exc_pv2.value.code is ErrorCode.UNSAFE_PATH, bad_path
+        for pv_args in (
+            (bad_path, "local_skill", "upstream:ex/ok@v1"),
+            ("local_skills:ok", bad_path, "upstream:ex/ok@v1"),
+            ("local_skills:ok", "local_skill", bad_path),
+        ):
+            with pytest.raises(BrainError) as exc_pv:
+                ProvenanceRecord(pv_args[0], pv_args[1], pv_args[2], True, "2026-12-06T22:50:00Z")
+            assert exc_pv.value.code is ErrorCode.UNSAFE_PATH, bad_path
 
-    for ok_edge in ("edge-bom", "edge-crlf", "edge-spaces"):
-        assert by_rel[ok_edge].skill_license.status is LicenseStatus.VERIFIED, ok_edge
-        assert by_rel[ok_edge].skill_license.spdx_or_label == "MIT", ok_edge
+    # Positive twin: https URL containing /users/ passes ProvenanceRecord cleanly.
+    ok_pv = ProvenanceRecord(
+        "local_skills:ok", "local_skill", "https://github.com/users/alice/repo", True, "2026-12-06T22:50:00Z"
+    )
+    assert ok_pv.origin_ref == "https://github.com/users/alice/repo"
+
+    for dir_k, exp_name, exp_ver in (
+        ("edge-bom", "fm-bom-only", "2.0.1"),
+        ("edge-crlf", "fm-crlf-only", "2.0.2"),
+        ("edge-spaces", "fm-spaces-only", "2.0.3"),
+    ):
+        edge_e = by_rel[dir_k]
+        assert edge_e.skill_name == exp_name and edge_e.version == exp_ver
+        assert edge_e.skill_license.status is LicenseStatus.VERIFIED
+        assert edge_e.skill_license.spdx_or_label == "MIT"
+        assert "skill_frontmatter" in edge_e.skill_license.evidence_sources
+        assert "missing_full_license_text_file" in edge_e.missing_evidence_gaps
     assert by_rel["edge-empty"].skill_license.status is LicenseStatus.UNKNOWN
+    assert by_rel["edge-unclosed"].skill_name == "edge-unclosed"
     assert by_rel["edge-unclosed"].skill_license.status is LicenseStatus.UNKNOWN
     assert by_rel["edge-unclosed"].internal_import_right is RightClassification.UNKNOWN_FAIL_CLOSED
+    assert parse_frontmatter("---\n---\n") == {}
+    assert parse_frontmatter("---\nname: fm-unclosed\nlicense: MIT\n") == {}
+    assert split_yaml_frontmatter("---\nname: fm-unclosed\nlicense: MIT\n") == (
+        None,
+        "---\nname: fm-unclosed\nlicense: MIT\n",
+    )
 
-    # R11-2: extract_license_file_labels O(N) linear bound (5x blank/space lines, no ReDoS) + MIT line semantics.
-    mit_tail = b"The MIT License (MIT)\nPermission is hereby granted, free of charge.\nMIT\n"
+    # R11-2 / R12-3: _has_standalone_mit_line O(N) benchmark without left-hand short-circuit phrase.
+    pure_mit_hdr = b"The MIT License (MIT)\n"
     t20_start = time.perf_counter()
-    assert extract_license_file_labels((b"  \t  \n" * 20_000) + mit_tail) == ("MIT",)
+    assert extract_license_file_labels((b"  \t  \n" * 20_000) + pure_mit_hdr) == ("MIT",)
     dt_20 = time.perf_counter() - t20_start
     t100_start = time.perf_counter()
-    assert extract_license_file_labels((b"  \t  \n" * 100_000) + mit_tail) == ("MIT",)
+    assert extract_license_file_labels((b"  \t  \n" * 100_000) + pure_mit_hdr) == ("MIT",)
     assert (time.perf_counter() - t100_start) < max(0.5, dt_20 * 12.0)
+    t_neg_20 = time.perf_counter()
+    assert extract_license_file_labels((b"  \t  \n" * 20_000) + b"No license granted here.\n") == ()
+    dt_neg_20 = time.perf_counter() - t_neg_20
+    t_neg_100 = time.perf_counter()
+    assert extract_license_file_labels((b"  \t  \n" * 100_000) + b"No license granted here.\n") == ()
+    assert (time.perf_counter() - t_neg_100) < max(0.5, dt_neg_20 * 12.0)
     assert extract_license_file_labels(b"Submit or permit changes without warranty.\n") == ()
     assert extract_license_file_labels(b"SPDX-License-Identifier: Apache-2.0\nSubmit or permit changes\n") == (
         "Apache-2.0",

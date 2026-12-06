@@ -2017,3 +2017,69 @@ def test_r10_denied_invocation_lifecycle_and_post_admission_policy_recheck() -> 
     assert len(tr_ok11.calls) == 1 and len(eng_ok11._in_flight) == 0
     assert inv_ok11[0].outcome == "ok"
 
+    # R12-4: Isolate post-slot _live_snap_stop after pre-slot checks have passed (mutation at slot insert).
+    class _HookedInFlightSet(set[str]):
+        def __init__(self, on_add: Callable[[], None]) -> None:
+            super().__init__()
+            self._on_add = on_add
+
+        def add(self, element: str) -> None:
+            super().add(element)
+            self._on_add()
+
+    post_slot_cases: tuple[
+        tuple[JevPolicyStopReason, Callable[[InMemoryJevPolicyStore, StubMonotonicClock], None]], ...
+    ] = (
+        (JevPolicyStopReason.JEV_DISABLED, _disable_jev_mut),
+        (JevPolicyStopReason.POLICY_EPOCH_CHANGED, _bump_epoch_mut),
+        (JevPolicyStopReason.DEADLINE_EXCEEDED, _expire_clk_mut),
+    )
+    for exp_ps, ps_mut_fn in post_slot_cases:
+        clk_ps = StubMonotonicClock(initial_ns=1_000)
+        pol_ps = InMemoryJevPolicyStore(
+            jev_enabled=True, max_concurrent=1, monthly_cap_usd="0.05",
+            repo_policies={"repo-ok": _policy("repo-ok", "owner-1", egress=True)},
+        )
+        acc_ps = InMemoryJevAccountingStore()
+        tr_ps = StubJevTransport(
+            outcomes=[ScriptedJevOutcome(status=JevTransportStatus.OK, http_status=200, classification_label="ok")],
+            clock=clk_ps,
+        )
+        eng_ps = JevSelectionPolicyEngine(policy_port=pol_ps, accounting_port=acc_ps, transport=tr_ps, clock=clk_ps)
+
+        def _on_slot_add(
+            st: InMemoryJevPolicyStore = pol_ps,
+            c: StubMonotonicClock = clk_ps,
+            fn: Callable[[InMemoryJevPolicyStore, StubMonotonicClock], None] = ps_mut_fn,
+        ) -> None:
+            fn(st, c)
+
+        eng_ps._in_flight = _HookedInFlightSet(_on_slot_add)
+        resp_ps, stop_ps, inv_ps = eng_ps.send_allowlisted_request(
+            p_cls_r11, period_key=_PERIOD, deadline_ns=5_000, sources=[(lin_a, False, False)],
+        )
+        assert resp_ps is None and stop_ps is exp_ps
+        assert len(tr_ps.calls) == 0 and len(eng_ps._in_flight) == 0
+        assert inv_ps[0].outcome == "cancelled_unsent"
+
+    # Positive twin: no-op post-slot hook dispatches cleanly and clears _in_flight.
+    clk_ps_ok = StubMonotonicClock(initial_ns=1_000)
+    pol_ps_ok = InMemoryJevPolicyStore(
+        jev_enabled=True, max_concurrent=1, monthly_cap_usd="0.05",
+        repo_policies={"repo-ok": _policy("repo-ok", "owner-1", egress=True)},
+    )
+    tr_ps_ok = StubJevTransport(
+        outcomes=[ScriptedJevOutcome(status=JevTransportStatus.OK, http_status=200, classification_label="ok")],
+        clock=clk_ps_ok,
+    )
+    eng_ps_ok = JevSelectionPolicyEngine(
+        policy_port=pol_ps_ok, accounting_port=InMemoryJevAccountingStore(), transport=tr_ps_ok, clock=clk_ps_ok
+    )
+    eng_ps_ok._in_flight = _HookedInFlightSet(lambda: None)
+    resp_ps_ok, stop_ps_ok, inv_ps_ok = eng_ps_ok.send_allowlisted_request(
+        p_cls_r11, period_key=_PERIOD, deadline_ns=5_000, sources=[(lin_a, False, False)],
+    )
+    assert resp_ps_ok is not None and stop_ps_ok is None
+    assert len(tr_ps_ok.calls) == 1 and len(eng_ps_ok._in_flight) == 0
+    assert inv_ps_ok[0].outcome == "ok"
+

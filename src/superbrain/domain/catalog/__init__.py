@@ -120,6 +120,8 @@ class InventoryEntry:
         if not isinstance(self.missing_evidence_gaps, tuple):
             raise _invalid()
         require_str_tuple(self.missing_evidence_gaps, max_len=128)
+        if any(contains_host_path(gap) for gap in self.missing_evidence_gaps):
+            raise _invalid("host path prohibited in inventory entry")
         for flag in (
             self.has_scripts,
             self.has_executables,
