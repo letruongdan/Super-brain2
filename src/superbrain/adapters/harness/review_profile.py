@@ -20,11 +20,14 @@ from superbrain.adapters.harness._process_identity import (
 )
 from superbrain.adapters.harness._process_tree import (
     BoundedProcessRunResult,
-    is_reparse_or_symlink,
     is_valid_non_symlink_dir,
     spawn_bounded_process,
     spawn_bounded_process_observed,
 )
+from superbrain.adapters.harness._scratch_pin import (
+    is_reparse_or_symlink as is_reparse_or_symlink,
+)
+from superbrain.adapters.harness._scratch_pin import open_pinned_scratch_dir
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.skill_review import (
     REVIEW_HOST_RECEIPT_SCHEMA_VERSION,
@@ -43,6 +46,60 @@ REQUIRED_O9_PROBES: tuple[O9ProbeKind, ...] = tuple(O9ProbeKind)
 _MAX_FUTURE_SKEW_S = 60.0
 _FORBIDDEN_ENV_PREFIXES = ("SUPERBRAIN_", "BRAIN_")
 _FORBIDDEN_ENV_EXACT = frozenset({"SUPERBRAIN", "BRAIN"})
+_PROFILE_BOUND_ENV_PREFIXES = (
+    "ANTHROPIC_",
+    "OPENAI_",
+    "OPENROUTER_",
+    "CLAUDE_",
+    "CODEX_",
+    "XDG_",
+    "MCP_",
+    "GIT_",
+    "SSH_",
+    "NODE_",
+    "PYTHON",
+    "LD_",
+    "DYLD_",
+    "SSL_",
+    "UV_",
+    "PIP_",
+    "NPM_",
+    "LC_",
+)
+_PROFILE_BOUND_ENV_EXACT = frozenset(
+    {
+        "HOME",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+        "PATH",
+        "PATHEXT",
+        "COMSPEC",
+        "SHELL",
+        "SYSTEMROOT",
+        "WINDIR",
+        "SYSTEMDRIVE",
+        "OS",
+        "NUMBER_OF_PROCESSORS",
+        "PROCESSOR_ARCHITECTURE",
+        "LANG",
+        "TMP",
+        "TEMP",
+        "TMPDIR",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "FTP_PROXY",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "VIRTUAL_ENV",
+    }
+)
+_ISOLATED_HOME_ENV_KEYS = frozenset({"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "CODEX_HOME"})
 _WIN32_RUNTIME_ENV_KEYS = (
     "SYSTEMROOT",
     "WINDIR",
@@ -64,8 +121,21 @@ def _is_forbidden_env_key(key: str) -> bool:
     return upper.startswith(_FORBIDDEN_ENV_PREFIXES) or upper in _FORBIDDEN_ENV_EXACT
 
 
+def _is_profile_bound_env_key(key: str) -> bool:
+    upper = key.strip().upper()
+    return upper.startswith(_PROFILE_BOUND_ENV_PREFIXES) or upper in _PROFILE_BOUND_ENV_EXACT
+
+
 def _validate_env_key(key: object) -> str:
-    if not isinstance(key, str) or not key or "=" in key or "\x00" in key or _is_forbidden_env_key(key):
+    if (
+        not isinstance(key, str)
+        or not key
+        or key != key.strip()
+        or any(ch.isspace() for ch in key)
+        or "=" in key
+        or "\x00" in key
+        or _is_forbidden_env_key(key)
+    ):
         raise BrainError(ErrorCode.INVALID_INPUT, "forbidden or invalid review environment key")
     return key
 
@@ -197,8 +267,9 @@ def build_isolated_review_env(
     scratch_dir: Path,
     allowed_keys: tuple[str, ...] = (),
     extra_env: Mapping[str, str] | None = None,
+    isolated_home_env: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
-    """Construct a minimal allowlisted environment stripped of brain credentials and data-root paths."""
+    """Construct a minimal allowlisted environment stripped of brain credentials and profile overrides."""
     if not isinstance(scratch_dir, Path) or not is_valid_non_symlink_dir(scratch_dir):
         raise BrainError(ErrorCode.INVALID_INPUT, "scratch_dir must be an existing non-symlink directory")
     isolated: dict[str, str] = {}
@@ -208,8 +279,22 @@ def build_isolated_review_env(
         if value is not None and "\x00" not in value:
             isolated[key] = value
 
+    if isolated_home_env is not None:
+        for raw_key, raw_val in isolated_home_env.items():
+            key = _validate_env_key(raw_key)
+            if key.upper() not in _ISOLATED_HOME_ENV_KEYS:
+                raise BrainError(ErrorCode.INVALID_INPUT, "isolated_home_env may only bind home directory vars")
+            if not isinstance(raw_val, str) or not raw_val or "\x00" in raw_val:
+                raise BrainError(ErrorCode.INVALID_INPUT, "invalid isolated_home_env directory value")
+            dir_path = Path(raw_val)
+            if not is_valid_non_symlink_dir(dir_path):
+                raise BrainError(ErrorCode.INVALID_INPUT, "isolated_home_env values must be existing non-symlink dirs")
+            isolated[key] = str(dir_path.resolve(strict=True))
+
     for raw_key in allowed_keys:
         key = _validate_env_key(raw_key)
+        if _is_profile_bound_env_key(key):
+            raise BrainError(ErrorCode.INVALID_INPUT, "profile-bound review environment key cannot be overridden")
         value = _lookup_env_value(base_env, key)
         if value is not None and "\x00" not in value:
             isolated[key] = value
@@ -217,6 +302,8 @@ def build_isolated_review_env(
     if extra_env is not None:
         for raw_key, raw_val in extra_env.items():
             key = _validate_env_key(raw_key)
+            if _is_profile_bound_env_key(key):
+                raise BrainError(ErrorCode.INVALID_INPUT, "profile-bound review environment key cannot be overridden")
             if not isinstance(raw_val, str) or "\x00" in raw_val:
                 raise BrainError(ErrorCode.INVALID_INPUT, "invalid isolated env value")
             isolated[key] = raw_val
@@ -244,11 +331,22 @@ class GuardedReviewRunner:
         base_env: Mapping[str, str] | None = None,
         spawn_fn: SpawnCallable | None = None,
         max_age_s: float | None = None,
+        authorized_env: Mapping[str, str] | None = None,
     ) -> None:
         self._registered_observer_channels = frozenset(registered_observer_channels)
         self._base_env = dict(os.environ) if base_env is None else dict(base_env)
         self._custom_spawn_fn: SpawnCallable | None = spawn_fn
         self._max_age_s = max_age_s
+        validated_auth: dict[str, str] = {}
+        if authorized_env is not None:
+            for raw_k, raw_v in authorized_env.items():
+                key = _validate_env_key(raw_k)
+                if key.upper() in {"TMP", "TEMP", "TMPDIR"}:
+                    raise BrainError(ErrorCode.INVALID_INPUT, "authorized_env must not override TMP/TEMP/TMPDIR")
+                if not isinstance(raw_v, str) or "\x00" in raw_v:
+                    raise BrainError(ErrorCode.INVALID_INPUT, "invalid authorized_env value")
+                validated_auth[key] = raw_v
+        self._authorized_env = validated_auth
 
     def run(
         self,
@@ -276,14 +374,26 @@ class GuardedReviewRunner:
                 fallback_reason="profile_unverified",
             )
 
+        override_keys: list[str] = []
+        for raw_key in request.allowed_env_keys:
+            override_keys.append(_validate_env_key(raw_key))
+        if request.extra_env is not None:
+            for raw_key, raw_val in request.extra_env.items():
+                key = _validate_env_key(raw_key)
+                if not isinstance(raw_val, str) or "\x00" in raw_val:
+                    raise BrainError(ErrorCode.INVALID_INPUT, "invalid isolated env value")
+                override_keys.append(key)
+        if any(_is_profile_bound_env_key(k) for k in override_keys):
+            return ReviewRunResult(
+                spawned=False,
+                verdict=ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "unverified_env_override"),
+                exit_code=None,
+                timed_out=False,
+                output_path=None,
+                fallback_reason="unverified_env_override",
+            )
+
         if not is_valid_non_symlink_dir(request.scratch_dir):
-            raise BrainError(ErrorCode.INVALID_INPUT, "scratch_dir must be an existing non-symlink directory")
-        try:
-            pinned_scratch = request.scratch_dir.resolve(strict=True)
-            pinned_stat = pinned_scratch.lstat()
-        except OSError as exc:
-            raise BrainError(ErrorCode.INVALID_INPUT, "scratch_dir must be an existing non-symlink directory") from exc
-        if not is_valid_non_symlink_dir(pinned_scratch):
             raise BrainError(ErrorCode.INVALID_INPUT, "scratch_dir must be an existing non-symlink directory")
         if current_fingerprint.os_name != sys.platform:
             return ReviewRunResult(
@@ -304,24 +414,26 @@ class GuardedReviewRunner:
                 fallback_reason="job_containment_unavailable",
             )
 
-        isolated_env = build_isolated_review_env(
-            self._base_env,
-            scratch_dir=pinned_scratch,
-            allowed_keys=request.allowed_env_keys,
-            extra_env=request.extra_env,
-        )
-        candidate_output = pinned_scratch / "review_output.json"
-        if not is_valid_non_symlink_dir(pinned_scratch) or not is_valid_non_symlink_dir(request.scratch_dir):
-            return ReviewRunResult(
-                spawned=False,
-                verdict=verdict,
-                exit_code=None,
-                timed_out=False,
-                output_path=None,
-                fallback_reason="unsafe_output_path",
+        with open_pinned_scratch_dir(request.scratch_dir) as scratch_pin:
+            pinned_scratch = scratch_pin.resolved_path
+
+            isolated_env = build_isolated_review_env(
+                self._base_env,
+                scratch_dir=pinned_scratch,
+                allowed_keys=request.allowed_env_keys,
+                extra_env=request.extra_env,
             )
-        if is_reparse_or_symlink(candidate_output) or candidate_output.exists():
-            if candidate_output.is_dir() and not is_reparse_or_symlink(candidate_output):
+            if self._authorized_env:
+                isolated_env.update(self._authorized_env)
+                resolved_scratch_str = str(pinned_scratch)
+                isolated_env["TMP"] = resolved_scratch_str
+                isolated_env["TEMP"] = resolved_scratch_str
+                isolated_env["TMPDIR"] = resolved_scratch_str
+
+            candidate_output = pinned_scratch / "review_output.json"
+            if not scratch_pin.verify_path_matches(request.scratch_dir) or not scratch_pin.delete_regular_child(
+                "review_output.json"
+            ):
                 return ReviewRunResult(
                     spawned=False,
                     verdict=verdict,
@@ -330,9 +442,7 @@ class GuardedReviewRunner:
                     output_path=None,
                     fallback_reason="unsafe_output_path",
                 )
-            try:
-                candidate_output.unlink()
-            except OSError:
+            if not scratch_pin.verify_path_matches(request.scratch_dir):
                 return ReviewRunResult(
                     spawned=False,
                     verdict=verdict,
@@ -342,101 +452,75 @@ class GuardedReviewRunner:
                     fallback_reason="unsafe_output_path",
                 )
 
-        if self._custom_spawn_fn is None:
-            run_res = spawn_bounded_process_observed(
-                current_fingerprint.command_argv,
-                cwd=request.input_dir,
-                env=isolated_env,
-                stdin_text=request.prompt_text,
-                deadline_s=request.deadline_s,
-            )
-            detail = run_res.cleanup_observation.detail_code
-            if detail in {"job_containment_unavailable", "spawn_failed"}:
-                return ReviewRunResult(
-                    spawned=False,
-                    verdict=verdict,
-                    exit_code=None,
-                    timed_out=False,
-                    output_path=None,
-                    fallback_reason=detail,
+            if self._custom_spawn_fn is None:
+                run_res = spawn_bounded_process_observed(
+                    current_fingerprint.command_argv,
+                    cwd=request.input_dir,
+                    env=isolated_env,
+                    stdin_text=request.prompt_text,
+                    deadline_s=request.deadline_s,
                 )
-            if not run_res.containment_established or not run_res.cleanup_observation.passed:
-                reason = detail if not run_res.cleanup_observation.passed else "job_containment_unavailable"
-                return ReviewRunResult(
-                    spawned=True,
-                    verdict=verdict,
-                    exit_code=None,
-                    timed_out=run_res.timed_out,
-                    output_path=None,
-                    fallback_reason=reason,
+                detail = run_res.cleanup_observation.detail_code
+                if detail in {"job_containment_unavailable", "spawn_failed"}:
+                    return ReviewRunResult(
+                        spawned=False,
+                        verdict=verdict,
+                        exit_code=None,
+                        timed_out=False,
+                        output_path=None,
+                        fallback_reason=detail,
+                    )
+                if not run_res.containment_established or not run_res.cleanup_observation.passed:
+                    reason = detail if not run_res.cleanup_observation.passed else "job_containment_unavailable"
+                    return ReviewRunResult(
+                        spawned=True,
+                        verdict=verdict,
+                        exit_code=None,
+                        timed_out=run_res.timed_out,
+                        output_path=None,
+                        fallback_reason=reason,
+                    )
+                exit_code = run_res.exit_code
+                timed_out = run_res.timed_out
+            else:
+                exit_code, timed_out, _stdout, _stderr = self._custom_spawn_fn(
+                    current_fingerprint.command_argv,
+                    cwd=request.input_dir,
+                    env=isolated_env,
+                    stdin_text=request.prompt_text,
+                    deadline_s=request.deadline_s,
                 )
-            exit_code = run_res.exit_code
-            timed_out = run_res.timed_out
-        else:
-            exit_code, timed_out, _stdout, _stderr = self._custom_spawn_fn(
-                current_fingerprint.command_argv,
-                cwd=request.input_dir,
-                env=isolated_env,
-                stdin_text=request.prompt_text,
-                deadline_s=request.deadline_s,
-            )
-            if exit_code is None and not timed_out:
-                return ReviewRunResult(
-                    spawned=False,
-                    verdict=verdict,
-                    exit_code=None,
-                    timed_out=False,
-                    output_path=None,
-                    fallback_reason="runner_failed",
-                )
+                if exit_code is None and not timed_out:
+                    return ReviewRunResult(
+                        spawned=False,
+                        verdict=verdict,
+                        exit_code=None,
+                        timed_out=False,
+                        output_path=None,
+                        fallback_reason="runner_failed",
+                    )
 
-        output_path: Path | None = None
-        fallback_reason: str | None = None
-        if timed_out:
-            fallback_reason = "deadline_exceeded"
-        elif exit_code != 0:
-            fallback_reason = "runner_failed"
-        elif not is_valid_non_symlink_dir(pinned_scratch) or not is_valid_non_symlink_dir(request.scratch_dir):
-            fallback_reason = "unsafe_output_path"
-        else:
-            try:
-                current_resolved = request.scratch_dir.resolve(strict=True)
-                current_stat = pinned_scratch.lstat()
-            except OSError:
-                current_resolved = None
-                current_stat = None
-            same_dir_identity = (
-                current_resolved == pinned_scratch
-                and current_stat is not None
-                and (
-                    not pinned_stat.st_ino
-                    or (current_stat.st_dev, current_stat.st_ino) == (pinned_stat.st_dev, pinned_stat.st_ino)
-                )
-            )
-            if not same_dir_identity:
-                fallback_reason = "unsafe_output_path"
-            elif candidate_output.exists() or is_reparse_or_symlink(candidate_output):
-                if is_reparse_or_symlink(candidate_output) or not candidate_output.is_file():
+            output_path: Path | None = None
+            fallback_reason: str | None = None
+            if timed_out:
+                fallback_reason = "deadline_exceeded"
+            elif exit_code != 0:
+                fallback_reason = "runner_failed"
+            else:
+                child_state = scratch_pin.inspect_regular_child("review_output.json", candidate_output)
+                if child_state == "unsafe":
                     fallback_reason = "unsafe_output_path"
-                else:
-                    try:
-                        resolved_out = candidate_output.resolve(strict=True)
-                    except OSError:
-                        fallback_reason = "unsafe_output_path"
-                    else:
-                        if resolved_out.parent != pinned_scratch:
-                            fallback_reason = "unsafe_output_path"
-                        else:
-                            output_path = candidate_output
+                elif child_state == "valid":
+                    output_path = candidate_output
 
-        return ReviewRunResult(
-            spawned=True,
-            verdict=verdict,
-            exit_code=exit_code,
-            timed_out=timed_out,
-            output_path=output_path,
-            fallback_reason=fallback_reason,
-        )
+            return ReviewRunResult(
+                spawned=True,
+                verdict=verdict,
+                exit_code=exit_code,
+                timed_out=timed_out,
+                output_path=output_path,
+                fallback_reason=fallback_reason,
+            )
 
 
 __all__ = [

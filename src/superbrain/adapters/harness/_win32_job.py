@@ -95,9 +95,11 @@ def win32_assign_kill_job(raw_handle: int, *, job_slot: list[int | None] | None 
             kernel32.CloseHandle(wintypes.HANDLE(closing))
 
 
-def win32_resume_process(pid: int) -> bool:
-    """Resume all initial threads of a newly spawned suspended Win32 process."""
+def win32_resume_process(pid: int, *, deadline_monotonic: float | None = None) -> bool:
+    """Resume all initial threads of a newly spawned suspended Win32 process within an optional deadline."""
     if sys.platform != "win32" or isinstance(pid, bool) or pid <= 0:
+        return False
+    if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
         return False
     import ctypes
     from ctypes import wintypes
@@ -137,6 +139,8 @@ def win32_resume_process(pid: int) -> bool:
         if not k32.Thread32First(snap, ctypes.byref(entry)):
             return False
         while True:
+            if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                return resumed >= 1
             if int(entry.th32OwnerProcessID) == pid:
                 th = k32.OpenThread(_WIN32_THREAD_SUSPEND_RESUME, False, int(entry.th32ThreadID))
                 if th:
@@ -272,10 +276,14 @@ def win32_close_job(
                 kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
                 kernel32.CloseHandle.restype = wintypes.BOOL
         if kernel32 is not None:
-            for handle_val in open_handles:
+            def _close_member(hv: int) -> None:
                 with contextlib.suppress(OSError):
-                    kernel32.CloseHandle(wintypes.HANDLE(handle_val))
-            if target_slot[0] is not None:
-                closing_job = target_slot[0]
-                target_slot[0] = None
-                kernel32.CloseHandle(wintypes.HANDLE(closing_job))
+                    kernel32.CloseHandle(wintypes.HANDLE(hv))
+
+            with contextlib.ExitStack() as close_stack:
+                if target_slot[0] is not None:
+                    closing_job = target_slot[0]
+                    target_slot[0] = None
+                    close_stack.callback(kernel32.CloseHandle, wintypes.HANDLE(closing_job))
+                for handle_val in reversed(open_handles):
+                    close_stack.callback(_close_member, handle_val)

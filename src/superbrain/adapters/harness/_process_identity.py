@@ -432,7 +432,7 @@ def observe_process_tree_exit(
         prev_alive = set(alive)
         budget_exhausted = False
         for idx, ident in enumerate(unique):
-            if timeout_val > 0 and time.monotonic() >= deadline:
+            if timeout_val <= 0 or time.monotonic() >= deadline:
                 for rem in unique[idx:]:
                     if rem in prev_alive:
                         pass_alive.append(rem)

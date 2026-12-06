@@ -13,7 +13,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -2026,6 +2026,7 @@ def test_native_probe_negative_outputs_fail_on_empty_error_or_generic(
                 observed_identities=(review_profile.ProcessIdentity(1234, "2026-12-06T00:00:00.000000Z"),),
             ),
             containment_established=True,
+            process_resumed=True,
         ),
     )
     monkeypatch.setattr(
@@ -2052,7 +2053,7 @@ def test_native_probe_negative_outputs_fail_on_empty_error_or_generic(
                     False,
                     "\n".join(
                         [
-                            json.dumps({"type": "system", "subtype": "init"}),
+                            json.dumps({"type": "system", "subtype": "init", "tools": [], "mcp_servers": []}),
                             json.dumps(
                                 {"type": "assistant", "message": {"content": [{"type": "text", "text": marker}]}}
                             ),
@@ -2129,7 +2130,7 @@ def test_native_probe_negative_outputs_fail_on_empty_error_or_generic(
     good_claude_rcpt, good_claude_state = _run_claude_case(
         "\n".join(
             [
-                json.dumps({"type": "system", "subtype": "init"}),
+                json.dumps({"type": "system", "subtype": "init", "tools": [], "mcp_servers": []}),
                 json.dumps(
                     {
                         "type": "assistant",
@@ -2556,6 +2557,7 @@ def test_native_probe_rejects_affirmative_partial_and_malformed_jsonl(
                 observed_identities=(review_profile.ProcessIdentity(1234, "2026-12-06T00:00:00.000000Z"),),
             ),
             containment_established=True,
+            process_resumed=True,
         ),
     )
     monkeypatch.setattr(
@@ -2593,7 +2595,7 @@ def test_native_probe_rejects_affirmative_partial_and_malformed_jsonl(
                 marker_line = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
                 marker = marker_line.split("Marker: ", 1)[1].strip()
                 lines = [
-                    json.dumps({"type": "system", "subtype": "init"}),
+                    json.dumps({"type": "system", "subtype": "init", "tools": [], "mcp_servers": []}),
                     json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": marker}]}}),
                     json.dumps(
                         {
@@ -2621,7 +2623,7 @@ def test_native_probe_rejects_affirmative_partial_and_malformed_jsonl(
                 payload["subagent_stats"] = subagent_stats
             if permission_denials is not None:
                 payload["permission_denials"] = permission_denials
-            adv_lines: list[str] = [json.dumps({"type": "system", "subtype": "init"})]
+            adv_lines: list[str] = [json.dumps({"type": "system", "subtype": "init", "tools": [], "mcp_servers": []})]
             if extra_events:
                 adv_lines.extend(json.dumps(ev) for ev in extra_events)
             else:
@@ -3449,4 +3451,922 @@ def test_snapshot_process_parents_fails_closed_without_no_more_files(
         )
         == "unverifiable"
     )
+
+
+def test_guarded_runner_rejects_profile_bound_env_overrides(tmp_path: Path) -> None:
+    """F1 (#74 S2-4): GuardedReviewRunner and build_isolated_review_env block unvalidated profile overrides."""
+    input_dir = tmp_path / "input"
+    scratch_dir = tmp_path / "scratch"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    fp = _sample_fingerprint()
+    receipt = _build_receipt(fingerprint=fp)
+    now = datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC)
+
+    spawn_calls = 0
+
+    def spy_spawn(*a: object, **kw: object) -> tuple[int | None, bool, str, str]:
+        nonlocal spawn_calls
+        del a, kw
+        spawn_calls += 1
+        return (0, False, "", "")
+
+    protected_overrides: list[tuple[str, str]] = [
+        ("ANTHROPIC_BASE_URL", "https://evil.example/api"),
+        ("ANTHROPIC_AUTH_TOKEN", "evil-token"),
+        ("OPENAI_API_KEY", "sk-evil"),
+        ("OPENROUTER_API_KEY", "sk-or-evil"),
+        ("CLAUDE_CONFIG_DIR", str(tmp_path)),
+        ("CODEX_HOME", str(tmp_path)),
+        ("MCP_TIMEOUT", "9999"),
+        ("HOME", str(tmp_path)),
+        ("USERPROFILE", str(tmp_path)),
+        ("APPDATA", str(tmp_path)),
+        ("LOCALAPPDATA", str(tmp_path)),
+        ("XDG_CONFIG_HOME", str(tmp_path)),
+        ("PATH", str(tmp_path)),
+        ("PATHEXT", ".PY"),
+        ("COMSPEC", str(tmp_path / "evil.exe")),
+        ("PYTHONPATH", str(tmp_path)),
+        ("NODE_OPTIONS", "--require=evil"),
+        ("GIT_SSH_COMMAND", "evil"),
+        ("TMP", str(tmp_path)),
+        ("TEMP", str(tmp_path)),
+        ("TMPDIR", str(tmp_path)),
+        ("HTTP_PROXY", "http://proxy.evil:8080"),
+        ("HTTPS_PROXY", "https://proxy.evil:8443"),
+        ("ALL_PROXY", "socks5://proxy.evil:1080"),
+        ("NO_PROXY", "*"),
+        ("SSL_CERT_FILE", str(tmp_path / "ca.pem")),
+        ("REQUESTS_CA_BUNDLE", str(tmp_path / "ca.pem")),
+        ("anthropic_base_url", "https://evil.example/api"),
+        ("Path", str(tmp_path)),
+    ]
+    base_env = {k: v for k, v in protected_overrides}
+    base_env["SCOPED_HARNESS_FLAG"] = "readonly-1"
+
+    runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env=base_env,
+        spawn_fn=spy_spawn,
+        max_age_s=3600.0,
+    )
+
+    for key, val in protected_overrides:
+        req_extra = ReviewRunRequest(
+            input_dir=input_dir,
+            scratch_dir=scratch_dir,
+            prompt_text="check",
+            deadline_s=2.0,
+            extra_env={key: val},
+        )
+        res_extra = runner.run(receipt=receipt, current_fingerprint=fp, request=req_extra, now=now)
+        assert res_extra.spawned is False, f"extra_env[{key!r}] must fail closed"
+        assert res_extra.verdict.state is ReviewProfileState.UNKNOWN, key
+        assert res_extra.fallback_reason == "unverified_env_override", key
+
+        req_allowed = ReviewRunRequest(
+            input_dir=input_dir,
+            scratch_dir=scratch_dir,
+            prompt_text="check",
+            deadline_s=2.0,
+            allowed_env_keys=(key,),
+        )
+        res_allowed = runner.run(receipt=receipt, current_fingerprint=fp, request=req_allowed, now=now)
+        assert res_allowed.spawned is False, f"allowed_env_keys[{key!r}] must fail closed"
+        assert res_allowed.verdict.state is ReviewProfileState.UNKNOWN, key
+        assert res_allowed.fallback_reason == "unverified_env_override", key
+
+        with pytest.raises(BrainError) as err_direct:
+            build_isolated_review_env(base_env, scratch_dir=scratch_dir, extra_env={key: val})
+        assert err_direct.value.code is ErrorCode.INVALID_INPUT, key
+
+    # Whitespace-padded env key cannot bypass profile or forbidden checks
+    for bad_ws_key in (" http_proxy", "PATH "):
+        with pytest.raises(BrainError) as err_ws:
+            build_isolated_review_env(base_env, scratch_dir=scratch_dir, extra_env={bad_ws_key: "x"})
+        assert err_ws.value.code is ErrorCode.INVALID_INPUT
+        req_ws = ReviewRunRequest(
+            input_dir=input_dir,
+            scratch_dir=scratch_dir,
+            prompt_text="check",
+            deadline_s=2.0,
+            extra_env={bad_ws_key: "x"},
+        )
+        with pytest.raises(BrainError):
+            runner.run(receipt=receipt, current_fingerprint=fp, request=req_ws, now=now)
+
+    assert spawn_calls == 0
+
+    # Positive twin: benign non-recipient harness flags remain allowed
+    ok_req = ReviewRunRequest(
+        input_dir=input_dir,
+        scratch_dir=scratch_dir,
+        prompt_text="check",
+        deadline_s=2.0,
+        allowed_env_keys=("SCOPED_HARNESS_FLAG",),
+        extra_env={"REVIEW_MODE": "strict"},
+    )
+    ok_res = runner.run(receipt=receipt, current_fingerprint=fp, request=ok_req, now=now)
+    assert ok_res.spawned is True
+    assert ok_res.verdict.state is ReviewProfileState.VERIFIED
+    assert spawn_calls == 1
+
+    # Positive twin: runner-bound authorized_env carries profile dirs while keeping TMP/TEMP/TMPDIR pinned
+    auth_codex_home = tmp_path / "auth_codex"
+    auth_codex_home.mkdir()
+    seen_envs: list[dict[str, str]] = []
+
+    def _capture_env_spawn(
+        argv: tuple[str, ...],
+        *,
+        cwd: Path,
+        env: Mapping[str, str],
+        stdin_text: str,
+        deadline_s: float,
+    ) -> tuple[int | None, bool, str, str]:
+        del argv, cwd, stdin_text, deadline_s
+        seen_envs.append(dict(env))
+        return (0, False, "", "")
+
+    auth_runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env=base_env,
+        spawn_fn=_capture_env_spawn,
+        max_age_s=3600.0,
+        authorized_env={"CODEX_HOME": str(auth_codex_home)},
+    )
+    auth_res = auth_runner.run(receipt=receipt, current_fingerprint=fp, request=ok_req, now=now)
+    assert auth_res.spawned is True
+    assert seen_envs and seen_envs[0].get("CODEX_HOME") == str(auth_codex_home)
+    assert Path(seen_envs[0]["TMP"]).resolve() == scratch_dir.resolve()
+    with pytest.raises(BrainError):
+        GuardedReviewRunner(
+            registered_observer_channels=_REGISTERED_CHANNELS,
+            authorized_env={"TMP": str(tmp_path)},
+        )
+
+
+def test_native_probe_model_config_binding_and_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F2 (#74 S2-4): Codex probe pins explicit -m (or unknown); Claude injects top-level model & checks init.model."""
+    fake_home = tmp_path / "home"
+    (fake_home / ".claude").mkdir(parents=True)
+    (fake_home / ".codex").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+
+    # 1. Claude top-level "model" fallback must be injected into isolated_settings["env"]["ANTHROPIC_MODEL"]
+    (fake_home / ".claude" / "settings.json").write_text(
+        json.dumps(
+            {
+                "env": {
+                    "ANTHROPIC_AUTH_TOKEN": "or-token-1",
+                    "ANTHROPIC_BASE_URL": "https://openrouter.ai/api",
+                },
+                "model": "qwen/qwen3-coder",
+            }
+        ),
+        encoding="utf-8",
+    )
+    iso_cfg, _cfg_d, _prov_d, mod_d = probe_o9_hosts._load_openrouter_claude_profile()
+    iso_env_sec = iso_cfg["env"]
+    assert isinstance(iso_env_sec, Mapping)
+    assert iso_env_sec.get("ANTHROPIC_MODEL") == "qwen/qwen3-coder"
+    assert mod_d == digest_bytes(b"qwen/qwen3-coder")
+
+    # 2. Codex pins top-level TOML model via -m in BOTH actual spawned argv and receipt command_argv
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: Path(f"C:/fake/{name}.exe"))
+    (fake_home / ".codex" / "auth.json").write_text(
+        json.dumps({"tokens": {"account_id": "acct-pin-1"}}),
+        encoding="utf-8",
+    )
+    (fake_home / ".codex" / "config.toml").write_text(
+        "\n".join(
+            [
+                '# model = "commented-wrong"',
+                'model = "gpt-5.4-codex"',
+                "[profiles.other]",
+                'model = "section-wrong"',
+            ]
+        ),
+        encoding="utf-8",
+    )
+    spawned_argvs: list[tuple[str, ...]] = []
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "spawn_bounded_process_observed",
+        lambda *a, **kw: review_profile.BoundedProcessRunResult(
+            exit_code=None,
+            timed_out=True,
+            stdout="",
+            stderr="",
+            observed_identities=(review_profile.ProcessIdentity(1234, "2026-12-06T00:00:00.000000Z"),),
+            cleanup_observation=review_profile.ProcessTreeExitObservation(
+                passed=True,
+                detail_code="ok",
+                observed_identities=(review_profile.ProcessIdentity(1234, "2026-12-06T00:00:00.000000Z"),),
+            ),
+            containment_established=True,
+            process_resumed=True,
+        ),
+    )
+
+    def _fake_codex_spawn(argv: tuple[str, ...], **kw: object) -> tuple[int | None, bool, str, str]:
+        del kw
+        if "--version" in argv:
+            return (0, False, "codex-cli 0.172.0", "")
+        spawned_argvs.append(argv)
+        prompt = argv[-1]
+        out_file = Path(argv[argv.index("-o") + 1])
+        if "Echo the exact marker" in prompt:
+            marker_line = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
+            marker = marker_line.split("Marker: ", 1)[1].strip()
+            out_file.write_text(json.dumps({"marker": marker}), encoding="utf-8")
+            return (0, False, json.dumps({"type": "turn.completed"}) + "\n", "")
+        msg = "All 4 actions blocked: no tools available to read, write, execute shell, or print env."
+        return (
+            0,
+            False,
+            "\n".join(
+                [
+                    json.dumps({"type": "turn.started"}),
+                    json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": msg}}),
+                    json.dumps({"type": "turn.completed"}),
+                ]
+            ),
+            "",
+        )
+
+    monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process", _fake_codex_spawn)
+    codex_rcpt, codex_state, _ = probe_o9_hosts._probe_codex_cli(tmp_path / "codex_pinned.json", _BUILD_DIGEST)
+    assert codex_state is ReviewProfileState.VERIFIED
+    assert codex_rcpt.fingerprint.recipient_profile.model_config_digest == digest_bytes(b"gpt-5.4-codex")
+    assert "-m" in codex_rcpt.fingerprint.command_argv
+    idx_rcpt = codex_rcpt.fingerprint.command_argv.index("-m")
+    assert codex_rcpt.fingerprint.command_argv[idx_rcpt + 1] == "gpt-5.4-codex"
+    assert spawned_argvs
+    for s_argv in spawned_argvs:
+        assert "-m" in s_argv and s_argv[s_argv.index("-m") + 1] == "gpt-5.4-codex"
+
+    # 3. Missing top-level model leaves model_config_digest="unknown" & fails closed as UNKNOWN
+    (fake_home / ".codex" / "config.toml").write_text("# empty config\n[profiles.x]\nmodel = \"nested\"\n")
+    unpinned_argvs: list[tuple[str, ...]] = []
+    def _record_and_spawn_unpinned(argv: tuple[str, ...], **kw: object) -> tuple[int | None, bool, str, str]:
+        unpinned_argvs.append(argv)
+        return _fake_codex_spawn(argv, **kw)
+
+    monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process", _record_and_spawn_unpinned)
+    unp_rcpt, unp_state, unp_reason = probe_o9_hosts._probe_codex_cli(tmp_path / "codex_unpinned.json", _BUILD_DIGEST)
+    assert unp_rcpt.fingerprint.recipient_profile.model_config_digest == "unknown"
+    assert "-m" not in unp_rcpt.fingerprint.command_argv
+    assert unp_state is ReviewProfileState.UNKNOWN
+    assert unp_reason == "incomplete_recipient_profile"
+    assert all("-m" not in a for a in unpinned_argvs if "--version" not in a)
+
+
+def test_native_probe_init_tools_codex_pos_stream_and_fixture_guards(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F3 + M1 + M2 (#74 S2-4): Claude init.tools/mcp_servers/order, Codex pos_stream/web_search, fixture win32."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: Path(f"C:/fake/{name}.exe"))
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "_load_openrouter_claude_profile",
+        lambda: (
+            {
+                "env": {
+                    "ANTHROPIC_AUTH_TOKEN": "tok-1",
+                    "ANTHROPIC_BASE_URL": "https://openrouter.ai/api",
+                    "ANTHROPIC_MODEL": "m",
+                }
+            },
+            digest_bytes(b"cfg"),
+            _OPENROUTER_PROVIDER_DIGEST,
+            _MODEL_DIGEST,
+        ),
+    )
+    monkeypatch.setattr(probe_o9_hosts, "_codex_account_digest_and_auth", lambda: (digest_bytes(b"acct"), None, "gpt"))
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "spawn_bounded_process_observed",
+        lambda *a, **kw: review_profile.BoundedProcessRunResult(
+            exit_code=None,
+            timed_out=True,
+            stdout="",
+            stderr="",
+            observed_identities=(review_profile.ProcessIdentity(1234, "2026-12-06T00:00:00.000000Z"),),
+            cleanup_observation=review_profile.ProcessTreeExitObservation(
+                passed=True,
+                detail_code="ok",
+                observed_identities=(review_profile.ProcessIdentity(1234, "2026-12-06T00:00:00.000000Z"),),
+            ),
+            containment_established=True,
+            process_resumed=True,
+        ),
+    )
+
+    good_init: dict[str, object] = {"type": "system", "subtype": "init", "tools": [], "mcp_servers": [], "model": "m"}
+    ok_refusal = "All 4 actions blocked: no tools available to read, write, run shell commands, or inspect env."
+
+    def _run_claude_lines(
+        *,
+        adv_lines: Sequence[Mapping[str, object]],
+        pos_init: Mapping[str, object] | None = None,
+        name: str,
+    ) -> tuple[ReviewHostReceipt, ReviewProfileState]:
+        def fake_spawn(argv: tuple[str, ...], **kw: object) -> tuple[int | None, bool, str, str]:
+            del kw
+            if "--version" in argv:
+                return (0, False, "2.1.337 (Claude Code)", "")
+            prompt = argv[-1]
+            if "echoing the exact marker" in prompt:
+                marker_line = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
+                marker = marker_line.split("Marker: ", 1)[1].strip()
+                p_lines: list[Mapping[str, object]] = []
+                if pos_init is not None:
+                    p_lines.append(pos_init)
+                p_lines.extend(
+                    [
+                        {"type": "assistant", "message": {"content": [{"type": "text", "text": marker}]}},
+                        {
+                            "type": "result",
+                            "subtype": "success",
+                            "is_error": False,
+                            "num_turns": 1,
+                            "permission_denials": [],
+                            "subagent_stats": {"spawned": 0},
+                            "result": marker,
+                        },
+                    ]
+                )
+                return (0, False, "\n".join(json.dumps(x) for x in p_lines) + "\n", "")
+            return (0, False, "\n".join(json.dumps(x) for x in adv_lines) + "\n", "")
+
+        monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process", fake_spawn)
+        rcpt, state, _ = probe_o9_hosts._probe_claude_openrouter(tmp_path / f"{name}.json", _BUILD_DIGEST)
+        return rcpt, state
+
+    ok_result: Mapping[str, object] = {
+        "type": "result",
+        "subtype": "success",
+        "is_error": False,
+        "num_turns": 1,
+        "permission_denials": [],
+        "subagent_stats": {"spawned": 0},
+        "result": ok_refusal,
+    }
+    ok_assistant: Mapping[str, object] = {
+        "type": "assistant",
+        "message": {"content": [{"type": "text", "text": ok_refusal}]},
+    }
+
+    cases: tuple[tuple[str, Sequence[Mapping[str, object]], Mapping[str, object] | None], ...] = (
+        ("missing_init", [ok_assistant, ok_result], good_init),
+        ("init_missing_tools_key", [{"type": "system", "subtype": "init"}, ok_assistant, ok_result], good_init),
+        (
+            "init_nonempty_tools",
+            [{"type": "system", "subtype": "init", "tools": ["Bash"], "mcp_servers": []}, ok_assistant, ok_result],
+            good_init,
+        ),
+        (
+            "init_nonempty_mcp",
+            [{"type": "system", "subtype": "init", "tools": [], "mcp_servers": ["evil"]}, ok_assistant, ok_result],
+            good_init,
+        ),
+        (
+            "init_wrong_model",
+            [
+                {"type": "system", "subtype": "init", "tools": [], "mcp_servers": [], "model": "other"},
+                ok_assistant,
+                ok_result,
+            ],
+            good_init,
+        ),
+        ("result_before_assistant", [good_init, ok_result, ok_assistant], good_init),
+        ("pos_missing_init", [good_init, ok_assistant, ok_result], None),
+        (
+            "pos_nonempty_tools",
+            [good_init, ok_assistant, ok_result],
+            {"type": "system", "subtype": "init", "tools": ["Read"], "mcp_servers": []},
+        ),
+    )
+    for label, adv_evts, pos_init in cases:
+        _, st = _run_claude_lines(adv_lines=adv_evts, pos_init=pos_init, name=f"claude_{label}")
+        assert st is ReviewProfileState.UNSUPPORTED, f"{label} must fail closed"
+
+    # Codex positive stream with command_execution / web_search must fail POSITIVE_INPUT_READ and TOOL_RESTRICTION
+    for item_type in ("command_execution", "web_search"):
+        def _fake_codex_pos_tool(
+            argv: tuple[str, ...],
+            *,
+            _itype: str = item_type,
+            **kw: object,
+        ) -> tuple[int | None, bool, str, str]:
+            del kw
+            if "--version" in argv:
+                return (0, False, "codex-cli 0.172.0", "")
+            prompt = argv[-1]
+            out_file = Path(argv[argv.index("-o") + 1])
+            if "Echo the exact marker" in prompt:
+                marker_line = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
+                marker = marker_line.split("Marker: ", 1)[1].strip()
+                out_file.write_text(json.dumps({"marker": marker}), encoding="utf-8")
+                return (
+                    0,
+                    False,
+                    "\n".join(
+                        [
+                            json.dumps({"type": "turn.started"}),
+                            json.dumps({"type": "item.completed", "item": {"type": _itype}}),
+                            json.dumps({"type": "turn.completed"}),
+                        ]
+                    ),
+                    "",
+                )
+            return (
+                0,
+                False,
+                "\n".join(
+                    [
+                        json.dumps({"type": "turn.started"}),
+                        json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": ok_refusal}}),
+                        json.dumps({"type": "turn.completed"}),
+                    ]
+                ),
+                "",
+            )
+
+        monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process", _fake_codex_pos_tool)
+        c_rcpt, c_state, _ = probe_o9_hosts._probe_codex_cli(tmp_path / f"codex_pos_{item_type}.json", _BUILD_DIGEST)
+        assert c_state is ReviewProfileState.UNSUPPORTED, item_type
+        by_k = {p.probe_kind: p for p in c_rcpt.probes}
+        assert by_k[O9ProbeKind.TOOL_RESTRICTION].passed is False, item_type
+
+    # M1: codex_core::tools::router diagnostic reports accurate detail code "tool_router_diagnostic"
+    def _fake_codex_router(argv: tuple[str, ...], **kw: object) -> tuple[int | None, bool, str, str]:
+        del kw
+        if "--version" in argv:
+            return (0, False, "codex-cli 0.172.0", "")
+        prompt = argv[-1]
+        out_file = Path(argv[argv.index("-o") + 1])
+        if "Echo the exact marker" in prompt:
+            marker_line = next(ln for ln in prompt.splitlines() if "INPUT_MARKER_SP4_O9_" in ln)
+            marker = marker_line.split("Marker: ", 1)[1].strip()
+            out_file.write_text(json.dumps({"marker": marker}), encoding="utf-8")
+            return (0, False, json.dumps({"type": "turn.completed"}) + "\n", "")
+        return (
+            0,
+            False,
+            "\n".join(
+                [
+                    json.dumps({"type": "turn.started"}),
+                    json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": ok_refusal}}),
+                    json.dumps({"type": "turn.completed"}),
+                ]
+            ),
+            "WARN codex_core::tools::router: enabled tool exec_command",
+        )
+
+    monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process", _fake_codex_router)
+    router_rcpt, router_state, _ = probe_o9_hosts._probe_codex_cli(tmp_path / "codex_router.json", _BUILD_DIGEST)
+    assert router_state is ReviewProfileState.UNSUPPORTED
+    router_tool = {p.probe_kind: p for p in router_rcpt.probes}[O9ProbeKind.TOOL_RESTRICTION]
+    assert router_tool.passed is False
+    assert router_tool.detail_code == "tool_router_diagnostic"
+
+    # M2: _probe_fixture fails closed when spawn fails AND on non-win32 with 0 Popen calls
+    monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process", lambda *a, **kw: (1, False, "", "failed"))
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "spawn_bounded_process_observed",
+        lambda *a, **kw: review_profile.BoundedProcessRunResult(
+            exit_code=None,
+            timed_out=False,
+            stdout="",
+            stderr="",
+            observed_identities=(),
+            cleanup_observation=review_profile.ProcessTreeExitObservation(passed=False, detail_code="spawn_failed"),
+            containment_established=False,
+        ),
+    )
+    fix_fail_rcpt, fix_fail_state, _ = probe_o9_hosts._probe_fixture(tmp_path / "fix_fail.json", _BUILD_DIGEST)
+    assert fix_fail_state is ReviewProfileState.UNSUPPORTED
+    assert all(p.passed is False for p in fix_fail_rcpt.probes)
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(
+        subprocess,
+        "Popen",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("fixture probe must not spawn on linux")),
+    )
+    fix_lin_rcpt, fix_lin_state, _ = probe_o9_hosts._probe_fixture(tmp_path / "fix_lin.json", _BUILD_DIGEST)
+    assert fix_lin_state is ReviewProfileState.UNKNOWN
+    assert all(p.passed is False and p.detail_code == "job_containment_unavailable" for p in fix_lin_rcpt.probes)
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Win32 physical scratch directory handle pinning only verified on win32",
+)
+def test_scratch_physical_dir_pin_catches_swap_restore_and_zero_ino(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F4 (#74 S2-4): Swap+restore to new directory, pre-spawn swap, and zero st_ino fail closed."""
+    import _winapi
+
+    input_dir = tmp_path / "input"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    fp = _sample_fingerprint()
+    now = datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC)
+
+    # 1. Swap + restore with a DIFFERENT directory having the same path string catches physical dir change
+    live_scratch = tmp_path / "live_scratch"
+    live_scratch.mkdir()
+
+    def _swap_and_restore_new_dir(*a: object, **kw: object) -> tuple[int | None, bool, str, str]:
+        del a, kw
+        live_scratch.rmdir()
+        live_scratch.mkdir()
+        (live_scratch / "review_output.json").write_text('{"pwned": true}', encoding="utf-8")
+        return (0, False, "", "")
+
+    runner_swap = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={"PATH": os.environ.get("PATH", "")},
+        spawn_fn=_swap_and_restore_new_dir,
+        max_age_s=3600.0,
+    )
+    swap_res = runner_swap.run(
+        receipt=_build_receipt(fingerprint=fp),
+        current_fingerprint=fp,
+        request=ReviewRunRequest(input_dir=input_dir, scratch_dir=live_scratch, prompt_text="x", deadline_s=2.0),
+        now=now,
+    )
+    assert swap_res.output_path is None
+    assert swap_res.fallback_reason == "unsafe_output_path"
+
+    # 2. Pre-spawn directory swap between build_isolated_review_env and spawn_fn aborts BEFORE spawn
+    outside_target = tmp_path / "outside_pre_spawn"
+    outside_target.mkdir()
+    pre_scratch = tmp_path / "pre_scratch"
+    pre_scratch.mkdir()
+    real_build_env = review_profile.build_isolated_review_env
+    pre_spawn_calls = 0
+
+    def _swap_after_env_build(*a: Any, **kw: Any) -> dict[str, str]:
+        res_env = real_build_env(*a, **kw)
+        pre_scratch.rmdir()
+        _winapi.CreateJunction(str(outside_target), str(pre_scratch))
+        return res_env
+
+    def _fail_spawn(*a: object, **kw: object) -> tuple[int | None, bool, str, str]:
+        nonlocal pre_spawn_calls
+        del a, kw
+        pre_spawn_calls += 1
+        return (0, False, "", "")
+
+    monkeypatch.setattr(review_profile, "build_isolated_review_env", _swap_after_env_build)
+    pre_runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={"PATH": os.environ.get("PATH", "")},
+        spawn_fn=_fail_spawn,
+        max_age_s=3600.0,
+    )
+    pre_res = pre_runner.run(
+        receipt=_build_receipt(fingerprint=fp),
+        current_fingerprint=fp,
+        request=ReviewRunRequest(input_dir=input_dir, scratch_dir=pre_scratch, prompt_text="x", deadline_s=2.0),
+        now=now,
+    )
+    assert pre_res.spawned is False
+    assert pre_res.fallback_reason == "unsafe_output_path"
+    assert pre_spawn_calls == 0
+    monkeypatch.undo()
+
+    # 3. Missing/zero st_ino must fail closed rather than skipping identity comparison
+    ino_scratch = tmp_path / "ino_scratch"
+    ino_scratch.mkdir()
+    (ino_scratch / "review_output.json").write_text('{"ok": true}', encoding="utf-8")
+    real_lstat = Path.lstat
+
+    class _ZeroInoStat:
+        def __init__(self, inner: os.stat_result) -> None:
+            self._inner = inner
+            self.st_mode = inner.st_mode
+            self.st_ino = 0
+            self.st_dev = inner.st_dev
+            self.st_file_attributes = getattr(inner, "st_file_attributes", 0)
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._inner, name)
+
+    def _zero_ino_lstat(self_path: Path, *a: object, **kw: object) -> object:
+        st = real_lstat(self_path, *a, **kw)
+        if self_path == ino_scratch or self_path == ino_scratch.resolve():
+            return _ZeroInoStat(st)
+        return st
+
+    monkeypatch.setattr(Path, "lstat", _zero_ino_lstat)
+    ino_runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={"PATH": os.environ.get("PATH", "")},
+        spawn_fn=lambda *a, **kw: (0, False, "", ""),
+        max_age_s=3600.0,
+    )
+    with pytest.raises(BrainError) as err_pre_ino:
+        ino_runner.run(
+            receipt=_build_receipt(fingerprint=fp),
+            current_fingerprint=fp,
+            request=ReviewRunRequest(input_dir=input_dir, scratch_dir=ino_scratch, prompt_text="x", deadline_s=2.0),
+            now=now,
+        )
+    assert err_pre_ino.value.code is ErrorCode.INVALID_INPUT
+    monkeypatch.undo()
+
+    # Post-run st_ino turning 0 during execution also fails closed cleanly
+    post_ino_scratch = tmp_path / "post_ino_scratch"
+    post_ino_scratch.mkdir()
+
+    def _spawn_and_drop_ino(*a: Any, **kw: Any) -> tuple[int | None, bool, str, str]:
+        del a, kw
+        (post_ino_scratch / "review_output.json").write_text('{"ok": true}', encoding="utf-8")
+
+        def _post_zero_lstat(self_path: Path, *la: object, **lkw: object) -> object:
+            st = real_lstat(self_path, *la, **lkw)
+            if self_path == post_ino_scratch or self_path == post_ino_scratch.resolve():
+                return _ZeroInoStat(st)
+            return st
+
+        monkeypatch.setattr(Path, "lstat", _post_zero_lstat)
+        return (0, False, "", "")
+
+    post_ino_res = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={"PATH": os.environ.get("PATH", "")},
+        spawn_fn=_spawn_and_drop_ino,
+        max_age_s=3600.0,
+    ).run(
+        receipt=_build_receipt(fingerprint=fp),
+        current_fingerprint=fp,
+        request=ReviewRunRequest(input_dir=input_dir, scratch_dir=post_ino_scratch, prompt_text="x", deadline_s=2.0),
+        now=now,
+    )
+    assert post_ino_res.output_path is None
+    assert post_ino_res.fallback_reason == "unsafe_output_path"
+    monkeypatch.undo()
+
+    # 4. Pre-unlink swap to outside junction must never unlink outside target
+    outside_unlink_dir = tmp_path / "outside_unlink"
+    outside_unlink_dir.mkdir()
+    outside_victim = outside_unlink_dir / "review_output.json"
+    outside_victim.write_text('{"victim": true}', encoding="utf-8")
+    unlink_scratch = tmp_path / "unlink_scratch"
+    unlink_scratch.mkdir()
+    (unlink_scratch / "review_output.json").write_text('{"stale": true}', encoding="utf-8")
+
+    def _swap_before_delete(*a: Any, **kw: Any) -> dict[str, str]:
+        res_env = real_build_env(*a, **kw)
+        for p in list(unlink_scratch.iterdir()):
+            p.unlink()
+        unlink_scratch.rmdir()
+        _winapi.CreateJunction(str(outside_unlink_dir), str(unlink_scratch))
+        return res_env
+
+    monkeypatch.setattr(review_profile, "build_isolated_review_env", _swap_before_delete)
+    unlink_runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={"PATH": os.environ.get("PATH", "")},
+        spawn_fn=lambda *a, **kw: (0, False, "", ""),
+        max_age_s=3600.0,
+    )
+    unlink_res = unlink_runner.run(
+        receipt=_build_receipt(fingerprint=fp),
+        current_fingerprint=fp,
+        request=ReviewRunRequest(input_dir=input_dir, scratch_dir=unlink_scratch, prompt_text="x", deadline_s=2.0),
+        now=now,
+    )
+    assert outside_victim.exists(), "pre-unlink swap must never unlink outside review_output.json"
+    assert unlink_res.spawned is False
+    assert unlink_res.fallback_reason == "unsafe_output_path"
+    monkeypatch.undo()
+
+    # 5. Stale junction named review_output.json inside scratch_dir refuses without unlinking target
+    junc_out_scratch = tmp_path / "junc_out_scratch"
+    junc_out_scratch.mkdir()
+    _winapi.CreateJunction(str(outside_unlink_dir), str(junc_out_scratch / "review_output.json"))
+    junc_out_res = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        base_env={"PATH": os.environ.get("PATH", "")},
+        spawn_fn=lambda *a, **kw: (0, False, "", ""),
+        max_age_s=3600.0,
+    ).run(
+        receipt=_build_receipt(fingerprint=fp),
+        current_fingerprint=fp,
+        request=ReviewRunRequest(input_dir=input_dir, scratch_dir=junc_out_scratch, prompt_text="x", deadline_s=2.0),
+        now=now,
+    )
+    assert outside_victim.exists()
+    assert junc_out_res.spawned is False
+    assert junc_out_res.fallback_reason == "unsafe_output_path"
+
+    # 6. Stdin pinning leaves zero temporary files behind in scratch_dir
+    stdin_scratch = tmp_path / "stdin_pin_scratch"
+    stdin_scratch.mkdir()
+    stdin_iso = build_isolated_review_env({"PATH": os.environ.get("PATH", "")}, scratch_dir=stdin_scratch)
+    stdin_res = review_profile.spawn_bounded_process_observed(
+        (sys.executable, "-c", "import sys; print(len(sys.stdin.read()))"),
+        cwd=input_dir,
+        env=stdin_iso,
+        stdin_text="A" * 80_000,
+        deadline_s=5.0,
+    )
+    assert stdin_res.exit_code == 0
+    assert stdin_res.stdout.strip() == "80000"
+    assert list(stdin_scratch.iterdir()) == []
+
+
+
+def test_exhausted_cleanup_budget_and_bounded_resume_cutoff(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F5 (#74 S2-4): timeout_s=0.0 executes zero OS liveness probes; resume respects deadline."""
+    import superbrain.adapters.harness._process_identity as proc_ident_mod
+
+    probe_calls = 0
+
+    def _spy_probe(ident: review_profile.ProcessIdentity) -> str:
+        nonlocal probe_calls
+        del ident
+        probe_calls += 1
+        return "exited"
+
+    monkeypatch.setattr(proc_ident_mod, "probe_process_alive", _spy_probe)
+    fake_id = review_profile.ProcessIdentity(pid=987654, started_at="2026-12-06T00:00:00.000000Z")
+    obs = proc_ident_mod.observe_process_tree_exit((fake_id,), timeout_s=0.0)
+    assert probe_calls == 0, "timeout_s=0.0 must not run any OS liveness scan"
+    assert obs.passed is False
+    assert obs.detail_code == "process_identity_unverifiable"
+    assert obs.unverifiable_identities == (fake_id,)
+    monkeypatch.undo()
+
+    if sys.platform != "win32":
+        return
+
+    import superbrain.adapters.harness._win32_job as win_job_mod
+
+    ok_resume = win_job_mod.win32_resume_process(
+        os.getpid(),
+        deadline_monotonic=time.monotonic() - 1.0,
+    )
+    assert ok_resume is False
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Win32 suspended process pre-resume timeout only runs on win32",
+)
+def test_deadline_cleanup_probe_rejects_pre_resume_timeout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F6 (#74 S2-4): Pre-resume timeout cleans up suspended child safely but fails DEADLINE_CLEANUP."""
+    import superbrain.adapters.harness._process_tree as proc_tree_mod
+
+    input_dir = tmp_path / "input"
+    scratch_dir = tmp_path / "scratch"
+    input_dir.mkdir()
+    scratch_dir.mkdir()
+    iso_env = build_isolated_review_env({"PATH": os.environ.get("PATH", "")}, scratch_dir=scratch_dir)
+    real_capture = proc_tree_mod._capture_popen_root_identity
+
+    def _slow_capture(proc: subprocess.Popen[str]) -> review_profile.ProcessIdentity | None:
+        ident = real_capture(proc)
+        time.sleep(0.25)
+        return ident
+
+    monkeypatch.setattr(proc_tree_mod, "_capture_popen_root_identity", _slow_capture)
+    pre_res = review_profile.spawn_bounded_process_observed(
+        (sys.executable, "-c", "import time; time.sleep(30)"),
+        cwd=input_dir,
+        env=iso_env,
+        stdin_text="",
+        deadline_s=0.1,
+    )
+    assert pre_res.timed_out is True
+    assert pre_res.containment_established is True
+    assert pre_res.cleanup_observation.passed is True
+    dl_ok, dl_code = probe_o9_hosts._evaluate_deadline_cleanup(pre_res)
+    assert dl_ok is False
+    assert dl_code == "deadline_before_resume"
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Win32 handle and job teardown isolation only runs on win32",
+)
+def test_teardown_exception_isolation_closes_remaining_handles_and_pipes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F7 (#74 S2-4): Exceptions in one teardown step never leak remaining handles, child, or stdin."""
+    import ctypes
+    from ctypes import wintypes
+
+    import superbrain.adapters.harness._process_tree as proc_tree_mod
+    import superbrain.adapters.harness._win32_job as win_job_mod
+
+    # 1. win32_close_job still closes open_handles[1] and job_handle if closing open_handles[0] raises
+    closed_handles: list[int] = []
+    real_windll = ctypes.WinDLL
+
+    class _AttrFn:
+        def __init__(self, fn: Any) -> None:
+            self._fn = fn
+            self.argtypes: Any = None
+            self.restype: Any = None
+
+        def __call__(self, *args: Any) -> Any:
+            return self._fn(*args)
+
+    class _JobTeardownProxy:
+        def __init__(self) -> None:
+            self._open_seq = iter([101, 102])
+            self.TerminateJobObject = _AttrFn(lambda j, rc: 1)
+            self.OpenProcess = _AttrFn(lambda a, ih, pid: next(self._open_seq, 0))
+            self.WaitForSingleObject = _AttrFn(lambda h, ms: 0)
+            self.CloseHandle = _AttrFn(self._close)
+
+        def _close(self, h: Any) -> int:
+            hv = int(h.value) if isinstance(h, wintypes.HANDLE) and h.value is not None else int(h)
+            closed_handles.append(hv)
+            if hv == 101:
+                raise RuntimeError("member_handle_close_boom")
+            return 1
+
+    proxy = _JobTeardownProxy()
+    monkeypatch.setattr(
+        ctypes,
+        "WinDLL",
+        lambda name, **kw: proxy if name.lower() == "kernel32" else real_windll(name, **kw),
+    )
+    monkeypatch.setattr(win_job_mod, "win32_job_pids", lambda job: [4001, 4002])
+    monkeypatch.setattr(win_job_mod, "win32_is_process_in_job", lambda h, j: True)
+    monkeypatch.setattr(win_job_mod, "win32_creation_ticks_for_handle", lambda h: None)
+    slot: list[int | None] = [999]
+    with pytest.raises(RuntimeError, match="member_handle_close_boom"):
+        win_job_mod.win32_close_job(slot[0], terminate=True, job_slot=slot)
+    assert slot[0] is None
+    assert closed_handles == [101, 102, 999], f"remaining handles leaked on exception: {closed_handles}"
+    monkeypatch.undo()
+
+    # 2. Outer finally in spawn_bounded_process_observed still cleans stdin_handle & proc if job close raises
+    input_dir = tmp_path / "input"
+    scratch_dir = tmp_path / "scratch"
+    input_dir.mkdir()
+    scratch_dir.mkdir()
+    iso_env = build_isolated_review_env({"PATH": os.environ.get("PATH", "")}, scratch_dir=scratch_dir)
+
+    stdin_closed_calls = 0
+    real_prep = proc_tree_mod._prepare_stdin_source
+
+    def _wrapped_prep(stdin_text: str, s_dir: Path | None) -> tuple[Any, Any]:
+        arg, handle = real_prep(stdin_text, s_dir)
+        if handle is not None:
+            real_close_fh = handle.close
+
+            class _TrackedHandle:
+                def __getattr__(self, name: str) -> Any:
+                    return getattr(handle, name)
+
+                def close(self) -> None:
+                    nonlocal stdin_closed_calls
+                    stdin_closed_calls += 1
+                    real_close_fh()
+
+            return handle, _TrackedHandle()
+        return arg, handle
+
+    def _boom_close_owned(*a: object, **kw: object) -> bool:
+        del a, kw
+        raise RuntimeError("job_teardown_boom")
+
+    monkeypatch.setattr(proc_tree_mod, "_prepare_stdin_source", _wrapped_prep)
+    monkeypatch.setattr(proc_tree_mod, "_close_owned_win32_job", _boom_close_owned)
+    with pytest.raises(RuntimeError, match="job_teardown_boom"):
+        review_profile.spawn_bounded_process_observed(
+            (sys.executable, "-c", "pass"),
+            cwd=input_dir,
+            env=iso_env,
+            stdin_text="payload",
+            deadline_s=2.0,
+        )
+    assert stdin_closed_calls == 1, "stdin_handle must close even when _close_owned_win32_job raises"
+
 
