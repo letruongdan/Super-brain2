@@ -222,7 +222,7 @@ class GuardedReviewRunner:
     ) -> None:
         self._registered_observer_channels = frozenset(registered_observer_channels)
         self._base_env = dict(os.environ) if base_env is None else dict(base_env)
-        self._spawn_fn: SpawnCallable = spawn_bounded_process if spawn_fn is None else spawn_fn
+        self._custom_spawn_fn: SpawnCallable | None = spawn_fn
         self._max_age_s = max_age_s
 
     def run(
@@ -257,15 +257,47 @@ class GuardedReviewRunner:
             allowed_keys=request.allowed_env_keys,
             extra_env=request.extra_env,
         )
-        exit_code, timed_out, _stdout, _stderr = self._spawn_fn(
-            current_fingerprint.command_argv,
-            cwd=request.input_dir,
-            env=isolated_env,
-            stdin_text=request.prompt_text,
-            deadline_s=request.deadline_s,
-        )
         candidate_output = request.scratch_dir / "review_output.json"
-        output_path = candidate_output if candidate_output.is_file() else None
+        if self._custom_spawn_fn is None:
+            run_res = spawn_bounded_process_observed(
+                current_fingerprint.command_argv,
+                cwd=request.input_dir,
+                env=isolated_env,
+                stdin_text=request.prompt_text,
+                deadline_s=request.deadline_s,
+            )
+            detail = run_res.cleanup_observation.detail_code
+            if detail in {"job_containment_unavailable", "spawn_failed"}:
+                return ReviewRunResult(
+                    spawned=False,
+                    verdict=verdict,
+                    exit_code=None,
+                    timed_out=False,
+                    output_path=None,
+                    fallback_reason=detail,
+                )
+            if not run_res.containment_established or not run_res.cleanup_observation.passed:
+                reason = detail if not run_res.cleanup_observation.passed else "job_containment_unavailable"
+                return ReviewRunResult(
+                    spawned=True,
+                    verdict=verdict,
+                    exit_code=None,
+                    timed_out=run_res.timed_out,
+                    output_path=None,
+                    fallback_reason=reason,
+                )
+            exit_code = run_res.exit_code
+            timed_out = run_res.timed_out
+        else:
+            exit_code, timed_out, _stdout, _stderr = self._custom_spawn_fn(
+                current_fingerprint.command_argv,
+                cwd=request.input_dir,
+                env=isolated_env,
+                stdin_text=request.prompt_text,
+                deadline_s=request.deadline_s,
+            )
+
+        output_path = None if timed_out else (candidate_output if candidate_output.is_file() else None)
         fallback_reason: str | None = None
         if timed_out:
             fallback_reason = "deadline_exceeded"

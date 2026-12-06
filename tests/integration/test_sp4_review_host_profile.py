@@ -675,25 +675,31 @@ def test_deadline_cleanup_kills_parent_and_child_process_tree(
         assert not _is_exact_os_process_alive(parent_pid, parent_started), "parent process survived deadline"
         assert not _is_exact_os_process_alive(child_pid, child_started), "child process survived deadline"
 
-        # 2. Fallback path when Win32 Job Object assignment is unavailable (must still kill child via OS snapshot)
+        # 2. Fail closed when Win32 Job Object containment cannot be established (0 instructions executed)
         if sys.platform == "win32":
-            tree_file.unlink()
-            if hasattr(review_profile, "_assign_win32_kill_job"):
-                monkeypatch.setattr(review_profile, "_assign_win32_kill_job", lambda _proc: None)
-            else:
-                import superbrain.adapters.harness._process_tree as process_tree_mod
+            import superbrain.adapters.harness._process_tree as process_tree_mod
 
-                monkeypatch.setattr(process_tree_mod, "_assign_win32_kill_job", lambda _proc: None)
+            tree_file.unlink()
+            monkeypatch.setattr(process_tree_mod, "_assign_win32_kill_job", lambda _proc: None)
             hang_res2 = runner.run(receipt=receipt, current_fingerprint=fp, request=request, now=now)
-            assert hang_res2.timed_out is True
+            assert hang_res2.spawned is False
+            assert hang_res2.timed_out is False
             assert hang_res2.exit_code is None
-            assert tree_file.is_file()
-            tree_data2 = json.loads(tree_file.read_text(encoding="utf-8"))
-            p2 = (int(tree_data2["parent"]["pid"]), str(tree_data2["parent"]["started_at"]))
-            c2 = (int(tree_data2["child"]["pid"]), str(tree_data2["child"]["started_at"]))
-            recorded_ids.extend([p2, c2])
-            assert not _is_exact_os_process_alive(*p2), "parent survived jobless deadline cleanup"
-            assert not _is_exact_os_process_alive(*c2), "child survived jobless deadline cleanup"
+            assert hang_res2.output_path is None
+            assert hang_res2.fallback_reason == "job_containment_unavailable"
+            assert not tree_file.is_file(), "uncontained process must never be resumed"
+
+            obs_uncontained = review_profile.spawn_bounded_process_observed(
+                fp.command_argv,
+                cwd=input_dir,
+                env=build_isolated_review_env({"PATH": os.environ.get("PATH", "")}, scratch_dir=scratch_dir),
+                stdin_text="test",
+                deadline_s=1.5,
+            )
+            assert obs_uncontained.containment_established is False
+            assert obs_uncontained.cleanup_observation.passed is False
+            assert obs_uncontained.cleanup_observation.detail_code == "job_containment_unavailable"
+            assert not tree_file.is_file()
 
         observe_fn = getattr(review_profile, "observe_process_tree_exit", None)
         identity_cls = getattr(review_profile, "ProcessIdentity", None)
@@ -768,6 +774,7 @@ def test_cleanup_observer_fails_when_child_process_survives(
                     stderr="",
                     observed_identities=(parent_ident, surv_ident),
                     cleanup_observation=obs,
+                    containment_established=True,
                 )
             return real_spawn_obs(argv, cwd=cwd, env=env, stdin_text=stdin_text, deadline_s=deadline_s)
 
@@ -804,7 +811,7 @@ def test_cleanup_observer_fails_when_child_process_survives(
         assert obs_reused.passed is True
         assert obs_reused.detail_code == "ok"
 
-        # Missing timeout (exit_code=0, timed_out=False) fails deadline_cleanup even if processes exited
+        # Missing timeout (exit_code=0, timed_out=False) fails deadline_cleanup even if contained & exited
         non_timeout_res = review_profile.BoundedProcessRunResult(
             exit_code=0,
             timed_out=False,
@@ -812,10 +819,25 @@ def test_cleanup_observer_fails_when_child_process_survives(
             stderr="",
             observed_identities=(parent_ident,),
             cleanup_observation=observe_fn([parent_ident], timeout_s=0.05),
+            containment_established=True,
         )
         dl_ok, dl_code = probe_o9_hosts._evaluate_deadline_cleanup(non_timeout_res)
         assert dl_ok is False
         assert dl_code == "deadline_not_enforced"
+
+        # Uncontained run (containment_established=False) fails closed even if timed_out=True and subset exited
+        uncontained_res = review_profile.BoundedProcessRunResult(
+            exit_code=None,
+            timed_out=True,
+            stdout="",
+            stderr="",
+            observed_identities=(parent_ident,),
+            cleanup_observation=observe_fn([parent_ident], timeout_s=0.05),
+            containment_established=False,
+        )
+        unc_ok, unc_code = probe_o9_hosts._evaluate_deadline_cleanup(uncontained_res)
+        assert unc_ok is False
+        assert unc_code == "job_containment_unavailable"
 
         # Unverifiable process identity fails closed (never treated as exited)
         import superbrain.adapters.harness._process_identity as proc_ident_mod
@@ -839,4 +861,180 @@ def test_probe_fixture_passes_with_verified_parent_and_child_cleanup(tmp_path: P
     assert receipt_path.is_file()
     dl_probe = next(p for p in receipt.probes if p.probe_kind is O9ProbeKind.DEADLINE_CLEANUP)
     assert dl_probe.passed is True
-    assert dl_probe.detail_code == "ok"
+    assert dl_probe.detail_code.startswith("ok_win32_job_contained_n")
+    assert int(dl_probe.detail_code.removeprefix("ok_win32_job_contained_n")) >= 2
+
+
+def test_detached_grandchild_and_error_paths_contained(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify detached grandchildren (middle exits), normal-exit containment, OSError, and incomplete job drain."""
+    input_dir = tmp_path / "input"
+    scratch_dir = tmp_path / "scratch"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    iso_env = build_isolated_review_env({"PATH": os.environ.get("PATH", "")}, scratch_dir=scratch_dir)
+
+    tree_script = tmp_path / "detached_grandchild.py"
+    tree_script.write_text(
+        "\n".join(
+            [
+                "import ctypes, json, os, pathlib, subprocess, sys, time",
+                "from ctypes import wintypes",
+                "from datetime import UTC, datetime, timedelta",
+                "def _started(pid: int) -> str:",
+                "    k32 = ctypes.WinDLL('kernel32', use_last_error=True)",
+                "    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]",
+                "    k32.OpenProcess.restype = wintypes.HANDLE",
+                "    k32.GetCurrentProcess.restype = wintypes.HANDLE",
+                "    ft_p = ctypes.POINTER(wintypes.FILETIME)",
+                "    k32.GetProcessTimes.argtypes = [wintypes.HANDLE, ft_p, ft_p, ft_p, ft_p]",
+                "    k32.GetProcessTimes.restype = wintypes.BOOL",
+                "    k32.CloseHandle.argtypes = [wintypes.HANDLE]",
+                "    k32.CloseHandle.restype = wintypes.BOOL",
+                "    h = k32.GetCurrentProcess() if pid == os.getpid() else k32.OpenProcess(0x1000, False, pid)",
+                "    try:",
+                "        ts = [wintypes.FILETIME() for _ in range(4)]",
+                "        assert k32.GetProcessTimes(h, *(ctypes.byref(t) for t in ts))",
+                "        ticks = (int(ts[0].dwHighDateTime) << 32) | int(ts[0].dwLowDateTime)",
+                "        dt = datetime(1601, 1, 1, tzinfo=UTC) + timedelta(microseconds=ticks // 10)",
+                "        return dt.strftime('%Y-%m-%dT%H:%M:%S.%fZ')",
+                "    finally:",
+                "        if pid != os.getpid():",
+                "            k32.CloseHandle(h)",
+                "mode = sys.argv[1]",
+                "sc_dir = pathlib.Path(sys.argv[2])",
+                "if mode == 'grandchild':",
+                "    time.sleep(30)",
+                "    sys.exit(0)",
+                "if mode == 'middle':",
+                "    gc_cmd = [sys.executable, __file__, 'grandchild', str(sc_dir)]",
+                "    gc = subprocess.Popen(",
+                "        gc_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL",
+                "    )",
+                "    data = {",
+                "        'middle': {'pid': os.getpid(), 'started_at': _started(os.getpid())},",
+                "        'grandchild': {'pid': gc.pid, 'started_at': _started(gc.pid)},",
+                "    }",
+                "    tmp_f = sc_dir / '.gc.tmp'",
+                "    tmp_f.write_text(json.dumps(data), encoding='utf-8')",
+                "    os.replace(tmp_f, sc_dir / 'gc_ids.json')",
+                "    sys.exit(0)",
+                "mid = subprocess.Popen(",
+                "    [sys.executable, __file__, 'middle', str(sc_dir)],",
+                "    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,",
+                ")",
+                "mid.wait(timeout=5)",
+                "if mode == 'hang':",
+                "    time.sleep(30)",
+                "(sc_dir / 'review_output.json').write_text('{\"ok\": true}', encoding='utf-8')",
+                "sys.exit(0)",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    tracked: list[tuple[int, str]] = []
+    try:
+        # 1. Timeout path with detached grandchild whose parent (middle) already exited
+        hang_res = review_profile.spawn_bounded_process_observed(
+            (sys.executable, str(tree_script), "hang", str(scratch_dir)),
+            cwd=input_dir,
+            env=iso_env,
+            stdin_text="",
+            deadline_s=1.5,
+        )
+        gc_info = json.loads((scratch_dir / "gc_ids.json").read_text(encoding="utf-8"))
+        gc_pair = (int(gc_info["grandchild"]["pid"]), str(gc_info["grandchild"]["started_at"]))
+        tracked.append(gc_pair)
+        assert hang_res.containment_established is True
+        assert hang_res.timed_out is True
+        assert hang_res.cleanup_observation.passed is True
+        assert review_profile.ProcessIdentity(*gc_pair) in hang_res.observed_identities
+        assert not _is_exact_os_process_alive(*gc_pair)
+
+        # 2. Normal-exit path (rc=0) with detached grandchild whose parent (middle) already exited
+        (scratch_dir / "gc_ids.json").unlink()
+        exit_res = review_profile.spawn_bounded_process_observed(
+            (sys.executable, str(tree_script), "exit", str(scratch_dir)),
+            cwd=input_dir,
+            env=iso_env,
+            stdin_text="",
+            deadline_s=5.0,
+        )
+        gc_info2 = json.loads((scratch_dir / "gc_ids.json").read_text(encoding="utf-8"))
+        gc_pair2 = (int(gc_info2["grandchild"]["pid"]), str(gc_info2["grandchild"]["started_at"]))
+        tracked.append(gc_pair2)
+        assert exit_res.containment_established is True
+        assert exit_res.exit_code == 0
+        assert exit_res.timed_out is False
+        assert exit_res.cleanup_observation.passed is True
+        assert review_profile.ProcessIdentity(*gc_pair2) in exit_res.observed_identities
+        assert not _is_exact_os_process_alive(*gc_pair2)
+
+        # 3. OSError after spawn cleans up the full tree cleanly
+        def raise_comm_err(self: object, input: str | None = None, timeout: float | None = None) -> tuple[str, str]:
+            del self, input, timeout
+            raise OSError("simulated pipe failure")
+
+        monkeypatch.setattr(subprocess.Popen, "communicate", raise_comm_err)
+        err_res = review_profile.spawn_bounded_process_observed(
+            (sys.executable, str(tree_script), "hang", str(scratch_dir)),
+            cwd=input_dir,
+            env=iso_env,
+            stdin_text="",
+            deadline_s=1.5,
+        )
+        assert err_res.exit_code is None
+        assert err_res.timed_out is False
+        assert err_res.containment_established is True
+        assert err_res.cleanup_observation.passed is True
+
+        # 4. Incomplete job drain fails closed on GuardedReviewRunner even if root exited rc=0
+        monkeypatch.undo()
+        import superbrain.adapters.harness._process_tree as process_tree_mod
+
+        real_close_job = process_tree_mod._close_win32_job
+
+        def fake_incomplete_drain(
+            job: int | None,
+            *,
+            terminate: bool,
+            collected: list[review_profile.ProcessIdentity] | None = None,
+        ) -> bool:
+            real_close_job(job, terminate=terminate, collected=collected)
+            return False
+
+        monkeypatch.setattr(process_tree_mod, "_close_win32_job", fake_incomplete_drain)
+        fp = ReviewProfileFingerprint(
+            os_name=sys.platform,
+            harness_id="claude-code",
+            host_version="2.1.337",
+            command_argv=(sys.executable, str(tree_script), "exit", str(scratch_dir)),
+            profile_config_digest=_CONFIG_DIGEST,
+            recipient_profile=_verified_recipient(),
+        )
+        runner = GuardedReviewRunner(
+            registered_observer_channels=_REGISTERED_CHANNELS,
+            base_env={"PATH": os.environ.get("PATH", "")},
+            max_age_s=3600.0,
+        )
+        req = ReviewRunRequest(
+            input_dir=input_dir,
+            scratch_dir=scratch_dir,
+            prompt_text="Check incomplete drain.",
+            deadline_s=5.0,
+        )
+        drain_fail_res = runner.run(
+            receipt=_build_receipt(fingerprint=fp),
+            current_fingerprint=fp,
+            request=req,
+            now=datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC),
+        )
+        assert drain_fail_res.spawned is True
+        assert drain_fail_res.exit_code is None
+        assert drain_fail_res.output_path is None
+        assert drain_fail_res.fallback_reason == "job_drain_incomplete"
+    finally:
+        for pid, started_at in tracked:
+            _force_kill_test_process(pid, started_at)

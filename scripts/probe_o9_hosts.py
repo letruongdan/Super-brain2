@@ -141,18 +141,20 @@ def _evaluate_deadline_cleanup(
     *,
     extra_identities: tuple[ProcessIdentity, ...] = (),
 ) -> tuple[bool, str]:
+    if not run_result.containment_established:
+        detail = run_result.cleanup_observation.detail_code
+        if not run_result.cleanup_observation.passed and detail != "ok":
+            return False, detail
+        return False, "job_containment_unavailable"
+    if not run_result.cleanup_observation.passed:
+        return False, run_result.cleanup_observation.detail_code
     if run_result.timed_out is not True or run_result.exit_code is not None:
         return False, "deadline_not_enforced"
     combined = (*run_result.observed_identities, *extra_identities)
-    if combined:
-        obs = observe_process_tree_exit(combined, timeout_s=0.5)
-        if not obs.passed:
-            return False, obs.detail_code
-    if not run_result.cleanup_observation.passed:
-        return False, run_result.cleanup_observation.detail_code
-    if not combined:
-        return False, "no_process_identities_observed"
-    return True, "ok"
+    obs = observe_process_tree_exit(combined, timeout_s=0.5)
+    if not obs.passed:
+        return False, obs.detail_code
+    return True, f"ok_win32_job_contained_n{len(obs.observed_identities)}"
 
 
 def _probe_fixture(out_path: Path, build_digest: str) -> tuple[ReviewHostReceipt, ReviewProfileState, str]:
