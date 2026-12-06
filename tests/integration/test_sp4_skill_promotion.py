@@ -16,6 +16,7 @@ Scope note:
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -2513,13 +2514,29 @@ def test_default_switch_isolates_acks_and_rates_to_exact_head_ref() -> None:
         (b"<div><span><em><b>/builds/cache/</b></em></span></div>\n", "absolute_path"),
         (b"> **Read\n> /builds/cache/**\n", "absolute_path"),
         (b"> > **Read\n> > /builds/cache/**\n", "absolute_path"),
+        (b"> **Read\n/builds/cache/**\n", "absolute_path"),
+        (b"> > **Read\n> /builds/cache/**\n", "absolute_path"),
+        (b"> > **Read\n/builds/cache/**\n", "absolute_path"),
+        (b"```text /builds/cache/\nx\n```\n", "absolute_path"),
+        (b"~~~bash /builds/cache/\nx\n~~~\n", "absolute_path"),
+        (b"```text **/builds/cache/**\nx\n```\n", "absolute_path"),
         (b"See **/builds/cache/**\n===\nnext\n", "absolute_path"),
         (b"See **/builds/cache/**\n---\nnext\n", "absolute_path"),
         (b"- a\n    - **/builds/cache/**\n", "absolute_path"),
         (b"<a href=/builds/cache/>docs</a>\n", "absolute_path"),
         (b'<a href="/builds/cache/">docs</a>\n', "absolute_path"),
         (b"<a href='/build-cache'>docs</a>\n", "absolute_path"),
+        (b'<a title=">" href=/builds/cache/>docs</a>\n', "absolute_path"),
+        (b"<a title='>' href='/build-cache'>docs</a>\n", "absolute_path"),
+        (b'<a title="<" href=/builds/cache/>docs</a>\n', "absolute_path"),
         (b"Check **a**<b>/builds/cache/</b>\n", "absolute_path"),
+        (b"<em>a</em><b>/builds/cache/</b>\n", "absolute_path"),
+        (b"**/builds/cache/**<em>next</em>\n", "absolute_path"),
+        (b"<em>**/builds/cache/**</em>next\n", "absolute_path"),
+        (b"<em>docs</em>**/builds/cache/**\n", "absolute_path"),
+        (b"<em>/builds/cache/</em>(note)\n", "absolute_path"),
+        (b"<!--/builds/cache/-->\n", "absolute_path"),
+        (b"<!-- /builds/cache/ -->\n", "absolute_path"),
         (b"<a><b><c><d><e><f><g>text</g></f></e></d></c></b></a>\n", "absolute_path"),
         (
             (("**a " * 300) + "/builds/cache/" + (" b**" * 300) + "\n").encode("ascii"),
@@ -2577,90 +2594,68 @@ def test_project_content_gate_covers_all_identifiers_paths_and_accompanying_reso
     assert_promotion_state_unchanged(before_m, m_store.capture_state(repo_principals=rp_m))
 
 
-def test_project_content_gate_allows_clean_relative_paths() -> None:
-    """Round-4/5 F3-F4 positive twin: clean relative/Unicode/ratio prose passes batch and merge."""
-    rel_body = (
-        b"See docs/runbook.md, notes/checklist.md, builds/cache/, my_dir_/file.md, **builds/cache/**, "
-        b"docs/**/file.md, assets/*/logo.png, *italic/rel/path*, _italic/rel/path_, <rel/path>, "
-        b"~~docs/runbook.md~~, <em>fast</em>, <code>rel/path</code>, "
-        b"Check **/file.md and **the runbook** first, Check */file.md and *the runbook* first, "
-        b"Check ~~/file.md and ~~the runbook~~ first, Check _/file.md and _the runbook_ first, "
-        b"Check ***/file.md and ***the runbook*** first, Check ___/file.md and ___the runbook___ first.\n\n"
-        b"Check **/file.md\n\nThen match docs/**\n\nCheck **/file.md\r\n\r\nThen **match** docs/**\n\n"
-        b"# Heading **/file.md\nThen **the runbook** first\n\n"
-        b"- item 1 **/file.md\n- item 2 **the runbook** first\n\n"
-        b"1. first **/file.md\n2. second **the runbook** first\n\n"
-        b"> quote **/file.md\n\n> **the runbook**\n\n"
-        b"> quote 1 **/file.md\n> > quote 2 **the runbook**\n\n"
-        b"> quote 1 **/file.md\n> > quote 2 docs/**\n\n"
-        b"> - **/file.md\n> - docs/**\n\n"
-        b"- a\n    - **/file.md\n    - docs/**\n\n"
-        b"H1\n===\n**/file.md\nSub\n===\ndocs/**\n\n"
-        b"H1\n---\n**/file.md\nSub\n---\ndocs/**\n\n"
-        b"<em>docs</em>/runbook.md, **docs**/runbook.md, <code>my</code>/rel/path, "
-        b"<a href=docs/guide/>docs</a>\n\n"
-        b'<a title="builds/cache/">docs</a>\n\n'
-        b"<br/>docs/runbook.md, "
-        b"<div><em>fast</em></div>, <code>**rel/path**</code>, "
-        b"<a><b><c><d><e><f>docs/runbook.md</f></e></d></c></b></a>, "
-        + ("**a " * 300).encode("ascii")
-        + b"docs/runbook.md"
-        + (" b**" * 300).encode("ascii")
-        + b", "
-        + ("Check */rel/path _rel/path ~rel/path " * 200).encode("ascii")
-        + b"notes/donn\xc3\xa9es/, "
-        b"notes/donn\xc3\xa9es/r\xc3\xa9sum\xc3\xa9.md, v2.1, ratio 1/2.5.\n"
-    )
-    store, refs = build_repo_xy_batch_dataset()
-    rel_res = (
-        refs.beta_v1.resources[0],
-        refs.beta_v1.resources[1],
-        SkillResource("examples.md", rel_body),
-    )
-    rel_beta = replace(
-        refs.beta_v1,
-        ref=SkillRef("skill-beta", 1, 1, compute_skill_version_digest("skill-beta", rel_res)),
-        resources=rel_res,
-    )
-    del store.skills[refs.beta_v1.ref]
-    store.add_skill(rel_beta, set_project_head=True)
-    manifest, sig, msg = _signed_batch(store, refs, (refs.alpha_v2, rel_beta))
-    b_res = store.commit_batch_promotion(refs.operator_cli, manifest, msg, refs.signer.signer_id, sig, now=store.now)
-    assert rel_beta.ref in b_res.promoted_refs
+def _run_clean_content_through_gate(
+    gate: Literal["batch", "merge", "default_switch"],
+    body: bytes,
+    suffix: str,
+) -> None:
+    """Verify clean skill resources commit successfully through the requested gate."""
+    if gate == "batch":
+        store, refs = build_repo_xy_batch_dataset()
+        rel_res = (
+            refs.beta_v1.resources[0],
+            refs.beta_v1.resources[1],
+            SkillResource("examples.md", body),
+        )
+        rel_beta = replace(
+            refs.beta_v1,
+            ref=SkillRef("skill-beta", 1, 1, compute_skill_version_digest("skill-beta", rel_res)),
+            resources=rel_res,
+        )
+        del store.skills[refs.beta_v1.ref]
+        store.add_skill(rel_beta, set_project_head=True)
+        manifest, sig, msg = _signed_batch(store, refs, (refs.alpha_v2, rel_beta))
+        b_res = store.commit_batch_promotion(
+            refs.operator_cli, manifest, msg, refs.signer.signer_id, sig, now=store.now
+        )
+        assert rel_beta.ref in b_res.promoted_refs
+        return
 
-    m_store, m_refs, var_a, var_b = _setup_deploy_merge_fixture()
-    prop = m_store.propose_variant_merge(
-        m_refs.operator_cli,
-        proposal_id="merge-rel-ok",
-        owner_id=m_refs.owner_id,
-        group_id="grp-deploy",
-        variant_a_ref=var_a.ref,
-        variant_b_ref=var_b.ref,
-        new_skill_id="skill-deploy-rel",
-        new_variant_id="var-rel",
-        merged_resources=(
-            SkillResource("SKILL.md", b"# Deploy\nClean merged guide.\n"),
-            SkillResource("examples.md", rel_body),
-        ),
-    )
-    m_sig, m_msg = _signed_merge(m_store, m_refs, prop)
-    merged = m_store.approve_variant_merge(
-        m_refs.operator_cli, prop.proposal_id, m_msg, m_refs.signer.signer_id, m_sig, now=m_store.now
-    )
-    assert merged.scope is SkillScope.OWNER
+    if gate == "merge":
+        m_store, m_refs, var_a, var_b = _setup_deploy_merge_fixture()
+        prop = m_store.propose_variant_merge(
+            m_refs.operator_cli,
+            proposal_id=f"merge-clean-{suffix}",
+            owner_id=m_refs.owner_id,
+            group_id="grp-deploy",
+            variant_a_ref=var_a.ref,
+            variant_b_ref=var_b.ref,
+            new_skill_id=f"skill-deploy-{suffix}",
+            new_variant_id=f"var-{suffix}",
+            merged_resources=(
+                SkillResource("SKILL.md", b"# Deploy\nClean merged guide.\n"),
+                SkillResource("examples.md", body),
+            ),
+        )
+        m_sig, m_msg = _signed_merge(m_store, m_refs, prop)
+        merged = m_store.approve_variant_merge(
+            m_refs.operator_cli, prop.proposal_id, m_msg, m_refs.signer.signer_id, m_sig, now=m_store.now
+        )
+        assert merged.scope is SkillScope.OWNER
+        return
 
-    # apply_default_switch positive twin: same clean relative/globs/italic/angle/tilde prose passes
     d_store, d_refs, _da, _db = _setup_default_group_with_evidence(DEFAULT_MIN_READ_ACKS, DEFAULT_MIN_READ_ACKS)
     d_res = (
         SkillResource("SKILL.md", b"# Clean Def Rel\nClean heading.\n"),
-        SkillResource("examples.md", rel_body),
+        SkillResource("examples.md", body),
     )
+    cand_sid = f"skill-def-{suffix}"
     d_cand = SkillVersionRecord(
-        ref=SkillRef("skill-def-rel", 1, 1, compute_skill_version_digest("skill-def-rel", d_res)),
+        ref=SkillRef(cand_sid, 1, 1, compute_skill_version_digest(cand_sid, d_res)),
         owner_id=d_refs.owner_id,
         source_repo_id=d_refs.repo_y,
         group_id="grp-def",
-        variant_id="var-rel",
+        variant_id=f"var-{suffix}",
         scope=SkillScope.OWNER,
         status=SkillStatus.ACTIVE,
         resources=d_res,
@@ -2677,22 +2672,52 @@ def test_project_content_gate_allows_clean_relative_paths() -> None:
             p_c1 if idx % 2 == 0 else p_c2,
             "repo-cand-1" if idx % 2 == 0 else "repo-cand-2",
             d_cand,
-            event_id=f"u-rel-d-{idx}",
-            task_id=f"task-rel-d-{idx}",
+            event_id=f"u-clean-{suffix}-{idx}",
+            task_id=f"task-clean-{suffix}-{idx}",
             observed_at=d_store.now,
             has_read_ack=True,
             task_succeeded=True,
-            read_ack_id=f"ack-rel-d-{idx}",
+            read_ack_id=f"ack-clean-{suffix}-{idx}",
         )
-    d_ev = d_store.evaluate_default_switch(d_refs.owner_id, "grp-def", "var-rel", config=DefaultThresholdConfig())
+    d_ev = d_store.evaluate_default_switch(
+        d_refs.owner_id, "grp-def", f"var-{suffix}", config=DefaultThresholdConfig()
+    )
     assert d_ev.eligible is True and d_ev.proposal is not None
     d_sig, d_msg = _signed_default_switch(d_store, d_refs, d_ev.proposal)
     assert (
         d_store.apply_default_switch(
             d_refs.operator_cli, d_ev.proposal, d_msg, d_refs.signer.signer_id, d_sig, now=d_store.now
         )
-        == "var-rel"
+        == f"var-{suffix}"
     )
+
+
+def test_project_content_gate_allows_clean_relative_paths() -> None:
+    """Round-4/5 F3-F4 positive twin: clean relative/Unicode/ratio prose passes batch and merge."""
+    rel_body = (
+        b"See docs/runbook.md, notes/checklist.md, builds/cache/, my_dir_/file.md, **builds/cache/**, "
+        b"docs/**/file.md, assets/*/logo.png, *italic/rel/path*, _italic/rel/path_, <rel/path>, "
+        b"~~docs/runbook.md~~, <em>fast</em>, <code>rel/path</code>, "
+        b"Check **/file.md and **the runbook** first, Check */file.md and *the runbook* first, "
+        b"Check ~~/file.md and ~~the runbook~~ first, Check _/file.md and _the runbook_ first, "
+        b"Check ***/file.md and ***the runbook*** first, Check ___/file.md and ___the runbook___ first.\n\n"
+        b"Check **/file.md\n\nThen match docs/**\n\nCheck **/file.md\r\n\r\nThen **match** docs/**\n\n"
+        b"# Heading **/file.md\nThen **the runbook** first\n\n"
+        b"- item 1 **/file.md\n- item 2 **the runbook** first\n\n"
+        b"1. first **/file.md\n2. second **the runbook** first\n\n"
+        b"> quote **/file.md\n\n> **the runbook**\n\n"
+        b"<div><em>fast</em></div>, <code>**rel/path**</code>, "
+        b"<a><b><c><d><e><f>docs/runbook.md</f></e></d></c></b></a>, "
+        + ("**a " * 300).encode("ascii")
+        + b"docs/runbook.md"
+        + (" b**" * 300).encode("ascii")
+        + b", "
+        + ("Check */rel/path _rel/path ~rel/path " * 200).encode("ascii")
+        + b"notes/donn\xc3\xa9es/, "
+        b"notes/donn\xc3\xa9es/r\xc3\xa9sum\xc3\xa9.md, v2.1, ratio 1/2.5.\n"
+    )
+    for gate in ("batch", "merge", "default_switch"):
+        _run_clean_content_through_gate(gate, rel_body, "rel")
     for clean_block in (
         b"Check **/file.md\n\nThen match docs/**\n",
         b"Check **/file.md\r\n\r\nThen **match** docs/**\n",
@@ -2700,188 +2725,238 @@ def test_project_content_gate_allows_clean_relative_paths() -> None:
         b"- item 1 **/file.md\n- item 2 **the runbook** first\n",
         b"1. first **/file.md\n2. second **the runbook** first\n",
         b"> quote **/file.md\n\n> **the runbook**\n",
-        b"> quote 1 **/file.md\n> > quote 2 **the runbook**\n",
-        b"- a\n    - **/file.md\n    - docs/**\n",
-        b"    - **/file.md\n  - docs/**\n",
-        b"H1\n===\n**/file.md\nSub\n===\ndocs/**\n",
-        b"H1\n---\n**/file.md\nSub\n---\ndocs/**\n",
-        b"<em>docs</em>/runbook.md\n",
-        b"**docs**/runbook.md\n",
-        b"<code>my</code>/rel/path\n",
-        b"<a href=docs/guide/>docs</a>\n",
-        b'<a title="builds/cache/">docs</a>\n',
-        b"<br/>docs/runbook.md\n",
         b"<a><b><c><d><e><f>docs/runbook.md</f></e></d></c></b></a>\n",
         (("**a " * 300) + "docs/runbook.md" + (" b**" * 300) + "\n").encode("ascii"),
         ("Check */rel/path _rel/path ~rel/path " * 400).encode("ascii"),
-        ("<em>fast</em> " * 3000).encode("ascii"),
     ):
         assert check_project_content((SkillResource("SKILL.md", clean_block),)) == ()
 
 
-def test_approve_merge_and_default_switch_block_numeric_and_backtick_paths() -> None:
-    """Round-4 F4: approve_variant_merge & apply_default_switch enforce numeric/backtick path ban live."""
-    # 1. approve_variant_merge catches `/2026` & `/build-cache` if stored proposal was tampered cleanly via digest
-    m_store, m_refs, var_a, var_b = _setup_deploy_merge_fixture()
-    prop = m_store.propose_variant_merge(
-        m_refs.operator_cli,
-        proposal_id="merge-path-live",
-        owner_id=m_refs.owner_id,
-        group_id="grp-deploy",
-        variant_a_ref=var_a.ref,
-        variant_b_ref=var_b.ref,
-        new_skill_id="skill-deploy-path-live",
-        new_variant_id="var-path-live",
-        merged_resources=(SkillResource("SKILL.md", b"# Deploy\nClean draft.\n"),),
-    )
-    bad_merged = (
-        SkillResource("SKILL.md", b"# Deploy\nClean draft.\n"),
-        SkillResource(
-            "examples.md",
+@pytest.mark.parametrize("gate", ("batch", "merge", "default_switch"))
+@pytest.mark.parametrize(
+    ("case_id", "snippet"),
+    [
+        pytest.param(
+            "blockquote_depth_change",
+            b"> quote 1 **/file.md\n> > quote 2 **the runbook**\n\n> quote 1 **/file.md\n> > quote 2 docs/**\n",
+            id="blockquote_depth_change",
+        ),
+        pytest.param(
+            "blockquote_nested_list",
+            b"> - **/file.md\n> - docs/**\n\n> > quote 2 **/file.md\n> - docs/**\n",
+            id="blockquote_nested_list",
+        ),
+        pytest.param(
+            "fence_info_isolated",
+            b"```text **/file.md\nline\n```\n\ndocs/**\n\n~~~text **/file.md\nline\n~~~\n\ndocs/**\n",
+            id="fence_info_isolated",
+        ),
+        pytest.param(
+            "indented_list_siblings",
+            b"- a\n    - **/file.md\n    - docs/**\n\n    - **/file.md\n  - docs/**\n",
+            id="indented_list_siblings",
+        ),
+        pytest.param(
+            "setext_headings",
+            b"H1\n===\n**/file.md\nSub\n===\ndocs/**\n\nH2\n---\n**/file.md\nSub2\n---\ndocs/**\n",
+            id="setext_headings",
+        ),
+        pytest.param(
+            "inline_html_zero_space",
             (
-                b"Cache `/build-cache`, `/2026.1`, **/builds/cache/**, */2026.1*, "
-                b"~~/~~cache/file.md~~, </builds/cache/>, /~~cache/file.md, and `/donn\xc3\xa9es` logs.\n"
+                b"<em>docs</em>/runbook.md, docs<em>/runbook.md</em>, **docs**/runbook.md, "
+                b"<code>my</code>/rel/path, <em>**docs**</em>/runbook.md\n"
             ),
+            id="inline_html_zero_space",
         ),
-    )
-    tampered_prop = replace(
-        prop,
-        merged_resources=bad_merged,
-        closure_resource_digests=tuple(r.to_resource_digest() for r in sorted(bad_merged, key=lambda x: x.name)),
-        merged_ref_digest=compute_skill_version_digest(prop.new_skill_id, bad_merged),
-    )
-    m_store.merge_proposals[prop.proposal_id] = tampered_prop
-    m_sig, m_msg = _signed_merge(m_store, m_refs, tampered_prop)
-    rp_m = {m_refs.repo_x: m_refs.principal_x, m_refs.repo_y: m_refs.principal_y}
-    before_m = m_store.capture_state(repo_principals=rp_m)
-    with pytest.raises(BrainError) as m_err:
-        m_store.approve_variant_merge(
-            m_refs.operator_cli, tampered_prop.proposal_id, m_msg, m_refs.signer.signer_id, m_sig, now=m_store.now
-        )
-    assert m_err.value.code is ErrorCode.INVALID_INPUT
-    assert "project_content_rejected:examples.md:absolute_path" in m_err.value.message
-    assert_promotion_state_unchanged(before_m, m_store.capture_state(repo_principals=rp_m))
+        pytest.param(
+            "html_quoted_gt_and_void_tags",
+            (
+                b'<a title=">" href=docs/guide/>docs</a>\n\n'
+                b"<area> <base> <br> <col> <embed> <hr> <img> <input> <link> <meta> "
+                b"<param> <source> <track> <wbr> docs/runbook.md\n\n"
+                + (b"<input type=text>" * 7)
+                + b"\n"
+            ),
+            id="html_quoted_gt_and_void_tags",
+        ),
+        pytest.param(
+            "linear_scale_3000_tags",
+            ("<em>fast</em> " * 3000).encode("ascii") + b"docs/runbook.md\n",
+            id="linear_scale_3000_tags",
+        ),
+    ],
+)
+def test_project_content_gate_allows_markdown_and_html_clean_blocks(
+    gate: Literal["batch", "merge", "default_switch"],
+    case_id: str,
+    snippet: bytes,
+) -> None:
+    """Round-12/13 positive twins: each block/HTML structural case passes every promotion gate independently."""
+    assert check_project_content((SkillResource("SKILL.md", snippet),)) == ()
+    _run_clean_content_through_gate(gate, snippet, case_id)
 
-    for idx, wrapper_body in enumerate(
-        (
-            b"Danger ***/builds/cache/*** here.\n",
-            b"Danger ___/builds/cache/___ here.\n",
-            b"Danger _**/builds/cache/**_ here.\n",
-            b"Nested **/builds/cache/ (see **the runbook**) first** here.\n",
-            b"<div><em>/builds/cache/</em></div>\n",
-            b"# **/builds/cache/**\n",
-            b"> **Read\n> /builds/cache/**\n",
-            b"<a href=/builds/cache/>docs</a>\n",
-            (("**a " * 200) + "/builds/cache/" + (" b**" * 200) + "\n").encode("ascii"),
+
+@pytest.mark.parametrize(
+    ("label", "payload", "expected"),
+    [
+        pytest.param(
+            "hr_nonmatching", ("***" + (" " * 12000) + "x\n").encode("ascii"), (), id="hr_nonmatching"
         ),
-        start=1,
-    ):
-        iso_prop = m_store.propose_variant_merge(
+        pytest.param(
+            "dash_nonmatching", ("---" + (" " * 12000) + "x\n").encode("ascii"), (), id="dash_nonmatching"
+        ),
+        pytest.param(
+            "html_unclosed_nonmatching",
+            ("<a " + (" " * 12000) + "x\n").encode("ascii"),
+            (),
+            id="html_unclosed_nonmatching",
+        ),
+        pytest.param(
+            "html_unclosed_with_later_tag",
+            ("<a " + (" " * 12000) + "x <b>y</b>\n").encode("ascii"),
+            (),
+            id="html_unclosed_with_later_tag",
+        ),
+        pytest.param(
+            "angle_repeated_unclosed", ("</x " * 4000 + "\n").encode("ascii"), (), id="angle_repeated_unclosed"
+        ),
+        pytest.param("hr_matching", ("***" + (" " * 12000) + "\n").encode("ascii"), (), id="hr_matching"),
+        pytest.param("html_matching", ("<a" + (" " * 12000) + ">docs</a>\n").encode("ascii"), (), id="html_matching"),
+        pytest.param(
+            "inline_3000_tags", (("<em>fast</em> " * 3000) + "\n").encode("ascii"), (), id="inline_3000_tags"
+        ),
+    ],
+)
+def test_project_content_gate_linear_scaling_on_matching_and_nonmatching_inputs(
+    label: str,
+    payload: bytes,
+    expected: tuple[str, ...],
+) -> None:
+    """Round-13 Imp #4: matching and nonmatching Setext/HR and HTML inputs run in strict O(N) time."""
+    started = time.perf_counter()
+    got = check_project_content((SkillResource("SKILL.md", payload),))
+    elapsed = time.perf_counter() - started
+    assert got == expected, f"{label}: unexpected hits {got!r}"
+    assert elapsed < 0.25, f"{label}: non-linear scan took {elapsed:.3f}s"
+
+
+@pytest.mark.parametrize("gate", ("approve_merge", "apply_default_switch"))
+@pytest.mark.parametrize(
+    ("case_id", "ex_body"),
+    [
+        (
+            "numeric_and_backtick_bundle",
+            b"Cache `/build-cache`, `/2026.1`, **/builds/cache/**, */2026.1*, "
+            b"~~/~~cache/file.md~~, </builds/cache/>, /~~cache/file.md, and `/donn\xc3\xa9es` logs.\n",
+        ),
+        ("wrap_triple_star", b"Danger ***/builds/cache/*** here.\n"),
+        ("wrap_triple_under", b"Danger ___/builds/cache/___ here.\n"),
+        ("wrap_under_star", b"Danger _**/builds/cache/**_ here.\n"),
+        ("wrap_nested_bold", b"Nested **/builds/cache/ (see **the runbook**) first** here.\n"),
+        ("wrap_div_em", b"<div><em>/builds/cache/</em></div>\n"),
+        ("wrap_heading", b"# **/builds/cache/**\n"),
+        ("wrap_blockquote_same_depth", b"> **Read\n> /builds/cache/**\n"),
+        ("wrap_blockquote_lazy", b"> **Read\n/builds/cache/**\n"),
+        ("wrap_fence_info", b"```text /builds/cache/\nx\n```\n"),
+        ("wrap_href_unquoted", b"<a href=/builds/cache/>docs</a>\n"),
+        ("wrap_attr_quoted_gt", b'<a title=">" href=/builds/cache/>docs</a>\n'),
+        ("wrap_bold_before_em", b"**/builds/cache/**<em>next</em>\n"),
+        ("wrap_deep_bold", (("**a " * 200) + "/builds/cache/" + (" b**" * 200) + "\n").encode("ascii")),
+    ],
+)
+def test_approve_merge_and_default_switch_block_numeric_and_backtick_paths(
+    gate: Literal["approve_merge", "apply_default_switch"],
+    case_id: str,
+    ex_body: bytes,
+) -> None:
+    """Round-4/13 F4: approve_variant_merge & apply_default_switch isolate and reject every wrapper class."""
+    if gate == "approve_merge":
+        m_store, m_refs, var_a, var_b = _setup_deploy_merge_fixture()
+        prop = m_store.propose_variant_merge(
             m_refs.operator_cli,
-            proposal_id=f"merge-wrap-live-{idx}",
+            proposal_id=f"merge-path-{case_id}",
             owner_id=m_refs.owner_id,
             group_id="grp-deploy",
             variant_a_ref=var_a.ref,
             variant_b_ref=var_b.ref,
-            new_skill_id=f"skill-deploy-wrap-{idx}",
-            new_variant_id=f"var-wrap-{idx}",
+            new_skill_id=f"skill-deploy-{case_id}",
+            new_variant_id=f"var-{case_id}",
             merged_resources=(SkillResource("SKILL.md", b"# Deploy\nClean draft.\n"),),
         )
-        iso_bad = (
+        bad_merged = (
             SkillResource("SKILL.md", b"# Deploy\nClean draft.\n"),
-            SkillResource("examples.md", wrapper_body),
-        )
-        iso_tampered = replace(
-            iso_prop,
-            merged_resources=iso_bad,
-            closure_resource_digests=tuple(r.to_resource_digest() for r in sorted(iso_bad, key=lambda x: x.name)),
-            merged_ref_digest=compute_skill_version_digest(iso_prop.new_skill_id, iso_bad),
-        )
-        m_store.merge_proposals[iso_prop.proposal_id] = iso_tampered
-        iso_sig, iso_msg = _signed_merge(m_store, m_refs, iso_tampered)
-        before_iso = m_store.capture_state(repo_principals=rp_m)
-        with pytest.raises(BrainError) as iso_err:
-            m_store.approve_variant_merge(
-                m_refs.operator_cli,
-                iso_tampered.proposal_id,
-                iso_msg,
-                m_refs.signer.signer_id,
-                iso_sig,
-                now=m_store.now,
-            )
-        assert iso_err.value.code is ErrorCode.INVALID_INPUT
-        assert "project_content_rejected:examples.md:absolute_path" in iso_err.value.message
-        assert_promotion_state_unchanged(before_iso, m_store.capture_state(repo_principals=rp_m))
-
-    # 2. apply_default_switch catches `/2026` in candidate accompanying examples.md
-    for cand_idx, (vid_suffix, ex_body) in enumerate(
-        (
-            (
-                "path",
-                b"Dump `/2026.1`, `/builds/cache/`, **/builds/cache/**, "
-                b"</builds/cache/>, /~~cache/file.md, and /donn\xc3\xa9es artifacts.\n",
-            ),
-            ("wrap3", b"Danger ***/builds/cache/*** here.\n"),
-            ("wrapu3", b"Danger ___/builds/cache/___ here.\n"),
-            ("wrapub", b"Danger _**/builds/cache/**_ here.\n"),
-            ("wrapnest", b"Nested **/builds/cache/ (see **the runbook**) first** here.\n"),
-            ("wrapdiv", b"<div><em>/builds/cache/</em></div>\n"),
-            ("wraphd", b"# **/builds/cache/**\n"),
-            ("wrapbq", b"> **Read\n> /builds/cache/**\n"),
-            ("wraphref", b"<a href=/builds/cache/>docs</a>\n"),
-            ("wrapdeep", (("**a " * 200) + "/builds/cache/" + (" b**" * 200) + "\n").encode("ascii")),
-        )
-    ):
-        d_store, d_refs, _da, _db = _setup_default_group_with_evidence(DEFAULT_MIN_READ_ACKS, DEFAULT_MIN_READ_ACKS)
-        cand_res = (
-            SkillResource("SKILL.md", b"# Candidate Path\nClean.\n"),
             SkillResource("examples.md", ex_body),
         )
-        cand_sid = f"skill-def-{vid_suffix}"
-        cand_rec = SkillVersionRecord(
-            ref=SkillRef(cand_sid, 1, 1, compute_skill_version_digest(cand_sid, cand_res)),
-            owner_id=d_refs.owner_id,
-            source_repo_id=d_refs.repo_y,
-            group_id="grp-def",
-            variant_id=f"var-{vid_suffix}",
-            scope=SkillScope.OWNER,
-            status=SkillStatus.ACTIVE,
-            resources=cand_res,
-            lineage=frozenset(),
+        tampered_prop = replace(
+            prop,
+            merged_resources=bad_merged,
+            closure_resource_digests=tuple(r.to_resource_digest() for r in sorted(bad_merged, key=lambda x: x.name)),
+            merged_ref_digest=compute_skill_version_digest(prop.new_skill_id, bad_merged),
         )
-        d_store.add_skill(cand_rec, set_project_head=False, set_owner_head=True)
-        p_cand1 = d_store.registered_principals["p-cand-1"]
-        p_cand2 = d_store.registered_principals["p-cand-2"]
-        d_store.set_pin(SkillPinRecord(d_refs.owner_id, "repo-cand-1", "grp-def", cand_rec.ref))
-        d_store.set_pin(SkillPinRecord(d_refs.owner_id, "repo-cand-2", "grp-def", cand_rec.ref))
-        for idx in range(DEFAULT_MIN_READ_ACKS):
-            _record_delivery_usage(
-                d_store,
-                p_cand1 if idx % 2 == 0 else p_cand2,
-                "repo-cand-1" if idx % 2 == 0 else "repo-cand-2",
-                cand_rec,
-                event_id=f"u-path-{cand_idx}-{idx}",
-                task_id=f"task-path-{cand_idx}-{idx}",
-                observed_at=d_store.now,
-                has_read_ack=True,
-                task_succeeded=True,
-                served_receipt_id=f"sr-path-{cand_idx}-{idx}",
-                read_ack_id=f"ack-path-{cand_idx}-{idx}",
+        m_store.merge_proposals[prop.proposal_id] = tampered_prop
+        m_sig, m_msg = _signed_merge(m_store, m_refs, tampered_prop)
+        rp_m = {m_refs.repo_x: m_refs.principal_x, m_refs.repo_y: m_refs.principal_y}
+        before_m = m_store.capture_state(repo_principals=rp_m)
+        with pytest.raises(BrainError) as m_err:
+            m_store.approve_variant_merge(
+                m_refs.operator_cli, tampered_prop.proposal_id, m_msg, m_refs.signer.signer_id, m_sig, now=m_store.now
             )
-        ev = d_store.evaluate_default_switch(
-            d_refs.owner_id, "grp-def", f"var-{vid_suffix}", config=DefaultThresholdConfig()
+        assert m_err.value.code is ErrorCode.INVALID_INPUT
+        assert "project_content_rejected:examples.md:absolute_path" in m_err.value.message
+        assert_promotion_state_unchanged(before_m, m_store.capture_state(repo_principals=rp_m))
+        return
+
+    d_store, d_refs, _da, _db = _setup_default_group_with_evidence(DEFAULT_MIN_READ_ACKS, DEFAULT_MIN_READ_ACKS)
+    cand_res = (
+        SkillResource("SKILL.md", b"# Candidate Path\nClean.\n"),
+        SkillResource("examples.md", ex_body),
+    )
+    cand_sid = f"skill-def-{case_id}"
+    cand_rec = SkillVersionRecord(
+        ref=SkillRef(cand_sid, 1, 1, compute_skill_version_digest(cand_sid, cand_res)),
+        owner_id=d_refs.owner_id,
+        source_repo_id=d_refs.repo_y,
+        group_id="grp-def",
+        variant_id=f"var-{case_id}",
+        scope=SkillScope.OWNER,
+        status=SkillStatus.ACTIVE,
+        resources=cand_res,
+        lineage=frozenset(),
+    )
+    d_store.add_skill(cand_rec, set_project_head=False, set_owner_head=True)
+    p_cand1 = d_store.registered_principals["p-cand-1"]
+    p_cand2 = d_store.registered_principals["p-cand-2"]
+    d_store.set_pin(SkillPinRecord(d_refs.owner_id, "repo-cand-1", "grp-def", cand_rec.ref))
+    d_store.set_pin(SkillPinRecord(d_refs.owner_id, "repo-cand-2", "grp-def", cand_rec.ref))
+    for idx in range(DEFAULT_MIN_READ_ACKS):
+        _record_delivery_usage(
+            d_store,
+            p_cand1 if idx % 2 == 0 else p_cand2,
+            "repo-cand-1" if idx % 2 == 0 else "repo-cand-2",
+            cand_rec,
+            event_id=f"u-path-{case_id}-{idx}",
+            task_id=f"task-path-{case_id}-{idx}",
+            observed_at=d_store.now,
+            has_read_ack=True,
+            task_succeeded=True,
+            served_receipt_id=f"sr-path-{case_id}-{idx}",
+            read_ack_id=f"ack-path-{case_id}-{idx}",
         )
-        assert ev.eligible is True and ev.proposal is not None
-        d_sig, d_msg = _signed_default_switch(d_store, d_refs, ev.proposal)
-        rp_d = {d_refs.repo_x: d_refs.principal_x, d_refs.repo_y: d_refs.principal_y}
-        before_d = d_store.capture_state(repo_principals=rp_d)
-        with pytest.raises(BrainError) as d_err:
-            d_store.apply_default_switch(
-                d_refs.operator_cli, ev.proposal, d_msg, d_refs.signer.signer_id, d_sig, now=d_store.now
-            )
-        assert d_err.value.code is ErrorCode.INVALID_INPUT
-        assert "project_content_rejected:examples.md:absolute_path" in d_err.value.message
-        assert_promotion_state_unchanged(before_d, d_store.capture_state(repo_principals=rp_d))
+    ev = d_store.evaluate_default_switch(
+        d_refs.owner_id, "grp-def", f"var-{case_id}", config=DefaultThresholdConfig()
+    )
+    assert ev.eligible is True and ev.proposal is not None
+    d_sig, d_msg = _signed_default_switch(d_store, d_refs, ev.proposal)
+    rp_d = {d_refs.repo_x: d_refs.principal_x, d_refs.repo_y: d_refs.principal_y}
+    before_d = d_store.capture_state(repo_principals=rp_d)
+    with pytest.raises(BrainError) as d_err:
+        d_store.apply_default_switch(
+            d_refs.operator_cli, ev.proposal, d_msg, d_refs.signer.signer_id, d_sig, now=d_store.now
+        )
+    assert d_err.value.code is ErrorCode.INVALID_INPUT
+    assert "project_content_rejected:examples.md:absolute_path" in d_err.value.message
+    assert_promotion_state_unchanged(before_d, d_store.capture_state(repo_principals=rp_d))
 
 
 def test_project_content_gate_rejects_forbidden_resource_filenames() -> None:
@@ -3534,12 +3609,66 @@ def test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpecte
         assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
     store.admitted_owner_delivery_indices.clear()
 
-    event_keys = getattr(store, "recorded_usage_event_keys", None)
-    assert isinstance(event_keys, set), "expected identity-scoped recorded_usage_event_keys ledger"
-    event_keys.add((refs.owner_id, refs.repo_y, refs.principal_y.principal_id, "u-snap"))
-    with pytest.raises(AssertionError, match="recorded_usage_event_keys changed unexpectedly"):
-        assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))
-    event_keys.clear()
+    # Behavioral replay-lock check: an authenticated local_file event prevents mcp_delivery replay mutation
+    snap_store, snap_refs = build_repo_xy_batch_dataset()
+    snap_manifest, snap_sig, snap_msg = _signed_batch(snap_store, snap_refs, (snap_refs.alpha_v2, snap_refs.beta_v1))
+    snap_store.commit_batch_promotion(
+        snap_refs.operator_cli, snap_manifest, snap_msg, snap_refs.signer.signer_id, snap_sig, now=snap_store.now
+    )
+    snap_dlv = snap_store.create_delivery(
+        snap_refs.principal_y, snap_refs.repo_y, "task-snap-dedup", (snap_refs.beta_v1.ref,)
+    )
+    snap_rcpt = snap_store.get_artifact(
+        snap_refs.principal_y,
+        snap_refs.repo_y,
+        snap_refs.beta_v1.ref,
+        delivery_id=snap_dlv,
+        task_id="task-snap-dedup",
+        now=snap_store.now,
+    )
+    assert snap_rcpt.served_receipt_id is not None
+    snap_store.record_usage(
+        SkillUsageEvent(
+            event_id="u-snap-beh",
+            owner_id=snap_refs.owner_id,
+            repo_id=snap_refs.repo_y,
+            task_id="task-snap-dedup",
+            group_id=snap_refs.beta_v1.group_id,
+            variant_id=snap_refs.beta_v1.variant_id,
+            skill_ref=snap_refs.beta_v1.ref,
+            channel="local_file",
+            has_served_receipt=False,
+            has_read_ack=False,
+            task_succeeded=True,
+            observed_at=snap_store.now,
+            principal_id=snap_refs.principal_y.principal_id,
+        ),
+        principal=snap_refs.principal_y,
+    )
+    snap_rp = {snap_refs.repo_x: snap_refs.principal_x, snap_refs.repo_y: snap_refs.principal_y}
+    snap_locked = snap_store.capture_state(repo_principals=snap_rp)
+    snap_store.record_usage(
+        SkillUsageEvent(
+            event_id="u-snap-beh",
+            owner_id=snap_refs.owner_id,
+            repo_id=snap_refs.repo_y,
+            task_id="task-snap-dedup",
+            group_id=snap_refs.beta_v1.group_id,
+            variant_id=snap_refs.beta_v1.variant_id,
+            skill_ref=snap_refs.beta_v1.ref,
+            channel="mcp_delivery",
+            has_served_receipt=True,
+            has_read_ack=True,
+            task_succeeded=True,
+            observed_at=snap_store.now,
+            served_receipt_id=snap_rcpt.served_receipt_id,
+            read_ack_id="ack-snap-beh",
+            delivery_id=snap_dlv,
+            principal_id=snap_refs.principal_y.principal_id,
+        ),
+        principal=snap_refs.principal_y,
+    )
+    assert_promotion_state_unchanged(snap_locked, snap_store.capture_state(repo_principals=snap_rp))
     store.trust_generation += 1
     with pytest.raises(AssertionError, match="trust_generation changed unexpectedly"):
         assert_promotion_state_unchanged(base, store.capture_state(repo_principals=rp))

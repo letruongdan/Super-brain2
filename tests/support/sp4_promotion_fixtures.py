@@ -98,26 +98,39 @@ def _compile_inline_spec(
 
 
 _PAIRED_INLINE_SPECS: tuple[tuple[str, re.Pattern[str], re.Pattern[str], re.Pattern[str]], ...] = (
-    _compile_inline_spec("***", "*", r"\s(\[\"'=,:<~", r"\s)\]}}\"'.,;!?:>~"),
-    _compile_inline_spec("**", "*", r"\s(\[\"'=,:<~", r"\s)\]}}\"'.,;!?:>~"),
-    _compile_inline_spec("*", "*", r"\s(\[\"'=,:<~", r"\s)\]}}\"'.,;!?:>~"),
-    _compile_inline_spec("___", "_", r"\s(\[\"'=,:<~*", r"\s)\]}}\"'.,;!?:>~*"),
-    _compile_inline_spec("__", "_", r"\s(\[\"'=,:<~*", r"\s)\]}}\"'.,;!?:>~*"),
-    _compile_inline_spec("_", "_", r"\s(\[\"'=,:<~*", r"\s)\]}}\"'.,;!?:>~*"),
-    _compile_inline_spec("~~", "~", r"\s(\[\"'=,:<*_", r"\s)\]}}\"'.,;!?:>*_"),
+    _compile_inline_spec("***", "*", r"\s(\[\"'=,:<>~", r"\s)\]}}\"'.,;!?:<>~"),
+    _compile_inline_spec("**", "*", r"\s(\[\"'=,:<>~", r"\s)\]}}\"'.,;!?:<>~"),
+    _compile_inline_spec("*", "*", r"\s(\[\"'=,:<>~", r"\s)\]}}\"'.,;!?:<>~"),
+    _compile_inline_spec("___", "_", r"\s(\[\"'=,:<>~*", r"\s)\]}}\"'.,;!?:<>~*"),
+    _compile_inline_spec("__", "_", r"\s(\[\"'=,:<>~*", r"\s)\]}}\"'.,;!?:<>~*"),
+    _compile_inline_spec("_", "_", r"\s(\[\"'=,:<>~*", r"\s)\]}}\"'.,;!?:<>~*"),
+    _compile_inline_spec("~~", "~", r"\s(\[\"'=,:<>_*", r"\s)\]}}\"'.,;!?:<>_*"),
 )
 _QUOTE_PREFIX_RE = re.compile(r"^(?:[ \t]{0,3}>[ \t]?)+")
 _ATX_HEADING_RE = re.compile(r"^[ \t]{0,3}#{1,6}(?:[ \t]|$)")
 _LIST_START_RE = re.compile(r"^[ \t]*(?:[-*+][ \t]+|\d{1,9}[.)][ \t]+)")
-_SETEXT_OR_HR_RE = re.compile(
-    r"^[ \t]{0,3}(?:=+|-+|`{3,}.*|~{3,}.*|(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})[ \t]*$"
-)
+_FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})(.*)$")
+_HTML_VOID_TAGS = frozenset({
+    "area",
+    "base",
+    "br",
+    "col",
+    "embed",
+    "hr",
+    "img",
+    "input",
+    "link",
+    "meta",
+    "param",
+    "source",
+    "track",
+    "wbr",
+})
 _HTML_BLOCK_OR_VOID_TAGS = frozenset({
     "address",
     "article",
     "aside",
     "blockquote",
-    "br",
     "dd",
     "details",
     "dialog",
@@ -137,8 +150,6 @@ _HTML_BLOCK_OR_VOID_TAGS = frozenset({
     "h6",
     "header",
     "hgroup",
-    "hr",
-    "img",
     "li",
     "main",
     "nav",
@@ -154,12 +165,8 @@ _HTML_BLOCK_OR_VOID_TAGS = frozenset({
     "thead",
     "tr",
     "ul",
-    "wbr",
-})
-_HTML_VOID_TAGS = frozenset({"br", "hr", "img", "wbr"})
-_HTML_TAG_OR_ANGLE_RE = re.compile(
-    r"<(/?)([A-Za-z][A-Za-z0-9-]*)(\s+[^<>]*|/)?>|<([^<>\s][^<>]*?)>"
-)
+}) | _HTML_VOID_TAGS
+_HTML_TAG_START_RE = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9-]*)(?=[\s/>])")
 _ABS_POSIX_AT_START_MULTI_RE = re.compile(
     rf"/(?!/)(?:{_POSIX_SEG_CHARS}/)+{_POSIX_SEG_CHARS}/?(?=$|[\s)\]}}\"'.,;!?`:<])"
 )
@@ -169,11 +176,28 @@ _ABS_POSIX_AT_START_ROOT_RE = re.compile(
 _MAX_WRAPPER_PASSES = 6
 
 
+def _is_setext_or_hr(line: str) -> bool:
+    """Detect Setext underlines and thematic breaks in strict O(N) time without regex backtracking."""
+    stripped = line.lstrip(" \t")
+    if len(line) - len(stripped) > 3:
+        return False
+    core = stripped.rstrip(" \t")
+    if not core:
+        return False
+    ch = core[0]
+    if ch in ("=", "-") and all(c == ch for c in core):
+        return True
+    if ch in ("*", "-", "_") and all(c in (ch, " ", "\t") for c in core):
+        return core.count(ch) >= 3
+    return False
+
+
 def _iter_inline_blocks(text: str) -> list[str]:
-    """Split Markdown text into paragraph/block-bounded inline segments in a single linear pass."""
+    """Split Markdown text into container/paragraph blocks, scanning fence info strings and lazy quotes."""
     blocks: list[str] = []
     current: list[str] = []
     cur_quote_depth = 0
+    open_fence: tuple[str, int, int] | None = None
 
     def _flush() -> None:
         if current:
@@ -184,20 +208,58 @@ def _iter_inline_blocks(text: str) -> list[str]:
         quote_m = _QUOTE_PREFIX_RE.match(raw_line)
         q_depth = quote_m.group(0).count(">") if quote_m else 0
         line = raw_line[quote_m.end() :] if quote_m else raw_line
-        if q_depth != cur_quote_depth:
-            _flush()
-            cur_quote_depth = q_depth
+
+        if open_fence is not None:
+            f_char, f_len, f_q = open_fence
+            if q_depth < f_q:
+                _flush()
+                open_fence = None
+            else:
+                stripped = line.lstrip(" \t")
+                core = stripped.rstrip(" \t")
+                if len(line) - len(stripped) <= 3 and len(core) >= f_len and all(c == f_char for c in core):
+                    _flush()
+                    cur_quote_depth = q_depth
+                    open_fence = None
+                    continue
+                _flush()
+                if line.strip():
+                    blocks.append(line)
+                continue
+
         if not line.strip():
             _flush()
+            cur_quote_depth = q_depth
             continue
-        if _ATX_HEADING_RE.match(line):
+
+        fence_m = _FENCE_RE.match(line)
+        if fence_m is not None:
+            marker, info = fence_m.group(1), fence_m.group(2)
+            if not (marker[0] == "`" and "`" in info):
+                _flush()
+                cur_quote_depth = q_depth
+                if info.strip():
+                    blocks.append(info)
+                open_fence = (marker[0], len(marker), q_depth)
+                continue
+
+        is_atx = _ATX_HEADING_RE.match(line) is not None
+        is_setext_hr = _is_setext_or_hr(line)
+        is_list = _LIST_START_RE.match(line) is not None
+        if q_depth > cur_quote_depth or (
+            q_depth < cur_quote_depth and (is_atx or is_setext_hr or is_list or not current)
+        ):
+            _flush()
+            cur_quote_depth = q_depth
+
+        if is_atx:
             _flush()
             blocks.append(line)
             continue
-        if _SETEXT_OR_HR_RE.match(line):
+        if is_setext_hr:
             _flush()
             continue
-        if _LIST_START_RE.match(line):
+        if is_list:
             _flush()
         current.append(line)
     _flush()
@@ -250,55 +312,137 @@ def _mask_balanced_inline_pairs(
     return changed
 
 
-def _strip_tags_and_scan_attrs(block: str) -> tuple[str, bool]:
-    """Scan tag attributes, reject over-deep HTML nesting, and strip tags in one linear pass."""
+def _find_html_tag_end(
+    text: str, start: int, last_gt: int, unclosed_quotes: set[str]
+) -> int | None:
+    """Scan an HTML tag header linearly in O(N), skipping `>`/`<` inside quoted attribute values."""
+    quote: str | None = None
+    limit = min(len(text), last_gt + 1)
+    for idx in range(start, limit):
+        ch = text[idx]
+        if quote is not None:
+            if ch == quote:
+                quote = None
+        elif ch in ('"', "'") and ch not in unclosed_quotes:
+            quote = ch
+        elif ch == ">":
+            return idx
+        elif ch == "<":
+            return None
+    if quote is not None:
+        unclosed_quotes.add(quote)
+    return None
+
+
+def _peel_markdown_and_boundaries(cur: str) -> tuple[str, bool, set[int], set[int]]:
+    """Peel balanced inline Markdown wrappers while recording adjacent `<`/`>` wrapper boundaries."""
+    keep = [True] * len(cur)
+    md_changed = False
+    for adj_char, run_re, pre_re, post_re in _PAIRED_INLINE_SPECS:
+        if _mask_balanced_inline_pairs(cur, keep, adj_char, run_re, pre_re, post_re):
+            md_changed = True
+    out: list[str] = []
+    sep_before: set[int] = set()
+    sep_after: set[int] = set()
+    text_len = len(cur)
+    for idx, ch in enumerate(cur):
+        if not keep[idx]:
+            continue
+        out_idx = len(out)
+        if ch == "<":
+            if idx == 0 or not keep[idx - 1] or not (cur[idx - 1].isalnum() or cur[idx - 1] in "._-"):
+                sep_before.add(out_idx)
+        elif ch == ">":
+            if idx + 1 < text_len and not keep[idx + 1]:
+                sep_after.add(out_idx + 1)
+        out.append(ch)
+    return "".join(out), md_changed, sep_before, sep_after
+
+
+def _strip_tags_and_scan_attrs(
+    block: str, sep_before: set[int], sep_after: set[int]
+) -> tuple[str, bool, bool]:
+    """Scan comments, quoted-attr HTML tags, and angle wrappers linearly without O(N^2) slicing."""
     open_counts: dict[str, int] = {}
     open_depth = 0
     chunks: list[str] = []
     cursor = 0
-    for match in _HTML_TAG_OR_ANGLE_RE.finditer(block):
-        chunks.append(block[cursor : match.start()])
-        cursor = match.end()
-        raw_name = match.group(2)
-        if raw_name is not None:
-            is_close = bool(match.group(1))
-            tag = raw_name.lower()
-            raw_rest = match.group(3) or ""
-            self_close = (
-                not is_close
-                and raw_rest.endswith("/")
-                and (
-                    len(raw_rest) == 1
-                    or raw_rest[-2].isspace()
-                    or raw_rest[-2] in ('"', "'")
-                    or tag in _HTML_VOID_TAGS
-                )
-            )
-            attrs = raw_rest[:-1] if self_close else raw_rest
-            if attrs and _has_raw_abs_posix(attrs):
-                return "", True
-            if not is_close:
-                if _ABS_POSIX_AT_START_MULTI_RE.match(block, match.end()) or _ABS_POSIX_AT_START_ROOT_RE.match(
-                    block, match.end()
-                ):
-                    return "", True
-                if not self_close and tag not in _HTML_VOID_TAGS:
-                    open_depth += 1
-                    if open_depth > _MAX_WRAPPER_PASSES:
-                        return "", True
-                    open_counts[tag] = open_counts.get(tag, 0) + 1
-                chunks.append(" " if tag in _HTML_BLOCK_OR_VOID_TAGS else "")
-            elif open_counts.get(tag, 0) > 0:
-                open_counts[tag] -= 1
-                open_depth = max(0, open_depth - 1)
-                chunks.append(" " if tag in _HTML_BLOCK_OR_VOID_TAGS else "")
-            else:
-                chunks.append(f" /{raw_name}{attrs} ")
-        else:
-            inner = match.group(4) or ""
-            chunks.append(f" {inner} ")
+    html_changed = False
+    text_len = len(block)
+    last_gt = block.rfind(">")
+    unclosed_quotes: set[str] = set()
+    while last_gt != -1:
+        lt = block.find("<", cursor)
+        if lt == -1 or lt > last_gt:
+            break
+        chunks.append(block[cursor:lt])
+        if block.startswith("<!--", lt):
+            end_c = block.find("-->", lt + 4)
+            if end_c != -1:
+                if _has_raw_abs_posix(block[lt + 4 : end_c]):
+                    return "", True, True
+                chunks.append(" ")
+                cursor = end_c + 3
+                html_changed = True
+                continue
+        hdr = _HTML_TAG_START_RE.match(block, lt)
+        if hdr is not None:
+            gt = _find_html_tag_end(block, hdr.end(), last_gt, unclosed_quotes)
+            if gt is not None:
+                raw_rest = block[hdr.end() : gt]
+                if raw_rest == "" or raw_rest == "/" or raw_rest[0].isspace():
+                    is_close = bool(hdr.group(1))
+                    raw_name = hdr.group(2)
+                    tag = raw_name.lower()
+                    self_close = (
+                        not is_close
+                        and raw_rest.endswith("/")
+                        and (
+                            len(raw_rest) == 1
+                            or raw_rest[-2].isspace()
+                            or raw_rest[-2] in ('"', "'")
+                            or tag in _HTML_VOID_TAGS
+                        )
+                    )
+                    attrs = raw_rest[:-1] if self_close else raw_rest
+                    if attrs and _has_raw_abs_posix(attrs):
+                        return "", True, True
+                    if not is_close:
+                        if lt in sep_before and (
+                            _ABS_POSIX_AT_START_MULTI_RE.match(block, gt + 1)
+                            or _ABS_POSIX_AT_START_ROOT_RE.match(block, gt + 1)
+                        ):
+                            return "", True, True
+                        if not self_close and tag not in _HTML_VOID_TAGS:
+                            open_depth += 1
+                            if open_depth > _MAX_WRAPPER_PASSES:
+                                return "", True, True
+                            open_counts[tag] = open_counts.get(tag, 0) + 1
+                        if tag in _HTML_BLOCK_OR_VOID_TAGS or lt in sep_before or (gt + 1) in sep_after:
+                            chunks.append(" ")
+                    elif open_counts.get(tag, 0) > 0:
+                        open_counts[tag] -= 1
+                        open_depth = max(0, open_depth - 1)
+                        if tag in _HTML_BLOCK_OR_VOID_TAGS or (gt + 1) in sep_after:
+                            chunks.append(" ")
+                    else:
+                        chunks.append(f" /{raw_name}{attrs} ")
+                    cursor = gt + 1
+                    html_changed = True
+                    continue
+        if lt + 1 < text_len and not block[lt + 1].isspace():
+            gt = block.find(">", lt + 1)
+            next_lt = block.find("<", lt + 1)
+            if gt != -1 and (next_lt == -1 or gt < next_lt) and gt > lt + 1:
+                inner = block[lt + 1 : gt]
+                chunks.append(f" {inner} ")
+                cursor = gt + 1
+                html_changed = True
+                continue
+        chunks.append("<")
+        cursor = lt + 1
     chunks.append(block[cursor:])
-    return "".join(chunks), False
+    return "".join(chunks), False, html_changed
 
 
 class SkillScope(StrEnum):
@@ -677,24 +821,21 @@ def verify_ed25519_signature(private_key: Ed25519PrivateKey, message: ApprovalMe
 def _block_has_abs_posix_path(block: str) -> bool:
     if _has_raw_abs_posix(block):
         return True
-    cur, blocked = _strip_tags_and_scan_attrs(block)
-    if blocked:
-        return True
-    if _has_raw_abs_posix(cur):
-        return True
+    cur = block
     for pass_idx in range(_MAX_WRAPPER_PASSES + 1):
-        keep = [True] * len(cur)
-        changed = False
-        for adj_char, run_re, pre_re, post_re in _PAIRED_INLINE_SPECS:
-            if _mask_balanced_inline_pairs(cur, keep, adj_char, run_re, pre_re, post_re):
-                changed = True
-        if not changed:
+        md_cur, md_changed, sep_before, sep_after = _peel_markdown_and_boundaries(cur)
+        if md_changed and _has_raw_abs_posix(md_cur):
+            return True
+        next_cur, blocked, html_changed = _strip_tags_and_scan_attrs(md_cur, sep_before, sep_after)
+        if blocked:
+            return True
+        if _has_raw_abs_posix(next_cur):
+            return True
+        if not md_changed and not html_changed:
             return False
         if pass_idx >= _MAX_WRAPPER_PASSES:
             return True
-        cur = "".join(ch for ch, kept in zip(cur, keep, strict=True) if kept)
-        if _has_raw_abs_posix(cur):
-            return True
+        cur = next_cur
     return True
 
 
