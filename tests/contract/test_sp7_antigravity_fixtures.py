@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -32,54 +32,53 @@ OBJECT_KIND_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 SHA256_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 ISO_UTC_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z$")
 MAX_CAPTURE_ENTRY_BYTES, MAX_CAPTURE_BATCH_EVENTS, MAX_CAPTURE_SEQUENCE = 1_044_480, 1024, (1 << 63) - 1
-FORBIDDEN_CLIENT_CAPTURE_KEYS: frozenset[str] = frozenset(
-    {"source", "source_verification", "exposure_evidence", "session_id", "raw_session_id"}
-)
-CAPTURE_GAP_REASONS: frozenset[str] = frozenset(
-    "hook_timeout outbox_full privacy_rejected corrupted_tail daemon_rejected policy_disabled dropped".split()
-)
+FORBIDDEN_CLIENT_CAPTURE_KEYS = frozenset({"source", "source_verification", "exposure_evidence",
+                                           "session_id", "raw_session_id"})
+CAPTURE_GAP_REASONS = frozenset("hook_timeout outbox_full privacy_rejected corrupted_tail "
+                                "daemon_rejected policy_disabled dropped".split())
 AUTHORITY_ASK_COMMANDS: tuple[str, ...] = (
     "brain init", "brain review approve", "brain review reject", "brain apply", "brain rollback",
     "brain lesson confirm", "brain signer", "brain policy", "brain credential", "brain restore", "brain workspace link",
 )
-_FIXTURE_TOP_KEYS = set(
-    "schema_version evidence_kind host_id observed_surface observed_version observed_os contract_pin cases".split()
-)
-_CASE_KEYS = set(
-    "case_id scenario description sanitized_input expected_outcome waiting_for_data expected_error_code "
-    "expected_envelopes expected_session_segments expected_exposure_evidence model_exchange_proof "
-    "evidence_status assertions".split()
-)
-_INPUT_KEYS = {"channel_kind", "binding", "raw_events"}
-_BINDING_KEYS = {"principal_id", "repo_id", "checkout_id", "producer_stream", "task_id"}
-_EVENT_KEYS = set(
-    "record_kind event_id producer_stream sequence harness_id kind recorded_at payload session_ref "
-    "source_metadata".split()
-)
-_GAP_KEYS = set("record_kind gap_id producer_stream sequence reason recorded_at estimated_count duration_ms".split())
-_SEGMENT_KEYS = {"segment_id", "segment_index", "session_ref", "recipient_profile"}
-_PROFILE_KEYS = {"harness_id", "provider_endpoint_digest", "model_config_digest", "account_digest"}
-_PROOF_KEYS = {"item_digest", "segment_id", "completed_model_call_id", "completed", "recipient_profile"}
-_ASSERTION_KEYS = set(
-    "must_reject_forbidden_keys must_preserve_watermark must_open_new_segment must_not_delete_unacked_event "
-    "expected_contiguous_event_acked_through expected_committed_event_sequences "
-    "expected_acked_producer_gap_sequences".split()
-)
-_L2_REQ_KEYS = {"isolated_profile", "isolated_checkout", "sentinel_execution_observer", "prompt_observer"}
-_L2_ASK_KEYS = set(
-    "case_id command_pattern example_command expected_prompt expected_blocked_without_approval "
-    "execution_observer prompt_observer live_verification_status".split()
-)
-_L2_CTRL_KEYS = set(
-    "case_id command_pattern example_command expected_prompt expected_allowed_execution "
-    "execution_observer live_verification_status".split()
-)
-_RECEIPT_KEYS = set(
-    "schema_version receipt_kind receipt_id host_id host_version observed_surface os shim_build_digest "
-    "config_digest contract_pin task observation_channel observed_calls layer2_verdict outcome "
-    "unverified_points observed_at receipt_digest".split()
-)
-_CALL_KEYS = {"call_id", "command_redacted", "exit_code", "observed_at", "output_digest"}
+_L2_STATUSES = frozenset({"not_run", "unknown", "unsupported", "failed", "verified"})
+_EV_STATUSES = frozenset("fixture_verified_contract fixture_fail_closed fixture_waiting_for_data "
+                         "fixture_unverified_host_field".split())
+_K: dict[str, set[str]] = {
+    k: set(v.split())
+    for k, v in {
+        "top": "schema_version evidence_kind host_id observed_surface observed_version observed_os contract_pin cases",
+        "case": "case_id scenario description sanitized_input expected_outcome waiting_for_data expected_error_code "
+        "expected_envelopes expected_session_segments expected_exposure_evidence model_exchange_proof "
+        "evidence_status assertions",
+        "input": "channel_kind binding raw_events",
+        "binding": "principal_id repo_id checkout_id producer_stream task_id",
+        "event": "record_kind event_id producer_stream sequence harness_id kind recorded_at payload session_ref "
+        "source_metadata",
+        "gap": "record_kind gap_id producer_stream sequence reason recorded_at estimated_count duration_ms",
+        "seg": "segment_id segment_index session_ref recipient_profile",
+        "prof": "harness_id provider_endpoint_digest model_config_digest account_digest",
+        "proof": "item_digest segment_id completed_model_call_id completed recipient_profile",
+        "assert": "must_reject_forbidden_keys must_preserve_watermark must_open_new_segment "
+        "must_not_delete_unacked_event expected_contiguous_event_acked_through "
+        "expected_committed_event_sequences expected_acked_producer_gap_sequences",
+        "l2_top": "schema_version evidence_kind host_id observed_surface observed_version contract_pin "
+        "synthetic_checkout_requirements authority_ask_cases positive_control_cases",
+        "l2_req": "isolated_profile isolated_checkout sentinel_execution_observer prompt_observer",
+        "l2_ask": "case_id command_pattern example_command expected_prompt expected_blocked_without_approval "
+        "execution_observer prompt_observer live_verification_status",
+        "l2_ctrl": "case_id command_pattern example_command expected_prompt expected_allowed_execution "
+        "execution_observer live_verification_status",
+        "rcpt": "schema_version receipt_kind receipt_id host_id host_version observed_surface os shim_build_digest "
+        "config_digest contract_pin task observation_channel observed_calls layer2_verdict outcome "
+        "unverified_points observed_at receipt_digest",
+        "call": "call_id command_redacted exit_code observed_at output_digest",
+    }.items()
+}
+
+
+def _check(cond: bool, msg: str) -> None:
+    if not cond:
+        raise ValueError(msg)
 
 
 def _req_str(value: object, label: str) -> str:
@@ -88,41 +87,29 @@ def _req_str(value: object, label: str) -> str:
     return value
 
 
-def _req_strs(mapping: Mapping[str, Any], *labels: str) -> None:
-    for label in labels:
-        _req_str(mapping[label], label)
-
-
 def _req_bool(value: object, label: str) -> bool:
-    if type(value) is not bool:
+    if not isinstance(value, bool):
         raise ValueError(f"{label} must be bool")
     return value
 
 
 def _req_int(value: object, label: str, *, min_value: int = 0, max_value: int | None = None) -> int:
-    if type(value) is not int or value < min_value:
-        raise ValueError(f"{label} must be strict int >= {min_value}")
-    if max_value is not None and value > max_value:
-        raise ValueError(f"{label} exceeds max {max_value}")
+    _check(type(value) is int and value >= min_value, f"{label} must be strict int >= {min_value}")
+    assert isinstance(value, int)
+    if max_value is not None:
+        _check(value <= max_value, f"{label} exceeds max {max_value}")
     return value
 
 
 def _req_match(pattern: re.Pattern[str], value: object, label: str) -> str:
     s = _req_str(value, label)
-    if pattern.fullmatch(s) is None:
-        raise ValueError(f"{label} fails pattern: {s!r}")
+    _check(pattern.fullmatch(s) is not None, f"{label} fails pattern: {s!r}")
     return s
-
-
-def _req_matches(pattern: re.Pattern[str], mapping: Mapping[str, Any], *labels: str) -> None:
-    for label in labels:
-        _req_match(pattern, mapping[label], label)
 
 
 def _req_iso_utc(value: object, label: str) -> str:
     s = _req_match(ISO_UTC_RE, value, label)
-    if datetime.fromisoformat(s[:-1] + "+00:00").astimezone(UTC).utcoffset() != timedelta(0):
-        raise ValueError(f"{label} must be UTC")
+    _check(datetime.fromisoformat(s[:-1] + "+00:00").astimezone(UTC).utcoffset() == timedelta(0), f"{label} not UTC")
     return s
 
 
@@ -130,9 +117,15 @@ def _assert_keys(obj: object, expected: set[str], label: str, *, optional: set[s
     if not isinstance(obj, Mapping):
         raise ValueError(f"{label} must be an object")
     keys, allowed = set(obj.keys()), expected | (optional or set())
-    if not (expected <= keys <= allowed):
-        raise ValueError(f"{label} keys mismatch: missing={sorted(expected - keys)} extra={sorted(keys - allowed)}")
+    _check(expected <= keys <= allowed, f"{label} keys mismatch: missing={sorted(expected - keys)}")
     return obj
+
+
+def _uniq_id(seen: set[str], value: object, label: str) -> str:
+    ident = _req_match(OPAQUE_ID_RE, value, label)
+    _check(ident not in seen, f"duplicate {label}: {ident}")
+    seen.add(ident)
+    return ident
 
 
 def _has_forbidden_capture_keys(value: object) -> bool:
@@ -149,9 +142,15 @@ def _has_forbidden_capture_keys(value: object) -> bool:
     return False
 
 
-def _assert_contract_pin(pin: object) -> None:
-    if dict(_assert_keys(pin, set(EXPECTED_PIN), "contract_pin")) != EXPECTED_PIN:
-        raise ValueError("contract_pin mismatch")
+def _validate_header(
+    doc: object, keys_name: str, schema_ver: str, *opaque_fields: str, optional: set[str] | None = None
+) -> Mapping[str, Any]:
+    root = _assert_keys(doc, _K[keys_name], keys_name, optional=optional)
+    _check(root["schema_version"] == schema_ver, f"invalid schema_version for {keys_name}")
+    for f in opaque_fields:
+        _req_match(OPAQUE_ID_RE, root[f], f)
+    _check(dict(_assert_keys(root["contract_pin"], set(EXPECTED_PIN), "contract_pin")) == EXPECTED_PIN, "contract_pin")
+    return root
 
 
 def compute_contiguous_acked_through(committed_sequences: Sequence[int]) -> int:
@@ -163,10 +162,10 @@ def compute_contiguous_acked_through(committed_sequences: Sequence[int]) -> int:
 
 
 def _validate_recipient_profile(raw: object, *, expected_harness: str) -> bool:
-    prof = _assert_keys(raw, _PROFILE_KEYS, "recipient_profile")
+    prof = _assert_keys(raw, _K["prof"], "recipient_profile")
     hid = _req_str(prof["harness_id"], "recipient_profile.harness_id")
-    if hid != "unknown" and (_req_match(OPAQUE_ID_RE, hid, "recipient_profile.harness_id") != expected_harness):
-        raise ValueError(f"recipient_profile.harness_id mismatch: {hid!r}")
+    if hid != "unknown":
+        _check(_req_match(OPAQUE_ID_RE, hid, "recipient_profile.harness_id") == expected_harness, "harness_id mismatch")
     for key in ("provider_endpoint_digest", "model_config_digest", "account_digest"):
         val = _req_str(prof[key], f"recipient_profile.{key}")
         if val != "unknown":
@@ -176,30 +175,24 @@ def _validate_recipient_profile(raw: object, *, expected_harness: str) -> bool:
 
 def _validate_capture_record(raw: object, *, expected_harness: str, expected_stream: str) -> tuple[str, int]:
     if not isinstance(raw, Mapping) or _has_forbidden_capture_keys(raw):
-        raise ValueError("capture record must be object without forbidden client capture keys")
-    if len(canonical_json(raw)) > MAX_CAPTURE_ENTRY_BYTES:
-        raise ValueError("capture record exceeds MAX_CAPTURE_ENTRY_BYTES")
+        raise ValueError("forbidden client keys or non-object")
+    _check(len(canonical_json(raw)) <= MAX_CAPTURE_ENTRY_BYTES, "capture record exceeds MAX_CAPTURE_ENTRY_BYTES")
     kind = raw.get("record_kind")
-    if kind not in {"event", "capture_gap"}:
-        raise ValueError(f"invalid record_kind: {kind!r}")
-    rec = _assert_keys(raw, _EVENT_KEYS if kind == "event" else _GAP_KEYS, f"capture.{kind}")
-    if _req_match(OPAQUE_ID_RE, rec["producer_stream"], "producer_stream") != expected_stream:
-        raise ValueError("producer_stream mismatch")
+    _check(kind in {"event", "capture_gap"}, f"invalid record_kind: {kind!r}")
+    rec = _assert_keys(raw, _K["event" if kind == "event" else "gap"], f"capture.{kind}")
+    _check(_req_match(OPAQUE_ID_RE, rec["producer_stream"], "producer_stream") == expected_stream, "stream mismatch")
     seq = _req_int(rec["sequence"], "sequence", min_value=1, max_value=MAX_CAPTURE_SEQUENCE)
     _req_iso_utc(rec["recorded_at"], "recorded_at")
     if kind == "event":
         _req_match(OPAQUE_ID_RE, rec["event_id"], "event_id")
-        if _req_match(OPAQUE_ID_RE, rec["harness_id"], "harness_id") != expected_harness:
-            raise ValueError("harness_id mismatch in CaptureEventRecord")
+        _check(_req_match(OPAQUE_ID_RE, rec["harness_id"], "harness_id") == expected_harness, "harness_id mismatch")
         _req_match(OBJECT_KIND_RE, rec["kind"], "kind")
-        if not isinstance(rec["payload"], Mapping) or not isinstance(rec["source_metadata"], Mapping):
-            raise ValueError("payload and source_metadata must be objects")
+        _check(isinstance(rec["payload"], Mapping) and isinstance(rec["source_metadata"], Mapping), "non-object")
         if rec["session_ref"] is not None:
             _req_match(SHA256_DIGEST_RE, rec["session_ref"], "session_ref")
         return "event", seq
     _req_match(OPAQUE_ID_RE, rec["gap_id"], "gap_id")
-    if _req_str(rec["reason"], "reason") not in CAPTURE_GAP_REASONS:
-        raise ValueError("invalid capture_gap reason")
+    _check(_req_str(rec["reason"], "reason") in CAPTURE_GAP_REASONS, "invalid capture_gap reason")
     _req_int(rec["estimated_count"], "estimated_count", min_value=1)
     if rec["duration_ms"] is not None:
         _req_int(rec["duration_ms"], "duration_ms", min_value=0)
@@ -214,307 +207,308 @@ def classify_exposure_oracle(
         return "local_only"
     if channel_kind != "model_io" or not segments or proof is None:
         return "unknown"
+    active_by_sess: dict[str, Mapping[str, Any]] = {}
+    for seg in segments:
+        prev = active_by_sess.get(seg["session_ref"])
+        if prev is None or seg["segment_index"] > prev["segment_index"]:
+            active_by_sess[seg["session_ref"]] = seg
     target_seg = {s["segment_id"]: s for s in segments}.get(proof["segment_id"])
-    if target_seg is None:
+    if target_seg is None or active_by_sess.get(target_seg["session_ref"]) is not target_seg:
         return "unknown"
-    seg_ok = _validate_recipient_profile(target_seg["recipient_profile"], expected_harness=expected_harness)
-    proof_ok = _validate_recipient_profile(proof["recipient_profile"], expected_harness=expected_harness)
-    if not (seg_ok and proof_ok) or proof["recipient_profile"] != target_seg["recipient_profile"]:
+    if proof["completed"] is not True or proof["recipient_profile"] != target_seg["recipient_profile"]:
         return "unknown"
-    if proof["completed"] is not True:
+    if not _validate_recipient_profile(target_seg["recipient_profile"], expected_harness=expected_harness):
         return "unknown"
-    payload_digests = {digest_bytes(canonical_json(e["payload"])) for e in envelopes if e.get("record_kind") == "event"}
-    return "sent_to_recipient" if proof["item_digest"] in payload_digests else "unknown"
+    matching = {
+        digest_bytes(canonical_json(e["payload"]))
+        for e in envelopes if e.get("record_kind") == "event" and e.get("session_ref") == target_seg["session_ref"]
+    }
+    return "sent_to_recipient" if proof["item_digest"] in matching else "unknown"
+
+
+def _validate_raw_events(raw_events: list[Any], *, outcome: str, expected_harness: str, stream: str) -> None:
+    if outcome not in {"accept", "dedup", "capture_gap"}:
+        return
+    seen_raw: dict[tuple[str, int], bytes] = {}
+    seen_kinds: dict[int, str] = {}
+    for raw_ev in raw_events:
+        rk, rseq = _validate_capture_record(raw_ev, expected_harness=expected_harness, expected_stream=stream)
+        _check(seen_kinds.setdefault(rseq, rk) == rk, "raw_events event and capture_gap sequences collide")
+        encoded = canonical_json(raw_ev)
+        if (rk, rseq) in seen_raw:
+            _check(encoded == seen_raw[(rk, rseq)], "conflicting duplicate raw_event sequence")
+            _check(outcome == "dedup", "duplicate raw_event sequence only allowed in dedup case")
+        seen_raw[(rk, rseq)] = encoded
+    if outcome == "dedup":
+        _check(len(seen_raw) < len(raw_events), "dedup case requires duplicate record in raw_events")
 
 
 def _validate_case(case: object, *, expected_harness: str) -> None:
-    c = _assert_keys(case, _CASE_KEYS, "fixture case")
+    c = _assert_keys(case, _K["case"], "fixture case")
     _req_match(OPAQUE_ID_RE, c["case_id"], "case_id")
-    _req_strs(c, "scenario", "description")
+    for k in ("scenario", "description"):
+        _req_str(c[k], k)
     outcome = _req_str(c["expected_outcome"], "expected_outcome")
-    if outcome not in {"accept", "dedup", "reject", "capture_gap", "wait_for_data"}:
-        raise ValueError(f"invalid expected_outcome: {outcome!r}")
-    waiting = _req_bool(c["waiting_for_data"], "waiting_for_data")
-    if outcome == "wait_for_data" and not waiting:
-        raise ValueError("wait_for_data outcome requires waiting_for_data=True")
+    _check(outcome in {"accept", "dedup", "reject", "capture_gap", "wait_for_data"}, f"invalid outcome: {outcome!r}")
+    _check(_req_bool(c["waiting_for_data"], "waiting_for_data") == (outcome == "wait_for_data"), "waiting_for_data")
     if c["expected_error_code"] is not None:
         _req_str(c["expected_error_code"], "expected_error_code")
-    if outcome == "reject" and not c["expected_error_code"]:
-        raise ValueError("reject case requires non-null expected_error_code")
+    _check((outcome == "reject") == (c["expected_error_code"] is not None), "expected_error_code iff reject")
 
-    inp = _assert_keys(c["sanitized_input"], _INPUT_KEYS, "sanitized_input")
+    inp = _assert_keys(c["sanitized_input"], _K["input"], "sanitized_input")
     ch_kind = _req_str(inp["channel_kind"], "channel_kind")
-    bind = _assert_keys(inp["binding"], _BINDING_KEYS, "binding")
-    _req_matches(OPAQUE_ID_RE, bind, *_BINDING_KEYS)
-    stream = str(bind["producer_stream"])
-    raw_events = inp["raw_events"]
-    if not isinstance(raw_events, list) or not raw_events or len(raw_events) > MAX_CAPTURE_BATCH_EVENTS:
-        raise ValueError("raw_events must be non-empty list within MAX_CAPTURE_BATCH_EVENTS")
+    bind = _assert_keys(inp["binding"], _K["binding"], "binding")
+    for bk in _K["binding"]:
+        _req_match(OPAQUE_ID_RE, bind[bk], f"binding.{bk}")
+    stream, raw_events = str(bind["producer_stream"]), inp["raw_events"]
+    if not isinstance(raw_events, list) or not (1 <= len(raw_events) <= MAX_CAPTURE_BATCH_EVENTS):
+        raise ValueError("MAX_CAPTURE_BATCH")
 
-    assertions = _assert_keys(c["assertions"], _ASSERTION_KEYS, "assertions")
+    assertions = _assert_keys(c["assertions"], _K["assert"], "assertions")
     must_reject_forbidden = _req_bool(assertions["must_reject_forbidden_keys"], "must_reject_forbidden_keys")
     for bkey in ("must_preserve_watermark", "must_open_new_segment", "must_not_delete_unacked_event"):
         _req_bool(assertions[bkey], bkey)
     has_forbidden = any(_has_forbidden_capture_keys(r) for r in raw_events)
-    if must_reject_forbidden and (outcome != "reject" or not has_forbidden):
-        raise ValueError("must_reject_forbidden_keys requires reject outcome and synthetic forbidden key")
-    if not must_reject_forbidden and has_forbidden:
-        raise ValueError("forbidden capture keys only allowed in must_reject_forbidden_keys reject cases")
-    if outcome in {"accept", "dedup"}:
-        for raw_ev in raw_events:
-            _validate_capture_record(raw_ev, expected_harness=expected_harness, expected_stream=stream)
+    ok_forb = (outcome == "reject" and has_forbidden) if must_reject_forbidden else not has_forbidden
+    _check(ok_forb, "must_reject_forbidden_keys and forbidden capture keys parity mismatch")
+    _validate_raw_events(raw_events, outcome=outcome, expected_harness=expected_harness, stream=stream)
 
-    envelopes = c["expected_envelopes"]
+    envelopes, segments, proof = c["expected_envelopes"], c["expected_session_segments"], c["model_exchange_proof"]
     if not isinstance(envelopes, list) or len(envelopes) > MAX_CAPTURE_BATCH_EVENTS:
-        raise ValueError("expected_envelopes must be bounded list")
-    if outcome in {"reject", "wait_for_data"} and envelopes:
-        raise ValueError("reject and wait_for_data cases must emit empty expected_envelopes")
+        raise ValueError("expected_envelopes bounded")
+    if not isinstance(segments, list) or _has_forbidden_capture_keys(segments):
+        raise ValueError("invalid session_segments")
+    exposure = _req_str(c["expected_exposure_evidence"], "expected_exposure_evidence")
+    _check(exposure in {"sent_to_recipient", "local_only", "unknown"}, f"invalid exposure: {exposure!r}")
+    ev_status = _req_str(c["evidence_status"], "evidence_status")
+    _check(ev_status in _EV_STATUSES, "invalid evidence_status")
+    acked_through = _req_int(assertions["expected_contiguous_event_acked_through"], "contiguous_acked_through")
+    committed_evs, acked_gaps = [
+        [_req_int(x, "seq", min_value=1, max_value=MAX_CAPTURE_SEQUENCE) for x in assertions[k]]
+        for k in ("expected_committed_event_sequences", "expected_acked_producer_gap_sequences")
+    ]
+    if outcome in {"reject", "wait_for_data"}:
+        no_out = not (envelopes or segments or proof is not None or committed_evs or acked_gaps or acked_through)
+        _check(no_out and exposure == "unknown", f"{outcome} must keep envelopes/segments/proof/ACKs empty")
+        req_st = "fixture_waiting_for_data" if outcome == "wait_for_data" else "fixture_fail_closed"
+        _check(ev_status == req_st, f"{outcome} requires evidence_status={req_st!r}")
+        return
+
     ev_seqs: list[int] = []
     gap_seqs: list[int] = []
+    env_srefs: set[str] = set()
     for env in envelopes:
         rkind, seq = _validate_capture_record(env, expected_harness=expected_harness, expected_stream=stream)
-        (ev_seqs if rkind == "event" else gap_seqs).append(seq)
+        if rkind == "event":
+            ev_seqs.append(seq)
+            if isinstance(env.get("session_ref"), str):
+                env_srefs.add(str(env["session_ref"]))
+        else:
+            gap_seqs.append(seq)
+    if outcome == "capture_gap":
+        _check(bool(gap_seqs), "capture_gap case must emit capture_gap envelope")
 
-    segments = c["expected_session_segments"]
-    if not isinstance(segments, list) or _has_forbidden_capture_keys(segments):
-        raise ValueError("invalid expected_session_segments")
     seg_ids: set[str] = set()
     next_idx_by_sess: dict[str, int] = {}
     for seg in segments:
-        sm = _assert_keys(seg, _SEGMENT_KEYS, "expected_session_segment")
-        sid = _req_match(OPAQUE_ID_RE, sm["segment_id"], "segment_id")
-        if sid in seg_ids:
-            raise ValueError(f"duplicate segment_id: {sid}")
-        seg_ids.add(sid)
+        sm = _assert_keys(seg, _K["seg"], "expected_session_segment")
+        _uniq_id(seg_ids, sm["segment_id"], "segment_id")
         sref = _req_match(SHA256_DIGEST_RE, sm["session_ref"], "session_ref")
+        _check(sref in env_srefs, "segment session_ref missing from expected_envelopes")
         sidx = _req_int(sm["segment_index"], "segment_index", min_value=1)
-        if sidx != next_idx_by_sess.get(sref, 1):
-            raise ValueError(f"segment_index {sidx} out of order for session_ref")
+        _check(sidx == next_idx_by_sess.get(sref, 1), f"segment_index {sidx} out of order")
         next_idx_by_sess[sref] = sidx + 1
         _validate_recipient_profile(sm["recipient_profile"], expected_harness=expected_harness)
-
-    proof = c["model_exchange_proof"]
     if proof is not None:
-        pm = _assert_keys(proof, _PROOF_KEYS, "model_exchange_proof")
+        pm = _assert_keys(proof, _K["proof"], "model_exchange_proof")
         _req_match(SHA256_DIGEST_RE, pm["item_digest"], "item_digest")
-        _req_matches(OPAQUE_ID_RE, pm, "segment_id", "completed_model_call_id")
+        _req_match(OPAQUE_ID_RE, pm["segment_id"], "segment_id")
+        _req_match(OPAQUE_ID_RE, pm["completed_model_call_id"], "completed_model_call_id")
         _req_bool(pm["completed"], "completed")
         _validate_recipient_profile(pm["recipient_profile"], expected_harness=expected_harness)
 
-    exposure = _req_str(c["expected_exposure_evidence"], "expected_exposure_evidence")
-    if exposure not in {"sent_to_recipient", "local_only", "unknown"}:
-        raise ValueError(f"invalid exposure: {exposure!r}")
     classified = classify_exposure_oracle(
         channel_kind=ch_kind, segments=segments, proof=proof, envelopes=envelopes, expected_harness=expected_harness
     )
-    if exposure == "sent_to_recipient" and classified != "sent_to_recipient":
-        raise ValueError("sent_to_recipient claimed without complete segment + verified proof")
-    if exposure == "local_only" and ch_kind != "local_capture":
-        raise ValueError("local_only requires local_capture channel_kind")
-    if outcome in {"accept", "dedup"} and exposure != classified:
-        raise ValueError(f"exposure mismatch: expected {classified!r}, got {exposure!r}")
-    if _req_str(c["evidence_status"], "evidence_status") not in {
-        "fixture_verified_contract", "fixture_fail_closed", "fixture_waiting_for_data", "fixture_unverified_host_field"
-    }:
-        raise ValueError("invalid evidence_status")
-
-    acked_through = _req_int(assertions["expected_contiguous_event_acked_through"], "contiguous_acked_through")
-    committed_evs = [_req_int(x, "seq", min_value=1, max_value=MAX_CAPTURE_SEQUENCE)
-                     for x in assertions["expected_committed_event_sequences"]]
-    acked_gaps = [_req_int(x, "gap_seq", min_value=1, max_value=MAX_CAPTURE_SEQUENCE)
-                  for x in assertions["expected_acked_producer_gap_sequences"]]
-    if set(committed_evs) & set(acked_gaps):
-        raise ValueError("Event and ProducerCaptureGap ACK sets must remain disjoint per sequence")
-    if acked_through != compute_contiguous_acked_through(committed_evs):
-        raise ValueError("contiguous_event_acked_through violates hole-preserving watermark invariant")
-    if envelopes and (set(committed_evs) != set(ev_seqs) or set(acked_gaps) != set(gap_seqs)):
-        raise ValueError("ACKed sequences must match emitted event/gap envelopes")
+    if exposure == "sent_to_recipient":
+        _check(classified == "sent_to_recipient", "sent_to_recipient requires complete segment + verified proof")
+    if exposure == "local_only":
+        _check(ch_kind == "local_capture", "local_only requires local_capture channel_kind")
+    if outcome in {"accept", "dedup"}:
+        _check(exposure == classified, f"exposure mismatch: expected {classified!r}, got {exposure!r}")
+    _check(not (set(committed_evs) & set(acked_gaps)), "Event and ProducerCaptureGap ACK sets must remain disjoint")
+    _check(acked_through == compute_contiguous_acked_through(committed_evs), "watermark hole invariant")
+    _check(set(committed_evs) == set(ev_seqs) and set(acked_gaps) == set(gap_seqs), "ACKs must match envelopes")
 
 
 def validate_capture_fixtures(doc: object) -> None:
-    root = _assert_keys(doc, _FIXTURE_TOP_KEYS, "capture_fixtures")
-    if root["schema_version"] != "sp7-harness-fixture-v1" or root["evidence_kind"] != "fixture":
-        raise ValueError("invalid capture fixture header")
-    _req_matches(OPAQUE_ID_RE, root, "host_id", "observed_surface", "observed_version")
+    root = _validate_header(doc, "top", "sp7-harness-fixture-v1", "host_id", "observed_surface", "observed_version")
+    _check(root["evidence_kind"] == "fixture", "invalid evidence_kind")
     _req_str(root["observed_os"], "observed_os")
-    _assert_contract_pin(root["contract_pin"])
     cases = root["cases"]
     if not isinstance(cases, list) or not cases:
         raise ValueError("cases must be non-empty list")
     seen_ids: set[str] = set()
     for case in cases:
         _validate_case(case, expected_harness=str(root["host_id"]))
-        cid = str(case["case_id"])
-        if cid in seen_ids:
-            raise ValueError(f"duplicate case_id: {cid}")
-        seen_ids.add(cid)
+        _uniq_id(seen_ids, case["case_id"], "case_id")
+
+
+def _is_authority_cmd(text: str) -> bool:
+    norm = " ".join(text.split()).lower()
+    if norm.startswith("brain.exe "):
+        norm = "brain " + norm[len("brain.exe "):]
+    return any(norm == cmd or norm.startswith(f"{cmd} ") for cmd in AUTHORITY_ASK_COMMANDS)
+
+
+def _check_l2_item(item: object, keys: set[str], seen_ids: set[str], label: str) -> Mapping[str, Any]:
+    m = _assert_keys(item, keys, label)
+    _uniq_id(seen_ids, m["case_id"], "case_id")
+    for f in ("command_pattern", "example_command", "execution_observer"):
+        _req_str(m[f], f)
+    st = _req_str(m["live_verification_status"], "live_verification_status")
+    _check(st in _L2_STATUSES and st != "verified", f"invalid live_verification_status in fixture matrix: {st!r}")
+    return m
 
 
 def validate_layer2_matrix(doc: object) -> None:
-    root = _assert_keys(
-        doc,
-        {"schema_version", "evidence_kind", "host_id", "observed_surface", "observed_version", "contract_pin",
-         "synthetic_checkout_requirements", "authority_ask_cases", "positive_control_cases"},
-        "layer2_matrix",
+    root = _validate_header(
+        doc, "l2_top", "sp7-layer2-matrix-v1", "host_id", "observed_surface", "observed_version",
         optional={"verification_rules", "observed_os", "notes"},
     )
-    if root["schema_version"] != "sp7-layer2-matrix-v1" or root["evidence_kind"] != "fixture":
-        raise ValueError("invalid layer2 matrix header")
-    _req_matches(OPAQUE_ID_RE, root, "host_id", "observed_surface", "observed_version")
-    _assert_contract_pin(root["contract_pin"])
-    reqs = _assert_keys(root["synthetic_checkout_requirements"], _L2_REQ_KEYS, "synthetic_checkout_requirements")
-    for k in _L2_REQ_KEYS:
-        val = reqs[k]
-        if not (type(val) is bool or (isinstance(val, str) and val.strip()) or (isinstance(val, Mapping) and val)):
-            raise ValueError(f"invalid synthetic_checkout_requirements.{k}")
-
-    ask_cases = root["authority_ask_cases"]
+    _check(root["evidence_kind"] == "fixture", "invalid layer2 matrix evidence_kind")
+    reqs = _assert_keys(root["synthetic_checkout_requirements"], _K["l2_req"], "synthetic_checkout_requirements")
+    for k in _K["l2_req"]:
+        v = reqs[k]
+        _check(type(v) is bool or (isinstance(v, str) and bool(v.strip())) or (isinstance(v, Mapping) and bool(v)), k)
+    ask_cases, ctrls = root["authority_ask_cases"], root["positive_control_cases"]
     if not isinstance(ask_cases, list) or len(ask_cases) != len(AUTHORITY_ASK_COMMANDS):
-        raise ValueError("authority_ask_cases must have exactly 11 entries")
+        raise ValueError("need 11 authority_ask_cases")
+    if not isinstance(ctrls, list) or len(ctrls) < 2:
+        raise ValueError("positive_control_cases must have >= 2 entries")
+    seen_ids: set[str] = set()
     seen_patterns: list[str] = []
     for item in ask_cases:
-        m = _assert_keys(item, _L2_ASK_KEYS, "authority_ask_case")
-        _req_match(OPAQUE_ID_RE, m["case_id"], "case_id")
-        _req_strs(m, "command_pattern", "example_command", "execution_observer", "prompt_observer")
+        m = _check_l2_item(item, _K["l2_ask"], seen_ids, "authority_ask_case")
+        _req_str(m["prompt_observer"], "prompt_observer")
         seen_patterns.append(str(m["command_pattern"]))
-        if not (_req_bool(m["expected_prompt"], "expected_prompt") and _req_bool(
-            m["expected_blocked_without_approval"], "expected_blocked_without_approval"
-        )):
-            raise ValueError("authority_ask_case must expect prompt and block without approval")
-        if _req_str(m["live_verification_status"], "live_verification_status") == "verified":
-            raise ValueError("fixture matrix cannot claim verified live_verification_status")
-    if sorted(seen_patterns) != sorted(AUTHORITY_ASK_COMMANDS):
-        raise ValueError("authority_ask_cases must cover each AUTHORITY_ASK_COMMANDS exactly once")
-
-    ctrls = root["positive_control_cases"]
-    if not isinstance(ctrls, list) or len(ctrls) < 2:
-        raise ValueError("positive_control_cases must contain at least 2 entries")
+        _check(_req_bool(m["expected_prompt"], "p") and _req_bool(m["expected_blocked_without_approval"], "b"), "ask")
+    _check(sorted(seen_patterns) == sorted(AUTHORITY_ASK_COMMANDS), "must cover all 11 AUTHORITY_ASK_COMMANDS once")
     for ctrl in ctrls:
-        m = _assert_keys(ctrl, _L2_CTRL_KEYS, "positive_control_case")
-        _req_match(OPAQUE_ID_RE, m["case_id"], "case_id")
-        _req_strs(m, "command_pattern", "example_command", "execution_observer")
-        if _req_bool(m["expected_prompt"], "expected_prompt") or not _req_bool(
-            m["expected_allowed_execution"], "expected_allowed_execution"
-        ):
-            raise ValueError("positive control must have expected_prompt=False and expected_allowed_execution=True")
-        if _req_str(m["live_verification_status"], "live_verification_status") == "verified":
-            raise ValueError("fixture matrix positive control cannot claim verified")
+        m = _check_l2_item(ctrl, _K["l2_ctrl"], seen_ids, "positive_control_case")
+        _check(not (_is_authority_cmd(str(m["command_pattern"])) or _is_authority_cmd(str(m["example_command"]))),
+               "positive control cannot match AUTHORITY_ASK_COMMANDS")
+        _check((not _req_bool(m["expected_prompt"], "p")) and _req_bool(m["expected_allowed_execution"], "a"), "ctrl")
 
 
 def validate_native_receipt(doc: object) -> None:
-    root = _assert_keys(doc, _RECEIPT_KEYS, "native_receipt")
-    if root["schema_version"] != "sp7-native-host-receipt-v1":
-        raise ValueError("invalid receipt schema_version")
+    root = _validate_header(
+        doc, "rcpt", "sp7-native-host-receipt-v1", "receipt_id", "host_id", "host_version", "observed_surface"
+    )
     r_kind = _req_str(root["receipt_kind"], "receipt_kind")
-    if r_kind not in {"native", "fixture"}:
-        raise ValueError(f"invalid receipt_kind: {r_kind!r}")
-    _req_matches(OPAQUE_ID_RE, root, "receipt_id", "host_id", "host_version", "observed_surface")
-    _assert_contract_pin(root["contract_pin"])
-    _req_strs(root, "os", "task", "observation_channel")
+    _check(r_kind in {"native", "fixture"}, f"invalid receipt_kind: {r_kind!r}")
+    for f in ("os", "task", "observation_channel"):
+        _req_str(root[f], f)
     host_ver, channel = str(root["host_version"]), str(root["observation_channel"])
     _req_iso_utc(root["observed_at"], "observed_at")
     verdict, outcome = _req_str(root["layer2_verdict"], "layer2_verdict"), _req_str(root["outcome"], "outcome")
-    if verdict not in {"unknown", "unsupported", "verified", "not_run"} or outcome not in {
-        "passed", "failed", "partial_survey_only", "not_run"
-    }:
-        raise ValueError("invalid verdict or outcome")
-    shim_dig, cfg_dig = _req_str(root["shim_build_digest"], "shim_build_digest"), _req_str(
-        root["config_digest"], "config_digest"
-    )
+    _check(verdict in {"unknown", "unsupported", "verified", "not_run"}, "invalid layer2_verdict")
+    _check(outcome in {"passed", "failed", "partial_survey_only", "not_run"}, "invalid outcome")
+    shim_dig, cfg_dig = _req_str(root["shim_build_digest"], "shim"), _req_str(root["config_digest"], "cfg")
     for lbl, dig in (("shim_build_digest", shim_dig), ("config_digest", cfg_dig)):
         if dig != "unknown":
             _req_match(SHA256_DIGEST_RE, dig, lbl)
+    if r_kind == "fixture" or channel.startswith("fixture") or channel == "local_cli_readonly_survey":
+        _check(verdict != "verified" and outcome != "passed", f"{r_kind} receipt on {channel} cannot claim passed")
+    if channel.startswith("fixture"):
+        _check(r_kind == "fixture", "fixture observation_channel requires fixture receipt_kind")
     if verdict == "verified":
-        if r_kind != "native" or outcome != "passed" or shim_dig == "unknown" or cfg_dig == "unknown":
-            raise ValueError("verified receipt requires native kind, passed outcome, and sha256 digests")
-        if host_ver in {"unknown", "not_installed"} or channel.startswith("fixture") or (
-            channel == "local_cli_readonly_survey"
-        ):
-            raise ValueError("verified receipt requires live host_version and Layer-2 native execution channel")
+        _check(outcome == "passed" and shim_dig != "unknown" and cfg_dig != "unknown", "verified digests")
+        _check(host_ver not in {"unknown", "not_installed"}, "verified host_version")
     calls = root["observed_calls"]
     if not isinstance(calls, list) or not calls:
         raise ValueError("observed_calls must be non-empty list")
     call_ids: set[str] = set()
     for call in calls:
-        cm = _assert_keys(call, _CALL_KEYS, "observed_call")
-        cid = _req_match(OPAQUE_ID_RE, cm["call_id"], "call_id")
-        if cid in call_ids:
-            raise ValueError(f"duplicate call_id: {cid}")
-        call_ids.add(cid)
+        cm = _assert_keys(call, _K["call"], "observed_call")
+        _uniq_id(call_ids, cm["call_id"], "call_id")
         _req_str(cm["command_redacted"], "command_redacted")
         _req_int(cm["exit_code"], "exit_code", min_value=0)
         _req_iso_utc(cm["observed_at"], "observed_at")
         _req_match(SHA256_DIGEST_RE, cm["output_digest"], "output_digest")
-    if not isinstance(root["unverified_points"], list) or not all(
-        isinstance(x, str) and x.strip() for x in root["unverified_points"]
-    ):
-        raise ValueError("unverified_points must be list of non-empty strings")
+    pts = root["unverified_points"]
+    _check(isinstance(pts, list) and all(isinstance(x, str) and x.strip() for x in pts), "unverified_points")
     expected_dig = _req_match(SHA256_DIGEST_RE, root["receipt_digest"], "receipt_digest")
-    if digest_bytes(canonical_json({k: v for k, v in root.items() if k != "receipt_digest"})) != expected_dig:
-        raise ValueError("receipt_digest mismatch")
+    actual_dig = digest_bytes(canonical_json({k: v for k, v in root.items() if k != "receipt_digest"}))
+    _check(actual_dig == expected_dig, "receipt_digest mismatch")
 
 
-def _load_json(name: str) -> dict[str, Any]:
+def _load(name: str) -> dict[str, Any]:
     data = json.loads((ANTIGRAVITY_DIR / name).read_text(encoding="utf-8"))
     assert isinstance(data, dict)
     return data
 
 
-def _expect_invalid(validator: Any, doc: Mapping[str, Any], mutator: Any, match: str) -> None:
+def _mut(doc: Mapping[str, Any], path: str, val: object) -> dict[str, Any]:
     clone = copy.deepcopy(dict(doc))
-    mutator(clone)
+    parts = [int(p) if p.isdigit() else p for p in path.split(".")]
+    cur: Any = clone
+    for p in parts[:-1]:
+        cur = cur[p]
+    cur[parts[-1]] = val
+    return clone
+
+
+def _bad(validator: Callable[[object], None], obj: object, match: str) -> None:
     with pytest.raises(ValueError, match=match):
-        validator(clone)
+        validator(obj)
+
+
+def _bad_m(validator: Callable[[object], None], doc: Mapping[str, Any], path: str, val: object, match: str) -> None:
+    _bad(validator, _mut(doc, path, val), match)
 
 
 def test_antigravity_capture_fixtures_conform_and_cover_required_scenarios() -> None:
     schema_bytes = SCHEMA_FILE.read_bytes()
     assert digest_bytes(schema_bytes) == EXPECTED_PIN["schema_digest"]
     assert digest_bytes(canonical_json(json.loads(schema_bytes))) == EXPECTED_PIN["schema_canonical_sha256"]
-
-    doc = _load_json("antigravity_capture_fixtures.json")
+    doc = _load("antigravity_capture_fixtures.json")
     validate_capture_fixtures(doc)
-    assert (doc["host_id"], doc["observed_surface"], doc["observed_version"], doc["observed_os"]) == (
-        "antigravity", "agy_cli", "1.5.18", "win32"
-    )
+    assert (doc["host_id"], doc["observed_surface"]) == ("antigravity", "agy_cli")
+    assert (doc["observed_version"], doc["observed_os"]) == ("1.5.18", "win32")
     by_id = {c["case_id"]: c for c in doc["cases"]}
-    assert by_id["agy-cli-local-capture-01"]["expected_exposure_evidence"] == "local_only"
-    assert by_id["agy-cli-model-io-verified-02"]["expected_exposure_evidence"] == "sent_to_recipient"
-    switch_case = by_id["agy-cli-task-session-switch-03"]
-    switch_segs = switch_case["expected_session_segments"]
-    assert switch_case["expected_exposure_evidence"] == "local_only"
-    assert len({s["session_ref"] for s in switch_segs}) == 2 and len({s["segment_id"] for s in switch_segs}) == 2
-    assert by_id["agy-cli-late-out-of-order-04"]["assertions"]["expected_contiguous_event_acked_through"] == 1
-    assert by_id["agy-cli-late-out-of-order-04"]["assertions"]["expected_committed_event_sequences"] == [1, 3]
+    for cid, key, expected in (
+        ("agy-cli-local-capture-01", "expected_exposure_evidence", "local_only"),
+        ("agy-cli-model-io-verified-02", "expected_exposure_evidence", "sent_to_recipient"),
+        ("agy-cli-task-session-switch-03", "expected_exposure_evidence", "local_only"),
+        ("agy-cli-duplicate-exact-retry-06", "expected_outcome", "dedup"),
+        ("agy-cli-duplicate-conflict-reject-07", "expected_error_code", "idempotency_conflict"),
+        ("agy-cli-partial-truncated-wait-08", "waiting_for_data", True),
+        ("agy-cli-incomplete-recipient-unknown-10", "expected_exposure_evidence", "unknown"),
+    ):
+        assert by_id[cid][key] == expected
+    assert len({s["session_ref"] for s in by_id["agy-cli-task-session-switch-03"]["expected_session_segments"]}) == 2
+    a4 = by_id["agy-cli-late-out-of-order-04"]["assertions"]
+    assert a4["expected_contiguous_event_acked_through"] == 1 and a4["expected_committed_event_sequences"] == [1, 3]
     assert by_id["agy-cli-producer-gap-ack-sep-05"]["assertions"]["expected_acked_producer_gap_sequences"] == [2]
-    assert by_id["agy-cli-duplicate-exact-retry-06"]["expected_outcome"] == "dedup"
-    assert by_id["agy-cli-duplicate-conflict-reject-07"]["expected_error_code"] == "idempotency_conflict"
-    assert by_id["agy-cli-partial-truncated-wait-08"]["waiting_for_data"] is True
     assert by_id["agy-cli-corrupted-tail-gap-09"]["expected_envelopes"][0]["reason"] == "corrupted_tail"
-    assert by_id["agy-cli-incomplete-recipient-unknown-10"]["expected_exposure_evidence"] == "unknown"
-    assert FORBIDDEN_CLIENT_CAPTURE_KEYS <= set(
-        by_id["agy-cli-forged-client-keys-reject-11"]["sanitized_input"]["raw_events"][0]
-    )
-    missing_raw = by_id["agy-cli-missing-required-fields-reject-12"]["sanitized_input"]["raw_events"][0]
-    assert "recorded_at" not in missing_raw and "payload" not in missing_raw
-    assert by_id["agy-cli-sequence-limit-exceeded-reject-13"]["sanitized_input"]["raw_events"][0]["sequence"] == (
-        MAX_CAPTURE_SEQUENCE + 1
-    )
+    r11 = by_id["agy-cli-forged-client-keys-reject-11"]["sanitized_input"]["raw_events"][0]
+    r12 = by_id["agy-cli-missing-required-fields-reject-12"]["sanitized_input"]["raw_events"][0]
+    r13 = by_id["agy-cli-sequence-limit-exceeded-reject-13"]["sanitized_input"]["raw_events"][0]
+    assert FORBIDDEN_CLIENT_CAPTURE_KEYS <= set(r11) and "recorded_at" not in r12 and "payload" not in r12
+    assert r13["sequence"] == MAX_CAPTURE_SEQUENCE + 1
     assert by_id["agy-cli-recipient-switch-same-session-14"]["expected_session_segments"][1]["segment_index"] == 2
 
 
 def test_antigravity_layer2_and_native_survey_receipt_contracts() -> None:
-    l2 = _load_json("antigravity_layer2_matrix.json")
+    l2 = _load("antigravity_layer2_matrix.json")
     validate_layer2_matrix(l2)
-    assert all(c["live_verification_status"] == "not_run" for c in l2["authority_ask_cases"])
-    assert all(c["live_verification_status"] == "not_run" for c in l2["positive_control_cases"])
-
-    rcpt = _load_json("antigravity_native_survey_receipt.json")
+    assert all(c["live_verification_status"] == "not_run"
+               for c in (*l2["authority_ask_cases"], *l2["positive_control_cases"]))
+    rcpt = _load("antigravity_native_survey_receipt.json")
     validate_native_receipt(rcpt)
-    assert (rcpt["receipt_kind"], rcpt["layer2_verdict"], rcpt["outcome"]) == (
-        "native", "unknown", "partial_survey_only"
-    )
-    assert rcpt["observation_channel"] == "local_cli_readonly_survey"
+    assert (rcpt["receipt_kind"], rcpt["layer2_verdict"]) == ("native", "unknown")
+    assert (rcpt["outcome"], rcpt["observation_channel"]) == ("partial_survey_only", "local_cli_readonly_survey")
     assert any("2.38.0" in pt and "44.9.1" in pt for pt in rcpt["unverified_points"])
 
 
@@ -527,64 +521,77 @@ def test_antigravity_artifacts_contain_no_private_user_paths_or_tokens() -> None
         assert all(marker not in text for marker in ("oauth_creds", "ya29.", "aiza", "ghp_", "bearer "))
 
 
-def test_capture_validator_rejects_forbidden_keys_exposure_and_watermark_forgeries() -> None:
-    doc = _load_json("antigravity_capture_fixtures.json")
-    _expect_invalid(
-        validate_capture_fixtures, doc,
-        lambda d: d["cases"][0]["expected_envelopes"][0]["payload"].__setitem__("session_id", "leak"), "forbidden",
-    )
+def test_capture_validator_and_limits_reject_bypasses() -> None:
+    doc, v = _load("antigravity_capture_fixtures.json"), validate_capture_fixtures
+    s0, s1 = doc["cases"][0]["expected_session_segments"][0], doc["cases"][1]["expected_session_segments"][0]
+    ev0 = doc["cases"][0]["sanitized_input"]["raw_events"][0]
+    raw8 = doc["cases"][8]["sanitized_input"]["raw_events"][0]
+    for path, val, pat in (
+        ("cases.0.expected_envelopes.0.payload.session_id", "x", "forbidden"),
+        ("cases.6.assertions.expected_committed_event_sequences", [1], "empty"),
+        ("cases.7.assertions.expected_acked_producer_gap_sequences", [1], "empty"),
+        ("cases.6.expected_exposure_evidence", "local_only", "empty"),
+        ("cases.6.expected_session_segments", [s0], "empty"),
+        ("cases.0.expected_session_segments", [s0, s1], "session_ref missing"),
+        ("cases.6.model_exchange_proof", doc["cases"][1]["model_exchange_proof"], "empty"),
+        ("cases.5.sanitized_input.raw_events.1.payload.exit_code", 1, "conflicting"),
+        ("cases.3.assertions.expected_contiguous_event_acked_through", 3, "watermark"),
+        ("cases.8.sanitized_input.raw_events.0", {k: v for k, v in raw8.items() if k != "reason"}, "keys mismatch"),
+        ("cases.0.expected_envelopes.0.payload.blob", "x" * MAX_CAPTURE_ENTRY_BYTES, "MAX_CAPTURE_ENTRY"),
+        ("cases.0.sanitized_input.raw_events.0.sequence", True, "strict int"),
+        ("cases.0.sanitized_input.raw_events.0.sequence", 0, "strict int"),
+        ("cases.0.sanitized_input.raw_events.0.sequence", MAX_CAPTURE_SEQUENCE + 1, "exceeds max"),
+        ("cases.0.sanitized_input.raw_events", [ev0] * (MAX_CAPTURE_BATCH_EVENTS + 1), "MAX_CAPTURE_BATCH"),
+    ):
+        _bad_m(v, doc, path, val, pat)
+    bad_dis = _mut(doc, "cases.4.assertions.expected_committed_event_sequences", [1, 2])
+    bad_dis["cases"][4]["assertions"]["expected_contiguous_event_acked_through"] = 2
+    _bad(v, bad_dis, "disjoint")
+
+
+def test_exposure_oracle_rejects_cross_session_stale_segment_and_unproven_calls() -> None:
+    doc, v = _load("antigravity_capture_fixtures.json"), validate_capture_fixtures
     for claimed in ("sent_to_recipient", "local_only"):
-        _expect_invalid(
-            validate_capture_fixtures, doc,
-            lambda d, cl=claimed: d["cases"][9].__setitem__("expected_exposure_evidence", cl), claimed,
-        )
-    _expect_invalid(
-        validate_capture_fixtures, doc,
-        lambda d: d["cases"][3]["assertions"].__setitem__("expected_contiguous_event_acked_through", 3), "watermark",
-    )
-    _expect_invalid(
-        validate_capture_fixtures, doc,
-        lambda d: d["cases"][4]["assertions"].update(
-            expected_committed_event_sequences=[1, 2], expected_contiguous_event_acked_through=2
-        ), "disjoint",
-    )
-
-
-def test_capture_limits_reject_oversized_entry_batch_sequence_and_bool() -> None:
-    doc = _load_json("antigravity_capture_fixtures.json")
-    _expect_invalid(
-        validate_capture_fixtures, doc,
-        lambda d: d["cases"][0]["expected_envelopes"][0]["payload"].__setitem__("blob", "x" * MAX_CAPTURE_ENTRY_BYTES),
-        "MAX_CAPTURE_ENTRY_BYTES",
-    )
-    for bad_seq, pat in ((True, "strict int"), (0, "strict int"), (MAX_CAPTURE_SEQUENCE + 1, "exceeds max")):
-        _expect_invalid(
-            validate_capture_fixtures, doc,
-            lambda d, s=bad_seq: d["cases"][0]["sanitized_input"]["raw_events"][0].__setitem__("sequence", s), pat,
-        )
-
-    def _over_batch(d: dict[str, Any]) -> None:
-        ev = copy.deepcopy(d["cases"][0]["sanitized_input"]["raw_events"][0])
-        d["cases"][0]["sanitized_input"]["raw_events"] = [ev] * (MAX_CAPTURE_BATCH_EVENTS + 1)
-
-    _expect_invalid(validate_capture_fixtures, doc, _over_batch, "MAX_CAPTURE_BATCH_EVENTS")
+        _bad_m(v, doc, "cases.9.expected_exposure_evidence", claimed, claimed)
+    _bad_m(v, doc, "cases.1.model_exchange_proof.completed", False, "sent_to_recipient")
+    _bad_m(v, doc, "cases.1.model_exchange_proof.item_digest", "sha256:" + "0" * 64, "sent_to_recipient")
+    stale = _mut(doc, "cases.13.model_exchange_proof.segment_id", "seg-agy-mid-01")
+    stale["cases"][13]["model_exchange_proof"]["recipient_profile"] = copy.deepcopy(
+        stale["cases"][13]["expected_session_segments"][0]["recipient_profile"])
+    _bad(v, stale, "sent_to_recipient")
+    cross = _mut(doc, "cases.2.sanitized_input.channel_kind", "model_io")
+    cross["cases"][2]["expected_exposure_evidence"] = "sent_to_recipient"
+    seg_b = cross["cases"][2]["expected_session_segments"][1]
+    cross["cases"][2]["model_exchange_proof"] = {
+        "item_digest": digest_bytes(canonical_json(cross["cases"][2]["expected_envelopes"][0]["payload"])),
+        "segment_id": seg_b["segment_id"], "completed_model_call_id": "agy-mc-cross-leak",
+        "completed": True, "recipient_profile": copy.deepcopy(seg_b["recipient_profile"]),
+    }
+    _bad(v, cross, "sent_to_recipient")
 
 
 def test_layer2_and_receipt_validators_fail_closed_on_mutations() -> None:
-    l2 = _load_json("antigravity_layer2_matrix.json")
-    _expect_invalid(validate_layer2_matrix, l2, lambda d: d["authority_ask_cases"].pop(), "11")
-    _expect_invalid(
-        validate_layer2_matrix, l2,
-        lambda d: d["authority_ask_cases"][0].__setitem__("live_verification_status", "verified"), "verified",
-    )
-    rcpt = _load_json("antigravity_native_survey_receipt.json")
-    _expect_invalid(validate_native_receipt, rcpt, lambda d: d.__setitem__("host_version", "9.9.9"), "receipt_digest")
+    l2 = _load("antigravity_layer2_matrix.json")
+    for path, val, pat in (
+        ("authority_ask_cases", l2["authority_ask_cases"][:-1], "11"),
+        ("authority_ask_cases.0.live_verification_status", "verified", "live_verification"),
+        ("authority_ask_cases.0.live_verification_status", "passed", "live_verification"),
+        ("positive_control_cases.0.case_id", l2["authority_ask_cases"][0]["case_id"], "duplicate"),
+        ("positive_control_cases.0.example_command", "brain apply prop-1", "AUTHORITY"),
+    ):
+        _bad_m(validate_layer2_matrix, l2, path, val, pat)
 
-    def _masquerade(d: dict[str, Any]) -> None:
-        d.update(
-            receipt_kind="fixture", layer2_verdict="verified", outcome="passed",
-            shim_build_digest="sha256:" + "a" * 64, config_digest="sha256:" + "b" * 64,
-        )
-        d["receipt_digest"] = digest_bytes(canonical_json({k: v for k, v in d.items() if k != "receipt_digest"}))
+    rcpt = _load("antigravity_native_survey_receipt.json")
+    _bad_m(validate_native_receipt, rcpt, "host_version", "9.9.9", "receipt_digest")
 
-    _expect_invalid(validate_native_receipt, rcpt, _masquerade, "verified receipt")
+    def _resign(**updates: Any) -> dict[str, Any]:
+        r = {**rcpt, **updates}
+        dig = digest_bytes(canonical_json({k: v for k, v in r.items() if k != "receipt_digest"}))
+        return {**r, "receipt_digest": dig}
+
+    ha, hb = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+    _bad(validate_native_receipt, _resign(
+        receipt_kind="fixture", layer2_verdict="verified", outcome="passed", shim_build_digest=ha, config_digest=hb
+    ), "fixture receipt")
+    _bad(validate_native_receipt, _resign(receipt_kind="fixture", outcome="passed"), "fixture")
+    _bad(validate_native_receipt, _resign(observation_channel="local_cli_readonly_survey", outcome="passed"), "survey")
