@@ -6455,12 +6455,12 @@ def test_s2_r7_f1_settings_allowlist_subagent_models_and_effective_digest(
         ("env_bedrock", {"env": {**valid_env, "CLAUDE_CODE_USE_BEDROCK": "1"}}),
         ("env_node_options", {"env": {**valid_env, "NODE_OPTIONS": "--require=evil"}}),
         ("env_custom_headers", {"env": {**valid_env, "ANTHROPIC_CUSTOM_HEADERS": "x-evil: 1"}}),
-        ("env_codex_home", {"env": {**valid_env, "CODEX_HOME": str(tmp_path)}}),
+        ("env_home", {"env": {**valid_env, "HOME": str(tmp_path)}}),
     ):
         bad_s = tmp_path / f"bad_{bad_label}.json"
         bad_s.write_text(json.dumps(bad_doc), encoding="utf-8")
         bad_fp = _make_fp((str(exe.resolve()), "--settings", str(bad_s.resolve()), "-p"))
-        assert pb_mod._check_settings_file_binding(bad_s, bad_fp) is not None, bad_label
+        assert pb_mod._check_settings_file_binding(bad_s, bad_fp) == "pinned_config_drifted", bad_label
 
     for model_key in (
         "CLAUDE_CODE_SUBAGENT_MODEL",
