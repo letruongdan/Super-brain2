@@ -223,47 +223,79 @@ def _eyj_eyk_keys(power: int, count: int | None = None) -> list[str]:
     return list(itertools.islice(gen, count)) if count is not None else list(gen)
 
 
-def _pad_dict_input_bytes(
-    pf: PrivacyFilter, pol: FilterPolicy, base: dict[str, JsonValue], target: int,
-) -> tuple[dict[str, JsonValue], str]:
-    out = dict(base)
-    need = target - _sp1_input_bytes(pf, pol, out)
-    chunks: list[JsonValue] = []
-    while need >= 4100:
-        chunks.append([""] * 1024)
+def _pad_colliding_entry_input_bytes(
+    pf: PrivacyFilter,
+    pol: FilterPolicy,
+    root: dict[str, JsonValue],
+    target_dict: dict[str, JsonValue],
+    pad_key: str,
+    target: int,
+) -> list[JsonValue]:
+    pad_list: list[JsonValue] = []
+    target_dict[pad_key] = pad_list
+    need = target - _sp1_input_bytes(pf, pol, root)
+    while need >= 4102:
+        pad_list.append([""] * 1024)
         need -= 4098
-    if chunks or need > 65000:
-        out["pad_rows"] = chunks
-        need = target - _sp1_input_bytes(pf, pol, out)
-    qk = "pad_tail"
-    fill = need - (len(qk) + 6)
+    fill = need - 4
     assert fill >= 0
-    out[qk] = "a" * fill
-    assert _sp1_input_bytes(pf, pol, out) == target
-    return out, qk
+    pad_list.append("a" * fill)
+    assert _sp1_input_bytes(pf, pol, root) == target
+    return pad_list
 
 
 def test_round13_p2_same_target_multi_collision_exact_cap_parity() -> None:
-    """Round-13 P2: >=8, nested 16, 257, and 513 same-target collisions match SP1 at <= and > 1,048,576."""
+    """Round-13 P2 / Round-14 oracle: colliding-entry padding matches SP1 at <= and > 1,048,576."""
     pf, pol = PrivacyFilter(), FilterPolicy()
-    cases: tuple[tuple[dict[str, JsonValue], int], ...] = (
-        ({k: "x" for k in _eyj_eyk_keys(3)}, 1048576),
-        ({k: "x" for k in _eyj_eyk_keys(9, 257)}, 1048100),
-        ({k: "x" for k in _eyj_eyk_keys(9, 257)}, 1048576),
-        ({"outer": {k: "x" for k in _eyj_eyk_keys(4)}}, 1048576),
+    keys_8 = _eyj_eyk_keys(3)
+    d8: dict[str, JsonValue] = {k: 0 for k in keys_8[:-1]}
+    cases: tuple[tuple[dict[str, JsonValue], dict[str, JsonValue], str, int], ...] = (
+        (d8, d8, keys_8[-1], 1048576),
     )
-    for base, target in cases:
-        d_ok, tail_k = _pad_dict_input_bytes(pf, pol, base, target)
-        assert len(canonical_json(d_ok)) <= 1048576
-        assert _sp1_allows(pf, d_ok, pol)
-        _apply_strict(pf, d_ok, pol, "rejected")
+    keys_257 = _eyj_eyk_keys(9, 257)
+    d257_low: dict[str, JsonValue] = {k: "x" for k in keys_257[:-1]}
+    d257_cap: dict[str, JsonValue] = {k: "x" for k in keys_257[:-1]}
+    keys_16 = _eyj_eyk_keys(4)
+    inner_16: dict[str, JsonValue] = {k: "x" for k in keys_16[:-1]}
+    outer_16: dict[str, JsonValue] = {"outer": inner_16}
+    cases = cases + (
+        (d257_low, d257_low, keys_257[-1], 1048100),
+        (d257_cap, d257_cap, keys_257[-1], 1048576),
+        (outer_16, inner_16, keys_16[-1], 1048576),
+    )
+    for root, target_dict, pad_key, target in cases:
+        pad_list = _pad_colliding_entry_input_bytes(pf, pol, root, target_dict, pad_key, target)
+        assert len(canonical_json(root)) <= 1048576
+        assert _sp1_allows(pf, root, pol)
+        _apply_strict(pf, root, pol, "rejected")
         if target == 1048576:
-            d_over = dict(d_ok)
-            d_over[tail_k] = f"{d_over[tail_k]}z"
-            assert not _sp1_allows(pf, d_over, pol)
+            tail = pad_list[-1]
+            assert isinstance(tail, str)
+            pad_list[-1] = f"{tail}z"
+            assert not _sp1_allows(pf, root, pol)
             with pytest.raises(pb.PublicBundleError) as exc_ov:
-                _apply_strict(pf, d_over, pol, "rejected")
+                _apply_strict(pf, root, pol, "rejected")
             assert exc_ov.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+
+    esc_list: list[JsonValue] = ['"' * 30000 for _ in range(17)]
+    d_esc: dict[str, JsonValue] = {k: 0 for k in keys_8[:-1]}
+    d_esc[keys_8[-1]] = esc_list
+    esc_list.append("")
+    gap = 1048576 - len(canonical_json(d_esc))
+    assert 0 <= gap < 65536
+    esc_list[-1] = "a" * gap
+    assert len(canonical_json(d_esc)) == 1048576
+    assert _sp1_input_bytes(pf, pol, d_esc) < 1048576
+    assert _sp1_allows(pf, d_esc, pol)
+    _apply_strict(pf, d_esc, pol, "rejected")
+    esc_tail = esc_list[-1]
+    assert isinstance(esc_tail, str)
+    esc_list[-1] = f"{esc_tail}z"
+    assert len(canonical_json(d_esc)) == 1048577
+    assert not _sp1_allows(pf, d_esc, pol)
+    with pytest.raises(pb.PublicBundleError) as exc_esc:
+        _apply_strict(pf, d_esc, pol, "rejected")
+    assert exc_esc.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
 
     keys_513 = _eyj_eyk_keys(10, 513)
     d513: dict[str, JsonValue] = {k: "clean" for k in keys_513}
