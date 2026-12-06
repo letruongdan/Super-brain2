@@ -42,9 +42,9 @@ Because Cursor is not installed on the current host, all host-specific runtime s
 
 ## 3. Readiness Kit Artifacts
 
-- [README.md](file:///C:/Users/letru/.gemini/antigravity/worktrees/f1ee2160-f09f-4d53-8a7b-a79c953d284d/swarm-sp7-common-f69f777e/tests/fixtures/sp7/cursor/README.md) — Readiness overview and D8 upgrade gate.
-- [cursor_capture_fixtures.json](file:///C:/Users/letru/.gemini/antigravity/worktrees/f1ee2160-f09f-4d53-8a7b-a79c953d284d/swarm-sp7-common-f69f777e/tests/fixtures/sp7/cursor/cursor_capture_fixtures.json) — 11 synthetic fixture cases (`schema_version: "sp7-harness-fixture-v1"`, `observed_version: "not_installed"`) covering `local_capture -> local_only`, `model_io` complete proof -> `sent_to_recipient`, incomplete `RecipientProfile` -> `unknown`, mid-session recipient switch -> new `SessionSegment`, exact `dedup`, conflicting duplicate `reject`, missing required fields `reject`, `FORBIDDEN_CLIENT_CAPTURE_KEYS` `reject`, out-of-order watermark preservation, `ProducerCaptureGap` separated ACK, and truncated-tail `wait_for_data`.
-- [cursor_layer2_matrix.json](file:///C:/Users/letru/.gemini/antigravity/worktrees/f1ee2160-f09f-4d53-8a7b-a79c953d284d/swarm-sp7-common-f69f777e/tests/fixtures/sp7/cursor/cursor_layer2_matrix.json) — Synthetic Layer-2 probe matrix (`schema_version: "sp7-layer2-matrix-v1"`, `observed_version: "not_installed"`) covering all 11 `AUTHORITY_ASK_COMMANDS` and 3 positive controls, with every `live_verification_status == "not_run"`.
+- [README.md](../../../tests/fixtures/sp7/cursor/README.md) — Readiness overview and D8 upgrade gate.
+- [cursor_capture_fixtures.json](../../../tests/fixtures/sp7/cursor/cursor_capture_fixtures.json) — 11 synthetic fixture cases (`schema_version: "sp7-harness-fixture-v1"`, `observed_version: "not_installed"`) covering `local_capture -> local_only`, `model_io` complete proof -> `sent_to_recipient`, incomplete `RecipientProfile` -> `unknown`, mid-session recipient switch -> new `SessionSegment`, exact `dedup`, conflicting duplicate `reject`, missing required fields `reject`, `FORBIDDEN_CLIENT_CAPTURE_KEYS` `reject`, out-of-order watermark preservation, `ProducerCaptureGap` separated ACK, and truncated-tail `wait_for_data`.
+- [cursor_layer2_matrix.json](../../../tests/fixtures/sp7/cursor/cursor_layer2_matrix.json) — Synthetic Layer-2 probe matrix (`schema_version: "sp7-layer2-matrix-v1"`, `observed_version: "not_installed"`) covering all 11 `AUTHORITY_ASK_COMMANDS` and 3 positive controls, with every `live_verification_status == "not_run"`.
 
 ---
 

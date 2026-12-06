@@ -228,16 +228,35 @@ def test_ack_separation_and_out_of_order_watermark_twins() -> None:
         )
     assert sep_exc.value.reason_code == "ack_separation_violation"
 
-    # Negative 2: contiguous watermark jumped over missing seq 2
-    with pytest.raises(Sp7ContractError) as wm_exc:
-        validate_ack_separation(
-            CaptureBatchAckModel(
-                producer_stream="stream-1", repo_id="repo-1", checkout_id="chk-1",
-                committed_event_sequences=(1, 3), contiguous_event_acked_through=3,
-                acked_producer_gap_sequences=(), accepted_count=2, deduped_count=0,
-            )
-        )
-    assert wm_exc.value.reason_code == "watermark_violation"
+    # Negative 2: contiguous watermark jumped over missing seq 2, or missing seq 1 / empty without prior history
+    for bad_ack in (
+        CaptureBatchAckModel(
+            producer_stream="stream-1", repo_id="repo-1", checkout_id="chk-1",
+            committed_event_sequences=(1, 3), contiguous_event_acked_through=3,
+            acked_producer_gap_sequences=(), accepted_count=2, deduped_count=0,
+        ),
+        CaptureBatchAckModel(
+            producer_stream="stream-1", repo_id="repo-1", checkout_id="chk-1",
+            committed_event_sequences=(2, 3), contiguous_event_acked_through=3,
+            acked_producer_gap_sequences=(), accepted_count=2, deduped_count=0,
+        ),
+        CaptureBatchAckModel(
+            producer_stream="stream-1", repo_id="repo-1", checkout_id="chk-1",
+            committed_event_sequences=(), contiguous_event_acked_through=99,
+            acked_producer_gap_sequences=(), accepted_count=0, deduped_count=0,
+        ),
+    ):
+        with pytest.raises(Sp7ContractError) as wm_exc:
+            validate_ack_separation(bad_ack)
+        assert wm_exc.value.reason_code == "watermark_violation"
+
+    # Positive counter-twin: missing seq 1 without prior history stays watermark=0; with prior=(1,) advances to 3
+    validate_ack_separation(
+        CaptureBatchAckModel("stream-1", "repo-1", "chk-1", (2, 3), 0, (), 2, 0),
+    )
+    validate_ack_separation(
+        CaptureBatchAckModel("stream-1", "repo-1", "chk-1", (2, 3), 3, (), 2, 0), prior_committed=(1,),
+    )
 
 
 def test_exposure_evidence_and_segment_boundary_twins() -> None:
@@ -314,12 +333,12 @@ def test_exposure_evidence_and_segment_boundary_twins() -> None:
     _run_bad_fixture("cursor_mid_session_recipient_change", "exposure_violation", _point_proof_at_stale_segment)
     _run_bad_fixture(
         "cursor_model_io_sent_to_recipient",
-        "exposure_violation",
+        "segment_invariant_failed",
         lambda c: c["expected_envelopes"][0].__setitem__("session_ref", _sha("other-session")),
     )
     _run_bad_fixture(
         "cursor_forged_client_attribution_reject",
-        "inconsistent_outcome",
+        "exposure_violation",
         lambda c: c.__setitem__("expected_exposure_evidence", "local_only"),
     )
     _run_bad_fixture(
@@ -327,6 +346,79 @@ def test_exposure_evidence_and_segment_boundary_twins() -> None:
         "inconsistent_outcome",
         lambda c: c["sanitized_input"]["raw_events"][1]["payload"].__setitem__("text", "conflicting"),
     )
+    _run_bad_fixture(
+        "cursor_model_io_sent_to_recipient",
+        "exposure_violation",
+        lambda c: c.__setitem__("expected_exposure_evidence", "unknown"),
+    )
+    for ack_bad_id in ("cursor_duplicate_conflict_reject", "cursor_truncated_tail_wait_for_data"):
+        _run_bad_fixture(
+            ack_bad_id,
+            "inconsistent_outcome",
+            lambda c: c["assertions"].__setitem__("expected_contiguous_event_acked_through", 99),
+        )
+    _run_bad_fixture(
+        "cursor_local_capture_only",
+        "ack_separation_violation",
+        lambda c: c["assertions"].__setitem__("expected_committed_event_sequences", [1, 2]),
+    )
+    _run_bad_fixture(
+        "cursor_local_capture_only",
+        "ack_separation_violation",
+        lambda c: c["assertions"].__setitem__("expected_acked_producer_gap_sequences", [99]),
+    )
+    _run_bad_fixture(
+        "cursor_producer_gap_separated_ack",
+        "invalid_capture_event",
+        lambda c: c["sanitized_input"]["raw_events"][0].pop("kind"),
+    )
+    _run_bad_fixture(
+        "cursor_mid_session_recipient_change",
+        "segment_invariant_failed",
+        lambda c: c["assertions"].__setitem__("must_open_new_segment", False),
+    )
+
+    def _add_second_session_dup_profile(c: dict[str, Any]) -> None:
+        s2_ref = _sha("second-session-in-batch")
+        c["expected_envelopes"].append({**c["expected_envelopes"][0], "event_id": "evt-s2",
+                                        "sequence": 3, "session_ref": s2_ref})
+        c["assertions"]["expected_committed_event_sequences"].append(3)
+        c["assertions"]["expected_contiguous_event_acked_through"] = 3
+        prof = copy.deepcopy(c["expected_session_segments"][0]["recipient_profile"])
+        c["expected_session_segments"].extend([
+            {"segment_id": "seg-s2-1", "segment_index": 1, "session_ref": s2_ref, "recipient_profile": prof},
+            {"segment_id": "seg-s2-2", "segment_index": 2, "session_ref": s2_ref, "recipient_profile": prof},
+        ])
+
+    _run_bad_fixture("cursor_mid_session_recipient_change", "segment_invariant_failed", _add_second_session_dup_profile)
+    _run_bad_fixture(
+        "cursor_mid_session_recipient_change",
+        "segment_invariant_failed",
+        lambda c: c["expected_session_segments"][1].__setitem__("segment_index", 3),
+    )
+    _run_bad_fixture(
+        "cursor_model_io_sent_to_recipient",
+        "segment_invariant_failed",
+        lambda c: c["expected_session_segments"][0].__setitem__("session_ref", _sha("orphan-seg-ref")),
+    )
+
+    def _cross_session_item_mismatch(c: dict[str, Any]) -> None:
+        s2_ref = _sha("second-session-bound")
+        c["expected_envelopes"].append({**c["expected_envelopes"][0], "event_id": "evt-s2",
+                                        "sequence": 3, "session_ref": s2_ref,
+                                        "payload": {"item_digest": _sha("sess-2-only-item")}})
+        c["assertions"]["expected_committed_event_sequences"].append(3)
+        c["assertions"]["expected_contiguous_event_acked_through"] = 3
+        c["expected_session_segments"].append({
+            "segment_id": "seg-s2-bound",
+            "segment_index": 1,
+            "session_ref": s2_ref,
+            "recipient_profile": copy.deepcopy(c["expected_session_segments"][1]["recipient_profile"]),
+        })
+        c["model_exchange_proof"]["segment_id"] = "seg-s2-bound"
+        c["model_exchange_proof"]["item_digest"] = _sha("sess-1-item-not-in-sess-2")
+
+    _run_bad_fixture("cursor_mid_session_recipient_change", "exposure_violation", _cross_session_item_mismatch)
 
 
 def test_native_receipt_templates_and_gating_twins() -> None:
@@ -371,9 +463,13 @@ def test_native_receipt_templates_and_gating_twins() -> None:
         validate_native_survey_receipt(unreg, registered_channels=reg_channels)
     assert chan_exc.value.reason_code == "unregistered_or_fixture_channel"
 
-    # Negative twins: fixture or readonly_survey receipts can never claim outcome="passed"
+    # Negative twins: fixture/readonly_survey receipts never pass OR claim unsupported
     for expected_reason, overrides in (
         ("fixture_receipt_cannot_pass", {"receipt_kind": "fixture", "layer2_verdict": "unknown", "outcome": "passed"}),
+        ("fixture_receipt_cannot_be_verified",
+         {"receipt_kind": "fixture", "layer2_verdict": "unsupported", "outcome": "not_run"}),
+        ("fixture_receipt_cannot_be_verified",
+         {"observation_channel": "fixture_mcp_stdio", "layer2_verdict": "unsupported", "outcome": "not_run"}),
         (
             "readonly_survey_cannot_pass",
             {
@@ -382,6 +478,17 @@ def test_native_receipt_templates_and_gating_twins() -> None:
                 "config_digest": "unknown",
                 "layer2_verdict": "unknown",
                 "outcome": "passed",
+            },
+        ),
+        (
+            "readonly_survey_cannot_claim_verdict",
+            {
+                "observation_channel": "local_cli_readonly_survey",
+                "shim_build_digest": "unknown",
+                "config_digest": "unknown",
+                "layer2_verdict": "unsupported",
+                "outcome": "partial_survey_only",
+                "unverified_points": ["layer2_not_run"],
             },
         ),
     ):
@@ -410,12 +517,17 @@ def test_layer2_matrix_and_cursor_not_installed_readiness_twins() -> None:
         with pytest.raises(Sp7ContractError):
             validate_layer2_matrix_pack(fake_live, expected_host_id="cursor")
 
-    # Negative twin 3: positive control smuggling an authority command
-    bad_ctrl = copy.deepcopy(cursor_matrix)
-    bad_ctrl["positive_control_cases"][0]["command_pattern"] = "brain apply"
-    with pytest.raises(Sp7ContractError) as ctrl_exc:
-        validate_layer2_matrix_pack(bad_ctrl, expected_host_id="cursor")
-    assert ctrl_exc.value.reason_code == "invalid_positive_control"
+    # Negative twin 3: positive control smuggling authority commands via command_pattern OR example_command variants
+    for field, smuggled in (
+        ("command_pattern", "brain apply"),
+        ("example_command", "brain.exe  APPLY prop-1"),
+        ("example_command", "C:\\tools\\BRAIN.CMD   policy set"),
+    ):
+        bad_ctrl = copy.deepcopy(cursor_matrix)
+        bad_ctrl["positive_control_cases"][0][field] = smuggled
+        with pytest.raises(Sp7ContractError) as ctrl_exc:
+            validate_layer2_matrix_pack(bad_ctrl, expected_host_id="cursor")
+        assert ctrl_exc.value.reason_code == "invalid_positive_control"
 
     # Negative twin 4: disallowed live_verification_status and duplicate case_id across sections
     bad_status_mat = copy.deepcopy(cursor_matrix)

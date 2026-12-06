@@ -70,8 +70,8 @@ Every SP7 fixture pack (`sp7-harness-fixture-v1`), Layer-2 matrix (`sp7-layer2-m
 
 ### 3.1 Canonical JSON Schemas (`tests/fixtures/sp7/schema/`)
 
-- [sp7-fixture-v1.schema.json](file:///C:/Users/letru/.gemini/antigravity/worktrees/f1ee2160-f09f-4d53-8a7b-a79c953d284d/swarm-sp7-common-f69f777e/tests/fixtures/sp7/schema/sp7-fixture-v1.schema.json) — Draft 2020-12 schema validating both Capture Fixture Packs (`$defs.CaptureFixturePack`, `schema_version: "sp7-harness-fixture-v1"`) and Layer-2 Matrices (`$defs.Layer2MatrixPack`, `schema_version: "sp7-layer2-matrix-v1"`).
-- [sp7-native-receipt-v1.schema.json](file:///C:/Users/letru/.gemini/antigravity/worktrees/f1ee2160-f09f-4d53-8a7b-a79c953d284d/swarm-sp7-common-f69f777e/tests/fixtures/sp7/schema/sp7-native-receipt-v1.schema.json) — Draft 2020-12 schema validating `sp7-native-host-receipt-v1` native and fixture survey receipts.
+- [sp7-fixture-v1.schema.json](../../../tests/fixtures/sp7/schema/sp7-fixture-v1.schema.json) — Draft 2020-12 schema validating both Capture Fixture Packs (`$defs.CaptureFixturePack`, `schema_version: "sp7-harness-fixture-v1"`) and Layer-2 Matrices (`$defs.Layer2MatrixPack`, `schema_version: "sp7-layer2-matrix-v1"`).
+- [sp7-native-receipt-v1.schema.json](../../../tests/fixtures/sp7/schema/sp7-native-receipt-v1.schema.json) — Draft 2020-12 schema validating `sp7-native-host-receipt-v1` native and fixture survey receipts.
 
 ### 3.2 All 11 `AUTHORITY_ASK_COMMANDS`
 
@@ -89,7 +89,7 @@ Every host Layer-2 matrix MUST define exact `expected_prompt: true` and `expecte
   5. `observed_calls` is non-empty and free of raw secrets/tokens
   6. `observation_channel` is a registered non-fixture, non-readonly-survey channel
   7. `contract_pin` and `receipt_digest` verify cleanly.
-- Positive fixture template and negative rejection suite live in [native_receipt_positive_fixture.json](file:///C:/Users/letru/.gemini/antigravity/worktrees/f1ee2160-f09f-4d53-8a7b-a79c953d284d/swarm-sp7-common-f69f777e/tests/fixtures/sp7/templates/native_receipt_positive_fixture.json) and [native_receipt_negative_cases.json](file:///C:/Users/letru/.gemini/antigravity/worktrees/f1ee2160-f09f-4d53-8a7b-a79c953d284d/swarm-sp7-common-f69f777e/tests/fixtures/sp7/templates/native_receipt_negative_cases.json).
+- Positive fixture template and negative rejection suite live in [native_receipt_positive_fixture.json](../../../tests/fixtures/sp7/templates/native_receipt_positive_fixture.json) and [native_receipt_negative_cases.json](../../../tests/fixtures/sp7/templates/native_receipt_negative_cases.json).
 
 ---
 
@@ -97,4 +97,4 @@ Every host Layer-2 matrix MUST define exact `expected_prompt: true` and `expecte
 
 - As established in SP2 (`sp2-host-capture-matrix.md`), `session_hmac_key` and `session_ref_bindings` reside in `policy.db` and `NativeHostReceipt` Layer-2 state is keyed by `(harness_id, host_version, config_digest)` in `policy.db`.
 - Any change to `host_version`, checkout `config_digest`, or `contract_pin` invalidates verified Layer-2 status back to `"unknown"` (`terminal_channel_eligible == False`, capture `source_verification == "unverified"`).
-- Cross-harness discovery tests in [test_sp7_shared_contract.py](file:///C:/Users/letru/.gemini/antigravity/worktrees/f1ee2160-f09f-4d53-8a7b-a79c953d284d/swarm-sp7-common-f69f777e/tests/contract/test_sp7_shared_contract.py) and [test_sp7_harness_fixtures.py](file:///C:/Users/letru/.gemini/antigravity/worktrees/f1ee2160-f09f-4d53-8a7b-a79c953d284d/swarm-sp7-common-f69f777e/tests/contract/test_sp7_harness_fixtures.py) validate every present harness pack (`opencode`, `antigravity`, `cursor`) uniformly via [sp7_contract.py](file:///C:/Users/letru/.gemini/antigravity/worktrees/f1ee2160-f09f-4d53-8a7b-a79c953d284d/swarm-sp7-common-f69f777e/tests/support/sp7_contract.py).
+- Cross-harness discovery tests in [test_sp7_shared_contract.py](../../../tests/contract/test_sp7_shared_contract.py) and [test_sp7_harness_fixtures.py](../../../tests/contract/test_sp7_harness_fixtures.py) validate every present harness pack (`opencode`, `antigravity`, `cursor`) uniformly via [sp7_contract.py](../../../tests/support/sp7_contract.py).

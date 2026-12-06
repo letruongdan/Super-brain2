@@ -7,6 +7,7 @@ import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -28,13 +29,10 @@ PINNED_CONTRACT_PIN: dict[str, str] = {
 }
 SP7_HOST_IDS: frozenset[str] = frozenset({"opencode", "antigravity", "cursor"})
 EXPOSURE_VALUES: frozenset[str] = frozenset({"sent_to_recipient", "local_only", "unknown"})
-CAPTURE_GAP_REASONS: frozenset[str] = frozenset({
-    "hook_timeout", "outbox_full", "privacy_rejected", "corrupted_tail",
-    "daemon_rejected", "policy_disabled", "dropped",
-})
-FORBIDDEN_CLIENT_CAPTURE_KEYS: frozenset[str] = frozenset({
-    "source", "source_verification", "exposure_evidence", "session_id", "raw_session_id",
-})
+CAPTURE_GAP_REASONS: frozenset[str] = frozenset({"hook_timeout", "outbox_full", "privacy_rejected",
+    "corrupted_tail", "daemon_rejected", "policy_disabled", "dropped"})
+FORBIDDEN_CLIENT_CAPTURE_KEYS: frozenset[str] = frozenset(
+    {"source", "source_verification", "exposure_evidence", "session_id", "raw_session_id"})
 AUTHORITY_ASK_COMMANDS: tuple[str, ...] = (
     "brain init", "brain review approve", "brain review reject", "brain apply",
     "brain rollback", "brain lesson confirm", "brain signer", "brain policy",
@@ -45,8 +43,7 @@ DEFAULT_OUTBOX_MAX_BYTES, HOOK_TARGET_BUDGET_NS, HOOK_HARD_CAP_NS = 104_857_600,
 ISO_UTC_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z$")
 _BEARER_TOKEN_RE = re.compile(
     r"(?:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.[A-Za-z0-9_-]{20,}"
-    r"|bearer\s+[A-Za-z0-9._~+/-]{20,})", re.IGNORECASE,
-)
+    r"|bearer\s+[A-Za-z0-9._~+/-]{20,})", re.IGNORECASE)
 _URI_CREDS_RE = re.compile(r"[a-z][a-z0-9+.-]*://[^/:@\s]+:[^/@\s]+@", re.IGNORECASE)
 _DISALLOWED_VERIFIED_CHANNEL_PARTS = ("fixture", "synthetic", "mock", "readonly_survey")
 _EVENT_KEYS = frozenset({"record_kind", "event_id", "producer_stream", "sequence", "harness_id", "kind",
@@ -257,16 +254,15 @@ def assert_no_forbidden_capture_keys(value: object, *, label: str = "payload") -
 def assert_no_secret_leaks(value: object, *, label: str = "artifact") -> None:
     """Reject bearer tokens, credential URIs, or PEM private key blocks anywhere in ``value``."""
     for node in _walk_nodes(value):
-        if isinstance(node, str):
-            _check(not (_BEARER_TOKEN_RE.search(node) or _URI_CREDS_RE.search(node) or "PRIVATE KEY-----" in node),
-                   "redaction_violation", f"secret pattern detected in {label}")
+        _check(not isinstance(node, str) or not (
+            _BEARER_TOKEN_RE.search(node) or _URI_CREDS_RE.search(node) or "PRIVATE KEY-----" in node
+        ), "redaction_violation", f"secret pattern detected in {label}")
 
 
 def verify_live_schema_pin(repo_root: Path = REPO_ROOT) -> dict[str, str]:
     """Verify live ``schemas/mcp-tools-v2.json`` matches the pinned SP2 contract digests."""
-    raw_bytes = (repo_root / "schemas" / "mcp-tools-v2.json").read_bytes()
+    raw_bytes, catalog = (repo_root / "schemas" / "mcp-tools-v2.json").read_bytes(), load_catalog()
     canon_digest = digest_bytes(canonical_json(json.loads(raw_bytes.decode("utf-8"))))
-    catalog = load_catalog()
     _check(catalog.contract == MCP_CONTRACT and digest_bytes(raw_bytes) == PINNED_SCHEMA_DIGEST
            and catalog.schema_digest == PINNED_SCHEMA_DIGEST and canon_digest == PINNED_SCHEMA_CANONICAL_SHA256,
            "contract_pin_mismatch", "live schema pin mismatch")
@@ -280,13 +276,13 @@ def validate_contract_pin(raw: object) -> None:
 
 
 def _record_preamble(
-    raw: object, allowed_keys: frozenset[str], required_keys: tuple[str, ...], expected_kind: str, reason: str
+    raw: object, allowed: frozenset[str], required: tuple[str, ...], kind: str, reason: str
 ) -> Mapping[str, Any]:
     _check(isinstance(raw, Mapping), reason, "record must be object")
     assert isinstance(raw, Mapping)
-    assert_no_forbidden_capture_keys(raw, label=expected_kind)
-    _check(set(raw) <= allowed_keys and raw.get("record_kind") in (None, expected_kind)
-           and all(req in raw for req in required_keys), reason, f"invalid {expected_kind} structure")
+    assert_no_forbidden_capture_keys(raw, label=kind)
+    _check(set(raw) <= allowed and raw.get("record_kind") in (None, kind) and all(r in raw for r in required),
+           reason, f"invalid {kind} structure")
     return raw
 
 
@@ -305,13 +301,11 @@ def validate_capture_event_record(raw: object, *, enforce_size_limit: bool = Tru
     if rec.get("session_ref") is not None:
         _req_regex(rec["session_ref"], SHA256_DIGEST_RE, "invalid_digest", "session_ref")
     return _finalize_record({
-        "record_kind": "event", "event_id": _req_id(rec, "event_id"),
-        "producer_stream": _req_id(rec, "producer_stream"), "sequence": _req_seq(rec["sequence"]),
-        "harness_id": _req_id(rec, "harness_id"), "kind": _req_regex(
-            rec["kind"], OBJECT_KIND_RE, "invalid_object_kind", "kind"),
-        "recorded_at": require_iso_utc_timestamp(rec["recorded_at"], "recorded_at"),
-        "payload": dict(rec["payload"]), "session_ref": rec.get("session_ref"),
-        "source_metadata": dict(rec.get("source_metadata", {})),
+        "record_kind": "event", "event_id": _req_id(rec, "event_id"), "sequence": _req_seq(rec["sequence"]),
+        "producer_stream": _req_id(rec, "producer_stream"), "harness_id": _req_id(rec, "harness_id"),
+        "kind": _req_regex(rec["kind"], OBJECT_KIND_RE, "invalid_object_kind", "kind"),
+        "recorded_at": require_iso_utc_timestamp(rec["recorded_at"], "recorded_at"), "payload": dict(rec["payload"]),
+        "session_ref": rec.get("session_ref"), "source_metadata": dict(rec.get("source_metadata", {})),
     }, enforce_size_limit, "CaptureEventRecord")
 
 
@@ -324,10 +318,9 @@ def validate_producer_capture_gap(raw: object, *, enforce_size_limit: bool = Tru
     _check(is_strict_int(est) and isinstance(est, int) and est >= 1, "invalid_capture_gap", "bad estimated_count")
     _check(dur is None or (is_strict_int(dur) and isinstance(dur, int) and dur >= 0), "invalid_capture_gap", "bad dur")
     return _finalize_record({
-        "record_kind": "capture_gap", "gap_id": _req_id(rec, "gap_id"),
-        "producer_stream": _req_id(rec, "producer_stream"), "sequence": _req_seq(rec["sequence"]),
-        "reason": reason, "estimated_count": est, "duration_ms": dur,
-        "recorded_at": require_iso_utc_timestamp(rec["recorded_at"], "recorded_at"),
+        "record_kind": "capture_gap", "gap_id": _req_id(rec, "gap_id"), "sequence": _req_seq(rec["sequence"]),
+        "producer_stream": _req_id(rec, "producer_stream"), "reason": reason, "estimated_count": est,
+        "duration_ms": dur, "recorded_at": require_iso_utc_timestamp(rec["recorded_at"], "recorded_at"),
     }, enforce_size_limit, "ProducerCaptureGap")
 
 
@@ -355,21 +348,18 @@ def compute_contiguous_event_acked_through(committed_sequences: Iterable[int]) -
 
 
 def validate_ack_separation(
-    ack: CaptureBatchAckModel, *, prior_committed: Iterable[int] = (),
-    closed_gap_sequences: Iterable[int] = (), allow_prior_watermark: bool = False,
+    ack: CaptureBatchAckModel, *, prior_committed: Iterable[int] = (), closed_gap_sequences: Iterable[int] = (),
 ) -> None:
     """Enforce Event vs CaptureGap ACK separation and contiguous watermark invariants."""
     committed, gaps = set(ack.committed_event_sequences), set(ack.acked_producer_gap_sequences)
     closed_gaps = {_req_seq(g, "closed_gap") for g in closed_gap_sequences}
     _check(committed.isdisjoint(gaps), "ack_separation_violation", "gap seq in committed events")
-    _check(all(g > ack.contiguous_event_acked_through for g in gaps),
-           "ack_separation_violation", "watermark crossed acked producer gap")
-    _check(not any(ack.allows_eviction("event", g) for g in (gaps | closed_gaps) if g not in committed),
-           "ack_separation_violation", "gap ACK allowed unacked event eviction")
+    _check(all(g > ack.contiguous_event_acked_through for g in gaps)
+           and not any(ack.allows_eviction("event", g) for g in (gaps | closed_gaps) if g not in committed),
+           "ack_separation_violation", "gap ACK crossed watermark or allowed unacked event eviction")
     all_committed = {_req_seq(s, "prior_committed") for s in prior_committed} | committed
-    if 1 in all_committed or (not all_committed and not allow_prior_watermark):
-        _check(ack.contiguous_event_acked_through == compute_contiguous_event_acked_through(all_committed),
-               "watermark_violation", "contiguous_event_acked_through jumped over missing event")
+    _check(ack.contiguous_event_acked_through == compute_contiguous_event_acked_through(all_committed),
+           "watermark_violation", "contiguous_event_acked_through jumped over missing event")
 
 
 def should_open_new_segment(active_segment: SessionSegment | None, next_profile: RecipientProfile) -> bool:
@@ -386,13 +376,10 @@ def classify_exposure_evidence(
     _ = client_claimed_exposure
     if channel_kind == "local_capture":
         return "local_only"
-    ok = (
-        channel_kind == "model_io" and active_segment is not None and active_segment.recipient_profile.is_complete
-        and model_exchange is not None and model_exchange.completed is True
-        and model_exchange.recipient_profile.is_complete and model_exchange.item_digest == item_digest
-        and model_exchange.segment_id == active_segment.segment_id
-        and model_exchange.recipient_profile.segment_key() == active_segment.recipient_profile.segment_key()
-    )
+    ok = (channel_kind == "model_io" and active_segment is not None and active_segment.recipient_profile.is_complete
+          and model_exchange is not None and model_exchange.completed and model_exchange.recipient_profile.is_complete
+          and model_exchange.item_digest == item_digest and model_exchange.segment_id == active_segment.segment_id
+          and model_exchange.recipient_profile.segment_key() == active_segment.recipient_profile.segment_key())
     return "sent_to_recipient" if ok else "unknown"
 
 
@@ -432,8 +419,7 @@ def _validate_pack_preamble(
     validate_against_schema(raw, load_sp7_schema(schema_file), def_name=def_name)
     assert isinstance(raw, Mapping)
     assert_no_secret_leaks(raw, label=label)
-    _check(expected_host_id is None or _req_str(raw, "host_id") == expected_host_id,
-           "host_mismatch", f"expected host_id={expected_host_id}")
+    _check(expected_host_id is None or raw["host_id"] == expected_host_id, "host_mismatch", "host_id mismatch")
     return raw
 
 
@@ -441,10 +427,14 @@ def validate_capture_fixture_pack(raw: object, *, expected_host_id: str | None =
     """Validate a Capture Fixture Pack structurally and semantically against all SP7 invariants."""
     pack = _validate_pack_preamble(raw, schema_file="sp7-fixture-v1.schema.json", def_name="CaptureFixturePack",
                                    expected_host_id=expected_host_id, label="capture_fixture_pack")
-    host_id = _req_str(pack, "host_id")
     _require_unique_ids(pack["cases"], "case_id", "duplicate_case_id")
     for case in pack["cases"]:
-        _validate_capture_case(case, host_id=host_id)
+        _validate_capture_case(case, host_id=_req_str(pack, "host_id"))
+
+
+def _check_stream_binding(rec: Mapping[str, object], stream: str, host_id: str) -> None:
+    _check(rec["producer_stream"] == stream and (
+        rec.get("record_kind") == "capture_gap" or rec["harness_id"] == host_id), "binding_mismatch", "bad binding")
 
 
 def _validate_capture_case(case: Mapping[str, Any], *, host_id: str) -> None:
@@ -455,84 +445,93 @@ def _validate_capture_case(case: Mapping[str, Any], *, host_id: str) -> None:
     outcome, waiting, err_code = case["expected_outcome"], case["waiting_for_data"], case["expected_error_code"]
     must_reject_fk, found_fk = assertions["must_reject_forbidden_keys"], find_forbidden_capture_keys(s_in["raw_events"])
     _check(not found_fk or (outcome == "reject" and must_reject_fk is True), "forbidden_client_capture_key", "bad fk")
-    _check(not must_reject_fk or (outcome == "reject" and bool(found_fk) and case["expected_envelopes"] == []),
+    _check(not must_reject_fk or (outcome == "reject" and bool(found_fk) and not case["expected_envelopes"]),
            "invalid_negative_case", "must_reject_forbidden_keys needs reject+key+empty envs")
+    _check(waiting is (outcome == "wait_for_data"), "inconsistent_outcome", "waiting_for_data mismatch")
     _check(outcome != "reject" or (isinstance(err_code, str) and bool(err_code)), "missing_error_code", "need code")
-    if outcome in ("accept", "dedup"):
-        _check(not waiting and err_code is None, "inconsistent_outcome", f"{outcome} cannot wait or set error")
+    _check(outcome == "reject" or err_code is None, "inconsistent_outcome", "non-reject cannot set error_code")
+    stream = binding["producer_stream"]
+    if outcome in ("accept", "dedup", "capture_gap"):
         validate_capture_batch_size(s_in["raw_events"])
-    if outcome == "dedup":
         seen_raw: dict[int, bytes] = {}
         for item in s_in["raw_events"]:
-            seq, canon = item.get("sequence"), canonical_json(item)
-            if type(seq) is int:
-                _check(seen_raw.setdefault(seq, canon) == canon,
-                       "inconsistent_outcome", "dedup raw_events contain conflicting duplicates")
-    elif outcome == "capture_gap":
-        for item in s_in["raw_events"]:
-            if item.get("record_kind") == "capture_gap":
-                validate_producer_capture_gap(item)
-    _check(outcome != "wait_for_data" or waiting, "inconsistent_outcome", "wait_for_data requires waiting_for_data")
-    stream = binding["producer_stream"]
+            _check_stream_binding(item, stream, host_id)
+            seq, canon = item["sequence"], canonical_json(item)
+            _check(seq not in seen_raw or (outcome == "dedup" and seen_raw[seq] == canon),
+                   "inconsistent_outcome", "raw_events contain duplicate or conflicting sequences")
+            seen_raw[seq] = canon
     envelopes = [validate_capture_record(env) for env in case["expected_envelopes"]]
     for env in envelopes:
-        _check(env["producer_stream"] == stream and (env["record_kind"] != "event" or env["harness_id"] == host_id),
-               "binding_mismatch", "envelope binding differs from case binding/host_id")
-        require_iso_utc_timestamp(env["recorded_at"], "recorded_at")
-    committed = assertions["expected_committed_event_sequences"]
-    acked_gaps = assertions["expected_acked_producer_gap_sequences"]
+        _check_stream_binding(env, stream, host_id)
+    ev_seqs = [e["sequence"] for e in envelopes if e["record_kind"] == "event"]
+    gap_seqs = [e["sequence"] for e in envelopes if e["record_kind"] == "capture_gap"]
+    committed, acked_gaps = (assertions["expected_committed_event_sequences"],
+                             assertions["expected_acked_producer_gap_sequences"])
+    for acked, seqs, msg in ((committed, ev_seqs, "committed != events"), (acked_gaps, gap_seqs, "gaps != envs")):
+        _check(len(acked) == len(set(acked)) == len(seqs) and set(acked) == set(seqs), "ack_separation_violation", msg)
     if outcome in ("reject", "wait_for_data"):
-        _check(not (envelopes or case["expected_session_segments"] or committed or acked_gaps)
-               and case["model_exchange_proof"] is None and case["expected_exposure_evidence"] == "unknown",
-               "inconsistent_outcome", f"{outcome} cannot emit envelopes/segments/proof/exposure/ACKs")
-    ack = CaptureBatchAckModel(
+        wm, split = assertions["expected_contiguous_event_acked_through"], assertions["must_open_new_segment"]
+        _check(not (envelopes or case["expected_session_segments"] or wm or split), "inconsistent_outcome", "bad out")
+    validate_ack_separation(CaptureBatchAckModel(
         stream, binding["repo_id"], binding["checkout_id"], tuple(committed),
         assertions["expected_contiguous_event_acked_through"], tuple(acked_gaps), len(committed) + len(acked_gaps), 0,
-    )
-    validate_ack_separation(ack, allow_prior_watermark=bool(assertions["must_preserve_watermark"]))
-    gap_seqs = {e["sequence"] for e in envelopes if e["record_kind"] == "capture_gap" and type(e["sequence"]) is int}
-    _check(gap_seqs.issubset(set(acked_gaps)), "ack_separation_violation", "gap seq missing from acked_gaps")
+    ))
     segments = [SessionSegment.from_dict(s) for s in case["expected_session_segments"]]
+    active_by_sess = _validate_capture_segments(segments, envelopes, bool(assertions["must_open_new_segment"]))
+    _validate_case_exposure(case, envelopes=envelopes, segments=segments, active_by_sess=active_by_sess)
+
+
+def _validate_capture_segments(
+    segments: Sequence[SessionSegment], envelopes: Sequence[Mapping[str, JsonValue]], must_open_new_segment: bool,
+) -> dict[str, SessionSegment]:
     _check(len({s.segment_id for s in segments}) == len(segments), "duplicate_segment_id", "duplicate segment_id")
-    if assertions["must_open_new_segment"]:
-        same = [s for s in segments if s.session_ref == segments[0].session_ref] if segments else []
-        _check(len(segments) >= 2 and (len(same) < 2 or len({s.recipient_profile.segment_key() for s in same}) >= 2),
-               "segment_invariant_failed", "must_open_new_segment requires >= 2 segments with recipient change")
-    _validate_case_exposure(case, envelopes=envelopes, segments=segments)
+    env_refs = {e["session_ref"] for e in envelopes if e["record_kind"] == "event" and e["session_ref"] is not None}
+    by_sess: dict[str, list[SessionSegment]] = {}
+    for seg in segments:
+        _check(seg.session_ref in env_refs, "segment_invariant_failed", "segment session_ref missing from envelopes")
+        by_sess.setdefault(seg.session_ref, []).append(seg)
+    for sess_segs in by_sess.values():
+        _check([s.segment_index for s in sess_segs] == list(range(1, len(sess_segs) + 1)),
+               "segment_invariant_failed", "non-contiguous segment_index for session_ref")
+        _check(all(should_open_new_segment(p, c.recipient_profile) for p, c in pairwise(sess_segs)),
+               "segment_invariant_failed", "consecutive segments share identical recipient_profile")
+    _check(must_open_new_segment == (len(segments) >= 2), "segment_invariant_failed", "must_open_new_segment mismatch")
+    return {ref: sess_segs[-1] for ref, sess_segs in by_sess.items()}
 
 
 def _validate_case_exposure(
-    case: Mapping[str, Any], *, envelopes: Sequence[Mapping[str, JsonValue]], segments: Sequence[SessionSegment]
+    case: Mapping[str, Any], *, envelopes: Sequence[Mapping[str, JsonValue]],
+    segments: Sequence[SessionSegment], active_by_sess: Mapping[str, SessionSegment],
 ) -> None:
     exposure, channel = case["expected_exposure_evidence"], case["sanitized_input"]["channel_kind"]
     outcome, proof_raw = case["expected_outcome"], case["model_exchange_proof"]
     proof = ModelExchangeProof.from_dict(proof_raw) if proof_raw is not None else None
-    _check(not (outcome in ("reject", "wait_for_data", "capture_gap") and exposure == "sent_to_recipient"),
-           "exposure_violation", "non-accepted outcome cannot yield sent_to_recipient")
-    _check(not (channel == "local_capture" and outcome in ("accept", "dedup") and exposure != "local_only"),
-           "exposure_violation", "local_capture must yield local_only")
-    if exposure == "sent_to_recipient":
-        _check(channel == "model_io" and proof is not None and proof.completed and proof.recipient_profile.is_complete,
-               "exposure_violation", "sent_to_recipient requires model_io + completed proof")
-        assert proof is not None
-        seg = next((s for s in segments if s.segment_id == proof.segment_id), None)
-        _check(seg is not None and classify_exposure_evidence(
-            item_digest=proof.item_digest, active_segment=seg, channel_kind=channel, model_exchange=proof
-        ) == "sent_to_recipient", "exposure_violation", "active_segment mismatch with ModelExchangeProof")
-        assert seg is not None
-        max_idx = max(s.segment_index for s in segments if s.session_ref == seg.session_ref)
-        _check(seg.segment_index == max_idx, "exposure_violation", "proof targets stale non-active segment")
-        sess_envs = [e for e in envelopes if e["record_kind"] == "event" and e.get("session_ref") == seg.session_ref]
-        _check(bool(sess_envs), "exposure_violation", "proof session_ref not bound to any expected envelope")
-        digests = [
-            p["item_digest"] for e in sess_envs if isinstance((p := e["payload"]), Mapping) and "item_digest" in p
-        ]
-        _check(not digests or proof.item_digest in digests, "exposure_violation", "payload item_digest mismatch")
-    elif channel == "model_io" and outcome in ("accept", "dedup") and (
-        proof is None or not proof.completed or not proof.recipient_profile.is_complete
-        or any(not s.recipient_profile.is_complete for s in segments)
-    ):
-        _check(exposure == "unknown", "exposure_violation", "incomplete model_io proof must classify as unknown")
+    if outcome in ("reject", "wait_for_data"):
+        _check(exposure == "unknown" and proof is None, "exposure_violation", "non-accepted exposure must be unknown")
+    elif outcome == "capture_gap":
+        _check(exposure != "sent_to_recipient" and (channel != "model_io" or exposure == "unknown"),
+               "exposure_violation", "capture_gap cannot claim sent_to_recipient or model_io local_only")
+    elif channel == "local_capture":
+        _check(exposure == "local_only", "exposure_violation", "local_capture must yield local_only")
+    else:
+        seg = next((s for s in segments if proof is not None and s.segment_id == proof.segment_id), None)
+        s_env = [e for e in envelopes if seg is not None
+                 and e["record_kind"] == "event" and e.get("session_ref") == seg.session_ref]
+        digs = [p["item_digest"] for e in s_env if isinstance((p := e["payload"]), Mapping) and "item_digest" in p]
+        ok = (proof is not None and seg is not None and active_by_sess.get(seg.session_ref) == seg and bool(s_env)
+              and (not digs or proof.item_digest in digs) and classify_exposure_evidence(
+                  item_digest=proof.item_digest, active_segment=seg, channel_kind="model_io",
+                  model_exchange=proof) == "sent_to_recipient")
+        expected = "sent_to_recipient" if ok else "unknown"
+        _check(exposure == expected, "exposure_violation", f"model_io expected_exposure_evidence must be {expected}")
+
+
+def _cmd_matches(raw: str, prefix: str) -> bool:
+    tokens = raw.strip().lower().split()
+    if tokens and tokens[0].rsplit("/", 1)[-1].rsplit("\\", 1)[-1] in ("brain", "brain.exe", "brain.cmd", "brain.bat"):
+        tokens[0] = "brain"
+    norm = " ".join(tokens)
+    return norm == prefix or norm.startswith(f"{prefix} ")
 
 
 def validate_layer2_matrix_pack(raw: object, *, expected_host_id: str | None = None) -> None:
@@ -545,13 +544,12 @@ def validate_layer2_matrix_pack(raw: object, *, expected_host_id: str | None = N
     _check(sorted(e["command_pattern"] for e in pack["authority_ask_cases"]) == sorted(AUTHORITY_ASK_COMMANDS),
            "missing_authority_commands", "must cover all 11 AUTHORITY_ASK_COMMANDS once")
     for entry in pack["authority_ask_cases"]:
-        ex = entry["example_command"].strip()
-        norm = f"brain {ex[len('brain.exe '):]}" if ex.startswith("brain.exe ") else ex
-        _check(norm.startswith(entry["command_pattern"]), "invalid_layer2_example", "bad example_command")
+        _check(_cmd_matches(entry["example_command"], entry["command_pattern"]), "invalid_layer2_example", "bad cmd")
         _validate_matrix_status(entry["live_verification_status"], not_installed=not_installed)
     for ctrl in pack["positive_control_cases"]:
-        _check(not any(ctrl["command_pattern"].startswith(ask) for ask in AUTHORITY_ASK_COMMANDS),
-               "invalid_positive_control", "positive control cannot match authority command")
+        for field in ("command_pattern", "example_command"):
+            _check(not any(_cmd_matches(ctrl[field], ask) for ask in AUTHORITY_ASK_COMMANDS),
+                   "invalid_positive_control", f"positive control {field} cannot match authority command")
         _validate_matrix_status(ctrl["live_verification_status"], not_installed=not_installed)
 
 
@@ -567,30 +565,32 @@ def validate_native_survey_receipt(
     rcpt = _validate_pack_preamble(raw, schema_file="sp7-native-receipt-v1.schema.json", def_name=None,
                                    expected_host_id=expected_host_id, label="native_receipt")
     assert_no_forbidden_capture_keys(rcpt, label="native_receipt")
-    require_iso_utc_timestamp(rcpt["observed_at"], "observed_at")
     _require_unique_ids(rcpt["observed_calls"], "call_id", "duplicate_call_id")
-    for call in rcpt["observed_calls"]:
-        require_iso_utc_timestamp(call["observed_at"], "call.observed_at")
+    for ts in (rcpt["observed_at"], *(call["observed_at"] for call in rcpt["observed_calls"])):
+        require_iso_utc_timestamp(ts, "observed_at")
     _check(rcpt["receipt_digest"] == compute_receipt_digest(rcpt), "invalid_receipt_digest", "receipt_digest mismatch")
     kind, verdict, outcome = rcpt["receipt_kind"], rcpt["layer2_verdict"], rcpt["outcome"]
     channel, host_ver = rcpt["observation_channel"], rcpt["host_version"]
+    ch_low = channel.lower()
+    is_ro, non_live = "readonly_survey" in ch_low, any(t in ch_low for t in _DISALLOWED_VERIFIED_CHANNEL_PARTS)
     if verdict == "verified":
-        _check(kind == "native", "fixture_receipt_cannot_be_verified", "fixture receipt cannot claim verified")
-        _check(outcome == "passed", "outcome_not_passed", "verified Layer 2 requires outcome=passed")
+        _check(kind == "native", "fixture_receipt_cannot_be_verified", "fixture cannot verify")
+        _check(outcome == "passed", "outcome_not_passed", "verified requires outcome=passed")
         _check(host_ver not in ("unknown", "not_installed") and OPAQUE_ID_RE.fullmatch(host_ver) is not None,
-               "host_version_unverified", "verified Layer 2 requires valid host_version")
+               "host_version_unverified", "verified requires host_version")
         _check(rcpt["shim_build_digest"] != "unknown" and rcpt["config_digest"] != "unknown",
-               "missing_verified_digests", "verified Layer 2 requires sha256 digests")
-        _check(bool(rcpt["observed_calls"]), "missing_observed_calls", "verified Layer 2 requires observed_calls")
-        _check(not any(t in channel.lower() for t in _DISALLOWED_VERIFIED_CHANNEL_PARTS)
-               and (registered_channels is None or channel in registered_channels),
+               "missing_verified_digests", "verified requires sha256 digests")
+        _check(bool(rcpt["observed_calls"]), "missing_observed_calls", "verified requires observed_calls")
+        _check(not non_live and (registered_channels is None or channel in registered_channels),
                "unregistered_or_fixture_channel", "channel invalid for verified Layer 2")
         return ReceiptProofVerdict(accepted=True, reason="verified_native_layer2", layer2_state="verified")
-    _check(outcome != "partial_survey_only" or bool(rcpt["unverified_points"]),
-           "missing_unverified_points", "partial_survey_only must list unverified_points")
-    _check(kind != "fixture" or outcome != "passed", "fixture_receipt_cannot_pass", "fixture cannot claim passed")
-    _check("readonly_survey" not in channel.lower() or outcome != "passed",
-           "readonly_survey_cannot_pass", "readonly CLI survey cannot claim outcome=passed")
-    return (ReceiptProofVerdict(accepted=False, reason="fixture_receipt_not_native", layer2_state="unknown")
-            if kind == "fixture"
-            else ReceiptProofVerdict(accepted=False, reason=f"native_layer2_{verdict}", layer2_state=verdict))
+    _check(outcome != "partial_survey_only" or bool(rcpt["unverified_points"]), "missing_unverified_points", "missing")
+    _check(not is_ro or outcome != "passed", "readonly_survey_cannot_pass", "readonly survey cannot pass")
+    _check(not is_ro or verdict in ("unknown", "not_run"),
+           "readonly_survey_cannot_claim_verdict", "readonly survey cannot claim unsupported")
+    _check((kind != "fixture" and not non_live) or outcome != "passed",
+           "fixture_receipt_cannot_pass", "non-live receipt cannot pass")
+    _check((kind != "fixture" and not non_live) or verdict in ("unknown", "not_run"),
+           "fixture_receipt_cannot_be_verified", "non-live receipt cannot claim unsupported")
+    return (ReceiptProofVerdict(False, "fixture_receipt_not_native", "unknown") if kind == "fixture"
+            else ReceiptProofVerdict(False, f"native_layer2_{verdict}", verdict))
