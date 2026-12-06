@@ -10,6 +10,16 @@ _URL_TAIL_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxy
 _AUTH_STOP_CHARS = frozenset("/?# \t\r\n<>\"'`{}|^\\()")
 
 
+def _is_valid_port(port_str: str) -> bool:
+    return (
+        1 <= len(port_str) <= 5
+        and port_str[0] != "0"
+        and port_str.isascii()
+        and port_str.isdigit()
+        and int(port_str) <= 65535
+    )
+
+
 def _is_valid_http_authority(auth: str) -> bool:
     if not auth:
         return False
@@ -30,15 +40,13 @@ def _is_valid_http_authority(auth: str) -> bool:
         except ValueError:
             return False
         if rest:
-            if not rest.startswith(":") or not rest[1:].isdigit():
-                return False
-            if not (1 <= int(rest[1:]) <= 65535):
+            if not rest.startswith(":") or not _is_valid_port(rest[1:]):
                 return False
         return True
     if "]" in hostport or "[" in hostport:
         return False
     host, sep, port_str = hostport.partition(":")
-    if sep and (not port_str.isdigit() or not (1 <= int(port_str) <= 65535)):
+    if sep and not _is_valid_port(port_str):
         return False
     if not host:
         return False
@@ -47,7 +55,7 @@ def _is_valid_http_authority(auth: str) -> bool:
         if not host:
             return False
     for lbl in host.split("."):
-        if not lbl or not lbl[0].isalnum() or not lbl[-1].isalnum():
+        if not lbl or not (lbl[0].isascii() and lbl[0].isalnum()) or not (lbl[-1].isascii() and lbl[-1].isalnum()):
             return False
         if any(ch not in _HOST_LABEL_CHARS for ch in lbl):
             return False
@@ -55,7 +63,7 @@ def _is_valid_http_authority(auth: str) -> bool:
 
 
 def _strip_http_urls(value: str) -> str:
-    """Replace well-formed HTTP/HTTPS URLs with spaces in strictly linear O(N) time."""
+    """Replace well-formed HTTP/HTTPS URLs with inert placeholders in strictly linear O(N) time."""
     n = len(value)
     out: list[str] = []
     i = 0
@@ -70,26 +78,42 @@ def _strip_http_urls(value: str) -> str:
             if scheme_len:
                 auth_start = i + scheme_len
                 j = auth_start
-                while j < n and value[j] not in _AUTH_STOP_CHARS:
-                    j += 1
+                in_ipv6 = False
+                while j < n:
+                    ach = value[j]
+                    if ach == "[":
+                        if in_ipv6 or (j != auth_start and value[j - 1] != "@"):
+                            break
+                        in_ipv6 = True
+                        j += 1
+                    elif ach == "]":
+                        if not in_ipv6:
+                            break
+                        in_ipv6 = False
+                        j += 1
+                    elif ach in _AUTH_STOP_CHARS:
+                        break
+                    else:
+                        j += 1
                 if _is_valid_http_authority(value[auth_start:j]):
                     open_parens: list[int] = []
-                    while j < n:
-                        tch = value[j]
-                        if tch in _URL_TAIL_CHARS:
-                            j += 1
-                        elif tch == "(":
-                            open_parens.append(j)
-                            j += 1
-                        elif tch == ")":
-                            if open_parens:
-                                open_parens.pop()
+                    if j < n and value[j] in "/?#":
+                        while j < n:
+                            tch = value[j]
+                            if tch in _URL_TAIL_CHARS:
                                 j += 1
+                            elif tch == "(":
+                                open_parens.append(j)
+                                j += 1
+                            elif tch == ")":
+                                if open_parens:
+                                    open_parens.pop()
+                                    j += 1
+                                else:
+                                    break
                             else:
                                 break
-                        else:
-                            break
-                    out.append(" ")
+                    out.append("<url>")
                     if open_parens:
                         # Unclosed '(' mid-URL: preserve from first unclosed '(' onward without rewinding i.
                         out.append(value[open_parens[0] : j])
@@ -108,6 +132,9 @@ def contains_host_path(value: str) -> bool:
     if "file://" in cleaned.casefold() or "//" in cleaned:
         return True
     m = len(cleaned)
+    last_non_ws = m - 1
+    while last_non_ws >= 0 and cleaned[last_non_ws].isspace():
+        last_non_ws -= 1
     seen_non_ws = False
     for i, ch in enumerate(cleaned):
         if ch == "\\":
@@ -118,7 +145,7 @@ def contains_host_path(value: str) -> bool:
         if ch == "/":
             if not (i > 0 and (cleaned[i - 1].isalnum() or cleaned[i - 1] in "_.+%-")):
                 prev_is_ws = i > 0 and cleaned[i - 1].isspace() and seen_non_ws
-                next_is_ws = i + 1 < m and cleaned[i + 1].isspace()
+                next_is_ws = i + 1 < m and cleaned[i + 1].isspace() and i < last_non_ws
                 if not (prev_is_ws and next_is_ws):
                     return True
         if not ch.isspace():

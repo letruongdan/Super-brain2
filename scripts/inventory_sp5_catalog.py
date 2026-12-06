@@ -1152,6 +1152,7 @@ def _format_restricted_labels(labels: Sequence[str]) -> str:
     )
 
 
+MAX_INVENTORY_REPORT_BYTES = 32 * 1024 * 1024
 _PUBLISH_LOCKS_GUARD = threading.Lock()
 _PUBLISH_LOCKS: dict[str, threading.Lock] = {}
 
@@ -1160,7 +1161,11 @@ def _serialize_report_bytes(report: CatalogInventoryReport | DecisionsNeededRepo
     payload = report.to_dict()
     if has_host_path_in_json(payload):
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "host path prohibited in serialized report")
-    return (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    try:
+        serialized = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False)
+    except ValueError as exc:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "non-standard float prohibited in serialized report") from exc
+    return (serialized + "\n").encode("utf-8")
 
 
 _WIN_GENERIC_RW = 0x80000000 | 0x40000000
@@ -1334,6 +1339,13 @@ def _validate_coherent_reports(
     )
     decisions_raw = _serialize_report_bytes(linked_decisions)
     decisions_dig = digest_bytes(decisions_raw)
+    for fname, raw_payload in (
+        ("inventory_agency_agents_v1.json", agency_raw),
+        ("inventory_local_skills_v1.json", local_raw),
+        ("inventory_decisions_needed_v1.json", decisions_raw),
+    ):
+        if len(raw_payload) > MAX_INVENTORY_REPORT_BYTES:
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"oversized inventory report: {fname}")
     return agency_raw, local_raw, decisions_raw, agency_dig, local_dig, decisions_dig
 
 
@@ -1394,9 +1406,11 @@ _INVENTORY_ENTRY_KEYS = frozenset(
 )
 
 
-def _parse_inventory_entry_from_dict(raw: object, *, expected_catalog_kind: CatalogKind) -> InventoryEntry:
+def _parse_inventory_entry_from_dict(
+    raw: object, *, expected_catalog_kind: CatalogKind, report_name: str
+) -> InventoryEntry:
     if not isinstance(raw, Mapping):
-        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "invalid inventory entry object")
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"invalid inventory entry object in {report_name}")
     row = cast(Mapping[str, object], raw)
     try:
         if set(row) != _INVENTORY_ENTRY_KEYS:
@@ -1449,13 +1463,14 @@ def _parse_inventory_entry_from_dict(raw: object, *, expected_catalog_kind: Cata
             raise ValueError(f"entry catalog_kind {entry.catalog_kind.value} != {expected_catalog_kind.value}")
         return entry
     except (KeyError, TypeError, ValueError, BrainError) as exc:
-        raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"malformed inventory entry payload: {exc}") from exc
+        raise BrainError(
+            ErrorCode.INTEGRITY_FAILURE, f"malformed inventory entry payload in {report_name}: {exc}"
+        ) from exc
 
 
 _INVENTORY_REPORT_KEYS = frozenset(
     {"schema_version", "catalog_kind", "generated_at", "scan_metadata", "summary", "entries"}
 )
-MAX_INVENTORY_REPORT_BYTES = 32 * 1024 * 1024
 
 
 def _reject_json_constant(token: str) -> object:
@@ -1493,18 +1508,28 @@ def load_verified_inventory_generation(
     with _inventory_publish_lock(resolved_dir):
         for name in names:
             path = resolved_dir / name
-            if not path.is_file():
+            try:
+                is_reg = path.is_file()
+            except OSError as exc:
+                raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"corrupt or truncated inventory report: {name}") from exc
+            if not is_reg:
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"missing inventory report: {name}")
-            if path.stat().st_size > MAX_INVENTORY_REPORT_BYTES:
+            try:
+                with path.open("rb") as handle:
+                    raw = handle.read(MAX_INVENTORY_REPORT_BYTES + 1)
+            except FileNotFoundError as exc:
+                raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"missing inventory report: {name}") from exc
+            except OSError as exc:
+                raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"corrupt or truncated inventory report: {name}") from exc
+            if len(raw) > MAX_INVENTORY_REPORT_BYTES:
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"oversized inventory report: {name}")
             try:
-                raw = path.read_bytes()
                 doc = json.loads(
                     raw.decode("utf-8"),
                     object_pairs_hook=_no_duplicate_pairs_hook,
                     parse_constant=_reject_json_constant,
                 )
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError) as exc:
+            except (UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError) as exc:
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"corrupt or truncated inventory report: {name}") from exc
             if not isinstance(doc, dict):
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"invalid inventory object: {name}")
@@ -1546,11 +1571,19 @@ def load_verified_inventory_generation(
     if not isinstance(raw_ag_entries, list) or not isinstance(raw_loc_entries, list):
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "invalid inventory entries list")
     agency_entries = [
-        _parse_inventory_entry_from_dict(item, expected_catalog_kind=CatalogKind.AGENCY_AGENTS)
+        _parse_inventory_entry_from_dict(
+            item,
+            expected_catalog_kind=CatalogKind.AGENCY_AGENTS,
+            report_name="inventory_agency_agents_v1.json",
+        )
         for item in raw_ag_entries
     ]
     local_entries = [
-        _parse_inventory_entry_from_dict(item, expected_catalog_kind=CatalogKind.LOCAL_SKILLS)
+        _parse_inventory_entry_from_dict(
+            item,
+            expected_catalog_kind=CatalogKind.LOCAL_SKILLS,
+            report_name="inventory_local_skills_v1.json",
+        )
         for item in raw_loc_entries
     ]
     if not _strict_json_equal(agency_doc.get("summary"), _summarize_entries(agency_entries)):

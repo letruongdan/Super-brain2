@@ -28,6 +28,7 @@ from typing import Any, cast
 
 import pytest
 
+import scripts.inventory_sp5_catalog as inv_mod
 from scripts.inventory_sp5_catalog import (
     SourceRootSpec,
     _detect_skill_license,
@@ -42,7 +43,6 @@ from superbrain.core._kernel_approval import ApprovalAction, RiskLevel
 from superbrain.core._kernel_base import ResourceDigest
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.catalog import (
     CATALOG_SCHEMA_VERSION,
     BundledResourceSpec,
@@ -2706,6 +2706,7 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
     assert fclean_e.internal_import_right is RightClassification.ALLOWED
     assert fclean_e.redistribution_right is RightClassification.CONDITIONAL
     assert fclean_e.missing_evidence_gaps == ()
+    assert fclean_e.sp6_public_export_eligible is True
 
     # Importer parity for R11-1 degraded Markdown (tilde-gpl, deep-prop, bundled guide.md)
     now_11 = datetime(2026, 12, 6, 22, 55, tzinfo=UTC)
@@ -2862,6 +2863,16 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         "See https://ex.org/org//repo and /workspaces/team",
         "See https://[2001:db8::1]/repo and /資料/技能",
         "local_skills:D:\\secret",
+        "https://example.org(/local)",
+        "https://example.org:8443(/local)",
+        "https://example.org[/local]",
+        "https://example.org:\u00b2/repo",
+        "https://[::1]:\u00b2/repo",
+        "https://example.org:\u0661\u0662/etc/passwd",
+        "https://[::1]:\u0661\u0662/etc/passwd",
+        "https://example.org:0/repo",
+        "https://example.org:080/repo",
+        "https://example.org:65536/repo",
     ):
         _assert_host_paths_rejected(bad_path)
         for pv_args in (
@@ -2873,8 +2884,11 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
                 ProvenanceRecord(pv_args[0], pv_args[1], pv_args[2], True, "2026-12-06T22:50:00Z")
             assert exc_pv.value.code is ErrorCode.UNSAFE_PATH, bad_path
 
-    # Bare "/", " / ", and bare space-prefixed POSIX roots reject direct constructor fields cleanly.
-    for bare_root in ("/", " / ", "/ my folder", "/ my folder/file"):
+    # Oversized decimal port (>4300 digits) also fails deterministically in O(1) without ValueError.
+    assert contains_host_path("https://example.org:" + ("9" * 5000) + "/repo") is True
+
+    # Bare "/", " / ", trailing-slash tokens, and bare space-prefixed POSIX roots fail closed cleanly.
+    for bare_root in ("/", " / ", "https://example.org / ", "a / ", "a /", "/ my folder", "/ my folder/file"):
         _assert_host_paths_rejected(bare_root, prose_embed=False)
         for pv_args in (
             (bare_root, "local_skill", "upstream:ex/ok@v1"),
@@ -2925,10 +2939,18 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         "https://github.com/users/alice/repo",
         "(https://example.org/org//repo/releases)",
         "[https://example.org/org//repo/releases]",
+        "[https://example.org]",
+        "[https://[2001:db8::1]]",
+        "[https://[2001:db8::1]:8443]",
         "upstream:https://example.org/org//repo/releases",
         "İ https://example.org/org//repo/releases",
         "https://[2001:db8::1]/repo",
         "https://[2001:db8::1]:8443/org//repo",
+        "https://example.org:1/repo",
+        "https://example.org:65535/repo",
+        "https://user@[2001:db8::1]:8443/org//repo",
+        "https://example.org/a / https://example.org/b",
+        "https://example.org / https://example.org/bar",
         "http://[::1]:8080/a/b",
         "https://user:pass@example.org./org//repo",
         "https://example.org./repo",
@@ -3010,18 +3032,23 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
     assert frozen_inv.to_dict()["summary"] == {"nested": {"k": "ok"}, "items": ["clean"]}
     assert frozen_dec.to_dict()["summary"] == {"nested": {"k": "ok"}, "items": ["clean"]}
 
-    # Isolated _serialize_report_bytes guard test double (R15-5).
+    # Isolated _serialize_report_bytes guard test double (R15-5 / R16-7).
     class _StubReport:
-        def __init__(self, payload: dict[str, JsonValue]) -> None:
+        def __init__(self, payload: dict[str, Any]) -> None:
             self._payload = payload
 
-        def to_dict(self) -> dict[str, JsonValue]:
+        def to_dict(self) -> dict[str, Any]:
             return self._payload
 
     with pytest.raises(BrainError) as exc_ser_bad:
         _serialize_report_bytes(cast(CatalogInventoryReport, _StubReport({"scan_metadata": {"leak": "/資料/技能"}})))
     assert exc_ser_bad.value.code is ErrorCode.INTEGRITY_FAILURE
     assert str(exc_ser_bad.value) == "integrity_failure: host path prohibited in serialized report"
+    for bad_float in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(BrainError) as exc_ser_nan:
+            _serialize_report_bytes(cast(CatalogInventoryReport, _StubReport({"scan_metadata": {"score": bad_float}})))
+        assert exc_ser_nan.value.code is ErrorCode.INTEGRITY_FAILURE
+        assert str(exc_ser_nan.value) == "integrity_failure: non-standard float prohibited in serialized report"
     ser_ok = _serialize_report_bytes(
         cast(CatalogInventoryReport, _StubReport({"url": "https://example.org/docs/v1(beta(rc))/readme"}))
     )
@@ -3091,7 +3118,8 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         load_verified_inventory_generation(url_out)
     assert exc_rl1.value.code is ErrorCode.INTEGRITY_FAILURE
     assert str(exc_rl1.value) == (
-        "integrity_failure: malformed inventory entry payload: invalid_input: host path prohibited in inventory entry"
+        "integrity_failure: malformed inventory entry payload in inventory_local_skills_v1.json: "
+        "invalid_input: host path prohibited in inventory entry"
     )
 
     tamper_val = json.loads(json.dumps(orig_loc_doc))
@@ -3118,8 +3146,8 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
     assert exc_rl4.value.code is ErrorCode.INTEGRITY_FAILURE
     assert str(exc_rl4.value) == "integrity_failure: invalid or unsafe scan_metadata in inventory_local_skills_v1.json"
 
-    # Non-standard JSON constants (NaN / Infinity) fail closed in reload AND manifest parser (R15-4).
-    for nonstd_tok in ("NaN", "Infinity"):
+    # Non-standard constants (NaN/Infinity/-Infinity), overflow floats (1e999/-1e999), Unicode port (R16-2/R16-5).
+    for nonstd_tok in ("NaN", "Infinity", "-Infinity"):
         tamper_const = json.loads(json.dumps(orig_loc_doc))
         tamper_const["scan_metadata"]["nested"] = {"score": "__NONSTD__"}
         raw_const = (
@@ -3132,7 +3160,30 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         assert str(exc_const.value) == (
             "integrity_failure: corrupt or truncated inventory report: inventory_local_skills_v1.json"
         )
+    for overflow_tok in ("1e999", "-1e999"):
+        tamper_ov = json.loads(json.dumps(orig_loc_doc))
+        tamper_ov["scan_metadata"]["nested"] = {"score": "__OVF__"}
+        raw_ov = (
+            json.dumps(tamper_ov, indent=2, sort_keys=True).replace('"__OVF__"', overflow_tok, 1) + "\n"
+        ).encode("utf-8")
+        _sync_dec_digest_for_loc_bytes(raw_ov)
+        with pytest.raises(BrainError) as exc_ov:
+            load_verified_inventory_generation(url_out)
+        assert exc_ov.value.code is ErrorCode.INTEGRITY_FAILURE
+        assert str(exc_ov.value) == (
+            "integrity_failure: invalid or unsafe scan_metadata in inventory_local_skills_v1.json"
+        )
+    tamper_uport = json.loads(json.dumps(orig_loc_doc))
+    tamper_uport["scan_metadata"]["nested"] = {"url": "https://example.org:\u00b2/repo"}
+    _write_tampered_and_sync_digest(tamper_uport)
+    with pytest.raises(BrainError) as exc_uport:
+        load_verified_inventory_generation(url_out)
+    assert exc_uport.value.code is ErrorCode.INTEGRITY_FAILURE
+    assert str(exc_uport.value) == (
+        "integrity_failure: invalid or unsafe scan_metadata in inventory_local_skills_v1.json"
+    )
     assert extract_manifest_license_values(b'{"license": "MIT", "bad": NaN}') == (UNRECOGNIZED_LABEL,)
+    assert extract_manifest_license_values(b'{"license": "MIT", "bad": -Infinity}') == (UNRECOGNIZED_LABEL,)
     assert extract_manifest_license_values(b'{"license": "MIT", "ok": 1.25}') == ("MIT",)
 
     for dir_k, exp_name, exp_ver in (
@@ -3203,5 +3254,207 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         exc_huge.value.code is ErrorCode.INTEGRITY_FAILURE
         and "corrupt or truncated inventory report" in str(exc_huge.value)
     )
+
+
+def test_r16_inventory_size_bounds_and_agency_entry_diagnostics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify exact MAX_INVENTORY_REPORT_BYTES writer/reader parity, single-handle read, and agency entry errors."""
+    report_names = (
+        "inventory_agency_agents_v1.json",
+        "inventory_local_skills_v1.json",
+        "inventory_decisions_needed_v1.json",
+    )
+
+    # Empty-entries coherent generation natively makes inventory_decisions_needed_v1.json the largest of the 3 files.
+    empty_ag = tmp_path / "empty_ag"
+    empty_loc = tmp_path / "empty_loc"
+    empty_ag.mkdir()
+    empty_loc.mkdir()
+    empty_roots = (
+        SourceRootSpec("e_ag", CatalogKind.AGENCY_AGENTS, "agency_agent", empty_ag),
+        SourceRootSpec("e_loc", CatalogKind.LOCAL_SKILLS, "local_skill", empty_loc),
+    )
+    e_ag1_raw, e_loc1_raw, e_dec1_raw = scan_catalogs(empty_roots, generated_at="2026-12-06T22:55:00Z")
+    e_ag1 = replace(e_ag1_raw, scan_metadata={})
+    e_loc1 = replace(e_loc1_raw, scan_metadata={})
+    e_dec1 = replace(
+        e_dec1_raw,
+        summary={k: v for k, v in e_dec1_raw.summary.items() if k != "source_report_digests"},
+    )
+    dec_dir = tmp_path / "r16_dec_out"
+    write_inventory_reports(dec_dir, e_ag1, e_loc1, e_dec1)
+    e1_bytes = {fname: (dec_dir / fname).read_bytes() for fname in report_names}
+    dec_len = len(e1_bytes["inventory_decisions_needed_v1.json"])
+    assert dec_len > len(e1_bytes["inventory_agency_agents_v1.json"])
+    assert dec_len > len(e1_bytes["inventory_local_skills_v1.json"])
+
+    # Exact MAX_INVENTORY_REPORT_BYTES succeeds via single-handle read(limit + 1), never read_bytes().
+    monkeypatch.setattr(inv_mod, "MAX_INVENTORY_REPORT_BYTES", dec_len)
+    read_caps: list[tuple[str, int]] = []
+    orig_path_open = Path.open
+
+    def _spy_open(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        fh = orig_path_open(self, mode, *args, **kwargs)
+        if self.name.endswith("_v1.json") and "r" in mode:
+            orig_read = fh.read
+
+            class _BoundReader:
+                def __init__(self, fname: str, inner: Any) -> None:
+                    self._fname = fname
+                    self._inner = inner
+
+                def __enter__(self) -> _BoundReader:
+                    self._inner.__enter__()
+                    return self
+
+                def __exit__(self, *exc_info: object) -> Any:
+                    return self._inner.__exit__(*exc_info)
+
+                def read(self, size: int = -1) -> bytes:
+                    read_caps.append((self._fname, size))
+                    return cast(bytes, orig_read(size))
+
+            return _BoundReader(self.name, fh)
+        return fh
+
+    def _forbid_read_bytes(self: Path) -> bytes:
+        raise AssertionError(f"load_verified_inventory_generation must not call read_bytes(): {self}")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "open", _spy_open)
+        mp.setattr(Path, "read_bytes", _forbid_read_bytes)
+        load_verified_inventory_generation(dec_dir)
+    assert read_caps == [(fname, dec_len + 1) for fname in report_names]
+
+    e_ag2_raw, e_loc2_raw, e_dec2_raw = scan_catalogs(empty_roots, generated_at="2026-12-06T22:56:00Z")
+    e_ag2 = replace(e_ag2_raw, scan_metadata={})
+    e_loc2 = replace(e_loc2_raw, scan_metadata={})
+    e_dec2 = replace(
+        e_dec2_raw,
+        summary={k: v for k, v in e_dec2_raw.summary.items() if k != "source_report_digests"},
+    )
+    write_inventory_reports(dec_dir, e_ag2, e_loc2, e_dec2)
+    e2_bytes = {fname: (dec_dir / fname).read_bytes() for fname in report_names}
+    assert len(e2_bytes["inventory_decisions_needed_v1.json"]) == dec_len
+    assert digest_bytes(e2_bytes["inventory_decisions_needed_v1.json"]) != digest_bytes(
+        e1_bytes["inventory_decisions_needed_v1.json"]
+    )
+
+    monkeypatch.setattr(inv_mod, "MAX_INVENTORY_REPORT_BYTES", dec_len - 1)
+    with pytest.raises(BrainError) as exc_rd_dec:
+        load_verified_inventory_generation(dec_dir)
+    assert exc_rd_dec.value.code is ErrorCode.INTEGRITY_FAILURE
+    assert str(exc_rd_dec.value) == "integrity_failure: oversized inventory report: inventory_decisions_needed_v1.json"
+
+    pad_ag_ovf = replace(e_ag1, scan_metadata={**dict(e_ag1.scan_metadata), "pad": "a" * 3000})
+    pad_loc_ovf = replace(e_loc1, scan_metadata={**dict(e_loc1.scan_metadata), "pad": "l" * 3000})
+    untouched_dir = tmp_path / "never_created"
+    for cand_ag, cand_loc, cand_dec, cap, exp_name in (
+        (e_ag1, e_loc1, e_dec1, dec_len - 1, "inventory_decisions_needed_v1.json"),
+        (pad_ag_ovf, e_loc1, e_dec1, len(_serialize_report_bytes(pad_ag_ovf)) - 1, "inventory_agency_agents_v1.json"),
+        (e_ag1, pad_loc_ovf, e_dec1, len(_serialize_report_bytes(pad_loc_ovf)) - 1, "inventory_local_skills_v1.json"),
+    ):
+        monkeypatch.setattr(inv_mod, "MAX_INVENTORY_REPORT_BYTES", cap)
+        with pytest.raises(BrainError) as exc_wr_ovf:
+            write_inventory_reports(dec_dir, cand_ag, cand_loc, cand_dec)
+        assert exc_wr_ovf.value.code is ErrorCode.INTEGRITY_FAILURE
+        assert str(exc_wr_ovf.value) == f"integrity_failure: oversized inventory report: {exp_name}"
+        for fname in report_names:
+            assert (dec_dir / fname).read_bytes() == e2_bytes[fname]
+        with pytest.raises(BrainError) as exc_wr_new:
+            write_inventory_reports(untouched_dir, cand_ag, cand_loc, cand_dec)
+        assert exc_wr_new.value.code is ErrorCode.INTEGRITY_FAILURE
+        assert not untouched_dir.exists()
+
+    # Exact local & agency reader and writer boundaries (limit passes, limit - 1 fails closed).
+    ag_pack = tmp_path / "ag_pack"
+    loc_pack = tmp_path / "loc_pack"
+    for idx in range(2):
+        ag_dir_i = ag_pack / "engineering" / f"agent-{idx}"
+        ag_dir_i.mkdir(parents=True)
+        (ag_dir_i / "SKILL.md").write_text(
+            f"---\nname: ag-{idx}\n---\nUnlicensed draft {idx}\n",
+            encoding="utf-8",
+        )
+        skill_dir = loc_pack / f"skill-{idx}"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            f"---\nname: loc-{idx}\n---\nUnlicensed local {idx}\n",
+            encoding="utf-8",
+        )
+    roots = (
+        SourceRootSpec("r16_ag", CatalogKind.AGENCY_AGENTS, "agency_agent", ag_pack),
+        SourceRootSpec("r16_loc", CatalogKind.LOCAL_SKILLS, "local_skill", loc_pack),
+    )
+    ag_1, loc_1, dec_1 = scan_catalogs(roots, generated_at="2026-12-06T22:55:00Z")
+    monkeypatch.setattr(inv_mod, "MAX_INVENTORY_REPORT_BYTES", 1024 * 1024)
+    padded_ag = replace(ag_1, scan_metadata={**dict(ag_1.scan_metadata), "pad": "a" * 2000})
+    padded_loc = replace(loc_1, scan_metadata={**dict(loc_1.scan_metadata), "pad": "l" * 5000})
+    pad_dec = replace(dec_1, summary={k: v for k, v in dec_1.summary.items() if k != "source_report_digests"})
+    pad_out = tmp_path / "pad_reader"
+    write_inventory_reports(pad_out, padded_ag, padded_loc, pad_dec)
+    pad_loc_len = len((pad_out / "inventory_local_skills_v1.json").read_bytes())
+    pad_ag_len = len((pad_out / "inventory_agency_agents_v1.json").read_bytes())
+    pad_dec_len = len((pad_out / "inventory_decisions_needed_v1.json").read_bytes())
+    assert pad_loc_len > pad_ag_len > pad_dec_len
+    monkeypatch.setattr(inv_mod, "MAX_INVENTORY_REPORT_BYTES", pad_loc_len)
+    load_verified_inventory_generation(pad_out)
+    monkeypatch.setattr(inv_mod, "MAX_INVENTORY_REPORT_BYTES", pad_loc_len - 1)
+    with pytest.raises(BrainError) as exc_rd_loc:
+        load_verified_inventory_generation(pad_out)
+    assert exc_rd_loc.value.code is ErrorCode.INTEGRITY_FAILURE
+    assert str(exc_rd_loc.value) == "integrity_failure: oversized inventory report: inventory_local_skills_v1.json"
+    monkeypatch.setattr(inv_mod, "MAX_INVENTORY_REPORT_BYTES", pad_ag_len - 1)
+    with pytest.raises(BrainError) as exc_rd_ag:
+        load_verified_inventory_generation(pad_out)
+    assert exc_rd_ag.value.code is ErrorCode.INTEGRITY_FAILURE
+    assert str(exc_rd_ag.value) == "integrity_failure: oversized inventory report: inventory_agency_agents_v1.json"
+
+    # Tampered agency inventory entries report exact filename in diagnostics (R16-6).
+    monkeypatch.setattr(inv_mod, "MAX_INVENTORY_REPORT_BYTES", 1024 * 1024)
+    ag_dir = tmp_path / "r16_ag_tamper"
+    write_inventory_reports(ag_dir, ag_1, loc_1, dec_1)
+    ag_path = ag_dir / "inventory_agency_agents_v1.json"
+    dec_out_path = ag_dir / "inventory_decisions_needed_v1.json"
+    clean_ag_doc = json.loads(ag_path.read_text(encoding="utf-8"))
+    clean_dec_doc = json.loads(dec_out_path.read_text(encoding="utf-8"))
+
+    def _sync_ag_tamper(bad_ag_doc: dict[str, Any]) -> None:
+        raw_bad = (json.dumps(bad_ag_doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        ag_path.write_bytes(raw_bad)
+        dec_copy = json.loads(json.dumps(clean_dec_doc))
+        dec_copy["summary"]["source_report_digests"]["inventory_agency_agents_v1.json"] = digest_bytes(raw_bad)
+        dec_out_path.write_text(json.dumps(dec_copy, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    bad_ag_entry = json.loads(json.dumps(clean_ag_doc))
+    bad_ag_entry["entries"][0]["source_origin"] = "/資料/技能"
+    _sync_ag_tamper(bad_ag_entry)
+    with pytest.raises(BrainError) as exc_ag_host:
+        load_verified_inventory_generation(ag_dir)
+    assert exc_ag_host.value.code is ErrorCode.INTEGRITY_FAILURE
+    assert str(exc_ag_host.value) == (
+        "integrity_failure: malformed inventory entry payload in inventory_agency_agents_v1.json: "
+        "invalid_input: host path prohibited in inventory entry"
+    )
+
+    bad_ag_type = json.loads(json.dumps(clean_ag_doc))
+    bad_ag_type["entries"][0] = "not-a-dict"
+    _sync_ag_tamper(bad_ag_type)
+    with pytest.raises(BrainError) as exc_ag_type:
+        load_verified_inventory_generation(ag_dir)
+    assert exc_ag_type.value.code is ErrorCode.INTEGRITY_FAILURE
+    assert str(exc_ag_type.value) == (
+        "integrity_failure: invalid inventory entry object in inventory_agency_agents_v1.json"
+    )
+
+    # Restore directory instead of file at report path fails closed cleanly.
+    ag_path.unlink()
+    ag_path.mkdir()
+    with pytest.raises(BrainError) as exc_ag_dir:
+        load_verified_inventory_generation(ag_dir)
+    assert exc_ag_dir.value.code is ErrorCode.INTEGRITY_FAILURE
+    assert str(exc_ag_dir.value) == "integrity_failure: missing inventory report: inventory_agency_agents_v1.json"
+
 
 
