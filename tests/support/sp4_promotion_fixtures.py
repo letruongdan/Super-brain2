@@ -106,23 +106,58 @@ _PAIRED_INLINE_SPECS: tuple[tuple[str, re.Pattern[str], re.Pattern[str], re.Patt
     _compile_inline_spec("_", "_", r"\s(\[\"'=,:<~*", r"\s)\]}}\"'.,;!?:>~*"),
     _compile_inline_spec("~~", "~", r"\s(\[\"'=,:<*_", r"\s)\]}}\"'.,;!?:>*_"),
 )
+_ATX_HEADING_RE = re.compile(r"^[ \t]{0,3}#{1,6}(?:[ \t]|$)")
+_LIST_OR_QUOTE_START_RE = re.compile(r"^[ \t]{0,3}(?:>|[-*+][ \t]+|\d{1,9}[.)][ \t]+)")
+_FENCE_OR_HR_RE = re.compile(
+    r"^[ \t]{0,3}(?:`{3,}|~{3,}|(?:\*[ \t]*){3,}$|(?:-[ \t]*){3,}$|(?:_[ \t]*){3,}$)"
+)
+_ANGLE_SPAN_RE = re.compile(r"<([^<>\s][^<>]*?)>")
+_HTML_ELEMENT_SPAN_RE = re.compile(r"(<([A-Za-z][A-Za-z0-9-]*)[^>]*>)([^<]+)(</\2\s*>)")
+_HTML_OPEN_TAG_INNER_RE = re.compile(r"[A-Za-z][A-Za-z0-9-]*(?:\s+[^<>]*)?")
+_MAX_WRAPPER_PASSES = 6
 
 
-def _iter_balanced_inline_spans(
-    text: str,
+def _iter_inline_blocks(text: str) -> list[str]:
+    """Split text into paragraph/block-bounded inline segments so delimiters never pair across blocks."""
+    blocks: list[str] = []
+    current: list[str] = []
+    for line in text.splitlines():
+        if not line.strip():
+            if current:
+                blocks.append("\n".join(current))
+                current.clear()
+            continue
+        if _ATX_HEADING_RE.match(line) or _FENCE_OR_HR_RE.match(line):
+            if current:
+                blocks.append("\n".join(current))
+                current.clear()
+            blocks.append(line)
+            continue
+        if _LIST_OR_QUOTE_START_RE.match(line) and current:
+            blocks.append("\n".join(current))
+            current.clear()
+        current.append(line)
+    if current:
+        blocks.append("\n".join(current))
+    return blocks
+
+
+def _mask_balanced_inline_pairs(
+    cur: str,
+    buf: list[str],
     adj_char: str,
     run_re: re.Pattern[str],
     pre_re: re.Pattern[str],
     post_re: re.Pattern[str],
-) -> list[str]:
-    """Extract balanced inline wrapper interiors (supporting nested pairs without crossing unclosed globs)."""
-    spans: list[str] = []
-    stack: list[int] = []
-    text_len = len(text)
-    for match in run_re.finditer(text):
+) -> bool:
+    """Mask balanced inline wrapper delimiters in ``buf`` with spaces in O(N) without slice copies."""
+    changed = False
+    stack: list[tuple[int, int]] = []
+    text_len = len(cur)
+    for match in run_re.finditer(cur):
         start, end = match.start(), match.end()
-        prev_ch = text[start - 1] if start > 0 else ""
-        next_ch = text[end] if end < text_len else ""
+        prev_ch = cur[start - 1] if start > 0 else ""
+        next_ch = cur[end] if end < text_len else ""
         can_open = (
             (start == 0 or bool(pre_re.fullmatch(prev_ch)))
             and end < text_len
@@ -136,14 +171,38 @@ def _iter_balanced_inline_spans(
             and (end == text_len or bool(post_re.fullmatch(next_ch)))
         )
         if can_open and not can_close:
-            stack.append(end)
+            stack.append((start, end))
         elif can_close and stack:
-            spans.append(text[stack.pop() : start])
+            o_start, o_end = stack.pop()
+            for idx in range(o_start, o_end):
+                buf[idx] = " "
+            for idx in range(start, end):
+                buf[idx] = " "
+            changed = True
         elif can_open:
-            stack.append(end)
-    return spans
-_ANGLE_SPAN_RE = re.compile(r"<([^<>\s][^<>]*?)>")
-_HTML_ELEMENT_TEXT_RE = re.compile(r"<([A-Za-z][A-Za-z0-9-]*)[^>]*>([^<]+)</\1\s*>")
+            stack.append((start, end))
+    return changed
+
+
+def _mask_html_and_angle_wrappers(cur: str, buf: list[str]) -> bool:
+    """Mask balanced HTML element tags and non-tag angle wrappers in ``buf`` with spaces."""
+    changed = False
+    for match in _HTML_ELEMENT_SPAN_RE.finditer(cur):
+        for grp in (1, 4):
+            for idx in range(match.start(grp), match.end(grp)):
+                buf[idx] = " "
+        changed = True
+    for match in _ANGLE_SPAN_RE.finditer(cur):
+        inner = match.group(1)
+        if _HTML_OPEN_TAG_INNER_RE.fullmatch(inner):
+            continue
+        if inner.startswith("/") and "/" not in inner[1:]:
+            if re.search(rf"<{re.escape(inner[1:])}(?=[\s>/])", cur[: match.start()], re.IGNORECASE):
+                continue
+        buf[match.start()] = " "
+        buf[match.end() - 1] = " "
+        changed = True
+    return changed
 
 
 class SkillScope(StrEnum):
@@ -519,26 +578,30 @@ def verify_ed25519_signature(private_key: Ed25519PrivateKey, message: ApprovalMe
         return False
 
 
-def _has_abs_posix_path(text: str, *, _depth: int = 0) -> bool:
-    if _ABS_POSIX_MULTI_RE.search(text) or _ABS_POSIX_ROOT_RE.search(text):
+def _block_has_abs_posix_path(block: str) -> bool:
+    if _ABS_POSIX_MULTI_RE.search(block) or _ABS_POSIX_ROOT_RE.search(block):
         return True
-    if _depth >= 3:
-        return False
-    for adj_char, run_re, pre_re, post_re in _PAIRED_INLINE_SPECS:
-        for inner in _iter_balanced_inline_spans(text, adj_char, run_re, pre_re, post_re):
-            if _has_abs_posix_path(inner, _depth=_depth + 1):
-                return True
-    for match in _ANGLE_SPAN_RE.finditer(text):
-        inner = match.group(1)
-        if inner.startswith("/") and "/" not in inner[1:]:
-            if re.search(rf"<{re.escape(inner[1:])}(?=[\s>/])", text[: match.start()], re.IGNORECASE):
-                continue
-        if _has_abs_posix_path(inner, _depth=_depth + 1):
+    buf = list(block)
+    cur = block
+    for pass_idx in range(_MAX_WRAPPER_PASSES + 1):
+        changed = False
+        for adj_char, run_re, pre_re, post_re in _PAIRED_INLINE_SPECS:
+            if _mask_balanced_inline_pairs(cur, buf, adj_char, run_re, pre_re, post_re):
+                changed = True
+        if _mask_html_and_angle_wrappers(cur, buf):
+            changed = True
+        if not changed:
+            return False
+        if pass_idx >= _MAX_WRAPPER_PASSES:
             return True
-    for match in _HTML_ELEMENT_TEXT_RE.finditer(text):
-        if _has_abs_posix_path(match.group(2), _depth=_depth + 1):
+        cur = "".join(buf)
+        if _ABS_POSIX_MULTI_RE.search(cur) or _ABS_POSIX_ROOT_RE.search(cur):
             return True
-    return False
+    return True
+
+
+def _has_abs_posix_path(text: str) -> bool:
+    return any(_block_has_abs_posix_path(block) for block in _iter_inline_blocks(text))
 
 
 def _scan_text_for_paths_and_idents(
@@ -1181,6 +1244,15 @@ class FixturePromotionStore:
         checkout_ids: Sequence[str] = (),
     ) -> None:
         self.repo_policies[policy.repo_id] = policy
+        self.grants = {
+            (pid, rid)
+            for pid, rid in self.grants
+            if rid != policy.repo_id
+            or (
+                (reg := self.registered_principals.get(pid)) is not None
+                and reg.owner_id == policy.owner_id
+            )
+        }
         for cid in checkout_ids:
             self.checkout_ids.add(require_opaque_id(cid, label="checkout_id"))
         for p in principals:
@@ -2090,6 +2162,9 @@ class FixturePromotionStore:
             or ev.observed_at < rcpt.served_at
         ):
             return None
+        rp = self.repo_policies.get(ev.repo_id)
+        if rp is None or rp.owner_id != ev.owner_id:
+            return None
         rec = self.skills.get(ev.skill_ref)
         if (
             rec is None
@@ -2103,23 +2178,29 @@ class FixturePromotionStore:
         return rcpt, rec
 
     def record_usage(self, event: SkillUsageEvent, *, principal: Principal | None = None) -> None:
-        authenticated = (
-            principal is not None
-            and bool(event.principal_id)
-            and event.principal_id == principal.principal_id
-            and self.registered_principals.get(principal.principal_id) == principal
-            and principal.owner_id == event.owner_id
-            and (principal.principal_id, event.repo_id) in self.grants
+        rp = self.repo_policies.get(event.repo_id)
+        auth_principal_id: str | None = (
+            principal.principal_id
+            if (
+                principal is not None
+                and bool(event.principal_id)
+                and event.principal_id == principal.principal_id
+                and self.registered_principals.get(principal.principal_id) == principal
+                and principal.owner_id == event.owner_id
+                and rp is not None
+                and rp.owner_id == principal.owner_id
+                and (principal.principal_id, event.repo_id) in self.grants
+            )
+            else None
         )
-        if authenticated:
-            assert principal is not None
-            dedup_key = (event.owner_id, event.repo_id, principal.principal_id, event.event_id)
+        if auth_principal_id is not None:
+            dedup_key = (event.owner_id, event.repo_id, auth_principal_id, event.event_id)
             if dedup_key in self.recorded_usage_event_keys:
                 return
             self.recorded_usage_event_keys.add(dedup_key)
         usage_idx = len(self.usage_events)
         self.usage_events.append(event)
-        if event.channel != "mcp_delivery" or not authenticated:
+        if event.channel != "mcp_delivery" or auth_principal_id is None:
             return
         self.authenticated_usage_indices.add(usage_idx)
         verified = self._verify_receipt_binding(event, usage_idx)

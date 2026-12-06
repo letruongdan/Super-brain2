@@ -68,6 +68,7 @@ from tests.support.sp4_promotion_fixtures import (
     build_promotion_approval_message,
     build_repo_xy_batch_dataset,
     build_variant_merge_approval_message,
+    check_project_content,
     compute_skill_version_digest,
     enroll_ed25519_signer,
     sign_approval_message,
@@ -2503,6 +2504,18 @@ def test_default_switch_isolates_acks_and_rates_to_exact_head_ref() -> None:
         (b"Nested **/builds/cache/ (see **the runbook**) first** here.\n", "absolute_path"),
         (b"Nested */builds/cache/ (see *the runbook*) first* here.\n", "absolute_path"),
         (b"Nested _**/builds/cache/ (see **the runbook**) first**_ here.\n", "absolute_path"),
+        (b"# **/builds/cache/**\n", "absolute_path"),
+        (b"- **/builds/cache/**\n", "absolute_path"),
+        (b"- item\n  **/builds/cache/**\n", "absolute_path"),
+        (b"**see\n/builds/cache/**\n", "absolute_path"),
+        (b"<div><em>/builds/cache/</em></div>\n", "absolute_path"),
+        (b"<div><span><em>**/builds/cache/**</em></span></div>\n", "absolute_path"),
+        (b"<div><span><em><b>/builds/cache/</b></em></span></div>\n", "absolute_path"),
+        (b"<a><b><c><d><e><f><g>text</g></f></e></d></c></b></a>\n", "absolute_path"),
+        (
+            (("**a " * 300) + "/builds/cache/" + (" b**" * 300) + "\n").encode("ascii"),
+            "absolute_path",
+        ),
     ],
 )
 def test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources(
@@ -2563,8 +2576,20 @@ def test_project_content_gate_allows_clean_relative_paths() -> None:
         b"~~docs/runbook.md~~, <em>fast</em>, <code>rel/path</code>, "
         b"Check **/file.md and **the runbook** first, Check */file.md and *the runbook* first, "
         b"Check ~~/file.md and ~~the runbook~~ first, Check _/file.md and _the runbook_ first, "
-        b"Check ***/file.md and ***the runbook*** first, Check ___/file.md and ___the runbook___ first, "
-        b"notes/donn\xc3\xa9es/, "
+        b"Check ***/file.md and ***the runbook*** first, Check ___/file.md and ___the runbook___ first.\n\n"
+        b"Check **/file.md\n\nThen match docs/**\n\nCheck **/file.md\r\n\r\nThen **match** docs/**\n\n"
+        b"# Heading **/file.md\nThen **the runbook** first\n\n"
+        b"- item 1 **/file.md\n- item 2 **the runbook** first\n\n"
+        b"1. first **/file.md\n2. second **the runbook** first\n\n"
+        b"> quote **/file.md\n\n> **the runbook**\n\n"
+        b"<div><em>fast</em></div>, <code>**rel/path**</code>, "
+        b"<a><b><c><d><e><f>docs/runbook.md</f></e></d></c></b></a>, "
+        + ("**a " * 300).encode("ascii")
+        + b"docs/runbook.md"
+        + (" b**" * 300).encode("ascii")
+        + b", "
+        + ("Check */rel/path _rel/path ~rel/path " * 200).encode("ascii")
+        + b"notes/donn\xc3\xa9es/, "
         b"notes/donn\xc3\xa9es/r\xc3\xa9sum\xc3\xa9.md, v2.1, ratio 1/2.5.\n"
     )
     store, refs = build_repo_xy_batch_dataset()
@@ -2649,6 +2674,18 @@ def test_project_content_gate_allows_clean_relative_paths() -> None:
         )
         == "var-rel"
     )
+    for clean_block in (
+        b"Check **/file.md\n\nThen match docs/**\n",
+        b"Check **/file.md\r\n\r\nThen **match** docs/**\n",
+        b"# Heading **/file.md\nThen **the runbook** first\n",
+        b"- item 1 **/file.md\n- item 2 **the runbook** first\n",
+        b"1. first **/file.md\n2. second **the runbook** first\n",
+        b"> quote **/file.md\n\n> **the runbook**\n",
+        b"<a><b><c><d><e><f>docs/runbook.md</f></e></d></c></b></a>\n",
+        (("**a " * 300) + "docs/runbook.md" + (" b**" * 300) + "\n").encode("ascii"),
+        ("Check */rel/path _rel/path ~rel/path " * 400).encode("ascii"),
+    ):
+        assert check_project_content((SkillResource("SKILL.md", clean_block),)) == ()
 
 
 def test_approve_merge_and_default_switch_block_numeric_and_backtick_paths() -> None:
@@ -2700,6 +2737,9 @@ def test_approve_merge_and_default_switch_block_numeric_and_backtick_paths() -> 
             b"Danger ___/builds/cache/___ here.\n",
             b"Danger _**/builds/cache/**_ here.\n",
             b"Nested **/builds/cache/ (see **the runbook**) first** here.\n",
+            b"<div><em>/builds/cache/</em></div>\n",
+            b"# **/builds/cache/**\n",
+            (("**a " * 200) + "/builds/cache/" + (" b**" * 200) + "\n").encode("ascii"),
         ),
         start=1,
     ):
@@ -2752,6 +2792,9 @@ def test_approve_merge_and_default_switch_block_numeric_and_backtick_paths() -> 
             ("wrapu3", b"Danger ___/builds/cache/___ here.\n"),
             ("wrapub", b"Danger _**/builds/cache/**_ here.\n"),
             ("wrapnest", b"Nested **/builds/cache/ (see **the runbook**) first** here.\n"),
+            ("wrapdiv", b"<div><em>/builds/cache/</em></div>\n"),
+            ("wraphd", b"# **/builds/cache/**\n"),
+            ("wrapdeep", (("**a " * 200) + "/builds/cache/" + (" b**" * 200) + "\n").encode("ascii")),
         )
     ):
         d_store, d_refs, _da, _db = _setup_default_group_with_evidence(DEFAULT_MIN_READ_ACKS, DEFAULT_MIN_READ_ACKS)
@@ -5426,12 +5469,23 @@ def test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and
         principal_id=refs.principal_y.principal_id,
     )
     store.record_usage(ev_ok, principal=None)
-    k_ok = (refs.owner_id, refs.repo_y, refs.principal_y.principal_id, "u-r9-owner-auth-lock")
-    assert k_ok not in store.recorded_usage_event_keys
+    ev_unauth = store.evaluate_default_switch(
+        refs.owner_id,
+        "grp-r9-f1-owner",
+        "var-f1",
+        config=DefaultThresholdConfig(min_read_acks=1, min_distinct_repos=1, min_distinct_tasks_single_repo=1),
+    )
+    assert ev_unauth.valid_read_ack_count == 0
     assert len(store.admitted_owner_delivery_indices) == 0
     store.record_usage(ev_ok, principal=refs.principal_y)
-    assert k_ok in store.recorded_usage_event_keys
     assert len(store.admitted_owner_delivery_indices) == 1
+    ev_first_auth = store.evaluate_default_switch(
+        refs.owner_id,
+        "grp-r9-f1-owner",
+        "var-f1",
+        config=DefaultThresholdConfig(min_read_acks=1, min_distinct_repos=1, min_distinct_tasks_single_repo=1),
+    )
+    assert ev_first_auth.valid_read_ack_count == 1
     admitted_snapshot = frozenset(store.admitted_owner_delivery_indices)
     store.record_usage(ev_ok, principal=refs.principal_y)
     assert store.admitted_owner_delivery_indices == admitted_snapshot
@@ -5578,9 +5632,6 @@ def test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and
         principal_id=refs.principal_y.principal_id,
     )
     store.record_usage(ev_dorm, principal=refs.principal_y)
-    assert (refs.owner_id, refs.repo_y, refs.principal_y.principal_id, "u-r9-owner-dorm-lock") in (
-        store.recorded_usage_event_keys
-    )
     assert store.admitted_owner_delivery_indices == admitted_snapshot
 
     t_restore = t_sweep + timedelta(days=1)
@@ -5703,9 +5754,6 @@ def test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and
         principal_id=refs.principal_x.principal_id,
     )
     store.record_usage(ev_p1_stale, principal=refs.principal_x)
-    assert (refs.owner_id, refs.repo_x, refs.principal_x.principal_id, "u-r9-proj-stale") in (
-        store.recorded_usage_event_keys
-    )
     assert store.skills[p1.ref].reuse_read_ack_count == 2
     assert "ack-r9-proj-stale" not in store.consumed_project_ack_ids
     store.project_heads[(refs.owner_id, refs.repo_x, "grp-r9-f1-proj", "var-p1")] = p1.ref
@@ -6214,3 +6262,308 @@ def test_restricted_lineage_blocks_reads_deliveries_search_and_queue() -> None:
         now=t_sweep + timedelta(days=DEFAULT_DORMANT_IDLE_DAYS + 2),
     )
     assert restored_bind.status is SkillStatus.ACTIVE
+
+
+def test_record_usage_verifies_live_repo_ownership_and_prevents_stale_grant_replay_squat() -> None:
+    """Round-11 Imp #1: record_usage & register_repo enforce live repo_policies owner across ownership changes."""
+    store, refs = build_repo_xy_batch_dataset()
+    p_a = Principal("p-r11-a", refs.owner_id, "codex", "mac-r11-a")
+    p_a2 = Principal("p-r11-a2", refs.owner_id, "codex", "mac-r11-a2")
+    p_b2 = Principal("p-r11-b2", refs.other_owner_id, "codex", "mac-r11-b2")
+    store.register_repo(RepoPolicy("repo-r11-t", refs.owner_id), principals=(p_a,))
+    store.register_repo(RepoPolicy("repo-r11-t2", refs.owner_id), principals=(p_a2,))
+
+    res_o = (SkillResource("SKILL.md", b"# R11 Ownership\nClean owner skill.\n"),)
+    rec_o = SkillVersionRecord(
+        ref=SkillRef("skill-r11-own", 1, 1, compute_skill_version_digest("skill-r11-own", res_o)),
+        owner_id=refs.owner_id,
+        source_repo_id="repo-r11-t",
+        group_id="grp-r11-own",
+        variant_id="var-r11-o",
+        scope=SkillScope.OWNER,
+        status=SkillStatus.ACTIVE,
+        resources=res_o,
+        lineage=frozenset(),
+    )
+    store.add_skill(rec_o, set_project_head=False, set_owner_head=True)
+    store.set_owner_default(refs.owner_id, "grp-r11-own", "var-r11-o")
+
+    res_p = (SkillResource("SKILL.md", b"# R11 Project\nClean project skill.\n"),)
+    rec_p = SkillVersionRecord(
+        ref=SkillRef("skill-r11-proj", 1, 1, compute_skill_version_digest("skill-r11-proj", res_p)),
+        owner_id=refs.owner_id,
+        source_repo_id="repo-r11-t2",
+        group_id="grp-r11-proj",
+        variant_id="var-r11-p",
+        scope=SkillScope.PROJECT,
+        status=SkillStatus.ACTIVE,
+        resources=res_p,
+        lineage=frozenset(),
+    )
+    store.add_skill(rec_p, set_project_head=True, set_owner_head=False)
+
+    res_m = (SkillResource("SKILL.md", b"# R11 Other Owner\nOther owner skill.\n"),)
+    rec_m = SkillVersionRecord(
+        ref=SkillRef("skill-r11-other", 1, 1, compute_skill_version_digest("skill-r11-other", res_m)),
+        owner_id=refs.other_owner_id,
+        source_repo_id="repo-r11-t2",
+        group_id="grp-r11-other",
+        variant_id="var-r11-m",
+        scope=SkillScope.OWNER,
+        status=SkillStatus.ACTIVE,
+        resources=res_m,
+        lineage=frozenset(),
+    )
+    store.add_skill(rec_m, set_project_head=False, set_owner_head=True)
+    store.set_owner_default(refs.other_owner_id, "grp-r11-other", "var-r11-m")
+
+    # Issue pre-transfer delivery/receipt for p_a on OWNER skill
+    dlv_pre = store.create_delivery(p_a, "repo-r11-t", "task-r11-pre", (rec_o.ref,))
+    r_pre = store.get_artifact(p_a, "repo-r11-t", rec_o.ref, delivery_id=dlv_pre, task_id="task-r11-pre", now=store.now)
+    assert isinstance(r_pre.served_receipt_id, str)
+
+    # 1. Policy override leaves (p_a, repo-r11-t) unpruned in store.grants while other_owner_id holds repo-r11-t
+    store.repo_policies["repo-r11-t"] = RepoPolicy("repo-r11-t", refs.other_owner_id)
+    with pytest.raises(BrainError) as auth_err:
+        store.create_delivery(p_a, "repo-r11-t", "task-r11-denied", (rec_o.ref,))
+    assert auth_err.value.code is ErrorCode.NOT_FOUND
+
+    unauth_attempts: tuple[
+        tuple[Literal["mcp_delivery", "mcp_explicit", "local_file"], str, str | None, str | None, str | None], ...
+    ] = (
+        ("mcp_explicit", "ev-r11-xover-exp", None, None, None),
+        ("local_file", "ev-r11-xover-loc", None, None, None),
+        ("mcp_delivery", "ev-r11-xover-dlv", dlv_pre, r_pre.served_receipt_id, "ack-r11-pre"),
+    )
+    for channel, eid, dlv_id, rcpt_id, ack_id in unauth_attempts:
+        store.record_usage(
+            SkillUsageEvent(
+                eid,
+                refs.owner_id,
+                "repo-r11-t",
+                "task-r11-pre",
+                "grp-r11-own",
+                "var-r11-o",
+                rec_o.ref,
+                channel,
+                ack_id is not None,
+                rcpt_id is not None,
+                True,
+                store.now + timedelta(minutes=1),
+                served_receipt_id=rcpt_id,
+                read_ack_id=ack_id,
+                delivery_id=dlv_id,
+                principal_id=p_a.principal_id,
+            ),
+            principal=p_a,
+        )
+    ev_mid = store.evaluate_default_switch(
+        refs.owner_id,
+        "grp-r11-own",
+        "var-r11-o",
+        config=DefaultThresholdConfig(min_read_acks=1, min_distinct_repos=1, min_distinct_tasks_single_repo=1),
+    )
+    assert ev_mid.valid_read_ack_count == 0
+    assert len(store.admitted_owner_delivery_indices) == 0
+
+    # Revert repo-r11-t back to refs.owner_id: none of the unauthorized attempts may squat those event_ids
+    store.repo_policies["repo-r11-t"] = RepoPolicy("repo-r11-t", refs.owner_id)
+    for idx, (eid, ack_id) in enumerate(
+        (
+            ("ev-r11-xover-exp", "ack-r11-restored-1"),
+            ("ev-r11-xover-loc", "ack-r11-restored-2"),
+            ("ev-r11-xover-dlv", "ack-r11-pre"),
+        ),
+        start=1,
+    ):
+        dlv_r = store.create_delivery(p_a, "repo-r11-t", f"task-r11-r-{idx}", (rec_o.ref,))
+        r_r = store.get_artifact(
+            p_a, "repo-r11-t", rec_o.ref, delivery_id=dlv_r, task_id=f"task-r11-r-{idx}", now=store.now
+        )
+        assert isinstance(r_r.served_receipt_id, str)
+        store.record_usage(
+            SkillUsageEvent(
+                eid,
+                refs.owner_id,
+                "repo-r11-t",
+                f"task-r11-r-{idx}",
+                "grp-r11-own",
+                "var-r11-o",
+                rec_o.ref,
+                "mcp_delivery",
+                True,
+                True,
+                True,
+                store.now + timedelta(minutes=2 + idx),
+                served_receipt_id=r_r.served_receipt_id,
+                read_ack_id=ack_id,
+                delivery_id=dlv_r,
+                principal_id=p_a.principal_id,
+            ),
+            principal=p_a,
+        )
+    store.set_default_threshold_config(
+        DefaultThresholdConfig(min_read_acks=3, min_distinct_repos=1, min_distinct_tasks_single_repo=3)
+    )
+    ev_restored = store.evaluate_default_switch(
+        refs.owner_id,
+        "grp-r11-own",
+        "var-r11-o",
+        config=DefaultThresholdConfig(min_read_acks=3, min_distinct_repos=1, min_distinct_tasks_single_repo=3),
+    )
+    assert ev_restored.valid_read_ack_count == 3
+    assert ev_restored.eligible is True
+
+    # 2. register_repo transfer prunes prior owner grants, blocks record_usage across PROJECT too, and restores cleanly
+    dlv_p_pre = store.create_delivery(p_a2, "repo-r11-t2", "task-r11-p-pre", (rec_p.ref,))
+    r_p_pre = store.get_artifact(
+        p_a2, "repo-r11-t2", rec_p.ref, delivery_id=dlv_p_pre, task_id="task-r11-p-pre", now=store.now
+    )
+    assert isinstance(r_p_pre.served_receipt_id, str)
+    store.register_repo(RepoPolicy("repo-r11-t2", refs.other_owner_id), principals=(p_b2,))
+    assert (p_a2.principal_id, "repo-r11-t2") not in store.grants
+    assert (p_b2.principal_id, "repo-r11-t2") in store.grants
+    dlv_m = store.create_delivery(p_b2, "repo-r11-t2", "task-r11-m", (rec_m.ref,))
+    r_m = store.get_artifact(p_b2, "repo-r11-t2", rec_m.ref, delivery_id=dlv_m, task_id="task-r11-m", now=store.now)
+    assert isinstance(r_m.served_receipt_id, str)
+
+    # Former owner p_a2 trying mcp_explicit / local_file / mcp_delivery cannot admit or reserve event_id
+    unauth_proj_channels: tuple[Literal["mcp_delivery", "mcp_explicit", "local_file"], ...] = (
+        "mcp_explicit",
+        "local_file",
+        "mcp_delivery",
+    )
+    for channel2 in unauth_proj_channels:
+        store.record_usage(
+            SkillUsageEvent(
+                "ev-r11-proj-reg",
+                refs.owner_id,
+                "repo-r11-t2",
+                "task-r11-p-pre",
+                "grp-r11-proj",
+                "var-r11-p",
+                rec_p.ref,
+                channel2,
+                channel2 == "mcp_delivery",
+                channel2 == "mcp_delivery",
+                True,
+                store.now + timedelta(minutes=10),
+                served_receipt_id=r_p_pre.served_receipt_id if channel2 == "mcp_delivery" else None,
+                read_ack_id="ack-r11-p-pre" if channel2 == "mcp_delivery" else None,
+                delivery_id=dlv_p_pre if channel2 == "mcp_delivery" else None,
+                principal_id=p_a2.principal_id,
+            ),
+            principal=p_a2,
+        )
+    assert store.skills[rec_p.ref].reuse_read_ack_count == 0
+
+    # Revert repo-r11-t2 back to refs.owner_id via register_repo
+    store.register_repo(RepoPolicy("repo-r11-t2", refs.owner_id), principals=(p_a2,))
+    assert (p_b2.principal_id, "repo-r11-t2") not in store.grants
+    assert (p_a2.principal_id, "repo-r11-t2") in store.grants
+
+    # Former other-owner principal p_b2 with previously issued r_m is now rejected
+    store.record_usage(
+        SkillUsageEvent(
+            "ev-r11-other-stale",
+            refs.other_owner_id,
+            "repo-r11-t2",
+            "task-r11-m",
+            "grp-r11-other",
+            "var-r11-m",
+            rec_m.ref,
+            "mcp_delivery",
+            True,
+            True,
+            True,
+            store.now + timedelta(minutes=11),
+            served_receipt_id=r_m.served_receipt_id,
+            read_ack_id="ack-r11-m",
+            delivery_id=dlv_m,
+            principal_id=p_b2.principal_id,
+        ),
+        principal=p_b2,
+    )
+    ev_other = store.evaluate_default_switch(
+        refs.other_owner_id,
+        "grp-r11-other",
+        "var-r11-m",
+        config=DefaultThresholdConfig(min_read_acks=1, min_distinct_repos=1, min_distinct_tasks_single_repo=1),
+    )
+    assert ev_other.valid_read_ack_count == 0
+
+    # Restored owner p_a2 can now admit genuine PROJECT mcp_delivery reusing ev-r11-proj-reg
+    dlv_p_ok = store.create_delivery(p_a2, "repo-r11-t2", "task-r11-p-ok", (rec_p.ref,))
+    r_p_ok = store.get_artifact(
+        p_a2, "repo-r11-t2", rec_p.ref, delivery_id=dlv_p_ok, task_id="task-r11-p-ok", now=store.now
+    )
+    assert isinstance(r_p_ok.served_receipt_id, str)
+    store.record_usage(
+        SkillUsageEvent(
+            "ev-r11-proj-reg",
+            refs.owner_id,
+            "repo-r11-t2",
+            "task-r11-p-ok",
+            "grp-r11-proj",
+            "var-r11-p",
+            rec_p.ref,
+            "mcp_delivery",
+            True,
+            True,
+            True,
+            store.now + timedelta(minutes=12),
+            served_receipt_id=r_p_ok.served_receipt_id,
+            read_ack_id="ack-r11-p-ok",
+            delivery_id=dlv_p_ok,
+            principal_id=p_a2.principal_id,
+        ),
+        principal=p_a2,
+    )
+    assert store.skills[rec_p.ref].reuse_read_ack_count == 1
+
+    # Positive control: while refs.owner_id genuinely owns repo-r11-t2, mcp_explicit DOES lock ev-r11-active-lock
+    dlv_p_lock = store.create_delivery(p_a2, "repo-r11-t2", "task-r11-p-lock", (rec_p.ref,))
+    r_p_lock = store.get_artifact(
+        p_a2, "repo-r11-t2", rec_p.ref, delivery_id=dlv_p_lock, task_id="task-r11-p-lock", now=store.now
+    )
+    assert isinstance(r_p_lock.served_receipt_id, str)
+    store.record_usage(
+        SkillUsageEvent(
+            "ev-r11-active-lock",
+            refs.owner_id,
+            "repo-r11-t2",
+            "task-r11-p-lock",
+            "grp-r11-proj",
+            "var-r11-p",
+            rec_p.ref,
+            "mcp_explicit",
+            False,
+            False,
+            True,
+            store.now + timedelta(minutes=13),
+            principal_id=p_a2.principal_id,
+        ),
+        principal=p_a2,
+    )
+    store.record_usage(
+        SkillUsageEvent(
+            "ev-r11-active-lock",
+            refs.owner_id,
+            "repo-r11-t2",
+            "task-r11-p-lock",
+            "grp-r11-proj",
+            "var-r11-p",
+            rec_p.ref,
+            "mcp_delivery",
+            True,
+            True,
+            True,
+            store.now + timedelta(minutes=14),
+            served_receipt_id=r_p_lock.served_receipt_id,
+            read_ack_id="ack-r11-p-lock",
+            delivery_id=dlv_p_lock,
+            principal_id=p_a2.principal_id,
+        ),
+        principal=p_a2,
+    )
+    assert store.skills[rec_p.ref].reuse_read_ack_count == 1

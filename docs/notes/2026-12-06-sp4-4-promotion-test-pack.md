@@ -7,8 +7,8 @@
 - **Scope:** Strictly **`fixture`** only (`tests/support/sp4_promotion_fixtures.py` and `tests/integration/test_sp4_skill_promotion.py`).
 - SP3 skill storage tables (`SkillVersion`, `SkillPin`, `SkillUsage`, `ReadAck`, `SkillRef` with `revision_epoch`) and SP4-4 production `application/skill_promotion.py` do not exist yet on baseline `33f017f`.
 - **Requirement sources in this checkout:** `docs/superpowers/specs/2026-10-30-super-brain2-system-design.md`, `docs/notes/2026-12-05-sp4-0-o9-and-decisions.md`, and `docs/superpowers/plans/2026-11-10-super-brain2-parallel-development.md` (note: the SP4 implementation plan file is external to this `33f017f` checkout).
-- **Reusability & `PromotionBackendProtocol` boundary:** `PromotionBackendProtocol` defines the core transaction/read contract (`capture_state`, `issue_nonce`, `commit_batch_promotion`, `prepare_task`, `get_artifact`, `read_evidence`) shared by `CanonicalPromotionManifest`, `build_batch_promotion_manifest`, `build_promotion_approval_message`, `assert_promotion_state_unchanged`, and `assert_batch_promotion_transition`. Queue/discovery/variant-lifecycle APIs (`promotion_queue`, `search_knowledge`, `create_delivery`, `propose_variant_merge`, `approve_variant_merge`, `record_usage`, `evaluate_default_switch`, `apply_default_switch`, `sweep_dormant_variants`, `restore_dormant_variant`) and test setup/fault-injection seams (`register_repo`, `add_skill`, `set_pin`, `set_default_threshold_config`, `quarantine_digest`, `revoke_skill`, `skills`, `consumed_nonces`, `merge_proposals`, `restore_epoch`, `policy_locked`) are currently concrete methods/attributes on `FixturePromotionStore` and will bind to real SP3+SP4 port adapters once SP3 lands. Note that `capture_state(repo_principals=...)` probes `read_evidence` directly through the backend contract instead of deriving ACL booleans from internal dictionaries, snapshots store authority/policy/threshold/revocation (`revoked_skill_refs`, `revoked_skill_digests`)/ack-ledger (`admitted_owner_delivery_indices`, `recorded_usage_event_keys`)/sequence state, and only tolerates expected ACL errors (`NOT_FOUND`, `QUARANTINED`), propagating unexpected faults such as `POLICY_UNAVAILABLE` or `STORAGE_CORRUPT`. Every `status="ok"` `get_artifact` call mints a `ServedReceiptRecord` tagged with `read_mode="delivery"|"explicit"`, `issued_scope`, and `issued_status`; qualifying active `OWNER` delivery receipts advance `variant_activity` immediately at server `served_at`; `record_usage` deduplicates authenticated recordings across all channels (`mcp_delivery`, `mcp_explicit`, `local_file`) keyed by identity/scope tuple `(owner_id, repo_id, principal_id, event_id)` (`recorded_usage_event_keys`) so unauthenticated calls (`principal=None`) never lock IDs, cross-principal/cross-repo/cross-owner submissions cannot squat IDs, and retries post-restore or across channels never alter `admitted_owner_delivery_indices`, `dormancy_refreshed_receipts`, `variant_activity`, `consumed_project_ack_*`, `reuse_read_ack_count`, or `ignored_*_count`; `revoke_skill` blocks both `rec.ref` and `rec.ref.digest` across all scopes/epochs/revisions; `_has_restricted_lineage` pins every evidence lineage ref to an unrevoked `EvidenceRecord` matching `(owner_id, repo_id, kind, digest)` with non-quarantined digest, and `_is_blocked` enforces quarantine, revocation, and lineage restrictions uniformly across explicit/delivery `get_artifact`, `prepare_task`, `search_knowledge`, `promotion_queue`, `_verify_receipt_binding`, `_valid_read_ack_events`, `evaluate_default_switch`, and `restore_dormant_variant` (`DORMANT` rows only, leaving historical `REJECTED` siblings outside restore validation and state transition); and `_is_threshold_config_compatible` enforces unified `proposed >= live` policy compatibility across `evaluate_default_switch` and `apply_default_switch`.
-- **§8.7 path regex tradeoff (`pending_§19` heuristic):** `_ABS_POSIX_MULTI_RE` and `_ABS_POSIX_ROOT_RE` use `_POSIX_SEG_CHARS` (`[\w\u0300-\u036f\u1dc0-\u1dff.%~+-]+`) with clean boundary delimiters (`[\s(\[\"'=,:`]`, `[\s)\]}}\"'.,;!?`:]`) paired with recursive balanced-stack inline wrapper inspection (`_PAIRED_INLINE_SPECS` via `_iter_balanced_inline_spans` for `***...***`, `**...**`, `*...*`, `___...___`, `__...__`, `_..._`, and `~~...~~`, using LIFO delimiter stacks so nested balanced emphasis such as `**/builds/cache/ (see **the runbook**) first**` is extracted while unclosed globs next to formatted prose such as `Check **/file.md and **the runbook** first` never cross into adjacent pairs; `_ANGLE_SPAN_RE` for `<...>` with closing-tag exemption; and `_HTML_ELEMENT_TEXT_RE` for `<tag>...</tag>`), flagging single-component, dotted numeric (`/2026`, `/2026.1`), multi-segment trailing-slash directory (`/builds/cache/`, `/team/données/`), Unicode (`/données`, `/team/données/file.md`, `/dự-án/notes`), tilde-segment (`/~~cache/file.md`), Markdown inline code/emphasis/combined & nested delimiters (`` `/build-cache` ``, `` `/2026.1` ``, `` `/données` ``, `` `/team/données/` ``, `` `/builds/cache/` ``, `**/build-cache**`, `**/builds/cache/**`, `***/builds/cache/***`, `___/builds/cache/___`, `_**/builds/cache/**_`, `**_/builds/cache/_**`, `__/builds/cache/__`, `**/builds/cache/ (see **the runbook**) first**`, `**label: /build-cache**`, `*/2026.1*`, `*/builds/cache/*`, `~~/données~~`, `~~/builds/cache/~~`, `~~/~~cache/file.md~~`), HTML (`<em>/builds/cache/</em>`), and angle-bracket (`</build-cache>`, `</builds/cache/>`) root-prefixed tokens while allowing clean relative paths and globs even adjacent to formatted prose (`docs/runbook.md`, `notes/checklist.md`, `builds/cache/`, `my_dir_/file.md`, `**builds/cache/**`, `docs/**/file.md`, `assets/*/logo.png`, `*italic/rel/path*`, `_italic/rel/path_`, `<rel/path>`, `~~docs/runbook.md~~`, `<em>fast</em>`, `<code>rel/path</code>`, `Check **/file.md and **the runbook** first`, `Check */file.md and *the runbook* first`, `Check ~~/file.md and ~~the runbook~~ first`, `Check _/file.md and _the runbook_ first`, `Check ***/file.md and ***the runbook*** first`, `Check ___/file.md and ___the runbook___ first`, `notes/données/`, `notes/données/résumé.md`), versions (`v2.1`), and ratios (`1/2.5`), and keeping `PrivacyFilter` first so `<private>...</private>` yields `privacy_filter_redacted`. Because `_ABS_POSIX_ROOT_RE` scans root-prefixed tokens conservatively, slash-command prose such as `` `/plan` `` or `" /plan"` also fails closed inside fixture scope; narrowing non-filesystem slash prose belongs to SP4-4/§19 confirmation.
+- **Reusability & `PromotionBackendProtocol` boundary:** `PromotionBackendProtocol` defines the core transaction/read contract (`capture_state`, `issue_nonce`, `commit_batch_promotion`, `prepare_task`, `get_artifact`, `read_evidence`) shared by `CanonicalPromotionManifest`, `build_batch_promotion_manifest`, `build_promotion_approval_message`, `assert_promotion_state_unchanged`, and `assert_batch_promotion_transition`. Queue/discovery/variant-lifecycle APIs (`promotion_queue`, `search_knowledge`, `create_delivery`, `propose_variant_merge`, `approve_variant_merge`, `record_usage`, `evaluate_default_switch`, `apply_default_switch`, `sweep_dormant_variants`, `restore_dormant_variant`) and test setup/fault-injection seams (`register_repo`, `add_skill`, `set_pin`, `set_default_threshold_config`, `quarantine_digest`, `revoke_skill`, `skills`, `consumed_nonces`, `merge_proposals`, `restore_epoch`, `policy_locked`) are currently concrete methods/attributes on `FixturePromotionStore` and will bind to real SP3+SP4 port adapters once SP3 lands. Note that `capture_state(repo_principals=...)` probes `read_evidence` directly through the backend contract instead of deriving ACL booleans from internal dictionaries, snapshots store authority/policy/threshold/revocation (`revoked_skill_refs`, `revoked_skill_digests`)/ack-ledger (`admitted_owner_delivery_indices`, `recorded_usage_event_keys`)/sequence state, and only tolerates expected ACL errors (`NOT_FOUND`, `QUARANTINED`), propagating unexpected faults such as `POLICY_UNAVAILABLE` or `STORAGE_CORRUPT`. Every `status="ok"` `get_artifact` call mints a `ServedReceiptRecord` tagged with `read_mode="delivery"|"explicit"`, `issued_scope`, and `issued_status`; qualifying active `OWNER` delivery receipts advance `variant_activity` immediately at server `served_at`; `register_repo` prunes stale `(principal_id, repo_id)` grants for principals outside `policy.owner_id`, and `record_usage` (via narrowed `auth_principal_id: str | None`) plus `_verify_receipt_binding` re-verify live `repo_policies[repo_id].owner_id == principal.owner_id` alongside grants so neither former owners holding unpruned grants across direct policy overrides/restores nor channel-switched/post-restore retries (`mcp_delivery`, `mcp_explicit`, `local_file`) can admit or squat identity-scoped `(owner_id, repo_id, principal_id, event_id)` keys (`recorded_usage_event_keys`), while unauthenticated calls (`principal=None`) remain non-locking; `revoke_skill` blocks both `rec.ref` and `rec.ref.digest` across all scopes/epochs/revisions; `_has_restricted_lineage` pins every evidence lineage ref to an unrevoked `EvidenceRecord` matching `(owner_id, repo_id, kind, digest)` with non-quarantined digest, and `_is_blocked` enforces quarantine, revocation, and lineage restrictions uniformly across explicit/delivery `get_artifact`, `prepare_task`, `search_knowledge`, `promotion_queue`, `_verify_receipt_binding`, `_valid_read_ack_events`, `evaluate_default_switch`, and `restore_dormant_variant` (`DORMANT` rows only, leaving historical `REJECTED` siblings outside restore validation and state transition); and `_is_threshold_config_compatible` enforces unified `proposed >= live` policy compatibility across `evaluate_default_switch` and `apply_default_switch`.
+- **§8.7 path regex tradeoff (`pending_§19` heuristic):** `_ABS_POSIX_MULTI_RE` and `_ABS_POSIX_ROOT_RE` use `_POSIX_SEG_CHARS` (`[\w\u0300-\u036f\u1dc0-\u1dff.%~+-]+`) with clean boundary delimiters (`[\s(\[\"'=,:`]`, `[\s)\]}}\"'.,;!?`:]`) paired with paragraph/block-bounded (`_iter_inline_blocks`, isolating blank lines `\n\n` / `\r\n\r\n`, ATX headings, fences/thematic breaks, list items, and blockquotes) in-place `O(N)` zero-slice wrapper masking (`_block_has_abs_posix_path` via `_mask_balanced_inline_pairs` and `_mask_html_and_angle_wrappers` over `_PAIRED_INLINE_SPECS` for `***...***`, `**...**`, `*...*`, `___...___`, `__...__`, `_..._`, `~~...~~`, paired HTML `<tag>...</tag>` via `_HTML_ELEMENT_SPAN_RE`, and `_ANGLE_SPAN_RE` with opening/closing HTML-tag exemption), bounded by `_MAX_WRAPPER_PASSES = 6` passes (failing closed if wrappers still unwrap past depth `6` while resolving deep same-delimiter nesting such as `300`-level bold prose in `1` linear stack pass without slice copies). It flags single-component, dotted numeric (`/2026`, `/2026.1`), multi-segment trailing-slash directory (`/builds/cache/`, `/team/données/`), Unicode (`/données`, `/team/données/file.md`, `/dự-án/notes`), tilde-segment (`/~~cache/file.md`), Markdown inline code/emphasis/combined & nested delimiters (`` `/build-cache` ``, `` `/2026.1` ``, `` `/données` ``, `` `/team/données/` ``, `` `/builds/cache/` ``, `**/build-cache**`, `**/builds/cache/**`, `***/builds/cache/***`, `___/builds/cache/___`, `_**/builds/cache/**_`, `**_/builds/cache/_**`, `__/builds/cache/__`, `**/builds/cache/ (see **the runbook**) first**`, `*/builds/cache/ (see *the runbook*) first*`, `_**/builds/cache/ (see **the runbook**) first**_`, `**label: /build-cache**`, `*/2026.1*`, `*/builds/cache/*`, `~~/données~~`, `~~/builds/cache/~~`, `~~/~~cache/file.md~~`, `# **/builds/cache/**`, `- **/builds/cache/**`, continuation list `- item\n  **/builds/cache/**`, soft-wrap `**see\n/builds/cache/**`), HTML (`<em>/builds/cache/</em>`, `<div><em>/builds/cache/</em></div>`, `<div><span><em>**/builds/cache/**</em></span></div>`, `<div><span><em><b>/builds/cache/</b></em></span></div>`, over-limit 7-layer `<a><b><c><d><e><f><g>text</g></f></e></d></c></b></a>`), and angle-bracket (`</build-cache>`, `</builds/cache/>`) root-prefixed tokens while allowing clean relative paths, cross-block unclosed globs, and up to `6`-layer clean nested wrappers (`docs/runbook.md`, `notes/checklist.md`, `builds/cache/`, `my_dir_/file.md`, `**builds/cache/**`, `docs/**/file.md`, `assets/*/logo.png`, `*italic/rel/path*`, `_italic/rel/path_`, `<rel/path>`, `~~docs/runbook.md~~`, `<em>fast</em>`, `<div><em>fast</em></div>`, `<code>rel/path</code>`, `<code>**rel/path**</code>`, `<a><b><c><d><e><f>docs/runbook.md</f></e></d></c></b></a>`, `Check **/file.md\n\nThen match docs/**`, `Check **/file.md\r\n\r\nThen **match** docs/**`, `# Heading **/file.md\nThen **the runbook** first`, `- item 1 **/file.md\n- item 2 **the runbook** first`, `1. first **/file.md\n2. second **the runbook** first`, `> quote **/file.md\n\n> **the runbook**`, `Check **/file.md and **the runbook** first`, `Check */file.md and *the runbook* first`, `Check ~~/file.md and ~~the runbook~~ first`, `Check _/file.md and _the runbook_ first`, `Check ***/file.md and ***the runbook*** first`, `Check ___/file.md and ___the runbook___ first`, `300`-deep same-delimiter relative prose, `notes/données/`, `notes/données/résumé.md`), versions (`v2.1`), and ratios (`1/2.5`), and keeping `PrivacyFilter` first so `<private>...</private>` yields `privacy_filter_redacted`. Because `_ABS_POSIX_ROOT_RE` scans root-prefixed tokens conservatively, slash-command prose such as `` `/plan` `` or `" /plan"` also fails closed inside fixture scope; narrowing non-filesystem slash prose belongs to SP4-4/§19 confirmation.
 - **Native production check already exercised:** `test_change_proposal_targeting_harness_skill_dir_rejected_pre_approval` exercises the real `superbrain.core.proposals.assert_not_skill_or_internal_target` and `superbrain.application.review_apply.ReviewApplyService.create_proposal` against real SQLite/policy storage (`trusted_tmp`), including a non-skill positive twin (`CLAUDE.md`).
 
 ## 2. Repo X / Repo Y 2-Skill Batch Dataset
@@ -122,12 +122,12 @@ Every case signs a server-issued approval for 2 skills (`skill-alpha` v2 + `skil
   - `create_delivery` enforces §8.8 `prepare_task` nomination: non-empty `skill_refs`, repo-visible (`NOT_FOUND` on cross-repo private `PROJECT` refs), and legitimately nominated (`skill_ref_not_nominated` for non-default `OWNER` variants, superseded revisions, overridden pinned groups, or unpinned `DORMANT` variants).
   - Delivery retries (`get_artifact(..., delivery_id=...)`) enforce omitted `skill_ref=None` -> `(INVALID_INPUT, "missing_skill_ref")`, multi-skill Delivery isolation (`(A, B)` and reversed `(B, A)` serving strictly the requested `B` or `A` resource bytes and binding each distinct `ServedReceiptRecord` (`multi_b`, `rev_b`, `rev_a`) strictly to `(delivery_id, requested skill_ref, read_mode="delivery")` while third unnominated ref `C` raises `NOT_FOUND`), quarantine/revocation precedence (`redacted`), and live `_candidate_for_group(..., include_dormant_pinned=True)` eligibility (`no_longer_eligible` when pin moved, superseded by newer head, or unpinned variant swept `DORMANT`), plus `(principal_id, repo_id, task_id, nominated SkillRef)` bindings (`NOT_FOUND` on mismatch).
 - **Full §8.7 Project-Content Gate Sweep:**
-  - `test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources` (42 parameterized snippets inside `checklist.md` & `examples.md`, asserting `assert_promotion_state_unchanged`) + `test_project_content_gate_allows_clean_relative_paths` (`docs/runbook.md`, `notes/checklist.md`, `builds/cache/`, `my_dir_/file.md`, `**builds/cache/**`, `docs/**/file.md`, `assets/*/logo.png`, `*italic/rel/path*`, `_italic/rel/path_`, `<rel/path>`, `~~docs/runbook.md~~`, `<em>fast</em>`, `<code>rel/path</code>`, `Check **/file.md and **the runbook** first`, `Check */file.md and *the runbook* first`, `Check ~~/file.md and ~~the runbook~~ first`, `Check _/file.md and _the runbook_ first`, `Check ***/file.md and ***the runbook*** first`, `Check ___/file.md and ___the runbook___ first`, `notes/données/`, `notes/données/résumé.md`, `v2.1`, `ratio 1/2.5` across batch, merge, AND `apply_default_switch`, plus `<private>...</private>` -> `privacy_filter_redacted`) + `test_approve_merge_and_default_switch_block_numeric_and_backtick_paths` (`/2026.1`, `/données`, `` `/build-cache` ``, `` `/2026.1` ``, `` `/données` ``, `**/builds/cache/**`, `*/2026.1*`, `~~/~~cache/file.md~~`, `</builds/cache/>`, `/~~cache/file.md`, plus isolated `***/builds/cache/***`, `___/builds/cache/___`, `_**/builds/cache/**_`, and `Nested **/builds/cache/ (see **the runbook**) first**` across both `approve_variant_merge` and `apply_default_switch`) + `test_project_content_gate_rejects_forbidden_resource_filenames` (`repo-x.md`, `mac-x.md`, `chk-late-fn.md` across batch, merge, default switch) + `test_default_switch_rejects_accompanying_resource_forbidden_identifier` cover `mac-x`, `p-x-claude`, `store-sp4-4-fixture`, `chk-x-1`, single-component `/build-cache`, numeric `/2026`, dotted numeric `/2026.1`, backticked `` `/build-cache` `` / `` `/2026` `` / `` `/2026.1` `` / `` `/données` `` / `` `/team/données/` `` / `` `/builds/cache/` ``, Markdown emphasis, combined, & nested delimiters `**/build-cache**` / `**/builds/cache/**` / `***/builds/cache/***` / `___/builds/cache/___` / `_**/builds/cache/**_` / `**_/builds/cache/_**` / `__/builds/cache/__` / `**/builds/cache/ (see **the runbook**) first**` / `*/builds/cache/ (see *the runbook*) first*` / `_**/builds/cache/ (see **the runbook**) first**_` / `**label: /build-cache**` / `*/2026.1*` / `*/builds/cache/*` / `~~/données~~` / `~~/builds/cache/~~` / `~~/~~cache/file.md~~`, tilde segments `/~~cache/file.md`, HTML/angle-bracket markup `</build-cache>` / `</builds/cache/>` / `<em>/builds/cache/</em>`, Unicode `/données`, `/team/données/file.md`, `/team/données/`, `/builds/cache/`, `/dự-án/notes`, and multi-segment paths (`/root/...`, `/data/...`, `/workspace/...`, `/app/...`).
+  - `test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources` (51 parameterized snippets inside `checklist.md` & `examples.md`, asserting `assert_promotion_state_unchanged`) + `test_project_content_gate_allows_clean_relative_paths` (`docs/runbook.md`, `notes/checklist.md`, `builds/cache/`, `my_dir_/file.md`, `**builds/cache/**`, `docs/**/file.md`, `assets/*/logo.png`, `*italic/rel/path*`, `_italic/rel/path_`, `<rel/path>`, `~~docs/runbook.md~~`, `<em>fast</em>`, `<div><em>fast</em></div>`, `<code>rel/path</code>`, `<code>**rel/path**</code>`, `Check **/file.md\n\nThen match docs/**`, `Check **/file.md\r\n\r\nThen **match** docs/**`, `# Heading **/file.md\nThen **the runbook** first`, `- item 1 **/file.md\n- item 2 **the runbook** first`, `1. first **/file.md\n2. second **the runbook** first`, `> quote **/file.md\n\n> **the runbook**`, `<a><b><c><d><e><f>docs/runbook.md</f></e></d></c></b></a>`, `300`-deep bold relative prose, large alternating unbalanced inputs, `Check **/file.md and **the runbook** first`, `Check */file.md and *the runbook* first`, `Check ~~/file.md and ~~the runbook~~ first`, `Check _/file.md and _the runbook_ first`, `Check ***/file.md and ***the runbook*** first`, `Check ___/file.md and ___the runbook___ first`, `notes/données/`, `notes/données/résumé.md`, `v2.1`, `ratio 1/2.5` across batch, merge, AND `apply_default_switch`, plus `<private>...</private>` -> `privacy_filter_redacted`) + `test_approve_merge_and_default_switch_block_numeric_and_backtick_paths` (`/2026.1`, `/données`, `` `/build-cache` ``, `` `/2026.1` ``, `` `/données` ``, `**/builds/cache/**`, `*/2026.1*`, `~~/~~cache/file.md~~`, `</builds/cache/>`, `/~~cache/file.md`, plus isolated `***/builds/cache/***`, `___/builds/cache/___`, `_**/builds/cache/**_`, `Nested **/builds/cache/ (see **the runbook**) first**`, `<div><em>/builds/cache/</em></div>`, `# **/builds/cache/**`, and `200`-deep bold `/builds/cache/` across both `approve_variant_merge` and `apply_default_switch`) + `test_project_content_gate_rejects_forbidden_resource_filenames` (`repo-x.md`, `mac-x.md`, `chk-late-fn.md` across batch, merge, default switch) + `test_default_switch_rejects_accompanying_resource_forbidden_identifier` cover `mac-x`, `p-x-claude`, `store-sp4-4-fixture`, `chk-x-1`, single-component `/build-cache`, numeric `/2026`, dotted numeric `/2026.1`, backticked `` `/build-cache` `` / `` `/2026` `` / `` `/2026.1` `` / `` `/données` `` / `` `/team/données/` `` / `` `/builds/cache/` ``, Markdown emphasis, combined, nested, & block delimiters `**/build-cache**` / `**/builds/cache/**` / `***/builds/cache/***` / `___/builds/cache/___` / `_**/builds/cache/**_` / `**_/builds/cache/_**` / `__/builds/cache/__` / `**/builds/cache/ (see **the runbook**) first**` / `*/builds/cache/ (see *the runbook*) first*` / `_**/builds/cache/ (see **the runbook**) first**_` / `# **/builds/cache/**` / `- **/builds/cache/**` / `- item\n  **/builds/cache/**` / `**see\n/builds/cache/**` / `**label: /build-cache**` / `*/2026.1*` / `*/builds/cache/*` / `~~/données~~` / `~~/builds/cache/~~` / `~~/~~cache/file.md~~` / `300`-deep bold `/builds/cache/`, tilde segments `/~~cache/file.md`, HTML/angle-bracket markup `</build-cache>` / `</builds/cache/>` / `<em>/builds/cache/</em>` / `<div><em>/builds/cache/</em></div>` / `<div><span><em>**/builds/cache/**</em></span></div>` / `<div><span><em><b>/builds/cache/</b></em></span></div>` / depth-7 `<a><b><c><d><e><f><g>text</g></f></e></d></c></b></a>`, Unicode `/données`, `/team/données/file.md`, `/team/données/`, `/builds/cache/`, `/dự-án/notes`, and multi-segment paths (`/root/...`, `/data/...`, `/workspace/...`, `/app/...`).
 - **Q25 Harness Skill Directory Pre-Approval Ban (`test_change_proposal_targeting_harness_skill_dir_rejected_pre_approval`):**
   - Positive twin (`checkout / "CLAUDE.md"`) succeeds (`1` pending proposal), while real `assert_not_skill_or_internal_target` and `ReviewApplyService.create_proposal` reject checkout-relative and home-relative harness skill paths with `ErrorCode.UNSAFE_PATH` and `0` files on disk.
 - **Parameterized `default` Evidence Boundaries, Admission Freeze, Issuance Activity & Dormant Restore Guards (`pending_§19` defaults: `min_read_acks=5`, `min_distinct_repos=2` / `min_distinct_tasks_single_repo=3`, `require_non_inferior_success_rate=True`):**
   - `test_default_switch_threshold_boundary_read_ack_only` (`threshold_n in [5, 3]`, `offset in [-1, 0, 1]`): counts only deduplicated `mcp_delivery` events admitted at `record_usage` time from unique server-issued `ServedReceiptRecord` receipts (`read_mode="delivery"`, `status="ok"`, `issued_scope=OWNER`, `issued_status=ACTIVE`, `rec.status=ACTIVE`, non-quarantined/unrevoked) on exact head `SkillRef` with authenticated caller `principal`, globally unique `read_ack_id`, and non-empty `task_id` (candidate deliveries sent to pinned consumer repos `repo-cand-1` / `repo-cand-2` while `repo-x` stays pinned on `var-a` and `repo-y` remains genuinely unpinned until `apply_default_switch` switches it to `var-b`).
-  - `test_pre_promotion_project_and_dormant_receipts_never_promote_or_requalify`, `test_dormant_time_usage_stays_unadmitted_and_revoked_ack_id_stays_blocked`, and `test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project` prove `ServedReceiptRecord` preserves `issued_scope` & `issued_status` and `record_usage` deduplicates authenticated recordings across all channels (`mcp_delivery`, `mcp_explicit`, `local_file`) by `(owner_id, repo_id, principal_id, event_id)` (`recorded_usage_event_keys`) while freezing `OWNER` delivery eligibility (`admitted_owner_delivery_indices`): unauthenticated calls (`principal=None`) do not lock keys; cross-principal, cross-repo, and cross-owner same-ID submissions stay isolated without squatting; authenticated `DORMANT`-time, channel-switched (`mcp_explicit`/`local_file` <-> `mcp_delivery`), or superseded-`PROJECT` recordings lock their key so later retries never alter `admitted_owner_delivery_indices`, `dormancy_refreshed_receipts`, `consumed_project_ack_*`, `reuse_read_ack_count`, or `ignored_*_count` (with valid `PROJECT` altered-retry + positive fresh-`event_id` twin); pre-promotion `PROJECT` `ReadAck`s never qualify `OWNER` default switches; `DORMANT` pinned delivery receipts AND `OWNER/ACTIVE` receipts whose `record_usage` arrives while `DORMANT` never promote on `restore_dormant_variant`; and global `read_ack_id` deduplication prevents consumed ack IDs from transferring to another variant.
+  - `test_pre_promotion_project_and_dormant_receipts_never_promote_or_requalify`, `test_dormant_time_usage_stays_unadmitted_and_revoked_ack_id_stays_blocked`, `test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project`, and `test_record_usage_verifies_live_repo_ownership_and_prevents_stale_grant_replay_squat` prove `ServedReceiptRecord` preserves `issued_scope` & `issued_status`, `register_repo` prunes stale cross-owner grants on policy ownership updates, and `record_usage` / `_verify_receipt_binding` enforce live `repo_policies[repo_id].owner_id == principal.owner_id` alongside grants across all channels (`mcp_delivery`, `mcp_explicit`, `local_file`) while deduplicating authenticated recordings by `(owner_id, repo_id, principal_id, event_id)` and freezing `OWNER` delivery eligibility (`admitted_owner_delivery_indices`): unauthenticated calls (`principal=None`) and former-owner calls after policy transfer or `register_repo` transfer do not lock keys or squat retries across ownership reversion; cross-principal, cross-repo, and cross-owner same-ID submissions stay isolated without squatting; authenticated `DORMANT`-time, channel-switched (`mcp_explicit`/`local_file` <-> `mcp_delivery`), or superseded-`PROJECT` recordings lock their key purely behaviorally (`0` direct private `recorded_usage_event_keys` lookups in `test_usage_event_id_dedup_...`) so later retries never alter `admitted_owner_delivery_indices`, `dormancy_refreshed_receipts`, `consumed_project_ack_*`, `reuse_read_ack_count`, or `ignored_*_count` (with valid `PROJECT` altered-retry + positive fresh-`event_id` twin); pre-promotion `PROJECT` `ReadAck`s never qualify `OWNER` default switches; `DORMANT` pinned delivery receipts AND `OWNER/ACTIVE` receipts whose `record_usage` arrives while `DORMANT` never promote on `restore_dormant_variant`; and global `read_ack_id` deduplication prevents consumed ack IDs from transferring to another variant.
   - `test_delivery_served_receipt_refreshes_dormancy_on_issuance_and_explicit_receipt_isolation` proves every `status="ok"` `get_artifact` load records a `ServedReceiptRecord`, explicit loads record `read_mode="explicit"` (refused by `_verify_receipt_binding` for `record_usage` queue acks, default-switch counters, and dormancy whether `ACTIVE` or `DORMANT`), and active `OWNER` delivery `ServedReceipt` issuance immediately refreshes `variant_activity` to server `served_at` (preventing day-90 sweep from a day-89 keepalive with zero `record_usage` calls, then sweeping cleanly 90 days after day-89).
   - `test_delivery_read_issues_unique_receipt_one_to_one_and_blocks_retroactive_events` verifies distinct per-read server-issued `ServedReceiptRecord` minting even on the same `delivery_id`, unshadowed wrong-`task_id` rejection on a fresh unused receipt, non-regression when stale `rcpt_1` replays after newer `dlv_2` (`mid_t2`), and retroactive immunity prior to `get_artifact`.
   - `test_usage_authenticates_principal_and_uses_server_served_at_for_dormancy` verifies `record_usage` authenticates `SkillUsageEvent.principal_id` and caller `principal` (`wrong`, `None`, missing caller, or spoofed caller fail cleanly without consuming the receipt) and advances `variant_activity` strictly by server `rcpt.served_at` (rejecting backdated `observed_at < served_at` and ignoring forward-claimed `observed_at = t0 + 89d`).
@@ -236,8 +236,8 @@ Every case signs a server-issued approval for 2 skills (`skill-alpha` v2 + `skil
     9. `tests/integration/test_sp4_skill_promotion.py::test_restore_dormant_variant_refuses_revoked_quarantined_or_restricted_lineage` (`F3`: `BrainError: quarantined: skill_revoked_or_quarantined` on clean head with quarantined `REJECTED` sibling)
     10. `tests/integration/test_sp4_skill_promotion.py::test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project` (`F1`: `AttributeError: 'FixturePromotionStore' object has no attribute 'recorded_usage_event_ids'`)
     11. `tests/integration/test_sp4_skill_promotion.py::test_restricted_lineage_blocks_reads_deliveries_search_and_queue` (`F2`: `AssertionError: assert 'ok' == 'redacted'`)
-- **Stage-2 Round-10 RED (100% reproducible temp-copy command against `9ff7e24` fixture baseline & final tests):**
-  - Reproducible command (`git show 9ff7e24:tests/support/sp4_promotion_fixtures.py` into an isolated temp copy with current `src/`, `tests/`, `scripts/`, and `pyproject.toml`):
+- **Stage-2 Round-10 RED (historical `9ff7e24` fixture vs committed `be9cf5d` tests):**
+  - Reproducible command (`git show 9ff7e24:tests/support/sp4_promotion_fixtures.py` + `git show be9cf5d:tests/integration/test_sp4_skill_promotion.py` into an isolated temp copy with current `src/`, `tests/`, `scripts/`, and `pyproject.toml`):
     ```powershell
     @'
     from pathlib import Path
@@ -251,37 +251,54 @@ Every case signs a server-issued approval for 2 skills (`skill-alpha` v2 + `skil
         (root / "tests/support/sp4_promotion_fixtures.py").write_bytes(
             subprocess.check_output(["git", "show", "9ff7e24:tests/support/sp4_promotion_fixtures.py"], cwd=ws)
         )
+        (root / "tests/integration/test_sp4_skill_promotion.py").write_bytes(
+            subprocess.check_output(["git", "show", "be9cf5d:tests/integration/test_sp4_skill_promotion.py"], cwd=ws)
+        )
         raise SystemExit(subprocess.run([str(ws / ".venv/Scripts/pytest.exe"), "-q", "tests/integration/test_sp4_skill_promotion.py"], cwd=root).returncode)
     '@ | .venv\Scripts\python.exe -
     ```
-  - Observed Result: **`8 failed, 161 passed in 3.79s`**, failing on exact pinned node IDs:
-    1. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger ___/builds/cache/___ here.\n-absolute_path]` (`F4`: `Failed: DID NOT RAISE BrainError`)
-    2. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested **/builds/cache/ (see **the runbook**) first** here.\n-absolute_path]` (`F4`: `Failed: DID NOT RAISE BrainError`)
-    3. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested */builds/cache/ (see *the runbook*) first* here.\n-absolute_path]` (`F4`: `Failed: DID NOT RAISE BrainError`)
-    4. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested _**/builds/cache/ (see **the runbook**) first**_ here.\n-absolute_path]` (`F4`: `Failed: DID NOT RAISE BrainError`)
-    5. `tests/integration/test_sp4_skill_promotion.py::test_approve_merge_and_default_switch_block_numeric_and_backtick_paths` (`F4`: `Failed: DID NOT RAISE BrainError` on isolated `___/builds/cache/___`)
-    6. `tests/integration/test_sp4_skill_promotion.py::test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors` (`F1`: `AttributeError: 'FixturePromotionStore' object has no attribute 'recorded_usage_event_keys'`)
-    7. `tests/integration/test_sp4_skill_promotion.py::test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project` (`F1`: `AttributeError: 'FixturePromotionStore' object has no attribute 'recorded_usage_event_keys'`)
-    8. `tests/integration/test_sp4_skill_promotion.py::test_restricted_lineage_blocks_reads_deliveries_search_and_queue` (`F2-adj`: `AssertionError: assert 'ok' == 'redacted'` on rebound evidence digest)
+  - Observed Result on historical `be9cf5d` pair: **`8 failed, 161 passed in 3.79s`** (against final `HEAD` tests on `9ff7e24` fixture: `11 failed, 168 passed in 3.03s`).
+- **Stage-2 Round-11 RED (100% reproducible behavioral RED — zero `AttributeError`s — `be9cf5d` fixture vs final tests):**
+  - Reproducible command (`git show be9cf5d:tests/support/sp4_promotion_fixtures.py` into an isolated temp copy with current `src/`, `tests/`, `scripts/`, and `pyproject.toml`):
+    ```powershell
+    @'
+    from pathlib import Path
+    import shutil, subprocess, tempfile
+    ws = Path.cwd()
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td) / "ws"
+        for d in ("src", "tests", "scripts"):
+            shutil.copytree(ws / d, root / d)
+        shutil.copy2(ws / "pyproject.toml", root / "pyproject.toml")
+        (root / "tests/support/sp4_promotion_fixtures.py").write_bytes(
+            subprocess.check_output(["git", "show", "be9cf5d:tests/support/sp4_promotion_fixtures.py"], cwd=ws)
+        )
+        raise SystemExit(subprocess.run([str(ws / ".venv/Scripts/pytest.exe"), "-q", "tests/integration/test_sp4_skill_promotion.py"], cwd=root).returncode)
+    '@ | .venv\Scripts\python.exe -
+    ```
+  - Observed Result: **`3 failed, 176 passed in 3.59s`**, failing strictly at real behavioral assertions on exact pinned node IDs:
+    1. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[<a><b><c><d><e><f><g>text</g></f></e></d></c></b></a>\n-absolute_path]` (`Imp #3` / Lens 7: `Failed: DID NOT RAISE BrainError` — old `_depth >= 3` failed open)
+    2. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_allows_clean_relative_paths` (`Imp #2`: `BrainError: invalid_input: project_content_rejected:examples.md:absolute_path` — cross-paragraph pairing on `Check **/file.md\n\nThen match docs/**`)
+    3. `tests/integration/test_sp4_skill_promotion.py::test_record_usage_verifies_live_repo_ownership_and_prevents_stale_grant_replay_squat` (`Imp #1`: `AssertionError: assert 1 == 0` — unpruned grant admitted & locked `event_id` while `repo_policies` belonged to `owner-mallory`)
 - **Traceable Config & Verified Artifact SHA-256 Digests (§20 case 15):**
   - `pyproject.toml`: `sha256:5f98be772da9a8370c1339446fbb8565851a0b496f357d25d96d0a63b14bfab0`
-  - `tests/support/sp4_promotion_fixtures.py`: `sha256:ad750d0bd294240514245629ff9c7a0d7094241900364efd82f233cce74380da`
-  - `tests/integration/test_sp4_skill_promotion.py`: `sha256:194346bf116a5eade35aa212f30d0104a25dd678ce0643d89c0725781da59c60`
+  - `tests/support/sp4_promotion_fixtures.py`: `sha256:7cd24a233ed7bedfae9036aaeb5128f5285bb1e94a6e2b9e75c1962e80c98a4d`
+  - `tests/integration/test_sp4_skill_promotion.py`: `sha256:acd7acb8a2aacafc5b44fcec26589846e2662dd9c5c2f92966782814d2eabab6`
 - **GREEN & Architecture Gates (post-final-edit):**
   - `uv sync --frozen --offline` -> exit `0`
   - `.venv\Scripts\ruff.exe check src tests scripts` -> `All checks passed!` (exit `0`)
   - `.venv\Scripts\mypy.exe src tests scripts` -> `Success: no issues found in 569 source files` (exit `0`)
   - `.venv\Scripts\lint-imports.exe` -> `Analyzed 276 files, 1874 dependencies. Contracts: 2 kept, 0 broken.` (exit `0`)
-  - Python 3.14.3 run (`.venv\Scripts\pytest.exe -q tests/architecture/test_imports.py tests/integration/test_sp4_skill_promotion.py`, `superbrain.__file__` verified inside `<ws>\src\superbrain\__init__.py`): `178 passed` (`169` in `tests/integration/test_sp4_skill_promotion.py` + `9` in `tests/architecture/test_imports.py`).
-  - Isolated Python 3.11.9 run (`PYTHONPATH=<ws>\src;<ws>` + `<venv311>\Scripts\python.exe -m pytest -q tests/architecture/test_imports.py tests/integration/test_sp4_skill_promotion.py`, `superbrain.__file__` verified inside `<ws>\src\superbrain\__init__.py`): `178 passed` (`169` + `9`).
-- **Self-Contained Strict Isolated Behavioral Mutations (88/88 killed directly via the embedded per-node JUnit XML runner below):**
-  - Reproducible extraction & execution command from repository root (no external script required; executes each of the 88 exact `(name, old, new, test_filter)` entries in `MUTANTS` in an isolated temp copy under `PYTHONPATH=<tmp_case>;<ws>/src` via `<python> -m pytest -vv --tb=short --import-mode=importlib -p no:cacheprovider --junitxml=<xml_path> -k <exact_filter_from_MUTANTS> tests/integration/test_sp4_skill_promotion.py`, parsing JUnit XML strictly per failing node (`_verify_call_failures`) to enforce **`rc == 1`**, zero `<error>` elements, exact `set(failing_by_node) == set(expected_by_node)` parity (no pooled cross-node counts or tokens), every failing node matching `FAILED tests/integration/test_sp4_skill_promotion.py::{node}`, and every node-specific `<failure>` token tuple in `EXPECTED_FAILURES[name][node]` strictly inside that node's own parsed `<failure>` payload):
+  - Python 3.14.3 run (`.venv\Scripts\pytest.exe -q tests/architecture/test_imports.py tests/integration/test_sp4_skill_promotion.py`, `superbrain.__file__` verified inside `<ws>\src\superbrain\__init__.py`): `188 passed` (`179` in `tests/integration/test_sp4_skill_promotion.py` + `9` in `tests/architecture/test_imports.py`).
+  - Isolated Python 3.11.9 run (`PYTHONPATH=<ws>\src;<ws>` + `<venv311>\Scripts\python.exe -m pytest -q tests/architecture/test_imports.py tests/integration/test_sp4_skill_promotion.py`, `superbrain.__file__` verified inside `<ws>\src\superbrain\__init__.py`): `188 passed` (`179` + `9`).
+- **Self-Contained Strict Isolated Behavioral Mutations (92/92 killed directly via the embedded per-node JUnit XML runner below):**
+  - Reproducible extraction & execution command from repository root (no external script required; executes each of the 92 exact `(name, old, new, test_filter)` entries in `MUTANTS` in an isolated temp copy under `PYTHONPATH=<tmp_case>;<ws>/src` via `<python> -m pytest -vv --tb=short --import-mode=importlib -p no:cacheprovider --junitxml=<xml_path> -k <exact_filter_from_MUTANTS> tests/integration/test_sp4_skill_promotion.py`, parsing JUnit XML strictly per failing node (`_verify_call_failures`) to enforce **`rc == 1`**, zero `<error>` elements, exact `set(failing_by_node) == set(expected_by_node)` parity (no pooled cross-node counts or tokens), every failing node matching anchored regex `(?m)^FAILED tests/integration/test_sp4_skill_promotion\.py::{re.escape(node)}(?:\s|$)`, and every node-specific `<failure>` token tuple in `EXPECTED_FAILURES[name][node]` strictly inside that node's own parsed `<failure>` payload):
     ```powershell
     .venv\Scripts\python.exe -c "from pathlib import Path; lines = Path('docs/notes/2026-12-06-sp4-4-promotion-test-pack.md').read_text(encoding='utf-8').splitlines(); a = lines.index('<!-- sp4-4-mutation-runner:start -->') + 2; b = lines.index('<!-- sp4-4-mutation-runner:end -->') - 1; exec(compile('\n'.join(lines[a:b]), 'sp4_4_mutants', 'exec'), {'__name__': '__main__'})"
     ```
 
 <details>
-<summary>Self-contained isolated behavioral mutation runner (all 88 mutants: exact old -> new transforms, -k filters, & strict per-node JUnit XML call-phase checks)</summary>
+<summary>Self-contained isolated behavioral mutation runner (all 92 mutants: exact old -> new transforms, -k filters, & strict per-node JUnit XML call-phase checks)</summary>
 
 <!-- sp4-4-mutation-runner:start -->
 ````python
@@ -290,6 +307,7 @@ Every case signs a server-issued approval for 2 skills (`skill-alpha` v2 + `skil
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -773,6 +791,9 @@ MUTANTS: list[tuple[str, str, str, str]] = [
             or ev.observed_at < rcpt.served_at
         ):
             return None
+        rp = self.repo_policies.get(ev.repo_id)
+        if rp is None or rp.owner_id != ev.owner_id:
+            return None
         rec = self.skills.get(ev.skill_ref)
         if (
             rec is None
@@ -1002,15 +1023,22 @@ _ABS_POSIX_ROOT_RE = re.compile(
     ),
     (
         "drop_usage_principal_check",
-        """        authenticated = (
-            principal is not None
-            and bool(event.principal_id)
-            and event.principal_id == principal.principal_id
-            and self.registered_principals.get(principal.principal_id) == principal
-            and principal.owner_id == event.owner_id
-            and (principal.principal_id, event.repo_id) in self.grants
+        """        rp = self.repo_policies.get(event.repo_id)
+        auth_principal_id: str | None = (
+            principal.principal_id
+            if (
+                principal is not None
+                and bool(event.principal_id)
+                and event.principal_id == principal.principal_id
+                and self.registered_principals.get(principal.principal_id) == principal
+                and principal.owner_id == event.owner_id
+                and rp is not None
+                and rp.owner_id == principal.owner_id
+                and (principal.principal_id, event.repo_id) in self.grants
+            )
+            else None
         )""",
-        """        authenticated = True""",
+        """        auth_principal_id: str | None = event.principal_id""",
         "test_usage_authenticates_principal_and_uses_server_served_at_for_dormancy",
     ),
     (
@@ -1218,12 +1246,15 @@ _ABS_POSIX_ROOT_RE = re.compile(
     ),
     (
         "drop_markdown_emphasis_angle_path_regex",
-        """    if _depth >= 3:
-        return False
-    for adj_char, run_re, pre_re, post_re in _PAIRED_INLINE_SPECS:""",
-        """    if _depth >= 0:
-        return False
-    for adj_char, run_re, pre_re, post_re in _PAIRED_INLINE_SPECS:""",
+        """def _block_has_abs_posix_path(block: str) -> bool:
+    if _ABS_POSIX_MULTI_RE.search(block) or _ABS_POSIX_ROOT_RE.search(block):
+        return True
+    buf = list(block)""",
+        """def _block_has_abs_posix_path(block: str) -> bool:
+    if _ABS_POSIX_MULTI_RE.search(block) or _ABS_POSIX_ROOT_RE.search(block):
+        return True
+    return False
+    buf = list(block)""",
         "test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources",
     ),
     (
@@ -1438,28 +1469,26 @@ _ABS_POSIX_ROOT_RE = re.compile(
     (
         "allow_paired_star_cross_prose_glob",
         """        elif can_close and stack:
-            spans.append(text[stack.pop() : start])""",
+            o_start, o_end = stack.pop()""",
         """        elif can_close and stack:
-            spans.append(text[stack.pop(0) : start])""",
+            o_start, o_end = stack.pop(0)""",
         "test_project_content_gate_allows_clean_relative_paths",
     ),
     (
         "allow_channel_change_bypass_event_id_lock",
-        """        if authenticated:
-            assert principal is not None
-            dedup_key = (event.owner_id, event.repo_id, principal.principal_id, event.event_id)
+        """        if auth_principal_id is not None:
+            dedup_key = (event.owner_id, event.repo_id, auth_principal_id, event.event_id)
             if dedup_key in self.recorded_usage_event_keys:
                 return
             self.recorded_usage_event_keys.add(dedup_key)
         usage_idx = len(self.usage_events)
         self.usage_events.append(event)
-        if event.channel != "mcp_delivery" or not authenticated:
+        if event.channel != "mcp_delivery" or auth_principal_id is None:
             return""",
-        """        if event.channel != "mcp_delivery" or not authenticated:
+        """        if event.channel != "mcp_delivery" or auth_principal_id is None:
             self.usage_events.append(event)
             return
-        assert principal is not None
-        dedup_key = (event.owner_id, event.repo_id, principal.principal_id, event.event_id)
+        dedup_key = (event.owner_id, event.repo_id, auth_principal_id, event.event_id)
         if dedup_key in self.recorded_usage_event_keys:
             return
         self.recorded_usage_event_keys.add(dedup_key)
@@ -1469,10 +1498,10 @@ _ABS_POSIX_ROOT_RE = re.compile(
     ),
     (
         "lock_event_id_globally_without_identity_scope",
-        """            dedup_key = (event.owner_id, event.repo_id, principal.principal_id, event.event_id)
+        """            dedup_key = (event.owner_id, event.repo_id, auth_principal_id, event.event_id)
             if dedup_key in self.recorded_usage_event_keys:
                 return""",
-        """            dedup_key = (event.owner_id, event.repo_id, principal.principal_id, event.event_id)
+        """            dedup_key = (event.owner_id, event.repo_id, auth_principal_id, event.event_id)
             if any(k[3] == event.event_id for k in self.recorded_usage_event_keys):
                 return""",
         "test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project",
@@ -1499,10 +1528,51 @@ _ABS_POSIX_ROOT_RE = re.compile(
     (
         "drop_nested_balanced_bold_stack",
         """        if can_open and not can_close:
-            stack.append(end)""",
+            stack.append((start, end))""",
         """        if can_open and not can_close:
             stack.clear()
-            stack.append(end)""",
+            stack.append((start, end))""",
+        "test_project_content_gate_allows_clean_relative_paths",
+    ),
+    (
+        "drop_live_repo_owner_check_on_usage",
+        """                and principal.owner_id == event.owner_id
+                and rp is not None
+                and rp.owner_id == principal.owner_id
+                and (principal.principal_id, event.repo_id) in self.grants""",
+        """                and principal.owner_id == event.owner_id
+                and (principal.principal_id, event.repo_id) in self.grants""",
+        "test_record_usage_verifies_live_repo_ownership_and_prevents_stale_grant_replay_squat",
+    ),
+    (
+        "drop_register_repo_grant_pruning",
+        """        self.repo_policies[policy.repo_id] = policy
+        self.grants = {
+            (pid, rid)
+            for pid, rid in self.grants
+            if rid != policy.repo_id
+            or (
+                (reg := self.registered_principals.get(pid)) is not None
+                and reg.owner_id == policy.owner_id
+            )
+        }""",
+        """        self.repo_policies[policy.repo_id] = policy""",
+        "test_record_usage_verifies_live_repo_ownership_and_prevents_stale_grant_replay_squat",
+    ),
+    (
+        "pair_inline_wrappers_across_blocks",
+        """def _has_abs_posix_path(text: str) -> bool:
+    return any(_block_has_abs_posix_path(block) for block in _iter_inline_blocks(text))""",
+        """def _has_abs_posix_path(text: str) -> bool:
+    return _block_has_abs_posix_path(text)""",
+        "test_project_content_gate_allows_clean_relative_paths",
+    ),
+    (
+        "fail_open_at_wrapper_nesting_limit",
+        """        if pass_idx >= _MAX_WRAPPER_PASSES:
+            return True""",
+        """        if pass_idx >= _MAX_WRAPPER_PASSES:
+            return False""",
         "test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources",
     ),
 ]
@@ -1724,7 +1794,7 @@ EXPECTED_FAILURES: dict[str, dict[str, tuple[str, ...]]] = {
         'test_create_delivery_refuses_unnominated_cross_repo_superseded_or_dormant_refs': ('with pytest.raises(BrainError) as nom_err:', 'Failed: DID NOT RAISE BrainError'),
     },
     'drop_usage_principal_check': {
-        'test_usage_authenticates_principal_and_uses_server_served_at_for_dormancy': ('assert principal is not None', 'record_usage'),
+        'test_usage_authenticates_principal_and_uses_server_served_at_for_dormancy': ('assert ev_bad_p.valid_read_ack_count == 0', 'AssertionError: assert 1 == 0'),
     },
     'use_caller_observed_at_for_dormancy': {
         'test_usage_authenticates_principal_and_uses_server_served_at_for_dormancy': ('assert store.variant_activity[(refs.owner_id, "grp-srv", "var-b")] == store.now', 'assert datetime.datetime(2027, 3, 5, 10, 0, tzinfo=datetime.timezone.utc) == datetime.datetime(2026, 12, 6, 10, 0, tzinf'),
@@ -1759,6 +1829,14 @@ EXPECTED_FAILURES: dict[str, dict[str, tuple[str, ...]]] = {
         'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested **/builds/cache/ (see **the runbook**) first** here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
         'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested */builds/cache/ (see *the runbook*) first* here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
         'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested _**/builds/cache/ (see **the runbook**) first**_ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[# **/builds/cache/**\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[- **/builds/cache/**\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[- item\\n  **/builds/cache/**\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[**see\\n/builds/cache/**\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[<div><em>/builds/cache/</em></div>\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[<div><span><em>**/builds/cache/**</em></span></div>\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[<div><span><em><b>/builds/cache/</b></em></span></div>\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[snippet50-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
     },
     'drop_authority_and_seq_snapshot_check': {
         'test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors': ('with pytest.raises(AssertionError, match="admitted_owner_delivery_indices changed unexpectedly"):', 'Failed: DID NOT RAISE AssertionError'),
@@ -1807,6 +1885,14 @@ EXPECTED_FAILURES: dict[str, dict[str, tuple[str, ...]]] = {
         'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested **/builds/cache/ (see **the runbook**) first** here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
         'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested */builds/cache/ (see *the runbook*) first* here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
         'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested _**/builds/cache/ (see **the runbook**) first**_ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[# **/builds/cache/**\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[- **/builds/cache/**\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[- item\\n  **/builds/cache/**\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[**see\\n/builds/cache/**\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[<div><em>/builds/cache/</em></div>\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[<div><span><em>**/builds/cache/**</em></span></div>\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[<div><span><em><b>/builds/cache/</b></em></span></div>\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[<a><b><c><d><e><f><g>text</g></f></e></d></c></b></a>\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
     },
     'drop_project_has_read_ack_check': {
         'test_promotion_queue_tracks_verified_project_read_acks_via_record_usage': ('assert q_store.skills[low_v2.ref].reuse_read_ack_count == 0', 'AssertionError: assert 1 == 0'),
@@ -1869,9 +1955,19 @@ EXPECTED_FAILURES: dict[str, dict[str, tuple[str, ...]]] = {
         'test_restricted_lineage_blocks_reads_deliveries_search_and_queue': ('assert read_mut.status == "redacted"', "AssertionError: assert 'ok' == 'redacted'", '- redacted'),
     },
     'drop_nested_balanced_bold_stack': {
-        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested **/builds/cache/ (see **the runbook**) first** here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
-        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested */builds/cache/ (see *the runbook*) first* here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
-        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested _**/builds/cache/ (see **the runbook**) first**_ here.\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
+        'test_project_content_gate_allows_clean_relative_paths': ('raise BrainError(ErrorCode.INVALID_INPUT, f"project_content_rejected:{hits[0]}")', 'superbrain.core.errors.BrainError: invalid_input: project_content_rejected:examples.md:absolute_path'),
+    },
+    'drop_live_repo_owner_check_on_usage': {
+        'test_record_usage_verifies_live_repo_ownership_and_prevents_stale_grant_replay_squat': ('assert ev_restored.valid_read_ack_count == 3', 'AssertionError: assert 0 == 3', 'valid_read_ack_count=0'),
+    },
+    'drop_register_repo_grant_pruning': {
+        'test_record_usage_verifies_live_repo_ownership_and_prevents_stale_grant_replay_squat': ('assert (p_a2.principal_id, "repo-r11-t2") not in store.grants', "AssertionError: assert ('p-r11-a2', 'repo-r11-t2') not in"),
+    },
+    'pair_inline_wrappers_across_blocks': {
+        'test_project_content_gate_allows_clean_relative_paths': ('raise BrainError(ErrorCode.INVALID_INPUT, f"project_content_rejected:{hits[0]}")', 'superbrain.core.errors.BrainError: invalid_input: project_content_rejected:examples.md:absolute_path'),
+    },
+    'fail_open_at_wrapper_nesting_limit': {
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[<a><b><c><d><e><f><g>text</g></f></e></d></c></b></a>\\n-absolute_path]': ('with pytest.raises(BrainError) as batch_err:', 'Failed: DID NOT RAISE BrainError'),
     },
 }
 
@@ -1906,7 +2002,7 @@ def _verify_call_failures(
     for node, expected_tokens in expected_by_node.items():
         if not (node == test_filter or node.startswith(f"{test_filter}[")):
             return False, sorted(failing_by_node), f"unexpected_failing_node={node}"
-        if f"FAILED tests/integration/test_sp4_skill_promotion.py::{node}" not in stdout:
+        if not re.search(rf"(?m)^FAILED tests/integration/test_sp4_skill_promotion\.py::{re.escape(node)}(?:\s|$)", stdout):
             return False, sorted(failing_by_node), f"missing_stdout_failed_line={node}"
         assert expected_tokens, f"empty expected tokens for {node}"
         node_text = failing_by_node[node]
@@ -1986,7 +2082,7 @@ if __name__ == "__main__":
 
 </details>
 
-  - Observed KILLED results across all 88 entries (`188` individual failing node assertions) in `MUTANTS` above (`old -> new` verbatim in `MUTANTS`, non-placeholder `-k` filter on each line, verified strictly via per-node `--junitxml` parsing with `rc == 1`, `0` XML `<error>`s, exact `set(failing_by_node) == set(expected_by_node)`, matching `FAILED tests/integration/test_sp4_skill_promotion.py::{node}`, and `EXPECTED_FAILURES[name][node]` call-phase tokens inside that node's `<failure>` element):
+  - Observed KILLED results across all 92 entries (`206` individual failing node assertions) in `MUTANTS` above (`old -> new` verbatim in `MUTANTS`, non-placeholder `-k` filter on each line, verified strictly via per-node `--junitxml` parsing with `rc == 1`, `0` XML `<error>`s, exact `set(failing_by_node) == set(expected_by_node)`, anchored `(?m)^FAILED tests/integration/test_sp4_skill_promotion\.py::{re.escape(node)}(?:\s|$)` stdout line, and `EXPECTED_FAILURES[name][node]` call-phase tokens inside that node's `<failure>` element):
   1. `partial_commit_on_epoch_fail` (`-k test_batch_approval_rejects_changed_epoch_or_resource`, `MUTANTS[0]`: validate+apply inside loop instead of validating whole batch first) -> KILLED (`AssertionError: skills table changed unexpectedly`).
   2. `leak_repo_x_evidence_to_repo_y` (`-k test_promotion_keeps_source_evidence_private_and_repo_pin_stable`, `MUTANTS[1]`: drop `ev.repo_id != repo_id` ACL check) -> KILLED (`Failed: DID NOT RAISE BrainError`).
   3. `leak_repo_x_evidence_after_promotion` (`-k test_promotion_keeps_source_evidence_private_and_repo_pin_stable`, `MUTANTS[2]`: allow evidence read when linked to `OWNER` skill) -> KILLED (`assert_batch_promotion_transition`: `assert after.evidence_acl[(ev_id, reader_repo_id)] == "not_found"`).
@@ -2045,7 +2141,7 @@ if __name__ == "__main__":
   56. `drop_threshold_config_positive_bounds` (`-k test_default_threshold_config_bounds_and_apply_enforces_live_store_policy`, `MUTANTS[55]`: noop `_validate_positive_int`) -> KILLED (`Failed: DID NOT RAISE BrainError`).
   57. `drop_evaluate_and_apply_live_threshold_policy_check` (`-k test_default_threshold_config_bounds_and_apply_enforces_live_store_policy`, `MUTANTS[56]`: bypass `_is_threshold_config_compatible` in both `evaluate_default_switch` and `apply_default_switch`) -> KILLED (`AssertionError: assert True is False`).
   58. `drop_apply_live_threshold_policy_check` (`-k test_default_threshold_config_bounds_and_apply_enforces_live_store_policy`, `MUTANTS[57]`: bypass `_is_threshold_config_compatible` only in `apply_default_switch`) -> KILLED (`AssertionError: 'threshold_policy_changed'` vs `'threshold_no_longer_met:threshold_below_store_policy'`).
-  59. `drop_multi_segment_trailing_slash_regex` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[58]`: drop trailing `/?` on `_ABS_POSIX_MULTI_RE`) -> KILLED (`17` exact multi-segment trailing-slash parameter call failures).
+  59. `drop_multi_segment_trailing_slash_regex` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[58]`: drop trailing `/?` on `_ABS_POSIX_MULTI_RE`) -> KILLED (`25` exact multi-segment trailing-slash parameter call failures).
   60. `drop_authority_and_seq_snapshot_check` (`-k test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors`, `MUTANTS[59]`: skip `admitted_owner_delivery_indices`, `recorded_usage_event_keys`, `delivery_seq`, and `receipt_seq` snapshot assertions) -> KILLED (`Failed: DID NOT RAISE AssertionError`).
   61. `drop_signer_sk_channel_pair_check` (`-k test_approval_rejects_mismatched_signer_public_key_or_key_digest_across_all_ops`, `MUTANTS[60]`: remove `is_sk == (signer.channel in ...)` pairing check) -> KILLED (`Failed: DID NOT RAISE BrainError`).
   62. `allow_superseded_delivery_retry_post_restore` (`-k test_dormant_sweep_and_restore_apply_across_all_owner_revisions_of_variant`, `MUTANTS[61]`: allow superseded ACTIVE non-head when no pin set) -> KILLED (`AssertionError: 'no_longer_eligible'` vs `'ok'`).
@@ -2055,7 +2151,7 @@ if __name__ == "__main__":
   66. `allow_explicit_receipt_as_delivery` (`-k test_delivery_served_receipt_refreshes_dormancy_on_issuance_and_explicit_receipt_isolation`, `MUTANTS[65]`: drop `rcpt.read_mode != "delivery"` / `delivery_id` check in `_verify_receipt_binding`) -> KILLED (`AssertionError: assert 1 == 0` with `valid_read_ack_count=1`).
   67. `reject_stricter_caller_threshold_policy` (`-k test_stricter_default_threshold_config_than_store_policy_succeeds_on_evaluate_and_apply`, `MUTANTS[66]`: revert `apply_default_switch` check to `proposal.threshold_config != self.default_threshold_config`) -> KILLED (`BrainError: revision_conflict: threshold_policy_changed`).
   68. `drop_skill_revocation_check` (`-k test_skill_revocation_redacts_across_all_scopes_pins_and_flows`, `MUTANTS[67]`: return `False` in `_is_revoked`) -> KILLED (`AssertionError: - redacted / + ok`).
-  69. `drop_markdown_emphasis_angle_path_regex` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[68]`: short-circuit balanced inline wrapper/HTML span inspection in `_has_abs_posix_path`) -> KILLED (`19` exact inline/angle/HTML/nested wrapper call failures including `Danger </build-cache> here.`).
+  69. `drop_markdown_emphasis_angle_path_regex` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[68]`: short-circuit inline/HTML/angle wrapper masking in `_block_has_abs_posix_path`) -> KILLED (`27` exact inline/angle/HTML/nested wrapper call failures including `Danger </build-cache> here.` and depth-7 `<a>...</a>`).
   70. `drop_project_has_read_ack_check` (`-k test_promotion_queue_tracks_verified_project_read_acks_via_record_usage`, `MUTANTS[69]`: omit `event.has_read_ack` guard in `record_usage` `PROJECT` branch) -> KILLED (`AssertionError: assert 1 == 0`).
   71. `drop_project_head_match_check` (`-k test_promotion_queue_tracks_verified_project_read_acks_via_record_usage`, `MUTANTS[70]`: omit `proj_head == rec.ref` guard in `record_usage` `PROJECT` branch) -> KILLED (`AssertionError: assert 2 == 1`).
   72. `drop_missing_skill_ref_check` (`-k test_delivery_no_longer_eligible_after_pin_change_and_explicit_read`, `MUTANTS[71]`: raise `NOT_FOUND` instead of `INVALID_INPUT: missing_skill_ref` when `skill_ref is None`) -> KILLED (`AssertionError: BrainError('not_found: not found') != INVALID_INPUT`).
@@ -2070,11 +2166,15 @@ if __name__ == "__main__":
   81. `drop_restricted_lineage_on_get_artifact` (`-k test_restricted_lineage_blocks_reads_deliveries_search_and_queue`, `MUTANTS[80]`: use `_is_quarantined_or_revoked(rec)` instead of `_is_blocked(rec)` in `get_artifact`) -> KILLED (`AssertionError: assert 'ok' == 'redacted'`).
   82. `validate_rejected_revision_on_restore` (`-k test_restore_dormant_variant_refuses_revoked_quarantined_or_restricted_lineage`, `MUTANTS[81]`: validate all `_variant_owner_records` including `REJECTED` siblings instead of only `dormant_records`) -> KILLED (`BrainError: quarantined: skill_revoked_or_quarantined`).
   83. `drop_combined_bold_italic_underscore_regex` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[82]`: drop `***`, `___`, `__`, and `_` wrappers from `_PAIRED_INLINE_SPECS`) -> KILLED (`6` exact call failures: `***/builds/cache/***`, `___/builds/cache/___`, `_**/builds/cache/**_`, `**_/builds/cache/_**`, `__/builds/cache/__`, `Nested _**/builds/cache/ (see **the runbook**) first**_`).
-  84. `allow_paired_star_cross_prose_glob` (`-k test_project_content_gate_allows_clean_relative_paths`, `MUTANTS[83]`: switch `_iter_balanced_inline_spans` from LIFO `pop()` to FIFO `pop(0)`) -> KILLED (`BrainError: invalid_input: project_content_rejected:examples.md:absolute_path` on `Check **/file.md and **the runbook** first`).
+  84. `allow_paired_star_cross_prose_glob` (`-k test_project_content_gate_allows_clean_relative_paths`, `MUTANTS[83]`: switch `_mask_balanced_inline_pairs` from LIFO `pop()` to FIFO `pop(0)`) -> KILLED (`BrainError: invalid_input: project_content_rejected:examples.md:absolute_path` on `Check **/file.md and **the runbook** first`).
   85. `allow_channel_change_bypass_event_id_lock` (`-k test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project`, `MUTANTS[84]`: skip `recorded_usage_event_keys` check/lock on `mcp_explicit`/`local_file` channels) -> KILLED (`AssertionError: assert {1, 6, 7} == frozenset({1})`).
   86. `lock_event_id_globally_without_identity_scope` (`-k test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project`, `MUTANTS[85]`: deduplicate across store-wide `event_id` without `(owner_id, repo_id, principal_id)` scoping) -> KILLED (`AssertionError: assert 0 == 2` with `valid_read_ack_count=0`).
   87. `drop_lineage_evidence_digest_and_scope_binding` (`-k test_restricted_lineage_blocks_reads_deliveries_search_and_queue`, `MUTANTS[86]`: check `ev_id in evidences` without matching `(owner_id, repo_id, kind, digest)`) -> KILLED (`AssertionError: assert 'ok' == 'redacted'`).
-  88. `drop_nested_balanced_bold_stack` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[87]`: clear outer stack frame when nested delimiter opens inside `_iter_balanced_inline_spans`) -> KILLED (`3` exact call failures on `Nested **/builds/cache/...`, `Nested */builds/cache/...`, and `Nested _**/builds/cache/...`).
+  88. `drop_nested_balanced_bold_stack` (`-k test_project_content_gate_allows_clean_relative_paths`, `MUTANTS[87]`: clear outer stack frame when nested delimiter opens inside `_mask_balanced_inline_pairs`, forcing > `_MAX_WRAPPER_PASSES` passes on 300-deep bold prose) -> KILLED (`BrainError: invalid_input: project_content_rejected:examples.md:absolute_path`).
+  89. `drop_live_repo_owner_check_on_usage` (`-k test_record_usage_verifies_live_repo_ownership_and_prevents_stale_grant_replay_squat`, `MUTANTS[88]`: omit live `rp is not None and rp.owner_id == principal.owner_id` check inside `record_usage`) -> KILLED (`AssertionError: assert 0 == 3` with `valid_read_ack_count=0`).
+  90. `drop_register_repo_grant_pruning` (`-k test_record_usage_verifies_live_repo_ownership_and_prevents_stale_grant_replay_squat`, `MUTANTS[89]`: omit `self.grants` owner-mismatch pruning inside `register_repo`) -> KILLED (`AssertionError: assert ('p-r11-a2', 'repo-r11-t2') not in ...`).
+  91. `pair_inline_wrappers_across_blocks` (`-k test_project_content_gate_allows_clean_relative_paths`, `MUTANTS[90]`: bypass `_iter_inline_blocks` and run `_block_has_abs_posix_path(text)` directly across paragraph boundaries) -> KILLED (`BrainError: invalid_input: project_content_rejected:examples.md:absolute_path`).
+  92. `fail_open_at_wrapper_nesting_limit` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[91]`: return `False` instead of `True` when `pass_idx >= _MAX_WRAPPER_PASSES` inside `_block_has_abs_posix_path`) -> KILLED (`Failed: DID NOT RAISE BrainError` on `<a><b><c><d><e><f><g>text</g></f></e></d></c></b></a>`).
 
 ## 8. Review Remediation Fix Notes (3-Part Notes) & 11-Lens Check
 
@@ -3446,18 +3546,100 @@ if __name__ == "__main__":
    10. Evidence and oracles: `fixed here` (`test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project` asserts both `reuse_read_ack_count == 1` refusal and `1 -> 2` positive twin).
    11. Document agrees with itself: `fixed here` (§6 and §8 updated).
 
-#### Stage-2 Round-10 M2 (Lens 10, 11: Align mutation summary counts in §7 to current `169`-test suite and remove stale `153`-era `deselected` counts)
-1. **Invariant:** Every numerical count and summary note in §7 must match the current repository test suite (`169` integration tests + `9` architecture tests = `178`) and observed per-node JUnit XML mutant results without carrying forward stale prior-round selection counts.
-2. **Sibling sweep:** Audited §7 lines across all `88` mutation summaries for `"deselected"` and legacy counts (`147 deselected`, `121 deselected`, `9 failed`, `2 failed`, `15` XML failures); replaced stale deselected counts on Mutants `#5`, `#6`, `#7`, `#26`, `#59`, `#69`, and `#77` with exact JUnit XML call-phase failure counts matching the current `169`-test integration suite (`6`, `5`, `4`, `8`, `17`, `19`, `2`) and kept historical dated git-repro entries (`bb1fa98`, `0c8a330`, `8631f5c`, `28feb7a`) explicitly labeled by commit SHA (fixed here).
+#### Stage-2 Round-10 M2 (Lens 10, 11: Align mutation summary counts in §7 to current suite & remove stale `deselected` counts)
+1. **Invariant:** Every numerical count and summary note in §7 must match the current repository test suite and observed per-node JUnit XML mutant results without carrying forward stale prior-round selection counts.
+2. **Sibling sweep:** Audited §7 lines across all active mutation summaries for `"deselected"` and legacy counts (`147 deselected`, `121 deselected`, `9 failed`, `2 failed`, `15` XML failures); replaced stale deselected counts on active summaries with exact JUnit XML call-phase failure counts matching the current suite and kept historical dated git-repro entries (`bb1fa98`, `0c8a330`, `8631f5c`, `28feb7a`, `9ff7e24`) explicitly labeled by commit SHA (fixed here).
 3. **Lens table:**
    1. Crash between durable steps: `not applicable` (documentation audit of §7 summaries only).
    2. Restore, rollback, migration: `not applicable` (markdown documentation alignment only).
-   3. Old binaries/data, version fences: `fixed here` (historical counts isolated to dated `git show <sha>` repro notes; active summaries align strictly with current `88`-mutant `178`-test HEAD).
-   4. Every path to same invariant: `fixed here` (all `88` items in §7 inspected via `rg` and reconciled against `per_node_failures` XML results).
+   3. Old binaries/data, version fences: `fixed here` (historical counts isolated to dated `git show <sha>` repro notes; active summaries align strictly with current `HEAD`).
+   4. Every path to same invariant: `fixed here` (all active items in §7 inspected via `rg` and reconciled against strict per-node JUnit XML results).
    5. Concurrency, shutdown, cutoffs: `not applicable` (static documentation text).
    6. Authority, identity, scope: `holds` (changes restricted strictly to `docs/notes/2026-12-06-sp4-4-promotion-test-pack.md`).
    7. Fail closed at limits/unknown: `holds` (`rg -n "deselected"` confirms zero legacy deselected counts remain in §7 active mutation summaries).
    8. What actually left and to whom: `not applicable` (documentation artifact only).
    9. World outside daemon: `not applicable` (markdown file audit).
-   10. Evidence and oracles: `fixed here` (`88/88 KILLED` strict per-node XML run + `rg` audit confirm `100%` count alignment).
-   11. Document agrees with itself: `fixed here` (§7 counts, SHA-256 hashes, embedded runner, `1..88` list, and §8 match verbatim).
+   10. Evidence and oracles: `fixed here` (strict per-node XML runner + `rg` audit confirm `100%` count alignment).
+   11. Document agrees with itself: `fixed here` (§7 counts, SHA-256 hashes, embedded runner, summary list, and §8 match verbatim).
+
+### Stage-2 Round-11 Fix Notes (`@codex-reviewer` `#146`: Imp #1–#4, M1)
+
+#### Stage-2 Round-11 Imp #1 (Lens 2, 4, 6: Verify live `repo_policies` owner in `record_usage` / `_verify_receipt_binding` & prune grants in `register_repo`)
+1. **Invariant:** Authenticated usage admission and replay-key reservation must verify live repository policy authority (`repo_policies[repo_id].owner_id`) in addition to grant membership, rather than trusting unpruned grants across ownership transfers or policy restores.
+2. **Sibling sweep:** Checked `register_repo` (fixed here: prunes prior `(pid, policy.repo_id)` entries from `self.grants` whose registered principal has `owner_id != policy.owner_id`), `_authorize_repo` (already enforces `rp is not None and rp.owner_id == principal.owner_id and (principal_id, repo_id) in self.grants` — holds), `record_usage` (fixed here: evaluates `rp = self.repo_policies.get(event.repo_id)` and checks `rp is not None and rp.owner_id == principal.owner_id` inside `auth_principal_id` before deduplication across all channels `mcp_delivery`, `mcp_explicit`, `local_file`), `_verify_receipt_binding` (fixed here: re-checks `rp = self.repo_policies.get(ev.repo_id)` and `rp.owner_id == ev.owner_id`), `_valid_read_ack_events` (evaluates already-admitted `admitted_owner_delivery_indices` — holds), `test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project` (holds), and added `test_record_usage_verifies_live_repo_ownership_and_prevents_stale_grant_replay_squat` covering both direct `repo_policies` overrides (unpruned `grants`) and `register_repo` ownership transfers/reversions across `OWNER` and `PROJECT` scopes and all three channels.
+3. **Lens table:**
+   1. Crash between durable steps: `not applicable` (in-memory store grants and policy ledger).
+   2. Restore, rollback, migration: `fixed here` (restoring `repo_policies` after a temporary ownership transfer does not leave a former owner's failed attempts locked in `recorded_usage_event_keys`).
+   3. Old binaries/data, version fences: `holds` (existing `RepoPolicy` and `grants` contracts preserved).
+   4. Every path to same invariant: `fixed here` (`_authorize_repo`, `register_repo`, `record_usage`, and `_verify_receipt_binding` all enforce live `repo_policies[repo_id].owner_id`).
+   5. Concurrency, shutdown, cutoffs: `holds` (atomic check against current `repo_policies` prior to adding `dedup_key` or admitting `usage_idx`).
+   6. Authority, identity, scope: `fixed here` (stale grants under overridden `repo_policies` fail authentication across `mcp_explicit`, `local_file`, and `mcp_delivery`).
+   7. Fail closed at limits/unknown: `fixed here` (missing `repo_policies[repo_id]` sets `auth_principal_id = None` and returns `None` in `_verify_receipt_binding`).
+   8. What actually left and to whom: `not applicable` (internal usage ingestion and grant maintenance only).
+   9. World outside daemon: `not applicable` (in-memory test fixture store).
+   10. Evidence and oracles: `fixed here` (`test_record_usage_verifies_live_repo_ownership_and_prevents_stale_grant_replay_squat`, `drop_live_repo_owner_check_on_usage`, and `drop_register_repo_grant_pruning` killed).
+   11. Document agrees with itself: `fixed here` (§1, §6, §7, and §8 updated).
+
+#### Stage-2 Round-11 Imp #2 (Lens 4, 10: Paragraph/block-bounded inline delimiter scanning in `_iter_inline_blocks`)
+1. **Invariant:** Inline Markdown emphasis extraction must stay strictly confined within single paragraph/block contexts rather than pairing unrelated globs or markers across blank lines or block boundaries.
+2. **Sibling sweep:** Audited all Markdown/HTML scanners in `sp4_promotion_fixtures.py` (`_ABS_WIN_PATH_RE`, `_UNC_PATH_RE`, `_ABS_POSIX_MULTI_RE`, `_ABS_POSIX_ROOT_RE`, `_scan_text_for_paths_and_idents`, `_has_abs_posix_path`, and `check_project_content` calling `_scan_text_for_paths_and_idents` on both `res.name` and decoded `res.content`); replaced recursive cross-document `_has_abs_posix_path` with block splitter `_iter_inline_blocks` isolating blank lines (`\n\n`, `\r\n\r\n`, whitespace lines), ATX headings, fenced code blocks/thematic breaks, list items, and blockquotes before invoking `_block_has_abs_posix_path` (fixed here); checked batch, merge propose/approve, and default switch (all invoke shared `check_project_content` — holds); and extended both `test_project_content_gate_allows_clean_relative_paths` (`Check **/file.md\n\nThen match docs/**`, CRLF, headings, ordered/unordered lists, blockquotes) and negative block-local checks in `test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources` & `test_approve_merge_and_default_switch_block_numeric_and_backtick_paths`.
+3. **Lens table:**
+   1. Crash between durable steps: `not applicable` (stateless pre-write lexical scan).
+   2. Restore, rollback, migration: `not applicable` (stateless scan on candidate text).
+   3. Old binaries/data, version fences: `holds` (existing relative paths, soft-wrapped emphasis, and path-in-heading/list negatives remain unchanged).
+   4. Every path to same invariant: `fixed here` (all batch, merge propose/approve, and default-switch gates share `_has_abs_posix_path` -> `_iter_inline_blocks`).
+   5. Concurrency, shutdown, cutoffs: `holds` (single linear `splitlines()` pass before bounded block masking).
+   6. Authority, identity, scope: `holds` (same-block wrapped POSIX paths `# **/builds/cache/**`, `- **/builds/cache/**`, `- item\n  **/builds/cache/**`, `**see\n/builds/cache/**` still fail `OWNER` promotion).
+   7. Fail closed at limits/unknown: `holds` (soft-wrapped within one paragraph/list item continues scanning cleanly without false-open bypass).
+   8. What actually left and to whom: `holds` (clean relative cross-block Markdown globs pass; blocked paths still raise `INVALID_INPUT`).
+   9. World outside daemon: `not applicable` (in-memory string inspection only).
+   10. Evidence and oracles: `fixed here` (`test_project_content_gate_allows_clean_relative_paths`, `test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `test_approve_merge_and_default_switch_block_numeric_and_backtick_paths`, and `pair_inline_wrappers_across_blocks` mutant killed).
+   11. Document agrees with itself: `fixed here` (§1, §6, §7, and §8 updated).
+
+#### Stage-2 Round-11 Imp #3 (Lens 5, 7, 10: O(N) zero-slice in-place wrapper masking with fail-closed nesting cap `_MAX_WRAPPER_PASSES = 6`)
+1. **Invariant:** Recursive inline emphasis and markup wrapper unwrapping must run in bounded linear time without quadratic substring copies and must fail closed if nested wrappers still require unwrapping past the nesting bound.
+2. **Sibling sweep:** Audited all path/identifier scanners in `sp4_promotion_fixtures.py` (`_ABS_WIN_PATH_RE`, `_UNC_PATH_RE`, `_ABS_POSIX_MULTI_RE`, `_ABS_POSIX_ROOT_RE`, `_scan_text_for_paths_and_idents`, `PrivacyFilter.apply` — all disjoint linear scans, holds); replaced recursive substring slicing `_iter_balanced_inline_spans` (`spans.append(text[stack.pop() : start])`) with `_mask_balanced_inline_pairs` and `_mask_html_and_angle_wrappers` mutating a single `list[str]` buffer `buf` in place across up to `_MAX_WRAPPER_PASSES = 6` passes inside `_block_has_abs_posix_path`, returning `True` (fail closed) whenever `pass_idx >= _MAX_WRAPPER_PASSES` with remaining wrappers while peeling arbitrary same-delimiter nesting (`300`-deep `**a ...**`) in `1` linear stack pass (fixed here); checked `limit` (`6`-layer clean HTML `<a><b><c><d><e><f>docs/runbook.md</f></e></d></c></b></a>`) vs `limit + 1` (`7`-layer `<a><b><c><d><e><f><g>text</g></f></e></d></c></b></a>`) plus deep nested negative/positive inputs (`300`-deep bold, `400`x unbalanced tokens, `<div><span><em><b>/builds/cache/</b></em></span></div>`).
+3. **Lens table:**
+   1. Crash between durable steps: `not applicable` (pure in-memory character buffer scanner).
+   2. Restore, rollback, migration: `not applicable` (stateless validation gate).
+   3. Old binaries/data, version fences: `holds` (existing `<= 6`-layer formatting and clean globs pass identically).
+   4. Every path to same invariant: `fixed here` (all Markdown `_PAIRED_INLINE_SPECS`, `_HTML_ELEMENT_SPAN_RE`, and `_ANGLE_SPAN_RE` wrappers share one bounded in-place loop in `_block_has_abs_posix_path`).
+   5. Concurrency, shutdown, cutoffs: `fixed here` (`O(N)` memory `list[str]` + at most `7` linear passes; `0` quadratic interior slice allocations).
+   6. Authority, identity, scope: `holds` (deeply nested emphasis or markup hiding paths cannot slip past `OWNER` gates).
+   7. Fail closed at limits/unknown: `fixed here` (`pass_idx >= _MAX_WRAPPER_PASSES` returns `True` rather than `_depth >= 3: return False` fail-open).
+   8. What actually left and to whom: `fixed here` (over-limit nested wrappers trigger the exact same `INVALID_INPUT` refusal as matched paths).
+   9. World outside daemon: `not applicable` (no filesystem/external I/O).
+   10. Evidence and oracles: `fixed here` (`<a>...</a>` depth-6 vs depth-7 boundary tests, `300`-deep bold positive/negative controls, and `drop_nested_balanced_bold_stack` / `fail_open_at_wrapper_nesting_limit` mutants killed).
+   11. Document agrees with itself: `fixed here` (§1, §6, §7, and §8 updated).
+
+#### Stage-2 Round-11 Imp #4 (Lens 10, 11: Eliminate defensive `assert principal is not None` & private `recorded_usage_event_keys` RED reliance; audit all `92` mutants)
+1. **Invariant:** Required RED and single-fault mutation checks must fail strictly on observable behavioral assertions against the API under test rather than private-attribute lookup or defensive type-narrowing assertions, and receipts must report exact observed tracebacks.
+2. **Sibling sweep:** Replaced `authenticated: bool` + `assert principal is not None` inside `FixturePromotionStore.record_usage` with narrowed `auth_principal_id: str | None` (`sp4_promotion_fixtures.py`, fixed here) so `drop_usage_principal_check` exercises `test_usage_authenticates_principal_and_uses_server_served_at_for_dormancy` straight through to `assert ev_bad_p.valid_read_ack_count == 0` (`AssertionError: assert 1 == 0`) matching §7 `#53`; removed all private `recorded_usage_event_keys` assertions from `test_usage_event_id_dedup_locks_first_authenticated_outcome_across_owner_and_project` in favor of observable `evaluate_default_switch` / `admitted_owner_delivery_indices` / `reuse_read_ack_count` assertions while keeping `test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors` checking `PromotionStateSnapshot` field diffing cleanly (`be9cf5d` Round-11 RED fails `3` purely behavioral assertions with `0` `AttributeError`s, fixed here); and audited all `92` `MUTANTS` / `EXPECTED_FAILURES` and §7 summary lines (`206` individual node checks) confirming exact 1-to-1 traceback parity.
+3. **Lens table:**
+   1. Crash between durable steps: `not applicable` (test harness, RED receipt, and fixture type-narrowing cleanup).
+   2. Restore, rollback, migration: `holds` (`PromotionStateSnapshot` field coverage preserved in `test_capture_state_detects_...`).
+   3. Old binaries/data, version fences: `fixed here` (historical Round-10 RED explicitly pinned to `be9cf5d` tests vs `9ff7e24` fixture; Round-11 RED pinned to `be9cf5d` vs current tests).
+   4. Every path to same invariant: `fixed here` (all `92` mutants audited via automated failure-token scanner and full strict per-node XML run).
+   5. Concurrency, shutdown, cutoffs: `not applicable` (sequential isolated temp-copy pytest harness).
+   6. Authority, identity, scope: `holds` (`auth_principal_id: str | None` enforces identical authority preconditions without internal `assert`).
+   7. Fail closed at limits/unknown: `holds` (any unauthenticated or missing-policy call yields `auth_principal_id = None` cleanly).
+   8. What actually left and to whom: `not applicable` (internal fixture and test-oracle receipts).
+   9. World outside daemon: `holds` (mutants execute cleanly inside `tempfile.TemporaryDirectory()`).
+   10. Evidence and oracles: `fixed here` (`drop_usage_principal_check` hits real `AssertionError: assert 1 == 0`; Round-11 RED fails `3` pure behavioral checks with zero `AttributeError`s).
+   11. Document agrees with itself: `fixed here` (§6, §7 RED/hash/count/mutant list, embedded runner, and §8 notes agree 1-to-1).
+
+#### Stage-2 Round-11 M1 (Lens 7, 10: Anchor `FAILED ...::{node}` match in `_verify_call_failures`)
+1. **Invariant:** Stdout verification of failing test nodes must anchor the node ID at line start and trailing whitespace or end-of-line so prefix-sharing node IDs or echoed stdout text cannot yield false matches.
+2. **Sibling sweep:** Audited `_verify_call_failures` inside the embedded §7 `sp4-4-mutation-runner` (fixed here: replaced `if f"FAILED tests/integration/test_sp4_skill_promotion.py::{node}" not in stdout:` with `re.search(rf"(?m)^FAILED tests/integration/test_sp4_skill_promotion\.py::{re.escape(node)}(?:\s|$)", stdout)` and added `import re`), checked XML node lookup in `_verify_call_failures` (exact dictionary key lookup `failing_by_node[node]` and exact `set(failing_by_node) == set(expected_by_node)` — holds), and checked all other runner assertions (holds).
+3. **Lens table:**
+   1. Crash between durable steps: `not applicable` (read-only verification script parsing pytest output).
+   2. Restore, rollback, migration: `not applicable` (ephemeral temp-copy XML verifier).
+   3. Old binaries/data, version fences: `holds` (compatible with pytest verbose `--junitxml` output on Py 3.11 & 3.14).
+   4. Every path to same invariant: `fixed here` (every mutant `MUTANTS[0..91]` passes through anchored `_verify_call_failures`).
+   5. Concurrency, shutdown, cutoffs: `not applicable` (single-process subprocess output parser).
+   6. Authority, identity, scope: `holds` (documentation runner strictly scoped to `docs/notes/2026-12-06-sp4-4-promotion-test-pack.md`).
+   7. Fail closed at limits/unknown: `fixed here` (prefix-only or inline text matches fail with `missing_stdout_failed_line={node}` and exit code `1`).
+   8. What actually left and to whom: `not applicable` (internal test harness output check).
+   9. World outside daemon: `not applicable` (in-memory string matching on subprocess `stdout`).
+   10. Evidence and oracles: `fixed here` (full `92/92 [KILLED]` run across `206` individual node checks passed with anchored stdout check).
+   11. Document agrees with itself: `fixed here` (§7 embedded runner prose and source code match verbatim).
