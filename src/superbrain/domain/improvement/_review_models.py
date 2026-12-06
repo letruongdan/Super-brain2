@@ -249,6 +249,10 @@ class SelectedReviewItem:
     branch: ReviewSendBranch
     verified_content_json: bytes = field(default=b"", repr=False, compare=False)
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.candidate, ReviewCandidateItem) or not isinstance(self.branch, ReviewSendBranch):
+            raise invalid_input("invalid selected review item")
+
 
 @dataclass(frozen=True)
 class ReviewJobInternalMetadata:
@@ -267,9 +271,22 @@ class ReviewJobInternalMetadata:
     source_refs: tuple[kernel.ObjectRef, ...]
     lineage: kernel.LineageSet
     internal_receipt_ids: tuple[str, ...]
+    item_lineages: tuple[tuple[kernel.ObjectRef, kernel.LineageSet], ...] = ()
 
     def __post_init__(self) -> None:
+        if not isinstance(self.branch, ReviewSendBranch):
+            raise invalid_input("invalid send branch")
         require_event_refs(self.source_refs)
+        for entry in self.item_lineages:
+            if (
+                not isinstance(entry, tuple)
+                or len(entry) != 2
+                or not isinstance(entry[0], kernel.ObjectRef)
+                or entry[0].kind != "event"
+                or not isinstance(entry[1], frozenset)
+                or not all(isinstance(r, kernel.LineageRef) for r in entry[1])
+            ):
+                raise invalid_input("invalid item_lineages entry")
 
 
 @dataclass(frozen=True)
@@ -334,9 +351,10 @@ class SkillReviewFallback:
 class ReviewPolicyStoreView(Protocol):
     """Read-only live policy and ACL port consulted at preparation, pre-send, and retry.
 
-    SP4-1/SP4-3 callers must back implementations with one consistent SQLite read
-    snapshot/transaction across ``prepare_review_job``, ``recheck_before_send``, and
-    ``build_skill_review_fallback``.
+    SP4-1/SP4-3 runtime callers must back each invocation of ``prepare_review_job``,
+    ``recheck_before_send``/retry, and post-run ``build_skill_review_fallback`` with its
+    own fresh, internally consistent SQLite read snapshot/transaction (never reusing a
+    stale preparation snapshot across retries or post-run fallback).
     """
 
     def get_repo_policy(self, repo_id: str) -> kernel.RepoPolicy | None: ...

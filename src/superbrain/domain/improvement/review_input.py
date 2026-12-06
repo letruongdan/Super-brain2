@@ -127,10 +127,10 @@ def _item_internal_tokens(item: ReviewCandidateItem) -> tuple[str, ...]:
     seg, mx = item.source_segment, item.model_exchange
     raw = (
         item.item_id, item.owner_id, item.repo_id, item.checkout_id, item.task_id, item.holder_id or "",
-        item.source_ref.id, item.source_ref.digest, item.session_ref, *item.internal_receipt_ids,
+        item.source_ref.id, item.source_ref.digest, item.content_digest, item.session_ref, *item.internal_receipt_ids,
         *(tok for r in item.lineage for tok in (r.owner_id, r.repo_id, r.source.id, r.source.digest)),
         *((seg.segment_id, *profile_digests(seg.profile)) if seg is not None else ()),
-        *((mx.segment_id, mx.completed_model_call_id, *profile_digests(mx.recipient_profile))
+        *((mx.segment_id, mx.completed_model_call_id, mx.item_digest, *profile_digests(mx.recipient_profile))
           if mx is not None else ()),
     )
     return tuple(tok for tok in raw if tok)
@@ -342,7 +342,7 @@ def build_skill_review_fallback(
     candidates: Sequence[ReviewCandidateItem], policy_view: ReviewPolicyStoreView,
     source_window_digest: str | None = None,
 ) -> SkillReviewFallback:
-    """Build fallback (§8.10); SP4-1 callers must back policy_view with one SQLite read snapshot."""
+    """Build fallback (§8.10); callers must back policy_view with a fresh SQLite read snapshot."""
     req_ids(owner_id, repo_id, checkout_id, task_id)
     kernel.require_sha256_digest(session_ref)
     if source_window_digest is not None:
@@ -356,9 +356,8 @@ def build_skill_review_fallback(
     )
     if manual_allowed:
         manual_allowed = _manual_allowed_for(owner_id, repo_id, policy_view)[1]
-    dig = (
-        compute_review_window_digest(task_id=task_id, session_ref=session_ref, source_refs=refs)
-        if source_window_digest is None else source_window_digest
+    dig = source_window_digest or compute_review_window_digest(
+        task_id=task_id, session_ref=session_ref, source_refs=refs
     )
     return _build_fallback_from_refs(
         task_id=task_id, session_ref=session_ref, source_window_digest=dig,
@@ -441,6 +440,7 @@ def _build_internal_metadata(
         tuple(s.candidate.source_ref for s in selected),
         frozenset(r for s in selected for r in s.candidate.lineage),
         tuple(rid for s in selected for rid in s.candidate.internal_receipt_ids),
+        tuple((s.candidate.source_ref, s.candidate.lineage) for s in selected),
     )
 
 
@@ -469,8 +469,9 @@ def prepare_review_job(
 ) -> ReviewPreparationOutcome:
     """Filter candidates, verify O9 + policy gates, and build outbound payload + internal Job metadata.
 
-    SP4-1/SP4-3 runtime must back ``live.policy_view`` with one consistent SQLite read snapshot and
-    rehydrate authoritative ``CaptureEventRecord``, ``ModelExchangeProof``, and ``LineageSet`` provenance.
+    SP4-1/SP4-3 runtime must back ``live.policy_view`` with a fresh per-call SQLite read snapshot,
+    rehydrate authoritative SQLite provenance, and prove event->observation derivation if
+    ``OBSERVED_HANDOFF_ITEM`` content digest ever differs from its backing ``CaptureEventRecord``.
     """
     ordered = tuple(sorted(candidates, key=lambda c: (c.sequence, c.source_ref.id, c.item_id)))
     bind = (live.owner_id, live.repo_id, live.checkout_id, live.task_id, live.session_ref)
@@ -525,8 +526,8 @@ def recheck_before_send(
 ) -> ReviewSendGateOutcome:
     """Re-verify policy, O9 receipt, ACL/quarantine, and payload/metadata before send/retry.
 
-    SP4-1/SP4-3 callers must back ``live.policy_view`` with one consistent SQLite read snapshot and
-    rehydrate candidate provenance and ``ModelExchangeProof`` state before every send/retry attempt.
+    SP4-1/SP4-3 callers must back ``live.policy_view`` with a fresh per-attempt SQLite read
+    snapshot and rehydrate authoritative provenance before every send/retry attempt.
     """
     meta, pool = job.internal_metadata, _pool(job, fallback_candidates)
 
@@ -550,7 +551,7 @@ def recheck_before_send(
     rechecked: list[SelectedReviewItem] = []
     for selected in job.selected_items:
         re_sel, err = _evaluate_candidate(selected.candidate, live, extra_tokens=sibling_tokens)
-        if re_sel is None or re_sel.branch != selected.branch or err is not None:
+        if re_sel is None or re_sel.branch is not selected.branch or err is not None:
             return fail("source_unavailable")
         rechecked.append(re_sel)
     expected = _build_outbound_payload(rechecked)
@@ -558,14 +559,15 @@ def recheck_before_send(
         "schema_version": job.outbound_payload.schema_version, "prompt_version": job.outbound_payload.prompt_version,
         "items": [i.to_dict() for i in job.outbound_payload.items],
     })
-    sel_refs = tuple(s.candidate.source_ref for s in job.selected_items)
+    sel_refs = tuple(s.candidate.source_ref for s in rechecked)
     win = compute_review_window_digest(task_id=meta.task_id, session_ref=meta.session_ref, source_refs=sel_refs)
-    exp_meta = _build_internal_metadata(live, job.selected_items, win)
+    exp_meta = _build_internal_metadata(live, rechecked, win)
     if (
         job.outbound_payload != expected or payload_items_bytes != expected.canonical_bytes
         or len(expected.canonical_bytes) > MAX_REVIEW_OUTBOUND_BYTES or win != meta.window_digest
-        or (meta.source_refs, meta.branch, meta.lineage, meta.internal_receipt_ids)
-        != (exp_meta.source_refs, exp_meta.branch, exp_meta.lineage, exp_meta.internal_receipt_ids)
+        or meta.branch is not exp_meta.branch
+        or (meta.source_refs, meta.lineage, meta.internal_receipt_ids, meta.item_lineages)
+        != (exp_meta.source_refs, exp_meta.lineage, exp_meta.internal_receipt_ids, exp_meta.item_lineages)
     ):
         raise invalid_input("prepared outbound payload or internal metadata tampered")
     if post_block := _post_scan_confirm(rechecked, live):
@@ -581,7 +583,7 @@ def execute_prepared_review(
     request_template: skill_review.ReviewRunRequest,
     fallback_candidates: Sequence[ReviewCandidateItem] | None = None,
 ) -> ReviewSendExecutionOutcome:
-    """Perform live pre-send/retry recheck, invoke runner ONLY when eligible, else return exact fallback."""
+    """Perform live pre-send/retry recheck, invoke runner ONLY when eligible, else build fresh fallback."""
     gate = recheck_before_send(job=job, live=live, fallback_candidates=fallback_candidates)
     if not gate.allowed_to_send:
         return ReviewSendExecutionOutcome(False, gate, None, gate.fallback)

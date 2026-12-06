@@ -44,6 +44,7 @@ from superbrain.ports.skill_review import ReviewProfileState, ReviewReceiptKind
 from tests.support.sp4_review_input_fixtures import (
     ACCOUNT_PRIMARY,
     ACCOUNT_SECONDARY,
+    ALT_CONFIG_DIGEST,
     BASE_TIME,
     BUILD_DIGEST,
     CHECKOUT_ID,
@@ -1312,6 +1313,7 @@ def test_stage2_live_sibling_tokens_quota_fallback_policy_and_digest_atomicity(t
             lineage=bad_sib_cand.lineage,
             branch=ReviewSendBranch.RESEND,
             internal_receipt_ids=bad_sib_cand.internal_receipt_ids,
+            item_lineages=((bad_sib_cand.source_ref, bad_sib_cand.lineage),),
             window_digest=win_f3,
         ),
         selected_items=(SelectedReviewItem(bad_sib_cand, ReviewSendBranch.RESEND),),
@@ -1488,6 +1490,7 @@ def test_stage2_round3_codex_boundaries_metadata_cutoffs_and_policy_invariants(t
             lineage=leaking_cand.lineage,
             branch=ReviewSendBranch.RESEND,
             internal_receipt_ids=leaking_cand.internal_receipt_ids,
+            item_lineages=((leaking_cand.source_ref, leaking_cand.lineage),),
             window_digest=win_leak,
         ),
         selected_items=(SelectedReviewItem(leaking_cand, ReviewSendBranch.RESEND),),
@@ -2005,6 +2008,7 @@ def test_stage2_round4_policy_toctou_lineage_tokens_job_id_and_ttl_overflow(tmp_
             lineage=smug_inh_items[1].lineage,
             branch=ReviewSendBranch.RESEND,
             internal_receipt_ids=smug_inh_items[1].internal_receipt_ids,
+            item_lineages=((smug_inh_items[1].source_ref, smug_inh_items[1].lineage),),
             window_digest=win_inh,
         ),
         selected_items=(SelectedReviewItem(smug_inh_items[1], ReviewSendBranch.RESEND),),
@@ -2336,6 +2340,7 @@ def test_stage2_round5_post_scan_freeze_tokens_exposure_and_cutoffs(tmp_path: Pa
                 lineage=bad_tok_cand.lineage,
                 branch=ReviewSendBranch.RESEND,
                 internal_receipt_ids=bad_tok_cand.internal_receipt_ids,
+                item_lineages=((bad_tok_cand.source_ref, bad_tok_cand.lineage),),
                 window_digest=win_t5,
             ),
             selected_items=(SelectedReviewItem(bad_tok_cand, ReviewSendBranch.RESEND),),
@@ -2423,6 +2428,7 @@ def test_stage2_round5_post_scan_freeze_tokens_exposure_and_cutoffs(tmp_path: Pa
                 lineage=over_cand.lineage,
                 branch=ReviewSendBranch.RESEND,
                 internal_receipt_ids=over_cand.internal_receipt_ids,
+                item_lineages=((over_cand.source_ref, over_cand.lineage),),
                 window_digest=win_ov,
             ),
             selected_items=(SelectedReviewItem(over_cand, ReviewSendBranch.RESEND),),
@@ -2585,36 +2591,62 @@ def test_stage2_round6_event_refs_digest_tokens_strenum_and_clone(tmp_path: Path
         (iid, ExclusionReason.DERIVED_FIELD_CARRYING_REF) for iid, _ in leak_f2_specs
     ]
 
-    # APPROVED_NEW_RECIPIENT branch also excludes config, source/target profile digests, & item_id
+    # APPROVED_NEW_RECIPIENT branch isolates one token per candidate (ALT_CONFIG_DIGEST, MODEL_ALT, etc.)
+    new_f2_specs = [
+        ("new-leak-cfg", {"cfg": ALT_CONFIG_DIGEST}),
+        ("new-leak-model", {"model": MODEL_ALT}),
+        ("new-leak-acct", {"acct": ACCOUNT_SECONDARY}),
+        ("new-leak-sib-id", {items2[0].item_id: "k"}),
+    ]
     new_f2_leaks = [
         make_candidate(
-            item_id="new-leak-cfg",
-            sequence=5,
+            item_id=iid,
+            sequence=5 + idx,
             recorded_at="2026-12-06T09:16:00Z",
             source_kind=ReviewSourceKind.FILTERED_TURN,
             summary_kind="user",
-            content={"cfg": CONFIG_DIGEST, MODEL_ALT: "v"},
+            content=c_dict,  # type: ignore[arg-type]
             profile=src_prof2,
             segment_id="seg-src-01",
-        ),
-        make_candidate(
-            item_id="new-leak-acct",
-            sequence=6,
-            recorded_at="2026-12-06T09:17:00Z",
-            source_kind=ReviewSourceKind.FILTERED_TURN,
-            summary_kind="user",
-            content={"acct": ACCOUNT_SECONDARY, items2[0].item_id: "k"},
-            profile=src_prof2,
-            segment_id="seg-src-01",
-        ),
+        )
+        for idx, (iid, c_dict) in enumerate(new_f2_specs)
     ]
-    p_new_r6 = prepare_review_job(live=ctx2, candidates=[items2[0], *new_f2_leaks])
+    ctx2_hi = replace(ctx2, last_verified_model_call_seq=30)
+    p_new_r6 = prepare_review_job(live=ctx2_hi, candidates=[items2[0], *new_f2_leaks])
     assert p_new_r6.job is not None
     assert [(e.item_id, e.reason) for e in p_new_r6.exclusions] == [
-        ("new-leak-cfg", ExclusionReason.DERIVED_FIELD_CARRYING_REF),
-        ("new-leak-acct", ExclusionReason.DERIVED_FIELD_CARRYING_REF),
+        (iid, ExclusionReason.DERIVED_FIELD_CARRYING_REF) for iid, _ in new_f2_specs
     ]
     assert p_new_r6.job.outbound_payload.canonical_bytes == expected2
+    # Recheck also rejects isolated ALT_CONFIG_DIGEST / MODEL_ALT / ACCOUNT_SECONDARY / sibling item_id leaks
+    for new_c in new_f2_leaks:
+        raw_n = expected_outbound_bytes([
+            {"content_kind": "filtered_turn", "summary_kind": "user", "content": new_c.content}
+        ])
+        win_n = compute_review_window_digest(
+            task_id=TASK_ID, session_ref=SESSION_REF_B, source_refs=(new_c.source_ref,)
+        )
+        job_n = replace(
+            p_new_r6.job,
+            internal_metadata=replace(
+                p_new_r6.job.internal_metadata,
+                source_refs=(new_c.source_ref,),
+                lineage=new_c.lineage,
+                branch=ReviewSendBranch.APPROVED_NEW_RECIPIENT,
+                internal_receipt_ids=new_c.internal_receipt_ids,
+                item_lineages=((new_c.source_ref, new_c.lineage),),
+                window_digest=win_n,
+            ),
+            selected_items=(SelectedReviewItem(new_c, ReviewSendBranch.APPROVED_NEW_RECIPIENT),),
+            outbound_payload=replace(
+                p_new_r6.job.outbound_payload,
+                items=(OutboundReviewItem("filtered_turn", "user", new_c.content),),
+                canonical_bytes=raw_n,
+                payload_digest=digest_bytes(raw_n),
+            ),
+        )
+        g_n = recheck_before_send(job=job_n, live=ctx2_hi, fallback_candidates=[])
+        assert g_n.allowed_to_send is False and g_n.blocked_reason == "source_unavailable"
 
     # Recheck with fallback_candidates=[] also catches profile/config/sibling item_id leaks
     for bad_c in (leak_f2_cands[0], leak_f2_cands[2], leak_f2_cands[4]):
@@ -2632,6 +2664,7 @@ def test_stage2_round6_event_refs_digest_tokens_strenum_and_clone(tmp_path: Path
                 lineage=bad_c.lineage,
                 branch=ReviewSendBranch.RESEND,
                 internal_receipt_ids=bad_c.internal_receipt_ids,
+                item_lineages=((bad_c.source_ref, bad_c.lineage),),
                 window_digest=win_r6,
             ),
             selected_items=(SelectedReviewItem(bad_c, ReviewSendBranch.RESEND),),
@@ -2746,3 +2779,212 @@ def test_stage2_round6_event_refs_digest_tokens_strenum_and_clone(tmp_path: Path
         live=replace(ctx2, policy_view=LateEgressOffView(store2_m4)), candidates=[items2_m4[0]]
     )
     assert p_late_m4.job is None and p_late_m4.blocked_reason == "source_unavailable"
+
+
+def test_stage2_round7_token_digests_item_lineages_and_branch_identity(tmp_path: Path) -> None:
+    """Round-7 F2-F4: content_digest/item_digest pool tokens, per-item lineage map, StrEnum branch identity."""
+    ctx, store, items, expected_bytes = build_dataset_1_resend()
+    ctx2, store2, items2, expected2 = build_dataset_2_new_recipient()
+    req = make_run_request(tmp_path)
+    runner = FakeSendPointRunner()
+    prep_valid = prepare_review_job(live=ctx, candidates=items)
+    assert prep_valid.job is not None
+
+    # F2: Excluded sibling's distinct content_digest and model_exchange.item_digest filtered on prepare & recheck
+    excl_content_dig = digest_bytes(b"distinct-excl-content-digest-r7")
+    excl_mx_dig = digest_bytes(b"distinct-excl-mx-digest-r7")
+    sib_bad_dig = make_candidate(
+        item_id="excl-bad-digests-r7",
+        sequence=3,
+        recorded_at="2026-12-06T09:12:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        content={"text": "tampered sibling digests"},
+        profile=ctx.target_profile,
+        segment_id="seg-01",
+        content_digest=excl_content_dig,
+        exchange_digest=excl_mx_dig,
+    )
+    leak_dig_cands = [
+        make_candidate(
+            item_id="leak-sib-content-dig",
+            sequence=10,
+            recorded_at="2026-12-06T09:15:00Z",
+            source_kind=ReviewSourceKind.FILTERED_TURN,
+            summary_kind="user",
+            content={"dig": excl_content_dig},
+            profile=ctx.target_profile,
+            segment_id="seg-01",
+        ),
+        make_candidate(
+            item_id="leak-sib-mx-dig",
+            sequence=11,
+            recorded_at="2026-12-06T09:16:00Z",
+            source_kind=ReviewSourceKind.FILTERED_TURN,
+            summary_kind="user",
+            content={excl_mx_dig: "leaked"},
+            profile=ctx.target_profile,
+            segment_id="seg-01",
+        ),
+    ]
+    p_f2_r7 = prepare_review_job(
+        live=replace(ctx, last_verified_model_call_seq=30), candidates=[*items, sib_bad_dig, *leak_dig_cands]
+    )
+    assert p_f2_r7.job is not None
+    assert [(e.item_id, e.reason) for e in p_f2_r7.exclusions] == [
+        ("excl-bad-digests-r7", ExclusionReason.DIGEST_MISMATCH),
+        ("leak-sib-content-dig", ExclusionReason.DERIVED_FIELD_CARRYING_REF),
+        ("leak-sib-mx-dig", ExclusionReason.DERIVED_FIELD_CARRYING_REF),
+    ]
+    assert p_f2_r7.job.outbound_payload.canonical_bytes == expected_bytes
+
+    # Also test recheck_before_send(..., fallback_candidates=[]) for excluded sibling digest leaks
+    for bad_d in leak_dig_cands:
+        raw_d = expected_outbound_bytes([
+            {"content_kind": "filtered_turn", "summary_kind": "user", "content": bad_d.content}
+        ])
+        win_d = compute_review_window_digest(
+            task_id=TASK_ID, session_ref=SESSION_REF_B, source_refs=(bad_d.source_ref,)
+        )
+        job_d = replace(
+            p_f2_r7.job,
+            internal_metadata=replace(
+                p_f2_r7.job.internal_metadata,
+                source_refs=(bad_d.source_ref,),
+                lineage=bad_d.lineage,
+                branch=ReviewSendBranch.RESEND,
+                internal_receipt_ids=bad_d.internal_receipt_ids,
+                item_lineages=((bad_d.source_ref, bad_d.lineage),),
+                window_digest=win_d,
+            ),
+            selected_items=(SelectedReviewItem(bad_d, ReviewSendBranch.RESEND),),
+            outbound_payload=replace(
+                p_f2_r7.job.outbound_payload,
+                items=(OutboundReviewItem("filtered_turn", "user", bad_d.content),),
+                canonical_bytes=raw_d,
+                payload_digest=digest_bytes(raw_d),
+            ),
+        )
+        g_d = recheck_before_send(
+            job=job_d, live=replace(ctx, last_verified_model_call_seq=30), fallback_candidates=[]
+        )
+        assert g_d.allowed_to_send is False and g_d.blocked_reason == "source_unavailable"
+
+    # Also test APPROVED_NEW_RECIPIENT
+    src_prof2 = items2[0].source_segment.profile if items2[0].source_segment else ctx2.target_profile
+    leak_new_dig = make_candidate(
+        item_id="new-leak-excl-dig",
+        sequence=5,
+        recorded_at="2026-12-06T09:17:00Z",
+        source_kind=ReviewSourceKind.FILTERED_TURN,
+        summary_kind="user",
+        content={"c": excl_content_dig, "m": excl_mx_dig},
+        profile=src_prof2,
+        segment_id="seg-src-01",
+    )
+    p2_f2_r7 = prepare_review_job(live=ctx2, candidates=[items2[0], sib_bad_dig, leak_new_dig])
+    assert p2_f2_r7.job is not None
+    assert dict((e.item_id, e.reason) for e in p2_f2_r7.exclusions)["new-leak-excl-dig"] is (
+        ExclusionReason.DERIVED_FIELD_CARRYING_REF
+    )
+
+    # F3: Moving inherited LineageRef between two selected items preserving union must fail recheck
+    repo_lin_a = "repo-lin-a-r7"
+    repo_lin_b = "repo-lin-b-r7"
+    store.repo_policies[repo_lin_a] = RepoPolicy(repo_lin_a, OWNER_ID, provider_egress_enabled=True)
+    store.repo_policies[repo_lin_b] = RepoPolicy(repo_lin_b, OWNER_ID, provider_egress_enabled=True)
+    lref_a = LineageRef(OWNER_ID, repo_lin_a, ObjectRef("lesson", "l-a-r7", 1, digest_bytes(b"la-r7")))
+    lref_b = LineageRef(OWNER_ID, repo_lin_b, ObjectRef("lesson", "l-b-r7", 1, digest_bytes(b"lb-r7")))
+    cand_a = replace(items[1], lineage=items[1].lineage | frozenset({lref_a}))
+    cand_b = replace(items[0], lineage=items[0].lineage | frozenset({lref_b}))
+    p_pair_lin = prepare_review_job(live=ctx, candidates=[cand_a, cand_b])
+    assert p_pair_lin.job is not None
+    swapped_cand_a = replace(cand_a, lineage=items[1].lineage | frozenset({lref_b}))
+    swapped_cand_b = replace(cand_b, lineage=items[0].lineage | frozenset({lref_a}))
+    swapped_job = replace(
+        p_pair_lin.job,
+        selected_items=(
+            SelectedReviewItem(swapped_cand_a, ReviewSendBranch.RESEND),
+            SelectedReviewItem(swapped_cand_b, ReviewSendBranch.RESEND),
+        ),
+    )
+    assert frozenset(r for s in swapped_job.selected_items for r in s.candidate.lineage) == (
+        p_pair_lin.job.internal_metadata.lineage
+    )
+    with pytest.raises(BrainError) as exc_swap:
+        recheck_before_send(job=swapped_job, live=ctx)
+    assert exc_swap.value.code is ErrorCode.INVALID_INPUT
+
+    # F4: SelectedReviewItem and ReviewJobInternalMetadata reject plain-string ReviewSendBranch (construction & bypass)
+    for bad_branch in ("resend", "approved_new_recipient", "unknown"):
+        with pytest.raises(BrainError) as exc_sb:
+            SelectedReviewItem(items[0], bad_branch)  # type: ignore[arg-type]
+        assert exc_sb.value.code is ErrorCode.INVALID_INPUT
+        with pytest.raises(BrainError) as exc_mb:
+            replace(prep_valid.job.internal_metadata, branch=bad_branch)  # type: ignore[arg-type]
+        assert exc_mb.value.code is ErrorCode.INVALID_INPUT
+
+    byp_sel = SelectedReviewItem(items[0], ReviewSendBranch.RESEND)
+    object.__setattr__(byp_sel, "branch", "resend")
+    job_byp_branch = replace(prep_valid.job, selected_items=(byp_sel, prep_valid.job.selected_items[1]))
+    g_byp_b = recheck_before_send(job=job_byp_branch, live=ctx)
+    assert g_byp_b.allowed_to_send is False and g_byp_b.blocked_reason == "source_unavailable"
+    p_single_new = prepare_review_job(live=ctx2, candidates=[items2[0]])
+    assert p_single_new.job is not None
+    byp_new = SelectedReviewItem(items2[0], ReviewSendBranch.APPROVED_NEW_RECIPIENT)
+    object.__setattr__(byp_new, "branch", "approved_new_recipient")
+    job_byp_new = replace(p_single_new.job, selected_items=(byp_new,))
+    g_byp_new = recheck_before_send(job=job_byp_new, live=ctx2)
+    assert g_byp_new.allowed_to_send is False and g_byp_new.blocked_reason == "source_unavailable"
+
+    # Mixed RESEND + APPROVED_NEW_RECIPIENT item_lineages + meta.branch bypass tests
+    store2.repo_policies[repo_lin_a] = RepoPolicy(repo_lin_a, OWNER_ID, provider_egress_enabled=True)
+    store2.repo_policies[repo_lin_b] = RepoPolicy(repo_lin_b, OWNER_ID, provider_egress_enabled=True)
+    mix_resend = make_candidate(
+        item_id="mix-resend-r7",
+        sequence=2,
+        recorded_at="2026-12-06T09:13:00Z",
+        source_kind=ReviewSourceKind.OBSERVED_HANDOFF_ITEM,
+        summary_kind="command_exit",
+        content={"command": "pytest -q", "exit_code": 0},
+        profile=ctx2.target_profile,
+        segment_id="seg-tgt-01",
+        extra_lineage=(lref_a,),
+    )
+    mix_new = replace(items2[0], item_id="mix-new-r7", sequence=1, lineage=items2[0].lineage | frozenset({lref_b}))
+    p_mix_r7 = prepare_review_job(live=ctx2, candidates=[mix_new, mix_resend])
+    assert p_mix_r7.job is not None
+    assert p_mix_r7.job.internal_metadata.item_lineages == (
+        (mix_new.source_ref, mix_new.lineage),
+        (mix_resend.source_ref, mix_resend.lineage),
+    )
+    swapped_meta_mix = replace(
+        p_mix_r7.job,
+        internal_metadata=replace(
+            p_mix_r7.job.internal_metadata,
+            item_lineages=(
+                (mix_new.source_ref, mix_resend.lineage),
+                (mix_resend.source_ref, mix_new.lineage),
+            ),
+        ),
+    )
+    with pytest.raises(BrainError) as exc_mix_swap:
+        recheck_before_send(job=swapped_meta_mix, live=ctx2)
+    assert exc_mix_swap.value.code is ErrorCode.INVALID_INPUT
+    omitted_lin_job = replace(
+        p_mix_r7.job,
+        internal_metadata=replace(p_mix_r7.job.internal_metadata, item_lineages=()),
+    )
+    with pytest.raises(BrainError) as exc_omit:
+        recheck_before_send(job=omitted_lin_job, live=ctx2)
+    assert exc_omit.value.code is ErrorCode.INVALID_INPUT
+
+    byp_meta = replace(p_single_new.job.internal_metadata)
+    object.__setattr__(byp_meta, "branch", "approved_new_recipient")
+    with pytest.raises(BrainError) as exc_bm:
+        recheck_before_send(job=replace(p_single_new.job, internal_metadata=byp_meta), live=ctx2)
+    assert exc_bm.value.code is ErrorCode.INVALID_INPUT
+    assert runner.invocation_count == 0
+    assert execute_prepared_review(
+        job=p_mix_r7.job, live=ctx2, runner=runner, request_template=req
+    ).invoked is True
