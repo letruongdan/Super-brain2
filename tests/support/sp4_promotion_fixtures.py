@@ -75,7 +75,7 @@ _ABS_WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s\"'`]+")
 _UNC_PATH_RE = re.compile(r"\\\\[A-Za-z0-9_.-]+[\\/][^\s\"'`]+")
 _ABS_POSIX_MULTI_RE = re.compile(r"(?<![A-Za-z0-9_.:/<-])/(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+")
 _ABS_POSIX_ROOT_RE = re.compile(
-    r"(?:^|(?<=[\s(\[\"'=,:]))/(?!/)[A-Za-z._-][A-Za-z0-9._-]*/?(?=$|[\s)\]}\"'.,;!?])"
+    r"(?:^|(?<=[\s(\[\"'=,:`]))/(?!/)(?!\d+\.\d+)(?:[A-Za-z0-9._-]+)(?:/?)(?=$|[\s)\]}\"'.,;!?`])"
 )
 
 
@@ -370,7 +370,7 @@ def build_promotion_approval_message(
     for idx, item in enumerate(manifest.items):
         flattened.append(ResourceDigest(f"item:{idx}:skill_ref", skill_ref_digest(item.skill_ref)))
         for res in item.closure_resource_digests:
-            flattened.append(ResourceDigest(f"item:{idx}:{res.name}", res.digest))
+            flattened.append(ResourceDigest(f"item:{idx}:res:{res.name}", res.digest))
     risk = classify_proposal_risk(risk_resources)
     return ApprovalMessage(
         store_id=manifest.store_id,
@@ -528,7 +528,7 @@ def build_variant_merge_approval_message(
         ResourceDigest("merged_skill", proposal.merged_ref_digest),
     ]
     for res in proposal.closure_resource_digests:
-        res_digests.append(ResourceDigest(f"merged:{res.name}", res.digest))
+        res_digests.append(ResourceDigest(f"merged:res:{res.name}", res.digest))
     return ApprovalMessage(
         store_id=store_id,
         owner_id=proposal.owner_id,
@@ -562,6 +562,7 @@ class SkillUsageEvent:
     observed_at: datetime
     served_receipt_id: str | None = None
     read_ack_id: str | None = None
+    delivery_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -648,7 +649,7 @@ def build_default_switch_approval_message(
     if proposal.current_default_ref is not None:
         res_digests.append(ResourceDigest("current_default_ref", skill_ref_digest(proposal.current_default_ref)))
     for res in proposal.candidate_closure_digests:
-        res_digests.append(ResourceDigest(f"candidate:{res.name}", res.digest))
+        res_digests.append(ResourceDigest(f"candidate:res:{res.name}", res.digest))
     return ApprovalMessage(
         store_id=store_id,
         owner_id=proposal.owner_id,
@@ -729,6 +730,8 @@ class SkillStateRow:
     lineage: LineageSet
     parent_refs: tuple[SkillRef, ...]
     evidence_ids: tuple[str, ...]
+    reuse_read_ack_count: int
+    source_label: str
     promoted: bool
 
 
@@ -742,6 +745,8 @@ class PromotionStateSnapshot:
     variant_activity: Mapping[tuple[str, str, str], datetime]
     issued_nonces: Mapping[str, tuple[IssuedNonce, datetime]]
     consumed_nonces: frozenset[str]
+    evidences: Mapping[str, EvidenceRecord]
+    revoked_evidence_ids: frozenset[str]
     evidence_acl: Mapping[tuple[str, str], Literal["allowed", "not_found", "quarantined"]]
     quarantined_digests: frozenset[str]
     merge_proposals: Mapping[str, VariantMergeProposal]
@@ -802,6 +807,8 @@ def assert_promotion_state_unchanged(
     assert after.issued_nonces == before.issued_nonces, "issued_nonces changed unexpectedly"
     assert after.consumed_nonces == before.consumed_nonces, "consumed_nonces changed unexpectedly"
     assert after.quarantined_digests == before.quarantined_digests, "quarantined_digests changed unexpectedly"
+    assert after.evidences == before.evidences, "evidences changed unexpectedly"
+    assert after.revoked_evidence_ids == before.revoked_evidence_ids, "revoked_evidence_ids changed unexpectedly"
     assert after.evidence_acl == before.evidence_acl, "evidence_acl changed unexpectedly"
     assert after.merge_proposals == before.merge_proposals, "merge_proposals changed unexpectedly"
     assert after.usage_events == before.usage_events, "usage_events changed unexpectedly"
@@ -924,6 +931,7 @@ class FixturePromotionStore:
         self.merge_proposals: dict[str, VariantMergeProposal] = {}
         self.usage_events: list[SkillUsageEvent] = []
         self.deliveries: dict[str, tuple[str, str, str, tuple[SkillRef, ...]]] = {}
+        self.verified_delivery_reads: set[tuple[str, str, str, SkillRef]] = set()
         self.variant_activity: dict[tuple[str, str, str], datetime] = {}
         self._delivery_seq = 0
 
@@ -1138,6 +1146,8 @@ class FixturePromotionStore:
                 lineage=rec.lineage,
                 parent_refs=rec.parent_refs,
                 evidence_ids=rec.evidence_ids,
+                reuse_read_ack_count=rec.reuse_read_ack_count,
+                source_label=rec.source_label,
                 promoted=rec.promoted,
             )
             for ref, rec in self.skills.items()
@@ -1165,6 +1175,8 @@ class FixturePromotionStore:
             variant_activity=dict(self.variant_activity),
             issued_nonces=dict(self.issued_nonces),
             consumed_nonces=frozenset(self.consumed_nonces),
+            evidences=dict(self.evidences),
+            revoked_evidence_ids=frozenset(self.revoked_evidence_ids),
             evidence_acl=ev_acl,
             quarantined_digests=frozenset(self.quarantined_digests),
             merge_proposals=dict(self.merge_proposals),
@@ -1370,6 +1382,8 @@ class FixturePromotionStore:
                 resources={},
                 read_mode=read_mode,
             )
+        if delivery_id is not None and task_id is not None:
+            self.verified_delivery_reads.add((delivery_id, repo_id, task_id, skill_ref))
         return ReadSkillResult(
             status="ok",
             skill_ref=skill_ref,
@@ -1595,6 +1609,8 @@ class FixturePromotionStore:
             raise BrainError(ErrorCode.INVALID_INPUT, f"project_content_rejected:{hits[0]}")
 
         merged_tuple = tuple(merged_resources)
+        merged_ref_digest = compute_skill_version_digest(req_skill_id, merged_tuple)
+        self._check_merged_output_quarantined(merged_ref_digest, merged_tuple)
         proposal = VariantMergeProposal(
             proposal_id=proposal_id,
             owner_id=owner_id,
@@ -1604,7 +1620,7 @@ class FixturePromotionStore:
             new_skill_id=req_skill_id,
             new_variant_id=req_variant_id,
             merged_resources=merged_tuple,
-            merged_ref_digest=compute_skill_version_digest(req_skill_id, merged_tuple),
+            merged_ref_digest=merged_ref_digest,
             closure_resource_digests=compute_skill_closure_digests(merged_tuple),
             diff_vs_a=_render_resource_diff(var_a, merged_tuple, var_a.variant_id),
             diff_vs_b=_render_resource_diff(var_b, merged_tuple, var_b.variant_id),
@@ -1613,6 +1629,14 @@ class FixturePromotionStore:
         )
         self.merge_proposals[proposal_id] = proposal
         return proposal
+
+    def _check_merged_output_quarantined(
+        self, merged_ref_digest: str, merged_resources: Sequence[SkillResource]
+    ) -> None:
+        if merged_ref_digest in self.quarantined_digests or any(
+            r.digest in self.quarantined_digests for r in merged_resources
+        ):
+            raise BrainError(ErrorCode.QUARANTINED, "merged_output_quarantined")
 
     def approve_variant_merge(
         self,
@@ -1662,10 +1686,7 @@ class FixturePromotionStore:
             raise BrainError(ErrorCode.INTEGRITY_FAILURE, "merged_closure_mismatch")
         if compute_skill_version_digest(prop.new_skill_id, prop.merged_resources) != prop.merged_ref_digest:
             raise BrainError(ErrorCode.INTEGRITY_FAILURE, "merged_resources_tampered")
-        if prop.merged_ref_digest in self.quarantined_digests or any(
-            r.digest in self.quarantined_digests for r in prop.merged_resources
-        ):
-            raise BrainError(ErrorCode.QUARANTINED, "merged_output_quarantined")
+        self._check_merged_output_quarantined(prop.merged_ref_digest, prop.merged_resources)
         if prop.merged_lineage != frozenset(var_a.lineage | var_b.lineage):
             raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_lineage_mismatch")
         hits = check_project_content(
@@ -1697,9 +1718,29 @@ class FixturePromotionStore:
         self.add_skill(merged_rec, set_project_head=False, set_owner_head=True)
         return merged_rec
 
+    def _is_verified_delivery_event(self, ev: SkillUsageEvent) -> bool:
+        if ev.channel != "mcp_delivery" or not ev.task_id.strip():
+            return False
+        if not ev.has_served_receipt or not ev.served_receipt_id or ev.delivery_id is None:
+            return False
+        if (ev.delivery_id, ev.repo_id, ev.task_id, ev.skill_ref) not in self.verified_delivery_reads:
+            return False
+        rec = self.skills.get(ev.skill_ref)
+        if (
+            rec is None
+            or rec.owner_id != ev.owner_id
+            or rec.group_id != ev.group_id
+            or rec.variant_id != ev.variant_id
+            or rec.scope is not SkillScope.OWNER
+            or rec.status is not SkillStatus.ACTIVE
+            or self._is_quarantined(rec)
+        ):
+            return False
+        return True
+
     def record_usage(self, event: SkillUsageEvent) -> None:
         self.usage_events.append(event)
-        if event.channel != "local_file" and (event.has_served_receipt or event.has_read_ack):
+        if self._is_verified_delivery_event(event):
             key = (event.owner_id, event.group_id, event.variant_id)
             prev = self.variant_activity.get(key)
             if prev is None or event.observed_at > prev:
@@ -1728,9 +1769,7 @@ class FixturePromotionStore:
             ):
                 continue
             if (
-                ev.channel != "mcp_delivery"
-                or not ev.task_id
-                or not ev.has_served_receipt
+                not self._is_verified_delivery_event(ev)
                 or not ev.has_read_ack
                 or not ev.served_receipt_id
                 or not ev.read_ack_id
@@ -1765,7 +1804,7 @@ class FixturePromotionStore:
                 ignored_local_file += 1
             elif ev.channel == "mcp_explicit":
                 ignored_explicit_read += 1
-            elif ev.channel == "mcp_delivery" and ev.has_served_receipt and not ev.has_read_ack:
+            elif not ev.has_read_ack and self._is_verified_delivery_event(ev):
                 ignored_served_only += 1
 
         valid_cand = self._valid_read_ack_events(
@@ -1922,12 +1961,36 @@ class FixturePromotionStore:
             proposal.candidate_variant,
             config=proposal.threshold_config,
         )
-        if not live_eval.eligible:
+        if not live_eval.eligible or live_eval.proposal is None:
             raise BrainError(ErrorCode.REVISION_CONFLICT, f"threshold_no_longer_met:{live_eval.reason}")
+        att = live_eval.proposal
+        if (
+            att.valid_read_ack_count != proposal.valid_read_ack_count
+            or att.distinct_repos != proposal.distinct_repos
+            or att.distinct_tasks != proposal.distinct_tasks
+            or att.candidate_succeeded_count != proposal.candidate_succeeded_count
+            or att.candidate_total_count != proposal.candidate_total_count
+            or att.default_succeeded_count != proposal.default_succeeded_count
+            or att.default_total_count != proposal.default_total_count
+        ):
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "default_switch_evidence_drifted")
 
         self.consumed_nonces.add(approval.nonce)
         self.owner_defaults[(proposal.owner_id, proposal.group_id)] = proposal.candidate_variant
         return proposal.candidate_variant
+
+    def _variant_owner_records(self, owner_id: str, group_id: str, variant_id: str) -> list[SkillVersionRecord]:
+        return sorted(
+            (
+                rec
+                for rec in self.skills.values()
+                if rec.owner_id == owner_id
+                and rec.group_id == group_id
+                and rec.variant_id == variant_id
+                and rec.scope is SkillScope.OWNER
+            ),
+            key=lambda rec: rec.ref.sort_key(),
+        )
 
     def sweep_dormant_variants(
         self, owner_id: str, *, now: datetime, config: DormantThresholdConfig
@@ -1937,13 +2000,15 @@ class FixturePromotionStore:
         for (o, g, v), head_ref in sorted(self.owner_heads.items()):
             if o != owner_id:
                 continue
-            rec = self.skills.get(head_ref)
-            if rec is None or rec.status is not SkillStatus.ACTIVE:
+            head_rec = self.skills.get(head_ref)
+            if head_rec is None or head_rec.status is not SkillStatus.ACTIVE:
                 continue
             last_active = self.variant_activity.get((o, g, v), self.now)
             if (now - last_active) >= threshold:
-                self.skills[head_ref] = replace(rec, status=SkillStatus.DORMANT)
-                transitioned.append(head_ref)
+                for rec in self._variant_owner_records(o, g, v):
+                    if rec.status is SkillStatus.ACTIVE:
+                        self.skills[rec.ref] = replace(rec, status=SkillStatus.DORMANT)
+                        transitioned.append(rec.ref)
         return tuple(transitioned)
 
     def restore_dormant_variant(
@@ -1953,13 +2018,14 @@ class FixturePromotionStore:
         head_ref = self.owner_heads.get((owner_id, group_id, variant_id))
         if head_ref is None:
             raise BrainError(ErrorCode.NOT_FOUND, "not found")
-        rec = self.skills[head_ref]
-        if rec.status is not SkillStatus.DORMANT:
+        head_rec = self.skills[head_ref]
+        if head_rec.status is not SkillStatus.DORMANT:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "variant is not dormant")
-        restored = replace(rec, status=SkillStatus.ACTIVE)
-        self.skills[head_ref] = restored
+        for rec in self._variant_owner_records(owner_id, group_id, variant_id):
+            if rec.status is SkillStatus.DORMANT:
+                self.skills[rec.ref] = replace(rec, status=SkillStatus.ACTIVE)
         self.variant_activity[(owner_id, group_id, variant_id)] = now
-        return restored
+        return self.skills[head_ref]
 
 
 def build_repo_xy_batch_dataset(
