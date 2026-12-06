@@ -6733,11 +6733,12 @@ def test_s2_r7_m1_m2_gc_evict_identity_and_placeholder_resolve_oserror(
     import weakref
 
     import superbrain.adapters.harness._profile_binding as pb_mod
+    import superbrain.adapters.harness._profile_seal as ps_mod
 
     vanished = tmp_path / "vanished.exe"
     vanished.write_bytes(b"X")
     vanished.unlink()
-    monkeypatch.setattr(pb_mod, "_is_pinned_regular_file", lambda _p: True)
+    monkeypatch.setattr(ps_mod, "is_pinned_regular_file", lambda _p: True)
     assert pb_mod._resolve_placeholder_match("<USER_HOME>/vanished.exe", str(vanished)) is False
     monkeypatch.undo()
 
@@ -9148,7 +9149,7 @@ def test_s2_r11_c1a_seal_minting_requires_validated_builder(tmp_path: Path) -> N
         host_version="2.1.337",
         command_argv=argv_c1a,
         profile_config_digest=cfg_c1a,
-        recipient_profile=_verified_recipient(),
+        recipient_profile=replace(_verified_recipient(), account_digest=digest_bytes(b"openrouter-account:tok-c1a")),
     )
     rcpt_c1a = _build_receipt(fingerprint=fp_c1a)
     with pytest.raises(BrainError):
@@ -9164,6 +9165,19 @@ def test_s2_r11_c1a_seal_minting_requires_validated_builder(tmp_path: Path) -> N
             mcp_config_bytes_list=(),
             profile_config_base_items=(),
         )
+    sealed_c1a = ps_mod._seal_receipt_validated_binding(
+        fingerprint=fp_c1a,
+        receipt=rcpt_c1a,
+        executable_path=exe,
+        executable_sha256=exe_sha,
+        authorized_env=None,
+        pinned_files=((settings_f.resolve(), digest_bytes(s_bytes)),),
+        expected_mcp_config_sha256=None,
+        settings_bytes_list=(s_bytes,),
+        mcp_config_bytes_list=(),
+        profile_config_base_items=(),
+    )
+    assert ps_mod.verify_binding_seal(sealed_c1a) is True
 
 
 def test_s2_r11_f2_preimport_bytecode_and_pinning(
@@ -9952,7 +9966,57 @@ def test_s2_r12_c1a_seal_validates_bytes_command_and_codex_auth(tmp_path: Path) 
             profile_config_base_items=(),
         )
 
+    # 1b. Same-recipient byte-whitespace mismatch between settings_bytes_list and disk/pinned_files still raises
+    same_recip_s_b = set_b + b" "
+    cfg_same_s = derive_profile_config_digest(
+        harness_id="claude-code",
+        command_argv=argv_c,
+        executable_path=exe_c,
+        executable_sha256=exe_c_sha,
+        settings_bytes_list=(same_recip_s_b,),
+        mcp_config_bytes_list=(mcp_b,),
+    )
+    fp_same_s = replace(fp_fake_s, profile_config_digest=cfg_same_s)
+    rcpt_same_s = _build_receipt(fingerprint=fp_same_s)
+    with pytest.raises(BrainError):
+        ps_mod._seal_receipt_validated_binding(
+            fingerprint=fp_same_s,
+            receipt=rcpt_same_s,
+            executable_path=exe_c,
+            executable_sha256=exe_c_sha,
+            authorized_env=None,
+            pinned_files=pins_c,
+            expected_mcp_config_sha256=digest_bytes(mcp_b),
+            settings_bytes_list=(same_recip_s_b,),
+            mcp_config_bytes_list=(mcp_b,),
+            profile_config_base_items=(),
+        )
+
     # 2. Mismatched mcp_config_bytes_list vs pinned_files raises BrainError
+    same_valid_m_b = mcp_b + b" "
+    cfg_same_m = derive_profile_config_digest(
+        harness_id="claude-code",
+        command_argv=argv_c,
+        executable_path=exe_c,
+        executable_sha256=exe_c_sha,
+        settings_bytes_list=(set_b,),
+        mcp_config_bytes_list=(same_valid_m_b,),
+    )
+    fp_same_m = replace(fp_fake_s, profile_config_digest=cfg_same_m)
+    rcpt_same_m = _build_receipt(fingerprint=fp_same_m)
+    with pytest.raises(BrainError):
+        ps_mod._seal_receipt_validated_binding(
+            fingerprint=fp_same_m,
+            receipt=rcpt_same_m,
+            executable_path=exe_c,
+            executable_sha256=exe_c_sha,
+            authorized_env=None,
+            pinned_files=pins_c,
+            expected_mcp_config_sha256=None,
+            settings_bytes_list=(set_b,),
+            mcp_config_bytes_list=(same_valid_m_b,),
+            profile_config_base_items=(),
+        )
     cfg_fake_m = derive_profile_config_digest(
         harness_id="claude-code",
         command_argv=argv_c,
