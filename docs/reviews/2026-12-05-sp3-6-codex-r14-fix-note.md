@@ -270,5 +270,5 @@ FAILED tests/storage/test_sp3_skill_restore.py::test_codex_remediation_c1_c3_i6_
 - `uv run mypy src/` -> **`Success: no issues found in 300 source files`**.
 - `uv run lint-imports` -> **`Contracts: 2 kept, 0 broken.`** (`Analyzed 300 files, 2061 dependencies.`).
 - `git diff --check -- src/ tests/ docs/` -> exit `0`.
-- `git diff --name-only -- src/` -> empty (zero `src/` modifications).
+- `git diff --name-only -- src/` empty (clean working tree) and `git diff --name-only 77b8eac9..HEAD -- src/` empty (zero `src/` modifications).
 - Source file line-count ceiling check (`src/**/*.py <= 600` lines) -> **`OVER600: []`**.

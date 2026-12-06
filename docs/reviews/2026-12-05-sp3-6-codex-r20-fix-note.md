@@ -12,7 +12,7 @@ Prepared in accordance with `skills/review-lens/SKILL.md` and `bug-proof-testing
      - Upgraded `_activate_sub` (`lines 2703-2748`) to require BOTH keyword-only `expected_title: str` and `expected_sections: Mapping[str, str | None]`:
        - Pre-activation: asserts `sub_payload.get("skill_status") == "pending_approval"`, `_cur_rev is not None`, `_cur_rev.status is SkillStatus.PENDING_APPROVAL`, `_cur_rev.title == expected_title`, `_cur_rev.sections is not None and dict(_cur_rev.sections) == dict(expected_sections)`, and `type(_cur_rev.sections.get("harness_notes")) is type(expected_sections["harness_notes"])`.
        - Post-activation: reads back `_act_rev = skills.read_revision_by_ref(_sub_ref)` and asserts `_act_rev is not None`, `_act_rev.status is SkillStatus.ACTIVE`, `_act_rev.title == expected_title`, `_act_rev.sections is not None and dict(_act_rev.sections) == dict(expected_sections)`, and `type(_act_rev.sections.get("harness_notes")) is type(expected_sections["harness_notes"])`.
-     - Updated all 6 existing `_activate_sub` calls (`r12_draft_sub` at `line 2994`, `r12_sd_patch` at `lines 3011-3013`, `r12_appr_sub` at `lines 3043-3045`, `r12_appr_empty_part_sub` at `lines 3063-3068`, `r12_appr_pop_sub` at `lines 3095-3100`, `r12_appr_part_sub` at `lines 3118-3123`) to supply `expected_title=...` and added explicit `.title` / `.sections` / `harness_notes` type checks on the inline pre-activation read-backs.
+     - Updated all 6 existing `_activate_sub` calls (`r12_draft_sub` at `line 2994`, `r12_sd_patch` at `lines 3011-3013`, `r12_appr_sub` at `lines 3043-3045`, `r12_appr_empty_part_sub` at `lines 3063-3068`, `r12_appr_pop_sub` at `lines 3095-3100`, `r12_appr_part_sub` at `lines 3118-3123`) to supply `expected_title=...`; helper-side assertions inside `_activate_sub` (`lines 2714-2716`, `2745-2747`) verify `title`, all 5 `sections`, and `type(...harness_notes)` for all 8 callers, while on caller-side pre-activation read-backs `r12_appr_sub` and `r12_appr_empty_part_sub` already checked inline `title` and `type(...) is str`, Commit `dd49ab59` added inline `title` and `type(...) is str` on `r12_appr_pop_sub`, `r12_appr_part_sub`, `r12_pop_draft_sub`, and `r12_pop_draft_part_sub`, and `r12_draft_sub` / `r12_sd_patch` (`harness_notes: None`) check `title` and `dict(sections) == ...` inline and rely on `_activate_sub` (`lines 2716`, `2747`) for explicit `type(...)` checks.
      - Added `r12_pop_draft_sub` (`lines 3125-3156`): original approval-required `skill_draft` (`title="Approval Non-Empty Original Draft"`, `procedure="Run bash -c 'true'"`, `harness_notes="PopDraft notes"`), verifying `"pending_approval"`, `SkillStatus.PENDING_APPROVAL`, `ref.revision == 1`, `base_ref is None`, `title`, all 5 sections (`harness_notes="PopDraft notes"`), and `type(...) is str`, then activating via `_activate_sub(...)` (`ACTIVE`, `title`, 5 keys, `str`).
      - Added `r12_pop_draft_part_sub` (`lines 3157-3182`): direct inherited `verification`-only `skill_patch` on `r12_pop_draft_ref` (`verification="V_pd2"`), verifying `"pending_approval"`, `SkillStatus.PENDING_APPROVAL`, inherited `title`, all 5 sections (`harness_notes="PopDraft notes"`, `type is str`), and activating via `_activate_sub(..., base_ref=r12_pop_draft_ref, ...)` (`ACTIVE`, `title`, 5 keys, `str`).
    - Verified `git grep -n "\.sections\[" tests/` exits `1` (`0` matches).
@@ -89,7 +89,7 @@ Prepared in accordance with `skills/review-lens/SKILL.md` and `bug-proof-testing
 
 ## 4. Verification Summary & Detached-Worktree Mutation Receipts
 
-### 4.1 Pre-Mutant Static Checks & Suite Run (`task-3746`, Committed as `dd49ab592fcd8cf6af1ebea196329943fb13be0d`)
+### 4.1 Pre-Mutant Static Checks & Suite Run (Working-Tree Pre-Commit `dd49ab59`, Superseded by Archived Clean-HEAD Log `verifier_r21_44target.log`)
 
 - **Static checks:**
   - `git grep -n "\.sections\[" tests/` -> `GREP_RC=1` (`0` matches).
@@ -97,10 +97,10 @@ Prepared in accordance with `skills/review-lens/SKILL.md` and `bug-proof-testing
   - `uv run ruff check src/ tests/` -> exit `0` (`"All checks passed!"`).
   - `uv run mypy src/` -> exit `0` (`"Success: no issues found in 300 source files"`).
   - `uv run lint-imports` -> exit `0` (`"Analyzed 300 files, 2061 dependencies. Contracts: 2 kept, 0 broken."`).
-  - `git diff --name-only -- src/` -> empty (`0` `src/` edits since `77b8eac9`).
+  - `git diff --name-only -- src/` empty (clean working tree) and `git diff --name-only 77b8eac9..dd49ab59 -- src/` empty (`0` `src/` edits since `77b8eac9`).
   - `OVER600: []` across `src/**/*.py`.
 - **Affected suite:**
-  - `uv run pytest -vv --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r21_pre" tests/integration/test_sp3_skill_submission.py` -> exit `0` (`6 passed in 28.04s`).
+  - Unarchived pre-commit working-tree `uv run pytest -vv --tb=short -p no:cacheprovider -o tmp_path_retention_policy=none --basetemp="$env:TEMP\sb2_r21_pre" tests/integration/test_sp3_skill_submission.py` -> exit `0` (`6 passed in 28.04s`; superseded by clean-HEAD `verifier_r21_44target.log` with `1140 passed, 7 skipped`, `0` warnings).
 
 ### 4.2 Isolated Detached-Worktree Behavioral Mutations (`mutants_r21.log`)
 

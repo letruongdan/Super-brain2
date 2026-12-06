@@ -129,5 +129,5 @@ index 9c1a1cc..2e38db8 100644
 - `uv run ruff check src/ tests/` -> **`All checks passed!`**.
 - `uv run mypy src/` -> **`Success: no issues found in 300 source files`**.
 - `uv run lint-imports` -> **`Contracts: 2 kept, 0 broken.`** (`Analyzed 300 files, 2061 dependencies.`).
-- `git diff --name-only -- src/` -> empty (zero `src/` modifications).
+- `git diff --name-only -- src/` empty (clean working tree) and `git diff --name-only bb5e0c58..HEAD -- src/` empty (zero `src/` modifications).
 - Source file line-count ceiling check (`src/**/*.py <= 600` lines) -> **`OVER600: []`**.

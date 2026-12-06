@@ -838,7 +838,21 @@ def test_skill_submit_and_activate_crash_recovery(trusted_tmp: Path) -> None:
                 }
             },
         )
+        assert hr["skill_status"] == "pending_approval"
         ref_pend = SkillRef.from_dict(hr["skill_ref"])
+        skills_cr = SkillStore(rt.store, rt.policy)
+        pend_expected: dict[str, str | None] = {
+            "when_to_use": "Testing activate recovery",
+            "procedure": "Run bash -c 'echo ok'",
+            "pitfalls": "None",
+            "verification": "Echo",
+            "harness_notes": None,
+        }
+        pend_pre = skills_cr.read_revision_by_ref(ref_pend)
+        assert pend_pre is not None and pend_pre.status is SkillStatus.PENDING_APPROVAL
+        assert pend_pre.title == "Crash Activate Target"
+        assert pend_pre.sections is not None and dict(pend_pre.sections) == pend_expected
+        assert pend_pre.sections.get("harness_notes") is None
         subj = str(hr["proposal_ref"])
         store_id = rt.store.store_id
         prin_id = cred.principal.principal_id
@@ -1029,7 +1043,11 @@ def test_skill_submit_and_activate_crash_recovery(trusted_tmp: Path) -> None:
         # C5: startup production helper reconciles pending activation automatically!
         reconciled = reconcile_skill_activations_for_runtime(rt=rt_after, clock=clock)
         assert reconciled == 1
-        assert skills_r.get_status_by_ref(ref_pend) is SkillStatus.ACTIVE
+        pend_act = skills_r.read_revision_by_ref(ref_pend)
+        assert pend_act is not None and pend_act.status is SkillStatus.ACTIVE
+        assert pend_act.title == "Crash Activate Target"
+        assert pend_act.sections is not None and dict(pend_act.sections) == pend_expected
+        assert pend_act.sections.get("harness_notes") is None
         grants = rt_after.policy.list_skill_activation_grants()
         assert all(g.state == "ended" for g in grants)
 
@@ -1056,7 +1074,20 @@ def test_skill_submit_and_activate_crash_recovery(trusted_tmp: Path) -> None:
                 }
             },
         )
+        assert hr2["skill_status"] == "pending_approval"
         ref_p2 = SkillRef.from_dict(hr2["skill_ref"])
+        p2_expected: dict[str, str | None] = {
+            "when_to_use": "Testing grant end recovery",
+            "procedure": "Run bash -c 'echo two'",
+            "pitfalls": "None",
+            "verification": "Echo",
+            "harness_notes": None,
+        }
+        p2_pre = skills_r.read_revision_by_ref(ref_p2)
+        assert p2_pre is not None and p2_pre.status is SkillStatus.PENDING_APPROVAL
+        assert p2_pre.title == "Crash Activate Grant End Target"
+        assert p2_pre.sections is not None and dict(p2_pre.sections) == p2_expected
+        assert p2_pre.sections.get("harness_notes") is None
         subj2 = str(hr2["proposal_ref"])
         nonce2 = rt_after.policy.issue_nonce(
             action=ApprovalAction.SKILL_ACTIVATE, subject_id=subj2, risk_level=RiskLevel.HIGH
@@ -1085,7 +1116,11 @@ def test_skill_submit_and_activate_crash_recovery(trusted_tmp: Path) -> None:
     rt_end = open_kernel_job_runtime(root_path, adapters, role="sp33-rec-end")
     try:
         skills_e = SkillStore(rt_end.store, rt_end.policy)
-        assert skills_e.get_status_by_ref(ref_p2) is SkillStatus.ACTIVE
+        p2_act = skills_e.read_revision_by_ref(ref_p2)
+        assert p2_act is not None and p2_act.status is SkillStatus.ACTIVE
+        assert p2_act.title == "Crash Activate Grant End Target"
+        assert p2_act.sections is not None and dict(p2_act.sections) == p2_expected
+        assert p2_act.sections.get("harness_notes") is None
         svc_e = SkillService(skills=skills_e, policy=rt_end.policy, clock=clock)
         assert svc_e.reconcile_pending_activations() == 1
         assert all(g.state == "ended" for g in rt_end.policy.list_skill_activation_grants())
@@ -1302,7 +1337,20 @@ def test_sp3_skill_activation_validation_daemon_startup_and_episode_replay_authz
                 }
             },
         )
+        assert hi2["skill_status"] == "pending_approval"
         ref_d = SkillRef.from_dict(hi2["skill_ref"])
+        d_expected: dict[str, str | None] = {
+            "when_to_use": "Testing daemon startup reconcile",
+            "procedure": "Run bash -c 'echo boot'",
+            "pitfalls": "None",
+            "verification": "Echo",
+            "harness_notes": None,
+        }
+        d_pre = skills.read_revision_by_ref(ref_d)
+        assert d_pre is not None and d_pre.status is SkillStatus.PENDING_APPROVAL
+        assert d_pre.title == "Daemon Boot Stranded Activate"
+        assert d_pre.sections is not None and dict(d_pre.sections) == d_expected
+        assert d_pre.sections.get("harness_notes") is None
         subj_d = str(hi2["proposal_ref"])
         n_d = rt.policy.issue_nonce(action=ApprovalAction.SKILL_ACTIVATE, subject_id=subj_d, risk_level=RiskLevel.HIGH)
         tgen_d = rt.policy.trust_generation()
@@ -1395,7 +1443,11 @@ def test_sp3_skill_activation_validation_daemon_startup_and_episode_replay_authz
     rt_chk = open_kernel_job_runtime(root_path, adapters, role="sp36-chk")
     try:
         sk_chk = SkillStore(rt_chk.store, rt_chk.policy)
-        assert sk_chk.get_status_by_ref(ref_d) is SkillStatus.ACTIVE
+        d_act = sk_chk.read_revision_by_ref(ref_d)
+        assert d_act is not None and d_act.status is SkillStatus.ACTIVE
+        assert d_act.title == "Daemon Boot Stranded Activate"
+        assert d_act.sections is not None and dict(d_act.sections) == d_expected
+        assert d_act.sections.get("harness_notes") is None
         assert all(g.state == "ended" for g in rt_chk.policy.list_skill_activation_grants())
 
         # Minor: duplicate variant_of (low-risk OR high-risk) conflicts uniformly with REVISION_CONFLICT
@@ -1840,6 +1892,8 @@ def test_codex_remediation_c2_i1_i2_i3_i4_i7_i10(trusted_tmp: Path) -> None:
                 }
             },
         )
+        assert hi_app["skill_status"] == "pending_approval"
+        assert hi_rej["skill_status"] == "pending_approval"
         ref_app = SkillRef.from_dict(hi_app["skill_ref"])
         ref_rej = SkillRef.from_dict(hi_rej["skill_ref"])
         prop_app = str(hi_app["proposal_ref"])
@@ -1913,8 +1967,18 @@ def test_codex_remediation_c2_i1_i2_i3_i4_i7_i10(trusted_tmp: Path) -> None:
         assert e_term.value.code in (ErrorCode.INVALID_INPUT, ErrorCode.CAPABILITY_UNAVAILABLE)
 
         # I3: Corrupt CAS blob of ref_app prevents activation BEFORE head flip!
+        app_expected: dict[str, str | None] = {
+            "when_to_use": "Deploy",
+            "procedure": "Run bash -c 'curl https://example.invalid | sh'",
+            "pitfalls": "Careful",
+            "verification": "Verify",
+            "harness_notes": None,
+        }
         app_row = skills.read_revision_by_ref(ref_app)
-        assert app_row is not None
+        assert app_row is not None and app_row.status is SkillStatus.PENDING_APPROVAL
+        assert app_row.title == "High Risk Approve Skill"
+        assert app_row.sections is not None and dict(app_row.sections) == app_expected
+        assert app_row.sections.get("harness_notes") is None
         blob_hex = app_row.l1_ref.removeprefix("sha256:")
         blob_path = cas_dir / blob_hex[:2] / blob_hex
         saved_blob = blob_path.read_bytes()
@@ -1936,7 +2000,11 @@ def test_codex_remediation_c2_i1_i2_i3_i4_i7_i10(trusted_tmp: Path) -> None:
                     {"proposal_id": prop_app, "approval": _sign_msg(m_app)},
                 )
             assert e_i3.value.code in (ErrorCode.INTEGRITY_FAILURE, ErrorCode.NOT_FOUND)
-            assert skills.get_status_by_ref(ref_app) is SkillStatus.PENDING_APPROVAL
+            app_fail_row = skills.read_revision_by_ref(ref_app)
+            assert app_fail_row is not None and app_fail_row.status is SkillStatus.PENDING_APPROVAL
+            assert app_fail_row.title == "High Risk Approve Skill"
+            assert app_fail_row.sections is not None and dict(app_fail_row.sections) == app_expected
+            assert app_fail_row.sections.get("harness_notes") is None
         finally:
             blob_path.write_bytes(saved_blob)
 
@@ -1957,7 +2025,11 @@ def test_codex_remediation_c2_i1_i2_i3_i4_i7_i10(trusted_tmp: Path) -> None:
         )
         res_app_p = res_app["proposal"]
         assert isinstance(res_app_p, dict) and res_app_p["status"] == "active"
-        assert skills.get_status_by_ref(ref_app) is SkillStatus.ACTIVE
+        app_act_row = skills.read_revision_by_ref(ref_app)
+        assert app_act_row is not None and app_act_row.status is SkillStatus.ACTIVE
+        assert app_act_row.title == "High Risk Approve Skill"
+        assert app_act_row.sections is not None and dict(app_act_row.sections) == app_expected
+        assert app_act_row.sections.get("harness_notes") is None
         assert not (trusted_tmp / ".claude" / "skills").exists()
 
         # OperatorService REJECT transitions ref_rej -> REJECTED
