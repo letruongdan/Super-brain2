@@ -11,6 +11,7 @@ from superbrain.domain.measurement.holdout.models import (
     HoldoutArm,
     HoldoutPolicyMode,
     HoldoutTrialObservation,
+    LessonRef,
     ObservationCompleteness,
     PrepareTaskMode,
     TaskOutcomeValue,
@@ -132,3 +133,67 @@ def classify_observation(obs: HoldoutTrialObservation) -> tuple[str, list[str]]:
             viols.append("unexpected_arm_outside_denominator")
         return "non_focal", viols
     return "randomized", viols
+
+
+def audit_batch_delivery_consistency(
+    classified: Sequence[tuple[HoldoutTrialObservation, str]],
+) -> tuple[set[LessonRef], dict[LessonRef, list[str]], list[str]]:
+    """Verify batch-wide delivery->task uniqueness, non-randomized dup fields, and work-bucket compatibility."""
+    deliv_tasks: dict[str, set[str]] = {}
+    deliv_refs: dict[str, set[LessonRef]] = {}
+    deliv_buckets: dict[tuple[LessonRef, str], set[str]] = {}
+    deliv_holdout: set[tuple[LessonRef, str]] = set()
+    deliv_delivered: set[tuple[LessonRef, str]] = set()
+    non_rand_by_deliv: dict[tuple[LessonRef, str], list[HoldoutTrialObservation]] = {}
+    task_work_buckets: dict[tuple[LessonRef, str], set[str]] = {}
+    inconsistent_refs: set[LessonRef] = set()
+    lesson_extra_viols: dict[LessonRef, list[str]] = {}
+    batch_viols: list[str] = []
+
+    for obs, bucket in classified:
+        dkey = (obs.lesson_ref, obs.delivery_id)
+        deliv_tasks.setdefault(obs.delivery_id, set()).add(obs.task_id)
+        deliv_refs.setdefault(obs.delivery_id, set()).add(obs.lesson_ref)
+        deliv_buckets.setdefault(dkey, set()).add(bucket)
+        if obs.arm is HoldoutArm.HOLDOUT:
+            deliv_holdout.add(dkey)
+        if obs.delivered:
+            deliv_delivered.add(dkey)
+        if bucket != "randomized":
+            non_rand_by_deliv.setdefault(dkey, []).append(obs)
+        if bucket in ("non_focal", "excluded", "skill"):
+            task_work_buckets.setdefault((obs.lesson_ref, obs.task_id), set()).add(bucket)
+
+    for did, tids in deliv_tasks.items():
+        if len(tids) > 1:
+            batch_viols.append("inconsistent_task_assignment")
+            for lref in deliv_refs[did]:
+                inconsistent_refs.add(lref)
+                if (lref, did) in deliv_holdout and (lref, did) in deliv_delivered:
+                    lesson_extra_viols.setdefault(lref, []).append("holdout_item_delivered")
+                    batch_viols.append("holdout_item_delivered")
+
+    for (lref, did), bset in deliv_buckets.items():
+        if len(bset) > 1:
+            inconsistent_refs.add(lref)
+            if (lref, did) in deliv_holdout and (lref, did) in deliv_delivered:
+                lesson_extra_viols.setdefault(lref, []).append("holdout_item_delivered")
+                batch_viols.append("holdout_item_delivered")
+
+    for (lref, _did), rows in non_rand_by_deliv.items():
+        if len(rows) > 1:
+            if (len({r.arm for r in rows}) > 1 or len({r.delivered for r in rows}) > 1
+                    or len({r.policy_version for r in rows}) > 1
+                    or len({r.policy_mode for r in rows}) > 1 or len({r.seed for r in rows}) > 1):
+                inconsistent_refs.add(lref)
+            aps = [r.assignment_probability for r in rows]
+            sps = [r.selection_probability for r in rows]
+            if (max(aps) - min(aps) > 1e-12) or (max(sps) - min(sps) > 1e-12):
+                lesson_extra_viols.setdefault(lref, []).append("inconsistent_task_propensity")
+                batch_viols.append("inconsistent_task_propensity")
+
+    for (lref, _tid), wset in task_work_buckets.items():
+        if len(wset) > 1:
+            inconsistent_refs.add(lref)
+
+    return inconsistent_refs, lesson_extra_viols, batch_viols

@@ -8,7 +8,11 @@ from dataclasses import dataclass, replace
 
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.domain.measurement.holdout._classify import classify_observation, normalize_task_trial
+from superbrain.domain.measurement.holdout._classify import (
+    audit_batch_delivery_consistency,
+    classify_observation,
+    normalize_task_trial,
+)
 from superbrain.domain.measurement.holdout.models import (
     CausalConclusion,
     DeploymentMode,
@@ -395,9 +399,7 @@ def evaluate_holdout_batch(
     non_rand_rows: dict[tuple[LessonRef, str], list[HoldoutTrialObservation]] = {}
     inactive_leak_tasks: dict[LessonRef, set[str]] = {}
     inconsistent_refs: set[LessonRef] = set()
-    deliv_buckets: dict[tuple[LessonRef, str], set[str]] = {}
-    deliv_holdout: set[tuple[LessonRef, str]] = set()
-    deliv_delivered: set[tuple[LessonRef, str]] = set()
+    classified: list[tuple[HoldoutTrialObservation, str]] = []
     task_modes: dict[str, set[HoldoutPolicyMode]] = {}
     opt1_denom_refs: dict[str, set[LessonRef]] = {}
     opt1_held_refs: dict[str, set[LessonRef]] = {}
@@ -414,12 +416,7 @@ def evaluate_holdout_batch(
             opt1_held_refs.setdefault(obs.task_id, set()).add(obs.lesson_ref)
         bucket, row_viols = classify_observation(obs)
         pipeline_violations.extend(row_viols)
-        dkey = (obs.lesson_ref, obs.delivery_id)
-        deliv_buckets.setdefault(dkey, set()).add(bucket)
-        if obs.arm is HoldoutArm.HOLDOUT:
-            deliv_holdout.add(dkey)
-        if obs.delivered:
-            deliv_delivered.add(dkey)
+        classified.append((obs, bucket))
         if bucket == "randomized":
             by_lesson_task.setdefault(obs.lesson_ref, {}).setdefault(obs.task_id, []).append(obs)
         else:
@@ -433,16 +430,13 @@ def evaluate_holdout_batch(
         pipeline_violations.append("mixed_task_policy_modes")
     if any(len(r) > 1 for r in opt1_denom_refs.values()) or any(len(r) > 1 for r in opt1_held_refs.values()):
         pipeline_violations.append("option_i_multiple_lessons_in_task")
-    lesson_extra_viols: dict[LessonRef, list[str]] = {}
-    all_batch_violations: set[str] = set(pipeline_violations)
-    for dkey, bset in deliv_buckets.items():
-        if len(bset) > 1:
-            inconsistent_refs.add(dkey[0])
-            if dkey in deliv_holdout and dkey in deliv_delivered:
-                lesson_extra_viols.setdefault(dkey[0], []).append("holdout_item_delivered")
-                all_batch_violations.add("holdout_item_delivered")
+    c_inconsistent, lesson_extra_viols, c_viols = audit_batch_delivery_consistency(classified)
+    inconsistent_refs.update(c_inconsistent)
+    all_batch_violations: set[str] = set(pipeline_violations) | set(c_viols)
     evaluated_refs = sorted(
-        set(by_lesson_task) | set(inactive_leak_tasks) | inconsistent_refs, key=lambda r: r.sort_key())
+        set(by_lesson_task) | set(inactive_leak_tasks) | inconsistent_refs | set(lesson_extra_viols),
+        key=lambda r: r.sort_key(),
+    )
     for lref in evaluated_refs:
         if lref in inconsistent_refs:
             lesson_extra_viols.setdefault(lref, []).append("inconsistent_task_assignment")

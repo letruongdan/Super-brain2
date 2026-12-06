@@ -310,11 +310,12 @@ def compute_funnel(
 
     loc_tot = unv_o = obs_no_ack = 0
     for obs in dedup_by_key(inp.observed_skill_uses, lambda o: o.observation_id, "observation_id")[0].values():
-        rk = obs.skill_ref.key()
+        sid, rk = obs.skill_ref.skill_id, obs.skill_ref.key()
         ok_deliv = (not obs.local_only_without_delivery) and _is_nom_bound(
             obs.delivery_id, obs.task_id, obs.principal_id, obs.repo_id, obs.harness_id, obs.os_name, rk)
-        if obs.source_verification is not m.CaptureTier.VERIFIED_HOST or (
-                not ok_deliv and _is_redacted(obs.skill_ref.skill_id, obs.task_id, None)):
+        if obs.source_verification is not m.CaptureTier.VERIFIED_HOST or (not ok_deliv and (
+                _is_redacted(sid, obs.task_id, None)
+                or (obs.delivery_id is not None and _is_redacted(sid, obs.task_id, obs.delivery_id)))):
             unv_o += 1
             continue
         skey = _sk(obs.skill_ref, obs.repo_id, obs.harness_id, obs.os_name)
