@@ -27,7 +27,7 @@ Owned implementation files:
 
 ## 2. Formal Metric Dictionary (`METRIC_DICTIONARY`)
 
-All 25 metrics are defined in `superbrain.domain.measurement.metrics.METRIC_DICTIONARY` and exposed cleanly via `get_metric_dictionary().to_json()`. Every row in the table below matches `METRIC_DICTIONARY` verbatim. Every passive, funnel, skill-loop, and trend metric is pinned to `ClaimLabel.CORRELATIONAL` (`"tương quan"`), or `ClaimLabel.UNAVAILABLE` (`"unavailable"`) when `automatic_capture == false`, repo policy is missing, a passive slice has zero observed tasks (`obs_t == 0`), or a trend period has no observed tasks, deliveries, or settled Jev invocations. Only `lesson_benefit_holdout` may receive `ClaimLabel.CAUSAL` (`"nhân quả"`) when `quality_gates_passed == true`, `control_n >= 30`, `treatment_n >= 30`, and finite estimate + CI exist.
+All 25 metrics are defined in `superbrain.domain.measurement.metrics.METRIC_DICTIONARY` and exposed cleanly via `get_metric_dictionary().to_json()`. Every row in the table below matches `METRIC_DICTIONARY` verbatim. Every passive, funnel, skill-loop, and trend metric is pinned to `ClaimLabel.CORRELATIONAL` (`"tương quan"`), or `ClaimLabel.UNAVAILABLE` (`"unavailable"`) when `automatic_capture == false`, repo policy is missing, a passive slice has zero observed tasks (`obs_t == 0`), or a trend period has no observed tasks, deliveries, or settled Jev invocations. Only `lesson_benefit_holdout` may receive `ClaimLabel.CAUSAL` (`"nhân quả"`) when `deployment_mode == "multi_user"`, `quality_gates_passed == true`, `control_n >= 30`, `treatment_n >= 30`, and finite estimate + CI exist.
 
 | `metric_id` | Category | Definition | Numerator | Denominator | Scope | Dedup Key | Filter Conditions | Observation Coverage Fields | Claim Label |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -54,7 +54,7 @@ All 25 metrics are defined in `superbrain.domain.measurement.metrics.METRIC_DICT
 | `jev_cost_split` | `cost` | Jev cost split: known, unknown, unreconciled + drift | Decimal sum per state | Jev invocations | `owner/store` | `invocation_id` | `unknown never 0; drift vs pinned price` | `denominator`, `unknown_count`, `unreconciled_reservation_count` | `tương quan` |
 | `approval_assurance_distribution` | `governance` | Approvals by AssuranceLevel, channel, risk | approval count | all approvals | `owner/store` | `approval_id` | `assurance matches channel` | `denominator` | `tương quan` |
 | `active_durability_tier` | `storage` | Published OS/filesystem durability tier | active tier | 1 active store | `data_root` | `store` | `power_loss_durable only if confirmed` | `active_tier` | `tương quan` |
-| `lesson_benefit_holdout` | `holdout` | Standalone lesson ITT benefit + CI | treatment - control | enrolled tasks per arm | `(lesson_ref)` | `task_id` | `causal iff quality_gates_passed & n>=30/arm` | `control_n`, `treatment_n`, `quality_gates_passed` | `nhân quả` |
+| `lesson_benefit_holdout` | `holdout` | Standalone lesson ITT benefit + CI | treatment - control | enrolled tasks per arm | `(lesson_ref)` | `task_id` | `causal iff multi_user & quality_gates_passed & n>=30/arm` | `control_n`, `treatment_n`, `quality_gates_passed` | `nhân quả` |
 | `sp6_period_trends` | `trends` | Period buckets for work deliveries, errors, Jev cost | period-scoped counts & sums | period records | `period_id` | `(period_id, entity_id)` | `insufficient_data when <2 periods` | `denominator`, `unknown_count` | `tương quan` |
 
 > **Implementation note on `automatic_capture == true` filters**: In `compute_passive`, `compute_skill_loop`, and `_compute_trends`, tasks with `capture_tier == CaptureTier.UNAVAILABLE` are always excluded from observed denominators (`obs_tl`, `sl_obs`), skill-loop cohorts (including `error_signature_repeat_before_after`, which additionally requires `repeat_error_after_lesson is not None`), and trend error/correction rates. Unobserved/unavailable tasks remain explicitly accounted for in `unknown_outcome_count` and `unavailable_count` (`nt - obs_t`).
@@ -544,7 +544,7 @@ All application outputs in [src/superbrain/application/sp6_report.py](../../src/
     },
     {
       "decision_id": "A-P5",
-      "policy": "Passive/funnel/skill-loop/trends stay 'tương quan'; 'nhân quả' requires gates + n>=30 per arm.",
+      "policy": "Passive/funnel/skill-loop/trends stay 'tương quan'; 'nhân quả' requires multi_user, gates, and n>=30 per arm.",
       "status": "locked_default",
       "topic": "Claim labeling threshold"
     },
@@ -755,7 +755,7 @@ All application outputs in [src/superbrain/application/sp6_report.py](../../src/
 | `JevInvocationRecord` (`skill_review` + `jev`) | `main:src/superbrain/core/kernel.py` (`InvocationState`, re-exported from `_kernel_jobs.py`), `application/_reservation.py` (`ReservationTable`); `sp4_review_promotion:src/superbrain/ports/skill_review.py` (`ReviewHostReceipt`, `ReviewRunResult`, `ReviewProfileState`), `application/review_session.py` (`ReviewSession`) | Join Jev/review reservation ledger + pinned price table (`pinned_expected_amount`) + unresolved accounting lock count |
 | `ApprovalAuditRecord` | `main:src/superbrain/core/_kernel_approval.py` (`ApprovalAction`, `ApprovalChannel`, `AssuranceLevel`, `RiskLevel`, `assurance_for`) | Export store approval audit log rows directly to `ApprovalAuditRecord` |
 | `DurabilityObservation` | `main:src/superbrain/ports/os.py` (`DurabilityTier`, `DurabilityReport`), `main:src/superbrain/application/doctor.py` (`DoctorReport`, `format_doctor_text`) | Publish probed active `DurabilityTier` (`power_loss_durable` / `process_crash_durable` / `None`) + probe failure reasons |
-| `LessonBenefitInput` | Stream B (`sp6` holdout simulator / store holdout evaluator) | Map SP6 Stream B holdout output `(lesson_id, revision_epoch, revision, digest, control_n, treatment_n, effect_estimate, ci_low, ci_high, quality_gates_passed, failure_reasons)` directly into oracle |
+| `LessonBenefitInput` | Stream B (`sp6` holdout simulator / store holdout evaluator) | Map SP6 Stream B holdout output `(lesson_id, revision_epoch, revision, digest, control_n, treatment_n, effect_estimate, ci_low, ci_high, quality_gates_passed, failure_reasons, deployment_mode=deployment_mode.value)` directly into oracle (only `deployment_mode == "multi_user"` unlocks `"nhân quả"`) |
 
 ---
 

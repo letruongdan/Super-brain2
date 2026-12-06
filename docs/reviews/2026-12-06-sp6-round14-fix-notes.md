@@ -38,15 +38,17 @@ A boundary-regression oracle verifying that diverted entries avoid container inf
 | 7. Fail closed at limits and on the unknown | holds | Exact `1,048,576` accept vs `1,048,577` `PRIVACY_FILTER_REJECTED` twins on both `_input_bytes` and `canonical_json`, plus `NaN` / `2**63` fail-closed checks. |
 | 8. What actually left, and to whom | holds | Verified secret / `<private>` rejection on multi-colliding dicts with zero changes to `src/` sanitization. |
 | 9. The world outside the daemon | not applicable | Pure in-process test inputs and repository documentation; no OS path or daemon races involved. |
-| 10. Evidence and oracles | **fixed here** | Observed RED (`PublicBundleError privacy_filter_rejected`) in-memory against Round-12 `c12b4a9a` on `8_key_1048576`, `257_key_1048100`, `257_key_1048576`, `nested16_1048576`, and full `test_round13_p2_same_target_multi_collision_exact_cap_parity`, and GREEN (`4 passed`) on Round-14 oracle snapshot `e4948baa` (built over `18af411b` `src/`). |
+| 10. Evidence and oracles | **fixed here** | Observed RED (`PublicBundleError privacy_filter_rejected`) in-memory against Round-12 `c12b4a9a:src` on `8_key_1048576`, `257_key_1048100`, `257_key_1048576`, `nested16_1048576`, and `test_round13_p2_same_target_multi_collision_exact_cap_parity` (`Windows-11-10.0.26300-SP0 \| Python 3.14.3`; re-verified under Round-15 automated `uv run --locked pytest -q` as `1 failed in 1.50s` on `git archive c12b4a9a:src` vs `8fa25533:tests/domain/test_sp6_review_round11.py::test_round13_p2_same_target_multi_collision_exact_cap_parity`), and GREEN (`4 passed in 22.08s`) on Round-14 oracle snapshot `e4948baa` (`src/` unchanged from `18af411b`). |
 | 11. The document agrees with itself | **fixed here** | Supersedes [`docs/reviews/2026-12-06-sp6-round13-fix-notes.md`](2026-12-06-sp6-round13-fix-notes.md) L39 overclaim and synchronizes [`docs/design/sp6-handover-ledger.md`](../design/sp6-handover-ledger.md) counts (`66` files, `309` lines in Round-11/14 suite). |
 
 ---
 
 ## Verification Receipts
 
-- **RED on Round-12 (`c12b4a9a`, zero repo `src/` edits):**
-  - Individual colliding-entry witnesses on `git show c12b4a9a:src/superbrain/application/_sp6_bundle_privacy.py`: `8_key_1048576`, `257_key_1048100`, `257_key_1048576`, `nested16_1048576` all failed with `PublicBundleError privacy_filter_rejected`.
-  - Full `test_round13_p2_same_target_multi_collision_exact_cap_parity()`: `RED_FAIL PublicBundleError privacy_filter_rejected invalid_input: rejected`.
+- **Environment:** `Windows-11-10.0.26300-SP0 | Python 3.14.3`
+- **Historical Round-14 RED (`git show c12b4a9a:src/superbrain/application/_sp6_bundle_privacy.py` vs `e4948baa:tests/domain/test_sp6_review_round11.py`, zero repo `src/` edits):**
+  - Inline witness checks under `Windows-11-10.0.26300-SP0 | Python 3.14.3` failed RED with `PublicBundleError privacy_filter_rejected` on `8_key_1048576`, `257_key_1048100`, `257_key_1048576`, `nested16_1048576`, and `test_round13_p2_same_target_multi_collision_exact_cap_parity()` (`RED_FAIL PublicBundleError privacy_filter_rejected invalid_input: rejected`; original inline script elapsed seconds were not captured at Round-14 close).
+- **Re-Verified Automated RED (`git archive c12b4a9a:src` vs `8fa25533:tests/domain/test_sp6_review_round11.py::test_round13_p2_same_target_multi_collision_exact_cap_parity` + `8fa25533:tests/fixtures`):**
+  - Command: `uv run --locked pytest -q <staged_c12b4a9a_src>/tests/domain/test_sp6_review_round11.py -k test_round13_p2_same_target_multi_collision_exact_cap_parity` -> **`1 failed in 1.50s`** (`PublicBundleError: invalid_input: rejected`).
 - **GREEN on Round-14 Oracle (`e4948baa`, `src/` unchanged from `18af411b`):**
-  - `tests/domain/test_sp6_review_round11.py`: `4 passed in 22.08s` (`309` lines `<= 500`), including `8_key_1048576`, `257_key_1048100`, `257_key_1048576`, `nested16_1048576`, `esc_1048576` PASS and `esc_1048577` `REJECTED: PublicBundleError privacy_filter_rejected`.
+  - Command: `uv run --locked pytest -q tests/domain/test_sp6_review_round11.py` (`e4948baa`) -> **`4 passed in 22.08s`** (`309` lines `<= 500`), including `8_key_1048576`, `257_key_1048100`, `257_key_1048576`, `nested16_1048576`, `esc_1048576` PASS and `esc_1048577` `REJECTED: PublicBundleError privacy_filter_rejected`.
