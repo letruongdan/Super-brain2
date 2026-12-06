@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from superbrain.adapters.harness._env_isolation import validate_clean_codex_home_dir
+from superbrain.adapters.harness._isolated_home_pin import codex_allows_auth_json
 from superbrain.adapters.harness._profile_config_checks import (
     canonical_env_digest,
     check_env_mapping_against_recipient,
@@ -271,10 +272,25 @@ def _seal_receipt_validated_binding(
         raise BrainError(ErrorCode.INVALID_INPUT, "receipt profile_config_digest mismatch")
     if receipt.fingerprint.recipient_profile.segment_key() != fingerprint.recipient_profile.segment_key():
         raise BrainError(ErrorCode.INVALID_INPUT, "receipt recipient_profile mismatch")
+    if (
+        fingerprint.os_name != receipt.fingerprint.os_name
+        or fingerprint.host_version != receipt.fingerprint.host_version
+        or fingerprint.harness_id != receipt.fingerprint.harness_id
+        or fingerprint.recipient_profile.harness_id != fingerprint.harness_id
+        or not fingerprint.recipient_profile.is_complete
+        or not receipt.fingerprint.recipient_profile.is_complete
+    ):
+        raise BrainError(ErrorCode.INVALID_INPUT, "receipt fingerprint mismatch or incomplete recipient")
     if not fingerprint.command_argv or any(is_placeholder_argv_token(t) for t in fingerprint.command_argv):
         raise BrainError(ErrorCode.INVALID_INPUT, "runtime command_argv missing or contains placeholder")
     if not match_receipt_command_argv(receipt.fingerprint.command_argv, fingerprint.command_argv):
         raise BrainError(ErrorCode.INVALID_INPUT, "receipt command_argv mismatch")
+    for cli_model in cli_flag_values(fingerprint.command_argv, ("-m", "--model")):
+        if (
+            not cli_model.strip()
+            or digest_bytes(cli_model.strip().encode("utf-8")) != fingerprint.recipient_profile.model_config_digest
+        ):
+            raise BrainError(ErrorCode.INVALID_INPUT, "command_argv -m model disagrees with recipient_profile")
     resolved_exe, exe_bytes = resolve_pinned_file_and_bytes(
         Path(fingerprint.command_argv[0]),
         error_msg="executable command_argv[0] must be a non-symlink absolute regular file",
@@ -329,20 +345,26 @@ def _seal_receipt_validated_binding(
         if codex_home is not None:
             if fingerprint.harness_id != "codex" or fingerprint.recipient_profile.account_digest == "unknown":
                 raise BrainError(ErrorCode.INVALID_INPUT, "CODEX_HOME violates recipient binding")
-            validate_clean_codex_home_dir(Path(codex_home), allow_auth_json=True)
-            auth_res, auth_bytes = resolve_pinned_file_and_bytes(
-                Path(codex_home) / "auth.json",
-                error_msg="invalid CODEX_HOME auth.json",
+            allow_auth = codex_allows_auth_json(
+                fingerprint.harness_id,
+                fingerprint.recipient_profile.account_digest,
+                auth_dict,
             )
-            if (
-                auth_res not in pinned_map
-                or digest_bytes(auth_bytes) != pinned_map[auth_res]
-                or extract_codex_account_digest_bytes(auth_bytes) != fingerprint.recipient_profile.account_digest
-            ):
-                raise BrainError(
-                    ErrorCode.INVALID_INPUT,
-                    "CODEX_HOME auth.json missing from pinned_files or mismatched",
+            validate_clean_codex_home_dir(Path(codex_home), allow_auth_json=allow_auth)
+            if allow_auth:
+                auth_res, auth_bytes = resolve_pinned_file_and_bytes(
+                    Path(codex_home) / "auth.json",
+                    error_msg="invalid CODEX_HOME auth.json",
                 )
+                if (
+                    auth_res not in pinned_map
+                    or digest_bytes(auth_bytes) != pinned_map[auth_res]
+                    or extract_codex_account_digest_bytes(auth_bytes) != fingerprint.recipient_profile.account_digest
+                ):
+                    raise BrainError(
+                        ErrorCode.INVALID_INPUT,
+                        "CODEX_HOME auth.json missing from pinned_files or mismatched",
+                    )
     base_dict = dict(profile_config_base_items) if profile_config_base_items else None
     validated_base = validate_profile_config_base(
         base_dict,

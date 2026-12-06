@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import secrets
 import stat
@@ -565,7 +566,10 @@ def strict_json_loads(raw_text: str) -> object:
     stack: list[object] = [parsed]
     while stack:
         cur = stack.pop()
-        if isinstance(cur, str):
+        if isinstance(cur, float):
+            if not math.isfinite(cur):
+                raise ValueError("non-finite JSON float")
+        elif isinstance(cur, str):
             try:
                 cur.encode("utf-8")
             except UnicodeEncodeError as exc:

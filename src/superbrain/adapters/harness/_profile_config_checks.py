@@ -359,15 +359,15 @@ def check_env_mapping_against_recipient(
     if codex_home is not None:
         if fp.harness_id != "codex" or rp.account_digest == "unknown":
             return "recipient_env_mismatch"
+        allow_auth = openai_key is None
         try:
-            validate_clean_codex_home_dir(Path(codex_home), allow_auth_json=True)
+            validate_clean_codex_home_dir(Path(codex_home), allow_auth_json=allow_auth)
         except BrainError:
             return "recipient_env_mismatch"
-        auth_file = Path(codex_home) / "auth.json"
-        if not is_pinned_regular_file(auth_file):
-            return "recipient_env_mismatch"
-        if _extract_codex_account_digest(auth_file) != rp.account_digest:
-            return "recipient_env_mismatch"
+        if allow_auth:
+            auth_file = Path(codex_home) / "auth.json"
+            if not is_pinned_regular_file(auth_file) or _extract_codex_account_digest(auth_file) != rp.account_digest:
+                return "recipient_env_mismatch"
     elif require_complete and fp.harness_id == "codex" and openai_key is None:
         return "recipient_env_mismatch"
 

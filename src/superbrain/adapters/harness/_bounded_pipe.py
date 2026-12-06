@@ -80,16 +80,23 @@ def communicate_bounded_or_timeout(
     real_communicate: object,
 ) -> tuple[int | None, str, str, bool]:
     """Capture ``proc`` stdout/stderr within ``max_output_bytes`` and ``timeout_s``, flagging overflow."""
+    deadline = time.monotonic() + max(0.0, timeout_s)
     if getattr(type(proc), "communicate", None) is not real_communicate:
-        stdout_text, stderr_text = proc.communicate(timeout=timeout_s)
+        rem_s = deadline - time.monotonic()
+        if rem_s <= 0:
+            raise subprocess.TimeoutExpired(proc.args, timeout=timeout_s)
+        stdout_text, stderr_text = proc.communicate(timeout=rem_s)
+        if time.monotonic() >= deadline:
+            raise subprocess.TimeoutExpired(proc.args, timeout=timeout_s)
         total = len((stdout_text or "").encode("utf-8", errors="replace")) + len(
             (stderr_text or "").encode("utf-8", errors="replace")
         )
+        if time.monotonic() >= deadline:
+            raise subprocess.TimeoutExpired(proc.args, timeout=timeout_s)
         if total > max_output_bytes:
             return int(proc.returncode), "", "", True
         return int(proc.returncode), stdout_text or "", stderr_text or "", False
 
-    deadline = time.monotonic() + max(0.0, timeout_s)
     out_chunks: list[bytes] = []
     err_chunks: list[bytes] = []
     remaining_budget = [max_output_bytes]
@@ -133,19 +140,21 @@ def communicate_bounded_or_timeout(
             raise subprocess.TimeoutExpired(proc.args, timeout=timeout_s)
         wake_event.wait(timeout=rem)
 
-    if overflow_flag[0]:
-        return exit_slot[0], "", "", True
     if time.monotonic() >= deadline:
         raise subprocess.TimeoutExpired(proc.args, timeout=timeout_s)
+    if overflow_flag[0]:
+        return exit_slot[0], "", "", True
 
     t_out.join(timeout=max(0.0, deadline - time.monotonic()))
     t_err.join(timeout=max(0.0, deadline - time.monotonic()))
-    if overflow_flag[0]:
-        return exit_slot[0], "", "", True
     if t_out.is_alive() or t_err.is_alive() or time.monotonic() >= deadline:
         raise subprocess.TimeoutExpired(proc.args, timeout=timeout_s)
+    if overflow_flag[0]:
+        return exit_slot[0], "", "", True
     out_text = b"".join(out_chunks).decode("utf-8", errors="replace")
     err_text = b"".join(err_chunks).decode("utf-8", errors="replace")
+    if time.monotonic() >= deadline:
+        raise subprocess.TimeoutExpired(proc.args, timeout=timeout_s)
     return exit_slot[0], out_text, err_text, False
 
 

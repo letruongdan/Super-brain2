@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import sys
 import threading
 import weakref
@@ -17,8 +16,9 @@ from superbrain.adapters.harness._env_isolation import (
     _is_profile_bound_env_key,
     _validate_env_key,
     assemble_isolated_review_env,
-    build_scratch_isolated_home_env,
+    cleanup_owned_isolated_home_tree,
 )
+from superbrain.adapters.harness._isolated_home_pin import OwnedIsolatedHomeTree, prepare_runner_isolated_home
 from superbrain.adapters.harness._process_identity import (
     ProcessIdentity,
     ProcessTreeExitObservation,
@@ -43,30 +43,17 @@ from superbrain.adapters.harness._profile_binding import (
     read_verified_run_output,
     verify_runtime_executable_and_binding,
 )
-from superbrain.adapters.harness._profile_binding import (
-    derive_profile_config_digest as derive_profile_config_digest,
-)
+from superbrain.adapters.harness._profile_binding import derive_profile_config_digest as derive_profile_config_digest
 from superbrain.adapters.harness._profile_config_checks import (
     cli_flag_values,
     extract_expected_claude_model,
-    lookup_case_insensitive,
     validate_authorized_env_allowlist,
 )
-from superbrain.adapters.harness._receipt_verify import (
-    REQUIRED_O9_PROBES as REQUIRED_O9_PROBES,
-)
-from superbrain.adapters.harness._receipt_verify import (
-    verify_review_host_receipt as verify_review_host_receipt,
-)
-from superbrain.adapters.harness._scratch_pin import (
-    PinnedScratchDir,
-)
-from superbrain.adapters.harness._scratch_pin import (
-    is_reparse_or_symlink as is_reparse_or_symlink,
-)
-from superbrain.adapters.harness._scratch_pin import (
-    open_pinned_scratch_dir as open_pinned_scratch_dir,
-)
+from superbrain.adapters.harness._receipt_verify import REQUIRED_O9_PROBES as REQUIRED_O9_PROBES
+from superbrain.adapters.harness._receipt_verify import verify_review_host_receipt as verify_review_host_receipt
+from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
+from superbrain.adapters.harness._scratch_pin import is_reparse_or_symlink as is_reparse_or_symlink
+from superbrain.adapters.harness._scratch_pin import open_pinned_scratch_dir as open_pinned_scratch_dir
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.skill_review import (
@@ -289,26 +276,20 @@ class GuardedReviewRunner:
                     fallback_reason="scratch_dir_busy",
                 )
             pinned_scratch = scratch_pin.resolved_path
+            owned_iso: OwnedIsolatedHomeTree | None = None
             scratch_iso_root: Path | None = None
             scratch_iso_env: dict[str, str] | None = None
-            pre_existing_iso_home = True
             if use_iso:
-                iso_candidate = pinned_scratch / "isolated_home"
-                pre_existing_iso_home = iso_candidate.exists() or is_reparse_or_symlink(iso_candidate)
-                allow_auth = (
-                    current_fingerprint.harness_id == "codex"
-                    and current_fingerprint.recipient_profile.account_digest != "unknown"
-                    and not bool(lookup_case_insensitive(self._authorized_env, "OPENAI_API_KEY"))
-                )
                 try:
-                    scratch_iso_root, scratch_iso_env = build_scratch_isolated_home_env(
+                    owned_iso = prepare_runner_isolated_home(
                         pinned_scratch,
                         harness_id=current_fingerprint.harness_id,
-                        allow_codex_auth_json=allow_auth,
+                        account_digest=current_fingerprint.recipient_profile.account_digest,
+                        authorized_env=self._authorized_env,
                     )
+                    scratch_iso_root = owned_iso.root_path
+                    scratch_iso_env = owned_iso.env_map
                 except BrainError:
-                    if not pre_existing_iso_home:
-                        shutil.rmtree(iso_candidate, ignore_errors=True)
                     return ReviewRunResult(
                         spawned=False,
                         verdict=ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "pinned_config_drifted"),
@@ -321,6 +302,7 @@ class GuardedReviewRunner:
                 return self._run_inside_pinned_scratch(
                     scratch_pin=scratch_pin,
                     pinned_scratch=pinned_scratch,
+                    owned_iso=owned_iso,
                     scratch_iso_root=scratch_iso_root,
                     scratch_iso_env=scratch_iso_env,
                     verdict=verdict,
@@ -329,14 +311,19 @@ class GuardedReviewRunner:
                     request=request,
                 )
             finally:
-                if use_iso and scratch_iso_root is not None and not pre_existing_iso_home:
-                    shutil.rmtree(scratch_iso_root, ignore_errors=True)
+                if owned_iso is not None and not owned_iso.pre_existing:
+                    cleanup_owned_isolated_home_tree(
+                        owned_iso.root_path,
+                        expected_root_phys=owned_iso.root_physical_id,
+                        expected_dir_phys=dict(owned_iso.dir_physical_ids),
+                    )
 
     def _run_inside_pinned_scratch(
         self,
         *,
         scratch_pin: PinnedScratchDir,
         pinned_scratch: Path,
+        owned_iso: OwnedIsolatedHomeTree | None,
         scratch_iso_root: Path | None,
         scratch_iso_env: dict[str, str] | None,
         verdict: ReviewProfileVerdict,
@@ -416,6 +403,8 @@ class GuardedReviewRunner:
                         authorized_env=self._authorized_env,
                         isolated_home_env=scratch_iso_env,
                         isolated_home_root=scratch_iso_root,
+                        expected_iso_root_phys=(owned_iso.root_physical_id if owned_iso is not None else None),
+                        expected_iso_dir_phys=(dict(owned_iso.dir_physical_ids) if owned_iso is not None else None),
                     ):
                         spawn_entered = True
                         run_res = spawn_bounded_process_observed(
@@ -544,7 +533,10 @@ class GuardedReviewRunner:
                             or raw_out != persisted_out.payload_bytes
                             or digest_bytes(raw_out) != persisted_out.payload_sha256
                         ):
-                            scratch_pin.delete_regular_child("review_output.json")
+                            scratch_pin.delete_regular_child(
+                                "review_output.json",
+                                expected_physical_id=persisted_out.file_physical_id,
+                            )
                             fallback_reason = "unsafe_output_path"
                         else:
                             output_path = candidate_output

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 from superbrain.adapters.harness._env_isolation import (
@@ -12,6 +12,13 @@ from superbrain.adapters.harness._env_isolation import (
     reject_case_variant_duplicates,
     validate_clean_codex_home_dir,
     validate_clean_isolated_home_tree,
+)
+from superbrain.adapters.harness._isolated_home_pin import (
+    codex_allows_auth_json,
+    pin_codex_home_for_spawn,
+    pin_isolated_home_tree_for_launch,
+    resolve_effective_codex_home,
+    verify_codex_home_preflight,
 )
 from superbrain.adapters.harness._profile_config_checks import (
     canonical_env_digest as _canonical_env_digest,
@@ -60,7 +67,6 @@ from superbrain.adapters.harness._profile_seal import open_pinned_readonly_bytes
 from superbrain.adapters.harness._profile_seal import pin_readonly_files_for_launch as pin_readonly_files_for_launch
 from superbrain.adapters.harness._profile_seal import read_verified_run_output as read_verified_run_output
 from superbrain.adapters.harness._profile_seal import verify_binding_seal as _verify_binding_seal
-from superbrain.adapters.harness._scratch_pin import is_reparse_or_symlink
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
@@ -123,9 +129,7 @@ def _codex_allows_auth_json(
     fingerprint: ReviewProfileFingerprint,
     authorized_env: Mapping[str, str] | None,
 ) -> bool:
-    if fingerprint.harness_id != "codex" or fingerprint.recipient_profile.account_digest == "unknown":
-        return False
-    return not bool(authorized_env and _lookup_case_insensitive(authorized_env, "OPENAI_API_KEY"))
+    return codex_allows_auth_json(fingerprint.harness_id, fingerprint.recipient_profile.account_digest, authorized_env)
 
 
 def _verify_bound_config_digest(
@@ -153,11 +157,14 @@ def _verify_bound_config_digest(
         return usage
     use_iso, effective_auth, effective_iso_root, effective_placeholders = usage
     if effective_iso_root is not None:
+        explicit_codex, _, _ = resolve_effective_codex_home(authorized_env, isolated_home_env)
         try:
             validate_clean_isolated_home_tree(
                 effective_iso_root,
                 harness_id=current_fingerprint.harness_id,
-                allow_codex_auth_json=_codex_allows_auth_json(current_fingerprint, authorized_env),
+                allow_codex_auth_json=(
+                    explicit_codex is None and _codex_allows_auth_json(current_fingerprint, authorized_env)
+                ),
             )
         except BrainError:
             return "pinned_config_drifted"
@@ -262,17 +269,20 @@ def build_authorized_profile_binding(
             raise BrainError(ErrorCode.INVALID_INPUT, f"authorized_env violates recipient binding: {sem_err}")
         codex_home = _lookup_case_insensitive(cleaned_auth, "CODEX_HOME")
         if codex_home is not None:
-            auth_res, auth_bytes = _resolve_pinned_file_and_bytes(
-                Path(codex_home) / "auth.json",
-                error_msg="invalid CODEX_HOME auth.json",
-            )
-            if _extract_codex_account_digest_bytes(auth_bytes) != fingerprint.recipient_profile.account_digest:
-                raise BrainError(ErrorCode.INVALID_INPUT, "CODEX_HOME auth.json violates recipient binding")
-            auth_sha = digest_bytes(auth_bytes)
-            prior_auth = file_digest_map.get(auth_res)
-            if prior_auth is not None and prior_auth != auth_sha:
-                raise BrainError(ErrorCode.INVALID_INPUT, "pinned file digest mismatch")
-            file_digest_map[auth_res] = auth_sha
+            if _codex_allows_auth_json(fingerprint, cleaned_auth):
+                auth_res, auth_bytes = _resolve_pinned_file_and_bytes(
+                    Path(codex_home) / "auth.json",
+                    error_msg="invalid CODEX_HOME auth.json",
+                )
+                if _extract_codex_account_digest_bytes(auth_bytes) != fingerprint.recipient_profile.account_digest:
+                    raise BrainError(ErrorCode.INVALID_INPUT, "CODEX_HOME auth.json violates recipient binding")
+                auth_sha = digest_bytes(auth_bytes)
+                prior_auth = file_digest_map.get(auth_res)
+                if prior_auth is not None and prior_auth != auth_sha:
+                    raise BrainError(ErrorCode.INVALID_INPUT, "pinned file digest mismatch")
+                file_digest_map[auth_res] = auth_sha
+            else:
+                validate_clean_codex_home_dir(Path(codex_home), allow_auth_json=False)
 
     for cli_model in _cli_flag_values(fingerprint.command_argv, ("-m", "--model")):
         if (
@@ -410,25 +420,14 @@ def verify_runtime_executable_and_binding(
         if env_err is not None:
             return env_err
 
-    if current_fingerprint.harness_id == "codex" and isolated_home_env is not None:
-        iso_codex = _lookup_case_insensitive(isolated_home_env, "CODEX_HOME")
-        if iso_codex is not None:
-            allow_auth = _codex_allows_auth_json(current_fingerprint, authorized_env)
-            try:
-                validate_clean_codex_home_dir(Path(iso_codex), allow_auth_json=allow_auth)
-            except BrainError:
-                return "pinned_config_drifted"
-            codex_auth = Path(iso_codex) / "auth.json"
-            if allow_auth:
-                try:
-                    _, auth_bytes = _resolve_pinned_file_and_bytes(codex_auth, error_msg="recipient_env_mismatch")
-                except BrainError:
-                    return "recipient_env_mismatch"
-                if (
-                    _extract_codex_account_digest_bytes(auth_bytes)
-                    != current_fingerprint.recipient_profile.account_digest
-                ):
-                    return "recipient_env_mismatch"
+    codex_preflight_err = verify_codex_home_preflight(
+        harness_id=current_fingerprint.harness_id,
+        account_digest=current_fingerprint.recipient_profile.account_digest,
+        authorized_env=authorized_env,
+        isolated_home_env=isolated_home_env,
+    )
+    if codex_preflight_err is not None:
+        return codex_preflight_err
 
     if profile_binding is not None:
         return _verify_bound_config_digest(
@@ -455,6 +454,8 @@ def pin_and_verify_profile_for_spawn(
     authorized_env: Mapping[str, str] | None = None,
     isolated_home_env: Mapping[str, str] | None = None,
     isolated_home_root: Path | None = None,
+    expected_iso_root_phys: PhysicalObjectId | None = None,
+    expected_iso_dir_phys: Mapping[Path, PhysicalObjectId] | None = None,
 ) -> Iterator[None]:
     """Hold non-writable/non-deletable Win32 read handles on exe, pinned files, and CLI configs across launch."""
     if not _verify_binding_seal(profile_binding):
@@ -540,27 +541,27 @@ def pin_and_verify_profile_for_spawn(
             )
             if env_err is not None:
                 raise BrainError(ErrorCode.INVALID_INPUT, env_err)
-        if current_fingerprint.harness_id == "codex":
-            explicit_codex = _lookup_case_insensitive(authorized_env, "CODEX_HOME") if authorized_env else None
-            effective_codex = explicit_codex or (
-                _lookup_case_insensitive(isolated_home_env, "CODEX_HOME") if isolated_home_env else None
+        iso_recheck: Callable[[], None] | None = None
+        explicit_codex, _, _ = resolve_effective_codex_home(authorized_env, isolated_home_env)
+        if isolated_home_root is not None:
+            iso_recheck = pin_isolated_home_tree_for_launch(
+                isolated_home_root,
+                stack,
+                harness_id=current_fingerprint.harness_id,
+                allow_codex_auth_json=(
+                    explicit_codex is None and _codex_allows_auth_json(current_fingerprint, authorized_env)
+                ),
+                expected_root_phys=expected_iso_root_phys,
+                expected_dir_phys=expected_iso_dir_phys,
             )
-            if effective_codex is not None:
-                allow_auth = _codex_allows_auth_json(current_fingerprint, authorized_env)
-                codex_auth = Path(effective_codex) / "auth.json"
-                if is_reparse_or_symlink(codex_auth) or explicit_codex is not None or codex_auth.exists() or allow_auth:
-                    if current_fingerprint.recipient_profile.account_digest == "unknown":
-                        raise BrainError(ErrorCode.INVALID_INPUT, "recipient_env_mismatch")
-                    _, auth_bytes = _get_locked(codex_auth)
-                    if (
-                        _extract_codex_account_digest_bytes(auth_bytes)
-                        != current_fingerprint.recipient_profile.account_digest
-                    ):
-                        raise BrainError(ErrorCode.INVALID_INPUT, "recipient_env_mismatch")
-                try:
-                    validate_clean_codex_home_dir(Path(effective_codex), allow_auth_json=allow_auth)
-                except BrainError as exc:
-                    raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
+        codex_recheck = pin_codex_home_for_spawn(
+            harness_id=current_fingerprint.harness_id,
+            account_digest=current_fingerprint.recipient_profile.account_digest,
+            authorized_env=authorized_env,
+            isolated_home_env=isolated_home_env,
+            stack=stack,
+            get_locked_fn=_get_locked,
+        )
 
         cfg_err = _verify_bound_config_digest(
             profile_binding=profile_binding,
@@ -575,5 +576,9 @@ def pin_and_verify_profile_for_spawn(
         )
         if cfg_err is not None:
             raise BrainError(ErrorCode.INVALID_INPUT, cfg_err)
+        if iso_recheck is not None:
+            iso_recheck()
+        if codex_recheck is not None:
+            codex_recheck()
 
         yield
