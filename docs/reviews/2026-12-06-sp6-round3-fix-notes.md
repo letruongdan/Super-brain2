@@ -3,7 +3,7 @@
 - **Target branch:** `sp6_parallel_work`
 - **Remediated baseline:** `eb7de8d4ff25b8fef2774677083116ff19513e40` (Round-2 remediation commit)
 - **Independent reviewer:** Fresh `research` subagent (`e24f039d-f0f9-4e69-a6a8-81f1d2d2ab26`)
-- **Regression suite:** [`tests/domain/test_sp6_review_round3.py`](../../tests/domain/test_sp6_review_round3.py)
+- **Regression suite:** [`tests/domain/test_sp6_review_round3.py`](../../tests/domain/test_sp6_review_round3.py) *(Note: Round-4 follow-ups for `P1-1` and `P2-1` are superseded and closed in [`2026-12-06-sp6-round4-fix-notes.md`](2026-12-06-sp6-round4-fix-notes.md) and [`test_sp6_review_round4.py`](../../tests/domain/test_sp6_review_round4.py); `P1-2` and `P2-2` below remain closed.)*
 
 All findings below follow the mandatory 3-part structure from [`skills/review-lens/SKILL.md`](../../skills/review-lens/SKILL.md): **Invariant**, **Sibling sweep**, and complete **11-Lens table**.
 

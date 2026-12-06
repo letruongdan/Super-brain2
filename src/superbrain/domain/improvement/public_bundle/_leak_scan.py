@@ -30,44 +30,45 @@ _BLOCKED_SECRET_FILENAME_RE = re.compile(
 )
 
 
-def _is_scheme_char(ch: str) -> bool:
-    return ch.isascii() and (ch.isalnum() or ch in "+.-")
+_URL_SEGMENT_RE = re.compile(r"\S*")
 
 
 def _has_url_userinfo(text: str) -> bool:
     """Linear-time scan matching SP1 userinfo rules (``user:pass@host`` or ``token@host``)."""
-    n = len(text)
-    pos = 0
-    while pos < n:
-        sep = text.find("://", pos)
-        if sep < 0:
-            return False
-        scheme_start = sep
-        while scheme_start > 0 and _is_scheme_char(text[scheme_start - 1]):
-            scheme_start -= 1
-        has_valid_scheme = scheme_start < sep and text[scheme_start].isascii() and text[scheme_start].isalpha()
-        start = sep + 3
-        seg_end = start
-        while seg_end < n and not text[seg_end].isspace():
-            seg_end += 1
-        if has_valid_scheme and seg_end > start:
-            seg_last_at = text.rfind("@", start, seg_end)
-            if seg_last_at > start:
-                colon = text.find(":", start, seg_end)
-                has_cred_colon = colon > start and not any(ch in "/?#" for ch in text[start:colon])
-                if has_cred_colon:
-                    if seg_last_at > colon + 1 and seg_last_at + 1 < seg_end and text[seg_last_at + 1] not in "/?#":
-                        return True
-                else:
-                    stop = seg_end
-                    for ch in ("/", "?", "#"):
-                        idx = text.find(ch, start, stop)
-                        if idx != -1:
-                            stop = idx
-                    at = text.rfind("@", start, stop)
-                    if at > start and at + 1 < stop:
-                        return True
-        pos = max(seg_end, start)
+    if "://" not in text or "@" not in text:
+        return False
+    seg_end = seg_last_at = -1
+    find = text.find
+    rfind = text.rfind
+    index = find("://")
+    while index != -1:
+        start = index + 3
+        if start > seg_end:
+            seg = _URL_SEGMENT_RE.match(text, start)
+            seg_end = seg.end() if seg is not None else start
+            seg_last_at = rfind("@", start, seg_end)
+        if seg_last_at <= start:
+            index = find("://", seg_end if seg_end > start else start)
+            continue
+        colon = find(":", start, seg_end)
+        cred = (
+            colon != -1
+            and find("/", start, colon) == -1
+            and find("?", start, colon) == -1
+            and find("#", start, colon) == -1
+        )
+        if cred:
+            at = seg_last_at
+        else:
+            stop = seg_end
+            for sep in ("/", "?", "#"):
+                pos = find(sep, start, stop)
+                if pos != -1:
+                    stop = pos
+            at = rfind("@", start, stop)
+        if at > start:
+            return True
+        index = find("://", start)
     return False
 _ABS_PATH_RE = re.compile(
     r"(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s\"'<>]+|\\\\[A-Za-z0-9._-]+\\[^\s\"'<>]+"

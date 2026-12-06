@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Iterable
 from dataclasses import replace
@@ -20,10 +21,16 @@ from superbrain.domain.improvement.public_bundle import (
     RejectCode,
 )
 
+_METADATA_CHUNK_SIZE = 128
+_HEX_CLEAN_RE = re.compile(r"^[0-9a-fA-F]+$")
+_SUBTOKEN_SPLIT_RE = re.compile(r"[-_.]+")
+_PLAIN_SLUG_SUBTOKEN_RE = re.compile(r"^(?:[a-z]{3,}|\d+|[a-z]{1,12}\d{1,4}|[a-z]\d{1,2}[a-z])$")
+
 
 def make_privacy_public_filter(filter_policy: FilterPolicy | None = None) -> PublicFilterFn:
     """Build a fail-closed ``PublicFilterFn`` wired to SP1 ``PrivacyFilter`` (rejects non-UTF-8)."""
     policy, privacy = filter_policy if filter_policy is not None else FilterPolicy(), PrivacyFilter()
+    path_policy = replace(policy, entropy_min_length=4096, entropy_min_bits=8.0)
 
     def apply_filter(raw_bytes: bytes, rel_path: str) -> bytes:
         if type(raw_bytes) is not bytes:
@@ -32,27 +39,16 @@ def make_privacy_public_filter(filter_policy: FilterPolicy | None = None) -> Pub
             text = raw_bytes.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise PublicBundleError(
-                RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, "non-utf8 resource rejected"
+                RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, "non-utf8 public resource rejected"
             ) from exc
         _check_public_path_privacy(
             privacy,
-            (rel_path,),
+            rel_path,
             policy,
+            path_policy,
             "privacy filter rejected resource path",
         )
-        try:
-            safe = privacy.apply({"content": text}, policy)
-        except BrainError as exc:
-            raise PublicBundleError(
-                RejectCode.PRIVACY_FILTER_REJECTED, exc.code, "privacy filter rejected resource"
-            ) from exc
-        if (
-            safe.redacted_count > 0
-            or safe.stripped_keys_count > 0
-            or not isinstance(safe.value, dict)
-            or safe.value.get("content") != text
-        ):
-            raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, "privacy rejected")
+        _apply_strict(privacy, {"content": text}, policy, "privacy filter rejected resource")
         return raw_bytes
 
     return apply_filter
@@ -75,10 +71,6 @@ def _apply_strict(privacy: PrivacyFilter, payload: dict[str, JsonValue], policy:
         raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, err_msg)
 
 
-_HUMAN_WORD_RE = re.compile(r"^(?:[a-z]+|[A-Z]+|[A-Z][a-z]+|\d+|[vV]\d+)$")
-_HEX_RE = re.compile(r"^[0-9a-fA-F]{6,}$")
-
-
 def _strip_benign_ext(segment: str) -> str:
     base, dot, ext = segment.rpartition(".")
     if dot and base and 1 <= len(ext) <= 5 and ext.isascii() and ext.islower() and ext.isalpha():
@@ -86,48 +78,98 @@ def _strip_benign_ext(segment: str) -> str:
     return segment
 
 
-def _is_opaque_token_segment(segment: str) -> bool:
-    stem = _strip_benign_ext(segment)
-    if not stem:
-        return False
-    if any(ch in "+=:@" for ch in stem) or _HEX_RE.fullmatch(stem) is not None:
-        return True
-    if len(stem) >= 6 and stem.isupper():
-        return True
-    parts = re.split(r"[-_.]", stem)
-    return any(p and _HUMAN_WORD_RE.fullmatch(p) is None for p in parts)
-
-
-def _extract_opaque_runs(path: str) -> list[str]:
-    runs: list[str] = []
-    cur: list[str] = []
-    for seg in path.split("/"):
-        if _is_opaque_token_segment(seg):
-            cur.append(_strip_benign_ext(seg))
+def _max_window_entropy(text: str, window: int) -> float:
+    """Compute exact sliding-window Shannon entropy over ``text`` in ``O(len(text))`` time."""
+    if window <= 0 or len(text) < window:
+        return 0.0
+    counts: dict[str, int] = {}
+    for ch in text[:window]:
+        counts[ch] = counts.get(ch, 0) + 1
+    inv_win = 1.0 / window
+    best = -sum((c * inv_win) * math.log2(c * inv_win) for c in counts.values())
+    for idx in range(window, len(text)):
+        out_ch = text[idx - window]
+        if counts[out_ch] == 1:
+            del counts[out_ch]
         else:
-            if len(cur) >= 2:
-                runs.extend(("/".join(cur), "".join(cur)))
-            cur = []
-    if len(cur) >= 2:
-        runs.extend(("/".join(cur), "".join(cur)))
-    return runs
+            counts[out_ch] -= 1
+        in_ch = text[idx]
+        counts[in_ch] = counts.get(in_ch, 0) + 1
+        cur = -sum((c * inv_win) * math.log2(c * inv_win) for c in counts.values())
+        if cur > best:
+            best = cur
+    return best
 
 
 def _check_public_path_privacy(
     privacy: PrivacyFilter,
-    paths: tuple[str, ...] | list[str],
+    path: str,
     policy: FilterPolicy,
+    path_policy: FilterPolicy,
     err_msg: str,
 ) -> None:
-    if not paths:
-        return
-    path_policy = replace(policy, entropy_min_length=4096, entropy_min_bits=8.0)
-    _apply_strict(privacy, {"paths": _jstrs(paths)}, path_policy, err_msg)
-    segments = [seg for path in paths for seg in path.split("/")]
-    _apply_strict(privacy, {"path_parts": _jstrs(segments)}, policy, err_msg)
-    opaque_runs = [run for path in paths for run in _extract_opaque_runs(path)]
-    if opaque_runs:
-        _apply_strict(privacy, {"opaque_runs": _jstrs(opaque_runs)}, policy, err_msg)
+    """Validate one path across full SP1 structural rules, segment entropy, and split-secret projections."""
+    segs = path.split("/") if path else []
+    stems = [*segs[:-1], _strip_benign_ext(segs[-1])] if segs else []
+
+    # Layer 1: SP1 non-entropy structural rules on raw path + every slash-collapsed suffix.
+    non_ent = [path]
+    for i in range(len(segs)):
+        if len(segs) - i >= 2:
+            non_ent.append("".join(segs[i:]))
+            non_ent.append("".join(stems[i:]))
+    _apply_strict(privacy, {"paths": _jstrs(non_ent)}, path_policy, err_msg)
+
+    # Layer 2: SP1 full policy (including entropy) on every individual segment and final filename stem.
+    seg_checks = [*segs, stems[-1]] if stems and stems[-1] != segs[-1] else segs
+    if seg_checks:
+        _apply_strict(privacy, {"path_parts": _jstrs(seg_checks)}, policy, err_msg)
+
+    # Layer 3: Cross-segment split-secret projections (skipping literal 'skills' archive root only).
+    payload = stems[1:] if len(stems) >= 2 and stems[0] == "skills" else stems
+    streams: list[str] = []
+
+    if any(any(ch.isupper() or ch in "+=:@" for ch in seg) for seg in payload):
+        s_case = "".join(seg for seg in payload if not (len(seg) >= 3 and seg.islower() and seg.isalpha()))
+        if len(s_case) > max((len(seg) for seg in payload), default=0):
+            streams.append(s_case)
+
+    hex_parts: list[str] = []
+    for seg in payload:
+        cleaned = seg.replace("-", "").replace("_", "")
+        if cleaned and _HEX_CLEAN_RE.fullmatch(cleaned):
+            hex_parts.append(cleaned)
+    hex_stream = "".join(hex_parts) if len(hex_parts) >= 2 else ""
+    if hex_stream:
+        streams.append(hex_stream)
+
+    short_parts = [seg for seg in payload if 0 < len(seg) <= 5]
+    if len(short_parts) >= 2:
+        streams.append("".join(short_parts))
+
+    non_slug = [
+        part
+        for seg in payload
+        for part in _SUBTOKEN_SPLIT_RE.split(seg)
+        if part and _PLAIN_SLUG_SUBTOKEN_RE.fullmatch(part) is None
+    ]
+    if len(non_slug) >= 2:
+        streams.append("".join(non_slug))
+
+    if streams:
+        _apply_strict(privacy, {"path_streams": _jstrs(streams)}, policy, err_msg)
+
+    if (
+        len(hex_stream) >= policy.entropy_min_length
+        and any(ch.isdigit() for ch in hex_stream)
+        and any(ch.isalpha() for ch in hex_stream)
+        and len(set(hex_stream.lower())) >= 10
+    ):
+        raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, err_msg)
+
+    alnum = "".join(ch for seg in payload for ch in seg if ch.isalnum())
+    if len(payload) >= 2 and _max_window_entropy(alnum, policy.entropy_min_length) >= policy.entropy_min_bits + 0.35:
+        raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, err_msg)
 
 
 def assert_archive_privacy_clean(archive: PublicBundleArchive, filter_policy: FilterPolicy | None = None) -> None:
@@ -139,52 +181,94 @@ def assert_archive_privacy_clean(archive: PublicBundleArchive, filter_policy: Fi
         raise PublicBundleError(
             RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, "unexpected bundle format version"
         )
-    # Free-text fields + "/" path segments get full policy (entropy + patterns + blocked paths); unsplit paths also run
-    # all pattern/blocked-path/credential rules without false-positive entropy redaction across benign "/" path joins.
-    manifest_payload: dict[str, JsonValue] = {
-        "bundle_sequence": manifest.bundle_sequence,
-        "target_destination_parts": _jstrs(manifest.target_destination.split("/")),
-        "bundle_license": manifest.bundle_license,
-        "skills": [
-            {
-                "public_id": _public_id_struct(s.public_id),
-                "summary": s.summary,
-                "license_spdx": s.license_spdx,
-                "resources": [
-                    {
-                        "bundle_path_parts": _jstrs(r.bundle_path.split("/")),
-                        "digest": r.sha256,
-                        "size_bytes": r.size_bytes,
-                        "license_spdx": r.license_spdx,
-                        "attribution": r.attribution,
-                    }
-                    for r in s.resources
-                ],
-            }
-            for s in manifest.skills
-        ],
-        "revocations": [
-            {"public_id": _public_id_struct(r.public_id), "reason_code": r.reason_code.value}
-            for r in manifest.revocations
-        ],
-    }
-    _apply_strict(privacy, manifest_payload, policy, "privacy filter rejected manifest metadata")
-    all_paths = [
-        manifest.target_destination,
-        *(r.bundle_path for s in manifest.skills for r in s.resources),
-        *(f.bundle_path for f in archive.files),
-    ]
-    _check_public_path_privacy(
+    _apply_strict(
         privacy,
-        all_paths,
+        {"bundle_sequence": manifest.bundle_sequence, "bundle_license": manifest.bundle_license},
         policy,
+        "privacy filter rejected manifest metadata",
+    )
+    _apply_strict(
+        privacy,
+        {"published_at": manifest.published_at},
+        path_policy,
         "privacy filter rejected manifest paths",
     )
-    path_payload: dict[str, JsonValue] = {
-        "published_at": manifest.published_at,
-        "revoked_at": _jstrs(r.revoked_at for r in manifest.revocations),
-    }
-    _apply_strict(privacy, path_payload, path_policy, "privacy filter rejected manifest paths")
+    _check_public_path_privacy(
+        privacy,
+        manifest.target_destination,
+        policy,
+        path_policy,
+        "privacy filter rejected manifest paths",
+    )
+    for skill in manifest.skills:
+        _apply_strict(
+            privacy,
+            {
+                "public_id": _public_id_struct(skill.public_id),
+                "summary": skill.summary,
+                "license_spdx": skill.license_spdx,
+            },
+            policy,
+            "privacy filter rejected manifest metadata",
+        )
+        for i in range(0, len(skill.resources), _METADATA_CHUNK_SIZE):
+            chunk = skill.resources[i : i + _METADATA_CHUNK_SIZE]
+            _apply_strict(
+                privacy,
+                {
+                    "resources": [
+                        {
+                            "digest": r.sha256,
+                            "size_bytes": r.size_bytes,
+                            "license_spdx": r.license_spdx,
+                            "attribution": r.attribution,
+                        }
+                        for r in chunk
+                    ]
+                },
+                policy,
+                "privacy filter rejected manifest metadata",
+            )
+    for i in range(0, len(manifest.revocations), _METADATA_CHUNK_SIZE):
+        rev_chunk = manifest.revocations[i : i + _METADATA_CHUNK_SIZE]
+        _apply_strict(
+            privacy,
+            {
+                "revocations": [
+                    {"public_id": _public_id_struct(r.public_id), "reason_code": r.reason_code.value}
+                    for r in rev_chunk
+                ]
+            },
+            policy,
+            "privacy filter rejected manifest metadata",
+        )
+        _apply_strict(
+            privacy,
+            {"revoked_at": _jstrs(r.revoked_at for r in rev_chunk)},
+            path_policy,
+            "privacy filter rejected manifest paths",
+        )
+
+    seen_paths: set[str] = set()
+    ordered_paths: list[str] = []
+    raw_paths = (
+        *(r.bundle_path for s in manifest.skills for r in s.resources),
+        *(f.bundle_path for f in archive.files),
+    )
+    for raw_path in raw_paths:
+        if raw_path not in seen_paths:
+            seen_paths.add(raw_path)
+            ordered_paths.append(raw_path)
+    for bp in ordered_paths:
+        _check_public_path_privacy(privacy, bp, policy, path_policy, "privacy filter rejected manifest paths")
+        if bp.startswith("skills/"):
+            parts = bp.split("/", 2)
+            if len(parts) == 3 and parts[2] not in seen_paths:
+                seen_paths.add(parts[2])
+                _check_public_path_privacy(
+                    privacy, parts[2], policy, path_policy, "privacy filter rejected manifest paths"
+                )
+
     for f in archive.files:
         try:
             text = f.content_bytes.decode("utf-8")
@@ -192,5 +276,4 @@ def assert_archive_privacy_clean(archive: PublicBundleArchive, filter_policy: Fi
             raise PublicBundleError(
                 RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, "non-utf8 public bundle file"
             ) from exc
-        file_payload: dict[str, JsonValue] = {"bundle_path_parts": _jstrs(f.bundle_path.split("/")), "content": text}
-        _apply_strict(privacy, file_payload, policy, "privacy filter rejected bundle file")
+        _apply_strict(privacy, {"content": text}, policy, "privacy filter rejected bundle file")
