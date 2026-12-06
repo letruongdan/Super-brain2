@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from superbrain.core._kernel_approval import RISK_POLICY_VERSION, ApprovalChannel, ApprovalMessage
 from superbrain.core._kernel_base import (
@@ -76,6 +76,14 @@ class LockHwmState:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
 
 
+def _chk_rev_map(rmap: Mapping[Any, object], ktype: type[object]) -> None:
+    for k, rv in rmap.items():
+        if (not isinstance(k, ktype) or type(rv) is not tuple or len(rv) != 2
+                or not isinstance(rv[0], RevocationReasonCode)):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid revocation entry")
+        require_canonical_timestamp(rv[1])
+
+
 @dataclass(frozen=True)
 class PolicyBundleState:
     """Security-store state governing public bundle exports, quarantines, revocations, and reconciliation."""
@@ -112,6 +120,13 @@ class PolicyBundleState:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
         if any(not isinstance(p, RepoExportPolicy) or k != p.repo_id for k, p in self.repo_policies.items()):
             raise BrainError(ErrorCode.INVALID_INPUT, "repo_policies key mismatch")
+        for mp, kt in ((self.revoked_skill_ids, str), (self.revoked_rights_digests, str),
+                       (self.revoked_skill_refs, SkillRef), (self.revoked_public_ids, PublicSkillId)):
+            _chk_rev_map(mp, kt)
+        for sid in self.revoked_skill_ids:
+            require_opaque_id(sid, label="skill_id")
+        for rdig in self.revoked_rights_digests:
+            require_sha256_digest(rdig)
 
 
 def _require_policy_v2(policy: PolicyBundleState) -> None:
@@ -214,28 +229,19 @@ def compute_required_revocations(
             if intent.status is ExportIntentStatus.MAYBE_EXPORTED and reason is RevocationReasonCode.OWNER_REVOKED:
                 reason = RevocationReasonCode.MAYBE_EXPORTED_WITHDRAWN
             if skill.public_id not in collected:
-                collected[skill.public_id] = PublicRevocationEntry(
-                    public_id=skill.public_id, reason_code=reason, revoked_at=effective_ts
-                )
+                collected[skill.public_id] = PublicRevocationEntry(skill.public_id, reason, effective_ts)
     for public_id, (reason, ts) in sorted(
         policy.revoked_public_ids.items(), key=lambda item: (item[0].public_name, item[0].bundle_digest)
     ):
         if public_id not in collected:
             effective_ts = fallback_timestamp if ts == _DEFAULT_EPOCH_TS else ts
-            collected[public_id] = PublicRevocationEntry(
-                public_id=public_id, reason_code=reason, revoked_at=effective_ts
-            )
+            collected[public_id] = PublicRevocationEntry(public_id, reason, effective_ts)
     return tuple(sorted(collected.values(), key=lambda e: (e.public_id.public_name, e.public_id.bundle_digest)))
 
 
 def commit_export_intent(
-    policy: PolicyBundleState,
-    lock: LockHwmState,
-    *,
-    export_id: str,
-    manifest: PublicBundleManifest,
-    skills: Sequence[ExportedSkillRecord],
-    nonce: str,
+    policy: PolicyBundleState, lock: LockHwmState, *, export_id: str, manifest: PublicBundleManifest,
+    skills: Sequence[ExportedSkillRecord], nonce: str,
 ) -> tuple[PolicyBundleState, LockHwmState]:
     """Durably record a ``maybe_exported`` intent in policy store BEFORE bundle bytes can be emitted."""
     require_opaque_id(export_id, label="export_id")
@@ -252,18 +258,18 @@ def commit_export_intent(
         raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "duplicate export intent id")
     _rec.validate_intent_skills_closure(manifest, skills)
     record = ExportIntentRecord(
-        export_id=export_id, bundle_sequence=manifest.bundle_sequence, destination=manifest.target_destination,
-        manifest_digest=manifest.manifest_digest(), status=ExportIntentStatus.MAYBE_EXPORTED,
-        skills=tuple(skills), revocations_included=manifest.revocations, created_at=manifest.published_at,
+        export_id=export_id, bundle_sequence=manifest.bundle_sequence,
+        destination=manifest.target_destination, manifest_digest=manifest.manifest_digest(),
+        status=ExportIntentStatus.MAYBE_EXPORTED, skills=tuple(skills),
+        revocations_included=manifest.revocations, created_at=manifest.published_at,
     )
     new_intents = dict(policy.export_intents)
     new_intents[export_id] = record
-    return (
-        replace(policy, next_bundle_sequence=policy.next_bundle_sequence + 1,
-                used_nonces=policy.used_nonces | {nonce}, export_intents=new_intents),
-        replace(lock, export_sequence_hwm=max(lock.export_sequence_hwm, manifest.bundle_sequence),
-                security_epoch_hwm=max(lock.security_epoch_hwm, policy.security_epoch)),
-    )
+    new_pol = replace(policy, next_bundle_sequence=policy.next_bundle_sequence + 1,
+                      used_nonces=policy.used_nonces | {nonce}, export_intents=new_intents)
+    new_lck = replace(lock, export_sequence_hwm=max(lock.export_sequence_hwm, manifest.bundle_sequence),
+                      security_epoch_hwm=max(lock.security_epoch_hwm, policy.security_epoch))
+    return new_pol, new_lck
 
 
 def record_export_completed(policy: PolicyBundleState, *, export_id: str, completed_at: str) -> PolicyBundleState:

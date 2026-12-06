@@ -20,6 +20,7 @@ from superbrain.domain.improvement import proposal_gen as pg
 from superbrain.domain.improvement import public_bundle as pb
 from superbrain.domain.improvement.proposal_gen import _drift as pg_drift
 from superbrain.domain.improvement.public_bundle import _reconcile as pb_rec
+from superbrain.domain.improvement.public_bundle import _schema as pb_schema
 
 _D1, _D2, _D3 = "sha256:" + "1" * 64, "sha256:" + "2" * 64, "sha256:" + "3" * 64
 _TS = "2026-12-06T00:00:00.000000Z"
@@ -43,25 +44,22 @@ def _pb_ctx(sid: str = "sk-int-1", pname: str = "safe-skill", body: bytes = b"# 
 
 
 def _sign_pub(st: pb.StagedPublicBundle, pol: pb.PolicyBundleState, *, nonce: str = "n-pb") -> pb.SkillPublishApproval:
-    msg = ka.ApprovalMessage(
-        pol.store_id, pol.owner_id, pol.trust_generation, ka.ApprovalAction.SKILL_PUBLISH,
-        st.approval_subject_id, 1, st.approval_resource_digests, (), ka.RiskLevel.HIGH,
-        pol.risk_policy_version, ka.RecoveryScope.NONE, nonce, _NOW + timedelta(minutes=10))
+    msg = ka.ApprovalMessage(pol.store_id, pol.owner_id, pol.trust_generation, ka.ApprovalAction.SKILL_PUBLISH,
+                             st.approval_subject_id, 1, st.approval_resource_digests, (), ka.RiskLevel.HIGH,
+                             pol.risk_policy_version, ka.RecoveryScope.NONE, nonce, _NOW + timedelta(minutes=10))
     return pb.SkillPublishApproval("apr-pb", "dan", ka.ApprovalChannel.PASSKEY_UV, ka.AssuranceLevel.HUMAN_VERIFIED,
                                    msg, _DEST, st.manifest_digest, dict(st.filtered_bytes_by_path),
                                    tuple(r.source_skill_ref for r in st.skill_records))
 
 
 def _rec_app(pol: pb.PolicyBundleState, subj: str, nonce: str = "nr-1") -> ka.ApprovalMessage:
-    return ka.ApprovalMessage(
-        pol.store_id, pol.owner_id, pol.trust_generation, ka.ApprovalAction.POLICY_CHANGE,
-        subj, 1, (kern.ResourceDigest("reconcile", _D1),), (), ka.RiskLevel.HIGH,
-        pol.risk_policy_version, ka.RecoveryScope.NONE, nonce, _NOW + timedelta(minutes=10))
+    return ka.ApprovalMessage(pol.store_id, pol.owner_id, pol.trust_generation, ka.ApprovalAction.POLICY_CHANGE,
+                              subj, 1, (kern.ResourceDigest("reconcile", _D1),), (), ka.RiskLevel.HIGH,
+                              pol.risk_policy_version, ka.RecoveryScope.NONE, nonce, _NOW + timedelta(minutes=10))
 
 
 def _c6_world_and_req(
-    sig: pg.SignalKind = pg.SignalKind.REPEATED_SUCCESSFUL_STRATEGY,
-    scope: pg.ProposalScope = pg.ProposalScope.PROJECT,
+    sig: pg.SignalKind = pg.SignalKind.REPEATED_SUCCESSFUL_STRATEGY, scope: pg.ProposalScope = pg.ProposalScope.PROJECT,
     *, extra_res: tuple[kern.ResourceDigest, ...] = (), trust_gen: int = 2,
 ):
     pol = pg.PolicySnapshot("st-1", "dan", "repo-1", trust_gen, 1, ka.RISK_POLICY_VERSION, RepoFlags(),
@@ -96,34 +94,30 @@ def test_r23_c_warm_policy_reconcile_epoch_closure_and_v1_migration() -> None:
         store_id=p1.store_id, trust_generation=p1.trust_generation, observed_manifests=[st.manifest],
         repo_policies=p1.repo_policies, o1_policy=p1.o1_policy)
     o1_alt = pb.O1LicensePolicy(pb.O1DecisionStatus.OWNER_APPROVED, "Apache-2.0", frozenset({"MIT", "ISC"}))
-    assert pb.reconcile_subject_id(
-        store_id=p1.store_id, trust_generation=p1.trust_generation, observed_manifests=[st.manifest],
-        repo_policies=p1.repo_policies, o1_policy=o1_alt) != s_base
+    assert pb.reconcile_subject_id(store_id=p1.store_id, trust_generation=p1.trust_generation,
+                                   observed_manifests=[st.manifest], repo_policies=p1.repo_policies,
+                                   o1_policy=o1_alt) != s_base
     with pytest.raises(BrainError, match="repo_policies key mismatch"):
-        pb.reconcile_subject_id(
-            store_id=p1.store_id, trust_generation=p1.trust_generation, observed_manifests=[],
-            repo_policies={"wrong-k": pb.RepoExportPolicy("repo-1", "dan", True, True)})
+        pb.reconcile_subject_id(store_id=p1.store_id, trust_generation=p1.trust_generation, observed_manifests=[],
+                                repo_policies={"wrong-k": pb.RepoExportPolicy("repo-1", "dan", True, True)})
     # Warm restore sets reconciliation_required=True with security_markers_unverified=False & security_epoch==hwm.
     warm_p = dataclasses.replace(p1, trust_generation=p1.trust_generation + 1, reconciliation_required=True)
     warm_l = dataclasses.replace(l1, trust_generation_hwm=warm_p.trust_generation, reconciliation_required=True)
-    wrong_subj = pb.reconcile_subject_id(
-        store_id=warm_p.store_id, trust_generation=warm_p.trust_generation,
-        observed_manifests=[st.manifest], repo_policies={}, o1_policy=warm_p.o1_policy)
+    wrong_subj = pb.reconcile_subject_id(store_id=warm_p.store_id, trust_generation=warm_p.trust_generation,
+                                         observed_manifests=[st.manifest], repo_policies={}, o1_policy=warm_p.o1_policy)
     with pytest.raises(pb.PublicBundleError, match="approval_subject_mismatch"):
-        pb.reconcile_policy_exports(warm_p, warm_l, observed_manifests=[st.manifest],
-                                    approval=_rec_app(warm_p, wrong_subj, "nr-w"),
-                                    channel=ka.ApprovalChannel.SSH_KEY, now=_NOW, known_records=st.skill_records)
+        pb.reconcile_policy_exports(
+            warm_p, warm_l, observed_manifests=[st.manifest], approval=_rec_app(warm_p, wrong_subj, "nr-w"),
+            channel=ka.ApprovalChannel.SSH_KEY, now=_NOW, known_records=st.skill_records)
 
     # C-P1-2: metadata-only revocation update keeps epoch unchanged; multi-marker reconcile adds exact count.
     p_rev = pb.revoke_skill_id(p1, "sk-int-1", revoked_at=_TS)
-    ep_before = p_rev.security_epoch
     p_meta = pb.revoke_skill_id(p_rev, "sk-int-1", revoked_at="2026-12-06T00:05:00.000000Z",
                                 reason=pb.RevocationReasonCode.SOURCE_QUARANTINED)
-    assert p_meta.security_epoch == ep_before
+    assert p_meta.security_epoch == p_rev.security_epoch
     lost_p = dataclasses.replace(p1, trust_generation=2, security_epoch=0, security_markers_unverified=True,
                                  reconciliation_required=True)
-    lost_l = pb.LockHwmState(trust_generation_hwm=2, export_sequence_hwm=1, reconciliation_required=True,
-                             security_epoch_hwm=2, security_markers_unverified=True)
+    lost_l = pb.LockHwmState(2, 1, True, 2, security_markers_unverified=True)
     rec_subj = pb.reconcile_subject_id(
         store_id=lost_p.store_id, trust_generation=2, observed_manifests=[st.manifest],
         known_records=st.skill_records, restored_quarantined_digests=(_D1,),
@@ -137,24 +131,23 @@ def test_r23_c_warm_policy_reconcile_epoch_closure_and_v1_migration() -> None:
     assert rp_ok.security_epoch == 2 and rl_ok.security_epoch_hwm == 2
     # Epoch-deficit even when security_markers_unverified=False requires reverify & sufficient recovered markers (>=2).
     ep_only_p = dataclasses.replace(p1, trust_generation=2, security_epoch=0, reconciliation_required=True)
-    ep_only_l = pb.LockHwmState(trust_generation_hwm=2, export_sequence_hwm=1, reconciliation_required=True,
-                                security_epoch_hwm=2)
+    ep_only_l = pb.LockHwmState(2, 1, True, 2)
     with pytest.raises(BrainError, match="cold restore requires signed security_markers_reverified"):
+        sub_e0 = pb.reconcile_subject_id(
+            store_id=ep_only_p.store_id, trust_generation=2, observed_manifests=[st.manifest],
+            known_records=st.skill_records, repo_policies=ep_only_p.repo_policies, o1_policy=ep_only_p.o1_policy)
         pb.reconcile_policy_exports(
-            ep_only_p, ep_only_l, observed_manifests=[st.manifest],
-            approval=_rec_app(ep_only_p, pb.reconcile_subject_id(
-                store_id=ep_only_p.store_id, trust_generation=2, observed_manifests=[st.manifest],
-                known_records=st.skill_records, repo_policies=ep_only_p.repo_policies, o1_policy=ep_only_p.o1_policy,
-            ), "nr-e0"), channel=ka.ApprovalChannel.SSH_KEY, now=_NOW, known_records=st.skill_records,
+            ep_only_p, ep_only_l, observed_manifests=[st.manifest], approval=_rec_app(ep_only_p, sub_e0, "nr-e0"),
+            channel=ka.ApprovalChannel.SSH_KEY, now=_NOW, known_records=st.skill_records,
             security_markers_reverified=False)
     with pytest.raises(BrainError, match="recovered markers insufficient for lost security epochs"):
+        sub_e1 = pb.reconcile_subject_id(
+            store_id=ep_only_p.store_id, trust_generation=2, observed_manifests=[st.manifest],
+            known_records=st.skill_records, restored_quarantined_digests=(_D1,),
+            security_markers_reverified=True, repo_policies=ep_only_p.repo_policies, o1_policy=ep_only_p.o1_policy)
         pb.reconcile_policy_exports(
-            ep_only_p, ep_only_l, observed_manifests=[st.manifest],
-            approval=_rec_app(ep_only_p, pb.reconcile_subject_id(
-                store_id=ep_only_p.store_id, trust_generation=2, observed_manifests=[st.manifest],
-                known_records=st.skill_records, restored_quarantined_digests=(_D1,),
-                security_markers_reverified=True, repo_policies=ep_only_p.repo_policies, o1_policy=ep_only_p.o1_policy,
-            ), "nr-e1"), channel=ka.ApprovalChannel.SSH_KEY, now=_NOW, known_records=st.skill_records,
+            ep_only_p, ep_only_l, observed_manifests=[st.manifest], approval=_rec_app(ep_only_p, sub_e1, "nr-e1"),
+            channel=ka.ApprovalChannel.SSH_KEY, now=_NOW, known_records=st.skill_records,
             restored_quarantined_digests=(_D1,), security_markers_reverified=True)
 
     # C-P1-3: ExportIntentRecord invariants + reconcile_manifest_entry / record_export_completed closure checks.
@@ -168,8 +161,7 @@ def test_r23_c_warm_policy_reconcile_epoch_closure_and_v1_migration() -> None:
     with pytest.raises(BrainError, match="unemitted withdrawn"):
         pb.record_export_completed(dataclasses.replace(p1, export_intents={"exp-w": bad_w}),
                                    export_id="exp-w", completed_at=_TS)
-    dup_rec = pb.ExportedSkillRecord(st.skill_records[0].source_skill_ref,
-                                     pb.PublicSkillId("pub-2", _D2),
+    dup_rec = pb.ExportedSkillRecord(st.skill_records[0].source_skill_ref, pb.PublicSkillId("pub-2", _D2),
                                      (pb.ResourceExportMapping("skills/pub-2/SKILL.md", _D1, _D1),))
     with pytest.raises(BrainError, match="skills closure mismatch") as exc_cls:
         pb_rec.validate_intent_skills_closure(pb.PublicBundleManifest(
@@ -213,30 +205,41 @@ def test_r23_c_warm_policy_reconcile_epoch_closure_and_v1_migration() -> None:
     with pytest.raises(BrainError) as exc_v9:
         pb.migrate_v1_store_state({**raw_v1_p, "schema_version": 9}, raw_v1_l)
     assert exc_v9.value.code is ErrorCode.UNSUPPORTED_VERSION
-    base_unres: dict[str, Any] = {**raw_v1_p, "o1_policy": {"decision_status": "unresolved"}}
-    assert pb.migrate_v1_store_state(base_unres, raw_v1_l)[0].o1_policy.compatible_resource_licenses == (
-        pb.O1LicensePolicy(pb.O1DecisionStatus.UNRESOLVED, None).compatible_resource_licenses)
     oa = {"decision_status": "owner_approved", "bundle_license_spdx": "Apache-2.0"}
-    bad_v1_cases: list[tuple[dict[str, Any], dict[str, Any]]] = [
-        ({**raw_v1_p, "o1_policy": {**oa, "compatible_resource_licenses": c}}, raw_v1_l)
-        for c in ("GPL-3.0", None, [True], [123])
-    ] + [
-        ({**base_unres, "o1_policy": {"decision_status": "unresolved", "compatible_resource_licenses": c}}, raw_v1_l)
-        for c in (None, "GPL-3.0")
-    ] + [
-        ({**raw_v1_p, "o1_policy": oa}, raw_v1_l),
-        ({**raw_v1_p, "repo_policies": {"r1": pb.RepoExportPolicy("r-other", "dan", False, True)}}, raw_v1_l),
-        ({**raw_v1_p, "repo_policies": {"r1": {"repo_id": "r-other", "owner_id": "dan", "provider_egress": False,
-                                               "public_export_allowed": True}}}, raw_v1_l),
-        ({k: v for k, v in raw_v1_p.items() if k != "store_id"}, raw_v1_l),
-        (raw_v1_p, {k: v for k, v in raw_v1_l.items() if k != "trust_generation_hwm"}),
-        ({**raw_v1_p, "export_intents": {"e1": {**v1_placeholder, "status": "bogus"}}}, raw_v1_l),
-        ({**raw_v1_p, "revoked_skill_ids": {"s1": ("bogus", _TS)}}, raw_v1_l),
-        ({**raw_v1_p, "revoked_skill_ids": {"s1": ("owner_revoked", 123)}}, raw_v1_l),
+    assert pb.migrate_v1_store_state({**raw_v1_p, "o1_policy": {"decision_status": "unresolved"}}, raw_v1_l)[
+        0].o1_policy.compatible_resource_licenses == pb.O1LicensePolicy(
+            pb.O1DecisionStatus.UNRESOLVED, None).compatible_resource_licenses
+    sk0 = st.skill_records[0]
+    bad_sk = pb.ExportedSkillRecord(sk0.source_skill_ref, sk0.public_id, cast(Any, "bad"))
+    p_rid = {"public_name": "good-skill", "bundle_digest": _D1}
+    bad_rv = [("s1", ("bogus", _TS)), ("s1", ("owner_revoked", 123)), ("bad/skill", ("owner_revoked", _TS)),
+              ("s1", ("owner_revoked", "not-a-ts"))]
+    bad_ps: list[dict[str, Any]] = [
+        *({**raw_v1_p, "o1_policy": {**oa, "compatible_resource_licenses": c}}
+          for c in ("GPL-3.0", None, [True], [123])),
+        *({**raw_v1_p, "o1_policy": {"decision_status": "unresolved", "compatible_resource_licenses": c}}
+          for c in (None, "GPL-3.0")),
+        *({**raw_v1_p, "revoked_skill_ids": {sk: rv}} for sk, rv in bad_rv), {**raw_v1_p, "o1_policy": oa},
+        {**raw_v1_p, "repo_policies": {"r1": pb.RepoExportPolicy("r-other", "dan", False, True)}},
+        {**raw_v1_p, "repo_policies": {"r1": {"repo_id": "r-other", "owner_id": "dan", "provider_egress": False,
+                                              "public_export_allowed": True}}},
+        {k: v for k, v in raw_v1_p.items() if k != "store_id"},
+        {**raw_v1_p, "export_intents": {"e1": {**v1_placeholder, "export_id": "e1", "status": "bogus"}}},
+        {**raw_v1_p, "export_intents": {"e1": {**v1_placeholder, "export_id": "e1", "status": "exported",
+                                               "completed_at": _TS, "skills": [bad_sk]}}},
+        {**raw_v1_p, "revoked_public_ids": [(p_rid, ("owner_revoked", "not-a-ts"))]},
     ]
-    for bp, bl in bad_v1_cases:
+    bad_v1 = [(bp, raw_v1_l) for bp in bad_ps] + [
+        (raw_v1_p, {k: v for k, v in raw_v1_l.items() if k != "trust_generation_hwm"})]
+    rev_r = pb.RevocationReasonCode.OWNER_REVOKED
+    for fn in [lambda b=x: pb.migrate_v1_store_state(*b) for x in bad_v1] + [
+        lambda: pb_schema._rev_entry(("owner_revoked", "not-a-ts")),
+        lambda: pb.PolicyBundleState("st", "dan", 1, pol.o1_policy, revoked_skill_ids={"bad/skill": (rev_r, _TS)}),
+        lambda: pb.PolicyBundleState("st", "dan", 1, pol.o1_policy,
+                                     revoked_public_ids={pb.PublicSkillId("good-skill", _D1): (rev_r, "not-a-ts")}),
+    ]:
         with pytest.raises(BrainError) as exc_bad:
-            pb.migrate_v1_store_state(bp, bl)
+            fn()
         assert exc_bad.value.code is ErrorCode.INVALID_INPUT
 
 
@@ -430,12 +433,10 @@ def test_r23_d_c6_phase3_atomic_grant_and_cardinality_limits() -> None:
         rec_lim, dataclasses.replace(w1023, policy=pol_g), recovery_grant=g1024,
         grant_active=True, grant_trust_generation=None) == (ErrorCode.INVALID_INPUT, "recovery_grant_limit_exceeded")
     w_pub, req_pub = _c6_world_and_req(pg.SignalKind.SKILL_PUBLISH_TO_PUBLIC, pg.ProposalScope.PUBLIC)
-    assert pg.evaluate_end_to_end_oracle(req_pub, w_pub, end_phase=pg.LifecyclePhase.APPLY,
-                                         grant_active=False, now=_NOW, approve_at=_NOW)[1][-1].error_reason == (
-        "recovery_grant_inactive_or_stale")
-    assert pg.evaluate_end_to_end_oracle(req_pub, w_pub, end_phase=pg.LifecyclePhase.APPLY,
-                                         grant_trust_generation=1, now=_NOW, approve_at=_NOW)[1][-1].error_reason == (
-        "recovery_grant_inactive_or_stale")
+    for kw_e2e in ({"grant_active": False}, {"grant_trust_generation": 1}):
+        assert pg.evaluate_end_to_end_oracle(req_pub, w_pub, end_phase=pg.LifecyclePhase.APPLY, now=_NOW,
+                                             approve_at=_NOW, **cast(Any, kw_e2e))[1][-1].error_reason == (
+            "recovery_grant_inactive_or_stale")
 
 
 def test_r23_cd_bidirectional_boundary_single_field_isolation() -> None:

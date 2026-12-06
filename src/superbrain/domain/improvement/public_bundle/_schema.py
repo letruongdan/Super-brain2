@@ -12,6 +12,7 @@ from superbrain.core._kernel_base import (
     require_positive_int,
     require_sha256_digest,
 )
+from superbrain.core._kernel_workspace import require_canonical_timestamp
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.domain.improvement.public_bundle._reconcile import _ZERO_DIGEST, validate_retained_intent_skills
 from superbrain.domain.improvement.public_bundle.models import (
@@ -188,6 +189,9 @@ def _parse_intent(raw: object, eid_key: str) -> ExportIntentRecord:
     revs_list: list[PublicRevocationEntry] = []
     for r in raw_rv:
         if isinstance(r, PublicRevocationEntry):
+            if (not isinstance(r.public_id, PublicSkillId) or not isinstance(r.reason_code, RevocationReasonCode)):
+                raise BrainError(ErrorCode.INVALID_INPUT, "invalid revocations_included entry")
+            require_canonical_timestamp(r.revoked_at)
             revs_list.append(r)
             continue
         rm_rev = _as_map(r, "revocations_included")
@@ -200,6 +204,10 @@ def _parse_intent(raw: object, eid_key: str) -> ExportIntentRecord:
     skills: list[ExportedSkillRecord] = []
     for sk in raw_sk:
         if isinstance(sk, ExportedSkillRecord):
+            if (not isinstance(sk.source_skill_ref, SkillRef) or not isinstance(sk.public_id, PublicSkillId)
+                    or not isinstance(sk.resource_mappings, tuple)
+                    or any(not isinstance(m, ResourceExportMapping) for m in sk.resource_mappings)):
+                raise BrainError(ErrorCode.INVALID_INPUT, "invalid exported_skill")
             skills.append(sk)
             continue
         sm = _as_map(sk, "exported_skill")
@@ -241,7 +249,10 @@ def _rev_entry(val: object) -> tuple[RevocationReasonCode, str]:
     if not isinstance(val, (list, tuple)) or len(val) != 2:
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid revocation entry tuple")
     r_val, ts_val = val
-    return _req_enum(RevocationReasonCode, r_val, "revocation.reason_code"), _req_str(ts_val, "revocation.revoked_at")
+    return (
+        _req_enum(RevocationReasonCode, r_val, "revocation.reason_code"),
+        require_canonical_timestamp(_req_str(ts_val, "revocation.revoked_at")),
+    )
 
 
 def migrate_v1_store_state(
@@ -282,7 +293,7 @@ def migrate_v1_store_state(
         used_nonces=frozenset(require_opaque_id(_req_str(n, "used_nonces[]"), label="nonce") for n in raw_nonces),
         quarantined_digests=frozenset(require_sha256_digest(_req_str(d, "quarantined_digests[]")) for d in raw_quar),
         revoked_skill_ids={
-            _req_str(k, "revoked_skill_ids key"): _rev_entry(v)
+            require_opaque_id(_req_str(k, "revoked_skill_ids key"), label="skill_id"): _rev_entry(v)
             for k, v in _as_map(pm.get("revoked_skill_ids", {}), "revoked_skill_ids").items()
         },
         revoked_skill_refs=rev_srefs,
