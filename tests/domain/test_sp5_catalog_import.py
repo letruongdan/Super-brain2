@@ -1,7 +1,7 @@
 """SP5 Stream B tests: license/resource inventory (O6) and catalog import validator oracle.
 
 Covers:
-- All 16 deterministic fixture cases in ``docs/notes/sp5-fixtures/import_cases_v1.json``.
+- All 19 deterministic fixture cases in ``docs/notes/sp5-fixtures/import_cases_v1.json``.
 - Positive & negative twins + behavioral mutations across license, tampered bytes, inert scripts,
   full approval scope ``(skill_ref, revision, all_resource_digests, target_scope)``, resource closure,
   provenance, quarantine/revocation, caps, and path/case normalization.
@@ -32,6 +32,7 @@ from superbrain.domain.catalog import (
     CatalogInventoryReport,
     CatalogKind,
     CatalogPolicySnapshot,
+    DecisionNeededEntry,
     DecisionsNeededReport,
     DecisionStatus,
     ImportApproval,
@@ -48,6 +49,7 @@ from superbrain.domain.catalog import (
     SkillRef,
     classify_license_rights,
     compute_skill_bundle_digest,
+    detect_indirect_command_references,
     validate_import_candidate,
 )
 from superbrain.ports.catalog_import import MAX_IMPORT_RESOURCES, MAX_IMPORT_TOTAL_BYTES, parse_iso_utc
@@ -201,7 +203,7 @@ def test_approval_scope_mutations_fail_closed() -> None:
     # Mutating any part of (skill_ref, revision, all_resource_digests, target_scope) or trust/expiry/action fails
     mutations = [
         ("revision_epoch", replace(appr, skill_ref=replace(appr.skill_ref, revision_epoch=1))),
-        ("revision", replace(appr, revision=4)),
+        ("revision_consistent", replace(appr, skill_ref=replace(appr.skill_ref, revision=4), revision=4)),
         ("all_resource_digests_subset", replace(appr, all_resource_digests=(appr.all_resource_digests[0],))),
         ("target_scope", replace(appr, target_scope=ImportTargetScope("owner-1", ScopeKind.PROJECT, repo_id="r1"))),
         ("action_promote", replace(appr, action=ApprovalAction.SKILL_PROMOTE)),
@@ -212,6 +214,9 @@ def test_approval_scope_mutations_fail_closed() -> None:
     for label, mutated_appr in mutations:
         res = validate_import_candidate(cand, policy=pol, approval=mutated_appr, now=now)
         assert res.status is ImportStatus.REJECTED, f"mutation {label} was not rejected"
+
+    with pytest.raises(BrainError):
+        replace(appr, revision=4)
 
 
 def test_disguised_executables_and_limits_and_path_safety() -> None:
@@ -270,7 +275,7 @@ def test_disguised_executables_and_limits_and_path_safety() -> None:
         with pytest.raises(BrainError):
             ImportResourcePayload(bad_path, b"x", mit)
 
-    # Over-limit resource count and byte total fail closed (never silently truncated)
+    # Over-limit resource count and byte total fail closed and NEVER suppress script/quarantine checks
     over_count = tuple(
         ImportResourcePayload("SKILL.md" if i == 0 else f"r/{i}.md", b"x", mit)
         for i in range(MAX_IMPORT_RESOURCES + 1)
@@ -279,6 +284,23 @@ def test_disguised_executables_and_limits_and_path_safety() -> None:
     over_out = validate_import_candidate(over_cand, policy=pol, now=now)
     assert over_out.status is ImportStatus.REJECTED
     assert "resource_count_exceeds_limit" in over_out.reason_codes
+
+    over_script_bytes = b"print(1)\n"
+    over_script_res = ImportResourcePayload("r/1024.py", over_script_bytes, mit)
+    over_with_script = (*over_count[:-1], over_script_res)
+    over_script_pol = CatalogPolicySnapshot(
+        trust_generation=1,
+        quarantined_digests=frozenset({digest_bytes(over_script_bytes)}),
+    )
+    over_script_cand = ImportCandidate(
+        SkillRef("cat-over-script", 0, 1, digest_bytes(b"x")), mit, prov, scope, over_with_script
+    )
+    over_script_out = validate_import_candidate(over_script_cand, policy=over_script_pol, now=now)
+    assert over_script_out.status is ImportStatus.REJECTED
+    assert "resource_count_exceeds_limit" in over_script_out.reason_codes
+    assert "quarantined_resource" in over_script_out.reason_codes
+    assert over_script_out.has_scripts_or_executables is True
+    assert over_script_out.risk_level is RiskLevel.HIGH
 
     huge_bytes = b"a" * (MAX_IMPORT_TOTAL_BYTES + 1)
     huge_cand = ImportCandidate(
@@ -292,14 +314,54 @@ def test_disguised_executables_and_limits_and_path_safety() -> None:
     assert huge_out.status is ImportStatus.REJECTED
     assert "bundle_bytes_exceed_limit" in huge_out.reason_codes
 
+    # Indirect command tokenizer detects flags, Windows switches, dot/source, env, and dotfiles
+    cmd_variants = [
+        ("bash --norc helpers/run.txt", "helpers/run.txt"),
+        ("pwsh -NoProfile -ExecutionPolicy Bypass -File helpers/run.txt", "helpers/run.txt"),
+        ("cmd /c helpers\\run.txt", "helpers/run.txt"),
+        ("source ./.hidden/run.txt", ".hidden/run.txt"),
+        (". ./.hidden/run.txt", ".hidden/run.txt"),
+        ("env VAR=1 sh helpers/run.txt", "helpers/run.txt"),
+        ("./.hidden/run.txt", ".hidden/run.txt"),
+    ]
+    for snippet, target_rel in cmd_variants:
+        doc = f"---\nname: cmd-var\nlicense: MIT\n---\n{snippet}\n".encode()
+        cmd_res = (
+            ImportResourcePayload("SKILL.md", doc, mit),
+            ImportResourcePayload(target_rel, b"echo inert\n", mit),
+        )
+        assert detect_indirect_command_references(cmd_res) == {target_rel}, snippet
+        cmd_dig = compute_skill_bundle_digest(tuple(ResourceDigest(r.rel_path, r.actual_digest()) for r in cmd_res))
+        cmd_cand = ImportCandidate(SkillRef("cat-cmd", 0, 1, cmd_dig), mit, prov, scope, cmd_res)
+        cmd_out = validate_import_candidate(cmd_cand, policy=pol, now=now)
+        assert cmd_out.status is ImportStatus.PENDING_APPROVAL, snippet
+        assert cmd_out.risk_level is RiskLevel.HIGH, snippet
+        assert cmd_out.has_scripts_or_executables is True, snippet
+
 
 def test_license_classifier_and_dataclass_guards() -> None:
     mit = LicenseInfo("MIT", LicenseStatus.VERIFIED)
+    zero_bsd = LicenseInfo("0BSD", LicenseStatus.VERIFIED)
+    cc0 = LicenseInfo("CC0-1.0", LicenseStatus.VERIFIED)
+    inherited_mit = LicenseInfo("MIT", LicenseStatus.INHERITED_PACK)
+    inherited_zero = LicenseInfo("0BSD", LicenseStatus.INHERITED_PACK)
     nc = LicenseInfo("CC-BY-NC-4.0", LicenseStatus.RESTRICTED)
     apache = LicenseInfo("Apache-2.0", LicenseStatus.VERIFIED)
     unknown = LicenseInfo("unknown", LicenseStatus.UNKNOWN)
 
-    assert classify_license_rights(mit, [])[:2] == (RightClassification.ALLOWED, RightClassification.ALLOWED)
+    assert classify_license_rights(mit, [])[:2] == (RightClassification.ALLOWED, RightClassification.CONDITIONAL)
+    assert classify_license_rights(zero_bsd, [])[:2] == (RightClassification.ALLOWED, RightClassification.ALLOWED)
+    assert classify_license_rights(cc0, [])[:2] == (RightClassification.ALLOWED, RightClassification.ALLOWED)
+    assert classify_license_rights(inherited_mit, []) == (
+        RightClassification.ALLOWED,
+        RightClassification.UNKNOWN_FAIL_CLOSED,
+        ("missing_per_skill_license_declaration",),
+    )
+    assert classify_license_rights(inherited_zero, []) == (
+        RightClassification.ALLOWED,
+        RightClassification.UNKNOWN_FAIL_CLOSED,
+        ("missing_per_skill_license_declaration",),
+    )
     assert classify_license_rights(apache, [])[:2] == (RightClassification.ALLOWED, RightClassification.CONDITIONAL)
     assert classify_license_rights(mit, [apache])[:2] == (RightClassification.ALLOWED, RightClassification.CONDITIONAL)
     assert classify_license_rights(mit, [unknown])[:2] == (
@@ -315,8 +377,76 @@ def test_license_classifier_and_dataclass_guards() -> None:
         RightClassification.RESTRICTED,
     )
 
+    # ScopeKind.PUBLIC fail-closed license notice & verification gates
+    pub_now = datetime(2026, 12, 6, 5, 0, tzinfo=UTC)
+    pub_prov = ProvenanceRecord("local_skills:pub", "local_skill", "upstream:ex/p@v1", True, "2026-12-06T04:50:00Z")
+    pub_scope = ImportTargetScope("owner-1", ScopeKind.PUBLIC, target_registry="public")
+    pub_pol = CatalogPolicySnapshot(trust_generation=1)
+    pub_md = b"---\nname: pub-mit\nlicense: MIT\n---\n# Public MIT\n"
+    pub_lic = b"MIT License\nPermission is hereby granted.\n"
+
+    for label, res_tuple, expected_status, expected_code in [
+        (
+            "public_verified_mit_with_license",
+            (ImportResourcePayload("SKILL.md", pub_md, mit), ImportResourcePayload("LICENSE", pub_lic, mit)),
+            ImportStatus.PENDING_APPROVAL,
+            None,
+        ),
+        (
+            "public_whitespace_license_rejected",
+            (ImportResourcePayload("SKILL.md", pub_md, mit), ImportResourcePayload("LICENSE", b"   \n", mit)),
+            ImportStatus.REJECTED,
+            "missing_notice_or_license_file_for_public_export",
+        ),
+        (
+            "public_missing_notice_rejected",
+            (ImportResourcePayload("SKILL.md", pub_md, mit),),
+            ImportStatus.REJECTED,
+            "missing_notice_or_license_file_for_public_export",
+        ),
+        (
+            "public_inherited_resource_rejected",
+            (
+                ImportResourcePayload("SKILL.md", pub_md, mit),
+                ImportResourcePayload("LICENSE", pub_lic, mit),
+                ImportResourcePayload("refs/guide.md", b"# guide\n", inherited_mit),
+            ),
+            ImportStatus.REJECTED,
+            "public_export_requires_verified_per_skill_license",
+        ),
+    ]:
+        pub_dig = compute_skill_bundle_digest(tuple(ResourceDigest(r.rel_path, r.actual_digest()) for r in res_tuple))
+        pub_cand = ImportCandidate(SkillRef("cat-pub", 0, 1, pub_dig), mit, pub_prov, pub_scope, res_tuple)
+        pub_out = validate_import_candidate(pub_cand, policy=pub_pol, now=pub_now)
+        assert pub_out.status is expected_status, label
+        if expected_code is not None:
+            assert expected_code in pub_out.reason_codes, label
+        else:
+            pub_closure = tuple(ResourceDigest(r.rel_path, r.actual_digest()) for r in res_tuple)
+            pub_appr = ImportApproval(
+                approval_id="appr-pub-1",
+                action=ApprovalAction.SKILL_PUBLISH,
+                skill_ref=pub_cand.skill_ref,
+                revision=pub_cand.skill_ref.revision,
+                all_resource_digests=pub_closure,
+                target_scope=pub_scope,
+                risk_level=RiskLevel.HIGH,
+                trust_generation=1,
+                expires_at="2026-12-06T05:30:00Z",
+            )
+            pub_ok = validate_import_candidate(pub_cand, policy=pub_pol, approval=pub_appr, now=pub_now)
+            assert pub_ok.status is ImportStatus.ACCEPTED, label
+            assert pub_ok.redistribution_right is RightClassification.CONDITIONAL, label
+
     with pytest.raises(BrainError):
         ProvenanceRecord("a", "b", "c", True, "2026-12-06T00:00:00Z", server_assigned_source="tool_observed")
+    for bad_origin in ("unknown", "none", "C:\\Users\\alice\\skill"):
+        with pytest.raises(BrainError):
+            ProvenanceRecord("local_skills:s", "local_skill", bad_origin, True, "2026-12-06T00:00:00Z")
+    with pytest.raises(BrainError):
+        SkillRef("   ", 0, 1, digest_bytes(b"a"))
+    with pytest.raises(BrainError):
+        LicenseInfo("   ", LicenseStatus.VERIFIED)
     with pytest.raises(BrainError):
         ImportValidationResult(
             schema_version=1,
@@ -334,6 +464,51 @@ def test_license_classifier_and_dataclass_guards() -> None:
             resource_closure=(),
             required_approval_action=None,
             provenance_verified=True,
+        )
+    with pytest.raises(BrainError):
+        ImportValidationResult(
+            schema_version=1,
+            status=ImportStatus.ACCEPTED,
+            skill_ref=SkillRef("s", 0, 1, digest_bytes(b"a")),
+            target_scope=ImportTargetScope("o", ScopeKind.OWNER),
+            risk_level=RiskLevel.LOW,
+            has_scripts_or_executables=False,
+            treated_as_inert_data=True,
+            executed=False,
+            internal_import_right=RightClassification.ALLOWED,
+            redistribution_right=RightClassification.ALLOWED,
+            reason_codes=["bad"],  # type: ignore[arg-type]
+            missing_evidence_gaps=(),
+            resource_closure=(),
+            required_approval_action=None,
+            provenance_verified=True,
+        )
+    with pytest.raises(BrainError):
+        CatalogInventoryReport(
+            schema_version=True,
+            catalog_kind=CatalogKind.LOCAL_SKILLS,
+            generated_at="2026-12-06T00:00:00Z",
+            scan_metadata={},
+            summary={},
+            entries=(),
+        )
+    with pytest.raises(BrainError):
+        DecisionNeededEntry(
+            decision_id="dec:test",
+            status=DecisionStatus.PROPOSED,
+            catalog_kind=CatalogKind.LOCAL_SKILLS,
+            scope_type="skill_group",
+            subject_name="test",
+            portable_source_ids=("local_skills:a",),
+            affected_count=2,
+            observed_license="unknown",
+            license_status=LicenseStatus.UNKNOWN,
+            internal_import_right=RightClassification.UNKNOWN_FAIL_CLOSED,
+            redistribution_right=RightClassification.UNKNOWN_FAIL_CLOSED,
+            gaps=("skill_license_unknown_or_missing",),
+            has_scripts_or_executables=False,
+            proposed_action="verify",
+            sp6_contract_effect="block",
         )
     # Naive now rejected
     cand, _, pol, now = _make_script_bundle()
@@ -454,10 +629,16 @@ def test_committed_o6_inventory_fixtures_consistency() -> None:
     # Decision consistency across reports
     assert decisions["owner_approval_required"] is True
     assert all(d["status"] == "PROPOSED" for d in decisions["decisions"])
+    assert decisions["summary"]["total_decision_items"] == len(decisions["decisions"]) == 13
     expected_needing = agency["summary"]["entries_needing_decision"] + local["summary"]["entries_needing_decision"]
     assert decisions["summary"]["total_affected_entries"] == expected_needing == 630
+    assert local["summary"]["by_redistribution_right"]["conditional"] == 57
+    assert local["summary"]["by_redistribution_right"]["unknown_fail_closed"] == 122
 
     for entry in local["entries"]:
+        if entry["skill_license"]["status"] == "inherited_pack":
+            assert entry["redistribution_right"] == "unknown_fail_closed"
+            assert entry["sp6_public_export_eligible"] is False
         if entry["sp6_public_export_eligible"]:
             assert entry["internal_import_right"] == "allowed"
             assert entry["redistribution_right"] in ("allowed", "conditional")

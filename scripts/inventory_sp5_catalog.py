@@ -479,6 +479,8 @@ def _build_entry(
     bundled: list[BundledResourceSpec] = []
     has_scripts = False
     has_executables = False
+    notice_present = False
+    notice_names = LICENSE_FILENAMES | {"notice", "notice.txt", "notice.md", "copying.md"}
     for name, raw, exec_flag in files:
         insp = inspect_resource_inertly(
             name,
@@ -489,6 +491,8 @@ def _build_entry(
         closure_digests.append(ResourceDigest(name=name, digest=insp.actual_sha256))
         if name == "SKILL.md":
             continue
+        if Path(name).name.casefold() in notice_names and len(raw.strip()) > 0:
+            notice_present = True
         res_license = skill_license
         if Path(name).name.casefold() in LICENSE_FILENAMES:
             detected = _classify_license_file_bytes(raw)
@@ -529,15 +533,23 @@ def _build_entry(
     if "missing_full_license_text_file" in gaps and redist_right is RightClassification.ALLOWED:
         redist_right = RightClassification.CONDITIONAL
 
+    all_verified_lics = skill_license.status is LicenseStatus.VERIFIED and all(
+        b.license_info.status is LicenseStatus.VERIFIED for b in bundled
+    )
     needs_decision = bool(
         internal_right is not RightClassification.ALLOWED
         or redist_right not in (RightClassification.ALLOWED, RightClassification.CONDITIONAL)
+        or not all_verified_lics
         or any(g != "contains_scripts_requires_high_risk_approval" for g in gaps)
     )
     sp6_eligible = bool(
         not needs_decision
+        and all_verified_lics
         and internal_right is RightClassification.ALLOWED
-        and redist_right in (RightClassification.ALLOWED, RightClassification.CONDITIONAL)
+        and (
+            redist_right is RightClassification.ALLOWED
+            or (redist_right is RightClassification.CONDITIONAL and notice_present)
+        )
     )
 
     origin = (

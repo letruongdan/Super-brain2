@@ -42,23 +42,60 @@ from superbrain.ports.catalog_import import (
     RightClassification,
     ScopeKind,
     compute_skill_bundle_digest,
+    is_unknown_marker,
     normalize_bundle_rel_path,
     parse_iso_utc,
 )
 
 _NOTICE_FILENAMES: frozenset[str] = frozenset(
-    {"license", "license.txt", "license.md", "licence", "licence.txt", "notice", "notice.txt", "notice.md"}
+    {
+        "license",
+        "license.txt",
+        "license.md",
+        "licence",
+        "licence.txt",
+        "licence.md",
+        "copying",
+        "copying.txt",
+        "copying.md",
+        "notice",
+        "notice.txt",
+        "notice.md",
+    }
 )
 _TEXT_DOC_EXTS: frozenset[str] = frozenset({".md", ".txt", ".yaml", ".yml", ".json"})
-_CMD_INVOCATION_RE = re.compile(
-    r"(?:^|[\s`\"'($;])"
-    r"(?:"
-    r"(?:python[0-9.]*|py|bash|sh|zsh|fish|pwsh|powershell|cmd|node|deno|bun|ruby|perl|php|chmod\s+\+x)(?:\s+-[A-Za-z0-9]+)*\s+[\"'`]?"
-    r"|\./"
-    r")"
-    r"([A-Za-z0-9_./\\-]{1,256})",
-    re.IGNORECASE | re.MULTILINE,
+_COMMAND_STARTERS: frozenset[str] = frozenset(
+    {
+        "py",
+        "bash",
+        "sh",
+        "zsh",
+        "fish",
+        "dash",
+        "ksh",
+        "pwsh",
+        "powershell",
+        "cmd",
+        "node",
+        "deno",
+        "bun",
+        "ruby",
+        "perl",
+        "php",
+        "source",
+        "env",
+        "chmod",
+        "xargs",
+        "command",
+        "exec",
+    }
 )
+_PYTHON_STARTER_RE = re.compile(r"^python[0-9.]*$")
+_DOT_SLASH_RE = re.compile(r"(?:^|[\s\"'(])((?:\./|\.\\)[A-Za-z0-9_.@/\\-]+)")
+_TOKEN_RE = re.compile(r'"([^"]+)"|\'([^\']+)\'|(\S+)')
+_SEGMENT_SPLIT_RE = re.compile(r"[\r\n;`]+|&&|\|\||\|+|\$\(")
+_WIN_CMD_FLAGS: frozenset[str] = frozenset({"/c", "/k", "/s", "/q"})
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 
 
 @dataclass(frozen=True)
@@ -96,7 +133,19 @@ def _classify_single_license(
     if lic.status is LicenseStatus.RESTRICTED or _is_restricted_label(spdx):
         internal = RightClassification.ALLOWED if allow_internal_restricted else RightClassification.RESTRICTED
         return internal, RightClassification.RESTRICTED, ("restricted_or_proprietary_license",)
-    if spdx in PERMISSIVE_SPDX_LICENSES and lic.status in (LicenseStatus.VERIFIED, LicenseStatus.INHERITED_PACK):
+    if lic.status is LicenseStatus.INHERITED_PACK:
+        if spdx in PERMISSIVE_SPDX_LICENSES:
+            return (
+                RightClassification.ALLOWED,
+                RightClassification.UNKNOWN_FAIL_CLOSED,
+                ("missing_per_skill_license_declaration",),
+            )
+        return (
+            RightClassification.UNKNOWN_FAIL_CLOSED,
+            RightClassification.UNKNOWN_FAIL_CLOSED,
+            ("missing_per_skill_license_declaration", "unrecognized_license_spdx"),
+        )
+    if spdx in PERMISSIVE_SPDX_LICENSES and lic.status is LicenseStatus.VERIFIED:
         redist = (
             RightClassification.CONDITIONAL
             if spdx in ATTRIBUTION_OR_NOTICE_LICENSES
@@ -141,6 +190,7 @@ def classify_license_rights(
                 "skill_license_unknown_or_missing": "bundled_resource_license_unknown",
                 "skill_license_conflict": "bundled_resource_license_conflict",
                 "license_upstream_reference_unverified": "bundled_resource_license_unverified",
+                "missing_per_skill_license_declaration": "bundled_resource_license_inherited_unverified",
                 "restricted_or_proprietary_license": "bundled_resource_license_restricted",
                 "unrecognized_license_spdx": "bundled_resource_license_unknown",
             }.get(gap, gap)
@@ -174,18 +224,68 @@ def inspect_resource_inertly(
     )
 
 
+def _strip_dot_slash(raw_token: str) -> str:
+    norm = raw_token.strip(" \t`'\"();,").replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm
+
+
+def _is_command_starter(token: str, *, allow_dot: bool) -> bool:
+    cleaned = token.strip(" \t`'\"").replace("\\", "/")
+    if cleaned == ".":
+        return allow_dot
+    base = cleaned.rsplit("/", 1)[-1].casefold()
+    if base.endswith(".exe"):
+        base = base[:-4]
+    return base in _COMMAND_STARTERS or _PYTHON_STARTER_RE.fullmatch(base) is not None
+
+
 def detect_indirect_command_references(resources: Sequence[ImportResourcePayload]) -> set[str]:
-    """Detect bundled paths referenced as commands inside markdown/text resources (inert regex scan)."""
+    """Detect bundled paths referenced as commands inside markdown/text resources (inert tokenizer scan)."""
     by_folded: dict[str, str] = {r.rel_path.casefold(): r.rel_path for r in resources}
     referenced: set[str] = {r.rel_path for r in resources if r.command_reference}
     for res in resources:
-        if Path(res.rel_path).suffix.lower() not in _TEXT_DOC_EXTS:
+        if Path(res.rel_path).suffix.lower() not in _TEXT_DOC_EXTS or len(res.raw_bytes) > MAX_SINGLE_RESOURCE_BYTES:
             continue
+        self_folded = res.rel_path.casefold()
         text = res.raw_bytes.decode("utf-8", errors="ignore")
-        for match in _CMD_INVOCATION_RE.finditer(text):
-            candidate = match.group(1).replace("\\", "/").lstrip("./").casefold()
-            if candidate in by_folded and by_folded[candidate].casefold() != res.rel_path.casefold():
-                referenced.add(by_folded[candidate])
+        for seg in _SEGMENT_SPLIT_RE.split(text):
+            for dm in _DOT_SLASH_RE.finditer(seg):
+                cand = _strip_dot_slash(dm.group(1)).casefold()
+                if cand in by_folded and cand != self_folded:
+                    referenced.add(by_folded[cand])
+            tokens = [next(g for g in m.groups() if g is not None) for m in _TOKEN_RE.finditer(seg)]
+            for idx, tok in enumerate(tokens):
+                if not _is_command_starter(tok, allow_dot=(idx == 0)):
+                    continue
+                pos = idx + 1
+                while pos < len(tokens):
+                    arg = tokens[pos]
+                    cand = _strip_dot_slash(arg).casefold()
+                    if cand in by_folded and cand != self_folded:
+                        referenced.add(by_folded[cand])
+                        break
+                    if _ENV_ASSIGN_RE.fullmatch(arg) or _is_command_starter(arg, allow_dot=False):
+                        pos += 1
+                        continue
+                    stripped_arg = arg.strip("\"'`")
+                    if stripped_arg.casefold() in _WIN_CMD_FLAGS or stripped_arg.startswith("+"):
+                        pos += 1
+                        continue
+                    if stripped_arg.startswith("-"):
+                        pos += 1
+                        if pos < len(tokens):
+                            nxt = tokens[pos]
+                            nxt_cand = _strip_dot_slash(nxt).casefold()
+                            if (
+                                nxt_cand not in by_folded
+                                and not nxt.strip("\"'`").startswith("-")
+                                and not _is_command_starter(nxt, allow_dot=False)
+                            ):
+                                pos += 1
+                        continue
+                    break
     return referenced
 
 
@@ -246,7 +346,6 @@ def _check_closure_and_bytes(
         return (), ()
     if len(candidate.resources) > MAX_IMPORT_RESOURCES:
         reasons.append("resource_count_exceeds_limit")
-        return (), ()
     total_bytes = sum(len(r.raw_bytes) for r in candidate.resources)
     if total_bytes > MAX_IMPORT_TOTAL_BYTES:
         reasons.append("bundle_bytes_exceed_limit")
@@ -317,7 +416,12 @@ def validate_import_candidate(
     ):
         reasons.append("revoked_resource")
 
-    provenance_verified = bool(candidate.provenance is not None and candidate.provenance.upstream_verified)
+    provenance_verified = bool(
+        candidate.provenance is not None
+        and candidate.provenance.upstream_verified
+        and not is_unknown_marker(candidate.provenance.origin_ref)
+        and not is_unknown_marker(candidate.provenance.portable_source_id)
+    )
     if not provenance_verified:
         reasons.append("incomplete_or_unverified_provenance")
         gaps.append("missing_verified_provenance")
@@ -336,13 +440,20 @@ def validate_import_candidate(
         reasons.extend(lic_gaps or ("license_fail_closed",))
 
     if candidate.target_scope.scope is ScopeKind.PUBLIC:
+        all_licenses = (candidate.skill_license, *(r.license_info for r in candidate.resources))
+        if any(lic.status is not LicenseStatus.VERIFIED for lic in all_licenses):
+            reasons.append("public_export_requires_verified_per_skill_license")
+            gaps.append("public_export_requires_verified_per_skill_license")
         if redist_right not in (RightClassification.ALLOWED, RightClassification.CONDITIONAL):
             reasons.append("redistribution_not_permitted")
-        elif redist_right is RightClassification.CONDITIONAL and not any(
-            Path(c.name).name.casefold() in _NOTICE_FILENAMES for c in sorted_closure
-        ):
-            reasons.append("missing_notice_or_license_file_for_public_export")
-            gaps.append("missing_notice_or_license_file")
+        elif redist_right is RightClassification.CONDITIONAL:
+            notice_present = any(
+                Path(r.rel_path).name.casefold() in _NOTICE_FILENAMES and len(r.raw_bytes.strip()) > 0
+                for r in candidate.resources
+            )
+            if not notice_present:
+                reasons.append("missing_notice_or_license_file_for_public_export")
+                gaps.append("missing_notice_or_license_file")
 
     has_exec_or_script = any(i.is_script or i.is_executable or i.command_reference for i in inspections)
     has_scripts_or_executables = has_exec_or_script or candidate.has_indirect_command_refs

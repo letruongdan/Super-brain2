@@ -1,5 +1,5 @@
 {
-  "case_count": 16,
+  "case_count": 19,
   "cases": [
     {
       "approval": null,
@@ -67,7 +67,7 @@
         "has_scripts_or_executables": false,
         "internal_import_right": "allowed",
         "provenance_verified": true,
-        "redistribution_right": "allowed",
+        "redistribution_right": "conditional",
         "required_reason_codes": [],
         "risk_level": "low",
         "status": "accepted",
@@ -531,7 +531,7 @@
         "has_scripts_or_executables": true,
         "internal_import_right": "allowed",
         "provenance_verified": true,
-        "redistribution_right": "allowed",
+        "redistribution_right": "conditional",
         "required_reason_codes": [
           "resource_digest_mismatch",
           "bundle_digest_mismatch",
@@ -639,7 +639,7 @@
         "has_scripts_or_executables": true,
         "internal_import_right": "allowed",
         "provenance_verified": true,
-        "redistribution_right": "allowed",
+        "redistribution_right": "conditional",
         "required_reason_codes": [
           "approval_skill_ref_mismatch",
           "approval_resource_closure_mismatch"
@@ -719,7 +719,7 @@
         "has_scripts_or_executables": true,
         "internal_import_right": "allowed",
         "provenance_verified": true,
-        "redistribution_right": "allowed",
+        "redistribution_right": "conditional",
         "required_approval_action": "skill_activate",
         "required_reason_codes": [
           "script_or_executable_requires_approval"
@@ -831,7 +831,7 @@
         "has_scripts_or_executables": true,
         "internal_import_right": "allowed",
         "provenance_verified": true,
-        "redistribution_right": "allowed",
+        "redistribution_right": "conditional",
         "required_approval_action": "skill_activate",
         "required_reason_codes": [],
         "risk_level": "high",
@@ -859,7 +859,7 @@
         },
         "resources": [
           {
-            "content_text": "---\nname: indirect-cmd\nlicense: MIT\n---\nRun `bash helpers/runner.txt`.\n",
+            "content_text": "---\nname: indirect-cmd\nlicense: MIT\n---\nRun `bash --norc helpers/runner.txt`.\n",
             "license": {
               "evidence_sources": [
                 "fixture"
@@ -868,7 +868,7 @@
               "status": "verified"
             },
             "rel_path": "SKILL.md",
-            "sha256": "sha256:d3c44183470d542d7f6a57f8eb6a2bf4c7132c115efdb4254a2177231d2ef4be"
+            "sha256": "sha256:5142fee76e96759c8b87ca5879e044274e8b81b76ac9f2369f585f50012935e6"
           },
           {
             "content_text": "#!/usr/bin/env bash\nexit 99\n",
@@ -891,7 +891,7 @@
           "status": "verified"
         },
         "skill_ref": {
-          "digest": "sha256:bf995f4f7e401c29e178f7d7afadb125114168beed21ec8de27b6bc1266f40a6",
+          "digest": "sha256:789afac784a2de8578b8ab58b8123ef6fc8cd4f17bb5e4e70b335d01e44cce8a",
           "revision": 1,
           "revision_epoch": 0,
           "skill_id": "cat-indirect-cmd"
@@ -909,7 +909,7 @@
         "has_scripts_or_executables": true,
         "internal_import_right": "allowed",
         "provenance_verified": true,
-        "redistribution_right": "allowed",
+        "redistribution_right": "conditional",
         "required_approval_action": "skill_activate",
         "required_reason_codes": [
           "script_or_executable_requires_approval"
@@ -1012,7 +1012,7 @@
         "has_scripts_or_executables": true,
         "internal_import_right": "allowed",
         "provenance_verified": true,
-        "redistribution_right": "allowed",
+        "redistribution_right": "conditional",
         "required_reason_codes": [
           "approval_resource_closure_mismatch"
         ],
@@ -1117,7 +1117,7 @@
         "has_scripts_or_executables": true,
         "internal_import_right": "allowed",
         "provenance_verified": true,
-        "redistribution_right": "allowed",
+        "redistribution_right": "conditional",
         "required_reason_codes": [
           "approval_skill_ref_mismatch",
           "approval_scope_mismatch"
@@ -1196,7 +1196,7 @@
         "has_scripts_or_executables": false,
         "internal_import_right": "allowed",
         "provenance_verified": false,
-        "redistribution_right": "allowed",
+        "redistribution_right": "conditional",
         "required_reason_codes": [
           "incomplete_or_unverified_provenance"
         ],
@@ -1279,7 +1279,7 @@
         "has_scripts_or_executables": false,
         "internal_import_right": "allowed",
         "provenance_verified": true,
-        "redistribution_right": "allowed",
+        "redistribution_right": "conditional",
         "required_reason_codes": [
           "incomplete_resource_closure"
         ],
@@ -1357,7 +1357,7 @@
         "has_scripts_or_executables": false,
         "internal_import_right": "allowed",
         "provenance_verified": true,
-        "redistribution_right": "allowed",
+        "redistribution_right": "conditional",
         "required_reason_codes": [
           "quarantined_resource"
         ],
@@ -1452,6 +1452,308 @@
         "redistribution_right": "conditional",
         "required_reason_codes": [
           "missing_notice_or_license_file_for_public_export"
+        ],
+        "risk_level": "high",
+        "status": "rejected",
+        "treated_as_inert_data": true
+      },
+      "now": "2026-12-06T04:45:00Z",
+      "policy": {
+        "allow_internal_restricted": false,
+        "quarantined_digests": [],
+        "revoked_digests": [],
+        "trust_generation": 1
+      }
+    },
+    {
+      "approval": {
+        "action": "skill_publish",
+        "all_resource_digests": [
+          {
+            "digest": "sha256:7155cedd2228414cd76ee11550b5bff3c08dcbdf040d6353ce198d540b27cec4",
+            "name": "LICENSE"
+          },
+          {
+            "digest": "sha256:b2f69a3321995d36a1139bcc093adf219c2c5591f221fe7d815da1293fd269e0",
+            "name": "SKILL.md"
+          }
+        ],
+        "approval_id": "appr-pub-9",
+        "expires_at": "2026-12-06T05:45:00Z",
+        "revision": 1,
+        "risk_level": "high",
+        "skill_ref": {
+          "digest": "sha256:83ee79ca7d647a3e70b36878bbe5cbfb22e032277d05f92c345865cc9f70e950",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-pub-mit-ok"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "scope": "public",
+          "target_registry": "github-public-v1"
+        },
+        "trust_generation": 1
+      },
+      "candidate": {
+        "provenance": {
+          "acquired_at": "2026-12-06T04:45:00Z",
+          "origin_ref": "upstream:example/pub-mit@v1",
+          "portable_source_id": "local_skills:pub-mit-ok",
+          "source_category": "local_skill",
+          "upstream_verified": true
+        },
+        "resources": [
+          {
+            "content_text": "---\nname: pub-mit-ok\nlicense: MIT\n---\n# Public MIT Skill\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "SKILL.md",
+            "sha256": "sha256:b2f69a3321995d36a1139bcc093adf219c2c5591f221fe7d815da1293fd269e0"
+          },
+          {
+            "content_text": "MIT License\n\nCopyright (c) 2026 Owner\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "LICENSE",
+            "sha256": "sha256:7155cedd2228414cd76ee11550b5bff3c08dcbdf040d6353ce198d540b27cec4"
+          }
+        ],
+        "skill_license": {
+          "evidence_sources": [
+            "skill_frontmatter",
+            "license_file:LICENSE"
+          ],
+          "spdx_or_label": "MIT",
+          "status": "verified"
+        },
+        "skill_ref": {
+          "digest": "sha256:83ee79ca7d647a3e70b36878bbe5cbfb22e032277d05f92c345865cc9f70e950",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-pub-mit-ok"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "scope": "public",
+          "target_registry": "github-public-v1"
+        }
+      },
+      "case_id": "case_09_public_scope_verified_mit_with_license_accepted",
+      "description": "Positive twin: VERIFIED MIT skill with non-empty LICENSE file and SKILL_PUBLISH approval succeeds on public scope.",
+      "expected": {
+        "executed": false,
+        "has_scripts_or_executables": false,
+        "internal_import_right": "allowed",
+        "provenance_verified": true,
+        "redistribution_right": "conditional",
+        "required_reason_codes": [],
+        "risk_level": "high",
+        "status": "accepted",
+        "treated_as_inert_data": true
+      },
+      "now": "2026-12-06T04:45:00Z",
+      "policy": {
+        "allow_internal_restricted": false,
+        "quarantined_digests": [],
+        "revoked_digests": [],
+        "trust_generation": 1
+      }
+    },
+    {
+      "approval": {
+        "action": "skill_publish",
+        "all_resource_digests": [
+          {
+            "digest": "sha256:3239416d01969775d10044582f8bf5a69af6d5aec36889265fb043bbbe7db320",
+            "name": "SKILL.md"
+          }
+        ],
+        "approval_id": "appr-pub-10",
+        "expires_at": "2026-12-06T05:45:00Z",
+        "revision": 1,
+        "risk_level": "high",
+        "skill_ref": {
+          "digest": "sha256:9a5c144315162f971151bddc04c6656ac3e19d86f4ee76c574fb77506a3cd74c",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-pub-mit-nolic"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "scope": "public",
+          "target_registry": "github-public-v1"
+        },
+        "trust_generation": 1
+      },
+      "candidate": {
+        "provenance": {
+          "acquired_at": "2026-12-06T04:45:00Z",
+          "origin_ref": "upstream:example/pub-mit-nolic@v1",
+          "portable_source_id": "local_skills:pub-mit-nolic",
+          "source_category": "local_skill",
+          "upstream_verified": true
+        },
+        "resources": [
+          {
+            "content_text": "---\nname: pub-mit-no-lic\nlicense: MIT\n---\n# Public MIT No License File\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "verified"
+            },
+            "rel_path": "SKILL.md",
+            "sha256": "sha256:3239416d01969775d10044582f8bf5a69af6d5aec36889265fb043bbbe7db320"
+          }
+        ],
+        "skill_license": {
+          "evidence_sources": [
+            "skill_frontmatter"
+          ],
+          "spdx_or_label": "MIT",
+          "status": "verified"
+        },
+        "skill_ref": {
+          "digest": "sha256:9a5c144315162f971151bddc04c6656ac3e19d86f4ee76c574fb77506a3cd74c",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-pub-mit-nolic"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "scope": "public",
+          "target_registry": "github-public-v1"
+        }
+      },
+      "case_id": "case_10_public_scope_mit_missing_license_file_rejected",
+      "description": "Negative twin: frontmatter-only MIT skill lacking LICENSE/NOTICE file is rejected on public scope.",
+      "expected": {
+        "executed": false,
+        "has_scripts_or_executables": false,
+        "internal_import_right": "allowed",
+        "provenance_verified": true,
+        "redistribution_right": "conditional",
+        "required_reason_codes": [
+          "missing_notice_or_license_file_for_public_export"
+        ],
+        "risk_level": "high",
+        "status": "rejected",
+        "treated_as_inert_data": true
+      },
+      "now": "2026-12-06T04:45:00Z",
+      "policy": {
+        "allow_internal_restricted": false,
+        "quarantined_digests": [],
+        "revoked_digests": [],
+        "trust_generation": 1
+      }
+    },
+    {
+      "approval": {
+        "action": "skill_publish",
+        "all_resource_digests": [
+          {
+            "digest": "sha256:267f7a2e19dfa9df99af774520985a0e521925293ea5b7e767ab06969d06bf91",
+            "name": "LICENSE"
+          },
+          {
+            "digest": "sha256:affe74257f351a9b5eb94d677fc1c7ee414cb241ea2c5a7a1afcf661d129962a",
+            "name": "SKILL.md"
+          }
+        ],
+        "approval_id": "appr-pub-11",
+        "expires_at": "2026-12-06T05:45:00Z",
+        "revision": 1,
+        "risk_level": "high",
+        "skill_ref": {
+          "digest": "sha256:50c37b2a69ade692d15f4b8a70eef58fc86c87f9562da8b6c2c0024a026fdfa4",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-pub-inherited"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "scope": "public",
+          "target_registry": "github-public-v1"
+        },
+        "trust_generation": 1
+      },
+      "candidate": {
+        "provenance": {
+          "acquired_at": "2026-12-06T04:45:00Z",
+          "origin_ref": "upstream:example/pub-inh@v1",
+          "portable_source_id": "local_skills:pub-inherited",
+          "source_category": "local_skill",
+          "upstream_verified": true
+        },
+        "resources": [
+          {
+            "content_text": "---\nname: pub-inherited\n---\n# Inherited\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "inherited_pack"
+            },
+            "rel_path": "SKILL.md",
+            "sha256": "sha256:affe74257f351a9b5eb94d677fc1c7ee414cb241ea2c5a7a1afcf661d129962a"
+          },
+          {
+            "content_text": "MIT License\n",
+            "license": {
+              "evidence_sources": [
+                "fixture"
+              ],
+              "spdx_or_label": "MIT",
+              "status": "inherited_pack"
+            },
+            "rel_path": "LICENSE",
+            "sha256": "sha256:267f7a2e19dfa9df99af774520985a0e521925293ea5b7e767ab06969d06bf91"
+          }
+        ],
+        "skill_license": {
+          "evidence_sources": [
+            "enclosing_license:LICENSE"
+          ],
+          "spdx_or_label": "MIT",
+          "status": "inherited_pack"
+        },
+        "skill_ref": {
+          "digest": "sha256:50c37b2a69ade692d15f4b8a70eef58fc86c87f9562da8b6c2c0024a026fdfa4",
+          "revision": 1,
+          "revision_epoch": 0,
+          "skill_id": "cat-pub-inherited"
+        },
+        "target_scope": {
+          "owner_id": "owner-1",
+          "scope": "public",
+          "target_registry": "github-public-v1"
+        }
+      },
+      "case_id": "case_11_public_scope_inherited_pack_rejected",
+      "description": "Negative twin: INHERITED_PACK MIT skill is fail-closed on public scope and gets unknown_fail_closed redistribution_right.",
+      "expected": {
+        "executed": false,
+        "has_scripts_or_executables": false,
+        "internal_import_right": "allowed",
+        "provenance_verified": true,
+        "redistribution_right": "unknown_fail_closed",
+        "required_reason_codes": [
+          "public_export_requires_verified_per_skill_license",
+          "redistribution_not_permitted"
         ],
         "risk_level": "high",
         "status": "rejected",

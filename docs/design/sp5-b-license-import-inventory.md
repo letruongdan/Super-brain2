@@ -53,24 +53,26 @@ Generated snapshot timestamp: `2026-12-06T04:40:00Z`.
 
 - **By license observation:** `MIT`: **65**, `Apache-2.0`: **58**, `unknown`: **53**, `Proprietary`: **10**, `Apache-2.0 / MIT (conflict)`: **3**, `CC-BY-NC-4.0`: **1**.
 - **By `internal_import_right`:** `allowed`: **123**, `unknown_fail_closed`: **56**, `restricted`: **11**.
-- **By `redistribution_right`:** `allowed`: **16**, `conditional`: **107**, `unknown_fail_closed`: **56**, `restricted`: **11**.
-- **Decision routing & SP6 readiness:** **182** entries have unresolved license/authorship gaps routed to `inventory_decisions_needed_v1.json`; **8** entries are fully verified and SP6-eligible (`hermes_skills:creative/humanizer`, `hermes_skills:productivity/microsoft-office`, `user_agents_skills:synced/.../skill-creator`, and `user_claude_skills:synced/.../{docx,pdf,pptx,skill-creator,xlsx}` — note that 6 of those 8 also contain scripts, so internal Brain activation still requires high-risk `skill_activate` approval).
+- **By `redistribution_right`:** `conditional`: **57**, `unknown_fail_closed`: **122**, `restricted`: **11**.
+- **Decision routing & SP6 readiness:** **182** entries have unresolved license/authorship/notice gaps routed to `inventory_decisions_needed_v1.json`; **8** entries are fully verified and SP6-eligible (`hermes_skills:creative/humanizer`, `hermes_skills:productivity/microsoft-office`, `user_agents_skills:synced/.../skill-creator`, and `user_claude_skills:synced/.../{docx,pdf,pptx,skill-creator,xlsx}` — note that 6 of those 8 also contain scripts, so internal Brain activation still requires high-risk `skill_activate` approval).
 
 ### 2.3 Decisions Needed (`inventory_decisions_needed_v1.json`)
 
-All **11** decision groups (**630** total affected entries: 448 agency-agents + 182 local skills) carry `status: "PROPOSED"` and `owner_approval_required: true`:
+All **13** decision groups (**630** total affected entries: 448 agency-agents + 182 local skills) carry `status: "PROPOSED"` and `owner_approval_required: true`:
 
 1. `dec:hermes_agency_pack:mit_upstream_verification` (`231` entries, `cross_referenced_unverified`) — `PROPOSED`: verify local pack against `msitarzewski/agency-agents@b37b5bb` and attach upstream MIT `LICENSE`.
 2. `dec:superbrain_agency_pack:mit_upstream_verification` (`217` entries, `cross_referenced_unverified`) — `PROPOSED`: verify local pack against `b37b5bb` (MIT) and reconcile enclosing repo `Apache-2.0` `LICENSE`.
-3. `dec:local:inherited_pack:3f2b9366` (`52` `kwp/*` entries, `Apache-2.0` inherited) — `PROPOSED`: confirm per-skill authorship before SP6 export; requires `Apache-2.0` `LICENSE`/`NOTICE` preservation.
-4. `dec:local:conflicting:712f6817` (`3` `ui-styling` entries, `Apache-2.0 / MIT (conflict)`) — `PROPOSED`: reconcile conflicting frontmatter (`MIT`) vs `LICENSE.txt` (`Apache-2.0`).
-5. `dec:local:restricted:8f129880` (`1` entry, `tai-chinh-investopedia`, `CC-BY-NC-4.0`) — `PROPOSED`: Non-Commercial only; block SP6 public export.
-6. `dec:local:inherited_pack:76e3b363` (`14` entries, `MIT` inherited across `understand*` & `ui-ux-pro-max`) — `PROPOSED`: confirm per-skill authorship before SP6 export.
-7. `dec:local:verified:ce39aa83` (`49` entries, frontmatter `MIT` only) — `PROPOSED`: pin upstream copyright notice / full `LICENSE` file before SP6 public redistribution.
-8. `dec:local:restricted:84f75279` (`10` entries, `Proprietary`) — `PROPOSED`: Anthropic All-Rights-Reserved (`synced/*`); block SP6 public export and internal import unless explicitly exempted.
-9. `dec:local:unknown:a7319ed5` (`22` text-only entries, `unknown`) — `PROPOSED`: missing/unknown license; fail closed until explicit license/provenance is supplied.
-10. `dec:local:unknown:c9aefae4` (`30` script/resource entries incl. `superbrain_skills:bug-proof-testing`, `unknown`) — `PROPOSED`: missing/unknown skill and resource licenses; fail closed until explicit license/provenance is supplied.
-11. `dec:local:unknown:9d32cb82` (`1` entry, `repo_local_skills:review-lens`, `unknown`) — `PROPOSED`: repo-local skill has no `LICENSE` yet; blocked on spec §18 **O1** (`owner_approval_required`).
+3. `dec:local:inherited_pack:3f2b9366` (`51` `kwp/*` entries, `Apache-2.0` inherited) — `PROPOSED`: confirm per-skill authorship and notice obligations before SP6 export (`redistribution_right = "unknown_fail_closed"`).
+4. `dec:local:inherited_pack:2f2f9843` (`1` entry, `create-an-asset`, `Apache-2.0` inherited with bundled assets) — `PROPOSED`: confirm per-skill authorship and resource notices before SP6 export.
+5. `dec:local:conflicting:712f6817` (`3` `ui-styling` entries, `Apache-2.0 / MIT (conflict)`) — `PROPOSED`: reconcile conflicting frontmatter (`MIT`) vs `LICENSE.txt` (`Apache-2.0`).
+6. `dec:local:restricted:8f129880` (`1` entry, `tai-chinh-investopedia`, `CC-BY-NC-4.0`) — `PROPOSED`: Non-Commercial only; block SP6 public export.
+7. `dec:local:inherited_pack:76e3b363` (`5` text-only `understand*` entries, `MIT` inherited) — `PROPOSED`: confirm per-skill authorship and MIT notice before SP6 export.
+8. `dec:local:inherited_pack:ead61e6f` (`9` script/resource entries across `understand*` & `ui-ux-pro-max`, `MIT` inherited) — `PROPOSED`: confirm per-skill authorship, resource licenses, and MIT notice before SP6 export.
+9. `dec:local:verified:ce39aa83` (`49` entries, frontmatter `MIT` only) — `PROPOSED`: pin upstream copyright notice / full `LICENSE` file before SP6 public redistribution.
+10. `dec:local:restricted:84f75279` (`10` entries, `Proprietary`) — `PROPOSED`: Anthropic All-Rights-Reserved (`synced/*`); block SP6 public export and internal import unless explicitly exempted.
+11. `dec:local:unknown:a7319ed5` (`22` text-only entries, `unknown`) — `PROPOSED`: missing/unknown license; fail closed until explicit license/provenance is supplied.
+12. `dec:local:unknown:c9aefae4` (`30` script/resource entries incl. `superbrain_skills:bug-proof-testing`, `unknown`) — `PROPOSED`: missing/unknown skill and resource licenses; fail closed until explicit license/provenance is supplied.
+13. `dec:local:unknown:9d32cb82` (`1` entry, `repo_local_skills:review-lens`, `unknown`) — `PROPOSED`: repo-local skill has no `LICENSE` yet; blocked on spec §18 **O1** (`owner_approval_required`).
 
 ---
 
@@ -86,7 +88,7 @@ Implemented across:
 2. **All script/executable/command-reference vectors classified `HIGH` risk:**
    - Script extensions (`SCRIPT_EXTENSIONS`: `.py`, `.sh`, `.ps1`, `.bat`, `.js`, `.cjs`, `.mjs`, `.ts`, `.tsx`, etc.),
    - Executable permission bits or magic bytes (`#!` shebang including UTF-8 BOM-prefixed `#!`, `MZ`, `\x7fELF`, Mach-O, `\x00asm`),
-   - Indirect command references (§8.6): text/markdown resources invoking a bundled file via interpreter/shell (`bash helpers/runner.txt`, `./tool`, etc.).
+   - Indirect command references (§8.6): text/markdown resources invoking a bundled file via interpreter/shell (`bash helpers/runner.txt`, `bash --norc helpers/run.txt`, `pwsh -ExecutionPolicy Bypass -File ...`, `cmd /c ...`, `source`/`. `, `env VAR=1 sh ...`, `./tool`), using exact leading `./` stripping so dotfiles like `./.hidden/run.txt` keep their leading dot.
    - `client_risk_hint` is explicitly passed to and ignored by `classify_proposal_risk` (§11.3).
 3. **Full approval scope binding (Lens 6, §8.8, §11.3):**
    - Activating any script/executable catalog skill requires `ApprovalAction.SKILL_ACTIVATE` with `RiskLevel.HIGH`, `trust_generation` matching `CatalogPolicySnapshot.trust_generation`, unexpired `expires_at`, and exact tuple match on:
@@ -94,12 +96,13 @@ Implemented across:
      where `skill_ref = (skill_id, revision_epoch, revision, digest)`.
    - Any change to `revision_epoch` (restore), `revision`, bundle digest, any single resource digest in `all_resource_digests`, or `target_scope` rejects the import fail-closed.
 4. **Complete resource closure, provenance, and policy checks:**
-   - Rejects empty bundles, over-limit bundles (`> 1024` resources, `> 2 MiB` single file, `> 16 MiB` total), case-insensitive duplicate paths, missing `SKILL.md`, mismatch against `expected_resource_names`, any `claimed_sha256 != actual_sha256`, any `bundle_digest != skill_ref.digest`, unverified/missing provenance (`upstream_verified=False`), or any quarantined/revoked digest.
+   - Rejects empty bundles, over-limit bundles (`> 1024` resources, `> 2 MiB` single file, `> 16 MiB` total — without skipping downstream script inspection or quarantine/revocation checks), case-insensitive duplicate paths, missing `SKILL.md`, mismatch against `expected_resource_names`, any `claimed_sha256 != actual_sha256`, any `bundle_digest != skill_ref.digest`, unverified/missing provenance (`upstream_verified=False` or unknown/host-path `origin_ref`/`portable_source_id`), or any quarantined/revoked digest.
+   - For `ScopeKind.PUBLIC` exports, additionally requires `LicenseStatus.VERIFIED` on the skill and every bundled resource (blocking `INHERITED_PACK` fail-closed) and a non-empty bundled `LICENSE`/`NOTICE`/`COPYING` artifact for notice-bearing conditional licenses (`MIT`, `ISC`, `OFL-1.1`, `Apache-2.0`, `BSD-*`, `CC-BY-4.0`).
 5. **Q25 MCP-only distribution:** Catalog imports never target harness skill directories; `ImportTargetScope` admits only `project`, `owner`, or `public`.
 
 ### 3.2 Import Fixture Suite (`import_cases_v1.json`)
 
-[import_cases_v1.json](../notes/sp5-fixtures/import_cases_v1.json) defines **16** deterministic test cases covering all 4 mandatory scenarios plus positive/negative twins:
+[import_cases_v1.json](../notes/sp5-fixtures/import_cases_v1.json) defines **19** deterministic test cases covering all 4 mandatory scenarios plus positive/negative twins (including `MIT` notice obligations and `ScopeKind.PUBLIC` verification gates):
 - Valid text-only acceptance (`project` scope without approval; `owner` scope with `skill_promote` approval),
 - Missing/unknown license, conflicting license (`ui-styling`), and unknown bundled resource license fail-closed rejections,
 - Tampered resource bytes (both stale-digest and rehashed replay against prior approval) rejected,
@@ -112,8 +115,8 @@ Implemented across:
 
 SP5 hands off the canonical JSON reports (`inventory_agency_agents_v1.json`, `inventory_local_skills_v1.json`, `inventory_decisions_needed_v1.json`) and typed dataclasses (`InventoryEntry`, `DecisionNeededEntry`, `LicenseInfo`, `RightClassification`) to SP6 (`domain.improvement` / `public` package exporter) under the following contract:
 
-1. **Mandatory pre-publish license gate (§8.7):** Before `skill_publish` constructs a `public` manifest, SP6 MUST look up every skill and every bundled resource digest in the SP5/policy inventory. Any item where `sp6_public_export_eligible == False`, `needs_decision == True` (`DecisionStatus.PROPOSED`), `redistribution_right not in {"allowed", "conditional"}`, or any resource digest is quarantined/revoked MUST block `skill_publish` fail-closed.
-2. **Conditional redistribution obligations:** For `redistribution_right == "conditional"` (`Apache-2.0`, `BSD-*`, `CC-BY-4.0`), SP6 MUST include the verified `LICENSE`/`NOTICE` artifact bytes inside the exported package closure and bind their SHA-256 digests in the `skill_publish` approval manifest.
+1. **Mandatory pre-publish license gate (§8.7):** Before `skill_publish` constructs a `public` manifest, SP6 MUST look up every skill and every bundled resource digest in the SP5/policy inventory. Any item where `sp6_public_export_eligible == False`, `needs_decision == True` (`DecisionStatus.PROPOSED`), `LicenseStatus != "verified"` (including `inherited_pack`), `redistribution_right not in {"allowed", "conditional"}`, or any resource digest is quarantined/revoked MUST block `skill_publish` fail-closed.
+2. **Conditional redistribution obligations:** Notice-free permissive licenses (`0BSD`, `Unlicense`, `CC0-1.0`) classify as `redistribution_right == "allowed"` once `LicenseStatus.VERIFIED`. Notice/attribution-bearing licenses (`MIT`, `ISC`, `OFL-1.1`, `Apache-2.0`, `BSD-*`, `CC-BY-4.0`) classify as `redistribution_right == "conditional"` when `VERIFIED` and MUST include a verified, non-empty `LICENSE`/`NOTICE`/`COPYING` artifact inside the exported package closure with its SHA-256 bound in the `skill_publish` approval manifest.
 3. **Outbound privacy boundary (Lens 8, §8.7):** SP6 public packages receive ONLY sanitized bytes, public identifier `(public_name, filtered_digest)`, SPDX license/notice metadata, and revocation status. Local `portable_source_id`, internal `skill_id`, `revision_epoch`, task/checkout/session refs, and local filesystem paths MUST NOT appear in `public` manifests.
 4. **Resolution of `PROPOSED` items:** SP6 treats every entry in `inventory_decisions_needed_v1.json` as blocked until an owner-approved decision (`DecisionStatus.APPROVED` with attached `LICENSE`/provenance evidence) updates the policy store. No implicit promotion from `unknown_fail_closed` or `restricted` is permitted.
 
@@ -132,5 +135,5 @@ SP5 hands off the canonical JSON reports (`inventory_agency_agents_v1.json`, `in
 | 7. Fail closed at limits & unknown | `holds` | Unknown/missing/conflicting/unverified/restricted licenses, unknown bundled resource licenses, over-limit bundles, and unverified provenance all fail closed |
 | 8. What actually left & to whom | `holds` | Portable IDs scrub usernames/local paths/raw sync UUIDs; scripts never executed; SP6 sharing contract strips internal refs/lineage |
 | 9. World outside the daemon | `holds` | Raw bytes hashed directly (`digest_bytes`); post-approval byte tampering rejected; junctions tracked; Q25 MCP-only scope enforced |
-| 10. Evidence & oracles | `holds` | 16 fixture cases + unit/mutation tests provide positive & negative twins for every guard; trap script body ensures zero execution |
-| 11. Document agrees with itself | `holds` | Counts (`448`, `190`, `630`, `11` `PROPOSED` groups, `8` SP6-eligible) match generated JSON fixtures 1-to-1; open decisions explicitly tagged `PROPOSED` |
+| 10. Evidence & oracles | `holds` | 19 fixture cases + unit/mutation tests provide positive & negative twins for every guard; trap script body ensures zero execution |
+| 11. Document agrees with itself | `holds` | Counts (`448`, `190`, `630`, `13` `PROPOSED` groups, `8` SP6-eligible) match generated JSON fixtures 1-to-1; open decisions explicitly tagged `PROPOSED` |

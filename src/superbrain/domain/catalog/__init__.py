@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
-from superbrain.core._kernel_base import require_positive_int, require_sha256_digest
+from superbrain.core._kernel_base import is_strict_int, require_positive_int, require_sha256_digest
 from superbrain.core.canonical import validate_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
@@ -40,6 +40,7 @@ from superbrain.ports.catalog_import import (
     parse_iso_utc,
     require_bool,
     require_non_empty_text,
+    require_str_tuple,
 )
 
 
@@ -72,9 +73,26 @@ class InventoryEntry:
 
     def __post_init__(self) -> None:
         require_non_empty_text(self.entry_id, max_len=256)
+        require_non_empty_text(self.skill_name, max_len=256)
+        require_non_empty_text(self.portable_source_id, max_len=256)
+        require_non_empty_text(self.source_category, max_len=64)
+        require_non_empty_text(self.source_origin, max_len=256)
+        if self.version is not None:
+            require_non_empty_text(self.version, max_len=128)
         if not isinstance(self.catalog_kind, CatalogKind) or not isinstance(self.skill_license, LicenseInfo):
             raise _invalid()
         require_sha256_digest(self.content_digest)
+        if not isinstance(self.bundled_resources, tuple) or not all(
+            isinstance(r, BundledResourceSpec) for r in self.bundled_resources
+        ):
+            raise _invalid()
+        if not isinstance(self.internal_import_right, RightClassification) or not isinstance(
+            self.redistribution_right, RightClassification
+        ):
+            raise _invalid()
+        if not isinstance(self.missing_evidence_gaps, tuple):
+            raise _invalid()
+        require_str_tuple(self.missing_evidence_gaps, max_len=128)
         for flag in (
             self.has_scripts,
             self.has_executables,
@@ -131,7 +149,27 @@ class DecisionNeededEntry:
         require_non_empty_text(self.decision_id, max_len=256)
         if not isinstance(self.status, DecisionStatus) or not isinstance(self.catalog_kind, CatalogKind):
             raise _invalid()
+        for text_val in (
+            self.scope_type,
+            self.subject_name,
+            self.observed_license,
+            self.proposed_action,
+            self.sp6_contract_effect,
+        ):
+            require_non_empty_text(text_val, max_len=512)
+        if not isinstance(self.portable_source_ids, tuple) or not isinstance(self.gaps, tuple):
+            raise _invalid()
+        require_str_tuple(self.portable_source_ids, max_len=256)
+        require_str_tuple(self.gaps, max_len=128)
         require_positive_int(self.affected_count)
+        if len(self.portable_source_ids) != self.affected_count:
+            raise _invalid("affected_count must match portable_source_ids length")
+        if not isinstance(self.license_status, LicenseStatus):
+            raise _invalid()
+        if not isinstance(self.internal_import_right, RightClassification) or not isinstance(
+            self.redistribution_right, RightClassification
+        ):
+            raise _invalid()
         require_bool(self.has_scripts_or_executables)
 
     def to_dict(self) -> dict[str, JsonValue]:
@@ -166,9 +204,15 @@ class CatalogInventoryReport:
     entries: tuple[InventoryEntry, ...]
 
     def __post_init__(self) -> None:
-        if self.schema_version != CATALOG_SCHEMA_VERSION or not isinstance(self.catalog_kind, CatalogKind):
+        if (
+            not is_strict_int(self.schema_version)
+            or self.schema_version != CATALOG_SCHEMA_VERSION
+            or not isinstance(self.catalog_kind, CatalogKind)
+        ):
             raise _invalid()
         parse_iso_utc(self.generated_at)
+        if not isinstance(self.entries, tuple) or not all(isinstance(e, InventoryEntry) for e in self.entries):
+            raise _invalid()
         meta_copy, summary_copy = dict(self.scan_metadata), dict(self.summary)
         validate_json(meta_copy)
         validate_json(summary_copy)
@@ -197,10 +241,12 @@ class DecisionsNeededReport:
     decisions: tuple[DecisionNeededEntry, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
-        if self.schema_version != CATALOG_SCHEMA_VERSION:
+        if not is_strict_int(self.schema_version) or self.schema_version != CATALOG_SCHEMA_VERSION:
             raise _invalid()
         parse_iso_utc(self.generated_at)
         require_bool(self.owner_approval_required)
+        if not isinstance(self.decisions, tuple) or not all(isinstance(d, DecisionNeededEntry) for d in self.decisions):
+            raise _invalid()
         summary_copy = dict(self.summary)
         validate_json(summary_copy)
         object.__setattr__(self, "summary", MappingProxyType(summary_copy))

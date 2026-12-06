@@ -494,7 +494,7 @@
       "subject_name": "superbrain_agency_pack"
     },
     {
-      "affected_count": 52,
+      "affected_count": 51,
       "catalog_kind": "local_skills",
       "decision_id": "dec:local:inherited_pack:3f2b9366",
       "gaps": [
@@ -542,7 +542,6 @@
         "hermes_skills:kwp/sales/call-prep",
         "hermes_skills:kwp/sales/call-summary",
         "hermes_skills:kwp/sales/competitive-intelligence",
-        "hermes_skills:kwp/sales/create-an-asset",
         "hermes_skills:kwp/sales/daily-briefing",
         "hermes_skills:kwp/sales/draft-outreach",
         "hermes_skills:kwp/sales/forecast",
@@ -559,11 +558,33 @@
         "hermes_skills:kwp/small-business/sales-brief"
       ],
       "proposed_action": "PROPOSED: Inherits enclosing pack/repo LICENSE; confirm per-skill authorship before SP6 public export.",
-      "redistribution_right": "conditional",
+      "redistribution_right": "unknown_fail_closed",
       "scope_type": "license_gap_group",
       "sp6_contract_effect": "Blocked from SP6 public export until owner resolves decision.",
       "status": "PROPOSED",
       "subject_name": "Apache-2.0 (inherited_pack)"
+    },
+    {
+      "affected_count": 1,
+      "catalog_kind": "local_skills",
+      "decision_id": "dec:local:inherited_pack:2f2f9843",
+      "gaps": [
+        "missing_per_skill_license_declaration",
+        "bundled_resource_license_inherited_unverified"
+      ],
+      "has_scripts_or_executables": false,
+      "internal_import_right": "allowed",
+      "license_status": "inherited_pack",
+      "observed_license": "Apache-2.0",
+      "portable_source_ids": [
+        "hermes_skills:kwp/sales/create-an-asset"
+      ],
+      "proposed_action": "PROPOSED: Inherits enclosing pack/repo LICENSE; confirm per-skill authorship before SP6 public export.",
+      "redistribution_right": "unknown_fail_closed",
+      "scope_type": "single_skill",
+      "sp6_contract_effect": "Blocked from SP6 public export until owner resolves decision.",
+      "status": "PROPOSED",
+      "subject_name": "create-an-asset"
     },
     {
       "affected_count": 3,
@@ -612,11 +633,37 @@
       "subject_name": "tai-chinh-investopedia"
     },
     {
-      "affected_count": 14,
+      "affected_count": 5,
       "catalog_kind": "local_skills",
       "decision_id": "dec:local:inherited_pack:76e3b363",
       "gaps": [
         "missing_per_skill_license_declaration"
+      ],
+      "has_scripts_or_executables": false,
+      "internal_import_right": "allowed",
+      "license_status": "inherited_pack",
+      "observed_license": "MIT",
+      "portable_source_ids": [
+        "user_agents_skills:understand-chat",
+        "user_agents_skills:understand-dashboard",
+        "user_agents_skills:understand-diff",
+        "user_agents_skills:understand-explain",
+        "user_agents_skills:understand-onboard"
+      ],
+      "proposed_action": "PROPOSED: Inherits enclosing pack/repo LICENSE; confirm per-skill authorship before SP6 public export.",
+      "redistribution_right": "unknown_fail_closed",
+      "scope_type": "license_gap_group",
+      "sp6_contract_effect": "Blocked from SP6 public export until owner resolves decision.",
+      "status": "PROPOSED",
+      "subject_name": "MIT (inherited_pack)"
+    },
+    {
+      "affected_count": 9,
+      "catalog_kind": "local_skills",
+      "decision_id": "dec:local:inherited_pack:ead61e6f",
+      "gaps": [
+        "missing_per_skill_license_declaration",
+        "bundled_resource_license_inherited_unverified"
       ],
       "has_scripts_or_executables": true,
       "internal_import_right": "allowed",
@@ -624,14 +671,9 @@
       "observed_license": "MIT",
       "portable_source_ids": [
         "user_agents_skills:understand",
-        "user_agents_skills:understand-chat",
-        "user_agents_skills:understand-dashboard",
-        "user_agents_skills:understand-diff",
         "user_agents_skills:understand-domain",
-        "user_agents_skills:understand-explain",
         "user_agents_skills:understand-figma",
         "user_agents_skills:understand-knowledge",
-        "user_agents_skills:understand-onboard",
         "user_gemini_skills:ui-ux-pro-max/.claude/skills/brand",
         "user_gemini_skills:ui-ux-pro-max/.claude/skills/slides",
         "user_gemini_skills:ui-ux-pro-max/.claude/skills/ui-ux-pro-max",
@@ -639,7 +681,7 @@
         "user_gemini_skills:ui-ux-pro-max/cli/assets/skills/slides"
       ],
       "proposed_action": "PROPOSED: Inherits enclosing pack/repo LICENSE; confirm per-skill authorship before SP6 public export.",
-      "redistribution_right": "allowed",
+      "redistribution_right": "unknown_fail_closed",
       "scope_type": "license_gap_group",
       "sp6_contract_effect": "Blocked from SP6 public export until owner resolves decision.",
       "status": "PROPOSED",
@@ -867,8 +909,8 @@
   "summary": {
     "agency_pack_decisions": 2,
     "all_status_proposed": true,
-    "local_skill_decisions": 9,
+    "local_skill_decisions": 11,
     "total_affected_entries": 630,
-    "total_decision_items": 11
+    "total_decision_items": 13
   }
 }

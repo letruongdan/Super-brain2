@@ -48,10 +48,13 @@ EXECUTABLE_MAGIC_PREFIXES: tuple[bytes, ...] = (
 PERMISSIVE_SPDX_LICENSES: frozenset[str] = frozenset(
     {"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "0BSD", "Unlicense", "CC0-1.0", "CC-BY-4.0", "OFL-1.1"}
 )
-ATTRIBUTION_OR_NOTICE_LICENSES: frozenset[str] = frozenset({"Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "CC-BY-4.0"})
+ATTRIBUTION_OR_NOTICE_LICENSES: frozenset[str] = frozenset(
+    {"MIT", "ISC", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "CC-BY-4.0", "OFL-1.1"}
+)
 RESTRICTED_SPDX_LABELS: frozenset[str] = frozenset(
     {"CC-BY-NC-4.0", "CC-BY-NC-SA-4.0", "Proprietary", "All-Rights-Reserved"}
 )
+UNKNOWN_MARKERS: frozenset[str] = frozenset({"", "unknown", "unspecified", "none", "n/a", "null", "tbd"})
 
 _ISO_UTC_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z$")
 _FORBIDDEN_SEGMENT_SET = frozenset({".git"})
@@ -103,13 +106,26 @@ def _invalid(message: str = "invalid input") -> BrainError:
 
 
 def require_non_empty_text(value: object, *, max_len: int = 512) -> str:
-    if not isinstance(value, str) or not (1 <= len(value) <= max_len) or "\x00" in value:
+    if not isinstance(value, str) or not (1 <= len(value) <= max_len) or "\x00" in value or not value.strip():
         raise _invalid()
     try:
         value.encode("utf-8")
     except UnicodeEncodeError as err:
         raise _invalid("unpaired surrogate") from err
     return value
+
+
+def is_unknown_marker(value: str) -> bool:
+    return value.strip().casefold() in UNKNOWN_MARKERS
+
+
+def _has_host_path_marker(value: str) -> bool:
+    stripped = value.strip()
+    if stripped.startswith(("\\\\", "//")):
+        return True
+    if len(stripped) >= 3 and stripped[0].isalpha() and stripped[1] == ":" and stripped[2] in ("\\", "/"):
+        return True
+    return any(tok in stripped.casefold() for tok in ("/users/", "\\users\\", "/home/"))
 
 
 def _require_enum(raw: object, enum_cls: type[_EnumT]) -> _EnumT:
@@ -121,9 +137,11 @@ def _require_enum(raw: object, enum_cls: type[_EnumT]) -> _EnumT:
         raise _invalid() from err
 
 
-def _require_str_tuple(raw: object) -> tuple[str, ...]:
-    if not isinstance(raw, (list, tuple)) or not all(isinstance(x, str) and x for x in raw):
+def require_str_tuple(raw: object, *, max_len: int = 512) -> tuple[str, ...]:
+    if not isinstance(raw, (list, tuple)):
         raise _invalid()
+    for item in raw:
+        require_non_empty_text(item, max_len=max_len)
     return tuple(raw)
 
 
@@ -177,10 +195,8 @@ class SkillRef:
 
     def to_dict(self) -> dict[str, JsonValue]:
         return {
-            "skill_id": self.skill_id,
-            "revision_epoch": self.revision_epoch,
-            "revision": self.revision,
-            "digest": self.digest,
+            "skill_id": self.skill_id, "revision_epoch": self.revision_epoch,
+            "revision": self.revision, "digest": self.digest,
         }
 
     @classmethod
@@ -222,10 +238,8 @@ class ImportTargetScope:
 
     def to_dict(self) -> dict[str, JsonValue]:
         return {
-            "owner_id": self.owner_id,
-            "scope": self.scope.value,
-            "repo_id": self.repo_id,
-            "target_registry": self.target_registry,
+            "owner_id": self.owner_id, "scope": self.scope.value,
+            "repo_id": self.repo_id, "target_registry": self.target_registry,
         }
 
     @classmethod
@@ -262,17 +276,16 @@ class LicenseInfo:
         require_non_empty_text(self.spdx_or_label, max_len=256)
         if not isinstance(self.status, LicenseStatus):
             raise _invalid()
-        _require_str_tuple(self.evidence_sources)
-        _require_str_tuple(self.conflicts)
-        _require_str_tuple(self.obligations)
+        for seq in (self.evidence_sources, self.conflicts, self.obligations):
+            if not isinstance(seq, tuple):
+                raise _invalid()
+            require_str_tuple(seq, max_len=256)
 
     def to_dict(self) -> dict[str, JsonValue]:
         return {
-            "spdx_or_label": self.spdx_or_label,
-            "status": self.status.value,
+            "spdx_or_label": self.spdx_or_label, "status": self.status.value,
             "evidence_sources": list(self.evidence_sources),
-            "conflicts": list(self.conflicts),
-            "obligations": list(self.obligations),
+            "conflicts": list(self.conflicts), "obligations": list(self.obligations),
         }
 
     @classmethod
@@ -284,9 +297,9 @@ class LicenseInfo:
         return cls(
             spdx_or_label=require_non_empty_text(raw["spdx_or_label"], max_len=256),
             status=_require_enum(raw["status"], LicenseStatus),
-            evidence_sources=_require_str_tuple(raw.get("evidence_sources", [])),
-            conflicts=_require_str_tuple(raw.get("conflicts", [])),
-            obligations=_require_str_tuple(raw.get("obligations", [])),
+            evidence_sources=require_str_tuple(raw.get("evidence_sources", []), max_len=256),
+            conflicts=require_str_tuple(raw.get("conflicts", []), max_len=256),
+            obligations=require_str_tuple(raw.get("obligations", []), max_len=256),
         )
 
 
@@ -305,19 +318,22 @@ class ProvenanceRecord:
         require_non_empty_text(self.portable_source_id, max_len=256)
         require_non_empty_text(self.source_category, max_len=64)
         require_non_empty_text(self.origin_ref, max_len=256)
+        if is_unknown_marker(self.portable_source_id) or is_unknown_marker(self.source_category):
+            raise _invalid("unknown provenance source metadata")
+        if _has_host_path_marker(self.portable_source_id) or _has_host_path_marker(self.origin_ref):
+            raise BrainError(ErrorCode.UNSAFE_PATH, "host path not allowed in portable provenance")
         require_bool(self.upstream_verified)
+        if self.upstream_verified and is_unknown_marker(self.origin_ref):
+            raise _invalid("upstream_verified provenance requires known origin_ref")
         parse_iso_utc(self.acquired_at)
         if self.server_assigned_source != "third_party_catalog":
             raise _invalid("server_assigned_source must be third_party_catalog")
 
     def to_dict(self) -> dict[str, JsonValue]:
         return {
-            "portable_source_id": self.portable_source_id,
-            "source_category": self.source_category,
-            "origin_ref": self.origin_ref,
-            "upstream_verified": self.upstream_verified,
-            "acquired_at": self.acquired_at,
-            "server_assigned_source": self.server_assigned_source,
+            "portable_source_id": self.portable_source_id, "source_category": self.source_category,
+            "origin_ref": self.origin_ref, "upstream_verified": self.upstream_verified,
+            "acquired_at": self.acquired_at, "server_assigned_source": self.server_assigned_source,
         }
 
     @classmethod
@@ -361,13 +377,9 @@ class BundledResourceSpec:
 
     def to_dict(self) -> dict[str, JsonValue]:
         return {
-            "rel_path": self.rel_path,
-            "sha256": self.sha256,
-            "byte_size": self.byte_size,
-            "license_info": self.license_info.to_dict(),
-            "is_script": self.is_script,
-            "is_executable": self.is_executable,
-            "command_reference": self.command_reference,
+            "rel_path": self.rel_path, "sha256": self.sha256, "byte_size": self.byte_size,
+            "license_info": self.license_info.to_dict(), "is_script": self.is_script,
+            "is_executable": self.is_executable, "command_reference": self.command_reference,
         }
 
 
@@ -414,6 +426,8 @@ class ImportApproval:
         if not isinstance(self.action, ApprovalAction) or not isinstance(self.skill_ref, SkillRef):
             raise _invalid()
         require_positive_int(self.revision)
+        if self.revision != self.skill_ref.revision:
+            raise _invalid("approval revision must match skill_ref.revision")
         if not isinstance(self.all_resource_digests, tuple) or not self.all_resource_digests:
             raise _invalid()
         if len(self.all_resource_digests) > MAX_IMPORT_RESOURCES:
@@ -437,15 +451,11 @@ class ImportApproval:
 
     def to_dict(self) -> dict[str, JsonValue]:
         return {
-            "approval_id": self.approval_id,
-            "action": self.action.value,
-            "skill_ref": self.skill_ref.to_dict(),
-            "revision": self.revision,
+            "approval_id": self.approval_id, "action": self.action.value,
+            "skill_ref": self.skill_ref.to_dict(), "revision": self.revision,
             "all_resource_digests": [d.to_dict() for d in self.all_resource_digests],
-            "target_scope": self.target_scope.to_dict(),
-            "risk_level": self.risk_level.value,
-            "trust_generation": self.trust_generation,
-            "expires_at": self.expires_at,
+            "target_scope": self.target_scope.to_dict(), "risk_level": self.risk_level.value,
+            "trust_generation": self.trust_generation, "expires_at": self.expires_at,
         }
 
 
@@ -492,9 +502,11 @@ class ImportCandidate:
             isinstance(r, ImportResourcePayload) for r in self.resources
         ):
             raise _invalid()
-        if not isinstance(self.expected_resource_names, tuple) or not all(
-            isinstance(n, str) for n in self.expected_resource_names
-        ):
+        if not isinstance(self.expected_resource_names, tuple):
+            raise _invalid()
+        for name in self.expected_resource_names:
+            normalize_bundle_rel_path(name)
+        if self.client_risk_hint is not None and not isinstance(self.client_risk_hint, str):
             raise _invalid()
         require_bool(self.has_indirect_command_refs)
 
@@ -524,39 +536,50 @@ class ImportValidationResult:
             raise _invalid()
         if not isinstance(self.status, ImportStatus) or not isinstance(self.risk_level, RiskLevel):
             raise _invalid()
+        if not isinstance(self.skill_ref, SkillRef) or not isinstance(self.target_scope, ImportTargetScope):
+            raise _invalid()
+        require_bool(self.has_scripts_or_executables)
+        require_bool(self.provenance_verified)
         if self.executed is not False or self.treated_as_inert_data is not True:
             raise _invalid("scripts must always be inert data and never executed")
+        if not isinstance(self.internal_import_right, RightClassification) or not isinstance(
+            self.redistribution_right, RightClassification
+        ):
+            raise _invalid()
+        if not isinstance(self.reason_codes, tuple) or not isinstance(self.missing_evidence_gaps, tuple):
+            raise _invalid()
+        require_str_tuple(self.reason_codes, max_len=128)
+        require_str_tuple(self.missing_evidence_gaps, max_len=128)
+        if not isinstance(self.resource_closure, tuple) or not all(
+            isinstance(r, ResourceDigest) for r in self.resource_closure
+        ):
+            raise _invalid()
+        if self.required_approval_action is not None and not isinstance(self.required_approval_action, ApprovalAction):
+            raise _invalid()
 
     def to_dict(self) -> dict[str, JsonValue]:
+        req_action = None if self.required_approval_action is None else self.required_approval_action.value
         return {
-            "schema_version": self.schema_version,
-            "status": self.status.value,
-            "skill_ref": self.skill_ref.to_dict(),
-            "target_scope": self.target_scope.to_dict(),
-            "risk_level": self.risk_level.value,
-            "has_scripts_or_executables": self.has_scripts_or_executables,
-            "treated_as_inert_data": self.treated_as_inert_data,
-            "executed": self.executed,
+            "schema_version": self.schema_version, "status": self.status.value,
+            "skill_ref": self.skill_ref.to_dict(), "target_scope": self.target_scope.to_dict(),
+            "risk_level": self.risk_level.value, "has_scripts_or_executables": self.has_scripts_or_executables,
+            "treated_as_inert_data": self.treated_as_inert_data, "executed": self.executed,
             "internal_import_right": self.internal_import_right.value,
             "redistribution_right": self.redistribution_right.value,
-            "reason_codes": list(self.reason_codes),
-            "missing_evidence_gaps": list(self.missing_evidence_gaps),
+            "reason_codes": list(self.reason_codes), "missing_evidence_gaps": list(self.missing_evidence_gaps),
             "resource_closure": [r.to_dict() for r in self.resource_closure],
-            "required_approval_action": (
-                None if self.required_approval_action is None else self.required_approval_action.value
-            ),
-            "provenance_verified": self.provenance_verified,
+            "required_approval_action": req_action, "provenance_verified": self.provenance_verified,
         }
 
 
 __all__ = [
     "ATTRIBUTION_OR_NOTICE_LICENSES", "CATALOG_SCHEMA_VERSION", "EXECUTABLE_MAGIC_PREFIXES",
     "MAX_IMPORT_RESOURCES", "MAX_IMPORT_TOTAL_BYTES", "MAX_SINGLE_RESOURCE_BYTES",
-    "PERMISSIVE_SPDX_LICENSES", "RESTRICTED_SPDX_LABELS", "SCRIPT_EXTENSIONS",
+    "PERMISSIVE_SPDX_LICENSES", "RESTRICTED_SPDX_LABELS", "SCRIPT_EXTENSIONS", "UNKNOWN_MARKERS",
     "BundledResourceSpec", "CatalogKind", "CatalogPolicySnapshot",
     "DecisionStatus", "ImportApproval", "ImportCandidate", "ImportResourcePayload",
     "ImportStatus", "ImportTargetScope", "ImportValidationResult", "LicenseInfo",
     "LicenseStatus", "ProvenanceRecord", "RightClassification", "ScopeKind", "SkillRef",
-    "compute_skill_bundle_digest", "normalize_bundle_rel_path", "parse_iso_utc",
-    "require_bool", "require_non_empty_text",
+    "compute_skill_bundle_digest", "is_unknown_marker", "normalize_bundle_rel_path", "parse_iso_utc",
+    "require_bool", "require_non_empty_text", "require_str_tuple",
 ]
