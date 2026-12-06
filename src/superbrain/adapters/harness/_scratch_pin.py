@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import secrets
 import stat
@@ -25,6 +26,7 @@ from superbrain.adapters.harness._scratch_win32 import (
     USE_WIN32_HANDLES,
     nt_open_relative,
     win_close_handle,
+    win_get_osfhandle,
     win_mark_delete_on_close,
     win_open_osfhandle,
     win_open_pinned_dir_handle,
@@ -226,7 +228,12 @@ class PinnedScratchDir:
             return False
         return phys_target == self.physical_id and phys_res == self.physical_id
 
-    def delete_regular_child(self, name: str) -> bool:
+    def delete_regular_child(
+        self,
+        name: str,
+        *,
+        expected_physical_id: PhysicalObjectId | None = None,
+    ) -> bool:
         if not _validate_single_child_name(name):
             return False
         if USE_WIN32_HANDLES:
@@ -240,12 +247,14 @@ class PinnedScratchDir:
                 create_options=NT_OPEN_NOFOLLOW_OPTS,
             )
             if status in NT_STATUS_NO_SUCH:
-                return True
+                return expected_physical_id is None
             if status != 0 or not child_h:
                 return False
             try:
                 cid = win_physical_id_or_raise(child_h, self.resolved_path / name)
                 if cid.is_link or cid.is_dir:
+                    return False
+                if expected_physical_id is not None and cid != expected_physical_id:
                     return False
                 return win_mark_delete_on_close(child_h)
             except (BrainError, OSError):
@@ -257,11 +266,15 @@ class PinnedScratchDir:
         try:
             st = os.stat(name, dir_fd=self._posix_fd, follow_symlinks=False)
         except FileNotFoundError:
-            return True
+            return expected_physical_id is None
         except OSError:
             return False
         if stat.S_ISLNK(st.st_mode) or stat.S_ISDIR(st.st_mode):
             return False
+        if expected_physical_id is not None:
+            cid = PhysicalObjectId(f"dev:{st.st_dev}", f"ino:{st.st_ino}", False, False)
+            if cid != expected_physical_id:
+                return False
         try:
             os.unlink(name, dir_fd=self._posix_fd)
             return True
@@ -507,3 +520,59 @@ def open_pinned_scratch_dir(path: Path) -> PinnedScratchDir:
     except BaseException:
         os.close(posix_fd)
         raise
+
+
+def physical_id_from_open_fd(fd: int, path: Path) -> PhysicalObjectId:
+    """Return verified non-link, non-dir ``PhysicalObjectId`` directly from an open file descriptor."""
+    if USE_WIN32_HANDLES:
+        cid = win_physical_id_or_raise(win_get_osfhandle(fd), path)
+        if cid.is_link or cid.is_dir or not _has_valid_object_id(cid):
+            raise BrainError(ErrorCode.INVALID_INPUT, "open file handle identity invalid")
+        return cid
+    fst = os.fstat(fd)
+    if stat.S_ISLNK(fst.st_mode) or not stat.S_ISREG(fst.st_mode) or fst.st_ino <= 0:
+        raise BrainError(ErrorCode.INVALID_INPUT, "open file handle is not regular file")
+    return PhysicalObjectId(f"dev:{fst.st_dev}", f"ino:{fst.st_ino}", False, False)
+
+
+def _reject_dup_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    for key, val in pairs:
+        if key in obj:
+            raise ValueError("duplicate JSON object key")
+        obj[key] = val
+    return obj
+
+
+def _reject_nonstandard_json_constant(const: str) -> object:
+    raise ValueError(f"invalid JSON constant: {const}")
+
+
+def strict_json_loads(raw_text: str) -> object:
+    """Parse JSON rejecting >4300-digit ints, deep nesting, duplicate keys, NaN/Inf, and lone surrogates."""
+    try:
+        raw_text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("lone surrogate in raw JSON input") from exc
+    try:
+        parsed = json.loads(
+            raw_text,
+            object_pairs_hook=_reject_dup_keys,
+            parse_constant=_reject_nonstandard_json_constant,
+        )
+    except RecursionError as exc:
+        raise ValueError("JSON nesting limit exceeded") from exc
+    stack: list[object] = [parsed]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, str):
+            try:
+                cur.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise ValueError("lone surrogate in JSON string") from exc
+        elif isinstance(cur, dict):
+            stack.extend(cur.keys())
+            stack.extend(cur.values())
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return parsed

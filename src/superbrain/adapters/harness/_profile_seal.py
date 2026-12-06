@@ -5,18 +5,32 @@ from __future__ import annotations
 import contextlib
 import hmac
 import os
+import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from superbrain.adapters.harness._env_isolation import validate_clean_codex_home_dir
 from superbrain.adapters.harness._profile_config_checks import (
     canonical_env_digest,
+    check_env_mapping_against_recipient,
+    check_mcp_config_bytes_and_path,
+    check_settings_file_binding,
     cli_flag_values,
     derive_profile_config_digest,
+    extract_codex_account_digest_bytes,
     is_pinned_regular_file,
+    lookup_case_insensitive,
     resolve_pinned_file_and_bytes,
+    validate_authorized_env_allowlist,
+    validate_profile_config_base,
 )
-from superbrain.adapters.harness._scratch_pin import _has_valid_object_id, open_pinned_scratch_dir
+from superbrain.adapters.harness._scratch_pin import (
+    _has_valid_object_id,
+    is_reparse_or_symlink,
+    is_valid_non_symlink_dir,
+    open_pinned_scratch_dir,
+)
 from superbrain.adapters.harness._scratch_win32 import (
     USE_WIN32_HANDLES,
     win_close_handle,
@@ -32,6 +46,72 @@ from superbrain.ports.skill_review import ReviewHostReceipt, ReviewProfileFinger
 
 _BINDING_SEAL: object = object()
 _BINDING_SECRET: bytes = os.urandom(32)
+_STATIC_PLACEHOLDERS = frozenset({"<EMPTY_MCP_JSON>", "<ISOLATED_SETTINGS_JSON>", "<INPUT_DIR>", "<SCRATCH_OUTPUT>"})
+
+
+def is_placeholder_argv_token(token: str) -> bool:
+    """Return True if ``token`` is a redacted SP4-0 receipt placeholder."""
+    return (
+        token == "<REPO_VENV_PYTHON>"
+        or token in _STATIC_PLACEHOLDERS
+        or token.startswith("<REPO_ROOT>/")
+        or token.startswith("<USER_HOME>/")
+    )
+
+
+def _resolve_placeholder_match(rcpt_tok: str, run_tok: str) -> bool:
+    if is_placeholder_argv_token(run_tok):
+        return False
+    run_path = Path(run_tok)
+    try:
+        if rcpt_tok == "<REPO_VENV_PYTHON>":
+            return is_pinned_regular_file(run_path) and run_path.resolve(strict=True) == Path(sys.executable).resolve()
+        if rcpt_tok.startswith("<REPO_ROOT>/"):
+            rel = rcpt_tok[len("<REPO_ROOT>/") :]
+            repo_root = Path(__file__).resolve().parents[4]
+            expected = (repo_root / rel).resolve()
+            return (
+                is_pinned_regular_file(run_path)
+                and expected.is_relative_to(repo_root.resolve())
+                and run_path.resolve(strict=True) == expected
+            )
+        if rcpt_tok.startswith("<USER_HOME>/"):
+            rel = rcpt_tok[len("<USER_HOME>/") :]
+            home_dir = Path.home().resolve()
+            expected = (home_dir / rel).resolve()
+            return (
+                is_pinned_regular_file(run_path)
+                and expected.is_relative_to(home_dir)
+                and run_path.resolve(strict=True) == expected
+            )
+    except (OSError, RuntimeError):
+        return False
+    if rcpt_tok in {"<EMPTY_MCP_JSON>", "<ISOLATED_SETTINGS_JSON>"}:
+        return is_pinned_regular_file(run_path)
+    if rcpt_tok == "<INPUT_DIR>":
+        return is_valid_non_symlink_dir(run_path)
+    if rcpt_tok == "<SCRATCH_OUTPUT>":
+        return (
+            run_path.is_absolute()
+            and ".." not in run_path.parts
+            and is_valid_non_symlink_dir(run_path.parent)
+            and not is_reparse_or_symlink(run_path)
+        )
+    return False
+
+
+def match_receipt_command_argv(receipt_argv: tuple[str, ...], runtime_argv: tuple[str, ...]) -> bool:
+    """Return True when ``runtime_argv`` matches ``receipt_argv`` identically or via resolved SP4-0 placeholders."""
+    if receipt_argv == runtime_argv:
+        return True
+    if len(receipt_argv) != len(runtime_argv):
+        return False
+    for rcpt_tok, run_tok in zip(receipt_argv, runtime_argv, strict=True):
+        if rcpt_tok == run_tok:
+            continue
+        if not is_placeholder_argv_token(rcpt_tok) or not _resolve_placeholder_match(rcpt_tok, run_tok):
+            return False
+    return True
 
 
 def _compute_seal_mac(
@@ -191,8 +271,10 @@ def _seal_receipt_validated_binding(
         raise BrainError(ErrorCode.INVALID_INPUT, "receipt profile_config_digest mismatch")
     if receipt.fingerprint.recipient_profile.segment_key() != fingerprint.recipient_profile.segment_key():
         raise BrainError(ErrorCode.INVALID_INPUT, "receipt recipient_profile mismatch")
-    if not fingerprint.command_argv:
-        raise BrainError(ErrorCode.INVALID_INPUT, "runtime command_argv missing")
+    if not fingerprint.command_argv or any(is_placeholder_argv_token(t) for t in fingerprint.command_argv):
+        raise BrainError(ErrorCode.INVALID_INPUT, "runtime command_argv missing or contains placeholder")
+    if not match_receipt_command_argv(receipt.fingerprint.command_argv, fingerprint.command_argv):
+        raise BrainError(ErrorCode.INVALID_INPUT, "receipt command_argv mismatch")
     resolved_exe, exe_bytes = resolve_pinned_file_and_bytes(
         Path(fingerprint.command_argv[0]),
         error_msg="executable command_argv[0] must be a non-symlink absolute regular file",
@@ -204,20 +286,73 @@ def _seal_receipt_validated_binding(
         resolved_pf, pf_bytes = resolve_pinned_file_and_bytes(pf_path, error_msg="pinned_files entry invalid")
         if digest_bytes(pf_bytes) != pf_sha:
             raise BrainError(ErrorCode.INVALID_INPUT, "pinned file digest mismatch")
+        if resolved_pf in pinned_map and pinned_map[resolved_pf] != pf_sha:
+            raise BrainError(ErrorCode.INVALID_INPUT, "pinned file digest mismatch")
         pinned_map[resolved_pf] = pf_sha
-    for settings_arg in cli_flag_values(fingerprint.command_argv, ("--settings",)):
-        s_res, _ = resolve_pinned_file_and_bytes(Path(settings_arg), error_msg="invalid --settings file")
-        if s_res not in pinned_map:
-            raise BrainError(ErrorCode.INVALID_INPUT, "missing --settings file in pinned_files")
-    for mcp_arg in cli_flag_values(fingerprint.command_argv, ("--mcp-config",)):
-        m_res, _ = resolve_pinned_file_and_bytes(Path(mcp_arg), error_msg="invalid --mcp-config file")
-        if m_res not in pinned_map or (
-            expected_mcp_config_sha256 is not None and pinned_map[m_res] != expected_mcp_config_sha256
+    settings_flags = cli_flag_values(fingerprint.command_argv, ("--settings",))
+    if len(settings_bytes_list) != len(settings_flags):
+        raise BrainError(ErrorCode.INVALID_INPUT, "missing --settings bytes for binding seal")
+    for settings_arg, s_bytes in zip(settings_flags, settings_bytes_list, strict=True):
+        s_res, disk_s = resolve_pinned_file_and_bytes(Path(settings_arg), error_msg="invalid --settings file")
+        if s_res not in pinned_map or s_bytes != disk_s or digest_bytes(s_bytes) != pinned_map[s_res]:
+            raise BrainError(ErrorCode.INVALID_INPUT, "missing or mismatched --settings file in pinned_files")
+        if check_settings_file_binding(s_res, fingerprint, raw_bytes=s_bytes) is not None:
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid --settings file for recipient binding")
+    mcp_flags = cli_flag_values(fingerprint.command_argv, ("--mcp-config",))
+    if len(mcp_config_bytes_list) != len(mcp_flags):
+        raise BrainError(ErrorCode.INVALID_INPUT, "missing --mcp-config bytes for binding seal")
+    if not mcp_flags and expected_mcp_config_sha256 is not None:
+        raise BrainError(ErrorCode.INVALID_INPUT, "unexpected expected_mcp_config_sha256 without --mcp-config")
+    for mcp_arg, m_bytes in zip(mcp_flags, mcp_config_bytes_list, strict=True):
+        m_res, disk_m = resolve_pinned_file_and_bytes(Path(mcp_arg), error_msg="invalid --mcp-config file")
+        if (
+            m_res not in pinned_map
+            or m_bytes != disk_m
+            or digest_bytes(m_bytes) != pinned_map[m_res]
+            or (expected_mcp_config_sha256 is not None and pinned_map[m_res] != expected_mcp_config_sha256)
+            or check_mcp_config_bytes_and_path(m_res, expected_mcp_config_sha256, raw_bytes=m_bytes) is not None
         ):
             raise BrainError(ErrorCode.INVALID_INPUT, "missing or mismatched --mcp-config file in pinned_files")
 
+    auth_dict: dict[str, str] = {}
+    if authorized_env is not None:
+        auth_dict = validate_authorized_env_allowlist(authorized_env, harness_id=fingerprint.harness_id)
+        sem_err = check_env_mapping_against_recipient(
+            auth_dict,
+            fingerprint,
+            require_complete=(not settings_flags and bool(auth_dict)),
+            strict_allowlist=True,
+        )
+        if sem_err is not None:
+            raise BrainError(ErrorCode.INVALID_INPUT, f"authorized_env violates recipient binding: {sem_err}")
+        codex_home = lookup_case_insensitive(auth_dict, "CODEX_HOME")
+        if codex_home is not None:
+            if fingerprint.harness_id != "codex" or fingerprint.recipient_profile.account_digest == "unknown":
+                raise BrainError(ErrorCode.INVALID_INPUT, "CODEX_HOME violates recipient binding")
+            validate_clean_codex_home_dir(Path(codex_home), allow_auth_json=True)
+            auth_res, auth_bytes = resolve_pinned_file_and_bytes(
+                Path(codex_home) / "auth.json",
+                error_msg="invalid CODEX_HOME auth.json",
+            )
+            if (
+                auth_res not in pinned_map
+                or digest_bytes(auth_bytes) != pinned_map[auth_res]
+                or extract_codex_account_digest_bytes(auth_bytes) != fingerprint.recipient_profile.account_digest
+            ):
+                raise BrainError(
+                    ErrorCode.INVALID_INPUT,
+                    "CODEX_HOME auth.json missing from pinned_files or mismatched",
+                )
+    base_dict = dict(profile_config_base_items) if profile_config_base_items else None
+    validated_base = validate_profile_config_base(
+        base_dict,
+        harness_id=fingerprint.harness_id,
+        command_argv=fingerprint.command_argv,
+        authorized_env=auth_dict if authorized_env is not None else None,
+    )
+    if validated_base != profile_config_base_items:
+        raise BrainError(ErrorCode.INVALID_INPUT, "profile_config_base mismatch during binding seal")
     effective_iso = bool(isolate_scratch_home or isolated_home_root is not None)
-    auth_dict = dict(authorized_env) if authorized_env else {}
     derived_cfg = derive_profile_config_digest(
         harness_id=fingerprint.harness_id,
         command_argv=fingerprint.command_argv,
@@ -351,6 +486,8 @@ __all__ = [
     "AuthorizedProfileBinding",
     "VerifiedReviewOutput",
     "compute_executable_bound_config_digest",
+    "is_placeholder_argv_token",
+    "match_receipt_command_argv",
     "open_pinned_readonly_bytes",
     "pin_readonly_files_for_launch",
     "read_verified_run_output",

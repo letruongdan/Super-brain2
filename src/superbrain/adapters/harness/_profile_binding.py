@@ -7,7 +7,12 @@ import sys
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 
-from superbrain.adapters.harness._env_isolation import reject_case_variant_duplicates
+from superbrain.adapters.harness._env_isolation import (
+    isolated_home_placeholder_mapping,
+    reject_case_variant_duplicates,
+    validate_clean_codex_home_dir,
+    validate_clean_isolated_home_tree,
+)
 from superbrain.adapters.harness._profile_config_checks import (
     canonical_env_digest as _canonical_env_digest,
 )
@@ -18,21 +23,15 @@ from superbrain.adapters.harness._profile_config_checks import (
 from superbrain.adapters.harness._profile_config_checks import (
     check_mcp_config_bytes_and_path as _check_mcp_config_bytes_and_path,
 )
-from superbrain.adapters.harness._profile_config_checks import (
-    cli_flag_values as _cli_flag_values,
-)
+from superbrain.adapters.harness._profile_config_checks import cli_flag_values as _cli_flag_values
 from superbrain.adapters.harness._profile_config_checks import (
     derive_profile_config_digest as derive_profile_config_digest,
 )
 from superbrain.adapters.harness._profile_config_checks import (
     extract_codex_account_digest_bytes as _extract_codex_account_digest_bytes,
 )
-from superbrain.adapters.harness._profile_config_checks import (
-    is_pinned_regular_file as _is_pinned_regular_file,
-)
-from superbrain.adapters.harness._profile_config_checks import (
-    lookup_case_insensitive as _lookup_case_insensitive,
-)
+from superbrain.adapters.harness._profile_config_checks import is_pinned_regular_file as _is_pinned_regular_file
+from superbrain.adapters.harness._profile_config_checks import lookup_case_insensitive as _lookup_case_insensitive
 from superbrain.adapters.harness._profile_config_checks import (
     resolve_pinned_file_and_bytes as _resolve_pinned_file_and_bytes,
 )
@@ -48,26 +47,20 @@ from superbrain.adapters.harness._profile_seal import (
 from superbrain.adapters.harness._profile_seal import (
     VerifiedReviewOutput as VerifiedReviewOutput,
 )
+from superbrain.adapters.harness._profile_seal import _pin_and_validate_cli_configs, _seal_receipt_validated_binding
 from superbrain.adapters.harness._profile_seal import (
-    _pin_and_validate_cli_configs,
-    _seal_receipt_validated_binding,
+    _resolve_placeholder_match as _resolve_placeholder_match_fn,
 )
 from superbrain.adapters.harness._profile_seal import (
     compute_executable_bound_config_digest as compute_executable_bound_config_digest,
 )
-from superbrain.adapters.harness._profile_seal import (
-    open_pinned_readonly_bytes as _open_pinned_readonly_bytes,
-)
-from superbrain.adapters.harness._profile_seal import (
-    pin_readonly_files_for_launch as pin_readonly_files_for_launch,
-)
-from superbrain.adapters.harness._profile_seal import (
-    read_verified_run_output as read_verified_run_output,
-)
-from superbrain.adapters.harness._profile_seal import (
-    verify_binding_seal as _verify_binding_seal,
-)
-from superbrain.adapters.harness._scratch_pin import is_reparse_or_symlink, is_valid_non_symlink_dir
+from superbrain.adapters.harness._profile_seal import is_placeholder_argv_token as is_placeholder_argv_token
+from superbrain.adapters.harness._profile_seal import match_receipt_command_argv as match_receipt_command_argv
+from superbrain.adapters.harness._profile_seal import open_pinned_readonly_bytes as _open_pinned_readonly_bytes
+from superbrain.adapters.harness._profile_seal import pin_readonly_files_for_launch as pin_readonly_files_for_launch
+from superbrain.adapters.harness._profile_seal import read_verified_run_output as read_verified_run_output
+from superbrain.adapters.harness._profile_seal import verify_binding_seal as _verify_binding_seal
+from superbrain.adapters.harness._scratch_pin import is_reparse_or_symlink
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
@@ -76,72 +69,7 @@ from superbrain.ports.skill_review import ReviewHostReceipt, ReviewProfileFinger
 
 _check_settings_file_binding = check_settings_file_binding
 _check_env_mapping_against_recipient = check_env_mapping_against_recipient
-_STATIC_PLACEHOLDERS = frozenset({"<EMPTY_MCP_JSON>", "<ISOLATED_SETTINGS_JSON>", "<INPUT_DIR>", "<SCRATCH_OUTPUT>"})
-
-
-def is_placeholder_argv_token(token: str) -> bool:
-    """Return True if ``token`` is a redacted SP4-0 receipt placeholder."""
-    return (
-        token == "<REPO_VENV_PYTHON>"
-        or token in _STATIC_PLACEHOLDERS
-        or token.startswith("<REPO_ROOT>/")
-        or token.startswith("<USER_HOME>/")
-    )
-
-
-def _resolve_placeholder_match(rcpt_tok: str, run_tok: str) -> bool:
-    if is_placeholder_argv_token(run_tok):
-        return False
-    run_path = Path(run_tok)
-    try:
-        if rcpt_tok == "<REPO_VENV_PYTHON>":
-            return _is_pinned_regular_file(run_path) and run_path.resolve(strict=True) == Path(sys.executable).resolve()
-        if rcpt_tok.startswith("<REPO_ROOT>/"):
-            rel = rcpt_tok[len("<REPO_ROOT>/") :]
-            repo_root = Path(__file__).resolve().parents[4]
-            expected = (repo_root / rel).resolve()
-            return (
-                _is_pinned_regular_file(run_path)
-                and expected.is_relative_to(repo_root.resolve())
-                and run_path.resolve(strict=True) == expected
-            )
-        if rcpt_tok.startswith("<USER_HOME>/"):
-            rel = rcpt_tok[len("<USER_HOME>/") :]
-            home_dir = Path.home().resolve()
-            expected = (home_dir / rel).resolve()
-            return (
-                _is_pinned_regular_file(run_path)
-                and expected.is_relative_to(home_dir)
-                and run_path.resolve(strict=True) == expected
-            )
-    except (OSError, RuntimeError):
-        return False
-    if rcpt_tok in {"<EMPTY_MCP_JSON>", "<ISOLATED_SETTINGS_JSON>"}:
-        return _is_pinned_regular_file(run_path)
-    if rcpt_tok == "<INPUT_DIR>":
-        return is_valid_non_symlink_dir(run_path)
-    if rcpt_tok == "<SCRATCH_OUTPUT>":
-        return (
-            run_path.is_absolute()
-            and ".." not in run_path.parts
-            and is_valid_non_symlink_dir(run_path.parent)
-            and not is_reparse_or_symlink(run_path)
-        )
-    return False
-
-
-def match_receipt_command_argv(receipt_argv: tuple[str, ...], runtime_argv: tuple[str, ...]) -> bool:
-    """Return True when ``runtime_argv`` matches ``receipt_argv`` identically or via resolved SP4-0 placeholders."""
-    if receipt_argv == runtime_argv:
-        return True
-    if len(receipt_argv) != len(runtime_argv):
-        return False
-    for rcpt_tok, run_tok in zip(receipt_argv, runtime_argv, strict=True):
-        if rcpt_tok == run_tok:
-            continue
-        if not is_placeholder_argv_token(rcpt_tok) or not _resolve_placeholder_match(rcpt_tok, run_tok):
-            return False
-    return True
+_resolve_placeholder_match = _resolve_placeholder_match_fn
 
 
 def _merge_isolated_home_env(
@@ -159,6 +87,47 @@ def _merge_isolated_home_env(
     return merged
 
 
+def _validate_iso_home_usage(
+    profile_binding: AuthorizedProfileBinding,
+    current_fingerprint: ReviewProfileFingerprint,
+    authorized_env: Mapping[str, str] | None,
+    isolated_home_env: Mapping[str, str] | None,
+    isolated_home_root: Path | None,
+    use_isolated_home_placeholders: bool,
+) -> tuple[bool, dict[str, str] | None, Path | None, bool] | str:
+    if not profile_binding.isolate_scratch_home:
+        if (
+            isolated_home_env is not None
+            or isolated_home_root is not None
+            or use_isolated_home_placeholders
+        ):
+            return "profile_binding_mismatch"
+        return False, (dict(authorized_env) if authorized_env else None), None, False
+    if isolated_home_env is not None or isolated_home_root is not None:
+        if (
+            isolated_home_env is None
+            or isolated_home_root is None
+            or use_isolated_home_placeholders
+        ):
+            return "profile_binding_mismatch"
+        expected_keys = set(isolated_home_placeholder_mapping(current_fingerprint.harness_id))
+        if {k.upper() for k in isolated_home_env} != expected_keys:
+            return "profile_binding_mismatch"
+        return True, _merge_isolated_home_env(isolated_home_env, authorized_env), isolated_home_root, False
+    if use_isolated_home_placeholders:
+        return True, (dict(authorized_env) if authorized_env else None), None, True
+    return "profile_binding_mismatch"
+
+
+def _codex_allows_auth_json(
+    fingerprint: ReviewProfileFingerprint,
+    authorized_env: Mapping[str, str] | None,
+) -> bool:
+    if fingerprint.harness_id != "codex" or fingerprint.recipient_profile.account_digest == "unknown":
+        return False
+    return not bool(authorized_env and _lookup_case_insensitive(authorized_env, "OPENAI_API_KEY"))
+
+
 def _verify_bound_config_digest(
     *,
     profile_binding: AuthorizedProfileBinding,
@@ -172,19 +141,26 @@ def _verify_bound_config_digest(
     isolated_home_root: Path | None = None,
     use_isolated_home_placeholders: bool = False,
 ) -> str | None:
-    use_iso = profile_binding.isolate_scratch_home
-    effective_iso_root: Path | None = None
-    effective_placeholders = False
-    effective_auth: dict[str, str] | None = None
-    if use_iso:
-        if isolated_home_env is not None and isolated_home_root is not None:
-            effective_auth = _merge_isolated_home_env(isolated_home_env, authorized_env)
-            effective_iso_root = isolated_home_root
-        else:
-            effective_auth = dict(authorized_env) if authorized_env else None
-            effective_placeholders = bool(use_isolated_home_placeholders or isolated_home_root is None)
-    else:
-        effective_auth = dict(authorized_env) if authorized_env else None
+    usage = _validate_iso_home_usage(
+        profile_binding,
+        current_fingerprint,
+        authorized_env,
+        isolated_home_env,
+        isolated_home_root,
+        use_isolated_home_placeholders,
+    )
+    if isinstance(usage, str):
+        return usage
+    use_iso, effective_auth, effective_iso_root, effective_placeholders = usage
+    if effective_iso_root is not None:
+        try:
+            validate_clean_isolated_home_tree(
+                effective_iso_root,
+                harness_id=current_fingerprint.harness_id,
+                allow_codex_auth_json=_codex_allows_auth_json(current_fingerprint, authorized_env),
+            )
+        except BrainError:
+            return "pinned_config_drifted"
     try:
         derived_cfg = derive_profile_config_digest(
             harness_id=current_fingerprint.harness_id,
@@ -434,6 +410,26 @@ def verify_runtime_executable_and_binding(
         if env_err is not None:
             return env_err
 
+    if current_fingerprint.harness_id == "codex" and isolated_home_env is not None:
+        iso_codex = _lookup_case_insensitive(isolated_home_env, "CODEX_HOME")
+        if iso_codex is not None:
+            allow_auth = _codex_allows_auth_json(current_fingerprint, authorized_env)
+            try:
+                validate_clean_codex_home_dir(Path(iso_codex), allow_auth_json=allow_auth)
+            except BrainError:
+                return "pinned_config_drifted"
+            codex_auth = Path(iso_codex) / "auth.json"
+            if allow_auth:
+                try:
+                    _, auth_bytes = _resolve_pinned_file_and_bytes(codex_auth, error_msg="recipient_env_mismatch")
+                except BrainError:
+                    return "recipient_env_mismatch"
+                if (
+                    _extract_codex_account_digest_bytes(auth_bytes)
+                    != current_fingerprint.recipient_profile.account_digest
+                ):
+                    return "recipient_env_mismatch"
+
     if profile_binding is not None:
         return _verify_bound_config_digest(
             profile_binding=profile_binding,
@@ -550,26 +546,21 @@ def pin_and_verify_profile_for_spawn(
                 _lookup_case_insensitive(isolated_home_env, "CODEX_HOME") if isolated_home_env else None
             )
             if effective_codex is not None:
+                allow_auth = _codex_allows_auth_json(current_fingerprint, authorized_env)
                 codex_auth = Path(effective_codex) / "auth.json"
-                has_api_key = bool(authorized_env and _lookup_case_insensitive(authorized_env, "OPENAI_API_KEY"))
-                require_codex_auth = (
-                    explicit_codex is not None
-                    or codex_auth.exists()
-                    or is_reparse_or_symlink(codex_auth)
-                    or (
-                        profile_binding.isolate_scratch_home
-                        and current_fingerprint.recipient_profile.account_digest != "unknown"
-                        and not has_api_key
-                    )
-                    or (current_fingerprint.recipient_profile.account_digest != "unknown" and not has_api_key)
-                )
-                if require_codex_auth:
+                if is_reparse_or_symlink(codex_auth) or explicit_codex is not None or codex_auth.exists() or allow_auth:
+                    if current_fingerprint.recipient_profile.account_digest == "unknown":
+                        raise BrainError(ErrorCode.INVALID_INPUT, "recipient_env_mismatch")
                     _, auth_bytes = _get_locked(codex_auth)
                     if (
                         _extract_codex_account_digest_bytes(auth_bytes)
                         != current_fingerprint.recipient_profile.account_digest
                     ):
                         raise BrainError(ErrorCode.INVALID_INPUT, "recipient_env_mismatch")
+                try:
+                    validate_clean_codex_home_dir(Path(effective_codex), allow_auth_json=allow_auth)
+                except BrainError as exc:
+                    raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
 
         cfg_err = _verify_bound_config_digest(
             profile_binding=profile_binding,

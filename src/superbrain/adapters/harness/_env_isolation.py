@@ -6,7 +6,7 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from superbrain.adapters.harness._scratch_pin import is_valid_non_symlink_dir
+from superbrain.adapters.harness._scratch_pin import is_reparse_or_symlink, is_valid_non_symlink_dir
 from superbrain.core.errors import BrainError, ErrorCode
 
 _FORBIDDEN_ENV_PREFIXES = ("SUPERBRAIN_", "BRAIN_")
@@ -247,16 +247,91 @@ def isolated_home_placeholder_mapping(harness_id: str | None = None) -> dict[str
     return mapping
 
 
+def validate_clean_codex_home_dir(codex_home: Path, *, allow_auth_json: bool) -> None:
+    """Reject symlinks/junctions or unapproved config/plugin files inside ``CODEX_HOME``."""
+    if not is_valid_non_symlink_dir(codex_home):
+        raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
+    try:
+        resolved = codex_home.resolve(strict=True)
+        entries = list(resolved.iterdir())
+    except OSError as exc:
+        raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
+    if not is_valid_non_symlink_dir(resolved):
+        raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
+    for entry in entries:
+        if entry.name != "auth.json" or not allow_auth_json or is_reparse_or_symlink(entry):
+            raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
+        try:
+            entry_resolved = entry.resolve(strict=True)
+        except OSError as exc:
+            raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
+        if entry_resolved != resolved / "auth.json" or not entry_resolved.is_file():
+            raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
+
+
+def validate_clean_isolated_home_tree(
+    iso_root: Path,
+    *,
+    harness_id: str | None = None,
+    allow_codex_auth_json: bool = False,
+) -> dict[str, Path]:
+    """Verify isolated home root holds only clean non-symlink subdirs (plus validated ``auth.json`` if allowed)."""
+    if not is_valid_non_symlink_dir(iso_root):
+        raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
+    try:
+        resolved_root = iso_root.resolve(strict=True)
+        top_entries = list(resolved_root.iterdir())
+    except OSError as exc:
+        raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
+    if not is_valid_non_symlink_dir(resolved_root):
+        raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
+    dir_specs = dict(_ISOLATED_HOME_SUBDIRS)
+    extra = _HARNESS_ISOLATED_HOME_SUBDIR.get(harness_id or "")
+    if extra is not None:
+        dir_specs[extra[0]] = extra[1]
+    expected_rels = {rel for rel in dir_specs.values() if rel != "."}
+    for entry in top_entries:
+        if entry.name not in expected_rels or is_reparse_or_symlink(entry) or not is_valid_non_symlink_dir(entry):
+            raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
+    subdir_paths: dict[str, Path] = {}
+    for env_key, rel in dir_specs.items():
+        if rel == ".":
+            subdir_paths[env_key] = resolved_root
+            continue
+        sub_dir = resolved_root / rel
+        if not is_valid_non_symlink_dir(sub_dir):
+            raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
+        try:
+            resolved_sub = sub_dir.resolve(strict=True)
+        except OSError as exc:
+            raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
+        if resolved_sub != sub_dir or not is_valid_non_symlink_dir(resolved_sub):
+            raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
+        if rel == "codex_home" and harness_id == "codex":
+            validate_clean_codex_home_dir(resolved_sub, allow_auth_json=allow_codex_auth_json)
+        else:
+            try:
+                if any(True for _ in resolved_sub.iterdir()):
+                    raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
+            except OSError as exc:
+                raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
+        subdir_paths[env_key] = resolved_sub
+    return subdir_paths
+
+
 def build_scratch_isolated_home_env(
     base_dir: Path,
     *,
     harness_id: str | None = None,
     root_name: str = "isolated_home",
+    allow_codex_auth_json: bool = False,
 ) -> tuple[Path, dict[str, str]]:
     """Create non-symlink scratch-contained home subdirs and return ``(resolved_root, env_map)``."""
     if not is_valid_non_symlink_dir(base_dir):
         raise BrainError(ErrorCode.INVALID_INPUT, "isolated home base_dir must be an existing non-symlink directory")
     iso_root = base_dir / root_name
+    if is_reparse_or_symlink(iso_root) or (iso_root.exists() and not is_valid_non_symlink_dir(iso_root)):
+        raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
     try:
         iso_root.mkdir(parents=True, exist_ok=True)
         resolved_root = iso_root.resolve(strict=True)
@@ -271,12 +346,12 @@ def build_scratch_isolated_home_env(
     extra = _HARNESS_ISOLATED_HOME_SUBDIR.get(harness_id or "")
     if extra is not None:
         dir_specs[extra[0]] = extra[1]
-    env_map: dict[str, str] = {}
     for env_key, rel in dir_specs.items():
         if rel == ".":
-            env_map[env_key] = str(resolved_root)
             continue
         sub_dir = resolved_root / rel
+        if is_reparse_or_symlink(sub_dir) or (sub_dir.exists() and not is_valid_non_symlink_dir(sub_dir)):
+            raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
         try:
             sub_dir.mkdir(parents=True, exist_ok=True)
             resolved_sub = sub_dir.resolve(strict=True)
@@ -284,8 +359,12 @@ def build_scratch_isolated_home_env(
             raise BrainError(ErrorCode.INVALID_INPUT, f"invalid isolated home subdir: {env_key}") from exc
         if not is_valid_non_symlink_dir(sub_dir) or not is_valid_non_symlink_dir(resolved_sub):
             raise BrainError(ErrorCode.INVALID_INPUT, f"invalid isolated home subdir: {env_key}")
-        env_map[env_key] = str(resolved_sub)
-    return resolved_root, env_map
+    subdir_paths = validate_clean_isolated_home_tree(
+        resolved_root,
+        harness_id=harness_id,
+        allow_codex_auth_json=allow_codex_auth_json,
+    )
+    return resolved_root, {env_key: str(path_val) for env_key, path_val in subdir_paths.items()}
 
 
 def normalize_bound_dir_identity(dir_path: Path, *, resolved_iso_root: Path | None = None) -> str:
@@ -356,4 +435,6 @@ __all__ = [
     "normalize_bound_dir_identity",
     "reject_case_variant_duplicates",
     "resolve_validated_scratch_env_dir",
+    "validate_clean_codex_home_dir",
+    "validate_clean_isolated_home_tree",
 ]

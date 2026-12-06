@@ -89,6 +89,7 @@ def communicate_bounded_or_timeout(
             return int(proc.returncode), "", "", True
         return int(proc.returncode), stdout_text or "", stderr_text or "", False
 
+    deadline = time.monotonic() + max(0.0, timeout_s)
     out_chunks: list[bytes] = []
     err_chunks: list[bytes] = []
     remaining_budget = [max_output_bytes]
@@ -123,7 +124,6 @@ def communicate_bounded_or_timeout(
         daemon=True,
     )
     t_wait = threading.Thread(target=_wait_proc_done, args=(proc, exit_slot, proc_done_event, wake_event), daemon=True)
-    deadline = time.monotonic() + max(0.0, timeout_s)
     t_out.start()
     t_err.start()
     t_wait.start()
@@ -135,12 +135,14 @@ def communicate_bounded_or_timeout(
 
     if overflow_flag[0]:
         return exit_slot[0], "", "", True
+    if time.monotonic() >= deadline:
+        raise subprocess.TimeoutExpired(proc.args, timeout=timeout_s)
 
     t_out.join(timeout=max(0.0, deadline - time.monotonic()))
     t_err.join(timeout=max(0.0, deadline - time.monotonic()))
     if overflow_flag[0]:
         return exit_slot[0], "", "", True
-    if t_out.is_alive() or t_err.is_alive():
+    if t_out.is_alive() or t_err.is_alive() or time.monotonic() >= deadline:
         raise subprocess.TimeoutExpired(proc.args, timeout=timeout_s)
     out_text = b"".join(out_chunks).decode("utf-8", errors="replace")
     err_text = b"".join(err_chunks).decode("utf-8", errors="replace")
@@ -232,10 +234,14 @@ def drain_terminated_popen(proc: subprocess.Popen[str], *, timeout_s: float = 1.
     if proc.poll() is not None:
         close_threads: list[threading.Thread] = []
         for stream in (proc.stdout, proc.stderr):
-            if stream is not None and drain_deadline - time.monotonic() > 0:
-                t_close = threading.Thread(target=_safe_close_stream, args=(stream,), daemon=True)
+            if stream is None or drain_deadline - time.monotonic() <= 0:
+                continue
+            t_close = threading.Thread(target=_safe_close_stream, args=(stream,), daemon=True)
+            try:
                 t_close.start()
-                close_threads.append(t_close)
+            except (RuntimeError, OSError):
+                continue
+            close_threads.append(t_close)
         for t_close in close_threads:
             rem_close = drain_deadline - time.monotonic()
             if rem_close <= 0:

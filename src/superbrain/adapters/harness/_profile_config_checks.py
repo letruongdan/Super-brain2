@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -10,8 +9,13 @@ from superbrain.adapters.harness._env_isolation import (
     isolated_home_placeholder_mapping,
     normalize_bound_dir_identity,
     reject_case_variant_duplicates,
+    validate_clean_codex_home_dir,
 )
-from superbrain.adapters.harness._scratch_pin import is_reparse_or_symlink, is_valid_non_symlink_dir
+from superbrain.adapters.harness._scratch_pin import (
+    is_reparse_or_symlink,
+    is_valid_non_symlink_dir,
+    strict_json_loads,
+)
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
@@ -129,8 +133,8 @@ def lookup_case_insensitive(env_map: Mapping[str, str], target: str) -> str | No
 def extract_codex_account_digest_bytes(raw_bytes: bytes) -> str:
     """Extract canonical Codex account SHA-256 digest from raw ``auth.json`` bytes."""
     try:
-        raw = json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+        raw = strict_json_loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return "unknown"
     if not isinstance(raw, Mapping):
         return "unknown"
@@ -176,8 +180,8 @@ def check_mcp_config_bytes_and_path(
         return "pinned_config_drifted"
     try:
         raw = raw_bytes if raw_bytes is not None else mcp_path.read_bytes()
-        parsed = json.loads(raw.decode("utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError):
+        parsed = strict_json_loads(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
         return "pinned_config_drifted"
     if not isinstance(parsed, Mapping) or set(parsed) != {"mcpServers"} or parsed["mcpServers"] != {}:
         return "pinned_config_drifted"
@@ -197,8 +201,8 @@ def check_settings_file_binding(
         return "pinned_config_drifted"
     try:
         raw = raw_bytes if raw_bytes is not None else settings_path.read_bytes()
-        parsed = json.loads(raw.decode("utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError):
+        parsed = strict_json_loads(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
         return "pinned_config_drifted"
     if not isinstance(parsed, Mapping) or set(parsed) != {"env"}:
         return "pinned_config_drifted"
@@ -353,7 +357,11 @@ def check_env_mapping_against_recipient(
 
     codex_home = lookup_case_insensitive(env_map, "CODEX_HOME")
     if codex_home is not None:
-        if fp.harness_id != "codex":
+        if fp.harness_id != "codex" or rp.account_digest == "unknown":
+            return "recipient_env_mismatch"
+        try:
+            validate_clean_codex_home_dir(Path(codex_home), allow_auth_json=True)
+        except BrainError:
             return "recipient_env_mismatch"
         auth_file = Path(codex_home) / "auth.json"
         if not is_pinned_regular_file(auth_file):
@@ -476,8 +484,8 @@ def derive_profile_config_digest(
     parsed_settings_envs: list[dict[str, str]] = []
     for raw_s in settings_bytes_list:
         try:
-            parsed = json.loads(raw_s.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError) as exc:
+            parsed = strict_json_loads(raw_s.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid --settings json") from exc
         if not isinstance(parsed, Mapping) or set(parsed) != {"env"} or not isinstance(parsed.get("env"), Mapping):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid --settings json structure")
@@ -538,14 +546,14 @@ def extract_expected_claude_model(
     for settings_arg in cli_flag_values(command_argv, ("--settings",)):
         try:
             _, raw = resolve_pinned_file_and_bytes(Path(settings_arg), error_msg="invalid --settings file")
-            parsed = json.loads(raw.decode("utf-8"))
+            parsed = strict_json_loads(raw.decode("utf-8"))
             env_sec = parsed.get("env") if isinstance(parsed, Mapping) else None
             if isinstance(env_sec, Mapping):
                 for key in claude_primary:
                     val = lookup_case_insensitive({str(k): str(v) for k, v in env_sec.items()}, key)
                     if val and val.strip():
                         return val.strip()
-        except (BrainError, UnicodeDecodeError, ValueError):
+        except (BrainError, UnicodeDecodeError, ValueError, RecursionError):
             continue
     for key in claude_primary:
         val = lookup_case_insensitive(authorized_env, key)

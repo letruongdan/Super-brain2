@@ -49,6 +49,7 @@ from superbrain.adapters.harness._profile_binding import (
 from superbrain.adapters.harness._profile_config_checks import (
     cli_flag_values,
     extract_expected_claude_model,
+    lookup_case_insensitive,
     validate_authorized_env_allowlist,
 )
 from superbrain.adapters.harness._receipt_verify import (
@@ -258,15 +259,14 @@ class GuardedReviewRunner:
                 fallback_reason="job_containment_unavailable",
             )
 
+        use_iso = bool(self._profile_binding is not None and self._profile_binding.isolate_scratch_home)
         binding_err = verify_runtime_executable_and_binding(
             current_fingerprint=current_fingerprint,
             authorized_env=self._authorized_env,
             profile_binding=self._profile_binding,
             is_custom_spawn=self._custom_spawn_fn is not None,
             receipt=receipt,
-            use_isolated_home_placeholders=(
-                self._profile_binding is not None and self._profile_binding.isolate_scratch_home
-            ),
+            use_isolated_home_placeholders=use_iso,
         )
         if binding_err is not None:
             return ReviewRunResult(
@@ -289,13 +289,34 @@ class GuardedReviewRunner:
                     fallback_reason="scratch_dir_busy",
                 )
             pinned_scratch = scratch_pin.resolved_path
-            pre_existing_iso_home = (pinned_scratch / "isolated_home").exists() or is_reparse_or_symlink(
-                pinned_scratch / "isolated_home"
-            )
-            scratch_iso_root, scratch_iso_env = build_scratch_isolated_home_env(
-                pinned_scratch,
-                harness_id=current_fingerprint.harness_id,
-            )
+            scratch_iso_root: Path | None = None
+            scratch_iso_env: dict[str, str] | None = None
+            pre_existing_iso_home = True
+            if use_iso:
+                iso_candidate = pinned_scratch / "isolated_home"
+                pre_existing_iso_home = iso_candidate.exists() or is_reparse_or_symlink(iso_candidate)
+                allow_auth = (
+                    current_fingerprint.harness_id == "codex"
+                    and current_fingerprint.recipient_profile.account_digest != "unknown"
+                    and not bool(lookup_case_insensitive(self._authorized_env, "OPENAI_API_KEY"))
+                )
+                try:
+                    scratch_iso_root, scratch_iso_env = build_scratch_isolated_home_env(
+                        pinned_scratch,
+                        harness_id=current_fingerprint.harness_id,
+                        allow_codex_auth_json=allow_auth,
+                    )
+                except BrainError:
+                    if not pre_existing_iso_home:
+                        shutil.rmtree(iso_candidate, ignore_errors=True)
+                    return ReviewRunResult(
+                        spawned=False,
+                        verdict=ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "pinned_config_drifted"),
+                        exit_code=None,
+                        timed_out=False,
+                        output_path=None,
+                        fallback_reason="pinned_config_drifted",
+                    )
             try:
                 return self._run_inside_pinned_scratch(
                     scratch_pin=scratch_pin,
@@ -308,7 +329,7 @@ class GuardedReviewRunner:
                     request=request,
                 )
             finally:
-                if not pre_existing_iso_home:
+                if use_iso and scratch_iso_root is not None and not pre_existing_iso_home:
                     shutil.rmtree(scratch_iso_root, ignore_errors=True)
 
     def _run_inside_pinned_scratch(
@@ -316,8 +337,8 @@ class GuardedReviewRunner:
         *,
         scratch_pin: PinnedScratchDir,
         pinned_scratch: Path,
-        scratch_iso_root: Path,
-        scratch_iso_env: dict[str, str],
+        scratch_iso_root: Path | None,
+        scratch_iso_env: dict[str, str] | None,
         verdict: ReviewProfileVerdict,
         receipt: ReviewHostReceipt | None,
         current_fingerprint: ReviewProfileFingerprint,
@@ -504,6 +525,8 @@ class GuardedReviewRunner:
                     )
                     if persisted_out is not None:
                         child_state = scratch_pin.inspect_regular_child("review_output.json", candidate_output)
+                        if child_state != "valid":
+                            fallback_reason = "unsafe_output_path"
                     else:
                         fallback_reason = "runner_failed"
                 if child_state == "unsafe":

@@ -13,6 +13,8 @@ from superbrain.adapters.harness._scratch_pin import (
     MAX_REVIEW_OUTPUT_BYTES,
     PinnedScratchDir,
     is_reparse_or_symlink,
+    physical_id_from_open_fd,
+    strict_json_loads,
 )
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError
@@ -69,8 +71,8 @@ def parse_claude_stream_json_response(
         if saw_terminal_result:
             return None
         try:
-            evt = json.loads(line)
-        except ValueError:
+            evt = strict_json_loads(line)
+        except (ValueError, RecursionError):
             return None
         if not isinstance(evt, dict):
             return None
@@ -191,7 +193,10 @@ def persist_claude_stream_output_under_pin(
     if parsed is None:
         return None
     result_text = str(parsed["result"])
-    payload_bytes = json.dumps({"result": result_text}, ensure_ascii=False).encode("utf-8")
+    try:
+        payload_bytes = json.dumps({"result": result_text}, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (ValueError, TypeError, UnicodeEncodeError):
+        return None
     if len(payload_bytes) > MAX_REVIEW_OUTPUT_BYTES:
         return None
     if (
@@ -201,18 +206,21 @@ def persist_claude_stream_output_under_pin(
     ):
         return None
     expected_sha = digest_bytes(payload_bytes)
+    created_phys: PhysicalObjectId | None = None
     try:
         fd = os.open(candidate_output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
+            created_phys = physical_id_from_open_fd(fd, candidate_output)
             _write_all_bytes(fd, payload_bytes)
         finally:
             os.close(fd)
         file_phys, read_back = scratch_pin.read_regular_child_verified("review_output.json", candidate_output)
     except (OSError, BrainError):
-        scratch_pin.delete_regular_child("review_output.json")
+        if created_phys is not None:
+            scratch_pin.delete_regular_child("review_output.json", expected_physical_id=created_phys)
         return None
-    if read_back != payload_bytes or digest_bytes(read_back) != expected_sha:
-        scratch_pin.delete_regular_child("review_output.json")
+    if file_phys != created_phys or read_back != payload_bytes or digest_bytes(read_back) != expected_sha:
+        scratch_pin.delete_regular_child("review_output.json", expected_physical_id=created_phys)
         return None
     return PersistedClaudeStreamOutput(
         result_text=result_text,

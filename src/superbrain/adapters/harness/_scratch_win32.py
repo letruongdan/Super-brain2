@@ -200,6 +200,9 @@ if sys.platform == "win32":
     def win_open_osfhandle(handle: int, flags: int) -> int:
         return msvcrt.open_osfhandle(handle, flags)
 
+    def win_get_osfhandle(fd: int) -> int:
+        return msvcrt.get_osfhandle(fd)
+
     def win_physical_id_or_raise(handle: int, path: Path) -> PhysicalObjectId:
         return win_physical_id_from_handle(handle, path)
 
@@ -268,6 +271,9 @@ else:
     def win_open_osfhandle(handle: int, flags: int) -> int:
         raise RuntimeError("win32 only")
 
+    def win_get_osfhandle(fd: int) -> int:
+        raise RuntimeError("win32 only")
+
     def win_physical_id_or_raise(handle: int, path: Path) -> PhysicalObjectId:
         return stat_physical_identity(path)
 
@@ -295,6 +301,7 @@ __all__ = [
     "USE_WIN32_HANDLES",
     "nt_open_relative",
     "win_close_handle",
+    "win_get_osfhandle",
     "win_mark_delete_on_close",
     "win_open_osfhandle",
     "win_open_pinned_dir_handle",
