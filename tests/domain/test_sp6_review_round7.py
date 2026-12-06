@@ -12,6 +12,7 @@ import pytest
 
 from superbrain.application import sp6_public_bundle as app
 from superbrain.application import sp6_report
+from superbrain.application.privacy import PrivacyFilter
 from superbrain.core._kernel_base import LineageRef, ObjectRef
 from superbrain.core._kernel_workspace import FilterPolicy
 from superbrain.core.canonical import digest_bytes
@@ -19,6 +20,7 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.improvement import proposal_gen as pg
 from superbrain.domain.improvement import public_bundle as pb
+from superbrain.domain.improvement.public_bundle._leak_scan import scan_for_internal_leaks
 from superbrain.domain.measurement import holdout as ho
 
 TS = "2026-12-06T12:00:00.000000Z"
@@ -428,3 +430,69 @@ def test_round9_unicode_casefold_eyj_linear_and_all_canonical_json_guards() -> N
             principal_id="p", repo_id="r", checkout_id="c", candidates=(),
         )
     assert exc_crd.value.code is ErrorCode.INVALID_INPUT
+
+
+def test_round10_eyj_linear_everywhere_and_blocked_pattern_isolation() -> None:
+    """Round-10 P1/P2: O(N) eyJ scanning everywhere and blocked_path_patterns isolation vs eyK masking."""
+    eyj_15k = "eyJ-" * 15000 + ".a.bb.cc.dd"
+    for benign_leak in ("eyJ-" * 30000 + ".aaaa", "eyJ-" * 260000 + ".aaaa", "foo_eyJ1234.5678.9012"):
+        t0 = time.perf_counter()
+        assert scan_for_internal_leaks(benign_leak) == ()
+        assert time.perf_counter() - t0 < 0.8 if len(benign_leak) > 500_000 else time.perf_counter() - t0 < 0.5
+    for bad_leak in ("eyJ1234.5678.9012", "foo-eyJ1234.5678.9012", "eyJ-" * 15000 + ".aaaa.bbbb"):
+        t0 = time.perf_counter()
+        assert scan_for_internal_leaks(bad_leak) == ("root:secret_pattern",)
+        assert time.perf_counter() - t0 < 0.5
+
+    priv_fn = app.make_privacy_public_filter()
+    for b_path in ("eyJ" * 20000 + ".a.bb.cc.dd", eyj_15k, "references/" + eyj_15k):
+        t0 = time.perf_counter()
+        assert priv_fn(b"# Clean\n", b_path) == b"# Clean\n"
+        assert time.perf_counter() - t0 < 0.5
+    t0 = time.perf_counter()
+    assert priv_fn(eyj_15k.encode("utf-8"), "references/readme.md") == eyj_15k.encode("utf-8")
+    assert time.perf_counter() - t0 < 0.5
+
+    for raw_b, rel_p in (
+        (b"# Clean\n", "eyJ-" * 15000 + ".aaaa.bbbb"),
+        (b"eyJ-" * 15000 + b".aaaa.bbbb", "references/readme.md"),
+        (b"# Clean\n", "references/<pri/vate>/" + eyj_15k),
+        (("eyJ-" * 15000 + ".a <private>x</private>").encode("utf-8"), "references/readme.md"),
+        (b"eyJ-benign aB3$cD4%eF5^gH6&iJ7*kL8(mN9)", "references/readme.md"),
+    ):
+        t0 = time.perf_counter()
+        with pytest.raises(pb.PublicBundleError) as exc_bad:
+            priv_fn(raw_b, rel_p)
+        assert exc_bad.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+        assert time.perf_counter() - t0 < 0.5
+
+    cand, pol, mat = _cand(rel_paths=("eyJ-" * 50 + ".a.bb.cc.dd",), raw_prefix=eyj_15k.encode("utf-8"))
+    cand = replace(cand, summary="Summary " + "eyJ-" * 200 + ".a.bb.cc.dd")
+    staged = pb.stage_public_bundle(
+        [cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
+        target_destination=DEST, published_at=TS, filter_fn=lambda b, _p: b,
+    )
+    pol_ex = FilterPolicy(blocked_path_patterns=("*exj*", "*eyk*"))
+    pol_eyj = FilterPolicy(blocked_path_patterns=("*eyj*",))
+    t0 = time.perf_counter()
+    app.assert_archive_privacy_clean(staged.archive)
+    app.assert_archive_privacy_clean(staged.archive, pol_ex)
+    assert time.perf_counter() - t0 < 0.5
+    with pytest.raises(pb.PublicBundleError) as exc_arch:
+        app.assert_archive_privacy_clean(staged.archive, pol_eyj)
+    assert exc_arch.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED
+
+    pub_ex, pub_eyj = app.make_privacy_public_filter(pol_ex), app.make_privacy_public_filter(pol_eyj)
+    benign_angle = "references/<a>/eyJ/readme.md"
+    assert PrivacyFilter().apply(benign_angle, pol_ex).redacted_count == 0
+    assert pub_ex(b"# Clean\n", benign_angle) == b"# Clean\n"
+    assert pub_ex(b"eyJ-benign-header", "references/readme.md") == b"eyJ-benign-header"
+    for rej_fn, raw_b, rel_p in (
+        (pub_eyj, b"# Clean\n", benign_angle),
+        (pub_eyj, b"eyJ-benign-header", "references/readme.md"),
+        (pub_ex, b"# Clean\n", "references/<pri/vate>/eyJ/readme.md"),
+        (pub_ex, b"# Clean\n", "references/<pri/vate>/eyJ1234.5678.9012/readme.md"),
+    ):
+        with pytest.raises(pb.PublicBundleError) as exc_p:
+            rej_fn(raw_b, rel_p)
+        assert exc_p.value.reject_code is pb.RejectCode.PRIVACY_FILTER_REJECTED

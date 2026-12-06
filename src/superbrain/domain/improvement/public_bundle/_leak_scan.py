@@ -17,10 +17,35 @@ _SECRET_VALUE_RE = re.compile(
     r"(?:-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----|\bgithub_pat_[A-Za-z0-9_]{20,}"
     r"|\bgh[pousr]_[A-Za-z0-9_]{16,}|\bsk-[A-Za-z0-9_-]{16,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
     r"|\bxox[baprs]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{35}"
-    r"|\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"
     r"|(?i:\b(?:authorization|proxy-authorization)\s*[:=]\s*[^\r\n,;]+)"
     r"|(?i:\b(?:password|passwd|pwd|passphrase|secret|api[_-]?key|access[_-]?token|private[_-]?key)\s*[=:]\s*\S+))"
 )
+_JWT_RUN_RE = re.compile(r"[A-Za-z0-9_.-]+")
+_WORD_CHAR_RE = re.compile(r"\w")
+
+
+def _has_jwt_token(text: str) -> bool:
+    """Linear-time exact match for ``\\beyJ[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{4,}``."""
+    if "eyJ" not in text or text.count(".") < 2:
+        return False
+    for run in _JWT_RUN_RE.finditer(text):
+        s, e = run.start(), run.end()
+        if text.count(".", s, e) < 2 or "eyJ" not in text[s:e]:
+            continue
+        parts = text[s:e].split(".")
+        base = s
+        for j in range(len(parts) - 2):
+            p0, p1, p2 = parts[j], parts[j + 1], parts[j + 2]
+            if len(p1) >= 4 and len(p2) >= 4 and "eyJ" in p0:
+                p0_len = len(p0)
+                idx = 0
+                while (hit := p0.find("eyJ", idx)) != -1:
+                    pos = base + hit
+                    if p0_len - hit >= 7 and (pos == 0 or _WORD_CHAR_RE.match(text[pos - 1]) is None):
+                        return True
+                    idx = hit + 1
+            base += len(p0) + 1
+    return False
 _BLOCKED_SECRET_FILENAME_RE = re.compile(
     r"(?:(?<![A-Za-z0-9._-])(?:\.env(?:\.[A-Za-z0-9._-]+)?|\.npmrc|\.pypirc|\.netrc|\.pgpass|\.htpasswd)"
     r"(?![A-Za-z0-9._-])"
@@ -101,6 +126,8 @@ def _scan_text_findings(text: str, *, context: str, forbidden_tokens: tuple[str,
     ):
         if regex.search(text):
             findings.append(f"{context}:{tag}")
+    if _has_jwt_token(text) and f"{context}:secret_pattern" not in findings:
+        findings.append(f"{context}:secret_pattern")
     if _has_url_userinfo(text):
         findings.append(f"{context}:secret_pattern")
     if "[redacted]" in text.casefold():

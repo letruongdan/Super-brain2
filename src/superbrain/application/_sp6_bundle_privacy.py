@@ -20,7 +20,8 @@ import re
 from collections.abc import Iterable, Iterator
 from dataclasses import replace
 
-from superbrain.application.privacy import PrivacyFilter
+from superbrain.application._privacy_rules import MAX_TEXT_BYTES, _exempt_structural
+from superbrain.application.privacy import PrivacyFilter, _Run
 from superbrain.core._kernel_workspace import FilterPolicy, blocked_path_components
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
@@ -63,6 +64,24 @@ _KV_SECRET_AT = re.compile(
 )
 
 
+def _fail(err_msg: str, code: ErrorCode = ErrorCode.INVALID_INPUT) -> PublicBundleError:
+    return PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, code, err_msg)
+
+
+def _decode_utf8(raw_bytes: bytes, err_msg: str) -> str:
+    try:
+        return raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise _fail(err_msg) from exc
+
+
+def _utf8_len(text: str, err_msg: str) -> int:
+    try:
+        return len(text.encode("utf-8"))
+    except UnicodeEncodeError as exc:
+        raise _fail(err_msg) from exc
+
+
 def make_privacy_public_filter(filter_policy: FilterPolicy | None = None) -> PublicFilterFn:
     """Build a fail-closed ``PublicFilterFn`` wired to SP1 ``PrivacyFilter`` (rejects non-UTF-8)."""
     policy, privacy = filter_policy if filter_policy is not None else FilterPolicy(), PrivacyFilter()
@@ -70,33 +89,75 @@ def make_privacy_public_filter(filter_policy: FilterPolicy | None = None) -> Pub
 
     def apply_filter(raw_bytes: bytes, rel_path: str) -> bytes:
         if type(raw_bytes) is not bytes:
-            raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, "non-bytes rejected")
-        try:
-            text = raw_bytes.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise PublicBundleError(
-                RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, "non-utf8 public resource rejected"
-            ) from exc
-        _check_public_path_privacy(
-            privacy,
-            rel_path,
-            policy,
-            path_policy,
-            "privacy filter rejected resource path",
-        )
+            raise _fail("non-bytes rejected")
+        text = _decode_utf8(raw_bytes, "non-utf8 public resource rejected")
+        _check_public_path_privacy(privacy, rel_path, policy, path_policy, "privacy filter rejected resource path")
         _apply_strict(privacy, text, policy, "privacy filter rejected resource")
         return raw_bytes
 
     return apply_filter
 
 
-def _apply_strict(privacy: PrivacyFilter, payload: JsonValue, policy: FilterPolicy, err_msg: str) -> None:
+def _apply_strict_raw(privacy: PrivacyFilter, payload: JsonValue, policy: FilterPolicy, err_msg: str) -> None:
     try:
         safe = privacy.apply(payload, policy)
     except BrainError as exc:
-        raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, exc.code, err_msg) from exc
+        raise _fail(err_msg, exc.code) from exc
     if safe.redacted_count > 0 or safe.stripped_keys_count > 0 or safe.value != payload:
-        raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, err_msg)
+        raise _fail(err_msg)
+
+
+def _has_sp1_eyj(text: str) -> bool:
+    if text.count(".") < 2:
+        return False
+    return any(pos == 0 or _WORD_CHAR_RE.match(text[pos - 1]) is None for pos in _build_eyj_spans(text))
+
+
+def _sanitize_eyj_str(privacy: PrivacyFilter, text: str, policy: FilterPolicy, err_msg: str) -> str:
+    if _utf8_len(text, err_msg) > MAX_TEXT_BYTES or _has_sp1_eyj(text):
+        raise _fail(err_msg)
+    run = _Run(policy, privacy._monotonic_ns, None)
+    if run._path_scan and (not text.isascii() or run._path_prefilter.matches(text.lower())):
+        if run._path_token.sub(run._blocked_path, text) != text or run.redacted > 0:
+            raise _fail(err_msg)
+    if run._entropy(text) != text or run.redacted > 0:
+        raise _fail(err_msg)
+    return text.replace("eyJ", "eyK")
+
+
+def _apply_strict(privacy: PrivacyFilter, payload: JsonValue, policy: FilterPolicy, err_msg: str) -> None:
+    masked_pol = replace(policy, blocked_path_patterns=(), entropy_min_length=4096, entropy_min_bits=8.0)
+    if isinstance(payload, str) and "eyJ" in payload:
+        _apply_strict_raw(privacy, _sanitize_eyj_str(privacy, payload, policy, err_msg), masked_pol, err_msg)
+        return
+    if isinstance(payload, list) and any(isinstance(x, str) and "eyJ" in x for x in payload):
+        plain = [x for x in payload if not (isinstance(x, str) and "eyJ" in x)]
+        masked: list[JsonValue] = [
+            _sanitize_eyj_str(privacy, x, policy, err_msg) for x in payload if isinstance(x, str) and "eyJ" in x
+        ]
+        if plain:
+            _apply_strict_raw(privacy, plain, policy, err_msg)
+        _apply_strict_raw(privacy, masked, masked_pol, err_msg)
+        return
+    if isinstance(payload, dict) and any(isinstance(v, str) and "eyJ" in v for v in payload.values()):
+        clean_dict: dict[str, JsonValue] = {}
+        masked_vals: list[JsonValue] = []
+        for k, v in payload.items():
+            if (
+                isinstance(k, str)
+                and isinstance(v, str)
+                and "eyJ" in v
+                and not (k in policy.structural_id_fields and _exempt_structural(k, v, policy.entropy_min_length))
+            ):
+                masked_vals.append(_sanitize_eyj_str(privacy, v, policy, err_msg))
+                clean_dict[k] = " " * _utf8_len(v, err_msg)
+            else:
+                clean_dict[k] = v
+        _apply_strict_raw(privacy, clean_dict, policy, err_msg)
+        if masked_vals:
+            _apply_strict_raw(privacy, masked_vals, masked_pol, err_msg)
+        return
+    _apply_strict_raw(privacy, payload, policy, err_msg)
 
 
 def _apply_strict_str_batches(
@@ -105,14 +166,10 @@ def _apply_strict_str_batches(
     batch: list[JsonValue] = []
     cur_bytes = 0
     for item in items:
-        try:
-            item_bytes = len(item.encode("utf-8")) + 4
-        except UnicodeEncodeError as exc:
-            raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, err_msg) from exc
+        item_bytes = _utf8_len(item, err_msg) + 4
         if batch and (len(batch) >= _MAX_BATCH_ITEMS or cur_bytes + item_bytes > _MAX_BATCH_BYTES):
             _apply_strict(privacy, batch, policy, err_msg)
-            batch = []
-            cur_bytes = 0
+            batch, cur_bytes = [], 0
         batch.append(item)
         cur_bytes += item_bytes
     if batch:
@@ -121,29 +178,24 @@ def _apply_strict_str_batches(
 
 def _segment_entropy_variants(segs: list[str]) -> list[str]:
     """Return deduplicated path segments plus extension-stripped variants across all segments."""
-    seen: set[str] = set()
-    out: list[str] = []
-
-    def add(val: str) -> None:
-        if val and val not in seen:
-            seen.add(val)
-            out.append(val)
-
+    out: dict[str, None] = {}
     for seg in segs:
-        add(seg)
+        if seg:
+            out[seg] = None
         if "." in seg:
             parts = seg.split(".")
-            add(parts[0])
+            if parts[0]:
+                out[parts[0]] = None
             head = seg
             for _ in range(_MAX_EXT_STRIPS):
-                base, dot, _ext = head.rpartition(".")
-                if not (dot and base):
+                head, dot, _ext = head.rpartition(".")
+                if not (dot and head):
                     break
-                add(base)
-                head = base
+                out[head] = None
             for part in parts:
-                add(part)
-    return out
+                if part:
+                    out[part] = None
+    return list(out)
 
 
 def _has_glob_meta(pat: str) -> bool:
@@ -223,10 +275,7 @@ def _match_blocked_linear(segs: list[str], policy: FilterPolicy) -> bool:
                             nxt_reach.add(end_to_next[ep])
             elif kind == "pre":
                 alen = len(arg)
-                min_s = next(
-                    (i for i in sorted(reachable) if i < n and joined.startswith(arg, starts[i])),
-                    None,
-                )
+                min_s = next((i for i in sorted(reachable) if i < n and joined.startswith(arg, starts[i])), None)
                 if min_s is not None:
                     if is_last:
                         return True
@@ -255,10 +304,7 @@ def _match_blocked_linear(segs: list[str], policy: FilterPolicy) -> bool:
                     nxt_reach = set(range(seg_at[hit + alen] + 1, n + 1))
             elif kind == "pre_suf":
                 alen, a2len = len(arg), len(arg2)
-                min_s = next(
-                    (i for i in sorted(reachable) if i < n and joined.startswith(arg, starts[i])),
-                    None,
-                )
+                min_s = next((i for i in sorted(reachable) if i < n and joined.startswith(arg, starts[i])), None)
                 if min_s is not None:
                     cur = starts[min_s] + alen
                     while (hit := joined.find(arg2, cur)) != -1:
@@ -381,27 +427,21 @@ def _check_public_path_privacy(
     if _match_blocked_linear(norm_segs, policy):
         raise PublicBundleError(RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, err_msg)
 
+    joined = "".join(norm_segs)
+    if "<" in joined or "-----BEGIN " in joined:
+        _apply_strict(privacy, joined, replace(path_policy, blocked_path_patterns=()), err_msg)
+
     def _iter_non_ent() -> Iterator[str]:
-        seen_ne: set[str] = set()
-        joined = "".join(norm_segs)
-        has_struct = "<" in joined or "-----BEGIN " in joined or ("://" in joined and "@" in joined)
-        cands = [path, (joined.replace("eyJ", "exJ") if "eyJ" in joined else joined) if has_struct else ""]
-        for val in cands:
-            if val and val not in seen_ne:
-                seen_ne.add(val)
-                yield val
-        for snip in _iter_trigger_snippets(norm_segs):
-            if snip not in seen_ne:
-                seen_ne.add(snip)
-                yield snip
-        if len(norm_segs) != len(raw_segs):
-            for snip in _iter_trigger_snippets(raw_segs):
+        seen_ne: set[str] = {path} if path else set()
+        if path:
+            yield path
+        for src in (norm_segs, raw_segs) if len(norm_segs) != len(raw_segs) else (norm_segs,):
+            for snip in _iter_trigger_snippets(src):
                 if snip not in seen_ne:
                     seen_ne.add(snip)
                     yield snip
 
     _apply_strict_str_batches(privacy, _iter_non_ent(), path_policy, err_msg)
-
     seg_vars = _segment_entropy_variants(norm_segs)
     if seg_vars:
         _apply_strict_str_batches(privacy, seg_vars, policy, err_msg)
@@ -413,88 +453,38 @@ def assert_archive_privacy_clean(archive: PublicBundleArchive, filter_policy: Fi
     path_policy = replace(policy, entropy_min_length=4096, entropy_min_bits=8.0)
     manifest = archive.manifest
     if manifest.manifest_version != PUBLIC_MANIFEST_VERSION or archive.archive_version != PUBLIC_ARCHIVE_VERSION:
-        raise PublicBundleError(
-            RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, "unexpected bundle format version"
-        )
+        raise _fail("unexpected bundle format version")
 
-    _apply_strict(
-        privacy,
-        {"bundle_sequence": manifest.bundle_sequence, "bundle_license": manifest.bundle_license},
-        policy,
-        "privacy filter rejected manifest metadata",
-    )
-    _apply_strict(privacy, manifest.published_at, path_policy, "privacy filter rejected manifest paths")
-    _check_public_path_privacy(
-        privacy,
-        manifest.target_destination,
-        policy,
-        path_policy,
-        "privacy filter rejected manifest paths",
-    )
+    meta_err, path_err = "privacy filter rejected manifest metadata", "privacy filter rejected manifest paths"
+    seq_meta: JsonValue = {"bundle_sequence": manifest.bundle_sequence, "bundle_license": manifest.bundle_license}
+    _apply_strict(privacy, seq_meta, policy, meta_err)
+    _apply_strict(privacy, manifest.published_at, path_policy, path_err)
+    _check_public_path_privacy(privacy, manifest.target_destination, policy, path_policy, path_err)
 
     for skill in manifest.skills:
-        _apply_strict(
-            privacy,
-            {
-                "public_name": skill.public_id.public_name,
-                "bundle_digest": skill.public_id.bundle_digest,
-                "summary": skill.summary,
-                "license_spdx": skill.license_spdx,
-            },
-            policy,
-            "privacy filter rejected manifest metadata",
-        )
+        skill_meta: JsonValue = {"public_name": skill.public_id.public_name, "license_spdx": skill.license_spdx,
+                                 "bundle_digest": skill.public_id.bundle_digest, "summary": skill.summary}
+        _apply_strict(privacy, skill_meta, policy, meta_err)
         for res in skill.resources:
-            _apply_strict(
-                privacy,
-                {
-                    "sha256": res.sha256,
-                    "size_bytes": res.size_bytes,
-                    "license_spdx": res.license_spdx,
-                    "attribution": res.attribution,
-                },
-                policy,
-                "privacy filter rejected manifest metadata",
-            )
+            res_meta: JsonValue = {"sha256": res.sha256, "size_bytes": res.size_bytes,
+                                   "license_spdx": res.license_spdx, "attribution": res.attribution}
+            _apply_strict(privacy, res_meta, policy, meta_err)
 
     for rev in manifest.revocations:
-        _apply_strict(
-            privacy,
-            {
-                "public_name": rev.public_id.public_name,
-                "bundle_digest": rev.public_id.bundle_digest,
-                "reason_code": rev.reason_code.value,
-            },
-            policy,
-            "privacy filter rejected manifest metadata",
-        )
-        _apply_strict(privacy, rev.revoked_at, path_policy, "privacy filter rejected manifest paths")
+        rev_meta: JsonValue = {"public_name": rev.public_id.public_name, "reason_code": rev.reason_code.value,
+                               "bundle_digest": rev.public_id.bundle_digest}
+        _apply_strict(privacy, rev_meta, policy, meta_err)
+        _apply_strict(privacy, rev.revoked_at, path_policy, path_err)
 
-    seen_paths: set[str] = set()
-    ordered_paths: list[str] = []
-    raw_paths = (
-        *(r.bundle_path for s in manifest.skills for r in s.resources),
-        *(f.bundle_path for f in archive.files),
-    )
-    for raw_path in raw_paths:
-        if raw_path not in seen_paths:
-            seen_paths.add(raw_path)
-            ordered_paths.append(raw_path)
+    ordered_paths = list(dict.fromkeys((*(r.bundle_path for s in manifest.skills for r in s.resources),
+                                        *(f.bundle_path for f in archive.files))))
+    seen_paths = set(ordered_paths)
     for bp in ordered_paths:
-        _check_public_path_privacy(privacy, bp, policy, path_policy, "privacy filter rejected manifest paths")
-        if bp.startswith("skills/"):
-            parts = bp.split("/", 2)
-            if len(parts) == 3 and parts[2] not in seen_paths:
-                seen_paths.add(parts[2])
-                _check_public_path_privacy(
-                    privacy, parts[2], policy, path_policy, "privacy filter rejected manifest paths"
-                )
+        _check_public_path_privacy(privacy, bp, policy, path_policy, path_err)
+        if bp.startswith("skills/") and len(parts := bp.split("/", 2)) == 3 and parts[2] not in seen_paths:
+            seen_paths.add(parts[2])
+            _check_public_path_privacy(privacy, parts[2], policy, path_policy, path_err)
 
     for bundle_file in archive.files:
-        try:
-            text = bundle_file.content_bytes.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise PublicBundleError(
-                RejectCode.PRIVACY_FILTER_REJECTED, ErrorCode.INVALID_INPUT, "non-utf8 public bundle file"
-            ) from exc
+        text = _decode_utf8(bundle_file.content_bytes, "non-utf8 public bundle file")
         _apply_strict(privacy, text, policy, "privacy filter rejected bundle file")
