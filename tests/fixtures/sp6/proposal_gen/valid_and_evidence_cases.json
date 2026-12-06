@@ -709,6 +709,438 @@
         "error_code": "invalid_input",
         "error_reason": "project_specific_content_check_failed"
       }
+    },
+    {
+      "case_id": "pos_c6_promote_owner_script_high_risk",
+      "title": "Scripted c6 owner promotion stays SKILL_PROMOTE at HIGH risk and passes clean check (Finding 3)",
+      "twin_of": "neg_c6_promote_owner_script_unclean",
+      "open_decision_ids": ["DEC-SP6-P01"],
+      "open_policy_notes": "Scripted owner promotion uses SKILL_PROMOTE (not SKILL_ACTIVATE) with HIGH risk.",
+      "request": {
+        "component": "c6",
+        "signal": "skill_promote_to_owner",
+        "scope": "owner",
+        "reason": "Promote clean scripted skill to owner scope",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed_strategy",
+        "skill_preset": "owner_skill_with_script_clean"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "end_phase": "apply",
+      "approval_channel": "ssh_sk",
+      "signer_id": "signer-sk-1",
+      "expected": {
+        "final_accepted": true,
+        "outcome": "generate_proposal",
+        "requires_change_proposal": true,
+        "server_risk_level": "high",
+        "risk_policy_version": 1,
+        "approval_action": "skill_promote",
+        "terminal_eligible": true,
+        "assurance_level": "human_present",
+        "final_status": "applied",
+        "checkout_mutated": false,
+        "skill_head_updated": true,
+        "error_code": null
+      }
+    },
+    {
+      "case_id": "neg_c6_promote_owner_script_unclean",
+      "title": "Scripted c6 owner promotion still fails project-content hygiene check (Finding 3)",
+      "twin_of": "pos_c6_promote_owner_script_high_risk",
+      "open_decision_ids": ["DEC-SP6-P01"],
+      "open_policy_notes": "Scripted promotion must not bypass project-specific content check via SKILL_ACTIVATE.",
+      "request": {
+        "component": "c6",
+        "signal": "skill_promote_to_owner",
+        "scope": "owner",
+        "reason": "Attempt promote scripted skill with repo path leak",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed_strategy",
+        "skill_preset": "owner_skill_with_script_unclean"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "end_phase": "generate",
+      "approval_channel": "ssh_sk",
+      "signer_id": "signer-sk-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "reject_invalid_request",
+        "requires_change_proposal": false,
+        "final_status": "rejected",
+        "checkout_mutated": false,
+        "error_code": "invalid_input",
+        "error_reason": "project_specific_content_check_failed"
+      }
+    },
+    {
+      "case_id": "pos_c6_publish_public_clean_high_risk",
+      "title": "Clean c6 public publish creates HIGH-risk SKILL_PUBLISH proposal",
+      "twin_of": "neg_c6_publish_public_unclean",
+      "open_decision_ids": ["DEC-SP6-P03"],
+      "open_policy_notes": "SKILL_PUBLISH is ALWAYS_HIGH_ACTIONS regardless of text-only status.",
+      "request": {
+        "component": "c6",
+        "signal": "skill_publish_to_public",
+        "scope": "public",
+        "reason": "Publish vetted skill bundle to public registry",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed_strategy",
+        "skill_preset": "public_skill_clean"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "end_phase": "apply",
+      "approval_channel": "ssh_sk",
+      "signer_id": "signer-sk-1",
+      "expected": {
+        "final_accepted": true,
+        "outcome": "generate_proposal",
+        "requires_change_proposal": true,
+        "server_risk_level": "high",
+        "approval_action": "skill_publish",
+        "assurance_level": "human_present",
+        "final_status": "applied",
+        "checkout_mutated": false,
+        "skill_head_updated": true,
+        "error_code": null
+      }
+    },
+    {
+      "case_id": "neg_c6_publish_public_unclean",
+      "title": "Public c6 publish failing project-content hygiene check is rejected (Finding 3)",
+      "twin_of": "pos_c6_publish_public_clean_high_risk",
+      "open_decision_ids": ["DEC-SP6-P03"],
+      "open_policy_notes": "Project-specific content hygiene applies to SKILL_PUBLISH as well as SKILL_PROMOTE.",
+      "request": {
+        "component": "c6",
+        "signal": "skill_publish_to_public",
+        "scope": "public",
+        "reason": "Attempt public publish with machine-local path leak",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed_strategy",
+        "skill_preset": "public_skill_unclean"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "end_phase": "generate",
+      "approval_channel": "ssh_sk",
+      "signer_id": "signer-sk-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "reject_invalid_request",
+        "final_status": "rejected",
+        "checkout_mutated": false,
+        "error_code": "invalid_input",
+        "error_reason": "project_specific_content_check_failed"
+      }
+    },
+    {
+      "case_id": "neg_c6_checkout_scope_rejected",
+      "title": "c6 skill request targeting checkout scope is rejected (Finding 3)",
+      "twin_of": "pos_c6_script_skill_activate_ignores_client_low",
+      "open_decision_ids": [],
+      "open_policy_notes": "c6 skills live in store scopes only, never ProposalScope.CHECKOUT.",
+      "request": {
+        "component": "c6",
+        "signal": "repeated_successful_strategy",
+        "scope": "checkout",
+        "reason": "Attempt c6 with checkout scope",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed_strategy",
+        "skill_preset": "project_skill_with_script"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "end_phase": "generate",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "reject_scope_or_identity",
+        "final_status": "rejected",
+        "checkout_mutated": false,
+        "error_code": "invalid_input",
+        "error_reason": "invalid_scope_for_component_or_channel"
+      }
+    },
+    {
+      "case_id": "neg_c6_skill_scope_mismatch",
+      "title": "c6 request scope disagreeing with skill.target_scope is rejected (Finding 3)",
+      "twin_of": "pos_c6_script_skill_activate_ignores_client_low",
+      "open_decision_ids": [],
+      "open_policy_notes": "skill.target_scope must equal request.scope.",
+      "request": {
+        "component": "c6",
+        "signal": "repeated_successful_strategy",
+        "scope": "project",
+        "reason": "Mismatched owner-targeted skill inside project activation request",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed_strategy",
+        "skill_preset": "owner_skill_with_script_clean"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "end_phase": "generate",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "reject_scope_or_identity",
+        "final_status": "rejected",
+        "checkout_mutated": false,
+        "error_code": "invalid_input",
+        "error_reason": "skill_scope_mismatch"
+      }
+    },
+    {
+      "case_id": "neg_c1_static_owner_scope_rejected",
+      "title": "Static component c1 with owner scope instead of checkout is rejected (Finding 3)",
+      "twin_of": "pos_c1_low_risk_terminal_l2_verified",
+      "open_decision_ids": [],
+      "open_policy_notes": "Static file proposals are restricted to ProposalScope.CHECKOUT.",
+      "request": {
+        "component": "c1",
+        "signal": "repeated_user_corrections",
+        "scope": "owner",
+        "reason": "Invalid owner scope on static CLAUDE.md write",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed",
+        "target_preset": "claude_md_managed_block"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "end_phase": "generate",
+      "approval_channel": "terminal",
+      "signer_id": null,
+      "expected": {
+        "final_accepted": false,
+        "outcome": "reject_scope_or_identity",
+        "final_status": "rejected",
+        "checkout_mutated": false,
+        "error_code": "invalid_input",
+        "error_reason": "invalid_scope_for_component_or_channel"
+      }
+    },
+    {
+      "case_id": "neg_c3_bypass_with_static_target_rejected",
+      "title": "c3 dynamic bypass carrying a static target spec is rejected (Finding 4)",
+      "twin_of": "pos_c3_dynamic_lesson_bypasses_proposal",
+      "open_decision_ids": ["DEC-SP6-P01"],
+      "open_policy_notes": "Dynamic bypasses forbid static filesystem targets.",
+      "request": {
+        "component": "c3",
+        "signal": "standalone_lesson_verified",
+        "scope": "owner",
+        "reason": "Attempt smuggled checkout write via c3 bypass",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed",
+        "target_preset": "claude_md_managed_block"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "end_phase": "generate",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "reject_invalid_request",
+        "final_status": "rejected",
+        "checkout_mutated": false,
+        "error_code": "invalid_input",
+        "error_reason": "dynamic_bypass_forbids_static_targets_or_skill"
+      }
+    },
+    {
+      "case_id": "neg_c3_bypass_quarantined_evidence_rejected",
+      "title": "c3 dynamic bypass with quarantined evidence is rejected (Finding 4)",
+      "twin_of": "pos_c3_dynamic_lesson_bypasses_proposal",
+      "open_decision_ids": ["DEC-SP6-P01"],
+      "open_policy_notes": "Dynamic c3 bypass enforces full evidence verification.",
+      "request": {
+        "component": "c3",
+        "signal": "standalone_lesson_verified",
+        "scope": "owner",
+        "reason": "Quarantined evidence on c3 bypass",
+        "client_risk_hint": "low",
+        "evidence_preset": "quarantined_evidence"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "end_phase": "generate",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "reject_insufficient_evidence",
+        "final_status": "rejected",
+        "checkout_mutated": false,
+        "error_code": "quarantined",
+        "error_reason": "evidence_quarantined"
+      }
+    },
+    {
+      "case_id": "neg_c6_project_bypass_capture_disabled_rejected",
+      "title": "Text-only c6 project bypass triggered by capture signal fails when automatic_capture=false (Finding 4)",
+      "twin_of": "pos_c6_project_text_only_bypasses_proposal",
+      "open_decision_ids": ["DEC-SP6-P06"],
+      "open_policy_notes": "Capture-backed c6 bypass must obey repo_flags.automatic_capture.",
+      "request": {
+        "component": "c6",
+        "signal": "skill_served_repeated_failures",
+        "scope": "project",
+        "reason": "Capture-triggered project skill store update",
+        "client_risk_hint": "low",
+        "evidence_preset": "agent_reported_repeated_5x",
+        "skill_preset": "project_skill_text_only"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}, "automatic_capture": false},
+      "end_phase": "generate",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "reject_policy_blocked",
+        "final_status": "rejected",
+        "checkout_mutated": false,
+        "error_code": "policy_unavailable",
+        "error_reason": "automatic_capture_disabled"
+      }
+    },
+    {
+      "case_id": "neg_c6_project_bypass_cross_repo_evidence_rejected",
+      "title": "Text-only c6 project bypass rejects cross-repo evidence (Finding 4)",
+      "twin_of": "pos_c6_project_text_only_bypasses_proposal",
+      "open_decision_ids": ["DEC-SP6-P06"],
+      "open_policy_notes": "Text-only c6 bypass enforces owner/repo/quarantine evidence checks.",
+      "request": {
+        "component": "c6",
+        "signal": "repeated_successful_strategy",
+        "scope": "project",
+        "reason": "Cross-repo evidence on project skill write",
+        "client_risk_hint": "low",
+        "evidence_preset": "cross_repo_evidence",
+        "skill_preset": "project_skill_text_only"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "end_phase": "generate",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "reject_insufficient_evidence",
+        "final_status": "rejected",
+        "checkout_mutated": false,
+        "error_code": "identity_mismatch",
+        "error_reason": "evidence_repo_mismatch"
+      }
+    },
+    {
+      "case_id": "neg_c6_project_bypass_manual_submission_disabled",
+      "title": "Text-only c6 project bypass rejected when manual_submission=false (§8.9, Finding 4)",
+      "twin_of": "pos_c6_project_text_only_bypasses_proposal",
+      "open_decision_ids": ["DEC-SP6-P06"],
+      "open_policy_notes": "Manual submission flag gates direct MCP skill storage too.",
+      "request": {
+        "component": "c6",
+        "signal": "repeated_successful_strategy",
+        "scope": "project",
+        "reason": "Attempt direct MCP store when manual_submission disabled",
+        "client_risk_hint": "low",
+        "evidence_preset": "agent_reported_repeated_5x",
+        "skill_preset": "project_skill_text_only"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}, "manual_submission": false},
+      "end_phase": "generate",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "reject_policy_blocked",
+        "final_status": "rejected",
+        "checkout_mutated": false,
+        "error_code": "policy_unavailable",
+        "error_reason": "not_stored_policy_manual_submission_disabled"
+      }
+    },
+    {
+      "case_id": "neg_c2_wrong_signal_for_component_rejected",
+      "title": "Mismatched signal for c2 outside COMPONENT_ELIGIBILITY_MATRIX is rejected (Finding 5)",
+      "twin_of": "pos_c2_high_risk_ignores_client_low_hint",
+      "open_decision_ids": [],
+      "open_policy_notes": "Eligibility matrix restricts each (component, channel) to its declared signals.",
+      "request": {
+        "component": "c2",
+        "signal": "repeated_successful_strategy",
+        "scope": "checkout",
+        "reason": "c2 called with c6 signal",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed",
+        "target_preset": "claude_settings_guardrail"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "end_phase": "generate",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "reject_invalid_request",
+        "final_status": "rejected",
+        "checkout_mutated": false,
+        "error_code": "invalid_input",
+        "error_reason": "unsupported_signal_for_component_or_channel"
+      }
+    },
+    {
+      "case_id": "neg_c1_dynamic_override_rejected",
+      "title": "Forcing dynamic channel on static-only component c1 is rejected (Finding 5)",
+      "twin_of": "pos_c1_low_risk_terminal_l2_verified",
+      "open_decision_ids": [],
+      "open_policy_notes": "c1 has no dynamic matrix row; override cannot bypass ChangeProposal.",
+      "request": {
+        "component": "c1",
+        "signal": "repeated_user_corrections",
+        "scope": "checkout",
+        "reason": "Attempt dynamic bypass on c1",
+        "client_risk_hint": "low",
+        "delivery_channel_override": "dynamic",
+        "evidence_preset": "two_independent_tool_observed",
+        "target_preset": "claude_md_managed_block"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "end_phase": "generate",
+      "approval_channel": "terminal",
+      "signer_id": null,
+      "expected": {
+        "final_accepted": false,
+        "outcome": "reject_invalid_request",
+        "final_status": "rejected",
+        "checkout_mutated": false,
+        "error_code": "invalid_input",
+        "error_reason": "component_requires_static_channel"
+      }
+    },
+    {
+      "case_id": "neg_c6_static_override_q25_rejected",
+      "title": "Forcing static channel on c6 is rejected as Q25 violation (Finding 5)",
+      "twin_of": "pos_c6_script_skill_activate_ignores_client_low",
+      "open_decision_ids": [],
+      "open_policy_notes": "c6 is strictly dynamic; static skill delivery is Q25-forbidden.",
+      "request": {
+        "component": "c6",
+        "signal": "repeated_successful_strategy",
+        "scope": "project",
+        "reason": "Attempt static c6 delivery",
+        "client_risk_hint": "low",
+        "delivery_channel_override": "static",
+        "evidence_preset": "two_independent_tool_observed_strategy",
+        "skill_preset": "project_skill_with_script"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "end_phase": "generate",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "reject_q25_forbidden",
+        "final_status": "rejected",
+        "checkout_mutated": false,
+        "error_code": "unsafe_path",
+        "error_reason": "q25_c6_static_channel_forbidden"
+      }
     }
   ]
 }

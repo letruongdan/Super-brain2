@@ -9,7 +9,9 @@ from superbrain.domain.improvement.proposal_gen.generator import (
 )
 from superbrain.domain.improvement.proposal_gen.models import (
     BASE_COMMIT,
-    OPEN_POLICY_DECISIONS,
+    C6_SIGNAL_SCOPES,
+    ELIGIBILITY_MATRIX_SPECS,
+    RESERVED_SKILL_SCOPE_DIGEST_NAME,
     SPEC_PATH,
     SPEC_SHA256,
     SUPPORTED_RISK_POLICY_VERSIONS,
@@ -39,6 +41,7 @@ from superbrain.domain.improvement.proposal_gen.models import (
 )
 from superbrain.domain.improvement.proposal_gen.oracle import (
     COMPONENT_ELIGIBILITY_MATRIX,
+    OPEN_POLICY_DECISIONS,
     apply_proposal,
     approve_proposal,
     build_apply_challenge,
@@ -47,8 +50,11 @@ from superbrain.domain.improvement.proposal_gen.oracle import (
 
 __all__ = [
     "BASE_COMMIT",
+    "C6_SIGNAL_SCOPES",
     "COMPONENT_ELIGIBILITY_MATRIX",
+    "ELIGIBILITY_MATRIX_SPECS",
     "OPEN_POLICY_DECISIONS",
+    "RESERVED_SKILL_SCOPE_DIGEST_NAME",
     "SPEC_PATH",
     "SPEC_SHA256",
     "SUPPORTED_RISK_POLICY_VERSIONS",

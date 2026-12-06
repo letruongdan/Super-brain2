@@ -544,6 +544,216 @@
         "error_code": "quarantined",
         "error_reason": "target_drift:skill_quarantined_or_revoked"
       }
+    },
+    {
+      "case_id": "neg_target_drift_c6_skill_head_missing",
+      "title": "c6 skill head disappears (None) between generate and approve -> invalidated fail-closed (Finding 2b)",
+      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "open_decision_ids": ["DEC-SP6-P04"],
+      "open_policy_notes": "Unconditional skill_head_ref check rejects missing live head against pinned baseline.",
+      "request": {
+        "component": "c6",
+        "signal": "repeated_successful_strategy",
+        "scope": "project",
+        "reason": "c6 missing live skill head test",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed_strategy",
+        "skill_preset": "project_skill_with_script"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "approve_mutation": {"skill_head_ref": null},
+      "end_phase": "approve",
+      "approval_channel": "ssh_sk",
+      "signer_id": "signer-sk-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "generate_proposal",
+        "final_status": "invalidated",
+        "requires_regeneration": true,
+        "checkout_mutated": false,
+        "error_code": "revision_conflict",
+        "error_reason": "target_drift:skill_head_changed"
+      }
+    },
+    {
+      "case_id": "neg_target_drift_c6_skill_resources_empty",
+      "title": "c6 live skill_resource_digests omitted/empty at approve -> invalidated fail-closed (Finding 2b)",
+      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "open_decision_ids": ["DEC-SP6-P04"],
+      "open_policy_notes": "Oracle never skips empty live skill_resource_digests.",
+      "request": {
+        "component": "c6",
+        "signal": "repeated_successful_strategy",
+        "scope": "project",
+        "reason": "c6 empty live skill resources test",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed_strategy",
+        "skill_preset": "project_skill_with_script"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "approve_mutation": {"skill_resource_digests": "empty"},
+      "end_phase": "approve",
+      "approval_channel": "ssh_sk",
+      "signer_id": "signer-sk-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "generate_proposal",
+        "final_status": "invalidated",
+        "requires_regeneration": true,
+        "checkout_mutated": false,
+        "error_code": "revision_conflict",
+        "error_reason": "target_drift:skill_resources_changed"
+      }
+    },
+    {
+      "case_id": "neg_target_drift_c6_skill_resources_drifted",
+      "title": "c6 live script resource digest mutated between generate and approve -> invalidated (Finding 2b)",
+      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "open_decision_ids": ["DEC-SP6-P04"],
+      "open_policy_notes": "Any change to skill file digests invalidates pending skill activation.",
+      "request": {
+        "component": "c6",
+        "signal": "repeated_successful_strategy",
+        "scope": "project",
+        "reason": "c6 modified resource digest test",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed_strategy",
+        "skill_preset": "project_skill_with_script"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "approve_mutation": {"skill_resource_digests": "drift"},
+      "end_phase": "approve",
+      "approval_channel": "ssh_sk",
+      "signer_id": "signer-sk-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "generate_proposal",
+        "final_status": "invalidated",
+        "requires_regeneration": true,
+        "checkout_mutated": false,
+        "error_code": "revision_conflict",
+        "error_reason": "target_drift:skill_resources_changed"
+      }
+    },
+    {
+      "case_id": "neg_target_drift_target_symlink",
+      "title": "Static target replaced with symlink (target_is_link=true) between generate and approve -> invalidated (Finding 2c)",
+      "twin_of": "pos_stable_policy_and_target_approve_apply",
+      "open_decision_ids": [],
+      "open_policy_notes": "Symlink at target or ancestor fails closed with UNSAFE_PATH.",
+      "request": {
+        "component": "c1",
+        "signal": "repeated_user_corrections",
+        "scope": "checkout",
+        "reason": "Target symlink drift test",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed",
+        "target_preset": "claude_md_managed_block"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}},
+      "approve_mutation": {"target_is_link": true},
+      "end_phase": "approve",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "generate_proposal",
+        "final_status": "invalidated",
+        "requires_regeneration": true,
+        "checkout_mutated": false,
+        "error_code": "unsafe_path",
+        "error_reason": "target_drift:parent_or_link_changed"
+      }
+    },
+    {
+      "case_id": "pos_non_strict_flag_drift_indexing_off_allowed",
+      "title": "When invalidate_on_any_repo_flag_change=false, unrelated indexing flag change does not invalidate (Finding 2c)",
+      "twin_of": "neg_non_strict_flag_drift_post_session_review_off",
+      "open_decision_ids": ["DEC-SP6-P03"],
+      "open_policy_notes": "Alternative DEC-SP6-P03 mode: unrelated indexing flag still allows approval/apply.",
+      "request": {
+        "component": "c1",
+        "signal": "repeated_user_corrections",
+        "scope": "checkout",
+        "reason": "Non-strict mode unrelated indexing flag change",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed",
+        "target_preset": "claude_md_managed_block"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}, "invalidate_on_any_repo_flag_change": false},
+      "approve_mutation": {"indexing": false},
+      "end_phase": "apply",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": true,
+        "outcome": "generate_proposal",
+        "final_status": "applied",
+        "requires_regeneration": false,
+        "checkout_mutated": true,
+        "error_code": null
+      }
+    },
+    {
+      "case_id": "neg_non_strict_flag_drift_post_session_review_off",
+      "title": "When invalidate_on_any_repo_flag_change=false, disabling post_session_review still invalidates review-originated proposal (Finding 2c)",
+      "twin_of": "pos_non_strict_flag_drift_indexing_off_allowed",
+      "open_decision_ids": ["DEC-SP6-P03"],
+      "open_policy_notes": "Lineage-linked post_session_review disablement always invalidates.",
+      "request": {
+        "component": "c1",
+        "signal": "repeated_user_corrections",
+        "scope": "checkout",
+        "from_post_session_review": true,
+        "reason": "Non-strict mode post_session_review off",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed",
+        "target_preset": "claude_md_managed_block"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}, "invalidate_on_any_repo_flag_change": false},
+      "approve_mutation": {"post_session_review": false},
+      "end_phase": "approve",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "generate_proposal",
+        "final_status": "invalidated",
+        "requires_regeneration": true,
+        "checkout_mutated": false,
+        "error_code": "policy_unavailable",
+        "error_reason": "policy_drift:post_session_review_disabled"
+      }
+    },
+    {
+      "case_id": "neg_non_strict_flag_drift_automatic_capture_off",
+      "title": "When invalidate_on_any_repo_flag_change=false, disabling automatic_capture still invalidates capture-backed proposal (Finding 2c)",
+      "twin_of": "pos_non_strict_flag_drift_indexing_off_allowed",
+      "open_decision_ids": ["DEC-SP6-P03"],
+      "open_policy_notes": "Lineage-linked automatic_capture disablement always invalidates.",
+      "request": {
+        "component": "c2",
+        "signal": "guardrail_gap_observed",
+        "scope": "checkout",
+        "reason": "Non-strict mode automatic_capture off",
+        "client_risk_hint": "low",
+        "evidence_preset": "two_independent_tool_observed",
+        "target_preset": "claude_settings_guardrail"
+      },
+      "generate_policy": {"layer2_states": {"claude-code": "verified"}, "invalidate_on_any_repo_flag_change": false},
+      "approve_mutation": {"automatic_capture": false},
+      "end_phase": "approve",
+      "approval_channel": "ssh_key",
+      "signer_id": "signer-1",
+      "expected": {
+        "final_accepted": false,
+        "outcome": "generate_proposal",
+        "final_status": "invalidated",
+        "requires_regeneration": true,
+        "checkout_mutated": false,
+        "error_code": "policy_unavailable",
+        "error_reason": "policy_drift:automatic_capture_disabled"
+      }
     }
   ]
 }

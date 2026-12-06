@@ -28,10 +28,50 @@ from superbrain.domain.improvement.proposal_gen.models import (
     EligibilityRule,
     GeneratedProposalRecord,
     LifecyclePhase,
+    OpenPolicyDecision,
     PhaseOutcome,
     ProposalRequest,
     SignalKind,
     WorldSnapshot,
+)
+
+OPEN_POLICY_DECISIONS: tuple[OpenPolicyDecision, ...] = (
+    OpenPolicyDecision(
+        "DEC-SP6-P01", "Minimum independent observations for auto-generated proposals", "SP6 (§19)",
+        "2 independent (task_id, session_ref, proof_digest) proofs",
+        "Prevents single-incident noise from generating proposals.",
+        ("2 independent proofs", "2 for c1/c4, 3 for c2/c5/c7/c8", "Configurable per repo"),
+    ),
+    OpenPolicyDecision(
+        "DEC-SP6-P02", "User-confirmed receipts for c1/c4 preference rules without tool_observed", "SP6 (§8.2, §19)",
+        "Allowed only for ClaimType.PREFERENCE on c1/c4; never technical or c2/c5/c7/c8",
+        "Lets explicit user style corrections generate low-risk c1/c4 proposals with ApprovalReceipt.",
+        ("Allow user_confirmed for c1/c4 preference", "Require tool_observed for all proposals"),
+    ),
+    OpenPolicyDecision(
+        "DEC-SP6-P03", "Repo policy flag drift invalidation scope on pending proposals", "SP6 (§14.2, §19)",
+        "Any change to repo_flags or post_session_review invalidates pending proposals",
+        "Re-validates against current capture/submission/egress policy before approval and apply.",
+        ("Invalidate on any repo flag drift", "Invalidate only on lineage/signal-linked flags"),
+    ),
+    OpenPolicyDecision(
+        "DEC-SP6-P04", "Pending auto-generated proposal TTL and deduplication key", "SP6 (§19)",
+        "No auto-expiry during generation; deduplicate by (repo_id, component, target/slice)",
+        "Avoids flooding the review queue with duplicate proposals for recurring signals.",
+        ("Deduplicate per (repo_id, component, slice_id) with 14d TTL", "Keep latest draft only"),
+    ),
+    OpenPolicyDecision(
+        "DEC-SP6-P05", "Layer-2 terminal eligibility when active harness set is empty or mixed", "SP6 (§11.3, §19)",
+        "Require >=1 shell harness and ALL shell harnesses in Layer2State.VERIFIED",
+        "Fails closed to SIGNER_CHANNELS whenever any shell harness is unknown/unsupported or absent.",
+        ("All shell harnesses VERIFIED (>=1)", "All registered harnesses VERIFIED"),
+    ),
+    OpenPolicyDecision(
+        "DEC-SP6-P06", "Auto-generation daily cap and review queue priority vs post-session review",
+        "SP6 (§8.7, §8.10, §19)", "Prioritize reused-skill / high-evidence items ahead of cold drafts",
+        "Aligns review queue capacity with §8.7 promotion queue and §8.10 daily quota.",
+        ("Shared daily budget with post-session review", "Separate proposal generation quota"),
+    ),
 )
 
 
@@ -141,7 +181,7 @@ COMPONENT_ELIGIBILITY_MATRIX: tuple[EligibilityRule, ...] = (
         refs=("§8.6", "§8.11", "§11.3", "§20#19", "§20#92"), decisions=("DEC-SP6-P01", "DEC-SP6-P03"),
     ),
     _rule(
-        "c6-dynamic-promote-owner", ComponentId.C6, "skill (promote text-only to owner)", DeliveryChannel.DYNAMIC,
+        "c6-dynamic-promote-owner", ComponentId.C6, "skill (promote to owner)", DeliveryChannel.DYNAMIC,
         (SignalKind.SKILL_PROMOTE_TO_OWNER,), proposal=True, risk=RiskLevel.LOW, action=ApprovalAction.SKILL_PROMOTE,
         channels="SIGNER_CHANNELS (+ terminal iff text-only AND all shell L2 == verified)",
         layer2="terminal requires all shell harnesses Layer2State.VERIFIED; HIGH if script attached",
@@ -183,8 +223,7 @@ def _detect_policy_and_target_drift(
     record: GeneratedProposalRecord, live: WorldSnapshot
 ) -> tuple[ErrorCode | None, str | None, bool]:
     """Detect Q25 violations, policy drift, and target/skill drift; return (code, reason, requires_regen)."""
-    pinned = record.pinned_policy
-    cur = live.policy
+    pinned, cur = record.pinned_policy, live.policy
     if cur.store_id != pinned.store_id or cur.owner_id != pinned.owner_id or cur.repo_id != pinned.repo_id:
         return ErrorCode.IDENTITY_MISMATCH, "policy_drift:identity_mismatch", True
     if cur.risk_policy_version not in SUPPORTED_RISK_POLICY_VERSIONS:
@@ -201,6 +240,10 @@ def _detect_policy_and_target_drift(
         return ErrorCode.REVISION_CONFLICT, "policy_drift:repo_flags", True
     if not cur.repo_flags.manual_submission:
         return ErrorCode.POLICY_UNAVAILABLE, "policy_drift:manual_submission_disabled", True
+    if record.from_post_session_review and not cur.post_session_review:
+        return ErrorCode.POLICY_UNAVAILABLE, "policy_drift:post_session_review_disabled", True
+    if record.uses_capture and not cur.repo_flags.automatic_capture:
+        return ErrorCode.POLICY_UNAVAILABLE, "policy_drift:automatic_capture_disabled", True
 
     if record.change_proposal is not None:
         snap_map = {(e.target_root, e.normalized_rel_path): e for e in live.targets}
@@ -229,27 +272,19 @@ def _detect_policy_and_target_drift(
     if record.pinned_skill is not None:
         if live.skill_quarantined_or_revoked:
             return ErrorCode.QUARANTINED, "target_drift:skill_quarantined_or_revoked", True
-        if live.skill_head_ref is not None and live.skill_head_ref != record.pinned_skill.base_head_ref:
+        if live.skill_head_ref != record.pinned_skill.base_head_ref:
             return ErrorCode.REVISION_CONFLICT, "target_drift:skill_head_changed", True
-        if live.skill_resource_digests:
-            expected_res = sorted(record.pinned_skill.resource_digests, key=lambda d: d.name)
-            actual_res = sorted(live.skill_resource_digests, key=lambda d: d.name)
-            if actual_res != expected_res:
-                return ErrorCode.REVISION_CONFLICT, "target_drift:skill_resources_changed", True
+        expected_res = sorted(record.skill_base_resources, key=lambda d: d.name)
+        actual_res = sorted(live.skill_resource_digests, key=lambda d: d.name)
+        if actual_res != expected_res:
+            return ErrorCode.REVISION_CONFLICT, "target_drift:skill_resources_changed", True
     return None, None, False
 
 
 def _reject_phase(
-    phase: LifecyclePhase,
-    record: GeneratedProposalRecord,
-    live: WorldSnapshot,
-    *,
-    code: ErrorCode,
-    reason: str,
-    requires_regeneration: bool,
-    status_label: str,
-    allowed: tuple[ApprovalChannel, ...],
-    terminal_ok: bool,
+    phase: LifecyclePhase, record: GeneratedProposalRecord, live: WorldSnapshot, *,
+    code: ErrorCode, reason: str, requires_regeneration: bool, status_label: str,
+    allowed: tuple[ApprovalChannel, ...], terminal_ok: bool,
 ) -> PhaseOutcome:
     return PhaseOutcome(
         phase=phase, accepted=False, proposal_status=status_label, risk_level=record.risk_level,
@@ -260,7 +295,14 @@ def _reject_phase(
     )
 
 
-def _matches_approval_message(record: GeneratedProposalRecord, approval: ApprovalMessage) -> bool:
+def _matches_approval_message(
+    record: GeneratedProposalRecord,
+    live: WorldSnapshot,
+    approval: ApprovalMessage,
+    *,
+    expected_action: ApprovalAction,
+    expected_trust_generation: int,
+) -> bool:
     expected_digests = sorted(record.resource_digests, key=lambda d: d.name)
     actual_digests = sorted(approval.resource_digests, key=lambda d: d.name)
     expected_targets = sorted(
@@ -270,83 +312,59 @@ def _matches_approval_message(record: GeneratedProposalRecord, approval: Approva
     actual_targets = sorted(approval.target_files, key=lambda f: (f.root_path, f.normalized_rel_path))
     return (
         approval.store_id == record.pinned_policy.store_id
+        and approval.store_id == live.policy.store_id
         and approval.owner_id == record.owner_id
-        and approval.trust_generation == record.pinned_policy.trust_generation
-        and approval.action is record.approval_action
+        and approval.owner_id == live.policy.owner_id
+        and approval.trust_generation == expected_trust_generation
+        and approval.action is expected_action
         and approval.subject_id == record.subject_id
         and approval.subject_revision == record.subject_revision
         and approval.risk_level is record.risk_level
         and approval.risk_policy_version == record.risk_policy_version
+        and approval.risk_policy_version == live.policy.risk_policy_version
         and actual_digests == expected_digests
         and actual_targets == expected_targets
     )
 
 
 def approve_proposal(
-    record: GeneratedProposalRecord,
-    live: WorldSnapshot,
-    *,
-    approval: ApprovalMessage,
-    channel: ApprovalChannel,
-    signer_id: str | None,
-    now: datetime,
-    consumed_nonces: set[str],
+    record: GeneratedProposalRecord, live: WorldSnapshot, *, approval: ApprovalMessage,
+    channel: ApprovalChannel, signer_id: str | None, now: datetime, consumed_nonces: set[str],
 ) -> tuple[GeneratedProposalRecord | None, PhaseOutcome]:
     """Phase 2 gate: verify binding, channel/Layer-2, nonce/TTL, policy drift, and target drift."""
     terminal_ok, _ = compute_terminal_eligibility(live.policy)
     allowed = tuple(
         sorted(required_channels(record.approval_action, record.risk_level, terminal_eligible=terminal_ok), key=str)
     )
-    if record.status is not ProposalStatus.PENDING:
-        return None, _reject_phase(
-            LifecyclePhase.APPROVE, record, live, code=ErrorCode.REVISION_CONFLICT,
-            reason="proposal_not_pending", requires_regeneration=True, status_label=record.status.value,
-            allowed=allowed, terminal_ok=terminal_ok,
+
+    def fail(code: ErrorCode, reason: str, *, regen: bool = False, status: str = "pending") -> PhaseOutcome:
+        return _reject_phase(
+            LifecyclePhase.APPROVE, record, live, code=code, reason=reason, requires_regeneration=regen,
+            status_label=status, allowed=allowed, terminal_ok=terminal_ok,
         )
+
+    if record.status is not ProposalStatus.PENDING:
+        return None, fail(ErrorCode.REVISION_CONFLICT, "proposal_not_pending", regen=True, status=record.status.value)
     drift_code, drift_reason, regen = _detect_policy_and_target_drift(record, live)
     if drift_code is not None:
-        return None, _reject_phase(
-            LifecyclePhase.APPROVE, record, live, code=drift_code,
-            reason=drift_reason or "drift_detected", requires_regeneration=regen, status_label="invalidated",
-            allowed=allowed, terminal_ok=terminal_ok,
-        )
-    if not _matches_approval_message(record, approval):
-        return None, _reject_phase(
-            LifecyclePhase.APPROVE, record, live, code=ErrorCode.REVISION_CONFLICT,
-            reason="approval_message_subject_mismatch", requires_regeneration=False, status_label="pending",
-            allowed=allowed, terminal_ok=terminal_ok,
-        )
+        return None, fail(drift_code, drift_reason or "drift_detected", regen=regen, status="invalidated")
+    if not _matches_approval_message(
+        record, live, approval, expected_action=record.approval_action,
+        expected_trust_generation=record.pinned_policy.trust_generation,
+    ):
+        return None, fail(ErrorCode.REVISION_CONFLICT, "approval_message_subject_mismatch")
     if now > approval.expires_at:
-        return None, _reject_phase(
-            LifecyclePhase.APPROVE, record, live, code=ErrorCode.UNAUTHENTICATED,
-            reason="approval_expired", requires_regeneration=False, status_label="pending",
-            allowed=allowed, terminal_ok=terminal_ok,
-        )
+        return None, fail(ErrorCode.UNAUTHENTICATED, "approval_expired")
     if approval.nonce in consumed_nonces:
-        return None, _reject_phase(
-            LifecyclePhase.APPROVE, record, live, code=ErrorCode.UNAUTHENTICATED,
-            reason="approval_nonce_replayed", requires_regeneration=False, status_label="pending",
-            allowed=allowed, terminal_ok=terminal_ok,
-        )
+        return None, fail(ErrorCode.UNAUTHENTICATED, "approval_nonce_replayed")
     if channel not in allowed:
-        return None, _reject_phase(
-            LifecyclePhase.APPROVE, record, live, code=ErrorCode.UNAUTHENTICATED,
-            reason="channel_forbidden_for_risk_or_layer2", requires_regeneration=False, status_label="pending",
-            allowed=allowed, terminal_ok=terminal_ok,
-        )
+        return None, fail(ErrorCode.UNAUTHENTICATED, "channel_forbidden_for_risk_or_layer2")
     if channel is not ApprovalChannel.TERMINAL and not signer_id:
-        return None, _reject_phase(
-            LifecyclePhase.APPROVE, record, live, code=ErrorCode.UNAUTHENTICATED,
-            reason="signer_id_required", requires_regeneration=False, status_label="pending",
-            allowed=allowed, terminal_ok=terminal_ok,
-        )
+        return None, fail(ErrorCode.UNAUTHENTICATED, "signer_id_required")
     consumed_nonces.add(approval.nonce)
     approved = replace(
-        record,
-        status=ProposalStatus.APPROVED,
-        challenge_preview=approval,
-        allowed_channels=allowed,
-        terminal_eligible=terminal_ok,
+        record, status=ProposalStatus.APPROVED, challenge_preview=approval,
+        allowed_channels=allowed, terminal_eligible=terminal_ok,
     )
     return approved, PhaseOutcome(
         phase=LifecyclePhase.APPROVE, accepted=True, proposal_status=ProposalStatus.APPROVED.value,
@@ -358,52 +376,53 @@ def approve_proposal(
 
 
 def apply_proposal(
-    record: GeneratedProposalRecord,
-    live: WorldSnapshot,
-    *,
-    grant_active: bool = True,
-    grant_trust_generation: int | None = None,
-    apply_approval: ApprovalMessage | None = None,
+    record: GeneratedProposalRecord, live: WorldSnapshot, *, grant_active: bool = True,
+    grant_trust_generation: int | None = None, apply_approval: ApprovalMessage | None = None,
+    now: datetime | None = None, consumed_nonces: set[str] | None = None,
 ) -> tuple[GeneratedProposalRecord | None, PhaseOutcome]:
-    """Phase 3 gate: re-verify policy, active grant, and target identity before mutating checkout or store head."""
+    """Phase 3 gate: re-verify policy, active grant, full approval binding, and target identity before apply."""
     terminal_ok, _ = compute_terminal_eligibility(live.policy)
     allowed = tuple(
         sorted(required_channels(record.approval_action, record.risk_level, terminal_eligible=terminal_ok), key=str)
     )
-    if record.status is not ProposalStatus.APPROVED:
-        return None, _reject_phase(
-            LifecyclePhase.APPLY, record, live, code=ErrorCode.REVISION_CONFLICT,
-            reason="proposal_not_approved", requires_regeneration=True, status_label=record.status.value,
-            allowed=allowed, terminal_ok=terminal_ok,
+
+    def fail(code: ErrorCode, reason: str, *, regen: bool = False, status: str = "invalidated") -> PhaseOutcome:
+        return _reject_phase(
+            LifecyclePhase.APPLY, record, live, code=code, reason=reason, requires_regeneration=regen,
+            status_label=status, allowed=allowed, terminal_ok=terminal_ok,
         )
+
+    if record.status is not ProposalStatus.APPROVED:
+        return None, fail(ErrorCode.REVISION_CONFLICT, "proposal_not_approved", regen=True, status=record.status.value)
     effective_grant_gen = (
         record.pinned_policy.trust_generation if grant_trust_generation is None else grant_trust_generation
     )
     if not grant_active or effective_grant_gen != live.policy.trust_generation:
-        return None, _reject_phase(
-            LifecyclePhase.APPLY, record, live, code=ErrorCode.UNAUTHENTICATED,
-            reason="recovery_grant_inactive_or_stale", requires_regeneration=True, status_label="invalidated",
-            allowed=allowed, terminal_ok=terminal_ok,
-        )
+        return None, fail(ErrorCode.UNAUTHENTICATED, "recovery_grant_inactive_or_stale", regen=True)
     drift_code, drift_reason, regen = _detect_policy_and_target_drift(record, live)
     if drift_code is not None:
-        return None, _reject_phase(
-            LifecyclePhase.APPLY, record, live, code=drift_code,
-            reason=drift_reason or "drift_detected", requires_regeneration=regen, status_label="invalidated",
-            allowed=allowed, terminal_ok=terminal_ok,
-        )
-    if record.change_proposal is not None and apply_approval is not None:
-        if (
-            apply_approval.action is not ApprovalAction.APPLY
-            or apply_approval.subject_id != record.proposal_id
-            or apply_approval.recovery_scope not in (RecoveryScope.CONTINUE, RecoveryScope.CONTINUE_OR_ROLLBACK)
-            or apply_approval.risk_policy_version != live.policy.risk_policy_version
-        ):
-            return None, _reject_phase(
-                LifecyclePhase.APPLY, record, live, code=ErrorCode.REVISION_CONFLICT,
-                reason="apply_approval_mismatch", requires_regeneration=False, status_label="approved",
-                allowed=allowed, terminal_ok=terminal_ok,
+        return None, fail(drift_code, drift_reason or "drift_detected", regen=regen)
+    if apply_approval is not None:
+        if record.change_proposal is not None:
+            expected_action = ApprovalAction.APPLY
+            valid_scopes: tuple[RecoveryScope, ...] = (
+                RecoveryScope.CONTINUE,
+                RecoveryScope.CONTINUE_OR_ROLLBACK,
             )
+        else:
+            expected_action = record.approval_action
+            valid_scopes = (RecoveryScope.NONE,)
+        if apply_approval.recovery_scope not in valid_scopes or not _matches_approval_message(
+            record, live, apply_approval, expected_action=expected_action,
+            expected_trust_generation=live.policy.trust_generation,
+        ):
+            return None, fail(ErrorCode.REVISION_CONFLICT, "apply_approval_mismatch", status="approved")
+        if now is not None and now > apply_approval.expires_at:
+            return None, fail(ErrorCode.UNAUTHENTICATED, "approval_expired", status="approved")
+        if consumed_nonces is not None:
+            if apply_approval.nonce in consumed_nonces:
+                return None, fail(ErrorCode.UNAUTHENTICATED, "approval_nonce_replayed", status="approved")
+            consumed_nonces.add(apply_approval.nonce)
 
     is_static = record.change_proposal is not None
     applied_paths = (
@@ -412,10 +431,7 @@ def apply_proposal(
         else ()
     )
     applied_record = replace(
-        record,
-        status=ProposalStatus.APPLIED,
-        allowed_channels=allowed,
-        terminal_eligible=terminal_ok,
+        record, status=ProposalStatus.APPLIED, allowed_channels=allowed, terminal_eligible=terminal_ok
     )
     return applied_record, PhaseOutcome(
         phase=LifecyclePhase.APPLY, accepted=True, proposal_status=ProposalStatus.APPLIED.value,
@@ -427,18 +443,11 @@ def apply_proposal(
 
 
 def evaluate_end_to_end_oracle(
-    request: ProposalRequest,
-    generate_world: WorldSnapshot,
-    *,
-    end_phase: LifecyclePhase = LifecyclePhase.GENERATE,
-    approve_world: WorldSnapshot | None = None,
-    apply_world: WorldSnapshot | None = None,
-    approval_channel: ApprovalChannel = ApprovalChannel.SSH_KEY,
-    signer_id: str | None = "signer-1",
-    now: datetime | None = None,
-    approve_at: datetime | None = None,
-    grant_active: bool = True,
-    grant_trust_generation: int | None = None,
+    request: ProposalRequest, generate_world: WorldSnapshot, *, end_phase: LifecyclePhase = LifecyclePhase.GENERATE,
+    approve_world: WorldSnapshot | None = None, apply_world: WorldSnapshot | None = None,
+    approval_channel: ApprovalChannel = ApprovalChannel.SSH_KEY, signer_id: str | None = "signer-1",
+    now: datetime | None = None, approve_at: datetime | None = None,
+    grant_active: bool = True, grant_trust_generation: int | None = None,
 ) -> tuple[EligibilityDecision, tuple[PhaseOutcome, ...]]:
     """Run generate -> optional approve -> optional apply, preserving strict phase separation."""
     decision, record, gen_phase = evaluate_proposal_generation(request, generate_world, now=now)
@@ -466,10 +475,7 @@ def evaluate_end_to_end_oracle(
 
 
 def build_apply_challenge(
-    record: GeneratedProposalRecord,
-    *,
-    nonce: str,
-    now: datetime,
+    record: GeneratedProposalRecord, *, nonce: str, now: datetime,
     recovery_scope: RecoveryScope = RecoveryScope.CONTINUE_OR_ROLLBACK,
 ) -> ApprovalMessage:
     """Build the separate phase-3 APPLY ApprovalMessage for a static proposal."""

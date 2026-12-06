@@ -1,4 +1,4 @@
-"""Signal-to-component eligibility matrix and pure ChangeProposal generator (spec §§8.6-8.11, 11, 14.2)."""
+"""Signal-to-component eligibility enforcement and pure ChangeProposal generator (spec §§8.6-8.11, 11, 14.2)."""
 
 from __future__ import annotations
 
@@ -28,6 +28,9 @@ from superbrain.core.proposals import (
     assert_not_skill_or_internal_target,
 )
 from superbrain.domain.improvement.proposal_gen.models import (
+    C6_SIGNAL_SCOPES,
+    ELIGIBILITY_MATRIX_SPECS,
+    RESERVED_SKILL_SCOPE_DIGEST_NAME,
     SUPPORTED_RISK_POLICY_VERSIONS,
     ClaimType,
     ComponentId,
@@ -74,9 +77,13 @@ def compute_terminal_eligibility(policy: PolicySnapshot) -> tuple[bool, str | No
 
 
 def verify_evidence_for_request(
-    request: ProposalRequest, policy: PolicySnapshot
+    request: ProposalRequest,
+    policy: PolicySnapshot,
+    *,
+    allow_agent_reported: bool = False,
+    min_observations_override: int | None = None,
 ) -> tuple[tuple[tuple[str, str, str], ...], ErrorCode | None, str | None]:
-    """Validate and deduplicate independent evidence per §8.2 and §11.1."""
+    """Validate and deduplicate independent evidence per §8.2, §8.9, and §11.1."""
     if not request.evidence:
         return (), ErrorCode.INVALID_INPUT, "missing_evidence"
     qualifying: dict[tuple[str, str, str], EvidenceItem] = {}
@@ -92,27 +99,31 @@ def verify_evidence_for_request(
             return (), ErrorCode.INVALID_INPUT, f"evidence_{item.status.value}"
         source = item.server_assigned_source
         if source is EvidenceSource.AGENT_REPORTED:
-            flags["agent"] = True
+            if allow_agent_reported:
+                qualifying.setdefault(item.independence_key, item)
+            else:
+                flags["agent"] = True
             continue
         if source is EvidenceSource.TOOL_OBSERVED:
             if item.source_verification != "verified_host" or not item.native_host_receipt_id:
                 flags["unverified"] = True
                 continue
-            needs_red_green = request.signal in _FAILURE_FIX_SIGNALS and item.claim_type is ClaimType.TECHNICAL
-            if needs_red_green and not (
-                item.check_failed_before_fix and item.check_passed_after_fix and item.command_matched
-            ):
-                continue
-            if not needs_red_green and item.claim_type is ClaimType.TECHNICAL and not (
-                item.check_passed_after_fix and item.command_matched
-            ):
-                continue
+            if not allow_agent_reported:
+                needs_rg = request.signal in _FAILURE_FIX_SIGNALS and item.claim_type is ClaimType.TECHNICAL
+                if needs_rg and not (
+                    item.check_failed_before_fix and item.check_passed_after_fix and item.command_matched
+                ):
+                    continue
+                if not needs_rg and item.claim_type is ClaimType.TECHNICAL and not (
+                    item.check_passed_after_fix and item.command_matched
+                ):
+                    continue
             qualifying.setdefault(item.independence_key, item)
             continue
         if item.source_verification != "receipt_verified" or not item.approval_receipt_id:
             flags["unverified"] = True
             continue
-        if (
+        if allow_agent_reported or (
             item.claim_type is ClaimType.PREFERENCE
             and policy.allow_user_confirmed_for_guidance
             and request.component in (ComponentId.C1, ComponentId.C4)
@@ -129,7 +140,8 @@ def verify_evidence_for_request(
         if flags["agent"]:
             return (), ErrorCode.INVALID_INPUT, "self_report_only_evidence_rejected"
         return (), ErrorCode.INVALID_INPUT, "insufficient_qualifying_evidence"
-    if len(keys) < policy.min_independent_observations:
+    min_needed = min_observations_override or policy.min_independent_observations
+    if len(keys) < min_needed:
         return (), ErrorCode.INVALID_INPUT, "insufficient_independent_observations"
     return keys, None, None
 
@@ -160,9 +172,7 @@ def _reject(
     component: ComponentId, channel: DeliveryChannel, outcome: EligibilityOutcome,
     code: ErrorCode, reason: str, policy: PolicySnapshot, spec_refs: tuple[str, ...],
 ) -> tuple[EligibilityDecision, None, PhaseOutcome]:
-    return _outcome_pair(
-        component, channel, outcome, False, "rejected", policy, spec_refs, code=code, reason=reason
-    )
+    return _outcome_pair(component, channel, outcome, False, "rejected", policy, spec_refs, code=code, reason=reason)
 
 
 def _check_q25_targets(
@@ -219,6 +229,7 @@ def _build_generated_record(
     subject_id: str, subject_revision: int, digests: tuple[ResourceDigest, ...],
     target_files: tuple[TargetFile, ...], change_prop: ChangeProposal | None,
     pinned_targets: tuple[TargetSpec, ...], pinned_skill: SkillRevisionSpec | None,
+    skill_base_resources: tuple[ResourceDigest, ...], uses_capture: bool,
     msg_nonce: str, expiry: datetime, spec_refs: tuple[str, ...],
 ) -> tuple[EligibilityDecision, GeneratedProposalRecord, PhaseOutcome]:
     policy = world.policy
@@ -239,6 +250,9 @@ def _build_generated_record(
         pinned_policy=policy, pinned_targets=pinned_targets, pinned_skill=pinned_skill,
         challenge_preview=msg, allowed_channels=allowed, terminal_eligible=terminal_ok,
         independent_evidence_keys=evidence_keys, created_at=request.created_at,
+        skill_scope=request.scope if pinned_skill is not None else None,
+        skill_base_resources=skill_base_resources, from_post_session_review=request.from_post_session_review,
+        uses_capture=uses_capture,
     )
     decision = EligibilityDecision(
         component=request.component, channel=channel, outcome=EligibilityOutcome.GENERATE_PROPOSAL,
@@ -266,47 +280,66 @@ def _resolve_channel(request: ProposalRequest) -> DeliveryChannel:
     return DeliveryChannel.STATIC
 
 
+def _expected_skill_resources(skill: SkillRevisionSpec) -> tuple[ResourceDigest, ...]:
+    return skill.resource_digests or (ResourceDigest(f"skill:{skill.skill_id}", skill.digest),)
+
+
 def _generate_c6_skill(
-    request: ProposalRequest, world: WorldSnapshot, evidence_keys: tuple[tuple[str, str, str], ...],
-    prop_id: str, msg_nonce: str, expiry: datetime,
+    request: ProposalRequest, world: WorldSnapshot, uses_capture: bool,
+    evidence_keys: tuple[tuple[str, str, str], ...], prop_id: str, msg_nonce: str, expiry: datetime,
 ) -> tuple[EligibilityDecision, GeneratedProposalRecord | None, PhaseOutcome]:
     policy = world.policy
     assert request.skill is not None
     skill = request.skill
-    if request.signal is SignalKind.SKILL_PUBLISH_TO_PUBLIC or request.scope is ProposalScope.PUBLIC:
-        action = ApprovalAction.SKILL_PUBLISH
-    elif skill.requires_activation_proposal:
-        action = ApprovalAction.SKILL_ACTIVATE
-    elif request.signal is SignalKind.SKILL_PROMOTE_TO_OWNER or request.scope is ProposalScope.OWNER:
-        if not skill.project_content_clean:
-            return _reject(
-                ComponentId.C6, DeliveryChannel.DYNAMIC, EligibilityOutcome.REJECT_INVALID_REQUEST,
-                ErrorCode.INVALID_INPUT, "project_specific_content_check_failed", policy, ("§8.7", "§20#85"),
-            )
-        action = ApprovalAction.SKILL_PROMOTE
-    else:
-        action = ApprovalAction.SKILL_ACTIVATE
-    c6_res = (
-        RiskResource(
-            "c6", executable=skill.has_script or skill.has_executable,
-            command_reference=skill.has_indirect_command_ref,
-        ),
+    action = (
+        ApprovalAction.SKILL_PUBLISH if request.signal is SignalKind.SKILL_PUBLISH_TO_PUBLIC
+        else ApprovalAction.SKILL_PROMOTE if request.signal is SignalKind.SKILL_PROMOTE_TO_OWNER
+        else ApprovalAction.SKILL_ACTIVATE
     )
+    if (
+        request.scope in (ProposalScope.OWNER, ProposalScope.PUBLIC)
+        or action in (ApprovalAction.SKILL_PROMOTE, ApprovalAction.SKILL_PUBLISH)
+    ) and not skill.project_content_clean:
+        return _reject(
+            ComponentId.C6, DeliveryChannel.DYNAMIC, EligibilityOutcome.REJECT_INVALID_REQUEST,
+            ErrorCode.INVALID_INPUT, "project_specific_content_check_failed", policy, ("§8.7", "§20#85"),
+        )
+    if (
+        action is ApprovalAction.SKILL_ACTIVATE
+        and request.scope is ProposalScope.OWNER
+        and not skill.requires_activation_proposal
+    ):
+        return _reject(
+            ComponentId.C6, DeliveryChannel.DYNAMIC, EligibilityOutcome.REJECT_INVALID_REQUEST,
+            ErrorCode.INVALID_INPUT, "owner_text_only_skill_requires_promote_signal", policy, ("§8.6", "§8.7"),
+        )
+    base_resources = _expected_skill_resources(skill)
+    scope_digest = ResourceDigest(
+        RESERVED_SKILL_SCOPE_DIGEST_NAME,
+        digest_bytes(canonical_json({"scope": request.scope.value, "skill_ref": skill.full_ref})),
+    )
+    c6_res = (RiskResource("c6", executable=skill.has_script or skill.has_executable,
+                           command_reference=skill.has_indirect_command_ref),)
     server_risk = effective_risk(action, classify_proposal_risk(c6_res, client_hint=request.client_risk_hint))
-    digests = skill.resource_digests or (ResourceDigest(f"skill:{skill.skill_id}", skill.digest),)
     return _build_generated_record(
         request=request, world=world, channel=DeliveryChannel.DYNAMIC, action=action, server_risk=server_risk,
         evidence_keys=evidence_keys, prop_id=prop_id, subject_id=skill.full_ref, subject_revision=skill.revision,
-        digests=digests, target_files=(), change_prop=None, pinned_targets=(), pinned_skill=skill,
+        digests=(*base_resources, scope_digest), target_files=(), change_prop=None, pinned_targets=(),
+        pinned_skill=skill, skill_base_resources=base_resources, uses_capture=uses_capture,
         msg_nonce=msg_nonce, expiry=expiry, spec_refs=("§8.6", "§8.7", "§8.11", "§11.3", "§20#19", "§20#92"),
     )
 
 
 def _generate_static(
-    request: ProposalRequest, world: WorldSnapshot, norm_paths: list[str],
+    request: ProposalRequest, world: WorldSnapshot, norm_paths: list[str], uses_capture: bool,
     evidence_keys: tuple[tuple[str, str, str], ...], prop_id: str, msg_nonce: str, expiry: datetime,
 ) -> tuple[EligibilityDecision, GeneratedProposalRecord | None, PhaseOutcome]:
     policy = world.policy
+    if request.skill is not None:
+        return _reject(
+            request.component, DeliveryChannel.STATIC, EligibilityOutcome.REJECT_INVALID_REQUEST,
+            ErrorCode.INVALID_INPUT, "static_proposal_forbids_skill_spec", policy, ("§11.1",),
+        )
     if not request.targets:
         return _reject(
             request.component, DeliveryChannel.STATIC, EligibilityOutcome.REJECT_INVALID_REQUEST,
@@ -362,125 +395,106 @@ def _generate_static(
         request=request, world=world, channel=DeliveryChannel.STATIC, action=ApprovalAction.APPROVE,
         server_risk=server_risk, evidence_keys=evidence_keys, prop_id=prop_id, subject_id=prop_id,
         subject_revision=1, digests=tuple(digests), target_files=change_prop.to_target_files(),
-        change_prop=change_prop, pinned_targets=request.targets, pinned_skill=None, msg_nonce=msg_nonce,
-        expiry=expiry, spec_refs=("§11.1", "§11.2", "§11.3", "§20#19", "§20#92"),
+        change_prop=change_prop, pinned_targets=request.targets, pinned_skill=None, skill_base_resources=(),
+        uses_capture=uses_capture, msg_nonce=msg_nonce, expiry=expiry,
+        spec_refs=("§11.1", "§11.2", "§11.3", "§20#19", "§20#92"),
     )
 
 
 def evaluate_proposal_generation(
-    request: ProposalRequest,
-    world: WorldSnapshot,
-    *,
-    now: datetime | None = None,
-    proposal_id: str | None = None,
-    nonce: str | None = None,
+    request: ProposalRequest, world: WorldSnapshot, *,
+    now: datetime | None = None, proposal_id: str | None = None, nonce: str | None = None,
 ) -> tuple[EligibilityDecision, GeneratedProposalRecord | None, PhaseOutcome]:
     """Evaluate signal eligibility and generate a PENDING proposal without touching checkout files."""
-    policy = world.policy
-    channel = _resolve_channel(request)
+    policy, channel = world.policy, _resolve_channel(request)
+    r_inv, r_pol = EligibilityOutcome.REJECT_INVALID_REQUEST, EligibilityOutcome.REJECT_POLICY_BLOCKED
+    r_sc, r_ev = EligibilityOutcome.REJECT_SCOPE_OR_IDENTITY, EligibilityOutcome.REJECT_INSUFFICIENT_EVIDENCE
 
-    def reject(
-        outcome: EligibilityOutcome, code: ErrorCode, reason: str, refs: tuple[str, ...],
-        *, ch: DeliveryChannel = channel,
-    ) -> tuple[EligibilityDecision, None, PhaseOutcome]:
-        return _reject(request.component, ch, outcome, code, reason, policy, refs)
-
-    def bypass(reason: str, status_lbl: str, refs: tuple[str, ...]) -> tuple[EligibilityDecision, None, PhaseOutcome]:
-        return _outcome_pair(
-            request.component, DeliveryChannel.DYNAMIC, EligibilityOutcome.BYPASS_NO_PROPOSAL,
-            True, status_lbl, policy, refs, bypass_reason=reason,
-        )
+    def fail(out: EligibilityOutcome, code: ErrorCode, reason: str, *refs: str) -> tuple[
+        EligibilityDecision, None, PhaseOutcome
+    ]:
+        return _reject(request.component, channel, out, code, reason, policy, refs)
 
     if request.owner_id != policy.owner_id or request.repo_id != policy.repo_id:
-        return reject(
-            EligibilityOutcome.REJECT_SCOPE_OR_IDENTITY, ErrorCode.IDENTITY_MISMATCH,
-            "request_owner_or_repo_mismatch", ("§5.1", "§8.7"),
-        )
+        return fail(r_sc, ErrorCode.IDENTITY_MISMATCH, "request_owner_or_repo_mismatch", "§5.1", "§8.7")
     if policy.risk_policy_version not in SUPPORTED_RISK_POLICY_VERSIONS:
-        return reject(
-            EligibilityOutcome.REJECT_POLICY_BLOCKED, ErrorCode.UNSUPPORTED_VERSION,
-            "unsupported_risk_policy_version", ("§11.3", "§14.3"),
-        )
+        return fail(r_pol, ErrorCode.UNSUPPORTED_VERSION, "unsupported_risk_policy_version", "§11.3", "§14.3")
     norm_paths, q25_code, q25_reason = _check_q25_targets(request, world)
     if q25_code is not None:
-        return reject(
+        return fail(
             EligibilityOutcome.REJECT_Q25_FORBIDDEN, q25_code,
-            q25_reason or "q25_forbidden_target_path", ("§8.11", "§20#92"),
+            q25_reason or "q25_forbidden_target_path", "§8.11", "§20#92",
         )
     if request.component is ComponentId.C6 and channel is DeliveryChannel.STATIC:
-        return reject(
+        return fail(
             EligibilityOutcome.REJECT_Q25_FORBIDDEN, ErrorCode.UNSAFE_PATH,
-            "q25_c6_static_channel_forbidden", ("§8.11", "§11.1", "§20#92"),
+            "q25_c6_static_channel_forbidden", "§8.11", "§11.1", "§20#92",
         )
-    if request.component in (ComponentId.C1, ComponentId.C2, ComponentId.C5, ComponentId.C7, ComponentId.C8) and (
-        channel is DeliveryChannel.DYNAMIC
-    ):
-        return reject(
-            EligibilityOutcome.REJECT_INVALID_REQUEST, ErrorCode.INVALID_INPUT,
-            "component_requires_static_channel", ("§11.1",),
-        )
-    if request.component is ComponentId.C3 or (
-        request.component is ComponentId.C4 and channel is DeliveryChannel.DYNAMIC
-    ):
-        reason = (
-            "c3_dynamic_lesson_lifecycle_no_static_proposal"
-            if request.component is ComponentId.C3
-            else "c4_dynamic_tool_guidance_mcp_delivery"
-        )
-        return bypass(reason, "bypassed", ("§8.1-§8.5", "§11.1"))
+    matrix_entry = ELIGIBILITY_MATRIX_SPECS.get((request.component, channel))
+    if matrix_entry is None:
+        return fail(r_inv, ErrorCode.INVALID_INPUT, "component_requires_static_channel", "§11.1")
+    allowed_signals, allowed_scopes = matrix_entry
+    if request.signal not in allowed_signals:
+        return fail(r_inv, ErrorCode.INVALID_INPUT, "unsupported_signal_for_component_or_channel", "§11.1")
+    if request.scope not in allowed_scopes:
+        return fail(r_sc, ErrorCode.INVALID_INPUT, "invalid_scope_for_component_or_channel", "§8.7", "§11.1")
+    if request.component is ComponentId.C6 and request.scope not in C6_SIGNAL_SCOPES[request.signal]:
+        return fail(r_sc, ErrorCode.INVALID_INPUT, "c6_signal_scope_mismatch", "§8.6", "§8.7")
     if request.from_post_session_review and not policy.post_session_review:
-        return reject(
-            EligibilityOutcome.REJECT_POLICY_BLOCKED, ErrorCode.POLICY_UNAVAILABLE,
-            "post_session_review_disabled", ("§8.10", "§14.2"),
-        )
+        return fail(r_pol, ErrorCode.POLICY_UNAVAILABLE, "post_session_review_disabled", "§8.10", "§14.2")
     if not policy.repo_flags.manual_submission:
-        return reject(
-            EligibilityOutcome.REJECT_POLICY_BLOCKED, ErrorCode.POLICY_UNAVAILABLE,
-            "not_stored_policy_manual_submission_disabled", ("§8.9", "§14.2"),
+        return fail(
+            r_pol, ErrorCode.POLICY_UNAVAILABLE, "not_stored_policy_manual_submission_disabled", "§8.9", "§14.2",
         )
-    if request.component is ComponentId.C6:
-        if request.skill is None:
-            return reject(
-                EligibilityOutcome.REJECT_INVALID_REQUEST, ErrorCode.INVALID_INPUT,
-                "missing_skill_revision_spec", ("§8.6", "§8.8"), ch=DeliveryChannel.DYNAMIC,
-            )
-        skill = request.skill
-        if skill.quarantined or skill.revoked or world.skill_quarantined_or_revoked:
-            return reject(
-                EligibilityOutcome.REJECT_POLICY_BLOCKED, ErrorCode.QUARANTINED,
-                "skill_quarantined_or_revoked", ("§8.7", "§8.11"), ch=DeliveryChannel.DYNAMIC,
-            )
-        if world.skill_head_ref is not None and skill.base_head_ref != world.skill_head_ref:
-            return reject(
-                EligibilityOutcome.REJECT_INVALID_REQUEST, ErrorCode.REVISION_CONFLICT,
-                "skill_base_head_conflict", ("§8.6", "§8.8"), ch=DeliveryChannel.DYNAMIC,
-            )
-        if (
-            request.scope is ProposalScope.PROJECT
-            and not skill.requires_activation_proposal
-            and request.signal in (SignalKind.REPEATED_SUCCESSFUL_STRATEGY, SignalKind.SKILL_SERVED_REPEATED_FAILURES)
-        ):
-            return bypass(
-                "c6_text_only_project_skill_stored_directly_via_mcp",
-                "stored", ("§8.6", "§8.7", "§8.9", "§8.11", "§11.1"),
-            )
     uses_capture = request.signal in (
         SignalKind.GUARDRAIL_GAP_OBSERVED, SignalKind.SKILL_SERVED_REPEATED_FAILURES,
     ) or any(e.channel is EvidenceChannel.CAPTURE_ADAPTER for e in request.evidence)
     if uses_capture and not policy.repo_flags.automatic_capture:
-        return reject(
-            EligibilityOutcome.REJECT_POLICY_BLOCKED, ErrorCode.POLICY_UNAVAILABLE,
-            "automatic_capture_disabled", ("§12.1", "§14.2"),
+        return fail(r_pol, ErrorCode.POLICY_UNAVAILABLE, "automatic_capture_disabled", "§12.1", "§14.2")
+    if request.component is ComponentId.C3 or (
+        request.component is ComponentId.C4 and channel is DeliveryChannel.DYNAMIC
+    ):
+        if request.targets or request.skill is not None:
+            return fail(r_inv, ErrorCode.INVALID_INPUT, "dynamic_bypass_forbids_static_targets_or_skill", "§11.1")
+        _, ev_code, ev_reason = verify_evidence_for_request(request, policy)
+        if ev_code is not None:
+            return fail(r_ev, ev_code, ev_reason or "insufficient_evidence", "§8.2", "§11.1")
+        reason = (
+            "c3_dynamic_lesson_lifecycle_no_static_proposal"
+            if request.component is ComponentId.C3 else "c4_dynamic_tool_guidance_mcp_delivery"
         )
+        return _outcome_pair(request.component, DeliveryChannel.DYNAMIC, EligibilityOutcome.BYPASS_NO_PROPOSAL,
+                             True, "bypassed", policy, ("§8.1-§8.5", "§11.1"), bypass_reason=reason)
+    if request.component is ComponentId.C6:
+        if request.skill is None:
+            return fail(r_inv, ErrorCode.INVALID_INPUT, "missing_skill_revision_spec", "§8.6", "§8.8")
+        skill = request.skill
+        if skill.target_scope is not request.scope:
+            return fail(r_sc, ErrorCode.INVALID_INPUT, "skill_scope_mismatch", "§8.6", "§8.7")
+        if skill.quarantined or skill.revoked or world.skill_quarantined_or_revoked:
+            return fail(r_pol, ErrorCode.QUARANTINED, "skill_quarantined_or_revoked", "§8.7", "§8.11")
+        if world.skill_head_ref != skill.base_head_ref:
+            return fail(r_inv, ErrorCode.REVISION_CONFLICT, "skill_base_head_conflict", "§8.6", "§8.8")
+        exp_res = sorted(_expected_skill_resources(skill), key=lambda d: d.name)
+        if sorted(world.skill_resource_digests, key=lambda d: d.name) != exp_res:
+            return fail(r_inv, ErrorCode.REVISION_CONFLICT, "skill_resources_mismatch", "§8.6", "§8.8")
+        if request.scope is ProposalScope.PROJECT and not skill.requires_activation_proposal:
+            _, b_code, b_reason = verify_evidence_for_request(
+                request, policy, allow_agent_reported=True, min_observations_override=1,
+            )
+            if b_code is not None:
+                return fail(r_ev, b_code, b_reason or "insufficient_evidence", "§8.9", "§14.2")
+            return _outcome_pair(
+                ComponentId.C6, DeliveryChannel.DYNAMIC, EligibilityOutcome.BYPASS_NO_PROPOSAL, True,
+                "stored", policy, ("§8.6", "§8.7", "§8.9", "§8.11", "§11.1"),
+                bypass_reason="c6_text_only_project_skill_stored_directly_via_mcp",
+            )
     evidence_keys, ev_code, ev_reason = verify_evidence_for_request(request, policy)
     if ev_code is not None:
-        return reject(
-            EligibilityOutcome.REJECT_INSUFFICIENT_EVIDENCE, ev_code,
-            ev_reason or "insufficient_evidence", ("§8.2", "§11.1", "§20#11"),
-        )
+        return fail(r_ev, ev_code, ev_reason or "insufficient_evidence", "§8.2", "§11.1", "§20#11")
     expiry = (now or datetime(2026, 12, 6, 0, 0, tzinfo=UTC)) + APPROVAL_TTL
     prop_id = proposal_id or f"prop-{request.component.value}-0001"
     msg_nonce = nonce or f"nonce-{prop_id}"
     if request.component is ComponentId.C6:
-        return _generate_c6_skill(request, world, evidence_keys, prop_id, msg_nonce, expiry)
-    return _generate_static(request, world, norm_paths, evidence_keys, prop_id, msg_nonce, expiry)
+        return _generate_c6_skill(request, world, uses_capture, evidence_keys, prop_id, msg_nonce, expiry)
+    return _generate_static(request, world, norm_paths, uses_capture, evidence_keys, prop_id, msg_nonce, expiry)

@@ -29,10 +29,17 @@ SPEC_PATH = "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md"
 SPEC_SHA256 = "46DC446FC0B7427EA2E14751AB10340E2A872400EE1F82753276CB12091DD344"
 BASE_COMMIT = "ea38307d415a539d7c2194e62f6ecb25585cb760"
 SUPPORTED_RISK_POLICY_VERSIONS: frozenset[int] = frozenset({RISK_POLICY_VERSION})
+RESERVED_SKILL_SCOPE_DIGEST_NAME = "skill_scope"
 
 
 def _invalid(message: str = "invalid input") -> BrainError:
     return BrainError(ErrorCode.INVALID_INPUT, message)
+
+
+def _require_text(val: object) -> str:
+    if not isinstance(val, str) or not val or "\x00" in val:
+        raise _invalid()
+    return val
 
 
 class ComponentId(StrEnum):
@@ -112,6 +119,62 @@ class EligibilityOutcome(StrEnum):
     REJECT_INVALID_REQUEST = "reject_invalid_request"
 
 
+ELIGIBILITY_MATRIX_SPECS: dict[
+    tuple[ComponentId, DeliveryChannel], tuple[frozenset[SignalKind], frozenset[ProposalScope]]
+] = {
+    (ComponentId.C1, DeliveryChannel.STATIC): (
+        frozenset({SignalKind.REPEATED_USER_CORRECTIONS}),
+        frozenset({ProposalScope.CHECKOUT}),
+    ),
+    (ComponentId.C2, DeliveryChannel.STATIC): (
+        frozenset({SignalKind.GUARDRAIL_GAP_OBSERVED}),
+        frozenset({ProposalScope.CHECKOUT}),
+    ),
+    (ComponentId.C3, DeliveryChannel.DYNAMIC): (
+        frozenset({SignalKind.STANDALONE_LESSON_VERIFIED}),
+        frozenset({ProposalScope.PROJECT, ProposalScope.OWNER}),
+    ),
+    (ComponentId.C4, DeliveryChannel.DYNAMIC): (
+        frozenset({SignalKind.TOOL_GUIDANCE_UPDATE}),
+        frozenset({ProposalScope.PROJECT, ProposalScope.OWNER}),
+    ),
+    (ComponentId.C4, DeliveryChannel.STATIC): (
+        frozenset({SignalKind.TOOL_GUIDANCE_UPDATE, SignalKind.REPEATED_USER_CORRECTIONS}),
+        frozenset({ProposalScope.CHECKOUT}),
+    ),
+    (ComponentId.C5, DeliveryChannel.STATIC): (
+        frozenset({SignalKind.SUBAGENT_WORKFLOW_PATTERN}),
+        frozenset({ProposalScope.CHECKOUT}),
+    ),
+    (ComponentId.C6, DeliveryChannel.DYNAMIC): (
+        frozenset(
+            {
+                SignalKind.REPEATED_SUCCESSFUL_STRATEGY,
+                SignalKind.SKILL_SERVED_REPEATED_FAILURES,
+                SignalKind.SKILL_PROMOTE_TO_OWNER,
+                SignalKind.SKILL_PUBLISH_TO_PUBLIC,
+            }
+        ),
+        frozenset({ProposalScope.PROJECT, ProposalScope.OWNER, ProposalScope.PUBLIC}),
+    ),
+    (ComponentId.C7, DeliveryChannel.STATIC): (
+        frozenset({SignalKind.SCRIPT_AUTOMATION_CANDIDATE}),
+        frozenset({ProposalScope.CHECKOUT}),
+    ),
+    (ComponentId.C8, DeliveryChannel.STATIC): (
+        frozenset({SignalKind.HARNESS_CONFIG_OR_HOOK_UPDATE}),
+        frozenset({ProposalScope.CHECKOUT}),
+    ),
+}
+
+C6_SIGNAL_SCOPES: dict[SignalKind, frozenset[ProposalScope]] = {
+    SignalKind.REPEATED_SUCCESSFUL_STRATEGY: frozenset({ProposalScope.PROJECT, ProposalScope.OWNER}),
+    SignalKind.SKILL_SERVED_REPEATED_FAILURES: frozenset({ProposalScope.PROJECT, ProposalScope.OWNER}),
+    SignalKind.SKILL_PROMOTE_TO_OWNER: frozenset({ProposalScope.OWNER}),
+    SignalKind.SKILL_PUBLISH_TO_PUBLIC: frozenset({ProposalScope.PUBLIC}),
+}
+
+
 @dataclass(frozen=True)
 class OpenPolicyDecision:
     decision_id: str
@@ -123,9 +186,7 @@ class OpenPolicyDecision:
 
     def __post_init__(self) -> None:
         require_opaque_id(self.decision_id, label="decision_id")
-        if not self.title or not self.deadline or not self.default_in_oracle or not self.impact:
-            raise _invalid()
-        if not self.options:
+        if not self.title or not self.deadline or not self.default_in_oracle or not self.impact or not self.options:
             raise _invalid()
 
 
@@ -153,11 +214,8 @@ class EvidenceItem:
         require_opaque_id(self.owner_id, label="owner_id")
         require_opaque_id(self.repo_id, label="repo_id")
         require_opaque_id(self.task_id, label="task_id")
-        if not isinstance(self.session_ref, str) or not self.session_ref or "\x00" in self.session_ref:
-            raise _invalid()
-        if not isinstance(self.channel, EvidenceChannel):
-            raise _invalid()
-        if not isinstance(self.claim_type, ClaimType):
+        _require_text(self.session_ref)
+        if not isinstance(self.channel, EvidenceChannel) or not isinstance(self.claim_type, ClaimType):
             raise _invalid()
         require_sha256_digest(self.proof_digest)
         if not isinstance(self.status, EvidenceStatus):
@@ -196,24 +254,17 @@ class TargetSpec:
     replacement_text: str | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.target_root, str) or not self.target_root or "\x00" in self.target_root:
-            raise _invalid()
-        if not isinstance(self.rel_path, str) or not self.rel_path or "\x00" in self.rel_path:
-            raise _invalid()
-        if not isinstance(self.managed_format, ManagedFormat):
-            raise _invalid()
-        if not isinstance(self.slice_id, str) or not self.slice_id or "\x00" in self.slice_id:
+        _require_text(self.target_root)
+        _require_text(self.rel_path)
+        _require_text(self.slice_id)
+        _require_text(self.parent_physical_id)
+        if not isinstance(self.managed_format, ManagedFormat) or not isinstance(self.base_present, bool):
             raise _invalid()
         require_sha256_digest(self.replacement_digest)
-        if not isinstance(self.base_present, bool):
-            raise _invalid()
         if self.base_present:
             require_sha256_digest(self.base_digest)
-            if not self.base_physical_id:
-                raise _invalid()
+            _require_text(self.base_physical_id)
         elif self.base_digest is not None or self.base_physical_id is not None:
-            raise _invalid()
-        if not self.parent_physical_id:
             raise _invalid()
         if self.managed_slice_digest is not None:
             require_sha256_digest(self.managed_slice_digest)
@@ -243,6 +294,8 @@ class SkillRevisionSpec:
         require_sha256_digest(self.digest)
         if not isinstance(self.target_scope, ProposalScope):
             raise _invalid()
+        if any(d.name == RESERVED_SKILL_SCOPE_DIGEST_NAME for d in self.resource_digests):
+            raise _invalid("reserved resource digest name")
 
     @property
     def full_ref(self) -> str:
@@ -263,12 +316,9 @@ class ConnectedHarnessState:
 
     def __post_init__(self) -> None:
         require_opaque_id(self.harness_id, label="harness_id")
-        if not self.host_version or "\x00" in self.host_version:
-            raise _invalid()
+        _require_text(self.host_version)
         require_sha256_digest(self.config_digest)
-        if not isinstance(self.layer2_state, Layer2State):
-            raise _invalid()
-        if not isinstance(self.has_shell, bool):
+        if not isinstance(self.layer2_state, Layer2State) or not isinstance(self.has_shell, bool):
             raise _invalid()
 
 
@@ -409,6 +459,10 @@ class GeneratedProposalRecord:
     terminal_eligible: bool
     independent_evidence_keys: tuple[tuple[str, str, str], ...]
     created_at: str
+    skill_scope: ProposalScope | None = None
+    skill_base_resources: tuple[ResourceDigest, ...] = ()
+    from_post_session_review: bool = False
+    uses_capture: bool = False
 
 
 @dataclass(frozen=True)
@@ -431,55 +485,3 @@ class PhaseOutcome:
     skill_head_updated: bool = False
     bypassed: bool = False
     bypass_reason: str | None = None
-
-
-OPEN_POLICY_DECISIONS: tuple[OpenPolicyDecision, ...] = (
-    OpenPolicyDecision(
-        decision_id="DEC-SP6-P01",
-        title="Minimum independent observations for auto-generated proposals",
-        deadline="SP6 (§19)",
-        default_in_oracle="2 independent (task_id, session_ref, proof_digest) proofs",
-        impact="Prevents single-incident noise from generating proposals.",
-        options=("2 independent proofs", "2 for c1/c4, 3 for c2/c5/c7/c8", "Configurable per repo"),
-    ),
-    OpenPolicyDecision(
-        decision_id="DEC-SP6-P02",
-        title="User-confirmed receipts for c1/c4 preference rules without tool_observed",
-        deadline="SP6 (§8.2, §19)",
-        default_in_oracle="Allowed only for ClaimType.PREFERENCE on c1/c4; never technical or c2/c5/c7/c8",
-        impact="Lets explicit user style corrections generate low-risk c1/c4 proposals with ApprovalReceipt.",
-        options=("Allow user_confirmed for c1/c4 preference", "Require tool_observed for all proposals"),
-    ),
-    OpenPolicyDecision(
-        decision_id="DEC-SP6-P03",
-        title="Repo policy flag drift invalidation scope on pending proposals",
-        deadline="SP6 (§14.2, §19)",
-        default_in_oracle="Any change to repo_flags or post_session_review invalidates pending proposals",
-        impact="Re-validates against current capture/submission/egress policy before approval and apply.",
-        options=("Invalidate on any repo flag drift", "Invalidate only on lineage/signal-linked flags"),
-    ),
-    OpenPolicyDecision(
-        decision_id="DEC-SP6-P04",
-        title="Pending auto-generated proposal TTL and deduplication key",
-        deadline="SP6 (§19)",
-        default_in_oracle="No auto-expiry during generation; deduplicate by (repo_id, component, target/slice)",
-        impact="Avoids flooding the review queue with duplicate proposals for recurring signals.",
-        options=("Deduplicate per (repo_id, component, slice_id) with 14d TTL", "Keep latest draft only"),
-    ),
-    OpenPolicyDecision(
-        decision_id="DEC-SP6-P05",
-        title="Layer-2 terminal eligibility when active harness set is empty or mixed",
-        deadline="SP6 (§11.3, §19)",
-        default_in_oracle="Require >=1 shell harness and ALL shell harnesses in Layer2State.VERIFIED",
-        impact="Fails closed to SIGNER_CHANNELS whenever any shell harness is unknown/unsupported or absent.",
-        options=("All shell harnesses VERIFIED (>=1)", "All registered harnesses VERIFIED"),
-    ),
-    OpenPolicyDecision(
-        decision_id="DEC-SP6-P06",
-        title="Auto-generation daily cap and review queue priority vs post-session review",
-        deadline="SP6 (§8.7, §8.10, §19)",
-        default_in_oracle="Prioritize reused-skill / high-evidence items ahead of cold drafts",
-        impact="Aligns review queue capacity with §8.7 promotion queue and §8.10 daily quota.",
-        options=("Shared daily budget with post-session review", "Separate proposal generation quota"),
-    ),
-)
