@@ -1,7 +1,7 @@
 # SP6 Parallel Work — Round-14 Review Fix Notes
 
 - **Scope / Branch:** `sp6_parallel_work`
-- **Production code diff:** None — all Streams A–D `src/` modules were verified closed (`0` P0/P1, Lenses 1–9 `holds`) at commit `18af411bf90e456a64ca057f423856dc0cdb4506` (`18af411b`).
+- **Production code diff:** None — all Streams A–D `src/` modules were carried unchanged from Round-13 commit `18af411bf90e456a64ca057f423856dc0cdb4506` (`18af411b`) into Round-14 oracle commit `e4948baa1e56e8ad93570239b92ab2647be7249a` (`e4948baa`); Round-14 scoped only to the multi-collision privacy cap oracle (subsequent cross-stream Codex CLI Round-15 findings were remediated in [`2026-12-06-sp6-round15-fix-notes.md`](2026-12-06-sp6-round15-fix-notes.md)).
 - **Remediated Artifact:** [`tests/domain/test_sp6_review_round11.py`](../../tests/domain/test_sp6_review_round11.py) (`309` lines, `<= 500`), [`docs/design/sp6-handover-ledger.md`](../design/sp6-handover-ledger.md).
 
 ---
@@ -20,7 +20,7 @@ A boundary-regression oracle verifying that diverted entries avoid container inf
   - `8`-key same-target collision (`_eyj_eyk_keys(3)` with `keys_8[0..6] = 0` and padded `keys_8[7]` at exact `_input_bytes == 1,048,576` vs `1,048,577`),
   - `257`-key same-target collision (`_eyj_eyk_keys(9, 257)` with `keys_257[0..255] = "x"` and padded `keys_257[256]` at `1,048,100` and exact `1,048,576` vs `1,048,577`),
   - nested `16`-key same-target collision (`{"outer": inner_16}` with padded `inner_16[keys_16[-1]]` at exact `1,048,576` vs `1,048,577`),
-  - collided escaped `canonical_json` boundary twin (`d_esc` vs `d_esc_over` inside colliding `keys_8[-1]` at `1,048,576` `<=` cap vs `1,048,577` `>` cap with `_input_bytes < 1,048,576`),
+  - collided escaped `canonical_json` boundary twin (`esc_list[-1]` inside `d_esc` modified in place from `1,048,576` `<=` cap to `1,048,577` `>` cap over-cap check within `keys_8[-1]` with `_input_bytes < 1,048,576`),
   - retained `513`-key clean + `<private>x</private>`, `float("nan")`, `2**63`, and `"sk-" + "a" * 20` rejection twins.
 - **Sibling regression suites:** Checked `test_round11_p1_*`, `test_round11_p2_*`, and `test_round12_p2_*` in [`tests/domain/test_sp6_review_round11.py`](../../tests/domain/test_sp6_review_round11.py) (`4 passed`), left [`tests/domain/test_sp6_review_round7.py`](../../tests/domain/test_sp6_review_round7.py) immutable per repository rules.
 - **Documentation siblings:** Explicitly superseded the historical L39 coverage claim in [`docs/reviews/2026-12-06-sp6-round13-fix-notes.md`](2026-12-06-sp6-round13-fix-notes.md) via this Round-14 note and updated [`docs/design/sp6-handover-ledger.md`](../design/sp6-handover-ledger.md) so file inventory (`66` files), line count (`309` lines), and status remain aligned without modifying `src/`.
@@ -38,7 +38,7 @@ A boundary-regression oracle verifying that diverted entries avoid container inf
 | 7. Fail closed at limits and on the unknown | holds | Exact `1,048,576` accept vs `1,048,577` `PRIVACY_FILTER_REJECTED` twins on both `_input_bytes` and `canonical_json`, plus `NaN` / `2**63` fail-closed checks. |
 | 8. What actually left, and to whom | holds | Verified secret / `<private>` rejection on multi-colliding dicts with zero changes to `src/` sanitization. |
 | 9. The world outside the daemon | not applicable | Pure in-process test inputs and repository documentation; no OS path or daemon races involved. |
-| 10. Evidence and oracles | **fixed here** | Observed RED (`PublicBundleError privacy_filter_rejected`) in-memory against Round-12 `c12b4a9a` on `8_key_1048576`, `257_key_1048100`, `257_key_1048576`, `nested16_1048576`, and full `test_round13_p2_same_target_multi_collision_exact_cap_parity`, and GREEN (`4 passed`) on HEAD `18af411b`. |
+| 10. Evidence and oracles | **fixed here** | Observed RED (`PublicBundleError privacy_filter_rejected`) in-memory against Round-12 `c12b4a9a` on `8_key_1048576`, `257_key_1048100`, `257_key_1048576`, `nested16_1048576`, and full `test_round13_p2_same_target_multi_collision_exact_cap_parity`, and GREEN (`4 passed`) on Round-14 oracle snapshot `e4948baa` (built over `18af411b` `src/`). |
 | 11. The document agrees with itself | **fixed here** | Supersedes [`docs/reviews/2026-12-06-sp6-round13-fix-notes.md`](2026-12-06-sp6-round13-fix-notes.md) L39 overclaim and synchronizes [`docs/design/sp6-handover-ledger.md`](../design/sp6-handover-ledger.md) counts (`66` files, `309` lines in Round-11/14 suite). |
 
 ---
@@ -48,5 +48,5 @@ A boundary-regression oracle verifying that diverted entries avoid container inf
 - **RED on Round-12 (`c12b4a9a`, zero repo `src/` edits):**
   - Individual colliding-entry witnesses on `git show c12b4a9a:src/superbrain/application/_sp6_bundle_privacy.py`: `8_key_1048576`, `257_key_1048100`, `257_key_1048576`, `nested16_1048576` all failed with `PublicBundleError privacy_filter_rejected`.
   - Full `test_round13_p2_same_target_multi_collision_exact_cap_parity()`: `RED_FAIL PublicBundleError privacy_filter_rejected invalid_input: rejected`.
-- **GREEN on HEAD (`18af411b`):**
+- **GREEN on Round-14 Oracle (`e4948baa`, `src/` unchanged from `18af411b`):**
   - `tests/domain/test_sp6_review_round11.py`: `4 passed in 22.08s` (`309` lines `<= 500`), including `8_key_1048576`, `257_key_1048100`, `257_key_1048576`, `nested16_1048576`, `esc_1048576` PASS and `esc_1048577` `REJECTED: PublicBundleError privacy_filter_rejected`.

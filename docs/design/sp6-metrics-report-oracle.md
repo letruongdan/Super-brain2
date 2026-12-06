@@ -489,7 +489,7 @@ All application outputs in [src/superbrain/application/sp6_report.py](../../src/
       "digest": "sha256:3030303030303030303030303030303030303030303030303030303030303030",
       "effect_estimate": -0.15,
       "failure_reasons": [
-        "multiple_testing_bh_failed"
+        "arm_imbalance_srm"
       ],
       "lesson_id": "lesson-failed-gate",
       "quality_gates_passed": false,
@@ -783,7 +783,7 @@ When integrating Stream A with the SP6 storage adapter and CLI (`report` / `metr
 | `A-P2` | Local file digest attribution | Local file matches lacking a valid Delivery `ServedReceipt` (same `delivery_id`, `task_id`, `principal_id`, `repo_id`, `harness_id`, `skill_ref`, and non-empty sorted `resource_digests`) NEVER count as `observed`; counted only in `unattributed_local_digest_match_count`. | `locked_default` |
 | `A-P3` | Missing outcomes, partial observations & disabled capture | Missing `observed_outcome` or `observation_completeness != complete` keeps terminal outcome explicit `unknown` (excluded from `known_outcome_count`/`success_count`/`failure_count`), while `observation_completeness == partial` with non-`unavailable` `capture_tier` still contributes observed non-terminal events (e.g., `user_correction_count`, `tool_calls`) to `obs_t`; `capture_tier == unavailable` is excluded from observed passive denominators (`obs_tl`) and session telemetry means (`sl_obs`); `automatic_capture == False`, missing repo policy, or zero observed tasks renders `claim_label = "unavailable"` and numeric rates `None`. | `locked_default` |
 | `A-P4` | Jev cost split & price-drift ratio | Separate `known_cost`, `unknown_cost_count`/`reserved_exposure`, and `unreconciled_reservation` (`reserved + outcome_unknown`); default drift tolerance ratio `"0.05"` vs `pinned_expected_amount` (`> 0` when expected == `"0"`). `skill_review` counts tracked separately. | `locked_default` |
-| `A-P5` | Causal vs correlational claim bar | Passive, funnel, skill-loop, and trend outputs stay `"tương quan"` (or `"unavailable"` when uncaptured); `"nhân quả"` permitted solely on `LessonBenefitInput` with `quality_gates_passed == True`, `control_n >= 30`, `treatment_n >= 30`, and non-null estimate+CI. | `locked_default` |
+| `A-P5` | Causal vs correlational claim bar | Passive, funnel, skill-loop, and trend outputs stay `"tương quan"` (or `"unavailable"` when uncaptured); `"nhân quả"` permitted solely on `LessonBenefitInput` with `deployment_mode == "multi_user"`, `quality_gates_passed == True`, `control_n >= 30`, `treatment_n >= 30`, and non-null estimate+CI. | `locked_default` |
 | `A-P6` | Trend bucketing & cross-harness warning | Sort caller-provided `period_id` buckets (`insufficient_data` when `< 2` periods; empty periods get `claim_label = "unavailable"`); trigger `cross_harness_comparability_warning` whenever active `capture_tier` sets or non-`UNAVAILABLE` `capture_gaps` presence differ across harnesses. | `locked_default` |
 
 ---
@@ -808,8 +808,8 @@ Every negative invariant in [tests/domain/test_sp6_metrics_oracle.py](../../test
    - *Negative*: `observed_outcome=None`, `observation_completeness="partial"`, `tool_calls_unknown=6`, `automatic_capture=False`, unlisted repo, and all-unknown tool-calls slice stay `unknown`/`unavailable`/`None`, never `0` or `"no error"`.
    - *Positive*: Verified complete `task-a1` contributes to `success_count=1`, `tool_error_rate=0.25`, `turns_mean=6.0`.
 6. **Durability & Causal Lesson Gate (`jev_cost_approvals_durability.json`)**:
-   - *Negative*: `process_crash_durable` and `tier=None` yield `power_loss_claim_allowed=False`; `control_n=29` or `quality_gates_passed=False` downgrades lesson claim to `"tương quan"`.
-   - *Positive*: `tier="power_loss_durable"` yields `power_loss_claim_allowed=True`; `control_n=35, treatment_n=38, quality_gates_passed=True` yields `"nhân quả"`.
+   - *Negative*: `process_crash_durable` and `tier=None` yield `power_loss_claim_allowed=False`; `control_n=29`, `deployment_mode="single_user"` (or omitted), or `quality_gates_passed=False` downgrades lesson claim to `"tương quan"`.
+   - *Positive*: `tier="power_loss_durable"` yields `power_loss_claim_allowed=True`; `deployment_mode="multi_user"`, `control_n=35, treatment_n=38, quality_gates_passed=True` yields `"nhân quả"`.
 7. **Passive `CaptureTier.UNAVAILABLE` isolation & `PINNED_SPEC_SHA256` fence (`test_passive_and_trend_exclude_unavailable_capture_tasks`)**:
    - *Negative*: Under `automatic_capture=True`, mixed `(verified_host, unavailable)` excludes `unavailable` tasks/sessions from `obs_tl`/`sl_obs` rates (`user_correction_rate`, `tool_error_rate`, `time_to_green_mean_ms`, `handoffs`) and `gaps_h`; all-`unavailable` slices get `status="unknown"`, `claim_label="unavailable"`; empty trend periods get `claim_label="unavailable"`; mismatched `spec_sha256` raises `BrainError(ErrorCode.UNSUPPORTED_VERSION)`.
    - *Positive*: Matching `PINNED_SPEC_SHA256` parses cleanly and `verified_host` tasks/sessions compute observed rates without contamination from sibling `unavailable` records.
