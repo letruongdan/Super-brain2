@@ -24,7 +24,6 @@ from superbrain.domain.measurement.holdout.models import (
     QualityGateConfig,
     TaskOutcomeValue,
     _DictMixin,
-    _RoundedDictMixin,
 )
 
 PROXY_EXPOSURE_ASSUMPTIONS: tuple[str, ...] = (
@@ -100,7 +99,7 @@ class QualityCheckResult(_DictMixin):
 
 
 @dataclass(frozen=True)
-class ExposureSubgroupStats(_RoundedDictMixin):
+class ExposureSubgroupStats(_DictMixin):
     evidence_level: ExposureEvidence
     assigned_count: int
     complete_count: int
@@ -110,7 +109,7 @@ class ExposureSubgroupStats(_RoundedDictMixin):
 
 
 @dataclass(frozen=True)
-class SupplementaryExposureAnalysis(_RoundedDictMixin):
+class SupplementaryExposureAnalysis(_DictMixin):
     is_primary_itt: bool
     read_ack: ExposureSubgroupStats
     served_only: ExposureSubgroupStats
@@ -121,7 +120,7 @@ class SupplementaryExposureAnalysis(_RoundedDictMixin):
 
 
 @dataclass(frozen=True)
-class IttEstimate(_RoundedDictMixin):
+class IttEstimate(_DictMixin):
     show_assigned_total: int
     show_complete_count: int
     show_incomplete_count: int
@@ -144,7 +143,7 @@ class IttEstimate(_RoundedDictMixin):
 
 
 @dataclass(frozen=True)
-class SecondaryDiagnostics(_RoundedDictMixin):
+class SecondaryDiagnostics(_DictMixin):
     """D-H7 secondary trial diagnostics aggregated per arm over non-missing flags."""
 
     show_repeat_error_known: int
@@ -394,10 +393,11 @@ def evaluate_holdout_batch(
     pipeline_violations: list[str] = []
     by_lesson_task: dict[LessonRef, dict[str, list[HoldoutTrialObservation]]] = {}
     non_rand_rows: dict[tuple[LessonRef, str], list[HoldoutTrialObservation]] = {}
-    inactive_rows: dict[tuple[LessonRef, str], list[HoldoutTrialObservation]] = {}
     inactive_leak_tasks: dict[LessonRef, set[str]] = {}
     inconsistent_refs: set[LessonRef] = set()
-    rand_deliv_ids: dict[tuple[LessonRef, str], set[str]] = {}
+    deliv_buckets: dict[tuple[LessonRef, str], set[str]] = {}
+    deliv_holdout: set[tuple[LessonRef, str]] = set()
+    deliv_delivered: set[tuple[LessonRef, str]] = set()
     task_modes: dict[str, set[HoldoutPolicyMode]] = {}
     opt1_denom_refs: dict[str, set[LessonRef]] = {}
     opt1_held_refs: dict[str, set[LessonRef]] = {}
@@ -414,13 +414,17 @@ def evaluate_holdout_batch(
             opt1_held_refs.setdefault(obs.task_id, set()).add(obs.lesson_ref)
         bucket, row_viols = classify_observation(obs)
         pipeline_violations.extend(row_viols)
+        dkey = (obs.lesson_ref, obs.delivery_id)
+        deliv_buckets.setdefault(dkey, set()).add(bucket)
+        if obs.arm is HoldoutArm.HOLDOUT:
+            deliv_holdout.add(dkey)
+        if obs.delivered:
+            deliv_delivered.add(dkey)
         if bucket == "randomized":
             by_lesson_task.setdefault(obs.lesson_ref, {}).setdefault(obs.task_id, []).append(obs)
-            rand_deliv_ids.setdefault((obs.lesson_ref, obs.task_id), set()).add(obs.delivery_id)
         else:
             counts[bucket] += 1
             if bucket == "inactive":
-                inactive_rows.setdefault((obs.lesson_ref, obs.task_id), []).append(obs)
                 if obs.exposure_evidence is not ExposureEvidence.UNKNOWN or obs.delivered:
                     inactive_leak_tasks.setdefault(obs.lesson_ref, set()).add(obs.task_id)
             else:
@@ -431,6 +435,12 @@ def evaluate_holdout_batch(
         pipeline_violations.append("option_i_multiple_lessons_in_task")
     lesson_extra_viols: dict[LessonRef, list[str]] = {}
     all_batch_violations: set[str] = set(pipeline_violations)
+    for dkey, bset in deliv_buckets.items():
+        if len(bset) > 1:
+            inconsistent_refs.add(dkey[0])
+            if dkey in deliv_holdout and dkey in deliv_delivered:
+                lesson_extra_viols.setdefault(dkey[0], []).append("holdout_item_delivered")
+                all_batch_violations.add("holdout_item_delivered")
     evaluated_refs = sorted(
         set(by_lesson_task) | set(inactive_leak_tasks) | inconsistent_refs, key=lambda r: r.sort_key())
     for lref in evaluated_refs:
@@ -448,11 +458,6 @@ def evaluate_holdout_batch(
                 if any(r.arm is HoldoutArm.HOLDOUT for r in rrows) and any(r.delivered for r in other):
                     lesson_extra_viols[lref].append("holdout_item_delivered")
                     all_batch_violations.add("holdout_item_delivered")
-            if (inact := inactive_rows.get((lref, tid))) is not None and (
-                {r.delivery_id for r in inact} & rand_deliv_ids.get((lref, tid), set())
-            ):
-                lesson_extra_viols.setdefault(lref, []).append("inconsistent_task_assignment")
-                all_batch_violations.add("inconsistent_task_assignment")
     prelims: list[LessonHoldoutEvaluation] = []
     raw_p_indices: list[int] = []
     raw_p_values: list[float] = []

@@ -144,11 +144,6 @@ class _DictMixin:
         return dataclass_to_dict(self)
 
 
-class _RoundedDictMixin:
-    def to_dict(self) -> dict[str, JsonValue]:
-        return dataclass_to_dict(self, round_floats=6)
-
-
 def to_json_value(value: object, *, round_floats: int | None = None) -> JsonValue:
     """Recursively encode domain dataclasses, enums, and tuples into canonical ``JsonValue``s."""
     if value is None or isinstance(value, (bool, int, str)):

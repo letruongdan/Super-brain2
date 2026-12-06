@@ -17,6 +17,7 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.measurement import holdout as ho
 from superbrain.domain.measurement import metrics as mt
+from superbrain.domain.measurement.holdout import evaluator as h_eval
 from superbrain.domain.measurement.holdout.evaluator import _finalize_lesson_eval
 
 _D1 = "sha256:" + "1" * 64
@@ -350,3 +351,149 @@ def test_r16_p2_4_holdout_per_case_open_policy_decisions_exact_parity() -> None:
         data = json.loads((hdir / fname).read_text(encoding="utf-8"))
         got = {c["case_id"]: set(c["open_policy_decisions"]) for c in data["cases"]}
         assert got == exp_cases
+
+
+def _m_inp(
+    deliveries: tuple[mt.SkillDeliveryRecord, ...], rcpts: tuple[mt.SkillSendReceiptRecord, ...] = (),
+    claims: tuple[mt.AgentSkillClaimRecord, ...] = (), obs: tuple[mt.ObservedSkillUseRecord, ...] = (),
+    patches: tuple[mt.SkillPatchEventRecord, ...] = (),
+) -> mt.MetricsOracleInput:
+    return mt.MetricsOracleInput(
+        mt.PINNED_SPEC_PATH, mt.PINNED_SPEC_SHA256, mt.PINNED_BASE_COMMIT,
+        (mt.RepoObservationConfig("r1"),), (), deliveries, rcpts, (), claims, obs, patches,
+        (), (), (), (), (), mt.DurabilityObservation(None))
+
+
+def test_r17_p2_1_redacted_task_blocks_unnominated_local_obs_and_discover_redactions() -> None:
+    sk0, sk1 = mt.SkillRef("sk-shared", 0, 1, _D1), mt.SkillRef("sk-shared", 1, 2, _D2)
+    sk_clean, sk_disc = mt.SkillRef("sk-clean", 0, 1, _D3), mt.SkillRef("sk-disc", 0, 1, _D4)
+    rd = kern.ResourceDigest("SKILL.md", _D1)
+    d1 = mt.SkillDeliveryRecord("d1", "t-same", "work", "r1", "claude", "linux", "u1",
+                                kern.SelectorPath.RULES, (sk0,), ())
+    d2 = mt.SkillDeliveryRecord("d2", "t-same", "work", "r1", "claude", "linux", "u1",
+                                kern.SelectorPath.RULES, (), ("sk-shared",))
+    d_oth = mt.SkillDeliveryRecord("d-other", "t-other", "work", "r1", "claude", "linux", "u1",
+                                   kern.SelectorPath.RULES, (sk1,), ())
+    d_disc = mt.SkillDeliveryRecord("d-disc", "t-disc", "discover", "r1", "claude", "linux", "u1",
+                                    kern.SelectorPath.RULES, (), ("sk-disc",))
+    res = mt.compute_metrics_oracle(_m_inp(
+        (d1, d2, d_oth, d_disc),
+        rcpts=(mt.SkillSendReceiptRecord("rc-disc", None, "t-disc", "u1", "r1", "claude", "linux", sk_disc,
+                                        mt.ReadMode.EXPLICIT, mt.SendStatus.SERVED_ONLY, (rd,)),
+               mt.SkillSendReceiptRecord("rc-clean", None, "t-clean", "u1", "r1", "claude", "linux", sk_clean,
+                                         mt.ReadMode.EXPLICIT, mt.SendStatus.SERVED_ONLY, (rd,))),
+        claims=(mt.AgentSkillClaimRecord("cl-disc", "t-disc", None, "r1", "claude", "linux", "u1", sk_disc),
+                mt.AgentSkillClaimRecord("cl-clean", "t-clean", None, "r1", "claude", "linux", "u1", sk_clean)),
+        obs=(mt.ObservedSkillUseRecord("ob-loc-0", "t-same", "d1", "r1", "claude", "linux", "u1",
+                                       sk0, (rd,), mt.CaptureTier.VERIFIED_HOST, True),
+             mt.ObservedSkillUseRecord("ob-loc-1", "t-same", "d1", "r1", "claude", "linux", "u1",
+                                       sk1, (rd,), mt.CaptureTier.VERIFIED_HOST, True),
+             mt.ObservedSkillUseRecord("ob-unnom", "t-same", "d1", "r1", "claude", "linux", "u1",
+                                       sk1, (rd,), mt.CaptureTier.VERIFIED_HOST, False),
+             mt.ObservedSkillUseRecord("ob-miss", "t-same", "d-missing", "r1", "claude", "linux", "u1",
+                                       sk1, (rd,), mt.CaptureTier.VERIFIED_HOST, False),
+             mt.ObservedSkillUseRecord("ob-xtask", "t-same", "d-other", "r1", "claude", "linux", "u1",
+                                       sk1, (rd,), mt.CaptureTier.VERIFIED_HOST, False),
+             mt.ObservedSkillUseRecord("ob-disc", "t-disc", None, "r1", "claude", "linux", "u1",
+                                       sk_disc, (rd,), mt.CaptureTier.VERIFIED_HOST, True),
+             mt.ObservedSkillUseRecord("ob-clean", "t-clean", None, "r1", "claude", "linux", "u1",
+                                       sk_clean, (rd,), mt.CaptureTier.VERIFIED_HOST, True)),
+        patches=(mt.SkillPatchEventRecord("pa-disc", "t-disc", "r1", "claude", "linux", sk_disc, sk_clean,
+                                          mt.SkillAuthorKind.AGENT),
+                 mt.SkillPatchEventRecord("pa-clean", "t-clean", "r1", "claude", "linux", sk_clean, sk0,
+                                          mt.SkillAuthorKind.AGENT)),
+    ))
+    by_id = {(s.skill_ref.skill_id, s.skill_ref.revision_epoch): s for s in res.skill_slices}
+    assert ("sk-disc", 0) not in by_id and by_id[("sk-shared", 0)].unattributed_local_digest_match_count == 0
+    assert by_id[("sk-shared", 1)].unattributed_local_digest_match_count == 0
+    assert res.funnel_audit.unattributed_local_digest_match_count == 1
+    assert res.funnel_audit.unverified_observed_count == 6 and res.funnel_audit.invalid_send_receipt_count == 1
+    assert by_id[("sk-clean", 0)].unattributed_local_digest_match_count == 1
+
+
+def test_r17_p2_2_simulator_inactive_irreversible_and_evaluator_non_rand_delivery_conflicts() -> None:
+    ref_a = ho.LessonRef("les-a", 0, 1, _D1)
+    act = ho.HoldoutCandidate(ref_a, ho.CandidateKind.LESSON)
+    inact = ho.HoldoutCandidate(ref_a, ho.CandidateKind.LESSON, lifecycle_state=ho.LessonLifecycleState.DORMANT)
+    excl = ho.HoldoutCandidate(ref_a, ho.CandidateKind.LESSON, exclusion_reason=ho.LessonExclusionReason.SAFETY)
+    for mode in (ho.HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, ho.HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON):
+        sim = ho.HoldoutSimulator(seed=7, policy=ho.HoldoutPolicyConfig("pv-1", mode, 0.5))
+        sim.assign_delivery(_req("d1", "t-seq", "u1", "r1", "c1", "k1", (act,)))
+        r2 = sim.assign_delivery(_req("d2", "t-seq", "u1", "r1", "c1", "k2", (inact,)))
+        r3 = sim.assign_delivery(_req("d3", "t-seq", "u1", "r1", "c1", "k3", (act,)))
+        assert r2.consistent_with_prior_task_delivery and not r3.consistent_with_prior_task_delivery
+        sim_ok = ho.HoldoutSimulator(seed=7, policy=ho.HoldoutPolicyConfig("pv-1", mode, 0.5))
+        s1 = sim_ok.assign_delivery(_req("d1", "t-ok", "u1", "r1", "c1", "k1", (act,)))
+        s2 = sim_ok.assign_delivery(_req("d2", "t-ok", "u1", "r1", "c1", "k2", (inact,)))
+        s3 = sim_ok.assign_delivery(_req("d3", "t-ok", "u1", "r1", "c1", "k3", (inact,)))
+        assert (s1.consistent_with_prior_task_delivery and s2.consistent_with_prior_task_delivery
+                and s3.consistent_with_prior_task_delivery)
+        res_bad = ho.run_policy_stream(
+            seed=7, policy=ho.HoldoutPolicyConfig("pv-1", mode, 0.5),
+            requests=(_req("d1", "t-bad", "u1", "r1", "c1", "s1", (act,)),
+                      _req("d2", "t-bad", "u1", "r1", "c1", "s2", (excl,)),
+                      _req("d3", "t-bad", "u1", "r1", "c1", "s3", (act,))))
+        assert not res_bad.multi_delivery_consistent
+
+    inact_row = _obs("tx", "dx", ref_a, arm=ho.HoldoutArm.INELIGIBLE_INACTIVE, delivered=False,
+                     exp=ho.ExposureEvidence.UNKNOWN, comp=ho.ObservationCompleteness.MISSING,
+                     out=ho.TaskOutcomeValue.UNKNOWN, in_denom=False)
+    base60 = ho.simulate_trial_observations(
+        seed=5, policy=ho.HoldoutPolicyConfig("pv-1", ho.HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, 0.5),
+        lesson_ref=ref_a, num_tasks=80, baseline_success_rate=0.25, true_effect=0.5,
+        read_ack_rate=0.9, served_only_rate=0.05)
+    for other_row in (
+        _obs("tx", "dx", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False),
+        dataclasses.replace(_obs("tx", "dx", ref_a, arm=ho.HoldoutArm.EXCLUDED_ALWAYS_SHOW, in_denom=False),
+                            is_excluded=True),
+        dataclasses.replace(_obs("tx", "dx", ref_a, arm=ho.HoldoutArm.NOT_ELIGIBLE_SKILL, in_denom=False),
+                            candidate_kind=ho.CandidateKind.SKILL),
+        dataclasses.replace(_obs("tx", "dx", ref_a, arm=ho.HoldoutArm.OUT_OF_SCOPE_DISCOVER, in_denom=False),
+                            prepare_task_mode=ho.PrepareTaskMode.DISCOVER),
+    ):
+        ev_solo = ho.evaluate_holdout_batch((inact_row, other_row), deployment_mode=ho.DeploymentMode.MULTI_USER)
+        ev_mix = ho.evaluate_holdout_batch(
+            (*base60, inact_row, other_row), deployment_mode=ho.DeploymentMode.MULTI_USER)
+        assert ev_solo.pipeline_violations == ("inconsistent_task_assignment",)
+        assert not ev_mix.evaluations[0].pipeline_has_valid_assignments
+        assert ev_mix.evaluations[0].evidence_label is ho.EvidenceLabel.CORRELATIONAL
+    ev_nr = ho.evaluate_holdout_batch((
+        _obs("tx", "dx", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False),
+        dataclasses.replace(_obs("tx", "dx", ref_a, arm=ho.HoldoutArm.EXCLUDED_ALWAYS_SHOW, in_denom=False),
+                            is_excluded=True),
+    ), deployment_mode=ho.DeploymentMode.MULTI_USER)
+    assert ev_nr.pipeline_violations == ("inconsistent_task_assignment",)
+    ev_clean = ho.evaluate_holdout_batch((
+        *base60, _obs("tx", "da", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False),
+        dataclasses.replace(_obs("tx", "db", ref_a, arm=ho.HoldoutArm.OUT_OF_SCOPE_DISCOVER, in_denom=False),
+                            prepare_task_mode=ho.PrepareTaskMode.DISCOVER),
+    ), deployment_mode=ho.DeploymentMode.MULTI_USER)
+    assert ev_clean.evaluations[0].evidence_label is ho.EvidenceLabel.CAUSAL
+
+
+def test_r17_p2_3_domain_and_dto_to_dict_preserve_decision_boundary_precision() -> None:
+    ref = ho.LessonRef("les-prec", 0, 1, _D1)
+    pol = ho.HoldoutPolicyConfig("pv-1", ho.HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, 0.5)
+    obs = ho.simulate_trial_observations(seed=3, policy=pol, lesson_ref=ref, num_tasks=90,
+                                         baseline_success_rate=0.25, true_effect=0.55,
+                                         read_ack_rate=0.90, served_only_rate=0.05)
+    base_ev = ho.evaluate_holdout_batch(obs, deployment_mode=ho.DeploymentMode.MULTI_USER).evaluations[0]
+    tiny_itt = dataclasses.replace(
+        base_ev.itt, ci_95_low=1e-7, ci_95_high=-1e-7, raw_p_value=1e-7, adjusted_p_value=0.0500001)
+    tiny_tier = dataclasses.replace(base_ev.exposure.read_ack, success_rate=1e-7, coverage_within_show=0.5000001)
+    tiny_exp = dataclasses.replace(base_ev.exposure, read_ack=tiny_tier, holdout_leakage_rate=1e-7)
+    tiny_diag = h_eval.SecondaryDiagnostics(40, 1e-7, 40, 1e-7, 40, 1e-7, 40, 1e-7)
+    edge_ev = _finalize_lesson_eval(
+        dataclasses.replace(base_ev, itt=tiny_itt, exposure=tiny_exp, secondary_diagnostics=tiny_diag),
+        0.0500001, ho.QualityGateConfig())
+    batch = h_eval.HoldoutBatchEvaluation(ho.DeploymentMode.MULTI_USER, 1, (edge_ev,), 0, 0, 0, 0, 0, ())
+    dom_ev_dict = edge_ev.to_dict()
+    dom_itt = cast(dict[str, JsonValue], dom_ev_dict["itt"])
+    assert dom_itt["adjusted_p_value"] == pytest.approx(0.0500001)
+    assert dom_itt["adjusted_p_value"] != 0.05
+    assert dom_itt["ci_95_low"] == pytest.approx(1e-7) and dom_itt["ci_95_high"] == pytest.approx(-1e-7)
+    assert dom_itt["raw_p_value"] == pytest.approx(1e-7)
+    assert cast(dict[str, JsonValue], dom_ev_dict["exposure"])["holdout_leakage_rate"] == pytest.approx(1e-7)
+    dto_ev_dict = cast(list[dict[str, JsonValue]], h_app.holdout_evaluation_to_dto(batch).to_dict()["lessons"])[0]
+    for sec in ("itt", "exposure", "secondary_diagnostics"):
+        assert dto_ev_dict[sec] == dom_ev_dict[sec]

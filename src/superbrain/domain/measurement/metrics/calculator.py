@@ -228,23 +228,29 @@ def compute_funnel(
     redacted_by_task: dict[str, set[str]] = defaultdict(set)
     nom_pairs: set[tuple[str, tuple[str, int, int, str]]] = set()
     valid_nom_task_refs: set[tuple[str, tuple[str, int, int, str]]] = set()
-
     def _is_redacted(skill_id: str, task_id: str, delivery_id: str | None) -> bool:
         pool = redacted_by_task.get(task_id, ()) if delivery_id is None else redacted_by_delivery.get(delivery_id, ())
         return skill_id in pool
+    def _is_nom_bound(
+        did: str | None, tid: str, pid: str, rid: str, hid: str, osn: str, rk: tuple[str, int, int, str],
+    ) -> bool:
+        d_rec = work_d.get(did) if did is not None else None
+        return (d_rec is not None and (did, rk) in nom_pairs and (
+            d_rec.task_id, d_rec.principal_id, d_rec.repo_id, d_rec.harness_id, d_rec.os_name)
+            == (tid, pid, rid, hid, osn))
 
-    for d in work_d.values():
+    for d in all_d.values():
         if red := redacted_by_delivery.get(d.delivery_id, frozenset()):
             redacted_by_task[d.task_id].update(red)
-        for ref in d.nominated_skills:
-            if ref.skill_id in red:
-                continue
-            nom_pairs.add((d.delivery_id, ref.key()))
-            valid_nom_task_refs.add((d.task_id, ref.key()))
-            a = acc[_sk(ref, d.repo_id, d.harness_id, d.os_name)]
-            a.sel_d.add(d.delivery_id)
-            a.sel_t.add(d.task_id)
-            (a.rules_d if d.selector_path is SelectorPath.RULES else a.jev_d).add(d.delivery_id)
+        if d.mode == "work":
+            for ref in d.nominated_skills:
+                if ref.skill_id not in red:
+                    nom_pairs.add((d.delivery_id, ref.key()))
+                    valid_nom_task_refs.add((d.task_id, ref.key()))
+                    a = acc[_sk(ref, d.repo_id, d.harness_id, d.os_name)]
+                    a.sel_d.add(d.delivery_id)
+                    a.sel_t.add(d.task_id)
+                    (a.rules_d if d.selector_path is SelectorPath.RULES else a.jev_d).add(d.delivery_id)
     valid_rcpts: dict[str, m.SkillSendReceiptRecord] = {}
     inv_r = unv_s = exp_tot = blk_tot = 0
     for r in rcpts.values():
@@ -259,10 +265,8 @@ def compute_funnel(
                 unv_s += 1
             continue
         assert r.delivery_id is not None
-        d_rec = work_d.get(r.delivery_id)
-        if (d_rec is None or (r.delivery_id, r.skill_ref.key()) not in nom_pairs
-                or (d_rec.task_id, d_rec.principal_id, d_rec.repo_id, d_rec.harness_id, d_rec.os_name)
-                != (r.task_id, r.principal_id, r.repo_id, r.harness_id, r.os_name)):
+        if not _is_nom_bound(r.delivery_id, r.task_id, r.principal_id, r.repo_id,
+                             r.harness_id, r.os_name, r.skill_ref.key()):
             inv_r += 1
         elif r.state is m.SendStatus.NO_LONGER_ELIGIBLE:
             acc[skey].blocked, blk_tot = acc[skey].blocked + 1, blk_tot + 1
@@ -294,31 +298,28 @@ def compute_funnel(
         a.ack_t.add(rcpt.task_id)
     by_bind: dict[_BindKey, list[m.SkillSendReceiptRecord]] = defaultdict(list)
     for rcpt in valid_rcpts.values():
-        assert rcpt.delivery_id is not None
-        by_bind[(rcpt.delivery_id, rcpt.task_id, rcpt.principal_id,
+        by_bind[(rcpt.delivery_id or "", rcpt.task_id, rcpt.principal_id,
                  rcpt.repo_id, rcpt.harness_id, rcpt.os_name, rcpt.skill_ref.key())].append(rcpt)
     for c in dedup_by_key(inp.agent_claims, lambda x: x.claim_id, "claim_id")[0].values():
-        if _is_redacted(c.skill_ref.skill_id, c.task_id, c.delivery_id):
-            continue
-        d_rec = work_d.get(c.delivery_id) if c.delivery_id is not None else None
-        ok_deliv = (d_rec is not None and (c.delivery_id, c.skill_ref.key()) in nom_pairs
-                    and (d_rec.task_id, d_rec.principal_id, d_rec.repo_id, d_rec.harness_id, d_rec.os_name)
-                    == (c.task_id, c.principal_id, c.repo_id, c.harness_id, c.os_name))
-        if c.delivery_id is None or ok_deliv:
+        ok = (not _is_redacted(c.skill_ref.skill_id, c.task_id, None)) if c.delivery_id is None else _is_nom_bound(
+            c.delivery_id, c.task_id, c.principal_id, c.repo_id, c.harness_id, c.os_name, c.skill_ref.key())
+        if ok:
             a = acc[_sk(c.skill_ref, c.repo_id, c.harness_id, c.os_name)]
             a.clm_d.add((c.task_id, c.delivery_id or ""))
             a.clm_t.add(c.task_id)
 
     loc_tot = unv_o = obs_no_ack = 0
     for obs in dedup_by_key(inp.observed_skill_uses, lambda o: o.observation_id, "observation_id")[0].values():
-        if (obs.source_verification is not m.CaptureTier.VERIFIED_HOST
-                or _is_redacted(obs.skill_ref.skill_id, obs.task_id, obs.delivery_id)):
+        rk = obs.skill_ref.key()
+        ok_deliv = (not obs.local_only_without_delivery) and _is_nom_bound(
+            obs.delivery_id, obs.task_id, obs.principal_id, obs.repo_id, obs.harness_id, obs.os_name, rk)
+        if obs.source_verification is not m.CaptureTier.VERIFIED_HOST or (
+                not ok_deliv and _is_redacted(obs.skill_ref.skill_id, obs.task_id, None)):
             unv_o += 1
             continue
         skey = _sk(obs.skill_ref, obs.repo_id, obs.harness_id, obs.os_name)
-        bkey = (obs.delivery_id or "", obs.task_id, obs.principal_id,
-                obs.repo_id, obs.harness_id, obs.os_name, obs.skill_ref.key())
-        matched = [] if (obs.local_only_without_delivery or obs.delivery_id is None or not obs.resource_digests) else [
+        bkey = (obs.delivery_id or "", obs.task_id, obs.principal_id, obs.repo_id, obs.harness_id, obs.os_name, rk)
+        matched = [] if (not ok_deliv or not obs.resource_digests) else [
             r for r in by_bind.get(bkey, []) if _res_key(r.required_resources) == _res_key(obs.resource_digests)]
         if not matched:
             if obs.resource_digests:
@@ -326,9 +327,8 @@ def compute_funnel(
             else:
                 unv_o += 1
         else:
-            assert obs.delivery_id is not None
             a = acc[skey]
-            a.obs_d.add(obs.delivery_id)
+            a.obs_d.add(obs.delivery_id or "")
             a.obs_t.add(obs.task_id)
             obs_no_ack += int(not any(r.served_receipt_id in valid_acks for r in matched))
     for p_ev in dedup_by_key(inp.skill_patches, lambda x: x.patch_id, "patch_id")[0].values():
@@ -338,7 +338,6 @@ def compute_funnel(
             continue
         a = acc[_sk(p_ev.base_ref, p_ev.repo_id, p_ev.harness_id, p_ev.os_name)]
         (a.p_ack if p_ev.task_id in a.ack_t else a.p_no).add(p_ev.task_id if p_ev.task_id in a.ack_t else p_ev.patch_id)
-
     slices = tuple(SkillSliceUsage(
         m.SkillRef(*rk), meta := meta_by_ref.get(rk), meta.variant_id if meta is not None else "unregistered",
         repo_id, harness_id, os_name,

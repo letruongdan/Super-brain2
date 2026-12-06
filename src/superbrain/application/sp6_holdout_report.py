@@ -58,10 +58,6 @@ __all__ = [
 ]
 
 
-def _round_opt(value: float | None) -> float | None:
-    return None if value is None else round(value, 6)
-
-
 class _CanonicalJsonDto:
     """Shared canonical JSON encoding contract for typed application DTOs."""
 
@@ -169,21 +165,21 @@ class HoldoutIttSummaryDto(_CanonicalJsonDto):
             show_complete_count=itt.show_complete_count,
             show_incomplete_count=itt.show_incomplete_count,
             show_success_count=itt.show_success_count,
-            show_success_rate=_round_opt(itt.show_success_rate),
-            show_missing_rate=round(itt.show_missing_rate, 6),
+            show_success_rate=itt.show_success_rate,
+            show_missing_rate=itt.show_missing_rate,
             holdout_assigned_total=itt.holdout_assigned_total,
             holdout_complete_count=itt.holdout_complete_count,
             holdout_incomplete_count=itt.holdout_incomplete_count,
             holdout_success_count=itt.holdout_success_count,
-            holdout_success_rate=_round_opt(itt.holdout_success_rate),
-            holdout_missing_rate=round(itt.holdout_missing_rate, 6),
-            ate_diff=_round_opt(itt.ate_diff),
+            holdout_success_rate=itt.holdout_success_rate,
+            holdout_missing_rate=itt.holdout_missing_rate,
+            ate_diff=itt.ate_diff,
             ci_95_low=itt.ci_95_low,
             ci_95_high=itt.ci_95_high,
             raw_p_value=itt.raw_p_value,
             adjusted_p_value=itt.adjusted_p_value,
-            manski_worst_case_low=_round_opt(itt.manski_worst_case_low),
-            manski_worst_case_high=_round_opt(itt.manski_worst_case_high),
+            manski_worst_case_low=itt.manski_worst_case_low,
+            manski_worst_case_high=itt.manski_worst_case_high,
         )
 
 
@@ -205,8 +201,8 @@ class ExposureTierDto(_CanonicalJsonDto):
             assigned_count=stats.assigned_count,
             complete_count=stats.complete_count,
             success_count=stats.success_count,
-            coverage_within_show=round(stats.coverage_within_show, 6),
-            success_rate=_round_opt(stats.success_rate),
+            coverage_within_show=stats.coverage_within_show,
+            success_rate=stats.success_rate,
         )
 
 
@@ -230,7 +226,7 @@ class HoldoutExposureSummaryDto(_CanonicalJsonDto):
             served_only=ExposureTierDto.from_domain(exposure.served_only),
             unknown=ExposureTierDto.from_domain(exposure.unknown),
             holdout_leakage_count=exposure.holdout_leakage_count,
-            holdout_leakage_rate=round(exposure.holdout_leakage_rate, 6),
+            holdout_leakage_rate=exposure.holdout_leakage_rate,
             proxy_assumptions=exposure.proxy_assumptions,
         )
 
@@ -273,13 +269,13 @@ class SecondaryDiagnosticsDto(_CanonicalJsonDto):
     def from_domain(cls, diag: SecondaryDiagnostics) -> SecondaryDiagnosticsDto:
         return cls(
             show_repeat_error_known=diag.show_repeat_error_known,
-            show_repeat_error_rate=_round_opt(diag.show_repeat_error_rate),
+            show_repeat_error_rate=diag.show_repeat_error_rate,
             holdout_repeat_error_known=diag.holdout_repeat_error_known,
-            holdout_repeat_error_rate=_round_opt(diag.holdout_repeat_error_rate),
+            holdout_repeat_error_rate=diag.holdout_repeat_error_rate,
             show_user_correction_known=diag.show_user_correction_known,
-            show_user_correction_rate=_round_opt(diag.show_user_correction_rate),
+            show_user_correction_rate=diag.show_user_correction_rate,
             holdout_user_correction_known=diag.holdout_user_correction_known,
-            holdout_user_correction_rate=_round_opt(diag.holdout_user_correction_rate),
+            holdout_user_correction_rate=diag.holdout_user_correction_rate,
         )
 
 

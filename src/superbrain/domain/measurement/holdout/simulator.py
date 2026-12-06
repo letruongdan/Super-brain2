@@ -108,6 +108,7 @@ class HoldoutSimulator:
         self._task_lesson_arms: dict[tuple[str, LessonRef], HoldoutArm] = {}
         self._task_context: dict[str, tuple[str, str, str]] = {}
         self._task_prior_arms: dict[str, dict[LessonRef, HoldoutArm]] = {}
+        self._task_inconsistent_refs: set[tuple[str, LessonRef]] = set()
         self._checkout_task_counter: dict[tuple[str, str, str], int] = {}
         self._checkout_delivery_counter: dict[tuple[str, str, str], int] = {}
         self._task_seq_by_checkout: dict[tuple[tuple[str, str, str], str], int] = {}
@@ -160,19 +161,19 @@ class HoldoutSimulator:
             prior_arms = self._task_prior_arms[request.task_id]
 
             def _arm_ok(a: CandidateAssignment) -> bool:
+                if (request.task_id, a.ref) in self._task_inconsistent_refs:
+                    return False
                 prev = prior_arms.get(a.ref)
                 if prev is None or prev is a.arm:
                     return True
-                return (
-                    prev in (HoldoutArm.SHOW, HoldoutArm.HOLDOUT)
-                    and a.arm is HoldoutArm.INELIGIBLE_INACTIVE
-                    and not a.delivered
-                    and not a.in_denominator
-                )
+                return (prev in (HoldoutArm.SHOW, HoldoutArm.HOLDOUT) and a.arm is HoldoutArm.INELIGIBLE_INACTIVE
+                        and not a.delivered and not a.in_denominator)
 
             consistent = (prior_ctx == req_ctx) and all(_arm_ok(a) for a in assignments)
             for a in assignments:
-                prior_arms.setdefault(a.ref, a.arm)
+                if not _arm_ok(a):
+                    self._task_inconsistent_refs.add((request.task_id, a.ref))
+                prior_arms[a.ref] = a.arm
         deliv_seq = self._checkout_delivery_counter[checkout_key]
         for a in assignments:
             if a.delivered:
