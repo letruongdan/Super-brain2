@@ -106,6 +106,6 @@ Both selectors (`baseline` vs `candidate`) run on identical blinded `EvalTaskPro
 
 ## 5. Layering & Guardrails
 - `src/superbrain/ports/selection_eval.py`: imports only `superbrain.core.*` and stdlib.
-- `src/superbrain/domain/selection/{offline_eval,jev_policy}.py`: imports only `superbrain.core.*`, `superbrain.ports.*`, and stdlib (zero `adapters` imports).
+- `src/superbrain/domain/selection/{offline_eval,jev_policy}.py`: imports only `superbrain.core.*`, `superbrain.ports.*`, sibling internal helpers `superbrain.domain.selection.{_eval_helpers,_jev_types}`, and stdlib (zero `adapters` imports).
 - `src/superbrain/adapters/jev/stub_transport.py`: imports only `superbrain.core.*`, `superbrain.ports.*`, and stdlib (zero `domain` imports, zero network imports).
 - Every `src/` file stays strictly `<= 600` lines.

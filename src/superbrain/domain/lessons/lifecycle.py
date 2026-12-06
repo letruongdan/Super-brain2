@@ -72,6 +72,28 @@ def check_policy_admission(
             return "ineligible_policy_quarantined", True
         if ("lesson", lesson.lesson_id) in policy.tombstoned_holders:
             return "ineligible_tombstoned", False
+        if (
+            lesson.source is EvidenceSource.USER_CONFIRMED
+            and lesson.state not in (LessonState.CANDIDATE, LessonState.DORMANT)
+        ):
+            uc_proofs = [p for p in lesson.proof_lineage if p.source is EvidenceSource.USER_CONFIRMED]
+            if not uc_proofs:
+                return "rejected_missing_approval", False
+            has_live_direct = any(
+                (p.lesson_id, p.lesson_revision) == (lesson.lesson_id, lesson.revision)
+                and p.approval is not None
+                and p.approval.store_id == policy.store_id
+                and p.approval.trust_generation == policy.trust_generation
+                for p in uc_proofs
+            )
+            if not has_live_direct:
+                for uc_p in uc_proofs:
+                    if uc_p.approval is None:
+                        return "rejected_missing_approval", False
+                    if uc_p.approval.store_id != policy.store_id:
+                        return "rejected_approval_store_mismatch", False
+                    if uc_p.approval.trust_generation != policy.trust_generation:
+                        return "rejected_stale_trust_generation", False
     if requesting_owner_id is not None and lesson.owner_id != requesting_owner_id:
         return "ineligible_owner_mismatch", False
     return None
@@ -233,20 +255,19 @@ def _verify_user_confirmed_proof(
         return "rejected_approval_subject_mismatch"
     if lesson.provenance.merge_rule_status != "owner_approved" or lesson.provenance.merge_approval_id is None:
         return "rejected_missing_merge_approval"
-    if merge_approval is not None:
-        m_err = validate_approval_tuple(
-            merge_approval,
-            expected_actions=("approve",),
-            lesson=lesson,
-            expected_store_id=expected_store_id,
-            current_trust_generation=current_trust_generation,
-        )
-        if m_err is not None:
-            return m_err
-        if merge_approval.approval_id != lesson.provenance.merge_approval_id:
-            return "rejected_merge_approval_id_mismatch"
-    elif lesson.state in (LessonState.CANDIDATE, LessonState.DORMANT):
+    if merge_approval is None:
         return "rejected_missing_merge_approval"
+    m_err = validate_approval_tuple(
+        merge_approval,
+        expected_actions=("approve",),
+        lesson=lesson,
+        expected_store_id=expected_store_id,
+        current_trust_generation=current_trust_generation,
+    )
+    if m_err is not None:
+        return m_err
+    if merge_approval.approval_id != lesson.provenance.merge_approval_id:
+        return "rejected_merge_approval_id_mismatch"
     return validate_approval_subject(
         proof.approval,
         expected_actions=("lesson_confirm",),
@@ -288,6 +309,23 @@ def verify_lesson_proof(
         return ProofVerificationResult(
             False, "rejected_proposed_taxonomy_unapproved", 0, (), False, False, LessonState.CANDIDATE
         )
+    if merge_approval is not None:
+        if (
+            lesson.provenance.merge_approval_id is None
+            or merge_approval.approval_id != lesson.provenance.merge_approval_id
+        ):
+            return ProofVerificationResult(
+                False, "rejected_merge_approval_id_mismatch", 0, (), False, False, LessonState.CANDIDATE
+            )
+        m_err = validate_approval_tuple(
+            merge_approval,
+            expected_actions=("approve",),
+            lesson=lesson,
+            expected_store_id=expected_store_id,
+            current_trust_generation=current_trust_generation,
+        )
+        if m_err is not None:
+            return ProofVerificationResult(False, m_err, 0, (), False, False, LessonState.CANDIDATE)
 
     merged_targets = _merged_digest_map(lesson)
     agent_count = sum(1 for p in subject_proofs if p.source is EvidenceSource.AGENT_REPORTED)

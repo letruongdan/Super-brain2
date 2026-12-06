@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from pathlib import Path
 
@@ -1307,3 +1309,246 @@ def test_r3_jev_pre_send_boundary_recheck_cancellation_and_accurate_sent_trace()
     assert out7.trace.stop_reason is JevPolicyStopReason.CONCURRENCY_OR_QUEUE_FULL
     assert out7.trace.jev_sent_candidate_ids == ()
     assert len(tr7.calls) == 0 and out7.invocations[0].outcome == "cancelled_unsent"
+
+
+def test_r4_post_reservation_lookup_failure_and_atomic_concurrency_slot() -> None:
+    def _ok(sel: tuple[str, ...], confs: dict[str, float], *, need_skill: bool = False) -> ScriptedJevOutcome:
+        return ScriptedJevOutcome(
+            status=JevTransportStatus.OK, http_status=200, selected_candidate_ids=sel,
+            candidate_confidences=confs, need_skill=need_skill, need_procedure=False, text_only_sufficient=False,
+            usage=JevUsageReport(input_tokens=200, output_tokens=20),
+        )
+
+    class _FailingRestrictPolicyStore(InMemoryJevPolicyStore):
+        def __init__(self, fail_on_call: int, exc_factory: Callable[[], Exception], **kwargs: object) -> None:
+            super().__init__(**kwargs)  # type: ignore[arg-type]
+            self._fail_on_call = fail_on_call
+            self._exc_factory = exc_factory
+            self._calls = 0
+
+        def is_restricted(self, ref: LineageRef) -> bool:
+            self._calls += 1
+            if self._calls == self._fail_on_call:
+                raise self._exc_factory()
+            return super().is_restricted(ref)
+
+    c1 = _cand("cand-1", score=0.45, l1="L1 c1")
+    lin_ok = frozenset({_ref("owner-1", "repo-ok", "msg", "m1")})
+
+    # 1. Post-reservation is_restricted failures (BrainError & OSError) settle reservation as cancelled_unsent ($0).
+    # select() calls is_restricted for c1(1), task(2), pre-send [task(3), c1(4)], then post-reservation [task(5), ...].
+    for label, fail_call, exc_fn in (
+        ("direct_brain_error", 5, lambda: BrainError(ErrorCode.STORE_BUSY, "transient lock")),
+        ("direct_os_error", 5, lambda: OSError("disk read failed")),
+    ):
+        clock = StubMonotonicClock(initial_ns=1_000)
+        pol = _FailingRestrictPolicyStore(
+            fail_on_call=fail_call, exc_factory=exc_fn, jev_enabled=True,
+            repo_policies={"repo-ok": _policy("repo-ok", "owner-1", egress=True)},
+        )
+        acc = InMemoryJevAccountingStore()
+        tr = StubJevTransport(outcomes=[_ok(("cand-1",), {"cand-1": 0.9})], clock=clock)
+        eng = JevSelectionPolicyEngine(policy_port=pol, accounting_port=acc, transport=tr, clock=clock)
+        out = eng.select(_task(c1, delivery_id=f"r4-{label}"), deadline_ns=5_000)
+        assert out.delivery.selector_path is SelectorPath.RULES, label
+        assert out.trace.stop_reason is JevPolicyStopReason.POLICY_UNAVAILABLE, label
+        assert out.trace.jev_sent_candidate_ids == (), label
+        assert len(tr.calls) == 0, label
+        assert len(out.invocations) == 1 and out.invocations[0].outcome == "cancelled_unsent", label
+        assert Decimal(acc.period_summary(_PERIOD).committed_total_usd) == Decimal("0"), label
+
+    # Request 2 rerank post-reservation lookup error settles 2nd invocation cleanly without blocking Request 1 trace.
+    clock_rr = StubMonotonicClock(initial_ns=1_000)
+    # Calls: select c1(1)+task(2)+pre(3,4)+post(5,6), rerank pre(7,8), rerank post(9,10) -> fail at 9.
+    pol_rr = _FailingRestrictPolicyStore(
+        fail_on_call=9, exc_factory=lambda: BrainError(ErrorCode.STORE_BUSY, "rerank lookup error"),
+        jev_enabled=True, repo_policies={"repo-ok": _policy("repo-ok", "owner-1", egress=True)},
+    )
+    acc_rr = InMemoryJevAccountingStore()
+    tr_rr = StubJevTransport(outcomes=[_ok(("cand-1",), {"cand-1": 0.9}, need_skill=True)], clock=clock_rr)
+    eng_rr = JevSelectionPolicyEngine(policy_port=pol_rr, accounting_port=acc_rr, transport=tr_rr, clock=clock_rr)
+    out_rr = eng_rr.select(_task(c1, delivery_id="r4-rr"), deadline_ns=5_000)
+    assert out_rr.trace.stop_reason is JevPolicyStopReason.POLICY_UNAVAILABLE
+    assert len(tr_rr.calls) == 1
+    assert out_rr.trace.jev_sent_candidate_ids == ("cand-1",)
+    assert out_rr.invocations[1].outcome == "cancelled_unsent"
+
+    # Retry attempt 2 post-reservation lookup error cancels attempt 2 cleanly.
+    clock_rt = StubMonotonicClock(initial_ns=1_000)
+    # Attempt 1: c1(1)+task(2)+pre(3,4)+post(5,6), Attempt 2: pre(7,8)+post(9,10) -> fail at 9.
+    pol_rt = _FailingRestrictPolicyStore(
+        fail_on_call=9, exc_factory=lambda: OSError("retry restriction failure"),
+        jev_enabled=True, repo_policies={"repo-ok": _policy("repo-ok", "owner-1", egress=True)},
+    )
+    acc_rt = InMemoryJevAccountingStore()
+    tr_rt = StubJevTransport(
+        outcomes=[ScriptedJevOutcome(status=JevTransportStatus.RATE_LIMITED, http_status=429, retry_after_ns=10)],
+        clock=clock_rt,
+    )
+    eng_rt = JevSelectionPolicyEngine(
+        policy_port=pol_rt, accounting_port=acc_rt, transport=tr_rt, clock=clock_rt,
+        advance_ns=clock_rt.advance, max_retries=1,
+    )
+    out_rt = eng_rt.select(_task(c1, delivery_id="r4-rt"), deadline_ns=1_000_000_000)
+    assert out_rt.trace.stop_reason is JevPolicyStopReason.POLICY_UNAVAILABLE
+    assert len(tr_rt.calls) == 1
+    assert out_rt.invocations[1].outcome == "cancelled_unsent"
+
+    # Queued dispatch and allowlisted request post-reservation lookup failures settle as cancelled_unsent ($0).
+    def _mk_busy_exc(msg: str) -> Callable[[], Exception]:
+        return lambda: BrainError(ErrorCode.STORE_BUSY, msg)
+
+    for kind_lbl, is_q in (("queued", True), ("allowlisted", False)):
+        fail_idx = 5 if is_q else 2  # queued mirrors select(); allowlisted calls pre(1) then post(2)
+        clock_qa = StubMonotonicClock(initial_ns=1_000)
+        pol_qa = _FailingRestrictPolicyStore(
+            fail_on_call=fail_idx,
+            exc_factory=_mk_busy_exc(f"{kind_lbl} fail"),
+            jev_enabled=True, repo_policies={"repo-ok": _policy("repo-ok", "owner-1", egress=True)},
+        )
+        acc_qa = InMemoryJevAccountingStore()
+        ok_out = (
+            _ok(("cand-1",), {"cand-1": 0.9})
+            if is_q
+            else ScriptedJevOutcome(status=JevTransportStatus.OK, http_status=200, classification_label="ok")
+        )
+        tr_qa = StubJevTransport(outcomes=[ok_out], clock=clock_qa)
+        eng_qa = JevSelectionPolicyEngine(policy_port=pol_qa, accounting_port=acc_qa, transport=tr_qa, clock=clock_qa)
+        if is_q:
+            q_req = eng_qa.enqueue_select(_task(c1, delivery_id="r4-qd"), deadline_ns=5_000)
+            q_out = eng_qa.dispatch_queued_select(q_req)
+            assert q_out.trace.stop_reason is JevPolicyStopReason.POLICY_UNAVAILABLE
+            assert q_out.trace.jev_sent_candidate_ids == ()
+            assert q_out.invocations[0].outcome == "cancelled_unsent"
+        else:
+            p_cls = JevOutboundPayload(JevRequestKind.CLASSIFY_CORRECTION, JEV_PINNED_MODEL, filtered_user_message="hi")
+            resp_a, stop_a, inv_a = eng_qa.send_allowlisted_request(
+                p_cls, period_key=_PERIOD, deadline_ns=5_000, sources=[(lin_ok, False, False)],
+            )
+            assert resp_a is None and stop_a is JevPolicyStopReason.POLICY_UNAVAILABLE
+            assert inv_a[0].outcome == "cancelled_unsent"
+        assert len(tr_qa.calls) == 0
+        assert Decimal(acc_qa.period_summary(_PERIOD).committed_total_usd) == Decimal("0")
+
+    # 2. Concurrent senders racing for max_concurrent=1: atomic check-and-add guarantees <= 1 active dispatch.
+    class _BlockingTransport(StubJevTransport):
+        def __init__(self, *, entered: threading.Event, release: threading.Event, **kwargs: object) -> None:
+            super().__init__(**kwargs)  # type: ignore[arg-type]
+            self._entered = entered
+            self._release = release
+            self.dispatched_count = 0
+
+        def send(
+            self, payload: JevOutboundPayload, *, invocation_id: str, deadline_ns: int,
+        ) -> JevTransportResponse:
+            self.dispatched_count += 1
+            self._entered.set()
+            self._release.wait(timeout=2.0)
+            out = (
+                _ok(("cand-1",), {"cand-1": 0.9})
+                if payload.request_kind is JevRequestKind.SELECT
+                else ScriptedJevOutcome(status=JevTransportStatus.OK, http_status=200, classification_label="ok")
+            )
+            return StubJevTransport(outcomes=[out], clock=clock_c).send(
+                payload, invocation_id=invocation_id, deadline_ns=deadline_ns,
+            )
+
+    class _BarrierAccountingStore(InMemoryJevAccountingStore):
+        def __init__(self, barrier: threading.Barrier) -> None:
+            super().__init__()
+            self._barrier = barrier
+
+        def reserve_invocation(
+            self, *, invocation_id: str, delivery_id: str | None, request_kind: JevRequestKind,
+            period_key: str, policy_epoch: int, max_reservation_usd: str, attempt_number: int = 1,
+        ) -> JevInvocationAccountingRecord:
+            rec = super().reserve_invocation(
+                invocation_id=invocation_id, delivery_id=delivery_id, request_kind=request_kind,
+                period_key=period_key, policy_epoch=policy_epoch, max_reservation_usd=max_reservation_usd,
+                attempt_number=attempt_number,
+            )
+            self._barrier.wait(timeout=2.0)
+            return rec
+
+    for race_mode in ("direct_vs_direct", "queued_vs_allowlisted"):
+        clock_c = StubMonotonicClock(initial_ns=1_000)
+        pol_c = InMemoryJevPolicyStore(
+            jev_enabled=True, max_concurrent=1, repo_policies={"repo-ok": _policy("repo-ok", "owner-1", egress=True)},
+        )
+        entered = threading.Event()
+        release = threading.Event()
+        acc_c = _BarrierAccountingStore(threading.Barrier(2))
+        tr_c = _BlockingTransport(entered=entered, release=release, clock=clock_c, outcomes=[])
+        eng_c = JevSelectionPolicyEngine(policy_port=pol_c, accounting_port=acc_c, transport=tr_c, clock=clock_c)
+        if race_mode == "direct_vs_direct":
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f1 = pool.submit(eng_c.select, _task(c1, delivery_id="r4-d1"), deadline_ns=5_000)
+                f2 = pool.submit(eng_c.select, _task(c1, delivery_id="r4-d2"), deadline_ns=5_000)
+                assert entered.wait(timeout=2.0)
+                # Hold transport open long enough for the losing thread to fail slot acquisition first.
+                threading.Event().wait(0.05)
+                release.set()
+                o1, o2 = f1.result(timeout=2.0), f2.result(timeout=2.0)
+            stops = [o1.trace.stop_reason, o2.trace.stop_reason]
+            assert stops.count(None) == 1 and stops.count(JevPolicyStopReason.CONCURRENCY_OR_QUEUE_FULL) == 1
+            loser = o1 if o1.trace.stop_reason is JevPolicyStopReason.CONCURRENCY_OR_QUEUE_FULL else o2
+            assert loser.trace.jev_sent_candidate_ids == ()
+            assert loser.invocations[0].outcome == "cancelled_unsent"
+            assert tr_c.dispatched_count == 1
+            assert len(acc_c.list_invocations()) == 2
+        else:
+            q_item = eng_c.enqueue_select(_task(c1, delivery_id="r4-qa"), deadline_ns=5_000)
+            p_allow = JevOutboundPayload(
+                JevRequestKind.CLASSIFY_CORRECTION, JEV_PINNED_MODEL, filtered_user_message="classify",
+            )
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fq = pool.submit(eng_c.dispatch_queued_select, q_item)
+                fa = pool.submit(
+                    eng_c.send_allowlisted_request, p_allow, period_key=_PERIOD,
+                    deadline_ns=5_000, sources=[(lin_ok, False, False)],
+                )
+                assert entered.wait(timeout=2.0)
+                threading.Event().wait(0.05)
+                release.set()
+                oq = fq.result(timeout=2.0)
+                _, stop_a, inv_a = fa.result(timeout=2.0)
+            both_stops = [oq.trace.stop_reason, stop_a]
+            assert both_stops.count(None) == 1
+            assert both_stops.count(JevPolicyStopReason.CONCURRENCY_OR_QUEUE_FULL) == 1
+            if oq.trace.stop_reason is JevPolicyStopReason.CONCURRENCY_OR_QUEUE_FULL:
+                assert oq.invocations[0].outcome == "cancelled_unsent"
+            else:
+                assert inv_a[0].outcome == "cancelled_unsent"
+            assert tr_c.dispatched_count == 1
+            assert len(acc_c.list_invocations()) == 2
+
+    # 3. Transport error releases the in-flight slot cleanly so next dispatch succeeds (positive twin).
+    clock_rel = StubMonotonicClock(initial_ns=1_000)
+    pol_rel = InMemoryJevPolicyStore(
+        jev_enabled=True, max_concurrent=1, repo_policies={"repo-ok": _policy("repo-ok", "owner-1", egress=True)},
+    )
+    acc_rel = InMemoryJevAccountingStore()
+
+    class _OnceErrTransport(StubJevTransport):
+        def __init__(self, **kwargs: object) -> None:
+            super().__init__(**kwargs)  # type: ignore[arg-type]
+            self._n = 0
+
+        def send(
+            self, payload: JevOutboundPayload, *, invocation_id: str, deadline_ns: int,
+        ) -> JevTransportResponse:
+            self._n += 1
+            if self._n == 1:
+                raise OSError("socket reset")
+            return super().send(payload, invocation_id=invocation_id, deadline_ns=deadline_ns)
+
+    tr_rel = _OnceErrTransport(outcomes=[_ok(("cand-1",), {"cand-1": 0.9})], clock=clock_rel)
+    eng_rel = JevSelectionPolicyEngine(
+        policy_port=pol_rel, accounting_port=acc_rel, transport=tr_rel, clock=clock_rel, max_retries=0,
+    )
+    err_out = eng_rel.select(_task(c1, delivery_id="r4-err1"), deadline_ns=5_000)
+    assert err_out.trace.stop_reason is JevPolicyStopReason.TRANSPORT_ERROR
+    assert len(eng_rel._in_flight) == 0
+    ok_next = eng_rel.select(_task(c1, delivery_id="r4-ok2"), deadline_ns=5_000)
+    assert ok_next.delivery.selector_path is SelectorPath.JEV
+    assert ok_next.trace.stop_reason is None

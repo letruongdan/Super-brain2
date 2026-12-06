@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
 from types import MappingProxyType
@@ -149,10 +150,19 @@ class JevSelectionPolicyEngine:
         self._invocation_delivery: dict[str, tuple[str | None, str]] = {}
         self._in_flight: set[str] = set()
         self._awaiting_late: set[str] = set()
+        self._concurrency_lock = threading.Lock()
 
     def _safe_snapshot(self) -> _p.JevPolicySnapshot | None:
         try:
             return self._policy.current_snapshot()
+        except (BrainError, RuntimeError, LookupError, OSError):
+            return None
+
+    def _safe_lineage_ok(
+        self, sources: _k.LineageSet, unknown_source: bool, derived_from_handoff: bool, snap: _p.JevPolicySnapshot
+    ) -> bool | None:
+        try:
+            return _ok_lineage(sources, unknown_source, derived_from_handoff, snap, self._policy)
         except (BrainError, RuntimeError, LookupError, OSError):
             return None
 
@@ -177,8 +187,14 @@ class JevSelectionPolicyEngine:
             return JevPolicyStopReason.JEV_DISABLED
         if snap.policy_epoch != snap_epoch or (expected_epoch is not None and snap.policy_epoch != expected_epoch):
             return JevPolicyStopReason.POLICY_EPOCH_CHANGED
-        if not source_checks or any(not _ok_lineage(lin, u, h, snap, self._policy) for lin, u, h in source_checks):
+        if not source_checks:
             return JevPolicyStopReason.EGRESS_INELIGIBLE
+        for lin, u, h in source_checks:
+            ok = self._safe_lineage_ok(lin, u, h, snap)
+            if ok is None:
+                return JevPolicyStopReason.POLICY_UNAVAILABLE
+            if not ok:
+                return JevPolicyStopReason.EGRESS_INELIGIBLE
         return None
 
     def _pre_send_stop_reason(
@@ -195,8 +211,9 @@ class JevSelectionPolicyEngine:
                 return JevPolicyStopReason.BUDGET_EXHAUSTED
             if is_background and spent >= cap * _p.JEV_BUDGET_BACKGROUND_CUTOFF_RATIO:
                 return JevPolicyStopReason.BACKGROUND_CUTOFF_80PCT
-        if len(self._in_flight) >= snap.max_concurrent:
-            return JevPolicyStopReason.CONCURRENCY_OR_QUEUE_FULL
+        with self._concurrency_lock:
+            if len(self._in_flight) >= snap.max_concurrent:
+                return JevPolicyStopReason.CONCURRENCY_OR_QUEUE_FULL
         return JevPolicyStopReason.DEADLINE_EXCEEDED if self._clock.monotonic_ns() >= deadline_ns else None
 
     def _finalize(
@@ -243,7 +260,8 @@ class JevSelectionPolicyEngine:
             settled = True
             return resp, None
         finally:
-            self._in_flight.discard(inv_id)
+            with self._concurrency_lock:
+                self._in_flight.discard(inv_id)
             if not settled:
                 acct.mark_outcome_unknown(inv_id)
                 self._awaiting_late.add(inv_id)
@@ -265,28 +283,44 @@ class JevSelectionPolicyEngine:
                 invocation_id=inv_id, delivery_id=delivery_id, request_kind=payload.request_kind, period_key=period_key,
                 policy_epoch=snap.policy_epoch, max_reservation_usd=_p.JEV_MAX_REQUEST_COST_USD, attempt_number=attempt)
             invocation_ids.append(inv_id)
-            post_snap = self._safe_snapshot()
-            post_stop = self._policy_stop(post_snap, expected_epoch, source_checks)
-            if post_stop is None and post_snap is not None and (
-                post_snap.pinned_model != payload.model or post_snap.pinned_price_per_million_usd != price
-            ):
-                post_stop = JevPolicyStopReason.POLICY_EPOCH_CHANGED
-            if post_stop is None and post_snap is not None and len(self._in_flight) >= post_snap.max_concurrent:
-                post_stop = JevPolicyStopReason.CONCURRENCY_OR_QUEUE_FULL
-            if post_stop is None and self._clock.monotonic_ns() >= deadline_ns:
-                post_stop = JevPolicyStopReason.DEADLINE_EXCEEDED
-            if post_stop is not None:
-                self._accounting.cancel_unsent_reservation(inv_id)
-                return None, post_stop
-            self._invocation_delivery[inv_id] = (delivery_id, price)
-            self._in_flight.add(inv_id)
-            if sent_candidate_ids is not None:
-                for cid in (
-                    *(c.candidate_id for c in payload.candidates),
-                    *(s.skill_id for s in payload.rerank_skills),
+            dispatched, slot_acquired = False, False
+            try:
+                post_snap = self._safe_snapshot()
+                post_stop = self._policy_stop(post_snap, expected_epoch, source_checks)
+                if post_stop is None and post_snap is not None and (
+                    post_snap.pinned_model != payload.model or post_snap.pinned_price_per_million_usd != price
                 ):
-                    if cid not in sent_candidate_ids:
-                        sent_candidate_ids.append(cid)
+                    post_stop = JevPolicyStopReason.POLICY_EPOCH_CHANGED
+                if post_stop is None and self._clock.monotonic_ns() >= deadline_ns:
+                    post_stop = JevPolicyStopReason.DEADLINE_EXCEEDED
+                if post_stop is not None:
+                    return None, post_stop
+                assert post_snap is not None
+                with self._concurrency_lock:
+                    if len(self._in_flight) >= post_snap.max_concurrent:
+                        post_stop = JevPolicyStopReason.CONCURRENCY_OR_QUEUE_FULL
+                    else:
+                        self._in_flight.add(inv_id)
+                        slot_acquired = True
+                if post_stop is not None:
+                    return None, post_stop
+                if self._clock.monotonic_ns() >= deadline_ns:
+                    return None, JevPolicyStopReason.DEADLINE_EXCEEDED
+                self._invocation_delivery[inv_id] = (delivery_id, price)
+                if sent_candidate_ids is not None:
+                    for cid in (
+                        *(c.candidate_id for c in payload.candidates),
+                        *(s.skill_id for s in payload.rerank_skills),
+                    ):
+                        if cid not in sent_candidate_ids:
+                            sent_candidate_ids.append(cid)
+                dispatched = True
+            finally:
+                if not dispatched:
+                    if slot_acquired:
+                        with self._concurrency_lock:
+                            self._in_flight.discard(inv_id)
+                    self._accounting.cancel_unsent_reservation(inv_id)
             resp, err_stop = self._dispatch_once(payload, inv_id, price, deadline_ns)
             if resp is None:
                 return None, err_stop
@@ -419,12 +453,25 @@ class JevSelectionPolicyEngine:
             return self._rules_fallback(task, eligible, stop_reason=early[0], policy_epoch=early[1],
                                         local_only_ids=all_ids)
         assert snap is not None
-        jev_cands = [c for c in eligible if c.kind in ("skill", "lesson") and c.local_only_reason is None
-                     and _ok_lineage(c.lineage, c.unknown_source, c.derived_from_handoff, snap, self._policy)]
+        jev_cands: list[SelectionCandidateRecord] = []
+        for c in eligible:
+            if c.kind not in ("skill", "lesson") or c.local_only_reason is not None:
+                continue
+            ok = self._safe_lineage_ok(c.lineage, c.unknown_source, c.derived_from_handoff, snap)
+            if ok is None:
+                return self._rules_fallback(task, eligible, stop_reason=JevPolicyStopReason.POLICY_UNAVAILABLE,
+                                            policy_epoch=snap.policy_epoch, local_only_ids=all_ids)
+            if ok:
+                jev_cands.append(c)
         jev_set = {c.candidate_id for c in jev_cands}
         local_only = [c for c in eligible if c.candidate_id not in jev_set]
-        if not jev_cands or not _ok_lineage(task.task_lineage, task.task_unknown_source,
-                                            task.task_derived_from_handoff, snap, self._policy):
+        task_ok = self._safe_lineage_ok(
+            task.task_lineage, task.task_unknown_source, task.task_derived_from_handoff, snap
+        )
+        if task_ok is None:
+            return self._rules_fallback(task, eligible, stop_reason=JevPolicyStopReason.POLICY_UNAVAILABLE,
+                                        policy_epoch=snap.policy_epoch, local_only_ids=all_ids)
+        if not jev_cands or not task_ok:
             return self._rules_fallback(task, eligible, stop_reason=JevPolicyStopReason.EGRESS_INELIGIBLE,
                                         policy_epoch=snap.policy_epoch, local_only_ids=all_ids)
         local_ids = tuple(c.candidate_id for c in local_only)

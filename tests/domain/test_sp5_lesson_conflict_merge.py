@@ -9,6 +9,7 @@ Requirement sources:
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -1062,7 +1063,7 @@ def test_r2_f2_multi_hop_merge_preserves_origins_and_ancestor_user_confirmations
         merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T13:03:00Z",
         policy_epoch=1, approval=pm1_appr, policy=pol, current_trust_generation=1,
     )
-    _, pm1_act = run_conflict_review(pm1_res.merged_lesson, (), policy=pol)
+    _, pm1_act = run_conflict_review(pm1_res.merged_lesson, (), policy=pol, merge_approval=pm1_appr)
     assert pm1_act is not None
     pm1 = pm1_act.lesson
 
@@ -1176,7 +1177,9 @@ def test_r3_lifecycle_reassessment_per_branch_authority_and_diamond_merge() -> N
     ).merged_lesson
 
     # 1. Lifecycle oracle reassessment on merged child (both pending & active) MUST verify consistently.
-    reassessed_pending = evaluate_lesson_lifecycle_oracle(pm1_pending, active_lessons=(), policy=pol)
+    reassessed_pending = evaluate_lesson_lifecycle_oracle(
+        pm1_pending, active_lessons=(), policy=pol, merge_approval=pm1_appr,
+    )
     assert reassessed_pending.proof_verification.verified is True
     assert reassessed_pending.proof_verification.independent_proof_count == 2
     assert reassessed_pending.serving_eligibility.eligible is True
@@ -1216,13 +1219,27 @@ def test_r3_lifecycle_reassessment_per_branch_authority_and_diamond_merge() -> N
     ).lesson
     assert dorm_requeued.state is LessonState.PENDING_CONFLICT_CHECK
 
-    # 2. Omitting store_id / trust_generation fails closed; valid branch cannot mask stale branch under live gen=2.
-    with pytest.raises(BrainError):
+    # 2. Isolated missing store_id / trust_generation fails closed; stale branch fails under gen=2.
+    no_ctx_dig = compute_lesson_content_digest("Pref M1", "A+B", scope)
+    no_ctx_appr = LessonApprovalEvidence(
+        approval_id="ap-r3-noctx", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="approve", lesson_id="r3-no-ctx", lesson_revision=1, content_digest=no_ctx_dig,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    with pytest.raises(BrainError) as exc_no_store:
         merge_lessons(
             pa, pb, merged_lesson_id="r3-no-ctx", merged_l0="Pref M1", merged_content="A+B",
             merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T14:00:00Z",
-            policy_epoch=1, approval=pm1_appr,
+            policy_epoch=1, approval=no_ctx_appr, current_trust_generation=1,
         )
+    assert "rejected_missing_store_id" in str(exc_no_store.value)
+    with pytest.raises(BrainError) as exc_no_gen:
+        merge_lessons(
+            pa, pb, merged_lesson_id="r3-no-ctx", merged_l0="Pref M1", merged_content="A+B",
+            merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T14:00:00Z",
+            policy_epoch=1, approval=no_ctx_appr, expected_store_id="store-sp5-main",
+        )
+    assert "rejected_missing_trust_generation" in str(exc_no_gen.value)
 
     pol_gen2 = replace(_policy(), trust_generation=2)
     pc_gen2 = _pref_leaf("r3-pc2", "ap-r3-c2", trust_gen=2)
@@ -1327,3 +1344,294 @@ def test_r3_lifecycle_reassessment_per_branch_authority_and_diamond_merge() -> N
             policy_epoch=1, policy=pol,
         )
     assert exc_diamond.value.code is ErrorCode.INVALID_INPUT
+
+
+def test_r4_lifecycle_reassessment_mixed_lineage_and_live_egress_recheck() -> None:
+    scope = ApplicabilityCondition(topic="r4_merge_guard", os_families=("windows",))
+    pol_g1 = _policy(jev_enabled=True)
+    pol_g2 = replace(pol_g1, trust_generation=2, policy_epoch=2)
+
+    def _pref_leaf(lid: str, appr_id: str, trust_gen: int = 1) -> LessonRecord:
+        base = replace(
+            _make_lesson(lesson_id=lid, repo_id="repo-alpha", l0=f"Pref {lid}", scope=scope, proofs=()),
+            claim_type=ClaimType.PREFERENCE,
+            taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION,
+        )
+        appr = LessonApprovalEvidence(
+            approval_id=appr_id, store_id="store-sp5-main", owner_id="owner-dan", trust_generation=trust_gen,
+            action="lesson_confirm", lesson_id=lid, lesson_revision=1, content_digest=base.content_digest,
+            channel="passkey_uv", assurance="human_verified", actor="user:cli",
+        )
+        proof = normalize_evidence_submission(
+            proof_id=f"pr-{lid}", lesson_id=lid, lesson_revision=1,
+            taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+            task_id=f"tk-{lid}", session_ref=None, source_snapshot_id="snap-1", claim_criterion="Pref",
+            conclusion_scope=scope, approval=appr,
+        )
+        return replace(
+            base, state=LessonState.ACTIVE, source=EvidenceSource.USER_CONFIRMED,
+            proof_lineage=(proof,), conflict_review_passed=True,
+        )
+
+    pa = _pref_leaf("r4-pa", "ap-r4-a", trust_gen=1)
+    pb = _pref_leaf("r4-pb", "ap-r4-b", trust_gen=1)
+    pm1_dig = compute_lesson_content_digest("Pref R4", "A+B", scope)
+    pm1_appr = LessonApprovalEvidence(
+        approval_id="ap-r4-pm1", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="approve", lesson_id="r4-pm1", lesson_revision=1, content_digest=pm1_dig,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    pm1_pending = merge_lessons(
+        pa, pb, merged_lesson_id="r4-pm1", merged_l0="Pref R4", merged_content="A+B",
+        merged_applicability=scope, actor="user:cli", merged_at="2026-12-06T15:00:00Z",
+        policy_epoch=1, approval=pm1_appr, policy=pol_g1,
+    ).merged_lesson
+
+    # 1. Failed proof reassessment NEVER activates or serves via rules-no-overlap fallback, across ALL states.
+    stale_oracle = evaluate_lesson_lifecycle_oracle(
+        pm1_pending, active_lessons=(), policy=pol_g2, merge_approval=pm1_appr,
+    )
+    assert stale_oracle.proof_verification.verified is False
+    assert stale_oracle.conflict_review.outcome is ConflictReviewOutcome.NOT_RUN_UNVERIFIED
+    assert stale_oracle.serving_eligibility.eligible is False
+    assert stale_oracle.final_lesson.state is LessonState.PENDING_CONFLICT_CHECK
+
+    # Omitting merge_approval fails closed on BOTH pending and active merged USER_CONFIRMED records.
+    no_receipt_pending = evaluate_lesson_lifecycle_oracle(pm1_pending, active_lessons=(), policy=pol_g1)
+    assert no_receipt_pending.proof_verification.reason_code == "rejected_missing_merge_approval"
+    assert no_receipt_pending.conflict_review.outcome is ConflictReviewOutcome.NOT_RUN_UNVERIFIED
+    assert no_receipt_pending.final_lesson.state is LessonState.PENDING_CONFLICT_CHECK
+
+    direct_no_appr, tr_no_appr = run_conflict_review(pm1_pending, (), policy=pol_g1)
+    assert tr_no_appr is None and direct_no_appr.outcome is ConflictReviewOutcome.NOT_RUN_UNVERIFIED
+
+    pm1_active = evaluate_lesson_lifecycle_oracle(
+        pm1_pending, active_lessons=(), policy=pol_g1, merge_approval=pm1_appr,
+    ).final_lesson
+    assert pm1_active.state is LessonState.ACTIVE
+
+    no_receipt_active = evaluate_lesson_lifecycle_oracle(pm1_active, active_lessons=(), policy=pol_g1)
+    assert no_receipt_active.proof_verification.reason_code == "rejected_missing_merge_approval"
+
+    # Active gen-1 USER_CONFIRMED merge is blocked from serving & batch egress under gen-2 while L3 still sends.
+    assert evaluate_serving_eligibility(pm1_active, policy=pol_g2).eligible is False
+    l3_pr = _tool_proof(
+        proof_id="pr-l3", lesson_id="r4-l3", task_id="tk-l3", session_ref="sha256:" + ("3" * 64), scope=scope
+    )
+    l3_ok = _make_lesson(
+        lesson_id="r4-l3", repo_id="repo-gamma", l0="Live tool guidance", scope=scope,
+        proofs=(l3_pr,), state=LessonState.ACTIVE, conflict_review_passed=True,
+    )
+    rec = FakeEgressReceiver()
+    g2_batch = send_egress_lesson_batch((pm1_active, l3_ok), policy=pol_g2, receiver=rec)
+    assert g2_batch.included_lesson_ids == ("r4-l3",)
+    assert g2_batch.excluded_reasons["r4-pm1"] == "rejected_stale_trust_generation"
+    assert len(rec.sent_batches) == 1
+
+    # DORMANT merged lesson: ancestor reassessment passes under gen-1 with merge_approval, fails under gen-2/missing,
+    # and reactivates cleanly with a new direct gen-2 confirmation via reactivate_from_dormant.
+    pm1_dorm = replace(pm1_active, state=LessonState.DORMANT, conflict_review_passed=False)
+    dorm_anc_ok = evaluate_lesson_lifecycle_oracle(
+        pm1_dorm, active_lessons=(), policy=pol_g1, merge_approval=pm1_appr,
+    )
+    assert dorm_anc_ok.proof_verification.verified is True
+    assert dorm_anc_ok.proof_verification.independent_proof_count == 2
+    assert (
+        evaluate_lesson_lifecycle_oracle(pm1_dorm, active_lessons=(), policy=pol_g1).proof_verification.verified
+        is False
+    )
+    assert (
+        evaluate_lesson_lifecycle_oracle(pm1_dorm, active_lessons=(), policy=pol_g2, merge_approval=pm1_appr)
+        .proof_verification.verified
+        is False
+    )
+    direct_g2_appr = LessonApprovalEvidence(
+        approval_id="ap-r4-d2", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=2,
+        action="lesson_confirm", lesson_id="r4-pm1", lesson_revision=1, content_digest=pm1_dorm.content_digest,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    direct_g2_proof = normalize_evidence_submission(
+        proof_id="pr-r4-d2", lesson_id="r4-pm1", lesson_revision=1,
+        taxonomy_kind=ProofTaxonomyKind.PREFERENCE_CONFIRMATION, channel=IngestionChannel.APPROVAL_GATE,
+        task_id="tk-r4-d2", session_ref=None, source_snapshot_id="snap-2", claim_criterion="Direct gen2",
+        conclusion_scope=scope, approval=direct_g2_appr,
+    )
+    requeued_g2 = reactivate_from_dormant(
+        pm1_dorm, direct_g2_proof, policy_epoch=2, recorded_at="2026-12-06T15:05:00Z", policy=pol_g2,
+    ).lesson
+    react_g2_oracle = evaluate_lesson_lifecycle_oracle(requeued_g2, active_lessons=(), policy=pol_g2)
+    assert react_g2_oracle.serving_eligibility.eligible is True
+    assert react_g2_oracle.final_lesson.state is LessonState.ACTIVE
+
+    # 2. Mixed WORLD merge (TOOL_OBSERVED label + retained USER_CONFIRMED ancestor) cannot smuggle stale gen-1 proofs.
+    narrow_scope = ApplicabilityCondition(topic="r4_merge_guard", os_families=("windows",), harnesses=("codex",))
+    w_uc_base = replace(
+        _make_lesson(lesson_id="r4-wuc", repo_id="repo-alpha", l0="World UC", scope=scope, proofs=()),
+        kind=LessonKind.WORLD, taxonomy_kind=ProofTaxonomyKind.WORLD, claim_type=ClaimType.PREFERENCE,
+    )
+    w_uc_appr = LessonApprovalEvidence(
+        approval_id="ap-wuc", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="lesson_confirm", lesson_id="r4-wuc", lesson_revision=1, content_digest=w_uc_base.content_digest,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    w_uc_pr = normalize_evidence_submission(
+        proof_id="pr-wuc", lesson_id="r4-wuc", lesson_revision=1, taxonomy_kind=ProofTaxonomyKind.WORLD,
+        channel=IngestionChannel.APPROVAL_GATE, task_id="tk-wuc", session_ref=None,
+        source_snapshot_id="snap-w", claim_criterion="Pref world", conclusion_scope=scope, approval=w_uc_appr,
+    )
+    w_uc = replace(
+        w_uc_base, state=LessonState.ACTIVE, source=EvidenceSource.USER_CONFIRMED,
+        proof_lineage=(w_uc_pr,), conflict_review_passed=True,
+    )
+    wt1 = replace(
+        _tool_proof(
+            proof_id="r4wt1", lesson_id="r4-wt", task_id="twt1", session_ref="sha256:" + ("7" * 64), scope=scope
+        ),
+        taxonomy_kind=ProofTaxonomyKind.WORLD, observation_summary="Obs 1",
+    )
+    wt2 = replace(
+        _tool_proof(
+            proof_id="r4wt2", lesson_id="r4-wt", task_id="twt2", session_ref="sha256:" + ("8" * 64), scope=scope
+        ),
+        taxonomy_kind=ProofTaxonomyKind.WORLD, observation_summary="Obs 2",
+    )
+    w_tool = replace(
+        _make_lesson(lesson_id="r4-wt", repo_id="repo-alpha", l0="World Tool", scope=scope, proofs=(wt1, wt2)),
+        kind=LessonKind.WORLD, taxonomy_kind=ProofTaxonomyKind.WORLD, claim_type=ClaimType.PREFERENCE,
+        state=LessonState.ACTIVE, source=EvidenceSource.TOOL_OBSERVED, conflict_review_passed=True,
+    )
+    wmix_dig = compute_lesson_content_digest("World Mix", "Mixed content", narrow_scope)
+    wmix_appr = LessonApprovalEvidence(
+        approval_id="ap-wmix", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=1,
+        action="approve", lesson_id="r4-wmix", lesson_revision=1, content_digest=wmix_dig,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    w_mix_res = merge_lessons(
+        w_uc, w_tool, merged_lesson_id="r4-wmix", merged_l0="World Mix", merged_content="Mixed content",
+        merged_applicability=narrow_scope, actor="user:cli", merged_at="2026-12-06T15:10:00Z", policy_epoch=1,
+        approval=wmix_appr, policy=pol_g1, allow_proposed_taxonomy=True,
+    )
+    assert w_mix_res.merged_lesson.source is EvidenceSource.TOOL_OBSERVED
+    w_mix_active = evaluate_lesson_lifecycle_oracle(
+        w_mix_res.merged_lesson, active_lessons=(), policy=pol_g1,
+        allow_proposed_taxonomy=True, merge_approval=wmix_appr,
+    ).final_lesson
+    assert w_mix_active.state is LessonState.ACTIVE
+    w_g2_leaf = _pref_leaf("r4-wg2", "ap-wg2", trust_gen=2)
+    w_g2_leaf = replace(w_g2_leaf, kind=LessonKind.WORLD, taxonomy_kind=ProofTaxonomyKind.WORLD)
+    w_top_dig = compute_lesson_content_digest("World Top", "Mixed+G2", narrow_scope)
+    w_top_appr = LessonApprovalEvidence(
+        approval_id="ap-wtop", store_id="store-sp5-main", owner_id="owner-dan", trust_generation=2,
+        action="approve", lesson_id="r4-wtop", lesson_revision=1, content_digest=w_top_dig,
+        channel="passkey_uv", assurance="human_verified", actor="user:cli",
+    )
+    with pytest.raises(BrainError) as exc_mixed_stale:
+        merge_lessons(
+            w_mix_active, w_g2_leaf, merged_lesson_id="r4-wtop", merged_l0="World Top", merged_content="Mixed+G2",
+            merged_applicability=narrow_scope, actor="user:cli", merged_at="2026-12-06T15:15:00Z",
+            policy_epoch=2, approval=w_top_appr, policy=pol_g2, allow_proposed_taxonomy=True,
+        )
+    assert "rejected_stale_trust_generation" in str(exc_mixed_stale.value)
+
+    # 3. Live policy_provider re-check stops mid-loop Conflict Review & excludes revoked batch items before send.
+    cand_ev = _make_lesson(
+        lesson_id="r4-cand", repo_id="repo-alpha", l0="Live cand rule", scope=scope,
+        proofs=(
+            _tool_proof(
+                proof_id="pr-c", lesson_id="r4-cand", task_id="tk-c", session_ref="sha256:" + ("1" * 64), scope=scope
+            ),
+        ),
+    )
+    peer1 = _make_lesson(
+        lesson_id="r4-p1", repo_id="repo-alpha", l0="Peer one", scope=scope,
+        proofs=(
+            _tool_proof(
+                proof_id="pr-p1", lesson_id="r4-p1", task_id="tk-p1", session_ref="sha256:" + ("2" * 64), scope=scope
+            ),
+        ),
+        state=LessonState.ACTIVE, conflict_review_passed=True,
+    )
+    peer2 = _make_lesson(
+        lesson_id="r4-p2", repo_id="repo-beta", l0="Peer two", scope=scope,
+        proofs=(
+            _tool_proof(
+                proof_id="pr-p2", lesson_id="r4-p2", task_id="tk-p2", session_ref="sha256:" + ("4" * 64), scope=scope
+            ),
+        ),
+        state=LessonState.ACTIVE, conflict_review_passed=True,
+    )
+
+    class _MutatingChecker(FakeConflictChecker):
+        def __init__(self, on_call: Callable[[], None]) -> None:
+            super().__init__()
+            self._on_call = on_call
+
+        def check_conflict(self, payload: JevConflictPayload) -> JevConflictVerdict:
+            res = super().check_conflict(payload)
+            self._on_call()
+            return res
+
+    revoked_beta_pol = replace(
+        _policy(jev_enabled=True, repo_egress={"repo-alpha": True, "repo-beta": False, "repo-gamma": True}),
+        policy_epoch=2,
+    )
+    disabled_jev_pol = replace(_policy(jev_enabled=False), policy_epoch=2)
+    for mode_lbl, mut_pol in (("revoke_repo_beta", revoked_beta_pol), ("disable_jev", disabled_jev_pol)):
+        state_box = [pol_g1]
+
+        def _make_updater(
+            box: list[LessonEgressPolicy], target_pol: LessonEgressPolicy
+        ) -> tuple[Callable[[], None], Callable[[], LessonEgressPolicy]]:
+            return (lambda: box.__setitem__(0, target_pol)), (lambda: box[0])
+
+        on_call_fn, provider_fn = _make_updater(state_box, mut_pol)
+        mut_chk = _MutatingChecker(on_call_fn)
+        cr_res, cr_tr = run_conflict_review(
+            cand_ev, (peer1, peer2), policy=pol_g1, conflict_checker=mut_chk,
+            policy_provider=provider_fn,
+        )
+        assert cr_tr is None, mode_lbl
+        assert cr_res.passed is False, mode_lbl
+        assert cr_res.jev_invocations == 1, mode_lbl
+        assert len(mut_chk.received_payloads) == 1, mode_lbl
+
+    # Positive twin: stable policy_provider clears both overlaps cleanly (2 invocations, ACTIVE).
+    pos_chk = FakeConflictChecker()
+    cr_ok, cr_ok_tr = run_conflict_review(
+        cand_ev, (peer1, peer2), policy=pol_g1, conflict_checker=pos_chk, policy_provider=lambda: pol_g1,
+    )
+    assert cr_ok.passed is True and cr_ok.jev_invocations == 2 and cr_ok_tr is not None
+    assert cr_ok_tr.lesson.state is LessonState.ACTIVE
+
+    # send_egress_lesson_batch re-reads policy_provider right before send_batch: revokes peer2 while L3 still sends.
+    batch_box = [pol_g1, replace(pol_g1, policy_epoch=2, repo_policies={
+        "repo-alpha": RepoPolicy("repo-alpha", "owner-dan", True),
+        "repo-beta": RepoPolicy("repo-beta", "owner-dan", False),
+        "repo-gamma": RepoPolicy("repo-gamma", "owner-dan", True),
+    })]
+    batch_calls = [0]
+
+    def _batch_provider() -> LessonEgressPolicy:
+        idx = min(batch_calls[0], len(batch_box) - 1)
+        batch_calls[0] += 1
+        return batch_box[idx]
+
+    rec_live = FakeEgressReceiver()
+    live_res = send_egress_lesson_batch(
+        (peer2, l3_ok), policy=pol_g1, receiver=rec_live, policy_provider=_batch_provider,
+    )
+    assert live_res.sent is True
+    assert live_res.included_lesson_ids == ("r4-l3",)
+    assert live_res.local_only_lesson_ids == ("r4-p2",)
+    assert len(rec_live.sent_batches) == 1
+    assert rec_live.sent_batches[0].policy_epoch == 2
+
+    # Provider error fails closed with 0 receiver calls.
+    rec_err = FakeEgressReceiver()
+
+    def _err_provider() -> LessonEgressPolicy:
+        raise BrainError(ErrorCode.STORE_BUSY, "policy store down")
+
+    err_batch = send_egress_lesson_batch((l3_ok,), policy=pol_g1, receiver=rec_err, policy_provider=_err_provider)
+    assert err_batch.sent is False and err_batch.excluded_reasons["r4-l3"] == "policy_unavailable"
+    assert len(rec_err.sent_batches) == 0

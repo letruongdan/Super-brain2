@@ -413,7 +413,7 @@ def validate_import_candidate(
         [r.license_info for r in candidate.resources],
         allow_internal_restricted=policy.allow_internal_restricted,
     )
-    byte_reasons, byte_gaps, forced_int, forced_red, verified_notice = reconcile_bundle_license_bytes(
+    byte_reasons, byte_gaps, forced_int, forced_red, verified_notice_labels = reconcile_bundle_license_bytes(
         candidate.skill_license,
         candidate.resources,
     )
@@ -438,7 +438,10 @@ def validate_import_candidate(
             gaps.append("public_export_requires_verified_per_skill_license")
         if redist_right not in (RightClassification.ALLOWED, RightClassification.CONDITIONAL):
             reasons.append("redistribution_not_permitted")
-        if candidate.skill_license.spdx_or_label in ATTRIBUTION_OR_NOTICE_LICENSES and not verified_notice:
+        required_notice_labels = {
+            lic.spdx_or_label for lic in all_licenses if lic.spdx_or_label in ATTRIBUTION_OR_NOTICE_LICENSES
+        }
+        if not (required_notice_labels <= verified_notice_labels):
             reasons.append("missing_notice_or_license_file_for_public_export")
             gaps.append("missing_notice_or_license_file")
 

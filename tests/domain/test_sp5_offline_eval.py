@@ -444,10 +444,48 @@ def test_r3_offline_replay_enforces_confidence_threshold_and_standard_served() -
     assert by_task[std_task.task_id].delivered_ids == (other_cid,)
     assert by_task[std_task.task_id].recall == (0.0 if other_cid not in rel_cids else by_task[std_task.task_id].recall)
 
-    # Same threshold behavior in synthetic verifier when confidence_threshold excludes borderline 0.65 item.
+    # 3b. Tight cap=1 and exact token budget equal to the 0.30 relevant candidate proves filtering runs BEFORE packing:
+    # if 0.29 were packed first, it would consume the sole slot/token budget and leave delivered_ids empty.
+    tok_by_id = {c.candidate_id: c.l0_tokens for c in corpus.candidates}
+    tight_ranks: dict[str, tuple[RankedCandidate, ...]] = {
+        tk.task_id: (
+            (RankedCandidate(other_cid, 0.29), RankedCandidate(target_rel, 0.30))
+            if tk.task_id == std_task.task_id
+            else ()
+        )
+        for tk in corpus.tasks
+    }
+    tight_rep = run_offline_replay(
+        corpus,
+        baseline_selector=empty_sel,
+        candidate_selector=_ScriptedReplaySelector("tight-threshold", tight_ranks),
+        budget=ReplayBudgetConfig(
+            candidate_count_cap=1,
+            context_token_budget=tok_by_id[target_rel],
+            confidence_threshold=0.30,
+        ),
+    )
+    tight_std = {e.task_id: e for e in tight_rep.per_task_candidate}[std_task.task_id]
+    assert tight_std.delivered_ids == (target_rel,)
+    assert tight_std.recall == pytest.approx(1.0 / len(rel_cids))
+    assert tight_std.ndcg == pytest.approx(1.0)
+
+    # 4. Synthetic verifier passes ALL metrics against updated expected_metrics under confidence_threshold=0.70.
     syn = _load_json("eval_synthetic_rankings_v1.json")
     syn_thr = copy.deepcopy(syn)
     cast(dict[str, JsonValue], syn_thr["budget"])["confidence_threshold"] = 0.70
+    syn_exp = cast(dict[str, JsonValue], syn_thr["expected_metrics"])
+    base_exp = cast(dict[str, JsonValue], syn_exp["baseline"])
+    cand_exp = cast(dict[str, JsonValue], syn_exp["candidate"])
+    gate_exp = cast(dict[str, JsonValue], syn_exp["gate"])
+    # Under confidence_threshold=0.70: baseline's syn-c2 (0.6) in syn-t2-nomatch is dropped (tokens 122.5 -> 97.5),
+    # and candidate's syn-c6 (0.4) in syn-t3-multi is dropped before cap=2 (cap_truncated_count 1 -> 0).
+    base_exp["no_match_abstention_accuracy"] = 1.0
+    base_exp["no_match_false_positive_rate"] = 0.0
+    base_exp["mean_tokens_used"] = 97.5
+    cand_exp["cap_truncated_count"] = 0
+    gate_exp["no_match_fp_delta"] = 0.0
     syn_res = verify_evaluator_against_synthetic(syn_thr)
-    # In syn baseline, syn-t2-nomatch scores syn-c2=0.6 (<0.70) so baseline stops false-positiving under threshold 0.70.
+    assert syn_res.passed is True, syn_res.mismatches
+    assert syn_res.mismatches == ()
     assert syn_res.report.baseline.no_match_false_positive_rate == 0.0
