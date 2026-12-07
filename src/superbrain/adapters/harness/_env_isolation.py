@@ -442,6 +442,7 @@ def _safe_clean_pinned_dir(
     expected_file_phys: Mapping[Path, PhysicalObjectId] | None = None,
     *,
     allow_unrecorded_files: bool = True,
+    allow_unrecorded_dirs: bool = False,
 ) -> bool:
     if is_reparse_or_symlink(dir_path) or not is_valid_non_symlink_dir(dir_path):
         return False
@@ -474,10 +475,19 @@ def _safe_clean_pinned_dir(
                             if USE_WIN32_HANDLES
                             else stat_physical_identity(entry_path)
                         )
-                        if exp_sub is None or sub_phys != exp_sub:
+                        if sub_phys is None or sub_phys.is_link or not sub_phys.is_dir:
                             unsafe_entry = True
                             continue
-                        child_dirs.append((entry_path, exp_sub))
+                        if exp_sub is None:
+                            if not allow_unrecorded_dirs:
+                                unsafe_entry = True
+                                continue
+                            child_dirs.append((entry_path, sub_phys))
+                        elif sub_phys != exp_sub:
+                            unsafe_entry = True
+                            continue
+                        else:
+                            child_dirs.append((entry_path, exp_sub))
                     else:
                         child_state, child_phys = pin.inspect_regular_child_identity(entry.name, entry_path)
                         if child_state != "valid" or child_phys is None:
@@ -502,6 +512,7 @@ def _safe_clean_pinned_dir(
                     expected_dir_phys,
                     expected_file_phys,
                     allow_unrecorded_files=allow_unrecorded_files,
+                    allow_unrecorded_dirs=allow_unrecorded_dirs,
                 ):
                     unsafe_entry = True
 
@@ -519,6 +530,7 @@ def cleanup_owned_isolated_home_tree(
     expected_dir_phys: Mapping[Path, PhysicalObjectId] | None = None,
     expected_file_phys: Mapping[Path, PhysicalObjectId] | None = None,
     allow_unrecorded_files: bool = True,
+    allow_unrecorded_dirs: bool = False,
 ) -> bool:
     """Safely remove run-owned isolated home directory without traversing symlinks/reparses."""
     if expected_root_phys is None:
@@ -533,6 +545,7 @@ def cleanup_owned_isolated_home_tree(
         expected_dir_phys if expected_dir_phys is not None else {},
         expected_file_phys,
         allow_unrecorded_files=allow_unrecorded_files,
+        allow_unrecorded_dirs=allow_unrecorded_dirs,
     )
 
 

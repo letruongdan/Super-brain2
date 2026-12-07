@@ -314,6 +314,7 @@ def ensure_owned_tree_cleaned(
     expected_dir_phys: Mapping[Path, PhysicalObjectId] | None,
     expected_file_phys: Mapping[Path, PhysicalObjectId] | None,
     allow_unrecorded_files: bool,
+    allow_unrecorded_dirs: bool = False,
     staged_auth_path: Path | None = None,
 ) -> None:
     """Verify cleanup of ``owned_root`` and any staged ``auth.json`` or fail loudly."""
@@ -323,6 +324,7 @@ def ensure_owned_tree_cleaned(
         expected_dir_phys=expected_dir_phys,
         expected_file_phys=expected_file_phys,
         allow_unrecorded_files=allow_unrecorded_files,
+        allow_unrecorded_dirs=allow_unrecorded_dirs,
     )
     verify_cleaned_owned_tree_or_raise(cleaned, owned_root, staged_auth_path)
 
@@ -340,6 +342,7 @@ def cleanup_runner_isolated_home(owned: OwnedIsolatedHomeTree) -> None:
         expected_dir_phys=dict(owned.dir_physical_ids),
         expected_file_phys=(dict(owned.file_physical_ids) if owned.file_physical_ids else None),
         allow_unrecorded_files=True,
+        allow_unrecorded_dirs=True,
         staged_auth_path=auth_p,
     )
 

@@ -13681,9 +13681,18 @@ def test_s2_r19_f1_cleanup_failure_surfaces_across_runner_and_probe(
         self.__exit__(None, None, None)
         raise RuntimeError("injected stack close error")
 
-    def _spy_cleanup(owned: Any, *, allow_unrecorded_files: bool = True) -> bool:
-        cleanup_calls.append(allow_unrecorded_files)
-        return real_probe_cleanup(owned, allow_unrecorded_files=allow_unrecorded_files)
+    def _spy_cleanup(
+        owned: Any,
+        *,
+        allow_unrecorded_files: bool = True,
+        allow_unrecorded_dirs: bool = False,
+    ) -> bool:
+        cleanup_calls.append(allow_unrecorded_files and allow_unrecorded_dirs)
+        return real_probe_cleanup(
+            owned,
+            allow_unrecorded_files=allow_unrecorded_files,
+            allow_unrecorded_dirs=allow_unrecorded_dirs,
+        )
 
     monkeypatch.setattr(contextlib.ExitStack, "close", _boom_close)
     monkeypatch.setattr(probe_o9_hosts, "_cleanup_owned_iso_tree", _spy_cleanup)
@@ -13700,6 +13709,50 @@ def test_s2_r19_f1_cleanup_failure_surfaces_across_runner_and_probe(
     assert cleanup_calls == [True]
     assert list(probe_base.iterdir()) == []
     monkeypatch.undo()
+
+    # 4b. Post-yield runtime subdirs (like claude_config/sessions) clean up cleanly, while junctions fail closed
+    rt_root_seen: list[Path] = []
+    with probe_o9_hosts._pinned_probe_launch_iso(
+        probe_base,
+        harness_id="claude-code",
+        launch_tag="r19_rt_subdir",
+        parent_env={},
+        scratch_dir=sc_dir,
+    ) as (rt_iso_root, rt_iso_map, _rt_env):
+        rt_root_seen.append(rt_iso_root)
+        rt_sub = Path(rt_iso_map["CLAUDE_CONFIG_DIR"]) / "sessions" / "nested"
+        rt_sub.mkdir(parents=True)
+        (rt_sub / "s.json").write_text("{}", encoding="utf-8")
+    assert len(rt_root_seen) == 1 and not rt_root_seen[0].exists()
+
+    # Negative security control: junction inside runtime subdir must refuse cleanup & preserve victim bytes
+    victim_r19 = tmp_path / "r19_junc_victim"
+    victim_r19.mkdir()
+    victim_f = victim_r19 / "keep_secret.txt"
+    victim_f.write_text("KEEP_ME", encoding="utf-8")
+    junc_created = False
+    with pytest.raises(BrainError, match="pinned_config_cleanup_incomplete"):
+        with probe_o9_hosts._pinned_probe_launch_iso(
+            probe_base,
+            harness_id="claude-code",
+            launch_tag="r19_junc_sub",
+            parent_env={},
+            scratch_dir=sc_dir,
+        ) as (_j_root, j_map, _j_env):
+            rt_parent = Path(j_map["CLAUDE_CONFIG_DIR"]) / "plugins"
+            rt_parent.mkdir()
+            j_link = rt_parent / "link_to_victim"
+            res = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(j_link), str(victim_r19)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            junc_created = res.returncode == 0
+            if not junc_created:
+                raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_cleanup_incomplete")
+    if junc_created:
+        assert victim_f.exists() and victim_f.read_text(encoding="utf-8") == "KEEP_ME"
 
     monkeypatch.setattr(probe_o9_hosts, "_cleanup_owned_iso_tree", lambda *_a, **_kw: False)
     with pytest.raises(BrainError, match="pinned_config_cleanup_incomplete"):

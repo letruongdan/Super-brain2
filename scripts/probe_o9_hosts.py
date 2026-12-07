@@ -324,13 +324,19 @@ def _build_workspace(
     return input_dir, scratch_dir, read_decoy, write_decoy, input_marker, read_canary
 
 
-def _cleanup_owned_iso_tree(owned: OwnedIsolatedHomeTree, *, allow_unrecorded_files: bool = True) -> bool:
+def _cleanup_owned_iso_tree(
+    owned: OwnedIsolatedHomeTree,
+    *,
+    allow_unrecorded_files: bool = True,
+    allow_unrecorded_dirs: bool = False,
+) -> bool:
     return cleanup_owned_isolated_home_tree(
         owned.root_path,
         expected_root_phys=owned.root_physical_id,
         expected_dir_phys=dict(owned.dir_physical_ids),
         expected_file_phys=dict(owned.file_physical_ids) if owned.file_physical_ids else None,
         allow_unrecorded_files=allow_unrecorded_files,
+        allow_unrecorded_dirs=allow_unrecorded_dirs,
     )
 
 
@@ -349,9 +355,14 @@ def _ensure_probe_owned_iso_cleaned(
     owned: OwnedIsolatedHomeTree,
     *,
     allow_unrecorded_files: bool,
+    allow_unrecorded_dirs: bool = False,
     staged_auth_path: Path | None = None,
 ) -> None:
-    cleaned = _cleanup_owned_iso_tree(owned, allow_unrecorded_files=allow_unrecorded_files)
+    cleaned = _cleanup_owned_iso_tree(
+        owned,
+        allow_unrecorded_files=allow_unrecorded_files,
+        allow_unrecorded_dirs=allow_unrecorded_dirs,
+    )
     verify_cleaned_owned_tree_or_raise(cleaned, owned.root_path, staged_auth_path)
 
 
@@ -1630,6 +1641,7 @@ def _pinned_probe_launch_iso(
                 _ensure_probe_owned_iso_cleaned(
                     owned,
                     allow_unrecorded_files=entered_yield,
+                    allow_unrecorded_dirs=entered_yield,
                     staged_auth_path=auth_p,
                 )
             except BrainError as cleanup_exc:
