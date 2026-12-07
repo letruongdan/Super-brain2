@@ -83,3 +83,11 @@ Theo kiểm tra trạng thái repo ngày 05/12/2026:
 | 9. The world outside the daemon | `holds` | Mọi thay đổi `host_version`, `command_argv`, `profile_config_digest` hoặc `os_name` làm receipt hết hiệu lực ngay; thử nghiệm đối chứng trên `claude-code` và `codex-cli` thật chứng minh Codex vẫn bật shell tool nên bị đánh dấu `unsupported`. |
 | 10. Evidence and oracles | `fixed here` | Có RED trước code, GREEN trên cả Python 3.14.3 và 3.11.9, đối chứng dương (`test_verified_profile_limits_read_write_and_tools`), 2 mutant hành vi bị bắt (`command_argv` drift & `fixture` trong production), và 3 receipt O9 thật/fixture tách nhãn rõ ràng. |
 | 11. The document agrees with itself | `holds` | Số liệu tại thời điểm 2026-12-05 (`bd4ef4b`); phần cập nhật O9 hiện hành (digest receipt, `--output-format stream-json --verbose`, `0.25s`, `codex-cli 0.174.0`, `win32`-only) đồng bộ theo [2026-12-06-sp4-0-o9-cleanup-hardening.md](2026-12-06-sp4-0-o9-cleanup-hardening.md). |
+
+---
+
+## 5. Locked Owner Decisions (`2026-12-07` — Superseded `proposed` §19 Status)
+
+> [!IMPORTANT]
+> The six `proposed` §19 items in §3 above have been ratified and locked by owner decisions on `2026-12-07`. See [2026-12-07-sp4-decisions-locked.md](2026-12-07-sp4-decisions-locked.md) for the canonical locked §19 rules, pinned digests (`4f39930`, `3581ba0`, `schemas/mcp-tools-v2.json` `sha256:109906c1da27b9a35af6bd4a7ae374c83e769e81d30674d7baadcbe267db0b46`, O9 clean `600c5ce` `build_digest` & verdicts, store `v14`, policy `v11`), and SP3/SP4 runtime contracts.
+

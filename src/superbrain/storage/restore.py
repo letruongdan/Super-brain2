@@ -30,8 +30,6 @@ from superbrain.storage._policy_restore import (
     preview_policy_restore,
     stage_policy_restore_effects,
 )
-from superbrain.storage._policy_sessions import SessionPolicyRestoreStageHook
-from superbrain.storage._policy_skills import SkillPolicyRestoreStageHook
 from superbrain.storage._restore_epoch import (
     PENDING_RESTORE_TOMBSTONES_FILE,
     RESTORE_EPOCH_FILE,
@@ -132,7 +130,11 @@ def check_store_restore_fences(
             policy_schema + 3
             if target >= 13 and policy_schema > target - 3
             else next(
-                (s for p, s in ((10, 13), (9, 12), (8, 11), (7, 10), (6, 9)) if target < s and policy_schema >= p),
+                (
+                    s
+                    for p, s in ((11, 14), (10, 13), (9, 12), (8, 11), (7, 10), (6, 9))
+                    if target < s and policy_schema >= p
+                ),
                 None,
             )
         )
@@ -314,11 +316,9 @@ def restore_store(
         copy_blobs(backup / "cas", stage / "cas", manifest.blobs, os_)
         new_directory(stage / "staging", os_)
         if target >= 5:
-            from superbrain.storage.skills import SkillRestoreStageHook
+            from superbrain.storage._skill_review_restore import with_default_store_restore_hooks
 
-            effective_store_hooks: Sequence[RestoreStageHook] = stage_hooks
-            if target >= 12 and not any(isinstance(h, SkillRestoreStageHook) for h in stage_hooks):
-                effective_store_hooks = (SkillRestoreStageHook(policy), *stage_hooks)
+            effective_store_hooks = with_default_store_restore_hooks(target, policy, stage_hooks)
             live_store_path = root.store_db if os.path.lexists(root.store_db) else None
             write_restore_epoch(stage, new_restore_epoch, os_)
             stage_store_restore_effects(
@@ -339,7 +339,9 @@ def restore_store(
         drain_published_restore_effects(
             root, lease, os_, policy, now=now, target_schema=target, stage_hooks=stage_hooks
         )
-    return RestoreReport(restored_from=backup, replaced_dir=replaced, new_epoch=lease.epoch, trust_generation=None)
+    return RestoreReport(
+        restored_from=backup, replaced_dir=replaced, new_epoch=lease.epoch, trust_generation=None
+    )
 
 
 def _write_generation(path: Path, generation: int, os_: OsAdapters, *, published: bool) -> None:
@@ -463,7 +465,14 @@ def _check_live_store_fence(
         req_p = (
             max_sv - 3
             if target >= 10 and max_sv > target + 3
-            else next((p for s, p in ((13, 10), (12, 9), (11, 8), (10, 7), (9, 6)) if target < p and max_sv >= s), None)
+            else next(
+                (
+                    p
+                    for s, p in ((14, 11), (13, 10), (12, 9), (11, 8), (10, 7), (9, 6))
+                    if target < p and max_sv >= s
+                ),
+                None,
+            )
         )
         if req_p is not None:
             raise BrainError(
@@ -569,25 +578,17 @@ def restore_policy(
                 raise sqlite_error("cannot migrate the staged policy store", exc) from exc
         _write_generation(staged, generation, os_, published=published)
         if target >= 4:
-            effective_hooks: Sequence[PolicyRestoreStageHook] = stage_hooks
-            if (
-                target >= 5
-                and live_carry_forward
-                and not allow_corrupt_live
-                and not any(isinstance(h, SessionPolicyRestoreStageHook) for h in effective_hooks)
-            ):
-                effective_hooks = (SessionPolicyRestoreStageHook(), *effective_hooks)
-            if target >= 9 and not any(isinstance(h, SkillPolicyRestoreStageHook) for h in effective_hooks):
-                effective_hooks = (*effective_hooks, SkillPolicyRestoreStageHook())
+            from superbrain.storage._policy_skill_review import with_default_policy_restore_hooks
+
+            effective_hooks = with_default_policy_restore_hooks(
+                target,
+                live_carry_forward=live_carry_forward,
+                allow_corrupt_live=allow_corrupt_live,
+                stage_hooks=stage_hooks,
+            )
             stage_policy_restore_effects(
-                root,
-                staged,
-                manifest=manifest,
-                generation=generation,
-                now=now,
-                os_=os_,
-                live_carry_forward=live_carry_forward and not allow_corrupt_live,
-                stage_hooks=effective_hooks,
+                root, staged, manifest=manifest, generation=generation, now=now,
+                os_=os_, live_carry_forward=live_carry_forward and not allow_corrupt_live, stage_hooks=effective_hooks,
             )
         crashpoint("restoring.policy.after_generation_persist")
 

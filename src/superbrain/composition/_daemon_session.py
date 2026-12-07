@@ -9,6 +9,10 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import Future
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from superbrain.ports.skill_review import ReviewHostReceipt, ReviewProfileFingerprint
 
 from superbrain.application.approvals import OperatorHandle
 from superbrain.application.continuity_worker import ContinuityWorkerCoordinator
@@ -49,15 +53,12 @@ from superbrain.core.kernel import (
     StoredResult,
     ToolCommand,
     WorkerCommand,
-    WorkerCompleted,
-    WorkerFailed,
     WorkerUsage,
     WorkspaceBinding,
     WorkspaceRegistration,
 )
 from superbrain.core.wire import encode_envelope, make_success_envelope
 from superbrain.ports.clock import Clock, MonotonicClock
-from superbrain.ports.continuity import CONTINUITY_REFRESH_JOB_KIND
 from superbrain.ports.policy import Intent
 from superbrain.storage.idempotency import StagedKernelStore
 from superbrain.storage.runtime import Runtime
@@ -84,10 +85,21 @@ class DaemonTestHooks:
     after_reserve_before_enqueue: Callable[[Reservation], None] | None = None
     before_runtime_close: Callable[[Runtime], None] | None = None
     host_version_resolver: Callable[[str], str | None] | None = None
+    review_profile_resolver: (
+        Callable[[Runtime], tuple[ReviewHostReceipt, ReviewProfileFingerprint] | None] | None
+    ) = None
 
 
 _DEFAULT_HANDOFF_TOOLS: frozenset[str] = frozenset(
-    {"prepare_task", "search_knowledge", "get_artifact", "submit_episode", "record_outcome", "get_health"}
+    {
+        "prepare_task",
+        "search_knowledge",
+        "get_artifact",
+        "submit_episode",
+        "record_outcome",
+        "request_improvement",
+        "get_health",
+    }
 )
 
 _STORED_REF_TOOL: dict[str, str] = {
@@ -97,6 +109,7 @@ _STORED_REF_TOOL: dict[str, str] = {
     "episode_result": "submit_episode",
     "skill_episode_result": "submit_episode",
     "outcome_result": "record_outcome",
+    "improvement_result": "request_improvement",
     "health_result": "get_health",
 }
 
@@ -170,10 +183,7 @@ class _DaemonCompositeDomain:
         if self._fallback is not None:
             return self._fallback.supports_tool(tool, deep=deep)
         if self._fallback_factory is not None:
-            return (
-                tool in {"prepare_task", "search_knowledge", "get_artifact", "submit_episode", "record_outcome"}
-                and not deep
-            )
+            return tool in (_DEFAULT_HANDOFF_TOOLS - {"get_health"}) and not deep
         return False
 
     def execute_readonly(self, call: Call, ctx: CallContext) -> dict[str, JsonValue]:
@@ -522,36 +532,13 @@ class _AdmittedOwnerSession(OwnerSession):
         return self._bridge.cancel_uncommitted_for_shutdown()
 
     def _schedule_continuity_tasks(self, task_ids: tuple[str, ...]) -> None:
-        now = self._clock.now()
-        for task_id in task_ids:
-            try:
-                self._continuity_worker.enqueue_if_due(task_id=task_id, now=now)
-            except BrainError as err:
-                # The durable scan retries; the capture ACK already committed.
-                _LOGGER.warning("continuity schedule failed (code=%s)", err.code.value)
+        _daemon_session_work.schedule_continuity_tasks(self, task_ids)
 
     def _scan_continuity_if_due(self) -> None:
-        """Durable wake: committed-but-unsummarized events are rescheduled after a crash and at the 60 s mark."""
-        now = self._clock.now()
-        if self._next_continuity_scan is not None and now < self._next_continuity_scan:
-            return
-        self._next_continuity_scan = now + _CONTINUITY_SCAN_INTERVAL
-        try:
-            self._continuity_worker.enqueue_due(now=now)
-        except BrainError as err:
-            _LOGGER.warning("continuity scan failed (code=%s)", err.code.value)
+        _daemon_session_work.scan_continuity_if_due(self)
 
     def _dispatch_worker_command(self, cmd: WorkerCommand) -> None:
-        if isinstance(cmd, (WorkerCompleted, WorkerFailed)):
-            row = self._job_store.transact(lambda tx: tx.read_job(cmd.lease.job_id))
-            if row is not None and row.kind == CONTINUITY_REFRESH_JOB_KIND:
-                spec = self._leased.take_spec(cmd.lease) or self._job_service.job_spec(cmd.lease)
-                if isinstance(cmd, WorkerCompleted):
-                    self._continuity_worker.commit_worker_completed(cmd, now=self._clock.now(), spec=spec)
-                else:
-                    self._continuity_worker.handle_worker_failed(cmd, now=self._clock.now(), spec=spec)
-                return
-        self._job_service.apply_command(cmd)
+        _daemon_session_work.dispatch_worker_command(self, cmd)
 
     def apply_worker_command(self, cmd: WorkerCommand) -> JobRecord | InvocationRecord:
         self._dispatch_worker_command(cmd)

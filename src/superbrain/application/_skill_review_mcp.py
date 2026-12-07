@@ -1,0 +1,316 @@
+"""MCP request/render/seam handlers and daemon auto-scan for SP4-1 ``SkillReviewService``."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import TYPE_CHECKING
+
+from superbrain.application import _skill_review_lifecycle as slife
+from superbrain.application.dispatch import PreparedEffect
+from superbrain.core.canonical import digest_bytes
+from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.jsonvalue import JsonValue
+from superbrain.core.kernel import (
+    Call,
+    CallContext,
+    JobState,
+    ObjectRef,
+    Principal,
+    Scope,
+    StoredResult,
+    require_opaque_id,
+)
+from superbrain.domain.improvement.admission import (
+    MAX_REVIEW_WINDOWS_PER_TASK,
+    has_w2_qualifying_signal,
+)
+from superbrain.domain.improvement.review_input import compute_review_window_digest
+from superbrain.ports._skill_review_store import SkillReviewPolicyPort, SkillReviewStorePort
+from superbrain.ports.clock import Clock
+from superbrain.ports.continuity import SessionState
+from superbrain.ports.kernel import KernelTx
+
+if TYPE_CHECKING:
+    from superbrain.application.skill_review import SkillReviewService
+
+
+def prepare_mcp_request_improvement(
+    svc: SkillReviewService,
+    call: Call,
+    ctx: CallContext,
+    *,
+    selected_scope: Scope | None,
+    now: datetime,
+) -> PreparedEffect:
+    """Prepare an atomic ``request_improvement(job_kind='skill_review')`` mutation."""
+    workspace_id = require_opaque_id(call.arguments.get("workspace_id"), label="workspace_id")
+    if selected_scope is not None and selected_scope.repo_id != workspace_id:
+        raise BrainError(ErrorCode.NOT_FOUND, "not found")
+    task_id = require_opaque_id(call.arguments.get("task_id"), label="task_id")
+
+    binding = svc._review_store.resolve_task_session_binding(task_id=task_id)
+    if binding is not None:
+        if binding.owner_id != ctx.principal.owner_id or binding.repo_id != workspace_id:
+            raise BrainError(ErrorCode.NOT_FOUND, "not found")
+        if (
+            selected_scope is not None
+            and selected_scope.checkout_id is not None
+            and binding.checkout_id != selected_scope.checkout_id
+        ):
+            raise BrainError(ErrorCode.NOT_FOUND, "not found")
+        target_checkout_id = binding.checkout_id
+    else:
+        slot = svc._review_store.read_slot(task_id)
+        if slot is not None:
+            if slot.owner_id != ctx.principal.owner_id or slot.repo_id != workspace_id:
+                raise BrainError(ErrorCode.NOT_FOUND, "not found")
+            if (
+                selected_scope is not None
+                and selected_scope.checkout_id is not None
+                and slot.checkout_id != selected_scope.checkout_id
+            ):
+                raise BrainError(ErrorCode.NOT_FOUND, "not found")
+        target_checkout_id = (
+            selected_scope.checkout_id
+            if selected_scope is not None and selected_scope.checkout_id is not None
+            else (slot.checkout_id if slot is not None else "")
+        )
+
+    auth_scope = Scope(workspace_id, target_checkout_id if target_checkout_id else None)
+    if not svc._policy.allows(ctx.principal, auth_scope, action="request_improvement"):
+        raise BrainError(ErrorCode.NOT_FOUND, "not found")
+    if not target_checkout_id:
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+
+    early, prepped = svc._preflight_review(
+        trigger_source="manual",
+        owner_id=ctx.principal.owner_id,
+        repo_id=workspace_id,
+        checkout_id=target_checkout_id,
+        task_id=task_id,
+        session_ref=None,
+        principal=ctx.principal,
+        now=now,
+    )
+    if early is not None:
+        if early.status in ("reused_active", "already_succeeded") and early.job_id is not None:
+            job_id = early.job_id
+            obj_ref = ObjectRef(
+                kind="improvement_result", id=job_id, revision=1, digest=digest_bytes(job_id.encode("utf-8"))
+            )
+            return PreparedEffect(
+                blobs=(),
+                apply=lambda _tx: StoredResult(result_id=job_id, assignment_id=workspace_id, refs=(obj_ref,)),
+            )
+        if early.status == "result_lost":
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "revision conflict")
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+
+    assert prepped is not None
+    binding, window_no, exposed, win_digest = prepped
+    assert svc._current_fingerprint is not None and svc._host_receipt is not None
+    _, job_svc = svc._ensure_kernel()
+    event_ids = tuple(item.event.event_id for item in exposed)
+    spec, payload_bytes, req_digest = slife.build_review_job_spec(
+        owner_id=ctx.principal.owner_id,
+        repo_id=workspace_id,
+        checkout_id=target_checkout_id,
+        task_id=task_id,
+        session_ref=binding.session_ref,
+        window_no=window_no,
+        source_window_digest=win_digest,
+        event_ids=event_ids,
+        fingerprint=svc._current_fingerprint,
+        receipt=svc._host_receipt,
+    )
+
+    def _apply(tx: KernelTx) -> StoredResult:
+        try:
+            job_ref = svc._review_store.tx_admit_review_window(
+                tx,
+                job_id_hint_spec=spec,
+                enqueue_fn=job_svc.enqueue,
+                task_id=task_id,
+                owner_id=ctx.principal.owner_id,
+                repo_id=workspace_id,
+                checkout_id=target_checkout_id,
+                session_ref=binding.session_ref,
+                principal_id=binding.principal_id,
+                window_no=window_no,
+                trigger_source="manual",
+                source_window_digest=win_digest,
+                event_ids=event_ids,
+                request_payload_digest=req_digest,
+                now=now,
+            )
+            result_job_id = job_ref.job_id
+        except BrainError as exc:
+            if exc.code is not ErrorCode.REVISION_CONFLICT:
+                raise
+            active_jid, active_wdig = svc._review_store.tx_read_slot_job_and_digest(tx, task_id)
+            if active_jid is None or active_wdig != win_digest:
+                raise
+            result_job_id = active_jid
+        obj_ref = ObjectRef(
+            kind="improvement_result",
+            id=result_job_id,
+            revision=1,
+            digest=digest_bytes(result_job_id.encode("utf-8")),
+        )
+        return StoredResult(result_id=result_job_id, assignment_id=workspace_id, refs=(obj_ref,))
+
+    return PreparedEffect(blobs=(payload_bytes,), apply=_apply)
+
+
+def render_request_improvement(
+    svc: SkillReviewService, result_id: str, principal: Principal, *, selected_scope: Scope | None
+) -> dict[str, JsonValue]:
+    ks, job_svc = svc._ensure_kernel()
+    win = svc._review_store.read_window_by_job(result_id)
+    effective_scope = selected_scope
+    if win is not None:
+        if selected_scope is not None and (
+            selected_scope.repo_id != win.repo_id
+            or (selected_scope.checkout_id is not None and selected_scope.checkout_id != win.checkout_id)
+        ):
+            raise BrainError(ErrorCode.NOT_FOUND, "not found")
+        chk_scope = Scope(win.repo_id, win.checkout_id)
+        if not svc._policy.allows(principal, chk_scope, action="request_improvement"):
+            raise BrainError(ErrorCode.NOT_FOUND, "not found")
+        effective_scope = chk_scope
+    job = job_svc.get_job(result_id, principal, selected_scope=effective_scope)
+    if win is not None and job.state in (JobState.QUEUED, JobState.LEASED, JobState.RUNNING):
+        if svc._policy.read_skill_review_invocation_id(result_id, job.attempt) is None:
+            now = svc._clock.now()
+            try:
+                slife.reserve_quota_for_window(
+                    svc._policy,
+                    job_id=result_id,
+                    attempt=job.attempt,
+                    task_id=win.task_id,
+                    owner_id=win.owner_id,
+                    repo_id=win.repo_id,
+                    writer_epoch=svc._writer_epoch,
+                    now=now,
+                )
+            except BrainError as err:
+                ks.transact(
+                    lambda tx: svc._review_store.tx_finish_review_window(
+                        tx,
+                        job_id=result_id,
+                        window_status="discarded",
+                        job_state=JobState.CANCELLED,
+                        terminal_reason="quota_reservation_blocked",
+                        now=now,
+                    )
+                )
+                raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable") from err
+    return {"job_id": job.job_id, "state": job.state.value}
+
+
+def query_prepare_task_seam(
+    svc: SkillReviewService,
+    *,
+    owner_id: str,
+    repo_id: str,
+    checkout_id: str,
+    task_id: str | None,
+    now: datetime,
+) -> tuple[tuple[str, ...], dict[str, JsonValue] | None]:
+    """Compute live ``degraded_codes`` and optional ``SkillReviewSeam`` for ``prepare_task``."""
+    extra_codes: list[str] = []
+    if task_id is not None:
+        marker = svc._review_store.read_marker(task_id)
+        if marker is not None and marker.repo_id == repo_id and marker.owner_id == owner_id:
+            if marker.marker_kind == "history_unknown":
+                extra_codes.append("skill_review_history_unknown")
+            else:
+                intact, _ = svc._review_store.verify_marker_intact(marker)
+                if not intact:
+                    extra_codes.append("skill_review_result_lost")
+
+    seam: dict[str, JsonValue] | None = None
+    repo_policy = svc._policy.snapshot().repo_policies.get(repo_id)
+    for cand_tid in svc._review_store.list_checkout_review_candidates(
+        owner_id=owner_id, repo_id=repo_id, checkout_id=checkout_id
+    ):
+        if svc._review_store.read_marker(cand_tid) is not None:
+            continue
+        slot = svc._review_store.read_slot(cand_tid)
+        if slot is not None and slot.active_job_id is not None:
+            continue
+        binding = svc._review_store.resolve_task_session_binding(task_id=cand_tid)
+        if binding is None or binding.session_state not in (
+            SessionState.ENDED,
+            SessionState.IN_PROGRESS_UNKNOWN,
+        ):
+            continue
+        exposed = svc._review_store.list_eligible_exposed_events(
+            task_id=cand_tid, session_ref=binding.session_ref, now=now
+        )
+        if not exposed:
+            continue
+        if slot is not None and slot.last_terminal_outcome is not None:
+            if slot.last_window_no >= MAX_REVIEW_WINDOWS_PER_TASK or slot.last_terminal_outcome != "discarded":
+                continue
+            prev_ids = set(slot.last_window_event_refs)
+            delta_events = [item.event for item in exposed if item.event.event_id not in prev_ids]
+            if not delta_events or not has_w2_qualifying_signal(delta_events):
+                continue
+        block_reason = svc._evaluate_blocking_reason(
+            owner_id=owner_id,
+            repo_id=repo_id,
+            repo_policy=repo_policy,
+            segment_profiles=tuple(item.segment.profile for item in exposed),
+            now=now,
+        )
+        if block_reason is None:
+            continue
+        source_refs = tuple(item.source_ref for item in exposed)
+        win_digest = compute_review_window_digest(
+            task_id=cand_tid, session_ref=binding.session_ref, source_refs=source_refs
+        )
+        seam = slife.build_wire_seam(
+            task_id=cand_tid,
+            session_ref=binding.session_ref,
+            source_window_digest=win_digest,
+            internal_reason=block_reason,
+            material_refs=source_refs,
+        )
+        if "skill_review_pending" not in extra_codes:
+            extra_codes.append("skill_review_pending")
+        break
+
+    return tuple(extra_codes), seam
+
+
+def run_automatic_review_scan(
+    *,
+    review_store: SkillReviewStorePort,
+    policy: SkillReviewPolicyPort,
+    clock: Clock,
+    writer_epoch: int,
+    review_service: SkillReviewService | None,
+) -> int:
+    """Scan newly ended / IN_PROGRESS_UNKNOWN sessions on the daemon tick and invoke shared auto admission."""
+    _ = clock, writer_epoch
+    if review_service is None or review_store.schema_version < 14 or policy.schema_version < 11:
+        return 0
+    snap = policy.snapshot()
+    rows = review_store.list_pending_auto_review_tasks(limit=16)
+    admitted = 0
+    for tid, owner_id, repo_id, chk_id, sref, prin_id in rows:
+        principal = snap.principals.get(prin_id)
+        if principal is None:
+            continue
+        res = review_service.trigger_post_session_review(
+            owner_id=owner_id,
+            repo_id=repo_id,
+            checkout_id=chk_id,
+            task_id=tid,
+            session_ref=sref,
+            principal=principal,
+        )
+        if res.admitted:
+            admitted += 1
+    return admitted

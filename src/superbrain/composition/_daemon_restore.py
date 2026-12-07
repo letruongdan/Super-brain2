@@ -257,9 +257,13 @@ class DaemonRestoreHandler(RestoreHandler):
                 config_merger=LazyConfigMerger(),
                 now_utc_fn=lambda: canonical_utc(self._clock.now()),
             )
-        from superbrain.composition._daemon_handoff_factory import reconcile_skill_activations_for_runtime
+        from superbrain.composition._daemon_handoff_factory import (
+            reconcile_skill_activations_for_runtime,
+            reconcile_skill_review_for_runtime,
+        )
 
         reconcile_skill_activations_for_runtime(rt=new_rt, clock=self._clock)
+        reconcile_skill_review_for_runtime(rt=new_rt, clock=self._clock)
         return job_service
 
     def _execute_store_restore(self, rt: Runtime, backup: Path, now_dt: datetime) -> dict[str, JsonValue]:
@@ -366,7 +370,12 @@ class DaemonRestoreHandler(RestoreHandler):
         from superbrain.composition._daemon_session import make_default_handoff_domain_factory
 
         self._composite_domain.rebind_fallback_factory(
-            make_default_handoff_domain_factory(rt=rt, clock=self._clock, writer_epoch=new_epoch)
+            make_default_handoff_domain_factory(
+                rt=rt,
+                clock=self._clock,
+                writer_epoch=new_epoch,
+                review_profile_resolver=self._session._hooks.review_profile_resolver,
+            )
         )
         new_ready: Ready | None = None
         if epoch_bumped:

@@ -70,6 +70,7 @@ _STORED_KIND_ACTIONS: dict[str, str] = {
     "episode_result": "submit_episode",
     "skill_episode_result": "submit_episode",
     "outcome_result": "record_outcome",
+    "improvement_result": "request_improvement",
     "doctor_run": "get_health",
 }
 
