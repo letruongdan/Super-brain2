@@ -2629,6 +2629,39 @@ def test_default_switch_isolates_acks_and_rates_to_exact_head_ref() -> None:
         (b"\n- -\n\n      ```\n      **Read\n      ```\n      /builds/cache/**\n", "absolute_path"),
         (b"\n- item\n\n  -\n\n      ```\n      **Read\n      ```\n      /builds/cache/**\n", "absolute_path"),
         (b"\n- \n  -\n\n      ```\n      **Read\n      ```\n      /builds/cache/**\n", "absolute_path"),
+        (b"\n> **Read\n> 2. /builds/cache/**\n", "absolute_path"),
+        (b"\n- **Read\n  2. /builds/cache/**\n", "absolute_path"),
+        (b"\n1. **Read\n   2. /builds/cache/**\n", "absolute_path"),
+        (b"\n**Read\n*\n/builds/cache/**\n", "absolute_path"),
+        (b"\n- **Read\n  *\n  /builds/cache/**\n", "absolute_path"),
+        (b"See docs<menu>/2026</menu> here.\n", "absolute_path"),
+        (b"See docs<menu>/builds/cache/</menu> here.\n", "absolute_path"),
+        (b"See docs<em><menu>/2026</menu></em> here.\n", "absolute_path"),
+        (b"See docs<em><menu>clean</menu>/2026</em> here.\n", "absolute_path"),
+        (b"See docs<summary>/2026</summary> here.\n", "absolute_path"),
+        (b"See docs<caption>/2026</caption> here.\n", "absolute_path"),
+        (b"See docs<script>/2026</script> here.\n", "absolute_path"),
+        (b"See docs<style>/2026</style> here.\n", "absolute_path"),
+        (b"See docs<textarea>/2026</textarea> here.\n", "absolute_path"),
+        (b"See docs<iframe>/2026</iframe> here.\n", "absolute_path"),
+        (b"See docs<title>/2026</title> here.\n", "absolute_path"),
+        (b"See docs<option>/2026</option> here.\n", "absolute_path"),
+        (b"See docs<optgroup>/2026</optgroup> here.\n", "absolute_path"),
+        (b"See docs<legend>/2026</legend> here.\n", "absolute_path"),
+        (b"See docs<head>/2026</head> here.\n", "absolute_path"),
+        (b"See docs<body>/2026</body> here.\n", "absolute_path"),
+        (b"See docs<html>/2026</html> here.\n", "absolute_path"),
+        (b"See docs<colgroup>/2026</colgroup> here.\n", "absolute_path"),
+        (b"See docs<search>/2026</search> here.\n", "absolute_path"),
+        (b"See docs<dir>/2026</dir> here.\n", "absolute_path"),
+        (b"See docs<center>/2026</center> here.\n", "absolute_path"),
+        (b"See docs<frameset>/2026</frameset> here.\n", "absolute_path"),
+        (b"See docs<noframes>/2026</noframes> here.\n", "absolute_path"),
+        (b"See docs<menuitem>/2026</menuitem> here.\n", "absolute_path"),
+        (b"See docs<basefont>/2026</basefont> here.\n", "absolute_path"),
+        (b"See docs<frame>/2026</frame> here.\n", "absolute_path"),
+        (b"See docs<menu/>/2026 here.\n", "absolute_path"),
+        (b"See docs<em><summary>clean</summary>/2026</em> here.\n", "absolute_path"),
     ],
 )
 def test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources(
@@ -2939,6 +2972,9 @@ def test_project_content_gate_allows_clean_relative_paths() -> None:
                 b"> - > ```\n>   > code\n> > # **/file.md\n> > docs/**\n\n"
                 b"> - ```\n>   code\n> - # **/file.md\n> docs/**\n\n"
                 b"  - > ~~~\n  > code\n  > - # **/file.md\n  > docs/**\n\n"
+                # Post-blank genuine indented code block (in_paragraph=False) followed by ATX dedent
+                b"- item\n\n  \t\t```\n  # **/file.md\n  docs/**\n\n"
+                # Active-paragraph continuation with >=4 visual cols (in_paragraph=True keeps item paragraph open)
                 b"- item\n  \t\t```\n  # **/file.md\n  docs/**\n\n"
                 b"- item\n \t\t```\n  # **/file.md\n  docs/**\n\n"
                 b"1. item\n\t\t```\n   # **/file.md\n   docs/**\n\n"
@@ -2974,6 +3010,51 @@ def test_project_content_gate_allows_clean_relative_paths() -> None:
                 b"-\n  # h1\n\n    ```\n    **/file.md\n    ```\n    docs/**\n"
             ),
             id="lazy_hr_matched_setext_and_empty_list_clean",
+        ),
+        pytest.param(
+            "ordered_and_empty_list_sibling_exit_clean",
+            (
+                b"1. See **/file.md\n2. docs/**\n\n"
+                b"1) See **/file.md\n2) docs/**\n\n"
+                b"2. See **/file.md\n3. docs/**\n\n"
+                b"1. See **/file.md\n2) docs/**\n\n"
+                b"1. See **/file.md\n2.\n3. docs/**\n\n"
+                b"> 1. See **/file.md\n> 2. docs/**\n\n"
+                b"1. > See **/file.md\n2. docs/**\n\n"
+                b"1. See **/file.md\n-\ndocs/**\n\n"
+                b"- See **/file.md\n2. docs/**\n\n"
+                b"- See **/file.md\n*\ndocs/**\n\n"
+                b"> 1. See **/file.md\n2. docs/**\n\n"
+                b"1. outer\n   - See **/file.md\n2. docs/**\n\n"
+                b"> See **/file.md\n2. docs/**\n\n"
+                b"> See **/file.md\n*\ndocs/**\n\n"
+                b"1. item\n   > See **/file.md\n   2. docs/**\n\n"
+                b"- 1. See **/file.md\n   2. docs/**\n\n"
+                b"> - See **/file.md\n> 2. docs/**\n\n"
+                b"1. See **/file.md\n*\ndocs/**\n\n"
+                b"1. See **/file.md\n+\ndocs/**\n\n"
+                b"1. See **/file.md\n2.   \n3. docs/**\n\n"
+                b"1. See **/file.md\n1.\ndocs/**\n"
+            ),
+            id="ordered_and_empty_list_sibling_exit_clean",
+        ),
+        pytest.param(
+            "html_block_type1_type6_relative_clean",
+            (
+                b"See docs<menu>rel/path</menu> here.\n"
+                b"See docs<summary>rel/path</summary> here.\n"
+                b"See docs<caption>rel/path</caption> here.\n"
+                b"See docs<script>rel/path</script> here.\n"
+                b"See docs<style>rel/path</style> here.\n"
+                b"See docs<textarea>rel/path</textarea> here.\n"
+                b"See docs<iframe>rel/path</iframe> here.\n"
+                b"See docs<title>rel/path</title> here.\n"
+                b"See docs<option>rel/path</option> here.\n"
+                b"See docs<search>rel/path</search> here.\n"
+                b"See docs<basefont>rel/path</basefont> here.\n"
+                b"See docs<frame>rel/path</frame> here.\n"
+            ),
+            id="html_block_type1_type6_relative_clean",
         ),
     ],
 )
@@ -3070,6 +3151,38 @@ def test_project_content_gate_allows_markdown_and_html_clean_blocks(
             (),
             id="repeated_empty_inline_tags_stress",
         ),
+        pytest.param(
+            "nested_list_depth2000_continuation_stress",
+            ((("- " * 2000) + "x\n" + ("  " * 2000) + "docs/runbook.md\n").encode("ascii")),
+            (),
+            id="nested_list_depth2000_continuation_stress",
+        ),
+        pytest.param(
+            "nested_list_depth2000_blank_lines_stress",
+            ((("- " * 2000) + "x\n" + ("\n" * 2000) + ("  " * 2000) + "docs/runbook.md\n").encode("ascii")),
+            (),
+            id="nested_list_depth2000_blank_lines_stress",
+        ),
+        pytest.param(
+            "nested_list_depth2000_fence_stress",
+            (
+                ("- " * 2000)
+                + "```\n"
+                + ("\n" * 2000)
+                + ("  " * 2000)
+                + "docs/runbook.md\n"
+                + ("  " * 2000)
+                + "```\n"
+            ).encode("ascii"),
+            (),
+            id="nested_list_depth2000_fence_stress",
+        ),
+        pytest.param(
+            "nested_list_depth1000_tab_quote_stress",
+            ((("- > " * 1000) + "x\n" + ("\t> " * 1000) + "docs/runbook.md\n").encode("ascii")),
+            (),
+            id="nested_list_depth1000_tab_quote_stress",
+        ),
     ],
 )
 def test_project_content_gate_linear_scaling_on_matching_and_nonmatching_inputs(
@@ -3115,6 +3228,13 @@ def test_project_content_gate_linear_scaling_on_matching_and_nonmatching_inputs(
             20000,
             lambda n: ("<a " + ("x" * 180)) * n + ">",
             id="html_attr_unclosed_with_gt",
+        ),
+        pytest.param(
+            "nested_list_depth_continuation_scaling",
+            300,
+            3000,
+            lambda n: ("- " * n) + "x\n" + (("  " * n) + "docs/runbook.md\n") * 5,
+            id="nested_list_depth_continuation_scaling",
         ),
     ],
 )
@@ -3186,6 +3306,11 @@ def test_project_content_gate_linear_scaling_ratio_on_large_html_inputs(
         ("wrap_lazy_list_setext", b"- **Read\n--\n/builds/cache/**\n"),
         ("wrap_empty_list_blank_fence", b"-\n\n    ```\n    **Read\n    ```\n    /builds/cache/**\n"),
         ("wrap_nested_empty_list_blank_fence", b"- -\n\n      ```\n      **Read\n      ```\n      /builds/cache/**\n"),
+        ("wrap_same_list_ord_interrupt", b"\n1. **Read\n   2. /builds/cache/**\n"),
+        ("wrap_same_quote_empty_star_interrupt", b"\n> **Read\n> *\n> /builds/cache/**\n"),
+        ("wrap_block_menu_tag", b"See docs<menu>/2026</menu> here.\n"),
+        ("wrap_block_summary_nested_em", b"See docs<em><summary>/2026</summary></em> here.\n"),
+        ("wrap_block_script_tag", b"See docs<script>/2026</script> here.\n"),
     ],
 )
 def test_approve_merge_and_default_switch_block_numeric_and_backtick_paths(

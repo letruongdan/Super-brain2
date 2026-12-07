@@ -8,7 +8,7 @@
 - SP3 skill storage tables (`SkillVersion`, `SkillPin`, `SkillUsage`, `ReadAck`, `SkillRef` with `revision_epoch`) and SP4-4 production `application/skill_promotion.py` do not exist yet on baseline `33f017f`.
 - **Requirement sources in this checkout:** `docs/superpowers/specs/2026-10-30-super-brain2-system-design.md`, `docs/notes/2026-12-05-sp4-0-o9-and-decisions.md`, and `docs/superpowers/plans/2026-11-10-super-brain2-parallel-development.md` (note: the SP4 implementation plan file is external to this `33f017f` checkout).
 - **Reusability & `PromotionBackendProtocol` boundary:** `PromotionBackendProtocol` defines the core transaction/read contract (`capture_state`, `issue_nonce`, `commit_batch_promotion`, `prepare_task`, `get_artifact`, `read_evidence`) shared by `CanonicalPromotionManifest`, `build_batch_promotion_manifest`, `build_promotion_approval_message`, `assert_promotion_state_unchanged`, and `assert_batch_promotion_transition`. Queue/discovery/variant-lifecycle APIs (`promotion_queue`, `search_knowledge`, `create_delivery`, `propose_variant_merge`, `approve_variant_merge`, `record_usage`, `evaluate_default_switch`, `apply_default_switch`, `sweep_dormant_variants`, `restore_dormant_variant`) and test setup/fault-injection seams (`register_repo`, `add_skill`, `set_pin`, `set_default_threshold_config`, `quarantine_digest`, `revoke_skill`, `skills`, `consumed_nonces`, `merge_proposals`, `restore_epoch`, `policy_locked`) are currently concrete methods/attributes on `FixturePromotionStore` and will bind to real SP3+SP4 port adapters once SP3 lands. Note that `capture_state(repo_principals=...)` probes `read_evidence` directly through the backend contract instead of deriving ACL booleans from internal dictionaries, snapshots store authority/policy/threshold/revocation (`revoked_skill_refs`, `revoked_skill_digests`)/ack-ledger (`admitted_owner_delivery_indices`, `recorded_usage_event_keys` — lock immutability verified behaviorally via `local_file` -> `mcp_delivery` replay with zero private attribute checks)/sequence state, and only tolerates expected ACL errors (`NOT_FOUND`, `QUARANTINED`), propagating unexpected faults such as `POLICY_UNAVAILABLE` or `STORAGE_CORRUPT`. Every `status="ok"` `get_artifact` call mints a `ServedReceiptRecord` tagged with `read_mode="delivery"|"explicit"`, `issued_scope`, and `issued_status`; qualifying active `OWNER` delivery receipts advance `variant_activity` immediately at server `served_at`; `register_repo` validates all `checkout_ids` atomically via `require_opaque_id` before committing any updates to `repo_policies`, `grants`, `registered_principals`, or `checkout_ids` while pruning stale `(principal_id, repo_id)` grants for principals outside `policy.owner_id`, and `record_usage` (via narrowed `auth_principal_id: str | None`) plus `_verify_receipt_binding` re-verify live `repo_policies[repo_id].owner_id == principal.owner_id` alongside grants so neither former owners holding unpruned grants across direct policy overrides/restores nor channel-switched/post-restore retries (`mcp_delivery`, `mcp_explicit`, `local_file`) can admit or squat identity-scoped `(owner_id, repo_id, principal_id, event_id)` keys (`recorded_usage_event_keys`), while unauthenticated calls (`principal=None`) remain non-locking; `revoke_skill` blocks both `rec.ref` and `rec.ref.digest` across all scopes/epochs/revisions; `_has_restricted_lineage` pins every evidence lineage ref to an unrevoked `EvidenceRecord` matching `(owner_id, repo_id, kind, digest)` with non-quarantined digest, and `_is_blocked` enforces quarantine, revocation, and lineage restrictions uniformly across explicit/delivery `get_artifact`, `prepare_task`, `search_knowledge`, `promotion_queue`, `_verify_receipt_binding`, `_valid_read_ack_events`, `evaluate_default_switch`, and `restore_dormant_variant` (`DORMANT` rows only, leaving historical `REJECTED` siblings outside restore validation and state transition); and `_is_threshold_config_compatible` enforces unified `proposed >= live` policy compatibility across `evaluate_default_switch` and `apply_default_switch`.
-- **§8.7 path regex tradeoff (`pending_§19` heuristic):** `_ABS_POSIX_MULTI_RE` and `_ABS_POSIX_ROOT_RE` use `_POSIX_SEG_CHARS` (`[\w\u0300-\u036f\u1dc0-\u1dff.%~+-]+`) with clean boundary delimiters including trailing `<>` (`(?=$|[\s)\]}}\"'.,;!?`:<>])`) paired with deterministic `O(N)` block/inline scanning (`_iter_inline_blocks`, `_try_match_container`, `_measure_ws`, `_consume_cols`, `_slice_from_cursor`, `_is_setext_or_hr`, `_ATX_BODY_RE`, `_ORD_MARKER_RE`, `_FENCE_BODY_RE`, `_has_raw_abs_posix`, `_peel_markdown_and_boundaries`, `_starts_with_abs_posix`, `_strip_tags_and_scan_attrs`, `_find_html_tag_end`, `_extract_html_attr_values`, `_html_attrs_have_abs_posix`, and `_block_has_abs_posix_path`): `_measure_ws(text, idx, col, virt_sp)`, `_consume_cols(text, idx, col, virt_sp, target_cols)`, and `_slice_from_cursor(text, idx, virt_sp)` compute exact 4-space CommonMark tab-stop visual columns and preserve partial-tab virtual leading spaces (`virt_sp`) across container boundaries; `_try_match_container(line, idx, col, virt_sp, *, in_paragraph)` checks `ws_cols <= 3` at the current cursor and peels one `>` blockquote marker (including an optional single-column post-`>` space via `_consume_cols`) or bullet/ordered list marker (`_ORD_MARKER_RE`, tracking `1..4`-column continuation widths `ws_cols + m_width + spaces_after` while enforcing CommonMark's `in_paragraph` guard rejecting non-`1.` ordered markers and empty list items). `_iter_inline_blocks` maintains an explicit `(c_kind, c_need, c_has_content)` container stack `containers: list[tuple[str, int, bool]]`, `open_fence: tuple[str, int, int] | None` (`(f_char, f_len, f_depth)`), and `in_indented_code: bool`: on every line it matches open `containers` left-to-right (`"quote"` via `_try_match_container`, `"list"` breaking on blank lines when `not c_has_content` per CommonMark §5.2 so an empty list item cannot span a blank line and strip phantom columns from subsequent indented code, and matching via `_consume_cols` otherwise); inside an open fence, container matching stops at `f_depth` so `matched < f_depth` exits the fence (`containers = containers[:matched]`, `_flush(); open_fence = None; in_indented_code = False`) and falls through to reprocess the exited line normally (`- > \`\`\``, `- item\n  > \`\`\``, `1. > \`\`\``, `> - > \`\`\``), while at `matched == f_depth` blank interior lines call `_flush()` while keeping `open_fence` active, closing fences (`ws_cols <= 3` at `f_depth` with matching char run `>= f_len`) call `_flush()` and set `open_fence = None`, and body lines (including literal `> \`\`\`` beyond `f_depth`) append `_slice_from_cursor(raw_line, idx, virt_sp)` into `current` without stripping extra containers. Outside `open_fence`, blank lines shrink `containers = containers[:matched]` (dropping any trailing empty list item whose `not c_has_content`) and call `_flush(); in_indented_code = False`; non-blank lines mark all surviving `containers[:matched]` with `c_has_content = True`; non-structural lazy continuations (`not all_matched` while `current` is non-empty outside indented code) preserve `containers` across both blockquotes and list items while dropping closed containers when `not current`; `ws_cols >= 4` outside an active paragraph enters/extends `in_indented_code = True` (preventing tab-expanded `\t\`\`\` ` / `- item\n  \t\t\`\`\` ` / post-empty-list `-\n\n    \`\`\` ` indented code blocks from mimicking fences); and new containers push onto `containers` with `has_content = not (is_last and nk == "list" and trailing_blank)` (keeping enclosing parents `True` across `- -` / `> -` while flagging only an empty trailing list item), while ATX headings (`_ATX_BODY_RE`, `ws_cols <= 3`), linear `O(N)` Setext underlines / thematic breaks (`_is_setext_or_hr(..., allow_setext=all_matched and in_paragraph and not new_containers)` with tab-aware `ws_cols <= 3`, disallowing lazy Setext `=`, `===`, `-`, `--` when `not all_matched` while still letting thematic breaks `---`, `***`, `___` interrupt cleanly), and fenced openers (`_FENCE_BODY_RE`, `ws_cols <= 3`, scanning non-empty `info` while honoring CommonMark backtick-info inline exclusion, closing `open_fence = None` on exit or EOF) run directly at the post-container cursor. `_has_raw_abs_posix` (`if "/" not in text: return False`), `_mask_balanced_inline_pairs` (`if adj_char not in cur: return False`), and `_peel_markdown_and_boundaries` (`if not md_changed:` `<` index scan) provide `O(N)` C fast paths without changing match semantics. `_find_html_tag_end(text, start, last_gt, unclosed_quotes)` scans HTML tag headers linearly in `O(N)` using `_HTML_TAG_DELIM_RE` (`re.compile(r"""[<>"']""")`) and C `str.find(quote)` quote balancing (`quote = None` matching `'...'`/`"..."` attribute delimiters linearly without Python per-char overhead so `3.6 MB` `<a ...>` payloads stay `< 0.08s` and valid `<a title="example <b attr=">docs</a>` attributes pass without false-aborting, while `<>` in `_ABS_POSIX_*_RE` and `_html_attrs_have_abs_posix` fail closed on unclosed-quote attribute smuggling). `_HTML_VOID_TAGS` covers all `14` HTML5 void elements (`area`, `base`, `br`, `col`, `embed`, `hr`, `img`, `input`, `link`, `meta`, `param`, `source`, `track`, `wbr`), and `_peel_markdown_and_boundaries` + `_strip_tags_and_scan_attrs(block, sep_before, sep_after, *, _depth=0)` peel Markdown emphasis/strikethrough (`_PAIRED_INLINE_SPECS`, including `<` and `>` abutting HTML tags) and HTML tags/comments (`<!--...-->`) symmetrically while tracking immediate left/right separator context (`prev_open_end`, `prev_open_sep`, `prev_close_end`) and checking `_starts_with_abs_posix` at every separator boundary: nested inline non-block non-void non-self-closing opening tags propagate `prev_open_sep` cleanly (`docs<em><strong>/runbook.md</strong></em>` allowed, `Check **a**<em><b>/builds/cache/</b></em>` rejected), whereas `tag in _HTML_BLOCK_OR_VOID_TAGS or self_close` forces `effective_sep_before = True` unconditionally ahead of `prev_open_end` (blocking `docs<em><br/>/2026</em>(note)`, `docs<em><div/>/2026</em>(note)`, `docs<em><div>/2026</em>(note)`, `docs<em><span/>/2026</em>(note)`, etc.), matched closing block/void tags (`tag in _HTML_BLOCK_OR_VOID_TAGS or (gt + 1) in sep_after` — blocking `docs<em><div>clean</div>/2026</em>(note)`), unmatched closing tags (`_starts_with_abs_posix(block, gt + 1)`), and HTML comments (`_has_abs_posix_path(block[lt + 4 : end_c], _depth=_depth + 1) or _starts_with_abs_posix(block, end_c + 3)` using `last_comment_end = block.rfind("-->")`, plus `prev_open_end = -1; prev_close_end = end_c + 3`, blocking `docs<em><!--note-->/2026</em>(note)`) all fail closed directly; tag attributes extract quoted/unquoted values cleanly via `_extract_html_attr_values` and recurse through `_html_attrs_have_abs_posix(attrs, _depth=_depth + 1)` while keeping void-tag unquoted trailing slashes (`<input value=/etc/>docs`) unstripped from `self_close`; unmatched `<...` angle fallbacks compute `next_lt = block.find("<", lt + 1, search_end)` before bounded `block.find(">", lt + 1, gt_end)`; `_HTML_BLOCK_OR_VOID_TAGS` pads `" "` (`<br/>docs/runbook.md`), inline tags collapse without phantom spaces (`<em>docs</em>/runbook.md`), and `_depth > _MAX_WRAPPER_PASSES` / `open_depth > _MAX_WRAPPER_PASSES` (`_MAX_WRAPPER_PASSES = 6`) fail closed (`<a><b><c><d><e><f><g>text</g></f></e></d></c></b></a>`). `test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources` (`162` rejected cases), `test_project_content_gate_allows_markdown_and_html_clean_blocks` (`14` structural/HTML cases x `3` gates = `42` nodes), `test_project_content_gate_linear_scaling_on_matching_and_nonmatching_inputs` (`17` `O(N)` matching/nonmatching scaling checks `< 0.25s`), `test_project_content_gate_linear_scaling_ratio_on_large_html_inputs` (`4` large-HTML scaling-ratio assertions comparing `n_small=2000` vs `n_large=20000`, `dt_large < 0.70s` & ratio `<= max(dt_small, 0.03) * (scale * 1.8)`), and `test_approve_merge_and_default_switch_block_numeric_and_backtick_paths` (`40` cases x `2` gates = `80` nodes) verify enforcement across batch, merge, and default-switch gates while keeping `PrivacyFilter` checks (`<private>...</private>` -> `privacy_filter_redacted`). Because `_ABS_POSIX_ROOT_RE` scans root-prefixed tokens conservatively, slash-command prose such as `` `/plan` `` or `" /plan"` also fails closed inside fixture scope; narrowing non-filesystem slash prose belongs to SP4-4/§19 confirmation.
+- **§8.7 path regex tradeoff (`pending_§19` heuristic):** `_ABS_POSIX_MULTI_RE` and `_ABS_POSIX_ROOT_RE` use `_POSIX_SEG_CHARS` (`[\w\u0300-\u036f\u1dc0-\u1dff.%~+-]+` — note `@` such as `/@scope/pkg` is currently excluded pending §19 scope confirmation) with clean boundary delimiters including trailing `<>` (`(?=$|[\s)\]}}\"'.,;!?`:<>])`) paired with deterministic `O(N)` block/inline scanning (`_iter_inline_blocks`, `_try_match_container`, `_measure_ws`, `_consume_cols`, `_slice_from_cursor`, `_tail_min_start_for_hr`, `_has_at_least_n_char`, `_is_setext_or_hr`, `_ATX_BODY_RE`, `_ORD_MARKER_RE`, `_FENCE_BODY_RE`, `_has_raw_abs_posix`, `_peel_markdown_and_boundaries`, `_starts_with_abs_posix`, `_strip_tags_and_scan_attrs`, `_find_html_tag_end`, `_extract_html_attr_values`, `_html_attrs_have_abs_posix`, and `_block_has_abs_posix_path`): `_measure_ws(text, idx, col, virt_sp)`, `_consume_cols(text, idx, col, virt_sp, target_cols)`, and `_slice_from_cursor(text, idx, virt_sp)` compute exact 4-space CommonMark tab-stop visual columns and preserve partial-tab virtual leading spaces (`virt_sp`) across container boundaries; `_try_match_container(line, idx, col, virt_sp, *, in_paragraph, hr_min_start=None)` checks `ws_cols <= 3` at the current cursor, uses per-line cached `_tail_min_start_for_hr(line, ch)` + `_has_at_least_n_char(line, nonws_idx, ch, 3)` (preserving `O(N)` scaling across deeply nested lists without rescanning thematic-break tails), and peels one `>` blockquote marker (including an optional single-column post-`>` space via `_consume_cols`) or bullet/ordered list marker (`_ORD_MARKER_RE`, tracking `1..4`-column continuation widths `ws_cols + m_width + spaces_after` while enforcing CommonMark's `in_paragraph` guard with `in_paragraph=all_matched and in_paragraph and not new_containers` so non-`1.` ordered markers and empty list items cannot interrupt directly inside the same matched paragraph, yet cleanly split when an outer `"list"` or `"quote"` container closes on `not all_matched`). `_iter_inline_blocks` maintains an explicit `(c_kind, c_need, c_has_content)` container stack `containers: list[tuple[str, int, bool]]` plus a `quote_indices: list[int]` index tracker (`_trim_containers(depth)`), `open_fence: tuple[str, int, int] | None` (`(f_char, f_len, f_depth)`), and `in_indented_code: bool`: on every line it matches open `containers` up to `limit = min(open_fence[2], len(containers))` (jumping blank lines directly via `quote_indices` up to `min(next_q, limit)` while trimming a trailing empty `"list"` whose `not c_has_content`, matching consecutive `"list"` runs in `O(1)` per frame via `run_consumed` and a single `_consume_cols` per whitespace segment, and matching `"quote"` via `ws_cols <= 3` + `>` + optional space); inside an open fence, `matched < f_depth` exits the fence (`_trim_containers(matched)`, `_flush(); open_fence = None; in_indented_code = False; all_matched = True`) and falls through to reprocess the exited line normally (`- > \`\`\``, `- item\n  > \`\`\``, `1. > \`\`\``, `> - > \`\`\``), while at `matched == f_depth` blank interior lines call `_flush()` while keeping `open_fence` active, closing fences (`ws_cols <= 3` at `f_depth` with matching char run `>= f_len`) call `_flush()` and set `open_fence = None`, and body lines (including literal `> \`\`\`` beyond `f_depth`) append `_slice_from_cursor(raw_line, idx, virt_sp)` into `current` without stripping extra containers. Outside `open_fence`, blank lines shrink `_trim_containers(matched)` (dropping any trailing empty list item whose `not c_has_content`) and call `_flush(); in_indented_code = False`; non-blank lines mark surviving unflagged `containers[:matched]` frames downward in `O(1)` amortized work with `c_has_content = True`; non-structural lazy continuations (`not all_matched` while `current` is non-empty outside indented code) preserve `containers` across both blockquotes and list items while dropping closed containers when `not current`; `ws_cols >= 4` outside an active paragraph enters/extends `in_indented_code = True` (preventing tab-expanded `\t\`\`\` ` / post-blank `- item\n\n  \t\t\`\`\` ` / post-empty-list `-\n\n    \`\`\` ` indented code blocks from mimicking fences, whereas active-paragraph `- item\n  \t\t\`\`\` ` with `in_paragraph=True` stays in the open list paragraph rather than entering `in_indented_code`); and new containers push onto `containers` with `has_content = not (is_last and nk == "list" and trailing_blank)` (keeping enclosing parents `True` across `- -` / `> -` while flagging only an empty trailing list item), while ATX headings (`_ATX_BODY_RE`, `ws_cols <= 3`), slice-free linear `O(N)` Setext underlines / thematic breaks (`_is_setext_or_hr(..., allow_setext=all_matched and in_paragraph and not new_containers)` with tab-aware `ws_cols <= 3`, disallowing lazy Setext `=`, `===`, `-`, `--` when `not all_matched` while still letting thematic breaks `---`, `***`, `___` interrupt cleanly), and fenced openers (`_FENCE_BODY_RE`, `ws_cols <= 3`, scanning non-empty `info` while honoring CommonMark backtick-info inline exclusion, closing `open_fence = None` on exit or EOF) run directly at the post-container cursor. `_has_raw_abs_posix` (`if "/" not in text: return False`), `_mask_balanced_inline_pairs` (`if adj_char not in cur: return False`), and `_peel_markdown_and_boundaries` (`if not md_changed:` `<` index scan) provide `O(N)` C fast paths without changing match semantics. `_find_html_tag_end(text, start, last_gt, unclosed_quotes)` scans HTML tag headers linearly in `O(N)` using `_HTML_TAG_DELIM_RE` (`re.compile(r"""[<>"']""")`) and C `str.find(quote)` quote balancing (`quote = None` matching `'...'`/`"..."` attribute delimiters linearly without Python per-char overhead so `3.6 MB` `<a ...>` payloads stay `< 0.08s` and valid `<a title="example <b attr=">docs</a>` attributes pass without false-aborting, while `<>` in `_ABS_POSIX_*_RE` and `_html_attrs_have_abs_posix` fail closed on unclosed-quote attribute smuggling). `_HTML_VOID_TAGS` covers all `14` HTML5 void elements (`area`, `base`, `br`, `col`, `embed`, `hr`, `img`, `input`, `link`, `meta`, `param`, `source`, `track`, `wbr`), and `_HTML_BLOCK_OR_VOID_TAGS` expands that set with all `61` CommonMark §4.6 Type 1 & Type 6 HTML block elements (`address`..`ul`, including `basefont`, `caption`, `frameset`, `head`, `html`, `iframe`, `legend`, `menu`, `menuitem`, `noframes`, `optgroup`, `option`, `pre`, `script`, `search`, `style`, `summary`, `textarea`, `title`, etc. — `75` tags total); `_peel_markdown_and_boundaries` + `_strip_tags_and_scan_attrs(block, sep_before, sep_after, *, _depth=0)` peel Markdown emphasis/strikethrough (`_PAIRED_INLINE_SPECS`, including `<` and `>` abutting HTML tags) and HTML tags/comments (`<!--...-->`) symmetrically while tracking immediate left/right separator context (`prev_open_end`, `prev_open_sep`, `prev_close_end`) and checking `_starts_with_abs_posix` at every separator boundary: nested inline non-block non-void non-self-closing opening tags propagate `prev_open_sep` cleanly (`docs<em><strong>/runbook.md</strong></em>` allowed, `Check **a**<em><b>/builds/cache/</b></em>` rejected), whereas `tag in _HTML_BLOCK_OR_VOID_TAGS or self_close` forces `effective_sep_before = True` unconditionally ahead of `prev_open_end` (blocking `docs<em><br/>/2026</em>(note)`, `docs<em><div/>/2026</em>(note)`, `docs<em><div>/2026</em>(note)`, `docs<em><span/>/2026</em>(note)`, `See docs<em><menu>/2026</menu></em> here.`, `See docs<em><summary>clean</summary>/2026</em> here.`, etc.), matched closing block/void tags (`tag in _HTML_BLOCK_OR_VOID_TAGS or (gt + 1) in sep_after` — blocking `docs<em><div>clean</div>/2026</em>(note)`, `See docs<em><menu>clean</menu>/2026</em> here.`), unmatched closing tags (`_starts_with_abs_posix(block, gt + 1)`), and HTML comments (`_has_abs_posix_path(block[lt + 4 : end_c], _depth=_depth + 1) or _starts_with_abs_posix(block, end_c + 3)` using `last_comment_end = block.rfind("-->")`, plus `prev_open_end = -1; prev_close_end = end_c + 3`, blocking `docs<em><!--note-->/2026</em>(note)`) all fail closed directly; tag attributes extract quoted/unquoted values cleanly via `_extract_html_attr_values` and recurse through `_html_attrs_have_abs_posix(attrs, _depth=_depth + 1)` while keeping void-tag unquoted trailing slashes (`<input value=/etc/>docs`) unstripped from `self_close`; unmatched `<...` angle fallbacks compute `next_lt = block.find("<", lt + 1, search_end)` before bounded `block.find(">", lt + 1, gt_end)`; `_HTML_BLOCK_OR_VOID_TAGS` pads `" "` (`<br/>docs/runbook.md`), inline tags collapse without phantom spaces (`<em>docs</em>/runbook.md`), and `_depth > _MAX_WRAPPER_PASSES` / `open_depth > _MAX_WRAPPER_PASSES` (`_MAX_WRAPPER_PASSES = 6`) fail closed (`<a><b><c><d><e><f><g>text</g></f></e></d></c></b></a>`). `test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources` (`195` rejected cases), `test_project_content_gate_allows_markdown_and_html_clean_blocks` (`16` structural/HTML cases x `3` gates = `48` nodes), `test_project_content_gate_linear_scaling_on_matching_and_nonmatching_inputs` (`21` `O(N)` matching/nonmatching scaling checks `< 0.25s`, including `D=2000`/`D=1000` nested list continuation/blank/fence/tab-quote stress), `test_project_content_gate_linear_scaling_ratio_on_large_html_inputs` (`5` scaling-ratio assertions including `nested_list_depth_continuation_scaling` comparing `n_small=300` vs `n_large=3000` plus `n_small=2000` vs `n_large=20000` HTML inputs, `dt_large < 0.70s` & ratio `<= max(dt_small, 0.03) * (scale * 1.8)`), and `test_approve_merge_and_default_switch_block_numeric_and_backtick_paths` (`45` cases x `2` gates = `90` nodes) verify enforcement across batch, merge, and default-switch gates while keeping `PrivacyFilter` checks (`<private>...</private>` -> `privacy_filter_redacted`). Because `_ABS_POSIX_ROOT_RE` scans root-prefixed tokens conservatively, slash-command prose such as `` `/plan` `` or `" /plan"` also fails closed inside fixture scope; narrowing non-filesystem slash prose and `@`-segment handling belongs to SP4-4/§19 confirmation.
 - **Native production check already exercised:** `test_change_proposal_targeting_harness_skill_dir_rejected_pre_approval` exercises the real `superbrain.core.proposals.assert_not_skill_or_internal_target` and `superbrain.application.review_apply.ReviewApplyService.create_proposal` against real SQLite/policy storage (`trusted_tmp`), including a non-skill positive twin (`CLAUDE.md`).
 
 ## 2. Repo X / Repo Y 2-Skill Batch Dataset
@@ -122,7 +122,7 @@ Every case signs a server-issued approval for 2 skills (`skill-alpha` v2 + `skil
   - `create_delivery` enforces §8.8 `prepare_task` nomination: non-empty `skill_refs`, repo-visible (`NOT_FOUND` on cross-repo private `PROJECT` refs), and legitimately nominated (`skill_ref_not_nominated` for non-default `OWNER` variants, superseded revisions, overridden pinned groups, or unpinned `DORMANT` variants).
   - Delivery retries (`get_artifact(..., delivery_id=...)`) enforce omitted `skill_ref=None` -> `(INVALID_INPUT, "missing_skill_ref")`, multi-skill Delivery isolation (`(A, B)` and reversed `(B, A)` serving strictly the requested `B` or `A` resource bytes and binding each distinct `ServedReceiptRecord` (`multi_b`, `rev_b`, `rev_a`) strictly to `(delivery_id, requested skill_ref, read_mode="delivery")` while third unnominated ref `C` raises `NOT_FOUND`), quarantine/revocation precedence (`redacted`), and live `_candidate_for_group(..., include_dormant_pinned=True)` eligibility (`no_longer_eligible` when pin moved, superseded by newer head, or unpinned variant swept `DORMANT`), plus `(principal_id, repo_id, task_id, nominated SkillRef)` bindings (`NOT_FOUND` on mismatch).
 - **Full §8.7 Project-Content Gate Sweep:**
-  - `test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources` (`162` parameterized snippets inside `checklist.md` & `examples.md`, asserting `assert_promotion_state_unchanged`) + `test_project_content_gate_allows_clean_relative_paths` + parametrized `test_project_content_gate_allows_markdown_and_html_clean_blocks` (`14` structural/HTML clean cases across `3` gates (`batch`, `merge`, `default_switch`) = `42` nodes running `_run_clean_content_through_gate` before `check_project_content`: `blockquote_depth_change`, `blockquote_nested_list`, `fence_info_isolated`, `indented_list_siblings`, `setext_headings`, `inline_html_zero_space` including `docs<em>/runbook.md</em>`, `html_quoted_gt_and_void_tags` including `<a title="> <b>">` nesting & all 14 HTML5 void tags, `linear_scale_3000_tags`, `comment_and_attr_clean_wrappers`, `angle_gt_and_quote_clean` including `See docs/runbook.md>`, `alt="x="`, `<a title="example <b attr=">docs</a>`, `<a title='example <b attr='>docs</a>`, `<a title="example <b attr=" alt="x=">docs</a>`, `Click <a title="example <b attr=">see "docs"</a>`, & `<a title="x <img title=">" src=docs/rel/>...`, `nested_inline_html_and_list_fence_clean` covering `docs<em><strong>/runbook.md</strong></em>`, `docs<span><em><strong>/runbook.md</strong></em></span>`, `**docs<em><strong>/runbook.md</strong></em>**`, `docs<b></b>/runbook.md`, `docs/<br/>runbook.md`, `<em>docs</em><br/><em>sub/runbook.md</em>`, list/blockquote indented fences, & `# Check **/file.md`, `list_fence_dedent_continuation_and_nested_void_clean` covering indented list continuation fences (`- item\n    \`\`\`...\n    docs/**`), unclosed list fences dedenting onto headings/paragraphs (`- \`\`\`\n  code\n# **/file.md\ndocs/**`), blockquote-prefixed equivalents, and nested void/block/self-closing relative paths (`docs<em><br/>rel/path</em>`, `docs<em><div>rel/path</div></em>`, `docs<em><span/>rel/path</em>`), `container_exit_and_tab_stop_clean` covering CommonMark-compliant container exit on nested list+blockquote fences (`- > \`\`\`...`, `- item\n  > \`\`\`...`, `1. > \`\`\`...`, `> - > \`\`\`...`, `> - \`\`\`...`, `  - > ~~~\n  > code...`), `>= 4`-column tab-expanded code blocks (`- item\n  \t\t\`\`\`...`, `\t\`\`\`...`, ` \t\`\`\`...`, `  \t\`\`\`...`, `   \t\`\`\`...`, `> \t\t\`\`\`...`, `-\t\t\`\`\`...`, `1.\t\t\`\`\`...`), and valid tab-aligned `<= 3`-column fences/Setexts (`> \t\`\`\`...`, `- item\n\t\`\`\`...`, `1. item\n \t\`\`\`...`, `- See ...\n  \t---`, `> See ...\n> \t---`), and `lazy_hr_matched_setext_and_empty_list_clean` covering lazy thematic breaks (`---`, `***`, `___`), matched Setext underlines including post-lazy `> See **/file.md\nlazy line\n> ===`, empty list items opened immediately before fences (`-\n    \`\`\`...`, `1.\n     \`\`\`...`), non-empty & `# h1`-promoted list items staying open across blank lines, and nested `- -\n\n    \`\`\`...` closing only the inner empty item) + `test_project_content_gate_linear_scaling_on_matching_and_nonmatching_inputs` (`17` `O(N)` scaling checks asserting `elapsed < 0.25s`: `hr_nonmatching`, `dash_nonmatching`, `html_unclosed_nonmatching`, `html_unclosed_with_later_tag`, `angle_repeated_unclosed`, `hr_matching`, `html_matching`, `inline_3000_tags`, `comment_unclosed_with_gt`, `comment_early_close_then_unclosed`, `comment_closed_at_end`, `angle_numeric_unclosed_with_gt`, `html_attr_unclosed_with_gt`, `html_unclosed_quote_cross_tag`, `html_2000_quoted_attrs`, `list_quote_prefix_stress`, `repeated_empty_inline_tags_stress`) + `test_project_content_gate_linear_scaling_ratio_on_large_html_inputs` (`4` large-HTML scaling-ratio assertions comparing `n_small=2000` vs `n_large=20000` via `_has_abs_posix_path`: `comment_unclosed_with_gt`, `comment_early_close_then_unclosed`, `angle_numeric_unclosed_with_gt`, `html_attr_unclosed_with_gt`) + parametrized `test_approve_merge_and_default_switch_block_numeric_and_backtick_paths` (`40` independent cases across `approve_merge` and `apply_default_switch` = `80` isolated nodes covering `8` individual numeric/backtick/tilde/emphasis/Unicode cases `backtick_root`, `backtick_dotted_numeric`, `bold_multi_trailing`, `italic_dotted_numeric`, `strike_tilde`, `angle_multi_trailing`, `tilde_seg_path`, `backtick_unicode` plus Markdown emphasis/combined/nested/heading/blockquote/lazy-blockquote/fence/fence-literal-gt/list-fence/tab-setext-paragraph/tab-atx-paragraph/list-quote-4sp-fence/lazy-quote-setext/lazy-list-setext/empty-list-blank-fence/nested-empty-list-blank-fence/mixed-nested-inline, HTML comment/attribute/angle/quoted-`>`/unclosed-quote-tag/unquoted-`>`/boundary/nested-void/close-block tags, and `200`-deep bold `/builds/cache/`) + `test_project_content_gate_rejects_forbidden_resource_filenames` (`repo-x.md`, `mac-x.md`, `chk-late-fn.md` across batch, merge, default switch) + `test_default_switch_rejects_accompanying_resource_forbidden_identifier` cover `mac-x`, `p-x-claude`, `store-sp4-4-fixture`, `chk-x-1`, single-component `/build-cache`, numeric `/2026`, dotted numeric `/2026.1`, backticked `` `/build-cache` `` / `` `/2026` `` / `` `/2026.1` `` / `` `/données` `` / `` `/team/données/` `` / `` `/builds/cache/` ``, Markdown emphasis, combined, nested, & block delimiters `**/build-cache**` / `**/builds/cache/**` / `***/builds/cache/***` / `___/builds/cache/___` / `_**/builds/cache/**_` / `**_/builds/cache/_**` / `__/builds/cache/__` / `**/builds/cache/ (see **the runbook**) first**` / `*/builds/cache/ (see *the runbook*) first*` / `_**/builds/cache/ (see **the runbook**) first**_` / `# **/builds/cache/**` / `- **/builds/cache/**` / `- a\n    - **/builds/cache/**` / continuation list `- item\n  **/builds/cache/**` / soft-wrap `**see\n/builds/cache/**` / same-depth & lazy blockquotes `> **Read\n> /builds/cache/**`, `> > **Read\n> > /builds/cache/**`, `> **Read\n/builds/cache/**`, `> > **Read\n> /builds/cache/**`, `> > **Read\n/builds/cache/**` / lazy Setext underlines `\n> **Read\n===`, `\n> **Read\n=`, `\n> **Read\n--`, `\n> **Read\n   ===`, `\n> **Read\n --`, `\n> **Read\n--   `, `- **Read\n===`, `- **Read\n--`, `\n> - **Read\n> ===`, `\n> > **Read\n> --` / empty list items closed on subsequent blank line (`\n-\n\n    \`\`\`...`, `\n-\n\n    **Read\n    ===...`, `\n-\n\n    **Read\n    # clean...`, `\n1.\n\n    \`\`\`...`, `\n> -\n> \n>     \`\`\`...`, `\n-\n    \n    \`\`\`...`, `\n- -\n\n      \`\`\`...`, `\n- item\n\n  -\n\n      \`\`\`...`, `\n- \n  -\n\n      \`\`\`...`) / tab-expanded Setext/ATX/fence/container & non-1./empty list-interrupt paragraphs `\n**Read\n\t---\n/builds/cache/**`, `\n**Read\n\t===\n/builds/cache/**`, `\n**Read\n \t---\n/builds/cache/**`, `\n**Read\n  \t---\n/builds/cache/**`, `\n**Read\n   \t***\n/builds/cache/**`, `\n**Read\n \t# clean\n/builds/cache/**`, `\n**Read\n  \t# clean\n/builds/cache/**`, `\n**Read\n\t\`\`\`\n/builds/cache/**`, `\n\t**Read\n\t/builds/cache/**`, `> **Read\n> \t\t---\n> /builds/cache/**`, `- **Read\n  \t\t---\n  /builds/cache/**`, `- > **Read\n  > \t\t---\n  > /builds/cache/**`, `- item\n  \t**Read\n  \t/builds/cache/**`, `\n**Read\n2. /builds/cache/**`, `\n**Read\n*   \n/builds/cache/**` / multi-line, literal-`>`, & list/blockquote fenced code blocks ```` ```\n**Read\n/builds/cache/**\n``` ````, `~~~\n**Read\n/builds/cache/**\n~~~`, ```` ```\n**Read\n# h1\n---\n- item\n/builds/cache/**\n``` ````, ```` ```\n**Read\n> ```\n/builds/cache/**\n``` ````, `~~~\n**Read\n> ~~~\n/builds/cache/**\n~~~`, ```` > ```\n> **Read\n> > ```\n> /builds/cache/**\n> ``` ````, `- ```text /builds/cache/\n  rel\n  ``` `, `1. ~~~bash /builds/cache/\n   rel\n   ~~~`, `- ```\n  **Read\n  - bullet\n  /builds/cache/**\n  ``` `, `1. ~~~\n   **Read\n   ---\n   /builds/cache/**\n   ~~~`, `> - ```\n>   **Read\n>   # heading\n>   /builds/cache/**\n>   ``` `, `  - > ~~~\n    > **Read\n    > - item\n    > /builds/cache/**\n    > ~~~` / top-level fence info strings ```` ```text /builds/cache/\nx\n``` ````, `~~~bash /builds/cache/\nx\n~~~`, ```` ```text **/builds/cache/**\nx\n``` ```` / Setext headings `See **/builds/cache/**\n===\nnext` & `See **/builds/cache/**\n---\nnext` / `**label: /build-cache**` / `*/2026.1*` / `*/builds/cache/*` / `~~/données~~` / `~~/builds/cache/~~` / `~~/~~cache/file.md~~` / `300`-deep bold `/builds/cache/`, tilde segments `/~~cache/file.md`, HTML/comment/attribute/unclosed-quote/unquoted-`>` markup & nested/void/block/self-closing `(note)` boundary combinations `</build-cache>` / `</builds/cache/>` / `<em>/builds/cache/</em>` / `<div><em>/builds/cache/</em></div>` / `<div><span><em>**/builds/cache/**</em></span></div>` / `<div><span><em><b>/builds/cache/</b></em></span></div>` / `<a href=/builds/cache/>docs</a>` / `<a href="/builds/cache/">docs</a>` / `<a href='/build-cache'>docs</a>` / `<a title=">" href=/builds/cache/>docs</a>` / `<a title='>' href='/build-cache'>docs</a>` / `<a title="<" href=/builds/cache/>docs</a>` / `<a title="</builds/cache/>">docs</a>` / `<a title="</etc>">docs</a>` / `<a title="**/builds/cache/**">docs</a>` / `<a title="<em>**/builds/cache/**</em>">docs</a>` / `<a title="x <b title=">" href=/builds/cache/>docs</a>` / `<a title="x> <b title=">" href=/builds/cache/>docs</a>` / `<a title='x <b title='>' href=/builds/cache/>docs</a>` / `<a title="x <b title = ">" href=/builds/cache/>docs</a>` / `<a title="x <b alt="clean" title=">" href=/builds/cache/>docs</a>` / `<a title="x <b title=">" href=/etc>docs</a>` / `<a title="x <b title=">" href="**/builds/cache/**">docs</a>` / `<a title="x <b title=">" href="</builds/cache/>">docs</a>` / `<a title="x <b title=">" href="<!--**/builds/cache/**-->">docs</a>` / `<input value=/etc/>docs` / `See href=/builds/cache/>docs` / `See href=/etc>docs` / `See =/etc> here.` / `Check **a**<b>/builds/cache/</b>` / `Check **a**<em><b>/builds/cache/</b></em>` / `<em>a</em><b>/builds/cache/</b>` / `<em>a</em><em><b>/builds/cache/</b></em>` / `docs<br><b>/builds/cache/</b>` / `docs<div><b>/builds/cache/</b></div>` / `docs<em><br>/builds/cache/</em>` / `docs<em> <b>/builds/cache/</b></em>` / `docs<span/><b>/builds/cache/</b>` / `docs<em><br/>/2026</em>(note)` / `docs<em><br/>/builds/cache/</em>(note)` / `docs<em><hr>/builds/cache/</em>(note)` / `docs<em><div/>/2026</em>(note)` / `docs<em><div>/2026</em>(note)` / `docs<em><span/>/2026</em>(note)` / `docs<em><div>clean</div>/2026</em>(note)` / `docs<em><!--note-->/2026</em>(note)` / `**/builds/cache/**<em>next</em>` / `<em>**/builds/cache/**</em>next` / `<em>docs</em>**/builds/cache/**` / `<em>/builds/cache/</em>(note)` / `<!--/builds/cache/-->` / `<!-- /builds/cache/ -->` / `<!--**/builds/cache/**-->` / `<!--<em>/builds/cache/</em>-->` / `<!--</builds/cache/>-->` / `<!--_/builds/cache/_-->` / `<!--~~/builds/cache/~~-->` / `<!--<em>**/builds/cache/**</em>-->` / `<!--**/etc/**-->` / `<!--\n> **Read\n/builds/cache/**\n-->` / depth-7 `<a><b><c><d><e><f><g>text</g></f></e></d></c></b></a>`, Unicode `/données`, `/team/données/file.md`, `/team/données/`, `/builds/cache/`, `/dự-án/notes`, and multi-segment paths (`/root/...`, `/data/...`, `/workspace/...`, `/app/...`).
+  - `test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources` (`195` parameterized snippets inside `checklist.md` & `examples.md`, asserting `assert_promotion_state_unchanged`) + `test_project_content_gate_allows_clean_relative_paths` + parametrized `test_project_content_gate_allows_markdown_and_html_clean_blocks` (`16` structural/HTML clean cases across `3` gates (`batch`, `merge`, `default_switch`) = `48` nodes running `_run_clean_content_through_gate` before `check_project_content`: `blockquote_depth_change`, `blockquote_nested_list`, `fence_info_isolated`, `indented_list_siblings`, `setext_headings`, `inline_html_zero_space` including `docs<em>/runbook.md</em>`, `html_quoted_gt_and_void_tags` including `<a title="> <b>">` nesting & all 14 HTML5 void tags, `linear_scale_3000_tags`, `comment_and_attr_clean_wrappers`, `angle_gt_and_quote_clean` including `See docs/runbook.md>`, `alt="x="`, `<a title="example <b attr=">docs</a>`, `<a title='example <b attr='>docs</a>`, `<a title="example <b attr=" alt="x=">docs</a>`, `Click <a title="example <b attr=">see "docs"</a>`, & `<a title="x <img title=">" src=docs/rel/>...`, `nested_inline_html_and_list_fence_clean` covering `docs<em><strong>/runbook.md</strong></em>`, `docs<span><em><strong>/runbook.md</strong></em></span>`, `**docs<em><strong>/runbook.md</strong></em>**`, `docs<b></b>/runbook.md`, `docs/<br/>runbook.md`, `<em>docs</em><br/><em>sub/runbook.md</em>`, list/blockquote indented fences, & `# Check **/file.md`, `list_fence_dedent_continuation_and_nested_void_clean` covering indented list continuation fences (`- item\n    \`\`\`...\n    docs/**`), unclosed list fences dedenting onto headings/paragraphs (`- \`\`\`\n  code\n# **/file.md\ndocs/**`), blockquote-prefixed equivalents, and nested void/block/self-closing relative paths (`docs<em><br/>rel/path</em>`, `docs<em><div>rel/path</div></em>`, `docs<em><span/>rel/path</em>`), `container_exit_and_tab_stop_clean` covering CommonMark-compliant container exit on nested list+blockquote fences (`- > \`\`\`...`, `- item\n  > \`\`\`...`, `1. > \`\`\`...`, `> - > \`\`\`...`, `> - \`\`\`...`, `  - > ~~~\n  > code...`), genuine post-blank/outer `>= 4`-column tab-expanded indented code blocks (`- item\n\n  \t\t\`\`\`...`, `\t\`\`\`...`, ` \t\`\`\`...`, `  \t\`\`\`...`, `   \t\`\`\`...`, `> \t\t\`\`\`...`, `-\t\t\`\`\`...`, `1.\t\t\`\`\`...`), active-paragraph `>= 4`-column continuations (`- item\n  \t\t\`\`\`...`, `- item\n \t\t\`\`\`...`, `1. item\n\t\t\`\`\`...`, `- item\n    \t\`\`\`...`), and valid tab-aligned `<= 3`-column fences/Setexts (`> \t\`\`\`...`, `- item\n\t\`\`\`...`, `1. item\n \t\`\`\`...`, `- See ...\n  \t---`, `> See ...\n> \t---`), `lazy_hr_matched_setext_and_empty_list_clean` covering lazy thematic breaks (`---`, `***`, `___`), matched Setext underlines including post-lazy `> See **/file.md\nlazy line\n> ===`, empty list items opened immediately before fences (`-\n    \`\`\`...`, `1.\n     \`\`\`...`), non-empty & `# h1`-promoted list items staying open across blank lines, and nested `- -\n\n    \`\`\`...` closing only the inner empty item, `ordered_and_empty_list_sibling_exit_clean` covering `21` CommonMark §5.3 outer-container close splits for non-`1.` ordered & empty bullet/ordered markers across lists and blockquotes, and `html_block_type1_type6_relative_clean` covering `12` relative Type 1/6 HTML block tags) + `test_project_content_gate_linear_scaling_on_matching_and_nonmatching_inputs` (`21` `O(N)` scaling checks asserting `elapsed < 0.25s`: `hr_nonmatching`, `dash_nonmatching`, `html_unclosed_nonmatching`, `html_unclosed_with_later_tag`, `angle_repeated_unclosed`, `hr_matching`, `html_matching`, `inline_3000_tags`, `comment_unclosed_with_gt`, `comment_early_close_then_unclosed`, `comment_closed_at_end`, `angle_numeric_unclosed_with_gt`, `html_attr_unclosed_with_gt`, `html_unclosed_quote_cross_tag`, `html_2000_quoted_attrs`, `list_quote_prefix_stress`, `repeated_empty_inline_tags_stress`, `nested_list_depth2000_continuation_stress`, `nested_list_depth2000_blank_lines_stress`, `nested_list_depth2000_fence_stress`, `nested_list_depth1000_tab_quote_stress`) + `test_project_content_gate_linear_scaling_ratio_on_large_html_inputs` (`5` large scaling-ratio assertions comparing `n_small=2000` vs `n_large=20000` HTML inputs and `n_small=300` vs `n_large=3000` `nested_list_depth_continuation_scaling` via `_has_abs_posix_path`: `comment_unclosed_with_gt`, `comment_early_close_then_unclosed`, `angle_numeric_unclosed_with_gt`, `html_attr_unclosed_with_gt`, `nested_list_depth_continuation_scaling`) + parametrized `test_approve_merge_and_default_switch_block_numeric_and_backtick_paths` (`45` independent cases across `approve_merge` and `apply_default_switch` = `90` isolated nodes covering `8` individual numeric/backtick/tilde/emphasis/Unicode cases `backtick_root`, `backtick_dotted_numeric`, `bold_multi_trailing`, `italic_dotted_numeric`, `strike_tilde`, `angle_multi_trailing`, `tilde_seg_path`, `backtick_unicode` plus Markdown emphasis/combined/nested/heading/blockquote/lazy-blockquote/fence/fence-literal-gt/list-fence/tab-setext-paragraph/tab-atx-paragraph/list-quote-4sp-fence/lazy-quote-setext/lazy-list-setext/empty-list-blank-fence/nested-empty-list-blank-fence/same-list-ord-interrupt/same-quote-empty-star-interrupt/mixed-nested-inline, HTML Type 1/6 block/comment/attribute/angle/quoted-`>`/unclosed-quote-tag/unquoted-`>`/boundary/nested-void/close-block tags `menu`/`summary`/`script`, and `200`-deep bold `/builds/cache/`) + `test_project_content_gate_rejects_forbidden_resource_filenames` (`repo-x.md`, `mac-x.md`, `chk-late-fn.md` across batch, merge, default switch) + `test_default_switch_rejects_accompanying_resource_forbidden_identifier` cover `mac-x`, `p-x-claude`, `store-sp4-4-fixture`, `chk-x-1`, single-component `/build-cache`, numeric `/2026`, dotted numeric `/2026.1`, backticked `` `/build-cache` `` / `` `/2026` `` / `` `/2026.1` `` / `` `/données` `` / `` `/team/données/` `` / `` `/builds/cache/` ``, Markdown emphasis, combined, nested, & block delimiters `**/build-cache**` / `**/builds/cache/**` / `***/builds/cache/***` / `___/builds/cache/___` / `_**/builds/cache/**_` / `**_/builds/cache/_**` / `__/builds/cache/__` / `**/builds/cache/ (see **the runbook**) first**` / `*/builds/cache/ (see *the runbook*) first*` / `_**/builds/cache/ (see **the runbook**) first**_` / `# **/builds/cache/**` / `- **/builds/cache/**` / `- a\n    - **/builds/cache/**` / continuation list `- item\n  **/builds/cache/**` / soft-wrap `**see\n/builds/cache/**` / same-depth & lazy blockquotes `> **Read\n> /builds/cache/**`, `> > **Read\n> > /builds/cache/**`, `> **Read\n/builds/cache/**`, `> > **Read\n> /builds/cache/**`, `> > **Read\n/builds/cache/**` / lazy Setext underlines `\n> **Read\n===`, `\n> **Read\n=`, `\n> **Read\n--`, `\n> **Read\n   ===`, `\n> **Read\n --`, `\n> **Read\n--   `, `- **Read\n===`, `- **Read\n--`, `\n> - **Read\n> ===`, `\n> > **Read\n> --` / empty list items closed on subsequent blank line (`\n-\n\n    \`\`\`...`, `\n-\n\n    **Read\n    ===...`, `\n-\n\n    **Read\n    # clean...`, `\n1.\n\n    \`\`\`...`, `\n> -\n> \n>     \`\`\`...`, `\n-\n    \n    \`\`\`...`, `\n- -\n\n      \`\`\`...`, `\n- item\n\n  -\n\n      \`\`\`...`, `\n- \n  -\n\n      \`\`\`...`) / tab-expanded Setext/ATX/fence/container & non-1./empty list-interrupt paragraphs `\n**Read\n\t---\n/builds/cache/**`, `\n**Read\n\t===\n/builds/cache/**`, `\n**Read\n \t---\n/builds/cache/**`, `\n**Read\n  \t---\n/builds/cache/**`, `\n**Read\n   \t***\n/builds/cache/**`, `\n**Read\n \t# clean\n/builds/cache/**`, `\n**Read\n  \t# clean\n/builds/cache/**`, `\n**Read\n\t\`\`\`\n/builds/cache/**`, `\n\t**Read\n\t/builds/cache/**`, `> **Read\n> \t\t---\n> /builds/cache/**`, `- **Read\n  \t\t---\n  /builds/cache/**`, `- > **Read\n  > \t\t---\n  > /builds/cache/**`, `- item\n  \t**Read\n  \t/builds/cache/**`, `\n**Read\n2. /builds/cache/**`, `\n**Read\n*   \n/builds/cache/**`, `\n> **Read\n> 2. /builds/cache/**`, `\n- **Read\n  2. /builds/cache/**`, `\n1. **Read\n   2. /builds/cache/**`, `\n**Read\n*\n/builds/cache/**`, `\n- **Read\n  *\n  /builds/cache/**` / multi-line, literal-`>`, & list/blockquote fenced code blocks ```` ```\n**Read\n/builds/cache/**\n``` ````, `~~~\n**Read\n/builds/cache/**\n~~~`, ```` ```\n**Read\n# h1\n---\n- item\n/builds/cache/**\n``` ````, ```` ```\n**Read\n> ```\n/builds/cache/**\n``` ````, `~~~\n**Read\n> ~~~\n/builds/cache/**\n~~~`, ```` > ```\n> **Read\n> > ```\n> /builds/cache/**\n> ``` ````, `- ```text /builds/cache/\n  rel\n  ``` `, `1. ~~~bash /builds/cache/\n   rel\n   ~~~`, `- ```\n  **Read\n  - bullet\n  /builds/cache/**\n  ``` `, `1. ~~~\n   **Read\n   ---\n   /builds/cache/**\n   ~~~`, `> - ```\n>   **Read\n>   # heading\n>   /builds/cache/**\n>   ``` `, `  - > ~~~\n    > **Read\n    > - item\n    > /builds/cache/**\n    > ~~~` / top-level fence info strings ```` ```text /builds/cache/\nx\n``` ````, `~~~bash /builds/cache/\nx\n~~~`, ```` ```text **/builds/cache/**\nx\n``` ```` / Setext headings `See **/builds/cache/**\n===\nnext` & `See **/builds/cache/**\n---\nnext` / `**label: /build-cache**` / `*/2026.1*` / `*/builds/cache/*` / `~~/données~~` / `~~/builds/cache/~~` / `~~/~~cache/file.md~~` / `300`-deep bold `/builds/cache/`, tilde segments `/~~cache/file.md`, CommonMark Type 1 & Type 6 HTML block tags (`28` cases across `<menu>`, `<summary>`, `<caption>`, `<script>`, `<style>`, `<textarea>`, `<iframe>`, `<title>`, `<option>`, `<optgroup>`, `<legend>`, `<head>`, `<body>`, `<html>`, `<colgroup>`, `<search>`, `<dir>`, `<center>`, `<frameset>`, `<noframes>`, `<menuitem>`, `<basefont>`, `<frame>`, `<menu/>`, nested `<em><menu>...</em>`, `<em><summary>clean</summary>/2026</em>`), HTML/comment/attribute/unclosed-quote/unquoted-`>` markup & nested/void/block/self-closing `(note)` boundary combinations `</build-cache>` / `</builds/cache/>` / `<em>/builds/cache/</em>` / `<div><em>/builds/cache/</em></div>` / `<div><span><em>**/builds/cache/**</em></span></div>` / `<div><span><em><b>/builds/cache/</b></em></span></div>` / `<a href=/builds/cache/>docs</a>` / `<a href="/builds/cache/">docs</a>` / `<a href='/build-cache'>docs</a>` / `<a title=">" href=/builds/cache/>docs</a>` / `<a title='>' href='/build-cache'>docs</a>` / `<a title="<" href=/builds/cache/>docs</a>` / `<a title="</builds/cache/>">docs</a>` / `<a title="</etc>">docs</a>` / `<a title="**/builds/cache/**">docs</a>` / `<a title="<em>**/builds/cache/**</em>">docs</a>` / `<a title="x <b title=">" href=/builds/cache/>docs</a>` / `<a title="x> <b title=">" href=/builds/cache/>docs</a>` / `<a title='x <b title='>' href=/builds/cache/>docs</a>` / `<a title="x <b title = ">" href=/builds/cache/>docs</a>` / `<a title="x <b alt="clean" title=">" href=/builds/cache/>docs</a>` / `<a title="x <b title=">" href=/etc>docs</a>` / `<a title="x <b title=">" href="**/builds/cache/**">docs</a>` / `<a title="x <b title=">" href="</builds/cache/>">docs</a>` / `<a title="x <b title=">" href="<!--**/builds/cache/**-->">docs</a>` / `<input value=/etc/>docs` / `See href=/builds/cache/>docs` / `See href=/etc>docs` / `See =/etc> here.` / `Check **a**<b>/builds/cache/</b>` / `Check **a**<em><b>/builds/cache/</b></em>` / `<em>a</em><b>/builds/cache/</b>` / `<em>a</em><em><b>/builds/cache/</b></em>` / `docs<br><b>/builds/cache/</b>` / `docs<div><b>/builds/cache/</b></div>` / `docs<em><br>/builds/cache/</em>` / `docs<em> <b>/builds/cache/</b></em>` / `docs<span/><b>/builds/cache/</b>` / `docs<em><br/>/2026</em>(note)` / `docs<em><br/>/builds/cache/</em>(note)` / `docs<em><hr>/builds/cache/</em>(note)` / `docs<em><div/>/2026</em>(note)` / `docs<em><div>/2026</em>(note)` / `docs<em><span/>/2026</em>(note)` / `docs<em><div>clean</div>/2026</em>(note)` / `docs<em><!--note-->/2026</em>(note)` / `**/builds/cache/**<em>next</em>` / `<em>**/builds/cache/**</em>next` / `<em>docs</em>**/builds/cache/**` / `<em>/builds/cache/</em>(note)` / `<!--/builds/cache/-->` / `<!-- /builds/cache/ -->` / `<!--**/builds/cache/**-->` / `<!--<em>/builds/cache/</em>-->` / `<!--</builds/cache/>-->` / `<!--_/builds/cache/_-->` / `<!--~~/builds/cache/~~-->` / `<!--<em>**/builds/cache/**</em>-->` / `<!--**/etc/**-->` / `<!--\n> **Read\n/builds/cache/**\n-->` / depth-7 `<a><b><c><d><e><f><g>text</g></f></e></d></c></b></a>`, Unicode `/données`, `/team/données/file.md`, `/team/données/`, `/builds/cache/`, `/dự-án/notes`, and multi-segment paths (`/root/...`, `/data/...`, `/workspace/...`, `/app/...`).
 - **Q25 Harness Skill Directory Pre-Approval Ban (`test_change_proposal_targeting_harness_skill_dir_rejected_pre_approval`):**
   - Positive twin (`checkout / "CLAUDE.md"`) succeeds (`1` pending proposal), while real `assert_not_skill_or_internal_target` and `ReviewApplyService.create_proposal` reject checkout-relative and home-relative harness skill paths with `ErrorCode.UNSAFE_PATH` and `0` files on disk.
 - **Parameterized `default` Evidence Boundaries, Admission Freeze, Issuance Activity & Dormant Restore Guards (`pending_§19` defaults: `min_read_acks=5`, `min_distinct_repos=2` / `min_distinct_tasks_single_repo=3`, `require_non_inferior_success_rate=True`):**
@@ -254,7 +254,7 @@ Every case signs a server-issued approval for 2 skills (`skill-alpha` v2 + `skil
         raise SystemExit(subprocess.run([str(ws / ".venv/Scripts/pytest.exe"), "-q", "tests/integration/test_sp4_skill_promotion.py"], cwd=root).returncode)
     '@ | .venv\Scripts\python.exe -
     ```
-  - Observed Result: against the `311`-test Round-14 suite, `58–59 failed, 252–253 passed` (`has_AttributeError: False`); against the current `433`-test `HEAD` suite, **`144 failed, 289 passed in 111.63s`** (`143` behavioral assertions + `1` historical `AttributeError` on `recorded_usage_event_keys` added per `#176` `Imp #4` since `9ff7e24` predated `recorded_usage_event_keys`; previously `117 failed, 286 passed` at `c923322` and `96 failed, 283 passed` at `dc52eea`; all `58` Round-14 pinned failure nodes below remain in the observed failures alongside the Round-15/`#176`, Round-16/`#184`, Round-17/`#201`, and Round-18/`#212` cases):
+  - Observed Result: against the `311`-test Round-14 suite, `58–59 failed, 252–253 passed` (`has_AttributeError: False`); against the current `487`-test `HEAD` suite, **`156 failed, 331 passed in 75.74s`** (`155` behavioral assertions + `1` historical `AttributeError` on `recorded_usage_event_keys` added per `#176` `Imp #4` since `9ff7e24` predated `recorded_usage_event_keys`; previously `144 failed, 289 passed` at `39dcfc4`, `117 failed, 286 passed` at `c923322`, and `96 failed, 283 passed` at `dc52eea`; all `58` Round-14 pinned failure nodes below remain in the observed failures alongside the Round-15/`#176`, Round-16/`#184`, Round-17/`#201`, Round-18/`#212`, and Round-19/`#238` cases):
     1. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Danger ___/builds/cache/___ here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
     2. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested **/builds/cache/ (see **the runbook**) first** here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
     3. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[Nested */builds/cache/ (see *the runbook*) first* here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
@@ -331,7 +331,7 @@ Every case signs a server-issued approval for 2 skills (`skill-alpha` v2 + `skil
         raise SystemExit(subprocess.run([str(ws / ".venv/Scripts/pytest.exe"), "-q", "tests/integration/test_sp4_skill_promotion.py"], cwd=root).returncode)
     '@ | .venv\Scripts\python.exe -
     ```
-  - Observed Result: **`80 failed, 353 passed in 65.78s`** against current `433`-test `HEAD` suite (`has_AttributeError: False`, `0` setup/import errors; previously `78 failed, 325 passed` at `c923322`, `74 failed, 305 passed` at `dc52eea`, `57 failed, 300 passed` at Round-15, and `52 failed, 259 passed` at Round-14; all `50` Round-14 pinned non-scaling failure nodes below remain alongside the Round-15/`#176`, Round-16/`#184`, Round-17/`#201`, and Round-18/`#212` cases):
+  - Observed Result: **`86 failed, 401 passed in 65.75s`** against current `487`-test `HEAD` suite (`has_AttributeError: False`, `0` setup/import errors; previously `80 failed, 353 passed` at `39dcfc4`, `78 failed, 325 passed` at `c923322`, `74 failed, 305 passed` at `dc52eea`, `57 failed, 300 passed` at Round-15, and `52 failed, 259 passed` at Round-14; all `50` Round-14 pinned non-scaling failure nodes below preceded the Round-15/`#176`, Round-16/`#184`, Round-17/`#201`, Round-18/`#212`, and Round-19/`#238` expansions):
     1. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[<a title=">" href=/builds/cache/>docs</a>\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
     2. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[**/builds/cache/**<em>next</em>\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
     3. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[<em>docs</em>**/builds/cache/**\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
@@ -402,7 +402,7 @@ Every case signs a server-issued approval for 2 skills (`skill-alpha` v2 + `skil
         raise SystemExit(subprocess.run([str(ws / ".venv/Scripts/pytest.exe"), "-q", "tests/integration/test_sp4_skill_promotion.py"], cwd=root).returncode)
     '@ | .venv\Scripts\python.exe -
     ```
-  - Observed Result: **`102 failed, 331 passed in 82.80s`** against current `433`-test `HEAD` suite (`has_AttributeError: False`, `0` setup/import errors; previously `96 failed, 307 passed` at `c923322`, `83 failed, 296 passed` at `dc52eea`, `73 failed, 284 passed` at Round-15, and `61 failed, 250 passed` at Round-14; all `60` Round-14 pinned non-scaling failure nodes below remain alongside the Round-15/`#176`, Round-16/`#184`, Round-17/`#201`, and Round-18/`#212` cases):
+  - Observed Result: **`112 failed, 375 passed in 65.92s`** against current `487`-test `HEAD` suite (`has_AttributeError: False`, `0` setup/import errors; previously `102 failed, 331 passed` at `39dcfc4`, `96 failed, 307 passed` at `c923322`, `83 failed, 296 passed` at `dc52eea`, `73 failed, 284 passed` at Round-15, and `61 failed, 250 passed` at Round-14; all `60` Round-14 pinned non-scaling failure nodes below preceded the Round-15/`#176`, Round-16/`#184`, Round-17/`#201`, Round-18/`#212`, and Round-19/`#238` expansions):
     1. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[> **Read\n> /builds/cache/**\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
     2. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[> > **Read\n> > /builds/cache/**\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
     3. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[> > **Read\n> /builds/cache/**\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
@@ -482,7 +482,7 @@ Every case signs a server-issued approval for 2 skills (`skill-alpha` v2 + `skil
         raise SystemExit(subprocess.run([str(ws / ".venv/Scripts/pytest.exe"), "-q", "tests/integration/test_sp4_skill_promotion.py"], cwd=root).returncode)
     '@ | .venv\Scripts\python.exe -
     ```
-  - Observed Result: **`106 failed, 327 passed in 31.50s`** against current `433`-test `HEAD` suite (`has_AttributeError: False`, `0` setup/import errors; previously `90 failed, 313 passed` at `c923322`, `73 failed, 306 passed` at `dc52eea`, `57 failed, 300 passed` at Round-15, and `47–48 failed, 263–264 passed` at Round-14; all `47` non-scaling failure nodes below remain alongside the Round-15/`#176`, Round-16/`#184`, Round-17/`#201`, and Round-18/`#212` cases):
+  - Observed Result: **`117 failed, 370 passed in 32.93s`** against current `487`-test `HEAD` suite (`has_AttributeError: False`, `0` setup/import errors; previously `106 failed, 327 passed` at `39dcfc4`, `90 failed, 313 passed` at `c923322`, `73 failed, 306 passed` at `dc52eea`, `57 failed, 300 passed` at Round-15, and `47–48 failed, 263–264 passed` at Round-14; all `47` non-scaling failure nodes below preceded the Round-15/`#176`, Round-16/`#184`, Round-17/`#201`, Round-18/`#212`, and Round-19/`#238` expansions):
     1. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[> **Read\n/builds/cache/**\n-absolute_path]` (`Imp #1`: `Failed: DID NOT RAISE BrainError` — lazy blockquote continuation flushed before unprefixed line)
     2. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[> > **Read\n> /builds/cache/**\n-absolute_path]` (`Imp #1`: `Failed: DID NOT RAISE BrainError`)
     3. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[> > **Read\n/builds/cache/**\n-absolute_path]` (`Imp #1`: `Failed: DID NOT RAISE BrainError`)
@@ -549,7 +549,7 @@ Every case signs a server-issued approval for 2 skills (`skill-alpha` v2 + `skil
         raise SystemExit(subprocess.run([str(ws / ".venv/Scripts/pytest.exe"), "-q", "tests/integration/test_sp4_skill_promotion.py"], cwd=root).returncode)
     '@ | .venv\Scripts\python.exe -
     ```
-  - Observed Result against current `433`-test `HEAD` suite: **`92 failed, 341 passed in 57.91s`** (`has_AttributeError: False`, `has_ImportError: False`), failing strictly on real behavioral assertions across all `92` exact pinned node IDs:
+  - Observed Result against current `487`-test `HEAD` suite: **`131 failed, 356 passed in 56.67s`** (`has_AttributeError: False`, `has_ImportError: False`; previously `92 failed, 341 passed` against the `433`-test `39dcfc4` suite — all `92` pinned `39dcfc4` failure nodes below remain in the observed failures):
     1. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[<!--**/builds/cache/**-->\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
     2. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[<!--<em>/builds/cache/</em>-->\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
     3. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[<!--</builds/cache/>-->\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
@@ -660,7 +660,7 @@ Every case signs a server-issued approval for 2 skills (`skill-alpha` v2 + `skil
         raise SystemExit(subprocess.run([str(ws / ".venv/Scripts/pytest.exe"), "-q", "tests/integration/test_sp4_skill_promotion.py"], cwd=root).returncode)
     '@ | .venv\Scripts\python.exe -
     ```
-  - Observed Result against current `433`-test `HEAD` suite: **`63 failed, 370 passed in 17.33s`** (`has_AttributeError: False`, `has_ImportError: False`), failing strictly on real behavioral assertions across all `63` exact pinned node IDs:
+  - Observed Result against current `487`-test `HEAD` suite: **`102 failed, 385 passed in 21.43s`** (`has_AttributeError: False`, `has_ImportError: False`; previously `63 failed, 370 passed` against the `433`-test `39dcfc4` suite — all `63` pinned `39dcfc4` failure nodes below remain in the observed failures):
     1. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[```\n**Read\n/builds/cache/**\n```\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
     2. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[~~~\n**Read\n/builds/cache/**\n~~~\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
     3. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[```\n**Read\n# h1\n---\n- item\n/builds/cache/**\n```\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
@@ -742,7 +742,7 @@ Every case signs a server-issued approval for 2 skills (`skill-alpha` v2 + `skil
         raise SystemExit(subprocess.run([str(ws / ".venv/Scripts/pytest.exe"), "-q", "--import-mode=importlib", "-p", "no:cacheprovider", "tests/integration/test_sp4_skill_promotion.py"], cwd=root).returncode)
     '@ | .venv\Scripts\python.exe -
     ```
-  - Observed Result against current `433`-test `HEAD` suite: **`57 failed, 376 passed in 14.26s`** (`has_AttributeError: False`, `has_ImportError: False`), failing strictly on real behavioral assertions across all `57` exact pinned node IDs:
+  - Observed Result against current `487`-test `HEAD` suite: **`99 failed, 388 passed in 20.82s`** (`has_AttributeError: False`, `has_ImportError: False`; previously `57 failed, 376 passed` against the `433`-test `39dcfc4` suite — all `57` pinned `39dcfc4` failure nodes below remain in the observed failures):
     1. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[```\n**Read\n> ```\n/builds/cache/**\n```\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
     2. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[~~~\n**Read\n> ~~~\n/builds/cache/**\n~~~\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
     3. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[> ```\n> **Read\n> > ```\n> /builds/cache/**\n> ```\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
@@ -818,7 +818,7 @@ Every case signs a server-issued approval for 2 skills (`skill-alpha` v2 + `skil
         raise SystemExit(subprocess.run([str(ws / ".venv/Scripts/pytest.exe"), "-q", "--import-mode=importlib", "-p", "no:cacheprovider", "tests/integration/test_sp4_skill_promotion.py"], cwd=root).returncode)
     '@ | .venv\Scripts\python.exe -
     ```
-  - Observed Result against current `433`-test `HEAD` suite: **`36 failed, 397 passed in 10.32s`** (`has_AttributeError: False`, `has_ImportError: False`), failing strictly on real behavioral assertions across all `36` exact pinned node IDs:
+  - Observed Result against current `487`-test `HEAD` suite: **`77 failed, 410 passed in 19.27s`** (`has_AttributeError: False`, `has_ImportError: False`; previously `36 failed, 397 passed` against the `433`-test `39dcfc4` suite — all `36` pinned `39dcfc4` failure nodes below remain in the observed failures):
     1. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\n**Read\n\t---\n/builds/cache/**\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
     2. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\n**Read\n\t===\n/builds/cache/**\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
     3. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\n**Read\n \t---\n/builds/cache/**\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
@@ -873,7 +873,7 @@ Every case signs a server-issued approval for 2 skills (`skill-alpha` v2 + `skil
         raise SystemExit(subprocess.run([str(ws / ".venv/Scripts/pytest.exe"), "-q", "--import-mode=importlib", "-p", "no:cacheprovider", "tests/integration/test_sp4_skill_promotion.py"], cwd=root).returncode)
     '@ | .venv\Scripts\python.exe -
     ```
-  - Observed Result against current `433`-test `HEAD` suite: **`27 failed, 406 passed in 8.35s`** (`has_AttributeError: False`, `has_ImportError: False`), failing strictly on real behavioral assertions across all `27` exact pinned node IDs:
+  - Observed Result against current `487`-test `HEAD` suite: **`67 failed, 420 passed in 21.43s`** (`has_AttributeError: False`, `has_ImportError: False`; previously `27 failed, 406 passed` against the `433`-test `39dcfc4` suite — all `27` pinned `39dcfc4` failure nodes below remain in the observed failures):
     1. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\n> **Read\n===\n/builds/cache/**\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
     2. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\n> **Read\n=\n/builds/cache/**\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
     3. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\n> **Read\n--\n/builds/cache/**\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
@@ -901,25 +901,84 @@ Every case signs a server-issued approval for 2 skills (`skill-alpha` v2 + `skil
     25. `tests/integration/test_sp4_skill_promotion.py::test_approve_merge_and_default_switch_block_numeric_and_backtick_paths[wrap_empty_list_blank_fence--\n\n    ```\n    **Read\n    ```\n    /builds/cache/**\n-apply_default_switch]` (`Failed: DID NOT RAISE BrainError`)
     26. `tests/integration/test_sp4_skill_promotion.py::test_approve_merge_and_default_switch_block_numeric_and_backtick_paths[wrap_nested_empty_list_blank_fence-- -\n\n      ```\n      **Read\n      ```\n      /builds/cache/**\n-approve_merge]` (`Failed: DID NOT RAISE BrainError`)
     27. `tests/integration/test_sp4_skill_promotion.py::test_approve_merge_and_default_switch_block_numeric_and_backtick_paths[wrap_nested_empty_list_blank_fence-- -\n\n      ```\n      **Read\n      ```\n      /builds/cache/**\n-apply_default_switch]` (`Failed: DID NOT RAISE BrainError`)
+- **Stage-2 Round-19 RED (100% reproducible behavioral RED — zero `AttributeError`s — `39dcfc4` fixture vs current `HEAD` tests):**
+  - Reproducible command (`git show 39dcfc4:tests/support/sp4_promotion_fixtures.py` against current `tests/integration/test_sp4_skill_promotion.py`):
+    ```powershell
+    @'
+    from pathlib import Path
+    import shutil, subprocess, tempfile
+    ws = Path.cwd()
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td) / "ws"
+        for d in ("src", "tests", "scripts"):
+            shutil.copytree(ws / d, root / d)
+        shutil.copy2(ws / "pyproject.toml", root / "pyproject.toml")
+        (root / "tests" / "support" / "sp4_promotion_fixtures.py").write_bytes(
+            subprocess.check_output(["git", "show", "39dcfc4:tests/support/sp4_promotion_fixtures.py"], cwd=ws)
+        )
+        raise SystemExit(subprocess.run([str(ws / ".venv/Scripts/pytest.exe"), "-q", "--import-mode=importlib", "-p", "no:cacheprovider", "tests/integration/test_sp4_skill_promotion.py"], cwd=root).returncode)
+    '@ | .venv\Scripts\python.exe -
+    ```
+  - Observed Result against current `487`-test `HEAD` suite: **`40 failed, 447 passed in 19.43s`** (`has_AttributeError: False`, `has_ImportError: False`), failing strictly on real behavioral assertions across all `40` exact pinned node IDs:
+    1. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<menu>/2026</menu> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    2. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<menu>/builds/cache/</menu> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    3. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<em><menu>/2026</menu></em> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    4. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<em><menu>clean</menu>/2026</em> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    5. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<summary>/2026</summary> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    6. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<caption>/2026</caption> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    7. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<script>/2026</script> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    8. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<style>/2026</style> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    9. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<textarea>/2026</textarea> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    10. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<iframe>/2026</iframe> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    11. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<title>/2026</title> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    12. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<option>/2026</option> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    13. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<optgroup>/2026</optgroup> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    14. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<legend>/2026</legend> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    15. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<head>/2026</head> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    16. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<body>/2026</body> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    17. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<html>/2026</html> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    18. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<colgroup>/2026</colgroup> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    19. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<search>/2026</search> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    20. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<dir>/2026</dir> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    21. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<center>/2026</center> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    22. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<frameset>/2026</frameset> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    23. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<noframes>/2026</noframes> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    24. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<menuitem>/2026</menuitem> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    25. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<basefont>/2026</basefont> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    26. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<frame>/2026</frame> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    27. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<em><summary>clean</summary>/2026</em> here.\n-absolute_path]` (`Failed: DID NOT RAISE BrainError`)
+    28. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_allows_markdown_and_html_clean_blocks[ordered_and_empty_list_sibling_exit_clean-batch]` (`superbrain.core.errors.BrainError: invalid_input: project_content_rejected:examples.md:absolute_path`)
+    29. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_allows_markdown_and_html_clean_blocks[ordered_and_empty_list_sibling_exit_clean-merge]` (`superbrain.core.errors.BrainError: invalid_input: project_content_rejected:examples.md:absolute_path`)
+    30. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_allows_markdown_and_html_clean_blocks[ordered_and_empty_list_sibling_exit_clean-default_switch]` (`superbrain.core.errors.BrainError: invalid_input: project_content_rejected:examples.md:absolute_path`)
+    31. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_linear_scaling_on_matching_and_nonmatching_inputs[nested_list_depth2000_continuation_stress]` (`AssertionError: nested_list_depth2000_continuation_stress: non-linear scan took 0.725s`)
+    32. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_linear_scaling_on_matching_and_nonmatching_inputs[nested_list_depth2000_blank_lines_stress]` (`AssertionError: nested_list_depth2000_blank_lines_stress: non-linear scan took 1.393s`)
+    33. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_linear_scaling_on_matching_and_nonmatching_inputs[nested_list_depth2000_fence_stress]` (`AssertionError: nested_list_depth2000_fence_stress: non-linear scan took 1.815s`)
+    34. `tests/integration/test_sp4_skill_promotion.py::test_project_content_gate_linear_scaling_ratio_on_large_html_inputs[nested_list_depth_continuation_scaling]` (`AssertionError: nested_list_depth_continuation_scaling: O(N) large payload took 4.105s`)
+    35. `tests/integration/test_sp4_skill_promotion.py::test_approve_merge_and_default_switch_block_numeric_and_backtick_paths[wrap_block_menu_tag-See docs<menu>/2026</menu> here.\n-approve_merge]` (`Failed: DID NOT RAISE BrainError`)
+    36. `tests/integration/test_sp4_skill_promotion.py::test_approve_merge_and_default_switch_block_numeric_and_backtick_paths[wrap_block_menu_tag-See docs<menu>/2026</menu> here.\n-apply_default_switch]` (`Failed: DID NOT RAISE BrainError`)
+    37. `tests/integration/test_sp4_skill_promotion.py::test_approve_merge_and_default_switch_block_numeric_and_backtick_paths[wrap_block_summary_nested_em-See docs<em><summary>/2026</summary></em> here.\n-approve_merge]` (`Failed: DID NOT RAISE BrainError`)
+    38. `tests/integration/test_sp4_skill_promotion.py::test_approve_merge_and_default_switch_block_numeric_and_backtick_paths[wrap_block_summary_nested_em-See docs<em><summary>/2026</summary></em> here.\n-apply_default_switch]` (`Failed: DID NOT RAISE BrainError`)
+    39. `tests/integration/test_sp4_skill_promotion.py::test_approve_merge_and_default_switch_block_numeric_and_backtick_paths[wrap_block_script_tag-See docs<script>/2026</script> here.\n-approve_merge]` (`Failed: DID NOT RAISE BrainError`)
+    40. `tests/integration/test_sp4_skill_promotion.py::test_approve_merge_and_default_switch_block_numeric_and_backtick_paths[wrap_block_script_tag-See docs<script>/2026</script> here.\n-apply_default_switch]` (`Failed: DID NOT RAISE BrainError`)
 - **Traceable Config & Verified Artifact SHA-256 Digests (§20 case 15):**
   - `pyproject.toml`: `sha256:5f98be772da9a8370c1339446fbb8565851a0b496f357d25d96d0a63b14bfab0`
-  - `tests/support/sp4_promotion_fixtures.py`: `sha256:aad722c6f83f206727b72023cb71d0bc1607f0148841b5a0d232448e1586b409`
-  - `tests/integration/test_sp4_skill_promotion.py`: `sha256:637f25e6e63d53283fdadb4076c9b58a5eed37157d2ca5eba80e63818edb068a`
+  - `tests/support/sp4_promotion_fixtures.py`: `sha256:302e716f9f987c0756eab0379e3f1146959a9da562527083258085ade905f931`
+  - `tests/integration/test_sp4_skill_promotion.py`: `sha256:270d5c1ba6cb60e3197c02b1bdb0f32e4d9725e49746b7d60e84f2e9495119e9`
 - **GREEN & Architecture Gates (post-final-edit):**
   - `uv sync --frozen --offline` -> exit `0`
   - `.venv\Scripts\ruff.exe check src tests scripts` -> `All checks passed!` (exit `0`)
   - `.venv\Scripts\mypy.exe src tests scripts` -> `Success: no issues found in 569 source files` (exit `0`)
   - `.venv\Scripts\lint-imports.exe` -> `Analyzed 276 files, 1874 dependencies. Contracts: 2 kept, 0 broken.` (exit `0`)
-  - Python 3.14.3 run (`.venv\Scripts\pytest.exe -q tests/architecture/test_imports.py tests/integration/test_sp4_skill_promotion.py`, `superbrain.__file__` verified inside `<ws>\src\superbrain\__init__.py`): `442 passed` (`433` in `tests/integration/test_sp4_skill_promotion.py` + `9` in `tests/architecture/test_imports.py`).
-  - Isolated Python 3.11.9 run (`PYTHONPATH=<ws>\src;<ws>` + `<venv311>\Scripts\python.exe -m pytest -q tests/architecture/test_imports.py tests/integration/test_sp4_skill_promotion.py`, `superbrain.__file__` verified inside `<ws>\src\superbrain\__init__.py`): `442 passed` (`433` + `9`).
-- **Self-Contained Strict Isolated Behavioral Mutations (133/133 killed directly via the embedded per-node JUnit XML runner below):**
-  - Reproducible extraction & execution command from repository root (no external script required; executes each of the 133 exact `(name, old, new, test_filter)` entries in `MUTANTS` in an isolated temp copy under `PYTHONPATH=<tmp_case>;<ws>/src` via `<python> -m pytest -vv --tb=short --import-mode=importlib -p no:cacheprovider --junitxml=<xml_path> -k <exact_filter_from_MUTANTS> tests/integration/test_sp4_skill_promotion.py`, parsing JUnit XML strictly per failing node (`_verify_call_failures`) to enforce **`rc == 1`**, zero `<error>` elements, exact `set(failing_by_node) == set(expected_by_node)` parity (no pooled cross-node counts or tokens), every failing node matching anchored regex `(?m)^FAILED tests/integration/test_sp4_skill_promotion\.py::{re.escape(node)}(?:\s|$)`, and every node-specific `<failure>` token tuple in `EXPECTED_FAILURES[name][node]` strictly inside that node's own parsed `<failure>` payload):
+  - Python 3.14.3 run (`.venv\Scripts\pytest.exe -q tests/architecture/test_imports.py tests/integration/test_sp4_skill_promotion.py`, `superbrain.__file__` verified inside `<ws>\src\superbrain\__init__.py`): `496 passed` (`487` in `tests/integration/test_sp4_skill_promotion.py` + `9` in `tests/architecture/test_imports.py`).
+  - Isolated Python 3.11.9 run (`PYTHONPATH=<ws>\src;<ws>` + `<venv311>\Scripts\python.exe -m pytest -q tests/architecture/test_imports.py tests/integration/test_sp4_skill_promotion.py`, `superbrain.__file__` verified inside `<ws>\src\superbrain\__init__.py`): `496 passed` (`487` + `9`).
+- **Self-Contained Strict Isolated Behavioral Mutations (137/137 killed directly via the embedded per-node JUnit XML runner below):**
+  - Reproducible extraction & execution command from repository root (no external script required; executes each of the 137 exact `(name, old, new, test_filter)` entries in `MUTANTS` in an isolated temp copy under `PYTHONPATH=<tmp_case>;<ws>/src` via `<python> -m pytest -vv --tb=short --import-mode=importlib -p no:cacheprovider --junitxml=<xml_path> -k <exact_filter_from_MUTANTS> tests/integration/test_sp4_skill_promotion.py`, parsing JUnit XML strictly per failing node (`_verify_call_failures`) to enforce **`rc == 1`**, zero `<error>` elements, exact `set(failing_by_node) == set(expected_by_node)` parity (no pooled cross-node counts or tokens), every failing node matching anchored regex `(?m)^FAILED tests/integration/test_sp4_skill_promotion\.py::{re.escape(node)}(?:\s|$)`, and every node-specific `<failure>` token tuple in `EXPECTED_FAILURES[name][node]` strictly inside that node's own parsed `<failure>` payload):
     ```powershell
     .venv\Scripts\python.exe -c "from pathlib import Path; lines = Path('docs/notes/2026-12-06-sp4-4-promotion-test-pack.md').read_text(encoding='utf-8').splitlines(); a = lines.index('<!-- sp4-4-mutation-runner:start -->') + 2; b = lines.index('<!-- sp4-4-mutation-runner:end -->') - 1; exec(compile('\n'.join(lines[a:b]), 'sp4_4_mutants', 'exec'), {'__name__': '__main__'})"
     ```
 
 <details>
-<summary>Self-contained isolated behavioral mutation runner (all 133 mutants: exact old -> new transforms, -k filters, & strict per-node JUnit XML call-phase checks)</summary>
+<summary>Self-contained isolated behavioral mutation runner (all 137 mutants: exact old -> new transforms, -k filters, & strict per-node JUnit XML call-phase checks)</summary>
 
 <!-- sp4-4-mutation-runner:start -->
 ````python
@@ -2228,12 +2287,12 @@ _ABS_POSIX_ROOT_RE = re.compile(
         "drop_blockquote_depth_boundary_flush",
         """        if new_containers:
             if not all_matched:
-                containers = containers[:matched]
+                _trim_containers(matched)
             _flush()
             nonws_idx, ws_cols, _ = _measure_ws(raw_line, idx, col, virt_sp)""",
         """        if new_containers:
             if not all_matched:
-                containers = containers[:matched]
+                _trim_containers(matched)
             nonws_idx, ws_cols, _ = _measure_ws(raw_line, idx, col, virt_sp)""",
         "test_project_content_gate_allows_markdown_and_html_clean_blocks",
     ),
@@ -2259,7 +2318,7 @@ _ABS_POSIX_ROOT_RE = re.compile(
             allow_setext=all_matched and in_paragraph and not new_containers,
         ):
             if not all_matched:
-                containers = containers[:matched]
+                _trim_containers(matched)
             _flush()
             continue""",
         """        if _is_setext_or_hr(
@@ -2374,9 +2433,9 @@ _ABS_POSIX_ROOT_RE = re.compile(
     (
         "drop_lazy_blockquote_continuation",
         """        if not all_matched and not current:
-            containers = containers[:matched]""",
+            _trim_containers(matched)""",
         """        if not all_matched:
-            containers = containers[:matched]
+            _trim_containers(matched)
             _flush()""",
         "test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources",
     ),
@@ -2484,16 +2543,31 @@ _ABS_POSIX_ROOT_RE = re.compile(
 ) -> bool:
     \"\"\"Detect Setext underlines and thematic breaks in strict O(N) using visual tab-stop indentation.\"\"\"
     nonws_idx, ws_cols, _ = _measure_ws(line, start, col, virt_sp)
-    if ws_cols > 3:
+    n = len(line)
+    if ws_cols > 3 or nonws_idx >= n:
         return False
-    core = line[nonws_idx:].rstrip(" \\t")
-    if not core:
+    ch = line[nonws_idx]
+    if ch not in ("=", "*", "-", "_"):
         return False
-    ch = core[0]
-    if allow_setext and ch in ("=", "-") and all(c == ch for c in core):
+    count_ch = 0
+    seen_ws = False
+    pure_run = True
+    i = nonws_idx
+    while i < n:
+        c = line[i]
+        if c == ch:
+            if seen_ws:
+                pure_run = False
+            count_ch += 1
+        elif c in (" ", "\\t"):
+            seen_ws = True
+        else:
+            return False
+        i += 1
+    if allow_setext and pure_run and ch in ("=", "-"):
         return True
-    if ch in ("*", "-", "_") and all(c in (ch, " ", "\\t") for c in core):
-        return core.count(ch) >= 3
+    if ch in ("*", "-", "_"):
+        return count_ch >= 3
     return False""",
         r"""def _is_setext_or_hr(
     line: str,
@@ -2569,14 +2643,14 @@ _ABS_POSIX_ROOT_RE = re.compile(
     ),
     (
         "flush_on_every_fence_body_line",
-        """                core = raw_line[nonws_idx:].rstrip(" \\t")
+        """                core = raw_line[ws_end:].rstrip(" \\t")
                 if ws_cols <= 3 and len(core) >= f_len and all(c == f_char for c in core):
                     _flush()
                     open_fence = None
                     continue
                 current.append(_slice_from_cursor(raw_line, idx, virt_sp))
                 continue""",
-        """                core = raw_line[nonws_idx:].rstrip(" \\t")
+        """                core = raw_line[ws_end:].rstrip(" \\t")
                 if ws_cols <= 3 and len(core) >= f_len and all(c == f_char for c in core):
                     _flush()
                     open_fence = None
@@ -2673,44 +2747,45 @@ _ABS_POSIX_ROOT_RE = re.compile(
     ),
     (
         "drop_list_continuation_fence_tracking",
-        """            elif ws_cols >= c_need:
-                idx, col, virt_sp = _consume_cols(raw_line, idx, col, virt_sp, c_need)
-                matched += 1""",
-        """            elif ws_cols >= c_need and open_fence is None:
-                idx, col, virt_sp = _consume_cols(raw_line, idx, col, virt_sp, c_need)
-                matched += 1""",
+        """            if c_kind == "list":
+                run_consumed = 0
+                while matched < limit and containers[matched][0] == "list":""",
+        """            if c_kind == "list":
+                run_consumed = 0
+                while matched < limit and containers[matched][0] == "list" and open_fence is None:""",
         "test_project_content_gate_allows_markdown_and_html_clean_blocks",
     ),
     (
         "drop_list_fence_dedent_close",
         """            if matched < f_depth:
-                containers = containers[:matched]
+                _trim_containers(matched)
                 _flush()
                 open_fence = None
                 in_indented_code = False
                 all_matched = True""",
         """            if False and matched < f_depth:
-                containers = containers[:matched]
+                _trim_containers(matched)
                 _flush()
                 open_fence = None
                 in_indented_code = False
                 all_matched = True
             elif matched < f_depth:
-                containers = containers[:matched]""",
+                _trim_containers(matched)""",
         "test_project_content_gate_allows_markdown_and_html_clean_blocks",
     ),
     (
         "strip_excess_quotes_inside_fence",
         """            else:
-                nonws_idx, ws_cols, _ = _measure_ws(raw_line, idx, col, virt_sp)
-                if nonws_idx >= n:""",
+                if ws_end >= n:
+                    _flush()""",
         """            else:
                 while (extra := _try_match_container(raw_line, idx, col, virt_sp, in_paragraph=False)) is not None:
                     if extra[0] != "quote":
                         break
                     _, _, idx, col, virt_sp = extra
-                nonws_idx, ws_cols, _ = _measure_ws(raw_line, idx, col, virt_sp)
-                if nonws_idx >= n:""",
+                ws_end, ws_cols, _ = _measure_ws(raw_line, idx, col, virt_sp)
+                if ws_end >= n:
+                    _flush()""",
         "test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources",
     ),
     (
@@ -2796,32 +2871,165 @@ _ABS_POSIX_ROOT_RE = re.compile(
     ),
     (
         "keep_empty_list_open_across_blank",
-        """            elif nonws_idx >= n:
-                if not c_has_content:
-                    break
-                if ws_cols >= c_need:""",
-        """            elif nonws_idx >= n:
-                _ = c_has_content
-                if ws_cols >= c_need:""",
+        """                if target == len(containers) and target > matched and not containers[target - 1][2]:
+                    target -= 1
+                matched = target""",
+        """                if False and target == len(containers) and target > matched and not containers[target - 1][2]:
+                    target -= 1
+                matched = target""",
         "test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources",
     ),
     (
         "drop_list_has_content_across_blank",
-        """        for mi in range(matched):
-            mk, mneed, _ = containers[mi]
+        """        for mi in range(matched - 1, -1, -1):
+            mk, mneed, has_content = containers[mi]
+            if has_content:
+                break
             containers[mi] = (mk, mneed, True)""",
-        """        for mi in range(matched):
-            _ = mi""",
+        """        for mi in range(matched - 1, -1, -1):
+            break""",
         "test_project_content_gate_allows_markdown_and_html_clean_blocks",
     ),
     (
         "close_nonempty_list_on_blank_line",
-        """            elif nonws_idx >= n:
-                if not c_has_content:
-                    break""",
-        """            elif nonws_idx >= n:
-                break""",
+        """                target = min(next_q, limit)
+                if target == len(containers) and target > matched and not containers[target - 1][2]:
+                    target -= 1
+                matched = target
+                idx, col, virt_sp = ws_end, ws_end_col, 0""",
+        """                target = matched
+                matched = target
+                idx, col, virt_sp = ws_end, ws_end_col, 0""",
         "test_project_content_gate_allows_markdown_and_html_clean_blocks",
+    ),
+    (
+        "drop_all_matched_on_list_interrupt",
+        """                in_paragraph=all_matched and in_paragraph and not new_containers,""",
+        """                in_paragraph=in_paragraph and not new_containers,""",
+        "test_project_content_gate_allows_markdown_and_html_clean_blocks",
+    ),
+    (
+        "rescan_ws_per_list_frame_quadratic",
+        """            if c_kind == "list":
+                run_consumed = 0
+                while matched < limit and containers[matched][0] == "list":
+                    need = containers[matched][1]
+                    if ws_cols - run_consumed < need:
+                        break
+                    run_consumed += need
+                    matched += 1
+                if run_consumed:
+                    idx, col, virt_sp = _consume_cols(raw_line, idx, col, virt_sp, run_consumed)
+                    ws_cols -= run_consumed
+                if matched == limit or containers[matched][0] == "list":
+                    break""",
+        """            if c_kind == "list":
+                while matched < limit and containers[matched][0] == "list":
+                    need = containers[matched][1]
+                    cur_nonws, cur_ws, _ = _measure_ws(raw_line, idx, col, virt_sp)
+                    if cur_nonws >= n or cur_ws < need:
+                        break
+                    idx, col, virt_sp = _consume_cols(raw_line, idx, col, virt_sp, need)
+                    matched += 1
+                ws_end, ws_cols, ws_end_col = _measure_ws(raw_line, idx, col, virt_sp)
+                if matched == limit or containers[matched][0] == "list":
+                    break""",
+        "test_project_content_gate_linear_scaling_ratio_on_large_html_inputs",
+    ),
+    (
+        "rescan_hr_tail_per_nested_list_frame_quadratic",
+        """        hr_min_start: dict[str, int] = {}
+        while (
+            cont := _try_match_container(
+                raw_line,
+                idx,
+                col,
+                virt_sp,
+                in_paragraph=all_matched and in_paragraph and not new_containers,
+                hr_min_start=hr_min_start,""",
+        """        while (
+            cont := _try_match_container(
+                raw_line,
+                idx,
+                col,
+                virt_sp,
+                in_paragraph=all_matched and in_paragraph and not new_containers,
+                hr_min_start=None,""",
+        "test_project_content_gate_linear_scaling_ratio_on_large_html_inputs",
+    ),
+    (
+        "shrink_html_block_tags_omit_commonmark_type1_type6",
+        """_HTML_BLOCK_OR_VOID_TAGS = frozenset({
+    "address",
+    "article",
+    "aside",
+    "basefont",
+    "blockquote",
+    "body",
+    "caption",
+    "center",
+    "colgroup",
+    "dd",
+    "details",
+    "dialog",
+    "dir",
+    "div",
+    "dl",
+    "dt",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "frame",
+    "frameset",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "header",
+    "hgroup",
+    "html",
+    "iframe",
+    "legend",
+    "li",
+    "main",
+    "menu",
+    "menuitem",
+    "nav",
+    "noframes",
+    "ol",
+    "optgroup",
+    "option",
+    "p",
+    "pre",
+    "script",
+    "search",
+    "section",
+    "style",
+    "summary",
+    "table",
+    "tbody",
+    "td",
+    "textarea",
+    "tfoot",
+    "th",
+    "thead",
+    "title",
+    "tr",
+    "ul",
+}) | _HTML_VOID_TAGS""",
+        """_HTML_BLOCK_OR_VOID_TAGS = frozenset({
+    "address", "article", "aside", "blockquote", "dd", "details", "dialog",
+    "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form",
+    "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "li", "main",
+    "nav", "ol", "p", "pre", "section", "table", "tbody", "td", "tfoot",
+    "th", "thead", "tr", "ul",
+}) | _HTML_VOID_TAGS""",
+        "test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources",
     ),
 ]
 
@@ -3169,6 +3377,11 @@ EXPECTED_FAILURES: dict[str, dict[str, tuple[str, ...]]] = {
         'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[~~~\\n**Read\\n/builds/cache/**\\n~~~\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
         'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[~~~\\n**Read\\n> ~~~\\n/builds/cache/**\\n~~~\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
         'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[~~~bash /builds/cache/\\nx\\n~~~\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\\n**Read\\n*\\n/builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\\n- **Read\\n  *\\n  /builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\\n- **Read\\n  2. /builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\\n1. **Read\\n   2. /builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\\n> **Read\\n> 2. /builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
     },
     'drop_authority_and_seq_snapshot_check': {
         'test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors': ('with pytest.raises(AssertionError, match="admitted_owner_delivery_indices changed unexpectedly"):', 'Failed: DID NOT RAISE AssertionError'),
@@ -3315,6 +3528,39 @@ EXPECTED_FAILURES: dict[str, dict[str, tuple[str, ...]]] = {
         'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[docs<span/><b>/builds/cache/</b>\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
         'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[~~~\\n**Read\\n/builds/cache/**\\n~~~\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
         'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[~~~\\n**Read\\n> ~~~\\n/builds/cache/**\\n~~~\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<basefont>/2026</basefont> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<body>/2026</body> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<caption>/2026</caption> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<center>/2026</center> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<colgroup>/2026</colgroup> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<dir>/2026</dir> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<em><menu>/2026</menu></em> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<em><menu>clean</menu>/2026</em> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<em><summary>clean</summary>/2026</em> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<frame>/2026</frame> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<frameset>/2026</frameset> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<head>/2026</head> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<html>/2026</html> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<iframe>/2026</iframe> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<legend>/2026</legend> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<menu/>/2026 here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<menu>/2026</menu> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<menu>/builds/cache/</menu> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<menuitem>/2026</menuitem> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<noframes>/2026</noframes> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<optgroup>/2026</optgroup> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<option>/2026</option> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<script>/2026</script> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<search>/2026</search> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<style>/2026</style> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<summary>/2026</summary> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<textarea>/2026</textarea> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<title>/2026</title> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\\n**Read\\n*\\n/builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\\n- **Read\\n  *\\n  /builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\\n- **Read\\n  2. /builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\\n1. **Read\\n   2. /builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\\n> **Read\\n> 2. /builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
     },
     'drop_project_has_read_ack_check': {
         'test_promotion_queue_tracks_verified_project_read_acks_via_record_usage': ('assert q_store.skills[low_v2.ref].reuse_read_ack_count == 0', 'AssertionError: assert 1 == 0'),
@@ -3408,6 +3654,9 @@ EXPECTED_FAILURES: dict[str, dict[str, tuple[str, ...]]] = {
         'test_project_content_gate_allows_markdown_and_html_clean_blocks[list_fence_dedent_continuation_and_nested_void_clean-batch]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
         'test_project_content_gate_allows_markdown_and_html_clean_blocks[list_fence_dedent_continuation_and_nested_void_clean-default_switch]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
         'test_project_content_gate_allows_markdown_and_html_clean_blocks[list_fence_dedent_continuation_and_nested_void_clean-merge]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
+        'test_project_content_gate_allows_markdown_and_html_clean_blocks[ordered_and_empty_list_sibling_exit_clean-batch]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
+        'test_project_content_gate_allows_markdown_and_html_clean_blocks[ordered_and_empty_list_sibling_exit_clean-default_switch]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
+        'test_project_content_gate_allows_markdown_and_html_clean_blocks[ordered_and_empty_list_sibling_exit_clean-merge]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
     },
     'flush_on_every_blockquote_line': {
         'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[- > **Read\\n  > \\t\\t---\\n  > /builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
@@ -3424,6 +3673,7 @@ EXPECTED_FAILURES: dict[str, dict[str, tuple[str, ...]]] = {
         'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\\n> **Read\\n--\\n/builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
         'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\\n> **Read\\n===\\n/builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
         'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\\n> **Read\\n=\\n/builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\\n> **Read\\n> 2. /builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
         'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\\n> - **Read\\n> ===\\n> /builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
         'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\\n> > **Read\\n> --\\n> /builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
     },
@@ -3437,6 +3687,9 @@ EXPECTED_FAILURES: dict[str, dict[str, tuple[str, ...]]] = {
         'test_project_content_gate_allows_markdown_and_html_clean_blocks[indented_list_siblings-batch]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
         'test_project_content_gate_allows_markdown_and_html_clean_blocks[indented_list_siblings-default_switch]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
         'test_project_content_gate_allows_markdown_and_html_clean_blocks[indented_list_siblings-merge]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
+        'test_project_content_gate_allows_markdown_and_html_clean_blocks[ordered_and_empty_list_sibling_exit_clean-batch]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
+        'test_project_content_gate_allows_markdown_and_html_clean_blocks[ordered_and_empty_list_sibling_exit_clean-default_switch]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
+        'test_project_content_gate_allows_markdown_and_html_clean_blocks[ordered_and_empty_list_sibling_exit_clean-merge]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
     },
     'drop_indented_list_block_split': {
         'test_project_content_gate_allows_markdown_and_html_clean_blocks[blockquote_nested_list-batch]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
@@ -3451,6 +3704,9 @@ EXPECTED_FAILURES: dict[str, dict[str, tuple[str, ...]]] = {
         'test_project_content_gate_allows_markdown_and_html_clean_blocks[list_fence_dedent_continuation_and_nested_void_clean-batch]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
         'test_project_content_gate_allows_markdown_and_html_clean_blocks[list_fence_dedent_continuation_and_nested_void_clean-default_switch]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
         'test_project_content_gate_allows_markdown_and_html_clean_blocks[list_fence_dedent_continuation_and_nested_void_clean-merge]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
+        'test_project_content_gate_allows_markdown_and_html_clean_blocks[ordered_and_empty_list_sibling_exit_clean-batch]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
+        'test_project_content_gate_allows_markdown_and_html_clean_blocks[ordered_and_empty_list_sibling_exit_clean-default_switch]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
+        'test_project_content_gate_allows_markdown_and_html_clean_blocks[ordered_and_empty_list_sibling_exit_clean-merge]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
     },
     'drop_setext_heading_block_boundary': {
         'test_project_content_gate_allows_markdown_and_html_clean_blocks[container_exit_and_tab_stop_clean-batch]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
@@ -3692,7 +3948,12 @@ EXPECTED_FAILURES: dict[str, dict[str, tuple[str, ...]]] = {
     },
     'allow_non_one_ord_or_empty_list_interrupt': {
         'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\\n**Read\\n*   \\n/builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\\n**Read\\n*\\n/builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
         'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\\n**Read\\n2. /builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\\n- **Read\\n  *\\n  /builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\\n- **Read\\n  2. /builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\\n1. **Read\\n   2. /builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[\\n> **Read\\n> 2. /builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
     },
     'allow_lazy_setext_underline': {
         'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[- **Read\\n--\\n/builds/cache/**\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
@@ -3729,6 +3990,46 @@ EXPECTED_FAILURES: dict[str, dict[str, tuple[str, ...]]] = {
         'test_project_content_gate_allows_markdown_and_html_clean_blocks[nested_inline_html_and_list_fence_clean-batch]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
         'test_project_content_gate_allows_markdown_and_html_clean_blocks[nested_inline_html_and_list_fence_clean-default_switch]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
         'test_project_content_gate_allows_markdown_and_html_clean_blocks[nested_inline_html_and_list_fence_clean-merge]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
+    },
+    'drop_all_matched_on_list_interrupt': {
+        'test_project_content_gate_allows_markdown_and_html_clean_blocks[ordered_and_empty_list_sibling_exit_clean-batch]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
+        'test_project_content_gate_allows_markdown_and_html_clean_blocks[ordered_and_empty_list_sibling_exit_clean-default_switch]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
+        'test_project_content_gate_allows_markdown_and_html_clean_blocks[ordered_and_empty_list_sibling_exit_clean-merge]': ('BrainError: invalid_input: project_content_rejected:examples.md:absolute_path',),
+    },
+    'rescan_ws_per_list_frame_quadratic': {
+        'test_project_content_gate_linear_scaling_ratio_on_large_html_inputs[nested_list_depth_continuation_scaling]': ('assert dt_large < 0.70', 'O(N) large payload took'),
+    },
+    'rescan_hr_tail_per_nested_list_frame_quadratic': {
+        'test_project_content_gate_linear_scaling_ratio_on_large_html_inputs[nested_list_depth_continuation_scaling]': ('assert dt_large < 0.70', 'O(N) large payload took'),
+    },
+    'shrink_html_block_tags_omit_commonmark_type1_type6': {
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<basefont>/2026</basefont> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<body>/2026</body> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<caption>/2026</caption> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<center>/2026</center> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<colgroup>/2026</colgroup> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<dir>/2026</dir> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<em><menu>/2026</menu></em> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<em><menu>clean</menu>/2026</em> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<em><summary>clean</summary>/2026</em> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<frame>/2026</frame> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<frameset>/2026</frameset> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<head>/2026</head> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<html>/2026</html> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<iframe>/2026</iframe> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<legend>/2026</legend> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<menu>/2026</menu> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<menu>/builds/cache/</menu> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<menuitem>/2026</menuitem> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<noframes>/2026</noframes> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<optgroup>/2026</optgroup> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<option>/2026</option> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<script>/2026</script> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<search>/2026</search> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<style>/2026</style> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<summary>/2026</summary> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<textarea>/2026</textarea> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
+        'test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources[See docs<title>/2026</title> here.\\n-absolute_path]': ('Failed: DID NOT RAISE BrainError',),
     },
 }
 
@@ -3801,7 +4102,7 @@ def main() -> int:
             xml_path = case_dir / "pytest-report.xml"
             env = {
                 **os.environ,
-                "PYTHONPATH": f"{case_dir};{WS / 'src'}",
+                "PYTHONPATH": f"{case_dir}{os.pathsep}{WS / 'src'}",
             }
             proc = subprocess.run(
                 [
@@ -3846,7 +4147,7 @@ if __name__ == "__main__":
 
 </details>
 
-  - Observed KILLED results across all 133 entries (`637` individual failing node assertions) in `MUTANTS` above (`old -> new` verbatim in `MUTANTS`, non-placeholder `-k` filter on each line, verified strictly via per-node `--junitxml` parsing with `rc == 1`, `0` XML `<error>`s, exact `set(failing_by_node) == set(expected_by_node)`, anchored `(?m)^FAILED tests/integration/test_sp4_skill_promotion\.py::{re.escape(node)}(?:\s|$)` stdout line, and `EXPECTED_FAILURES[name][node]` call-phase tokens inside that node's `<failure>` element):
+  - Observed KILLED results across all 137 entries (`722` individual failing node assertions) in `MUTANTS` above (`old -> new` verbatim in `MUTANTS`, non-placeholder `-k` filter on each line, verified strictly via per-node `--junitxml` parsing with `rc == 1`, `0` XML `<error>`s, exact `set(failing_by_node) == set(expected_by_node)`, anchored `(?m)^FAILED tests/integration/test_sp4_skill_promotion\.py::{re.escape(node)}(?:\s|$)` stdout line, and `EXPECTED_FAILURES[name][node]` call-phase tokens inside that node's `<failure>` element):
   1. `partial_commit_on_epoch_fail` (`-k test_batch_approval_rejects_changed_epoch_or_resource`, `MUTANTS[0]`: validate+apply inside loop instead of validating whole batch first) -> KILLED (`AssertionError: skills table changed unexpectedly`).
   2. `leak_repo_x_evidence_to_repo_y` (`-k test_promotion_keeps_source_evidence_private_and_repo_pin_stable`, `MUTANTS[1]`: drop `ev.repo_id != repo_id` ACL check) -> KILLED (`Failed: DID NOT RAISE BrainError`).
   3. `leak_repo_x_evidence_after_promotion` (`-k test_promotion_keeps_source_evidence_private_and_repo_pin_stable`, `MUTANTS[2]`: allow evidence read when linked to `OWNER` skill) -> KILLED (`assert_batch_promotion_transition`: `assert after.evidence_acl[(ev_id, reader_repo_id)] == "not_found"`).
@@ -3905,7 +4206,7 @@ if __name__ == "__main__":
   56. `drop_threshold_config_positive_bounds` (`-k test_default_threshold_config_bounds_and_apply_enforces_live_store_policy`, `MUTANTS[55]`: noop `_validate_positive_int`) -> KILLED (`Failed: DID NOT RAISE BrainError`).
   57. `drop_evaluate_and_apply_live_threshold_policy_check` (`-k test_default_threshold_config_bounds_and_apply_enforces_live_store_policy`, `MUTANTS[56]`: bypass `_is_threshold_config_compatible` in both `evaluate_default_switch` and `apply_default_switch`) -> KILLED (`AssertionError: assert True is False`).
   58. `drop_apply_live_threshold_policy_check` (`-k test_default_threshold_config_bounds_and_apply_enforces_live_store_policy`, `MUTANTS[57]`: bypass `_is_threshold_config_compatible` only in `apply_default_switch`) -> KILLED (`AssertionError: 'threshold_policy_changed'` vs `'threshold_no_longer_met:threshold_below_store_policy'`).
-  59. `drop_multi_segment_trailing_slash_regex` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[58]`: drop trailing `/?` on `_ABS_POSIX_MULTI_RE`) -> KILLED (`101` exact multi-segment trailing-slash parameter call failures across inline/blockquote/fence/HTML/tab-expanded/lazy-Setext/empty-list & list cases, comprising `96` `Failed: DID NOT RAISE BrainError` cases plus `5` `privacy_filter_redacted` assertion mismatches on `<a href="/builds/cache/">docs</a>`, `<a title="**/builds/cache/**">docs</a>`, and `<a title="x <b title=">" href="<!--**/builds/cache/**-->">docs</a>` + siblings).
+  59. `drop_multi_segment_trailing_slash_regex` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[58]`: drop trailing `/?` on `_ABS_POSIX_MULTI_RE`) -> KILLED (`106` exact multi-segment trailing-slash parameter call failures across inline/blockquote/fence/HTML/tab-expanded/lazy-Setext/empty-list & non-interrupting list cases, comprising `101` `Failed: DID NOT RAISE BrainError` cases plus `5` `privacy_filter_redacted` assertion mismatches on `<a href="/builds/cache/">docs</a>`, `<a title="**/builds/cache/**">docs</a>`, and `<a title="x <b title=">" href="<!--**/builds/cache/**-->">docs</a>` + siblings).
   60. `drop_authority_and_seq_snapshot_check` (`-k test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors`, `MUTANTS[59]`: skip `admitted_owner_delivery_indices`, `recorded_usage_event_keys`, `delivery_seq`, and `receipt_seq` snapshot assertions; `recorded_usage_event_keys` is independently tested by #120) -> KILLED (`Failed: DID NOT RAISE AssertionError`).
   61. `drop_signer_sk_channel_pair_check` (`-k test_approval_rejects_mismatched_signer_public_key_or_key_digest_across_all_ops`, `MUTANTS[60]`: remove `is_sk == (signer.channel in ...)` pairing check) -> KILLED (`Failed: DID NOT RAISE BrainError`).
   62. `allow_superseded_delivery_retry_post_restore` (`-k test_dormant_sweep_and_restore_apply_across_all_owner_revisions_of_variant`, `MUTANTS[61]`: allow superseded ACTIVE non-head when no pin set) -> KILLED (`AssertionError: 'no_longer_eligible'` vs `'ok'`).
@@ -3915,7 +4216,7 @@ if __name__ == "__main__":
   66. `allow_explicit_receipt_as_delivery` (`-k test_delivery_served_receipt_refreshes_dormancy_on_issuance_and_explicit_receipt_isolation`, `MUTANTS[65]`: drop `rcpt.read_mode != "delivery"` / `delivery_id` check in `_verify_receipt_binding`) -> KILLED (`AssertionError: assert 1 == 0` with `valid_read_ack_count=1`).
   67. `reject_stricter_caller_threshold_policy` (`-k test_stricter_default_threshold_config_than_store_policy_succeeds_on_evaluate_and_apply`, `MUTANTS[66]`: revert `apply_default_switch` check to `proposal.threshold_config != self.default_threshold_config`) -> KILLED (`BrainError: revision_conflict: threshold_policy_changed`).
   68. `drop_skill_revocation_check` (`-k test_skill_revocation_redacts_across_all_scopes_pins_and_flows`, `MUTANTS[67]`: return `False` in `_is_revoked`) -> KILLED (`AssertionError: - redacted / + ok`).
-  69. `drop_markdown_emphasis_angle_path_regex` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[68]`: short-circuit `_block_has_abs_posix_path` directly to `_has_raw_abs_posix(block)`) -> KILLED (`117` exact inline/blockquote/Setext/fence/tab/lazy-Setext/empty-list/list/HTML/angle/comment/attr/boundary/nested wrapper & `(note)` call failures: `12` `AssertionError` `privacy_filter_redacted` cases plus `105` `Failed: DID NOT RAISE BrainError` cases including multi-line/literal-`>`/list/blockquote fences, tab-expanded & lazy Setext/ATX/empty-list-blank paragraphs, `Check **a**<em><b>/builds/cache/</b></em>`, `docs<span/><b>/builds/cache/</b>`, `docs<em><br/>/2026</em>(note)`, `docs<em><!--note-->/2026</em>(note)`, `<!--/builds/cache/-->`, and depth-7 `<a>...</a>`).
+  69. `drop_markdown_emphasis_angle_path_regex` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[68]`: short-circuit `_block_has_abs_posix_path` directly to `_has_raw_abs_posix(block)`) -> KILLED (`150` exact inline/blockquote/Setext/fence/tab/lazy-Setext/empty-list/non-interrupting-list/HTML/Type-1-or-6-block-tag/angle/comment/attr/boundary/nested wrapper & `(note)` call failures: `12` `AssertionError` `privacy_filter_redacted` cases plus `138` `Failed: DID NOT RAISE BrainError` cases including Type 1/6 block HTML tags, multi-line/literal-`>`/list/blockquote fences, tab-expanded & lazy Setext/ATX/empty-list-blank paragraphs, `Check **a**<em><b>/builds/cache/</b></em>`, `docs<span/><b>/builds/cache/</b>`, `docs<em><br/>/2026</em>(note)`, `docs<em><!--note-->/2026</em>(note)`, `<!--/builds/cache/-->`, and depth-7 `<a>...</a>`).
   70. `drop_project_has_read_ack_check` (`-k test_promotion_queue_tracks_verified_project_read_acks_via_record_usage`, `MUTANTS[69]`: omit `event.has_read_ack` guard in `record_usage` `PROJECT` branch) -> KILLED (`AssertionError: assert 1 == 0`).
   71. `drop_project_head_match_check` (`-k test_promotion_queue_tracks_verified_project_read_acks_via_record_usage`, `MUTANTS[70]`: omit `proj_head == rec.ref` guard in `record_usage` `PROJECT` branch) -> KILLED (`AssertionError: assert 2 == 1`).
   72. `drop_missing_skill_ref_check` (`-k test_delivery_no_longer_eligible_after_pin_change_and_explicit_read`, `MUTANTS[71]`: raise `NOT_FOUND` instead of `INVALID_INPUT: missing_skill_ref` when `skill_ref is None`) -> KILLED (`AssertionError: BrainError('not_found: not found') != INVALID_INPUT`).
@@ -3939,10 +4240,10 @@ if __name__ == "__main__":
   90. `drop_register_repo_grant_pruning` (`-k test_record_usage_verifies_live_repo_ownership_and_prevents_stale_grant_replay_squat`, `MUTANTS[89]`: omit `self.grants` owner-mismatch pruning inside `register_repo`) -> KILLED (`AssertionError: assert ('p-r11-a2', 'repo-r11-t2') not in ...`).
   91. `pair_inline_wrappers_across_blocks` (`-k test_project_content_gate_allows_clean_relative_paths`, `MUTANTS[90]`: bypass `_iter_inline_blocks` and run `_block_has_abs_posix_path(text)` directly across paragraph boundaries) -> KILLED (`BrainError: invalid_input: project_content_rejected:examples.md:absolute_path`).
   92. `fail_open_at_wrapper_nesting_limit` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[91]`: return `"", False, False` instead of `"", True, False` when `open_depth > _MAX_WRAPPER_PASSES` inside `_strip_tags_and_scan_attrs`) -> KILLED (`Failed: DID NOT RAISE BrainError` on `<a><b><c><d><e><f><g>text</g></f></e></d></c></b></a>`).
-  93. `drop_quote_prefix_stripping` (`-k test_project_content_gate_allows_markdown_and_html_clean_blocks`, `MUTANTS[92]`: disable `ch == ">"` matching inside `_try_match_container` across `_iter_inline_blocks`) -> KILLED (`15` exact `INVALID_INPUT` call failures across `blockquote_depth_change`, `blockquote_nested_list`, `container_exit_and_tab_stop_clean`, `lazy_hr_matched_setext_and_empty_list_clean`, & `list_fence_dedent_continuation_and_nested_void_clean` on `batch`/`merge`/`default_switch` via `_run_clean_content_through_gate`).
-  94. `flush_on_every_blockquote_line` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[93]`: flush before appending any line while `"quote"` sits in `containers` inside `_iter_inline_blocks`) -> KILLED (`16` exact call failures: `Failed: DID NOT RAISE BrainError` across lazy blockquote, Setext, empty-list-blank-fence, & tab-expanded blockquote cases).
-  95. `drop_blockquote_depth_boundary_flush` (`-k test_project_content_gate_allows_markdown_and_html_clean_blocks`, `MUTANTS[94]`: omit `_flush()` when `new_containers` opens inside `_iter_inline_blocks`) -> KILLED (`9` exact `INVALID_INPUT` call failures across `blockquote_depth_change`, `blockquote_nested_list`, & `indented_list_siblings` on `batch`/`merge`/`default_switch`).
-  96. `drop_indented_list_block_split` (`-k test_project_content_gate_allows_markdown_and_html_clean_blocks`, `MUTANTS[95]`: abort list matching when `col > 0 and line[nonws_idx] != ">"` inside `_try_match_container`) -> KILLED (`12` exact `INVALID_INPUT` call failures across `blockquote_nested_list`, `container_exit_and_tab_stop_clean`, `indented_list_siblings`, & `list_fence_dedent_continuation_and_nested_void_clean` on `batch`/`merge`/`default_switch`).
+  93. `drop_quote_prefix_stripping` (`-k test_project_content_gate_allows_markdown_and_html_clean_blocks`, `MUTANTS[92]`: disable `ch == ">"` matching inside `_try_match_container` across `_iter_inline_blocks`) -> KILLED (`18` exact `INVALID_INPUT` call failures across `blockquote_depth_change`, `blockquote_nested_list`, `container_exit_and_tab_stop_clean`, `lazy_hr_matched_setext_and_empty_list_clean`, `list_fence_dedent_continuation_and_nested_void_clean`, & `ordered_and_empty_list_sibling_exit_clean` on `batch`/`merge`/`default_switch` via `_run_clean_content_through_gate`).
+  94. `flush_on_every_blockquote_line` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[93]`: flush before appending any line while `"quote"` sits in `containers` inside `_iter_inline_blocks`) -> KILLED (`17` exact call failures: `Failed: DID NOT RAISE BrainError` across lazy blockquote, `\n> **Read\n> 2. /builds/cache/**`, Setext, empty-list-blank-fence, & tab-expanded blockquote cases).
+  95. `drop_blockquote_depth_boundary_flush` (`-k test_project_content_gate_allows_markdown_and_html_clean_blocks`, `MUTANTS[94]`: omit `_trim_containers` + `_flush()` when `new_containers` opens inside `_iter_inline_blocks`) -> KILLED (`12` exact `INVALID_INPUT` call failures across `blockquote_depth_change`, `blockquote_nested_list`, `indented_list_siblings`, & `ordered_and_empty_list_sibling_exit_clean` on `batch`/`merge`/`default_switch`).
+  96. `drop_indented_list_block_split` (`-k test_project_content_gate_allows_markdown_and_html_clean_blocks`, `MUTANTS[95]`: abort list matching when `col > 0 and line[nonws_idx] != ">"` inside `_try_match_container`) -> KILLED (`15` exact `INVALID_INPUT` call failures across `blockquote_nested_list`, `container_exit_and_tab_stop_clean`, `indented_list_siblings`, `list_fence_dedent_continuation_and_nested_void_clean`, & `ordered_and_empty_list_sibling_exit_clean` on `batch`/`merge`/`default_switch`).
   97. `drop_setext_heading_block_boundary` (`-k test_project_content_gate_allows_markdown_and_html_clean_blocks`, `MUTANTS[96]`: replace Setext/HR `_flush()` with `pass` inside `_iter_inline_blocks`) -> KILLED (`9` exact `INVALID_INPUT` call failures across `container_exit_and_tab_stop_clean`, `lazy_hr_matched_setext_and_empty_list_clean`, & `setext_headings` on `batch`/`merge`/`default_switch`).
   98. `drop_html_attr_posix_scan` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[97]`: omit `_html_attrs_have_abs_posix(attrs, _depth=_depth + 1)` inside `_strip_tags_and_scan_attrs`) -> KILLED (`3` exact call failures: `Failed: DID NOT RAISE BrainError` on `<a title="</builds/cache/>">docs</a>` & `<a title="</etc>">docs</a>`, plus `AssertionError` `privacy_filter_redacted` on `<a title="<em>**/builds/cache/**</em>">docs</a>`).
   99. `drop_inline_tag_open_start_posix_check` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[98]`: omit opening-tag `gt + 1` context-aware POSIX check inside `_strip_tags_and_scan_attrs`) -> KILLED (`7` exact call failures: `1` `Failed: DID NOT RAISE BrainError` on `docs<em><br/>/2026</em>(note)` plus `6` `AssertionError` `privacy_filter_redacted` cases across `<em>/builds/cache/</em>(note)`, `docs<em><br/>/builds/cache/</em>(note)`, `docs<em><div/>/2026</em>(note)`, `docs<em><div>/2026</em>(note)`, `docs<em><hr>/builds/cache/</em>(note)`, & `docs<em><span/>/2026</em>(note)`).
@@ -3968,18 +4269,22 @@ if __name__ == "__main__":
   119. `drop_nested_inline_tag_sep_propagation` (`-k test_project_content_gate_allows_markdown_and_html_clean_blocks`, `MUTANTS[118]`: revert to `effective_sep_before = lt in sep_before` without `prev_open_end`/`prev_open_sep`/`prev_close_end` propagation) -> KILLED (`3` exact `INVALID_INPUT` call failures across `nested_inline_html_and_list_fence_clean` on `batch`/`merge`/`default_switch`).
   120. `drop_recorded_usage_event_keys_snapshot_check` (`-k test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors`, `MUTANTS[119]`: omit `recorded_usage_event_keys` from `capture_state` snapshot diffing) -> KILLED (`1` exact `Failed: DID NOT RAISE AssertionError` call failure on `test_capture_state_detects_skill_evidence_mutations_and_propagates_unexpected_errors`).
   121. `drop_list_continuation_fence_tracking` (`-k test_project_content_gate_allows_markdown_and_html_clean_blocks`, `MUTANTS[120]`: skip matching enclosing `"list"` continuation indentation while `open_fence is not None` inside `_iter_inline_blocks`) -> KILLED (`12` exact `INVALID_INPUT` call failures across `container_exit_and_tab_stop_clean`, `lazy_hr_matched_setext_and_empty_list_clean`, `list_fence_dedent_continuation_and_nested_void_clean`, & `nested_inline_html_and_list_fence_clean` on `batch`/`merge`/`default_switch`).
-  122. `drop_list_fence_dedent_close` (`-k test_project_content_gate_allows_markdown_and_html_clean_blocks`, `MUTANTS[121]`: omit fence flush & `open_fence = None` reset when `matched < f_depth` exits container inside `_iter_inline_blocks`) -> KILLED (`6` exact `INVALID_INPUT` call failures across `container_exit_and_tab_stop_clean` & `list_fence_dedent_continuation_and_nested_void_clean` on `batch`/`merge`/`default_switch`).
+  122. `drop_list_fence_dedent_close` (`-k test_project_content_gate_allows_markdown_and_html_clean_blocks`, `MUTANTS[121]`: call `_trim_containers(matched)` without `_flush(); open_fence = None` when `matched < f_depth` exits container inside `_iter_inline_blocks`) -> KILLED (`6` exact `INVALID_INPUT` call failures across `container_exit_and_tab_stop_clean` & `list_fence_dedent_continuation_and_nested_void_clean` on `batch`/`merge`/`default_switch`).
   123. `strip_excess_quotes_inside_fence` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[122]`: strip extra `"quote"` markers beyond `f_depth` on fence interior lines inside `_iter_inline_blocks`) -> KILLED (`3` exact `Failed: DID NOT RAISE BrainError` call failures across ```` ```\n**Read\n> ```\n/builds/cache/**\n``` ````, `~~~\n**Read\n> ~~~\n/builds/cache/**\n~~~`, & ```` > ```\n> **Read\n> > ```\n> /builds/cache/**\n> ``` ````).
   124. `override_block_void_self_close_sep_with_prev_open` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[123]`: evaluate `lt == prev_open_end` ahead of `tag in _HTML_BLOCK_OR_VOID_TAGS or self_close` inside `_strip_tags_and_scan_attrs`) -> KILLED (`6` exact call failures: `Failed: DID NOT RAISE BrainError` on `docs<em><br/>/2026</em>(note)` plus `5` `AssertionError` `privacy_filter_redacted` cases across `docs<em><br/>/builds/cache/</em>(note)`, `docs<em><div/>/2026</em>(note)`, `docs<em><div>/2026</em>(note)`, `docs<em><hr>/builds/cache/</em>(note)`, & `docs<em><span/>/2026</em>(note)`).
   125. `drop_comment_start_posix_check` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[124]`: omit `_starts_with_abs_posix(block, end_c + 3)` after `<!--...-->` HTML comments inside `_strip_tags_and_scan_attrs`) -> KILLED (`1` exact `Failed: DID NOT RAISE BrainError` call failure on `docs<em><!--note-->/2026</em>(note)`).
   126. `drop_close_block_start_posix_check` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[125]`: omit `_starts_with_abs_posix(block, gt + 1)` on matched closing block/void tags inside `_strip_tags_and_scan_attrs`) -> KILLED (`1` exact call failure: `AssertionError: assert 'project_content_rejected:checklist.md:absolute_path' in 'project_content_rejected:privacy_filter_redacted'` on `docs<em><div>clean</div>/2026</em>(note)`).
   127. `tab_count_as_one_col_in_measure_ws` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[126]`: advance width/column by `1` instead of `4 - (c % 4)` for `\t` in `_measure_ws`) -> KILLED (`10` exact `Failed: DID NOT RAISE BrainError` call failures across `- **Read\n  \t\t---`, `- > **Read\n  > \t\t---`, `> **Read\n> \t\t---`, `\n**Read\n  \t# clean`, `\n**Read\n  \t---`, `\n**Read\n \t# clean`, `\n**Read\n \t---`, `\n**Read\n\t---`, `\n**Read\n\t===`, & `\n**Read\n\t``` `).
   128. `drop_partial_tab_virtual_spaces` (`-k test_project_content_gate_allows_markdown_and_html_clean_blocks`, `MUTANTS[127]`: drop remaining virtual spaces `virt_sp = 0` when splitting a tab across a container boundary inside `_consume_cols`) -> KILLED (`3` exact `INVALID_INPUT` call failures across `container_exit_and_tab_stop_clean` on `batch`/`merge`/`default_switch`).
-  129. `allow_non_one_ord_or_empty_list_interrupt` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[128]`: disable the `in_paragraph and (is_ord_non_one or after_idx == n)` guard inside `_try_match_container`) -> KILLED (`2` exact `Failed: DID NOT RAISE BrainError` call failures on `\n**Read\n2. /builds/cache/**\n` & `\n**Read\n*   \n/builds/cache/**\n`).
+  129. `allow_non_one_ord_or_empty_list_interrupt` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[128]`: disable the `in_paragraph and (is_ord_non_one or after_idx == n)` guard inside `_try_match_container`) -> KILLED (`7` exact `Failed: DID NOT RAISE BrainError` call failures across `\n**Read\n2. /builds/cache/**\n`, `\n**Read\n*   \n/builds/cache/**\n`, `\n> **Read\n> 2. /builds/cache/**\n`, `\n- **Read\n  2. /builds/cache/**\n`, `\n1. **Read\n   2. /builds/cache/**\n`, `\n**Read\n*\n/builds/cache/**\n`, & `\n- **Read\n  *\n  /builds/cache/**\n`).
   130. `allow_lazy_setext_underline` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[129]`: omit `all_matched` from `allow_setext=all_matched and in_paragraph and not new_containers` inside `_iter_inline_blocks`) -> KILLED (`10` exact `Failed: DID NOT RAISE BrainError` call failures across all `10` lazy Setext cases `\n> **Read\n===`, `\n> **Read\n=`, `\n> **Read\n--`, `\n> **Read\n   ===`, `\n> **Read\n --`, `\n> **Read\n--   `, `- **Read\n===`, `- **Read\n--`, `\n> - **Read\n> ===`, & `\n> > **Read\n> --`).
   131. `keep_empty_list_open_across_blank` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[130]`: remove `if not c_has_content: break` when matching `"list"` across blank lines inside `_iter_inline_blocks`) -> KILLED (`9` exact `Failed: DID NOT RAISE BrainError` call failures across all `9` empty-list-after-blank cases including `-`, `1.`, `> -`, `-\n    \n`, `- -`, `- item\n\n  -`, & `- \n  -`).
   132. `drop_list_has_content_across_blank` (`-k test_project_content_gate_allows_markdown_and_html_clean_blocks`, `MUTANTS[131]`: omit marking matched containers `has_content=True` on non-blank lines inside `_iter_inline_blocks`) -> KILLED (`3` exact `INVALID_INPUT` call failures across `lazy_hr_matched_setext_and_empty_list_clean` on `batch`/`merge`/`default_switch`).
   133. `close_nonempty_list_on_blank_line` (`-k test_project_content_gate_allows_markdown_and_html_clean_blocks`, `MUTANTS[132]`: `break` unconditionally for `"list"` on blank lines even when `c_has_content` is `True`) -> KILLED (`6` exact `INVALID_INPUT` call failures across `lazy_hr_matched_setext_and_empty_list_clean` & `list_fence_dedent_continuation_and_nested_void_clean` on `batch`/`merge`/`default_switch`).
+  134. `drop_all_matched_on_list_interrupt` (`-k test_project_content_gate_allows_markdown_and_html_clean_blocks`, `MUTANTS[133]`: pass `in_paragraph=in_paragraph and not new_containers` instead of `all_matched and in_paragraph and not new_containers` to `_try_match_container`) -> KILLED (`3` exact `INVALID_INPUT` call failures across `ordered_and_empty_list_sibling_exit_clean` on `batch`/`merge`/`default_switch`).
+  135. `rescan_ws_per_list_frame_quadratic` (`-k test_project_content_gate_linear_scaling_ratio_on_large_html_inputs`, `MUTANTS[134]`: revert batched `run_consumed` list matching & `quote_indices` blank jump to per-frame `_consume_cols` inside `_iter_inline_blocks`) -> KILLED (`1` exact `AssertionError` `assert dt_large < 0.70` / `O(N) large payload took` call failure on `nested_list_depth_continuation_scaling`).
+  136. `rescan_hr_tail_per_nested_list_frame_quadratic` (`-k test_project_content_gate_linear_scaling_ratio_on_large_html_inputs`, `MUTANTS[135]`: bypass `hr_min_start` caching and call `_is_setext_or_hr(..., allow_setext=False)` per list frame) -> KILLED (`1` exact `AssertionError` `assert dt_large < 0.70` / `O(N) large payload took` call failure on `nested_list_depth_continuation_scaling`).
+  137. `shrink_html_block_tags_omit_commonmark_type1_type6` (`-k test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `MUTANTS[136]`: revert `_HTML_BLOCK_OR_VOID_TAGS` to the pre-Round-19 `19`-tag set omitting the `23` missing CommonMark Type 1 & Type 6 block tags) -> KILLED (`27` exact `Failed: DID NOT RAISE BrainError` call failures across all `27` non-self-closing CommonMark Type 1/6 block HTML tag cases in `covers`).
 
 ## 8. Review Remediation Fix Notes (3-Part Notes) & 11-Lens Check
 
@@ -5847,7 +6152,7 @@ if __name__ == "__main__":
 
 #### Stage-2 Round-17 Finding #2 (Lens 4, 7, 8: Visual 4-space tab-stop column accounting across fences, ATX/Setext headings, thematic breaks, and partial-tab container boundaries)
 1. **Invariant:** Block-level indentation limits and container consumption widths must be measured and sliced in visual columns expanded to 4-column tab stops with partial-tab virtual leading spaces preserved, rather than raw character counts or post-strip column resets.
-2. **Sibling sweep:** Audited every whitespace, tab-stop, and column calculation across `tests/support/sp4_promotion_fixtures.py`: introduced `_measure_ws(text, idx, col, virt_sp)` (tracking cumulative `4 - (c % 4)` tab advances cleanly from any container column offset), `_consume_cols(text, idx, col, virt_sp, target_cols)` (advancing by visual columns and returning leftover `virt_sp = step - rem` when a tab splits across a container boundary), and `_slice_from_cursor(text, idx, virt_sp)` (`" " * virt_sp + text[idx:]`, replacing all raw `line[pos:]` / `_leading_indent_width` / `_strip_leading_cols` helpers, fixed here); updated `_try_match_container` (`_ORD_MARKER_RE`), `_is_setext_or_hr(line, *, start=0, col=0, virt_sp=0, allow_setext=True)` (enforcing tab-expanded `ws_cols <= 3`), and `_iter_inline_blocks` (`_ATX_BODY_RE`, `_FENCE_BODY_RE`, closing-fence `ws_cols <= 3` at `f_depth`, and `in_indented_code` `ws_cols >= 4` so `\t\`\`\` ` / `- item\n  \t\t\`\`\` ` / `> \t\t\`\`\` ` stay `>= 4`-col indented code blocks rather than fake fences while `\t---` / ` \t# clean` stay inside active paragraphs, fixed here); audited `_mask_balanced_inline_pairs`, `_peel_markdown_and_boundaries`, `_strip_tags_and_scan_attrs`, and `_ABS_POSIX_*_RE` (`\s` inline token boundaries already treat spaces/tabs uniformly — holds); and added `13` tab-stop negative cases across `test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `>= 4`-col & `<= 3`-col tab-aligned clean cases in `container_exit_and_tab_stop_clean`, `wrap_tab_setext_paragraph` & `wrap_tab_atx_paragraph` (`4` gate nodes), plus `tab_count_as_one_col_in_measure_ws` and `drop_partial_tab_virtual_spaces` mutants (`fixed here`).
+2. **Sibling sweep:** Audited every whitespace, tab-stop, and column calculation across `tests/support/sp4_promotion_fixtures.py`: introduced `_measure_ws(text, idx, col, virt_sp)` (tracking cumulative `4 - (c % 4)` tab advances cleanly from any container column offset), `_consume_cols(text, idx, col, virt_sp, target_cols)` (advancing by visual columns and returning leftover `virt_sp = step - rem` when a tab splits across a container boundary), and `_slice_from_cursor(text, idx, virt_sp)` (`" " * virt_sp + text[idx:]`, replacing all raw `line[pos:]` / `_leading_indent_width` / `_strip_leading_cols` helpers, fixed here); updated `_try_match_container` (`_ORD_MARKER_RE`), `_is_setext_or_hr(line, *, start=0, col=0, virt_sp=0, allow_setext=True)` (enforcing tab-expanded `ws_cols <= 3`), and `_iter_inline_blocks` (`_ATX_BODY_RE`, `_FENCE_BODY_RE`, closing-fence `ws_cols <= 3` at `f_depth`, and `in_indented_code` `ws_cols >= 4` so `\t\`\`\` ` / post-blank `- item\n\n  \t\t\`\`\` ` / `> \t\t\`\`\` ` stay `>= 4`-col indented code blocks rather than fake fences — while active-paragraph `- item\n  \t\t\`\`\` ` with `in_paragraph=True` stays in the open list paragraph, corrected per Round-19 `#238` Finding #4 — and `\t---` / ` \t# clean` stay inside active paragraphs, fixed here); audited `_mask_balanced_inline_pairs`, `_peel_markdown_and_boundaries`, `_strip_tags_and_scan_attrs`, and `_ABS_POSIX_*_RE` (`\s` inline token boundaries already treat spaces/tabs uniformly — holds); and added `13` tab-stop negative cases across `test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources`, `>= 4`-col & `<= 3`-col tab-aligned clean cases in `container_exit_and_tab_stop_clean`, `wrap_tab_setext_paragraph` & `wrap_tab_atx_paragraph` (`4` gate nodes), plus `tab_count_as_one_col_in_measure_ws` and `drop_partial_tab_virtual_spaces` mutants (`fixed here`).
 3. **Lens table:**
    1. Crash between durable steps: `not applicable` (stateless pre-commit whitespace column computation prior to durable writes).
    2. Restore, rollback, migration: `not applicable` (pure in-memory lexer helper without persistent storage or schema changes).
@@ -5925,4 +6230,70 @@ if __name__ == "__main__":
    8. What actually left and to whom: `not applicable` (internal review verification record and test suite).
    9. World outside daemon: `not applicable` (embedded runner executes strictly inside `tempfile.TemporaryDirectory()`).
    10. Evidence and oracles: `fixed here` (post-edit `uv`, `ruff`, `mypy`, `lint-imports`, Py `3.14.3` & `3.11.9` `442 passed`, `R10`–`R18` REDs, and extracted §7 `133/133 [KILLED]` across `637` node assertions executed cleanly).
-   11. Document agrees with itself: `fixed here` (§1, §6, §7 digests/REDs/embedded `133`-mutant runner/bullets `1..133`, and §8 `119` Fix Notes agree 100%).
+   11. Document agrees with itself: `fixed here` (§1, §6, §7 digests/REDs/embedded `133`-mutant runner/bullets `1..133`, and §8 `119` Fix Notes agreed at `39dcfc4`; Round-19 `#238` reconciles `:11`, `:125`, & `:5850` tab-continuation attribution, adds explicit `@`-segment limitation note in `§1`, and updates to `496` tests, `137` mutants / `722` assertions, and `123` Fix Notes).
+
+### Stage-2 Round-19 Fix Notes (`@codex-reviewer` `#238`: Findings #1–#4)
+
+#### Stage-2 Round-19 Finding #1 (Lens 4, 8: Allow non-`1.` ordered and empty list items to split when closing an active outer container on `not all_matched`)
+1. **Invariant:** List-item paragraph-interruption restrictions apply only to candidate list items that directly continue inside the same unmatched-free active paragraph, whereas any list marker preceded by closure of an active outer container (`not all_matched`) starts a new sibling or outer item rather than merging into the prior item's paragraph.
+2. **Sibling sweep:** Audited `_iter_inline_blocks` and `_try_match_container` in `tests/support/sp4_promotion_fixtures.py`: changed the `in_paragraph` argument passed into the container-peeling loop from `in_paragraph` to `all_matched and in_paragraph and not new_containers` so closing an outer `"list"` or `"quote"` (`not all_matched`) allows sibling `2.`/`2)` ordered items and empty `-`/`*`/`+`/`1.` list markers to interrupt cleanly per CommonMark §5.3 while preserving paragraph-continuation semantics inside nested `>` / `1.` items when `all_matched` is `True` (`fixed here`); audited `_is_setext_or_hr(..., allow_setext=all_matched and in_paragraph and not new_containers)` (`holds`), `_FENCE_BODY_RE` / `_ATX_BODY_RE` (`holds`), and `in_indented_code` (`holds`); added `5` non-interrupting same-container cases (`\n> **Read\n> 2. /builds/cache/**`, `\n- **Read\n  2. /builds/cache/**`, `\n1. **Read\n   2. /builds/cache/**`, `\n**Read\n*\n/builds/cache/**`, `\n- **Read\n  *\n  /builds/cache/**`), `ordered_and_empty_list_sibling_exit_clean` (`21` CommonMark §5.3 outer-container split cases across batch/merge/default switch verified 100% against `markdown_it`), `wrap_same_list_ord_interrupt` & `wrap_same_quote_empty_star_interrupt` (`4` merge/default-switch nodes), plus `drop_all_matched_on_list_interrupt` and expanded `allow_non_one_ord_or_empty_list_interrupt` mutants (`fixed here`).
+3. **Lens table:**
+   1. Crash between durable steps: `not applicable` (stateless pre-commit block splitter executing before any durable write).
+   2. Restore, rollback, migration: `not applicable` (in-memory string scanner with zero persisted layout or migration impact).
+   3. Old binaries/data, version fences: `fixed here` (`39dcfc4` fails all `3` `ordered_and_empty_list_sibling_exit_clean` nodes cleanly with zero `AttributeError`s).
+   4. Every path to same invariant: `fixed here` (`in_paragraph=all_matched and in_paragraph and not new_containers` governs list interruption uniformly across batch, merge, default switch, and accompanying resources).
+   5. Concurrency, shutdown, cutoffs: `holds` (constant boolean conjunction in loop setup keeps strict `O(N)` scaling).
+   6. Authority, identity, scope: `holds` (keeps same-container non-`1.` ordered and empty markers contiguous inside open paragraphs so split bold/italic `/builds/cache/**` payloads still fail closed before `OWNER` promotion).
+   7. Fail closed at limits/unknown: `fixed here` (`all_matched=True` keeps `\n> **Read\n> 2. ...` and `\n- **Read\n  *\n  ...` intact and rejecting `INVALID_INPUT`).
+   8. What actually left and to whom: `fixed here` (`ordered_and_empty_list_sibling_exit_clean` passes cleanly with `()` across batch/merge/default switch without false-positive rejections).
+   9. World outside daemon: `not applicable` (pure in-memory text inspection without external I/O).
+   10. Evidence and oracles: `fixed here` (all `21` split cases match `markdown_it` CommonMark 100%; `drop_all_matched_on_list_interrupt` `3` nodes, `allow_non_one_ord_or_empty_list_interrupt` `7` nodes, `drop_blockquote_depth_boundary_flush` `12` nodes, and `drop_indented_list_block_split` `15` nodes killed).
+   11. Document agrees with itself: `fixed here` (§1, §6, §7 RED/bullets, and §8 describe `in_paragraph=all_matched and in_paragraph and not new_containers` accurately).
+
+#### Stage-2 Round-19 Finding #2 (Lens 5: Eliminate quadratic $\Theta(D^2)$ whitespace & HR tail rescanning across nested list frames)
+1. **Invariant:** Per-line container matching, thematic-break tail inspection, and content-readiness updates inside `_iter_inline_blocks` must do $O(1)$ amortized work per line/container transition rather than rescanning whitespace runs or line tails per nested list depth.
+2. **Sibling sweep:** Audited every depth-proportional loop in `_iter_inline_blocks`, `_try_match_container`, and `_is_setext_or_hr` (`tests/support/sp4_promotion_fixtures.py`): added `_tail_min_start_for_hr(line, ch)` + `_has_at_least_n_char(line, nonws_idx, ch, 3)` cached per line in `hr_min_start: dict[str, int] = {}` inside `_try_match_container` (eliminating quadratic $\Theta(D^2)$ `_is_setext_or_hr` tail scans when opening deeply nested `- ` / `* ` lists), made `_is_setext_or_hr` slice-free by scanning from `nonws_idx`, maintained `quote_indices: list[int]` + `_trim_containers(depth)` so blank lines jump nested list stacks in $O(1)$ (`target = min(next_q, limit)` while trimming trailing empty `"list"` frames), batched consecutive `"list"` frames via `run_consumed` and a single `_consume_cols(raw_line, idx, col, virt_sp, run_consumed)` per contiguous `"list"` run, bounded open-fence scanning with `limit = min(open_fence[2], len(containers))`, and propagated `c_has_content = True` downward (`for mi in range(matched - 1, -1, -1): if has_content: break`) in $O(1)$ amortized work (`fixed here`); audited `_measure_ws`, `_slice_from_cursor`, and `_peel_markdown_and_boundaries` (`5,000`-seed fuzz verified 100% parity against the pre-optimization reference semantics, holds); added `nested_list_depth2000_continuation_stress`, `nested_list_depth2000_blank_lines_stress`, `nested_list_depth2000_fence_stress`, `nested_list_depth1000_tab_quote_stress` (`< 0.25s`), `nested_list_depth_continuation_scaling` (`n_small=300` vs `n_large=3000`, `dt_large < 0.70s`), plus `rescan_ws_per_list_frame_quadratic` and `rescan_hr_tail_per_nested_list_frame_quadratic` mutants (`fixed here`).
+3. **Lens table:**
+   1. Crash between durable steps: `not applicable` (stateless pre-commit parser optimization prior to durable writes).
+   2. Restore, rollback, migration: `not applicable` (zero storage format or persistence changes).
+   3. Old binaries/data, version fences: `fixed here` (`39dcfc4` fails all `3` `D=2000` depth stress checks (`0.725s`, `1.393s`, `1.815s`) and `nested_list_depth_continuation_scaling` (`4.105s`) cleanly).
+   4. Every path to same invariant: `fixed here` (batch, merge, default switch, and accompanying resources all invoke `_iter_inline_blocks`).
+   5. Concurrency, shutdown, cutoffs: `fixed here` (cuts `D=2000` / `D=3000` runtime from `0.725s–4.105s` down to `< 0.02s`, preventing CPU DoS in pre-promotion gates).
+   6. Authority, identity, scope: `holds` (preserves exact container/indent semantics verified across `5,000` randomized seeds against reference matching).
+   7. Fail closed at limits/unknown: `holds` (`limit = min(open_fence[2], len(containers))` keeps open-fence dedents safe and non-panicking).
+   8. What actually left and to whom: `holds` (zero clean inputs misclassified as rejected; only CPU latency bounded to `O(N)`).
+   9. World outside daemon: `not applicable` (pure in-memory text processing with zero external dependencies).
+   10. Evidence and oracles: `fixed here` (`5,000`-seed differential check passed `100%`; `nested_list_depth*` stress & ratio tests pass cleanly; `rescan_ws_per_list_frame_quadratic` and `rescan_hr_tail_per_nested_list_frame_quadratic` mutants killed).
+   11. Document agrees with itself: `fixed here` (§1, §6, §7 RED/bullets `#135..#136`, and §8 document exact optimization names).
+
+#### Stage-2 Round-19 Finding #3 (Lens 4, 11: Complete CommonMark §4.6 Type 1 & Type 6 `_HTML_BLOCK_OR_VOID_TAGS` and document `@`-segment limitation in `§1`)
+1. **Invariant:** Every HTML block boundary element capable of splitting an inline span under CommonMark §4.6 Type 1 or Type 6 rules must force an immediate boundary separator (`effective_sep_before = True` / closing-tag boundary check), and documented regex character-set limits must state excluded tokens explicitly.
+2. **Sibling sweep:** Audited `_HTML_BLOCK_OR_VOID_TAGS`, `_HTML_VOID_TAGS`, `_POSIX_SEG_CHARS`, and `_strip_tags_and_scan_attrs` in `tests/support/sp4_promotion_fixtures.py`: expanded `_HTML_BLOCK_OR_VOID_TAGS` from `52` to `75` distinct elements by adding all `23` missing CommonMark §4.6 Type 1 (`script`, `style`, `textarea`; `pre` already present) and Type 6 (`basefont`, `body`, `caption`, `center`, `colgroup`, `dir`, `frame`, `frameset`, `head`, `html`, `iframe`, `legend`, `menu`, `menuitem`, `noframes`, `optgroup`, `option`, `search`, `summary`, `title`) HTML block tags alongside the `14` HTML5 `_HTML_VOID_TAGS` (`fixed here`); audited `_strip_tags_and_scan_attrs` opening/closing/comment tag branches (uniformly consults `_HTML_BLOCK_OR_VOID_TAGS` across opening pad `" "` & `effective_sep_before = True`, matched closing `tag in _HTML_BLOCK_OR_VOID_TAGS`, and nesting boundaries — holds); explicitly recorded `_POSIX_SEG_CHARS` excluding `@` (e.g., `/@scope/pkg`) under `pending_§19` in `§1` (`:11`, `fixed here`); added `28` Type 1/6 negative snippets in `covers`, `html_block_type1_type6_relative_clean` (`12` Type 1/6 relative paths across `3` gates), `wrap_block_menu_tag`, `wrap_block_summary_nested_em`, & `wrap_block_script_tag` (`6` merge/default-switch nodes), plus `shrink_html_block_tags_omit_commonmark_type1_type6` mutant (`fixed here`).
+3. **Lens table:**
+   1. Crash between durable steps: `not applicable` (pure in-memory tag-table expansion inside pre-commit content validation).
+   2. Restore, rollback, migration: `not applicable` (static `frozenset` constant without persisted schema or data migration).
+   3. Old binaries/data, version fences: `fixed here` (`39dcfc4` fails all `27` non-self-closing Type 1/6 negative cases in `covers` plus all `6` merge/default-switch Type 1/6 nodes cleanly with `0` `AttributeError`s).
+   4. Every path to same invariant: `fixed here` (`_HTML_BLOCK_OR_VOID_TAGS` drives opening, closing, nested, and padded-space boundaries uniformly across batch, merge, default switch, and accompanying resources).
+   5. Concurrency, shutdown, cutoffs: `holds` (`frozenset` lookup stays `O(1)` regardless of tag-set expansion from `52` to `75`).
+   6. Authority, identity, scope: `holds` (blocks smuggling `/2026` or `/builds/cache/` inside nested `<menu>`, `<summary>`, `<caption>`, `<script>`, `<style>`, `<iframe>`, etc. across `<em>...</em>` spans into `OWNER` scope).
+   7. Fail closed at limits/unknown: `fixed here` (unmatched `<menu/>/2026` also fails closed via `self_close = True`, and all `27` Type 1/6 tags set `effective_sep_before = True` unconditionally).
+   8. What actually left and to whom: `fixed here` (`html_block_type1_type6_relative_clean` promotes all `12` Type 1/6 relative paths cleanly with `()` while all `28` root/absolute Type 1/6 cases fail `INVALID_INPUT`).
+   9. World outside daemon: `not applicable` (zero external network, file, or HTML engine dependencies).
+   10. Evidence and oracles: `fixed here` (`shrink_html_block_tags_omit_commonmark_type1_type6` kills `27` nodes and `drop_markdown_emphasis_angle_path_regex` kills `150` nodes).
+   11. Document agrees with itself: `fixed here` (§1, §6, §7 RED/bullets `#69, #137`, and §8 document exact `75`-tag `_HTML_BLOCK_OR_VOID_TAGS` expansion and `@`-segment note).
+
+#### Stage-2 Round-19 Finding #4 (Lens 10, 11: Separate active-paragraph continuation vs genuine indented code in test/docs and synchronize §1/§6/§7/§8)
+1. **Invariant:** Test comments, architectural summaries, and Fix Notes must distinguish active-paragraph continuation (`in_paragraph=True`) from genuine `>= 4`-column indented code blocks (`in_paragraph=False`), and embedded test/mutation manifests must match current code digests, test counts, RED receipts, and killed mutants 1-to-1.
+2. **Sibling sweep:** Audited `tests/integration/test_sp4_skill_promotion.py` (`container_exit_and_tab_stop_clean`) and `docs/notes/2026-12-06-sp4-4-promotion-test-pack.md` across `§1`, `§6`, `§7`, and `§8`: separated genuine post-blank indented code `- item\n\n  \t\t\`\`\`` (`in_paragraph=False`) from active-paragraph continuation `- item\n  \t\t\`\`\`` (`in_paragraph=True`) with explicit comments (`tests/integration/test_sp4_skill_promotion.py:2975-2978`, `fixed here`), and corrected the corresponding attribution in `§1` (`:11`), `§6` (`:125`), and `§8` Stage-2 Round-17 Finding #2 (`:5850`, `fixed here`); audited all earlier Round-1 through Round-18 notes for `- item\n  \t\t` (`0` remaining misattributions — holds); refreshed `§7` SHA-256 digests (`pyproject.toml`, `tests/support/sp4_promotion_fixtures.py`, `tests/integration/test_sp4_skill_promotion.py`), refreshed `R10`–`R18` counts against the `487`-test `HEAD` suite plus exact `40`-node Stage-2 Round-19 `R19` (`39dcfc4`, `has_AttributeError: False`) RED, dual-Python `496 passed` (`487` SP4 + `9` arch), embedded `137`-mutant / `722`-assertion portable `sp4-4-mutation-runner`, and all `137` summary bullets (`1..137` 1-to-1 parity, `fixed here`).
+3. **Lens table:**
+   1. Crash between durable steps: `not applicable` (test comment clarity, documentation parity, and self-contained runner synchronization).
+   2. Restore, rollback, migration: `not applicable` (static test/doc artifacts without persisted schema changes).
+   3. Old binaries/data, version fences: `fixed here` (historical `R10`–`R19` RED snapshots pinned by exact commit SHA against `487`-test `HEAD` suite).
+   4. Every path to same invariant: `fixed here` (automated doc parity audit verifies `0` `- item\n  \t\t` misattributions outside continuation descriptions, `123` Fix Notes, `0` bare `not applicable` rows in Round-15..19, `0` host leaks, `137` summary bullets, and `137/137` runner parity).
+   5. Concurrency, shutdown, cutoffs: `not applicable` (static documentation and sequential temp-copy test runner).
+   6. Authority, identity, scope: `holds` (strictly confined to Stream C owned files `tests/` and `docs/`; zero `src/` edits).
+   7. Fail closed at limits/unknown: `holds` (`_verify_call_failures` enforces exact per-node XML failure sets and call-phase tokens across all `137` mutants).
+   8. What actually left and to whom: `not applicable` (internal review verification record and test suite).
+   9. World outside daemon: `not applicable` (embedded runner executes strictly inside `tempfile.TemporaryDirectory()`).
+   10. Evidence and oracles: `fixed here` (post-edit `uv`, `ruff`, `mypy`, `lint-imports`, Py `3.14.3` & `3.11.9` `496 passed`, `R10`–`R19` REDs, and extracted §7 `137/137 [KILLED]` across `722` node assertions executed cleanly).
+   11. Document agrees with itself: `fixed here` (§1, §6, §7 digests/REDs/embedded `137`-mutant runner/bullets `1..137`, and §8 `123` Fix Notes agree 100%).

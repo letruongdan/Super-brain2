@@ -129,10 +129,16 @@ _HTML_BLOCK_OR_VOID_TAGS = frozenset({
     "address",
     "article",
     "aside",
+    "basefont",
     "blockquote",
+    "body",
+    "caption",
+    "center",
+    "colgroup",
     "dd",
     "details",
     "dialog",
+    "dir",
     "div",
     "dl",
     "dt",
@@ -141,27 +147,44 @@ _HTML_BLOCK_OR_VOID_TAGS = frozenset({
     "figure",
     "footer",
     "form",
+    "frame",
+    "frameset",
     "h1",
     "h2",
     "h3",
     "h4",
     "h5",
     "h6",
+    "head",
     "header",
     "hgroup",
+    "html",
+    "iframe",
+    "legend",
     "li",
     "main",
+    "menu",
+    "menuitem",
     "nav",
+    "noframes",
     "ol",
+    "optgroup",
+    "option",
     "p",
     "pre",
+    "script",
+    "search",
     "section",
+    "style",
+    "summary",
     "table",
     "tbody",
     "td",
+    "textarea",
     "tfoot",
     "th",
     "thead",
+    "title",
     "tr",
     "ul",
 }) | _HTML_VOID_TAGS
@@ -230,6 +253,25 @@ def _slice_from_cursor(text: str, idx: int, virt_sp: int) -> str:
     return (" " * virt_sp) + text[idx:] if virt_sp else text[idx:]
 
 
+def _tail_min_start_for_hr(line: str, ch: str) -> int:
+    """Return earliest index ``k`` such that ``line[k:]`` contains only ``ch``, spaces, and tabs."""
+    idx = len(line) - 1
+    while idx >= 0 and line[idx] in (ch, " ", "\t"):
+        idx -= 1
+    return idx + 1
+
+
+def _has_at_least_n_char(line: str, start: int, ch: str, target: int) -> bool:
+    """Return ``True`` once ``target`` occurrences of ``ch`` appear in ``line[start:]``."""
+    count = 0
+    for c_idx in range(start, len(line)):
+        if line[c_idx] == ch:
+            count += 1
+            if count >= target:
+                return True
+    return False
+
+
 def _is_setext_or_hr(
     line: str,
     *,
@@ -240,21 +282,42 @@ def _is_setext_or_hr(
 ) -> bool:
     """Detect Setext underlines and thematic breaks in strict O(N) using visual tab-stop indentation."""
     nonws_idx, ws_cols, _ = _measure_ws(line, start, col, virt_sp)
-    if ws_cols > 3:
+    n = len(line)
+    if ws_cols > 3 or nonws_idx >= n:
         return False
-    core = line[nonws_idx:].rstrip(" \t")
-    if not core:
+    ch = line[nonws_idx]
+    if ch not in ("=", "*", "-", "_"):
         return False
-    ch = core[0]
-    if allow_setext and ch in ("=", "-") and all(c == ch for c in core):
+    count_ch = 0
+    seen_ws = False
+    pure_run = True
+    i = nonws_idx
+    while i < n:
+        c = line[i]
+        if c == ch:
+            if seen_ws:
+                pure_run = False
+            count_ch += 1
+        elif c in (" ", "\t"):
+            seen_ws = True
+        else:
+            return False
+        i += 1
+    if allow_setext and pure_run and ch in ("=", "-"):
         return True
-    if ch in ("*", "-", "_") and all(c in (ch, " ", "\t") for c in core):
-        return core.count(ch) >= 3
+    if ch in ("*", "-", "_"):
+        return count_ch >= 3
     return False
 
 
 def _try_match_container(
-    line: str, idx: int, col: int, virt_sp: int, *, in_paragraph: bool
+    line: str,
+    idx: int,
+    col: int,
+    virt_sp: int,
+    *,
+    in_paragraph: bool,
+    hr_min_start: dict[str, int] | None = None,
 ) -> tuple[str, int, int, int, int] | None:
     """Try matching one blockquote (`>`) or list-item marker at cursor ``(idx, col, virt_sp)``."""
     nonws_idx, ws_cols, nonws_col = _measure_ws(line, idx, col, virt_sp)
@@ -271,8 +334,17 @@ def _try_match_container(
     m_end = -1
     is_ord_non_one = False
     if ch in ("-", "*", "+"):
-        if ch in ("-", "*") and _is_setext_or_hr(line, start=idx, col=col, virt_sp=virt_sp, allow_setext=False):
-            return None
+        if ch in ("-", "*"):
+            if hr_min_start is not None:
+                min_s = hr_min_start.get(ch)
+                if min_s is None:
+                    min_s = _tail_min_start_for_hr(line, ch)
+                    hr_min_start[ch] = min_s
+                is_hr = nonws_idx >= min_s and _has_at_least_n_char(line, nonws_idx, ch, 3)
+            else:
+                is_hr = _is_setext_or_hr(line, start=idx, col=col, virt_sp=virt_sp, allow_setext=False)
+            if is_hr:
+                return None
         m_end = nonws_idx + 1
     elif ch.isdigit() and (om := _ORD_MARKER_RE.match(line, nonws_idx)) is not None:
         m_end = om.end()
@@ -296,6 +368,7 @@ def _iter_inline_blocks(text: str) -> list[str]:
     blocks: list[str] = []
     current: list[str] = []
     containers: list[tuple[str, int, bool]] = []
+    quote_indices: list[int] = []
     open_fence: tuple[str, int, int] | None = None
     in_indented_code = False
 
@@ -304,32 +377,51 @@ def _iter_inline_blocks(text: str) -> list[str]:
             blocks.append("\n".join(current))
             current.clear()
 
+    def _trim_containers(depth: int) -> None:
+        del containers[depth:]
+        while quote_indices and quote_indices[-1] >= depth:
+            quote_indices.pop()
+
     for raw_line in text.splitlines():
         n = len(raw_line)
         idx, col, virt_sp = 0, 0, 0
+        limit = min(open_fence[2], len(containers)) if open_fence is not None else len(containers)
         matched = 0
-        for c_kind, c_need, c_has_content in containers:
-            nonws_idx, ws_cols, nonws_col = _measure_ws(raw_line, idx, col, virt_sp)
-            if c_kind == "quote":
-                if nonws_idx < n and ws_cols <= 3 and raw_line[nonws_idx] == ">":
-                    idx, col, virt_sp = nonws_idx + 1, nonws_col + 1, 0
-                    _, sp_after, _ = _measure_ws(raw_line, idx, col, 0)
-                    if sp_after >= 1:
-                        idx, col, virt_sp = _consume_cols(raw_line, idx, col, 0, 1)
+        ws_end, ws_cols, ws_end_col = _measure_ws(raw_line, idx, col, virt_sp)
+        qi = 0
+        n_quotes = len(quote_indices)
+        while matched < limit:
+            if ws_end >= n:
+                next_q = quote_indices[qi] if qi < n_quotes else limit
+                target = min(next_q, limit)
+                if target == len(containers) and target > matched and not containers[target - 1][2]:
+                    target -= 1
+                matched = target
+                idx, col, virt_sp = ws_end, ws_end_col, 0
+                ws_cols = 0
+                break
+            c_kind = containers[matched][0]
+            if c_kind == "list":
+                run_consumed = 0
+                while matched < limit and containers[matched][0] == "list":
+                    need = containers[matched][1]
+                    if ws_cols - run_consumed < need:
+                        break
+                    run_consumed += need
                     matched += 1
-                else:
+                if run_consumed:
+                    idx, col, virt_sp = _consume_cols(raw_line, idx, col, virt_sp, run_consumed)
+                    ws_cols -= run_consumed
+                if matched == limit or containers[matched][0] == "list":
                     break
-            elif nonws_idx >= n:
-                if not c_has_content:
-                    break
-                if ws_cols >= c_need:
-                    idx, col, virt_sp = _consume_cols(raw_line, idx, col, virt_sp, c_need)
-                else:
-                    idx, col, virt_sp = nonws_idx, nonws_col, 0
+            if ws_cols <= 3 and raw_line[ws_end] == ">":
+                idx, col, virt_sp = ws_end + 1, ws_end_col + 1, 0
+                ws_end, ws_cols, ws_end_col = _measure_ws(raw_line, idx, col, 0)
+                if ws_cols >= 1:
+                    idx, col, virt_sp = _consume_cols(raw_line, idx, col, 0, 1)
+                    ws_cols -= 1
                 matched += 1
-            elif ws_cols >= c_need:
-                idx, col, virt_sp = _consume_cols(raw_line, idx, col, virt_sp, c_need)
-                matched += 1
+                qi += 1
             else:
                 break
 
@@ -338,17 +430,16 @@ def _iter_inline_blocks(text: str) -> list[str]:
         if open_fence is not None:
             f_char, f_len, f_depth = open_fence
             if matched < f_depth:
-                containers = containers[:matched]
+                _trim_containers(matched)
                 _flush()
                 open_fence = None
                 in_indented_code = False
                 all_matched = True
             else:
-                nonws_idx, ws_cols, _ = _measure_ws(raw_line, idx, col, virt_sp)
-                if nonws_idx >= n:
+                if ws_end >= n:
                     _flush()
                     continue
-                core = raw_line[nonws_idx:].rstrip(" \t")
+                core = raw_line[ws_end:].rstrip(" \t")
                 if ws_cols <= 3 and len(core) >= f_len and all(c == f_char for c in core):
                     _flush()
                     open_fence = None
@@ -356,15 +447,16 @@ def _iter_inline_blocks(text: str) -> list[str]:
                 current.append(_slice_from_cursor(raw_line, idx, virt_sp))
                 continue
 
-        nonws_idx, ws_cols, _ = _measure_ws(raw_line, idx, col, virt_sp)
-        if nonws_idx >= n:
-            containers = containers[:matched]
+        if ws_end >= n:
+            _trim_containers(matched)
             _flush()
             in_indented_code = False
             continue
 
-        for mi in range(matched):
-            mk, mneed, _ = containers[mi]
+        for mi in range(matched - 1, -1, -1):
+            mk, mneed, has_content = containers[mi]
+            if has_content:
+                break
             containers[mi] = (mk, mneed, True)
 
         if in_indented_code:
@@ -377,9 +469,15 @@ def _iter_inline_blocks(text: str) -> list[str]:
 
         in_paragraph = bool(current)
         new_containers: list[tuple[str, int]] = []
+        hr_min_start: dict[str, int] = {}
         while (
             cont := _try_match_container(
-                raw_line, idx, col, virt_sp, in_paragraph=in_paragraph and not new_containers
+                raw_line,
+                idx,
+                col,
+                virt_sp,
+                in_paragraph=all_matched and in_paragraph and not new_containers,
+                hr_min_start=hr_min_start,
             )
         ) is not None:
             c_kind, c_need, idx, col, virt_sp = cont
@@ -387,12 +485,14 @@ def _iter_inline_blocks(text: str) -> list[str]:
 
         if new_containers:
             if not all_matched:
-                containers = containers[:matched]
+                _trim_containers(matched)
             _flush()
             nonws_idx, ws_cols, _ = _measure_ws(raw_line, idx, col, virt_sp)
             trailing_blank = nonws_idx >= n
             for ni, (nk, nneed) in enumerate(new_containers):
                 is_last = ni == len(new_containers) - 1
+                if nk == "quote":
+                    quote_indices.append(len(containers))
                 containers.append((nk, nneed, not (is_last and nk == "list" and trailing_blank)))
             all_matched = True
             if trailing_blank:
@@ -403,7 +503,7 @@ def _iter_inline_blocks(text: str) -> list[str]:
             marker, info = fence_m.group(1), fence_m.group(2)
             if not (marker[0] == "`" and "`" in info):
                 if not all_matched:
-                    containers = containers[:matched]
+                    _trim_containers(matched)
                 _flush()
                 if info.strip():
                     blocks.append(info)
@@ -412,7 +512,7 @@ def _iter_inline_blocks(text: str) -> list[str]:
 
         if ws_cols <= 3 and _ATX_BODY_RE.match(raw_line, nonws_idx) is not None:
             if not all_matched:
-                containers = containers[:matched]
+                _trim_containers(matched)
             _flush()
             blocks.append(raw_line[nonws_idx:])
             continue
@@ -425,12 +525,12 @@ def _iter_inline_blocks(text: str) -> list[str]:
             allow_setext=all_matched and in_paragraph and not new_containers,
         ):
             if not all_matched:
-                containers = containers[:matched]
+                _trim_containers(matched)
             _flush()
             continue
 
         if not all_matched and not current:
-            containers = containers[:matched]
+            _trim_containers(matched)
 
         if not current and ws_cols >= 4:
             idx, col, virt_sp = _consume_cols(raw_line, idx, col, virt_sp, 4)
