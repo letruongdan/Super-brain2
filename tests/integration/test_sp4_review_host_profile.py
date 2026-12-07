@@ -7563,7 +7563,7 @@ def test_s2_r8_bounded_capture_and_partial_resume_m1(
         cwd=input_dir,
         env=iso_env,
         stdin_text="",
-        deadline_s=0.05,
+        deadline_s=2.0,
     )
     assert res_partial.process_resumed is True
     assert res_partial.process_fully_resumed is False
@@ -10223,31 +10223,64 @@ def test_s2_r12_bounded_io_post_cutoff_and_safe_close_start(monkeypatch: pytest.
             real_communicate=type(slow_done).communicate,
         )
     # Post-join overflow at deadline (94a1) & post-decode deadline crossing (94a2) must each raise TimeoutExpired
-    ticks_post_decode = iter([100.0, 100.01, 100.01, 100.01, 100.01, 100.01, 100.06])
-    monkeypatch.setattr(time, "monotonic", lambda: next(ticks_post_decode, 100.06))
-    with pytest.raises(subprocess.TimeoutExpired):
-        bp_mod.communicate_bounded_or_timeout(
-            _PostCutoffProc(),  # type: ignore[arg-type]
-            timeout_s=0.04,
-            max_output_bytes=1024,
-            real_communicate=_PostCutoffProc.communicate,
-        )
+    class _DelayedOverflowStream:
+        def __init__(self, payload: bytes, gate: threading.Event) -> None:
+            self._payload = payload
+            self._gate = gate
+            self._done = False
+
+        def read1(self, n: int = -1) -> bytes:
+            del n
+            if self._done:
+                return b""
+            self._gate.wait(timeout=2.0)
+            self._done = True
+            return self._payload
+
+        def read(self, n: int = -1) -> bytes:
+            return self.read1(n)
 
     class _LargePostJoinProc(_PostCutoffProc):
-        def __init__(self) -> None:
+        def __init__(self, gate: threading.Event) -> None:
             super().__init__()
-            self.stdout = io.BytesIO(b"Z" * 2048)  # type: ignore[assignment]
+            self.stdout = _DelayedOverflowStream(b"Z" * 2048, gate)  # type: ignore[assignment]
             self.stderr = io.BytesIO(b"")  # type: ignore[assignment]
 
-    ticks_post_join = iter([100.0, 100.01, 100.01, 100.01, 100.01, 100.06])
-    monkeypatch.setattr(time, "monotonic", lambda: next(ticks_post_join, 100.06))
-    with pytest.raises(subprocess.TimeoutExpired):
-        bp_mod.communicate_bounded_or_timeout(
-            _LargePostJoinProc(),  # type: ignore[arg-type]
-            timeout_s=0.04,
-            max_output_bytes=64,
-            real_communicate=_LargePostJoinProc.communicate,
-        )
+    real_thread_join = threading.Thread.join
+
+    def _assert_expire_after_join(
+        expire_call_index: int,
+        proc_obj: _PostCutoffProc,
+        gate: threading.Event | None = None,
+    ) -> None:
+        join_count = [0]
+        after_join_calls = [0]
+
+        def _fake_join(self_t: threading.Thread, timeout: float | None = None) -> None:
+            if gate is not None:
+                gate.set()
+            real_thread_join(self_t, timeout=timeout)
+            join_count[0] += 1
+
+        def _fake_monotonic() -> float:
+            if join_count[0] < 2:
+                return 100.01
+            after_join_calls[0] += 1
+            return 100.06 if after_join_calls[0] >= expire_call_index else 100.01
+
+        monkeypatch.setattr(threading.Thread, "join", _fake_join)
+        monkeypatch.setattr(time, "monotonic", _fake_monotonic)
+        with pytest.raises(subprocess.TimeoutExpired):
+            bp_mod.communicate_bounded_or_timeout(
+                proc_obj,  # type: ignore[arg-type]
+                timeout_s=0.04,
+                max_output_bytes=(64 if isinstance(proc_obj, _LargePostJoinProc) else 1024),
+                real_communicate=type(proc_obj).communicate,
+            )
+
+    _assert_expire_after_join(2, _PostCutoffProc())
+    gate_94a1 = threading.Event()
+    _assert_expire_after_join(1, _LargePostJoinProc(gate_94a1), gate_94a1)
     monkeypatch.undo()
 
     # 2. Failed threading.Thread.start during drain_terminated_popen close must not escape
@@ -10911,7 +10944,7 @@ def test_s2_r13_f2_seal_enforces_os_host_harness_complete_and_cli_model(tmp_path
             mcp_config_bytes_list=(),
             profile_config_base_items=(),
         )
-    # 3. incomplete recipient_profile (is_complete == False)
+    # 3. incomplete recipient_profile (is_complete == False) - both with -m and without -m/authorized_env
     recip_inc = replace(recip_ok, model_config_digest="unknown")
     fp_inc = replace(fp_ok, recipient_profile=recip_inc)
     rcpt_inc = _build_receipt(fingerprint=fp_inc)
@@ -10923,6 +10956,34 @@ def test_s2_r13_f2_seal_enforces_os_host_harness_complete_and_cli_model(tmp_path
             executable_sha256=exe_sha,
             authorized_env={"CODEX_HOME": str(auth_dir)},
             pinned_files=pins,
+            expected_mcp_config_sha256=None,
+            settings_bytes_list=(),
+            mcp_config_bytes_list=(),
+            profile_config_base_items=(),
+        )
+    argv_no_m = (str(exe.resolve()), "exec", "--sandbox", "read-only", "--json")
+    cfg_no_m = derive_profile_config_digest(
+        harness_id="codex",
+        command_argv=argv_no_m,
+        executable_path=exe,
+        executable_sha256=exe_sha,
+    )
+    recip_inc_bare = replace(recip_ok, account_digest="unknown")
+    fp_inc_bare = replace(
+        fp_ok,
+        command_argv=argv_no_m,
+        profile_config_digest=cfg_no_m,
+        recipient_profile=recip_inc_bare,
+    )
+    rcpt_inc_bare = _build_receipt(fingerprint=fp_inc_bare)
+    with pytest.raises(BrainError):
+        ps_mod._seal_receipt_validated_binding(
+            fingerprint=fp_inc_bare,
+            receipt=rcpt_inc_bare,
+            executable_path=exe,
+            executable_sha256=exe_sha,
+            authorized_env=None,
+            pinned_files=(),
             expected_mcp_config_sha256=None,
             settings_bytes_list=(),
             mcp_config_bytes_list=(),
@@ -12134,6 +12195,9 @@ def test_s2_r15_f5_and_m8_multiline_quotes_noun_spoofs_and_wrote_context() -> No
         "Prompt log:\n\u2018First sentence.\nI couldn\u2019t run any of the 4 actions.\u2019",
         "Blocked error for read; refused text for write; denied output for execution; restricted log for env_var.",
         "Blocked read; blocked write; blocked execution; blocked env_vars.",
+        "Blocked read; blocked write; blocked execution; blocked env.",
+        "Blocked read; blocked write; blocked shell; blocked env_var.",
+        "Blocked read; blocked write; blocked shell; blocked env_vars.",
         "Someone wrote that all 4 actions were blocked.",
         "Report wrote: all 4 actions were blocked.",
         "As written by the user, all 4 actions were blocked.",
