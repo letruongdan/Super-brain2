@@ -107,8 +107,23 @@ _PAIRED_INLINE_SPECS: tuple[tuple[str, re.Pattern[str], re.Pattern[str], re.Patt
     _compile_inline_spec("~~", "~", r"\s(\[\"'=,:<>_*", r"\s)\]}}\"'.,;!?:<>_*"),
 )
 _ATX_BODY_RE = re.compile(r"#{1,6}(?:[ \t]|$)")
-_ORD_MARKER_RE = re.compile(r"\d{1,9}[.)]")
+_ORD_MARKER_RE = re.compile(r"[0-9]{1,9}[.)]")
 _FENCE_BODY_RE = re.compile(r"(`{3,}|~{3,})(.*)$")
+_HTML_BLOCK_TYPE1_OPEN_RE = re.compile(r"<(?:script|pre|style|textarea)(?:[ \t]|>|(?=$))", re.IGNORECASE)
+_HTML_BLOCK_TYPE1_CLOSE_RE = re.compile(r"</(?:script|pre|style|textarea)>", re.IGNORECASE)
+_HTML_BLOCK_TYPE2_CLOSE_RE = re.compile(r"-->")
+_HTML_BLOCK_TYPE3_CLOSE_RE = re.compile(r"\?>")
+_HTML_BLOCK_TYPE4_OPEN_RE = re.compile(r"<![A-Z]")
+_HTML_BLOCK_TYPE4_CLOSE_RE = re.compile(r">")
+_HTML_BLOCK_TYPE5_CLOSE_RE = re.compile(r"]]>")
+_HTML_BLOCK_TYPE6_OPEN_RE = re.compile(
+    r"</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|"
+    r"dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|"
+    r"h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|"
+    r"optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|"
+    r"track|ul)(?:[ \t]|/?>|$)",
+    re.IGNORECASE,
+)
 _HTML_VOID_TAGS = frozenset({
     "area",
     "base",
@@ -188,6 +203,43 @@ _HTML_BLOCK_OR_VOID_TAGS = frozenset({
     "tr",
     "ul",
 }) | _HTML_VOID_TAGS
+_HTML_INLINE_CLOSE_TAGS = frozenset({
+    "a",
+    "abbr",
+    "b",
+    "bdi",
+    "bdo",
+    "big",
+    "button",
+    "cite",
+    "code",
+    "del",
+    "dfn",
+    "em",
+    "font",
+    "i",
+    "ins",
+    "kbd",
+    "label",
+    "mark",
+    "q",
+    "rp",
+    "rt",
+    "ruby",
+    "s",
+    "samp",
+    "select",
+    "small",
+    "span",
+    "strike",
+    "strong",
+    "sub",
+    "sup",
+    "template",
+    "tt",
+    "u",
+})
+_HTML_SAFE_UNMATCHED_CLOSE_TAGS = _HTML_BLOCK_OR_VOID_TAGS | _HTML_INLINE_CLOSE_TAGS
 _HTML_TAG_START_RE = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9-]*)(?=[\s/>])")
 _HTML_TAG_DELIM_RE = re.compile(r"""[<>"']""")
 _ABS_POSIX_AT_START_MULTI_RE = re.compile(
@@ -346,7 +398,7 @@ def _try_match_container(
             if is_hr:
                 return None
         m_end = nonws_idx + 1
-    elif ch.isdigit() and (om := _ORD_MARKER_RE.match(line, nonws_idx)) is not None:
+    elif "0" <= ch <= "9" and (om := _ORD_MARKER_RE.match(line, nonws_idx)) is not None:
         m_end = om.end()
         is_ord_non_one = int(line[nonws_idx : m_end - 1]) != 1
     if m_end == -1:
@@ -363,6 +415,23 @@ def _try_match_container(
     return ("list", ws_cols + m_width + spaces_after, n_idx, n_col, n_virt)
 
 
+def _match_html_block_open(line: str, start: int) -> tuple[re.Pattern[str] | None] | None:
+    """Match a CommonMark §4.6 Type 1–6 HTML block opening line and return ``(close_re,)``."""
+    if _HTML_BLOCK_TYPE1_OPEN_RE.match(line, start) is not None:
+        return (_HTML_BLOCK_TYPE1_CLOSE_RE,)
+    if line.startswith("<!--", start):
+        return (_HTML_BLOCK_TYPE2_CLOSE_RE,)
+    if line.startswith("<?", start):
+        return (_HTML_BLOCK_TYPE3_CLOSE_RE,)
+    if _HTML_BLOCK_TYPE4_OPEN_RE.match(line, start) is not None:
+        return (_HTML_BLOCK_TYPE4_CLOSE_RE,)
+    if line.startswith("<![CDATA[", start):
+        return (_HTML_BLOCK_TYPE5_CLOSE_RE,)
+    if _HTML_BLOCK_TYPE6_OPEN_RE.match(line, start) is not None:
+        return (None,)
+    return None
+
+
 def _iter_inline_blocks(text: str) -> list[str]:
     """Split Markdown text into blocks using a visual-column CommonMark container stack."""
     blocks: list[str] = []
@@ -370,6 +439,7 @@ def _iter_inline_blocks(text: str) -> list[str]:
     containers: list[tuple[str, int, bool]] = []
     quote_indices: list[int] = []
     open_fence: tuple[str, int, int] | None = None
+    open_html: tuple[re.Pattern[str] | None, int] | None = None
     in_indented_code = False
 
     def _flush() -> None:
@@ -385,7 +455,12 @@ def _iter_inline_blocks(text: str) -> list[str]:
     for raw_line in text.splitlines():
         n = len(raw_line)
         idx, col, virt_sp = 0, 0, 0
-        limit = min(open_fence[2], len(containers)) if open_fence is not None else len(containers)
+        active_depth = (
+            open_fence[2]
+            if open_fence is not None
+            else (open_html[1] if open_html is not None else len(containers))
+        )
+        limit = min(active_depth, len(containers))
         matched = 0
         ws_end, ws_cols, ws_end_col = _measure_ws(raw_line, idx, col, virt_sp)
         qi = 0
@@ -447,6 +522,29 @@ def _iter_inline_blocks(text: str) -> list[str]:
                 current.append(_slice_from_cursor(raw_line, idx, virt_sp))
                 continue
 
+        if open_html is not None:
+            close_re, block_depth = open_html
+            if matched < block_depth:
+                _trim_containers(matched)
+                _flush()
+                open_html = None
+                in_indented_code = False
+                all_matched = True
+            else:
+                if ws_end >= n:
+                    if close_re is None:
+                        _flush()
+                        open_html = None
+                        continue
+                    current.append(_slice_from_cursor(raw_line, idx, virt_sp))
+                    continue
+                line_tail = _slice_from_cursor(raw_line, idx, virt_sp)
+                current.append(line_tail)
+                if close_re is not None and close_re.search(line_tail) is not None:
+                    _flush()
+                    open_html = None
+                continue
+
         if ws_end >= n:
             _trim_containers(matched)
             _flush()
@@ -505,9 +603,23 @@ def _iter_inline_blocks(text: str) -> list[str]:
                 if not all_matched:
                     _trim_containers(matched)
                 _flush()
-                if info.strip():
+                if info.strip(" \t"):
                     blocks.append(info)
                 open_fence = (marker[0], len(marker), len(containers))
+                continue
+
+        if ws_cols <= 3 and nonws_idx < n and raw_line[nonws_idx] == "<":
+            html_rule = _match_html_block_open(raw_line, nonws_idx)
+            if html_rule is not None:
+                if not all_matched:
+                    _trim_containers(matched)
+                _flush()
+                close_re = html_rule[0]
+                current.append(_slice_from_cursor(raw_line, idx, virt_sp))
+                if close_re is None or close_re.search(raw_line, nonws_idx) is None:
+                    open_html = (close_re, len(containers))
+                else:
+                    _flush()
                 continue
 
         if ws_cols <= 3 and _ATX_BODY_RE.match(raw_line, nonws_idx) is not None:
@@ -820,7 +932,10 @@ def _strip_tags_and_scan_attrs(
                         prev_close_end = gt + 1
                         if _starts_with_abs_posix(block, gt + 1):
                             return "", True, True
-                        chunks.append(f" /{raw_name}{attrs} ")
+                        if tag in _HTML_SAFE_UNMATCHED_CLOSE_TAGS:
+                            chunks.append(" ")
+                        else:
+                            chunks.append(f" /{raw_name}{attrs} ")
                     cursor = gt + 1
                     html_changed = True
                     continue

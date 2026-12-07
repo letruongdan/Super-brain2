@@ -2662,6 +2662,23 @@ def test_default_switch_isolates_acks_and_rates_to_exact_head_ref() -> None:
         (b"See docs<frame>/2026</frame> here.\n", "absolute_path"),
         (b"See docs<menu/>/2026 here.\n", "absolute_path"),
         (b"See docs<em><summary>clean</summary>/2026</em> here.\n", "absolute_path"),
+        ("- **Read\n\u0662. /builds/cache/**\n".encode("utf-8"), "absolute_path"),
+        ("- **Read\n\u0662) /builds/cache/**\n".encode("utf-8"), "absolute_path"),
+        ("- **Read\n\uff12. /builds/cache/**\n".encode("utf-8"), "absolute_path"),
+        ("- **Read\n1\u0662. /builds/cache/**\n".encode("utf-8"), "absolute_path"),
+        ("> **Read\n\u0662. /builds/cache/**\n".encode("utf-8"), "absolute_path"),
+        ("\n**Read\n\u0662. /builds/cache/**\n".encode("utf-8"), "absolute_path"),
+        ("\n\u0662. item\n\n    ```\n    **Read\n    ```\n    /builds/cache/**\n".encode("utf-8"), "absolute_path"),
+        (b"\nSee **Read\n<span>\n/builds/cache/**\n</span>\n", "absolute_path"),
+        (b"\nSee **Read\n</script>\n/builds/cache/**\n", "absolute_path"),
+        (b"\nSee **Read\n<br>\n/builds/cache/**\n", "absolute_path"),
+        (b"\nSee **Read\n<hgroup>\n/builds/cache/**\n</hgroup>\n", "absolute_path"),
+        (b"\nSee **Read\n<!doctype html>\n/builds/cache/**\n", "absolute_path"),
+        (b"\nSee **Read\n\t<div>\n/builds/cache/**\n", "absolute_path"),
+        (b"\nSee **/file.md\n<script>\n> **Read\n/builds/cache/**\n</script>\n", "absolute_path"),
+        (b"\nSee **/file.md\n<div>\n**/builds/cache/**\n</div>\n", "absolute_path"),
+        (b"\n> <!--\n> > **Read\n> /builds/cache/**\n> -->\n", "absolute_path"),
+        (b"\n<script>\n**Read\n\n/2026**\n</script>\n", "absolute_path"),
     ],
 )
 def test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources(
@@ -3056,6 +3073,33 @@ def test_project_content_gate_allows_clean_relative_paths() -> None:
             ),
             id="html_block_type1_type6_relative_clean",
         ),
+        pytest.param(
+            "html_block_interrupts_paragraph_clean",
+            (
+                b"See **/file.md\n<menu>\ndocs/**\n</menu>\n\n"
+                b"See **/file.md\n<script>\n> x\n```\n</script>\ndocs/**\n\n"
+                b"See **/file.md\n<script>a</script>\ndocs/**\n\n"
+                b"See **/file.md\n<pre>x</pre>\ndocs/**\n\n"
+                b"See **/file.md\n<div>\ndocs/**\n</div>\n\n"
+                b"See **/file.md\n   <div>\ndocs/**\n\n**a**\n\n"
+                b"See **/file.md\n</div>\ndocs/**\n\n"
+                b"> See **/file.md\n> <div>\n> docs/**\n> </div>\n\n"
+                b"> See **/file.md\n<div>\ndocs/**\n\n"
+                b"- See **/file.md\n  <div>\n  docs/**\n\n"
+                b"- See **/file.md\n<div>\ndocs/**\n\n"
+                b"- a\n  \t<div>\n  docs/**\n\n"
+                b"See **/file.md\n<!-- **Read -->\n**next**\n\n"
+                b"See **/file.md\n<!--\ndocs/**\n-->\n\n"
+                b"See **/file.md\n<?php\ndocs/**\n?>\n\n"
+                b"See **/file.md\n<!DOCTYPE html>\ndocs/**\n\n"
+                b"See **/file.md\n<![CDATA[\ndocs/**\n]]>\n\n"
+                b"See **/file.md\n<STYLE>\na {}\n</STYLE>\ndocs/**\n\n"
+                b"See **/file.md\n<textarea>x</textarea>\ndocs/**\n\n"
+                b"<div>\n**/file.md\n\ndocs/**\n\n"
+                b"<span>\n**/file.md\n\n</span>\ndocs/**\n"
+            ),
+            id="html_block_interrupts_paragraph_clean",
+        ),
     ],
 )
 def test_project_content_gate_allows_markdown_and_html_clean_blocks(
@@ -3183,6 +3227,24 @@ def test_project_content_gate_allows_markdown_and_html_clean_blocks(
             (),
             id="nested_list_depth1000_tab_quote_stress",
         ),
+        pytest.param(
+            "html_block_type1_unclosed_stress",
+            (("See **ok\n<script>\n" + ("x " * 10000) + "\n").encode("ascii")),
+            (),
+            id="html_block_type1_unclosed_stress",
+        ),
+        pytest.param(
+            "html_block_type2_repeated_stress",
+            ((("<!--ok-->\n" * 4000) + "docs/runbook.md\n").encode("ascii")),
+            (),
+            id="html_block_type2_repeated_stress",
+        ),
+        pytest.param(
+            "html_block_depth2000_nested_list_stress",
+            ((("- " * 2000) + "x\n" + ("  " * 2000) + "<div>\n" + ("  " * 2000) + "docs/runbook.md\n").encode("ascii")),
+            (),
+            id="html_block_depth2000_nested_list_stress",
+        ),
     ],
 )
 def test_project_content_gate_linear_scaling_on_matching_and_nonmatching_inputs(
@@ -3232,7 +3294,7 @@ def test_project_content_gate_linear_scaling_on_matching_and_nonmatching_inputs(
         pytest.param(
             "nested_list_depth_continuation_scaling",
             300,
-            3000,
+            5000,
             lambda n: ("- " * n) + "x\n" + (("  " * n) + "docs/runbook.md\n") * 5,
             id="nested_list_depth_continuation_scaling",
         ),
@@ -3311,6 +3373,13 @@ def test_project_content_gate_linear_scaling_ratio_on_large_html_inputs(
         ("wrap_block_menu_tag", b"See docs<menu>/2026</menu> here.\n"),
         ("wrap_block_summary_nested_em", b"See docs<em><summary>/2026</summary></em> here.\n"),
         ("wrap_block_script_tag", b"See docs<script>/2026</script> here.\n"),
+        ("wrap_unicode_ord_dot_list", "- **Read\n\u0662. /builds/cache/**\n".encode("utf-8")),
+        ("wrap_unicode_ord_paren_quote", "> **Read\n\uff12) /builds/cache/**\n".encode("utf-8")),
+        (
+            "wrap_unicode_ord_indented_fence",
+            "\u0662. item\n\n    ```\n    **Read\n    ```\n    /builds/cache/**\n".encode("utf-8"),
+        ),
+        ("wrap_type7_span_in_paragraph", b"See **Read\n<span>\n/builds/cache/**\n</span>\n"),
     ],
 )
 def test_approve_merge_and_default_switch_block_numeric_and_backtick_paths(
