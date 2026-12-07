@@ -2888,6 +2888,8 @@ def test_project_content_gate_allows_clean_relative_paths() -> None:
     assert _sp4_fixtures._iter_inline_blocks("<script>\na\n</\u017fcript>\n\nb\n</script>\n") == [
         "<script>\na\n</\u017fcript>\n\nb\n</script>"
     ]
+    assert _has_abs_posix_path("See </span\r> here.") is False
+    assert _has_abs_posix_path("See </span\x0c> here.") is False
 
 
 @pytest.mark.parametrize("gate", ("batch", "merge", "default_switch"))
@@ -3289,13 +3291,14 @@ def test_project_content_gate_linear_scaling_on_matching_and_nonmatching_inputs(
 
 
 @pytest.mark.parametrize(
-    ("label", "n_small", "n_large", "factory"),
+    ("label", "n_small", "n_large", "factory", "expected"),
     [
         pytest.param(
             "comment_unclosed_with_gt",
             2000,
             20000,
             lambda n: ("<!--" + ("x" * 180)) * n + ">",
+            False,
             id="comment_unclosed_with_gt",
         ),
         pytest.param(
@@ -3303,6 +3306,7 @@ def test_project_content_gate_linear_scaling_on_matching_and_nonmatching_inputs(
             2000,
             20000,
             lambda n: "<!--ok-->" + ("<!--" + ("x" * 180)) * n + ">",
+            False,
             id="comment_early_close_then_unclosed",
         ),
         pytest.param(
@@ -3310,6 +3314,7 @@ def test_project_content_gate_linear_scaling_on_matching_and_nonmatching_inputs(
             2000,
             20000,
             lambda n: ("<1" + ("x" * 180)) * n + ">",
+            False,
             id="angle_numeric_unclosed_with_gt",
         ),
         pytest.param(
@@ -3317,6 +3322,7 @@ def test_project_content_gate_linear_scaling_on_matching_and_nonmatching_inputs(
             2000,
             20000,
             lambda n: ("<a " + ("x" * 180)) * n + ">",
+            False,
             id="html_attr_unclosed_with_gt",
         ),
         pytest.param(
@@ -3324,7 +3330,32 @@ def test_project_content_gate_linear_scaling_on_matching_and_nonmatching_inputs(
             300,
             5000,
             lambda n: ("- " * n) + "x\n" + (("  " * n) + "docs/runbook.md\n") * 5,
+            False,
             id="nested_list_depth_continuation_scaling",
+        ),
+        pytest.param(
+            "close_tag_unclosed_with_gt",
+            2000,
+            20000,
+            lambda n: ("</a " + ("x" * 180)) * n + ">",
+            True,
+            id="close_tag_unclosed_with_gt",
+        ),
+        pytest.param(
+            "close_tag_nbsp_unclosed_with_gt",
+            2000,
+            20000,
+            lambda n: ("</span\u00a0" + ("x" * 180)) * n + ">",
+            True,
+            id="close_tag_nbsp_unclosed_with_gt",
+        ),
+        pytest.param(
+            "close_tag_whitespace_unclosed_with_gt",
+            2000,
+            20000,
+            lambda n: ("</span " + (" " * 180)) * n + ">",
+            False,
+            id="close_tag_whitespace_unclosed_with_gt",
         ),
     ],
 )
@@ -3333,16 +3364,17 @@ def test_project_content_gate_linear_scaling_ratio_on_large_html_inputs(
     n_small: int,
     n_large: int,
     factory: Any,
+    expected: bool,
 ) -> None:
-    """Round-14 Imp #3: unclosed HTML comment and angle fallback scans scale strictly O(N)."""
+    """Round-14/22 Imp #3/#1: unclosed HTML comment, open/close tag, and angle scans scale strictly O(N)."""
     small_payload = factory(n_small)
     large_payload = factory(n_large)
     t_small_start = time.perf_counter()
-    assert _has_abs_posix_path(small_payload) is False
+    assert _has_abs_posix_path(small_payload) is expected
     dt_small = time.perf_counter() - t_small_start
 
     t_large_start = time.perf_counter()
-    assert _has_abs_posix_path(large_payload) is False
+    assert _has_abs_posix_path(large_payload) is expected
     dt_large = time.perf_counter() - t_large_start
 
     scale = n_large / n_small

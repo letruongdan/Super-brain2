@@ -76,6 +76,7 @@ PROMOTION_MANIFEST_SCHEMA_VERSION = 1
 _ABS_WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s\"'`]+")
 _UNC_PATH_RE = re.compile(r"\\\\[A-Za-z0-9_.-]+[\\/][^\s\"'`]+")
 _POSIX_SEG_CHARS = r"[\w\u0300-\u036f\u1dc0-\u1dff.%~+-]+"
+_POSIX_LEFT_CHARS = frozenset("([\"'=,:`")
 _ABS_POSIX_MULTI_RE = re.compile(
     rf"(?:^|(?<=[\s(\[\"'=,:`]))/(?!/)(?:{_POSIX_SEG_CHARS}/)+{_POSIX_SEG_CHARS}/?(?=$|[\s)\]}}\"'.,;!?`:<>])"
 )
@@ -245,6 +246,7 @@ _HTML_SAFE_UNMATCHED_CLOSE_TAGS = _HTML_BLOCK_OR_VOID_TAGS | _HTML_INLINE_CLOSE_
 _ASCII_HTML_WS = frozenset(" \t\n\f\r")
 _COMMONMARK_LINE_SPLIT_RE = re.compile(r"\r\n|\n|\r")
 _HTML_TAG_START_RE = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9-]*)(?=[ \t\n\f\r/>])", re.ASCII)
+_HTML_CLOSE_TAG_END_RE = re.compile(r"[ \t\n\f\r]*>", re.ASCII)
 _HTML_TAG_DELIM_RE = re.compile(r"""[<>"']""")
 _ABS_POSIX_AT_START_MULTI_RE = re.compile(
     rf"/(?!/)(?:{_POSIX_SEG_CHARS}/)+{_POSIX_SEG_CHARS}/?(?=$|[\s)\]}}\"'.,;!?`:<])"
@@ -667,8 +669,25 @@ def _iter_inline_blocks(text: str) -> list[str]:
     return blocks
 
 
+def _has_candidate_abs_slash(text: str) -> bool:
+    """Fast O(N) C-accelerated prefilter checking if any '/' has a candidate left boundary."""
+    pos = text.find("/")
+    if pos == -1:
+        return False
+    n = len(text)
+    while pos != -1:
+        if (
+            (pos == 0 or (prev := text[pos - 1]) in _POSIX_LEFT_CHARS or prev.isspace())
+            and pos + 1 < n
+            and text[pos + 1] != "/"
+        ):
+            return True
+        pos = text.find("/", pos + 1)
+    return False
+
+
 def _has_raw_abs_posix(text: str) -> bool:
-    if "/" not in text:
+    if not _has_candidate_abs_slash(text):
         return False
     return bool(_ABS_POSIX_MULTI_RE.search(text) or _ABS_POSIX_ROOT_RE.search(text))
 
@@ -883,35 +902,41 @@ def _strip_tags_and_scan_attrs(
                 continue
         hdr = _HTML_TAG_START_RE.match(block, lt)
         if hdr is not None:
-            is_close = bool(hdr.group(1))
-            if is_close:
-                gt_idx = block.find(">", hdr.end(), min(text_len, last_gt + 1))
-                gt = None if gt_idx == -1 else gt_idx
+            raw_name = hdr.group(2)
+            tag = raw_name.lower()
+            if hdr.group(1):
+                close_end = _HTML_CLOSE_TAG_END_RE.match(block, hdr.end())
+                if close_end is not None:
+                    gt = close_end.end() - 1
+                    prev_open_end = -1
+                    prev_close_end = gt + 1
+                    if open_counts.get(tag, 0) > 0:
+                        open_counts[tag] -= 1
+                        open_depth = max(0, open_depth - 1)
+                        if tag in _HTML_BLOCK_OR_VOID_TAGS or (gt + 1) in sep_after:
+                            if _starts_with_abs_posix(block, gt + 1):
+                                return "", True, True
+                            chunks.append(" ")
+                    else:
+                        if _starts_with_abs_posix(block, gt + 1):
+                            return "", True, True
+                        chunks.append(" " if tag in _HTML_SAFE_UNMATCHED_CLOSE_TAGS else f" /{raw_name} ")
+                    cursor = gt + 1
+                    html_changed = True
+                    continue
             else:
-                gt = _find_html_tag_end(block, hdr.end(), last_gt, unclosed_quotes)
-            if gt is not None:
-                raw_rest = block[hdr.end() : gt]
-                valid_tag_rest = (
-                    raw_rest.strip(" \t\n\f\r") == ""
-                    if is_close
-                    else (raw_rest == "" or raw_rest == "/" or raw_rest[0] in _ASCII_HTML_WS)
-                )
-                if valid_tag_rest:
-                    raw_name = hdr.group(2)
-                    tag = raw_name.lower()
-                    self_close = (
-                        not is_close
-                        and raw_rest.endswith("/")
-                        and (
+                gt_open = _find_html_tag_end(block, hdr.end(), last_gt, unclosed_quotes)
+                if gt_open is not None:
+                    raw_rest = block[hdr.end() : gt_open]
+                    if raw_rest == "" or raw_rest == "/" or raw_rest[0] in _ASCII_HTML_WS:
+                        self_close = raw_rest.endswith("/") and (
                             len(raw_rest) == 1
                             or raw_rest[-2] in _ASCII_HTML_WS
                             or raw_rest[-2] in ('"', "'")
                         )
-                    )
-                    attrs = raw_rest[:-1] if self_close else raw_rest
-                    if attrs and _html_attrs_have_abs_posix(attrs, _depth=_depth + 1):
-                        return "", True, True
-                    if not is_close:
+                        attrs = raw_rest[:-1] if self_close else raw_rest
+                        if attrs and _html_attrs_have_abs_posix(attrs, _depth=_depth + 1):
+                            return "", True, True
                         if tag in _HTML_BLOCK_OR_VOID_TAGS or self_close:
                             effective_sep_before = True
                         elif lt == prev_open_end:
@@ -920,8 +945,8 @@ def _strip_tags_and_scan_attrs(
                             effective_sep_before = True
                         else:
                             effective_sep_before = lt in sep_before
-                        if (effective_sep_before or (gt + 1) in sep_after) and _starts_with_abs_posix(
-                            block, gt + 1
+                        if (effective_sep_before or (gt_open + 1) in sep_after) and _starts_with_abs_posix(
+                            block, gt_open + 1
                         ):
                             return "", True, True
                         if not self_close and tag not in _HTML_VOID_TAGS:
@@ -931,37 +956,19 @@ def _strip_tags_and_scan_attrs(
                             open_counts[tag] = open_counts.get(tag, 0) + 1
                             if tag in _HTML_BLOCK_OR_VOID_TAGS:
                                 prev_open_end = -1
-                                prev_close_end = gt + 1
+                                prev_close_end = gt_open + 1
                             else:
-                                prev_open_end = gt + 1
+                                prev_open_end = gt_open + 1
                                 prev_open_sep = effective_sep_before
                                 prev_close_end = -1
                         else:
                             prev_open_end = -1
-                            prev_close_end = gt + 1
-                        if tag in _HTML_BLOCK_OR_VOID_TAGS or effective_sep_before or (gt + 1) in sep_after:
+                            prev_close_end = gt_open + 1
+                        if tag in _HTML_BLOCK_OR_VOID_TAGS or effective_sep_before or (gt_open + 1) in sep_after:
                             chunks.append(" ")
-                    elif open_counts.get(tag, 0) > 0:
-                        open_counts[tag] -= 1
-                        open_depth = max(0, open_depth - 1)
-                        prev_open_end = -1
-                        prev_close_end = gt + 1
-                        if tag in _HTML_BLOCK_OR_VOID_TAGS or (gt + 1) in sep_after:
-                            if _starts_with_abs_posix(block, gt + 1):
-                                return "", True, True
-                            chunks.append(" ")
-                    else:
-                        prev_open_end = -1
-                        prev_close_end = gt + 1
-                        if _starts_with_abs_posix(block, gt + 1):
-                            return "", True, True
-                        if tag in _HTML_SAFE_UNMATCHED_CLOSE_TAGS:
-                            chunks.append(" ")
-                        else:
-                            chunks.append(f" /{raw_name} ")
-                    cursor = gt + 1
-                    html_changed = True
-                    continue
+                        cursor = gt_open + 1
+                        html_changed = True
+                        continue
         if lt + 1 < text_len and not block[lt + 1].isspace():
             search_end = min(text_len, last_gt + 1)
             next_lt = block.find("<", lt + 1, search_end)
