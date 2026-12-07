@@ -27,6 +27,11 @@ from superbrain.core.proposals import (
     ProposalTarget,
     assert_not_skill_or_internal_target,
 )
+from superbrain.domain.improvement.proposal_gen._drift import (
+    validate_world_envelope,
+    validate_world_skill_resources,
+    validate_world_targets,
+)
 from superbrain.domain.improvement.proposal_gen._evidence import (
     compute_terminal_eligibility,
     verify_evidence_for_request,
@@ -119,8 +124,11 @@ def _check_q25_targets(
 def _check_targets_at_generation(
     targets: tuple[TargetSpec, ...], norm_paths: list[str], world: WorldSnapshot
 ) -> tuple[ErrorCode | None, str | None]:
+    if not isinstance(world.targets, tuple):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid_world_target")
     if len(world.targets) > _MAX_TARGETS or len(targets) > _MAX_TARGETS:
         return ErrorCode.INVALID_INPUT, "target_limit_exceeded"
+    validate_world_targets(world)
     snap_map: dict[tuple[str, str], TargetSnapshotEntry] = {
         (e.target_root, e.normalized_rel_path): e for e in world.targets
     }
@@ -333,6 +341,7 @@ def evaluate_proposal_generation(
     now: datetime | None = None, proposal_id: str | None = None, nonce: str | None = None,
 ) -> tuple[EligibilityDecision, GeneratedProposalRecord | None, PhaseOutcome]:
     """Evaluate signal eligibility and generate a PENDING proposal without touching checkout files."""
+    validate_world_envelope(world)
     policy, channel = world.policy, _resolve_channel(request)
     r_inv, r_pol = EligibilityOutcome.REJECT_INVALID_REQUEST, EligibilityOutcome.REJECT_POLICY_BLOCKED
     r_sc, r_ev = EligibilityOutcome.REJECT_SCOPE_OR_IDENTITY, EligibilityOutcome.REJECT_INSUFFICIENT_EVIDENCE
@@ -408,8 +417,11 @@ def evaluate_proposal_generation(
         if world.skill_head_ref != skill.base_head_ref:
             return fail(r_inv, ErrorCode.REVISION_CONFLICT, "skill_base_head_conflict", "§8.6", "§8.8")
         # Enforces <= 1023 base resources uniformly across all C6 paths (reserving 1 slot for skill_scope).
+        if not isinstance(world.skill_resource_digests, tuple):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid_skill_resource_digest")
         if len(skill.resource_digests) + 1 > _MAX_RESOURCES or len(world.skill_resource_digests) + 1 > _MAX_RESOURCES:
             return fail(r_inv, ErrorCode.INVALID_INPUT, "resource_limit_exceeded", "§11.3")
+        validate_world_skill_resources(world)
         exp_res = sorted(_expected_skill_resources(skill), key=lambda d: d.name)
         if sorted(world.skill_resource_digests, key=lambda d: d.name) != exp_res:
             return fail(r_inv, ErrorCode.REVISION_CONFLICT, "skill_resources_mismatch", "§8.6", "§8.8")

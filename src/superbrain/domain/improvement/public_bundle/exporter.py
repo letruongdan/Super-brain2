@@ -16,11 +16,13 @@ from superbrain.domain.improvement.public_bundle import _reconcile as _rec
 from superbrain.domain.improvement.public_bundle import models as _m
 from superbrain.domain.improvement.public_bundle import revocation as _rv
 from superbrain.domain.improvement.public_bundle._guards import (
+    check_bounded_tuple_cap,
     freeze_mapping,
     no_surrogates,
     require_aware_datetime,
     require_callable,
     require_optional_callable,
+    snapshot_bounded,
 )
 from superbrain.domain.improvement.public_bundle._leak_scan import scan_for_internal_leaks
 from superbrain.domain.improvement.public_bundle._publish_verify import (
@@ -170,6 +172,8 @@ class StagedPublicBundle:
                 or not isinstance(self.approval_resource_digests, tuple)
                 or not all(isinstance(d, ResourceDigest) for d in self.approval_resource_digests)):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid staged public bundle")
+        check_bounded_tuple_cap(self.skill_records, _m.MAX_BUNDLE_SKILLS, label="skill_records")
+        check_bounded_tuple_cap(self.approval_resource_digests, 65536, label="approval_resource_digests")
         self.manifest.validate_strict()
         self.archive.validate_strict()
         for s_rec in self.skill_records:
@@ -253,19 +257,22 @@ def stage_public_bundle(
 ) -> StagedPublicBundle:
     """Filter, verify, and assemble a deterministic public bundle candidate ready for ``skill_publish`` approval."""
     require_callable(filter_fn, label="filter_fn")
-    _rec._chk_seq(candidates, "candidates")
+    cands = snapshot_bounded(
+        candidates, _m.MAX_BUNDLE_SKILLS, label="candidates",
+        over_error_fn=lambda: _rv.reject(_m.RejectCode.INVALID_SCOPE),
+    )
     if not isinstance(rights_matrix, Mapping):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid rights_matrix")
-    _rej_if(not candidates or len(candidates) > _m.MAX_BUNDLE_SKILLS, _m.RejectCode.INVALID_SCOPE)
+    _rej_if(not cands, _m.RejectCode.INVALID_SCOPE)
     rights_frozen = freeze_mapping(rights_matrix)
-    _chk_cands_and_rights(candidates, rights_frozen, main_store)
+    _chk_cands_and_rights(cands, rights_frozen, main_store)
     _m.require_destination(target_destination)
     bundle_license = _require_export_ready(policy, lock)
-    _rej_if(len({c.public_name for c in candidates}) != len(candidates)
-            or len({c.skill_ref for c in candidates}) != len(candidates), _m.RejectCode.INVALID_SCOPE)
+    _rej_if(len({c.public_name for c in cands}) != len(cands)
+            or len({c.skill_ref for c in cands}) != len(cands), _m.RejectCode.INVALID_SCOPE)
     rows = [_stage_one_candidate(c, policy=policy, rights_matrix=rights_frozen, bundle_license=bundle_license,
                                  filter_fn=filter_fn, main_store=main_store)
-            for c in sorted(candidates, key=lambda c: c.public_name)]
+            for c in sorted(cands, key=lambda c: c.public_name)]
     skill_records, f_by_path = tuple(r[1] for r in rows), {p: b for r in rows for p, b in r[3].items()}
     revs = _rv.compute_required_revocations(policy, fallback_timestamp=published_at)
     rev_pids = {r.public_id for r in revs}
@@ -281,7 +288,7 @@ def stage_public_bundle(
         key=lambda d: d.name))
     sub_id = skill_publish_subject_id(
         target_destination=target_destination, manifest_digest=m_dig,
-        source_skill_refs=[c.skill_ref for c in candidates], filtered_resource_digests=res_digs)
+        source_skill_refs=[c.skill_ref for c in cands], filtered_resource_digests=res_digs)
     return StagedPublicBundle(
         manifest, archive, m_dig, archive.archive_digest(), skill_records, f_by_path, res_digs, sub_id)
 
@@ -291,21 +298,24 @@ def verify_pre_publish(
     now: datetime, filter_fn: PublicFilterFn = default_public_filter,
     main_store: _rv.MainStoreSkillSnapshot | None = None,
     archive_check_fn: Callable[[_m.PublicBundleArchive], None] | None = None,
-) -> None:
+) -> tuple[_m.SkillCandidate, ...]:
     """Fail-closed pre-publish gate verifying approval, byte immutability, policy, and fresh revocations."""
     if not isinstance(staged, StagedPublicBundle) or not isinstance(approval, SkillPublishApproval):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid pre_publish input")
     require_aware_datetime(now, label="now")
     require_callable(filter_fn, label="filter_fn")
     require_optional_callable(archive_check_fn, label="archive_check_fn")
-    _rec._chk_seq(current_candidates, "current_candidates")
+    cands = snapshot_bounded(
+        current_candidates, _m.MAX_BUNDLE_SKILLS, label="current_candidates",
+        over_error_fn=lambda: _rv.reject(_m.RejectCode.INVALID_SCOPE),
+    )
     if not isinstance(rights_matrix, Mapping):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid rights_matrix")
-    _rej_if(not current_candidates or len(current_candidates) > _m.MAX_BUNDLE_SKILLS, _m.RejectCode.INVALID_SCOPE)
+    _rej_if(not cands, _m.RejectCode.INVALID_SCOPE)
     staged.__post_init__()
     approval.__post_init__()
     rights_frozen = freeze_mapping(rights_matrix)
-    _chk_cands_and_rights(current_candidates, rights_frozen, main_store)
+    _chk_cands_and_rights(cands, rights_frozen, main_store)
     bundle_license = _require_export_ready(policy, lock)
     if (staged.archive.manifest != staged.manifest or staged.manifest_digest != staged.manifest.manifest_digest()
             or staged.archive_digest != staged.archive.archive_digest()
@@ -314,11 +324,12 @@ def verify_pre_publish(
         raise _rv.reject(_m.RejectCode.APPROVAL_INVALID)
     _verify_approval_binding(staged, approval, policy, now)
     _verify_live_candidates_and_archive(
-        staged, approval=approval, current_candidates=current_candidates, policy=policy,
+        staged, approval=approval, current_candidates=cands, policy=policy,
         rights_matrix=rights_frozen, bundle_license=bundle_license, filter_fn=filter_fn, main_store=main_store,
         src_digest_fn=compute_skill_source_digest)
     if archive_check_fn is not None:
         archive_check_fn(staged.archive)
+    return cands
 
 @dataclass(frozen=True)
 class PublishLifecycleOutcome:
@@ -342,10 +353,11 @@ def publish_approved_bundle(
     emit_fn: Callable[[_m.PublicBundleArchive], bool | None] | None = None,
     crash_after_emit_before_complete: bool = False,
     on_intent_committed: Callable[[_rv.PolicyBundleState, _rv.LockHwmState], None] | None = None,
-    on_export_completed: Callable[[_rv.PolicyBundleState, _rv.PolicyBundleState], None] | None = None,
+    on_export_completed: Callable[[_rv.PolicyBundleState, _rv.PolicyBundleState], bool | None] | None = None,
     archive_check_fn: Callable[[_m.PublicBundleArchive], None] | None = None,
     pre_emit_state_fn: Callable[..., object] | None = None,
     dispatch_now_fn: Callable[[], datetime] | None = None,
+    on_dispatch_verified: Callable[[_rv.PolicyBundleState, _rv.LockHwmState], None] | None = None,
 ) -> PublishLifecycleOutcome:
     """Execute crash-safe publish: verify -> durable intent persistence -> pre-emit verify -> emit -> completion."""
     if type(crash_after_emit_before_complete) is not bool:
@@ -359,15 +371,19 @@ def publish_approved_bundle(
     require_optional_callable(archive_check_fn, label="archive_check_fn")
     require_optional_callable(pre_emit_state_fn, label="pre_emit_state_fn")
     require_optional_callable(dispatch_now_fn, label="dispatch_now_fn")
+    require_optional_callable(on_dispatch_verified, label="on_dispatch_verified")
     if emit_fn is not None and on_intent_committed is None:
         raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "on_intent_committed persistence hook required before emit_fn")
     if emit_fn is not None and archive_check_fn is None:
         raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "archive_check_fn privacy gate required before emit_fn")
     if emit_fn is not None and pre_emit_state_fn is None:
         raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "pre_emit_state_fn required before emit_fn")
-    verify_pre_publish(staged, approval=approval, current_candidates=current_candidates, policy=policy, lock=lock,
-                       rights_matrix=rights_matrix, now=now, filter_fn=filter_fn,
-                       main_store=main_store, archive_check_fn=archive_check_fn)
+    if emit_fn is not None and dispatch_now_fn is None:
+        raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "dispatch_now_fn required before emit_fn")
+    cands_snap = verify_pre_publish(
+        staged, approval=approval, current_candidates=current_candidates, policy=policy, lock=lock,
+        rights_matrix=rights_matrix, now=now, filter_fn=filter_fn, main_store=main_store,
+        archive_check_fn=archive_check_fn)
     p_intent, lock_after = _rv.commit_export_intent(
         policy, lock, export_id=export_id, manifest=staged.manifest,
         skills=staged.skill_records, nonce=approval.message.nonce)
@@ -377,10 +393,12 @@ def publish_approved_bundle(
     if emit_fn is not None:
         assert archive_check_fn is not None and pre_emit_state_fn is not None
         cur_pol, cur_lock = _verify_post_commit_dispatch(
-            staged, export_id=export_id, approval=approval, current_candidates=current_candidates,
+            staged, export_id=export_id, approval=approval, current_candidates=cands_snap,
             p_intent=p_intent, lock_after=lock_after, filter_fn=filter_fn, main_store=main_store,
             archive_check_fn=archive_check_fn, pre_emit_state_fn=pre_emit_state_fn,
             src_digest_fn=compute_skill_source_digest, dispatch_now_fn=dispatch_now_fn)
+        if on_dispatch_verified is not None:
+            on_dispatch_verified(cur_pol, cur_lock)
     if (emit_fn is None or emit_fn(staged.archive) is not True
             or crash_after_emit_before_complete or on_export_completed is None):
         r_pol, r_lock = _refresh_post_commit_state(pre_emit_state_fn, p_intent, cur_pol, cur_lock, export_id=export_id)
@@ -394,7 +412,13 @@ def publish_approved_bundle(
     fin_pol, fin_lock = fin_state
     p_done = _rv.record_export_completed(fin_pol, export_id=export_id, completed_at=completed_at)
     try:
-        on_export_completed(p_done, fin_pol)
+        cas_ok = on_export_completed(p_done, fin_pol)
+        if cas_ok is False:
+            r_pol, r_lock = _refresh_post_commit_state(
+                pre_emit_state_fn, p_intent, fin_pol, fin_lock, export_id=export_id)
+            return PublishLifecycleOutcome(export_id, r_pol, r_lock, staged.archive, False)
+        if cas_ok is not None and type(cas_ok) is not bool:
+            raise BrainError(ErrorCode.INVALID_INPUT, "on_export_completed must return bool or None")
     except Exception:  # noqa: BLE001 — fail closed to MAYBE_EXPORTED on any post-emit callback error
         r_pol, r_lock = _refresh_post_commit_state(pre_emit_state_fn, p_intent, fin_pol, fin_lock, export_id=export_id)
         return PublishLifecycleOutcome(export_id, r_pol, r_lock, staged.archive, False)

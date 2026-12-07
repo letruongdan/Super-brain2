@@ -188,12 +188,14 @@ def test_r22_c_p1_closure_unemitted_withdrawn_crash_unpersisted_and_privacy_gate
         pb.publish_approved_bundle(st, export_id="e-nochk", approval=_sign_pub(st, pol, nonce="nc1"),
                                    current_candidates=[cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
                                    now=_NOW, completed_at=_TS, emit_fn=lambda a: emitted.append(a) or True,
+                                   dispatch_now_fn=lambda: _NOW,
                                    on_intent_committed=lambda _p, _l: None,
                                    pre_emit_state_fn=lambda: (pol, mat, None, pb.LockHwmState()))
     assert not emitted
     unp = pb.publish_approved_bundle(st, export_id="e-unp", approval=_sign_pub(st, pol, nonce="nc2"),
                                      current_candidates=[cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
                                      now=_NOW, completed_at=_TS, emit_fn=lambda a: emitted.append(a) or True,
+                                     dispatch_now_fn=lambda: _NOW,
                                      on_intent_committed=lambda _p, _l: ls_unp.__setitem__(0, (_p, _l)),
                                      archive_check_fn=pb_app.assert_archive_privacy_clean,
                                      pre_emit_state_fn=lambda: (ls_unp[0][0], mat, None, ls_unp[0][1]))
@@ -204,7 +206,7 @@ def test_r22_c_p1_closure_unemitted_withdrawn_crash_unpersisted_and_privacy_gate
     _, dto_up = pb_app.publish_public_bundle_checked(
         st, export_id="e-fup", approval=_sign_pub(st, pol, nonce="nf1"), current_candidates=[cand], policy=pol,
         lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS, emit_fn=lambda _a: True,
-        on_intent_committed=lambda _p, _l: ls_fup.__setitem__(0, (_p, _l)),
+        dispatch_now_fn=lambda: _NOW, on_intent_committed=lambda _p, _l: ls_fup.__setitem__(0, (_p, _l)),
         pre_emit_state_fn=lambda: (ls_fup[0][0], mat, None, ls_fup[0][1]))
     assert dto_up.outcome == "maybe_exported_unpersisted" and dto_up.export_id == "e-fup"
     for exc_to_raise, exp_rej, exp_err in (
@@ -217,7 +219,8 @@ def test_r22_c_p1_closure_unemitted_withdrawn_crash_unpersisted_and_privacy_gate
         out_c, dto_c = pb_app.publish_public_bundle_checked(
             st, export_id="e-boom", approval=_sign_pub(st, pol, nonce="nf-b"), current_candidates=[cand], policy=pol,
             lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS,
-            emit_fn=_boom, on_intent_committed=lambda _p, _l, _ls=ls_b: _ls.__setitem__(0, (_p, _l)),
+            emit_fn=_boom, dispatch_now_fn=lambda: _NOW,
+            on_intent_committed=lambda _p, _l, _ls=ls_b: _ls.__setitem__(0, (_p, _l)),
             on_export_completed=lambda _p, _b: None,
             pre_emit_state_fn=lambda _ls=ls_b: (_ls[0][0], mat, None, _ls[0][1]))
         assert out_c is not None and not out_c.completed and dto_c.outcome == "maybe_exported_after_crash"
@@ -375,14 +378,15 @@ def test_r22_d_phase3_grants_uniqueness_limits_and_c_to_d_boundary() -> None:
     _, dto_cross = pb_app.publish_public_bundle_checked(
         pb_st, export_id="exp-cross", approval=c6_apr, current_candidates=[pb_cand], policy=pb_pol,
         lock=pb.LockHwmState(), rights_matrix=pb_mat, now=_NOW, completed_at=_TS,
-        emit_fn=lambda a: reg.__setitem__(0, reg[0].record_received(a)) or True,
+        emit_fn=lambda a: reg.__setitem__(0, reg[0].record_received(a)) or True, dispatch_now_fn=lambda: _NOW,
         on_intent_committed=lambda _p, _l: None, on_export_completed=lambda _p, _b: None,
         pre_emit_state_fn=lambda: (pb_pol, pb_mat, None, pb.LockHwmState()))
     assert dto_cross.reject_code == pb.RejectCode.APPROVAL_SUBJECT_MISMATCH.value and not reg[0].published_bundles
     ok_out, dto_pub = pb_app.publish_public_bundle_checked(
         pb_st, export_id="exp-real", approval=_sign_pub(pb_st, pb_pol, nonce="nr-ok"),
         current_candidates=[pb_cand], policy=pb_pol, lock=pb.LockHwmState(), rights_matrix=pb_mat,
-        now=_NOW, completed_at=_TS, emit_fn=lambda a: reg.__setitem__(0, reg[0].record_received(a)) or True,
+        now=_NOW, completed_at=_TS, dispatch_now_fn=lambda: _NOW,
+        emit_fn=lambda a: reg.__setitem__(0, reg[0].record_received(a)) or True,
         on_intent_committed=lambda _p, _l: ls_ok.__setitem__(0, (_p, _l)), on_export_completed=lambda _p, _b: None,
         pre_emit_state_fn=lambda: (ls_ok[0][0], pb_mat, None, ls_ok[0][1]))
     assert ok_out is not None and dto_pub.outcome == "published" and len(reg[0].published_bundles) == 1

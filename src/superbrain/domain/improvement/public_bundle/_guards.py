@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import replace as _dc_replace
 from datetime import datetime
 from types import MappingProxyType
 from typing import Any, TypeVar
 
+from superbrain.core._kernel_base import LineageRef, ObjectRef
 from superbrain.core.errors import BrainError, ErrorCode
 
 _K = TypeVar("_K")
@@ -47,6 +49,68 @@ def require_callable(fn: object, *, label: str) -> Callable[..., Any]:
 def require_optional_callable(fn: object | None, *, label: str) -> Callable[..., Any] | None:
     """Reject non-None, non-callable optional hooks with ``INVALID_INPUT``."""
     return None if fn is None else require_callable(fn, label=label)
+
+
+def snapshot_bounded(
+    seq: object, limit: int, *, label: str = "items", over_error_fn: Callable[[], Exception] | None = None,
+) -> tuple[Any, ...]:
+    """Snapshot a bounded non-str ``Sequence`` enforcing cap both pre-iteration and during iteration."""
+    if not isinstance(seq, Sequence) or isinstance(seq, (str, bytes, bytearray, memoryview)):
+        raise BrainError(ErrorCode.INVALID_INPUT, f"invalid {label}")
+    if len(seq) > limit:
+        raise (over_error_fn() if over_error_fn is not None else BrainError(
+            ErrorCode.INVALID_INPUT, f"{label} exceeds limit {limit}"))
+    out: list[Any] = []
+    for idx, item in enumerate(seq):
+        if idx >= limit:
+            raise (over_error_fn() if over_error_fn is not None else BrainError(
+                ErrorCode.INVALID_INPUT, f"{label} exceeds limit {limit}"))
+        out.append(item)
+    return tuple(out)
+
+
+def check_bounded_tuple_cap(items: object, limit: int, *, allow_empty: bool = False, label: str = "items") -> None:
+    """Validate ``tuple`` container and element count bounds before traversing items."""
+    if not isinstance(items, tuple):
+        raise BrainError(ErrorCode.INVALID_INPUT, f"invalid {label}")
+    n = len(items)
+    if (not allow_empty and n == 0) or n > limit:
+        raise BrainError(ErrorCode.INVALID_INPUT, f"{label} exceeds limit {limit}")
+
+
+def validate_skill_candidate_lineage(lineage: object) -> None:
+    """Validate outer ``frozenset`` and nested ``LineageRef`` + ``ObjectRef`` fields."""
+    if not isinstance(lineage, frozenset):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid lineage")
+    for ref in lineage:
+        if not isinstance(ref, LineageRef) or not isinstance(getattr(ref, "source", None), ObjectRef):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid lineage source")
+        ref.__post_init__()
+
+
+def validate_archive_bijection(manifest: Any, files: Sequence[Any]) -> None:
+    """Enforce UTF-8 decodability and exact 1-to-1 path/SHA-256/size bijection with manifest."""
+    for bf in files:
+        try:
+            bf.content_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise BrainError(ErrorCode.INVALID_INPUT, "non-utf8 public bundle file") from exc
+    exp_by_path: dict[str, tuple[str, int]] = {}
+    for skill in manifest.skills:
+        for res in skill.resources:
+            if res.bundle_path in exp_by_path:
+                raise BrainError(ErrorCode.INVALID_INPUT, "duplicate bundle_path in manifest")
+            exp_by_path[res.bundle_path] = (res.sha256, res.size_bytes)
+    seen_files: set[str] = set()
+    for bf in files:
+        if bf.bundle_path in seen_files:
+            raise BrainError(ErrorCode.INVALID_INPUT, "duplicate bundle_path in archive files")
+        seen_files.add(bf.bundle_path)
+        meta = exp_by_path.get(bf.bundle_path)
+        if meta is None or bf.sha256 != meta[0] or len(bf.content_bytes) != meta[1]:
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "archive files do not match manifest resources")
+    if len(seen_files) != len(exp_by_path):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "archive missing declared manifest resources")
 
 
 def require_aware_datetime(value: object, *, label: str = "datetime") -> datetime:
@@ -143,6 +207,22 @@ def _index_intents_by_sequence(intents: Mapping[str, Any]) -> dict[int, Any]:
     return by_seq
 
 
+def _skills_closure_signature(skills: Sequence[Any]) -> tuple[Any, ...]:
+    return tuple(sorted(
+        (
+            s.public_id.canonical_id,
+            (s.source_skill_ref.skill_id, s.source_skill_ref.revision_epoch,
+             s.source_skill_ref.revision, s.source_skill_ref.digest),
+            tuple(sorted((m.bundle_path, m.source_resource_digest, m.filtered_digest) for m in s.resource_mappings)),
+        )
+        for s in skills
+    ))
+
+
+def _revs_signature(revs: Sequence[Any]) -> tuple[Any, ...]:
+    return tuple(sorted((r.public_id.canonical_id, r.reason_code.value, r.revoked_at) for r in revs))
+
+
 def _merge_same_seq_intents(live_r: Any, bkp_r: Any, seq: int) -> Any:
     if live_r.export_id != bkp_r.export_id:
         pair = {(live_r.export_id, live_r.status.value), (bkp_r.export_id, bkp_r.status.value)}
@@ -157,22 +237,21 @@ def _merge_same_seq_intents(live_r: Any, bkp_r: Any, seq: int) -> Any:
                 and orig_side.status.value in ("exported", "maybe_exported")
                 and rec_side.destination == orig_side.destination
                 and rec_side.manifest_digest == orig_side.manifest_digest
-                and rec_side.skills == orig_side.skills
-                and rec_side.revocations_included == orig_side.revocations_included):
-            min_created = min(orig_side.created_at, rec_side.created_at)
+                and _skills_closure_signature(rec_side.skills) == _skills_closure_signature(orig_side.skills)
+                and _revs_signature(rec_side.revocations_included) == _revs_signature(orig_side.revocations_included)):
             times = [t for t in (orig_side.completed_at, rec_side.completed_at) if t is not None]
             min_done = min(times) if times else rec_side.completed_at
-            from dataclasses import replace as _dc_replace
-            return _dc_replace(orig_side, status=rec_side.status, created_at=min_created, completed_at=min_done)
+            return _dc_replace(orig_side, status=rec_side.status, completed_at=min_done)
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "duplicate bundle_sequence across restored export_intents")
     l_rank, b_rank = status_evidence_rank(live_r.status.value), status_evidence_rank(bkp_r.status.value)
     if min(l_rank, b_rank) == 0 and max(l_rank, b_rank) > 0:
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "conflicting export_intents on warm restore")
     same_base = (live_r.destination == bkp_r.destination and live_r.manifest_digest == bkp_r.manifest_digest
-                 and live_r.skills == bkp_r.skills and live_r.revocations_included == bkp_r.revocations_included
+                 and _skills_closure_signature(live_r.skills) == _skills_closure_signature(bkp_r.skills)
+                 and _revs_signature(live_r.revocations_included) == _revs_signature(bkp_r.revocations_included)
                  and live_r.created_at == bkp_r.created_at)
     if l_rank == b_rank:
-        if live_r == bkp_r:
+        if same_base and live_r.completed_at == bkp_r.completed_at and live_r.status == bkp_r.status:
             return live_r
         if l_rank == 2 and same_base:
             return live_r if (live_r.completed_at or "") <= (bkp_r.completed_at or "") else bkp_r

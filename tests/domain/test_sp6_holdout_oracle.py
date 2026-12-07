@@ -223,18 +223,16 @@ def test_causal_quality_gates_positive_and_negative_twins() -> None:
         assert isinstance(report, h_app.HoldoutStudyReportDto) and report.to_json().encode("utf-8") == canonical_json(
             report.to_dict()) and len(report.lessons) == 1
         row, exp = report.lessons[0], cast(dict[str, object], case["expected"])
-        assert set(exp) <= {
+        assert set(exp) == {
             "pipeline_has_valid_assignments", "causal_claim_permitted", "causal_benefit_supported",
-            "evidence_label", "conclusion", "dormant_recommended", "failed_gate_codes", "required_failed_codes",
+            "dormant_recommended", "evidence_label", "conclusion", "failed_gate_codes",
         }
         assert (row.pipeline_has_valid_assignments is exp["pipeline_has_valid_assignments"]
                 and row.causal_claim_permitted is exp["causal_claim_permitted"]
                 and row.causal_benefit_supported is exp["causal_benefit_supported"]
+                and row.dormant_recommended is exp["dormant_recommended"]
                 and row.evidence_label.value == exp["evidence_label"] and row.conclusion.value == exp["conclusion"])
-        if "dormant_recommended" in exp:
-            assert row.dormant_recommended is exp["dormant_recommended"]
-        exp_codes = cast(list[str], exp.get("failed_gate_codes", exp.get("required_failed_codes", [])))
-        assert set(row.failed_gate_codes) == set(exp_codes)
+        assert set(row.failed_gate_codes) == set(cast(list[str], exp["failed_gate_codes"]))
         assert row.exposure.is_primary_itt is False
         assert any("served_only" in msg for msg in row.exposure.proxy_assumptions)
         if case["case_id"] == "negative_critical_low_read_ack_high_served_only":
@@ -267,6 +265,8 @@ def test_causal_quality_gates_positive_and_negative_twins() -> None:
     iso_ex = _miss_arm(_miss_arm(ext_base, ho.HoldoutArm.SHOW, 10), ho.HoldoutArm.HOLDOUT, 8)
     iso_dm = _miss_arm(complete0, ho.HoldoutArm.SHOW, 6)
     iso_co = tuple(dataclasses.replace(r, carryover_detected=(i < 5)) for i, r in enumerate(pos0))
+    ext_pos = ho.evaluate_holdout_batch(ext_base, deployment_mode=ho.DeploymentMode.MULTI_USER).evaluations[0]
+    assert ext_pos.causal_claim_permitted and ext_pos.causal_benefit_supported and not ext_pos.failed_gate_codes
     for rows_iso, pk_iso, exp_code in (
         (iso_ex, ho.PeekingContext(), {"excessive_missingness"}),
         (iso_dm, ho.PeekingContext(), {"differential_missingness"}),

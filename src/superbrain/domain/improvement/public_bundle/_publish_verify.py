@@ -14,7 +14,11 @@ from superbrain.domain.improvement.public_bundle import models as _m
 from superbrain.domain.improvement.public_bundle import revocation as _rv
 from superbrain.domain.improvement.public_bundle._guards import (
     freeze_mapping,
+    o1_policy_regressed,
+    repo_policies_regressed,
     require_aware_datetime,
+    snapshot_bounded,
+    status_evidence_rank,
 )
 from superbrain.domain.improvement.public_bundle._leak_scan import scan_for_internal_leaks
 
@@ -289,28 +293,58 @@ def verify_post_commit_dispatch(
     src_digest_fn: Callable[[Sequence[_m.SkillResourceInput]], str],
     dispatch_now_fn: Callable[[], datetime] | None = None,
 ) -> tuple[_rv.PolicyBundleState, _rv.LockHwmState]:
-    if not current_candidates or len(current_candidates) > _m.MAX_BUNDLE_SKILLS:
+    cands_snap = snapshot_bounded(
+        current_candidates, _m.MAX_BUNDLE_SKILLS, label="current_candidates",
+        over_error_fn=lambda: _rv.reject(_m.RejectCode.INVALID_SCOPE),
+    )
+    if not cands_snap:
         raise _rv.reject(_m.RejectCode.INVALID_SCOPE)
+    if dispatch_now_fn is None:
+        raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "dispatch_now_fn required before emit_fn")
     archive_check_fn(staged.archive)
     live_pol, live_lock, live_rights, live_main = _read_and_verify_live_state(
         pre_emit_state_fn, p_intent, lock_after, export_id=export_id,
         expected_bundle_license=staged.manifest.bundle_license, main_store=main_store)
     assert live_pol.o1_policy.bundle_license_spdx is not None
-    chk_cands_and_rights(current_candidates, live_rights, live_main)
+    chk_cands_and_rights(cands_snap, live_rights, live_main)
     verify_live_candidates_and_archive(
-        staged, approval=approval, current_candidates=current_candidates, policy=live_pol,
+        staged, approval=approval, current_candidates=cands_snap, policy=live_pol,
         rights_matrix=live_rights, bundle_license=live_pol.o1_policy.bundle_license_spdx,
         filter_fn=filter_fn, main_store=live_main, src_digest_fn=src_digest_fn)
+    disp_now = require_aware_datetime(dispatch_now_fn(), label="dispatch_now")
+    if disp_now >= approval.message.expires_at:
+        raise _rv.reject(_m.RejectCode.APPROVAL_EXPIRED)
     live_pol2, live_lock2, live_rights2, live_main2 = _read_and_verify_live_state(
         pre_emit_state_fn, p_intent, lock_after, export_id=export_id,
         expected_bundle_license=staged.manifest.bundle_license, main_store=main_store)
     if (live_pol2, live_lock2, live_rights2, live_main2) != (live_pol, live_lock, live_rights, live_main):
         raise _rv.reject(_m.RejectCode.APPROVAL_INVALID)
-    if dispatch_now_fn is not None:
-        disp_now = require_aware_datetime(dispatch_now_fn(), label="dispatch_now")
-        if disp_now >= approval.message.expires_at:
-            raise _rv.reject(_m.RejectCode.APPROVAL_EXPIRED)
     return live_pol2, live_lock2
+
+
+def _intent_core_tuple(rec: _m.ExportIntentRecord) -> tuple[Any, ...]:
+    return (
+        rec.export_id, rec.bundle_sequence, rec.destination, rec.manifest_digest,
+        rec.skills, rec.revocations_included, rec.created_at,
+    )
+
+
+def _latches_clean_or_advanced(
+    fin_pol: _rv.PolicyBundleState, fin_lock: _rv.LockHwmState,
+    cur_pol: _rv.PolicyBundleState, cur_lock: _rv.LockHwmState, *, allow_exported_status: bool,
+) -> bool:
+    if not allow_exported_status and (
+        fin_pol.reconciliation_required or fin_lock.reconciliation_required
+        or fin_pol.security_markers_unverified or fin_lock.security_markers_unverified
+    ):
+        return False
+    cleared = (
+        (cur_pol.reconciliation_required and not fin_pol.reconciliation_required)
+        or (cur_lock.reconciliation_required and not fin_lock.reconciliation_required)
+        or (cur_pol.security_markers_unverified and not fin_pol.security_markers_unverified)
+        or (cur_lock.security_markers_unverified and not fin_lock.security_markers_unverified)
+    )
+    return (not cleared) or (fin_pol.used_nonces > cur_pol.used_nonces)
 
 
 def _monotonic_pol_lock(
@@ -324,22 +358,42 @@ def _monotonic_pol_lock(
     exp_int, fin_int = p_intent.export_intents[export_id], fin_pol.export_intents.get(export_id)
     if fin_int is None or (not allow_exported_status and fin_int != exp_int):
         return False
-    if allow_exported_status and fin_int != exp_int and (
-        fin_int.export_id, fin_int.bundle_sequence, fin_int.destination, fin_int.manifest_digest,
-        fin_int.skills, fin_int.revocations_included, fin_int.created_at,
-    ) != (exp_int.export_id, exp_int.bundle_sequence, exp_int.destination, exp_int.manifest_digest,
-          exp_int.skills, exp_int.revocations_included, exp_int.created_at):
-        return False
+    if allow_exported_status:
+        cur_int = cur_pol.export_intents.get(export_id)
+        min_rank = max(
+            status_evidence_rank(exp_int.status.value),
+            status_evidence_rank(cur_int.status.value) if cur_int is not None else 0,
+        )
+        if (_intent_core_tuple(fin_int) != _intent_core_tuple(exp_int)
+                or status_evidence_rank(fin_int.status.value) < min_rank
+                or (cur_int is not None and cur_int.completed_at is not None
+                    and fin_int.completed_at != cur_int.completed_at)):
+            return False
+    for eid, cur_s in cur_pol.export_intents.items():
+        if eid == export_id:
+            continue
+        fin_s = fin_pol.export_intents.get(eid)
+        if (fin_s is None or _intent_core_tuple(fin_s) != _intent_core_tuple(cur_s)
+                or status_evidence_rank(fin_s.status.value) < status_evidence_rank(cur_s.status.value)
+                or (cur_s.completed_at is not None and fin_s.completed_at != cur_s.completed_at)):
+            return False
+    rev_pairs: tuple[tuple[Mapping[Any, Any], Mapping[Any, Any]], ...] = (
+        (cur_pol.revoked_skill_ids, fin_pol.revoked_skill_ids),
+        (cur_pol.revoked_skill_refs, fin_pol.revoked_skill_refs),
+        (cur_pol.revoked_rights_digests, fin_pol.revoked_rights_digests),
+        (cur_pol.revoked_public_ids, fin_pol.revoked_public_ids),
+    )
+    rev_ok = all(fin_m.get(k) == v for cur_m, fin_m in rev_pairs for k, v in cur_m.items())
     return (
-        fin_pol.security_epoch >= max(cur_pol.security_epoch, p_intent.security_epoch)
+        rev_ok
+        and _latches_clean_or_advanced(
+            fin_pol, fin_lock, cur_pol, cur_lock, allow_exported_status=allow_exported_status)
+        and not o1_policy_regressed(cur_pol.o1_policy, fin_pol.o1_policy)
+        and not repo_policies_regressed(cur_pol.repo_policies, fin_pol.repo_policies)
+        and fin_pol.security_epoch >= max(cur_pol.security_epoch, p_intent.security_epoch)
         and fin_pol.next_bundle_sequence >= max(cur_pol.next_bundle_sequence, p_intent.next_bundle_sequence)
-        and fin_pol.used_nonces >= cur_pol.used_nonces
+        and fin_pol.used_nonces >= (cur_pol.used_nonces | p_intent.used_nonces)
         and fin_pol.quarantined_digests >= cur_pol.quarantined_digests
-        and fin_pol.revoked_skill_ids.keys() >= cur_pol.revoked_skill_ids.keys()
-        and fin_pol.revoked_skill_refs.keys() >= cur_pol.revoked_skill_refs.keys()
-        and fin_pol.revoked_rights_digests.keys() >= cur_pol.revoked_rights_digests.keys()
-        and fin_pol.revoked_public_ids.keys() >= cur_pol.revoked_public_ids.keys()
-        and fin_pol.export_intents.keys() >= cur_pol.export_intents.keys()
         and fin_lock.trust_generation_hwm >= cur_lock.trust_generation_hwm
         and fin_lock.export_sequence_hwm >= cur_lock.export_sequence_hwm
         and fin_lock.security_epoch_hwm >= cur_lock.security_epoch_hwm

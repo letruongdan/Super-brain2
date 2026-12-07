@@ -199,8 +199,10 @@ def compute_funnel(
     work_ctx = {(d.task_id, d.principal_id, d.repo_id, d.harness_id, d.os_name) for d in work_d.values()}
     rcpts, rcpt_rep = dedup_by_key(inp.send_receipts, lambda r: r.served_receipt_id, "served_receipt_id")
     acc: dict[_SliceKey, _SliceAcc] = defaultdict(_SliceAcc)
-    redacted_by_delivery = {
-        d.delivery_id: frozenset(d.redacted_skill_ids) for d in all_d.values() if d.redacted_skill_ids}
+    work_ctx_by_delivery = {d.delivery_id: (d.task_id, d.principal_id, d.repo_id, d.harness_id, d.os_name)
+                            for d in work_d.values()}
+    redacted_by_delivery = {d.delivery_id: frozenset(d.redacted_skill_ids)
+                            for d in work_d.values() if d.redacted_skill_ids}
     redacted_by_work_ctx: dict[WorkCtx, set[str]] = defaultdict(set)
     work_principals_by_slice: dict[SlicePKey, set[str]] = defaultdict(set)
     nom_pairs: set[tuple[str, tuple[str, int, int, str]]] = set()
@@ -226,9 +228,9 @@ def compute_funnel(
                 a.sel_t.add(d.task_id)
                 (a.rules_d if d.selector_path is SelectorPath.RULES else a.jev_d).add(d.delivery_id)
     def _is_red(sid: str, ctx: WorkCtx, did: str | None) -> bool:
-        return is_redacted_in_work_ctx(
-            sid, ctx, did, redacted_by_delivery=redacted_by_delivery, redacted_by_work_ctx=redacted_by_work_ctx
-        )
+        return is_redacted_in_work_ctx(sid, ctx, did, redacted_by_delivery=redacted_by_delivery,
+                                        redacted_by_work_ctx=redacted_by_work_ctx,
+                                        work_ctx_by_delivery=work_ctx_by_delivery)
     valid_rcpts: dict[str, m.SkillSendReceiptRecord] = {}
     inv_r = unv_s = exp_tot = blk_tot = 0
     for r in rcpts.values():
@@ -304,7 +306,7 @@ def compute_funnel(
         o_ctx: WorkCtx = (obs.task_id, obs.principal_id, obs.repo_id, obs.harness_id, obs.os_name)
         ok_deliv = (not obs.local_only_without_delivery) and _is_nom_bound(
             obs.delivery_id, obs.task_id, obs.principal_id, obs.repo_id, obs.harness_id, obs.os_name, rk)
-        red_local = _is_red(sid, o_ctx, None) or (obs.delivery_id is not None and _is_red(sid, o_ctx, obs.delivery_id))
+        red_local = _is_red(sid, o_ctx, None)
         if obs.source_verification is not m.CaptureTier.VERIFIED_HOST or (not ok_deliv and red_local):
             unv_o += 1
             continue
@@ -439,7 +441,7 @@ def compute_skill_loop(
             unauth += int(t.skill_authored_by is None or t.skill_authored_by is m.SkillAuthorKind.CATALOG_IMPORT)
         if t.repeat_error_after_lesson is not None:
             tt, tr = (aft_t, aft_r) if t.related_skill_refs else (bef_t, bef_r)
-            for sig in t.error_signatures:
+            for sig in dict.fromkeys(t.error_signatures):
                 sk = (t.repo_id, t.harness_id, sig)
                 tt[sk], tr[sk] = tt[sk] + 1, tr[sk] + int(t.repeat_error_after_lesson is True)
     sig_rows = tuple(ErrorSignatureBeforeAfterRow(

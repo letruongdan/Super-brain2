@@ -126,7 +126,7 @@ def test_r20_c_p1_3_4_sequence_disambiguation_dup_seq_unemitted_and_digest_check
     h1: list[tuple[pb.PolicyBundleState, pb.LockHwmState]] = []
     pub1 = pb.publish_approved_bundle(
         st1, export_id="e-1", approval=_sign_pub(st1, p1, nonce="s1"), current_candidates=[ca], policy=p1,
-        lock=pb.LockHwmState(), rights_matrix=mat_a, now=_NOW, completed_at=_TS,
+        lock=pb.LockHwmState(), rights_matrix=mat_a, now=_NOW, completed_at=_TS, dispatch_now_fn=lambda: _NOW,
         emit_fn=lambda _a: True, on_intent_committed=lambda p, lk: h1.append((p, lk)),
         on_export_completed=lambda _p, _b: None, archive_check_fn=pb_app.assert_archive_privacy_clean,
         pre_emit_state_fn=lambda: (h1[-1][0], mat_a, None, h1[-1][1]))
@@ -139,7 +139,7 @@ def test_r20_c_p1_3_4_sequence_disambiguation_dup_seq_unemitted_and_digest_check
     h3: list[tuple[pb.PolicyBundleState, pb.LockHwmState]] = []
     pub3 = pb.publish_approved_bundle(
         st3, export_id="e-3", approval=_sign_pub(st3, p2, nonce="s3"), current_candidates=[cb], policy=p2,
-        lock=l2, rights_matrix=mat_a, now=_NOW, completed_at=_TS,
+        lock=l2, rights_matrix=mat_a, now=_NOW, completed_at=_TS, dispatch_now_fn=lambda: _NOW,
         emit_fn=lambda _a: True, on_intent_committed=lambda p, lk: h3.append((p, lk)),
         on_export_completed=lambda _p, _b: None, archive_check_fn=pb_app.assert_archive_privacy_clean,
         pre_emit_state_fn=lambda: (h3[-1][0], mat_a, None, h3[-1][1]))
@@ -222,7 +222,7 @@ def test_r20_c_p1_5_p2_emit_unconfirmed_hwm_skew_and_privacy_surfaces() -> None:
     hf: list[tuple[pb.PolicyBundleState, pb.LockHwmState]] = []
     out_false, dto_false = pb_app.publish_public_bundle_checked(
         st, export_id="e-false", approval=_sign_pub(st, pol, nonce="nf"), current_candidates=[cand], policy=pol,
-        lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS,
+        lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS, dispatch_now_fn=lambda: _NOW,
         emit_fn=lambda _a: False, on_intent_committed=lambda p, lk: hf.append((p, lk)),
         pre_emit_state_fn=lambda: (hf[-1][0], mat, None, hf[-1][1]))
     assert out_false is not None and not out_false.completed and dto_false.outcome == "maybe_exported_unconfirmed"
@@ -237,7 +237,8 @@ def test_r20_c_p1_5_p2_emit_unconfirmed_hwm_skew_and_privacy_surfaces() -> None:
     out_crash, dto_crash = pb_app.publish_public_bundle_checked(
         st, export_id="e-boom", approval=_sign_pub(st, pol, nonce="nb"), current_candidates=[cand], policy=pol,
         lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS, emit_fn=lambda _a: True,
-        on_intent_committed=lambda p, lk: hc.append((p, lk)), on_export_completed=_boom,
+        dispatch_now_fn=lambda: _NOW, on_intent_committed=lambda p, lk: hc.append((p, lk)),
+        on_export_completed=_boom,
         pre_emit_state_fn=lambda: (hc[-1][0], mat, None, hc[-1][1]))
     assert out_crash is not None and not out_crash.completed
     assert dto_crash.outcome == "maybe_exported_after_crash" and dto_crash.export_id == "e-boom"
@@ -247,7 +248,8 @@ def test_r20_c_p1_5_p2_emit_unconfirmed_hwm_skew_and_privacy_surfaces() -> None:
     out_bcrash, dto_bcrash = pb_app.publish_public_bundle_checked(
         st, export_id="e-brain", approval=_sign_pub(st, pol, nonce="nb-b"), current_candidates=[cand], policy=pol,
         lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS, emit_fn=lambda _a: True,
-        on_intent_committed=lambda p, lk: hb.append((p, lk)), on_export_completed=_boom_brain,
+        dispatch_now_fn=lambda: _NOW, on_intent_committed=lambda p, lk: hb.append((p, lk)),
+        on_export_completed=_boom_brain,
         pre_emit_state_fn=lambda: (hb[-1][0], mat, None, hb[-1][1]))
     assert out_bcrash is not None and not out_bcrash.completed and dto_bcrash.export_id == "e-brain"
     assert dto_bcrash.outcome == "maybe_exported_after_crash"
@@ -257,7 +259,8 @@ def test_r20_c_p1_5_p2_emit_unconfirmed_hwm_skew_and_privacy_surfaces() -> None:
     out_ok, dto_ok = pb_app.publish_public_bundle_checked(
         st, export_id="e-ok", approval=_sign_pub(st, pol, nonce="nb-ok"), current_candidates=[cand], policy=pol,
         lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS, emit_fn=lambda _a: True,
-        on_intent_committed=lambda p, lk: ho.append((p, lk)), on_export_completed=lambda _p, _b: None,
+        dispatch_now_fn=lambda: _NOW, on_intent_committed=lambda p, lk: ho.append((p, lk)),
+        on_export_completed=lambda _p, _b: None,
         pre_emit_state_fn=lambda: (ho[-1][0], mat, None, ho[-1][1]))
     assert out_ok is not None and out_ok.completed and dto_ok.outcome == "published" and dto_ok.export_id == "e-ok"
     assert out_ok.policy.export_intents["e-ok"].status is pb.ExportIntentStatus.EXPORTED

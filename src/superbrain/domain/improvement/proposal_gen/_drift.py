@@ -10,16 +10,21 @@ from superbrain.core._kernel_approval import (
     ApprovalChannel,
     ApprovalMessage,
     RecoveryScope,
+    RiskLevel,
 )
 from superbrain.core._kernel_base import ResourceDigest
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.core.proposals import assert_not_skill_or_internal_target
+from superbrain.core.proposals import ManagedFormat, assert_not_skill_or_internal_target
 from superbrain.domain.improvement.proposal_gen._grant import RecoveryGrant
 from superbrain.domain.improvement.proposal_gen.models import (
     RESERVED_SKILL_SCOPE_DIGEST_NAME,
     SUPPORTED_RISK_POLICY_VERSIONS,
+    ComponentId,
+    DeliveryChannel,
     GeneratedProposalRecord,
+    PolicySnapshot,
+    TargetSnapshotEntry,
     WorldSnapshot,
 )
 
@@ -70,10 +75,49 @@ def expected_phase3_resource_digests(record: GeneratedProposalRecord) -> tuple[R
     )
 
 
+def validate_world_envelope(world: object) -> WorldSnapshot:
+    """Validate outer ``WorldSnapshot`` and ``PolicySnapshot`` types upfront."""
+    if not isinstance(world, WorldSnapshot) or not isinstance(world.policy, PolicySnapshot):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid_world_snapshot")
+    return world
+
+
+def validate_world_targets(world: WorldSnapshot) -> None:
+    """Validate ``world.targets`` element types after cap enforcement and before indexing."""
+    if not isinstance(world.targets, tuple) or any(not isinstance(e, TargetSnapshotEntry) for e in world.targets):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid_world_target")
+
+
+def validate_world_skill_resources(world: WorldSnapshot) -> None:
+    """Validate ``world.skill_resource_digests`` element types after cap enforcement and before sorting."""
+    if (not isinstance(world.skill_resource_digests, tuple)
+            or any(not isinstance(d, ResourceDigest) for d in world.skill_resource_digests)):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid_skill_resource_digest")
+
+
+def check_record_risk_policy(record: GeneratedProposalRecord) -> tuple[ErrorCode, str, bool] | None:
+    """Reject legacy pending/approved ``c1``/``c4`` static non-Markdown or unsliced proposals carrying ``LOW`` risk."""
+    if record.component in (ComponentId.C1, ComponentId.C4) and record.channel is DeliveryChannel.STATIC:
+        non_md_pinned = any(
+            t.managed_format is not ManagedFormat.MARKDOWN or t.managed_slice_digest is None
+            for t in record.pinned_targets
+        )
+        non_md_prop = record.change_proposal is not None and any(
+            t.managed_format is not ManagedFormat.MARKDOWN or t.managed_slice_digest is None
+            for t in record.change_proposal.targets
+        )
+        if (non_md_pinned or non_md_prop) and record.risk_level is not RiskLevel.HIGH:
+            return ErrorCode.REVISION_CONFLICT, "policy_drift:c1_c4_non_markdown_requires_high_risk", True
+    return None
+
+
 def detect_policy_and_target_drift(
     record: GeneratedProposalRecord, live: WorldSnapshot,
 ) -> tuple[ErrorCode | None, str | None, bool]:
     """Detect Q25 violations, policy drift, and target/skill drift; return (code, reason, requires_regen)."""
+    validate_world_envelope(live)
+    if risk_err := check_record_risk_policy(record):
+        return risk_err
     pinned, cur = record.pinned_policy, live.policy
     if cur.store_id != pinned.store_id or cur.owner_id != pinned.owner_id or cur.repo_id != pinned.repo_id:
         return ErrorCode.IDENTITY_MISMATCH, "policy_drift:identity_mismatch", True
@@ -97,10 +141,13 @@ def detect_policy_and_target_drift(
         return ErrorCode.POLICY_UNAVAILABLE, "policy_drift:automatic_capture_disabled", True
 
     if record.change_proposal is not None:
+        if not isinstance(live.targets, tuple):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid_world_target")
         if (len(live.targets) > _MAX_ITEMS or len(record.pinned_targets) > _MAX_ITEMS
                 or len(record.change_proposal.targets) > _MAX_ITEMS
                 or len(record.change_proposal.targets) != len(record.pinned_targets)):
             return ErrorCode.INVALID_INPUT, "target_limit_exceeded", True
+        validate_world_targets(live)
         snap_map = {(e.target_root, e.normalized_rel_path): e for e in live.targets}
         for spec, prop_t in zip(record.pinned_targets, record.change_proposal.targets, strict=True):
             try:
@@ -125,10 +172,11 @@ def detect_policy_and_target_drift(
                 return ErrorCode.REVISION_CONFLICT, "target_drift:managed_slice_changed", True
 
     if record.pinned_skill is not None:
+        if not isinstance(live.skill_resource_digests, tuple):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid_skill_resource_digest")
         if len(record.skill_base_resources) + 1 > _MAX_ITEMS or len(live.skill_resource_digests) + 1 > _MAX_ITEMS:
             return ErrorCode.INVALID_INPUT, "resource_limit_exceeded", True
-        if any(not isinstance(d, ResourceDigest) for d in live.skill_resource_digests):
-            raise BrainError(ErrorCode.INVALID_INPUT, "invalid_skill_resource_digest")
+        validate_world_skill_resources(live)
         if live.skill_quarantined_or_revoked:
             return ErrorCode.QUARANTINED, "target_drift:skill_quarantined_or_revoked", True
         if live.skill_head_ref != record.pinned_skill.base_head_ref:
@@ -151,6 +199,7 @@ def matches_approval_message(
     require_challenge_match: bool = False,
 ) -> bool:
     """Verify full subject, digest, target, policy, and generation binding for Phase-2/3 approvals."""
+    validate_world_envelope(live)
     exp_raw = record.resource_digests if expected_resource_digests is None else expected_resource_digests
     cp = record.change_proposal
     if (
@@ -211,6 +260,9 @@ def validate_apply_grant_binding(
     grant_trust_generation: int | None,
 ) -> tuple[ErrorCode, str] | None:
     """Validate scoped ``RecoveryGrant`` binding against proposal, payload, receipt, and live policy authority."""
+    validate_world_envelope(live)
+    if (risk_err := check_record_risk_policy(record)) is not None:
+        return risk_err[0], risk_err[1]
     if (
         len(recovery_grant.resource_digests) > _MAX_ITEMS
         or len(recovery_grant.target_files) > _MAX_ITEMS

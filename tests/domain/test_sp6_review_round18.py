@@ -50,19 +50,25 @@ def test_r18_p2_1_cross_task_redacted_delivery_id_blocked_across_work_and_discov
         d_other = mt.SkillDeliveryRecord("d-other", "t-other", deliv_mode, "r1", "claude", "linux", "u1",
                                          kern.SelectorPath.RULES, (), ("sk-sec",))
         for local_flag in (False, True):
-            inp = _m_inp(
-                (d_other,),
-                rcpts=(mt.SkillSendReceiptRecord("rc-x", "d-other", "t-clean", "u1", "r1", "claude", "linux", sk_sec,
-                                                mt.ReadMode.DELIVERY, mt.SendStatus.SERVED_ONLY, (rd,)),),
-                claims=(mt.AgentSkillClaimRecord("cl-x", "t-clean", "d-other", "r1", "claude", "linux", "u1", sk_sec),),
-                obs=(mt.ObservedSkillUseRecord("ob-x", "t-clean", "d-other", "r1", "claude", "linux", "u1",
-                                               sk_sec, (rd,), mt.CaptureTier.VERIFIED_HOST, local_flag),),
-            )
-            res = mt.compute_metrics_oracle(inp)
-            assert res.skill_slices == ()
-            assert res.funnel_audit.unverified_observed_count == 1
+            rcpt_x = mt.SkillSendReceiptRecord("rc-x", "d-other", "t-clean", "u1", "r1", "claude", "linux", sk_sec,
+                                               mt.ReadMode.DELIVERY, mt.SendStatus.SERVED_ONLY, (rd,))
+            clm_x = mt.AgentSkillClaimRecord("cl-x", "t-clean", "d-other", "r1", "claude", "linux", "u1", sk_sec)
+            obs_x = mt.ObservedSkillUseRecord("ob-x", "t-clean", "d-other", "r1", "claude", "linux", "u1",
+                                              sk_sec, (rd,), mt.CaptureTier.VERIFIED_HOST, local_flag)
+            res = mt.compute_metrics_oracle(_m_inp((d_other,), rcpts=(rcpt_x,), claims=(clm_x,), obs=(obs_x,)))
             assert res.funnel_audit.invalid_send_receipt_count == 1
-            assert '"sk-sec"' not in m_app.build_sp6_metrics_report(inp).to_json()
+            assert (res.skill_slices[0].levels.agent_claimed, res.skill_slices[0].levels.served,
+                    res.skill_slices[0].levels.observed) == (0, 0, 0)
+            assert res.skill_slices[0].unattributed_local_digest_match_count == 1
+            assert res.funnel_audit.unverified_observed_count == 0
+            d_same_red = mt.SkillDeliveryRecord("d-clean-red", "t-clean", "work", "r1", "claude", "linux", "u1",
+                                                kern.SelectorPath.RULES, (), ("sk-sec",))
+            inp_red = _m_inp((d_other, d_same_red), rcpts=(rcpt_x,), claims=(clm_x,), obs=(obs_x,))
+            res_red = mt.compute_metrics_oracle(inp_red)
+            assert res_red.skill_slices == ()
+            assert res_red.funnel_audit.unverified_observed_count == 1
+            assert res_red.funnel_audit.invalid_send_receipt_count == 1
+            assert '"sk-sec"' not in m_app.build_sp6_metrics_report(inp_red).to_json()
 
     # Positive twin: same task `t-same` preserves valid nomination on `d1` while `d2` redacts `sk-shared`.
     d1 = mt.SkillDeliveryRecord("d1", "t-same", "work", "r1", "claude", "linux", "u1",

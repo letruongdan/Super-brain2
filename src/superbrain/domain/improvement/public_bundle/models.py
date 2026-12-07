@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from superbrain.core._kernel_base import (
-    LineageRef,
     LineageSet,
     require_non_negative_int,
     require_opaque_id,
@@ -21,10 +20,13 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.proposals import assert_not_skill_or_internal_target, normalize_proposal_rel_path
 from superbrain.domain.improvement.public_bundle._guards import (
+    check_bounded_tuple_cap,
     no_surrogates,
     require_schema_version,
     revalidate_all,
+    validate_archive_bijection,
     validate_export_intent_state_closure,
+    validate_skill_candidate_lineage,
 )
 
 SPEC_PATH = "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md"
@@ -264,16 +266,16 @@ class SkillCandidate:
         require_public_slug(self.public_name)
         _req_text(self.summary, max_len=1024)
         require_opaque_id(self.owner_id, label="owner_id")
+        check_bounded_tuple_cap(self.resources, MAX_SKILL_RESOURCES, label="resources")
         _check(isinstance(self.skill_ref, SkillRef) and isinstance(self.scope, SkillScope)
-               and isinstance(self.lifecycle_state, SkillLifecycleState) and isinstance(self.resources, tuple)
-               and 0 < len(self.resources) <= MAX_SKILL_RESOURCES
+               and isinstance(self.lifecycle_state, SkillLifecycleState)
                and all(isinstance(r, SkillResourceInput) and type(r.rel_path) is str and type(r.raw_bytes) is bytes
                        and type(r.source_digest) is str and type(r.executable) is bool
                        and type(r.command_reference) is bool for r in self.resources)
                and len({r.rel_path for r in self.resources}) == len(self.resources)
-               and isinstance(self.lineage, frozenset) and all(isinstance(r, LineageRef) for r in self.lineage)
                and isinstance(self.internal_forbidden_tokens, tuple)
                and all(isinstance(t, str) and no_surrogates(t) for t in self.internal_forbidden_tokens))
+        validate_skill_candidate_lineage(self.lineage)
         _req_bools(self.unknown_source)
         self.skill_ref.__post_init__()
 
@@ -422,11 +424,7 @@ class PublicBundleArchive:
         self.__post_init__()
         self.manifest.validate_strict()
         revalidate_all(self.files)
-        try:
-            for bf in self.files:
-                bf.content_bytes.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise BrainError(ErrorCode.INVALID_INPUT, "non-utf8 public bundle file") from exc
+        validate_archive_bijection(self.manifest, self.files)
     def to_dict(self) -> dict[str, JsonValue]:
         self.validate_strict()
         payload: dict[str, JsonValue] = {
@@ -457,13 +455,12 @@ class ExportedSkillRecord:
     resource_mappings: tuple[ResourceExportMapping, ...]
 
     def __post_init__(self) -> None:
+        check_bounded_tuple_cap(self.resource_mappings, MAX_SKILL_RESOURCES, label="resource_mappings")
         _check(isinstance(self.source_skill_ref, SkillRef) and isinstance(self.public_id, PublicSkillId)
-               and isinstance(self.resource_mappings, tuple) and bool(self.resource_mappings)
                and all(isinstance(m, ResourceExportMapping) for m in self.resource_mappings))
         self.source_skill_ref.__post_init__()
         self.public_id.__post_init__()
-        for m in self.resource_mappings:
-            m.__post_init__()
+        revalidate_all(self.resource_mappings)
 @dataclass(frozen=True)
 class ExportIntentRecord:
     """Durable export record stored in policy store BEFORE bundle dispatch (spec §8.7, case 104)."""
@@ -485,7 +482,8 @@ class ExportIntentRecord:
         require_positive_int(self.bundle_sequence)
         require_destination(self.destination)
         require_sha256_digest(self.manifest_digest)
-        _check(isinstance(self.status, ExportIntentStatus) and isinstance(self.skills, tuple)
+        check_bounded_tuple_cap(self.skills, MAX_BUNDLE_SKILLS, allow_empty=True, label="skills")
+        _check(isinstance(self.status, ExportIntentStatus)
                and all(isinstance(s, ExportedSkillRecord) for s in self.skills)
                and isinstance(self.revocations_included, tuple)
                and all(isinstance(r, PublicRevocationEntry) for r in self.revocations_included))

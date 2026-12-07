@@ -118,7 +118,7 @@ def test_r32_c_4tuple_lock_drift_dispatch_expiry_and_cas() -> None:
         pb.publish_approved_bundle(
             st, export_id="e-3t", approval=apr, current_candidates=[cand], policy=pol, lock=pb.LockHwmState(),
             rights_matrix=mat, now=_NOW, completed_at=_TS, main_store=main,
-            emit_fn=lambda _a: True, on_intent_committed=lambda _p, _l: None,
+            emit_fn=lambda _a: True, dispatch_now_fn=lambda: _NOW, on_intent_committed=lambda _p, _l: None,
             archive_check_fn=lambda _a: None, pre_emit_state_fn=lambda: (pol, mat, main),
         )
     for lk_bad in (pb.LockHwmState(reconciliation_required=True), pb.LockHwmState(export_sequence_hwm=2),
@@ -131,7 +131,7 @@ def test_r32_c_4tuple_lock_drift_dispatch_expiry_and_cas() -> None:
                 rights_matrix=mat, now=_NOW, completed_at=_TS, main_store=main,
                 emit_fn=lambda _a, _e=em_lk: _e.append(1) or True,
                 on_intent_committed=lambda p, lk, _lc=live_c: _lc.append((p, lk)),
-                archive_check_fn=lambda _a: None,
+                archive_check_fn=lambda _a: None, dispatch_now_fn=lambda: _NOW,
                 pre_emit_state_fn=lambda _lk=lk_bad, _lc=live_c: (_lc[-1][0], mat, main, _lk),
             )
         assert not em_lk
@@ -253,7 +253,8 @@ def test_r32_c_overcap_7field_clear_sentinels_header_utf8_and_facade() -> None:
     _, d_pub_over = pb_app.publish_public_bundle_checked(
         st_ok, export_id="exp-tokhid1", approval=_sign_pub(st_ok, pol), current_candidates=over_257, policy=pol,
         lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS, emit_fn=lambda _a: True,
-        on_intent_committed=lambda _p, _l: None, pre_emit_state_fn=lambda: (pol, mat, None, pb.LockHwmState()),
+        dispatch_now_fn=lambda: _NOW, on_intent_committed=lambda _p, _l: None,
+        pre_emit_state_fn=lambda: (pol, mat, None, pb.LockHwmState()),
     )
     assert d_pub_over.destination is None and d_pub_over.reject_code == "invalid_scope" and d_pub_over.export_id is None
 
@@ -412,7 +413,7 @@ def test_r32_d_fin_world_grants_phase2_drift_matrix_and_markdown() -> None:
         lock=pb.LockHwmState(), rights_matrix=mat_c, now=_NOW, completed_at=_TS, main_store=main_c,
         emit_fn=lambda a: reg_box.__setitem__(0, reg_box[0].record_received(a)) or True,
         on_intent_committed=lambda p, lk: live_cd.append((p, lk)), on_export_completed=lambda _p, _b: None,
-        pre_emit_state_fn=lambda: (live_cd[-1][0], mat_c, main_c, live_cd[-1][1]),
+        pre_emit_state_fn=lambda: (live_cd[-1][0], mat_c, main_c, live_cd[-1][1]), dispatch_now_fn=lambda: _NOW,
     )
     assert p_c is not None and p_c.completed and d_c.outcome == "published" and len(reg_box[0].published_bundles) == 1
 

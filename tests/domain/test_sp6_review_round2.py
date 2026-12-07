@@ -140,7 +140,7 @@ def test_round2_stream_c_exporter_revocation_and_app() -> None:
     crash_out, crash_dto = app.publish_public_bundle_checked(
         st, export_id="e-crash", approval=apr, current_candidates=[cand], policy=pol,
         lock=pb.LockHwmState(), rights_matrix=mat, now=NOW, completed_at=DONE_TS,
-        emit_fn=boom_emit, on_intent_committed=lambda p, lk: committed.append((p, lk)),
+        emit_fn=boom_emit, dispatch_now_fn=lambda: NOW, on_intent_committed=lambda p, lk: committed.append((p, lk)),
         pre_emit_state_fn=lambda: (committed[-1][0], mat, None, committed[-1][1]),
     )
     assert crash_out is not None and not crash_out.completed

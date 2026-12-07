@@ -329,7 +329,12 @@ def test_r31_b_excluded_and_skill_delivery_drift_and_bh_family_exclusion() -> No
                    exp=ho.ExposureEvidence.UNKNOWN, in_denom=False, is_excl=False,
                    lstate=ho.LessonLifecycleState.DORMANT, pv="pv-2", seed=99, seq=2)
     res_ina = ho.evaluate_holdout_batch((*base_rows, d1_ina, d2_ina))
-    assert "inconsistent_task_assignment" not in res_ina.pipeline_violations
+    assert "inconsistent_task_assignment" in res_ina.pipeline_violations
+    d2_ina_ok = _hobs("t-inact", "di-2-ok", ref_excl, arm=ho.HoldoutArm.INELIGIBLE_INACTIVE, delivered=False,
+                      exp=ho.ExposureEvidence.UNKNOWN, in_denom=False, is_excl=False,
+                      lstate=ho.LessonLifecycleState.DORMANT, pv="pv-1", seed=7, seq=2)
+    res_ina_ok = ho.evaluate_holdout_batch((*base_rows, d1_ina, d2_ina_ok))
+    assert "inconsistent_task_assignment" not in res_ina_ok.pipeline_violations
 
     ref_inv1 = ho.LessonRef("les-inv-deliv", 0, 1, _D2)
     ref_inv2 = ho.LessonRef("les-inv-drift", 0, 1, _D1)

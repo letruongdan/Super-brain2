@@ -149,7 +149,7 @@ def test_cd_p1_1_revoked_public_id_blocked_in_staging_and_pre_publish() -> None:
     out2, pub_dto = pb_app.publish_public_bundle_checked(
         st2, export_id="exp-v2", approval=_sign_pub(st2, pol2, nonce="n3"), current_candidates=[cand2],
         policy=pol2, lock=lock, rights_matrix=mat2, now=_NOW, completed_at=_TS,
-        emit_fn=lambda _a: pub_steps.append("emit") or True,
+        emit_fn=lambda _a: pub_steps.append("emit") or True, dispatch_now_fn=lambda: _NOW,
         on_intent_committed=lambda p, lk: live2.__setitem__(0, (p, lk)) or pub_steps.append("commit"),
         on_export_completed=lambda _p, _b: pub_steps.append("done"),
         pre_emit_state_fn=lambda: (live2[0][0], mat2, None, live2[0][1]))
@@ -181,7 +181,7 @@ def test_cd_p1_2_cold_restore_unverified_markers_fail_closed() -> None:
     pub1 = pb.publish_approved_bundle(
         st1, export_id="e1", approval=_sign_pub(st1, pol, nonce="n1"),
         current_candidates=[cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS,
-        emit_fn=lambda _a: steps1.append("emit") or True,
+        emit_fn=lambda _a: steps1.append("emit") or True, dispatch_now_fn=lambda: _NOW,
         on_intent_committed=lambda p, lk: live1.__setitem__(0, (p, lk)) or steps1.append("commit"),
         on_export_completed=lambda _p, _b: steps1.append("done"), archive_check_fn=pb_app.assert_archive_privacy_clean,
         pre_emit_state_fn=lambda: (live1[0][0], mat, None, live1[0][1]))

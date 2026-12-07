@@ -114,8 +114,8 @@ def test_r23_a_discover_foreign_redaction_isolation_and_patch_principal() -> Non
     assert (sl_pos.levels.agent_claimed, sl_pos.explicit_served_count,
             sl_pos.unattributed_local_digest_match_count, sl_pos.patches_without_read_ack) == (1, 1, 1, 1)
 
-    # Same-context WORK redaction suppresses unlinked claim, explicit receipt, local obs, and redacted patches;
-    # explicit delivery_id pointing to DISCOVER redaction rejects observation.
+    # Same-context WORK redaction suppresses unlinked claim, explicit receipt, local/DISCOVER fallback obs, and
+    # redacted patches; DISCOVER delivery_id redaction alone does not suppress unredacted WORK context fallback.
     sk_un = mt.SkillRef("sk-un", 0, 1, _D3)
     dw_red = _deliv("dw-r", "t1", red=("sk-0", "sk-un"))
     p_un = dataclasses.replace(patch, patch_id="p-un", base_ref=sk_un, target_ref=sk_tgt)
@@ -129,9 +129,11 @@ def test_r23_a_discover_foreign_redaction_isolation_and_patch_principal() -> Non
         for s in res_sup.skill_slices
     )
     assert res_sup.funnel_audit.invalid_send_receipt_count == 1
+    assert res_sup.funnel_audit.unverified_observed_count == 2
     res_obs_dd = mt.compute_metrics_oracle(_minp((dw, dd_same), obs=(obs_dd,)))
-    assert (res_obs_dd.skill_slices[0].unattributed_local_digest_match_count == 0
-            and res_obs_dd.funnel_audit.unverified_observed_count == 1)
+    assert (res_obs_dd.skill_slices[0].levels.observed == 0
+            and res_obs_dd.skill_slices[0].unattributed_local_digest_match_count == 1
+            and res_obs_dd.funnel_audit.unverified_observed_count == 0)
 
     # Principal isolation on patch attribution: u1 nominated+acked sk_a; u2 redacted sk_a on same (task,repo,h,os).
     sk_a = mt.SkillRef("sk-a", 0, 1, _D1)

@@ -113,7 +113,8 @@ def test_r30_c_p1_1_restore_preserves_live_intents_and_reconcile_requires_export
         st1, export_id="exp-1", approval=_sign_pub(st1, p0, nonce="n1"), current_candidates=[c1], policy=p0,
         lock=pb.LockHwmState(), rights_matrix=m1, now=_NOW, completed_at=_TS, emit_fn=lambda _a: True,
         on_intent_committed=lambda p, lk: h1.append((p, lk)), on_export_completed=lambda _p, _b: None,
-        archive_check_fn=lambda _a: None, pre_emit_state_fn=lambda: (h1[-1][0], m1, None, h1[-1][1]))
+        archive_check_fn=lambda _a: None, pre_emit_state_fn=lambda: (h1[-1][0], m1, None, h1[-1][1]),
+        dispatch_now_fn=lambda: _NOW)
     p1, l1 = out1.policy, out1.lock
     _, c2, m2, _ = _pb_ctx("sk-2", "skill-two", b"# Two\n")
     st2 = _stage([c2], p1, l1, m2)
@@ -122,7 +123,8 @@ def test_r30_c_p1_1_restore_preserves_live_intents_and_reconcile_requires_export
         st2, export_id="exp-2", approval=_sign_pub(st2, p1, nonce="n2"), current_candidates=[c2], policy=p1, lock=l1,
         rights_matrix=m2, now=_NOW, completed_at=_TS, emit_fn=lambda _a: True,
         on_intent_committed=lambda p, lk: h2.append((p, lk)), on_export_completed=lambda _p, _b: None,
-        archive_check_fn=lambda _a: None, pre_emit_state_fn=lambda: (h2[-1][0], m2, None, h2[-1][1]))
+        archive_check_fn=lambda _a: None, pre_emit_state_fn=lambda: (h2[-1][0], m2, None, h2[-1][1]),
+        dispatch_now_fn=lambda: _NOW)
     p2, l2 = pb.quarantine_digest(out2.policy, _D3), out2.lock
     rp1, rl1 = pb.restore_policy_store(p2, l2, p1)
     rp2, _ = pb.restore_policy_store(rp1, rl1, p1)
@@ -195,7 +197,7 @@ def test_r30_c_p1_2_snapshot_immutability_and_post_commit_pre_emit_reverify() ->
         out, dto = pb_app.publish_public_bundle_checked(
             st, export_id=f"exp-{label}", approval=_sign_pub(st, pol, nonce=f"n-{label}"), current_candidates=[cand],
             policy=pol, lock=pb.LockHwmState(), rights_matrix=mut_mat, now=_NOW, completed_at=_TS, main_store=main,
-            emit_fn=lambda _a, _e=emits: _e.append(1) or True,
+            emit_fn=lambda _a, _e=emits: _e.append(1) or True, dispatch_now_fn=lambda: _NOW,
             on_intent_committed=lambda p_i, l_i, _h=holder: _h.append((p_i, l_i)),
             on_export_completed=lambda _p, _b: None,
             pre_emit_state_fn=lambda _fn=pre_state, _h=holder: _fn(*_h[-1]),
@@ -210,7 +212,7 @@ def test_r30_c_p1_2_snapshot_immutability_and_post_commit_pre_emit_reverify() ->
         st, export_id="exp-ok", approval=_sign_pub(st, pol, nonce="n-ok"), current_candidates=[cand],
         policy=pol, lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS, main_store=main,
         emit_fn=_ok_emit, on_intent_committed=lambda p_i, l_i: ok_h.append((p_i, l_i)),
-        on_export_completed=lambda _p, _b: None,
+        on_export_completed=lambda _p, _b: None, dispatch_now_fn=lambda: _NOW,
         pre_emit_state_fn=lambda: (ok_h[-1][0], mat, main, ok_h[-1][1]))
     assert len(ok_emits) == 1 and out_ok is not None and out_ok.completed and dto_ok.outcome == "published"
 
@@ -230,7 +232,7 @@ def test_r30_c_p2_1_rejected_destination_scrubs_batch_forbidden_tokens() -> None
     _, dto_pre = pb_app.publish_public_bundle_checked(
         st_pub, export_id="exp-toksecret42", approval=_sign_pub(st_pub, p_ok), current_candidates=[c_ok, c_sec],
         policy=p_ok, lock=pb.LockHwmState(), rights_matrix=m_ok, now=_NOW, completed_at=_TS,
-        emit_fn=lambda _a: True, on_intent_committed=lambda _p, _l: None,
+        emit_fn=lambda _a: True, dispatch_now_fn=lambda: _NOW, on_intent_committed=lambda _p, _l: None,
         pre_emit_state_fn=lambda: (p_ok, m_ok, None, pb.LockHwmState()))
     assert dto_pre.destination is None and dto_pre.reject_code == pb.RejectCode.RESOURCE_CHANGED_AFTER_APPROVAL.value
     st_cln = _stage([c_sec], p_ok, pb.LockHwmState(), mat)
@@ -238,7 +240,7 @@ def test_r30_c_p2_1_rejected_destination_scrubs_batch_forbidden_tokens() -> None
     _, dto_err = pb_app.publish_public_bundle_checked(
         st_cln, export_id="exp-toksecret42", approval=_sign_pub(st_cln, p_ok), current_candidates=[c_sec],
         policy=p_ok, lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS,
-        emit_fn=lambda _a: (_ for _ in ()).throw(TimeoutError("net")),
+        emit_fn=lambda _a: (_ for _ in ()).throw(TimeoutError("net")), dispatch_now_fn=lambda: _NOW,
         on_intent_committed=lambda p, l_s: hc.__setitem__(0, (p, l_s)),
         pre_emit_state_fn=lambda: (hc[0][0], mat, None, hc[0][1]))
     assert dto_err.export_id == "<redacted>" and dto_err.outcome == "maybe_exported_after_crash"
@@ -454,7 +456,7 @@ def test_r30_cd_bidirectional_boundary_phase2_phase3_and_grant_matrix() -> None:
         o_m, d_m = pb_app.publish_public_bundle_checked(
             st_c, export_id="exp-m", approval=mut_apr, current_candidates=[cand_c], policy=pol_c,
             lock=pb.LockHwmState(), rights_matrix=mat_c, now=_NOW, completed_at=_TS,
-            emit_fn=lambda _a, _e=emits: _e.append(1) or True,
+            emit_fn=lambda _a, _e=emits: _e.append(1) or True, dispatch_now_fn=lambda: _NOW,
             on_intent_committed=lambda _p, _l, _c=commits: _c.append(1) and None,
             pre_emit_state_fn=lambda: (pol_c, mat_c, None, pb.LockHwmState()))
         assert o_m is None and d_m.reject_code == code and not emits and not commits
@@ -493,5 +495,5 @@ def test_r30_cd_bidirectional_boundary_phase2_phase3_and_grant_matrix() -> None:
         st_c, export_id="exp-ok", approval=c_apr, current_candidates=[cand_c], policy=pol_c, lock=pb.LockHwmState(),
         rights_matrix=mat_c, now=_NOW, completed_at=_TS, emit_fn=lambda _a: True,
         on_intent_committed=lambda p, l_s: live_ok.__setitem__(0, (p, l_s)), on_export_completed=lambda _p, _b: None,
-        pre_emit_state_fn=lambda: (live_ok[0][0], mat_c, None, live_ok[0][1]))
+        pre_emit_state_fn=lambda: (live_ok[0][0], mat_c, None, live_ok[0][1]), dispatch_now_fn=lambda: _NOW)
     assert o_ok is not None and d_ok.outcome == "published"

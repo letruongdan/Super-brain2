@@ -12,7 +12,30 @@ from typing import Protocol
 from superbrain.core.canonical import canonical_json, digest_bytes, validate_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.core.kernel import IDEMPOTENCY_KEY_RE, require_positive_int
+from superbrain.core.kernel import IDEMPOTENCY_KEY_RE
+
+MAX_PEEK_COUNT = 10**1000
+
+
+def require_peek_int(value: object, *, label: str = "peek_count") -> int:
+    """Validate positive int bounded by ``MAX_PEEK_COUNT`` (safe for CPython int-to-str limit)."""
+    if type(value) is not int or not (1 <= value <= MAX_PEEK_COUNT):
+        raise BrainError(ErrorCode.INVALID_INPUT, f"invalid {label}")
+    return value
+
+
+def require_str_keys(raw: object, *, label: str = "object") -> None:
+    """Reject non-mapping inputs and non-``str`` keys before set-based key comparisons."""
+    if not isinstance(raw, Mapping) or any(type(k) is not str for k in raw):
+        raise BrainError(ErrorCode.INVALID_INPUT, f"non-str key rejected in {label}")
+
+
+def require_nominal_alpha(value: object, *, label: str = "nominal_alpha") -> float:
+    """Validate finite strict open-interval ``(0.0, 1.0)`` significance level (incl. subnormals)."""
+    alpha = require_probability(value, label=label)
+    if not (0.0 < alpha < 1.0):
+        raise BrainError(ErrorCode.INVALID_INPUT, f"{label} must lie in (0, 1)")
+    return alpha
 
 
 def validate_peeking_fields(
@@ -20,8 +43,9 @@ def validate_peeking_fields(
     spent: bool, adj_alpha: float | None, planned_look_alphas: tuple[float, ...] | None,
 ) -> tuple[float | None, tuple[float, ...] | None]:
     """Validate ``PeekingContext`` primitive fields and optional pinned look-alpha schedule."""
-    for val in (peek_count, allowed_peeks, planned_n_per_arm):
-        require_positive_int(val)
+    require_peek_int(peek_count, label="peek_count")
+    require_peek_int(allowed_peeks, label="allowed_peeks")
+    require_peek_int(planned_n_per_arm, label="planned_n_per_arm")
     require_bool(stopped_early, label="stopped_early_on_significance")
     require_bool(spent, label="sequential_alpha_spent")
     norm_adj: float | None = None

@@ -1,5 +1,6 @@
 """SP6 holdout design, simulator, and causal evaluator (spec §§12.2, 12.3, 19)."""
 
+from superbrain.domain.measurement.holdout._stats import AlphaSpendingLedger
 from superbrain.domain.measurement.holdout.evaluator import (
     PROXY_EXPOSURE_ASSUMPTIONS,
     ExposureSubgroupStats,
@@ -58,6 +59,7 @@ __all__ = [
     "PROXY_EXPOSURE_ASSUMPTIONS",
     "SPEC_PATH",
     "SPEC_SHA256",
+    "AlphaSpendingLedger",
     "CandidateAssignment",
     "CandidateKind",
     "CausalConclusion",

@@ -38,6 +38,7 @@ from superbrain.domain.improvement.public_bundle import (
     require_destination,
     scan_for_internal_leaks,
 )
+from superbrain.domain.improvement.public_bundle._guards import snapshot_bounded
 
 
 def _chk_seq(val: object, label: str) -> None:
@@ -120,11 +121,11 @@ def collect_valid_candidate_tokens_with_completeness(
     """Collect valid tokens field-by-field within ``max_items`` and report whether scan was complete."""
     if not isinstance(candidates, Sequence) or isinstance(candidates, (str, bytes, bytearray, memoryview)):
         return (), False
-    if len(candidates) > max_items:
-        return (), False
     tokens: list[str] = []
     complete = True
-    for cand in candidates:
+    for idx, cand in enumerate(candidates):
+        if idx >= max_items:
+            return (), False
         if not isinstance(cand, SkillCandidate):
             complete = False
             continue
@@ -171,6 +172,23 @@ def collect_valid_candidate_tokens_with_completeness(
         else:
             complete = False
     return tuple(dict.fromkeys(tok for tok in tokens if tok)), complete
+
+
+class _SnapshotOverCapError(Exception):
+    pass
+
+
+def snapshot_candidates_and_tokens(
+    candidates: object, *, max_items: int = MAX_BUNDLE_SKILLS,
+) -> tuple[tuple[SkillCandidate, ...] | None, tuple[str, ...], bool]:
+    """Snapshot non-str ``Sequence`` once up to ``max_items`` and collect forbidden tokens from that snapshot."""
+    _chk_seq(candidates, "candidates")
+    try:
+        snap = snapshot_bounded(candidates, max_items, label="candidates", over_error_fn=_SnapshotOverCapError)
+    except _SnapshotOverCapError:
+        return None, (), False
+    toks, complete = collect_valid_candidate_tokens_with_completeness(snap, max_items=max_items)
+    return snap, toks, complete
 
 
 def collect_valid_candidate_tokens_bounded(
@@ -251,9 +269,9 @@ def are_observed_manifests_privacy_clean(
     *, forbidden_tokens: Sequence[str] = (),
 ) -> bool:
     """Validate observed manifests and external revocation IDs with full archive-level privacy parity."""
-    _chk_manifests(observed_manifests)
     if filter_policy is not None and not isinstance(filter_policy, FilterPolicy):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid filter_policy")
+    _chk_manifests(observed_manifests)
     _chk_seq(additional_revoked_public_ids, "additional_revoked_public_ids")
     _chk_seq(revocation_entries, "revocation_entries")
     for p in additional_revoked_public_ids:

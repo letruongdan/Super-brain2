@@ -120,13 +120,13 @@ def _pub(
     st: pb.StagedPublicBundle, eid: str, apr: pb.SkillPublishApproval, cands: list[pb.SkillCandidate],
     pol: pb.PolicyBundleState, lock: pb.LockHwmState, mat: dict[str, pb.ResourceDistributionEntry],
     main: pb.MainStoreSkillSnapshot, *, emit: Any, commit: Any, done: Any = None,
-    arch: Any = lambda _a: None, pre: Any = None, flt: Any = None,
+    arch: Any = lambda _a: None, pre: Any = None, flt: Any = None, dnow: Any = lambda: _NOW,
 ) -> pb.PublishLifecycleOutcome:
     kw: dict[str, Any] = {"filter_fn": flt} if flt is not None else {}
     return pb.publish_approved_bundle(
         st, export_id=eid, approval=apr, current_candidates=cands, policy=pol, lock=lock, rights_matrix=mat,
         now=_NOW, completed_at=_TS, main_store=main, emit_fn=emit, on_intent_committed=commit,
-        on_export_completed=done, archive_check_fn=arch, pre_emit_state_fn=pre, **kw,
+        on_export_completed=done, archive_check_fn=arch, pre_emit_state_fn=pre, dispatch_now_fn=dnow, **kw,
     )
 
 
@@ -491,6 +491,6 @@ def test_r31_cd_isolated_bidirectional_matrix_and_side_effects() -> None:
             st_c, export_id="e-bad-cd", approval=dataclasses.replace(c_apr, message=bad_msg),
             current_candidates=[cand_c], policy=pol_c, lock=pb.LockHwmState(), rights_matrix=mat_c,
             now=_NOW, completed_at=_TS, main_store=main_c, emit_fn=lambda _a: emits.append(1) or True,
-            on_intent_committed=lambda _p, _l: commits.append(1) and None,
+            on_intent_committed=lambda _p, _l: commits.append(1) and None, dispatch_now_fn=lambda: _NOW,
             pre_emit_state_fn=lambda: (pol_c, mat_c, main_c, pb.LockHwmState()))
         assert o_bad is None and d_bad.outcome == "rejected" and not emits and not commits

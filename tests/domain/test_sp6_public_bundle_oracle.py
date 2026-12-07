@@ -227,7 +227,8 @@ def test_manifest_rights_matrix_and_fail_closed_twins() -> None:
         out, pub_dto = app.publish_public_bundle_checked(
             staged, export_id=f"exp-{cid}", approval=apr, current_candidates=[cur_cand], policy=pol,
             lock=pb.LockHwmState(), rights_matrix=built, now=NOW, completed_at=COMPLETED_AT, filter_fn=real_filter,
-            main_store=cur_store, emit_fn=em, on_intent_committed=cm, on_export_completed=dn, pre_emit_state_fn=pre_st)
+            main_store=cur_store, emit_fn=em, on_intent_committed=cm, on_export_completed=dn,
+            pre_emit_state_fn=pre_st, dispatch_now_fn=lambda: NOW)
         if _s(case, "kind") == "positive":
             assert case["expected_reject_code"] is None and pub_dto.reject_code is None, cid
             assert out is not None and pub_dto.outcome == "published" and pub_dto.leak_scan_passed and (
@@ -315,7 +316,7 @@ def _pub(
         rights_matrix=matrix, now=NOW, completed_at=COMPLETED_AT, main_store=main_store, emit_fn=emit_cb,
         crash_after_emit_before_complete=crash, on_intent_committed=commit_cb,
         on_export_completed=(None if crash else lambda _p, _b: trace.append("done")),
-        pre_emit_state_fn=lambda: (live_st[0][0], matrix, main_store, live_st[0][1]))
+        pre_emit_state_fn=lambda: (live_st[0][0], matrix, main_store, live_st[0][1]), dispatch_now_fn=lambda: NOW)
     assert out is not None and trace == (["commit", "emit"] if crash else ["commit", "emit", "done"])
     return out.policy, out.lock, out.archive, apr
 def _scenarios_by_id(rev_fx: JsonDict) -> dict[str, JsonDict]:
@@ -350,7 +351,7 @@ def test_case104_crash_main_restore_and_component_quarantine() -> None:
     _, rep_dto = app.publish_public_bundle_checked(
         st_r, export_id="exp-104a-dup", approval=apr, current_candidates=[cands["skill_r"]], policy=p_crash,
         lock=l_crash, rights_matrix=matrix, now=NOW, completed_at=COMPLETED_AT, emit_fn=em_r,
-        on_intent_committed=cm_r, on_export_completed=dn_r, pre_emit_state_fn=pre_r)
+        on_intent_committed=cm_r, on_export_completed=dn_r, pre_emit_state_fn=pre_r, dispatch_now_fn=lambda: NOW)
     assert rep_dto.reject_code == pb.RejectCode.APPROVAL_INVALID.value and not rep_tr
     done = pb.record_export_completed(p_crash, export_id="exp-104a", completed_at=COMPLETED_AT)
     assert done.export_intents["exp-104a"].status.value == _s(s_crash, "expected_status_after_replay_complete")
@@ -418,7 +419,7 @@ def test_case104_policy_restore_and_post_sign_revocation() -> None:
     em_p, cm_p, dn_p, pre_p = _mk_hooks(pre_tr, live_pol, matrix, None)
     _, pre_dto = app.publish_public_bundle_checked(
         st_pre, export_id="exp-pre-rest", approval=pre_apr, current_candidates=[sc], policy=live_pol,
-        lock=live_lock, rights_matrix=matrix, now=NOW, completed_at=COMPLETED_AT,
+        lock=live_lock, rights_matrix=matrix, now=NOW, completed_at=COMPLETED_AT, dispatch_now_fn=lambda: NOW,
         emit_fn=em_p, on_intent_committed=cm_p, on_export_completed=dn_p, pre_emit_state_fn=pre_p)
     assert pre_dto.reject_code == _s(s_loss, "expected_pre_restore_approval_reject_code") and not pre_tr
     obs, r1_pid = [b.manifest for b in reg[0].published_bundles], arch1.manifest.skills[0].public_id
@@ -428,15 +429,14 @@ def test_case104_policy_restore_and_post_sign_revocation() -> None:
     assert not rec_pol.reconciliation_required and rec_pol.next_bundle_sequence == 2 and rec_dto.outcome == "reconciled"
     st2, _ = _st(sc, rec_pol, rec_lock, matrix, ts=COMPLETED_AT)
     assert st2 is not None and not st2.manifest.revocations
-    def pub_c(
-        st: pb.StagedPublicBundle, eid: str, apr: pb.SkillPublishApproval, p: pb.PolicyBundleState,
+    def pub_c(st: pb.StagedPublicBundle, eid: str, apr: pb.SkillPublishApproval, p: pb.PolicyBundleState,
         cand_obj: pb.SkillCandidate = sc, lock_obj: pb.LockHwmState = rec_lock,
     ) -> tuple[str | None, pb.PublishLifecycleOutcome | None]:
         trace: list[str] = []
         em_c, cm_c, dn_c, pre_c = _mk_hooks(trace, p, matrix, None)
         out, dto = app.publish_public_bundle_checked(
             st, export_id=eid, approval=apr, current_candidates=[cand_obj], policy=p, lock=lock_obj,
-            rights_matrix=matrix, now=NOW, completed_at=COMPLETED_AT,
+            rights_matrix=matrix, now=NOW, completed_at=COMPLETED_AT, dispatch_now_fn=lambda: NOW,
             emit_fn=em_c, on_intent_committed=cm_c, on_export_completed=dn_c, pre_emit_state_fn=pre_c)
         if dto.outcome == "rejected":
             assert not trace

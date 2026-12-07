@@ -74,9 +74,10 @@ def is_redacted_in_work_ctx(
     *,
     redacted_by_delivery: Mapping[str, frozenset[str]],
     redacted_by_work_ctx: Mapping[WorkCtx, AbstractSet[str]],
+    work_ctx_by_delivery: Mapping[str, WorkCtx] | None = None,
 ) -> bool:
-    """Return True iff ``skill_id`` is redacted for explicit ``delivery_id`` or same-context ``work`` delivery."""
-    if delivery_id is not None:
+    """Return True iff ``skill_id`` is redacted for explicit same-context ``work`` delivery or ``ctx``."""
+    if delivery_id is not None and (work_ctx_by_delivery is None or work_ctx_by_delivery.get(delivery_id) == ctx):
         return skill_id in redacted_by_delivery.get(delivery_id, ())
     return skill_id in redacted_by_work_ctx.get(ctx, ())
 

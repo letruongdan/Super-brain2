@@ -48,18 +48,33 @@
       "component": "c1",
       "component_name": "rule / system prompt",
       "channel": "static",
-      "trigger_signals": ["repeated_user_corrections"],
+      "trigger_signals": [
+        "repeated_user_corrections"
+      ],
       "requires_change_proposal": true,
       "bypass_reason": null,
       "scope": "checkout",
-      "affected_resources": ["CLAUDE.md#managed_block", "AGENTS.md#managed_block"],
+      "affected_resources": [
+        "CLAUDE.md#managed_block",
+        "AGENTS.md#managed_block"
+      ],
       "default_risk_level": "low",
       "risk_policy_version": 1,
       "approval_action": "approve",
-      "expected_channels": ["passkey_uv", "ssh_key", "ssh_sk", "ssh_sk_verified", "terminal"],
+      "expected_channels": [
+        "passkey_uv",
+        "ssh_key",
+        "ssh_sk",
+        "ssh_sk_verified",
+        "terminal"
+      ],
       "terminal_requires_layer2_verified": true,
-      "open_decision_ids": ["DEC-SP6-P01", "DEC-SP6-P02", "DEC-SP6-P05"],
-      "q25_constraint": "Managed Markdown block only (CLAUDE.md/AGENTS.md); never inside skill/internal dirs",
+      "open_decision_ids": [
+        "DEC-SP6-P01",
+        "DEC-SP6-P02",
+        "DEC-SP6-P05"
+      ],
+      "q25_constraint": "Managed Markdown (+slice) -> LOW; RAW -> HIGH; managed non-RAW missing slice rejected; no skill dirs",
       "required_evidence": ">=2 independent tool_observed (or user_confirmed for preference)",
       "open_policy_notes": "Threshold N=2 and user_confirmed preference allowance await SP6 sign-off."
     },
@@ -68,17 +83,29 @@
       "component": "c2",
       "component_name": "guardrail",
       "channel": "static",
-      "trigger_signals": ["guardrail_gap_observed"],
+      "trigger_signals": [
+        "guardrail_gap_observed"
+      ],
       "requires_change_proposal": true,
       "bypass_reason": null,
       "scope": "checkout",
-      "affected_resources": [".claude/settings.local.json#permissions.ask"],
+      "affected_resources": [
+        ".claude/settings.local.json#permissions.ask"
+      ],
       "default_risk_level": "high",
       "risk_policy_version": 1,
       "approval_action": "approve",
-      "expected_channels": ["passkey_uv", "ssh_key", "ssh_sk", "ssh_sk_verified"],
+      "expected_channels": [
+        "passkey_uv",
+        "ssh_key",
+        "ssh_sk",
+        "ssh_sk_verified"
+      ],
       "terminal_requires_layer2_verified": false,
-      "open_decision_ids": ["DEC-SP6-P01", "DEC-SP6-P03"],
+      "open_decision_ids": [
+        "DEC-SP6-P01",
+        "DEC-SP6-P03"
+      ],
       "q25_constraint": "Checkout harness config files only; never inside skill/internal dirs",
       "required_evidence": ">=2 independent verified tool_observed proofs (failing -> passing)",
       "open_policy_notes": "Always HIGH risk; terminal forbidden regardless of Layer-2 state."
@@ -88,17 +115,23 @@
       "component": "c3",
       "component_name": "memory / standalone lesson",
       "channel": "dynamic",
-      "trigger_signals": ["standalone_lesson_verified"],
+      "trigger_signals": [
+        "standalone_lesson_verified"
+      ],
       "requires_change_proposal": false,
       "bypass_reason": "Dynamic MCP lesson lifecycle (candidate -> verified -> conflict_check -> active)",
       "scope": "project|owner",
-      "affected_resources": ["store:lessons"],
+      "affected_resources": [
+        "store:lessons"
+      ],
       "default_risk_level": null,
       "risk_policy_version": 1,
       "approval_action": null,
       "expected_channels": [],
       "terminal_requires_layer2_verified": false,
-      "open_decision_ids": ["DEC-SP6-P01"],
+      "open_decision_ids": [
+        "DEC-SP6-P01"
+      ],
       "q25_constraint": "Never writes harness files; served dynamically via prepare_task / get_artifact",
       "required_evidence": "verified tool_observed proofs per policy (user_confirmed disallowed; lesson_confirm is separate)",
       "open_policy_notes": "Enters domain.lessons lifecycle; never emits static file ChangeProposal."
@@ -108,17 +141,23 @@
       "component": "c4",
       "component_name": "tool guidance (dynamic MCP)",
       "channel": "dynamic",
-      "trigger_signals": ["tool_guidance_update"],
+      "trigger_signals": [
+        "tool_guidance_update"
+      ],
       "requires_change_proposal": false,
       "bypass_reason": "Dynamic MCP context delivery via prepare_task / get_artifact; no static config mutation",
       "scope": "project|owner",
-      "affected_resources": ["store:tool_guidance"],
+      "affected_resources": [
+        "store:tool_guidance"
+      ],
       "default_risk_level": null,
       "risk_policy_version": 1,
       "approval_action": null,
       "expected_channels": [],
       "terminal_requires_layer2_verified": false,
-      "open_decision_ids": ["DEC-SP6-P01"],
+      "open_decision_ids": [
+        "DEC-SP6-P01"
+      ],
       "q25_constraint": "Never writes harness files",
       "required_evidence": ">=2 independent tool_observed proofs",
       "open_policy_notes": "Dynamic tool guidance is served via MCP Delivery without file writes."
@@ -128,37 +167,65 @@
       "component": "c4",
       "component_name": "tool guidance (static managed block)",
       "channel": "static",
-      "trigger_signals": ["tool_guidance_update", "repeated_user_corrections"],
+      "trigger_signals": [
+        "tool_guidance_update",
+        "repeated_user_corrections"
+      ],
       "requires_change_proposal": true,
       "bypass_reason": null,
       "scope": "checkout",
-      "affected_resources": ["CLAUDE.md#tool-guidance", "AGENTS.md#tool-guidance"],
+      "affected_resources": [
+        "CLAUDE.md#tool-guidance",
+        "AGENTS.md#tool-guidance"
+      ],
       "default_risk_level": "low",
       "risk_policy_version": 1,
       "approval_action": "approve",
-      "expected_channels": ["passkey_uv", "ssh_key", "ssh_sk", "ssh_sk_verified", "terminal"],
+      "expected_channels": [
+        "passkey_uv",
+        "ssh_key",
+        "ssh_sk",
+        "ssh_sk_verified",
+        "terminal"
+      ],
       "terminal_requires_layer2_verified": true,
-      "open_decision_ids": ["DEC-SP6-P01", "DEC-SP6-P02", "DEC-SP6-P05"],
-      "q25_constraint": "Managed Markdown block only; upgrades to HIGH if command_ref/exec/outside_block",
+      "open_decision_ids": [
+        "DEC-SP6-P01",
+        "DEC-SP6-P02",
+        "DEC-SP6-P05"
+      ],
+      "q25_constraint": "Managed Markdown (+slice) -> LOW; RAW -> HIGH; managed without slice rejected; no skill dirs",
       "required_evidence": ">=2 independent tool_observed (or user_confirmed for preference)",
-      "open_policy_notes": "Upgrades to HIGH if command_reference, executable, or outside_guidance_block is set."
+      "open_policy_notes": "Upgrades to HIGH if markdown_mode == RAW, command_reference, executable, or outside_guidance_block."
     },
     {
       "row_id": "c5-static-subagent",
       "component": "c5",
       "component_name": "subagent",
       "channel": "static",
-      "trigger_signals": ["subagent_workflow_pattern"],
+      "trigger_signals": [
+        "subagent_workflow_pattern"
+      ],
       "requires_change_proposal": true,
       "bypass_reason": null,
       "scope": "checkout",
-      "affected_resources": [".claude/agents.json#managed_subagent"],
+      "affected_resources": [
+        ".claude/agents.json#managed_subagent"
+      ],
       "default_risk_level": "high",
       "risk_policy_version": 1,
       "approval_action": "approve",
-      "expected_channels": ["passkey_uv", "ssh_key", "ssh_sk", "ssh_sk_verified"],
+      "expected_channels": [
+        "passkey_uv",
+        "ssh_key",
+        "ssh_sk",
+        "ssh_sk_verified"
+      ],
       "terminal_requires_layer2_verified": false,
-      "open_decision_ids": ["DEC-SP6-P01", "DEC-SP6-P03"],
+      "open_decision_ids": [
+        "DEC-SP6-P01",
+        "DEC-SP6-P03"
+      ],
       "q25_constraint": "Harness subagent config only; never inside skill/internal dirs",
       "required_evidence": ">=2 independent verified tool_observed proofs",
       "open_policy_notes": "Always HIGH risk; signer channel mandatory."
@@ -168,17 +235,24 @@
       "component": "c6",
       "component_name": "skill (project scope, text-only)",
       "channel": "dynamic",
-      "trigger_signals": ["repeated_successful_strategy", "skill_served_repeated_failures"],
+      "trigger_signals": [
+        "repeated_successful_strategy",
+        "skill_served_repeated_failures"
+      ],
       "requires_change_proposal": false,
       "bypass_reason": "Repo-isolated text-only project skill served as data via MCP; no static dir write, no script",
       "scope": "project",
-      "affected_resources": ["store:skill_revision_project_text"],
+      "affected_resources": [
+        "store:skill_revision_project_text"
+      ],
       "default_risk_level": null,
       "risk_policy_version": 1,
       "approval_action": null,
       "expected_channels": [],
       "terminal_requires_layer2_verified": false,
-      "open_decision_ids": ["DEC-SP6-P06"],
+      "open_decision_ids": [
+        "DEC-SP6-P06"
+      ],
       "q25_constraint": "ZERO filesystem targets; served via MCP Delivery only (Q25)",
       "required_evidence": "Privacy filter pass + repo scope binding",
       "open_policy_notes": "Immediate project-only serving via MCP; never touches static harness skill dirs (Q25)."
@@ -188,17 +262,30 @@
       "component": "c6",
       "component_name": "skill (with script / executable / cmd ref)",
       "channel": "dynamic",
-      "trigger_signals": ["repeated_successful_strategy", "skill_served_repeated_failures"],
+      "trigger_signals": [
+        "repeated_successful_strategy",
+        "skill_served_repeated_failures"
+      ],
       "requires_change_proposal": true,
       "bypass_reason": null,
       "scope": "project|owner",
-      "affected_resources": ["store:skill_revision_pending_approval"],
+      "affected_resources": [
+        "store:skill_revision_pending_approval"
+      ],
       "default_risk_level": "high",
       "risk_policy_version": 1,
       "approval_action": "skill_activate",
-      "expected_channels": ["passkey_uv", "ssh_key", "ssh_sk", "ssh_sk_verified"],
+      "expected_channels": [
+        "passkey_uv",
+        "ssh_key",
+        "ssh_sk",
+        "ssh_sk_verified"
+      ],
       "terminal_requires_layer2_verified": false,
-      "open_decision_ids": ["DEC-SP6-P01", "DEC-SP6-P03"],
+      "open_decision_ids": [
+        "DEC-SP6-P01",
+        "DEC-SP6-P03"
+      ],
       "q25_constraint": "Activates store revision head only; NEVER writes to harness skill dirs (Q25, §20#92)",
       "required_evidence": ">=2 independent verified tool_observed proofs + full 4-tuple skill ref & closure",
       "open_policy_notes": "Requires skill_activate ChangeProposal; never creates files in harness skill dirs (Q25)."
@@ -208,17 +295,30 @@
       "component": "c6",
       "component_name": "skill (promote to owner)",
       "channel": "dynamic",
-      "trigger_signals": ["skill_promote_to_owner"],
+      "trigger_signals": [
+        "skill_promote_to_owner"
+      ],
       "requires_change_proposal": true,
       "bypass_reason": null,
       "scope": "owner",
-      "affected_resources": ["store:skill_owner_promotion"],
+      "affected_resources": [
+        "store:skill_owner_promotion"
+      ],
       "default_risk_level": "low",
       "risk_policy_version": 1,
       "approval_action": "skill_promote",
-      "expected_channels": ["passkey_uv", "ssh_key", "ssh_sk", "ssh_sk_verified", "terminal"],
+      "expected_channels": [
+        "passkey_uv",
+        "ssh_key",
+        "ssh_sk",
+        "ssh_sk_verified",
+        "terminal"
+      ],
       "terminal_requires_layer2_verified": true,
-      "open_decision_ids": ["DEC-SP6-P01", "DEC-SP6-P05"],
+      "open_decision_ids": [
+        "DEC-SP6-P01",
+        "DEC-SP6-P05"
+      ],
       "q25_constraint": "Promotes store scope only (no harness dir files); mandatory project-content check",
       "required_evidence": ">=2 independent verified tool_observed proofs + project_content_clean=true",
       "open_policy_notes": "LOW risk when text-only + project_content_clean=true; HIGH if script/exec attached."
@@ -228,17 +328,28 @@
       "component": "c6",
       "component_name": "skill (publish to public bundle)",
       "channel": "dynamic",
-      "trigger_signals": ["skill_publish_to_public"],
+      "trigger_signals": [
+        "skill_publish_to_public"
+      ],
       "requires_change_proposal": true,
       "bypass_reason": null,
       "scope": "public",
-      "affected_resources": ["store:skill_public_publish_candidate"],
+      "affected_resources": [
+        "store:skill_public_publish_candidate"
+      ],
       "default_risk_level": "high",
       "risk_policy_version": 1,
       "approval_action": "skill_publish",
-      "expected_channels": ["passkey_uv", "ssh_key", "ssh_sk", "ssh_sk_verified"],
+      "expected_channels": [
+        "passkey_uv",
+        "ssh_key",
+        "ssh_sk",
+        "ssh_sk_verified"
+      ],
       "terminal_requires_layer2_verified": false,
-      "open_decision_ids": ["DEC-SP6-P03"],
+      "open_decision_ids": [
+        "DEC-SP6-P03"
+      ],
       "q25_constraint": "Q25 path check + binds skill.full_ref & sorted resource_digests incl. skill_scope; no direct public egress",
       "required_evidence": ">=2 verified proofs + project_content_clean=true -> skill_head_updated=True; Stream C enforces O1/manifest/revocation",
       "open_policy_notes": "Runtime enforces Q25 path check, binds skill.full_ref + sorted resource_digests (incl. skill_scope), requires project_content_clean=true, and outputs skill_head_updated=true; Stream C enforces O1/manifest/rights/revocation egress."
@@ -248,17 +359,29 @@
       "component": "c7",
       "component_name": "script",
       "channel": "static",
-      "trigger_signals": ["script_automation_candidate"],
+      "trigger_signals": [
+        "script_automation_candidate"
+      ],
       "requires_change_proposal": true,
       "bypass_reason": null,
       "scope": "checkout",
-      "affected_resources": ["scripts/verify_build.py"],
+      "affected_resources": [
+        "scripts/verify_build.py"
+      ],
       "default_risk_level": "high",
       "risk_policy_version": 1,
       "approval_action": "approve",
-      "expected_channels": ["passkey_uv", "ssh_key", "ssh_sk", "ssh_sk_verified"],
+      "expected_channels": [
+        "passkey_uv",
+        "ssh_key",
+        "ssh_sk",
+        "ssh_sk_verified"
+      ],
       "terminal_requires_layer2_verified": false,
-      "open_decision_ids": ["DEC-SP6-P01", "DEC-SP6-P03"],
+      "open_decision_ids": [
+        "DEC-SP6-P01",
+        "DEC-SP6-P03"
+      ],
       "q25_constraint": "Repo-relative script target outside skill/internal dirs; never inside .git/ or skill dirs",
       "required_evidence": ">=2 independent verified tool_observed proofs",
       "open_policy_notes": "Executable script outside skill/internal dirs; always HIGH risk."
@@ -268,17 +391,31 @@
       "component": "c8",
       "component_name": "plugin / hook / MCP config",
       "channel": "static",
-      "trigger_signals": ["harness_config_or_hook_update"],
+      "trigger_signals": [
+        "harness_config_or_hook_update"
+      ],
       "requires_change_proposal": true,
       "bypass_reason": null,
       "scope": "checkout",
-      "affected_resources": [".mcp.json#mcpServers.super-brain", ".codex/hooks.json#hooks.PreToolUse", ".codex/config.toml"],
+      "affected_resources": [
+        ".mcp.json#mcpServers.super-brain",
+        ".codex/hooks.json#hooks.PreToolUse",
+        ".codex/config.toml"
+      ],
       "default_risk_level": "high",
       "risk_policy_version": 1,
       "approval_action": "approve",
-      "expected_channels": ["passkey_uv", "ssh_key", "ssh_sk", "ssh_sk_verified"],
+      "expected_channels": [
+        "passkey_uv",
+        "ssh_key",
+        "ssh_sk",
+        "ssh_sk_verified"
+      ],
       "terminal_requires_layer2_verified": false,
-      "open_decision_ids": ["DEC-SP6-P01", "DEC-SP6-P03"],
+      "open_decision_ids": [
+        "DEC-SP6-P01",
+        "DEC-SP6-P03"
+      ],
       "q25_constraint": "Managed JSON/TOML slice outside skill/internal dirs",
       "required_evidence": ">=2 independent verified tool_observed proofs",
       "open_policy_notes": "Always HIGH risk; managed JSON/TOML slice outside skill/internal dirs."

@@ -12,6 +12,7 @@ from superbrain.domain.measurement.holdout import (
     BASE_COMMIT,
     SPEC_PATH,
     SPEC_SHA256,
+    AlphaSpendingLedger,
     CausalConclusion,
     DeliveryRequest,
     DeploymentMode,
@@ -421,10 +422,12 @@ def _resolve_open_decisions(
 ) -> tuple[OpenPolicyDecisionRef, ...]:
     if open_decisions is None:
         return default_open_policy_decisions()
-    if (not isinstance(open_decisions, Sequence) or isinstance(open_decisions, (str, bytes, bytearray, memoryview))
-            or not all(isinstance(d, OpenPolicyDecisionRef) for d in open_decisions)):
+    if not isinstance(open_decisions, Sequence) or isinstance(open_decisions, (str, bytes, bytearray, memoryview)):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid open_decisions")
-    return tuple(open_decisions)
+    items = tuple(open_decisions)
+    if not all(isinstance(d, OpenPolicyDecisionRef) for d in items):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid open_decisions")
+    return items
 def holdout_evaluation_to_dto(
     evaluation: HoldoutBatchEvaluation, *, open_decisions: Sequence[OpenPolicyDecisionRef] | None = None
 ) -> HoldoutStudyReportDto:
@@ -461,17 +464,15 @@ def option_comparison_to_dto(
 
 
 def build_holdout_report(
-    observations: Sequence[HoldoutTrialObservation],
-    *,
-    deployment_mode: DeploymentMode = DeploymentMode.SINGLE_USER,
-    gate_config: QualityGateConfig | None = None,
-    peeking: PeekingContext | None = None,
+    observations: Sequence[HoldoutTrialObservation], *, deployment_mode: DeploymentMode = DeploymentMode.SINGLE_USER,
+    gate_config: QualityGateConfig | None = None, peeking: PeekingContext | None = None,
     open_decisions: Sequence[OpenPolicyDecisionRef] | None = None,
+    alpha_ledger: AlphaSpendingLedger | None = None, study_id: str | None = None,
 ) -> HoldoutStudyReportDto:
     """Evaluate trial observations and return a typed canonical-JSON-capable holdout report DTO."""
     evaluation = evaluate_holdout_batch(
-        observations, deployment_mode=deployment_mode, gate_config=gate_config, peeking=peeking
-    )
+        observations, deployment_mode=deployment_mode, gate_config=gate_config, peeking=peeking,
+        alpha_ledger=alpha_ledger, study_id=study_id)
     return holdout_evaluation_to_dto(evaluation, open_decisions=open_decisions)
 
 

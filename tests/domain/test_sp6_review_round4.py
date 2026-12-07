@@ -109,6 +109,7 @@ def test_round4_p1_deep_benign_paths_and_d6_negative_twins() -> None:
             staged, export_id=f"exp-{idx}", approval=_sign(staged, pol, (cand.skill_ref,), dest),
             current_candidates=[cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
             now=NOW, completed_at=DONE_TS, emit_fn=lambda a, dst=emitted: dst.append(a) or True,
+            dispatch_now_fn=lambda: NOW,
             on_intent_committed=lambda p, lk, dst=committed: dst.append((p, lk)),
             on_export_completed=_done_ok,
             pre_emit_state_fn=lambda c=committed, m=mat: (c[-1][0], m, None, c[-1][1]),
@@ -177,7 +178,7 @@ def test_round4_p1_deep_benign_paths_and_d6_negative_twins() -> None:
             raw_staged, export_id="exp-bad", approval=_sign(raw_staged, pol, (cand.skill_ref,), DEST),
             current_candidates=[cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
             now=NOW, completed_at=DONE_TS, filter_policy=custom_policy,
-            emit_fn=lambda a, dst=bad_emitted: dst.append(a) or True,
+            emit_fn=lambda a, dst=bad_emitted: dst.append(a) or True, dispatch_now_fn=lambda: NOW,
             on_intent_committed=_rec_bad, on_export_completed=lambda _p, _b: None,
             pre_emit_state_fn=lambda c=bad_committed, p=pol, m=mat: (
                 c[-1][0] if c else p, m, None, c[-1][1] if c else pb.LockHwmState()),

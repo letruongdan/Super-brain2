@@ -222,7 +222,10 @@ def test_r32_b_normal_quantile_subnormal_peeking_fractions_and_margins() -> None
         ho.PeekingContext(2, 2, 50, False, True, 2 * _U, None), 3 * _U,
     ) == (True, 3 * _U)
     assert hs.evaluate_peeking_alpha(
-        ho.PeekingContext(2, 2, 50, False, True, 2 * _U, None), 4 * _U,
+        ho.PeekingContext(2, 2, 50, False, True, 2 * _U, (2 * _U, 2 * _U)), 3 * _U,
+    ) == (True, 3 * _U)
+    assert hs.evaluate_peeking_alpha(
+        ho.PeekingContext(2, 2, 50, False, True, 2 * _U, (2 * _U, 2 * _U)), 4 * _U,
     ) == (False, 2 * _U)
     big_p = ho.PeekingContext(10**309, 1, 50, False, True, 0.01, None)
     assert big_p.has_violation_for(0.05) is True

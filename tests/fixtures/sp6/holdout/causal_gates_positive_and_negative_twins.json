@@ -6,7 +6,7 @@
   "open_policy_decisions": [
     {
       "decision_id": "D-H6",
-      "question": "Quality gate thresholds for causal (nh\u00e2n qu\u1ea3) unlock",
+      "question": "Quality gate thresholds for causal (nhân quả) unlock",
       "status": "recommended_pending_signoff"
     },
     {
@@ -2607,7 +2607,7 @@
         "causal_claim_permitted": true,
         "causal_benefit_supported": true,
         "dormant_recommended": false,
-        "evidence_label": "nh\u00e2n qu\u1ea3",
+        "evidence_label": "nhân quả",
         "conclusion": "causal_benefit_supported",
         "failed_gate_codes": []
       }
@@ -5096,9 +5096,9 @@
         "causal_claim_permitted": false,
         "causal_benefit_supported": false,
         "dormant_recommended": false,
-        "evidence_label": "t\u01b0\u01a1ng quan",
+        "evidence_label": "tương quan",
         "conclusion": "pipeline_valid_quality_failed",
-        "required_failed_codes": [
+        "failed_gate_codes": [
           "excessive_missingness",
           "differential_missingness"
         ]
@@ -8963,11 +8963,12 @@
         "pipeline_has_valid_assignments": true,
         "causal_claim_permitted": false,
         "causal_benefit_supported": false,
-        "evidence_label": "t\u01b0\u01a1ng quan",
+        "evidence_label": "tương quan",
         "conclusion": "pipeline_valid_quality_failed",
-        "required_failed_codes": [
+        "failed_gate_codes": [
           "arm_imbalance_srm"
-        ]
+        ],
+        "dormant_recommended": false
       }
     },
     {
@@ -11549,11 +11550,12 @@
         "pipeline_has_valid_assignments": true,
         "causal_claim_permitted": false,
         "causal_benefit_supported": false,
-        "evidence_label": "t\u01b0\u01a1ng quan",
+        "evidence_label": "tương quan",
         "conclusion": "pipeline_valid_quality_failed",
-        "required_failed_codes": [
+        "failed_gate_codes": [
           "low_exposure_coverage"
-        ]
+        ],
+        "dormant_recommended": false
       }
     },
     {
@@ -14136,12 +14138,13 @@
         "pipeline_has_valid_assignments": true,
         "causal_claim_permitted": false,
         "causal_benefit_supported": false,
-        "evidence_label": "t\u01b0\u01a1ng quan",
+        "evidence_label": "tương quan",
         "conclusion": "pipeline_valid_quality_failed",
-        "required_failed_codes": [
+        "failed_gate_codes": [
           "carryover_violation",
           "peeking_violation"
-        ]
+        ],
+        "dormant_recommended": false
       }
     },
     {
@@ -16723,11 +16726,12 @@
         "pipeline_has_valid_assignments": true,
         "causal_claim_permitted": false,
         "causal_benefit_supported": false,
-        "evidence_label": "t\u01b0\u01a1ng quan",
+        "evidence_label": "tương quan",
         "conclusion": "q7_single_user_deferred",
-        "required_failed_codes": [
+        "failed_gate_codes": [
           "q7_single_user_deferred"
-        ]
+        ],
+        "dormant_recommended": false
       }
     },
     {
@@ -18605,11 +18609,12 @@
         "pipeline_has_valid_assignments": true,
         "causal_claim_permitted": false,
         "causal_benefit_supported": false,
-        "evidence_label": "t\u01b0\u01a1ng quan",
+        "evidence_label": "tương quan",
         "conclusion": "insufficient_sample",
-        "required_failed_codes": [
+        "failed_gate_codes": [
           "insufficient_sample"
-        ]
+        ],
+        "dormant_recommended": false
       }
     },
     {
@@ -21192,7 +21197,7 @@
         "causal_claim_permitted": true,
         "causal_benefit_supported": false,
         "dormant_recommended": true,
-        "evidence_label": "nh\u00e2n qu\u1ea3",
+        "evidence_label": "nhân quả",
         "conclusion": "causal_harm_dormant_recommended",
         "failed_gate_codes": []
       }
@@ -23650,9 +23655,9 @@
         "causal_claim_permitted": false,
         "causal_benefit_supported": false,
         "dormant_recommended": false,
-        "evidence_label": "t\u01b0\u01a1ng quan",
+        "evidence_label": "tương quan",
         "conclusion": "pipeline_valid_quality_failed",
-        "required_failed_codes": [
+        "failed_gate_codes": [
           "excessive_missingness",
           "differential_missingness"
         ]

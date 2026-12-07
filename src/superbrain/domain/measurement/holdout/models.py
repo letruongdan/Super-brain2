@@ -16,20 +16,17 @@ from superbrain.core.kernel import (
     require_sha256_digest,
 )
 from superbrain.domain.measurement.holdout._stats import evaluate_peeking_alpha
-from superbrain.domain.measurement.holdout._validate import (
-    _DictMixin as _DictMixin,
-)
+from superbrain.domain.measurement.holdout._validate import _DictMixin as _DictMixin
 from superbrain.domain.measurement.holdout._validate import (
     compute_request_digest_for_fields,
+    require_str_keys,
     validate_candidate_arm_invariants,
     validate_delivery_envelope,
     validate_delivery_mode_arms,
     validate_focal_strategy,
     validate_peeking_fields,
 )
-from superbrain.domain.measurement.holdout._validate import (
-    dataclass_to_dict as dataclass_to_dict,
-)
+from superbrain.domain.measurement.holdout._validate import dataclass_to_dict as dataclass_to_dict
 from superbrain.domain.measurement.holdout._validate import (
     require_attrs as _require_attrs,
 )
@@ -170,7 +167,8 @@ class LessonRef(_DictMixin):
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, JsonValue]) -> LessonRef:
-        if not isinstance(raw, Mapping) or set(raw) != {"lesson_id", "revision_epoch", "revision", "digest"}:
+        require_str_keys(raw, label="lesson_ref")
+        if set(raw) != {"lesson_id", "revision_epoch", "revision", "digest"}:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid lesson_ref")
         return cls(require_opaque_id(raw["lesson_id"], label="lesson_id"),
                    require_non_negative_int(raw["revision_epoch"]),

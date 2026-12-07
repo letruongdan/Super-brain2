@@ -84,22 +84,10 @@ OPEN_POLICY_DECISIONS: tuple[OpenPolicyDecision, ...] = (
 
 
 def _rule(
-    row_id: str,
-    component: ComponentId,
-    name: str,
-    channel: DeliveryChannel,
-    signals: tuple[SignalKind, ...],
-    *,
-    proposal: bool,
-    bypass: str | None = None,
-    risk: RiskLevel | None = None,
-    action: ApprovalAction | None = None,
-    channels: str,
-    layer2: str,
-    q25: str,
-    evidence: str,
-    refs: tuple[str, ...],
-    decisions: tuple[str, ...],
+    row_id: str, component: ComponentId, name: str, channel: DeliveryChannel, signals: tuple[SignalKind, ...],
+    *, proposal: bool, bypass: str | None = None, risk: RiskLevel | None = None,
+    action: ApprovalAction | None = None, channels: str, layer2: str, q25: str, evidence: str,
+    refs: tuple[str, ...], decisions: tuple[str, ...],
 ) -> EligibilityRule:
     return EligibilityRule(
         row_id=row_id, component=component, component_name=name, channel=channel, trigger_signals=signals,
@@ -113,9 +101,12 @@ COMPONENT_ELIGIBILITY_MATRIX: tuple[EligibilityRule, ...] = (
     _rule(
         "c1-static-guidance-block", ComponentId.C1, "rule / system prompt", DeliveryChannel.STATIC,
         (SignalKind.REPEATED_USER_CORRECTIONS,), proposal=True, risk=RiskLevel.LOW, action=ApprovalAction.APPROVE,
-        channels="SIGNER_CHANNELS (+ terminal iff risk==low AND >=1 shell harness AND all shell L2 == verified)",
-        layer2="terminal requires >=1 shell harness and all shell harnesses Layer2State.VERIFIED",
-        q25="Managed Markdown block only (CLAUDE.md/AGENTS.md); never inside skill/internal dirs",
+        channels=(
+            "SIGNER_CHANNELS (+ terminal iff Managed Markdown w/ slice & risk==low & "
+            ">=1 shell harness AND all shell L2 == verified; RAW -> HIGH SIGNER_CHANNELS only)"
+        ),
+        layer2="terminal requires Managed Markdown (not RAW), >=1 shell harness, & all shell Layer2State.VERIFIED",
+        q25="Managed Markdown (+slice) -> LOW; RAW -> HIGH; managed non-RAW missing slice rejected; no skill dirs",
         evidence=">=2 independent tool_observed (or user_confirmed for preference)",
         refs=("§11.1", "§11.2", "§11.3"), decisions=("DEC-SP6-P01", "DEC-SP6-P02", "DEC-SP6-P05"),
     ),
@@ -152,10 +143,12 @@ COMPONENT_ELIGIBILITY_MATRIX: tuple[EligibilityRule, ...] = (
         "c4-static-guidance-block", ComponentId.C4, "tool guidance (static managed block)", DeliveryChannel.STATIC,
         (SignalKind.TOOL_GUIDANCE_UPDATE, SignalKind.REPEATED_USER_CORRECTIONS),
         proposal=True, risk=RiskLevel.LOW, action=ApprovalAction.APPROVE,
-        channels="SIGNER_CHANNELS (+ terminal iff risk==low AND >=1 shell harness AND all shell L2 == verified "
-                 "and no script/cmd/outside)",
-        layer2="terminal requires >=1 shell harness and all shell harnesses Layer2State.VERIFIED",
-        q25="Managed Markdown block only; upgrades to HIGH if command_ref/exec/outside_block",
+        channels=(
+            "SIGNER_CHANNELS (+ terminal iff Managed Markdown w/ slice & risk==low & "
+            ">=1 shell harness AND all shell L2 == verified; RAW -> HIGH SIGNER_CHANNELS only)"
+        ),
+        layer2="terminal requires Managed Markdown (not RAW), >=1 shell harness, & all shell Layer2State.VERIFIED",
+        q25="Managed Markdown (+slice) -> LOW; RAW -> HIGH; managed without slice rejected; no skill dirs",
         evidence=">=2 independent tool_observed (or user_confirmed for preference)",
         refs=("§11.1", "§11.3"), decisions=("DEC-SP6-P01", "DEC-SP6-P02", "DEC-SP6-P05"),
     ),
