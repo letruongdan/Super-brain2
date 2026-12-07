@@ -144,7 +144,7 @@ def contains_host_path(value: str) -> bool:
         tok = stream[k]
         if not tok:
             cur_next = _TOK_URL
-        elif not tok.isspace():
+        elif tok not in (" ", "\t"):
             cur_next = _TOK_WORD if (tok.isalnum() or tok == "+") else _TOK_PUNCT
     prev_kind = _TOK_NONE
     for k, tok in enumerate(stream):
@@ -156,8 +156,8 @@ def contains_host_path(value: str) -> bool:
                 return True
         if tok == "/":
             if not (k > 0 and len(stream[k - 1]) == 1 and (stream[k - 1].isalnum() or stream[k - 1] in "_.+%-")):
-                prev_ws = k > 0 and len(stream[k - 1]) == 1 and stream[k - 1].isspace()
-                next_ws = k + 1 < m and len(stream[k + 1]) == 1 and stream[k + 1].isspace()
+                prev_ws = k > 0 and stream[k - 1] in (" ", "\t")
+                next_ws = k + 1 < m and stream[k + 1] in (" ", "\t")
                 valid_pair = (
                     (prev_kind == _TOK_WORD and next_kind[k] == _TOK_WORD)
                     or (prev_kind == _TOK_URL and next_kind[k] == _TOK_URL)
@@ -166,7 +166,7 @@ def contains_host_path(value: str) -> bool:
                     return True
         if not tok:
             prev_kind = _TOK_URL
-        elif not tok.isspace():
+        elif tok not in (" ", "\t"):
             prev_kind = _TOK_WORD if (tok.isalnum() or tok == "+") else _TOK_PUNCT
     return False
 

@@ -1466,11 +1466,11 @@ def _parse_inventory_entry_from_dict(
     except BrainError as exc:
         raise BrainError(
             ErrorCode.INTEGRITY_FAILURE, f"malformed inventory entry payload in {report_name}: {exc}"
-        ) from exc
-    except (KeyError, TypeError, ValueError) as exc:
+        ) from None
+    except (KeyError, TypeError, ValueError):
         raise BrainError(
             ErrorCode.INTEGRITY_FAILURE, f"malformed inventory entry payload in {report_name}: invalid entry field"
-        ) from exc
+        ) from None
 
 
 _INVENTORY_REPORT_KEYS = frozenset(
@@ -1495,12 +1495,12 @@ def _make_no_duplicate_pairs_hook(report_name: str) -> Callable[[list[tuple[str,
 
 
 def _read_bounded_regular_file(path: Path, *, max_bytes: int, report_name: str) -> bytes:
-    """Open ``path`` once without blocking on FIFOs, verify regular file via fstat(fd), and read <= max_bytes + 1."""
+    """Open ``path`` once without blocking on FIFOs, check fstat(fd), and read <= max_bytes + 1 raw bytes."""
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags)
-    except (FileNotFoundError, IsADirectoryError) as exc:
-        raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"missing inventory report: {report_name}") from exc
+    except (FileNotFoundError, IsADirectoryError):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"missing inventory report: {report_name}") from None
     except OSError as exc:
         if sys.platform == "win32" and isinstance(exc, PermissionError):
             try:
@@ -1508,28 +1508,32 @@ def _read_bounded_regular_file(path: Path, *, max_bytes: int, report_name: str) 
             except OSError:
                 is_dir = False
             if is_dir:
-                raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"missing inventory report: {report_name}") from exc
-        raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"corrupt or truncated inventory report: {report_name}") from exc
+                raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"missing inventory report: {report_name}") from None
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"corrupt or truncated inventory report: {report_name}") from None
     try:
         st = os.fstat(fd)
         if stat.S_ISDIR(st.st_mode):
             raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"missing inventory report: {report_name}")
         if not stat.S_ISREG(st.st_mode):
             raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"corrupt or truncated inventory report: {report_name}")
-        handle = os.fdopen(fd, "rb")
-        fd = -1
-        with handle:
-            raw = handle.read(max_bytes + 1)
+        chunks: list[bytes] = []
+        total = 0
+        cap_plus_one = max_bytes + 1
+        while total < cap_plus_one:
+            chunk = os.read(fd, cap_plus_one - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
     except BrainError:
         raise
-    except OSError as exc:
-        raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"corrupt or truncated inventory report: {report_name}") from exc
+    except OSError:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"corrupt or truncated inventory report: {report_name}") from None
     finally:
-        if fd >= 0:
-            os.close(fd)
-    if len(raw) > max_bytes:
+        os.close(fd)
+    if total > max_bytes:
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"oversized inventory report: {report_name}")
-    return raw
+    return b"".join(chunks)
 
 
 def load_verified_inventory_generation(
@@ -1561,8 +1565,10 @@ def load_verified_inventory_generation(
                     object_pairs_hook=_make_no_duplicate_pairs_hook(name),
                     parse_constant=_reject_json_constant,
                 )
-            except (UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError) as exc:
-                raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"corrupt or truncated inventory report: {name}") from exc
+            except (UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError):
+                raise BrainError(
+                    ErrorCode.INTEGRITY_FAILURE, f"corrupt or truncated inventory report: {name}"
+                ) from None
             if not isinstance(doc, dict):
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"invalid inventory object: {name}")
             if type(doc.get("schema_version")) is not int or doc.get("schema_version") != CATALOG_SCHEMA_VERSION:
@@ -1634,7 +1640,10 @@ def load_verified_inventory_generation(
     expected_dec = _build_decisions_report(agency_entries, local_entries, gen_timestamps[0]).to_dict()
     cast(dict[str, JsonValue], expected_dec["summary"])["source_report_digests"] = expected_linked
     if not _strict_json_equal(dec_doc, expected_dec):
-        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "decisions report fails derivation or schema verification")
+        raise BrainError(
+            ErrorCode.INTEGRITY_FAILURE,
+            "decisions report fails derivation or schema verification in inventory_decisions_needed_v1.json",
+        )
     return agency_doc, local_doc, dec_doc, digests
 
 

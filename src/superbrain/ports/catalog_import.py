@@ -121,8 +121,8 @@ def _require_enum(raw: object, enum_cls: type[_EnumT]) -> _EnumT:
         raise _invalid()
     try:
         return enum_cls(raw)
-    except ValueError as err:
-        raise _invalid() from err
+    except ValueError:
+        raise _invalid() from None
 
 
 def require_str_tuple(raw: object, *, max_len: int = 512) -> tuple[str, ...]:
