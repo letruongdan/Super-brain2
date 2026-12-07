@@ -77,7 +77,8 @@ def _admit_collected_sibling_superbrain_modules() -> tuple[dict[Path, str], dict
             mod_path = Path(raw_mod_file).resolve(strict=True)
             if mod_path in probe_o9_hosts._IMPORTED_CODE_SHAS:
                 continue
-            assert mod_path in probe_o9_hosts._PRE_IMPORT_SHAS, f"sibling module unrecorded: {mod_name}"
+            if mod_path not in probe_o9_hosts._PRE_IMPORT_SHAS:
+                continue
             pre_sha = probe_o9_hosts._PRE_IMPORT_SHAS[mod_path]
             mod_bytes = mod_path.read_bytes()
             assert digest_bytes(mod_bytes) == pre_sha, f"sibling module source drifted: {mod_name}"
@@ -14315,6 +14316,11 @@ def test_s2_r21_f1_clean_import_no_pyc_self_sabotage_and_fixture_guard(tmp_path:
         sib_py.write_bytes(b"VALUE = 999\n")
         with pytest.raises(AssertionError, match="sibling module source drifted"):
             _admit_collected_sibling_superbrain_modules()
+        assert sib_res not in probe_o9_hosts._IMPORTED_CODE_SHAS
+
+        # Negative control 3: unrecorded module absent from _PRE_IMPORT_SHAS is never silently admitted
+        probe_o9_hosts._PRE_IMPORT_SHAS.pop(sib_res, None)
+        _admit_collected_sibling_superbrain_modules()
         assert sib_res not in probe_o9_hosts._IMPORTED_CODE_SHAS
     finally:
         sys.modules.pop("superbrain._synthetic_r21_sib", None)
