@@ -147,16 +147,18 @@ class HoldoutBatchEvaluation:
     pipeline_violations: tuple[str, ...]
 
     def to_dict(self) -> dict[str, JsonValue]:
-        excluded: dict[str, JsonValue] = {
-            "discover_out_of_scope": self.excluded_discover_count,
-            "excluded_always_show": self.excluded_safety_pref_handoff_count,
-            "skills_not_eligible": self.excluded_skill_count,
-            "inactive_filtered": self.excluded_inactive_count,
-            "non_focal_not_in_denominator": self.excluded_non_focal_count,
+        return {
+            "deployment_mode": self.deployment_mode.value, "num_hypotheses_tested": self.num_hypotheses_tested,
+            "evaluations": [e.to_dict() for e in self.evaluations],
+            "excluded_counts": {
+                "discover_out_of_scope": self.excluded_discover_count,
+                "excluded_always_show": self.excluded_safety_pref_handoff_count,
+                "skills_not_eligible": self.excluded_skill_count,
+                "inactive_filtered": self.excluded_inactive_count,
+                "non_focal_not_in_denominator": self.excluded_non_focal_count,
+            },
+            "pipeline_violations": list(self.pipeline_violations),
         }
-        return {"deployment_mode": self.deployment_mode.value, "num_hypotheses_tested": self.num_hypotheses_tested,
-                "evaluations": [e.to_dict() for e in self.evaluations], "excluded_counts": excluded,
-                "pipeline_violations": list(self.pipeline_violations)}
 
 
 def _build_exposure_subgroup(
@@ -180,10 +182,8 @@ def _evaluate_lesson_preliminary(
     policy_versions = sorted({t.policy_version for t in trials})
     policy_version = policy_versions[0] if len(policy_versions) == 1 else "mixed_policies"
     policy_modes = {t.policy_mode for t in trials}
-    raw_probs = [
-        t.assignment_probability if t.arm is HoldoutArm.HOLDOUT else 1.0 - t.assignment_probability
-        for t in trials
-    ]
+    raw_probs = [t.assignment_probability if t.arm is HoldoutArm.HOLDOUT else 1.0 - t.assignment_probability
+                 for t in trials]
     lesson_viols: list[str] = []
     if trials:
         if len(policy_versions) != 1:
@@ -250,7 +250,7 @@ def _evaluate_lesson_preliminary(
     carryover_rate = (sum(1 for t in trials if t.carryover_detected) / float(total_trials)) if total_trials > 0 else 0.0
     has_adj_alpha = (
         peeking.sequential_alpha_spent and peeking.sequential_adjusted_alpha is not None
-        and peeking.sequential_adjusted_alpha < g.alpha
+        and peeking.sequential_adjusted_alpha <= (g.alpha / float(peeking.peek_count))
     )
     peeking_ok = (not peeking.stopped_early_on_significance) and (
         g.allow_uncorrected_peeking or peeking.peek_count <= peeking.allowed_peeks or has_adj_alpha
@@ -263,7 +263,7 @@ def _evaluate_lesson_preliminary(
     )
     dec_ci_lo, dec_ci_hi = (
         (ci_low, ci_high)
-        if abs(eff_alpha - 0.05) < 1e-12
+        if eff_alpha == 0.05
         else (newcombe_diff_ci(show_succ, n1, holdout_succ, n0, normal_z_for_alpha(eff_alpha))
               if ate_diff is not None else (None, None))
     )
@@ -275,7 +275,10 @@ def _evaluate_lesson_preliminary(
     fmt = format_probability_or_rate
     exp_fmt, srm_fmt = fmt(expected_p, decimals=3), fmt(srm_p, decimals=6)
     srm_obs = f"srm_p={srm_fmt} (show={show_total},holdout={holdout_total},p={exp_fmt})"
-    peek_obs = f"peeks={peeking.peek_count}/{peeking.allowed_peeks},early={peeking.stopped_early_on_significance}"
+    peek_obs = (
+        f"peeks={peeking.peek_count}/{peeking.allowed_peeks},spent={peeking.sequential_alpha_spent},"
+        f"adj={peeking.sequential_adjusted_alpha},eff={eff_alpha},early={peeking.stopped_early_on_significance}"
+    )
     integ_obs = "clean" if pipeline_valid else ",".join(sorted(set(violations)))
     leak_ok = (leakage_cnt == 0) and (inactive_leak_cnt == 0)
     leak_obs = (f"leakage={fmt(leakage_rate)},inactive_leaks={inactive_leak_cnt}" if inactive_leak_cnt > 0
@@ -299,7 +302,9 @@ def _evaluate_lesson_preliminary(
              f"<={fmt(g.max_holdout_exposure_leakage_rate)}", "holdout_contamination"),
         _chk("carryover_bound", carryover_rate <= g.max_carryover_violation_rate,
              f"carryover={fmt(carryover_rate)}", f"<={fmt(g.max_carryover_violation_rate)}", "carryover_violation"),
-        _chk("peeking_discipline", peeking_ok, peek_obs, "within_alpha_plan", "peeking_violation"),
+        _chk("peeking_discipline", peeking_ok, peek_obs,
+             f"<=alpha/{peeking.peek_count}" if peeking.peek_count > peeking.allowed_peeks else "within_alpha_plan",
+             "peeking_violation"),
     )
     s_rep_n, s_rep_r = _flag_rate(show_trials, "repeat_error")
     h_rep_n, h_rep_r = _flag_rate(holdout_trials, "repeat_error")
@@ -395,11 +400,11 @@ def evaluate_holdout_batch(
         life = obs.lifecycle_state
         is_inact = bucket == "inactive" or (life is not None and life.value != "active")
         if not is_inact and obs.prepare_task_mode is PrepareTaskMode.WORK:
+            task_modes.setdefault(obs.task_id, set()).add(obs.policy_mode)
+            task_policy_sigs.setdefault(obs.task_id, set()).add(
+                (obs.policy_mode, obs.policy_version, obs.seed, obs.focal_strategy))
             if obs.in_denominator or obs.arm in (HoldoutArm.SHOW, HoldoutArm.HOLDOUT):
-                task_modes.setdefault(obs.task_id, set()).add(obs.policy_mode)
                 task_mode_refs.setdefault(obs.task_id, set()).add(obs.lesson_ref)
-                task_policy_sigs.setdefault(obs.task_id, set()).add(
-                    (obs.policy_mode, obs.policy_version, obs.seed, obs.focal_strategy))
                 task_policy_refs.setdefault(obs.task_id, set()).add(obs.lesson_ref)
             if obs.policy_mode is HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK and obs.in_denominator:
                 opt1_denom_refs.setdefault(obs.task_id, set()).add(obs.lesson_ref)
@@ -437,10 +442,10 @@ def evaluate_holdout_batch(
             for ref in task_policy_refs.get(tid, ()):
                 lesson_extra_viols.setdefault(ref, []).append("inconsistent_task_assignment")
     for tid in set(opt1_denom_refs) | set(opt1_held_refs):
-        d_refs, h_refs = opt1_denom_refs.get(tid, set()), opt1_held_refs.get(tid, set())
-        if len(d_refs) > 1 or len(h_refs) > 1:
+        union_refs = opt1_denom_refs.get(tid, set()) | opt1_held_refs.get(tid, set())
+        if len(union_refs) > 1:
             all_batch_violations.add("option_i_multiple_lessons_in_task")
-            for ref in d_refs | h_refs:
+            for ref in union_refs:
                 lesson_extra_viols.setdefault(ref, []).append("option_i_multiple_lessons_in_task")
     for lref, h_tasks in all_holdout_tasks.items():
         if leaked := (h_tasks & all_exposed_tasks.get(lref, set())):
@@ -452,15 +457,12 @@ def evaluate_holdout_batch(
         set(by_lesson_task) | set(inactive_leak_tasks) | set(mixed_holdout_leak_tasks)
         | inconsistent_refs | set(lesson_extra_viols), key=lambda r: r.sort_key())
     for lref in evaluated_refs:
-        if lref in inconsistent_refs:
+        if any((lref, tid) in non_rand_rows for tid in by_lesson_task.get(lref, {})) or lref in inconsistent_refs:
             lesson_extra_viols.setdefault(lref, []).append("inconsistent_task_assignment")
             all_batch_violations.add("inconsistent_task_assignment")
         if lref in inactive_leak_tasks:
             lesson_extra_viols.setdefault(lref, []).append("inactive_lesson_exposure_recorded")
             all_batch_violations.add("inactive_lesson_exposure_recorded")
-        if any((lref, tid) in non_rand_rows for tid in by_lesson_task.get(lref, {})):
-            lesson_extra_viols.setdefault(lref, []).append("inconsistent_task_assignment")
-            all_batch_violations.add("inconsistent_task_assignment")
     prelims: list[tuple[LessonHoldoutEvaluation, float, float | None, float | None]] = []
     raw_p_indices, raw_p_values = list[int](), list[float]()
     for lesson_ref in evaluated_refs:
@@ -479,7 +481,7 @@ def evaluate_holdout_batch(
             holdout_leak_tasks=frozenset(mixed_holdout_leak_tasks.get(lesson_ref, ())),
             all_holdout_tasks=frozenset(all_holdout_tasks.get(lesson_ref, ())))
         all_batch_violations.update(lesson_viols)
-        if raw_p is not None:
+        if raw_p is not None and prelim.pipeline_has_valid_assignments:
             raw_p_indices.append(len(prelims))
             raw_p_values.append(raw_p)
         prelims.append((prelim, eff_alpha, dec_ci_lo, dec_ci_hi))

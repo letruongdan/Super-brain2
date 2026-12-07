@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import fields
@@ -47,6 +48,17 @@ def require_idempotency_key(value: object) -> str:
     if not isinstance(value, str) or IDEMPOTENCY_KEY_RE.fullmatch(value) is None:
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid idempotency_key")
     return value
+
+
+def deterministic_unit_float(seed: int, policy_version: str, domain: str, key_payload: JsonValue) -> float:
+    """Return a deterministic uniform float in ``[0.0, 1.0)`` via SHA-256 over canonical JSON."""
+    if type(seed) is not int:
+        raise BrainError(ErrorCode.INVALID_INPUT, "seed must be strict int")
+    payload: dict[str, JsonValue] = {
+        "seed": seed, "policy_version": policy_version, "domain": domain, "key": key_payload,
+    }
+    validate_json(payload, reject_floats=True)
+    return (int.from_bytes(hashlib.sha256(canonical_json(payload)).digest()[:8], "big") >> 11) / float(1 << 53)
 
 
 def compute_request_digest_for_fields(

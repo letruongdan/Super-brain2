@@ -36,6 +36,9 @@ from superbrain.domain.improvement.public_bundle._publish_verify import (
 from superbrain.domain.improvement.public_bundle._publish_verify import (
     filter_utf8 as _filter_utf8,
 )
+from superbrain.domain.improvement.public_bundle._publish_verify import (
+    read_post_emit_state_for_completion as _read_post_emit_state,
+)
 from superbrain.domain.improvement.public_bundle._publish_verify import rej_if as _rej_if
 from superbrain.domain.improvement.public_bundle._publish_verify import (
     require_export_ready as _require_export_ready,
@@ -164,6 +167,8 @@ class StagedPublicBundle:
                 or not isinstance(self.approval_resource_digests, tuple)
                 or not all(isinstance(d, ResourceDigest) for d in self.approval_resource_digests)):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid staged public bundle")
+        self.manifest.validate_strict()
+        self.archive.validate_strict()
         _s = _m.RejectCode.APPROVAL_SUBJECT_MISMATCH
         _rej_if(self.archive.manifest != self.manifest or self.manifest_digest != self.manifest.manifest_digest()
                 or self.archive_digest != self.archive.archive_digest()
@@ -292,6 +297,8 @@ def verify_pre_publish(
     if not isinstance(rights_matrix, Mapping):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid rights_matrix")
     _rej_if(not current_candidates or len(current_candidates) > _m.MAX_BUNDLE_SKILLS, _m.RejectCode.INVALID_SCOPE)
+    staged.__post_init__()
+    approval.__post_init__()
     rights_frozen = freeze_mapping(rights_matrix)
     _chk_cands_and_rights(current_candidates, rights_frozen, main_store)
     bundle_license = _require_export_ready(policy, lock)
@@ -332,9 +339,7 @@ def publish_approved_bundle(
     on_intent_committed: Callable[[_rv.PolicyBundleState, _rv.LockHwmState], None] | None = None,
     on_export_completed: Callable[[_rv.PolicyBundleState], None] | None = None,
     archive_check_fn: Callable[[_m.PublicBundleArchive], None] | None = None,
-    pre_emit_state_fn: Callable[
-        [], tuple[_rv.PolicyBundleState, Mapping[str, _m.ResourceDistributionEntry], _rv.MainStoreSkillSnapshot | None]
-    ] | None = None,
+    pre_emit_state_fn: Callable[..., object] | None = None,
 ) -> PublishLifecycleOutcome:
     """Execute crash-safe publish: verify -> durable intent persistence -> pre-emit verify -> emit -> completion."""
     if type(crash_after_emit_before_complete) is not bool:
@@ -351,27 +356,36 @@ def publish_approved_bundle(
         raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "on_intent_committed persistence hook required before emit_fn")
     if emit_fn is not None and archive_check_fn is None:
         raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "archive_check_fn privacy gate required before emit_fn")
+    if emit_fn is not None and pre_emit_state_fn is None:
+        raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "pre_emit_state_fn required before emit_fn")
     verify_pre_publish(staged, approval=approval, current_candidates=current_candidates, policy=policy, lock=lock,
-                       rights_matrix=freeze_mapping(rights_matrix), now=now, filter_fn=filter_fn,
+                       rights_matrix=rights_matrix, now=now, filter_fn=filter_fn,
                        main_store=main_store, archive_check_fn=archive_check_fn)
     p_intent, lock_after = _rv.commit_export_intent(
         policy, lock, export_id=export_id, manifest=staged.manifest,
         skills=staged.skill_records, nonce=approval.message.nonce)
     if on_intent_committed is not None:
         on_intent_committed(p_intent, lock_after)
+    cur_pol, cur_lock = p_intent, lock_after
     if emit_fn is not None:
-        assert archive_check_fn is not None
-        _verify_post_commit_dispatch(
+        assert archive_check_fn is not None and pre_emit_state_fn is not None
+        cur_pol, cur_lock = _verify_post_commit_dispatch(
             staged, export_id=export_id, approval=approval, current_candidates=current_candidates,
-            p_intent=p_intent, lock_after=lock_after, rights_matrix=rights_matrix, filter_fn=filter_fn,
-            main_store=main_store, archive_check_fn=archive_check_fn, pre_emit_state_fn=pre_emit_state_fn,
+            p_intent=p_intent, lock_after=lock_after, filter_fn=filter_fn, main_store=main_store,
+            archive_check_fn=archive_check_fn, pre_emit_state_fn=pre_emit_state_fn,
             src_digest_fn=compute_skill_source_digest)
     if (emit_fn is None or emit_fn(staged.archive) is not True
             or crash_after_emit_before_complete or on_export_completed is None):
-        return PublishLifecycleOutcome(export_id, p_intent, lock_after, staged.archive, False)
-    p_done = _rv.record_export_completed(p_intent, export_id=export_id, completed_at=completed_at)
+        return PublishLifecycleOutcome(export_id, cur_pol, cur_lock, staged.archive, False)
+    fin_state = _read_post_emit_state(
+        pre_emit_state_fn, p_intent, cur_pol, cur_lock, export_id=export_id) if pre_emit_state_fn is not None else (
+        cur_pol, cur_lock)
+    if fin_state is None:
+        return PublishLifecycleOutcome(export_id, cur_pol, cur_lock, staged.archive, False)
+    fin_pol, fin_lock = fin_state
+    p_done = _rv.record_export_completed(fin_pol, export_id=export_id, completed_at=completed_at)
     try:
         on_export_completed(p_done)
     except Exception:  # noqa: BLE001 — fail closed to MAYBE_EXPORTED on any post-emit callback error
-        return PublishLifecycleOutcome(export_id, p_intent, lock_after, staged.archive, False)
-    return PublishLifecycleOutcome(export_id, p_done, lock_after, staged.archive, True)
+        return PublishLifecycleOutcome(export_id, fin_pol, fin_lock, staged.archive, False)
+    return PublishLifecycleOutcome(export_id, p_done, fin_lock, staged.archive, True)

@@ -47,32 +47,27 @@ def _sign_pub(st: pb.StagedPublicBundle, pol: pb.PolicyBundleState, *, nonce: st
     msg = ka.ApprovalMessage(pol.store_id, pol.owner_id, pol.trust_generation, ka.ApprovalAction.SKILL_PUBLISH,
                              st.approval_subject_id, 1, st.approval_resource_digests, (), ka.RiskLevel.HIGH,
                              pol.risk_policy_version, ka.RecoveryScope.NONE, nonce, _NOW + timedelta(minutes=10))
-    return pb.SkillPublishApproval("apr-pb", "dan", ka.ApprovalChannel.PASSKEY_UV, ka.AssuranceLevel.HUMAN_VERIFIED,
-                                   msg, _DEST, st.manifest_digest, dict(st.filtered_bytes_by_path),
-                                   tuple(r.source_skill_ref for r in st.skill_records))
-
-
+    return pb.SkillPublishApproval(
+        "apr-pb", "dan", ka.ApprovalChannel.PASSKEY_UV, ka.AssuranceLevel.HUMAN_VERIFIED, msg,
+        _DEST, st.manifest_digest, dict(st.filtered_bytes_by_path),
+        tuple(r.source_skill_ref for r in st.skill_records))
 def _rec_app(pol: pb.PolicyBundleState, subj: str, nonce: str = "nr-1") -> ka.ApprovalMessage:
     return ka.ApprovalMessage(pol.store_id, pol.owner_id, pol.trust_generation, ka.ApprovalAction.POLICY_CHANGE,
                               subj, 1, (kern.ResourceDigest("reconcile", _D1),), (), ka.RiskLevel.HIGH,
                               pol.risk_policy_version, ka.RecoveryScope.NONE, nonce, _NOW + timedelta(minutes=10))
-
-
-def _c6_world_and_req(
-    sig: pg.SignalKind = pg.SignalKind.REPEATED_SUCCESSFUL_STRATEGY, scope: pg.ProposalScope = pg.ProposalScope.PROJECT,
-    *, extra_res: tuple[kern.ResourceDigest, ...] = (), trust_gen: int = 2,
-):
+def _c6_world_and_req(sig: pg.SignalKind = pg.SignalKind.REPEATED_SUCCESSFUL_STRATEGY,
+                      scope: pg.ProposalScope = pg.ProposalScope.PROJECT,
+                      *, extra_res: tuple[kern.ResourceDigest, ...] = (), trust_gen: int = 2):
     pol = pg.PolicySnapshot("st-1", "dan", "repo-1", trust_gen, 1, ka.RISK_POLICY_VERSION, RepoFlags(),
                             connected_harnesses=(pg.ConnectedHarnessState("cc", "1.0", _D1, ka.Layer2State.VERIFIED),))
     res = extra_res or (kern.ResourceDigest("scripts/run.py", _D1),)
     scripted = sig is pg.SignalKind.REPEATED_SUCCESSFUL_STRATEGY
     sk = pg.SkillRevisionSpec("sk-c6", 0, 1, _D1, has_executable=scripted, project_content_clean=True,
                               resource_digests=res, target_scope=scope)
-    ev = tuple(
-        pg.EvidenceItem(f"e-{i}", "dan", "repo-1", f"t-{i}", f"s-{i}", pg.EvidenceChannel.CAPTURE_ADAPTER,
-                        pg.ClaimType.TECHNICAL, _D1, "verified_host", native_host_receipt_id=f"nhr-{i}",
-                        check_failed_before_fix=not scripted, check_passed_after_fix=True, command_matched=True)
-        for i in (1, 2))
+    ev = tuple(pg.EvidenceItem(
+        f"e-{i}", "dan", "repo-1", f"t-{i}", f"s-{i}", pg.EvidenceChannel.CAPTURE_ADAPTER, pg.ClaimType.TECHNICAL, _D1,
+        "verified_host", native_host_receipt_id=f"nhr-{i}", check_failed_before_fix=not scripted,
+        check_passed_after_fix=True, command_matched=True) for i in (1, 2))
     return pg.WorldSnapshot(policy=pol, skill_resource_digests=res), pg.ProposalRequest(
         "dan", "repo-1", sig, pg.ComponentId.C6, scope, "c6 action", evidence=ev, skill=sk)
 
@@ -82,13 +77,14 @@ def test_r23_c_warm_policy_reconcile_epoch_closure_and_v1_migration() -> None:
     pol, cand, mat = _pb_ctx()
     st = pb.stage_public_bundle([cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
                                target_destination=_DEST, published_at=_TS)
+    ls1 = [pol]
     out, _ = pb_app.publish_public_bundle_checked(
         st, export_id="exp-1", approval=_sign_pub(st, pol), current_candidates=[cand], policy=pol,
-        lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS,
-        emit_fn=lambda _a: True, on_intent_committed=lambda _p, _l: None, on_export_completed=lambda _p: None)
+        lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS, emit_fn=lambda _a: True,
+        on_intent_committed=lambda _p, _l: ls1.__setitem__(0, _p), on_export_completed=lambda _p: None,
+        pre_emit_state_fn=lambda: (ls1[0], mat, None))
     assert out is not None and out.completed
     p1, l1 = out.policy, out.lock
-
     # C-P1-1: reconcile_subject_id rejects mismatched repo_policies mapping key & distinguishes O1 compat/mapping key.
     s_base = pb.reconcile_subject_id(
         store_id=p1.store_id, trust_generation=p1.trust_generation, observed_manifests=[st.manifest],
@@ -112,24 +108,21 @@ def test_r23_c_warm_policy_reconcile_epoch_closure_and_v1_migration() -> None:
 
     # C-P1-2: metadata-only revocation update keeps epoch unchanged; multi-marker reconcile adds exact count.
     p_rev = pb.revoke_skill_id(p1, "sk-int-1", revoked_at=_TS)
-    p_meta = pb.revoke_skill_id(p_rev, "sk-int-1", revoked_at="2026-12-06T00:05:00.000000Z",
-                                reason=pb.RevocationReasonCode.SOURCE_QUARANTINED)
+    p_meta = pb.revoke_skill_id(
+        p_rev, "sk-int-1", revoked_at="2026-12-06T00:05:00.000000Z", reason=pb.RevocationReasonCode.SOURCE_QUARANTINED)
     assert p_meta.security_epoch == p_rev.security_epoch
     lost_p = dataclasses.replace(p1, trust_generation=2, security_epoch=0, security_markers_unverified=True,
                                  reconciliation_required=True)
     lost_l = pb.LockHwmState(2, 1, True, 2, security_markers_unverified=True)
     rec_subj = pb.reconcile_subject_id(
-        store_id=lost_p.store_id, trust_generation=2, observed_manifests=[st.manifest],
-        known_records=st.skill_records, restored_quarantined_digests=(_D1,),
-        restored_revoked_skill_ids=("sk-int-1",), security_markers_reverified=True,
-        repo_policies=lost_p.repo_policies, o1_policy=lost_p.o1_policy)
+        store_id=lost_p.store_id, trust_generation=2, observed_manifests=[st.manifest], known_records=st.skill_records,
+        restored_quarantined_digests=(_D1,), restored_revoked_skill_ids=("sk-int-1",),
+        security_markers_reverified=True, repo_policies=lost_p.repo_policies, o1_policy=lost_p.o1_policy)
     rp_ok, rl_ok = pb.reconcile_policy_exports(
         lost_p, lost_l, observed_manifests=[st.manifest], approval=_rec_app(lost_p, rec_subj, "nr-m"),
         channel=ka.ApprovalChannel.SSH_KEY, now=_NOW, known_records=st.skill_records,
-        restored_quarantined_digests=(_D1,), restored_revoked_skill_ids=("sk-int-1",),
-        security_markers_reverified=True)
+        restored_quarantined_digests=(_D1,), restored_revoked_skill_ids=("sk-int-1",), security_markers_reverified=True)
     assert rp_ok.security_epoch == 2 and rl_ok.security_epoch_hwm == 2
-    # Epoch-deficit even when security_markers_unverified=False requires reverify & sufficient recovered markers (>=2).
     ep_only_p = dataclasses.replace(p1, trust_generation=2, security_epoch=0, reconciliation_required=True)
     ep_only_l = pb.LockHwmState(2, 1, True, 2)
     with pytest.raises(BrainError, match="cold restore requires signed security_markers_reverified"):
@@ -149,13 +142,13 @@ def test_r23_c_warm_policy_reconcile_epoch_closure_and_v1_migration() -> None:
             ep_only_p, ep_only_l, observed_manifests=[st.manifest], approval=_rec_app(ep_only_p, sub_e1, "nr-e1"),
             channel=ka.ApprovalChannel.SSH_KEY, now=_NOW, known_records=st.skill_records,
             restored_quarantined_digests=(_D1,), security_markers_reverified=True)
-
     # C-P1-3: ExportIntentRecord invariants + reconcile_manifest_entry / record_export_completed closure checks.
-    with pytest.raises(BrainError):
-        pb.ExportIntentRecord("bad-w", 1, _DEST, st.manifest_digest, pb.ExportIntentStatus.UNEMITTED_WITHDRAWN,
-                              st.skill_records, (), _TS)
-    with pytest.raises(BrainError):
-        pb.ExportIntentRecord("bad-e", 1, _DEST, st.manifest_digest, pb.ExportIntentStatus.EXPORTED, (), (), _TS, _TS)
+    for _eid, _st, _sk, _cat in (
+        ("bad-w", pb.ExportIntentStatus.UNEMITTED_WITHDRAWN, st.skill_records, None),
+        ("bad-e", pb.ExportIntentStatus.EXPORTED, (), _TS),
+    ):
+        with pytest.raises(BrainError):
+            pb.ExportIntentRecord(_eid, 1, _DEST, st.manifest_digest, _st, _sk, (), _TS, _cat)
     bad_w = pb.ExportIntentRecord("exp-w", 1, "unemitted.invalid/withdrawn", pb_rec._ZERO_DIGEST,
                                   pb.ExportIntentStatus.UNEMITTED_WITHDRAWN, (), (), _TS)
     with pytest.raises(BrainError, match="unemitted withdrawn"):
@@ -287,43 +280,48 @@ def test_r23_c_privacy_parity_cross_tokens_and_transport_exceptions() -> None:
             and rec_dto.public_skill_ids == () and rec_dto.revoked_public_ids == ())
 
     # C-P1-6: non-True emit_fn; TimeoutError / OSError / persistence error preserve out.export_id & redact DTO.
-    for bad_ret in (None, cast(bool, 1)):
-        o_unc, d_unc = pb_app.publish_public_bundle_checked(
-            st, export_id="exp-u", approval=_sign_pub(st, pol, nonce=f"nu-{bad_ret}"), current_candidates=[cand],
-            policy=pol, lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS,
-            emit_fn=lambda _a, _r=bad_ret: _r, on_intent_committed=lambda _p, _l: None,
-            on_export_completed=lambda _p: None)
-        assert o_unc is not None and not o_unc.completed and d_unc.outcome == "maybe_exported_unconfirmed"
-
     def _boom(exc: Exception):
         def _fn(_arg: Any, *_rest: Any) -> Any:
             raise exc
         return _fn
-
+    for bad_ret in (None, cast(bool, 1)):
+        ls = [pol]
+        o_unc, d_unc = pb_app.publish_public_bundle_checked(
+            st, export_id="exp-u", approval=_sign_pub(st, pol, nonce=f"nu-{bad_ret}"), current_candidates=[cand],
+            policy=pol, lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS,
+            emit_fn=lambda _a, _r=bad_ret: _r, on_intent_committed=lambda _p, _l, _ls=ls: _ls.__setitem__(0, _p),
+            on_export_completed=lambda _p: None, pre_emit_state_fn=lambda _ls=ls: (_ls[0], mat, None))
+        assert o_unc is not None and not o_unc.completed and d_unc.outcome == "maybe_exported_unconfirmed"
     for exc_obj in (TimeoutError("net timeout"), OSError("broken pipe")):
+        ls = [pol]
         o_tr, d_tr = pb_app.publish_public_bundle_checked(
             st, export_id="exp-sk-int-1", approval=_sign_pub(st, pol), current_candidates=[cand],
             policy=pol, lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS,
-            emit_fn=_boom(exc_obj), on_intent_committed=lambda _p, _l: None, on_export_completed=lambda _p: None)
+            emit_fn=_boom(exc_obj), on_intent_committed=lambda _p, _l, _ls=ls: _ls.__setitem__(0, _p),
+            on_export_completed=lambda _p: None, pre_emit_state_fn=lambda _ls=ls: (_ls[0], mat, None))
         assert o_tr is not None and o_tr.export_id == "exp-sk-int-1" and d_tr.export_id == "<redacted>"
         assert d_tr.outcome == "maybe_exported_after_crash" and d_tr.error_code == "transport_error"
+    ls_p, ls_cp, ls_br = [pol], [pol], [pol]
     o_p, d_p = pb_app.publish_public_bundle_checked(
         st, export_id="exp-pe", approval=_sign_pub(st, pol), current_candidates=[cand], policy=pol,
         lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS, emit_fn=lambda _a: True,
-        on_intent_committed=_boom(RuntimeError("db stall")), on_export_completed=lambda _p: None)
+        on_intent_committed=_boom(RuntimeError("db stall")), on_export_completed=lambda _p: None,
+        pre_emit_state_fn=lambda: (ls_p[0], mat, None))
     assert o_p is not None and d_p.outcome == "intent_commit_uncertain" and d_p.error_code == "persistence_error"
     o_cp, d_cp = pb_app.publish_public_bundle_checked(
         st, export_id="exp-cp", approval=_sign_pub(st, pol), current_candidates=[cand], policy=pol,
         lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS, emit_fn=lambda _a: True,
-        on_intent_committed=lambda _p, _l: None, on_export_completed=_boom(RuntimeError("commit2 fail")))
-    assert (o_cp is not None and not o_cp.completed
+        on_intent_committed=lambda _p, _l: ls_cp.__setitem__(0, _p),
+        on_export_completed=_boom(RuntimeError("commit2 fail")), pre_emit_state_fn=lambda: (ls_cp[0], mat, None))
+    assert (o_cp is not None and not o_cp.completed and d_cp.error_code is None
             and o_cp.policy.export_intents["exp-cp"].status is pb.ExportIntentStatus.MAYBE_EXPORTED
-            and d_cp.outcome == "maybe_exported_after_crash" and d_cp.error_code is None)
+            and d_cp.outcome == "maybe_exported_after_crash")
     o_br, d_br = pb_app.publish_public_bundle_checked(
         st, export_id="exp-br", approval=_sign_pub(st, pol), current_candidates=[cand], policy=pol,
         lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS,
         emit_fn=_boom(BrainError(ErrorCode.POLICY_UNAVAILABLE, "emit brain fail")),
-        on_intent_committed=lambda _p, _l: None, on_export_completed=lambda _p: None)
+        on_intent_committed=lambda _p, _l: ls_br.__setitem__(0, _p), on_export_completed=lambda _p: None,
+        pre_emit_state_fn=lambda: (ls_br[0], mat, None))
     assert (o_br is not None and not o_br.completed and d_br.outcome == "maybe_exported_after_crash"
             and d_br.error_code == "policy_unavailable")
 
@@ -463,38 +461,38 @@ def test_r23_cd_bidirectional_boundary_single_field_isolation() -> None:
         ({"action": ka.ApprovalAction.APPLY, "recovery_scope": ka.RecoveryScope.CONTINUE},
          pb.RejectCode.APPROVAL_INVALID.value),
     ):
-        reg = [pb.ExternalPublishedRegistry(_DEST)]
-        commits: list[str] = []
-        bad_msg = dataclasses.replace(c_good.message, **cast(dict[str, Any], field_mut))
-        bad_apr = dataclasses.replace(c_good, message=bad_msg)
+        reg, commits, ls_b = [pb.ExternalPublishedRegistry(_DEST)], [], [pol_c]
+        def _ic_b(p: pb.PolicyState, _l: pb.LockHwmState, _ls: list[pb.PolicyState] = ls_b,
+                  _c: list[str] = commits) -> None:
+            _ls[0] = p
+            _c.append(p.export_intents["exp-bad"].export_id)
+        bad_apr = dataclasses.replace(
+            c_good, message=dataclasses.replace(c_good.message, **cast(dict[str, Any], field_mut)))
         o_bad, d_bad = pb_app.publish_public_bundle_checked(
             st_c, export_id="exp-bad", approval=bad_apr, current_candidates=[cand_c], policy=pol_c,
             lock=pb.LockHwmState(), rights_matrix=mat_c, now=_NOW, completed_at=_TS,
             emit_fn=lambda a, _reg=reg: _reg.__setitem__(0, _reg[0].record_received(a)) or True,
-            on_intent_committed=lambda p, _l, _c=commits: _c.append(p.export_intents["exp-bad"].export_id),
-            on_export_completed=lambda _p: None)
+            on_intent_committed=_ic_b, on_export_completed=lambda _p: None,
+            pre_emit_state_fn=lambda _ls=ls_b: (_ls[0], mat_c, None))
         assert o_bad is None and d_bad.reject_code == exp_rej and not reg[0].published_bundles and not commits
-
-    # D -> C positive twin
-    reg_ok, commits_ok = [pb.ExternalPublishedRegistry(_DEST)], []
+    reg_ok, commits_ok, ls_ok = [pb.ExternalPublishedRegistry(_DEST)], [], [pol_c]
+    def _ic_ok(p: pb.PolicyState, _l: pb.LockHwmState) -> None:
+        ls_ok[0] = p
+        commits_ok.append(p.export_intents["exp-ok"].export_id)
     o_ok, d_ok = pb_app.publish_public_bundle_checked(
         st_c, export_id="exp-ok", approval=c_good, current_candidates=[cand_c], policy=pol_c,
         lock=pb.LockHwmState(), rights_matrix=mat_c, now=_NOW, completed_at=_TS,
-        emit_fn=lambda a: reg_ok.__setitem__(0, reg_ok[0].record_received(a)) or True,
-        on_intent_committed=lambda p, _l: commits_ok.append(p.export_intents["exp-ok"].export_id),
-        on_export_completed=lambda _p: None)
+        emit_fn=lambda a: reg_ok.__setitem__(0, reg_ok[0].record_received(a)) or True, on_intent_committed=_ic_ok,
+        on_export_completed=lambda _p: None, pre_emit_state_fn=lambda: (ls_ok[0], mat_c, None))
     assert o_ok is not None and d_ok.outcome == "published" and len(reg_ok[0].published_bundles) == 1 and commits_ok
-
     # C -> D direction: Stream C approval message & single-field mutations rejected by Stream D Phase-2 & Phase-3!
     c_for_d = dataclasses.replace(c_good.message, store_id="st-1", trust_generation=1)
     d_n2, d_n3 = set(), set()
     assert not pg.approve_proposal(rec_d, w_pub, approval=c_for_d, channel=ka.ApprovalChannel.SSH_SK,
                                    signer_id="sk1", now=_NOW, consumed_nonces=d_n2)[1].accepted and not d_n2
-    for c_mut in (
-        dataclasses.replace(d_p3_msg, subject_id=c_for_d.subject_id),
-        dataclasses.replace(d_p3_msg, resource_digests=c_for_d.resource_digests),
-        dataclasses.replace(d_p3_msg, action=ka.ApprovalAction.POLICY_CHANGE),
-    ):
+    for c_mut in (dataclasses.replace(d_p3_msg, subject_id=c_for_d.subject_id),
+                  dataclasses.replace(d_p3_msg, resource_digests=c_for_d.resource_digests),
+                  dataclasses.replace(d_p3_msg, action=ka.ApprovalAction.POLICY_CHANGE)):
         res_m = pg.apply_proposal(app_d, w_pub, apply_approval=c_mut, apply_channel=ka.ApprovalChannel.SSH_SK,
                                   apply_signer_id="sk1", now=_NOW, consumed_nonces=d_n3)[1]
         assert not res_m.accepted and not res_m.skill_head_updated and not d_n3

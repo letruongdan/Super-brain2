@@ -18,6 +18,13 @@ def no_surrogates(value: str) -> bool:
     return not any("\ud800" <= ch <= "\udfff" for ch in value)
 
 
+def revalidate_all(*collections: Iterable[Any]) -> None:
+    """Invoke ``__post_init__`` on every item in the supplied validated collections."""
+    for items in collections:
+        for item in items:
+            item.__post_init__()
+
+
 def require_schema_version(value: object, expected: int = 2, *, label: str = "schema_version") -> int:
     """Enforce exact strict-int schema version (rejecting floats like ``2.0`` and booleans)."""
     if type(value) is not int or value != expected:
@@ -98,43 +105,68 @@ def o1_policy_regressed(live_o1: Any, backup_o1: Any) -> bool:
     return bool(live_o1 != backup_o1)
 
 
+def validate_export_intent_state_closure(
+    status_value: str, skills: Sequence[Any], completed_at: str | None,
+) -> None:
+    """Enforce status, timestamp, and non-empty skills closure uniformly across commit, migration, and restore."""
+    ok = (
+        (completed_at is None and not skills) if status_value == "unemitted_withdrawn"
+        else ((completed_at is None and bool(skills)) if status_value == "maybe_exported"
+              else (completed_at is not None and bool(skills)) if status_value == "exported" else False)
+    )
+    if not ok:
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid export intent completion or skills closure mismatch")
+
+
+def _index_intents_by_sequence(intents: Mapping[str, Any]) -> dict[int, Any]:
+    by_seq: dict[int, Any] = {}
+    for eid, rec in intents.items():
+        rec.validate_header()
+        if rec.export_id != eid:
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "export_intent key mismatch on restore")
+        if rec.bundle_sequence in by_seq:
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "duplicate bundle_sequence across restored export_intents")
+        by_seq[rec.bundle_sequence] = rec
+    return by_seq
+
+
+def _merge_same_seq_intents(live_r: Any, bkp_r: Any, seq: int) -> Any:
+    if live_r.export_id != bkp_r.export_id:
+        pair = {(live_r.export_id, live_r.status.value), (bkp_r.export_id, bkp_r.status.value)}
+        if pair == {(f"reconciled-unemitted-seq-{seq}", "unemitted_withdrawn"), (f"reconciled-seq-{seq}", "exported")}:
+            return live_r if live_r.status.value == "exported" else bkp_r
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "duplicate bundle_sequence across restored export_intents")
+    l_rank, b_rank = status_evidence_rank(live_r.status.value), status_evidence_rank(bkp_r.status.value)
+    if min(l_rank, b_rank) == 0 and max(l_rank, b_rank) > 0:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "conflicting export_intents on warm restore")
+    same_base = (live_r.destination == bkp_r.destination and live_r.manifest_digest == bkp_r.manifest_digest
+                 and live_r.skills == bkp_r.skills and live_r.revocations_included == bkp_r.revocations_included
+                 and live_r.created_at == bkp_r.created_at)
+    if l_rank == b_rank:
+        if live_r == bkp_r:
+            return live_r
+        if l_rank == 2 and same_base:
+            return live_r if (live_r.completed_at or "") <= (bkp_r.completed_at or "") else bkp_r
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "conflicting export_intents payload on warm restore")
+    if not same_base:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "conflicting export_intents progress on restore")
+    return live_r if l_rank > b_rank else bkp_r
+
+
 def merge_export_intents_on_restore(
     live_intents: Mapping[str, Any], backup_intents: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Merge live and backup ``export_intents`` monotonically, preserving live export evidence on warm restore."""
+    """Merge live and backup ``export_intents`` monotonically, preserving upgraded and live evidence."""
+    live_by_seq, bkp_by_seq = _index_intents_by_sequence(live_intents), _index_intents_by_sequence(backup_intents)
+    for eid in set(live_intents) & set(backup_intents):
+        if live_intents[eid].bundle_sequence != backup_intents[eid].bundle_sequence:
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "conflicting export_intents on warm restore")
     merged: dict[str, Any] = {}
-    by_seq: dict[int, Any] = {}
-    for eid in sorted(set(live_intents) | set(backup_intents)):
-        live_r, bkp_r = live_intents.get(eid), backup_intents.get(eid)
-        if live_r is not None:
-            live_r.validate_header()
-        if bkp_r is not None:
-            bkp_r.validate_header()
-        if live_r is not None and bkp_r is not None:
-            l_rank, b_rank = status_evidence_rank(live_r.status.value), status_evidence_rank(bkp_r.status.value)
-            if (live_r.bundle_sequence != bkp_r.bundle_sequence
-                    or (min(l_rank, b_rank) == 0 and max(l_rank, b_rank) > 0)):
-                raise BrainError(ErrorCode.INTEGRITY_FAILURE, "conflicting export_intents on warm restore")
-            if l_rank == b_rank:
-                if live_r != bkp_r:
-                    raise BrainError(ErrorCode.INTEGRITY_FAILURE, "conflicting export_intents payload on warm restore")
-                chosen = live_r
-            else:
-                higher, lower = (live_r, bkp_r) if l_rank > b_rank else (bkp_r, live_r)
-                if (higher.destination != lower.destination or higher.manifest_digest != lower.manifest_digest
-                        or higher.skills != lower.skills
-                        or higher.revocations_included != lower.revocations_included
-                        or higher.created_at != lower.created_at):
-                    raise BrainError(ErrorCode.INTEGRITY_FAILURE, "conflicting export_intents progress on restore")
-                chosen = higher
-        elif live_r is not None:
-            chosen = live_r
-        else:
-            assert bkp_r is not None
-            chosen = bkp_r
-        prev_seq = by_seq.get(chosen.bundle_sequence)
-        if prev_seq is not None and prev_seq.export_id != chosen.export_id:
-            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "duplicate bundle_sequence across restored export_intents")
-        by_seq[chosen.bundle_sequence] = chosen
-        merged[eid] = chosen
+    for seq in sorted(set(live_by_seq) | set(bkp_by_seq)):
+        live_r, bkp_r = live_by_seq.get(seq), bkp_by_seq.get(seq)
+        chosen = _merge_same_seq_intents(live_r, bkp_r, seq) if (live_r is not None and bkp_r is not None) else (
+            live_r if live_r is not None else bkp_r
+        )
+        assert chosen is not None
+        merged[chosen.export_id] = chosen
     return merged

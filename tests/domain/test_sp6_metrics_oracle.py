@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import re
 from collections.abc import Mapping
@@ -38,10 +39,8 @@ from superbrain.ports.os import DurabilityTier
 
 _FIXTURE_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "sp6" / "metrics"
 _FIXTURES = (
-    "funnel_retries_and_dups.json",
-    "local_file_pin_restore_epochs.json",
-    "passive_missing_capture_flags.json",
-    "jev_cost_approvals_durability.json",
+    "funnel_retries_and_dups.json", "local_file_pin_restore_epochs.json",
+    "passive_missing_capture_flags.json", "jev_cost_approvals_durability.json",
 )
 
 
@@ -86,9 +85,12 @@ def test_fixtures_pin_spec_base_commit_and_open_decisions(fixture_name: str) -> 
     for did, txt in fx_map.items():
         assert bool(txt.strip()) and (did != "A-P5" or "'unavailable' / unavailable" in txt)
     md = get_metric_dictionary()
-    doc_ids = re.findall(r"^\|\s*`([a-z0-9_]+)`\s*\|\s*`(?:skill_|passive_|cost|governance|storage|holdout|trends)",
-                         doc_text, flags=re.MULTILINE)
-    assert len(md.entries) == 25 and [r.metric_id for r in md.entries] == doc_ids
+    doc_rows_md = re.findall(
+        r"^\|\s*`([a-z0-9_]+)`\s*\|\s*`(skill_funnel|skill_loop|passive_signal|cost|governance|storage|holdout|trends)`"
+        r"\s*\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|\s*`([^`]+)`\s*\|",
+        doc_text, flags=re.MULTILINE)
+    assert len(md.entries) == 25 and [
+        (r.metric_id, r.category, r.claim_label.value) for r in md.entries] == doc_rows_md
     by_id = {r.metric_id: r for r in md.entries}
     assert "5-tuple work_ctx" in by_id["skill_agent_claimed"].filter_conditions
     lb_row = by_id["lesson_benefit_holdout"]
@@ -117,24 +119,18 @@ def test_funnel_retries_dups_served_only_explicit_and_discover() -> None:
     assert (sl.levels.served, sl.levels.served_tasks) == (lv_exp["served"], lv_exp["served_tasks"])
     assert (sl.levels.read_ack, sl.levels.read_ack_tasks) == (lv_exp["read_ack"], lv_exp["read_ack_tasks"])
     assert (sl.levels.served_only, sl.levels.served_only_tasks) == (
-        lv_exp["served_only"],
-        lv_exp["served_only_tasks"],
-    )
+        lv_exp["served_only"], lv_exp["served_only_tasks"])
     assert (sl.levels.agent_claimed, sl.levels.agent_claimed_tasks) == (
-        lv_exp["agent_claimed"],
-        lv_exp["agent_claimed_tasks"],
-    )
+        lv_exp["agent_claimed"], lv_exp["agent_claimed_tasks"])
     assert (sl.levels.observed, sl.levels.observed_tasks) == (lv_exp["observed"], lv_exp["observed_tasks"])
-    assert sl.rules_selected == exp["rules_selected"] == 2
-    assert sl.jev_selected == exp["jev_selected"] == 2
-    assert sl.explicit_served_count == exp["explicit_served_count"] == 1
-    assert sl.variant_id == "var-strict"
-    assert sl.claim_label is ClaimLabel.CORRELATIONAL
+    assert (sl.rules_selected, sl.jev_selected, sl.explicit_served_count) == (
+        exp["rules_selected"], exp["jev_selected"], exp["explicit_served_count"]) and (
+        sl.rules_selected, sl.jev_selected, sl.explicit_served_count) == (2, 2, 1)
+    assert sl.variant_id == "var-strict" and sl.claim_label is ClaimLabel.CORRELATIONAL
 
     aud_exp = cast(dict[str, int], exp["audit"])
-    assert len(aud_exp) == 10
-    for k_aud, v_aud in aud_exp.items():
-        assert getattr(res.funnel_audit, k_aud) == v_aud
+    aud_actual = {f.name: getattr(res.funnel_audit, f.name) for f in dataclasses.fields(res.funnel_audit)}
+    assert len(aud_actual) == len(aud_exp) == 13 and aud_actual == aud_exp
 
 
 def test_local_file_without_delivery_pin_change_and_restore_epochs() -> None:
@@ -247,17 +243,24 @@ def test_jev_cost_approvals_durability_lessons_and_trends() -> None:
     cast(dict[str, JsonValue], raw_pl["durability"])["tier"] = "power_loss_durable"
     pl_res = compute_metrics_oracle(parse_metrics_input(raw_pl))
     assert pl_res.durability.active_tier == "power_loss_durable" and pl_res.durability.power_loss_claim_allowed is True
-    by_lesson, le = {b.lesson_id: b for b in res.lesson_benefits}, cast(dict[str, dict[str, str]], exp["lessons"])
-    assert len(le) > 0 and set(by_lesson) == set(le)
-    for lid, exp_l in le.items():
-        assert (by_lesson[lid].status.value == exp_l["status"]
-                and by_lesson[lid].claim_label.value == exp_l["claim_label"])
-    raw_iso = copy.deepcopy(raw)
-    causal_ids = [lid for lid, exp_l in le.items() if exp_l["claim_label"] == "nhân quả"]
-    if len(causal_ids) >= 2:
-        cast(list[dict[str, JsonValue]], raw_iso["lesson_benefits"])[0]["control_n"] = 29
-        iso_by = {b.lesson_id: b for b in compute_metrics_oracle(parse_metrics_input(raw_iso)).lesson_benefits}
-        assert sum(b.claim_label is ClaimLabel.CAUSAL for b in iso_by.values()) == len(causal_ids) - 1
+    by_lesson = {(b.lesson_id, b.revision_epoch, b.revision, b.digest): b for b in res.lesson_benefits}
+    le = cast(dict[str, dict[str, str]], exp["lessons"])
+    assert len(res.lesson_benefits) == len(by_lesson) == len(le) > 0
+    assert {b.lesson_id: b for b in res.lesson_benefits}.keys() == set(le)
+    for b in by_lesson.values():
+        assert (b.status.value, b.claim_label.value) == (le[b.lesson_id]["status"], le[b.lesson_id]["claim_label"])
+    l_pos = next(x for x in cast(list[dict[str, JsonValue]], raw["lesson_benefits"])
+                 if x["lesson_id"] == "lesson-causal-pass")
+    raw_iso_pos = {**raw, "lesson_benefits": [
+        {**l_pos, "lesson_id": "iso-1", "control_n": 30}, {**l_pos, "lesson_id": "iso-2", "control_n": 30}]}
+    raw_iso_neg = {**raw, "lesson_benefits": [
+        {**l_pos, "lesson_id": "iso-1", "control_n": 29}, {**l_pos, "lesson_id": "iso-2", "control_n": 30}]}
+    pos_b = {b.lesson_id: b.claim_label
+             for b in compute_metrics_oracle(parse_metrics_input(raw_iso_pos)).lesson_benefits}
+    neg_b = {b.lesson_id: b.claim_label
+             for b in compute_metrics_oracle(parse_metrics_input(raw_iso_neg)).lesson_benefits}
+    assert pos_b == {"iso-1": ClaimLabel.CAUSAL, "iso-2": ClaimLabel.CAUSAL}
+    assert neg_b == {"iso-1": ClaimLabel.CORRELATIONAL, "iso-2": ClaimLabel.CAUSAL}
     assert res.trends_status.value == exp["trends_status"] and len(res.trends) == 2
     assert (res.trends[0].period_id, res.trends[0].delivery_read_acks, res.trends[0].jev_known_cost) == (
         "2026-W48", 1, "0.125")

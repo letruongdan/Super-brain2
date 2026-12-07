@@ -237,46 +237,96 @@ def verify_live_candidates_and_archive(
            _m.RejectCode.INTERNAL_REF_LEAK)
 
 
-def verify_post_commit_dispatch(
-    staged: Any, *, export_id: str, approval: Any, current_candidates: Sequence[_m.SkillCandidate],
-    p_intent: _rv.PolicyBundleState, lock_after: _rv.LockHwmState,
-    rights_matrix: Mapping[str, _m.ResourceDistributionEntry], filter_fn: Callable[[bytes, str], bytes],
-    main_store: _rv.MainStoreSkillSnapshot | None, archive_check_fn: Callable[[_m.PublicBundleArchive], None],
-    pre_emit_state_fn: Callable[
-        [], tuple[_rv.PolicyBundleState, Mapping[str, _m.ResourceDistributionEntry], _rv.MainStoreSkillSnapshot | None]
-    ] | None,
-    src_digest_fn: Callable[[Sequence[_m.SkillResourceInput]], str],
-) -> None:
-    if pre_emit_state_fn is not None:
-        state_tuple = pre_emit_state_fn()
-        if not isinstance(state_tuple, tuple) or len(state_tuple) != 3:
-            raise BrainError(ErrorCode.INVALID_INPUT, "invalid pre_emit_state_fn payload")
-        raw_live_pol, raw_live_rights, live_main = state_tuple
-        _rv._require_pol_lock_v2(raw_live_pol, lock_after)
-        if not isinstance(raw_live_rights, Mapping) or (
-            live_main is not None and not isinstance(live_main, _rv.MainStoreSkillSnapshot)
-        ):
-            raise BrainError(ErrorCode.INVALID_INPUT, "invalid pre_emit_state_fn payload")
-        live_pol, live_rights = raw_live_pol, freeze_mapping(raw_live_rights)
-        if (live_pol.store_id != p_intent.store_id or live_pol.owner_id != p_intent.owner_id
-                or live_pol.trust_generation != p_intent.trust_generation
-                or live_pol.next_bundle_sequence < p_intent.next_bundle_sequence
-                or live_pol.export_intents.get(export_id) != p_intent.export_intents[export_id]):
-            raise _rv.reject(_m.RejectCode.APPROVAL_INVALID)
-    else:
-        live_pol, live_rights, live_main = p_intent, freeze_mapping(rights_matrix), main_store
-    if (live_pol.reconciliation_required or lock_after.reconciliation_required
-            or live_pol.security_markers_unverified or lock_after.security_markers_unverified
-            or live_pol.security_epoch < lock_after.security_epoch_hwm):
+def _read_and_verify_live_state(
+    pre_emit_state_fn: Callable[[], Any], p_intent: _rv.PolicyBundleState, lock_after: _rv.LockHwmState,
+    *, export_id: str, expected_bundle_license: str, main_store: _rv.MainStoreSkillSnapshot | None,
+) -> tuple[_rv.PolicyBundleState, _rv.LockHwmState, Mapping[str, _m.ResourceDistributionEntry],
+           _rv.MainStoreSkillSnapshot | None]:
+    state_tuple = pre_emit_state_fn()
+    if not isinstance(state_tuple, tuple) or len(state_tuple) not in (3, 4):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid pre_emit_state_fn payload")
+    raw_live_pol, raw_live_rights, live_main = state_tuple[:3]
+    raw_live_lock = state_tuple[3] if len(state_tuple) == 4 else lock_after
+    if not isinstance(raw_live_pol, _rv.PolicyBundleState) or not isinstance(raw_live_lock, _rv.LockHwmState):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid pre_emit_state_fn payload")
+    _rv._require_pol_lock_v2(raw_live_pol, raw_live_lock)
+    if not isinstance(raw_live_rights, Mapping) or (
+        live_main is not None and not isinstance(live_main, _rv.MainStoreSkillSnapshot)
+    ):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid pre_emit_state_fn payload")
+    live_pol, live_lock, live_rights = raw_live_pol, raw_live_lock, freeze_mapping(raw_live_rights)
+    if main_store is not None and live_main is None:
+        raise _rv.reject(_m.RejectCode.RESOURCE_CHANGED_AFTER_APPROVAL)
+    if live_pol.risk_policy_version != p_intent.risk_policy_version:
+        raise _rv.reject(_m.RejectCode.APPROVAL_POLICY_VERSION_MISMATCH)
+    if (live_pol.store_id != p_intent.store_id or live_pol.owner_id != p_intent.owner_id
+            or live_pol.trust_generation != p_intent.trust_generation
+            or live_pol.next_bundle_sequence < p_intent.next_bundle_sequence
+            or live_pol.export_intents.get(export_id) != p_intent.export_intents[export_id]):
+        raise _rv.reject(_m.RejectCode.APPROVAL_INVALID)
+    if (live_pol.reconciliation_required or live_lock.reconciliation_required
+            or live_pol.security_markers_unverified or live_lock.security_markers_unverified
+            or live_lock.trust_generation_hwm < lock_after.trust_generation_hwm
+            or live_lock.export_sequence_hwm < lock_after.export_sequence_hwm
+            or live_lock.security_epoch_hwm < lock_after.security_epoch_hwm
+            or live_pol.trust_generation < live_lock.trust_generation_hwm
+            or live_pol.next_bundle_sequence <= live_lock.export_sequence_hwm
+            or live_pol.security_epoch < live_lock.security_epoch_hwm):
         raise _rv.reject(_m.RejectCode.RECONCILIATION_REQUIRED, ErrorCode.POLICY_UNAVAILABLE)
     if (live_pol.o1_policy.decision_status is _m.O1DecisionStatus.UNRESOLVED
             or live_pol.o1_policy.bundle_license_spdx is None):
         raise _rv.reject(_m.RejectCode.O1_LICENSE_UNRESOLVED, ErrorCode.POLICY_UNAVAILABLE)
-    if staged.manifest.bundle_license != live_pol.o1_policy.bundle_license_spdx:
+    if expected_bundle_license != live_pol.o1_policy.bundle_license_spdx:
         raise _rv.reject(_m.RejectCode.APPROVAL_INVALID)
+    return live_pol, live_lock, live_rights, live_main
+
+
+def verify_post_commit_dispatch(
+    staged: Any, *, export_id: str, approval: Any, current_candidates: Sequence[_m.SkillCandidate],
+    p_intent: _rv.PolicyBundleState, lock_after: _rv.LockHwmState,
+    filter_fn: Callable[[bytes, str], bytes],
+    main_store: _rv.MainStoreSkillSnapshot | None, archive_check_fn: Callable[[_m.PublicBundleArchive], None],
+    pre_emit_state_fn: Callable[..., Any],
+    src_digest_fn: Callable[[Sequence[_m.SkillResourceInput]], str],
+) -> tuple[_rv.PolicyBundleState, _rv.LockHwmState]:
+    if not current_candidates or len(current_candidates) > _m.MAX_BUNDLE_SKILLS:
+        raise _rv.reject(_m.RejectCode.INVALID_SCOPE)
+    archive_check_fn(staged.archive)
+    live_pol, live_lock, live_rights, live_main = _read_and_verify_live_state(
+        pre_emit_state_fn, p_intent, lock_after, export_id=export_id,
+        expected_bundle_license=staged.manifest.bundle_license, main_store=main_store)
+    assert live_pol.o1_policy.bundle_license_spdx is not None
     chk_cands_and_rights(current_candidates, live_rights, live_main)
     verify_live_candidates_and_archive(
         staged, approval=approval, current_candidates=current_candidates, policy=live_pol,
         rights_matrix=live_rights, bundle_license=live_pol.o1_policy.bundle_license_spdx,
         filter_fn=filter_fn, main_store=live_main, src_digest_fn=src_digest_fn)
-    archive_check_fn(staged.archive)
+    live_pol2, live_lock2, live_rights2, live_main2 = _read_and_verify_live_state(
+        pre_emit_state_fn, p_intent, lock_after, export_id=export_id,
+        expected_bundle_license=staged.manifest.bundle_license, main_store=main_store)
+    if (live_pol2, live_lock2, live_rights2, live_main2) != (live_pol, live_lock, live_rights, live_main):
+        raise _rv.reject(_m.RejectCode.APPROVAL_INVALID)
+    return live_pol2, live_lock2
+
+
+def read_post_emit_state_for_completion(
+    pre_emit_state_fn: Callable[..., Any], p_intent: _rv.PolicyBundleState,
+    cur_pol: _rv.PolicyBundleState, cur_lock: _rv.LockHwmState, *, export_id: str,
+) -> tuple[_rv.PolicyBundleState, _rv.LockHwmState] | None:
+    try:
+        state_tuple = pre_emit_state_fn()
+        if not isinstance(state_tuple, tuple) or len(state_tuple) not in (3, 4):
+            return None
+        fin_pol = state_tuple[0]
+        fin_lock = state_tuple[3] if len(state_tuple) == 4 else cur_lock
+        if not isinstance(fin_pol, _rv.PolicyBundleState) or not isinstance(fin_lock, _rv.LockHwmState):
+            return None
+        _rv._require_pol_lock_v2(fin_pol, fin_lock)
+        if (fin_pol.store_id != p_intent.store_id or fin_pol.owner_id != p_intent.owner_id
+                or fin_pol.trust_generation != p_intent.trust_generation
+                or fin_pol.next_bundle_sequence < cur_pol.next_bundle_sequence
+                or fin_pol.export_intents.get(export_id) != p_intent.export_intents[export_id]):
+            return None
+        return fin_pol, fin_lock
+    except Exception:  # noqa: BLE001 — fail closed to MAYBE_EXPORTED on post-emit state drift/error
+        return None

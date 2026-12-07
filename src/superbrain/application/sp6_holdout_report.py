@@ -116,12 +116,13 @@ _DEFAULT_OPEN_DECISIONS: tuple[tuple[str, str, str, str, str], ...] = (
      "Pin binary task_success_rate primary ITT with repeat_error and user_correction secondary diagnostics.",
      "§12.1, §12.2, §19"),
     ("D-H8", "multiplicity_and_peeking_governance", "recommended_pending_signoff",
-     "Apply Benjamini-Hochberg FDR across K batch lessons with finite raw_p_value (alpha=0.05); "
-     "fail early-stop peeking unconditionally and unadjusted peeks unless allow_uncorrected_peeking.",
+     "Apply Benjamini-Hochberg FDR across K pipeline-valid batch lessons with finite raw_p_value; "
+     "require sequential_alpha_spent and sequential_adjusted_alpha <= alpha / peek_count for extra looks, "
+     "and fail early-stop peeking unconditionally unless allow_uncorrected_peeking.",
      "§12.2, §19"),
     ("D-H9", "dormant_demotion_rule", "open_owner_signoff",
-     "Demote to dormant only when all quality gates pass, adjusted p<=0.05, 95% CI upper bound < 0, "
-     "and Manski worst-case bounds strictly agree in sign.",
+     "Demote to dormant only when all quality gates pass, adjusted p<=eff_alpha, decision (1-eff_alpha) CI "
+     "upper bound < -harm_margin (itt.ci_95 stays 95%), and Manski worst-case bounds agree (< -harm_margin).",
      "§8.4, §12.2, §19"),
     ("D-H10", "q7_single_user_vs_multi_user_unlock", "spec_pinned",
      "Defer causal claims (tương quan only) in single_user mode; unlock nhân quả only in multi_user mode.",
@@ -412,6 +413,13 @@ def holdout_evaluation_to_dto(
     evaluation: HoldoutBatchEvaluation, *, open_decisions: Sequence[OpenPolicyDecisionRef] | None = None
 ) -> HoldoutStudyReportDto:
     """Convert domain ``HoldoutBatchEvaluation`` into typed application report DTO."""
+    if not isinstance(evaluation, HoldoutBatchEvaluation):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid HoldoutBatchEvaluation")
+    if open_decisions is not None and (
+        not isinstance(open_decisions, Sequence) or isinstance(open_decisions, (str, bytes, bytearray, memoryview))
+        or not all(isinstance(d, OpenPolicyDecisionRef) for d in open_decisions)
+    ):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid open_decisions")
     decisions = tuple(open_decisions) if open_decisions is not None else default_open_policy_decisions()
     return HoldoutStudyReportDto(
         report_kind="sp6_holdout_report_v1",
@@ -435,6 +443,13 @@ def option_comparison_to_dto(
     comparison: OptionComparisonResult, *, open_decisions: Sequence[OpenPolicyDecisionRef] | None = None
 ) -> OptionComparisonReportDto:
     """Convert domain ``OptionComparisonResult`` into typed application report DTO."""
+    if not isinstance(comparison, OptionComparisonResult):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid OptionComparisonResult")
+    if open_decisions is not None and (
+        not isinstance(open_decisions, Sequence) or isinstance(open_decisions, (str, bytes, bytearray, memoryview))
+        or not all(isinstance(d, OpenPolicyDecisionRef) for d in open_decisions)
+    ):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid open_decisions")
     decisions = tuple(open_decisions) if open_decisions is not None else default_open_policy_decisions()
     return OptionComparisonReportDto(
         report_kind="sp6_holdout_option_comparison_v1",

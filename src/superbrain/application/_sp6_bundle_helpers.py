@@ -13,11 +13,13 @@ from superbrain.application._sp6_bundle_privacy import (
     make_privacy_public_filter,
 )
 from superbrain.application.privacy import PrivacyFilter
+from superbrain.core._kernel_base import LineageRef
 from superbrain.core._kernel_workspace import FilterPolicy
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.improvement.public_bundle import (
+    MAX_BUNDLE_SKILLS,
     ExportedSkillRecord,
     LockHwmState,
     PolicyBundleState,
@@ -91,14 +93,49 @@ def is_export_reconcile_required(policy: PolicyBundleState, lock: LockHwmState) 
     )
 
 
+def _extract_cand_tokens(cand: SkillCandidate) -> list[str]:
+    tokens = [cand.skill_ref.skill_id, cand.owner_id, *cand.internal_forbidden_tokens]
+    for ref in cand.lineage:
+        if not isinstance(ref, LineageRef) or not isinstance(ref.owner_id, str) or not isinstance(
+            ref.repo_id, str
+        ) or not isinstance(ref.source.id, str):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid lineage ref")
+        tokens.extend((ref.owner_id, ref.repo_id, ref.source.id))
+    return tokens
+
+
 def collect_candidates_forbidden_tokens(candidates: Sequence[SkillCandidate]) -> tuple[str, ...]:
     """Aggregate internal skill/owner/lineage/custom forbidden tokens across a sequence of candidates."""
     _chk_cands(candidates, "candidates", validate_elements=False)
     tokens: list[str] = []
     for cand in candidates:
-        tokens.extend((cand.skill_ref.skill_id, cand.owner_id, *cand.internal_forbidden_tokens))
-        for ref in cand.lineage:
-            tokens.extend((ref.owner_id, ref.repo_id, ref.source.id))
+        tokens.extend(_extract_cand_tokens(cand))
+    return tuple(dict.fromkeys(tok for tok in tokens if tok))
+
+
+def collect_valid_candidate_tokens_bounded(
+    candidates: object, *, max_items: int = MAX_BUNDLE_SKILLS,
+) -> tuple[str, ...]:
+    """Collect forbidden tokens from valid ``SkillCandidate`` entries within ``max_items`` without raising."""
+    if not isinstance(candidates, Sequence) or isinstance(candidates, (str, bytes, bytearray, memoryview)):
+        return ()
+    if len(candidates) > max_items:
+        return ()
+    tokens: list[str] = []
+    for cand in candidates:
+        if not isinstance(cand, SkillCandidate):
+            continue
+        if (hasattr(cand, "skill_ref") and isinstance(getattr(cand.skill_ref, "skill_id", None), str)
+                and isinstance(getattr(cand, "owner_id", None), str)
+                and isinstance(getattr(cand, "internal_forbidden_tokens", None), tuple)
+                and isinstance(getattr(cand, "lineage", None), frozenset)):
+            tokens.append(cand.skill_ref.skill_id)
+            tokens.append(cand.owner_id)
+            tokens.extend(t for t in cand.internal_forbidden_tokens if isinstance(t, str))
+            for ref in cand.lineage:
+                if isinstance(ref, LineageRef):
+                    tokens.extend(x for x in (ref.owner_id, ref.repo_id, getattr(ref.source, "id", None))
+                                  if isinstance(x, str))
     return tuple(dict.fromkeys(tok for tok in tokens if tok))
 
 
@@ -106,6 +143,8 @@ def is_text_privacy_clean(
     text: str, filter_policy: FilterPolicy | None = None, *, forbidden_tokens: Sequence[str] = (),
 ) -> bool:
     """Return True only when ``text`` passes surrogate, path/secret privacy filter, and internal leak scans."""
+    if filter_policy is not None and not isinstance(filter_policy, FilterPolicy):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid filter_policy")
     _chk_str_seq(forbidden_tokens, "forbidden_tokens")
     if not isinstance(text, str) or any("\ud800" <= ch <= "\udfff" for ch in text):
         return False
@@ -150,6 +189,10 @@ def safe_rejected_destination(
     filter_policy: FilterPolicy | None = None, forbidden_tokens: Sequence[str] = (),
 ) -> str | None:
     """Return ``destination`` only when valid, privacy-clean, and not rejected for privacy/leak reasons."""
+    if reject_code is not None and type(reject_code) is not RejectCode:
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid reject_code")
+    if filter_policy is not None and not isinstance(filter_policy, FilterPolicy):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid filter_policy")
     _chk_str_seq(forbidden_tokens, "forbidden_tokens")
     if destination is None or reject_code in (RejectCode.INTERNAL_REF_LEAK, RejectCode.PRIVACY_FILTER_REJECTED):
         return None
@@ -226,8 +269,9 @@ def classify_publish_exception(
         return ("intent_commit_uncertain", pending, rej, err_c)
     state = committed if committed is not None else pending
     assert state is not None
-    if phase == "committed" and isinstance(err, (PublicBundleError, BrainError)):
-        return ("intent_committed_unemitted", state, rej, err.code.value)
+    if phase == "committed":
+        err_c = err.code.value if isinstance(err, (PublicBundleError, BrainError)) else "pre_emit_state_error"
+        return ("intent_committed_unemitted", state, rej, err_c)
     err_c = err.code.value if isinstance(err, (PublicBundleError, BrainError)) else "transport_error"
     return ("maybe_exported_after_crash", state, rej, err_c)
 
@@ -264,10 +308,13 @@ def match_known_export_records(
                 try:
                     res.raw_bytes.decode("utf-8")
                     f_bytes = eff(res.raw_bytes, res.rel_path)
-                    if type(f_bytes) is not bytes:
-                        raise BrainError(ErrorCode.INVALID_INPUT, "filter_fn must return bytes")
-                    f_bytes.decode("utf-8")
                 except (BrainError, PublicBundleError, UnicodeDecodeError):
+                    break
+                if type(f_bytes) is not bytes:
+                    raise BrainError(ErrorCode.INVALID_INPUT, "filter_fn must return bytes")
+                try:
+                    f_bytes.decode("utf-8")
+                except UnicodeDecodeError:
                     break
                 f_dig = digest_bytes(f_bytes)
                 if m_res is None or f_dig != m_res.sha256:

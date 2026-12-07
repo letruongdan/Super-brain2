@@ -240,7 +240,7 @@ def _generate_c6_skill(
     base_resources = _expected_skill_resources(skill)
     scope_digest = ResourceDigest(
         RESERVED_SKILL_SCOPE_DIGEST_NAME,
-        digest_bytes(_cjson({"scope": request.scope.value, "skill_ref": skill.full_ref})),
+        digest_bytes(_cjson({"proposal_id": prop_id, "scope": request.scope.value, "skill_ref": skill.full_ref})),
     )
     c6_res = (RiskResource("c6", executable=skill.has_script or skill.has_executable,
                            command_reference=skill.has_indirect_command_ref),)
@@ -269,6 +269,11 @@ def _generate_static(
             request.component, DeliveryChannel.STATIC, EligibilityOutcome.REJECT_INVALID_REQUEST,
             ErrorCode.INVALID_INPUT, "static_proposal_requires_targets", policy, ("§11.2",),
         )
+    if len(request.targets) + 1 > _MAX_RESOURCES:
+        return _reject(
+            request.component, DeliveryChannel.STATIC, EligibilityOutcome.REJECT_INVALID_REQUEST,
+            ErrorCode.INVALID_INPUT, "resource_limit_exceeded", policy, ("§11.3",),
+        )
     snap_code, snap_reason = _check_targets_at_generation(request.targets, norm_paths, world)
     if snap_code is not None:
         return _reject(
@@ -283,11 +288,6 @@ def _generate_static(
         )
         for t in request.targets
     )
-    if len(resources) + 1 > _MAX_RESOURCES:
-        return _reject(
-            request.component, DeliveryChannel.STATIC, EligibilityOutcome.REJECT_INVALID_REQUEST,
-            ErrorCode.INVALID_INPUT, "resource_limit_exceeded", policy, ("§11.3",),
-        )
     server_risk = classify_proposal_risk(resources, client_hint=request.client_risk_hint)
     res_items: list[JsonValue] = [
         {"component": r.component, "executable": r.executable,

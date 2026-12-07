@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
-from superbrain.core.canonical import canonical_json, validate_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.measurement.holdout._validate import (
     compute_request_digest_for_fields,
     require_finite_float,
     require_probability,
+)
+from superbrain.domain.measurement.holdout._validate import (
+    deterministic_unit_float as deterministic_unit_float,
 )
 from superbrain.domain.measurement.holdout.models import (
     CandidateAssignment,
@@ -36,26 +37,18 @@ from superbrain.domain.measurement.holdout.models import (
 )
 
 
-def deterministic_unit_float(seed: int, policy_version: str, domain: str, key_payload: JsonValue) -> float:
-    """Return a deterministic uniform float in ``[0.0, 1.0)`` via SHA-256 over canonical JSON."""
-    if type(seed) is not int:
-        raise BrainError(ErrorCode.INVALID_INPUT, "seed must be strict int")
-    payload: dict[str, JsonValue] = {
-        "seed": seed, "policy_version": policy_version, "domain": domain, "key": key_payload,
-    }
-    validate_json(payload, reject_floats=True)
-    return (int.from_bytes(hashlib.sha256(canonical_json(payload)).digest()[:8], "big") >> 11) / float(1 << 53)
-
-
 def compute_request_digest(
     *, mode: PrepareTaskMode, task_id: str, principal_id: str, repo_id: str, checkout_id: str,
     candidates: Sequence[HoldoutCandidate],
 ) -> str:
     """Compute canonical request digest for idempotency conflict detection."""
+    if (type(mode) is not PrepareTaskMode or not isinstance(candidates, Sequence)
+            or isinstance(candidates, (str, bytes, bytearray, memoryview))
+            or not all(isinstance(c, HoldoutCandidate) for c in candidates)):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid request digest inputs")
     return compute_request_digest_for_fields(
         mode_value=mode.value, task_id=task_id, principal_id=principal_id,
-        repo_id=repo_id, checkout_id=checkout_id, candidate_dicts=[c.to_dict() for c in candidates],
-    )
+        repo_id=repo_id, checkout_id=checkout_id, candidate_dicts=[c.to_dict() for c in candidates])
 
 
 def _make_assignment(
@@ -98,15 +91,13 @@ class HoldoutSimulator:
     """Stateful deterministic assignment engine enforcing task consistency and retry idempotency."""
 
     def __init__(self, *, seed: int, policy: HoldoutPolicyConfig) -> None:
-        if type(seed) is not int:
-            raise BrainError(ErrorCode.INVALID_INPUT, "seed must be strict int")
-        if not isinstance(policy, HoldoutPolicyConfig):
-            raise BrainError(ErrorCode.INVALID_INPUT, "invalid HoldoutPolicyConfig")
+        if type(seed) is not int or not isinstance(policy, HoldoutPolicyConfig):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid simulator seed or HoldoutPolicyConfig")
         self.seed, self.policy = seed, policy
         self._idempotency: dict[tuple[str, str], tuple[str, DeliveryHoldoutRecord]] = {}
         self._emitted_delivery_ids: dict[str, str] = {}
         self._delivery_seq: int = 0
-        self._task_focal: dict[str, tuple[LessonRef, HoldoutArm, float]] = {}
+        self._task_focal: dict[str, tuple[LessonRef, HoldoutArm, float, FocalSelectionStrategy]] = {}
         self._task_lesson_arms: dict[tuple[str, LessonRef], HoldoutArm] = {}
         self._task_context: dict[str, tuple[str, str, str]] = {}
         self._task_prior_arms: dict[str, dict[LessonRef, HoldoutArm]] = {}
@@ -117,6 +108,16 @@ class HoldoutSimulator:
         self._lesson_task_visit_seq: dict[tuple[tuple[str, str, str], str, LessonRef], int] = {}
         self._lesson_task_first_eval: dict[tuple[tuple[str, str, str], str, LessonRef], int] = {}
         self._lesson_shows_by_vseq: dict[tuple[tuple[str, str, str], LessonRef], dict[int, tuple[str, int]]] = {}
+
+    def __setattr__(self, name: str, value: object) -> None:
+        if name in ("seed", "policy") and name in self.__dict__:
+            raise BrainError(ErrorCode.INVALID_INPUT, f"simulator {name} is immutable")
+        object.__setattr__(self, name, value)
+
+    def __delattr__(self, name: str) -> None:
+        if name in ("seed", "policy"):
+            raise BrainError(ErrorCode.INVALID_INPUT, f"simulator {name} is immutable")
+        object.__delattr__(self, name)
 
     def _next_checkout_deliv(self, request: DeliveryRequest) -> tuple[tuple[str, str, str], int]:
         checkout_key = (request.principal_id, request.repo_id, request.checkout_id)
@@ -179,15 +180,15 @@ class HoldoutSimulator:
                 self._lesson_shows_by_vseq.setdefault((checkout_key, a.ref), {}).setdefault(
                     v_seq, (request.task_id, deliv_seq))
         assign_tuple = tuple(assignments)
+        strat = (self._task_focal[request.task_id][3] if request.task_id in self._task_focal
+                 else self.policy.focal_strategy)
         return DeliveryHoldoutRecord(
             request.delivery_id, request.task_id, self.seed, self.policy.policy_version, self.policy.mode,
             PrepareTaskMode.WORK, assign_tuple, request.request_digest, request.idempotency_key,
             any(a.in_denominator for a in assign_tuple), focal_lesson_ref=focal_ref,
             consistent_with_prior_task_delivery=consistent,
-            carryover_detected=any(a.carryover_detected for a in assign_tuple),
-            delivery_sequence=self._delivery_seq,
-            focal_strategy=(self.policy.focal_strategy
-                            if self.policy.mode is HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK else None))
+            carryover_detected=any(a.carryover_detected for a in assign_tuple), delivery_sequence=self._delivery_seq,
+            focal_strategy=(strat if self.policy.mode is HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK else None))
 
     def assign_delivery(self, request: DeliveryRequest) -> DeliveryHoldoutRecord:
         """Assign holdout arms for one ``prepare_task`` request deterministically."""
@@ -250,11 +251,10 @@ class HoldoutSimulator:
             (c for c in request.candidates if c.is_holdout_eligible
              and (request.task_id, c.ref) not in self._task_inactive_refs),
             key=lambda c: (c.selector_rank, -c.selector_score, c.ref.sort_key()))
-        prior = self._task_focal.get(request.task_id)
-        focal_ref, focal_arm = None, None
+        prior, focal_ref, focal_arm = self._task_focal.get(request.task_id), None, None
         uniform = self.policy.focal_strategy is FocalSelectionStrategy.UNIFORM_ELIGIBLE
         if prior is not None:
-            focal_ref, focal_arm, p_select = prior
+            focal_ref, focal_arm, p_select, _ = prior
         elif eligible:
             p_select = (1.0 / float(len(eligible))) if uniform else 1.0
             chosen = eligible[min(int(deterministic_unit_float(
@@ -264,7 +264,7 @@ class HoldoutSimulator:
                                            {"task_id": request.task_id, "lesson_ref": chosen.ref.to_dict()})
             focal_arm = HoldoutArm.HOLDOUT if u_arm < self.policy.holdout_probability else HoldoutArm.SHOW
             focal_ref = chosen.ref
-            self._task_focal[request.task_id] = (focal_ref, focal_arm, p_select)
+            self._task_focal[request.task_id] = (focal_ref, focal_arm, p_select, self.policy.focal_strategy)
         else:
             p_select = 0.0
         assignments, reactivated, p_hold = [], set[LessonRef](), self.policy.holdout_probability
@@ -445,22 +445,17 @@ def simulate_trial_observations(
     missing_rate_holdout: float = 0.05, carryover_rate: float = 0.0,
 ) -> tuple[HoldoutTrialObservation, ...]:
     """Generate deterministic synthetic trial observations for one focal lesson."""
-    for p, lbl in (
-        (baseline_success_rate, "baseline_success_rate"), (read_ack_rate, "read_ack_rate"),
-        (served_only_rate, "served_only_rate"), (missing_rate_show, "missing_rate_show"),
-        (missing_rate_holdout, "missing_rate_holdout"), (carryover_rate, "carryover_rate"),
-    ):
-        require_probability(p, label=lbl)
+    for val, lbl in ((baseline_success_rate, "baseline_success_rate"), (read_ack_rate, "read_ack_rate"),
+                     (served_only_rate, "served_only_rate"), (missing_rate_show, "missing_rate_show"),
+                     (missing_rate_holdout, "missing_rate_holdout"), (carryover_rate, "carryover_rate")):
+        require_probability(val, label=lbl)
     require_finite_float(true_effect, label="true_effect")
-    if type(seed) is not int or type(num_tasks) is not int or num_tasks <= 0:
+    if (type(seed) is not int or type(num_tasks) is not int or num_tasks <= 0
+            or read_ack_rate + served_only_rate > 1.0 + 1e-9):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid simulation parameters")
-    if read_ack_rate + served_only_rate > 1.0 + 1e-9:
-        raise BrainError(ErrorCode.INVALID_INPUT, "read_ack_rate + served_only_rate exceeds 1.0")
     show_success_prob = min(max(baseline_success_rate + true_effect, 0.0), 1.0)
     sim = HoldoutSimulator(seed=seed, policy=policy)
-    candidate = HoldoutCandidate(ref=lesson_ref, kind=CandidateKind.LESSON)
-    observations: list[HoldoutTrialObservation] = []
-
+    candidate, observations = HoldoutCandidate(lesson_ref, CandidateKind.LESSON), []
     for idx in range(num_tasks):
         task_id, delivery_id, idem_key = f"task-{idx + 1:04d}", f"del-{idx + 1:04d}", f"sim-idem-{idx + 1:08d}"
         req_digest = compute_request_digest(
@@ -494,5 +489,6 @@ def simulate_trial_observations(
             within_outcome_window=True, carryover_detected=carryover, in_denominator=item.in_denominator,
             is_excluded=False, prepare_task_mode=PrepareTaskMode.WORK, candidate_kind=CandidateKind.LESSON,
             consistent_with_prior_task_delivery=rec.consistent_with_prior_task_delivery,
-            delivery_sequence=rec.delivery_sequence, focal_strategy=rec.focal_strategy))
+            delivery_sequence=rec.delivery_sequence, lifecycle_state=item.lifecycle_state,
+            focal_strategy=rec.focal_strategy))
     return tuple(observations)

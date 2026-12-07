@@ -170,6 +170,7 @@ def test_round3_p2_2_exporter_prechecks_before_emit() -> None:
                 emit_fn=lambda a: emitted.append(a) or True, crash_after_emit_before_complete=crash_flag,
                 on_intent_committed=_record_intent, on_export_completed=lambda _p: None,
                 archive_check_fn=app.assert_archive_privacy_clean,
+                pre_emit_state_fn=lambda: (intents[-1] if intents else pol, mat, None),
             )
         assert not intents and not emitted
 
@@ -188,5 +189,6 @@ def test_round3_p2_2_exporter_prechecks_before_emit() -> None:
         lock=pb.LockHwmState(), rights_matrix=mat, now=NOW, completed_at=DONE_TS,
         emit_fn=lambda a: emitted.append(a) or True, on_intent_committed=_record_intent,
         on_export_completed=lambda _p: None, archive_check_fn=app.assert_archive_privacy_clean,
+        pre_emit_state_fn=lambda: (intents[-1], mat, None),
     )
     assert out.completed and len(intents) == 1 and len(emitted) == 1

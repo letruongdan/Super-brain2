@@ -57,6 +57,8 @@ class PublicBundleError(BrainError):
 
 def reject(reject_code: RejectCode, error_code: ErrorCode = ErrorCode.INVALID_INPUT) -> PublicBundleError:
     """Create a static, leak-free ``PublicBundleError`` with no input text or internal IDs."""
+    if type(reject_code) is not RejectCode or type(error_code) is not ErrorCode:
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid reject code")
     return PublicBundleError(reject_code, error_code, reject_code.value)
 
 @dataclass(frozen=True)
@@ -171,7 +173,6 @@ class ExternalPublishedRegistry:
             arch.__post_init__()
             if arch.manifest.target_destination != self.destination:
                 raise reject(RejectCode.APPROVAL_DESTINATION_MISMATCH)
-
     def record_received(self, archive: PublicBundleArchive) -> ExternalPublishedRegistry:
         """Append a bundle that arrived at the external destination."""
         if not isinstance(archive, PublicBundleArchive):
@@ -180,7 +181,6 @@ class ExternalPublishedRegistry:
         if archive.manifest.target_destination != self.destination:
             raise reject(RejectCode.APPROVAL_DESTINATION_MISMATCH)
         return replace(self, published_bundles=(*self.published_bundles, archive))
-
 def _max_export_sequence(policy: PolicyBundleState | None) -> int:
     if policy is None or not policy.export_intents:
         return 0
@@ -318,6 +318,8 @@ def sync_lock_security_hwm(policy: PolicyBundleState, lock: LockHwmState) -> Loc
 def _update_rev_map(
     cur: Mapping[_KT, tuple[RevocationReasonCode, str]], key: _KT, entry: tuple[RevocationReasonCode, str], epoch: int,
 ) -> tuple[dict[_KT, tuple[RevocationReasonCode, str]], int] | None:
+    if isinstance(key, (SkillRef, PublicSkillId)):
+        key.__post_init__()
     if not isinstance(entry[0], RevocationReasonCode):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid revocation reason")
     return None if cur.get(key) == entry else ({**cur, key: entry}, (epoch if key in cur else epoch + 1))
@@ -405,12 +407,12 @@ def restore_policy_store(
     live_max_seq, backup_max_seq = _max_export_sequence(live_policy), _max_export_sequence(backup_policy)
     markers_lost = (live_policy is None or lock.security_markers_unverified or backup_policy.security_markers_unverified
                     or live_policy.security_markers_unverified or live_policy.security_epoch < lock.security_epoch_hwm)
-    history_lost = (
-        markers_lost or live_policy is None or live_policy.reconciliation_required or lock.reconciliation_required
-        or live_max_seq > backup_max_seq or lock.export_sequence_hwm > backup_max_seq
-        or not set(live_policy.export_intents).issubset(set(backup_policy.export_intents))
-        or _markers_regressed(live_policy, backup_policy) or lock.security_epoch_hwm > backup_policy.security_epoch
-    )
+    history_lost = (markers_lost or live_policy is None or live_policy.reconciliation_required
+                    or lock.reconciliation_required or live_max_seq > backup_max_seq
+                    or lock.export_sequence_hwm > backup_max_seq
+                    or not set(live_policy.export_intents).issubset(set(backup_policy.export_intents))
+                    or _markers_regressed(live_policy, backup_policy)
+                    or lock.security_epoch_hwm > backup_policy.security_epoch)
     merged_intents = (merge_export_intents_on_restore(live_policy.export_intents, backup_policy.export_intents)
                       if live_policy is not None else dict(backup_policy.export_intents))
     for rec in merged_intents.values():
@@ -438,7 +440,6 @@ def restore_policy_store(
                 security_markers_unverified=markers_lost),
         LockHwmState(next_gen, max(lock.export_sequence_hwm, backup_max_seq, merged_max),
                      history_lost, lock_sec_hwm, LOCK_SCHEMA_VERSION, markers_lost))
-
 def reconcile_policy_exports(
     policy: PolicyBundleState, lock: LockHwmState, *,
     observed_manifests: Sequence[PublicBundleManifest], approval: ApprovalMessage,

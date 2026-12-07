@@ -299,10 +299,11 @@ class CandidateAssignment:
             self.arm.value, self.kind.value, self.delivered, self.in_denominator,
             self.exclusion_reason is LessonExclusionReason.NONE,
             self.lifecycle_state.value if self.lifecycle_state is not None else None)
-        if self.in_denominator and not (
-            0.0 < self.assignment_probability < 1.0 and 0.0 < (1.0 - self.assignment_probability) < 1.0
-        ):
-            raise BrainError(ErrorCode.INVALID_INPUT, "invalid denominator assignment_probability")
+        if self.in_denominator:
+            if self.selection_probability <= 0.0:
+                raise BrainError(ErrorCode.INVALID_INPUT, "invalid denominator selection_probability")
+            if not (0.0 < self.assignment_probability < 1.0 and 0.0 < (1.0 - self.assignment_probability) < 1.0):
+                raise BrainError(ErrorCode.INVALID_INPUT, "invalid denominator assignment_probability")
 
     def to_dict(self) -> dict[str, JsonValue]:
         return dataclass_to_dict(self, rename={"ref": "lesson_ref"})

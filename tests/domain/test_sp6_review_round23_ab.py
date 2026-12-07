@@ -190,8 +190,22 @@ def test_r23_a_nonfinite_lesson_bounds_arm_edge_and_clean_downgrade() -> None:
                   ho.LessonRef("les-o", 0, 1, _D3))
     clean_c = _balanced_cohort(rc, prefix="c", show_n=32, hold_n=32, show_ok=28, hold_ok=6)
     clean_d = _balanced_cohort(rd, prefix="d", show_n=32, hold_n=32, show_ok=28, hold_ok=6)
-    b_clean = ho.evaluate_holdout_batch((*clean_c, *clean_d), deployment_mode=ho.DeploymentMode.MULTI_USER)
+    iso_d1 = _hobs("tc-iso", "dc-iso-1", rc, arm=ho.HoldoutArm.SHOW, seq=1, out=ho.TaskOutcomeValue.SUCCESS)
+    iso_d2_ok = _hobs("tc-iso", "dc-iso-2", rc, arm=ho.HoldoutArm.SHOW, seq=2, out=ho.TaskOutcomeValue.SUCCESS)
+    iso_d2_bad = dataclasses.replace(iso_d2_ok, outcome=ho.TaskOutcomeValue.FAILURE)
+    b_clean = ho.evaluate_holdout_batch(
+        (*clean_c, iso_d1, iso_d2_ok, *clean_d), deployment_mode=ho.DeploymentMode.MULTI_USER)
     assert all(e.causal_claim_permitted and e.causal_benefit_supported for e in b_clean.evaluations)
+    for iso_pair in ((iso_d1, iso_d2_bad), (iso_d2_bad, iso_d1)):
+        b_iso_neg = ho.evaluate_holdout_batch(
+            (*clean_c, *iso_pair, *clean_d), deployment_mode=ho.DeploymentMode.MULTI_USER)
+        ev_c = next(e for e in b_iso_neg.evaluations if e.lesson_ref == rc)
+        ev_d = next(e for e in b_iso_neg.evaluations if e.lesson_ref == rd)
+        assert {e.lesson_ref for e in b_iso_neg.evaluations} == {rc, rd} and b_iso_neg.num_hypotheses_tested == 1
+        assert not ev_c.causal_claim_permitted and set(ev_c.failed_gate_codes) == {"pipeline_assignment_invalid"}
+        assert "conflicting_task_outcomes" in ev_c.quality_checks[0].observed
+        assert ev_d.causal_claim_permitted and ev_d.causal_benefit_supported
+        assert (ev_d.itt.show_assigned_total, ev_d.itt.holdout_assigned_total) == (32, 32)
     part_rows = (
         _hobs("tc-x", "dc-x1", rc, arm=ho.HoldoutArm.SHOW, in_denom=False,
               comp=ho.ObservationCompleteness.PARTIAL, out=ho.TaskOutcomeValue.UNKNOWN),

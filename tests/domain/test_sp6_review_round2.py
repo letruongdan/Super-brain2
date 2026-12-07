@@ -141,6 +141,7 @@ def test_round2_stream_c_exporter_revocation_and_app() -> None:
         st, export_id="e-crash", approval=apr, current_candidates=[cand], policy=pol,
         lock=pb.LockHwmState(), rights_matrix=mat, now=NOW, completed_at=DONE_TS,
         emit_fn=boom_emit, on_intent_committed=lambda p, lk: committed.append((p, lk)),
+        pre_emit_state_fn=lambda: (committed[-1][0], mat, None, committed[-1][1]),
     )
     assert crash_out is not None and not crash_out.completed
     assert crash_dto.outcome == "maybe_exported_after_crash" and crash_dto.error_code == "transport_error"

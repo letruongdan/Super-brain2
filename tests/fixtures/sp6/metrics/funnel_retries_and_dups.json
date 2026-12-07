@@ -460,9 +460,12 @@
       "duplicate_read_ack_ignored_count": 1,
       "invalid_send_receipt_count": 0,
       "invalid_read_ack_count": 1,
+      "blocked_no_longer_eligible_count": 0,
       "unverified_send_attempt_count": 1,
       "explicit_served_count": 1,
+      "unattributed_local_digest_match_count": 0,
       "unverified_observed_count": 1,
+      "observed_without_read_ack_count": 0,
       "redacted_delivery_items_count": 2
     }
   }

@@ -256,27 +256,34 @@ def compute_funnel(
             a.srv_d.add(r.delivery_id)
             a.srv_t.add(r.task_id)
     valid_acks: dict[str, m.SkillReadAckRecord] = {}
+    ack_seq_by_rcpt: dict[str, int | None] = {}
     dup_a = inv_a = 0
     for ack in dedup_by_key(inp.read_acks, lambda x: x.ack_id, "ack_id")[0].values():
-        rcpt = valid_rcpts.get(ack.served_receipt_id)
+        rid = ack.served_receipt_id
+        rcpt = valid_rcpts.get(rid)
         if (rcpt is None or (ack.task_id, ack.principal_id) != (rcpt.task_id, rcpt.principal_id)
                 or ack.skill_ref != rcpt.skill_ref
                 or _res_key(ack.resource_digests) != _res_key(rcpt.required_resources)):
             inv_a += 1
             continue
-        if (prev := valid_acks.get(ack.served_receipt_id)) is not None:
+        if (prev := valid_acks.get(rid)) is not None:
             if (prev.task_id, prev.principal_id, prev.skill_ref, _res_key(prev.resource_digests)) != (
                 ack.task_id, ack.principal_id, ack.skill_ref, _res_key(ack.resource_digests)):
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, "conflicting ReadAck for same served_receipt_id")
             dup_a += 1
+            cur_seq = ack_seq_by_rcpt[rid]
+            if ack.event_seq is not None and (cur_seq is None or ack.event_seq < cur_seq):
+                ack_seq_by_rcpt[rid] = ack.event_seq
             continue
-        valid_acks[ack.served_receipt_id] = ack
+        valid_acks[rid], ack_seq_by_rcpt[rid] = ack, ack.event_seq
+    for rid in valid_acks:
+        rcpt = valid_rcpts[rid]
         assert rcpt.delivery_id is not None
         a = acc[_sk(rcpt.skill_ref, rcpt.repo_id, rcpt.harness_id, rcpt.os_name)]
         a.ack_d.add(rcpt.delivery_id)
         a.ack_t.add(rcpt.task_id)
         a.ack_tp.add((rcpt.task_id, rcpt.principal_id))
-        a.ack_seqs.setdefault((rcpt.task_id, rcpt.principal_id), []).append(ack.event_seq)
+        a.ack_seqs.setdefault((rcpt.task_id, rcpt.principal_id), []).append(ack_seq_by_rcpt[rid])
     by_bind: dict[_BindKey, list[m.SkillSendReceiptRecord]] = defaultdict(list)
     for rcpt in valid_rcpts.values():
         by_bind[(rcpt.delivery_id or "", rcpt.task_id, rcpt.principal_id,

@@ -348,10 +348,13 @@ _OBS_ALLOWED_KEYS = frozenset({
 
 def parse_holdout_observation(raw: object, *, allow_legacy_omitted: bool = True) -> HoldoutTrialObservation:
     """Strictly parse a JSON observation mapping without silent bool/null/missing coercions."""
+    require_bool(allow_legacy_omitted, label="allow_legacy_omitted")
     if not isinstance(raw, Mapping):
         raise BrainError(ErrorCode.INVALID_INPUT, "observation must be an object")
     if unknown := (set(raw) - _OBS_ALLOWED_KEYS):
-        raise BrainError(ErrorCode.INVALID_INPUT, f"unexpected observation fields: {sorted(str(k) for k in unknown)}")
+        if any(type(k) is not str for k in unknown):
+            raise BrainError(ErrorCode.INVALID_INPUT, "unexpected observation fields: non-str key rejected")
+        raise BrainError(ErrorCode.INVALID_INPUT, f"unexpected observation fields: {sorted(unknown)}")
     def _str(k: str) -> str:
         val = raw.get(k)
         if not isinstance(val, str):

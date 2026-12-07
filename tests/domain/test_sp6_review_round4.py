@@ -108,6 +108,7 @@ def test_round4_p1_deep_benign_paths_and_d6_negative_twins() -> None:
             current_candidates=[cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
             now=NOW, completed_at=DONE_TS, emit_fn=lambda a, dst=emitted: dst.append(a) or True,
             on_intent_committed=_rec_ok, on_export_completed=_done_ok,
+            pre_emit_state_fn=lambda c=committed, m=mat: (c[-1], m, None),
         )
         assert (outcome is not None and pub_op.outcome == "published"
                 and len(committed) == 1 and len(done_pols) == 1 and len(emitted) == 1)
@@ -174,6 +175,7 @@ def test_round4_p1_deep_benign_paths_and_d6_negative_twins() -> None:
             now=NOW, completed_at=DONE_TS, filter_policy=custom_policy,
             emit_fn=lambda a, dst=bad_emitted: dst.append(a) or True,
             on_intent_committed=_rec_bad, on_export_completed=lambda _p: None,
+            pre_emit_state_fn=lambda c=bad_committed, p=pol, m=mat: (c[-1] if c else p, m, None),
         )
         assert pub_out is None and pub_op.outcome == "rejected" and not bad_committed and not bad_emitted
         assert pub_op.reject_code == pb.RejectCode.PRIVACY_FILTER_REJECTED.value

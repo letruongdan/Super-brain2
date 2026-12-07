@@ -365,28 +365,31 @@ def test_r20_b_p2_discover_handoff_lifecycle_post_window_and_sort_order() -> Non
         assert exc_uf.value.code is ErrorCode.INVALID_INPUT
     assert 0.0 <= ho.deterministic_unit_float(7, "pv-1", "dom", "k") < 1.0
 
-    h_false = _obs("th-m", "dh1", ref, arm=ho.HoldoutArm.HOLDOUT, delivered=False,
-                   exp=ho.ExposureEvidence.UNKNOWN, deliv_seq=1,
-                   focal_strategy=ho.FocalSelectionStrategy.TOP_RANK_DETERMINISTIC)
-    h_true = _obs("th-m", "dh2", ref, arm=ho.HoldoutArm.HOLDOUT, delivered=True,
-                  exp=ho.ExposureEvidence.UNKNOWN, deliv_seq=2,
-                  focal_strategy=ho.FocalSelectionStrategy.TOP_RANK_DETERMINISTIC)
     base_h = ho.simulate_trial_observations(
         seed=5, policy=ho.HoldoutPolicyConfig("pv-1", ho.HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, 0.5),
         lesson_ref=ref, num_tasks=80, baseline_success_rate=0.25, true_effect=0.5,
         read_ack_rate=0.9, served_only_rate=0.05)
-    for clean_pair in (
-        (_obs("th-c", "dc1", ref, arm=ho.HoldoutArm.HOLDOUT, delivered=False,
-              exp=ho.ExposureEvidence.UNKNOWN, deliv_seq=1,
-              focal_strategy=ho.FocalSelectionStrategy.TOP_RANK_DETERMINISTIC),
-         _obs("th-c", "dc2", ref, arm=ho.HoldoutArm.HOLDOUT, delivered=False,
-              exp=ho.ExposureEvidence.UNKNOWN, deliv_seq=2,
-              focal_strategy=ho.FocalSelectionStrategy.TOP_RANK_DETERMINISTIC)),
-    ):
-        ev_clean = ho.evaluate_holdout_batch((*base_h, *clean_pair), deployment_mode=ho.DeploymentMode.MULTI_USER)
-        assert ev_clean.evaluations[0].exposure.holdout_leakage_count == 0
-        assert ev_clean.evaluations[0].causal_claim_permitted
-    for pair in ((h_false, h_true), (h_true, h_false)):
+    h_s_clean = _obs("th-s-iso", "dh-s-iso", ref, arm=ho.HoldoutArm.HOLDOUT, delivered=False,
+                     exp=ho.ExposureEvidence.UNKNOWN, deliv_seq=1,
+                     focal_strategy=ho.FocalSelectionStrategy.TOP_RANK_DETERMINISTIC)
+    h_s_leak = dataclasses.replace(h_s_clean, delivered=True)
+    ev_sc = ho.evaluate_holdout_batch((*base_h, h_s_clean), deployment_mode=ho.DeploymentMode.MULTI_USER).evaluations[0]
+    ev_sl = ho.evaluate_holdout_batch((*base_h, h_s_leak), deployment_mode=ho.DeploymentMode.MULTI_USER).evaluations[0]
+    assert ev_sc.exposure.holdout_leakage_count == 0 and ev_sc.causal_claim_permitted and ev_sc.failed_gate_codes == ()
+    assert ev_sl.exposure.holdout_leakage_count == 1 and not ev_sl.causal_claim_permitted
+    assert set(ev_sl.failed_gate_codes) == {"holdout_contamination", "pipeline_assignment_invalid"}
+
+    h_iso_1 = _obs("th-iso", "dh-iso-1", ref, arm=ho.HoldoutArm.HOLDOUT, delivered=False,
+                   exp=ho.ExposureEvidence.UNKNOWN, deliv_seq=1,
+                   focal_strategy=ho.FocalSelectionStrategy.TOP_RANK_DETERMINISTIC)
+    h_clean_2 = dataclasses.replace(h_iso_1, delivery_id="dh-iso-2", delivery_sequence=2, delivered=False)
+    h_leak_2 = dataclasses.replace(h_iso_1, delivery_id="dh-iso-2", delivery_sequence=2, delivered=True)
+    for pair in ((h_iso_1, h_clean_2), (h_clean_2, h_iso_1)):
+        ev_clean = ho.evaluate_holdout_batch(
+            (*base_h, *pair), deployment_mode=ho.DeploymentMode.MULTI_USER).evaluations[0]
+        assert ev_clean.exposure.holdout_leakage_count == 0 and ev_clean.causal_claim_permitted
+        assert ev_clean.failed_gate_codes == ()
+    for pair in ((h_iso_1, h_leak_2), (h_leak_2, h_iso_1)):
         ev_m = ho.evaluate_holdout_batch((*base_h, *pair), deployment_mode=ho.DeploymentMode.MULTI_USER).evaluations[0]
         assert ev_m.exposure.holdout_leakage_count == 1 and not ev_m.causal_claim_permitted
-        assert "holdout_contamination" in ev_m.failed_gate_codes
+        assert set(ev_m.failed_gate_codes) == {"holdout_contamination", "pipeline_assignment_invalid"}

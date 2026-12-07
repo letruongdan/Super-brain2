@@ -52,7 +52,7 @@ def validate_intent_skills_closure(
     """Verify 1-to-1 bijection between manifest entries/resources and internal ``ExportedSkillRecord`` closure."""
     if not isinstance(manifest, _m.PublicBundleManifest):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid manifest")
-    manifest.__post_init__()
+    manifest.validate_strict()
     _chk_seq(skills, "skills")
     if len(skills) != len(manifest.skills):
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "skills closure mismatch with manifest")
@@ -80,11 +80,7 @@ def validate_retained_intent_skills(rec: _m.ExportIntentRecord) -> None:
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid export intent record")
     rec.validate_header()
     if rec.status is _m.ExportIntentStatus.UNEMITTED_WITHDRAWN:
-        if rec.completed_at is not None or rec.skills:
-            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "withdrawn export intent cannot carry completion or skills")
         return
-    if not rec.skills:
-        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "skills closure mismatch with manifest")
     seen_pids: set[_m.PublicSkillId] = set()
     seen_refs: set[_m.SkillRef] = set()
     for srec in rec.skills:
@@ -273,7 +269,7 @@ def reconcile_manifest_entry(
     """Reconstruct an ``ExportIntentRecord`` from a published bundle manifest with authoritative mappings."""
     if not isinstance(manifest, _m.PublicBundleManifest):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid manifest")
-    manifest.__post_init__()
+    manifest.validate_strict()
     if not isinstance(by_public_id, Mapping):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid by_public_id mapping")
     rev_set: set[_m.PublicSkillId] = set()

@@ -145,12 +145,14 @@ def test_cd_p1_1_revoked_public_id_blocked_in_staging_and_pre_publish() -> None:
     assert st2 is not None and st2.manifest.skills[0].public_id != pid1
     assert any(r.public_id == pid1 for r in st2.manifest.revocations)
     pub_steps: list[str] = []
+    live2 = [(pol2, lock)]
     out2, pub_dto = pb_app.publish_public_bundle_checked(
         st2, export_id="exp-v2", approval=_sign_pub(st2, pol2, nonce="n3"), current_candidates=[cand2],
         policy=pol2, lock=lock, rights_matrix=mat2, now=_NOW, completed_at=_TS,
         emit_fn=lambda _a: pub_steps.append("emit") or True,
-        on_intent_committed=lambda _p, _l: pub_steps.append("commit"),
-        on_export_completed=lambda _p: pub_steps.append("done"))
+        on_intent_committed=lambda p, lk: live2.__setitem__(0, (p, lk)) or pub_steps.append("commit"),
+        on_export_completed=lambda _p: pub_steps.append("done"),
+        pre_emit_state_fn=lambda: (live2[0][0], mat2, None, live2[0][1]))
     assert out2 is not None and pub_dto.outcome == "published" and pub_steps == ["commit", "emit", "done"]
 
 
@@ -175,11 +177,14 @@ def test_cd_p1_2_cold_restore_unverified_markers_fail_closed() -> None:
     st1 = pb.stage_public_bundle([cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
                                  target_destination=_DEST, published_at=_TS)
     steps1: list[str] = []
+    live1 = [pol]
     pub1 = pb.publish_approved_bundle(
         st1, export_id="e1", approval=_sign_pub(st1, pol, nonce="n1"),
         current_candidates=[cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS,
-        emit_fn=lambda _a: steps1.append("emit") or True, on_intent_committed=lambda _p, _l: steps1.append("commit"),
-        on_export_completed=lambda _p: steps1.append("done"), archive_check_fn=pb_app.assert_archive_privacy_clean)
+        emit_fn=lambda _a: steps1.append("emit") or True,
+        on_intent_committed=lambda p, _l: live1.__setitem__(0, p) or steps1.append("commit"),
+        on_export_completed=lambda _p: steps1.append("done"), archive_check_fn=pb_app.assert_archive_privacy_clean,
+        pre_emit_state_fn=lambda: (live1[0], mat, None))
     assert steps1 == ["commit", "emit", "done"]
     lost_lock = dataclasses.replace(pub1.lock, security_epoch_hwm=3)
     cold1, clock1 = pb.restore_policy_store(None, lost_lock, pol)

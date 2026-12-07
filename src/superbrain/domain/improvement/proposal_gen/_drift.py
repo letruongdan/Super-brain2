@@ -83,7 +83,9 @@ def detect_policy_and_target_drift(
         return ErrorCode.POLICY_UNAVAILABLE, "policy_drift:automatic_capture_disabled", True
 
     if record.change_proposal is not None:
-        if len(live.targets) > _MAX_ITEMS or len(record.pinned_targets) > _MAX_ITEMS:
+        if (len(live.targets) > _MAX_ITEMS or len(record.pinned_targets) > _MAX_ITEMS
+                or len(record.change_proposal.targets) > _MAX_ITEMS
+                or len(record.change_proposal.targets) != len(record.pinned_targets)):
             return ErrorCode.INVALID_INPUT, "target_limit_exceeded", True
         snap_map = {(e.target_root, e.normalized_rel_path): e for e in live.targets}
         for spec, prop_t in zip(record.pinned_targets, record.change_proposal.targets, strict=True):
@@ -169,6 +171,14 @@ def matches_approval_message(
         and actual_digests == expected_digests
         and actual_targets == expected_targets
     )
+
+
+def check_target_grant_capacity(fin_world: WorldSnapshot, journal_id: str) -> None:
+    """Verify target registry capacity (< 1024) and journal_id uniqueness before grant admission."""
+    if len(fin_world.policy.active_recovery_grants) >= _MAX_ITEMS:
+        raise BrainError(ErrorCode.INVALID_INPUT, "recovery_grant_limit_exceeded")
+    if any(g.journal_id == journal_id for g in fin_world.policy.active_recovery_grants):
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "duplicate_recovery_grant_journal_id")
 
 
 def validate_apply_grant_binding(

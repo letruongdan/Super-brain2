@@ -18,6 +18,7 @@ from superbrain.core._kernel_approval import (
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.proposals import ProposalStatus
 from superbrain.domain.improvement.proposal_gen._drift import (
+    check_target_grant_capacity,
     detect_policy_and_target_drift,
     expected_phase2_receipt_id,
     expected_phase3_resource_digests,
@@ -112,7 +113,7 @@ COMPONENT_ELIGIBILITY_MATRIX: tuple[EligibilityRule, ...] = (
     _rule(
         "c1-static-guidance-block", ComponentId.C1, "rule / system prompt", DeliveryChannel.STATIC,
         (SignalKind.REPEATED_USER_CORRECTIONS,), proposal=True, risk=RiskLevel.LOW, action=ApprovalAction.APPROVE,
-        channels="SIGNER_CHANNELS (+ terminal iff all shell L2 == verified)",
+        channels="SIGNER_CHANNELS (+ terminal iff risk==low AND >=1 shell harness AND all shell L2 == verified)",
         layer2="terminal requires >=1 shell harness and all shell harnesses Layer2State.VERIFIED",
         q25="Managed Markdown block only (CLAUDE.md/AGENTS.md); never inside skill/internal dirs",
         evidence=">=2 independent tool_observed (or user_confirmed for preference)",
@@ -151,7 +152,8 @@ COMPONENT_ELIGIBILITY_MATRIX: tuple[EligibilityRule, ...] = (
         "c4-static-guidance-block", ComponentId.C4, "tool guidance (static managed block)", DeliveryChannel.STATIC,
         (SignalKind.TOOL_GUIDANCE_UPDATE, SignalKind.REPEATED_USER_CORRECTIONS),
         proposal=True, risk=RiskLevel.LOW, action=ApprovalAction.APPROVE,
-        channels="SIGNER_CHANNELS (+ terminal iff all shell L2 == verified and no script/cmd/outside)",
+        channels="SIGNER_CHANNELS (+ terminal iff risk==low AND >=1 shell harness AND all shell L2 == verified "
+                 "and no script/cmd/outside)",
         layer2="terminal requires >=1 shell harness and all shell harnesses Layer2State.VERIFIED",
         q25="Managed Markdown block only; upgrades to HIGH if command_ref/exec/outside_block",
         evidence=">=2 independent tool_observed (or user_confirmed for preference)",
@@ -190,8 +192,9 @@ COMPONENT_ELIGIBILITY_MATRIX: tuple[EligibilityRule, ...] = (
     _rule(
         "c6-dynamic-promote-owner", ComponentId.C6, "skill (promote to owner)", DeliveryChannel.DYNAMIC,
         (SignalKind.SKILL_PROMOTE_TO_OWNER,), proposal=True, risk=RiskLevel.LOW, action=ApprovalAction.SKILL_PROMOTE,
-        channels="SIGNER_CHANNELS (+ terminal iff text-only AND all shell L2 == verified)",
-        layer2="terminal requires all shell harnesses Layer2State.VERIFIED; HIGH if script attached",
+        channels="SIGNER_CHANNELS (+ terminal iff text-only AND >=1 shell harness AND all shell L2 == verified)",
+        layer2="terminal requires >=1 shell harness and all shell harnesses Layer2State.VERIFIED; "
+               "HIGH if script attached",
         q25="Promotes store scope only (no harness dir files); mandatory project-content check",
         evidence=">=2 independent verified tool_observed proofs + project_content_clean=true",
         refs=("§8.7", "§11.3"), decisions=("DEC-SP6-P01", "DEC-SP6-P05"),
@@ -431,32 +434,35 @@ def evaluate_end_to_end_oracle(
 
     fin_world = apply_world or app_world
     if recovery_grant is not None:
-        _, fin_phase = apply_proposal(
-            approved_rec, fin_world, grant_active=grant_active,
-            grant_trust_generation=grant_trust_generation, recovery_grant=recovery_grant,
-        )
+        _, fin_phase = apply_proposal(approved_rec, fin_world, grant_active=grant_active,
+                                      grant_trust_generation=grant_trust_generation, recovery_grant=recovery_grant)
     elif grant_active and grant_trust_generation is None:
         apply_msg = build_apply_challenge(
-            approved_rec, nonce=f"apply-{approved_rec.challenge_preview.nonce}", now=app_time,
-        )
+            approved_rec, nonce=f"apply-{approved_rec.challenge_preview.nonce}", now=app_time)
         _, fin_phase = apply_proposal(
             approved_rec, fin_world, grant_active=grant_active, apply_approval=apply_msg,
-            apply_channel=approval_channel, apply_signer_id=signer_id, now=app_time, consumed_nonces=consumed,
-        )
+            apply_channel=approval_channel, apply_signer_id=signer_id, now=app_time, consumed_nonces=consumed)
     else:
         apply_msg = build_apply_challenge(
-            approved_rec, nonce=f"apply-{approved_rec.challenge_preview.nonce}", now=app_time,
-        )
-        grant = issue_recovery_grant(
-            approved_rec, app_world, journal_id=f"journal-{approved_rec.proposal_id}", apply_approval=apply_msg,
-            channel=approval_channel, signer_id=signer_id, now=app_time, consumed_nonces=consumed, active=grant_active)
+            approved_rec, nonce=f"apply-{approved_rec.challenge_preview.nonce}", now=app_time)
+        jid, adm_w = f"journal-{approved_rec.proposal_id}", (fin_world if grant_trust_generation is None else app_world)
+        try:
+            check_target_grant_capacity(fin_world, jid)
+            grant = issue_recovery_grant(
+                approved_rec, adm_w, journal_id=jid, apply_approval=apply_msg, channel=approval_channel,
+                signer_id=signer_id, now=app_time, consumed_nonces=consumed, active=grant_active)
+        except BrainError as exc:
+            term_ok, _ = compute_terminal_eligibility(fin_world.policy)
+            allowed = tuple(sorted(required_channels(
+                approved_rec.approval_action, approved_rec.risk_level, terminal_eligible=term_ok), key=str))
+            stages.append(_reject_phase(
+                LifecyclePhase.APPLY, approved_rec, fin_world, code=exc.code, reason=exc.message,
+                requires_regeneration=True, status_label="invalidated", allowed=allowed, terminal_ok=term_ok))
+            return decision, tuple(stages)
         if grant_trust_generation is not None and grant_trust_generation != grant.trust_generation:
             grant = replace(grant, trust_generation=grant_trust_generation)
-        if all(g.journal_id != grant.journal_id for g in fin_world.policy.active_recovery_grants):
-            pol_reg = replace(
-                fin_world.policy, active_recovery_grants=(*fin_world.policy.active_recovery_grants, grant),
-            )
-            fin_world = replace(fin_world, policy=pol_reg)
+        fin_world = replace(fin_world, policy=replace(
+            fin_world.policy, active_recovery_grants=(*fin_world.policy.active_recovery_grants, grant)))
         _, fin_phase = apply_proposal(approved_rec, fin_world, grant_active=grant_active,
                                       grant_trust_generation=grant_trust_generation, recovery_grant=grant)
     stages.append(fin_phase)
@@ -468,27 +474,23 @@ def build_apply_challenge(
     recovery_scope: RecoveryScope = RecoveryScope.CONTINUE_OR_ROLLBACK,
 ) -> ApprovalMessage:
     """Build a domain-separated Phase-3 ApprovalMessage for static APPLY or C6 dynamic execution."""
+    if len(record.resource_digests) > 1024 or (
+        record.change_proposal is not None and len(record.change_proposal.targets) > 1024
+    ):
+        raise BrainError(ErrorCode.INVALID_INPUT, "resource_or_target_limit_exceeded")
     if record.change_proposal is not None:
         return ApprovalMessage(
-            store_id=record.pinned_policy.store_id, owner_id=record.owner_id,
-            trust_generation=record.pinned_policy.trust_generation, action=ApprovalAction.APPLY,
-            subject_id=record.proposal_id, subject_revision=record.subject_revision,
-            resource_digests=record.resource_digests, target_files=record.change_proposal.to_target_files(),
-            risk_level=record.risk_level, risk_policy_version=record.risk_policy_version,
-            recovery_scope=recovery_scope, nonce=nonce, expires_at=now + timedelta(minutes=10),
-        )
+            record.pinned_policy.store_id, record.owner_id, record.pinned_policy.trust_generation, ApprovalAction.APPLY,
+            record.proposal_id, record.subject_revision, record.resource_digests,
+            record.change_proposal.to_target_files(), record.risk_level, record.risk_policy_version,
+            recovery_scope, nonce, now + timedelta(minutes=10))
     if record.status is not ProposalStatus.APPROVED:
         raise BrainError(ErrorCode.REVISION_CONFLICT, "proposal_not_approved")
     if not record.approval_receipt_id or record.approval_receipt_id != expected_phase2_receipt_id(record):
         raise BrainError(ErrorCode.UNAUTHENTICATED, "invalid_phase2_approval_receipt")
-    p3_digests = expected_phase3_resource_digests(record)
-    if p3_digests is None:
+    if (p3_digests := expected_phase3_resource_digests(record)) is None:
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid_c6_phase3_scope")
     return ApprovalMessage(
-        store_id=record.pinned_policy.store_id, owner_id=record.owner_id,
-        trust_generation=record.pinned_policy.trust_generation, action=record.approval_action,
-        subject_id=record.subject_id, subject_revision=record.subject_revision,
-        resource_digests=p3_digests, target_files=(),
-        risk_level=record.risk_level, risk_policy_version=record.risk_policy_version,
-        recovery_scope=RecoveryScope.NONE, nonce=nonce, expires_at=now + timedelta(minutes=10),
-    )
+        record.pinned_policy.store_id, record.owner_id, record.pinned_policy.trust_generation, record.approval_action,
+        record.subject_id, record.subject_revision, p3_digests, (),
+        record.risk_level, record.risk_policy_version, RecoveryScope.NONE, nonce, now + timedelta(minutes=10))

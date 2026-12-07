@@ -297,6 +297,8 @@ class SkillRevisionSpec:
             raise _invalid()
         if not isinstance(self.resource_digests, tuple) or len(self.resource_digests) > 1024:
             raise _invalid("resource_limit_exceeded")
+        if any(not isinstance(d, ResourceDigest) for d in self.resource_digests):
+            raise _invalid()
         if any(d.name == RESERVED_SKILL_SCOPE_DIGEST_NAME for d in self.resource_digests):
             raise _invalid("reserved resource digest name")
 
@@ -474,8 +476,6 @@ class GeneratedProposalRecord:
     from_post_session_review: bool = False
     uses_capture: bool = False
     approval_receipt_id: str | None = None
-
-
 @dataclass(frozen=True)
 class PhaseOutcome:
     phase: LifecyclePhase

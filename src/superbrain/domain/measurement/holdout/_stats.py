@@ -8,10 +8,24 @@ from statistics import NormalDist
 
 
 def normal_z_for_alpha(alpha: float) -> float:
-    """Return exact two-sided normal quantile ``z_{1 - alpha/2}`` without fixed-bound saturation."""
-    if abs(alpha - 0.05) < 1e-12:
+    """Return exact lower-tail negated normal quantile ``-Phi^{-1}(alpha/2)`` without ``1 - alpha/2`` loss."""
+    if alpha == 0.05:
         return 1.959963984540054
-    return NormalDist().inv_cdf(1.0 - alpha / 2.0)
+    p = alpha / 2.0
+    if p > 0.0:
+        return -NormalDist().inv_cdf(p)
+    log_p = -(math.log(alpha) - math.log(2.0))
+    t = 2.0 * log_p
+    z = math.sqrt(t - math.log(math.pi * t))
+    half_log_2pi = 0.5 * math.log(2.0 * math.pi)
+    for _ in range(3):
+        z2 = z * z
+        series = 1.0 - (1.0 / z2) + (3.0 / (z2 * z2)) - (15.0 / (z2 * z2 * z2))
+        f = -0.5 * z2 - math.log(z) - half_log_2pi + math.log(series) + log_p
+        d_series = (2.0 / (z2 * z)) - (12.0 / (z2 * z2 * z)) + (90.0 / (z2 * z2 * z2 * z))
+        df = -z - (1.0 / z) + (d_series / series)
+        z -= f / df
+    return z
 
 
 def wilson_ci(successes: int, total: int, z: float) -> tuple[float, float]:

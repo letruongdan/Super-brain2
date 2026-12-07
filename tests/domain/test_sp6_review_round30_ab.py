@@ -13,7 +13,6 @@ from superbrain.core import kernel as kern
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.domain.measurement import holdout as ho
 from superbrain.domain.measurement import metrics as mt
-from superbrain.domain.measurement.holdout import _stats as hs
 from superbrain.domain.measurement.holdout._classify import parse_holdout_observation
 
 _D1, _D2, _D3 = "sha256:" + "1" * 64, "sha256:" + "2" * 64, "sha256:" + "3" * 64
@@ -255,16 +254,18 @@ def test_r30_b_p1_2_task_anomaly_isolation_does_not_poison_unrelated_lessons() -
 
     clean = _balanced_cohort(r_clean, prefix="cln", show_n=32, hold_n=32, show_ok=28, hold_ok=6)
     mix_rows = (
-        _hobs("t-mix", "d-m1", r_a, mode=ho.HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK),
-        _hobs("t-mix", "d-m2", r_b, mode=ho.HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON, focal_strategy=None),
+        _hobs("t-mix", "d-m1", r_a, mode=ho.HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, seq=1),
+        _hobs("t-mix", "d-m2", r_b, mode=ho.HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON,
+              focal_strategy=None, seq=2),
     )
     inc_rows = (
         _hobs("t-inc", "d-i1", r_c, arm=ho.HoldoutArm.SHOW, seq=1),
         _hobs("t-inc", "d-i2", r_c, arm=ho.HoldoutArm.HOLDOUT, delivered=False, exp=ho.ExposureEvidence.UNKNOWN, seq=2),
     )
     opt1_rows = (
-        _hobs("t-opt1", "d-o1", r_d, arm=ho.HoldoutArm.SHOW),
-        _hobs("t-opt1", "d-o2", r_e, arm=ho.HoldoutArm.HOLDOUT, delivered=False, exp=ho.ExposureEvidence.UNKNOWN),
+        _hobs("t-opt1", "d-o1", r_d, arm=ho.HoldoutArm.SHOW, seq=1),
+        _hobs("t-opt1", "d-o2", r_e, arm=ho.HoldoutArm.HOLDOUT,
+              delivered=False, exp=ho.ExposureEvidence.UNKNOWN, seq=2),
     )
     batch = ho.evaluate_holdout_batch(
         (*clean, *mix_rows, *inc_rows, *opt1_rows), deployment_mode=ho.DeploymentMode.MULTI_USER,
@@ -306,7 +307,17 @@ def test_r30_b_p1_3_sequential_adjusted_alpha_and_ci_95_invariant() -> None:
     ev_strict = ho.evaluate_holdout_batch(
         border, deployment_mode=ho.DeploymentMode.MULTI_USER, peeking=pk_strict,
     ).evaluations[0]
-    exp_95_lo, exp_95_hi = hs.newcombe_diff_ci(25, 40, 14, 40, hs.normal_z_for_alpha(0.05))
+    def _wilson(k: int, n: int, z: float = 1.959963984540054) -> tuple[float, float]:
+        z2, p = z * z, k / float(n)
+        den = 1.0 + z2 / n
+        ctr = (p + z2 / (2.0 * n)) / den
+        rad = (z * math.sqrt((p * (1.0 - p) + z2 / (4.0 * n)) / n)) / den
+        return ctr - rad, ctr + rad
+    l1, u1 = _wilson(25, 40)
+    l0, u0 = _wilson(14, 40)
+    d_est = 25 / 40.0 - 14 / 40.0
+    exp_95_lo = d_est - math.sqrt(((25 / 40.0) - l1) ** 2 + (u0 - (14 / 40.0)) ** 2)
+    exp_95_hi = d_est + math.sqrt((u1 - (25 / 40.0)) ** 2 + ((14 / 40.0) - l0) ** 2)
     assert ev_strict.itt.ci_95_low == pytest.approx(exp_95_lo)
     assert ev_strict.itt.ci_95_high == pytest.approx(exp_95_hi)
     assert ev_strict.itt.ci_95_low is not None and ev_strict.itt.ci_95_low > 0.0
@@ -336,10 +347,10 @@ def test_r30_b_p2_1_option_ii_denominator_work_idem_and_interior_prob() -> None:
         ref, ho.CandidateKind.LESSON, ho.HoldoutArm.SHOW, True, 1.0, 0.5, True,
         ho.LessonExclusionReason.NONE, "pv-1", True,
     )
-    with pytest.raises(BrainError):
+    with pytest.raises(BrainError, match="invalid idempotency_key"):
         ho.DeliveryHoldoutRecord(
             "d-2", "t-2", 1, "pv-1", ho.HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK,
-            ho.PrepareTaskMode.WORK, (a_ok,), _D1, None, True,
+            ho.PrepareTaskMode.WORK, (a_ok,), _D1, None, True, focal_lesson_ref=ref,
         )
     a_disc = ho.CandidateAssignment(
         ref, ho.CandidateKind.LESSON, ho.HoldoutArm.OUT_OF_SCOPE_DISCOVER, False, 1.0, 0.5, False,
@@ -350,7 +361,7 @@ def test_r30_b_p2_1_option_ii_denominator_work_idem_and_interior_prob() -> None:
             "d-3", "t-3", 1, "pv-1", ho.HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK,
             ho.PrepareTaskMode.DISCOVER, (a_disc,), _D1, "idem-r30-holdout-disc", False,
         )
-    for bad_p in (0.0, 1.0, 1.0 - 1e-18):
+    for bad_p in (0.0, 1.0, 1e-18):
         with pytest.raises(BrainError, match="invalid denominator assignment_probability"):
             ho.CandidateAssignment(
                 ref, ho.CandidateKind.LESSON, ho.HoldoutArm.SHOW, True, 1.0, bad_p, True,
