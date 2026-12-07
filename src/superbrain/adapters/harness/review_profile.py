@@ -16,9 +16,12 @@ from superbrain.adapters.harness._env_isolation import (
     _is_profile_bound_env_key,
     _validate_env_key,
     assemble_isolated_review_env,
-    cleanup_owned_isolated_home_tree,
 )
-from superbrain.adapters.harness._isolated_home_pin import OwnedIsolatedHomeTree, prepare_runner_isolated_home
+from superbrain.adapters.harness._isolated_home_pin import (
+    OwnedIsolatedHomeTree,
+    cleanup_runner_isolated_home,
+    prepare_runner_isolated_home,
+)
 from superbrain.adapters.harness._process_identity import (
     ProcessIdentity,
     ProcessTreeExitObservation,
@@ -87,6 +90,13 @@ def build_isolated_review_env(
     )
 
 
+def _refusal_result(reason: str, verdict: ReviewProfileVerdict | None = None) -> ReviewRunResult:
+    v = verdict if verdict is not None else ReviewProfileVerdict(ReviewProfileState.UNKNOWN, reason)
+    return ReviewRunResult(
+        spawned=False, verdict=v, exit_code=None, timed_out=False, output_path=None, fallback_reason=reason
+    )
+
+
 class GuardedReviewRunner:
     """Production gate ensuring unverified or drifted profiles never spawn a subprocess."""
 
@@ -135,6 +145,8 @@ class GuardedReviewRunner:
                 self._verified_outputs.pop(obj_id, None)
                 if obj_id in self._verified_output_order:
                     self._verified_output_order.remove(obj_id)
+            if self._last_verified_output is not None and self._last_verified_output.output_path == output_path:
+                self._last_verified_output = None
 
     def _record_verified_output(self, result: ReviewRunResult, verified: VerifiedReviewOutput) -> None:
         obj_id = id(result)
@@ -198,14 +210,7 @@ class GuardedReviewRunner:
             max_age_s=self._max_age_s,
         )
         if verdict.state is not ReviewProfileState.VERIFIED:
-            return ReviewRunResult(
-                spawned=False,
-                verdict=verdict,
-                exit_code=None,
-                timed_out=False,
-                output_path=None,
-                fallback_reason="profile_unverified",
-            )
+            return _refusal_result("profile_unverified", verdict)
 
         override_keys: list[str] = []
         for raw_key in request.allowed_env_keys:
@@ -217,35 +222,14 @@ class GuardedReviewRunner:
                     raise BrainError(ErrorCode.INVALID_INPUT, "invalid isolated env value")
                 override_keys.append(key)
         if any(_is_profile_bound_env_key(k) for k in override_keys):
-            return ReviewRunResult(
-                spawned=False,
-                verdict=ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "unverified_env_override"),
-                exit_code=None,
-                timed_out=False,
-                output_path=None,
-                fallback_reason="unverified_env_override",
-            )
+            return _refusal_result("unverified_env_override")
 
         if not is_valid_non_symlink_dir(request.scratch_dir):
             raise BrainError(ErrorCode.INVALID_INPUT, "scratch_dir must be an existing non-symlink directory")
         if current_fingerprint.os_name != sys.platform:
-            return ReviewRunResult(
-                spawned=False,
-                verdict=ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "host_os_mismatch"),
-                exit_code=None,
-                timed_out=False,
-                output_path=None,
-                fallback_reason="host_os_mismatch",
-            )
+            return _refusal_result("host_os_mismatch")
         if sys.platform != "win32":
-            return ReviewRunResult(
-                spawned=False,
-                verdict=verdict,
-                exit_code=None,
-                timed_out=False,
-                output_path=None,
-                fallback_reason="job_containment_unavailable",
-            )
+            return _refusal_result("job_containment_unavailable", verdict)
 
         use_iso = bool(self._profile_binding is not None and self._profile_binding.isolate_scratch_home)
         binding_err = verify_runtime_executable_and_binding(
@@ -257,25 +241,11 @@ class GuardedReviewRunner:
             use_isolated_home_placeholders=use_iso,
         )
         if binding_err is not None:
-            return ReviewRunResult(
-                spawned=False,
-                verdict=ReviewProfileVerdict(ReviewProfileState.UNKNOWN, binding_err),
-                exit_code=None,
-                timed_out=False,
-                output_path=None,
-                fallback_reason=binding_err,
-            )
+            return _refusal_result(binding_err)
 
         with open_pinned_scratch_dir(request.scratch_dir) as scratch_pin:
             if not scratch_pin.acquire_run_lock():
-                return ReviewRunResult(
-                    spawned=False,
-                    verdict=verdict,
-                    exit_code=None,
-                    timed_out=False,
-                    output_path=None,
-                    fallback_reason="scratch_dir_busy",
-                )
+                return _refusal_result("scratch_dir_busy", verdict)
             pinned_scratch = scratch_pin.resolved_path
             owned_iso: OwnedIsolatedHomeTree | None = None
             scratch_iso_root: Path | None = None
@@ -290,15 +260,11 @@ class GuardedReviewRunner:
                     )
                     scratch_iso_root = owned_iso.root_path
                     scratch_iso_env = owned_iso.env_map
-                except BrainError:
-                    return ReviewRunResult(
-                        spawned=False,
-                        verdict=ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "pinned_config_drifted"),
-                        exit_code=None,
-                        timed_out=False,
-                        output_path=None,
-                        fallback_reason="pinned_config_drifted",
-                    )
+                except BrainError as exc:
+                    if exc.message == "pinned_config_cleanup_incomplete":
+                        raise
+                    reason = exc.message if exc.message == "recipient_env_mismatch" else "pinned_config_drifted"
+                    return _refusal_result(reason)
             try:
                 return self._run_inside_pinned_scratch(
                     scratch_pin=scratch_pin,
@@ -312,13 +278,12 @@ class GuardedReviewRunner:
                     request=request,
                 )
             finally:
-                if owned_iso is not None and not owned_iso.pre_existing:
-                    cleanup_owned_isolated_home_tree(
-                        owned_iso.root_path,
-                        expected_root_phys=owned_iso.root_physical_id,
-                        expected_dir_phys=dict(owned_iso.dir_physical_ids),
-                        expected_file_phys=(dict(owned_iso.file_physical_ids) if owned_iso.file_physical_ids else None),
-                    )
+                if owned_iso is not None:
+                    try:
+                        cleanup_runner_isolated_home(owned_iso)
+                    except BaseException:
+                        self._purge_verified_output_path(pinned_scratch / "review_output.json")
+                        raise
 
     def _run_inside_pinned_scratch(
         self,

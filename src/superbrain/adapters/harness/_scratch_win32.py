@@ -79,6 +79,7 @@ if sys.platform == "win32":
     _SET_FILE_INFO = _K32.SetFileInformationByHandle
     _SET_FILE_INFO.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
     _SET_FILE_INFO.restype = wintypes.BOOL
+    FILE_SHARE_READ_DELETE = 0x1 | 0x4
     _CLOSE_HANDLE = _K32.CloseHandle
     _CLOSE_HANDLE.argtypes = [wintypes.HANDLE]
     _CLOSE_HANDLE.restype = wintypes.BOOL
@@ -272,6 +273,7 @@ if sys.platform == "win32":
                 if n <= 0:
                     raise OSError("short os.write")
                 written += n
+            os.fsync(fd)
             cid = win_physical_id_or_raise(child_h, child_path)
             if cid.is_link or cid.is_dir:
                 raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
@@ -283,6 +285,31 @@ if sys.platform == "win32":
             raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
         finally:
             os.close(fd)
+
+    def win_open_readonly_no_write_in_dir(
+        dir_handle: int,
+        child_path: Path,
+        name: str,
+    ) -> tuple[int, PhysicalObjectId]:
+        """Open ``name`` inside pinned ``dir_handle`` blocking external writers while permitting POSIX replace."""
+        status, child_h = nt_open_relative(
+            dir_handle,
+            name,
+            desired_access=NT_READ_ATTR_ACCESS,
+            create_disposition=NT_FILE_OPEN,
+            create_options=NT_OPEN_NOFOLLOW_REG_OPTS,
+            share_access=FILE_SHARE_READ_DELETE,
+        )
+        if status != 0 or not child_h:
+            raise OSError(f"cannot open pinned backup handle for {name}: 0x{status:08x}")
+        try:
+            cid = win_physical_id_or_raise(child_h, child_path)
+            if cid.is_link or cid.is_dir or win_stat_physical_id(child_path) != cid:
+                raise OSError(f"unsafe backup handle identity for {name}")
+            return child_h, cid
+        except BaseException:
+            win_close_handle(child_h)
+            raise
 else:
     USE_WIN32_HANDLES = False
     FILE_SHARE_ALL = 0x1 | 0x2 | 0x4
@@ -339,6 +366,13 @@ else:
     ) -> PhysicalObjectId:
         raise RuntimeError("win32 only")
 
+    def win_open_readonly_no_write_in_dir(
+        dir_handle: int,
+        child_path: Path,
+        name: str,
+    ) -> tuple[int, PhysicalObjectId]:
+        raise RuntimeError("win32 only")
+
 
 __all__ = [
     "FILE_ATTRIBUTE_NORMAL",
@@ -364,6 +398,7 @@ __all__ = [
     "win_open_osfhandle",
     "win_open_pinned_dir_handle",
     "win_open_pinned_readonly_file",
+    "win_open_readonly_no_write_in_dir",
     "win_physical_id_or_raise",
     "win_read_handle_bytes",
     "win_stat_physical_id",

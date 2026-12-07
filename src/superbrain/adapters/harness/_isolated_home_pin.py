@@ -230,12 +230,12 @@ def provision_owned_isolated_home_tree(
     created_sub_phys: list[tuple[Path, PhysicalObjectId]] = []
     created_file_phys: list[tuple[Path, PhysicalObjectId]] = []
     staged_pin_file: tuple[Path, str] | None = None
+    env_map = {}
     prov_stack = contextlib.ExitStack()
     try:
         root_pin = prov_stack.enter_context(open_pinned_scratch_dir(iso_root))
         resolved_root = root_pin.resolved_path
         created_root_phys = root_pin.physical_id
-        env_map = {}
         for env_key, rel in dir_specs.items():
             if rel == ".":
                 env_map[env_key] = str(resolved_root)
@@ -272,18 +272,76 @@ def provision_owned_isolated_home_tree(
         with contextlib.suppress(BaseException):
             prov_stack.close()
         if created_root_phys is not None:
-            cleaned = cleanup_owned_isolated_home_tree(
-                iso_root,
-                expected_root_phys=created_root_phys,
-                expected_dir_phys=dict(created_sub_phys),
-                expected_file_phys=dict(created_file_phys),
-                allow_unrecorded_files=False,
+            staged_auth_p: Path | None = (
+                staged_pin_file[0]
+                if staged_pin_file is not None
+                else (Path(env_map["CODEX_HOME"]) / "auth.json" if "CODEX_HOME" in env_map else None)
             )
-            if not cleaned:
-                raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_cleanup_incomplete") from exc
+            try:
+                ensure_owned_tree_cleaned(
+                    iso_root,
+                    expected_root_phys=created_root_phys,
+                    expected_dir_phys=dict(created_sub_phys),
+                    expected_file_phys=dict(created_file_phys),
+                    allow_unrecorded_files=False,
+                    staged_auth_path=staged_auth_p,
+                )
+            except BrainError as cleanup_exc:
+                raise cleanup_exc from exc
         if isinstance(exc, BrainError):
             raise
         raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
+
+
+def verify_cleaned_owned_tree_or_raise(
+    cleaned: bool,
+    owned_root: Path,
+    staged_auth_path: Path | None = None,
+) -> None:
+    """Raise ``pinned_config_cleanup_incomplete`` if cleanup failed or root/credential remains."""
+    root_left = owned_root.exists() or is_reparse_or_symlink(owned_root)
+    auth_left = staged_auth_path is not None and (
+        staged_auth_path.exists() or is_reparse_or_symlink(staged_auth_path)
+    )
+    if not cleaned or root_left or auth_left:
+        raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_cleanup_incomplete")
+
+
+def ensure_owned_tree_cleaned(
+    owned_root: Path,
+    *,
+    expected_root_phys: PhysicalObjectId,
+    expected_dir_phys: Mapping[Path, PhysicalObjectId] | None,
+    expected_file_phys: Mapping[Path, PhysicalObjectId] | None,
+    allow_unrecorded_files: bool,
+    staged_auth_path: Path | None = None,
+) -> None:
+    """Verify cleanup of ``owned_root`` and any staged ``auth.json`` or fail loudly."""
+    cleaned = cleanup_owned_isolated_home_tree(
+        owned_root,
+        expected_root_phys=expected_root_phys,
+        expected_dir_phys=expected_dir_phys,
+        expected_file_phys=expected_file_phys,
+        allow_unrecorded_files=allow_unrecorded_files,
+    )
+    verify_cleaned_owned_tree_or_raise(cleaned, owned_root, staged_auth_path)
+
+
+def cleanup_runner_isolated_home(owned: OwnedIsolatedHomeTree) -> None:
+    """Remove runner-created ``OwnedIsolatedHomeTree`` and raise if cleanup or auth removal failed."""
+    if owned.pre_existing:
+        return
+    auth_p = owned.staged_pinned_file[0] if owned.staged_pinned_file is not None else None
+    if auth_p is None and "CODEX_HOME" in owned.env_map:
+        auth_p = Path(owned.env_map["CODEX_HOME"]) / "auth.json"
+    ensure_owned_tree_cleaned(
+        owned.root_path,
+        expected_root_phys=owned.root_physical_id,
+        expected_dir_phys=dict(owned.dir_physical_ids),
+        expected_file_phys=(dict(owned.file_physical_ids) if owned.file_physical_ids else None),
+        allow_unrecorded_files=True,
+        staged_auth_path=auth_p,
+    )
 
 
 def validate_codex_dir_pin(

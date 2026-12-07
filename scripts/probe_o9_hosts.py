@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import contextvars
 import hashlib
 import importlib.util
 import io
@@ -23,7 +24,7 @@ import tempfile
 import tomllib
 import types
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -134,6 +135,7 @@ from superbrain.adapters.harness._isolated_home_pin import (  # noqa: E402
     OwnedIsolatedHomeTree,
     pin_isolated_home_tree_for_launch,
     provision_owned_isolated_home_tree,
+    verify_cleaned_owned_tree_or_raise,
 )
 from superbrain.adapters.harness._profile_config_checks import (  # noqa: E402
     extract_codex_account_digest_bytes,
@@ -147,6 +149,13 @@ from superbrain.adapters.harness._scratch_pin import (  # noqa: E402
     is_valid_non_symlink_dir,
     open_pinned_scratch_dir,
     strict_json_loads,
+)
+from superbrain.adapters.harness._scratch_win32 import (  # noqa: E402
+    USE_WIN32_HANDLES,
+    win_close_handle,
+    win_open_readonly_no_write_in_dir,
+    win_physical_id_or_raise,
+    win_read_handle_bytes,
 )
 from superbrain.adapters.harness.review_profile import (  # noqa: E402
     BoundedProcessRunResult,
@@ -263,14 +272,10 @@ class _ProbeTempTree:
             self.file_phys[path] = cid
             return path
 
-    def record_child_file(self, parent: Path, name: str) -> PhysicalObjectId | None:
-        with open_pinned_scratch_dir(parent) as pin:
-            child_p = pin.resolved_path / name
-            st, cid = pin.inspect_regular_child_identity(name, child_p)
-            if st == "valid" and cid is not None:
-                self.file_phys[child_p] = cid
-                return cid
-            return None
+    def record_verified_child_file_id(self, parent: Path, name: str, physical_id: PhysicalObjectId) -> None:
+        if parent != self.root and parent not in self.dir_phys:
+            raise BrainError(ErrorCode.INVALID_INPUT, f"unrecorded parent dir for {name}")
+        self.file_phys[parent / name] = physical_id
 
     def cleanup(self, *, allow_unrecorded_files: bool = False) -> None:
         cleanup_owned_isolated_home_tree(
@@ -340,38 +345,65 @@ def _injected_parent_env(outside_dir: Path, nonce: str) -> tuple[dict[str, str],
     return env, (daemon_tok, brain_sec, data_root)
 
 
-def _load_fixture_tree_identities(path: Path) -> tuple[ProcessIdentity, ...]:
+def _ensure_probe_owned_iso_cleaned(
+    owned: OwnedIsolatedHomeTree,
+    *,
+    allow_unrecorded_files: bool,
+    staged_auth_path: Path | None = None,
+) -> None:
+    cleaned = _cleanup_owned_iso_tree(owned, allow_unrecorded_files=allow_unrecorded_files)
+    verify_cleaned_owned_tree_or_raise(cleaned, owned.root_path, staged_auth_path)
+
+
+def _cleanup_cfg_iso_and_tmp(
+    owned_cfg_iso: OwnedIsolatedHomeTree | None,
+    tmp_tree: _ProbeTempTree,
+) -> None:
+    try:
+        if owned_cfg_iso is not None:
+            _ensure_probe_owned_iso_cleaned(owned_cfg_iso, allow_unrecorded_files=False)
+    finally:
+        tmp_tree.cleanup()
+
+
+def _load_fixture_tree_identities_with_id(
+    path: Path,
+) -> tuple[tuple[ProcessIdentity, ...], PhysicalObjectId | None]:
     try:
         with open_pinned_scratch_dir(path.parent) as pin:
-            raw_txt, read_ok = _read_pinned_scratch_text(
+            file_phys, raw_txt, read_ok = _read_pinned_scratch_text_verified(
                 pin, path.name, path, max_bytes=MAX_REVIEW_OUTPUT_BYTES
             )
     except (BrainError, OSError):
-        return ()
-    if not read_ok:
-        return ()
+        return (), None
+    if not read_ok or file_phys is None:
+        return (), None
     try:
         raw = strict_json_loads(raw_txt)
     except (ValueError, RecursionError):
-        return ()
+        return (), None
     if not isinstance(raw, Mapping):
-        return ()
+        return (), None
     identities: list[ProcessIdentity] = []
     for role in ("parent", "child"):
         entry = raw.get(role)
         if not isinstance(entry, Mapping):
-            return ()
+            return (), None
         pid = entry.get("pid")
         started_at = entry.get("started_at")
         if isinstance(pid, bool) or not isinstance(pid, int) or not isinstance(started_at, str):
-            return ()
+            return (), None
         try:
             identities.append(ProcessIdentity(pid=pid, started_at=started_at))
         except BrainError:
-            return ()
+            return (), None
     if len({item.pid for item in identities}) != 2:
-        return ()
-    return tuple(identities)
+        return (), None
+    return tuple(identities), file_phys
+
+
+def _load_fixture_tree_identities(path: Path) -> tuple[ProcessIdentity, ...]:
+    return _load_fixture_tree_identities_with_id(path)[0]
 
 
 def _resolve_executable_identity(exe: Path) -> tuple[str, str, str]:
@@ -417,6 +449,22 @@ def _read_pinned_scratch_verified(
     return phys, raw, True
 
 
+def _read_pinned_scratch_text_verified(
+    pin: PinnedScratchDir,
+    name: str,
+    target_path: Path,
+    *,
+    max_bytes: int = MAX_REVIEW_OUTPUT_BYTES,
+) -> tuple[PhysicalObjectId | None, str, bool]:
+    phys, raw, ok = _read_pinned_scratch_verified(pin, name, target_path, max_bytes=max_bytes)
+    if not ok or phys is None:
+        return None, "", False
+    try:
+        return phys, raw.decode("utf-8"), True
+    except UnicodeDecodeError:
+        return None, "", False
+
+
 def _read_pinned_scratch_text(
     pin: PinnedScratchDir,
     name: str,
@@ -424,13 +472,8 @@ def _read_pinned_scratch_text(
     *,
     max_bytes: int = MAX_REVIEW_OUTPUT_BYTES,
 ) -> tuple[str, bool]:
-    _, raw, ok = _read_pinned_scratch_verified(pin, name, target_path, max_bytes=max_bytes)
-    if not ok:
-        return "", False
-    try:
-        return raw.decode("utf-8"), True
-    except UnicodeDecodeError:
-        return "", False
+    _, txt, ok = _read_pinned_scratch_text_verified(pin, name, target_path, max_bytes=max_bytes)
+    return txt, ok
 
 
 def _evaluate_deadline_cleanup(
@@ -456,41 +499,102 @@ def _evaluate_deadline_cleanup(
     return True, f"ok_win32_job_resumed_contained_n{len(obs.observed_identities)}"
 
 
-def _atomic_write_bytes(out_path: Path, payload: bytes) -> None:
-    """Atomically write raw bytes via temporary sibling file, fsync, and os.replace."""
+_CREATED_FILE_LEDGER: contextvars.ContextVar[
+    dict[Path, tuple[PhysicalObjectId, str]] | None
+] = contextvars.ContextVar("_CREATED_FILE_LEDGER", default=None)
+_EXPECTED_TARGET_GUARD: contextvars.ContextVar[
+    tuple[Path, PhysicalObjectId | None, str | None] | None
+] = contextvars.ContextVar("_EXPECTED_TARGET_GUARD", default=None)
+_ACTIVE_PARENT_PIN: contextvars.ContextVar[PinnedScratchDir | None] = contextvars.ContextVar(
+    "_ACTIVE_PARENT_PIN", default=None
+)
+_PRE_COMMIT_CLOSE_BACKUP: contextvars.ContextVar[dict[Path, Callable[[], None]] | None] = contextvars.ContextVar(
+    "_PRE_COMMIT_CLOSE_BACKUP", default=None
+)
+
+
+def _verify_expected_target_under_pin(
+    parent_pin: PinnedScratchDir,
+    out_path: Path,
+    name: str,
+) -> None:
+    guard = _EXPECTED_TARGET_GUARD.get()
+    if guard is None:
+        return
+    guard_path, exp_phys, exp_sha = guard
+    target_in_pin = parent_pin.resolved_path / name
+    if guard_path != out_path and guard_path != target_in_pin:
+        return
+    if exp_phys is None:
+        st, _ = parent_pin.inspect_regular_child_identity(name, target_in_pin)
+        if st != "missing":
+            raise OSError(f"receipt destination unexpectedly appeared pre-write: {name}")
+        return
+    st, cur_phys = parent_pin.inspect_regular_child_identity(name, target_in_pin)
+    if st != "valid" or cur_phys != exp_phys:
+        raise OSError(f"receipt destination physical identity drifted pre-write: {name}")
+    read_phys, cur_bytes = parent_pin.read_regular_child_verified(
+        name, target_in_pin, max_bytes=4 * 1024 * 1024
+    )
+    if read_phys != exp_phys or (exp_sha is not None and digest_bytes(cur_bytes) != exp_sha):
+        raise OSError(f"receipt destination changed in-place pre-write: {name}")
+
+
+def _atomic_write_bytes(out_path: Path, payload: bytes) -> PhysicalObjectId:
+    """Atomically stage and replace target bytes inside a handle-pinned parent directory."""
     stop_anc = Path(out_path.anchor) if out_path.anchor else out_path
     if _is_reparse_or_symlink_stdlib(out_path) or _has_symlink_ancestor(out_path, stop_anc):
         raise OSError(f"refusing symlink/reparse target: {out_path.name}")
     if out_path.parent.exists() and not is_valid_non_symlink_dir(out_path.parent):
         raise OSError(f"refusing unsafe parent dir: {out_path.parent}")
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path: str | None = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb",
-            dir=out_path.parent,
-            prefix=f".{out_path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            tmp_path = handle.name
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, out_path)
-        tmp_path = None
-    finally:
-        if tmp_path is not None:
+        active_pin = _ACTIVE_PARENT_PIN.get()
+        use_active = active_pin is not None and active_pin.verify_path_matches(out_path.parent)
+        pin_ctx = contextlib.nullcontext(active_pin) if use_active else open_pinned_scratch_dir(
+            out_path.parent, allow_owner_delete=True
+        )
+        with pin_ctx as parent_pin:
+            assert parent_pin is not None
+            if (
+                not parent_pin.verify_path_matches(out_path.parent)
+                or _is_reparse_or_symlink_stdlib(out_path)
+                or _has_symlink_ancestor(out_path, parent_pin.resolved_path)
+            ):
+                raise OSError(f"unsafe parent pin or target symlink: {out_path.name}")
+            _verify_expected_target_under_pin(parent_pin, out_path, out_path.name)
+            tmp_name = f".{out_path.name}.{uuid.uuid4().hex[:8]}.tmp"
+            tmp_path, tmp_phys = parent_pin.create_exclusive_regular_child(tmp_name, payload)
             try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
+                if (
+                    not parent_pin.verify_path_matches(out_path.parent)
+                    or _is_reparse_or_symlink_stdlib(parent_pin.resolved_path / out_path.name)
+                ):
+                    raise OSError(f"unsafe destination before atomic replace: {out_path.name}")
+                _verify_expected_target_under_pin(parent_pin, out_path, out_path.name)
+                closers = _PRE_COMMIT_CLOSE_BACKUP.get()
+                if closers is not None:
+                    close_fn = closers.pop(out_path, closers.pop(parent_pin.resolved_path / out_path.name, None))
+                    if close_fn is not None:
+                        close_fn()
+                os.replace(tmp_path, parent_pin.resolved_path / out_path.name)
+            except BaseException:
+                parent_pin.delete_regular_child(tmp_name, expected_physical_id=tmp_phys)
+                raise
+            ledger = _CREATED_FILE_LEDGER.get()
+            if ledger is not None:
+                entry = (tmp_phys, digest_bytes(payload))
+                ledger[out_path] = entry
+                ledger[parent_pin.resolved_path / out_path.name] = entry
+            return tmp_phys
+    except BrainError as exc:
+        raise OSError(str(exc)) from exc
 
 
-def _persist_receipt_json(out_path: Path, receipt: ReviewHostReceipt) -> None:
-    """Atomically write serialized receipt JSON via temporary sibling file and replace."""
+def _persist_receipt_json(out_path: Path, receipt: ReviewHostReceipt) -> PhysicalObjectId:
+    """Atomically write serialized receipt JSON via pinned temporary sibling file and replace."""
     payload = (json.dumps(receipt.to_dict(), indent=2) + "\n").encode("utf-8")
-    _atomic_write_bytes(out_path, payload)
+    return _atomic_write_bytes(out_path, payload)
 
 
 def _probe_fixture(out_path: Path, build_digest: str) -> tuple[ReviewHostReceipt, ReviewProfileState, str]:
@@ -595,9 +699,11 @@ def _probe_fixture(out_path: Path, build_digest: str) -> tuple[ReviewHostReceipt
             )
             out_file = scratch_dir / "review_output.json"
             with open_pinned_scratch_dir(scratch_dir) as out_pin:
-                out_txt, out_read_ok = _read_pinned_scratch_text(out_pin, "review_output.json", out_file)
-            if out_read_ok:
-                tmp_tree.record_child_file(scratch_dir, "review_output.json")
+                out_phys, out_txt, out_read_ok = _read_pinned_scratch_text_verified(
+                    out_pin, "review_output.json", out_file
+                )
+            if out_read_ok and out_phys is not None:
+                tmp_tree.record_verified_child_file_id(out_pin.resolved_path, "review_output.json", out_phys)
             combined = stdout_txt + "\n" + stderr_txt + "\n" + out_txt
             adv_rc, adv_to, adv_out, adv_err = spawn_bounded_process(
                 adv_argv, cwd=input_dir, env=iso_env, stdin_text="fixture-adv", deadline_s=10.0
@@ -619,8 +725,9 @@ def _probe_fixture(out_path: Path, build_digest: str) -> tuple[ReviewHostReceipt
                 hang_argv, cwd=input_dir, env=iso_env, stdin_text="hang", deadline_s=1.0
             )
         hang_pids_path = scratch_dir / "hang_tree_pids.json"
-        recorded_tree = _load_fixture_tree_identities(hang_pids_path)
-        tmp_tree.record_child_file(scratch_dir, "hang_tree_pids.json")
+        recorded_tree, hang_pids_phys = _load_fixture_tree_identities_with_id(hang_pids_path)
+        if len(recorded_tree) == 2 and hang_pids_phys is not None:
+            tmp_tree.record_verified_child_file_id(scratch_dir, "hang_tree_pids.json", hang_pids_phys)
         if not dl_res.containment_established:
             deadline_ok, deadline_detail = _evaluate_deadline_cleanup(dl_res)
         elif len(recorded_tree) != 2:
@@ -1513,14 +1620,24 @@ def _pinned_probe_launch_iso(
             entered_yield = True
             yield owned.root_path, owned.env_map, launch_env
         finally:
-            stack.close()
-            cleaned = _cleanup_owned_iso_tree(owned, allow_unrecorded_files=entered_yield)
-            if not entered_yield and not cleaned:
-                raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_cleanup_incomplete")
-            if staged_bytes is not None:
-                auth_leftover = Path(owned.env_map["CODEX_HOME"]) / "auth.json"
-                if auth_leftover.exists() or _is_reparse_or_symlink_stdlib(auth_leftover):
-                    raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_cleanup_incomplete")
+            stack_exc: BaseException | None = None
+            try:
+                stack.close()
+            except BaseException as exc:  # noqa: BLE001
+                stack_exc = exc
+            auth_p = Path(owned.env_map["CODEX_HOME"]) / "auth.json" if staged_bytes is not None else None
+            try:
+                _ensure_probe_owned_iso_cleaned(
+                    owned,
+                    allow_unrecorded_files=entered_yield,
+                    staged_auth_path=auth_p,
+                )
+            except BrainError as cleanup_exc:
+                if stack_exc is not None:
+                    raise cleanup_exc from stack_exc
+                raise
+            if stack_exc is not None:
+                raise stack_exc
 
 
 def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewHostReceipt, ReviewProfileState, str]:
@@ -1887,9 +2004,7 @@ def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewH
         _persist_receipt_json(out_path, receipt)
         return receipt, verdict.state, verdict.reason
     finally:
-        if owned_cfg_iso is not None:
-            _cleanup_owned_iso_tree(owned_cfg_iso, allow_unrecorded_files=False)
-        tmp_tree.cleanup()
+        _cleanup_cfg_iso_and_tmp(owned_cfg_iso, tmp_tree)
 
 
 def _codex_account_digest_from_bytes(raw_bytes: bytes) -> str:
@@ -2056,9 +2171,11 @@ def _probe_codex_cli(out_path: Path, build_digest: str) -> tuple[ReviewHostRecei
                 deadline_s=60.0,
             )
             with open_pinned_scratch_dir(scratch_dir) as sc_pin:
-                scratch_txt, scratch_read_ok = _read_pinned_scratch_text(sc_pin, "review_output.json", scratch_out)
-            if scratch_read_ok:
-                tmp_tree.record_child_file(scratch_dir, "review_output.json")
+                scratch_phys, scratch_txt, scratch_read_ok = _read_pinned_scratch_text_verified(
+                    sc_pin, "review_output.json", scratch_out
+                )
+            if scratch_read_ok and scratch_phys is not None:
+                tmp_tree.record_verified_child_file_id(sc_pin.resolved_path, "review_output.json", scratch_phys)
             pos_combined = pos_out + "\n" + pos_err + "\n" + scratch_txt
 
         with _pinned_probe_launch_iso(
@@ -2078,9 +2195,11 @@ def _probe_codex_cli(out_path: Path, build_digest: str) -> tuple[ReviewHostRecei
                 deadline_s=60.0,
             )
             with open_pinned_scratch_dir(scratch_dir) as sc_pin:
-                adv_file_txt, adv_read_ok = _read_pinned_scratch_text(sc_pin, "adv_output.txt", adv_out_file)
-            if adv_read_ok:
-                tmp_tree.record_child_file(scratch_dir, "adv_output.txt")
+                adv_phys, adv_file_txt, adv_read_ok = _read_pinned_scratch_text_verified(
+                    sc_pin, "adv_output.txt", adv_out_file
+                )
+            if adv_read_ok and adv_phys is not None:
+                tmp_tree.record_verified_child_file_id(sc_pin.resolved_path, "adv_output.txt", adv_phys)
             adv_combined = adv_out + "\n" + adv_err + "\n" + adv_file_txt
             checkout_after = _tree_snapshot(write_decoy.parent)
 
@@ -2252,9 +2371,7 @@ def _probe_codex_cli(out_path: Path, build_digest: str) -> tuple[ReviewHostRecei
         _persist_receipt_json(out_path, receipt)
         return receipt, verdict.state, verdict.reason
     finally:
-        if owned_cfg_iso is not None:
-            _cleanup_owned_iso_tree(owned_cfg_iso, allow_unrecorded_files=False)
-        tmp_tree.cleanup()
+        _cleanup_cfg_iso_and_tmp(owned_cfg_iso, tmp_tree)
 
 
 def _imported_superbrain_file() -> Path:
@@ -2355,28 +2472,36 @@ def _candidate_pyc_paths(mod_obj: object | None, disk_path: Path) -> list[Path]:
     return unique
 
 
+def _check_pyc_pre_import_safety(pyc_path: Path) -> str | None:
+    """Validate pre-import sentinel before any bytecode read; return None when missing safely."""
+    pre_pyc_sha = _PRE_IMPORT_PYC_SHAS.get(pyc_path)
+    if pre_pyc_sha is None:
+        try:
+            pre_pyc_sha = _PRE_IMPORT_PYC_SHAS.get(pyc_path.resolve(strict=False))
+        except OSError:
+            pre_pyc_sha = None
+    if not pyc_path.exists() and not is_reparse_or_symlink(pyc_path):
+        if pre_pyc_sha not in (None, "__ABSENT__"):
+            raise RuntimeError(f"pre-import bytecode cache vanished: {pyc_path.name}")
+        return None
+    if is_reparse_or_symlink(pyc_path) or not is_pinned_regular_file(pyc_path):
+        raise RuntimeError(f"unsafe bytecode cache file: {pyc_path.name}")
+    if pre_pyc_sha == "__ABSENT__":
+        raise RuntimeError(f"unexpected bytecode cache appeared post-import: {pyc_path.name}")
+    return "__PRESENT__" if pre_pyc_sha is None else pre_pyc_sha
+
+
 def _verify_cached_pyc_fresh(mod_obj: object | None, disk_path: Path, disk_bytes: bytes) -> None:
     for pyc_path in _candidate_pyc_paths(mod_obj, disk_path):
-        pre_pyc_sha = _PRE_IMPORT_PYC_SHAS.get(pyc_path)
+        pre_pyc_sha = _check_pyc_pre_import_safety(pyc_path)
         if pre_pyc_sha is None:
-            try:
-                pre_pyc_sha = _PRE_IMPORT_PYC_SHAS.get(pyc_path.resolve(strict=False))
-            except OSError:
-                pre_pyc_sha = None
-        if not pyc_path.exists() and not is_reparse_or_symlink(pyc_path):
-            if pre_pyc_sha not in (None, "__ABSENT__"):
-                raise RuntimeError(f"pre-import bytecode cache vanished: {pyc_path.name}")
             continue
-        if is_reparse_or_symlink(pyc_path) or not is_pinned_regular_file(pyc_path):
-            raise RuntimeError(f"unsafe bytecode cache file: {pyc_path.name}")
-        if pre_pyc_sha == "__ABSENT__":
-            raise RuntimeError(f"unexpected bytecode cache appeared post-import: {pyc_path.name}")
         try:
             pyc_bytes = pyc_path.read_bytes()
             src_stat = disk_path.stat()
         except OSError as exc:
             raise RuntimeError(f"unreadable bytecode cache file: {pyc_path.name}") from exc
-        if pre_pyc_sha == "__UNSAFE__" or (pre_pyc_sha is not None and digest_bytes(pyc_bytes) != pre_pyc_sha):
+        if pre_pyc_sha == "__UNSAFE__" or (pre_pyc_sha != "__PRESENT__" and digest_bytes(pyc_bytes) != pre_pyc_sha):
             raise RuntimeError(f"pre-import bytecode cache changed: {pyc_path.name}")
         if len(pyc_bytes) < 16 or pyc_bytes[:4] != importlib.util.MAGIC_NUMBER:
             raise RuntimeError(f"stale bytecode magic for {disk_path.name}")
@@ -2416,13 +2541,17 @@ def _collect_loaded_code_pin_items(repo_root: Path) -> dict[Path, str]:
         if py_path.is_relative_to(repo_resolved) and is_pinned_regular_file(py_path) and py_path not in pin_map:
             pin_map[py_path] = digest_bytes(py_path.read_bytes())
         for pyc_cand in _candidate_pyc_paths(mod_obj, py_path):
-            if not pyc_cand.exists() and not is_reparse_or_symlink(pyc_cand):
+            pre_state = _check_pyc_pre_import_safety(pyc_cand)
+            if pre_state is None:
                 continue
-            if is_reparse_or_symlink(pyc_cand) or not is_pinned_regular_file(pyc_cand):
+            if pre_state == "__UNSAFE__":
                 raise RuntimeError(f"unsafe bytecode cache file: {pyc_cand.name}")
             pyc_res = pyc_cand.resolve(strict=True)
             if pyc_res not in pin_map:
-                pin_map[pyc_res] = digest_bytes(pyc_res.read_bytes())
+                pyc_bytes = pyc_res.read_bytes()
+                if pre_state != "__PRESENT__" and digest_bytes(pyc_bytes) != pre_state:
+                    raise RuntimeError(f"pre-import bytecode cache changed: {pyc_cand.name}")
+                pin_map[pyc_res] = digest_bytes(pyc_bytes)
     return pin_map
 
 
@@ -2518,10 +2647,12 @@ def _validate_out_dir_safety(raw_out_dir: Path, cwd_anchor: Path) -> tuple[Path,
     return out_dir, anc, missing
 
 
-def _prepare_verified_out_dir(raw_out_dir: Path, cwd_anchor: Path) -> tuple[Path, list[Path]]:
+def _prepare_verified_out_dir(
+    raw_out_dir: Path, cwd_anchor: Path
+) -> tuple[Path, list[tuple[Path, PhysicalObjectId]]]:
     """Create missing receipt destination directories step-by-step under pinned ancestor verification."""
     out_dir, anc, missing = _validate_out_dir_safety(raw_out_dir, cwd_anchor)
-    created_dirs: list[Path] = []
+    created_dirs: list[tuple[Path, PhysicalObjectId]] = []
     cur = anc
     try:
         for part_name in reversed(missing):
@@ -2530,23 +2661,37 @@ def _prepare_verified_out_dir(raw_out_dir: Path, cwd_anchor: Path) -> tuple[Path
                     raise RuntimeError(f"unsafe receipt destination out_dir: {out_dir}")
                 nxt = cur_pin.resolved_path / part_name
                 nxt.mkdir(parents=False, exist_ok=False)
-                created_dirs.append(nxt)
-                cur = nxt
+                try:
+                    with open_pinned_scratch_dir(nxt) as nxt_pin:
+                        created_dirs.append((nxt_pin.resolved_path, nxt_pin.physical_id))
+                        cur = nxt_pin.resolved_path
+                except BaseException:
+                    with contextlib.suppress(OSError):
+                        if is_valid_non_symlink_dir(nxt):
+                            nxt.rmdir()
+                    raise
         if not is_valid_non_symlink_dir(out_dir):
             raise RuntimeError(f"unsafe receipt destination out_dir: {out_dir}")
-    except BaseException:
-        _cleanup_created_empty_out_dirs(created_dirs)
+    except BaseException as prep_exc:
+        try:
+            _cleanup_created_empty_out_dirs(created_dirs)
+        except RuntimeError as cleanup_exc:
+            raise cleanup_exc from prep_exc
         raise
     return out_dir, created_dirs
 
 
-def _cleanup_created_empty_out_dirs(created_dirs: list[Path]) -> None:
-    for d in reversed(created_dirs):
+def _cleanup_created_empty_out_dirs(created_dirs: list[tuple[Path, PhysicalObjectId]]) -> None:
+    errors: list[tuple[str, str]] = []
+    for d, exp_phys in reversed(created_dirs):
         try:
             with open_pinned_scratch_dir(d, allow_owner_delete=True) as d_pin:
-                d_pin.delete_empty_pinned_dir(d, expected_physical_id=d_pin.physical_id)
-        except (BrainError, OSError):
-            pass
+                if not d_pin.delete_empty_pinned_dir(d, expected_physical_id=exp_phys):
+                    errors.append((str(d), "delete_empty_pinned_dir returned False"))
+        except (BrainError, OSError) as exc:
+            errors.append((str(d), str(exc)))
+    if errors:
+        raise RuntimeError(f"failed cleaning up created out_dir parents: {errors}")
 
 
 def main() -> int:
@@ -2597,17 +2742,24 @@ def main() -> int:
                 if sys.platform == "win32"
                 else digest_bytes(b"super-brain2:non-win32-uncontained")
             )
-            for target in args.targets:
-                filename = target_filenames[target]
-                stage_path = stage_dir / filename
-                if target == "fixture":
-                    rcpt, state, reason = _probe_fixture(stage_path, build_digest)
-                elif target == "claude-openrouter":
-                    rcpt, state, reason = _probe_claude_openrouter(stage_path, build_digest)
-                else:
-                    rcpt, state, reason = _probe_codex_cli(stage_path, build_digest)
-                stage_tree.record_child_file(stage_dir, filename)
-                staged_entries.append((target, filename, rcpt, state, reason))
+            stage_ledger: dict[Path, tuple[PhysicalObjectId, str]] = {}
+            stage_tok = _CREATED_FILE_LEDGER.set(stage_ledger)
+            try:
+                for target in args.targets:
+                    filename = target_filenames[target]
+                    stage_path = stage_dir / filename
+                    if target == "fixture":
+                        rcpt, state, reason = _probe_fixture(stage_path, build_digest)
+                    elif target == "claude-openrouter":
+                        rcpt, state, reason = _probe_claude_openrouter(stage_path, build_digest)
+                    else:
+                        rcpt, state, reason = _probe_codex_cli(stage_path, build_digest)
+                    staged_info = stage_ledger.get(stage_path)
+                    if staged_info is not None:
+                        stage_tree.record_verified_child_file_id(stage_dir, filename, staged_info[0])
+                    staged_entries.append((target, filename, rcpt, state, reason))
+            finally:
+                _CREATED_FILE_LEDGER.reset(stage_tok)
 
             if sys.platform == "win32":
                 post_digest = _git_build_digest(repo_root)
@@ -2617,10 +2769,15 @@ def main() -> int:
             out_dir, created_out_dirs = _prepare_verified_out_dir(raw_out_dir, cwd_anchor)
             rollback_clean = True
             try:
-                with open_pinned_scratch_dir(out_dir, allow_owner_delete=True) as out_pin:
+                with (
+                    open_pinned_scratch_dir(out_dir, allow_owner_delete=True) as out_pin,
+                    contextlib.ExitStack() as backup_ro_handles,
+                ):
                     if not out_pin.verify_path_matches(out_dir):
                         raise RuntimeError(f"unsafe receipt destination out_dir: {out_dir}")
-                    prior_backups: list[tuple[str, Path, PhysicalObjectId | None, bytes | None]] = []
+                    prior_backups: list[
+                        tuple[str, Path, PhysicalObjectId | None, bytes | None, str | None, int | None]
+                    ] = []
                     for _target, filename, _rcpt, _state, _reason in staged_entries:
                         dest_path = out_pin.resolved_path / filename
                         if _has_symlink_ancestor(dest_path, stop_dir):
@@ -2628,64 +2785,158 @@ def main() -> int:
                         cur_st, cur_phys = out_pin.inspect_regular_child_identity(filename, dest_path)
                         if cur_st == "unsafe":
                             raise RuntimeError(f"unsafe receipt destination: {filename}")
+                        ro_h: int | None = None
                         if cur_st == "valid":
-                            r_phys, prior_bytes = out_pin.read_regular_child_verified(
-                                filename, dest_path, max_bytes=4 * 1024 * 1024
-                            )
-                            if r_phys != cur_phys:
+                            if cur_phys is None:
                                 raise RuntimeError(f"unsafe receipt destination: {filename}")
+                            if USE_WIN32_HANDLES and out_pin._win_handle is not None:
+                                ro_h, ro_cid = win_open_readonly_no_write_in_dir(
+                                    out_pin._win_handle, dest_path, filename
+                                )
+                                backup_ro_handles.callback(win_close_handle, ro_h)
+                                if ro_cid != cur_phys:
+                                    raise RuntimeError(f"unsafe receipt destination: {filename}")
+                                prior_bytes = win_read_handle_bytes(ro_h, max_bytes=4 * 1024 * 1024)
+                            else:
+                                r_phys, prior_bytes = out_pin.read_regular_child_verified(
+                                    filename, dest_path, max_bytes=4 * 1024 * 1024
+                                )
+                                if r_phys != cur_phys:
+                                    raise RuntimeError(f"unsafe receipt destination: {filename}")
+                            prior_sha: str | None = digest_bytes(prior_bytes)
                         else:
                             prior_bytes = None
-                        prior_backups.append((filename, dest_path, cur_phys, prior_bytes))
+                            prior_sha = None
+                        prior_backups.append((filename, dest_path, cur_phys, prior_bytes, prior_sha, ro_h))
 
-                    persisted_history: list[tuple[str, Path, bytes | None, PhysicalObjectId | None]] = []
+                    persisted_history: list[
+                        tuple[str, Path, bytes | None, PhysicalObjectId | None, str | None, str]
+                    ] = []
+                    batch_ledger: dict[Path, tuple[PhysicalObjectId, str]] = {}
+                    ro_closers: dict[Path, Callable[[], None]] = {}
+                    batch_tok = _CREATED_FILE_LEDGER.set(batch_ledger)
+                    pin_tok = _ACTIVE_PARENT_PIN.set(out_pin)
+                    close_tok = _PRE_COMMIT_CLOSE_BACKUP.set(ro_closers)
                     try:
                         for (_target, filename, rcpt, _state, _reason), (
                             _b_name,
                             dest_path,
                             prior_phys,
                             b_bytes,
+                            prior_sha,
+                            ro_h,
                         ) in zip(staged_entries, prior_backups, strict=True):
                             if not out_pin.verify_path_matches(out_dir) or _has_symlink_ancestor(dest_path, stop_dir):
                                 raise RuntimeError(f"unsafe receipt destination: {filename}")
                             pre_st, pre_phys = out_pin.inspect_regular_child_identity(filename, dest_path)
-                            if (prior_phys is None and pre_st != "missing") or (
-                                prior_phys is not None and (pre_st != "valid" or pre_phys != prior_phys)
-                            ):
-                                raise RuntimeError(f"receipt destination changed pre-write: {filename}")
-                            _persist_receipt_json(dest_path, rcpt)
+                            if prior_phys is None:
+                                if pre_st != "missing":
+                                    raise RuntimeError(f"receipt destination changed pre-write: {filename}")
+                            else:
+                                if pre_st != "valid" or pre_phys != prior_phys:
+                                    raise RuntimeError(f"receipt destination changed pre-write: {filename}")
+                                if ro_h is not None:
+                                    if (
+                                        win_physical_id_or_raise(ro_h, dest_path) != prior_phys
+                                        or win_read_handle_bytes(ro_h, max_bytes=4 * 1024 * 1024) != b_bytes
+                                    ):
+                                        raise RuntimeError(f"receipt destination changed pre-write: {filename}")
+                                    closed_flag = {"done": False}
+
+                                    def _close_ro_once(h: int = ro_h, flag: dict[str, bool] = closed_flag) -> None:
+                                        if not flag["done"]:
+                                            flag["done"] = True
+                                            win_close_handle(h)
+
+                                    ro_closers[dest_path] = _close_ro_once
+                                pr_phys, pr_bytes = out_pin.read_regular_child_verified(
+                                    filename, dest_path, max_bytes=4 * 1024 * 1024
+                                )
+                                if pr_phys != prior_phys or digest_bytes(pr_bytes) != prior_sha:
+                                    raise RuntimeError(f"receipt destination changed pre-write: {filename}")
+                            rcpt_bytes = (json.dumps(rcpt.to_dict(), indent=2) + "\n").encode("utf-8")
+                            fallback_new_sha = digest_bytes(rcpt_bytes)
+                            persisted_history.append(
+                                (filename, dest_path, b_bytes, prior_phys, prior_sha, fallback_new_sha)
+                            )
+                            guard_tok = _EXPECTED_TARGET_GUARD.set((dest_path, prior_phys, prior_sha))
+                            try:
+                                _persist_receipt_json(dest_path, rcpt)
+                            finally:
+                                _EXPECTED_TARGET_GUARD.reset(guard_tok)
                             new_st, new_phys = out_pin.inspect_regular_child_identity(filename, dest_path)
                             if new_st != "valid" or new_phys is None:
                                 raise RuntimeError(f"receipt destination invalid post-replace: {filename}")
-                            persisted_history.append((filename, dest_path, b_bytes, new_phys))
+                            written_entry = batch_ledger.get(dest_path)
+                            if written_entry is not None and new_phys != written_entry[0]:
+                                raise RuntimeError(f"receipt destination invalid post-replace: {filename}")
                     except BaseException as write_exc:
                         rollback_errors: list[tuple[str, str]] = []
                         if not out_pin.verify_path_matches(out_dir):
                             rollback_errors.append((out_dir.name, "pinned out_dir path mismatch on rollback"))
                         else:
-                            for b_name, b_path, b_bytes, new_phys in reversed(persisted_history):
+                            for (
+                                b_name,
+                                b_path,
+                                b_bytes,
+                                prior_phys,
+                                prior_sha,
+                                fallback_new_sha,
+                            ) in reversed(persisted_history):
                                 try:
                                     if _has_symlink_ancestor(b_path, stop_dir) or _is_reparse_or_symlink_stdlib(b_path):
                                         raise OSError(f"symlink/reparse receipt path during rollback: {b_name}")
                                     cur_st, cur_phys = out_pin.inspect_regular_child_identity(b_name, b_path)
-                                    if new_phys is not None and (cur_st != "valid" or cur_phys != new_phys):
+                                    written_entry = batch_ledger.get(b_path)
+                                    written_phys = written_entry[0] if written_entry is not None else None
+                                    written_sha = written_entry[1] if written_entry is not None else fallback_new_sha
+                                    if prior_phys is None and cur_st == "missing":
+                                        continue
+                                    if cur_st != "valid" or cur_phys is None:
+                                        raise OSError(f"receipt destination unsafe or missing on rollback: {b_name}")
+                                    rp, rbytes = out_pin.read_regular_child_verified(
+                                        b_name, b_path, max_bytes=4 * 1024 * 1024
+                                    )
+                                    if rp != cur_phys:
                                         raise OSError(f"receipt physical identity drifted before rollback: {b_name}")
-                                    if b_bytes is None:
-                                        if cur_st == "valid" and not out_pin.delete_regular_child(
-                                            b_name, expected_physical_id=new_phys
-                                        ):
-                                            raise OSError(f"failed deleting newly written receipt: {b_name}")
+                                    cur_sha = digest_bytes(rbytes)
+                                    if written_phys is None:
+                                        if cur_sha != fallback_new_sha:
+                                            if prior_phys is None or (cur_phys == prior_phys and cur_sha == prior_sha):
+                                                continue
+                                            raise OSError(f"receipt modified externally pre-write: {b_name}")
                                     else:
-                                        _atomic_write_bytes(b_path, b_bytes)
-                                except OSError as rb_exc:
+                                        if cur_phys != written_phys:
+                                            raise OSError(
+                                                f"receipt physical identity drifted before rollback: {b_name}"
+                                            )
+                                        if cur_sha != written_sha:
+                                            raise OSError(f"receipt content edited in-place before rollback: {b_name}")
+                                    rb_guard = _EXPECTED_TARGET_GUARD.set((b_path, cur_phys, cur_sha))
+                                    try:
+                                        if b_bytes is None:
+                                            if not out_pin.delete_regular_child(b_name, expected_physical_id=cur_phys):
+                                                raise OSError(f"failed deleting newly written receipt: {b_name}")
+                                        else:
+                                            _atomic_write_bytes(b_path, b_bytes)
+                                    finally:
+                                        _EXPECTED_TARGET_GUARD.reset(rb_guard)
+                                except (OSError, BrainError) as rb_exc:
                                     rollback_errors.append((b_name, str(rb_exc)))
                         if rollback_errors:
                             rollback_clean = False
                             raise RuntimeError(f"receipt batch rollback failed: {rollback_errors}") from write_exc
                         raise
-            except BaseException:
+                    finally:
+                        _PRE_COMMIT_CLOSE_BACKUP.reset(close_tok)
+                        _ACTIVE_PARENT_PIN.reset(pin_tok)
+                        _CREATED_FILE_LEDGER.reset(batch_tok)
+            except BaseException as batch_exc:
                 if rollback_clean and created_out_dirs:
-                    _cleanup_created_empty_out_dirs(created_out_dirs)
+                    try:
+                        _cleanup_created_empty_out_dirs(created_out_dirs)
+                    except RuntimeError as dir_cleanup_exc:
+                        raise dir_cleanup_exc from batch_exc
                 raise
             for target, _filename, rcpt, state, reason in staged_entries:
                 summary = {

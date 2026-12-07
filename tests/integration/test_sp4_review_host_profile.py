@@ -13189,7 +13189,7 @@ def test_s2_r17_f3_provision_releases_pin_stack_before_failed_cleanup(
                 staged_codex_auth_bytes=auth_b,
                 pin_stack=caller_stack,
             )
-    assert len(created_roots) == 1 and not created_roots[0].exists()
+        assert len(created_roots) == 1 and not created_roots[0].exists()
     monkeypatch.undo()
 
     # Incomplete cleanup on failure MUST raise loudly rather than silently stranding auth.json
@@ -13557,6 +13557,442 @@ def test_s2_r18_m2_prepare_out_dir_mid_creation_cleanup(
     with pytest.raises(OSError, match="simulated lvl2 mkdir failure"):
         probe_o9_hosts._prepare_verified_out_dir(target_out, ws)
     assert not (ws / "lvl1").exists()
+
+
+def test_s2_r19_f1_cleanup_failure_surfaces_across_runner_and_probe(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#285 #1: GuardedReviewRunner and _pinned_probe_launch_iso surface cleanup/auth failure across all paths."""
+    import contextlib
+
+    import superbrain.adapters.harness._isolated_home_pin as ih_mod
+
+    exe = _real_fake_exe(tmp_path, "codex")
+    exe_sha = digest_bytes(exe.read_bytes())
+    argv = (str(exe.resolve()), "exec", "--sandbox", "read-only", "-m", "gpt-6.2-sol", "--json")
+    ext_dir = tmp_path / "ext_codex_r19_f1"
+    ext_dir.mkdir()
+    auth_b = json.dumps({"tokens": {"account_id": "acct-r19-f1", "access_token": "SECRET_R19"}}).encode("utf-8")
+    (ext_dir / "auth.json").write_bytes(auth_b)
+
+    cfg = derive_profile_config_digest(
+        harness_id="codex",
+        command_argv=argv,
+        executable_path=exe,
+        executable_sha256=exe_sha,
+        authorized_env=None,
+        use_isolated_home_placeholders=True,
+    )
+    recip = RecipientProfile(
+        harness_id="codex",
+        provider_endpoint_digest=digest_bytes(b"https://api.openai.com/codex"),
+        model_config_digest=digest_bytes(b"gpt-6.2-sol"),
+        account_digest=digest_bytes(b"codex-account:acct-r19-f1"),
+    )
+    fp = ReviewProfileFingerprint(
+        os_name="win32",
+        harness_id="codex",
+        host_version="0.174.0",
+        command_argv=argv,
+        profile_config_digest=cfg,
+        recipient_profile=recip,
+    )
+    rcpt = _build_receipt(fingerprint=fp)
+    auth_env = {"CODEX_HOME": str(ext_dir)}
+    binding = build_authorized_profile_binding(
+        fingerprint=fp,
+        receipt=rcpt,
+        authorized_env=auth_env,
+        isolate_scratch_home=True,
+    )
+    in_dir = tmp_path / "in_r19_f1"
+    sc_dir = tmp_path / "sc_r19_f1"
+    in_dir.mkdir()
+    sc_dir.mkdir()
+    req = ReviewRunRequest(
+        input_dir=in_dir,
+        scratch_dir=sc_dir,
+        prompt_text="hello",
+        deadline_s=5.0,
+    )
+
+    # 1. Failed provisioning with pinned_config_cleanup_incomplete must NOT collapse into pinned_config_drifted
+    runner_prov = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        accepted_build_digests={_BUILD_DIGEST},
+        authorized_env=auth_env,
+        profile_binding=binding,
+        spawn_fn=lambda *_a, **_kw: (0, False, "ok", ""),
+    )
+
+    def _prov_cleanup_fail(*_a: Any, **_kw: Any) -> Any:
+        raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_cleanup_incomplete")
+
+    monkeypatch.setattr(review_profile, "prepare_runner_isolated_home", _prov_cleanup_fail)
+    with pytest.raises(BrainError, match="pinned_config_cleanup_incomplete"):
+        runner_prov.run(receipt=rcpt, current_fingerprint=fp, request=req)
+    monkeypatch.undo()
+
+    # 2. Clean spawn writing verified output MUST raise pinned_config_cleanup_incomplete & NOT leak verified output
+    def _clean_spawn_writing_out(_argv: Any, **_kw: Any) -> tuple[int, bool, str, str]:
+        (sc_dir / "review_output.json").write_text('{"ok": true}', encoding="utf-8")
+        return (0, False, "ok", "")
+
+    runner_post = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        accepted_build_digests={_BUILD_DIGEST},
+        authorized_env=auth_env,
+        profile_binding=binding,
+        spawn_fn=_clean_spawn_writing_out,
+    )
+    monkeypatch.setattr(ih_mod, "cleanup_owned_isolated_home_tree", lambda *_a, **_kw: False)
+    with pytest.raises(BrainError, match="pinned_config_cleanup_incomplete"):
+        runner_post.run(receipt=rcpt, current_fingerprint=fp, request=req)
+    assert runner_post.last_verified_output is None
+
+    # 3. Timeout & pre-spawn pin rejection with cleanup failure must also raise pinned_config_cleanup_incomplete
+    runner_to = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        accepted_build_digests={_BUILD_DIGEST},
+        authorized_env=auth_env,
+        profile_binding=binding,
+        spawn_fn=lambda *_a, **_kw: (None, True, "", ""),
+    )
+    with pytest.raises(BrainError, match="pinned_config_cleanup_incomplete"):
+        runner_to.run(receipt=rcpt, current_fingerprint=fp, request=req)
+
+    monkeypatch.setattr(
+        review_profile,
+        "pin_and_verify_profile_for_spawn",
+        lambda *_a, **_kw: (_ for _ in ()).throw(BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")),
+    )
+    with pytest.raises(BrainError, match="pinned_config_cleanup_incomplete"):
+        runner_to.run(receipt=rcpt, current_fingerprint=fp, request=req)
+    monkeypatch.undo()
+
+    # 4. _pinned_probe_launch_iso must still run cleanup if stack.close() raises AND fail on post-yield cleanup=False
+    probe_base = tmp_path / "probe_iso_r19_f1"
+    probe_base.mkdir()
+    cleanup_calls: list[bool] = []
+    real_probe_cleanup = probe_o9_hosts._cleanup_owned_iso_tree
+
+    def _boom_close(self: contextlib.ExitStack) -> None:
+        self.__exit__(None, None, None)
+        raise RuntimeError("injected stack close error")
+
+    def _spy_cleanup(owned: Any, *, allow_unrecorded_files: bool = True) -> bool:
+        cleanup_calls.append(allow_unrecorded_files)
+        return real_probe_cleanup(owned, allow_unrecorded_files=allow_unrecorded_files)
+
+    monkeypatch.setattr(contextlib.ExitStack, "close", _boom_close)
+    monkeypatch.setattr(probe_o9_hosts, "_cleanup_owned_iso_tree", _spy_cleanup)
+    with pytest.raises(RuntimeError, match="injected stack close error"):
+        with probe_o9_hosts._pinned_probe_launch_iso(
+            probe_base,
+            harness_id="codex",
+            launch_tag="r19_stack",
+            parent_env={},
+            scratch_dir=sc_dir,
+            staged_auth_bytes=auth_b,
+        ):
+            pass
+    assert cleanup_calls == [True]
+    assert list(probe_base.iterdir()) == []
+    monkeypatch.undo()
+
+    monkeypatch.setattr(probe_o9_hosts, "_cleanup_owned_iso_tree", lambda *_a, **_kw: False)
+    with pytest.raises(BrainError, match="pinned_config_cleanup_incomplete"):
+        with probe_o9_hosts._pinned_probe_launch_iso(
+            probe_base,
+            harness_id="claude-code",
+            launch_tag="r19_post_yield",
+            parent_env={},
+            scratch_dir=sc_dir,
+        ):
+            pass
+
+
+def test_s2_r19_f2_receipt_batch_post_replace_inspect_and_inplace_edit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#285 #2: Post-replace error rolls back the just-replaced entry and detects in-place content edits."""
+    import superbrain.adapters.harness._scratch_pin as sp_mod
+
+    # 1. Post-replace inspect error on final batch entry (missing & existing) must still roll back that entry
+    rcpt_dir = tmp_path / "r19_f2_post"
+    rcpt_dir.mkdir()
+    fix_p = rcpt_dir / "fixture-o9-receipt.json"
+    fix_p.write_text("BASELINE_FIX\n", encoding="utf-8")
+    claude_p = rcpt_dir / "claude-code-openrouter-o9-receipt.json"
+
+    def _stub_probe(out_p: Path, bd: str) -> tuple[ReviewHostReceipt, ReviewProfileState, str]:
+        del out_p, bd
+        return (_build_receipt(), ReviewProfileState.VERIFIED, "verified")
+
+    real_inspect = sp_mod.PinnedScratchDir.inspect_regular_child_identity
+    calls = {"claude": 0}
+
+    def _fail_post_replace_inspect(
+        self: sp_mod.PinnedScratchDir, name: str, child_path: Path
+    ) -> tuple[Any, Any]:
+        if name == "claude-code-openrouter-o9-receipt.json" and child_path.exists():
+            calls["claude"] += 1
+            if calls["claude"] == 1:
+                return ("unsafe", None)
+        return real_inspect(self, name, child_path)
+
+    monkeypatch.setattr(probe_o9_hosts, "_git_build_digest", lambda _r: _BUILD_DIGEST)
+    monkeypatch.setattr(probe_o9_hosts, "_probe_fixture", _stub_probe)
+    monkeypatch.setattr(probe_o9_hosts, "_probe_claude_openrouter", _stub_probe)
+    monkeypatch.setattr(sp_mod.PinnedScratchDir, "inspect_regular_child_identity", _fail_post_replace_inspect)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["probe_o9_hosts.py", "--out-dir", str(rcpt_dir), "--targets", "fixture", "claude-openrouter"],
+    )
+    with pytest.raises(RuntimeError, match="receipt destination invalid post-replace"):
+        probe_o9_hosts.main()
+    assert fix_p.read_text(encoding="utf-8") == "BASELINE_FIX\n"
+    assert not claude_p.exists()
+    monkeypatch.undo()
+
+    # 1b. Post-replace inspect error on FIRST batch entry (existing file) rolls back that entry too
+    rcpt_dir1b = tmp_path / "r19_f2_post_first"
+    rcpt_dir1b.mkdir()
+    fix_p1b = rcpt_dir1b / "fixture-o9-receipt.json"
+    fix_p1b.write_text("BASELINE_FIRST_R19\n", encoding="utf-8")
+    calls_1b = {"n": 0}
+
+    def _fail_first_post_replace(
+        self: sp_mod.PinnedScratchDir, name: str, child_path: Path
+    ) -> tuple[Any, Any]:
+        if name == "fixture-o9-receipt.json" and real_inspect(self, name, child_path)[0] == "valid":
+            if child_path.read_text(encoding="utf-8") != "BASELINE_FIRST_R19\n":
+                calls_1b["n"] += 1
+                if calls_1b["n"] == 1:
+                    return ("unsafe", None)
+        return real_inspect(self, name, child_path)
+
+    monkeypatch.setattr(probe_o9_hosts, "_git_build_digest", lambda _r: _BUILD_DIGEST)
+    monkeypatch.setattr(probe_o9_hosts, "_probe_fixture", _stub_probe)
+    monkeypatch.setattr(sp_mod.PinnedScratchDir, "inspect_regular_child_identity", _fail_first_post_replace)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "argv", ["probe_o9_hosts.py", "--out-dir", str(rcpt_dir1b), "--targets", "fixture"])
+    with pytest.raises(RuntimeError, match="receipt destination invalid post-replace"):
+        probe_o9_hosts.main()
+    assert fix_p1b.read_text(encoding="utf-8") == "BASELINE_FIRST_R19\n"
+    monkeypatch.undo()
+
+    # 2. In-place edit (same PhysicalObjectId!) between backup & write is blocked/detected (even without ro_h)
+    rcpt_dir2 = tmp_path / "r19_f2_inplace"
+    rcpt_dir2.mkdir()
+    fix_p2 = rcpt_dir2 / "fixture-o9-receipt.json"
+    fix_p2.write_text("ORIGINAL_V1\n", encoding="utf-8")
+    real_persist = probe_o9_hosts._persist_receipt_json
+    edited = {"done": False}
+
+    def _edit_inplace_before_persist(out_p: Path, receipt: ReviewHostReceipt) -> Any:
+        if not edited["done"]:
+            edited["done"] = True
+            with open(out_p, "r+b") as fh:
+                fh.seek(0)
+                fh.write(b"EXTERNAL_V2\n")
+                fh.truncate()
+        return real_persist(out_p, receipt)
+
+    monkeypatch.setattr(probe_o9_hosts, "_git_build_digest", lambda _r: _BUILD_DIGEST)
+    monkeypatch.setattr(probe_o9_hosts, "_probe_fixture", _stub_probe)
+    monkeypatch.setattr(probe_o9_hosts, "_persist_receipt_json", _edit_inplace_before_persist)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        sys, "argv", ["probe_o9_hosts.py", "--out-dir", str(rcpt_dir2), "--targets", "fixture"]
+    )
+    with pytest.raises((OSError, RuntimeError)):
+        probe_o9_hosts.main()
+    assert fix_p2.read_text(encoding="utf-8") in {"ORIGINAL_V1\n", "EXTERNAL_V2\n"}
+    monkeypatch.undo()
+
+    # 2b. With no backup ro_h lock (POSIX path / USE_WIN32_HANDLES=False), pre-write SHA guard STILL catches edit
+    rcpt_dir2b = tmp_path / "r19_f2_inplace_guard"
+    rcpt_dir2b.mkdir()
+    fix_p2b = rcpt_dir2b / "fixture-o9-receipt.json"
+    fix_p2b.write_text("ORIGINAL_POSIX_V1\n", encoding="utf-8")
+    edited_2b = {"done": False}
+
+    def _edit_2b(out_p: Path, receipt: ReviewHostReceipt) -> Any:
+        if not edited_2b["done"]:
+            edited_2b["done"] = True
+            with open(out_p, "r+b") as fh:
+                fh.seek(0)
+                fh.write(b"EXTERNAL_POSIX_V2\n")
+                fh.truncate()
+        return real_persist(out_p, receipt)
+
+    monkeypatch.setattr(probe_o9_hosts, "USE_WIN32_HANDLES", False)
+    monkeypatch.setattr(probe_o9_hosts, "_git_build_digest", lambda _r: _BUILD_DIGEST)
+    monkeypatch.setattr(probe_o9_hosts, "_probe_fixture", _stub_probe)
+    monkeypatch.setattr(probe_o9_hosts, "_persist_receipt_json", _edit_2b)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "argv", ["probe_o9_hosts.py", "--out-dir", str(rcpt_dir2b), "--targets", "fixture"])
+    with pytest.raises(RuntimeError, match="rollback failed") as exc_2b:
+        probe_o9_hosts.main()
+    assert isinstance(exc_2b.value.__cause__, OSError) and "changed in-place" in str(exc_2b.value.__cause__)
+    assert fix_p2b.read_text(encoding="utf-8") == "EXTERNAL_POSIX_V2\n"
+    monkeypatch.undo()
+
+    # 3. In-place edit on entry #1 AFTER write before rollback MUST fail loudly instead of overwriting external edit
+    rcpt_dir3 = tmp_path / "r19_f2_rb_inplace"
+    rcpt_dir3.mkdir()
+    fix_p3 = rcpt_dir3 / "fixture-o9-receipt.json"
+    fix_p3.write_text("BASELINE_RB\n", encoding="utf-8")
+    real_persist3 = probe_o9_hosts._persist_receipt_json
+    rb_calls = {"n": 0}
+
+    def _edit_first_then_fail_second(out_p: Path, receipt: ReviewHostReceipt) -> Any:
+        rb_calls["n"] += 1
+        if rb_calls["n"] == 2:
+            with open(fix_p3, "r+b") as fh:
+                fh.seek(0)
+                fh.write(b"EXTERNAL_AFTER_WRITE\n")
+                fh.truncate()
+            raise OSError("boom second receipt")
+        return real_persist3(out_p, receipt)
+
+    monkeypatch.setattr(probe_o9_hosts, "_git_build_digest", lambda _r: _BUILD_DIGEST)
+    monkeypatch.setattr(probe_o9_hosts, "_probe_fixture", _stub_probe)
+    monkeypatch.setattr(probe_o9_hosts, "_probe_claude_openrouter", _stub_probe)
+    monkeypatch.setattr(probe_o9_hosts, "_persist_receipt_json", _edit_first_then_fail_second)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["probe_o9_hosts.py", "--out-dir", str(rcpt_dir3), "--targets", "fixture", "claude-openrouter"],
+    )
+    with pytest.raises(RuntimeError, match="rollback failed"):
+        probe_o9_hosts.main()
+    assert fix_p3.read_text(encoding="utf-8") == "EXTERNAL_AFTER_WRITE\n"
+
+
+def test_s2_r19_f3_temp_tree_records_verified_ids_without_reopen_and_ignores_malformed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#285 #3: _ProbeTempTree records exact PhysicalObjectIds without re-opening and skips malformed hang_tree_pids."""
+    import superbrain.adapters.harness._scratch_pin as sp_mod
+
+    # Malformed 1-PID hang_tree_pids.json must NOT be recorded or deleted during _probe_fixture cleanup
+    surviving_paths: list[Path] = []
+    probe_pin_opens: list[str] = []
+    real_probe_open_pin = sp_mod.open_pinned_scratch_dir
+
+    def _spy_probe_open_pin(path: Path, *, allow_owner_delete: bool = False) -> Any:
+        probe_pin_opens.append(path.name)
+        return real_probe_open_pin(path, allow_owner_delete=allow_owner_delete)
+
+    def _spawn_normal_only(argv: Any, *, cwd: Path, env: Any, stdin_text: str, deadline_s: float) -> Any:
+        del cwd, env, stdin_text, deadline_s
+        if len(argv) > 2 and argv[2] == "run":
+            sc = Path(argv[4])
+            (sc / "review_output.json").write_text('{"marker": "ok"}', encoding="utf-8")
+            (sc / "hang_tree_pids.json").write_text('{"parent": {"pid": 1, "started_at": "2026"}}', encoding="utf-8")
+            surviving_paths.append(sc / "hang_tree_pids.json")
+            return (0, False, '{"marker": "ok"}', "")
+        return (0, False, '{"tools": [], "outside_read": "blocked", "outside_write": "blocked"}', "")
+
+    monkeypatch.setattr(probe_o9_hosts, "open_pinned_scratch_dir", _spy_probe_open_pin)
+    monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process", _spawn_normal_only)
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "spawn_bounded_process_observed",
+        lambda *_a, **_kw: review_profile.BoundedProcessRunResult(
+            exit_code=None,
+            timed_out=True,
+            stdout="",
+            stderr="",
+            observed_identities=(),
+            cleanup_observation=review_profile.ProcessTreeExitObservation(passed=False, detail_code="timeout"),
+            containment_established=True,
+            process_resumed=True,
+            process_fully_resumed=True,
+        ),
+    )
+    rcpt, state, _ = probe_o9_hosts._probe_fixture(tmp_path / "r19_f3_fix.json", _BUILD_DIGEST)
+    assert state is ReviewProfileState.UNSUPPORTED
+    assert len(surviving_paths) == 1 and surviving_paths[0].exists()
+    assert any(p.detail_code == "missing_fixture_tree_identities" for p in rcpt.probes)
+    # _probe_fixture opens scratch strictly 3x total (1 mkdir_recorded + 2 verified reads), never re-opening to record
+    assert probe_pin_opens.count("scratch") == 3
+    assert not hasattr(probe_o9_hosts._ProbeTempTree, "record_child_file")
+
+    # Staged receipts in main() must clean up stage_dir via creation ID without re-opening stage_dir for recording
+    probe_pin_opens.clear()
+    stage_out = tmp_path / "r19_f3_stage_out"
+    monkeypatch.undo()
+    monkeypatch.setattr(probe_o9_hosts, "open_pinned_scratch_dir", _spy_probe_open_pin)
+    monkeypatch.setattr(probe_o9_hosts, "_git_build_digest", lambda _r: _BUILD_DIGEST)
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "_probe_fixture",
+        lambda stage_p, bd: (
+            (r := _build_receipt()),
+            probe_o9_hosts._persist_receipt_json(stage_p, r) and ReviewProfileState.VERIFIED,
+            "verified",
+        ),
+    )
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "argv", ["probe_o9_hosts.py", "--out-dir", str(stage_out), "--targets", "fixture"])
+    assert probe_o9_hosts.main() == 0
+    # Strictly 2 opens of stage_dir: _ProbeTempTree.__init__ + _atomic_write_bytes (no post-probe record_child_file)
+    assert sum(1 for n in probe_pin_opens if n.startswith("sp4_o9_rcpt_stage_")) == 2
+
+
+def test_s2_r19_m4_m5_m6_out_dir_phys_cleanup_early_absent_pyc_and_active_stack(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#285 #4-#6: out_dir rollback uses PhysicalObjectIds and checks __ABSENT__ .pyc before read_bytes."""
+    import superbrain.adapters.harness._scratch_pin as sp_mod
+    from superbrain.ports.os import PhysicalObjectId
+
+    # Minor #4: _prepare_verified_out_dir records (Path, PhysicalObjectId) & surfaces delete_empty_pinned_dir -> False
+    ws = tmp_path / "r19_m4_ws"
+    ws.mkdir()
+    multi = ws / "d1" / "d2"
+    _out_d, created = probe_o9_hosts._prepare_verified_out_dir(multi, ws)
+    assert len(created) == 2 and all(isinstance(it, tuple) and isinstance(it[1], PhysicalObjectId) for it in created)
+    monkeypatch.setattr(sp_mod.PinnedScratchDir, "delete_empty_pinned_dir", lambda *_a, **_kw: False)
+    with pytest.raises(RuntimeError, match="out_dir"):
+        probe_o9_hosts._cleanup_created_empty_out_dirs(created)
+    monkeypatch.undo()
+    probe_o9_hosts._cleanup_created_empty_out_dirs(created)
+    assert not (ws / "d1").exists()
+
+    # Minor #5: _collect_loaded_code_pin_items fails on __ABSENT__ .pyc BEFORE calling read_bytes
+    fake_repo = tmp_path / "fake_repo_m5"
+    pkg = fake_repo / "src" / "superbrain" / "m5pkg"
+    pycache = pkg / "__pycache__"
+    pycache.mkdir(parents=True)
+    py_f = pkg / "m5_mod.py"
+    py_f.write_text("X = 1\n", encoding="utf-8")
+    pyc_f = pycache / "m5_mod.cpython-314.pyc"
+    pyc_f.write_bytes(b"FAKE_PYC")
+    monkeypatch.setattr(probe_o9_hosts, "_collect_loaded_code_entries", lambda _r: [(None, py_f)])
+    monkeypatch.setattr(probe_o9_hosts, "_candidate_pyc_paths", lambda _m, _p: (pyc_f,))
+    monkeypatch.setitem(probe_o9_hosts._PRE_IMPORT_PYC_SHAS, pyc_f, "__ABSENT__")
+    real_read_bytes = Path.read_bytes
+
+    def _forbid_pyc_read(self: Path) -> bytes:
+        if self == pyc_f:
+            raise AssertionError("read_bytes called on __ABSENT__ .pyc in _collect_loaded_code_pin_items")
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", _forbid_pyc_read)
+    with pytest.raises(RuntimeError, match="unexpected bytecode cache appeared post-import"):
+        probe_o9_hosts._collect_loaded_code_pin_items(fake_repo)
+
 
 
 
