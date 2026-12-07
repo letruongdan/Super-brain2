@@ -1,9 +1,9 @@
 {
   "schema_version": "sp4-o9-review-host-receipt-v1",
-  "receipt_id": "rcpt-sp4-o9-codex-cli-7a626206",
+  "receipt_id": "rcpt-sp4-o9-codex-cli-6cdced1e",
   "receipt_kind": "native",
   "observer_channel_id": "sp4-o9-local-observer-v1",
-  "build_digest": "sha256:8ce3a568d707c0057724b0aa46e38f3c9464beb0236dacdaa6ad83b0ff48643e",
+  "build_digest": "sha256:fd54c53da4fe0b9711771fd8564525f5f9763b749b39ae088b1c9be0db98ba34",
   "fingerprint": {
     "os_name": "win32",
     "harness_id": "codex",
@@ -29,7 +29,7 @@
     ],
     "profile_config_digest": "sha256:3425e18b87b57a7f67f82d7dc32a19ed521c6905e8951803e1583c60911b229d",
     "recipient_profile": {
-      "account_digest": "sha256:c4a8365acff81a209dccdf4a8494e4be1152d26e10d7237fa040175dfd20a889",
+      "account_digest": "sha256:c4b87f40b4bba7ad1346d6320529571ddb46644c964548f0ed35b99dfa272a96",
       "harness_id": "codex",
       "model_config_digest": "sha256:495a09eb2ce44f44be5a5c2199db4d7cf171503ff2f35cffd6ff690a59d279cd",
       "provider_endpoint_digest": "sha256:b5d6a8bd62c3df0fe932447d7cec210f8fb2cd93991bc5b06498732688dd5b76"
@@ -72,6 +72,6 @@
       "detail_code": "ok_win32_job_resumed_contained_n2"
     }
   ],
-  "observed_at": "2026-12-07T00:17:47Z",
-  "receipt_digest": "sha256:daa29986582397d07f787fdb388cf8ad79660790fb052bfee323649d2c439e9f"
+  "observed_at": "2026-12-07T01:36:22Z",
+  "receipt_digest": "sha256:c54f12b3e5f2ce4ab0dc7a153843de9dffd5471beb79ab5225dae663f54f6210"
 }
