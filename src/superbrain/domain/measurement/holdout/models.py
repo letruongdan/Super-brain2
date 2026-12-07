@@ -15,6 +15,7 @@ from superbrain.core.kernel import (
     require_positive_int,
     require_sha256_digest,
 )
+from superbrain.domain.measurement.holdout._stats import evaluate_peeking_alpha
 from superbrain.domain.measurement.holdout._validate import (
     _DictMixin as _DictMixin,
 )
@@ -24,6 +25,7 @@ from superbrain.domain.measurement.holdout._validate import (
     validate_delivery_envelope,
     validate_delivery_mode_arms,
     validate_focal_strategy,
+    validate_peeking_fields,
 )
 from superbrain.domain.measurement.holdout._validate import (
     dataclass_to_dict as dataclass_to_dict,
@@ -304,6 +306,8 @@ class CandidateAssignment:
                 raise BrainError(ErrorCode.INVALID_INPUT, "invalid denominator selection_probability")
             if not (0.0 < self.assignment_probability < 1.0 and 0.0 < (1.0 - self.assignment_probability) < 1.0):
                 raise BrainError(ErrorCode.INVALID_INPUT, "invalid denominator assignment_probability")
+        elif self.arm is HoldoutArm.SHOW and self.assignment_probability != 1.0:
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid non-focal SHOW assignment_probability")
 
     def to_dict(self) -> dict[str, JsonValue]:
         return dataclass_to_dict(self, rename={"ref": "lesson_ref"})
@@ -355,8 +359,7 @@ class DeliveryHoldoutRecord(_DictMixin):
         _require_attrs(self, require_bool, "in_denominator", "replayed_from_idempotency",
                        "consistent_with_prior_task_delivery", "carryover_detected")
         validate_delivery_mode_arms(
-            self.prepare_task_mode.value, self.in_denominator, [a.arm.value for a in self.assignments]
-        )
+            self.prepare_task_mode.value, self.in_denominator, [a.arm.value for a in self.assignments])
         if self.prepare_task_mode is PrepareTaskMode.WORK:
             require_idempotency_key(self.idempotency_key)
         elif self.idempotency_key is not None:
@@ -365,8 +368,7 @@ class DeliveryHoldoutRecord(_DictMixin):
             mode_value=self.prepare_task_mode.value, policy_mode_value=self.policy_mode.value,
             policy_version=self.policy_version, in_denominator=self.in_denominator,
             carryover_detected=self.carryover_detected, focal_lesson_ref=self.focal_lesson_ref,
-            assignments=self.assignments,
-        )
+            assignments=self.assignments)
 
 
 @dataclass(frozen=True)
@@ -439,22 +441,24 @@ class PeekingContext:
     stopped_early_on_significance: bool = False
     sequential_alpha_spent: bool = False
     sequential_adjusted_alpha: float | None = None
+    planned_look_alphas: tuple[float, ...] | None = None
 
     def __post_init__(self) -> None:
-        for val in (self.peek_count, self.allowed_peeks, self.planned_n_per_arm):
-            require_positive_int(val)
-        _require_attrs(self, require_bool, "stopped_early_on_significance", "sequential_alpha_spent")
+        adj, plan = validate_peeking_fields(
+            self.peek_count, self.allowed_peeks, self.planned_n_per_arm, self.stopped_early_on_significance,
+            self.sequential_alpha_spent, self.sequential_adjusted_alpha, self.planned_look_alphas)
         if self.sequential_adjusted_alpha is not None:
-            p = require_probability(self.sequential_adjusted_alpha, label="sequential_adjusted_alpha")
-            if not (0.0 < p < 1.0):
-                raise BrainError(ErrorCode.INVALID_INPUT, "sequential_adjusted_alpha must lie in (0, 1)")
-            object.__setattr__(self, "sequential_adjusted_alpha", p)
+            object.__setattr__(self, "sequential_adjusted_alpha", adj)
+        if self.planned_look_alphas is not None:
+            object.__setattr__(self, "planned_look_alphas", plan)
+
+    def has_violation_for(self, nominal_alpha: float = 0.05, *, allow_uncorrected_peeking: bool = False) -> bool:
+        """Return whether peeking violates the budget for ``nominal_alpha`` using evaluator rules."""
+        return evaluate_peeking_alpha(self, nominal_alpha, allow_uncorrected_peeking=allow_uncorrected_peeking)[0]
 
     @property
     def has_violation(self) -> bool:
-        unspent = self.peek_count > self.allowed_peeks and not (
-            self.sequential_alpha_spent and self.sequential_adjusted_alpha is not None)
-        return unspent or self.stopped_early_on_significance
+        return self.has_violation_for(0.05)
 
 
 @dataclass(frozen=True)
@@ -484,8 +488,7 @@ class QualityGateConfig:
         _require_attrs(
             self, require_probability, "max_srm_chi2_p_floor", "max_missing_rate",
             "max_differential_missingness", "min_show_read_ack_coverage",
-            "max_holdout_exposure_leakage_rate", "max_carryover_violation_rate",
-        )
+            "max_holdout_exposure_leakage_rate", "max_carryover_violation_rate")
         if self.max_holdout_exposure_leakage_rate != 0.0:
             raise BrainError(ErrorCode.INVALID_INPUT, "max_holdout_exposure_leakage_rate must be 0.0")
         require_bool(self.allow_uncorrected_peeking, label="allow_uncorrected_peeking")

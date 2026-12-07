@@ -260,7 +260,8 @@ def test_r31_b_peeking_threshold_and_option_i_cross_arm_split() -> None:
     g = ho.QualityGateConfig(alpha=0.05)
 
     ok_peek = ho.PeekingContext(peek_count=4, allowed_peeks=1, sequential_alpha_spent=True,
-                                sequential_adjusted_alpha=0.0125)
+                                sequential_adjusted_alpha=0.0125,
+                                planned_look_alphas=(0.0125, 0.0125, 0.0125, 0.0125))
     ok_res = ho.evaluate_holdout_batch(
         obs, deployment_mode=ho.DeploymentMode.MULTI_USER, gate_config=g, peeking=ok_peek,
     )

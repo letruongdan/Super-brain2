@@ -299,8 +299,8 @@ DEFAULT_OPEN_POLICY_DECISIONS: tuple[OpenPolicyDecision, ...] = (
                        "Deduplicate deliveries by (delivery_id, skill_ref) alongside task_id; "
                        "exclude mode=discover and enforce 5-tuple work_ctx for unlinked claims and redactions."),
     OpenPolicyDecision("A-P2", "Local-file digest attribution",
-                       "Local files matching SHA-256 without MCP Delivery count only in "
-                       "unattributed_local_digest_match_count."),
+                       "VERIFIED_HOST local files with non-empty resource_digests and not red_local "
+                       "without a matching MCP Delivery count only in unattributed_local_digest_match_count."),
     OpenPolicyDecision("A-P3", "Missing outcomes & disabled capture",
                        "Missing outcomes stay unknown; automatic_capture=false yields status=unavailable, never 0."),
     OpenPolicyDecision("A-P4", "Jev cost split & price-drift tolerance",

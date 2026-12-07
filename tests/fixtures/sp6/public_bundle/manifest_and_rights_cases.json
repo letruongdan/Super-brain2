@@ -2509,6 +2509,170 @@
           "blocking_for_real_api": true
         }
       ]
+    },
+    {
+      "case_id": "neg_active_skill_id_revoked",
+      "twin_group": "T-STATE",
+      "kind": "negative",
+      "expected_reject_code": "skill_revoked",
+      "expected_public_id": null,
+      "o1_policy": {
+        "decision_status": "fixture_provisional",
+        "bundle_license_spdx": "Apache-2.0"
+      },
+      "policy_owner_id": "own-alpha-1",
+      "repo_policies": [
+        {
+          "repo_id": "repo-public-ok",
+          "owner_id": "own-alpha-1",
+          "provider_egress": true,
+          "public_export_allowed": true
+        },
+        {
+          "repo_id": "repo-egress-off",
+          "owner_id": "own-alpha-1",
+          "provider_egress": false,
+          "public_export_allowed": true
+        },
+        {
+          "repo_id": "repo-export-off",
+          "owner_id": "own-alpha-1",
+          "provider_egress": true,
+          "public_export_allowed": false
+        }
+      ],
+      "candidate": {
+        "skill_id": "sk-internal-secret-99",
+        "revision_epoch": 3,
+        "revision": 7,
+        "source_digest": "sha256:21ca26d293097741ad081de3d9dbecd69d234bf466d9d51610d2a86334565d80",
+        "public_name": "clean-guide",
+        "summary": "Deterministic public guide with verified rights and zero internal refs.",
+        "owner_id": "own-alpha-1",
+        "scope": "owner",
+        "lifecycle_state": "active",
+        "resource_keys": [
+          "res_clean_skill",
+          "res_third_party_mit",
+          "res_sp5_verified"
+        ],
+        "lineage_repos": [
+          "repo-public-ok"
+        ],
+        "unknown_source": false,
+        "internal_forbidden_tokens": [
+          "sk-internal-secret-99",
+          "chk-internal-01",
+          "ev-internal-02"
+        ]
+      },
+      "quarantine_resource_keys": [],
+      "revoke_skill_ref": false,
+      "revoke_skill_id": true,
+      "post_sign_mutation": null,
+      "approval_override": null,
+      "open_policy_decisions": [
+        {
+          "decision_id": "O1",
+          "status": "open_before_first_github_public_release",
+          "summary": "Project and public skill bundle license must be approved by owner before production export.",
+          "blocking_for_real_api": true
+        },
+        {
+          "decision_id": "O6",
+          "status": "open_until_sp5_local_skill_import",
+          "summary": "Individual licenses of ~70 local skills stay unverified until SP5; unverified blocks export.",
+          "blocking_for_real_api": true
+        },
+        {
+          "decision_id": "SP6-PUBLIC-EGRESS-FLAG",
+          "status": "provisional_fail_closed",
+          "summary": "Checks provider_egress (spec \u00a714.2) and public_export_allowed; owner confirms 6th flag need.",
+          "blocking_for_real_api": false
+        }
+      ]
+    },
+    {
+      "case_id": "neg_active_skill_ref_revoked",
+      "twin_group": "T-STATE",
+      "kind": "negative",
+      "expected_reject_code": "skill_revoked",
+      "expected_public_id": null,
+      "o1_policy": {
+        "decision_status": "fixture_provisional",
+        "bundle_license_spdx": "Apache-2.0"
+      },
+      "policy_owner_id": "own-alpha-1",
+      "repo_policies": [
+        {
+          "repo_id": "repo-public-ok",
+          "owner_id": "own-alpha-1",
+          "provider_egress": true,
+          "public_export_allowed": true
+        },
+        {
+          "repo_id": "repo-egress-off",
+          "owner_id": "own-alpha-1",
+          "provider_egress": false,
+          "public_export_allowed": true
+        },
+        {
+          "repo_id": "repo-export-off",
+          "owner_id": "own-alpha-1",
+          "provider_egress": true,
+          "public_export_allowed": false
+        }
+      ],
+      "candidate": {
+        "skill_id": "sk-internal-secret-99",
+        "revision_epoch": 3,
+        "revision": 7,
+        "source_digest": "sha256:21ca26d293097741ad081de3d9dbecd69d234bf466d9d51610d2a86334565d80",
+        "public_name": "clean-guide",
+        "summary": "Deterministic public guide with verified rights and zero internal refs.",
+        "owner_id": "own-alpha-1",
+        "scope": "owner",
+        "lifecycle_state": "active",
+        "resource_keys": [
+          "res_clean_skill",
+          "res_third_party_mit",
+          "res_sp5_verified"
+        ],
+        "lineage_repos": [
+          "repo-public-ok"
+        ],
+        "unknown_source": false,
+        "internal_forbidden_tokens": [
+          "sk-internal-secret-99",
+          "chk-internal-01",
+          "ev-internal-02"
+        ]
+      },
+      "quarantine_resource_keys": [],
+      "revoke_skill_ref": true,
+      "revoke_skill_id": false,
+      "post_sign_mutation": null,
+      "approval_override": null,
+      "open_policy_decisions": [
+        {
+          "decision_id": "O1",
+          "status": "open_before_first_github_public_release",
+          "summary": "Project and public skill bundle license must be approved by owner before production export.",
+          "blocking_for_real_api": true
+        },
+        {
+          "decision_id": "O6",
+          "status": "open_until_sp5_local_skill_import",
+          "summary": "Individual licenses of ~70 local skills stay unverified until SP5; unverified blocks export.",
+          "blocking_for_real_api": true
+        },
+        {
+          "decision_id": "SP6-PUBLIC-EGRESS-FLAG",
+          "status": "provisional_fail_closed",
+          "summary": "Checks provider_egress (spec \u00a714.2) and public_export_allowed; owner confirms 6th flag need.",
+          "blocking_for_real_api": false
+        }
+      ]
     }
   ]
 }

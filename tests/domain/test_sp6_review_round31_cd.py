@@ -150,37 +150,42 @@ def test_r31_c_pre_emit_gate_rights_freeze_and_live_state_checks() -> None:
 
     state: list[tuple[pb.PolicyBundleState, pb.LockHwmState]] = []
     emitted: list[int] = []
-    out3 = _pub(st, "e-t3", _sign_pub(st, pol, nonce="n-t3"), [cand], pol, pb.LockHwmState(), mat, main,
-                emit=lambda _a: emitted.append(1) or True, commit=lambda p, lk: state.append((p, lk)),
-                done=lambda _p: None, pre=lambda: (state[-1][0], mat, main))
-    assert out3.completed and len(emitted) == 1
+    with pytest.raises(BrainError, match="4-tuple"):
+        _pub(st, "e-t3", _sign_pub(st, pol, nonce="n-t3"), [cand], pol, pb.LockHwmState(), mat, main,
+             emit=lambda _a: emitted.append(1) or True, commit=lambda p, lk: state.append((p, lk)),
+             done=lambda _p, _b: None, pre=lambda: (state[-1][0], mat, main))
+    assert not emitted
 
-    st4 = pb.stage_public_bundle([cand], policy=out3.policy, lock=out3.lock, rights_matrix=mat,
+    st4 = pb.stage_public_bundle([cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
                                  target_destination=_DEST, published_at=_TS, main_store=main)
     s4: list[tuple[pb.PolicyBundleState, pb.LockHwmState]] = []
-    out4 = _pub(st4, "e-t4", _sign_pub(st4, out3.policy, nonce="n-t4"), [cand], out3.policy, out3.lock, mat, main,
+    out4 = _pub(st4, "e-t4", _sign_pub(st4, pol, nonce="n-t4"), [cand], pol, pb.LockHwmState(), mat, main,
                 emit=lambda _a: emitted.append(1) or True, commit=lambda p, lk: s4.append((p, lk)),
-                done=lambda _p: None, pre=lambda: (s4[-1][0], mat, main, s4[-1][1]))
-    assert out4.completed and len(emitted) == 2
+                done=lambda _p, _b: None, pre=lambda: (s4[-1][0], mat, main, s4[-1][1]))
+    assert out4.completed and len(emitted) == 1
 
     bad_em: list[int] = []
-    for pay in ("bad", (pol, mat), (pol, mat, main, pb.LockHwmState(), 1), ("bad-pol", mat, main)):
-        with pytest.raises(BrainError, match="invalid pre_emit_state_fn payload"):
+    for pay in ("bad", (pol, mat), (pol, mat, main), (pol, mat, main, pb.LockHwmState(), 1),
+                ("bad-pol", mat, main, pb.LockHwmState())):
+        with pytest.raises(BrainError, match="pre_emit_state_fn"):
             _pub(st, "e-badp", _sign_pub(st, pol, nonce="n-bp"), [cand], pol, pb.LockHwmState(), mat, main,
                  emit=lambda _a: bad_em.append(1) or True, commit=lambda _p, _l: None, pre=lambda _p=pay: _p)
+    assert not bad_em
 
+    st5 = pb.stage_public_bundle([cand], policy=out4.policy, lock=out4.lock, rights_matrix=mat,
+                                 target_destination=_DEST, published_at=_TS, main_store=main)
     p_cur: list[tuple[pb.PolicyBundleState, pb.LockHwmState]] = []
     for pre_fn, code in (
-        (lambda: (p_cur[-1][0], mat, None), pb.RejectCode.RESOURCE_CHANGED_AFTER_APPROVAL.value),
-        (lambda: (dataclasses.replace(p_cur[-1][0], risk_policy_version=99), mat, main),
+        (lambda: (p_cur[-1][0], mat, None, p_cur[-1][1]), pb.RejectCode.RESOURCE_CHANGED_AFTER_APPROVAL.value),
+        (lambda: (dataclasses.replace(p_cur[-1][0], risk_policy_version=99), mat, main, p_cur[-1][1]),
          pb.RejectCode.APPROVAL_POLICY_VERSION_MISMATCH.value),
-        (lambda: (dataclasses.replace(p_cur[-1][0], next_bundle_sequence=1), mat, main),
+        (lambda: (dataclasses.replace(p_cur[-1][0], next_bundle_sequence=1), mat, main, p_cur[-1][1]),
          pb.RejectCode.APPROVAL_INVALID.value),
         (lambda: (p_cur[-1][0], mat, main, pb.LockHwmState(export_sequence_hwm=1)),
          pb.RejectCode.RECONCILIATION_REQUIRED.value),
     ):
         with pytest.raises(pb.PublicBundleError, match=code):
-            _pub(st4, "e-rc", _sign_pub(st4, out3.policy, nonce="n-rc"), [cand], out3.policy, out3.lock, mat, main,
+            _pub(st5, "e-rc", _sign_pub(st5, out4.policy, nonce="n-rc"), [cand], out4.policy, out4.lock, mat, main,
                  emit=lambda _a: bad_em.append(1) or True, commit=lambda p, lk: p_cur.append((p, lk)), pre=pre_fn)
     assert not bad_em
 
@@ -204,7 +209,7 @@ def test_r31_c_post_commit_order_reread_and_post_emit_interleave() -> None:
         _pub(st, "e-af", apr, [cand], pol, pb.LockHwmState(), mat, main,
              emit=lambda _a: order.append("emit") or True,
              commit=lambda p, lk: live.append((p, lk)) or order.append("commit"),
-             arch=_arch_fail, pre=lambda: order.append("pre_emit") or (live[-1][0], mat, main))
+             arch=_arch_fail, pre=lambda: order.append("pre_emit") or (live[-1][0], mat, main, live[-1][1]))
     assert arch_err.value.reject_code is pb.RejectCode.INTERNAL_REF_LEAK
     assert order == ["arch_check", "commit", "arch_check"]
 
@@ -245,7 +250,7 @@ def test_r31_c_post_commit_order_reread_and_post_emit_interleave() -> None:
     out = _pub(
         st, "e-int", apr, [cand], pol, pb.LockHwmState(), mat, main,
         emit=_emit_concurrent, commit=lambda p, lk: live2.append((p, lk)) or trace.append("commit"),
-        done=lambda _p: trace.append("completed"), arch=lambda _a: trace.append("archive_check"),
+        done=lambda _p, _b: trace.append("completed"), arch=lambda _a: trace.append("archive_check"),
         pre=_pre_interleaved, flt=_flt,
     )
     assert out.completed and _D3 in out.policy.quarantined_digests
@@ -487,5 +492,5 @@ def test_r31_cd_isolated_bidirectional_matrix_and_side_effects() -> None:
             current_candidates=[cand_c], policy=pol_c, lock=pb.LockHwmState(), rights_matrix=mat_c,
             now=_NOW, completed_at=_TS, main_store=main_c, emit_fn=lambda _a: emits.append(1) or True,
             on_intent_committed=lambda _p, _l: commits.append(1) and None,
-            pre_emit_state_fn=lambda: (pol_c, mat_c, main_c))
+            pre_emit_state_fn=lambda: (pol_c, mat_c, main_c, pb.LockHwmState()))
         assert o_bad is None and d_bad.outcome == "rejected" and not emits and not commits

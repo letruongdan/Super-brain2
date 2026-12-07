@@ -13,7 +13,7 @@ from superbrain.application._sp6_bundle_privacy import (
     make_privacy_public_filter,
 )
 from superbrain.application.privacy import PrivacyFilter
-from superbrain.core._kernel_base import LineageRef
+from superbrain.core._kernel_base import LineageRef, ObjectRef
 from superbrain.core._kernel_workspace import FilterPolicy
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
@@ -96,9 +96,10 @@ def is_export_reconcile_required(policy: PolicyBundleState, lock: LockHwmState) 
 def _extract_cand_tokens(cand: SkillCandidate) -> list[str]:
     tokens = [cand.skill_ref.skill_id, cand.owner_id, *cand.internal_forbidden_tokens]
     for ref in cand.lineage:
-        if not isinstance(ref, LineageRef) or not isinstance(ref.owner_id, str) or not isinstance(
-            ref.repo_id, str
-        ) or not isinstance(ref.source.id, str):
+        if (not isinstance(ref, LineageRef) or not isinstance(ref.owner_id, str)
+                or not isinstance(ref.repo_id, str)
+                or not isinstance(getattr(ref, "source", None), ObjectRef)
+                or not isinstance(ref.source.id, str)):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid lineage ref")
         tokens.extend((ref.owner_id, ref.repo_id, ref.source.id))
     return tokens
@@ -113,30 +114,70 @@ def collect_candidates_forbidden_tokens(candidates: Sequence[SkillCandidate]) ->
     return tuple(dict.fromkeys(tok for tok in tokens if tok))
 
 
+def collect_valid_candidate_tokens_with_completeness(
+    candidates: object, *, max_items: int = MAX_BUNDLE_SKILLS,
+) -> tuple[tuple[str, ...], bool]:
+    """Collect valid tokens field-by-field within ``max_items`` and report whether scan was complete."""
+    if not isinstance(candidates, Sequence) or isinstance(candidates, (str, bytes, bytearray, memoryview)):
+        return (), False
+    if len(candidates) > max_items:
+        return (), False
+    tokens: list[str] = []
+    complete = True
+    for cand in candidates:
+        if not isinstance(cand, SkillCandidate):
+            complete = False
+            continue
+        sref = getattr(cand, "skill_ref", None)
+        sid = getattr(sref, "skill_id", None)
+        if isinstance(sid, str):
+            tokens.append(sid)
+        else:
+            complete = False
+        oid = getattr(cand, "owner_id", None)
+        if isinstance(oid, str):
+            tokens.append(oid)
+        else:
+            complete = False
+        ift = getattr(cand, "internal_forbidden_tokens", None)
+        if isinstance(ift, tuple):
+            for tok in ift:
+                if isinstance(tok, str):
+                    tokens.append(tok)
+                else:
+                    complete = False
+        else:
+            complete = False
+        lin = getattr(cand, "lineage", None)
+        if isinstance(lin, frozenset):
+            for ref in lin:
+                if isinstance(ref, LineageRef):
+                    if isinstance(ref.owner_id, str):
+                        tokens.append(ref.owner_id)
+                    else:
+                        complete = False
+                    if isinstance(ref.repo_id, str):
+                        tokens.append(ref.repo_id)
+                    else:
+                        complete = False
+                    src = getattr(ref, "source", None)
+                    src_id = getattr(src, "id", None)
+                    if isinstance(src, ObjectRef) and isinstance(src_id, str):
+                        tokens.append(src_id)
+                    else:
+                        complete = False
+                else:
+                    complete = False
+        else:
+            complete = False
+    return tuple(dict.fromkeys(tok for tok in tokens if tok)), complete
+
+
 def collect_valid_candidate_tokens_bounded(
     candidates: object, *, max_items: int = MAX_BUNDLE_SKILLS,
 ) -> tuple[str, ...]:
     """Collect forbidden tokens from valid ``SkillCandidate`` entries within ``max_items`` without raising."""
-    if not isinstance(candidates, Sequence) or isinstance(candidates, (str, bytes, bytearray, memoryview)):
-        return ()
-    if len(candidates) > max_items:
-        return ()
-    tokens: list[str] = []
-    for cand in candidates:
-        if not isinstance(cand, SkillCandidate):
-            continue
-        if (hasattr(cand, "skill_ref") and isinstance(getattr(cand.skill_ref, "skill_id", None), str)
-                and isinstance(getattr(cand, "owner_id", None), str)
-                and isinstance(getattr(cand, "internal_forbidden_tokens", None), tuple)
-                and isinstance(getattr(cand, "lineage", None), frozenset)):
-            tokens.append(cand.skill_ref.skill_id)
-            tokens.append(cand.owner_id)
-            tokens.extend(t for t in cand.internal_forbidden_tokens if isinstance(t, str))
-            for ref in cand.lineage:
-                if isinstance(ref, LineageRef):
-                    tokens.extend(x for x in (ref.owner_id, ref.repo_id, getattr(ref.source, "id", None))
-                                  if isinstance(x, str))
-    return tuple(dict.fromkeys(tok for tok in tokens if tok))
+    return collect_valid_candidate_tokens_with_completeness(candidates, max_items=max_items)[0]
 
 
 def is_text_privacy_clean(
@@ -211,6 +252,8 @@ def are_observed_manifests_privacy_clean(
 ) -> bool:
     """Validate observed manifests and external revocation IDs with full archive-level privacy parity."""
     _chk_manifests(observed_manifests)
+    if filter_policy is not None and not isinstance(filter_policy, FilterPolicy):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid filter_policy")
     _chk_seq(additional_revoked_public_ids, "additional_revoked_public_ids")
     _chk_seq(revocation_entries, "revocation_entries")
     for p in additional_revoked_public_ids:
@@ -308,7 +351,7 @@ def match_known_export_records(
                 try:
                     res.raw_bytes.decode("utf-8")
                     f_bytes = eff(res.raw_bytes, res.rel_path)
-                except (BrainError, PublicBundleError, UnicodeDecodeError):
+                except (PublicBundleError, UnicodeDecodeError):
                     break
                 if type(f_bytes) is not bytes:
                     raise BrainError(ErrorCode.INVALID_INPUT, "filter_fn must return bytes")

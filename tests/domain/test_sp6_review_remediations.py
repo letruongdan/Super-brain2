@@ -83,25 +83,26 @@ def test_p1_1_post_sign_filtered_digest_quarantine_and_rights_revocation() -> No
                                 target_destination=DEST, published_at=TS, filter_fn=strip_ws)
     apr = _sign_pub(st, pol, cand.skill_ref)
     emitted: list[pb.PublicBundleArchive] = []
-    committed: list[pb.PolicyBundleState] = []
-    def _rec_int(p: pb.PolicyBundleState, _lk: pb.LockHwmState) -> None:
-        committed.append(p)
+    committed: list[tuple[pb.PolicyBundleState, pb.LockHwmState]] = []
+    def _rec_int(p: pb.PolicyBundleState, lk: pb.LockHwmState) -> None:
+        committed.append((p, lk))
+
+    def _q_pre() -> tuple[pb.PolicyBundleState, dict[str, pb.ResourceDistributionEntry], None, pb.LockHwmState]:
+        return (committed[-1][0] if committed else q_pol, mat, None,
+                committed[-1][1] if committed else pb.LockHwmState())
 
     q_pol = replace(pol, quarantined_digests=frozenset({f_dig}))
     with pytest.raises(pb.PublicBundleError) as e_q:
         pb.publish_approved_bundle(st, export_id="e-q", approval=apr, current_candidates=[cand], policy=q_pol,
                                    lock=pb.LockHwmState(), rights_matrix=mat, now=NOW, completed_at=DONE_TS,
                                    filter_fn=strip_ws, emit_fn=lambda a: emitted.append(a) or True,
-                                   on_intent_committed=_rec_int,
-                                   on_export_completed=lambda _p: None,
-                                   archive_check_fn=app.assert_archive_privacy_clean,
-                                   pre_emit_state_fn=lambda: (committed[-1] if committed else q_pol, mat, None))
+                                   on_intent_committed=_rec_int, on_export_completed=lambda _p, _b: None,
+                                   archive_check_fn=app.assert_archive_privacy_clean, pre_emit_state_fn=_q_pre)
     assert e_q.value.reject_code is pb.RejectCode.RESOURCE_QUARANTINED and not committed and not emitted
     out_q, dto_q = app.publish_public_bundle_checked(
         st, export_id="e-q2", approval=apr, current_candidates=[cand], policy=q_pol, lock=pb.LockHwmState(),
         rights_matrix=mat, now=NOW, completed_at=DONE_TS, filter_fn=strip_ws,
-        emit_fn=lambda a: emitted.append(a) or True, on_intent_committed=_rec_int,
-        pre_emit_state_fn=lambda: (committed[-1] if committed else q_pol, mat, None),
+        emit_fn=lambda a: emitted.append(a) or True, on_intent_committed=_rec_int, pre_emit_state_fn=_q_pre,
     )
     assert out_q is None and dto_q.reject_code == "resource_quarantined" and not committed and not emitted
 
@@ -110,10 +111,11 @@ def test_p1_1_post_sign_filtered_digest_quarantine_and_rights_revocation() -> No
         pb.publish_approved_bundle(st, export_id="e-r", approval=apr, current_candidates=[cand], policy=r_pol,
                                    lock=pb.LockHwmState(), rights_matrix=mat, now=NOW, completed_at=DONE_TS,
                                    filter_fn=strip_ws, emit_fn=lambda a: emitted.append(a) or True,
-                                   on_intent_committed=_rec_int,
-                                   on_export_completed=lambda _p: None,
+                                   on_intent_committed=_rec_int, on_export_completed=lambda _p, _b: None,
                                    archive_check_fn=app.assert_archive_privacy_clean,
-                                   pre_emit_state_fn=lambda: (committed[-1] if committed else r_pol, mat, None))
+                                   pre_emit_state_fn=lambda: (
+                                       committed[-1][0] if committed else r_pol, mat, None,
+                                       committed[-1][1] if committed else pb.LockHwmState()))
     assert e_r.value.reject_code is pb.RejectCode.RIGHTS_DISALLOWED and not committed and not emitted
 
     # Positive twin: clean publish succeeds, AND post-publish revocation on filtered_digest revokes that public ID.
@@ -121,9 +123,9 @@ def test_p1_1_post_sign_filtered_digest_quarantine_and_rights_revocation() -> No
                                      lock=pb.LockHwmState(), rights_matrix=mat, now=NOW, completed_at=DONE_TS,
                                      filter_fn=strip_ws, emit_fn=lambda a: emitted.append(a) or True,
                                      on_intent_committed=_rec_int,
-                                     on_export_completed=lambda _p: None,
+                                     on_export_completed=lambda _p, _b: None,
                                      archive_check_fn=app.assert_archive_privacy_clean,
-                                     pre_emit_state_fn=lambda: (committed[-1], mat, None))
+                                     pre_emit_state_fn=lambda: (committed[-1][0], mat, None, committed[-1][1]))
     assert pub.completed and len(committed) == 1 and len(emitted) == 1
     rev_pol = replace(pub.policy, revoked_rights_digests={
         f_dig: (pb.RevocationReasonCode.DISTRIBUTION_RIGHTS_REVOKED, DONE_TS),
@@ -159,12 +161,13 @@ def test_p1_2_manifest_metadata_leak_fail_closed() -> None:
                                        target_destination=DEST, published_at=TS, filter_fn=lambda b, _p: b)
     apr = _sign_pub(bypass_st, pol, bad_cand.skill_ref, nonce="n-leak")
     emitted: list[pb.PublicBundleArchive] = []
-    committed: list[pb.PolicyBundleState] = []
+    committed: list[tuple[pb.PolicyBundleState, pb.LockHwmState]] = []
     pub_out, pub_dto = app.publish_public_bundle_checked(
         bypass_st, export_id="e-leak", approval=apr, current_candidates=[bad_cand], policy=pol,
         lock=pb.LockHwmState(), rights_matrix=mat, now=NOW, completed_at=DONE_TS,
-        emit_fn=lambda a: emitted.append(a) or True, on_intent_committed=lambda p, _l: committed.append(p),
-        pre_emit_state_fn=lambda: (committed[-1] if committed else pol, mat, None),
+        emit_fn=lambda a: emitted.append(a) or True, on_intent_committed=lambda p, lk: committed.append((p, lk)),
+        pre_emit_state_fn=lambda: (committed[-1][0] if committed else pol, mat, None,
+                                   committed[-1][1] if committed else pb.LockHwmState()),
     )
     assert pub_out is None and pub_dto.reject_code == "privacy_filter_rejected" and not committed and not emitted
     # Positive twin passes readiness, staging, and publish_public_bundle_checked.
@@ -180,13 +183,14 @@ def test_p1_2_manifest_metadata_leak_fail_closed() -> None:
     assert ok_st is not None
     ok_apr = _sign_pub(ok_st, ok_pol, ok_cand.skill_ref, nonce="n-clean")
     clean_emitted: list[pb.PublicBundleArchive] = []
-    clean_committed: list[pb.PolicyBundleState] = []
+    clean_committed: list[tuple[pb.PolicyBundleState, pb.LockHwmState]] = []
     ok_pub, ok_dto = app.publish_public_bundle_checked(
         ok_st, export_id="e-clean", approval=ok_apr, current_candidates=[ok_cand], policy=ok_pol,
         lock=pb.LockHwmState(), rights_matrix=ok_mat, now=NOW, completed_at=DONE_TS,
-        emit_fn=lambda a: clean_emitted.append(a) or True, on_intent_committed=lambda p, _l: clean_committed.append(p),
-        on_export_completed=lambda _p: None,
-        pre_emit_state_fn=lambda: (clean_committed[-1], ok_mat, None),
+        emit_fn=lambda a: clean_emitted.append(a) or True,
+        on_intent_committed=lambda p, lk: clean_committed.append((p, lk)),
+        on_export_completed=lambda _p, _b: None,
+        pre_emit_state_fn=lambda: (clean_committed[-1][0], ok_mat, None, clean_committed[-1][1]),
     )
     assert (ok_pub is not None and ok_pub.completed and ok_dto.outcome == "published"
             and len(clean_committed) == 1 and len(clean_emitted) == 1)

@@ -215,7 +215,10 @@ def test_causal_quality_gates_positive_and_negative_twins() -> None:
             peek_count=cast(int, peek_raw["peek_count"]), allowed_peeks=cast(int, peek_raw["allowed_peeks"]),
             planned_n_per_arm=cast(int, peek_raw["planned_n_per_arm"]),
             stopped_early_on_significance=cast(bool, peek_raw["stopped_early_on_significance"]),
-            sequential_alpha_spent=cast(bool, peek_raw["sequential_alpha_spent"]))
+            sequential_alpha_spent=cast(bool, peek_raw["sequential_alpha_spent"]),
+            sequential_adjusted_alpha=cast(float | None, peek_raw.get("sequential_adjusted_alpha")),
+            planned_look_alphas=(None if peek_raw.get("planned_look_alphas") is None else
+                                 tuple(cast(list[float], peek_raw["planned_look_alphas"]))))
         report = h_app.build_holdout_report(observations, deployment_mode=_dm(case), peeking=peeking)
         assert isinstance(report, h_app.HoldoutStudyReportDto) and report.to_json().encode("utf-8") == canonical_json(
             report.to_dict()) and len(report.lessons) == 1
@@ -378,7 +381,7 @@ def test_option_i_cross_lesson_per_task_limit_positive_and_negative_twins() -> N
         _mk_obs("t-mix", "d-3", ref_b, mode=ho.HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON))).pipeline_violations
     pos_sf = ho.evaluate_holdout_batch((
         _mk_obs("t-shared", "d-4", ref_a, arm=ho.HoldoutArm.HOLDOUT, delivered=False, in_denom=True),
-        _mk_obs("t-shared", "d-4", ref_b, arm=ho.HoldoutArm.SHOW, delivered=True, in_denom=False)))
+        _mk_obs("t-shared", "d-4", ref_b, arm=ho.HoldoutArm.SHOW, delivered=True, p_assign=1.0, in_denom=False)))
     assert (pos_sf.pipeline_violations, pos_sf.excluded_non_focal_count, len(pos_sf.evaluations),
             pos_sf.evaluations[0].pipeline_has_valid_assignments) == ((), 1, 1, True)
 def test_out_of_scope_skill_excluded_and_denominator_fail_closed_twins() -> None:
@@ -425,19 +428,17 @@ def test_multi_delivery_order_independence_and_option_i_delivery2_propensity() -
         r_other = _mk_obs("t-md", "d-2", ref, comp=other_comp, outcome=ho.TaskOutcomeValue.UNKNOWN)
         for pair in ((r_comp, r_other), (r_other, r_comp)):
             ev = ho.evaluate_holdout_batch(pair).evaluations[0]
-            assert ev.pipeline_has_valid_assignments is True
-            assert ev.itt.show_complete_count == 1 and ev.itt.show_success_count == 0
-
+            assert ev.pipeline_has_valid_assignments is True and ev.itt.show_complete_count == 1 and (
+                ev.itt.show_success_count == 0)
     r_succ = _mk_obs("t-md", "d-2", ref, comp=ho.ObservationCompleteness.COMPLETE, outcome=ho.TaskOutcomeValue.SUCCESS)
     for bad_pair in ((r_comp, r_succ), (r_succ, r_comp)):
         bad_ev = ho.evaluate_holdout_batch(bad_pair).evaluations[0]
         assert not bad_ev.pipeline_has_valid_assignments and (
             bad_ev.conclusion is ho.CausalConclusion.PIPELINE_INVALID_ASSIGNMENTS
         ) and "conflicting_task_outcomes" in bad_ev.quality_checks[0].observed
-
     drift_ev = ho.evaluate_holdout_batch((r_comp, _mk_obs("t-md", "d-2", ref, p_sel=0.25))).evaluations[0]
-    assert drift_ev.pipeline_has_valid_assignments is False
-    assert "inconsistent_task_propensity" in drift_ev.quality_checks[0].observed
+    assert not drift_ev.pipeline_has_valid_assignments and "inconsistent_task_propensity" in (
+        drift_ev.quality_checks[0].observed)
 
     refs = (ho.LessonRef("les-1", 0, 1, DIGEST_A), ho.LessonRef("les-2", 0, 1, DIGEST_B),
             ho.LessonRef("les-3", 0, 1, "sha256:" + "c" * 64))
@@ -453,19 +454,18 @@ def test_multi_delivery_order_independence_and_option_i_delivery2_propensity() -
                                       tuple(c for c in c1 if c.ref == d_a.focal_lesson_ref)))
     a_focal = next(a for a in d_a.assignments if a.ref == d_a.focal_lesson_ref)
     b_focal = next(a for a in d_b.assignments if a.ref == d_a.focal_lesson_ref)
-    assert (d_b.consistent_with_prior_task_delivery and a_focal.selection_probability == pytest.approx(1.0 / 3.0)
+    sel_third = pytest.approx(1.0 / 3.0)
+    assert (d_b.consistent_with_prior_task_delivery and a_focal.selection_probability == sel_third
             and b_focal.selection_probability == pytest.approx(a_focal.selection_probability))
     les4 = ho.HoldoutCandidate(ref=ho.LessonRef("les-4", 0, 1, "sha256:" + "d" * 64), kind=ho.CandidateKind.LESSON)
     d_grow = sim.assign_delivery(_mk_req("del-g", "task-u", "prin-1", "sim-idem-u-00000004", (*c1, les4)))
-    assert next(a for a in d_grow.assignments if a.ref == d_a.focal_lesson_ref).selection_probability == (
-        pytest.approx(1.0 / 3.0))
+    assert next(a for a in d_grow.assignments if a.ref == d_a.focal_lesson_ref).selection_probability == sel_third
     c_inact = tuple(dataclasses.replace(c, lifecycle_state=ho.LessonLifecycleState.DORMANT)
                     if c.ref == d_a.focal_lesson_ref else c for c in c1)
     d_inact = sim.assign_delivery(_mk_req("del-i", "task-u", "prin-1", "sim-idem-u-00000005", c_inact))
     assert d_inact.consistent_with_prior_task_delivery and all(
         a.arm is not ho.HoldoutArm.HOLDOUT for a in d_inact.assignments)
-    assert next(a for a in d_inact.assignments if a.ref != d_a.focal_lesson_ref).selection_probability == (
-        pytest.approx(1.0 / 3.0))
+    assert next(a for a in d_inact.assignments if a.ref != d_a.focal_lesson_ref).selection_probability == sel_third
     with pytest.raises(BrainError) as exc_ctx:
         sim.assign_delivery(_mk_req("del-c", "task-u", "prin-other", "sim-idem-u-00000003", c2))
     assert exc_ctx.value.code is ErrorCode.IDENTITY_MISMATCH
@@ -479,7 +479,8 @@ def test_dto_doc_fixture_open_decision_parity_and_carryover_cooldown() -> None:
     for fname, exp_ids in (
         ("option_comparison_multi_lesson_multi_delivery.json", {"D-H1", "D-H2", "D-H3"}),
         ("causal_gates_positive_and_negative_twins.json", {"D-H6", "D-H8", "D-H9", "D-H10"}),
-        ("edge_invariants_restore_epoch_and_dedup.json", {"D-H2", "D-H3", "D-H4", "D-H8"})):
+        ("edge_invariants_restore_epoch_and_dedup.json", {"D-H2", "D-H3", "D-H4", "D-H8"}),
+    ):
         raw = _load_fixture(fname)
         items = cast(list[dict[str, str]], raw["open_policy_decisions"])
         ids = [i["decision_id"] for i in items]
@@ -489,11 +490,11 @@ def test_dto_doc_fixture_open_decision_parity_and_carryover_cooldown() -> None:
                    and set(c_ids) <= set(ids) for c in cast(list[dict[str, object]], raw["cases"]))
     ref = ho.LessonRef("les-cool", 0, 1, DIGEST_A)
     obs_cool, obs_zero = (ho.simulate_trial_observations(
-        seed=11, policy=ho.HoldoutPolicyConfig(f"v-{cd}", ho.HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, 0.5,
-                                               carryover_cooldown_tasks=cd),
+        seed=11, policy=ho.HoldoutPolicyConfig(
+            f"v-{cd}", ho.HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, 0.5, carryover_cooldown_tasks=cd),
         lesson_ref=ref, num_tasks=80, baseline_success_rate=0.4, true_effect=0.4,
         read_ack_rate=0.9, served_only_rate=0.05) for cd in (2, 0))
-    ev_cool = ho.evaluate_holdout_batch(obs_cool, deployment_mode=ho.DeploymentMode.MULTI_USER).evaluations[0]
-    ev_zero = ho.evaluate_holdout_batch(obs_zero, deployment_mode=ho.DeploymentMode.MULTI_USER).evaluations[0]
+    ev_cool, ev_zero = (ho.evaluate_holdout_batch(x, deployment_mode=ho.DeploymentMode.MULTI_USER).evaluations[0]
+                        for x in (obs_cool, obs_zero))
     assert "carryover_violation" in ev_cool.failed_gate_codes and not ev_cool.causal_claim_permitted
     assert ev_zero.causal_claim_permitted and ev_zero.conclusion is ho.CausalConclusion.CAUSAL_BENEFIT_SUPPORTED

@@ -224,7 +224,7 @@ def test_r20_b_p1_inactive_chronology_dup_seq_and_work_partial_conflict() -> Non
 
     # 2. Duplicate delivery_sequence across distinct delivery_ids & split sequence on same delivery_id fail closed.
     dup_seq = ho.evaluate_holdout_batch((
-        _obs("t-dup", "d1", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False, deliv_seq=4),
+        _obs("t-dup", "d1", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False, deliv_seq=4, a_prob=1.0),
         _obs("t-dup", "d2", ref_b, arm=ho.HoldoutArm.OUT_OF_SCOPE_DISCOVER, delivered=False,
              exp=ho.ExposureEvidence.UNKNOWN, comp=ho.ObservationCompleteness.MISSING,
              out=ho.TaskOutcomeValue.UNKNOWN, in_denom=False, prep=ho.PrepareTaskMode.DISCOVER, deliv_seq=4)))
@@ -258,9 +258,9 @@ def test_r20_b_p1_inactive_chronology_dup_seq_and_work_partial_conflict() -> Non
     conf_rows = (
         _obs("t-c", "dc1", ref_a, comp=ho.ObservationCompleteness.COMPLETE, out=ho.TaskOutcomeValue.SUCCESS),
         _obs("t-c", "dc2", ref_b, comp=ho.ObservationCompleteness.COMPLETE, out=ho.TaskOutcomeValue.FAILURE,
-             in_denom=False),
+             in_denom=False, a_prob=1.0),
         _obs("t-c", "dc3", ref_c, comp=ho.ObservationCompleteness.PARTIAL, out=ho.TaskOutcomeValue.UNKNOWN,
-             in_denom=False),
+             in_denom=False, a_prob=1.0),
         _obs("t-other", "do1", ref_d, comp=ho.ObservationCompleteness.COMPLETE, out=ho.TaskOutcomeValue.SUCCESS))
     for order in (conf_rows, tuple(reversed(conf_rows))):
         ev_conf = ho.evaluate_holdout_batch((*cohort_c, *order), deployment_mode=ho.DeploymentMode.MULTI_USER)

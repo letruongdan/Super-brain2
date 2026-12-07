@@ -284,7 +284,11 @@ def _generate_static(
         RiskResource(
             request.component.value, executable=t.executable or (request.component is ComponentId.C7),
             command_reference=t.command_reference,
-            outside_guidance_block=t.outside_guidance_block or (request.component in (ComponentId.C2, ComponentId.C8)),
+            outside_guidance_block=(
+                t.outside_guidance_block or (request.component in (ComponentId.C2, ComponentId.C8))
+                or (request.component in (ComponentId.C1, ComponentId.C4)
+                    and (t.managed_format is not ManagedFormat.MARKDOWN or t.managed_slice_digest is None))
+            ),
         )
         for t in request.targets
     )
@@ -342,6 +346,11 @@ def evaluate_proposal_generation(
         return fail(r_sc, ErrorCode.IDENTITY_MISMATCH, "request_owner_or_repo_mismatch", "§5.1", "§8.7")
     if policy.risk_policy_version not in SUPPORTED_RISK_POLICY_VERSIONS:
         return fail(r_pol, ErrorCode.UNSUPPORTED_VERSION, "unsupported_risk_policy_version", "§11.3", "§14.3")
+    if len(request.targets) > _MAX_TARGETS:
+        return fail(EligibilityOutcome.REJECT_Q25_FORBIDDEN, ErrorCode.INVALID_INPUT, "target_limit_exceeded",
+                    "§8.11", "§20#92")
+    if channel is DeliveryChannel.STATIC and len(request.targets) + 1 > _MAX_RESOURCES:
+        return fail(r_inv, ErrorCode.INVALID_INPUT, "resource_limit_exceeded", "§11.3")
     norm_paths, q25_code, q25_reason = _check_q25_targets(request, world)
     if q25_code is not None:
         return fail(

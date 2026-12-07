@@ -32,6 +32,17 @@ def expected_phase2_receipt_id(record: GeneratedProposalRecord) -> str:
     return f"apr-rcpt-{hashlib.sha256(payload).hexdigest()[:32]}"
 
 
+def expected_phase2_skill_scope_digest(record: GeneratedProposalRecord) -> str | None:
+    """Return canonical Phase-2 C6 ``skill_scope`` digest bound to ``proposal_id``, ``scope``, and ``skill_ref``."""
+    if record.pinned_skill is None or record.skill_scope is None:
+        return None
+    return digest_bytes(canonical_json({
+        "proposal_id": record.proposal_id,
+        "scope": record.skill_scope.value,
+        "skill_ref": record.pinned_skill.full_ref,
+    }))
+
+
 def expected_phase3_resource_digests(record: GeneratedProposalRecord) -> tuple[ResourceDigest, ...] | None:
     """Return Phase-3 resource digests, domain-separating C6 skill_scope within the 1024-item cap."""
     if len(record.resource_digests) > _MAX_ITEMS:
@@ -44,6 +55,9 @@ def expected_phase3_resource_digests(record: GeneratedProposalRecord) -> tuple[R
     if len(scope_indices) != 1:
         return None
     idx = scope_indices[0]
+    exp_p2_scope = expected_phase2_skill_scope_digest(record)
+    if exp_p2_scope is None or record.resource_digests[idx].digest != exp_p2_scope:
+        return None
     p3_scope = digest_bytes(canonical_json({
         "phase": "apply",
         "proposal_id": record.proposal_id,
@@ -113,6 +127,8 @@ def detect_policy_and_target_drift(
     if record.pinned_skill is not None:
         if len(record.skill_base_resources) + 1 > _MAX_ITEMS or len(live.skill_resource_digests) + 1 > _MAX_ITEMS:
             return ErrorCode.INVALID_INPUT, "resource_limit_exceeded", True
+        if any(not isinstance(d, ResourceDigest) for d in live.skill_resource_digests):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid_skill_resource_digest")
         if live.skill_quarantined_or_revoked:
             return ErrorCode.QUARANTINED, "target_drift:skill_quarantined_or_revoked", True
         if live.skill_head_ref != record.pinned_skill.base_head_ref:
@@ -144,6 +160,11 @@ def matches_approval_message(
         or len(approval.target_files) > _MAX_ITEMS
     ):
         return False
+    if expected_resource_digests is None and record.pinned_skill is not None:
+        exp_p2_scope = expected_phase2_skill_scope_digest(record)
+        scope_digs = [d.digest for d in exp_raw if d.name == RESERVED_SKILL_SCOPE_DIGEST_NAME]
+        if exp_p2_scope is None or len(scope_digs) != 1 or scope_digs[0] != exp_p2_scope:
+            return False
     exp_tgt_raw = cp.to_target_files() if cp is not None else ()
     expected_digests = sorted(exp_raw, key=lambda d: d.name)
     actual_digests = sorted(approval.resource_digests, key=lambda d: d.name)

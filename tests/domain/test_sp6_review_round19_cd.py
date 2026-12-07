@@ -169,13 +169,13 @@ def test_cd_r19_p1_2_reconcile_binds_known_records_rejects_unmapped_ambiguity_an
     _, cand2, _, _ = _pb_setup(sid="sk-clone", pname="shared-guide")
     st = pb.stage_public_bundle([cand1], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat,
                                 target_destination=_DEST, published_at=_TS)
-    live_1: list[pb.PolicyBundleState] = []
+    live_1: list[tuple[pb.PolicyBundleState, pb.LockHwmState]] = []
     pub = pb.publish_approved_bundle(
         st, export_id="exp-1", approval=_sign_pub(st, pol, nonce="p1"), current_candidates=[cand1],
         policy=pol, lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS,
-        emit_fn=lambda _a: True, on_intent_committed=lambda p, _l: live_1.append(p),
-        on_export_completed=lambda _p: None, archive_check_fn=pb_app.assert_archive_privacy_clean,
-        pre_emit_state_fn=lambda: (live_1[-1], mat, None))
+        emit_fn=lambda _a: True, on_intent_committed=lambda p, lk: live_1.append((p, lk)),
+        on_export_completed=lambda _p, _b: None, archive_check_fn=pb_app.assert_archive_privacy_clean,
+        pre_emit_state_fn=lambda: (live_1[-1][0], mat, None, live_1[-1][1]))
 
     cold, clock = pb.restore_policy_store(None, pub.lock, pol)
     obs = [pub.archive.manifest]
@@ -258,15 +258,15 @@ def test_cd_r19_p1_3_publish_persistence_hook_and_unemitted_honesty() -> None:
     assert out_pers is not None and out_pers.completed is False and dto_pers.outcome == "intent_committed_unemitted"
 
     # 3. Clean durable flow calls on_intent_committed -> emit_fn -> on_export_completed -> status=EXPORTED.
-    events, live_ok = [], [pol]
+    events, live_ok = [], [(pol, pb.LockHwmState())]
     out_ok, dto_ok = pb_app.publish_public_bundle_checked(
         st, export_id="e-ok", approval=_sign_pub(st, pol, nonce="np-2"), current_candidates=[cand], policy=pol,
         lock=pb.LockHwmState(), rights_matrix=mat, now=_NOW, completed_at=_TS,
         emit_fn=lambda _a: events.append("emit") or True,
-        on_intent_committed=lambda p, _l: (live_ok.__setitem__(0, p), events.append(
+        on_intent_committed=lambda p, lk: (live_ok.__setitem__(0, (p, lk)), events.append(
             f"commit:{p.export_intents['e-ok'].status.value}")) and None,
-        on_export_completed=lambda p: events.append(f"done:{p.export_intents['e-ok'].status.value}"),
-        pre_emit_state_fn=lambda: (live_ok[0], mat, None))
+        on_export_completed=lambda p, _b: events.append(f"done:{p.export_intents['e-ok'].status.value}"),
+        pre_emit_state_fn=lambda: (live_ok[0][0], mat, None, live_ok[0][1]))
     assert out_ok is not None and out_ok.completed and dto_ok.outcome == "published"
     assert events == ["commit:maybe_exported", "emit", "done:exported"]
 
@@ -385,13 +385,13 @@ def test_cd_r19_p2_readiness_bundle_privacy_dto_redaction_and_direct_vs_derived_
     _, cb_d, _, _ = _pb_setup(sid="sk-twin-d", pname="dup-pub")
     st_a = pb.stage_public_bundle([ca_d], policy=pol_d, lock=pb.LockHwmState(), rights_matrix=m_d,
                                   target_destination=_DEST, published_at=_TS)
-    live_a: list[pb.PolicyBundleState] = []
+    live_a: list[tuple[pb.PolicyBundleState, pb.LockHwmState]] = []
     pub_a = pb.publish_approved_bundle(
         st_a, export_id="exp-der-1", approval=_sign_pub(st_a, pol_d, nonce="pder"), current_candidates=[ca_d],
         policy=pol_d, lock=pb.LockHwmState(), rights_matrix=m_d, now=_NOW, completed_at=_TS,
-        emit_fn=lambda _a: True, on_intent_committed=lambda p, _l: live_a.append(p),
-        on_export_completed=lambda _p: None, archive_check_fn=pb_app.assert_archive_privacy_clean,
-        pre_emit_state_fn=lambda: (live_a[-1], m_d, None))
+        emit_fn=lambda _a: True, on_intent_committed=lambda p, lk: live_a.append((p, lk)),
+        on_export_completed=lambda _p, _b: None, archive_check_fn=pb_app.assert_archive_privacy_clean,
+        pre_emit_state_fn=lambda: (live_a[-1][0], m_d, None, live_a[-1][1]))
     st_b = pb.stage_public_bundle([cb_d], policy=pub_a.policy, lock=pub_a.lock, rights_matrix=m_d,
                                   target_destination=_DEST, published_at=_TS)
     derived_pol = pb.revoke_skill_id(pub_a.policy, "sk-orig-d", revoked_at=_TS)

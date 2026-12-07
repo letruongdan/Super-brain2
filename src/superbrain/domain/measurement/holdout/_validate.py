@@ -12,7 +12,35 @@ from typing import Protocol
 from superbrain.core.canonical import canonical_json, digest_bytes, validate_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.core.kernel import IDEMPOTENCY_KEY_RE
+from superbrain.core.kernel import IDEMPOTENCY_KEY_RE, require_positive_int
+
+
+def validate_peeking_fields(
+    peek_count: int, allowed_peeks: int, planned_n_per_arm: int, stopped_early: bool,
+    spent: bool, adj_alpha: float | None, planned_look_alphas: tuple[float, ...] | None,
+) -> tuple[float | None, tuple[float, ...] | None]:
+    """Validate ``PeekingContext`` primitive fields and optional pinned look-alpha schedule."""
+    for val in (peek_count, allowed_peeks, planned_n_per_arm):
+        require_positive_int(val)
+    require_bool(stopped_early, label="stopped_early_on_significance")
+    require_bool(spent, label="sequential_alpha_spent")
+    norm_adj: float | None = None
+    if adj_alpha is not None:
+        norm_adj = require_probability(adj_alpha, label="sequential_adjusted_alpha")
+        if not (0.0 < norm_adj < 1.0):
+            raise BrainError(ErrorCode.INVALID_INPUT, "sequential_adjusted_alpha must lie in (0, 1)")
+    norm_plan: tuple[float, ...] | None = None
+    if planned_look_alphas is not None:
+        if not isinstance(planned_look_alphas, tuple) or not (1 <= len(planned_look_alphas) <= 1024):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid planned_look_alphas")
+        vals: list[float] = []
+        for idx, item in enumerate(planned_look_alphas):
+            p = require_probability(item, label=f"planned_look_alphas[{idx}]")
+            if not (0.0 < p < 1.0):
+                raise BrainError(ErrorCode.INVALID_INPUT, "planned_look_alphas entries must lie in (0, 1)")
+            vals.append(p)
+        norm_plan = tuple(vals)
+    return norm_adj, norm_plan
 
 
 def require_finite_float(value: object, *, label: str = "float") -> float:

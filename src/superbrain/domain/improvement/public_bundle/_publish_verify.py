@@ -243,10 +243,9 @@ def _read_and_verify_live_state(
 ) -> tuple[_rv.PolicyBundleState, _rv.LockHwmState, Mapping[str, _m.ResourceDistributionEntry],
            _rv.MainStoreSkillSnapshot | None]:
     state_tuple = pre_emit_state_fn()
-    if not isinstance(state_tuple, tuple) or len(state_tuple) not in (3, 4):
-        raise BrainError(ErrorCode.INVALID_INPUT, "invalid pre_emit_state_fn payload")
-    raw_live_pol, raw_live_rights, live_main = state_tuple[:3]
-    raw_live_lock = state_tuple[3] if len(state_tuple) == 4 else lock_after
+    if not isinstance(state_tuple, tuple) or len(state_tuple) != 4:
+        raise BrainError(ErrorCode.INVALID_INPUT, "pre_emit_state_fn must return 4-tuple")
+    raw_live_pol, raw_live_rights, live_main, raw_live_lock = state_tuple
     if not isinstance(raw_live_pol, _rv.PolicyBundleState) or not isinstance(raw_live_lock, _rv.LockHwmState):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid pre_emit_state_fn payload")
     _rv._require_pol_lock_v2(raw_live_pol, raw_live_lock)
@@ -288,6 +287,7 @@ def verify_post_commit_dispatch(
     main_store: _rv.MainStoreSkillSnapshot | None, archive_check_fn: Callable[[_m.PublicBundleArchive], None],
     pre_emit_state_fn: Callable[..., Any],
     src_digest_fn: Callable[[Sequence[_m.SkillResourceInput]], str],
+    dispatch_now_fn: Callable[[], datetime] | None = None,
 ) -> tuple[_rv.PolicyBundleState, _rv.LockHwmState]:
     if not current_candidates or len(current_candidates) > _m.MAX_BUNDLE_SKILLS:
         raise _rv.reject(_m.RejectCode.INVALID_SCOPE)
@@ -306,7 +306,47 @@ def verify_post_commit_dispatch(
         expected_bundle_license=staged.manifest.bundle_license, main_store=main_store)
     if (live_pol2, live_lock2, live_rights2, live_main2) != (live_pol, live_lock, live_rights, live_main):
         raise _rv.reject(_m.RejectCode.APPROVAL_INVALID)
+    if dispatch_now_fn is not None:
+        disp_now = require_aware_datetime(dispatch_now_fn(), label="dispatch_now")
+        if disp_now >= approval.message.expires_at:
+            raise _rv.reject(_m.RejectCode.APPROVAL_EXPIRED)
     return live_pol2, live_lock2
+
+
+def _monotonic_pol_lock(
+    fin_pol: _rv.PolicyBundleState, fin_lock: _rv.LockHwmState,
+    p_intent: _rv.PolicyBundleState, cur_pol: _rv.PolicyBundleState, cur_lock: _rv.LockHwmState,
+    *, export_id: str, allow_exported_status: bool = False,
+) -> bool:
+    if (fin_pol.store_id != p_intent.store_id or fin_pol.owner_id != p_intent.owner_id
+            or fin_pol.trust_generation != p_intent.trust_generation):
+        return False
+    exp_int, fin_int = p_intent.export_intents[export_id], fin_pol.export_intents.get(export_id)
+    if fin_int is None or (not allow_exported_status and fin_int != exp_int):
+        return False
+    if allow_exported_status and fin_int != exp_int and (
+        fin_int.export_id, fin_int.bundle_sequence, fin_int.destination, fin_int.manifest_digest,
+        fin_int.skills, fin_int.revocations_included, fin_int.created_at,
+    ) != (exp_int.export_id, exp_int.bundle_sequence, exp_int.destination, exp_int.manifest_digest,
+          exp_int.skills, exp_int.revocations_included, exp_int.created_at):
+        return False
+    return (
+        fin_pol.security_epoch >= max(cur_pol.security_epoch, p_intent.security_epoch)
+        and fin_pol.next_bundle_sequence >= max(cur_pol.next_bundle_sequence, p_intent.next_bundle_sequence)
+        and fin_pol.used_nonces >= cur_pol.used_nonces
+        and fin_pol.quarantined_digests >= cur_pol.quarantined_digests
+        and fin_pol.revoked_skill_ids.keys() >= cur_pol.revoked_skill_ids.keys()
+        and fin_pol.revoked_skill_refs.keys() >= cur_pol.revoked_skill_refs.keys()
+        and fin_pol.revoked_rights_digests.keys() >= cur_pol.revoked_rights_digests.keys()
+        and fin_pol.revoked_public_ids.keys() >= cur_pol.revoked_public_ids.keys()
+        and fin_pol.export_intents.keys() >= cur_pol.export_intents.keys()
+        and fin_lock.trust_generation_hwm >= cur_lock.trust_generation_hwm
+        and fin_lock.export_sequence_hwm >= cur_lock.export_sequence_hwm
+        and fin_lock.security_epoch_hwm >= cur_lock.security_epoch_hwm
+        and fin_pol.security_epoch >= fin_lock.security_epoch_hwm
+        and fin_pol.trust_generation >= fin_lock.trust_generation_hwm
+        and fin_pol.next_bundle_sequence > fin_lock.export_sequence_hwm
+    )
 
 
 def read_post_emit_state_for_completion(
@@ -315,18 +355,37 @@ def read_post_emit_state_for_completion(
 ) -> tuple[_rv.PolicyBundleState, _rv.LockHwmState] | None:
     try:
         state_tuple = pre_emit_state_fn()
-        if not isinstance(state_tuple, tuple) or len(state_tuple) not in (3, 4):
+        if not isinstance(state_tuple, tuple) or len(state_tuple) != 4:
             return None
-        fin_pol = state_tuple[0]
-        fin_lock = state_tuple[3] if len(state_tuple) == 4 else cur_lock
+        fin_pol, _, _, fin_lock = state_tuple
         if not isinstance(fin_pol, _rv.PolicyBundleState) or not isinstance(fin_lock, _rv.LockHwmState):
             return None
         _rv._require_pol_lock_v2(fin_pol, fin_lock)
-        if (fin_pol.store_id != p_intent.store_id or fin_pol.owner_id != p_intent.owner_id
-                or fin_pol.trust_generation != p_intent.trust_generation
-                or fin_pol.next_bundle_sequence < cur_pol.next_bundle_sequence
-                or fin_pol.export_intents.get(export_id) != p_intent.export_intents[export_id]):
+        if not _monotonic_pol_lock(fin_pol, fin_lock, p_intent, cur_pol, cur_lock, export_id=export_id):
             return None
         return fin_pol, fin_lock
     except Exception:  # noqa: BLE001 — fail closed to MAYBE_EXPORTED on post-emit state drift/error
         return None
+
+
+def refresh_monotonic_post_commit_state(
+    pre_emit_state_fn: Callable[..., Any] | None, p_intent: _rv.PolicyBundleState,
+    cur_pol: _rv.PolicyBundleState, cur_lock: _rv.LockHwmState, *, export_id: str,
+) -> tuple[_rv.PolicyBundleState, _rv.LockHwmState]:
+    """Return latest monotonic 4-tuple state when available, else fallback to ``(cur_pol, cur_lock)``."""
+    if pre_emit_state_fn is None:
+        return cur_pol, cur_lock
+    try:
+        state_tuple = pre_emit_state_fn()
+        if not isinstance(state_tuple, tuple) or len(state_tuple) != 4:
+            return cur_pol, cur_lock
+        fin_pol, _, _, fin_lock = state_tuple
+        if not isinstance(fin_pol, _rv.PolicyBundleState) or not isinstance(fin_lock, _rv.LockHwmState):
+            return cur_pol, cur_lock
+        _rv._require_pol_lock_v2(fin_pol, fin_lock)
+        if _monotonic_pol_lock(fin_pol, fin_lock, p_intent, cur_pol, cur_lock,
+                               export_id=export_id, allow_exported_status=True):
+            return fin_pol, fin_lock
+    except Exception:  # noqa: BLE001 — fail closed keeping best verified state
+        return cur_pol, cur_lock
+    return cur_pol, cur_lock

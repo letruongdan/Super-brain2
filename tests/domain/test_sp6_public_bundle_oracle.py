@@ -59,7 +59,7 @@ def _mk_hooks(
     def cm(p: pb.PolicyBundleState, lk: pb.LockHwmState) -> None:
         st_live[0] = (p, lk)
         tr.append("commit")
-    return em, cm, (lambda _p: tr.append("done")), (lambda: (st_live[0][0], mat, ms, st_live[0][1]))
+    return em, cm, (lambda _p, _b: tr.append("done")), (lambda: (st_live[0][0], mat, ms, st_live[0][1]))
 
 
 def _build_resources(
@@ -199,6 +199,7 @@ def test_manifest_rights_matrix_and_fail_closed_twins() -> None:
         if staged is None:
             assert _s(case, "kind") == "negative" and st_dto.outcome == "rejected"
             assert st_dto.reject_code == _s(case, "expected_reject_code"), cid
+            assert case["expected_public_id"] is None and st_dto.public_skill_ids == (), cid
             continue
         assert mut is not None or apr_over is not None or _s(case, "kind") == "positive", cid
         ch = (ka.ApprovalChannel(_s(apr_over, "channel")) if apr_over and "channel" in apr_over
@@ -228,6 +229,7 @@ def test_manifest_rights_matrix_and_fail_closed_twins() -> None:
             lock=pb.LockHwmState(), rights_matrix=built, now=NOW, completed_at=COMPLETED_AT, filter_fn=real_filter,
             main_store=cur_store, emit_fn=em, on_intent_committed=cm, on_export_completed=dn, pre_emit_state_fn=pre_st)
         if _s(case, "kind") == "positive":
+            assert case["expected_reject_code"] is None and pub_dto.reject_code is None, cid
             assert out is not None and pub_dto.outcome == "published" and pub_dto.leak_scan_passed and (
                 trace == ["commit", "emit", "done"]) and pub_dto.public_skill_ids == (_s(case, "expected_public_id"),)
             assert pub_dto.to_json_bytes() == canonical_json(pub_dto.to_dict()) and (
@@ -235,6 +237,7 @@ def test_manifest_rights_matrix_and_fail_closed_twins() -> None:
             _assert_no_leaks(json.dumps(out.archive.to_dict(), sort_keys=True))
         else:
             assert out is None and pub_dto.reject_code == _s(case, "expected_reject_code") and trace == [], cid
+            assert case["expected_public_id"] is None and pub_dto.public_skill_ids == (), cid
 def test_public_id_ignores_internal_epochs_and_readiness() -> None:
     fx = _load("manifest_and_rights_cases.json")
     inputs, matrix, _ = _build_resources(_dl(fx["resources"]))
@@ -311,7 +314,7 @@ def _pub(
         st, export_id=export_id, approval=apr, current_candidates=[cand], policy=pol, lock=lock,
         rights_matrix=matrix, now=NOW, completed_at=COMPLETED_AT, main_store=main_store, emit_fn=emit_cb,
         crash_after_emit_before_complete=crash, on_intent_committed=commit_cb,
-        on_export_completed=(None if crash else lambda _p: trace.append("done")),
+        on_export_completed=(None if crash else lambda _p, _b: trace.append("done")),
         pre_emit_state_fn=lambda: (live_st[0][0], matrix, main_store, live_st[0][1]))
     assert out is not None and trace == (["commit", "emit"] if crash else ["commit", "emit", "done"])
     return out.policy, out.lock, out.archive, apr

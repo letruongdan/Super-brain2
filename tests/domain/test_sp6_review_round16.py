@@ -434,19 +434,19 @@ def test_r17_p2_2_simulator_inactive_irreversible_and_evaluator_non_rand_deliver
 
     inact_row = _obs("tx", "dx", ref_a, arm=ho.HoldoutArm.INELIGIBLE_INACTIVE, delivered=False,
                      exp=ho.ExposureEvidence.UNKNOWN, comp=ho.ObservationCompleteness.MISSING,
-                     out=ho.TaskOutcomeValue.UNKNOWN, in_denom=False)
+                     out=ho.TaskOutcomeValue.UNKNOWN, in_denom=False, prob=0.0)
     base60 = ho.simulate_trial_observations(
         seed=5, policy=ho.HoldoutPolicyConfig("pv-1", ho.HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK, 0.5),
         lesson_ref=ref_a, num_tasks=80, baseline_success_rate=0.25, true_effect=0.5,
         read_ack_rate=0.9, served_only_rate=0.05)
     for other_row in (
-        _obs("tx", "dx", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False),
-        dataclasses.replace(_obs("tx", "dx", ref_a, arm=ho.HoldoutArm.EXCLUDED_ALWAYS_SHOW, in_denom=False),
+        _obs("tx", "dx", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False, prob=0.0),
+        dataclasses.replace(_obs("tx", "dx", ref_a, arm=ho.HoldoutArm.EXCLUDED_ALWAYS_SHOW, in_denom=False, prob=0.0),
                             is_excluded=True),
-        dataclasses.replace(_obs("tx", "dx", ref_a, arm=ho.HoldoutArm.NOT_ELIGIBLE_SKILL, in_denom=False),
+        dataclasses.replace(_obs("tx", "dx", ref_a, arm=ho.HoldoutArm.NOT_ELIGIBLE_SKILL, in_denom=False, prob=0.0),
                             candidate_kind=ho.CandidateKind.SKILL),
         dataclasses.replace(_obs("tx", "dx", ref_a, arm=ho.HoldoutArm.OUT_OF_SCOPE_DISCOVER,
-                                 delivered=False, exp=ho.ExposureEvidence.UNKNOWN, in_denom=False),
+                                 delivered=False, exp=ho.ExposureEvidence.UNKNOWN, in_denom=False, prob=0.0),
                             prepare_task_mode=ho.PrepareTaskMode.DISCOVER)):
         ev_solo = ho.evaluate_holdout_batch((inact_row, other_row), deployment_mode=ho.DeploymentMode.MULTI_USER)
         ev_mix = ho.evaluate_holdout_batch((*base60, inact_row, other_row),
@@ -455,15 +455,15 @@ def test_r17_p2_2_simulator_inactive_irreversible_and_evaluator_non_rand_deliver
             ev_mix.evaluations[0].pipeline_has_valid_assignments) and (
                 ev_mix.evaluations[0].evidence_label is ho.EvidenceLabel.CORRELATIONAL)
     ev_nr = ho.evaluate_holdout_batch((
-        _obs("tx", "dx", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False),
-        dataclasses.replace(_obs("tx", "dx", ref_a, arm=ho.HoldoutArm.EXCLUDED_ALWAYS_SHOW, in_denom=False),
+        _obs("tx", "dx", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False, prob=0.0),
+        dataclasses.replace(_obs("tx", "dx", ref_a, arm=ho.HoldoutArm.EXCLUDED_ALWAYS_SHOW, in_denom=False, prob=0.0),
                             is_excluded=True),
     ), deployment_mode=ho.DeploymentMode.MULTI_USER)
     assert ev_nr.pipeline_violations == ("inconsistent_task_assignment",)
     ev_clean = ho.evaluate_holdout_batch((
-        *base60, _obs("tx", "da", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False),
+        *base60, _obs("tx", "da", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False, prob=0.0),
         dataclasses.replace(_obs("tx", "db", ref_a, arm=ho.HoldoutArm.OUT_OF_SCOPE_DISCOVER,
-                                 delivered=False, exp=ho.ExposureEvidence.UNKNOWN, in_denom=False),
+                                 delivered=False, exp=ho.ExposureEvidence.UNKNOWN, in_denom=False, prob=0.0),
                             prepare_task_mode=ho.PrepareTaskMode.DISCOVER),
     ), deployment_mode=ho.DeploymentMode.MULTI_USER)
     assert ev_clean.evaluations[0].evidence_label is ho.EvidenceLabel.CAUSAL

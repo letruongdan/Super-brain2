@@ -187,6 +187,8 @@ def classify_observation(obs: HoldoutTrialObservation) -> tuple[str, list[str]]:
         elif obs.arm is HoldoutArm.SHOW:
             if not obs.delivered:
                 viols.append("show_item_not_delivered")
+            if obs.assignment_probability != 1.0:
+                viols.append("invalid_propensity_probability")
             if obs.policy_mode is HoldoutPolicyMode.OPTION_II_INDEPENDENT_PER_LESSON:
                 viols.append("option_ii_eligible_excluded_from_denominator")
         else:
@@ -351,9 +353,9 @@ def parse_holdout_observation(raw: object, *, allow_legacy_omitted: bool = True)
     require_bool(allow_legacy_omitted, label="allow_legacy_omitted")
     if not isinstance(raw, Mapping):
         raise BrainError(ErrorCode.INVALID_INPUT, "observation must be an object")
+    if any(type(k) is not str for k in raw):
+        raise BrainError(ErrorCode.INVALID_INPUT, "unexpected observation fields: non-str key rejected")
     if unknown := (set(raw) - _OBS_ALLOWED_KEYS):
-        if any(type(k) is not str for k in unknown):
-            raise BrainError(ErrorCode.INVALID_INPUT, "unexpected observation fields: non-str key rejected")
         raise BrainError(ErrorCode.INVALID_INPUT, f"unexpected observation fields: {sorted(unknown)}")
     def _str(k: str) -> str:
         val = raw.get(k)

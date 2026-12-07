@@ -207,11 +207,11 @@ def test_r23_a_nonfinite_lesson_bounds_arm_edge_and_clean_downgrade() -> None:
         assert ev_d.causal_claim_permitted and ev_d.causal_benefit_supported
         assert (ev_d.itt.show_assigned_total, ev_d.itt.holdout_assigned_total) == (32, 32)
     part_rows = (
-        _hobs("tc-x", "dc-x1", rc, arm=ho.HoldoutArm.SHOW, in_denom=False,
+        _hobs("tc-x", "dc-x1", rc, arm=ho.HoldoutArm.SHOW, in_denom=False, assign_p=1.0,
               comp=ho.ObservationCompleteness.PARTIAL, out=ho.TaskOutcomeValue.UNKNOWN),
         _hobs("tc-x", "dc-x2", ro, arm=ho.HoldoutArm.SHOW, comp=ho.ObservationCompleteness.COMPLETE,
               out=ho.TaskOutcomeValue.SUCCESS),
-        _hobs("tc-x", "dc-x3", ro, arm=ho.HoldoutArm.SHOW, in_denom=False,
+        _hobs("tc-x", "dc-x3", ro, arm=ho.HoldoutArm.SHOW, in_denom=False, assign_p=1.0,
               comp=ho.ObservationCompleteness.COMPLETE, out=ho.TaskOutcomeValue.FAILURE),
     )
     for rows_in in ((*clean_c, *part_rows, *clean_d), (*part_rows, *clean_c, *clean_d)):

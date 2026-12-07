@@ -45,6 +45,7 @@ from superbrain.application._sp6_bundle_helpers import (
     classify_publish_exception,
     collect_candidates_forbidden_tokens,
     collect_valid_candidate_tokens_bounded,
+    collect_valid_candidate_tokens_with_completeness,
     is_export_reconcile_required,
     safe_rejected_destination,
     sanitize_candidate_public_name,
@@ -60,11 +61,12 @@ from superbrain.application._sp6_bundle_helpers import (
 from superbrain.application._sp6_bundle_privacy import assert_archive_privacy_clean as assert_archive_privacy_clean
 from superbrain.application._sp6_bundle_privacy import make_privacy_public_filter as make_privacy_public_filter
 from superbrain.core._kernel_approval import ApprovalChannel, ApprovalMessage
-from superbrain.core._kernel_base import LineageRef
+from superbrain.core._kernel_base import LineageRef, ObjectRef
 from superbrain.core._kernel_workspace import FilterPolicy
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.domain.improvement import public_bundle as _pb
 from superbrain.domain.improvement.public_bundle import PublishLifecycleOutcome as PublishLifecycleOutcome
+from superbrain.domain.improvement.public_bundle._publish_verify import refresh_monotonic_post_commit_state
 
 _T = TypeVar("_T")
 
@@ -117,7 +119,6 @@ def inspect_public_bundle_readiness(
             or (filter_fn is not None and not callable(filter_fn))
             or (filter_policy is not None and not isinstance(filter_policy, FilterPolicy))):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid readiness input")
-    _chk_rights_map(rights_matrix)
     rec_flag = is_export_reconcile_required(policy, lock)
     if len(candidates) > _pb.MAX_BUNDLE_SKILLS:
         return PublicBundleReadinessReport(
@@ -127,12 +128,14 @@ def inspect_public_bundle_readiness(
             sum(1 for r in policy.export_intents.values() if r.status is _pb.ExportIntentStatus.EXPORTED),
             len(_pb.compute_required_revocations(policy, fallback_timestamp=published_at)),
             0, (("__bundle__", "invalid_scope"),), False)
+    _chk_rights_map(rights_matrix)
     _chk_cands(candidates, "candidates", validate_elements=False)
     for cand in candidates:
         if (not isinstance(cand.public_name, str) or not isinstance(cand.skill_ref, _pb.SkillRef)
                 or not isinstance(cand.owner_id, str) or not isinstance(cand.lineage, frozenset)
                 or not isinstance(cand.internal_forbidden_tokens, tuple)
-                or not all(isinstance(r, LineageRef) and isinstance(r.source.id, str) for r in cand.lineage)
+                or not all(isinstance(r, LineageRef) and isinstance(getattr(r, "source", None), ObjectRef)
+                           and isinstance(r.source.id, str) for r in cand.lineage)
                 or not all(isinstance(t, str) for t in cand.internal_forbidden_tokens)):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid candidate structure")
         cand.skill_ref.__post_init__()
@@ -202,13 +205,17 @@ def _op_result(
     rec_req: bool = False, subject_id: str | None = None, reject_code: str | None = None,
     error_code: str | None = None, dest: str | None = None,
 ) -> PublicBundleOperationResult:
-    eff_dest = manifest.target_destination if (reject_code is None and error_code is None) else dest
     priv_rej = reject_code in ("internal_ref_leak", "privacy_filter_rejected")
-    pids = () if priv_rej else tuple(s.public_id.canonical_id for s in manifest.skills)
-    rids = () if priv_rej else tuple(r.public_id.canonical_id for r in manifest.revocations)
+    clear_meta = priv_rej or not leak_ok
+    ok_dest = manifest.target_destination if (reject_code is None and error_code is None) else dest
+    eff_dest = None if clear_meta else ok_dest
+    pids = () if clear_meta else tuple(s.public_id.canonical_id for s in manifest.skills)
+    rids = () if clear_meta else tuple(r.public_id.canonical_id for r in manifest.revocations)
     return PublicBundleOperationResult(
-        outcome, reject_code, error_code, eff_dest, manifest.bundle_sequence, manifest_digest, archive_digest,
-        export_id, pids, rids, (False if priv_rej else leak_ok), rec_req, subject_id)
+        outcome, reject_code, error_code, eff_dest, manifest.bundle_sequence,
+        None if clear_meta else manifest_digest, None if clear_meta else archive_digest,
+        None if clear_meta else export_id, pids, rids, (False if priv_rej else leak_ok), rec_req,
+        None if clear_meta else subject_id)
 
 
 def stage_public_bundle_for_approval(
@@ -222,7 +229,7 @@ def stage_public_bundle_for_approval(
             or (filter_fn is not None and not callable(filter_fn))
             or (filter_policy is not None and not isinstance(filter_policy, FilterPolicy))):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid policy or lock")
-    cand_tokens = collect_valid_candidate_tokens_bounded(candidates, max_items=_pb.MAX_BUNDLE_SKILLS)
+    cand_tokens, scan_ok = collect_valid_candidate_tokens_with_completeness(candidates, max_items=_pb.MAX_BUNDLE_SKILLS)
     eff = filter_fn if filter_fn is not None else make_privacy_public_filter(filter_policy)
     def _stage_and_filter() -> _pb.StagedPublicBundle:
         staged = _pb.stage_public_bundle(
@@ -232,8 +239,8 @@ def stage_public_bundle_for_approval(
         assert_archive_privacy_clean(staged.archive, filter_policy)
         return staged
     rec_flag = is_export_reconcile_required(policy, lock)
-    res = _run_checked(_stage_and_filter, destination=target_destination, reconcile_flag=rec_flag,
-                       filter_policy=filter_policy, forbidden_tokens=cand_tokens)
+    res = _run_checked(_stage_and_filter, destination=(target_destination if scan_ok else None),
+                       reconcile_flag=rec_flag, filter_policy=filter_policy, forbidden_tokens=cand_tokens)
     if isinstance(res, PublicBundleOperationResult):
         return None, res
     leaks = _pb.scan_for_internal_leaks(res.archive.to_dict())
@@ -249,10 +256,12 @@ def publish_public_bundle_checked(
     emit_fn: Callable[[_pb.PublicBundleArchive], bool | None] | None = None,
     crash_after_emit_before_complete: bool = False, filter_policy: FilterPolicy | None = None,
     on_intent_committed: Callable[[_pb.PolicyBundleState, _pb.LockHwmState], None] | None = None,
-    on_export_completed: Callable[[_pb.PolicyBundleState], None] | None = None,
+    on_export_completed: Callable[[_pb.PolicyBundleState, _pb.PolicyBundleState], None] | None = None,
     pre_emit_state_fn: Callable[
-        [], tuple[_pb.PolicyBundleState, Mapping[str, _pb.ResourceDistributionEntry], _pb.MainStoreSkillSnapshot | None]
+        [], tuple[_pb.PolicyBundleState, Mapping[str, _pb.ResourceDistributionEntry],
+                  _pb.MainStoreSkillSnapshot | None, _pb.LockHwmState]
     ] | None = None,
+    dispatch_now_fn: Callable[[], datetime] | None = None,
 ) -> tuple[_pb.PublishLifecycleOutcome | None, PublicBundleOperationResult]:
     """Execute pre-publish verification, write-ahead intent commit, emission, and typed result DTO."""
     if (not isinstance(staged, _pb.StagedPublicBundle) or not isinstance(policy, _pb.PolicyBundleState)
@@ -262,16 +271,18 @@ def publish_public_bundle_checked(
             or (on_intent_committed is not None and not callable(on_intent_committed))
             or (on_export_completed is not None and not callable(on_export_completed))
             or (pre_emit_state_fn is not None and not callable(pre_emit_state_fn))
+            or (dispatch_now_fn is not None and not callable(dispatch_now_fn))
             or (filter_policy is not None and not isinstance(filter_policy, FilterPolicy))):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid publish input")
     _chk_seq(current_candidates, "current_candidates")
     eff = filter_fn if filter_fn is not None else make_privacy_public_filter(filter_policy)
-    cand_tokens = collect_valid_candidate_tokens_bounded(current_candidates, max_items=_pb.MAX_BUNDLE_SKILLS)
+    cand_tokens, scan_ok = collect_valid_candidate_tokens_with_completeness(
+        current_candidates, max_items=_pb.MAX_BUNDLE_SKILLS)
     safe_eid = sanitize_public_text(export_id, filter_policy, forbidden_tokens=cand_tokens)
     emit_confirmed, phase = True, "pre_commit"
     pending: tuple[_pb.PolicyBundleState, _pb.LockHwmState] | None = None
     committed: tuple[_pb.PolicyBundleState, _pb.LockHwmState] | None = None
-    dest = staged.manifest.target_destination
+    dest: str | None = None
     def _emit_checked(arch: _pb.PublicBundleArchive) -> bool | None:
         nonlocal emit_confirmed, phase
         phase = "emitting"
@@ -286,30 +297,43 @@ def publish_public_bundle_checked(
     try:
         if len(current_candidates) > _pb.MAX_BUNDLE_SKILLS:
             raise _pb.PublicBundleError(_pb.RejectCode.INVALID_SCOPE, ErrorCode.INVALID_INPUT, "invalid_scope")
-        _chk_cands(current_candidates, "current_candidates")
+        cands_snap = tuple(current_candidates)
+        if len(cands_snap) > _pb.MAX_BUNDLE_SKILLS:
+            raise _pb.PublicBundleError(_pb.RejectCode.INVALID_SCOPE, ErrorCode.INVALID_INPUT, "invalid_scope")
+        cand_tokens, scan_ok = collect_valid_candidate_tokens_with_completeness(
+            cands_snap, max_items=_pb.MAX_BUNDLE_SKILLS)
+        safe_eid = sanitize_public_text(export_id, filter_policy, forbidden_tokens=cand_tokens)
+        _chk_cands(cands_snap, "current_candidates")
+        if isinstance(staged.manifest, _pb.PublicBundleManifest):
+            staged.manifest.validate_strict()
+            dest = staged.manifest.target_destination
         assert_archive_privacy_clean(staged.archive, filter_policy)
         res = _pb.publish_approved_bundle(
-            staged, export_id=export_id, approval=approval, current_candidates=current_candidates, policy=policy,
+            staged, export_id=export_id, approval=approval, current_candidates=cands_snap, policy=policy,
             lock=lock, rights_matrix=rights_matrix, now=now, completed_at=completed_at, filter_fn=eff,
             main_store=main_store, emit_fn=(_emit_checked if emit_fn is not None else None),
             crash_after_emit_before_complete=crash_after_emit_before_complete,
             on_intent_committed=(_commit_wrap if on_intent_committed is not None else None),
             on_export_completed=on_export_completed,
             archive_check_fn=lambda arch: assert_archive_privacy_clean(arch, filter_policy),
-            pre_emit_state_fn=pre_emit_state_fn)
+            pre_emit_state_fn=pre_emit_state_fn, dispatch_now_fn=dispatch_now_fn)
     except Exception as err:  # noqa: BLE001 — fail closed to durable reconciliation state once commit started
         classified = classify_publish_exception(err, phase=phase, pending=pending, committed=committed)
         if classified is None:
             raise
         out_status, state_pair, rej_s, err_c = classified
         rej_obj = _pb.RejectCode(rej_s) if rej_s else None
-        safe_d = safe_rejected_destination(
+        safe_d = (safe_rejected_destination(
             dest, reject_code=rej_obj, filter_policy=filter_policy, forbidden_tokens=cand_tokens)
+            if scan_ok else None)
         if out_status == "rejected" or state_pair is None:
             return None, PublicBundleOperationResult(
                 "rejected", rej_s, err_c, safe_d, None, None, None, None, (), (),
                 False, is_export_reconcile_required(policy, lock), None)
         st_pol, st_lock = state_pair
+        if committed is not None:
+            st_pol, st_lock = refresh_monotonic_post_commit_state(
+                pre_emit_state_fn, committed[0], st_pol, st_lock, export_id=export_id)
         out = _pb.PublishLifecycleOutcome(export_id, st_pol, st_lock, staged.archive, False)
         return out, _op_result(
             out_status, staged.manifest, manifest_digest=staged.manifest_digest, archive_digest=staged.archive_digest,
@@ -333,7 +357,8 @@ def query_revocation_ledger(
     filter_policy: FilterPolicy | None = None, known_candidates: Sequence[_pb.SkillCandidate] = (),
 ) -> RevocationLedgerReport:
     """Return a typed query report of active revocations, export records, and resource mappings (sanitized)."""
-    if not isinstance(policy, _pb.PolicyBundleState) or not isinstance(lock, _pb.LockHwmState):
+    if (not isinstance(policy, _pb.PolicyBundleState) or not isinstance(lock, _pb.LockHwmState)
+            or (filter_policy is not None and not isinstance(filter_policy, FilterPolicy))):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid policy or lock")
     _chk_cands(known_candidates, "known_candidates")
     revs = _pb.compute_required_revocations(policy, fallback_timestamp=fallback_timestamp)
@@ -367,7 +392,8 @@ def reconcile_public_bundle_history(
 ) -> tuple[_pb.PolicyBundleState, _pb.LockHwmState, PublicBundleOperationResult]:
     """Reconcile lost policy export history against published manifests with typed canonical report."""
     if (not isinstance(policy, _pb.PolicyBundleState) or not isinstance(lock, _pb.LockHwmState)
-            or (filter_fn is not None and not callable(filter_fn))):
+            or (filter_fn is not None and not callable(filter_fn))
+            or (filter_policy is not None and not isinstance(filter_policy, FilterPolicy))):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid reconcile input")
     _chk_manifests(observed_manifests)
     _chk_cands(known_candidates, "known_candidates")

@@ -445,11 +445,11 @@ def evaluate_end_to_end_oracle(
     else:
         apply_msg = build_apply_challenge(
             approved_rec, nonce=f"apply-{approved_rec.challenge_preview.nonce}", now=app_time)
-        jid, adm_w = f"journal-{approved_rec.proposal_id}", (fin_world if grant_trust_generation is None else app_world)
+        jid = f"journal-{approved_rec.proposal_id}"
         try:
             check_target_grant_capacity(fin_world, jid)
             grant = issue_recovery_grant(
-                approved_rec, adm_w, journal_id=jid, apply_approval=apply_msg, channel=approval_channel,
+                approved_rec, fin_world, journal_id=jid, apply_approval=apply_msg, channel=approval_channel,
                 signer_id=signer_id, now=app_time, consumed_nonces=consumed, active=grant_active)
         except BrainError as exc:
             term_ok, _ = compute_terminal_eligibility(fin_world.policy)

@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
+from superbrain.core.kernel import require_opaque_id
 from superbrain.domain.measurement.holdout._validate import (
     compute_request_digest_for_fields,
     require_finite_float,
@@ -46,6 +47,9 @@ def compute_request_digest(
             or isinstance(candidates, (str, bytes, bytearray, memoryview))
             or not all(isinstance(c, HoldoutCandidate) for c in candidates)):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid request digest inputs")
+    for ident, lbl in ((task_id, "task_id"), (principal_id, "principal_id"),
+                       (repo_id, "repo_id"), (checkout_id, "checkout_id")):
+        require_opaque_id(ident, label=lbl)
     return compute_request_digest_for_fields(
         mode_value=mode.value, task_id=task_id, principal_id=principal_id,
         repo_id=repo_id, checkout_id=checkout_id, candidate_dicts=[c.to_dict() for c in candidates])
@@ -428,6 +432,7 @@ def compare_option_i_vs_option_ii(
     focal_strategy: FocalSelectionStrategy = FocalSelectionStrategy.TOP_RANK_DETERMINISTIC,
 ) -> OptionComparisonResult:
     """Run §12.2 Option (i) and Option (ii) side-by-side on the exact same request sequence."""
+    require_opaque_id(policy_version_prefix, label="policy_version_prefix")
     prob = require_probability(holdout_probability, label="holdout_probability")
     policy_i = HoldoutPolicyConfig(f"{policy_version_prefix}-opt1", HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK,
                                    prob, focal_strategy=focal_strategy)

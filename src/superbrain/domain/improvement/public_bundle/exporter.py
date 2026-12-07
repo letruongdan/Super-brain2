@@ -39,6 +39,9 @@ from superbrain.domain.improvement.public_bundle._publish_verify import (
 from superbrain.domain.improvement.public_bundle._publish_verify import (
     read_post_emit_state_for_completion as _read_post_emit_state,
 )
+from superbrain.domain.improvement.public_bundle._publish_verify import (
+    refresh_monotonic_post_commit_state as _refresh_post_commit_state,
+)
 from superbrain.domain.improvement.public_bundle._publish_verify import rej_if as _rej_if
 from superbrain.domain.improvement.public_bundle._publish_verify import (
     require_export_ready as _require_export_ready,
@@ -169,6 +172,8 @@ class StagedPublicBundle:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid staged public bundle")
         self.manifest.validate_strict()
         self.archive.validate_strict()
+        for s_rec in self.skill_records:
+            s_rec.__post_init__()
         _s = _m.RejectCode.APPROVAL_SUBJECT_MISMATCH
         _rej_if(self.archive.manifest != self.manifest or self.manifest_digest != self.manifest.manifest_digest()
                 or self.archive_digest != self.archive.archive_digest()
@@ -337,9 +342,10 @@ def publish_approved_bundle(
     emit_fn: Callable[[_m.PublicBundleArchive], bool | None] | None = None,
     crash_after_emit_before_complete: bool = False,
     on_intent_committed: Callable[[_rv.PolicyBundleState, _rv.LockHwmState], None] | None = None,
-    on_export_completed: Callable[[_rv.PolicyBundleState], None] | None = None,
+    on_export_completed: Callable[[_rv.PolicyBundleState, _rv.PolicyBundleState], None] | None = None,
     archive_check_fn: Callable[[_m.PublicBundleArchive], None] | None = None,
     pre_emit_state_fn: Callable[..., object] | None = None,
+    dispatch_now_fn: Callable[[], datetime] | None = None,
 ) -> PublishLifecycleOutcome:
     """Execute crash-safe publish: verify -> durable intent persistence -> pre-emit verify -> emit -> completion."""
     if type(crash_after_emit_before_complete) is not bool:
@@ -352,6 +358,7 @@ def publish_approved_bundle(
     require_optional_callable(on_export_completed, label="on_export_completed")
     require_optional_callable(archive_check_fn, label="archive_check_fn")
     require_optional_callable(pre_emit_state_fn, label="pre_emit_state_fn")
+    require_optional_callable(dispatch_now_fn, label="dispatch_now_fn")
     if emit_fn is not None and on_intent_committed is None:
         raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "on_intent_committed persistence hook required before emit_fn")
     if emit_fn is not None and archive_check_fn is None:
@@ -373,19 +380,22 @@ def publish_approved_bundle(
             staged, export_id=export_id, approval=approval, current_candidates=current_candidates,
             p_intent=p_intent, lock_after=lock_after, filter_fn=filter_fn, main_store=main_store,
             archive_check_fn=archive_check_fn, pre_emit_state_fn=pre_emit_state_fn,
-            src_digest_fn=compute_skill_source_digest)
+            src_digest_fn=compute_skill_source_digest, dispatch_now_fn=dispatch_now_fn)
     if (emit_fn is None or emit_fn(staged.archive) is not True
             or crash_after_emit_before_complete or on_export_completed is None):
-        return PublishLifecycleOutcome(export_id, cur_pol, cur_lock, staged.archive, False)
+        r_pol, r_lock = _refresh_post_commit_state(pre_emit_state_fn, p_intent, cur_pol, cur_lock, export_id=export_id)
+        return PublishLifecycleOutcome(export_id, r_pol, r_lock, staged.archive, False)
     fin_state = _read_post_emit_state(
         pre_emit_state_fn, p_intent, cur_pol, cur_lock, export_id=export_id) if pre_emit_state_fn is not None else (
         cur_pol, cur_lock)
     if fin_state is None:
-        return PublishLifecycleOutcome(export_id, cur_pol, cur_lock, staged.archive, False)
+        r_pol, r_lock = _refresh_post_commit_state(pre_emit_state_fn, p_intent, cur_pol, cur_lock, export_id=export_id)
+        return PublishLifecycleOutcome(export_id, r_pol, r_lock, staged.archive, False)
     fin_pol, fin_lock = fin_state
     p_done = _rv.record_export_completed(fin_pol, export_id=export_id, completed_at=completed_at)
     try:
-        on_export_completed(p_done)
+        on_export_completed(p_done, fin_pol)
     except Exception:  # noqa: BLE001 — fail closed to MAYBE_EXPORTED on any post-emit callback error
-        return PublishLifecycleOutcome(export_id, fin_pol, fin_lock, staged.archive, False)
+        r_pol, r_lock = _refresh_post_commit_state(pre_emit_state_fn, p_intent, fin_pol, fin_lock, export_id=export_id)
+        return PublishLifecycleOutcome(export_id, r_pol, r_lock, staged.archive, False)
     return PublishLifecycleOutcome(export_id, p_done, fin_lock, staged.archive, True)

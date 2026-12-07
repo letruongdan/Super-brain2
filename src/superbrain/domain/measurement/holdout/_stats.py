@@ -3,29 +3,100 @@
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Sequence
+from fractions import Fraction
 from statistics import NormalDist
+from typing import Protocol
+
+
+class _PeekingLike(Protocol):
+    @property
+    def peek_count(self) -> int: ...
+    @property
+    def allowed_peeks(self) -> int: ...
+    @property
+    def stopped_early_on_significance(self) -> bool: ...
+    @property
+    def sequential_alpha_spent(self) -> bool: ...
+    @property
+    def sequential_adjusted_alpha(self) -> float | None: ...
+    @property
+    def planned_look_alphas(self) -> tuple[float, ...] | None: ...
 
 
 def normal_z_for_alpha(alpha: float) -> float:
     """Return exact lower-tail negated normal quantile ``-Phi^{-1}(alpha/2)`` without ``1 - alpha/2`` loss."""
     if alpha == 0.05:
         return 1.959963984540054
-    p = alpha / 2.0
-    if p > 0.0:
-        return -NormalDist().inv_cdf(p)
+    if alpha >= 2.0 * sys.float_info.min:
+        return -NormalDist().inv_cdf(alpha / 2.0)
     log_p = -(math.log(alpha) - math.log(2.0))
     t = 2.0 * log_p
     z = math.sqrt(t - math.log(math.pi * t))
     half_log_2pi = 0.5 * math.log(2.0 * math.pi)
-    for _ in range(3):
+    for _ in range(5):
         z2 = z * z
-        series = 1.0 - (1.0 / z2) + (3.0 / (z2 * z2)) - (15.0 / (z2 * z2 * z2))
+        z4 = z2 * z2
+        z6 = z4 * z2
+        z8 = z4 * z4
+        z10 = z8 * z2
+        series = 1.0 - (1.0 / z2) + (3.0 / z4) - (15.0 / z6) + (105.0 / z8) - (945.0 / z10)
         f = -0.5 * z2 - math.log(z) - half_log_2pi + math.log(series) + log_p
-        d_series = (2.0 / (z2 * z)) - (12.0 / (z2 * z2 * z)) + (90.0 / (z2 * z2 * z2 * z))
+        d_series = (
+            (2.0 / (z2 * z))
+            - (12.0 / (z4 * z))
+            + (90.0 / (z6 * z))
+            - (840.0 / (z8 * z))
+            + (9450.0 / (z10 * z))
+        )
         df = -z - (1.0 / z) + (d_series / series)
         z -= f / df
     return z
+
+
+def evaluate_peeking_alpha(
+    peeking: _PeekingLike, nominal_alpha: float, *, allow_uncorrected_peeking: bool = False,
+) -> tuple[bool, float]:
+    """Return ``(peeking_violation, effective_alpha)`` via exact rational alpha-spending budget checks."""
+    if peeking.stopped_early_on_significance:
+        return True, nominal_alpha
+    planned = peeking.planned_look_alphas
+    nom_frac = Fraction(nominal_alpha)
+    adj = peeking.sequential_adjusted_alpha
+    adj_frac = Fraction(adj) if adj is not None else None
+    plan_ok = (
+        planned is not None
+        and len(planned) >= peeking.peek_count
+        and sum((Fraction(a) for a in planned), Fraction(0)) <= nom_frac
+    )
+    if peeking.peek_count > peeking.allowed_peeks:
+        if allow_uncorrected_peeking:
+            return False, nominal_alpha
+        if (
+            peeking.sequential_alpha_spent
+            and adj is not None
+            and adj_frac is not None
+            and plan_ok
+            and planned is not None
+            and adj_frac == Fraction(planned[peeking.peek_count - 1])
+        ):
+            return False, adj
+        return True, nominal_alpha
+    if planned is not None:
+        if not plan_ok:
+            return True, nominal_alpha
+        expected_look = planned[peeking.peek_count - 1]
+        if peeking.sequential_alpha_spent:
+            if adj is not None and adj_frac == Fraction(expected_look):
+                return False, adj
+            return True, nominal_alpha
+        return False, expected_look
+    if peeking.sequential_alpha_spent:
+        if adj is not None and adj_frac is not None and (adj_frac * peeking.peek_count) <= nom_frac:
+            return False, adj
+        return True, nominal_alpha
+    return False, nominal_alpha
 
 
 def wilson_ci(successes: int, total: int, z: float) -> tuple[float, float]:

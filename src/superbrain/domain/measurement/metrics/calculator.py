@@ -17,6 +17,7 @@ from superbrain.domain.measurement.metrics._funnel_helpers import (
     NomCtxKey,
     SlicePKey,
     WorkCtx,
+    ack_rank_key,
     is_redacted_in_work_ctx,
     patch_allowed_and_acked,
 )
@@ -271,9 +272,8 @@ def compute_funnel(
                 ack.task_id, ack.principal_id, ack.skill_ref, _res_key(ack.resource_digests)):
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, "conflicting ReadAck for same served_receipt_id")
             dup_a += 1
-            cur_seq = ack_seq_by_rcpt[rid]
-            if ack.event_seq is not None and (cur_seq is None or ack.event_seq < cur_seq):
-                ack_seq_by_rcpt[rid] = ack.event_seq
+            if ack_rank_key(ack) < ack_rank_key(prev):
+                valid_acks[rid], ack_seq_by_rcpt[rid] = ack, ack.event_seq
             continue
         valid_acks[rid], ack_seq_by_rcpt[rid] = ack, ack.event_seq
     for rid in valid_acks:

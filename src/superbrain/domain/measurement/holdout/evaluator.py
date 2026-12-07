@@ -18,6 +18,7 @@ from superbrain.domain.measurement.holdout._classify import (
 )
 from superbrain.domain.measurement.holdout._stats import (
     benjamini_hochberg,
+    evaluate_peeking_alpha,
     newcombe_diff_ci,
     normal_z_for_alpha,
     srm_chi2_p_value,
@@ -248,19 +249,10 @@ def _evaluate_lesson_preliminary(
     srm_p = srm_chi2_p_value(holdout_total, total_trials, expected_p)
     max_miss, diff_miss = max(show_miss, holdout_miss), abs(show_miss - holdout_miss)
     carryover_rate = (sum(1 for t in trials if t.carryover_detected) / float(total_trials)) if total_trials > 0 else 0.0
-    has_adj_alpha = (
-        peeking.sequential_alpha_spent and peeking.sequential_adjusted_alpha is not None
-        and peeking.sequential_adjusted_alpha <= (g.alpha / float(peeking.peek_count))
+    peeking_bad, eff_alpha = evaluate_peeking_alpha(
+        peeking, g.alpha, allow_uncorrected_peeking=g.allow_uncorrected_peeking,
     )
-    peeking_ok = (not peeking.stopped_early_on_significance) and (
-        g.allow_uncorrected_peeking or peeking.peek_count <= peeking.allowed_peeks or has_adj_alpha
-    )
-    eff_alpha = (
-        peeking.sequential_adjusted_alpha
-        if (peeking.peek_count > peeking.allowed_peeks and has_adj_alpha
-            and peeking.sequential_adjusted_alpha is not None)
-        else g.alpha
-    )
+    peeking_ok = not peeking_bad
     dec_ci_lo, dec_ci_hi = (
         (ci_low, ci_high)
         if eff_alpha == 0.05
@@ -403,9 +395,8 @@ def evaluate_holdout_batch(
             task_modes.setdefault(obs.task_id, set()).add(obs.policy_mode)
             task_policy_sigs.setdefault(obs.task_id, set()).add(
                 (obs.policy_mode, obs.policy_version, obs.seed, obs.focal_strategy))
-            if obs.in_denominator or obs.arm in (HoldoutArm.SHOW, HoldoutArm.HOLDOUT):
-                task_mode_refs.setdefault(obs.task_id, set()).add(obs.lesson_ref)
-                task_policy_refs.setdefault(obs.task_id, set()).add(obs.lesson_ref)
+            task_mode_refs.setdefault(obs.task_id, set()).add(obs.lesson_ref)
+            task_policy_refs.setdefault(obs.task_id, set()).add(obs.lesson_ref)
             if obs.policy_mode is HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK and obs.in_denominator:
                 opt1_denom_refs.setdefault(obs.task_id, set()).add(obs.lesson_ref)
             if obs.policy_mode is HoldoutPolicyMode.OPTION_I_FOCAL_PER_TASK and obs.arm is HoldoutArm.HOLDOUT:
@@ -435,12 +426,14 @@ def evaluate_holdout_batch(
         if len(modes) > 1:
             all_batch_violations.add("mixed_task_policy_modes")
             for ref in task_mode_refs.get(tid, ()):
-                lesson_extra_viols.setdefault(ref, []).append("mixed_task_policy_modes")
+                if ref in by_lesson_task:
+                    lesson_extra_viols.setdefault(ref, []).append("mixed_task_policy_modes")
     for tid, sigs in task_policy_sigs.items():
         if len(sigs) > 1:
             all_batch_violations.add("inconsistent_task_assignment")
             for ref in task_policy_refs.get(tid, ()):
-                lesson_extra_viols.setdefault(ref, []).append("inconsistent_task_assignment")
+                if ref in by_lesson_task:
+                    lesson_extra_viols.setdefault(ref, []).append("inconsistent_task_assignment")
     for tid in set(opt1_denom_refs) | set(opt1_held_refs):
         union_refs = opt1_denom_refs.get(tid, set()) | opt1_held_refs.get(tid, set())
         if len(union_refs) > 1:

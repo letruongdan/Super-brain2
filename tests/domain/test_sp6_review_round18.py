@@ -102,15 +102,15 @@ def test_r18_p2_2_batch_delivery_task_uniqueness_non_rand_dups_and_work_bucket_c
 
     # 2. Same delivery_id across distinct task_ids on DIFFERENT lesson_refs fails both lessons.
     ev_diff_ref = ho.evaluate_holdout_batch((
-        _obs("t1", "dx", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False),
-        _obs("t2", "dx", ref_b, arm=ho.HoldoutArm.SHOW, in_denom=False),
+        _obs("t1", "dx", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False, a_prob=1.0),
+        _obs("t2", "dx", ref_b, arm=ho.HoldoutArm.SHOW, in_denom=False, a_prob=1.0),
     ), deployment_mode=ho.DeploymentMode.MULTI_USER)
     assert "inconsistent_task_assignment" in ev_diff_ref.pipeline_violations
     assert {e.lesson_ref for e in ev_diff_ref.evaluations} == {ref_a, ref_b}
     assert all(not e.pipeline_has_valid_assignments for e in ev_diff_ref.evaluations)
 
     # 3. Non-randomized duplicates on (lesson_ref, delivery_id): exact replay clean vs field conflicts fail.
-    nf_row = _obs("tx", "dx", ref_a, arm=ho.HoldoutArm.SHOW, delivered=True, in_denom=False)
+    nf_row = _obs("tx", "dx", ref_a, arm=ho.HoldoutArm.SHOW, delivered=True, in_denom=False, a_prob=1.0)
     ev_dup_ok = ho.evaluate_holdout_batch((*base60, nf_row, nf_row), deployment_mode=ho.DeploymentMode.MULTI_USER)
     assert ev_dup_ok.pipeline_violations == () and ev_dup_ok.evaluations[0].evidence_label is ho.EvidenceLabel.CAUSAL
 
@@ -136,8 +136,8 @@ def test_r18_p2_2_batch_delivery_task_uniqueness_non_rand_dups_and_work_bucket_c
     skill_row = dataclasses.replace(
         _obs("tx", "d-sk", ref_a, arm=ho.HoldoutArm.NOT_ELIGIBLE_SKILL, in_denom=False),
         candidate_kind=ho.CandidateKind.SKILL)
-    for r1, r2 in ((_obs("tx", "d-nf", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False), excl_row),
-                   (_obs("tx", "d-nf", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False), skill_row),
+    for r1, r2 in ((_obs("tx", "d-nf", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False, a_prob=1.0), excl_row),
+                   (_obs("tx", "d-nf", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False, a_prob=1.0), skill_row),
                    (excl_row, skill_row)):
         ev_wb = ho.evaluate_holdout_batch((r1, r2), deployment_mode=ho.DeploymentMode.MULTI_USER)
         ev_wb_mix = ho.evaluate_holdout_batch((*base60, r1, r2), deployment_mode=ho.DeploymentMode.MULTI_USER)
@@ -155,7 +155,8 @@ def test_r18_p2_2_batch_delivery_task_uniqueness_non_rand_dups_and_work_bucket_c
              exp=ho.ExposureEvidence.UNKNOWN, in_denom=False, deliv_seq=2),
         prepare_task_mode=ho.PrepareTaskMode.DISCOVER)
     ev_pos = ho.evaluate_holdout_batch(
-        (*base60, _obs("tx", "da", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False, deliv_seq=1), disc_ok, inact_ok),
+        (*base60, _obs("tx", "da", ref_a, arm=ho.HoldoutArm.SHOW, in_denom=False, deliv_seq=1, a_prob=1.0),
+         disc_ok, inact_ok),
         deployment_mode=ho.DeploymentMode.MULTI_USER)
     assert ev_pos.pipeline_violations == () and ev_pos.evaluations[0].evidence_label is ho.EvidenceLabel.CAUSAL
     ev_shared_opt2 = ho.evaluate_holdout_batch((

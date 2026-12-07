@@ -105,6 +105,17 @@ def o1_policy_regressed(live_o1: Any, backup_o1: Any) -> bool:
     return bool(live_o1 != backup_o1)
 
 
+def _check_intent_skill_uniqueness(skills: Sequence[Any]) -> None:
+    seen_pids: set[Any] = set()
+    seen_refs: set[Any] = set()
+    for srec in skills:
+        if (srec.public_id in seen_pids or srec.source_skill_ref in seen_refs or not srec.resource_mappings
+                or len({m.bundle_path for m in srec.resource_mappings}) != len(srec.resource_mappings)):
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "duplicate or empty skills closure in export intent")
+        seen_pids.add(srec.public_id)
+        seen_refs.add(srec.source_skill_ref)
+
+
 def validate_export_intent_state_closure(
     status_value: str, skills: Sequence[Any], completed_at: str | None,
 ) -> None:
@@ -116,6 +127,8 @@ def validate_export_intent_state_closure(
     )
     if not ok:
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid export intent completion or skills closure mismatch")
+    if skills:
+        _check_intent_skill_uniqueness(skills)
 
 
 def _index_intents_by_sequence(intents: Mapping[str, Any]) -> dict[int, Any]:
@@ -135,6 +148,22 @@ def _merge_same_seq_intents(live_r: Any, bkp_r: Any, seq: int) -> Any:
         pair = {(live_r.export_id, live_r.status.value), (bkp_r.export_id, bkp_r.status.value)}
         if pair == {(f"reconciled-unemitted-seq-{seq}", "unemitted_withdrawn"), (f"reconciled-seq-{seq}", "exported")}:
             return live_r if live_r.status.value == "exported" else bkp_r
+        recon_eid, unem_eid = f"reconciled-seq-{seq}", f"reconciled-unemitted-seq-{seq}"
+        rec_side = live_r if live_r.export_id == recon_eid else (bkp_r if bkp_r.export_id == recon_eid else None)
+        orig_side = bkp_r if rec_side is live_r else (live_r if rec_side is bkp_r else None)
+        if (rec_side is not None and orig_side is not None
+                and orig_side.export_id not in (recon_eid, unem_eid)
+                and rec_side.status.value == "exported"
+                and orig_side.status.value in ("exported", "maybe_exported")
+                and rec_side.destination == orig_side.destination
+                and rec_side.manifest_digest == orig_side.manifest_digest
+                and rec_side.skills == orig_side.skills
+                and rec_side.revocations_included == orig_side.revocations_included):
+            min_created = min(orig_side.created_at, rec_side.created_at)
+            times = [t for t in (orig_side.completed_at, rec_side.completed_at) if t is not None]
+            min_done = min(times) if times else rec_side.completed_at
+            from dataclasses import replace as _dc_replace
+            return _dc_replace(orig_side, status=rec_side.status, created_at=min_created, completed_at=min_done)
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "duplicate bundle_sequence across restored export_intents")
     l_rank, b_rank = status_evidence_rank(live_r.status.value), status_evidence_rank(bkp_r.status.value)
     if min(l_rank, b_rank) == 0 and max(l_rank, b_rank) > 0:

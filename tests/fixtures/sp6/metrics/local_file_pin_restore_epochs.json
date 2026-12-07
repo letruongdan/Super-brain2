@@ -6,7 +6,7 @@
   "open_policy_decisions": [
     {
       "decision_id": "A-P2",
-      "policy": "Local files without matching MCP Delivery ServedReceipt increment unattributed_local_digest_match_count only and never count as observed."
+      "policy": "VERIFIED_HOST local files with non-empty resource_digests and not red_local without a matching MCP Delivery count only in unattributed_local_digest_match_count."
     }
   ],
   "oracle_input": {

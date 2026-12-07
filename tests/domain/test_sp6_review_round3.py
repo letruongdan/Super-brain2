@@ -154,11 +154,11 @@ def test_round3_p2_2_exporter_prechecks_before_emit() -> None:
         [cand], policy=pol, lock=pb.LockHwmState(), rights_matrix=mat, target_destination=DEST, published_at=TS,
     )
     apr = _sign(st, pol, cand.skill_ref)
-    intents: list[pb.PolicyBundleState] = []
+    intents: list[tuple[pb.PolicyBundleState, pb.LockHwmState]] = []
     emitted: list[pb.PublicBundleArchive] = []
 
-    def _record_intent(p: pb.PolicyBundleState, _lk: pb.LockHwmState) -> None:
-        intents.append(p)
+    def _record_intent(p: pb.PolicyBundleState, lk: pb.LockHwmState) -> None:
+        intents.append((p, lk))
 
     for crash_flag in (False, True):
         intents.clear()
@@ -168,9 +168,10 @@ def test_round3_p2_2_exporter_prechecks_before_emit() -> None:
                 st, export_id="e-bad-ts", approval=apr, current_candidates=[cand], policy=pol,
                 lock=pb.LockHwmState(), rights_matrix=mat, now=NOW, completed_at="not-a-timestamp",
                 emit_fn=lambda a: emitted.append(a) or True, crash_after_emit_before_complete=crash_flag,
-                on_intent_committed=_record_intent, on_export_completed=lambda _p: None,
+                on_intent_committed=_record_intent, on_export_completed=lambda _p, _b: None,
                 archive_check_fn=app.assert_archive_privacy_clean,
-                pre_emit_state_fn=lambda: (intents[-1] if intents else pol, mat, None),
+                pre_emit_state_fn=lambda: (*(intents[-1][:1] if intents else (pol,)), mat, None,
+                                           *(intents[-1][1:] if intents else (pb.LockHwmState(),))),
             )
         assert not intents and not emitted
 
@@ -188,7 +189,7 @@ def test_round3_p2_2_exporter_prechecks_before_emit() -> None:
         st, export_id="e-ok-ts", approval=apr, current_candidates=[cand], policy=pol,
         lock=pb.LockHwmState(), rights_matrix=mat, now=NOW, completed_at=DONE_TS,
         emit_fn=lambda a: emitted.append(a) or True, on_intent_committed=_record_intent,
-        on_export_completed=lambda _p: None, archive_check_fn=app.assert_archive_privacy_clean,
-        pre_emit_state_fn=lambda: (intents[-1], mat, None),
+        on_export_completed=lambda _p, _b: None, archive_check_fn=app.assert_archive_privacy_clean,
+        pre_emit_state_fn=lambda: (intents[-1][0], mat, None, intents[-1][1]),
     )
     assert out.completed and len(intents) == 1 and len(emitted) == 1

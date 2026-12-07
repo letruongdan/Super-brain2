@@ -42,6 +42,11 @@ class SliceAcc:
     local_match: int = 0
 
 
+def ack_rank_key(ack: m.SkillReadAckRecord) -> tuple[int, int, str]:
+    """Return deterministic rank key for canonical ReadAck selection (earliest sequence first)."""
+    return (0, ack.event_seq, ack.ack_id) if ack.event_seq is not None else (1, 0, ack.ack_id)
+
+
 def dedup_by_key(items: Sequence[_T], key_fn: Callable[[_T], _K], label: str) -> tuple[dict[_K, _T], int]:
     """Deduplicate ``items`` by ``key_fn``, failing closed on conflicting duplicates."""
     out: dict[_K, _T] = {}

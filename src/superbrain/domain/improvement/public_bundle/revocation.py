@@ -170,14 +170,14 @@ class ExternalPublishedRegistry:
         ):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid published_bundles")
         for arch in self.published_bundles:
-            arch.__post_init__()
+            arch.validate_strict()
             if arch.manifest.target_destination != self.destination:
                 raise reject(RejectCode.APPROVAL_DESTINATION_MISMATCH)
     def record_received(self, archive: PublicBundleArchive) -> ExternalPublishedRegistry:
         """Append a bundle that arrived at the external destination."""
         if not isinstance(archive, PublicBundleArchive):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid archive")
-        archive.__post_init__()
+        archive.validate_strict()
         if archive.manifest.target_destination != self.destination:
             raise reject(RejectCode.APPROVAL_DESTINATION_MISMATCH)
         return replace(self, published_bundles=(*self.published_bundles, archive))

@@ -266,10 +266,10 @@ class SkillCandidate:
         require_opaque_id(self.owner_id, label="owner_id")
         _check(isinstance(self.skill_ref, SkillRef) and isinstance(self.scope, SkillScope)
                and isinstance(self.lifecycle_state, SkillLifecycleState) and isinstance(self.resources, tuple)
+               and 0 < len(self.resources) <= MAX_SKILL_RESOURCES
                and all(isinstance(r, SkillResourceInput) and type(r.rel_path) is str and type(r.raw_bytes) is bytes
                        and type(r.source_digest) is str and type(r.executable) is bool
                        and type(r.command_reference) is bool for r in self.resources)
-               and 0 < len(self.resources) <= MAX_SKILL_RESOURCES
                and len({r.rel_path for r in self.resources}) == len(self.resources)
                and isinstance(self.lineage, frozenset) and all(isinstance(r, LineageRef) for r in self.lineage)
                and isinstance(self.internal_forbidden_tokens, tuple)
@@ -311,7 +311,7 @@ class PublicManifestSkillEntry:
 
     def __post_init__(self) -> None:
         _check(isinstance(self.public_id, PublicSkillId) and isinstance(self.resources, tuple)
-               and bool(self.resources) and all(_chk_mres(r) for r in self.resources))
+               and 0 < len(self.resources) <= MAX_SKILL_RESOURCES and all(_chk_mres(r) for r in self.resources))
         self.public_id.__post_init__()
         _req_text(self.summary, max_len=1024)
         _req_spdx(self.license_spdx)
@@ -358,7 +358,7 @@ class PublicBundleManifest:
         for s in self.skills:
             _check(isinstance(s, PublicManifestSkillEntry) and isinstance(s.public_id, PublicSkillId)
                    and type(s.summary) is str and type(s.license_spdx) is str and isinstance(s.resources, tuple)
-                   and bool(s.resources) and all(_chk_mres(r) for r in s.resources))
+                   and 0 < len(s.resources) <= MAX_SKILL_RESOURCES and all(_chk_mres(r) for r in s.resources))
             s.public_id.__post_init__()
         for rev in self.revocations:
             _check(isinstance(rev, PublicRevocationEntry) and isinstance(rev.public_id, PublicSkillId)
@@ -422,6 +422,11 @@ class PublicBundleArchive:
         self.__post_init__()
         self.manifest.validate_strict()
         revalidate_all(self.files)
+        try:
+            for bf in self.files:
+                bf.content_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise BrainError(ErrorCode.INVALID_INPUT, "non-utf8 public bundle file") from exc
     def to_dict(self) -> dict[str, JsonValue]:
         self.validate_strict()
         payload: dict[str, JsonValue] = {

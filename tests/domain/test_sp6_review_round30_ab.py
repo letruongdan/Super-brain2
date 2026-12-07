@@ -303,6 +303,7 @@ def test_r30_b_p1_3_sequential_adjusted_alpha_and_ci_95_invariant() -> None:
 
     pk_strict = ho.PeekingContext(
         peek_count=2, allowed_peeks=1, sequential_alpha_spent=True, sequential_adjusted_alpha=0.01,
+        planned_look_alphas=(0.04, 0.01),
     )
     ev_strict = ho.evaluate_holdout_batch(
         border, deployment_mode=ho.DeploymentMode.MULTI_USER, peeking=pk_strict,
@@ -335,7 +336,7 @@ def test_r30_b_p2_1_option_ii_denominator_work_idem_and_interior_prob() -> None:
     """B1-P2-1 / B1-P2-2 / B2-P2: opt2 eligible SHOW in_denominator, WORK idem key, interior propensity."""
     ref = ho.LessonRef("les-env", 0, 1, _D1)
     a_bad_denom = ho.CandidateAssignment(
-        ref, ho.CandidateKind.LESSON, ho.HoldoutArm.SHOW, True, 1.0, 0.5, False,
+        ref, ho.CandidateKind.LESSON, ho.HoldoutArm.SHOW, True, 1.0, 1.0, False,
         ho.LessonExclusionReason.NONE, "pv-1", False,
     )
     with pytest.raises(BrainError, match="option_ii eligible show must be in_denominator"):
