@@ -4566,9 +4566,9 @@
     "semantic_hash": ""
   },
   "tests/integration/test_sp4_review_admission.py": {
-    "mtime": 1796650124.9373505,
-    "seen": 1796651110.925844,
-    "ast_hash": "b09a426721767994fbd35ce44ba62102",
+    "mtime": 1796651877.3857822,
+    "seen": 1796651973.6459935,
+    "ast_hash": "0db2b2cd7834ae5737ed74714e4173da",
     "semantic_hash": ""
   },
   "docs/notes/2026-12-07-sp4-decisions-locked.md": {
@@ -4578,9 +4578,9 @@
     "semantic_hash": ""
   },
   "docs/notes/2026-12-07-sp4-1-admission.md": {
-    "mtime": 1796650344.7996435,
-    "seen": 1796651110.9260707,
-    "ast_hash": "23daf464e34db65271a5bcaf54e84aa0",
+    "mtime": 1796651932.9855223,
+    "seen": 1796651973.6462562,
+    "ast_hash": "1043fee697e0fef78f8613af9ef6330a",
     "semantic_hash": ""
   }
 }

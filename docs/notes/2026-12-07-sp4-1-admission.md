@@ -1,6 +1,6 @@
 # SP4-1 Unified Skill Review Admission, Shared Store v14 / Policy v11 Foundation & Stage-1 Fix Notes (`2026-12-07`)
 
-**Status:** Stage-1 (`#308` `#1`–`#7`) and Stage-2 (`#316` `#1`–`#10`) review remediation complete.  
+**Status:** Stage-1 (`#308` `#1`–`#7`), Stage-2 (`#316` `#1`–`#10`), and Stage-1 Round-3 (`#322` `#1`) remediation complete.  
 **Related:** [`2026-12-07-sp4-decisions-locked.md`](2026-12-07-sp4-decisions-locked.md) · [`tests/integration/test_sp4_review_admission.py`](../../tests/integration/test_sp4_review_admission.py)
 
 ---
@@ -347,3 +347,27 @@
 | 9. The world outside the daemon | `fixed here` | Clarified in `docs/notes/2026-12-07-sp4-decisions-locked.md` §3.3 that live host-receipt auto-discovery (`profile_resolver` default) lands in SP4-3 with `GuardedReviewRunner`. |
 | 10. Evidence and oracles | `fixed here` | RED -> GREEN via `test_f3`, `test_c2_f8_auto_scan_over_64_sql_candidates_bounded_cursor`, and `test_c2_f9_mcp_result_lost_and_history_unknown_diagnostics`; mutants `MC2_8_scan_skip_page_advance` and `MC2_9_mcp_result_lost_generic_message` killed (`rc=1`). |
 | 11. The document agrees with itself | `fixed here` | Updated `2026-12-07-sp4-decisions-locked.md` §3.3 for MCP `result_lost`/`history_unknown` and Phase 1 `profile_resolver=None` (`SP4-3` discovery note). |
+
+---
+
+## 4. Stage-1 Round-3 `#322` 3-Part Fix Note (`Finding 1`)
+
+### Round-3 `#1` [Important] — Bidirectional Restore-Merge Precedence (`live=succeeded_* > staged=history_unknown`) & Intermediate Snapshot Oracles
+
+1. **Invariant:** Every directional restore-merge precedence branch must be guarded by a behavioral test oracle whose assertions fail if that branch is removed, and documentation/test descriptions must only claim bidirectional verification once both merge directions are exercised.
+2. **Sibling sweep:** Checked all four directional marker-merge branches in `SkillReviewRestoreStageHook.on_stage_store` (`src/superbrain/storage/_skill_review_restore.py:277-287`): `(a)` `srow is None` (live marker absent from intermediate snapshot, including `live=history_unknown`), `(b)` `lkind in _SUCCEEDED_MARKER_KINDS` (`live=succeeded_no_candidate` and `live=succeeded_draft` beating `staged=history_unknown`), `(c)` `str(srow[6]) in _SUCCEEDED_MARKER_KINDS` (`staged=succeeded_*` beating `live=history_unknown`), and `(d)` both `history_unknown` with real-binding preference; also swept `_cancel_pending_jobs_for_marked_tasks` (`_skill_review_restore.py:130-195`), `verify_marker_intact` (`_skill_review_store.py:151-202`), and `test_c2_f2` (`tests/integration/test_sp4_review_admission.py:2328-2620`).
+3. **Lens table:**
+
+| Lens | Status | Reason / Verification |
+|---|---|---|
+| 1. Crash between two durable steps | `holds` | All merged markers (`live=succeeded_*` over `staged=history_unknown`), `srow is None` carry-forwards, and queued snapshot-job cancellations commit atomically inside `on_stage_store`. |
+| 2. Restore, rollback and migration rewind state | `fixed here` | Added full reverse-direction `restore_store` tests in `test_c2_f2`: `staged=history_unknown` + queued jobs vs `live=succeeded_no_candidate` & `live=succeeded_draft` (plus `srow is None` `live=history_unknown` carry-forward across intermediate snapshots, missing task, and mismatched-session task). |
+| 3. Old binaries, old data, version fences | `holds` | Reverse restore test exercises real `KERNEL_STORE_MIGRATIONS` (`v14`) and `KERNEL_POLICY_MIGRATIONS` (`v11`) restore pipelines cleanly. |
+| 4. Every path to the same invariant | `fixed here` | Both `staged=succeeded_*` vs `live=history_unknown` AND `live=succeeded_no_candidate`/`succeeded_draft` vs `staged=history_unknown` plus `srow is None` carry-forward are verified against `restore_store`. |
+| 5. Concurrency, shutdown and cutoffs | `holds` | Staged pending/queued review jobs (`pend_nc_job`, `pend_dr_job`) are cancelled (`status='cancelled'`, `terminal_reason='restore_superseded'`) before queue reopen (`p_jobs_state.state = 'cancelled'`). |
+| 6. Authority, identity and scope | `holds` | Same-`task_id` differing session binding between healthy live and backup (`task_diff`) fails closed as `history_unknown`; surviving `live=succeeded_*` markers retain original pinned `job_id` and `result_skill_id`. |
+| 7. Fail closed at limits and on the unknown | `holds` | Re-admission after reverse restore returns `admitted=False`, `reason_code='skill_review_result_lost'` with pinned `live_nc_job`/`live_dr_job` (`0` new windows queued), and `task_live_only_unk` remains `history_unknown`. |
+| 8. What actually left, and to whom | `not applicable` | Reason: restore hook merges internal marker metadata and cancels pending jobs without outbound prompts or skill disclosure. |
+| 9. The world outside the daemon | `holds` | Runs real `create_store_backup` + `restore_store` archive round-trips on physical filesystem directories via `maintenance_lease`. |
+| 10. Evidence and oracles | `fixed here` | `test_c2_f2` passes all reverse/forward/missing/diff-binding assertions; isolated mutants `M_R3_F2_live_unknown_beats_staged_succeeded`, `M_R3_F2b_drop_srow_none_live_history_unk`, and `M_R3_F2c_drop_cancel_pending_on_restore` all killed (`rc=1`). |
+| 11. The document agrees with itself | `fixed here` | `test_c2_f2` docstring, `§3 Stage-2 #2` note, and this Round-3 fix note now accurately match actual bidirectional `restore_store` test coverage. |

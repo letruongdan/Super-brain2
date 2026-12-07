@@ -2328,91 +2328,219 @@ def test_c2_f1_midnight_rollover_released_disabled_and_outcome_unknown_reserve(t
 def test_c2_f2_store_restore_unverified_missing_task_and_succeeded_over_history_unknown(
     trusted_tmp: Path,
 ) -> None:
-    """Stage-2 #2: missing-from-live snapshot task -> history_unknown; succeeded_* > history_unknown both ways."""
+    """Stage-2 #2: unverified snapshot tasks -> history_unknown; succeeded_* > history_unknown both ways."""
     import shutil
+
+    from superbrain.storage.idempotency import StagedKernelStore
+    from superbrain.storage.skills import SkillStore
 
     clock = FakeClock(_BASE_TIME)
     os_ = os_adapters(clock=clock)
     rcpt = _load_receipt(_OPENROUTER_RECEIPT_PATH, observed_at=clock.now())
     fp = _make_live_fingerprint(rcpt)
 
-    # Create clean base store (healthy, 0 tasks, live_lost=False, max_live_loss_epoch=0) and clone to root_a
-    root_b = trusted_tmp / "sp4-c2-f2-b"
-    root_a = trusted_tmp / "sp4-c2-f2-a"
-    rt_init = open_kernel_job_runtime(root_b, os_, role="sp4-c2-f2")
-    store_id = rt_init.store.store_id
-    rt_init.close()
-    shutil.copytree(root_b, root_a)
-
-    # Populate root_b with unmarked task_t + task_s (succeeded_no_candidate) and back up as bkp_b
-    rt_b = reopen_kernel_job_runtime(root_b, store_id, os_)
-    try:
-        cred_b, ws_b, sref_t, task_t, seg_t, rcpt_b = _seed_review_workspace(
-            rt_b, clock, trusted_tmp / "sp4-c2-f2-chkb", raw_sid="RAW-C2F2-B", rcpt=rcpt
+    def _seed_ended_task(
+        rt_x: Runtime,
+        *,
+        owner_id: str,
+        repo_id: str,
+        checkout_id: str,
+        principal_id: str,
+        prefix: str,
+    ) -> tuple[str, str]:
+        sessions_x = SessionStore(rt_x.store, rt_x.policy)
+        sx = sessions_x.bind_session(
+            principal_id=principal_id, repo_id=repo_id, checkout_id=checkout_id,
+            harness_id="claude-code", raw_session_id=f"RAW-{prefix}", now=clock.now(),
         )
-        _record_exposed_event(
-            rt_b, clock, repo_id=ws_b.repo_id, checkout_id=ws_b.checkout_id,
-            principal_id=cred_b.principal.principal_id, session_ref=sref_t,
-            task_id=task_t, segment_id=seg_t, stream="s-c2f2-t", seq=1,
-            payload={"tool": "Edit", "signal": "error_fixed"},
+        tx = f"task-{prefix}-{new_id()[:6]}"
+        sessions_x.ensure_task_handoff(
+            task_id=tx, repo_id=repo_id, checkout_id=checkout_id, session_ref=sx.session_ref, now=clock.now(),
         )
-        # Seed second task_s with succeeded_no_candidate marker
-        sessions_b = SessionStore(rt_b.store, rt_b.policy)
-        s_s = sessions_b.bind_session(
-            principal_id=cred_b.principal.principal_id, repo_id=ws_b.repo_id,
-            checkout_id=ws_b.checkout_id, harness_id="claude-code", raw_session_id="RAW-C2F2-S", now=clock.now(),
+        segx = sessions_x.open_or_switch_segment(
+            session_ref=sx.session_ref, checkout_id=checkout_id,
+            profile=rcpt.fingerprint.recipient_profile, now=clock.now(),
         )
-        task_s = f"task-c2f2-s-{new_id()[:6]}"
-        sessions_b.ensure_task_handoff(
-            task_id=task_s, repo_id=ws_b.repo_id, checkout_id=ws_b.checkout_id,
-            session_ref=s_s.session_ref, now=clock.now(),
-        )
-        seg_s = sessions_b.open_or_switch_segment(
-            session_ref=s_s.session_ref, checkout_id=ws_b.checkout_id,
-            profile=rcpt_b.fingerprint.recipient_profile, now=clock.now(),
-        )
-        sessions_b.record_session_event(
-            session_ref=s_s.session_ref, repo_id=ws_b.repo_id, checkout_id=ws_b.checkout_id,
-            task_id=task_s, producer_stream="s-c2f2-es",
+        sessions_x.record_session_event(
+            session_ref=sx.session_ref, repo_id=repo_id, checkout_id=checkout_id,
+            task_id=tx, producer_stream=f"se-{prefix}",
             event=CaptureEventRecord(
-                event_id="evt-c2f2-es", producer_stream="s-c2f2-es", sequence=1, harness_id="claude-code",
-                kind="session_end", recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
-                payload={"ok": True}, session_ref=s_s.session_ref,
-                source_metadata={"host_version": rcpt_b.fingerprint.host_version},
+                event_id=f"evt-e-{prefix}-{new_id()[:6]}", producer_stream=f"se-{prefix}", sequence=1,
+                harness_id="claude-code", kind="session_end",
+                recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                payload={"ok": True}, session_ref=sx.session_ref,
+                source_metadata={"host_version": rcpt.fingerprint.host_version},
             ),
             now=clock.now(),
         )
         _record_exposed_event(
-            rt_b, clock, repo_id=ws_b.repo_id, checkout_id=ws_b.checkout_id,
-            principal_id=cred_b.principal.principal_id, session_ref=s_s.session_ref,
-            task_id=task_s, segment_id=seg_s.segment_id, stream="s-c2f2-s", seq=1,
-            payload={"tool": "Edit", "signal": "error_fixed"},
+            rt_x, clock, repo_id=repo_id, checkout_id=checkout_id, principal_id=principal_id,
+            session_ref=sx.session_ref, task_id=tx, segment_id=segx.segment_id,
+            stream=f"sm-{prefix}", seq=1, payload={"tool": "Edit", "signal": "error_fixed"},
+        )
+        return tx, sx.session_ref
+
+    # Seed base store with shared repo + two reverse-precedence tasks (task_rev_nc, task_rev_dr), then clone to root_a
+    root_b = trusted_tmp / "sp4-c2-f2-b"
+    root_a = trusted_tmp / "sp4-c2-f2-a"
+    rt_init = open_kernel_job_runtime(root_b, os_, role="sp4-c2-f2")
+    try:
+        store_id = rt_init.store.store_id
+        chk_b = trusted_tmp / "sp4-c2-f2-chkb"
+        chk_b.mkdir(parents=True, exist_ok=True)
+        cred_b = seed_principal_and_credential(
+            rt_init.policy, owner_id="dan", harness_id="claude-code", machine_id="mach-1"
+        )
+        ws_b = register_workspace_direct(
+            rt_init, clock, cred_b.principal, alias="repo-sp4", checkout_dir=chk_b,
+            remote="https://github.example/dan/repo-sp4.git",
+        )
+        rt_init.policy.set_repo_policy(
+            ws_b.repo_id, provider_egress_enabled=True, automatic_capture_enabled=True,
+            manual_submission_enabled=True, post_session_review_enabled=True,
+        )
+        rt_init.policy.set_skill_review_quota_config(
+            owner_id="dan", repo_id=ws_b.repo_id, enabled=True, max_reviews_per_day=20
+        )
+        rt_init.store.reconcile_policy()
+        rcpt_b = rcpt
+        task_rev_nc, sref_rev_nc = _seed_ended_task(
+            rt_init, owner_id=cred_b.principal.owner_id, repo_id=ws_b.repo_id,
+            checkout_id=ws_b.checkout_id, principal_id=cred_b.principal.principal_id, prefix="c2f2-revnc",
+        )
+        task_rev_dr, sref_rev_dr = _seed_ended_task(
+            rt_init, owner_id=cred_b.principal.owner_id, repo_id=ws_b.repo_id,
+            checkout_id=ws_b.checkout_id, principal_id=cred_b.principal.principal_id, prefix="c2f2-revdr",
+        )
+    finally:
+        rt_init.close()
+    shutil.copytree(root_b, root_a)
+
+    # On root_b (backup snapshot): add unmarked task_t (absent in root_a), task_s (staged=succeeded_no_candidate),
+    # task_diff (binding s_diff_b), and mark task_rev_* as staged=history_unknown with queued snapshot jobs.
+    rt_b = reopen_kernel_job_runtime(root_b, store_id, os_)
+    try:
+        task_t, _sref_t = _seed_ended_task(
+            rt_b, owner_id=cred_b.principal.owner_id, repo_id=ws_b.repo_id,
+            checkout_id=ws_b.checkout_id, principal_id=cred_b.principal.principal_id, prefix="c2f2-t",
         )
         svc_b = _build_skill_review_service(rt_b, clock, rcpt=rcpt_b, fp=fp)
+        task_s, sref_s = _seed_ended_task(
+            rt_b, owner_id=cred_b.principal.owner_id, repo_id=ws_b.repo_id,
+            checkout_id=ws_b.checkout_id, principal_id=cred_b.principal.principal_id, prefix="c2f2-s",
+        )
         adm_s = svc_b.trigger_post_session_review(
             owner_id=cred_b.principal.owner_id, repo_id=ws_b.repo_id, checkout_id=ws_b.checkout_id,
-            task_id=task_s, session_ref=s_s.session_ref, principal=cred_b.principal,
+            task_id=task_s, session_ref=sref_s, principal=cred_b.principal,
         )
         assert adm_s.admitted and adm_s.job_id is not None
         svc_b.finish_no_candidate(job_id=adm_s.job_id)
+
+        # Same task_id with different session_ref between root_b (s_diff_b) and root_a (s_diff_a)
+        sessions_b = SessionStore(rt_b.store, rt_b.policy)
+        s_diff_b = sessions_b.bind_session(
+            principal_id=cred_b.principal.principal_id, repo_id=ws_b.repo_id,
+            checkout_id=ws_b.checkout_id, harness_id="claude-code", raw_session_id="RAW-DIFF-B", now=clock.now(),
+        )
+        task_diff = f"task-c2f2-diff-{new_id()[:6]}"
+        sessions_b.ensure_task_handoff(
+            task_id=task_diff, repo_id=ws_b.repo_id, checkout_id=ws_b.checkout_id,
+            session_ref=s_diff_b.session_ref, now=clock.now(),
+        )
+
+        # Admit pending queued jobs for task_rev_nc and task_rev_dr in bkp_b, then stamp staged=history_unknown
+        adm_pend_nc = svc_b.trigger_post_session_review(
+            owner_id=cred_b.principal.owner_id, repo_id=ws_b.repo_id, checkout_id=ws_b.checkout_id,
+            task_id=task_rev_nc, session_ref=sref_rev_nc, principal=cred_b.principal,
+        )
+        adm_pend_dr = svc_b.trigger_post_session_review(
+            owner_id=cred_b.principal.owner_id, repo_id=ws_b.repo_id, checkout_id=ws_b.checkout_id,
+            task_id=task_rev_dr, session_ref=sref_rev_dr, principal=cred_b.principal,
+        )
+        assert adm_pend_nc.admitted and adm_pend_nc.job_id is not None
+        assert adm_pend_dr.admitted and adm_pend_dr.job_id is not None
+        pend_nc_job = adm_pend_nc.job_id
+        pend_dr_job = adm_pend_dr.job_id
+        for tid_u, sref_u in ((task_rev_nc, sref_rev_nc), (task_rev_dr, sref_rev_dr)):
+            rt_b.store._db.execute(
+                "INSERT INTO skill_review_markers "
+                "(task_id, owner_id, repo_id, checkout_id, session_ref, principal_id, marker_kind, "
+                "restore_epoch, recorded_at) VALUES (?, ?, ?, ?, ?, ?, 'history_unknown', 1, ?)",
+                (
+                    tid_u, cred_b.principal.owner_id, ws_b.repo_id, ws_b.checkout_id,
+                    sref_u, cred_b.principal.principal_id, "2026-12-07T09:00:00Z",
+                ),
+            )
+        rt_b.store._db.commit()
         bkp_b = create_store_backup(rt_b.store, os_, clock.now())
     finally:
         rt_b.close()
 
-    # Seed healthy root_a with task_s -> history_unknown (so live has history_unknown while bkp_b has succeeded)
-    # and NO task_t at all!
+    # On healthy root_a (live_db): task_t never existed here; bind task_diff to s_diff_a;
+    # seed task_s as live=history_unknown, task_live_only_unk absent from bkp_b, and finish task_rev_* as succeeded_*.
     rt_a2 = reopen_kernel_job_runtime(root_a, store_id, os_)
     try:
+        sessions_a = SessionStore(rt_a2.store, rt_a2.policy)
+        s_diff_a = sessions_a.bind_session(
+            principal_id=cred_b.principal.principal_id, repo_id=ws_b.repo_id,
+            checkout_id=ws_b.checkout_id, harness_id="claude-code", raw_session_id="RAW-DIFF-A", now=clock.now(),
+        )
+        sessions_a.ensure_task_handoff(
+            task_id=task_diff, repo_id=ws_b.repo_id, checkout_id=ws_b.checkout_id,
+            session_ref=s_diff_a.session_ref, now=clock.now(),
+        )
+        task_live_only_unk = f"task-c2f2-liveunk-{new_id()[:6]}"
         rt_a2.store._db.execute(
             "INSERT INTO skill_review_markers "
             "(task_id, owner_id, repo_id, checkout_id, session_ref, principal_id, marker_kind, "
             "restore_epoch, recorded_at) VALUES (?, ?, ?, ?, ?, ?, 'history_unknown', 1, ?)",
             (
                 task_s, cred_b.principal.owner_id, ws_b.repo_id, ws_b.checkout_id,
-                s_s.session_ref, cred_b.principal.principal_id, "2026-12-07T10:00:00Z",
+                sref_s, cred_b.principal.principal_id, "2026-12-07T10:00:00Z",
+            ),
+        )
+        rt_a2.store._db.execute(
+            "INSERT INTO skill_review_markers "
+            "(task_id, owner_id, repo_id, checkout_id, session_ref, principal_id, marker_kind, "
+            "restore_epoch, recorded_at) VALUES (?, ?, ?, ?, ?, ?, 'history_unknown', 1, ?)",
+            (
+                task_live_only_unk, cred_b.principal.owner_id, ws_b.repo_id, ws_b.checkout_id,
+                sref_s, cred_b.principal.principal_id, "2026-12-07T10:00:00Z",
             ),
         )
         rt_a2.store._db.commit()
+
+        svc_a = _build_skill_review_service(rt_a2, clock, rcpt=rcpt_b, fp=fp)
+        adm_live_nc = svc_a.trigger_post_session_review(
+            owner_id=cred_b.principal.owner_id, repo_id=ws_b.repo_id, checkout_id=ws_b.checkout_id,
+            task_id=task_rev_nc, session_ref=sref_rev_nc, principal=cred_b.principal,
+        )
+        assert adm_live_nc.admitted and adm_live_nc.job_id is not None
+        live_nc_job = adm_live_nc.job_id
+        svc_a.finish_no_candidate(job_id=live_nc_job)
+
+        adm_live_dr = svc_a.trigger_post_session_review(
+            owner_id=cred_b.principal.owner_id, repo_id=ws_b.repo_id, checkout_id=ws_b.checkout_id,
+            task_id=task_rev_dr, session_ref=sref_rev_dr, principal=cred_b.principal,
+        )
+        assert adm_live_dr.admitted and adm_live_dr.job_id is not None
+        live_dr_job = adm_live_dr.job_id
+        ks_a = StagedKernelStore(rt_a2.store, rt_a2.policy, writer_epoch=rt_a2.lease.epoch)
+        sk_a = SkillStore(rt_a2.store, rt_a2.policy)
+        sk_md = b"# Live Draft\n\n## Steps\n1. Verify.\n"
+        ks_a.stage_blob(sk_md)
+        draft_ref = ks_a.transact(
+            lambda tx: sk_a.tx_create_revision(
+                tx, skill_id=f"sk-rev-{new_id()[:8]}", family_id=f"fam-rev-{new_id()[:8]}",
+                variant_key="claude-code:all", owner_id=cred_b.principal.owner_id, scope=SkillScope.PROJECT,
+                repo_key=ws_b.repo_id, source=SkillSource.AGENT_REPORTED, status=SkillStatus.PENDING_APPROVAL,
+                title="Live draft", l0_summary="Reverse restore test", skill_md_bytes=sk_md,
+                resources=(), tags=("sp4",), capabilities=(), closure_digest=digest_bytes(sk_md),
+                base_ref=None, high_risk=False, indirect_command=False,
+                principal_id=cred_b.principal.principal_id, now=clock.now(),
+            )
+        )
+        svc_a.finish_candidate(job_id=live_dr_job, kind="draft", ref=draft_ref)
     finally:
         rt_a2.close()
 
@@ -2430,10 +2558,69 @@ def test_c2_f2_store_restore_unverified_missing_task_and_succeeded_over_history_
             "SELECT marker_kind FROM skill_review_markers WHERE task_id = ?", (task_t,)
         ).fetchone()
         assert m_t is not None and m_t[0] == "history_unknown"
+
+        m_diff = rt_a3.store._db.execute(
+            "SELECT marker_kind FROM skill_review_markers WHERE task_id = ?", (task_diff,)
+        ).fetchone()
+        assert m_diff is not None and m_diff[0] == "history_unknown"
+
+        m_live_unk = rt_a3.store._db.execute(
+            "SELECT marker_kind FROM skill_review_markers WHERE task_id = ?", (task_live_only_unk,)
+        ).fetchone()
+        assert m_live_unk is not None and m_live_unk[0] == "history_unknown"
+
+        # Direction 1: staged=succeeded_no_candidate > live=history_unknown
         m_s = rt_a3.store._db.execute(
             "SELECT marker_kind, job_id FROM skill_review_markers WHERE task_id = ?", (task_s,)
         ).fetchone()
         assert m_s is not None and m_s[0] == "succeeded_no_candidate" and m_s[1] == adm_s.job_id
+
+        # Direction 2: live=succeeded_no_candidate > staged=history_unknown (+ pending job cancelled, no re-review!)
+        m_rev_nc = rt_a3.store._db.execute(
+            "SELECT marker_kind, job_id FROM skill_review_markers WHERE task_id = ?", (task_rev_nc,)
+        ).fetchone()
+        assert m_rev_nc is not None and m_rev_nc[0] == "succeeded_no_candidate" and m_rev_nc[1] == live_nc_job
+        assert rt_a3.store._db.execute(
+            "SELECT status, terminal_reason FROM skill_review_windows WHERE job_id = ?", (pend_nc_job,)
+        ).fetchone() == ("cancelled", "restore_superseded")
+        ks_a3 = StagedKernelStore(rt_a3.store, rt_a3.policy, writer_epoch=rt_a3.lease.epoch)
+        c_nc = ks_a3.transact(lambda tx: tx.read_job(pend_nc_job))
+        assert c_nc is not None and c_nc.state is JobState.CANCELLED
+
+        svc_a3 = _build_skill_review_service(rt_a3, clock, rcpt=rcpt_b, fp=fp)
+        res_nc = svc_a3.trigger_post_session_review(
+            owner_id=cred_b.principal.owner_id, repo_id=ws_b.repo_id, checkout_id=ws_b.checkout_id,
+            task_id=task_rev_nc, session_ref=sref_rev_nc, principal=cred_b.principal,
+        )
+        assert res_nc.admitted is False and res_nc.reason_code == "skill_review_result_lost"
+        assert res_nc.job_id == live_nc_job
+
+        # Direction 2b: live=succeeded_draft > staged=history_unknown (+ pending job cancelled, no re-review!)
+        m_rev_dr = rt_a3.store._db.execute(
+            "SELECT marker_kind, job_id, result_skill_id FROM skill_review_markers WHERE task_id = ?", (task_rev_dr,)
+        ).fetchone()
+        assert (
+            m_rev_dr is not None
+            and m_rev_dr[0] == "succeeded_draft"
+            and m_rev_dr[1] == live_dr_job
+            and m_rev_dr[2] == draft_ref.skill_id
+        )
+        assert rt_a3.store._db.execute(
+            "SELECT status, terminal_reason FROM skill_review_windows WHERE job_id = ?", (pend_dr_job,)
+        ).fetchone() == ("cancelled", "restore_superseded")
+        c_dr = ks_a3.transact(lambda tx: tx.read_job(pend_dr_job))
+        assert c_dr is not None and c_dr.state is JobState.CANCELLED
+
+        res_dr = svc_a3.trigger_post_session_review(
+            owner_id=cred_b.principal.owner_id, repo_id=ws_b.repo_id, checkout_id=ws_b.checkout_id,
+            task_id=task_rev_dr, session_ref=sref_rev_dr, principal=cred_b.principal,
+        )
+        assert res_dr.admitted is False and res_dr.reason_code == "skill_review_result_lost"
+        assert res_dr.job_id == live_dr_job
+        assert rt_a3.store._db.execute(
+            "SELECT COUNT(*) FROM skill_review_windows WHERE task_id IN (?, ?) AND status = 'queued'",
+            (task_rev_nc, task_rev_dr),
+        ).fetchone()[0] == 0
     finally:
         rt_a3.close()
 
