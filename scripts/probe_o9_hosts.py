@@ -2523,16 +2523,20 @@ def _prepare_verified_out_dir(raw_out_dir: Path, cwd_anchor: Path) -> tuple[Path
     out_dir, anc, missing = _validate_out_dir_safety(raw_out_dir, cwd_anchor)
     created_dirs: list[Path] = []
     cur = anc
-    for part_name in reversed(missing):
-        with open_pinned_scratch_dir(cur) as cur_pin:
-            if not cur_pin.verify_path_matches(cur):
-                raise RuntimeError(f"unsafe receipt destination out_dir: {out_dir}")
-            nxt = cur_pin.resolved_path / part_name
-            nxt.mkdir(parents=False, exist_ok=False)
-            created_dirs.append(nxt)
-            cur = nxt
-    if not is_valid_non_symlink_dir(out_dir):
-        raise RuntimeError(f"unsafe receipt destination out_dir: {out_dir}")
+    try:
+        for part_name in reversed(missing):
+            with open_pinned_scratch_dir(cur) as cur_pin:
+                if not cur_pin.verify_path_matches(cur):
+                    raise RuntimeError(f"unsafe receipt destination out_dir: {out_dir}")
+                nxt = cur_pin.resolved_path / part_name
+                nxt.mkdir(parents=False, exist_ok=False)
+                created_dirs.append(nxt)
+                cur = nxt
+        if not is_valid_non_symlink_dir(out_dir):
+            raise RuntimeError(f"unsafe receipt destination out_dir: {out_dir}")
+    except BaseException:
+        _cleanup_created_empty_out_dirs(created_dirs)
+        raise
     return out_dir, created_dirs
 
 

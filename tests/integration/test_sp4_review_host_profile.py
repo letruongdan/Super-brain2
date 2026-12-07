@@ -13437,4 +13437,127 @@ def test_s2_r17_m6_to_m9_abs_pyc_seal_parity_and_json_limit(
         sys.set_int_max_str_digits(old_lim)
 
 
+def test_s2_r18_f1_concrete_iso_seal_authorized_env_none_and_unisolated_reject(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#279 #1: Concrete-root seal binds isolated-home dirs identically for authorized_env=None and {}."""
+    import superbrain.adapters.harness._env_isolation as env_iso_mod
+    import superbrain.adapters.harness._profile_binding as pb_mod
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    exe = _real_fake_exe(tmp_path, "codex")
+    exe_sha = digest_bytes(exe.read_bytes())
+    argv = (str(exe.resolve()), "exec", "--sandbox", "read-only", "-m", "gpt-6.2-sol", "--json")
+    iso_base = tmp_path / "r18_f1_iso_base"
+    iso_base.mkdir()
+    iso_root, iso_map = env_iso_mod.build_scratch_isolated_home_env(iso_base, harness_id="codex")
+    auth_b = json.dumps({"tokens": {"account_id": "acct-r18-f1"}}).encode("utf-8")
+    (Path(iso_map["CODEX_HOME"]) / "auth.json").write_bytes(auth_b)
+    recip = RecipientProfile(
+        harness_id="codex",
+        provider_endpoint_digest=digest_bytes(b"https://api.openai.com/codex"),
+        model_config_digest=digest_bytes(b"gpt-6.2-sol"),
+        account_digest=digest_bytes(b"codex-account:acct-r18-f1"),
+    )
+    cfg_iso = derive_profile_config_digest(
+        harness_id="codex",
+        command_argv=argv,
+        executable_path=exe,
+        executable_sha256=exe_sha,
+        use_isolated_home_placeholders=True,
+    )
+    fp_iso = ReviewProfileFingerprint(
+        os_name="win32",
+        harness_id="codex",
+        host_version="0.174.0",
+        command_argv=argv,
+        profile_config_digest=cfg_iso,
+        recipient_profile=recip,
+    )
+    rcpt_iso = _build_receipt(fingerprint=fp_iso)
+
+    cfg_uniso = derive_profile_config_digest(
+        harness_id="codex",
+        command_argv=argv,
+        executable_path=exe,
+        executable_sha256=exe_sha,
+        authorized_env=None,
+        use_isolated_home_placeholders=False,
+    )
+    fp_uniso = ReviewProfileFingerprint(
+        os_name="win32",
+        harness_id="codex",
+        host_version="0.174.0",
+        command_argv=argv,
+        profile_config_digest=cfg_uniso,
+        recipient_profile=recip,
+    )
+    rcpt_uniso = _build_receipt(fingerprint=fp_uniso)
+
+    auth_opts: tuple[dict[str, str] | None, ...] = (None, {})
+    for auth_val in auth_opts:
+        for iso_flag in (True, False):
+            # 1. Valid isolated receipt seals cleanly and matches runtime verify & spawn pin
+            bound_ok = build_authorized_profile_binding(
+                fingerprint=fp_iso,
+                receipt=rcpt_iso,
+                authorized_env=auth_val,
+                isolated_home_root=iso_root,
+                isolate_scratch_home=iso_flag,
+            )
+            assert bound_ok.isolate_scratch_home is True
+            assert (
+                pb_mod.verify_runtime_executable_and_binding(
+                    current_fingerprint=fp_iso,
+                    authorized_env={},
+                    profile_binding=bound_ok,
+                    is_custom_spawn=False,
+                    receipt=rcpt_iso,
+                    isolated_home_env=iso_map,
+                    isolated_home_root=iso_root,
+                )
+                is None
+            )
+            with pb_mod.pin_and_verify_profile_for_spawn(
+                bound_ok,
+                fp_iso,
+                authorized_env={},
+                isolated_home_env=iso_map,
+                isolated_home_root=iso_root,
+            ):
+                pass
+            # 2. Unisolated receipt MUST fail closed with BrainError in all 4 combinations
+            with pytest.raises(BrainError, match="profile_config_digest mismatch"):
+                build_authorized_profile_binding(
+                    fingerprint=fp_uniso,
+                    receipt=rcpt_uniso,
+                    authorized_env=auth_val,
+                    isolated_home_root=iso_root,
+                    isolate_scratch_home=iso_flag,
+                )
+
+
+def test_s2_r18_m2_prepare_out_dir_mid_creation_cleanup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#279 #2 (Minor): Multi-level absent out_dir cleans up partial created parents on mid-creation failure."""
+    ws = tmp_path / "r18_m2_ws"
+    ws.mkdir()
+    target_out = ws / "lvl1" / "lvl2" / "lvl3"
+    orig_mkdir = Path.mkdir
+
+    def _fail_at_lvl2(self: Path, *args: Any, **kwargs: Any) -> None:
+        if self.name == "lvl2":
+            raise OSError("simulated lvl2 mkdir failure")
+        orig_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", _fail_at_lvl2)
+    with pytest.raises(OSError, match="simulated lvl2 mkdir failure"):
+        probe_o9_hosts._prepare_verified_out_dir(target_out, ws)
+    assert not (ws / "lvl1").exists()
+
+
+
 

@@ -389,7 +389,7 @@ def _seal_receipt_validated_binding(
         raise BrainError(ErrorCode.INVALID_INPUT, "profile_config_base mismatch during binding seal")
     effective_iso = bool(isolate_scratch_home or isolated_home_root is not None)
     stripped_auth = strip_codex_home_override(auth_dict) if (effective_iso and authorized_env is not None) else None
-    if effective_iso and isolated_home_root is not None and authorized_env is not None:
+    if effective_iso and isolated_home_root is not None:
         concrete_iso = {
             k: str(
                 isolated_home_root
