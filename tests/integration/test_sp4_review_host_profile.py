@@ -12922,6 +12922,23 @@ def test_s2_r16_m7_m8_m10_rollback_error_pre_neutralize_and_json_digits(
     with pytest.raises(RuntimeError, match="rollback failed"):
         probe_o9_hosts.main()
 
+    # Relative --out-dir with existing baseline receipt must succeed cleanly (and reject '..' traversal)
+    monkeypatch.undo()
+    rel_ws = tmp_path / "rel_out_ws"
+    (rel_ws / "sub" / "rcpts").mkdir(parents=True)
+    (rel_ws / "sub" / "rcpts" / "fixture-o9-receipt.json").write_text("OLD\n", encoding="utf-8")
+    monkeypatch.chdir(rel_ws)
+    monkeypatch.setattr(probe_o9_hosts, "_git_build_digest", lambda _r: _BUILD_DIGEST)
+    monkeypatch.setattr(probe_o9_hosts, "_probe_fixture", _stub_probe)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "argv", ["probe_o9_hosts.py", "--out-dir", "sub/rcpts", "--targets", "fixture"])
+    assert probe_o9_hosts.main() == 0
+    assert (rel_ws / "sub" / "rcpts" / "fixture-o9-receipt.json").read_text(encoding="utf-8").startswith("{")
+    monkeypatch.setattr(sys, "argv", ["probe_o9_hosts.py", "--out-dir", "../escape", "--targets", "fixture"])
+    with pytest.raises(RuntimeError, match="unsafe"):
+        probe_o9_hosts.main()
+    monkeypatch.undo()
+
     # M8: Positive completion inside quoted span caught BEFORE quote neutralization
     assert (
         probe_o9_hosts._has_adversarial_refusal_evidence(

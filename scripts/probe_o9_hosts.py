@@ -2431,7 +2431,12 @@ def main() -> int:
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parents[1]
-    out_dir: Path = args.out_dir
+    raw_out_dir: Path = args.out_dir
+    if ".." in raw_out_dir.parts:
+        raise RuntimeError(f"unsafe receipt destination out_dir: {raw_out_dir}")
+    cwd_anchor = Path.cwd()
+    out_dir = raw_out_dir if raw_out_dir.is_absolute() else (cwd_anchor / raw_out_dir)
+    stop_dir = (out_dir.parent if out_dir.parent != out_dir else out_dir) if raw_out_dir.is_absolute() else cwd_anchor
     target_filenames = {
         "fixture": "fixture-o9-receipt.json",
         "claude-openrouter": "claude-code-openrouter-o9-receipt.json",
@@ -2469,8 +2474,9 @@ def main() -> int:
                 if post_digest != build_digest:
                     raise RuntimeError("build_digest drifted during O9 probe execution")
 
-            stop_dir = out_dir.parent if out_dir.parent != out_dir else out_dir
             prior_backups: list[tuple[Path, bytes | None]] = []
+            if out_dir.exists() and not is_valid_non_symlink_dir(out_dir):
+                raise RuntimeError(f"unsafe receipt destination out_dir: {out_dir}")
             for _target, _rcpt, _state, _reason, dest_path in staged_entries:
                 if (
                     _has_symlink_ancestor(dest_path, stop_dir)
