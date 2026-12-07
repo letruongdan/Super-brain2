@@ -126,12 +126,16 @@ def _upsert_conflict_row(
     reserved_at: str,
     settled_at: object,
     conflict_reason: str,
-) -> None:
-    """Record or monotonically deduplicate a conflict row without colliding with canonical rows."""
+) -> bool:
+    """Merge stronger evidence into an equivalent 7-tuple canonical row, or upsert conflict cleanly.
+
+    Returns True iff merged into a canonical ``skill_review_invocations`` row.
+    """
     canon = staged_policy_db.execute(
         "SELECT state, counted, spawned, cost_usd, writer_epoch, settled_at FROM skill_review_invocations "
-        "WHERE invocation_id = ? AND job_id = ? AND attempt = ? AND owner_id = ? AND repo_id = ?",
-        (orig_invocation_id, job_id, attempt, owner_id, repo_id),
+        "WHERE invocation_id = ? AND job_id = ? AND attempt = ? "
+        "AND task_id = ? AND owner_id = ? AND repo_id = ? AND utc_day = ?",
+        (orig_invocation_id, job_id, attempt, task_id, owner_id, repo_id, utc_day),
     ).fetchone()
     if canon is not None:
         c_state, c_cnt, c_sp, c_cost, c_ep, c_set = (
@@ -143,11 +147,20 @@ def _upsert_conflict_row(
             canon[5],
         )
         m_sp = max(c_sp, spawned)
-        m_state = "outcome_unknown" if (state == "outcome_unknown" or c_state == "outcome_unknown") else (
-            "settled" if (state == "settled" or c_state == "settled") else state
-        )
-        m_cnt = 1 if (m_state == "outcome_unknown" or m_sp == 1) else max(c_cnt, counted)
-        m_cost = cost_usd if (c_cost == "unknown" and cost_usd != "unknown") else c_cost
+        if c_state == "settled" and c_cost != "unknown":
+            m_state, m_cost = "settled", c_cost
+        elif state == "settled" and cost_usd != "unknown":
+            m_state, m_cost = "settled", cost_usd
+        elif c_state == "outcome_unknown" or state == "outcome_unknown":
+            m_state = "outcome_unknown"
+            m_cost = c_cost if c_cost != "unknown" else cost_usd
+        elif c_state == "settled" or state == "settled":
+            m_state = "settled"
+            m_cost = c_cost if c_cost != "unknown" else cost_usd
+        else:
+            m_state = c_state
+            m_cost = c_cost if c_cost != "unknown" else cost_usd
+        m_cnt = 1 if (m_state == "outcome_unknown" or m_sp == 1 or m_cost != "unknown") else max(c_cnt, counted)
         m_ep = max(c_ep, writer_epoch)
         m_set = c_set if c_set is not None else settled_at
         staged_policy_db.execute(
@@ -155,7 +168,7 @@ def _upsert_conflict_row(
             "spawned = ?, cost_usd = ?, settled_at = ? WHERE invocation_id = ?",
             (m_ep, m_state, m_cnt, m_sp, m_cost, m_set, orig_invocation_id),
         )
-        return
+        return True
 
     cid = _canonical_conflict_id(
         orig_invocation_id=orig_invocation_id,
@@ -172,10 +185,15 @@ def _upsert_conflict_row(
         "ON CONFLICT(conflict_id) DO UPDATE SET "
         "writer_epoch = MAX(skill_review_restore_conflicts.writer_epoch, excluded.writer_epoch), "
         "spawned = MAX(skill_review_restore_conflicts.spawned, excluded.spawned), "
-        "state = CASE WHEN skill_review_restore_conflicts.state = 'settled' THEN 'settled' "
+        "state = CASE WHEN (skill_review_restore_conflicts.state = 'settled' AND "
+        "skill_review_restore_conflicts.cost_usd != 'unknown') THEN 'settled' "
+        "WHEN (excluded.state = 'settled' AND excluded.cost_usd != 'unknown') THEN 'settled' "
         "WHEN excluded.state = 'outcome_unknown' OR skill_review_restore_conflicts.state = 'outcome_unknown' "
-        "THEN 'outcome_unknown' ELSE excluded.state END, "
+        "THEN 'outcome_unknown' "
+        "WHEN excluded.state = 'settled' OR skill_review_restore_conflicts.state = 'settled' THEN 'settled' "
+        "ELSE skill_review_restore_conflicts.state END, "
         "counted = CASE WHEN excluded.state = 'outcome_unknown' OR excluded.spawned = 1 "
+        "OR excluded.cost_usd != 'unknown' "
         "THEN 1 ELSE MAX(skill_review_restore_conflicts.counted, excluded.counted) END, "
         "cost_usd = CASE WHEN skill_review_restore_conflicts.cost_usd != 'unknown' "
         "THEN skill_review_restore_conflicts.cost_usd ELSE excluded.cost_usd END, "
@@ -185,6 +203,34 @@ def _upsert_conflict_row(
             writer_epoch, state, counted, spawned, cost_usd, reserved_at, settled_at, conflict_reason,
         ),
     )
+    return False
+
+
+def _replay_conflict_rows(
+    staged_policy_db: sqlite3.Connection,
+    rows: list[tuple[object, ...]],
+    scopes_to_lock: set[tuple[str, str, str]],
+) -> None:
+    for crow in rows:
+        _upsert_conflict_row(
+            staged_policy_db,
+            orig_invocation_id=str(crow[1]),
+            job_id=str(crow[2]),
+            attempt=int(str(crow[3])),
+            task_id=str(crow[4]),
+            owner_id=str(crow[5]),
+            repo_id=str(crow[6]),
+            utc_day=str(crow[7]),
+            writer_epoch=int(str(crow[8])),
+            state=str(crow[9]),
+            counted=int(str(crow[10])),
+            spawned=int(str(crow[11])),
+            cost_usd=str(crow[12]),
+            reserved_at=str(crow[13]),
+            settled_at=crow[14],
+            conflict_reason=str(crow[15]),
+        )
+        scopes_to_lock.add((str(crow[5]), str(crow[6]), str(crow[7])))
 
 
 def _merge_live_invocation_row(
@@ -342,6 +388,14 @@ class SkillReviewPolicyRestoreStageHook:
         _ensure_restore_conflicts_table(staged_policy_db)
         _ensure_rollover_cols(staged_policy_db)
         staged_tables = _table_set(staged_policy_db)
+        staged_conflicts = [
+            tuple(r)
+            for r in staged_policy_db.execute(
+                f"SELECT {_CONFLICT_COLS} FROM {_RESTORE_CONFLICTS_TABLE}"
+            ).fetchall()
+        ]
+        if staged_conflicts:
+            staged_policy_db.execute(f"DELETE FROM {_RESTORE_CONFLICTS_TABLE}")
         stamp = utc_timestamp(now)
         today_utc = now.astimezone(UTC).strftime("%Y-%m-%d")
         lock_epoch = max(1, trust_generation)
@@ -367,6 +421,7 @@ class SkillReviewPolicyRestoreStageHook:
         )
 
         if live_policy_db is None or not os.path.lexists(live_policy_db):
+            _replay_conflict_rows(staged_policy_db, staged_conflicts, set())
             _lock_staged_scopes(
                 staged_policy_db, staged_tables, today_utc=today_utc,
                 reason="policy_restore_live_missing", restore_epoch=lock_epoch, stamp=stamp,
@@ -399,6 +454,7 @@ class SkillReviewPolicyRestoreStageHook:
                     ).fetchall()
                 ]
         except (BrainError, sqlite3.DatabaseError):
+            _replay_conflict_rows(staged_policy_db, staged_conflicts, set())
             _lock_staged_scopes(
                 staged_policy_db, staged_tables, today_utc=today_utc,
                 reason="policy_restore_live_corrupt", restore_epoch=lock_epoch, stamp=stamp,
@@ -426,36 +482,10 @@ class SkillReviewPolicyRestoreStageHook:
                 scopes_to_lock=scopes_to_lock,
                 stamp=stamp,
             )
-        # Carry forward any prior restore conflict records deduplicated against canonical invocations
-        for crow in live_conflicts:
-            _upsert_conflict_row(
-                staged_policy_db,
-                orig_invocation_id=str(crow[1]),
-                job_id=str(crow[2]),
-                attempt=int(str(crow[3])),
-                task_id=str(crow[4]),
-                owner_id=str(crow[5]),
-                repo_id=str(crow[6]),
-                utc_day=str(crow[7]),
-                writer_epoch=int(str(crow[8])),
-                state=str(crow[9]),
-                counted=int(str(crow[10])),
-                spawned=int(str(crow[11])),
-                cost_usd=str(crow[12]),
-                reserved_at=str(crow[13]),
-                settled_at=crow[14],
-                conflict_reason=str(crow[15]),
-            )
-            scopes_to_lock.add((str(crow[5]), str(crow[6]), str(crow[7])))
-        staged_policy_db.execute(
-            f"DELETE FROM {_RESTORE_CONFLICTS_TABLE} WHERE EXISTS ("
-            "SELECT 1 FROM skill_review_invocations AS i "
-            "WHERE i.invocation_id = skill_review_restore_conflicts.orig_invocation_id "
-            "AND i.job_id = skill_review_restore_conflicts.job_id "
-            "AND i.attempt = skill_review_restore_conflicts.attempt "
-            "AND i.owner_id = skill_review_restore_conflicts.owner_id "
-            "AND i.repo_id = skill_review_restore_conflicts.repo_id)"
-        )
+        # Replay both pre-existing staged conflicts & live conflicts onto canonical SHA-256 keys,
+        # merging equivalent 7-tuple conflicts with stronger evidence into skill_review_invocations.
+        _replay_conflict_rows(staged_policy_db, staged_conflicts, scopes_to_lock)
+        _replay_conflict_rows(staged_policy_db, live_conflicts, scopes_to_lock)
         # Lock scopes for any snapshot-only rows absent from live_db (history divergence)
         for srow in staged_all:
             if str(srow[0]) not in matched_staged_ids:

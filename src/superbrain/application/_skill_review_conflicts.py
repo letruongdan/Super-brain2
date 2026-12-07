@@ -7,7 +7,6 @@ from typing import Literal
 
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
-    TERMINAL_JOB_STATES,
     JobRecord,
     JobState,
 )
@@ -52,6 +51,7 @@ def _match_active_slot_outcome(
     active_job_scope: tuple[str, str | None, str | None],
     active_job_state: JobState,
     active_job_id: str,
+    active_win_task_id: str | None,
     active_win_binding: tuple[str, str, str, str, str] | None,
     active_win_digest: str | None,
     trigger_source: str,
@@ -65,6 +65,7 @@ def _match_active_slot_outcome(
     binding_ok = (
         active_job_kind == SKILL_REVIEW_JOB_KIND
         and active_job_scope == (owner_id, repo_id, checkout_id)
+        and active_win_task_id == slot.task_id
         and active_win_binding == expected_binding
         and active_win_digest == slot.active_window_digest
     )
@@ -102,10 +103,16 @@ def _match_terminal_slot_outcome(
     expected_binding: tuple[str, str, str, str, str],
     win_digest: str,
 ) -> SkillReviewAdmissionResult | None:
+    expected_states = (
+        (JobState.CANCELLED,)
+        if slot.last_terminal_outcome == "discarded"
+        else (JobState.CANCELLED, JobState.FAILED)
+    )
     if (
         last_win is None
         or term_job is None
         or slot.last_terminal_outcome not in ("discarded", "cancelled")
+        or last_win.task_id != slot.task_id
         or last_win.status != slot.last_terminal_outcome
         or last_win.source_window_digest != win_digest
         or (
@@ -118,7 +125,7 @@ def _match_terminal_slot_outcome(
         != expected_binding
         or term_job.kind != SKILL_REVIEW_JOB_KIND
         or (term_job.owner_id, term_job.repo_id, term_job.checkout_id) != (owner_id, repo_id, checkout_id)
-        or term_job.state not in TERMINAL_JOB_STATES
+        or term_job.state not in expected_states
     ):
         return None
     return SkillReviewAdmissionResult(
@@ -163,6 +170,7 @@ def _eval_active_slot(
         active_job_scope=(active_job.owner_id, active_job.repo_id, active_job.checkout_id),
         active_job_state=active_job.state,
         active_job_id=active_job.job_id,
+        active_win_task_id=None if active_win is None else active_win.task_id,
         active_win_binding=win_binding,
         active_win_digest=None if active_win is None else active_win.source_window_digest,
         trigger_source=trigger_source,
@@ -197,7 +205,7 @@ def resolve_admission_revision_conflict(
     marker = review_store.tx_read_marker(tx, task_id)
     if marker is not None:
         m_bind = (marker.owner_id, marker.repo_id, marker.checkout_id, marker.session_ref, marker.principal_id)
-        if m_bind != expected_binding:
+        if marker.task_id != task_id or m_bind != expected_binding:
             return None
         if marker.marker_kind == "history_unknown":
             return SkillReviewAdmissionResult(
@@ -225,7 +233,7 @@ def resolve_admission_revision_conflict(
         )
 
     slot = review_store.tx_read_slot_for_reuse(tx, task_id)
-    if slot is None:
+    if slot is None or slot.task_id != task_id:
         return None
     slot_binding = (slot.owner_id, slot.repo_id, slot.checkout_id, slot.session_ref, slot.principal_id)
     if slot_binding != expected_binding:

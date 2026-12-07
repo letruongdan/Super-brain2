@@ -194,12 +194,16 @@ def preflight_review(
     # 1. Check durable §8.10 markers FIRST before slot, window, or quota!
     marker = svc._review_store.read_marker(task_id)
     if marker is not None:
-        if (marker.owner_id, marker.repo_id, marker.checkout_id, marker.session_ref, marker.principal_id) != (
-            binding.owner_id,
-            binding.repo_id,
-            binding.checkout_id,
-            binding.session_ref,
-            binding.principal_id,
+        if (
+            marker.task_id != task_id
+            or (marker.owner_id, marker.repo_id, marker.checkout_id, marker.session_ref, marker.principal_id)
+            != (
+                binding.owner_id,
+                binding.repo_id,
+                binding.checkout_id,
+                binding.session_ref,
+                binding.principal_id,
+            )
         ):
             if trigger_source == "manual":
                 raise BrainError(ErrorCode.REVISION_CONFLICT, "marker binding conflict")
@@ -244,12 +248,16 @@ def preflight_review(
         binding.principal_id,
     )
     if slot is not None and (
-        slot.owner_id,
-        slot.repo_id,
-        slot.checkout_id,
-        slot.session_ref,
-        slot.principal_id,
-    ) != expected_binding:
+        slot.task_id != task_id
+        or (
+            slot.owner_id,
+            slot.repo_id,
+            slot.checkout_id,
+            slot.session_ref,
+            slot.principal_id,
+        )
+        != expected_binding
+    ):
         if trigger_source == "manual":
             raise BrainError(ErrorCode.REVISION_CONFLICT, "slot binding conflict")
         return SkillReviewAdmissionResult(

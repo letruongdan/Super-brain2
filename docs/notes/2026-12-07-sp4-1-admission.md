@@ -633,4 +633,81 @@
 - **Minor 2 (`_skill_review_lifecycle.py` `reconcile_pending_review_settlements`):** Restricted `needs_prov` unknown-cost replay condition strictly to `st is InvocationState.OUTCOME_UNKNOWN and t_cost != "unknown"` (never re-selecting already-settled `InvocationState.SETTLED` windows).
 - **Minor 3 (`_skill_review_store.py` `tx_check_succeed_preconditions`):** When `tasks.holder_session_ref IS NULL`, fails closed (`"binding_mismatch"`) if `session_task_events` table is absent as well as when `(win.task_id, win.session_ref)` link is missing.
 
+---
+
+## 7. Stage-2 Codex Review R4 `#336` 3-Part Fix Notes (`#1`–`#3` + Minors)
+
+### Stage-2 R4 `#1` [Important] — Conflict Equivalence Checks `(task_id, utc_day)` & Merges Stronger Usage on Restore
+
+1. **Invariant:** Restore deduplicates only invocation records that match across the full `(invocation_id, job_id, attempt, task_id, owner_id, repo_id, utc_day)` equivalence tuple and always preserves the strongest monotonic accounting evidence (`counted`, `spawned`, `cost_usd`, `state`, `writer_epoch`, `settled_at`).
+2. **Sibling sweep:** Checked `SkillReviewPolicyRestoreStageHook.on_stage_policy`, `_upsert_conflict_row`, `_replay_conflict_rows`, and `_merge_live_invocation_row` in `src/superbrain/storage/_policy_skill_review_restore.py`, plus `SkillReviewRestoreStageHook.on_stage_store` in `src/superbrain/storage/_skill_review_restore.py` and `read_skill_review_quota_status` / `settle_skill_review_invocation` in `src/superbrain/storage/_policy_skill_review.py` (all accounting queries sum `skill_review_invocations` + distinct `skill_review_restore_conflicts`).
+3. **Lens table:**
+
+| Lens | Status | Reason / Verification |
+|---|---|---|
+| 1. Crash between two durable steps | `holds` | Policy restore stages inside a single staged SQLite connection before swapping live `policy.db`; any exception aborts restore cleanly without partial conflict drops. |
+| 2. Restore, rollback and migration rewind state | `fixed here` | `_upsert_conflict_row` merges stronger evidence into canonical `skill_review_invocations` only on full 7-tuple equivalence, and `_replay_conflict_rows` replays both captured `staged_conflicts` and `live_conflicts` across `live_missing`, `live_corrupt`, and normal merge branches. |
+| 3. Old binaries, old data, version fences | `fixed here` | Capturing and clearing pre-existing `staged_conflicts` before replay normalizes legacy conflict IDs onto canonical SHA-256 `conflict_id`s across repeated `v11` restores. |
+| 4. Every path to the same invariant | `fixed here` | Both staged-conflict replay and live-conflict replay route exclusively through `_replay_conflict_rows -> _upsert_conflict_row`, removing the unmerged post-loop deletion path. |
+| 5. Concurrency, shutdown and cutoffs | `fixed here` | Cross-day (`utc_day`) mismatches are retained as distinct `skill_review_restore_conflicts` and keep their UTC-day scope locked instead of colliding or disappearing. |
+| 6. Authority, identity and scope | `fixed here` | Canonical match now requires identical `(orig_invocation_id, job_id, attempt, task_id, owner_id, repo_id, utc_day)`, preventing cross-task or cross-day conflation within the same `(owner_id, repo_id)`. |
+| 7. Fail closed at limits and on the unknown | `fixed here` | Stronger evidence (`state='outcome_unknown'`, `spawned=1`, concrete `cost_usd`, `counted=1`) is promoted monotonically (`settled` + known cost > `outcome_unknown` > `settled` > `reserved`) and mismatched tuples retain conflict + accounting locks. |
+| 8. What actually left, and to whom | `not applicable` | Reason: local `policy.db` restore conflict reconciliation without outbound provider or MCP payloads. |
+| 9. The world outside the daemon | `holds` | Verified across filesystem `create_policy_backup` + `restore_policy` round-trips for both staged-stronger and cross-`task_id`/cross-`utc_day` directions. |
+| 10. Evidence and oracles | `fixed here` | RED -> GREEN via `test_c2r4_f1_restore_conflict_cleanup_checks_task_day_and_merges_stronger_usage`; mutants `MC2R4_1a_conflict_merge_ignore_task_utc_day` and `MC2R4_1b_conflict_merge_skip_evidence_upgrade` killed (`rc=1`). |
+| 11. The document agrees with itself | `holds` | Matches `§19 #4` monotonic `skill_review` invocation accounting across policy restore and `v11` DR carry-forward rules. |
+
+---
+
+### Stage-2 R4 `#2` [Important] — Marker & Slot Reuse Verify `skill_review_windows.task_id`
+
+1. **Invariant:** A reused job's `skill_review_windows` record must belong to the requested `task_id` in addition to matching owner/repo/checkout/session/principal scope and window digest.
+2. **Sibling sweep:** Checked `verify_marker_intact_conn`, `tx_verify_marker_intact`, and `read_window_by_job` in `src/superbrain/storage/_skill_review_store.py`; `_match_active_slot_outcome`, `_match_terminal_slot_outcome`, `_eval_active_slot`, and `resolve_admission_revision_conflict` in `src/superbrain/application/_skill_review_conflicts.py`; `preflight_review` in `src/superbrain/application/_skill_review_preflight.py`; and `tx_admit_review_window` / `tx_finish_review_window` in `src/superbrain/storage/_skill_review_tx.py`.
+3. **Lens table:**
+
+| Lens | Status | Reason / Verification |
+|---|---|---|
+| 1. Crash between two durable steps | `holds` | Marker, slot, window, and job reads execute within one `KernelTx` transactional snapshot during conflict resolution and preflight. |
+| 2. Restore, rollback and migration rewind state | `fixed here` | Cross-task marker/window corruption after restore fails `verify_marker_intact_conn` (`str(wrow[0]) == marker.task_id`) cleanly into `skill_review_result_lost` rather than false `already_succeeded`. |
+| 3. Old binaries, old data, version fences | `holds` | Operates against `skill_review_windows.task_id` in existing `v14` schema with zero schema migration needed. |
+| 4. Every path to the same invariant | `fixed here` | Enforced consistently in `verify_marker_intact_conn` (marker path), `_match_active_slot_outcome` (active-slot path), `_match_terminal_slot_outcome` (terminal-slot path), and `slot.task_id == task_id` / `marker.task_id == task_id` guards in `preflight_review` and `resolve_admission_revision_conflict`. |
+| 5. Concurrency, shutdown and cutoffs | `fixed here` | Active and terminal slot reuse when two tasks share `(session_ref, owner_id, repo_id, checkout_id)` cannot alias onto another task's active or discarded window. |
+| 6. Authority, identity and scope | `fixed here` | Elevates `task_id` equality across marker, slot, and `skill_review_windows` alongside 5-tuple binding and job scope checks. |
+| 7. Fail closed at limits and on the unknown | `fixed here` | Corrupted cross-task active/terminal slots return `None -> REVISION_CONFLICT` while cross-task succeeded markers report `skill_review_result_lost` (`job_id` preserved for diagnostics). |
+| 8. What actually left, and to whom | `holds` | Prevents emitting another task's `job_id` or `result_ref` to direct service or MCP callers sharing a session. |
+| 9. The world outside the daemon | `not applicable` | Reason: evaluates persisted SQLite metadata inside store transactions without external process I/O. |
+| 10. Evidence and oracles | `fixed here` | RED -> GREEN via `test_c2r4_f2_marker_and_slot_reuse_verify_window_task_id`; mutants `MC2R4_2a_marker_skip_window_task_id`, `MC2R4_2b_active_slot_skip_win_task_id`, and `MC2R4_2c_terminal_slot_skip_win_task_id` killed (`rc=1`). |
+| 11. The document agrees with itself | `holds` | Matches `§8.10` one-slot-per-task isolation and per-`(task_id, binding)` marker invariants. |
+
+---
+
+### Stage-2 R4 `#3` [Important] — Terminal Slot Reuse Enforces Expected Terminal `JobState`
+
+1. **Invariant:** A reused terminal slot's `JobRecord.state` must match the persisted `last_terminal_outcome` and `skill_review_windows.status` (`JobState.CANCELLED` for `discarded`; `CANCELLED`/`FAILED` for `cancelled`, never `SUCCEEDED`).
+2. **Sibling sweep:** Checked `_match_terminal_slot_outcome` (`src/superbrain/application/_skill_review_conflicts.py`), `matches_terminal_retry` (`src/superbrain/storage/_skill_review_store.py` — already enforced `JobState.CANCELLED`), `tx_finish_review_window` (`src/superbrain/storage/_skill_review_tx.py`), and `preflight_review` (`src/superbrain/application/_skill_review_preflight.py`).
+3. **Lens table:**
+
+| Lens | Status | Reason / Verification |
+|---|---|---|
+| 1. Crash between two durable steps | `holds` | Evaluates slot, window, and terminal job state atomically inside `KernelTx`. |
+| 2. Restore, rollback and migration rewind state | `fixed here` | Rewound or corrupted state where a `discarded`/`cancelled` slot points to a `SUCCEEDED` job now fails closed (`REVISION_CONFLICT`) rather than surfacing `reused_terminal`. |
+| 3. Old binaries, old data, version fences | `holds` | Removed unused `TERMINAL_JOB_STATES` import; relies strictly on persisted `JobState` enum values and `v14` `last_terminal_outcome` values. |
+| 4. Every path to the same invariant | `fixed here` | Aligned `_match_terminal_slot_outcome` (`preflight_review` and `resolve_admission_revision_conflict`) with `tx_admit_review_window` / `matches_terminal_retry`: `expected_states = (JobState.CANCELLED,)` for `discarded` and `(JobState.CANCELLED, JobState.FAILED)` for `cancelled`. |
+| 5. Concurrency, shutdown and cutoffs | `holds` | W1->W2 retries and shutdown cancellations reuse terminal jobs only when `JobState` and window outcome agree. |
+| 6. Authority, identity and scope | `holds` | Continues verifying `last_win.task_id == slot.task_id`, 5-tuple binding, `SKILL_REVIEW_JOB_KIND`, and `(owner_id, repo_id, checkout_id)`. |
+| 7. Fail closed at limits and on the unknown | `fixed here` | Any `JobState.SUCCEEDED` (or `FAILED` when `discarded`) on a terminal slot fails closed (`return None -> REVISION_CONFLICT`). |
+| 8. What actually left, and to whom | `holds` | Never mislabels a succeeded job as `terminal_discarded` or `terminal_cancelled` in MCP or service responses. |
+| 9. The world outside the daemon | `not applicable` | Reason: inspects local job/slot/window state inside SQLite transactions without external I/O. |
+| 10. Evidence and oracles | `fixed here` | RED -> GREEN via `test_c2r4_f3_terminal_slot_rejects_succeeded_job_for_discarded_or_cancelled_slot`; mutant `MC2R4_3_terminal_slot_allow_succeeded_for_discarded` killed (`rc=1`). |
+| 11. The document agrees with itself | `holds` | Aligns terminal slot reuse with `tx_finish_review_window` terminal state mapping (`discarded`/`cancelled` <-> `CANCELLED`/`FAILED`, never `SUCCEEDED`). |
+
+---
+
+### Stage-2 R4 Minors (`Fixed Here`)
+
+- **Minor 1 (`_policy_skill_review.py` `settle_skill_review_invocation`):** Added `_ensure_rollover_cols(db)` inside the settlement transaction, matching `reserve_skill_review_invocation`, `rollback_skill_review_rollover`, `confirm_skill_review_rollover`, and `recover_stale_skill_review_invocations`.
+- **Minor 2 (`_policy_skill_review_restore.py` `on_stage_policy`):** Captured and cleared existing `skill_review_restore_conflicts` before live merge and replayed them via `_replay_conflict_rows`, normalizing any legacy `conflict_id` onto canonical SHA-256 `conflict_id` across `live_missing`, `live_corrupt`, and live-merge restore paths.
+- **Minor 3 (`tests/integration/test_sp4_review_admission.py` `test_c2r3_f1`):** Switched the post-reopen `D2` recovery step from direct `reconcile_pending_review_settlements` invocation to daemon composition startup entrypoint `reconcile_skill_review_for_runtime(rt=rt2, clock=clock)`.
+
+
 

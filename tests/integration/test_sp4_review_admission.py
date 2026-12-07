@@ -3893,7 +3893,6 @@ def test_c2r2_f6_direct_service_conflict_enforces_kind_scope_digest_and_reused_t
 
 def test_c2r3_f1_crash_between_policy_rollover_and_store_reserve_restores_d1(trusted_tmp: Path) -> None:
     """Stage-2 R3 #1: crash between policy rollover (D1->D2) & store reserve recovers D1 via reconciliation."""
-    from superbrain.application import _skill_review_lifecycle as slife
     from superbrain.application.jobs import JobService
     from superbrain.storage.idempotency import StagedKernelStore
 
@@ -3942,17 +3941,14 @@ def test_c2r3_f1_crash_between_policy_rollover_and_store_reserve_restores_d1(tru
     finally:
         rt.close()
 
-    # Reopen on D2 -> daemon reconciliation MUST restore D1 cleanly because store.db has 0 ProviderInvocation!
+    # Reopen on D2 -> daemon startup reconciliation MUST restore D1 cleanly because store.db has 0 ProviderInvocation!
     rt2 = reopen_kernel_job_runtime(root_path, store_id, os_)
     try:
-        rcpt2 = _load_receipt(_OPENROUTER_RECEIPT_PATH, observed_at=clock.now())
-        fp2 = _make_live_fingerprint(rcpt2)
-        svc2 = _build_skill_review_service(rt2, clock, rcpt=rcpt2, fp=fp2)
-        ks2 = StagedKernelStore(rt2.store, rt2.policy, writer_epoch=rt2.lease.epoch)
-        jsvc2 = JobService(ks2, ks2, rt2.policy, clock, writer_epoch=rt2.lease.epoch, accounting=rt2.policy)
-        slife.reconcile_pending_review_settlements(
-            review_store=svc2._review_store, policy=rt2.policy, job_svc=jsvc2, now=clock.now()
+        from superbrain.composition._daemon_handoff_factory import (
+            reconcile_skill_review_for_runtime,
         )
+
+        assert reconcile_skill_review_for_runtime(rt=rt2, clock=clock) == 2
         rec = rt2.policy.read_skill_review_invocation(adm1.job_id, 1)
         assert rec is not None and rec.utc_day == "2026-12-07"
         assert rt2.policy.read_skill_review_quota_status(
@@ -4322,5 +4318,261 @@ def test_c2r3_f5_conflict_resolver_checks_marker_kind_scope_and_terminal_job_sta
         assert res_b2 is None
     finally:
         rt.close()
+
+
+def test_c2r4_f1_restore_conflict_cleanup_checks_task_day_and_merges_stronger_usage(trusted_tmp: Path) -> None:
+    """Stage-2 R4 #1: restore dedup checks full 7-tuple (task_id, utc_day) & merges stronger conflict evidence."""
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp4-c2r4-f1"
+    rt = open_kernel_job_runtime(root_path, os_, role="sp4-c2r4-f1")
+    try:
+        store_id = rt.policy.store_id
+        rt.policy.set_skill_review_quota_config(owner_id="dan", repo_id="repo-1", enabled=True, max_reviews_per_day=10)
+        j1, inv1 = new_id(), new_id()
+        j2, inv2 = new_id(), new_id()
+        rt.policy.reserve_skill_review_invocation(
+            invocation_id=inv1, job_id=j1, attempt=1, task_id="t-snap",
+            owner_id="dan", repo_id="repo-1", utc_day="2026-12-07", writer_epoch=1, now=clock.now(),
+        )
+        rt.policy.settle_skill_review_invocation(
+            invocation_id=inv1, spawned=True, counted=True, cost_usd="0.05", now=clock.now(),
+        )
+        rt.policy.reserve_skill_review_invocation(
+            invocation_id=inv2, job_id=j2, attempt=1, task_id="t2",
+            owner_id="dan", repo_id="repo-1", utc_day="2026-12-07", writer_epoch=1, now=clock.now(),
+        )
+        bkp = create_policy_backup(rt.policy, os_, clock.now())
+
+        # Live has:
+        # 1) Conflict sharing (inv1, j1, 1, dan, repo-1) EXCEPT different (task_id='t-other', utc_day='2026-12-08')
+        # 2) Conflict matching EXACT 7-tuple of inv2 with STRONGER settled cost '0.27' (snapshot inv2 was reserved)
+        rt.policy._db.execute(
+            "INSERT INTO skill_review_restore_conflicts "
+            "(conflict_id, orig_invocation_id, job_id, attempt, task_id, owner_id, repo_id, utc_day, "
+            "writer_epoch, state, counted, spawned, cost_usd, reserved_at, settled_at, conflict_reason) "
+            "VALUES (?, ?, ?, 1, 't-other', 'dan', 'repo-1', '2026-12-08', 2, 'settled', 1, 1, '0.18', "
+            "'2026-12-08T01:00:00Z', '2026-12-08T01:01:00Z', 'key_or_id_collision')",
+            (new_id(), inv1, j1),
+        )
+        rt.policy._db.execute(
+            "INSERT INTO skill_review_restore_conflicts "
+            "(conflict_id, orig_invocation_id, job_id, attempt, task_id, owner_id, repo_id, utc_day, "
+            "writer_epoch, state, counted, spawned, cost_usd, reserved_at, settled_at, conflict_reason) "
+            "VALUES (?, ?, ?, 1, 't2', 'dan', 'repo-1', '2026-12-07', 2, 'settled', 1, 1, '0.27', "
+            "'2026-12-07T10:00:00Z', '2026-12-07T10:01:00Z', 'key_or_id_collision')",
+            (new_id(), inv2, j2),
+        )
+        rt.policy._db.commit()
+    finally:
+        rt.close()
+
+    clock.advance(dt.timedelta(seconds=5))
+    with maintenance_lease(root_path, os_) as (root, lease):
+        restore_policy(
+            root, lease, os_, bkp, store_id=store_id, now=clock.now(), migrations=KERNEL_POLICY_MIGRATIONS
+        )
+
+    rt2 = reopen_kernel_job_runtime(root_path, store_id, os_)
+    try:
+        # Different (task_id, utc_day) conflict MUST NOT be deleted!
+        assert rt2.policy.read_skill_review_quota_status(
+            owner_id="dan", repo_id="repo-1", utc_day="2026-12-08"
+        ).used_today == 1
+        # Same 7-tuple conflict MUST merge its stronger cost '0.27' & settled state into canonical inv2!
+        rec2 = rt2.policy.read_skill_review_invocation(j2, 1)
+        assert rec2 is not None and rec2.state == "settled" and rec2.spawned is True and rec2.cost_usd == "0.27"
+    finally:
+        rt2.close()
+
+
+def test_c2r4_f2_marker_and_slot_reuse_verify_window_task_id(trusted_tmp: Path) -> None:
+    """Stage-2 R4 #2: marker intactness, active slot reuse, & terminal slot reuse reject cross-task windows."""
+    from superbrain.application import _skill_review_preflight as spreflight
+    from superbrain.storage.idempotency import StagedKernelStore
+
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp4-c2r4-f2"
+    rt = open_kernel_job_runtime(root_path, os_, role="sp4-c2r4-f2")
+    try:
+        cred, ws, s1, t1, seg1, rcpt = _seed_review_workspace(rt, clock, trusted_tmp / "sp4-c2r4-f2-chk")
+        # Create second task t2 sharing the EXACT same ended session & scope (s1, owner, repo, checkout, principal)
+        sessions = SessionStore(rt.store, rt.policy)
+        t2 = f"task-r4f2-b-{new_id()[:6]}"
+        sessions.ensure_task_handoff(
+            task_id=t2, repo_id=ws.repo_id, checkout_id=ws.checkout_id, session_ref=s1, now=clock.now()
+        )
+        _record_exposed_event(
+            rt, clock, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            principal_id=cred.principal.principal_id, session_ref=s1,
+            task_id=t1, segment_id=seg1, stream="s-r4f2-1", seq=1,
+            payload={"tool": "Edit", "signal": "error_fixed"},
+        )
+        _record_exposed_event(
+            rt, clock, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            principal_id=cred.principal.principal_id, session_ref=s1,
+            task_id=t2, segment_id=seg1, stream="s-r4f2-2", seq=1,
+            payload={"tool": "Edit", "signal": "error_fixed"},
+        )
+        fp = _make_live_fingerprint(rcpt)
+        svc = _build_skill_review_service(rt, clock, rcpt=rcpt, fp=fp)
+        ks = StagedKernelStore(rt.store, rt.policy, writer_epoch=rt.lease.epoch)
+
+        # Finish t2 cleanly (succeeded_no_candidate), then inject marker on t1 pointing to t2's job_id
+        adm2 = svc.trigger_post_session_review(
+            owner_id=cred.principal.owner_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=t2, session_ref=s1, principal=cred.principal,
+        )
+        assert adm2.admitted and adm2.job_id is not None
+        svc.finish_no_candidate(job_id=adm2.job_id)
+        win2 = svc._review_store.read_window_by_job(adm2.job_id)
+        assert win2 is not None
+        rt.store._db.execute(
+            "INSERT INTO skill_review_markers (task_id, owner_id, repo_id, checkout_id, session_ref, "
+            "principal_id, marker_kind, job_id, source_window_digest, restore_epoch, recorded_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'succeeded_no_candidate', ?, ?, 0, '2026-12-07T10:00:00Z')",
+            (
+                t1, cred.principal.owner_id, ws.repo_id, ws.checkout_id, s1,
+                cred.principal.principal_id, adm2.job_id, win2.source_window_digest,
+            ),
+        )
+        rt.store._db.commit()
+        b1 = svc._review_store.resolve_task_session_binding(task_id=t1)
+        assert b1 is not None
+        res_m = ks.transact(
+            lambda tx: spreflight.resolve_admission_revision_conflict(
+                svc._review_store, tx, trigger_source="manual",
+                owner_id=cred.principal.owner_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+                task_id=t1, binding=b1, win_digest=win2.source_window_digest,
+            )
+        )
+        assert res_m is not None and res_m.status == "result_lost"
+
+        # Now clear marker on t1 & test terminal slot pointing to t2's discarded window, then active t2 window
+        rt.store._db.execute("DELETE FROM skill_review_markers WHERE task_id = ?", (t1,))
+        t3 = f"task-r4f2-c-{new_id()[:6]}"
+        sessions.ensure_task_handoff(
+            task_id=t3, repo_id=ws.repo_id, checkout_id=ws.checkout_id, session_ref=s1, now=clock.now()
+        )
+        _record_exposed_event(
+            rt, clock, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            principal_id=cred.principal.principal_id, session_ref=s1,
+            task_id=t3, segment_id=seg1, stream="s-r4f2-3", seq=1,
+            payload={"tool": "Edit", "signal": "error_fixed"},
+        )
+        adm3 = svc.trigger_post_session_review(
+            owner_id=cred.principal.owner_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=t3, session_ref=s1, principal=cred.principal,
+        )
+        assert adm3.admitted and adm3.job_id is not None
+        win3 = svc._review_store.read_window_by_job(adm3.job_id)
+        assert win3 is not None
+        rt.store._db.execute(
+            "UPDATE skill_review_slots SET active_job_id = NULL WHERE task_id = ?",
+            (t3,),
+        )
+        rt.store._db.execute(
+            "INSERT INTO skill_review_slots (task_id, owner_id, repo_id, checkout_id, session_ref, "
+            "principal_id, active_job_id, active_window_no, active_window_digest, last_window_no, "
+            "last_window_event_refs_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 0, '[]', ?)",
+            (
+                t1, cred.principal.owner_id, ws.repo_id, ws.checkout_id, s1,
+                cred.principal.principal_id, adm3.job_id, win3.source_window_digest, "2026-12-07T10:00:00Z",
+            ),
+        )
+        rt.store._db.commit()
+        res_act = ks.transact(
+            lambda tx: spreflight.resolve_admission_revision_conflict(
+                svc._review_store, tx, trigger_source="manual",
+                owner_id=cred.principal.owner_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+                task_id=t1, binding=b1, win_digest=win3.source_window_digest,
+            )
+        )
+        assert res_act is None
+
+        rt.store._db.execute("UPDATE skill_review_slots SET active_job_id = NULL WHERE task_id = ?", (t1,))
+        rt.store._db.execute("UPDATE skill_review_slots SET active_job_id = ? WHERE task_id = ?", (adm3.job_id, t3))
+        rt.store._db.commit()
+        svc.finish_discarded(job_id=adm3.job_id, reason="parse_error", invocation_spawned=False)
+        rt.store._db.execute(
+            "UPDATE skill_review_slots SET active_job_id = NULL, active_window_no = NULL, "
+            "active_window_digest = NULL, last_window_no = 1, last_terminal_outcome = 'discarded', "
+            "last_terminal_job_id = ? WHERE task_id = ?",
+            (adm3.job_id, t1),
+        )
+        rt.store._db.commit()
+        res_term = ks.transact(
+            lambda tx: spreflight.resolve_admission_revision_conflict(
+                svc._review_store, tx, trigger_source="manual",
+                owner_id=cred.principal.owner_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+                task_id=t1, binding=b1, win_digest=win3.source_window_digest,
+            )
+        )
+        assert res_term is None
+    finally:
+        rt.close()
+
+
+def test_c2r4_f3_terminal_slot_rejects_succeeded_job_for_discarded_or_cancelled_slot(trusted_tmp: Path) -> None:
+    """Stage-2 R4 #3: discarded/cancelled terminal slot reuse rejects JobState.SUCCEEDED & mismatch."""
+    from superbrain.application import _skill_review_preflight as spreflight
+    from superbrain.application.jobs import JobService
+    from superbrain.core.kernel import JobOutcome
+    from superbrain.storage.idempotency import StagedKernelStore
+
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp4-c2r4-f3"
+    rt = open_kernel_job_runtime(root_path, os_, role="sp4-c2r4-f3")
+    try:
+        cred, ws, s1, t1, seg1, rcpt = _seed_review_workspace(rt, clock, trusted_tmp / "sp4-c2r4-f3-chk")
+        _record_exposed_event(
+            rt, clock, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            principal_id=cred.principal.principal_id, session_ref=s1,
+            task_id=t1, segment_id=seg1, stream="s-r4f3", seq=1,
+            payload={"tool": "Edit", "signal": "error_fixed"},
+        )
+        fp = _make_live_fingerprint(rcpt)
+        svc = _build_skill_review_service(rt, clock, rcpt=rcpt, fp=fp)
+        ks = StagedKernelStore(rt.store, rt.policy, writer_epoch=rt.lease.epoch)
+        jsvc = JobService(ks, ks, rt.policy, clock, writer_epoch=rt.lease.epoch)
+
+        adm = svc.trigger_post_session_review(
+            owner_id=cred.principal.owner_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=t1, session_ref=s1, principal=cred.principal,
+        )
+        assert adm.admitted and adm.job_id is not None
+        lease = jsvc.lease_next_for_kinds(rt.lease.epoch, clock.now(), ("skill_review",))
+        assert lease is not None
+        jsvc.start(lease)
+        jsvc.complete(lease, JobOutcome.success())
+        win = svc._review_store.read_window_by_job(adm.job_id)
+        assert win is not None
+        b1 = svc._review_store.resolve_task_session_binding(task_id=t1)
+        assert b1 is not None
+
+        for outcome in ("discarded", "cancelled"):
+            rt.store._db.execute(
+                "UPDATE skill_review_windows SET status = ? WHERE job_id = ?", (outcome, adm.job_id)
+            )
+            rt.store._db.execute(
+                "UPDATE skill_review_slots SET active_job_id = NULL, active_window_no = NULL, "
+                "active_window_digest = NULL, last_window_no = 1, last_terminal_outcome = ?, "
+                "last_terminal_job_id = ? WHERE task_id = ?",
+                (outcome, adm.job_id, t1),
+            )
+            rt.store._db.commit()
+            res = ks.transact(
+                lambda tx: spreflight.resolve_admission_revision_conflict(
+                    svc._review_store, tx, trigger_source="manual",
+                    owner_id=cred.principal.owner_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+                    task_id=t1, binding=b1, win_digest=win.source_window_digest,
+                )
+            )
+            assert res is None, f"outcome={outcome} accepted JobState.SUCCEEDED!"
+    finally:
+        rt.close()
+
 
 

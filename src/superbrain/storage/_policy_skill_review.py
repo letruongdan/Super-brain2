@@ -288,6 +288,7 @@ class PolicySkillReviewMixin:
             cost_usd = require_decimal(cost_usd)
         stamp = utc_timestamp(now)
         with self._immediate() as db:
+            _ensure_rollover_cols(db)
             row = db.execute(
                 f"SELECT {_INV_COLS} FROM skill_review_invocations WHERE invocation_id = ?",
                 (invocation_id,),

@@ -174,7 +174,7 @@ def verify_marker_intact_conn(
         return False, state
     wrow = (
         conn.execute(
-            "SELECT owner_id, repo_id, checkout_id, session_ref, principal_id, source_window_digest, "
+            "SELECT task_id, owner_id, repo_id, checkout_id, session_ref, principal_id, source_window_digest, "
             "status, result_skill_id, result_revision_epoch, result_revision, result_digest "
             "FROM skill_review_windows WHERE job_id = ?",
             (marker.job_id,),
@@ -184,7 +184,7 @@ def verify_marker_intact_conn(
     )
     if wrow is None:
         return False, state
-    win_binding = (str(wrow[0]), str(wrow[1]), str(wrow[2]), str(wrow[3]), str(wrow[4]))
+    win_binding = (str(wrow[1]), str(wrow[2]), str(wrow[3]), str(wrow[4]), str(wrow[5]))
     marker_binding = (
         marker.owner_id,
         marker.repo_id,
@@ -192,20 +192,20 @@ def verify_marker_intact_conn(
         marker.session_ref,
         marker.principal_id,
     )
-    if win_binding != marker_binding:
+    if str(wrow[0]) != marker.task_id or win_binding != marker_binding:
         return False, state
-    if marker.source_window_digest is not None and str(wrow[5]) != marker.source_window_digest:
+    if marker.source_window_digest is not None and str(wrow[6]) != marker.source_window_digest:
         return False, state
     if marker.marker_kind == "succeeded_no_candidate":
-        ok_no_cand = str(wrow[6]) == "succeeded_no_candidate" and wrow[10] is None and marker.result_ref is None
+        ok_no_cand = str(wrow[7]) == "succeeded_no_candidate" and wrow[11] is None and marker.result_ref is None
         return ok_no_cand, state
-    if marker.result_ref is None or str(wrow[6]) != marker.marker_kind or jrow[5] is None:
+    if marker.result_ref is None or str(wrow[7]) != marker.marker_kind or jrow[5] is None:
         return False, state
     if (
-        str(wrow[7]) != marker.result_ref.skill_id
-        or int(str(wrow[8])) != marker.result_ref.revision_epoch
-        or int(str(wrow[9])) != marker.result_ref.revision
-        or str(wrow[10]) != marker.result_ref.digest
+        str(wrow[8]) != marker.result_ref.skill_id
+        or int(str(wrow[9])) != marker.result_ref.revision_epoch
+        or int(str(wrow[10])) != marker.result_ref.revision
+        or str(wrow[11]) != marker.result_ref.digest
     ):
         return False, state
     if not has_table(conn, "skill_revisions"):
