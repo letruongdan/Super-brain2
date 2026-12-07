@@ -142,7 +142,8 @@ class TaskLineageProjection:
         db.execute(
             f"CREATE TABLE {prefix}sources (task_id TEXT NOT NULL, owner_id TEXT NOT NULL, repo_id TEXT NOT NULL,"
             " source_kind TEXT NOT NULL, source_id TEXT NOT NULL, source_revision INTEGER NOT NULL,"
-            " source_digest TEXT NOT NULL, sequence INTEGER NOT NULL,"
+            " source_digest TEXT NOT NULL, source_revision_epoch INTEGER NOT NULL DEFAULT -1,"
+            " sequence INTEGER NOT NULL,"
             f" PRIMARY KEY (task_id, {_m._SOURCE_COLUMNS}))"
         )
         db.execute(f"CREATE TABLE {prefix}unknown (task_id TEXT PRIMARY KEY, sequence INTEGER NOT NULL)")
@@ -156,7 +157,7 @@ class TaskLineageProjection:
         elif entry.kind == "lineage.task_source_added":
             db.execute(
                 f"INSERT OR IGNORE INTO {prefix}sources (task_id, {_m._SOURCE_COLUMNS}, sequence)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (task_id, *_m._source_values(entry), entry.sequence),
             )
         else:
@@ -191,7 +192,8 @@ class FieldLineageProjection:
         db.execute(
             f"CREATE TABLE {prefix}sources (task_id TEXT NOT NULL, field_path_digest TEXT NOT NULL,"
             " owner_id TEXT NOT NULL, repo_id TEXT NOT NULL, source_kind TEXT NOT NULL, source_id TEXT NOT NULL,"
-            " source_revision INTEGER NOT NULL, source_digest TEXT NOT NULL, sequence INTEGER NOT NULL,"
+            " source_revision INTEGER NOT NULL, source_digest TEXT NOT NULL,"
+            " source_revision_epoch INTEGER NOT NULL DEFAULT -1, sequence INTEGER NOT NULL,"
             f" PRIMARY KEY (task_id, field_path_digest, {_m._SOURCE_COLUMNS}))"
         )
         db.execute(
@@ -209,7 +211,7 @@ class FieldLineageProjection:
             return
         db.execute(
             f"INSERT OR IGNORE INTO {prefix}sources (task_id, field_path_digest, {_m._SOURCE_COLUMNS}, sequence)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (task_id, path_digest, *_m._source_values(entry), entry.sequence),
         )
 

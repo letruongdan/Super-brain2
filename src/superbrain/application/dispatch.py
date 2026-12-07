@@ -66,7 +66,9 @@ def submit_episode_scope(call: Call, snapshot: Callable[[], AuthSnapshot]) -> Sc
 _STORED_KIND_ACTIONS: dict[str, str] = {
     "delivery_result": "prepare_task",
     "artifact_result": "get_artifact",
+    "skill_artifact_result": "get_artifact",
     "episode_result": "submit_episode",
+    "skill_episode_result": "submit_episode",
     "outcome_result": "record_outcome",
     "doctor_run": "get_health",
 }
@@ -334,7 +336,7 @@ class KernelDispatcher:
                 resolve_send_attempt=resolver,
             ):
                 # Keep inaccessible episodes indistinguishable from missing ones (§7.4).
-                if row.refs and row.refs[0].kind == "episode_result":
+                if row.refs and row.refs[0].kind in {"episode_result", "skill_episode_result"}:
                     self.render_current(
                         StoredResult(result_id=row.result_id, assignment_id=row.assignment_id, refs=row.refs),
                         principal,
@@ -444,6 +446,10 @@ class KernelDispatcher:
             crashpoint("kernel.after_commit_before_response")
             if call.tool == "submit_episode" and ("handoff" in call.arguments or "takeover" in call.arguments):
                 crashpoint("handoff.after_commit_before_ack")
+            if call.tool == "submit_episode" and any(
+                k in call.arguments for k in ("skill_draft", "skill_patch", "skill_pin")
+            ):
+                crashpoint("skill.after_commit_before_ack")
             if self._on_commit_completed is not None:
                 try:
                     self._on_commit_completed(stored)

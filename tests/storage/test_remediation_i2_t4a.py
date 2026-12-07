@@ -678,7 +678,20 @@ def test_r02_replay_after_snapshot_quarantine_preserves_provenance_and_omits_sna
         assert initial["snapshot_status"] == "available"
         assert initial["degraded_codes"] == []
         assert initial["skills"] == [
-            {"kind": "skill", "id": "skill-r02a", "revision": 1, "digest": skill_ok_ref.digest, "status": "ok"}
+            {
+                "kind": "skill",
+                "id": "skill-r02a",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": skill_ok_ref.digest,
+                "scope": "project",
+                "source": "agent_reported",
+                "promoted": False,
+                "family_id": "skill-r02a",
+                "variant_id": "default",
+                "summary": "skill-r02a",
+                "status": "ok",
+            }
         ]
         assert initial["lessons"] == [
             {"kind": "lesson", "id": "lesson-r02a", "revision": 1, "digest": lesson_quar_ref.digest, "status": "ok"}

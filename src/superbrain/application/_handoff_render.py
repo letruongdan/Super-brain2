@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from superbrain.application import handoff_service as _m
-from superbrain.core.canonical import digest_bytes
+from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     Principal,
     Scope,
 )
+from superbrain.domain.continuity.budget import utf8_byte_v1_tokens
 from superbrain.domain.continuity.handoff_model import HandoffFence
 from superbrain.domain.continuity.rendering import (
     render_handoff_l0,
@@ -193,17 +194,37 @@ def _render_delivery(
                     "status": "ok",
                 }
             )
+    degraded_codes: list[JsonValue] = list(rec.degraded_codes)
+    if self._skills is None:
+        skill_items: list[JsonValue] = []
+    elif self._skills.is_dr_locked():
+        skill_items = []
+        if "skill_revocation_history_unknown" not in degraded_codes:
+            degraded_codes.append("skill_revocation_history_unknown")
+    else:
+        skill_items = self._skills.read_delivered_l0_items(delivery_id, owner_id=principal.owner_id)
+    if continuity_items:
+        effective_budget = (
+            rec.context_budget_tokens if rec.context_budget_tokens is not None else _m._DEFAULT_BUDGET_TOKENS
+        )
+        skill_bytes = sum(len(canonical_json(item)) for item in skill_items)
+        cont_bytes = sum(len(canonical_json(item)) for item in continuity_items)
+        if (
+            utf8_byte_v1_tokens(cont_bytes) > effective_budget
+            or utf8_byte_v1_tokens(cont_bytes + skill_bytes) > effective_budget
+        ):
+            continuity_items = []
     return {
         "workspace_id": rec.repo_id,
         "checkout_id": rec.checkout_id,
         "source_snapshot_id": rec.source_snapshot_id,
         "snapshot_status": rec.snapshot_status,
-        "degraded_codes": list(rec.degraded_codes),
+        "degraded_codes": degraded_codes,
         "task_id": rec.task_id,
         "delivery_id": rec.delivery_id,
         "assignment_id": rec.assignment_id,
         "handoff_live": hdr.handoff_live.to_dict(),
-        "skills": [],
+        "skills": skill_items,
         "lessons": [],
         "continuity": continuity_items,
         "context": [],

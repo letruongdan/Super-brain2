@@ -8,6 +8,7 @@ import sqlite3
 import stat
 from collections.abc import Sequence
 from datetime import datetime
+from inspect import Parameter, signature
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
@@ -166,6 +167,7 @@ def stage_store_restore_effects(
     now: datetime,
     os_: OsAdapters,
     stage_hooks: Sequence[RestoreStageHook] = (),
+    live_db_path: Path | None = None,
 ) -> tuple[tuple[str, str], ...]:
     """Evaluate & release due holds inside staged ``brain.db``, write ``pending_restore_tombstones.json``, run hooks."""
     try:
@@ -234,13 +236,27 @@ def stage_store_restore_effects(
         os_.publisher.sync_directory(stage)
 
         for hook in stage_hooks:
-            hook.on_stage_store(
-                stage,
-                staged_db,
-                now=now,
-                restore_epoch=restore_epoch,
-                expired_holders=expired_holders,
+            hook_params = signature(hook.on_stage_store).parameters
+            accepts_live = "live_db_path" in hook_params or any(
+                p.kind is Parameter.VAR_KEYWORD for p in hook_params.values()
             )
+            if accepts_live:
+                hook.on_stage_store(  # type: ignore[call-arg]
+                    stage,
+                    staged_db,
+                    now=now,
+                    restore_epoch=restore_epoch,
+                    expired_holders=expired_holders,
+                    live_db_path=live_db_path,
+                )
+            else:
+                hook.on_stage_store(
+                    stage,
+                    staged_db,
+                    now=now,
+                    restore_epoch=restore_epoch,
+                    expired_holders=expired_holders,
+                )
     finally:
         staged_db.close()
 

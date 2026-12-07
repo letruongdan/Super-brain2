@@ -7,12 +7,17 @@ from datetime import datetime
 
 from superbrain.application import handoff_service as _m
 from superbrain.application.dispatch import PreparedEffect, submit_episode_scope
-from superbrain.application.lineage import admit_source_snapshot, resolve_binding
+from superbrain.application.lineage import admit_source_snapshot, record_task_lineage, resolve_binding
 from superbrain.application.privacy import filter_policy_for
-from superbrain.application.send_attempts import extract_projected_read_acks, record_projected_read_acks
+from superbrain.application.send_attempts import (
+    ProjectedReadAck,
+    extract_projected_read_acks,
+    record_projected_read_acks,
+)
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
+from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     Call,
     CallContext,
@@ -23,10 +28,45 @@ from superbrain.core.kernel import (
     require_opaque_id,
     require_positive_int,
 )
-from superbrain.domain.continuity.budget import validate_handoff_write_limits
+from superbrain.domain.continuity.budget import utf8_byte_v1_tokens, validate_handoff_write_limits
 from superbrain.domain.continuity.handoff_model import HandoffFence, parse_handoff_patch
 from superbrain.domain.continuity.merge_rules import apply_handoff_patch
+from superbrain.domain.continuity.rendering import render_handoff_l0
 from superbrain.ports.kernel import KernelTx
+
+
+def _record_episode_acks(
+    self: _m.HandoffKernelDomain,
+    tx: KernelTx,
+    *,
+    ctx: CallContext,
+    scope: Scope,
+    task_id: str,
+    repo_id: str,
+    projected_acks: tuple[ProjectedReadAck, ...],
+    now: datetime,
+) -> None:
+    if not projected_acks:
+        return
+    recorded_acks = record_projected_read_acks(
+        tx,
+        policy=self._policy,
+        principal=ctx.principal,
+        effective_scope=scope,
+        expected_task_id=task_id,
+        acks=projected_acks,
+        action="submit_episode",
+    )
+    if self._skills is not None and recorded_acks:
+        self._skills.tx_record_episode_skill_read_acks(
+            tx,
+            task_id=task_id,
+            owner_id=ctx.principal.owner_id,
+            repo_id=repo_id,
+            principal=ctx.principal,
+            recorded_acks=recorded_acks,
+            now=now,
+        )
 
 
 def _prepare_submit_episode(
@@ -49,14 +89,6 @@ def _prepare_submit_episode(
 
     flags = self._repo_flags(hdr.repo_id)
     fpolicy = filter_policy_for(flags)
-    session_ref = self._handoffs.bind_session_for_episode(
-        principal_id=ctx.principal.principal_id,
-        repo_id=hdr.repo_id,
-        checkout_id=hdr.checkout_id,
-        harness_id=ctx.principal.harness_id,
-        raw_session_id=raw_session_id,
-        now=now,
-    )
 
     raw_evidence = args.get("evidence", [])
     if not isinstance(raw_evidence, list):
@@ -74,6 +106,96 @@ def _prepare_submit_episode(
         if flags.manual_submission and raw_acks is not None
         else ()
     )
+
+    has_skill_op = any(k in args for k in ("skill_draft", "skill_patch", "skill_pin"))
+    if has_skill_op:
+        if self._skills is None:
+            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+        snap = self._policy.snapshot()
+        ws_ids = tuple(
+            v
+            for b in snap.checkouts.values()
+            if b.repo_id == hdr.repo_id
+            for v in (b.alias, b.repo_id, b.checkout_id)
+        )
+        chk_paths = tuple(b.checkout_path for b in snap.checkouts.values() if b.repo_id == hdr.repo_id)
+        episode_id = new_id()
+        skill_blobs, apply_skill_fn = self._skills.prepare_skill_episode(
+            args=args,
+            episode_id=episode_id,
+            owner_id=ctx.principal.owner_id,
+            repo_id=hdr.repo_id,
+            checkout_id=hdr.checkout_id,
+            principal=ctx.principal,
+            flags=flags,
+            workspace_identifiers=ws_ids,
+            checkout_paths=chk_paths,
+            now=now,
+        )
+        parent_lineage, parent_unknown = (
+            self._skills.skill_lineage_for_submission(args)
+            if flags.manual_submission
+            else (frozenset(), False)
+        )
+        all_blobs = tuple(b for _, b in evidence_items) + skill_blobs
+        session_ref = self._handoffs.bind_session_for_episode(
+            principal_id=ctx.principal.principal_id,
+            repo_id=hdr.repo_id,
+            checkout_id=hdr.checkout_id,
+            harness_id=ctx.principal.harness_id,
+            raw_session_id=raw_session_id,
+            now=now,
+        )
+
+        def _apply_skill(tx: KernelTx) -> StoredResult:
+            _record_episode_acks(
+                self,
+                tx,
+                ctx=ctx,
+                scope=scope,
+                task_id=task_id,
+                repo_id=hdr.repo_id,
+                projected_acks=projected_acks,
+                now=now,
+            )
+            if parent_lineage or parent_unknown:
+                record_task_lineage(tx, task_id, parent_lineage, unknown=parent_unknown)
+            mut_res = self._handoffs.tx_commit_handoff_mutation(
+                tx,
+                task_id=task_id,
+                owner_id=ctx.principal.owner_id,
+                repo_id=hdr.repo_id,
+                checkout_id=hdr.checkout_id,
+                principal_id=ctx.principal.principal_id,
+                harness_id=ctx.principal.harness_id,
+                session_ref=session_ref,
+                episode_id=episode_id,
+                base_revision=None,
+                expected_fence=None,
+                takeover=False,
+                takeover_acknowledge_active=False,
+                has_patch=False,
+                new_agent_bytes=None,
+                next_task_state=None,
+                evidence_items=evidence_items if flags.manual_submission else [],
+                manual_submission_enabled=flags.manual_submission,
+                now=now,
+            )
+            apply_skill_fn(tx, tuple(mut_res.evidence_ids))
+            return StoredResult(
+                result_id=episode_id,
+                assignment_id=None,
+                refs=(
+                    ObjectRef(
+                        kind="skill_episode_result",
+                        id=episode_id,
+                        revision=max(1, mut_res.revision or 1),
+                        digest=digest_bytes(episode_id.encode("utf-8")),
+                    ),
+                ),
+            )
+
+        return PreparedEffect(blobs=all_blobs, apply=_apply_skill)
 
     raw_patch = args.get("handoff")
     raw_base_rev = args.get("base_revision")
@@ -116,18 +238,26 @@ def _prepare_submit_episode(
     blobs_list: list[bytes] = [b for _, b in evidence_items]
     if agent_bytes is not None:
         blobs_list.append(agent_bytes)
+    session_ref = self._handoffs.bind_session_for_episode(
+        principal_id=ctx.principal.principal_id,
+        repo_id=hdr.repo_id,
+        checkout_id=hdr.checkout_id,
+        harness_id=ctx.principal.harness_id,
+        raw_session_id=raw_session_id,
+        now=now,
+    )
 
     def _apply(tx: KernelTx) -> StoredResult:
-        if projected_acks:
-            record_projected_read_acks(
-                tx,
-                policy=self._policy,
-                principal=ctx.principal,
-                effective_scope=scope,
-                expected_task_id=task_id,
-                acks=projected_acks,
-                action="submit_episode",
-            )
+        _record_episode_acks(
+            self,
+            tx,
+            ctx=ctx,
+            scope=scope,
+            task_id=task_id,
+            repo_id=hdr.repo_id,
+            projected_acks=projected_acks,
+            now=now,
+        )
         mut_res = self._handoffs.tx_commit_handoff_mutation(
             tx,
             task_id=task_id,
@@ -203,21 +333,80 @@ def _prepare_work_task(self: _m.HandoffKernelDomain, call: Call, ctx: CallContex
     flags = self._repo_flags(binding.repo_id)
     fpolicy = filter_policy_for(flags)
     filtered_payload = self._privacy.apply({"description": description}, fpolicy).value
-    goal_bytes: bytes | None = None
-    if create_task and isinstance(filtered_payload, Mapping):
-        filtered_desc = filtered_payload.get("description")
-        if isinstance(filtered_desc, str):
-            goal_bytes = filtered_desc.encode("utf-8")
+    raw_filtered_desc = filtered_payload.get("description") if isinstance(filtered_payload, Mapping) else None
+    filtered_desc: str = raw_filtered_desc if isinstance(raw_filtered_desc, str) else ""
+    goal_bytes: bytes | None = filtered_desc.encode("utf-8") if create_task and flags.manual_submission else None
     raw_snap_id = args.get("source_snapshot_id")
     source_snapshot_id = (
         require_opaque_id(raw_snap_id, label="source_snapshot_id") if raw_snap_id is not None else None
     )
     if source_snapshot_id is not None:
         snapshot_status = "available"
-        degraded_codes: tuple[str, ...] = _m._UNAVAILABLE_SECTION_CODES
+        base_codes: list[str] = list(_m._UNAVAILABLE_SECTION_CODES)
     else:
         snapshot_status = "unavailable"
-        degraded_codes = (_m._SNAPSHOT_UNAVAILABLE_CODE, *_m._UNAVAILABLE_SECTION_CODES)
+        base_codes = [_m._SNAPSHOT_UNAVAILABLE_CODE, *_m._UNAVAILABLE_SECTION_CODES]
+    raw_budget = args.get("context_budget_tokens", _m._DEFAULT_BUDGET_TOKENS)
+    budget_tokens = raw_budget if type(raw_budget) is int and raw_budget >= 1 else _m._DEFAULT_BUDGET_TOKENS
+    continuity_tokens = 0
+    omit_continuity = False
+    if (
+        not create_task
+        and existing is not None
+        and existing.handoff_live.revision_epoch is not None
+        and existing.handoff_live.revision is not None
+    ):
+        cont_entry = self._handoffs.render_delivery_handoff_l0(
+            task_id=task_id,
+            owner_id=ctx.principal.owner_id,
+            repo_id=binding.repo_id,
+            checkout_id=binding.checkout_id,
+            revision_epoch=existing.handoff_live.revision_epoch,
+            revision=existing.handoff_live.revision,
+            served_digest=None,
+            now=now,
+            render_l0=render_handoff_l0,
+        )
+        cont_item: dict[str, JsonValue] = (
+            {
+                "kind": "handoff",
+                "id": cont_entry.artifact_id,
+                "status": "redacted",
+                "reason": cont_entry.reason or "redacted",
+            }
+            if cont_entry.status == "redacted"
+            else {
+                "kind": "handoff",
+                "id": cont_entry.artifact_id,
+                "revision_epoch": cont_entry.revision_epoch,
+                "revision": cont_entry.revision,
+                "digest": cont_entry.digest,
+                "summary": cont_entry.summary,
+                "status": "ok",
+            }
+        )
+        measured_cont = utf8_byte_v1_tokens(len(canonical_json(cont_item)))
+        if measured_cont > budget_tokens:
+            omit_continuity = True
+            continuity_tokens = 0
+        else:
+            continuity_tokens = measured_cont
+    skill_budget_tokens = max(0, budget_tokens - continuity_tokens)
+    skill_nom = None
+    if self._skills is not None:
+        base_codes = [c for c in base_codes if c != "skills_unavailable"]
+        skill_nom = self._skills.nominate_for_work_task(
+            owner_id=ctx.principal.owner_id,
+            repo_id=binding.repo_id,
+            harness_id=ctx.principal.harness_id,
+            description=filtered_desc,
+            context_budget_tokens=skill_budget_tokens,
+        )
+        if skill_nom.pin_lost and "skill_pin_lost" not in base_codes:
+            base_codes.append("skill_pin_lost")
+        if skill_nom.dr_blocked and "skill_revocation_history_unknown" not in base_codes:
+            base_codes.append("skill_revocation_history_unknown")
+    degraded_codes = tuple(base_codes)
     delivery_id = new_id()
     blobs = (goal_bytes,) if goal_bytes is not None else ()
 
@@ -244,7 +433,22 @@ def _prepare_work_task(self: _m.HandoffKernelDomain, call: Call, ctx: CallContex
             exposure_evidence="none",
             degraded_codes=degraded_codes,
             now=now,
+            omit_continuity=omit_continuity,
+            context_budget_tokens=budget_tokens,
         )
+        if self._skills is not None and skill_nom is not None:
+            self._skills.tx_record_work_delivery(
+                tx,
+                delivery_id=delivery_id,
+                task_id=task_id,
+                owner_id=ctx.principal.owner_id,
+                repo_id=binding.repo_id,
+                checkout_id=binding.checkout_id,
+                principal=ctx.principal,
+                query_text=(filtered_desc if flags.manual_submission else ""),
+                selected_revisions=skill_nom.selected_revisions,
+                now=now,
+            )
         return StoredResult(
             result_id=delivery_id,
             assignment_id=None,
@@ -265,6 +469,18 @@ def _prepare_get_artifact(
     self: _m.HandoffKernelDomain, call: Call, ctx: CallContext, *, now: datetime
 ) -> PreparedEffect:
     args = call.arguments
+    if "skill_ref" in args or "delivery_id" in args or args.get("kind") == "skill":
+        if self._skills is None:
+            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+        blobs, apply_fn = self._skills.prepare_get_artifact(
+            handoffs=self._handoffs,
+            args=dict(args),
+            ctx=ctx,
+            selected_scope=call.selected_scope,
+            result_id=new_id(),
+            now=now,
+        )
+        return PreparedEffect(blobs=blobs, apply=apply_fn)
     workspace_id = require_opaque_id(args.get("workspace_id"), label="workspace_id")
     task_id = require_opaque_id(args.get("task_id"), label="task_id")
     artifact_id = require_opaque_id(args.get("artifact_id"), label="artifact_id")

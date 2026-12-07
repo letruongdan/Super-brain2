@@ -210,6 +210,7 @@ class PlatformTraits:
     resolve_temp_links: bool = False
     temp_dir: Path | Callable[[], Path] | None = None
     stage_private_dirs: bool = False
+    platform: str = "unknown"
 
     def resolved_default_scratch_base(self) -> Path | None:
         """Evaluate ``default_scratch_base`` when callable, or return it directly."""

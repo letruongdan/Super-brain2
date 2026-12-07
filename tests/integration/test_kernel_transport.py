@@ -829,16 +829,17 @@ class TestTransportLifecycleAndRelease:
                 assert isinstance(res_cross["error"], dict)
                 assert res_cross["error"]["code"] == "not_found"
 
-                # Production capability_unavailable (search_knowledge) -> ok=False, code="capability_unavailable"
+                # Production capability_unavailable (request_improvement) -> ok=False, code="capability_unavailable"
                 dl = time.monotonic_ns() + call_budget
                 res_prep = client.call(
                     target,
                     ToolCommand(
-                        "search_knowledge",
+                        "request_improvement",
                         {
                             "schema_version": "2.0",
                             "workspace_id": transport_template.ws_a.repo_id,
-                            "query": "test capability unavailable",
+                            "task_id": "task-1",
+                            "idempotency_key": "idem-transport-imp-1",
                         },
                         token=transport_template.cred.token,
                         selected_scope=scope_a,

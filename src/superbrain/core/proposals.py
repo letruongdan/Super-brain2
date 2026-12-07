@@ -41,6 +41,7 @@ _FORBIDDEN_SEGMENT_PREFIXES: tuple[tuple[str, ...], ...] = (
     (".gemini", "skills"),
     (".gemini", "antigravity", "skills"),
     (".gemini", "config", "skills"),
+    (".superbrain",),
     (".git",),
 )
 

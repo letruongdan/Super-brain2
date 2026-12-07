@@ -59,6 +59,15 @@ KNOWN_CRASHPOINTS: frozenset[str] = frozenset({
     # I4-4: doctor --fix safe-repair crashpoints
     "doctor.fix.before_projection_swap",
     "doctor.fix.after_log_rotate_stage",
+    # SP3-2: skill pin-loss restore staging crashpoint
+    "restoring.store.after_pin_loss_stage",
+    # SP3-3: skill submission & activation crashpoints
+    "skill.after_cas_stage_before_commit",
+    "skill.after_commit_before_ack",
+    "skill.activate.after_policy_before_head_commit",
+    "skill.activate.after_head_commit_before_grant_end",
+    "skill.reject.after_policy_before_reject_commit",
+    "skill.reject.after_reject_commit_before_grant_end",
 })
 
 KNOWN_PAUSEPOINTS: frozenset[str] = KNOWN_CRASHPOINTS | {"writer.held"}

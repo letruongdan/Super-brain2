@@ -31,7 +31,7 @@ from superbrain.ports.kernel import KernelTx
 
 def source_meta(ref: LineageRef) -> dict[str, JsonValue]:
     """Ledger metadata dictionary for one ``LineageRef``."""
-    return {
+    out: dict[str, JsonValue] = {
         "owner_id": ref.owner_id,
         "repo_id": ref.repo_id,
         "source_kind": ref.source.kind,
@@ -39,6 +39,9 @@ def source_meta(ref: LineageRef) -> dict[str, JsonValue]:
         "source_revision": ref.source.revision,
         "source_digest": ref.source.digest,
     }
+    if ref.source.revision_epoch is not None:
+        out["source_revision_epoch"] = ref.source.revision_epoch
+    return out
 
 
 def append_field_lineage_by_digest(

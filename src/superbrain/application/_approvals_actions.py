@@ -14,11 +14,14 @@ from superbrain.application._approvals_types import (
     _journal_json,
     _proposal_json,
     prepare_proposal_challenge,
+    prepare_skill_proposal_challenge,
+    skill_proposal_json,
 )
 from superbrain.application._approvals_types import (
     _b64 as _b64,
 )
 from superbrain.core._kernel_approval import (
+    SIGNER_CHANNELS,
     ApprovalAction,
     ApprovalChannel,
     RiskLevel,
@@ -26,7 +29,7 @@ from superbrain.core._kernel_approval import (
 )
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.core.kernel import Principal
+from superbrain.core.kernel import Principal, SkillStatus
 
 
 def _prepare_restore(
@@ -130,12 +133,39 @@ def _prepare_proposal_action(
     allowed_keys = {"proposal_id", "approval"} if "approval" in body else {"proposal_id", "recovery_scope"}
     if not set(body) <= allowed_keys:
         raise _invalid()
+    action = _m._PROPOSAL_PATH_ACTIONS[path]
+    if pid.startswith("skill_activate."):
+        if path not in {"/v2/operator/proposal/approve", "/v2/operator/proposal/reject"}:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "skill proposals only support approve or reject")
+        if self._skill_activation is None:
+            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+        rev = self._skill_activation.find_proposal_revision(pid, owner_id=principal.owner_id)
+        assert rev is not None
+        self._refresh_live_layer2()
+        if "approval" not in body:
+            if rev.status is not SkillStatus.PENDING_APPROVAL:
+                raise BrainError(ErrorCode.REVISION_CONFLICT, "skill proposal is not pending_approval")
+            return prepare_skill_proposal_challenge(self._policy, rev, proposal_id=pid, action=action)
+        message, channel_used, signer, raw_approval = self._parse_approval(principal, body["approval"])
+        if channel_used not in SIGNER_CHANNELS:
+            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+        expected_msg_action = (
+            ApprovalAction.SKILL_ACTIVATE if action is ApprovalAction.APPROVE else ApprovalAction.REJECT
+        )
+        if message.action is not expected_msg_action or message.subject_id != pid:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "revision conflict")
+        return PreparedOperatorCall(
+            pending=PendingApprovalCall(
+                path=path, principal=principal, token=token, enrollment=None, revoke_signer_id=None,
+                message=message, channel=channel_used, signer=signer, raw_approval=raw_approval,
+                proposal_id=pid, skill_ref=rev.ref,
+            )
+        )
     if self._review_apply is None:
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
     prop = self._review_apply.get_proposal(pid)
     if prop.owner_id != principal.owner_id:
         raise BrainError(ErrorCode.NOT_FOUND, "not found")
-    action = _m._PROPOSAL_PATH_ACTIONS[path]
     self._refresh_live_layer2()
     if "approval" not in body:
         return prepare_proposal_challenge(self._policy, self._review_apply, prop, action=action, body=body)
@@ -163,6 +193,22 @@ def _prepare_proposal_action(
 def _commit_proposal_action(
     self: _m.OperatorService, pending: PendingApprovalCall, *, signer_id: str | None, new_sign_count: int | None
 ) -> dict[str, JsonValue]:
+    if pending.skill_ref is not None:
+        if self._skill_activation is None:
+            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+        if pending.path == "/v2/operator/proposal/approve":
+            updated = self._skill_activation.activate_skill(
+                ref=pending.skill_ref, approval=pending.message, signer_id=signer_id,
+                channel=pending.channel, new_sign_count=new_sign_count,
+            )
+            return {"proposal": skill_proposal_json(updated)}
+        if pending.path == "/v2/operator/proposal/reject":
+            updated = self._skill_activation.reject_skill(
+                ref=pending.skill_ref, approval=pending.message, signer_id=signer_id,
+                channel=pending.channel, new_sign_count=new_sign_count,
+            )
+            return {"proposal": skill_proposal_json(updated)}
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "revision conflict")
     if self._review_apply is None or pending.proposal_id is None:
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
     pid = pending.proposal_id

@@ -444,6 +444,15 @@ def reset_signers(db: sqlite3.Connection, *, previous_generation: int, new_gener
         )
     db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", (SIGNER_RESET_META_KEY,))
     db.execute("UPDATE apply_turn_intent SET state = 'recovery_required' WHERE state = 'active'")
+    has_skill_grants = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'skill_activation_grants'"
+    ).fetchone()
+    if has_skill_grants is not None:
+        db.execute(
+            "UPDATE skill_activation_grants SET state = 'ended', end_reason = 'trust_reset', ended_at = ? "
+            "WHERE state = 'active'",
+            (stamp,),
+        )
     record_intent_row(
         db,
         IntentKind.SIGNER_RESET,

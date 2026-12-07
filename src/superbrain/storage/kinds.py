@@ -45,13 +45,14 @@ def _invalid(message: str) -> BrainError:
 
 @dataclass(frozen=True)
 class EntryKind:
-    """Every field in ``fields`` must be present; a field in ``nullable`` may hold ``null``."""
+    """Required ``fields`` must appear; ``optional`` may be omitted and ``nullable`` may hold ``null``."""
 
     kind: str
     handler_version: int
     fields: Mapping[str, FieldType]
     enums: Mapping[str, frozenset[str]]
     nullable: frozenset[str] = frozenset()
+    optional: frozenset[str] = frozenset()
     reserved: bool = False
 
     def __post_init__(self) -> None:
@@ -64,6 +65,8 @@ class EntryKind:
             raise _invalid(f"{self.kind}: enums must list exactly the ENUM fields")
         if not self.nullable <= set(self.fields):
             raise _invalid(f"{self.kind}: nullable names fields that do not exist")
+        if not self.optional <= set(self.fields):
+            raise _invalid(f"{self.kind}: optional names fields that do not exist")
 
 
 def _check_uuid(value: object) -> bool:
@@ -130,15 +133,18 @@ class KindRegistry:
         return frozenset(self._kinds)
 
     def validate(self, kind: str, meta: Mapping[str, JsonValue]) -> None:
-        """Require ``meta`` to hold exactly the kind's fields, each a flat value of its declared type."""
+        """Require ``meta`` to hold all required fields (plus allowed optional ones) of declared types."""
         spec = self.get(kind)
         if not isinstance(meta, Mapping):
             raise _invalid(f"{kind}: meta must be an object")
-        if set(meta) != set(spec.fields):
-            extra = sorted(str(k) for k in set(meta) - set(spec.fields))
-            missing = sorted(set(spec.fields) - set(meta))
+        required_keys = set(spec.fields) - spec.optional
+        extra = sorted(str(k) for k in set(meta) - set(spec.fields))
+        missing = sorted(required_keys - set(meta))
+        if extra or missing:
             raise _invalid(f"{kind}: meta keys do not match the schema (extra {extra}, missing {missing})")
         for name, ftype in spec.fields.items():
+            if name not in meta:
+                continue
             value = meta[name]
             if value is None and name in spec.nullable:
                 continue

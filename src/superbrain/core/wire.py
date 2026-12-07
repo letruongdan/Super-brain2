@@ -36,6 +36,10 @@ from superbrain.core._wire_jsonrpc import (
 )
 from superbrain.core._wire_normalize import _normalize_prepare_task as _normalize_prepare_task
 from superbrain.core._wire_normalize import _normalize_submit_episode as _normalize_submit_episode
+from superbrain.core._wire_skills import (
+    normalize_get_artifact_args,
+    validate_applied_object_ref,
+)
 from superbrain.core.canonical import canonical_json
 from superbrain.core.client_profile import SelectedWorkspace
 from superbrain.core.errors import (
@@ -48,14 +52,11 @@ from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     IDEMPOTENCY_KEY_RE,
     Call,
-    ObjectRef,
     Principal,
     ReadAckInput,
     Scope,
     ToolCatalog,
-    require_non_negative_int,
     require_opaque_id,
-    require_positive_int,
     require_workspace_hint,
 )
 
@@ -150,13 +151,18 @@ def _reject_nested_authority_keys(node: JsonValue) -> None:
             stack.extend(current)
 
 
-def _validate_read_acks(raw_acks: JsonValue) -> None:
+def _validate_read_acks(raw_acks: JsonValue) -> tuple[int, ...]:
     if not isinstance(raw_acks, list):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
-    for item in raw_acks:
+    explicit_indices: list[int] = []
+    for idx, item in enumerate(raw_acks):
         if not isinstance(item, dict):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
         ReadAckInput.from_dict(item)
+        if item.get("artifact_kind") == "handoff":
+            explicit_indices.append(idx)
+            item.pop("artifact_kind", None)
+    return tuple(explicit_indices)
 
 
 def _validate_workspace_selector(business: dict[str, JsonValue]) -> None:
@@ -224,6 +230,7 @@ def normalize_call(
         key: _clone_json(val) for key, val in args.items() if key not in _IDENTITY_FIELDS
     }
 
+    explicit_ack_indices: tuple[int, ...] = ()
     if tool == "prepare_task":
         _normalize_prepare_task(business)
     elif tool == "search_knowledge":
@@ -238,25 +245,10 @@ def normalize_call(
             business["limit"] = DEFAULT_SEARCH_LIMIT
         _require_bounded_int(business["limit"], minimum=1, maximum=MAX_SEARCH_LIMIT)
     elif tool == "get_artifact":
-        _check_keys(
-            business,
-            required=frozenset(
-                {"schema_version", "workspace_id", "task_id", "artifact_id", "revision", "level", "idempotency_key"}
-            ),
-            optional=frozenset({"revision_epoch"}),
-        )
-        require_opaque_id(business["workspace_id"], label="workspace_id")
-        require_opaque_id(business["task_id"], label="task_id")
-        require_opaque_id(business["artifact_id"], label="artifact_id")
-        if "revision_epoch" in business:
-            require_non_negative_int(business["revision_epoch"])
-        require_positive_int(business["revision"])
-        level = business["level"]
-        if not isinstance(level, str) or level not in {"L0", "L1", "L2"}:
-            raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+        normalize_get_artifact_args(business, require_idempotency_key=_require_idempotency_key)
         _require_idempotency_key(business["idempotency_key"])
     elif tool == "submit_episode":
-        _normalize_submit_episode(business)
+        explicit_ack_indices = _normalize_submit_episode(business)
     elif tool == "record_outcome":
         _check_keys(
             business,
@@ -277,19 +269,22 @@ def normalize_call(
             if not isinstance(refs, list):
                 raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
             for ref_item in refs:
-                if not isinstance(ref_item, dict):
-                    raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
-                ObjectRef.from_dict(ref_item)
+                validate_applied_object_ref(ref_item)
         if "read_acks" in business:
-            _validate_read_acks(business["read_acks"])
+            explicit_ack_indices = _validate_read_acks(business["read_acks"])
         _require_idempotency_key(business["idempotency_key"])
     elif tool == "request_improvement":
         _check_keys(
             business,
             required=frozenset({"schema_version", "workspace_id", "task_id", "idempotency_key"}),
+            optional=frozenset({"job_kind"}),
         )
         require_opaque_id(business["workspace_id"], label="workspace_id")
         require_opaque_id(business["task_id"], label="task_id")
+        if "job_kind" in business:
+            job_kind = business["job_kind"]
+            if not isinstance(job_kind, str) or job_kind not in {"improvement", "skill_review"}:
+                raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
         _require_idempotency_key(business["idempotency_key"])
     elif tool == "get_job":
         _check_keys(business, required=frozenset({"schema_version", "job_id"}))
@@ -317,6 +312,7 @@ def normalize_call(
         arguments=business,
         correlation_id=correlation_id,
         selected_scope=selected_scope,
+        explicit_handoff_ack_indices=explicit_ack_indices,
     )
 
 

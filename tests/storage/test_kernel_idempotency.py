@@ -796,8 +796,34 @@ def test_replay_rechecks_revocation_quarantine_scope(trusted_tmp: Path, os_: OsA
         assert render_current_calls == 1
         # Initially: skill-keep & skill-quar & lesson-beta are ok; ctx-chk2 is already out of scope for chk-alpha!
         assert initial["skills"] == [
-            {"kind": "skill", "id": "skill-keep", "revision": 1, "digest": skill_ok_ref.digest, "status": "ok"},
-            {"kind": "skill", "id": "skill-quar", "revision": 1, "digest": skill_quar_ref.digest, "status": "ok"},
+            {
+                "kind": "skill",
+                "id": "skill-keep",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": skill_ok_ref.digest,
+                "scope": "project",
+                "source": "agent_reported",
+                "promoted": False,
+                "family_id": "skill-keep",
+                "variant_id": "default",
+                "summary": "skill-keep",
+                "status": "ok",
+            },
+            {
+                "kind": "skill",
+                "id": "skill-quar",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": skill_quar_ref.digest,
+                "scope": "project",
+                "source": "agent_reported",
+                "promoted": False,
+                "family_id": "skill-quar",
+                "variant_id": "default",
+                "summary": "skill-quar",
+                "status": "ok",
+            },
         ]
         assert initial["lessons"] == [
             {"kind": "lesson", "id": "lesson-beta", "revision": 2, "digest": lesson_beta_ref.digest, "status": "ok"}
@@ -888,7 +914,20 @@ def test_replay_rechecks_revocation_quarantine_scope(trusted_tmp: Path, os_: OsA
         assert replayed["delivery_id"] == initial["delivery_id"]
         assert replayed["assignment_id"] == initial["assignment_id"]
         assert replayed["skills"] == [
-            {"kind": "skill", "id": "skill-keep", "revision": 1, "digest": skill_ok_ref.digest, "status": "ok"},
+            {
+                "kind": "skill",
+                "id": "skill-keep",
+                "revision_epoch": 0,
+                "revision": 1,
+                "digest": skill_ok_ref.digest,
+                "scope": "project",
+                "source": "agent_reported",
+                "promoted": False,
+                "family_id": "skill-keep",
+                "variant_id": "default",
+                "summary": "skill-keep",
+                "status": "ok",
+            },
             {"id": "skill-quar", "status": "redacted", "reason": "access_restricted"},
         ]
         assert replayed["lessons"] == [{"id": "lesson-beta", "status": "redacted", "reason": "access_restricted"}]
@@ -1466,7 +1505,7 @@ def test_store3_to_store4_migration_min_reader_fence_and_backup_restore(
     mono = Mono()
     assert STORE_V4_MIGRATION.to_version == 4
     assert STORE_V4_MIGRATION.min_reader_version == 4
-    assert code_version(KERNEL_STORE_MIGRATIONS) == 11
+    assert code_version(KERNEL_STORE_MIGRATIONS) == 13
 
     v3_store_migrations = KERNEL_STORE_MIGRATIONS[:3]
     v4_store_migrations = KERNEL_STORE_MIGRATIONS[:4]
@@ -1535,10 +1574,10 @@ def test_store3_to_store4_migration_min_reader_fence_and_backup_restore(
 
     # The I3 binary then upgrades the I2 pair (store=4, policy=3) to (store=5, policy=4).
     top_report = migrate_offline(cfg, os_)
-    assert (top_report.policy_report.status, top_report.policy_report.to_version) == ("migrated", 8)
-    assert (top_report.store_report.from_version, top_report.store_report.to_version) == (4, 11)
-    assert read_schema_info(root / "store" / "brain.db") == SchemaInfo(11, 11, store_id)
-    assert read_schema_info(root / "policy" / "policy.db") == SchemaInfo(8, 8, store_id)
+    assert (top_report.policy_report.status, top_report.policy_report.to_version) == ("migrated", 10)
+    assert (top_report.store_report.from_version, top_report.store_report.to_version) == (4, 13)
+    assert read_schema_info(root / "store" / "brain.db") == SchemaInfo(13, 13, store_id)
+    assert read_schema_info(root / "policy" / "policy.db") == SchemaInfo(10, 10, store_id)
 
     # Open store4, take a policy backup BEFORE adding a new request key, commit an idempotent row, backup & restore.
     rt_v4 = _reopen_fixture_runtime(root, store_id, os_)
@@ -1676,8 +1715,8 @@ def test_i2_committed_result_replays_after_upgrade_to_store5_policy4(
     )
     clock.advance(dt.timedelta(seconds=5))
     report = migrate_offline(cfg, os_)
-    assert (report.policy_report.from_version, report.policy_report.to_version) == (3, 8)
-    assert (report.store_report.from_version, report.store_report.to_version) == (4, 11)
+    assert (report.policy_report.from_version, report.policy_report.to_version) == (3, 10)
+    assert (report.store_report.from_version, report.store_report.to_version) == (4, 13)
 
     rt_i3 = _reopen_fixture_runtime(root, store_id, os_)
     try:
@@ -2745,6 +2784,7 @@ def test_profile_switch_same_key_conflicts_even_when_outcome_args_are_unchanged(
                 {
                     "kind": "skill",
                     "id": "sk-1",
+                    "revision_epoch": 0,
                     "revision": 1,
                     "digest": digest_bytes(b"sk-1"),
                 }

@@ -245,7 +245,7 @@ def _seed_daemon_root(scratch: Path, label: str, *, frozen_i2: bool) -> _LiveWhe
     adapters = os_adapters(clock=clock)
 
     extensions, kinds = kernel_store_extensions()
-    store_version, policy_version = (4, 3) if frozen_i2 else (11, 8)
+    store_version, policy_version = (4, 3) if frozen_i2 else (13, 10)
     rt = open_cloned_runtime(
         data_root,
         adapters,
@@ -1282,6 +1282,18 @@ def test_i2_to_sp2_daemon_upgrade_replays_read_acks_and_marks_store4_attempts_un
                 out_res_i2 = mcp_i2.call("record_outcome", out_args_i2)
                 assert out_res_i2["ok"] is True
                 i2_out_data = cast(dict[str, Any], out_res_i2["data"])
+
+                noack_out_args_i2: dict[str, Any] = {
+                    "schema_version": "2.0",
+                    "workspace_id": ws_a.repo_id,
+                    "delivery_id": delivery_id,
+                    "outcome": "success",
+                    "applied_refs": [{"kind": "skill", "id": "art-upg-l1-out", "revision": 1, "digest": digest_out}],
+                    "idempotency_key": "idem-upg-noack-1",
+                }
+                noack_res_i2 = mcp_i2.call("record_outcome", noack_out_args_i2)
+                assert noack_res_i2["ok"] is True
+                i2_noack_data = cast(dict[str, Any], noack_res_i2["data"])
         finally:
             i2_proc.close()
 
@@ -1304,7 +1316,7 @@ def test_i2_to_sp2_daemon_upgrade_replays_read_acks_and_marks_store4_attempts_un
         assert migration.returncode == 0, migration.stderr
         from superbrain.storage.schema import read_schema_info
 
-        for path, expected in ((db_path, 11), (data_root / "policy" / "policy.db", 8)):
+        for path, expected in ((db_path, 13), (data_root / "policy" / "policy.db", 10)):
             info = read_schema_info(path)
             assert info is not None and info.store_id == i2.store_id and info.schema_version == expected
 
@@ -1327,12 +1339,25 @@ def test_i2_to_sp2_daemon_upgrade_replays_read_acks_and_marks_store4_attempts_un
                 assert ep_replay["data"] == i2_ep_data
 
                 sp2_ack_out = {**legacy_ack_out, "artifact_id": "art-upg-l1-out", "revision_epoch": 0}
-                sp2_out_args = {**out_args_i2, "read_acks": [sp2_ack_out]}
+                sp2_applied_out = [
+                    {"kind": "skill", "id": "art-upg-l1-out", "revision_epoch": 0, "revision": 1, "digest": digest_out}
+                ]
+                sp2_out_args = {**out_args_i2, "applied_refs": sp2_applied_out, "read_acks": [sp2_ack_out]}
                 out_replay = mcp_sp2.call("record_outcome", sp2_out_args)
                 assert out_replay["ok"] is True
                 assert out_replay["data"] == i2_out_data
 
+                noack_replay = mcp_sp2.call("record_outcome", {**noack_out_args_i2, "applied_refs": sp2_applied_out})
+                assert noack_replay["ok"] is True
+                assert noack_replay["data"] == i2_noack_data
                 tamper_dig = digest_bytes(b"tampered upgrade payload\n")
+                for bad_noack in (
+                    {**noack_out_args_i2, "applied_refs": [{**sp2_applied_out[0], "revision_epoch": 1}]},
+                    {**noack_out_args_i2, "applied_refs": [{**sp2_applied_out[0], "digest": tamper_dig}]},
+                ):
+                    err_na = mcp_sp2.call("record_outcome", bad_noack)
+                    assert err_na["ok"] is False
+                    assert cast(dict[str, Any], err_na["error"])["code"] == ErrorCode.IDEMPOTENCY_CONFLICT.value
                 ep_tampers = (
                     {**ep_args_i2, "read_acks": [{**sp2_ack_ep, "artifact_id": "art-wrong"}]},
                     {**ep_args_i2, "read_acks": [{**sp2_ack_ep, "revision_epoch": 1}]},
@@ -1348,10 +1373,10 @@ def test_i2_to_sp2_daemon_upgrade_replays_read_acks_and_marks_store4_attempts_un
                     assert cast(dict[str, Any], err_ep["error"])["code"] == ErrorCode.IDEMPOTENCY_CONFLICT.value
 
                 out_tampers = (
-                    {**out_args_i2, "read_acks": [{**sp2_ack_out, "artifact_id": "art-wrong"}]},
-                    {**out_args_i2, "read_acks": [{**sp2_ack_out, "revision_epoch": 1}]},
+                    {**sp2_out_args, "read_acks": [{**sp2_ack_out, "artifact_id": "art-wrong"}]},
+                    {**sp2_out_args, "read_acks": [{**sp2_ack_out, "revision_epoch": 1}]},
                     {
-                        **out_args_i2,
+                        **sp2_out_args,
                         "read_acks": [{**sp2_ack_out, "resource_digests": [{"name": "L1.md", "digest": tamper_dig}]}],
                     },
                     {**sp2_out_args, "outcome": "failure"},

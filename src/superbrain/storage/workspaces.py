@@ -59,8 +59,18 @@ _REGISTER_V1_KEYS = frozenset(
     {"intent_id", "repo_id", "checkout_id", "principal_id", "machine_id", "alias", "locator_digest"}
 )
 _REGISTER_V2_KEYS = _REGISTER_V1_KEYS | {"subject_id"}
-_SOURCE_COLUMNS = "owner_id, repo_id, source_kind, source_id, source_revision, source_digest"
-_SOURCE_KEYS = ("owner_id", "repo_id", "source_kind", "source_id", "source_revision", "source_digest")
+_SOURCE_COLUMNS = (
+    "owner_id, repo_id, source_kind, source_id, source_revision, source_digest, source_revision_epoch"
+)
+_SOURCE_KEYS = (
+    "owner_id",
+    "repo_id",
+    "source_kind",
+    "source_id",
+    "source_revision",
+    "source_digest",
+    "source_revision_epoch",
+)
 
 MIRROR_TABLE = "p_workspace_registry_checkouts"
 SNAPSHOTS_TABLE = "p_source_snapshots_snapshots"
@@ -95,7 +105,14 @@ def _source_values(entry: LedgerEntry) -> tuple[object, ...]:
     revision = entry.meta.get("source_revision")
     if type(revision) is not int or revision < 1:
         raise _corrupt(entry, "source_revision is not a positive integer")
-    return (*(_req(entry, key) for key in _SOURCE_KEYS[:4]), revision, _req(entry, "source_digest"))
+    raw_epoch = entry.meta.get("source_revision_epoch")
+    if raw_epoch is None:
+        epoch = -1
+    elif type(raw_epoch) is not int or raw_epoch < 0:
+        raise _corrupt(entry, "source_revision_epoch is not a non-negative integer")
+    else:
+        epoch = raw_epoch
+    return (*(_req(entry, key) for key in _SOURCE_KEYS[:4]), revision, _req(entry, "source_digest"), epoch)
 
 
 def kernel_workspace_extensions() -> tuple[tuple[ProjectionHandler, ...], KindRegistry]:
@@ -120,13 +137,19 @@ def _decoded(build: Callable[[], _T]) -> _T:
 
 
 def _lineage_ref(row: Sequence[object]) -> LineageRef:
-    owner, repo, kind, ident, revision, digest = row
-    if type(revision) is not int:
+    owner, repo, kind, ident, revision, digest, epoch = row
+    if type(revision) is not int or type(epoch) is not int:
         raise ValueError("source_revision")
     return LineageRef(
         owner_id=str(owner),
         repo_id=str(repo),
-        source=ObjectRef(kind=str(kind), id=str(ident), revision=revision, digest=str(digest)),
+        source=ObjectRef(
+            kind=str(kind),
+            id=str(ident),
+            revision=revision,
+            digest=str(digest),
+            revision_epoch=None if epoch < 0 else epoch,
+        ),
     )
 
 
@@ -380,8 +403,72 @@ class StoreSourceRestrictions:
             return not self._snapshot_resolves(ref)
         if source.kind == "workspace_binding":
             return not self._binding_resolves(ref)
+        if source.kind == "skill" and "skill" not in self._resolvers:
+            return not self._skill_resolves(ref)
         resolver = self._resolvers.get(source.kind)
         return resolver is None or resolver(ref) is not True
+
+    def _skill_resolves(self, ref: LineageRef) -> bool:
+        if ref.source.revision_epoch is None:
+            return False
+        dr_fn = getattr(self._policy, "is_skill_serving_blocked_by_dr_lock", None)
+        if callable(dr_fn):
+            try:
+                from superbrain.storage._restore_epoch import read_restore_epoch
+
+                live_epoch = read_restore_epoch(self._store.root, schema_version=self._store.schema_version)
+                if dr_fn(live_epoch):
+                    return False
+            except BrainError:
+                return False
+        rev_fn = getattr(self._policy, "is_skill_revoked", None)
+        if callable(rev_fn) and rev_fn(
+            skill_id=ref.source.id,
+            revision_epoch=ref.source.revision_epoch,
+            revision=ref.source.revision,
+            digest=ref.source.digest,
+        ):
+            return False
+        import json as _json
+
+        with _reading(self._store) as db:
+            has_tbl = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'skill_revisions'"
+            ).fetchone()
+            if has_tbl is None:
+                return False
+            rows = db.execute(
+                "SELECT owner_id, scope, repo_key, status, l1_ref, l1_holder_id, resources_json, revision_epoch "
+                "FROM skill_revisions WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",
+                (ref.source.id, ref.source.revision_epoch, ref.source.revision, ref.source.digest),
+            ).fetchall()
+            if len(rows) != 1:
+                return False
+            owner_id, scope_val, repo_key, status_val, l1_ref, l1_hid, res_json, rev_ep = rows[0]
+            if callable(rev_fn) and rev_fn(
+                skill_id=ref.source.id, revision_epoch=int(str(rev_ep)),
+                revision=ref.source.revision, digest=ref.source.digest,
+            ):
+                return False
+            if str(owner_id) != ref.owner_id:
+                return False
+            if str(scope_val) == "project" and str(repo_key) != ref.repo_id:
+                return False
+            if str(status_val) in {"revoked", "quarantined", "pending_approval", "rejected"}:
+                return False
+            if self._policy.is_quarantined(str(l1_ref)) or self._policy.is_tombstoned(_HOLDER_KIND, str(l1_hid)):
+                return False
+            if not self._store.cas.blob_intact(str(l1_ref)):
+                return False
+            for item in _json.loads(str(res_json)):
+                if isinstance(item, dict):
+                    rd = str(item.get("digest", ""))
+                    rh = str(item.get("holder_id", ""))
+                    if self._policy.is_quarantined(rd) or self._policy.is_tombstoned(_HOLDER_KIND, rh):
+                        return False
+                    if not self._store.cas.blob_intact(rd):
+                        return False
+        return True
 
     def _snapshot_resolves(self, ref: LineageRef) -> bool:
         with _reading(self._store) as db:

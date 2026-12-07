@@ -192,7 +192,12 @@ def test_receipt_binds_source_phases_and_platform() -> None:
     assert receipt["start"] == receipt["end"]
     assert receipt["python"] == "3.14.3" and receipt["implementation"] == "cpython" and receipt["platform"] == "win32"
     phases = receipt["phases"]
-    assert isinstance(phases, list) and [p["name"] for p in phases if isinstance(p, dict)] == list(REQUIRED_PHASES)
+    assert isinstance(phases, list)
+    phase_names: list[Any] = []
+    for p in phases:
+        assert isinstance(p, dict), phases
+        phase_names.append(p["name"])
+    assert phase_names == list(REQUIRED_PHASES)
 
 
 def interpreter(tmp_path: Path, **changes: str) -> InterpreterInfo:
@@ -4976,23 +4981,23 @@ def _dispatch_raw_io_audit(event: str, args: tuple[Any, ...]) -> None:
 
 
 def _win_handle_final_path(handle: int) -> Path | None:
-    if sys.platform != "win32":
-        return None
-    if handle == 0 or handle == _OBS_INVALID_HANDLE:
-        return None
-    needed = int(_OBS_GET_FINAL_PATH(wintypes.HANDLE(handle), None, 0, 0))
-    if needed == 0:
-        return None
-    buf = ctypes.create_unicode_buffer(needed + 1)
-    written = int(_OBS_GET_FINAL_PATH(wintypes.HANDLE(handle), buf, needed + 1, 0))
-    if written == 0 or written >= needed + 1:
-        return None
-    raw = buf.value
-    if raw.startswith("\\\\?\\UNC\\"):
-        raw = "\\\\" + raw[8:]
-    elif raw.startswith("\\\\?\\"):
-        raw = raw[4:]
-    return Path(raw)
+    if sys.platform == "win32":
+        if handle == 0 or handle == _OBS_INVALID_HANDLE:
+            return None
+        needed = int(_OBS_GET_FINAL_PATH(wintypes.HANDLE(handle), None, 0, 0))
+        if needed == 0:
+            return None
+        buf = ctypes.create_unicode_buffer(needed + 1)
+        written = int(_OBS_GET_FINAL_PATH(wintypes.HANDLE(handle), buf, needed + 1, 0))
+        if written == 0 or written >= needed + 1:
+            return None
+        raw = buf.value
+        if raw.startswith("\\\\?\\UNC\\"):
+            raw = "\\\\" + raw[8:]
+        elif raw.startswith("\\\\?\\"):
+            raw = raw[4:]
+        return Path(raw)
+    return None
 
 
 def _fd_final_path(fd: int) -> Path | None:
@@ -6598,7 +6603,7 @@ def test_r42_single_root_pin_blocks_root_and_active_scan_rename(
         nonlocal root_opens_count
         assert orig_create_w is not None
         h = orig_create_w(*args)
-        if h is not None and h != _OBS_INVALID_HANDLE:
+        if sys.platform == "win32" and h is not None and h != _OBS_INVALID_HANDLE:
             fp = _win_handle_final_path(int(h))
             if fp is not None and _same_path_exact_components(fp, w_res_before):
                 root_opens_count += 1

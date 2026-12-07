@@ -450,11 +450,12 @@ def test_installed_shim_exposes_packaged_catalog_and_calls_daemon(
     ]
     search_prod_frame = mcp_call_frame(
         4,
-        "search_knowledge",
+        "request_improvement",
         {
             "schema_version": "2.0",
             "workspace_id": shim_bundle.ws_a.repo_id,
-            "query": "verify packaged catalog against production daemon",
+            "task_id": "task-1",
+            "idempotency_key": "idem-shim-imp-0001",
         },
     )
 
@@ -504,7 +505,7 @@ def test_installed_shim_exposes_packaged_catalog_and_calls_daemon(
                 assert isinstance(health_data, dict)
                 assert health_data.get("store_id") == shim_bundle.template.store_id
 
-                # 4. search_knowledge on daemon returns capability_unavailable while stdin remains open
+                # 4. unimplemented request_improvement on daemon returns capability_unavailable while stdin stays open
                 resp_prep = pipe_sess.send_frames_and_expect_response([search_prod_frame])
                 assert resp_prep.get("id") == 4
                 prep_res = _extract_tool_result(resp_prep)

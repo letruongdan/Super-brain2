@@ -520,10 +520,10 @@ class KernelBridge(KernelBlobStagePort):
         if attempt is None:
             raise BrainError(ErrorCode.NOT_FOUND, "not found")
         return SendAttemptCompletion(
-            send_attempt_id=attempt.send_attempt_id, logical_result_id=attempt.logical_result_id,
-            principal_id=attempt.principal_id, task_id=attempt.task_id, artifact_id=attempt.artifact_id,
-            revision=attempt.revision, resource_digests=attempt.resource_digests,
-            identity=self._owner_identity, level=attempt.level, revision_epoch=attempt.revision_epoch,
+            attempt.send_attempt_id, attempt.logical_result_id, attempt.principal_id,
+            attempt.task_id, attempt.artifact_id, attempt.revision, attempt.resource_digests,
+            self._owner_identity, attempt.level, attempt.revision_epoch,
+            attempt.artifact_kind, attempt.read_mode, attempt.delivery_id, attempt.artifact_digest,
         )
 
     def finalize_send_attempt(self, completion: SendAttemptCompletion) -> ArtifactSendAttempt:

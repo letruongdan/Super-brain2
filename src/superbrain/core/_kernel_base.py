@@ -45,6 +45,12 @@ def is_strict_int(value: object) -> bool:
     return type(value) is int
 
 
+def validate_nonneg_int_tuple(values: object) -> None:
+    """Validate that ``values`` is a ``tuple`` of non-negative strict integers."""
+    if not isinstance(values, tuple) or any(not is_strict_int(v) or v < 0 for v in values):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+
+
 def require_opaque_id(value: object, *, label: str = "id") -> str:
     if not isinstance(value, str) or not OPAQUE_ID_RE.fullmatch(value):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
@@ -146,30 +152,42 @@ class ObjectRef:
     id: str
     revision: int
     digest: str
+    revision_epoch: int | None = None
 
     def __post_init__(self) -> None:
         require_object_kind(self.kind)
         require_opaque_id(self.id)
         require_positive_int(self.revision)
         require_sha256_digest(self.digest)
+        if self.revision_epoch is not None:
+            require_non_negative_int(self.revision_epoch)
 
     def to_dict(self) -> dict[str, JsonValue]:
-        return {
+        out: dict[str, JsonValue] = {
             "kind": self.kind,
             "id": self.id,
             "revision": self.revision,
             "digest": self.digest,
         }
+        if self.revision_epoch is not None:
+            out["revision_epoch"] = self.revision_epoch
+        return out
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, JsonValue]) -> ObjectRef:
-        if not isinstance(raw, Mapping) or set(raw) != {"kind", "id", "revision", "digest"}:
+        if not isinstance(raw, Mapping):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+        keys = set(raw)
+        required = {"kind", "id", "revision", "digest"}
+        if not (required <= keys <= required | {"revision_epoch"}):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+        raw_epoch = raw.get("revision_epoch")
         return cls(
             kind=require_object_kind(raw["kind"]),
             id=require_opaque_id(raw["id"]),
             revision=require_positive_int(raw["revision"]),
             digest=require_sha256_digest(raw["digest"]),
+            revision_epoch=require_non_negative_int(raw_epoch) if raw_epoch is not None else None,
         )
 
 

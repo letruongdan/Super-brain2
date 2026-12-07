@@ -94,6 +94,7 @@ def platform_traits(platform: str = sys.platform) -> PlatformTraits:
             resolve_temp_links=False,
             temp_dir=_system_temp_dir,
             stage_private_dirs=True,
+            platform=platform,
         )
     if platform == "darwin":
         return PlatformTraits(
@@ -102,6 +103,7 @@ def platform_traits(platform: str = sys.platform) -> PlatformTraits:
             default_scratch_base=None,
             resolve_temp_links=True,
             temp_dir=_system_temp_dir,
+            platform=platform,
         )
     return PlatformTraits(
         sqlite_full_fsync=False,
@@ -109,6 +111,7 @@ def platform_traits(platform: str = sys.platform) -> PlatformTraits:
         default_scratch_base=None,
         resolve_temp_links=False,
         temp_dir=_system_temp_dir,
+        platform=platform,
     )
 
 

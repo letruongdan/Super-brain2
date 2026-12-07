@@ -1900,76 +1900,73 @@ if sys.platform == "win32":
     _GATE_RTL_NTSTATUS_TO_DOS_ERROR.argtypes = [wintypes.ULONG]
     _GATE_RTL_NTSTATUS_TO_DOS_ERROR.restype = wintypes.ULONG
 
+    def _win_final_path_from_handle(handle: int, path: Path) -> Path:
+        needed = int(_GATE_GET_FINAL_PATH(handle, None, 0, 0))
+        if needed == 0:
+            err = ctypes.get_last_error()
+            raise OSError(None, ctypes.FormatError(err), str(path), err)
+        buf = ctypes.create_unicode_buffer(needed + 1)
+        written = int(_GATE_GET_FINAL_PATH(handle, buf, needed + 1, 0))
+        if written == 0 or written >= needed + 1:
+            err = ctypes.get_last_error()
+            raise OSError(None, ctypes.FormatError(err), str(path), err)
+        raw = buf.value
+        if raw.startswith("\\\\?\\UNC\\"):
+            raw = "\\\\" + raw[8:]
+        elif raw.startswith("\\\\?\\"):
+            raw = raw[4:]
+        return Path(raw)
 
-def _win_final_path_from_handle(handle: int, path: Path) -> Path:
-    needed = int(_GATE_GET_FINAL_PATH(handle, None, 0, 0))
-    if needed == 0:
-        err = ctypes.get_last_error()
-        raise OSError(None, ctypes.FormatError(err), str(path), err)
-    buf = ctypes.create_unicode_buffer(needed + 1)
-    written = int(_GATE_GET_FINAL_PATH(handle, buf, needed + 1, 0))
-    if written == 0 or written >= needed + 1:
-        err = ctypes.get_last_error()
-        raise OSError(None, ctypes.FormatError(err), str(path), err)
-    raw = buf.value
-    if raw.startswith("\\\\?\\UNC\\"):
-        raw = "\\\\" + raw[8:]
-    elif raw.startswith("\\\\?\\"):
-        raw = raw[4:]
-    return Path(raw)
+    def _win_oserror_from_ntstatus(status: int, path: Path) -> OSError:
+        st_u = int(status) & 0xFFFFFFFF
+        if st_u == _GATE_STATUS_FILE_IS_A_DIRECTORY:
+            return IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
+        if st_u == _GATE_STATUS_NOT_A_DIRECTORY:
+            return NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(path))
+        winerr = int(_GATE_RTL_NTSTATUS_TO_DOS_ERROR(st_u))
+        return OSError(None, ctypes.FormatError(winerr), str(path), winerr)
 
-
-def _win_oserror_from_ntstatus(status: int, path: Path) -> OSError:
-    st_u = int(status) & 0xFFFFFFFF
-    if st_u == _GATE_STATUS_FILE_IS_A_DIRECTORY:
-        return IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
-    if st_u == _GATE_STATUS_NOT_A_DIRECTORY:
-        return NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(path))
-    winerr = int(_GATE_RTL_NTSTATUS_TO_DOS_ERROR(st_u))
-    return OSError(None, ctypes.FormatError(winerr), str(path), winerr)
-
-
-def _win_nt_open_relative(
-    root_handle: int,
-    rel_name: str,
-    *,
-    access: int,
-    create_options: int,
-    path_for_err: Path,
-) -> int:
-    handle_out = wintypes.HANDLE()
-    io_sb = _GateIoStatusBlock()
-    raw_u16 = rel_name.encode("utf-16-le")
-    name_buf = (ctypes.c_wchar * (len(raw_u16) // 2 + 1)).from_buffer_copy(raw_u16 + b"\x00\x00")
-    u_name = _GateUnicodeString(
-        Length=len(raw_u16),
-        MaximumLength=len(raw_u16) + 2,
-        Buffer=ctypes.cast(name_buf, wintypes.LPWSTR),
-    )
-    oa = _GateObjectAttributes(
-        Length=ctypes.sizeof(_GateObjectAttributes),
-        RootDirectory=wintypes.HANDLE(root_handle),
-        ObjectName=ctypes.pointer(u_name),
-        Attributes=0,
-        SecurityDescriptor=None,
-        SecurityQualityOfService=None,
-    )
-    status = _GATE_NT_CREATE_FILE(
-        ctypes.byref(handle_out),
-        access,
-        ctypes.byref(oa),
-        ctypes.byref(io_sb),
-        None,
-        0,
-        _GATE_SHARE_NO_DELETE,
-        _GATE_FILE_OPEN,
-        create_options,
-        None,
-        0,
-    )
-    if (int(status) & 0xFFFFFFFF) != 0:
-        raise _win_oserror_from_ntstatus(int(status), path_for_err)
-    return int(handle_out.value or 0)
+    def _win_nt_open_relative(
+        root_handle: int,
+        rel_name: str,
+        *,
+        access: int,
+        create_options: int,
+        path_for_err: Path,
+    ) -> int:
+        handle_out = wintypes.HANDLE()
+        io_sb = _GateIoStatusBlock()
+        raw_u16 = rel_name.encode("utf-16-le")
+        name_buf = (ctypes.c_wchar * (len(raw_u16) // 2 + 1)).from_buffer_copy(raw_u16 + b"\x00\x00")
+        u_name = _GateUnicodeString(
+            Length=len(raw_u16),
+            MaximumLength=len(raw_u16) + 2,
+            Buffer=ctypes.cast(name_buf, wintypes.LPWSTR),
+        )
+        oa = _GateObjectAttributes(
+            Length=ctypes.sizeof(_GateObjectAttributes),
+            RootDirectory=wintypes.HANDLE(root_handle),
+            ObjectName=ctypes.pointer(u_name),
+            Attributes=0,
+            SecurityDescriptor=None,
+            SecurityQualityOfService=None,
+        )
+        status = _GATE_NT_CREATE_FILE(
+            ctypes.byref(handle_out),
+            access,
+            ctypes.byref(oa),
+            ctypes.byref(io_sb),
+            None,
+            0,
+            _GATE_SHARE_NO_DELETE,
+            _GATE_FILE_OPEN,
+            create_options,
+            None,
+            0,
+        )
+        if (int(status) & 0xFFFFFFFF) != 0:
+            raise _win_oserror_from_ntstatus(int(status), path_for_err)
+        return int(handle_out.value or 0)
 
 
 def _validate_rel_segments(segments: Sequence[str], confined_root: Path, target_logical: Path) -> None:
@@ -2037,10 +2034,12 @@ class _ConfinedDir:
         if self._closed:
             return
         self._closed = True
-        close_fn = _GATE_CLOSE_HANDLE if sys.platform == "win32" else os.close
         for raw_id in reversed([*self._owned_ancestors, self._id]):
             try:
-                close_fn(raw_id)
+                if sys.platform == "win32":
+                    _GATE_CLOSE_HANDLE(raw_id)
+                else:
+                    os.close(raw_id)
             except OSError:
                 pass
 
@@ -2151,10 +2150,12 @@ class _ConfinedDir:
             )
         finally:
             if not ok:
-                close_fn = _GATE_CLOSE_HANDLE if sys.platform == "win32" else os.close
                 for raw_id in reversed(opened_ids):
                     try:
-                        close_fn(raw_id)
+                        if sys.platform == "win32":
+                            _GATE_CLOSE_HANDLE(raw_id)
+                        else:
+                            os.close(raw_id)
                     except OSError:
                         pass
 

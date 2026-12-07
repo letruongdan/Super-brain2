@@ -27,6 +27,7 @@ from superbrain.storage.kernel_schema import (
     POLICY_V2_TABLES,
     POLICY_V4_TABLES,
     POLICY_V5_TABLES,
+    POLICY_V9_TABLES,
 )
 from superbrain.storage.kinds import is_uuid
 from superbrain.storage.schema import code_version
@@ -64,8 +65,16 @@ def ensure_v2_tables(
             not _REQUIRED_POLICY_TABLES <= tables
             or (target_sv >= 4 and not POLICY_V4_TABLES <= tables)
             or (target_sv >= 5 and not POLICY_V5_TABLES <= tables)
+            or (target_sv >= 9 and not POLICY_V9_TABLES <= tables)
         ):
             raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "policy unavailable")
+        if target_sv >= 10:
+            grant_cols = {
+                str(r[1])
+                for r in db.execute("PRAGMA table_info(skill_activation_grants)").fetchall()
+            }
+            if "grant_action" not in grant_cols:
+                raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "policy unavailable")
 
         raw_meta = db.execute("SELECT key, value FROM meta").fetchall()
         if any(not isinstance(r[0], str) or not isinstance(r[1], str) for r in raw_meta):

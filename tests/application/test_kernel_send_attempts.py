@@ -3047,6 +3047,57 @@ def test_sp2_1_r1_historical_i2_read_ack_hmac_replay_and_tamper_rejection(
             None,
             ObjectRef(kind="episode_result", id="res-r1-ep-ep2", revision=1, digest=TREE_A),
         )
+        no_ack_out_idem = "idem_r1_out_no_ack"
+        no_ack_out_args: dict[str, JsonValue] = {
+            "schema_version": "2.0",
+            "workspace_id": ws.repo_id,
+            "delivery_id": "deliv-r1-01",
+            "outcome": "success",
+            "applied_refs": [{"kind": "skill", "id": "art-r1-01", "revision": 1, "digest": rd_l1.digest}],
+            "idempotency_key": no_ack_out_idem,
+        }
+        _seed_legacy_row(
+            "record_outcome",
+            no_ack_out_idem,
+            no_ack_out_args,
+            "res-r1-out-noack",
+            None,
+            ObjectRef(kind="outcome_result", id="res-r1-out-noack", revision=1, digest=TREE_A),
+        )
+        empty_ack_out_idem = "idem_r1_out_empty_ack"
+        empty_ack_out_args: dict[str, JsonValue] = {
+            **no_ack_out_args,
+            "read_acks": [],
+            "idempotency_key": empty_ack_out_idem,
+        }
+        _seed_legacy_row(
+            "record_outcome",
+            empty_ack_out_idem,
+            empty_ack_out_args,
+            "res-r1-out-empty",
+            None,
+            ObjectRef(kind="outcome_result", id="res-r1-out-empty", revision=1, digest=TREE_A),
+        )
+        mixed_out_idem = "idem_r1_out_mixed"
+        mixed_out_args: dict[str, JsonValue] = {
+            **no_ack_out_args,
+            "read_acks": [
+                {
+                    **legacy_ack_main,
+                    "artifact_id": "art-r1-01",
+                    "revision_epoch": 0,
+                }
+            ],
+            "idempotency_key": mixed_out_idem,
+        }
+        _seed_legacy_row(
+            "record_outcome",
+            mixed_out_idem,
+            mixed_out_args,
+            "res-r1-out-mixed",
+            None,
+            ObjectRef(kind="outcome_result", id="res-r1-out-mixed", revision=1, digest=TREE_A),
+        )
         with rt.store.transaction() as txn:
             advance_c4_hwm(txn.db, committed_at, current_hwm=None)
         clock.advance(dt.timedelta(minutes=1))
@@ -3065,7 +3116,14 @@ def test_sp2_1_r1_historical_i2_read_ack_hmac_replay_and_tamper_rejection(
 
         sp2_ack_main: dict[str, JsonValue] = {**legacy_ack_main, "artifact_id": "art-r1-01", "revision_epoch": 0}
         sp2_ep_args: dict[str, JsonValue] = {**base_ep_args, "read_acks": [sp2_ack_main]}
-        sp2_out_args: dict[str, JsonValue] = {**base_out_args, "read_acks": [sp2_ack_main]}
+        sp2_applied_main: list[JsonValue] = [
+            {"kind": "skill", "id": "art-r1-01", "revision_epoch": 0, "revision": 1, "digest": rd_l1.digest}
+        ]
+        sp2_out_args: dict[str, JsonValue] = {
+            **base_out_args,
+            "applied_refs": sp2_applied_main,
+            "read_acks": [sp2_ack_main],
+        }
 
         # Direct verify_request_hmac: fails without resolver or principal_id, succeeds with both.
         sp2_ep_call = normalize_call("submit_episode", sp2_ep_args, seeded.principal, selected_scope=scope)
@@ -3167,14 +3225,14 @@ def test_sp2_1_r1_historical_i2_read_ack_hmac_replay_and_tamper_rejection(
             )
 
         bad_out_variants: tuple[dict[str, JsonValue], ...] = (
-            {**base_out_args, "read_acks": [{**sp2_ack_main, "artifact_id": "art-wrong"}]},
-            {**base_out_args, "read_acks": [{**sp2_ack_main, "revision_epoch": 1}]},
-            {**base_out_args, "read_acks": [{**sp2_ack_main, "resource_digests": [rd_alt.to_dict()]}]},
+            {**sp2_out_args, "read_acks": [{**sp2_ack_main, "artifact_id": "art-wrong"}]},
+            {**sp2_out_args, "read_acks": [{**sp2_ack_main, "revision_epoch": 1}]},
+            {**sp2_out_args, "read_acks": [{**sp2_ack_main, "resource_digests": [rd_alt.to_dict()]}]},
             {**sp2_out_args, "outcome": "failure"},
             {**sp2_out_args, "applied_refs": []},
-            {**base_out_args, "read_acks": [{**sp2_ack_main, "task_id": "task-wrong"}]},
-            {**base_out_args, "read_acks": [{**sp2_ack_main, "revision": 2}]},
-            {**base_out_args, "read_acks": [{**sp2_ack_main, "served_receipt_id": new_id()}]},
+            {**sp2_out_args, "read_acks": [{**sp2_ack_main, "task_id": "task-wrong"}]},
+            {**sp2_out_args, "read_acks": [{**sp2_ack_main, "revision": 2}]},
+            {**sp2_out_args, "read_acks": [{**sp2_ack_main, "served_receipt_id": new_id()}]},
         )
         for bad_out in bad_out_variants:
             bad_out_call = normalize_call("record_outcome", bad_out, seeded.principal, selected_scope=scope)
@@ -3194,9 +3252,54 @@ def test_sp2_1_r1_historical_i2_read_ack_hmac_replay_and_tamper_rejection(
                 ErrorCode.IDEMPOTENCY_CONFLICT,
             )
 
+        # Historical record_outcome variants (absent/empty/mixed read_acks + legacy applied_refs) + tamper reject
+        sp2_no_ack = {**no_ack_out_args, "applied_refs": sp2_applied_main}
+        call_no_ack = normalize_call("record_outcome", sp2_no_ack, seeded.principal, selected_scope=scope)
+        assert _expect_ok(
+            "record_outcome", dispatch(call_no_ack, _ctx(), auth=auth, dispatcher=dispatcher)
+        ) == {"outcome_id": "res-r1-out-noack", "status": "declared"}
+        sp2_empty_ack = {**empty_ack_out_args, "applied_refs": sp2_applied_main}
+        call_empty_ack = normalize_call("record_outcome", sp2_empty_ack, seeded.principal, selected_scope=scope)
+        assert _expect_ok(
+            "record_outcome", dispatch(call_empty_ack, _ctx(), auth=auth, dispatcher=dispatcher)
+        ) == {"outcome_id": "res-r1-out-empty", "status": "declared"}
+        assert _expect_ok(
+            "record_outcome",
+            dispatch(
+                normalize_call(
+                    "record_outcome",
+                    {**mixed_out_args, "applied_refs": sp2_applied_main},
+                    seeded.principal,
+                    selected_scope=scope,
+                ),
+                _ctx(),
+                auth=auth,
+                dispatcher=dispatcher,
+            ),
+        ) == {"outcome_id": "res-r1-out-mixed", "status": "declared"}
+        bad_sp2_0 = sp2_applied_main[0]
+        assert isinstance(bad_sp2_0, dict)
+        bad_refs_ep: list[JsonValue] = [{**bad_sp2_0, "revision_epoch": 1}]
+        bad_refs_dig: list[JsonValue] = [{**bad_sp2_0, "digest": rd_alt.digest}]
+        bad_hist_cases: tuple[dict[str, JsonValue], ...] = (
+            {**no_ack_out_args, "applied_refs": bad_refs_ep},
+            {**no_ack_out_args, "applied_refs": bad_refs_dig},
+            {**sp2_no_ack, "outcome": "failure"},
+        )
+        for bad_hist in bad_hist_cases:
+            call_bad_hist = normalize_call("record_outcome", bad_hist, seeded.principal, selected_scope=scope)
+            _expect_err(
+                "record_outcome",
+                dispatch(call_bad_hist, _ctx(), auth=auth, dispatcher=dispatcher),
+                ErrorCode.IDEMPOTENCY_CONFLICT,
+            )
+
         assert probe_domain.prepare_calls == 0
     finally:
         rt.close()
+
+
+# --- 3. Rejections, corruption, upgrades, and legacy ReadAck replay -------------------------------------------------
 
 
 class _FailingReadAttemptPort:
@@ -3361,7 +3464,16 @@ def test_sp2_1_r1_receipt_lookup_errors_propagate_and_malformed_acks_conflict(
             "submit_episode", {**base_ep_args, "read_acks": [sp2_ack]}, seeded.principal, selected_scope=scope
         )
         sp2_out_call = normalize_call(
-            "record_outcome", {**base_out_args, "read_acks": [sp2_ack]}, seeded.principal, selected_scope=scope
+            "record_outcome",
+            {
+                **base_out_args,
+                "applied_refs": [
+                    {"kind": "skill", "id": "art-f1-01", "revision_epoch": 0, "revision": 1, "digest": rd_l1.digest}
+                ],
+                "read_acks": [sp2_ack],
+            },
+            seeded.principal,
+            selected_scope=scope,
         )
 
         # Malformed request read_acks with matching stripped I2 HMACs must still return False / IDEMPOTENCY_CONFLICT.
@@ -3464,11 +3576,30 @@ def test_sp2_1_r1_receipt_lookup_errors_propagate_and_malformed_acks_conflict(
             )
 
         # Missing attempt (None) and mismatched subject still return False / IDEMPOTENCY_CONFLICT.
+        sp2_applied_f1: list[JsonValue] = [
+            {"kind": "skill", "id": "art-f1-01", "revision_epoch": 0, "revision": 1, "digest": rd_l1.digest}
+        ]
         missing_mismatched_cases: tuple[tuple[str, dict[str, JsonValue], str], ...] = (
             ("submit_episode", {**base_ep_args, "read_acks": [{**sp2_ack, "served_receipt_id": new_id()}]}, ep_hmac),
             ("submit_episode", {**base_ep_args, "read_acks": [{**sp2_ack, "artifact_id": "art-wrong"}]}, ep_hmac),
-            ("record_outcome", {**base_out_args, "read_acks": [{**sp2_ack, "served_receipt_id": new_id()}]}, out_hmac),
-            ("record_outcome", {**base_out_args, "read_acks": [{**sp2_ack, "revision_epoch": 1}]}, out_hmac),
+            (
+                "record_outcome",
+                {
+                    **base_out_args,
+                    "applied_refs": sp2_applied_f1,
+                    "read_acks": [{**sp2_ack, "served_receipt_id": new_id()}],
+                },
+                out_hmac,
+            ),
+            (
+                "record_outcome",
+                {
+                    **base_out_args,
+                    "applied_refs": sp2_applied_f1,
+                    "read_acks": [{**sp2_ack, "revision_epoch": 1}],
+                },
+                out_hmac,
+            ),
         )
         for tool_name, bad_args, stored_hmac in missing_mismatched_cases:
             bad_call = normalize_call(tool_name, bad_args, seeded.principal, selected_scope=scope)
@@ -3568,5 +3699,1044 @@ def test_sp2_1_r1_receipt_lookup_errors_propagate_and_malformed_acks_conflict(
             )
 
         assert probe_domain.prepare_calls == 0
+    finally:
+        rt.close()
+
+
+def test_i8_legacy_handoff_read_ack_hmac_with_artifact_kind(
+    trusted_tmp: Path, os_: OsAdapters, clock: FakeClock
+) -> None:
+    mono = FakeMonotonicClock()
+    rt = _open_fixture_runtime(trusted_tmp / "root-i8-ho", os_)
+    try:
+        seeded = seed_principal_and_credential(rt.policy)
+        ws = _register_ws(rt, clock, seeded, alias="ws-i8-ho", checkout_dir=trusted_tmp / "chk-i8-ho")
+        scope = Scope(ws.repo_id, ws.checkout_id)
+        send_store = KernelSendAttemptStore(rt.store, rt.policy, writer_epoch=rt.lease.epoch)
+        rd_ho = ResourceDigest(name="L1.md", digest=digest_bytes(b"handoff L1 body"))
+        rd_sk = ResourceDigest(name="SKILL.md", digest=digest_bytes(b"skill L1 body"))
+        att_ho = send_store.record_pending_attempt(
+            _kernel.ArtifactSendSpec(
+                logical_result_id=new_id(),
+                principal_id=seeded.principal.principal_id,
+                task_id="task-i8-ho",
+                artifact_id="task-i8-ho",
+                revision=1,
+                resource_digests=(rd_ho,),
+            )
+        )
+        att_ho = send_store.finalize_attempt(
+            SendAttemptCompletion(
+                send_attempt_id=att_ho.send_attempt_id,
+                logical_result_id=att_ho.logical_result_id,
+                principal_id=att_ho.principal_id,
+                task_id=att_ho.task_id,
+                artifact_id=att_ho.artifact_id,
+                revision=att_ho.revision,
+                resource_digests=att_ho.resource_digests,
+                identity=Identity(rt.store.store_id, rt.lease.epoch, "inst-i8-ho"),
+                level=att_ho.level,
+                revision_epoch=att_ho.revision_epoch,
+            ),
+            expected_identity=Identity(rt.store.store_id, rt.lease.epoch, "inst-i8-ho"),
+        )
+        att_sk = send_store.record_pending_attempt(
+            _kernel.ArtifactSendSpec(
+                logical_result_id=new_id(),
+                principal_id=seeded.principal.principal_id,
+                task_id="task-i8-ho",
+                artifact_id="sk-i8-01",
+                revision=1,
+                resource_digests=(rd_sk,),
+                artifact_kind="skill",
+                read_mode="explicit",
+                artifact_digest=rd_sk.digest,
+            )
+        )
+        att_sk = send_store.finalize_attempt(
+            SendAttemptCompletion(
+                send_attempt_id=att_sk.send_attempt_id,
+                logical_result_id=att_sk.logical_result_id,
+                principal_id=att_sk.principal_id,
+                task_id=att_sk.task_id,
+                artifact_id=att_sk.artifact_id,
+                revision=att_sk.revision,
+                resource_digests=att_sk.resource_digests,
+                identity=Identity(rt.store.store_id, rt.lease.epoch, "inst-i8-ho"),
+                level=att_sk.level,
+                revision_epoch=att_sk.revision_epoch,
+                artifact_kind=att_sk.artifact_kind,
+                read_mode=att_sk.read_mode,
+                artifact_digest=att_sk.artifact_digest,
+            ),
+            expected_identity=Identity(rt.store.store_id, rt.lease.epoch, "inst-i8-ho"),
+        )
+
+        _, key_bytes = rt.policy.request_digest_key()
+        ho_4key: dict[str, JsonValue] = {
+            "served_receipt_id": att_ho.served_receipt_id,
+            "task_id": "task-i8-ho",
+            "revision": 1,
+            "resource_digests": [rd_ho.to_dict()],
+        }
+        ho_6key: dict[str, JsonValue] = {**ho_4key, "artifact_id": "task-i8-ho", "revision_epoch": 0}
+        base_ep: dict[str, JsonValue] = {
+            "schema_version": "2.0",
+            "workspace_id": ws.repo_id,
+            "checkout_id": ws.checkout_id,
+            "task_id": "task-i8-ho",
+            "session_id": "sess-i8-ho",
+            "evidence": [],
+            "idempotency_key": "idem_i8_handoff_base",
+        }
+        for tag, ack_stored in (("4key", ho_4key), ("6key", ho_6key)):
+            hmac_dig = compute_canonical_payload_hmac(
+                key_bytes,
+                canonical_json(
+                    {
+                        "tool": "submit_episode",
+                        "selected_scope": scope.to_dict(),
+                        "arguments": {
+                            **base_ep,
+                            "idempotency_key": f"idem_i8_handoff_{tag}",
+                            "read_acks": [ack_stored],
+                        },
+                    }
+                ),
+            )
+            upgraded = normalize_call(
+                "submit_episode",
+                {
+                    **base_ep,
+                    "idempotency_key": f"idem_i8_handoff_{tag}",
+                    "read_acks": [{**ho_6key, "artifact_kind": "handoff"}],
+                },
+                seeded.principal,
+                selected_scope=scope,
+            )
+            assert (
+                verify_request_hmac(
+                    key_bytes,
+                    upgraded,
+                    hmac_dig,
+                    principal_id=seeded.principal.principal_id,
+                    resolve_send_attempt=send_store.read_attempt,
+                )
+                is True
+            )
+
+        # Negative twin: legacy handoff ACK shape (4-key without artifact_kind, and raw 7-key)
+        # cannot cross-bind a skill attempt; also 6-key and 7-key canonicalize identically in normalize_call
+        sk_4key: dict[str, JsonValue] = {
+            "served_receipt_id": att_sk.served_receipt_id,
+            "task_id": "task-i8-ho",
+            "revision": 1,
+            "resource_digests": [rd_sk.to_dict()],
+        }
+        sk_leg: dict[str, JsonValue] = {
+            **sk_4key,
+            "artifact_id": "sk-i8-01",
+            "revision_epoch": 0,
+        }
+        sk_7key: dict[str, JsonValue] = {**sk_leg, "artifact_kind": "handoff"}
+        from superbrain.core.wire import canonical_request_payload as _canon_req_payload
+
+        assert (
+            _canon_req_payload(
+                normalize_call(
+                    "submit_episode",
+                    {**base_ep, "idempotency_key": "idem_i8_handoff_sk_leg", "read_acks": [sk_leg]},
+                    seeded.principal,
+                    selected_scope=scope,
+                )
+            )
+            == _canon_req_payload(
+                normalize_call(
+                    "submit_episode",
+                    {**base_ep, "idempotency_key": "idem_i8_handoff_sk_leg", "read_acks": [sk_7key]},
+                    seeded.principal,
+                    selected_scope=scope,
+                )
+            )
+        )
+        for stored_sk in (sk_4key, sk_7key):
+            sk_hmac = compute_canonical_payload_hmac(
+                key_bytes,
+                canonical_json(
+                    {
+                        "tool": "submit_episode",
+                        "selected_scope": scope.to_dict(),
+                        "arguments": {
+                            **base_ep,
+                            "idempotency_key": "idem_i8_handoff_sk_leg",
+                            "read_acks": [stored_sk],
+                        },
+                    }
+                ),
+            )
+            cross_call = normalize_call(
+                "submit_episode",
+                {
+                    **base_ep,
+                    "idempotency_key": "idem_i8_handoff_sk_leg",
+                    "read_acks": [sk_7key],
+                },
+                seeded.principal,
+                selected_scope=scope,
+            )
+            assert (
+                verify_request_hmac(
+                    key_bytes,
+                    cross_call,
+                    sk_hmac,
+                    principal_id=seeded.principal.principal_id,
+                    resolve_send_attempt=send_store.read_attempt,
+                )
+                is False
+            )
+        _ = mono
+    finally:
+        rt.close()
+
+
+def test_i8_mixed_handoff_and_skill_read_ack_batches_and_tamper_twins(
+    trusted_tmp: Path, os_: OsAdapters, clock: FakeClock
+) -> None:
+    """I8: Mixed [handoff, skill] / [skill, handoff] / multi-shape ACK batches replay & reject tampers."""
+    rt = _open_fixture_runtime(trusted_tmp / "root-i8-mixed", os_)
+    try:
+        seeded = seed_principal_and_credential(rt.policy)
+        ws = _register_ws(rt, clock, seeded, alias="ws-i8-mix", checkout_dir=trusted_tmp / "chk-i8-mix")
+        scope = Scope(ws.repo_id, ws.checkout_id)
+        send_store = KernelSendAttemptStore(rt.store, rt.policy, writer_epoch=rt.lease.epoch)
+        rd_h1 = ResourceDigest(name="L1.md", digest=digest_bytes(b"handoff-mix-1"))
+        rd_h2 = ResourceDigest(name="L1.md", digest=digest_bytes(b"handoff-mix-2"))
+        rd_sk = ResourceDigest(name="SKILL.md", digest=digest_bytes(b"skill-mix-1"))
+
+        def _fin(att: _kernel.ArtifactSendAttempt) -> _kernel.ArtifactSendAttempt:
+            return send_store.finalize_attempt(
+                SendAttemptCompletion(
+                    send_attempt_id=att.send_attempt_id,
+                    logical_result_id=att.logical_result_id,
+                    principal_id=att.principal_id,
+                    task_id=att.task_id,
+                    artifact_id=att.artifact_id,
+                    revision=att.revision,
+                    resource_digests=att.resource_digests,
+                    identity=Identity(rt.store.store_id, rt.lease.epoch, "inst-i8-mix"),
+                    level=att.level,
+                    revision_epoch=att.revision_epoch,
+                    artifact_kind=att.artifact_kind,
+                    read_mode=att.read_mode,
+                    artifact_digest=att.artifact_digest,
+                ),
+                expected_identity=Identity(rt.store.store_id, rt.lease.epoch, "inst-i8-mix"),
+            )
+
+        att_h1 = _fin(
+            send_store.record_pending_attempt(
+                _kernel.ArtifactSendSpec(
+                    logical_result_id=new_id(), principal_id=seeded.principal.principal_id,
+                    task_id="task-i8-mix", artifact_id="task-i8-mix", revision=1, resource_digests=(rd_h1,),
+                )
+            )
+        )
+        att_h2 = _fin(
+            send_store.record_pending_attempt(
+                _kernel.ArtifactSendSpec(
+                    logical_result_id=new_id(), principal_id=seeded.principal.principal_id,
+                    task_id="task-i8-mix", artifact_id="task-i8-mix-2", revision=2, resource_digests=(rd_h2,),
+                )
+            )
+        )
+        att_sk = _fin(
+            send_store.record_pending_attempt(
+                _kernel.ArtifactSendSpec(
+                    logical_result_id=new_id(), principal_id=seeded.principal.principal_id,
+                    task_id="task-i8-mix", artifact_id="sk-i8-mix", revision=1, resource_digests=(rd_sk,),
+                    artifact_kind="skill", read_mode="delivery", artifact_digest=rd_sk.digest,
+                )
+            )
+        )
+        _, key_bytes = rt.policy.request_digest_key()
+
+        h1_4key: dict[str, JsonValue] = {
+            "served_receipt_id": att_h1.served_receipt_id,
+            "task_id": "task-i8-mix",
+            "revision": 1,
+            "resource_digests": [rd_h1.to_dict()],
+        }
+        h1_full: dict[str, JsonValue] = {
+            **h1_4key, "artifact_id": "task-i8-mix", "revision_epoch": 0, "artifact_kind": "handoff"
+        }
+        h2_6key: dict[str, JsonValue] = {
+            "served_receipt_id": att_h2.served_receipt_id,
+            "task_id": "task-i8-mix",
+            "artifact_id": "task-i8-mix-2",
+            "revision_epoch": 0,
+            "revision": 2,
+            "resource_digests": [rd_h2.to_dict()],
+        }
+        h2_full: dict[str, JsonValue] = {**h2_6key, "artifact_kind": "handoff"}
+        sk_ack: dict[str, JsonValue] = {
+            "served_receipt_id": att_sk.served_receipt_id,
+            "task_id": "task-i8-mix",
+            "artifact_kind": "skill",
+            "artifact_id": "sk-i8-mix",
+            "revision_epoch": 0,
+            "revision": 1,
+            "artifact_digest": rd_sk.digest,
+            "resource_digests": [rd_sk.to_dict()],
+        }
+        base_ep: dict[str, JsonValue] = {
+            "schema_version": "2.0",
+            "workspace_id": ws.repo_id,
+            "checkout_id": ws.checkout_id,
+            "task_id": "task-i8-mix",
+            "session_id": "sess-i8-mix",
+            "evidence": [],
+        }
+        base_out: dict[str, JsonValue] = {
+            "schema_version": "2.0",
+            "workspace_id": ws.repo_id,
+            "delivery_id": "deliv-i8-mix",
+            "outcome": "success",
+        }
+        skill_app_no_ep: dict[str, JsonValue] = {
+            "kind": "skill", "id": "sk-i8-mix", "revision": 1, "digest": rd_sk.digest
+        }
+        skill_app_full: dict[str, JsonValue] = {**skill_app_no_ep, "revision_epoch": 0}
+
+        mix_cases: tuple[
+            tuple[
+                str,
+                dict[str, JsonValue],
+                list[JsonValue],
+                list[JsonValue],
+                dict[str, JsonValue],
+                dict[str, JsonValue],
+            ],
+            ...,
+        ] = (
+            (
+                "submit_episode",
+                {**base_ep, "idempotency_key": "idem_mix_sub_hs_0001"},
+                [h1_4key, sk_ack],
+                [h1_full, sk_ack],
+                {},
+                {},
+            ),
+            (
+                "submit_episode",
+                {**base_ep, "idempotency_key": "idem_mix_sub_sh_0002"},
+                [sk_ack, h1_4key],
+                [sk_ack, h1_full],
+                {},
+                {},
+            ),
+            (
+                "record_outcome",
+                {**base_out, "idempotency_key": "idem_mix_out_hs_0003"},
+                [h1_4key, sk_ack],
+                [h1_full, sk_ack],
+                {},
+                {},
+            ),
+            (
+                "record_outcome",
+                {**base_out, "idempotency_key": "idem_mix_out_sh_0004"},
+                [sk_ack, h1_4key],
+                [sk_ack, h1_full],
+                {},
+                {},
+            ),
+            (
+                "record_outcome",
+                {**base_out, "idempotency_key": "idem_mix_out_multi_5"},
+                [h1_4key, h2_6key, sk_ack],
+                [h1_full, h2_full, sk_ack],
+                {"applied_refs": [skill_app_no_ep]},
+                {"applied_refs": [skill_app_full]},
+            ),
+        )
+        for tool_name, base_args, leg_acks, retry_acks, extra_old, extra_new in mix_cases:
+            stored_dig = compute_canonical_payload_hmac(
+                key_bytes,
+                canonical_json(
+                    {
+                        "tool": tool_name,
+                        "selected_scope": scope.to_dict(),
+                        "arguments": {**base_args, **extra_old, "read_acks": leg_acks},
+                    }
+                ),
+            )
+            ok_call = normalize_call(
+                tool_name,
+                {**base_args, **extra_new, "read_acks": retry_acks},
+                seeded.principal,
+                selected_scope=scope,
+            )
+            assert (
+                verify_request_hmac(
+                    key_bytes,
+                    ok_call,
+                    stored_dig,
+                    principal_id=seeded.principal.principal_id,
+                    resolve_send_attempt=send_store.read_attempt,
+                )
+                is True
+            ), tool_name
+
+            # Tamper twin A: mutate converted handoff field (revision_epoch / task_id / artifact_id) -> False
+            tampered_ho: list[JsonValue] = [
+                ({**it, "revision_epoch": 99} if isinstance(it, dict) and it.get("artifact_kind") == "handoff" else it)
+                for it in retry_acks
+            ]
+            bad_ho_call = normalize_call(
+                tool_name,
+                {**base_args, **extra_new, "read_acks": tampered_ho},
+                seeded.principal,
+                selected_scope=scope,
+            )
+            assert (
+                verify_request_hmac(
+                    key_bytes,
+                    bad_ho_call,
+                    stored_dig,
+                    principal_id=seeded.principal.principal_id,
+                    resolve_send_attempt=send_store.read_attempt,
+                )
+                is False
+            )
+
+            # Tamper twin B: mutate co-occurring skill ACK field (revision) -> False
+            tampered_sk: list[JsonValue] = [
+                ({**it, "revision": 2} if isinstance(it, dict) and it.get("artifact_kind") == "skill" else it)
+                for it in retry_acks
+            ]
+            bad_sk_call = normalize_call(
+                tool_name,
+                {**base_args, **extra_new, "read_acks": tampered_sk},
+                seeded.principal,
+                selected_scope=scope,
+            )
+            assert (
+                verify_request_hmac(
+                    key_bytes,
+                    bad_sk_call,
+                    stored_dig,
+                    principal_id=seeded.principal.principal_id,
+                    resolve_send_attempt=send_store.read_attempt,
+                )
+                is False
+            )
+
+        # Scaled mixed batches (5, 6, and 1,023 handoffs + 1 skill ACK = 1,024 ACKs) across group transforms
+        for batch_ho_count in (5, 6, 1023):
+            stored_acks_sc: list[JsonValue] = []
+            retry_acks_sc: list[JsonValue] = []
+            for idx_b in range(batch_ho_count):
+                att_b, rd_b, tid_b, aid_b, rev_b = (
+                    (att_h1, rd_h1, "task-i8-mix", "task-i8-mix", 1)
+                    if idx_b % 2 == 0
+                    else (att_h2, rd_h2, "task-i8-mix", "task-i8-mix-2", 2)
+                )
+                full_b: dict[str, JsonValue] = {
+                    "served_receipt_id": att_b.served_receipt_id,
+                    "task_id": tid_b,
+                    "artifact_id": aid_b,
+                    "revision_epoch": 0,
+                    "revision": rev_b,
+                    "resource_digests": [rd_b.to_dict()],
+                    "artifact_kind": "handoff",
+                }
+                if idx_b % 2 == 0:
+                    # Stored as pre-upgrade 7-key (with artifact_kind='handoff'); retry mixes 6/7-key
+                    stored_acks_sc.append(full_b)
+                    retry_acks_sc.append(full_b)
+                else:
+                    # Pre-upgrade 7-key stored vs 6-key retry across 1,023 ACKs
+                    stored_acks_sc.append(full_b)
+                    retry_acks_sc.append({k: v for k, v in full_b.items() if k != "artifact_kind"})
+            stored_acks_sc.append(sk_ack)
+            retry_acks_sc.append(sk_ack)
+
+            sc_cases: tuple[tuple[str, dict[str, JsonValue], dict[str, JsonValue], dict[str, JsonValue]], ...] = (
+                ("submit_episode", {**base_ep, "idempotency_key": f"idem_scaled_sub_{batch_ho_count:04d}"}, {}, {}),
+                (
+                    "record_outcome",
+                    {**base_out, "idempotency_key": f"idem_scaled_out_{batch_ho_count:04d}"},
+                    {"applied_refs": [skill_app_no_ep]},
+                    {"applied_refs": [skill_app_full]},
+                ),
+            )
+            for sc_tool, sc_base, sc_old_ex, sc_new_ex in sc_cases:
+                sc_dig = compute_canonical_payload_hmac(
+                    key_bytes,
+                    canonical_json(
+                        {
+                            "tool": sc_tool,
+                            "selected_scope": scope.to_dict(),
+                            "arguments": {**sc_base, **sc_old_ex, "read_acks": stored_acks_sc},
+                        }
+                    ),
+                )
+                sc_call = normalize_call(
+                    sc_tool,
+                    {**sc_base, **sc_new_ex, "read_acks": retry_acks_sc},
+                    seeded.principal,
+                    selected_scope=scope,
+                )
+                assert verify_request_hmac(
+                    key_bytes, sc_call, sc_dig,
+                    principal_id=seeded.principal.principal_id, resolve_send_attempt=send_store.read_attempt,
+                ) is True, (batch_ho_count, sc_tool)
+                # Negative twin: wrong principal -> False
+                assert verify_request_hmac(
+                    key_bytes, sc_call, sc_dig,
+                    principal_id="01999999-9999-7999-8999-999999999999",
+                    resolve_send_attempt=send_store.read_attempt,
+                ) is False
+                # Negative twin: wrong artifact_id or revision_epoch or skill receipt presented as handoff -> False
+                bad_aid: list[JsonValue] = [
+                    (
+                        {**it, "artifact_id": "wrong-art"}
+                        if isinstance(it, dict) and it.get("artifact_kind") == "handoff"
+                        else it
+                    )
+                    for it in retry_acks_sc
+                ]
+                call_bad_aid = normalize_call(
+                    sc_tool,
+                    {**sc_base, **sc_new_ex, "read_acks": bad_aid},
+                    seeded.principal,
+                    selected_scope=scope,
+                )
+                assert verify_request_hmac(
+                    key_bytes, call_bad_aid, sc_dig,
+                    principal_id=seeded.principal.principal_id,
+                    resolve_send_attempt=send_store.read_attempt,
+                ) is False
+                bad_ep_ack: list[JsonValue] = [
+                    (
+                        {**it, "revision_epoch": 77}
+                        if isinstance(it, dict) and it.get("artifact_kind") == "handoff"
+                        else it
+                    )
+                    for it in retry_acks_sc
+                ]
+                assert verify_request_hmac(
+                    key_bytes,
+                    normalize_call(
+                        sc_tool, {**sc_base, **sc_new_ex, "read_acks": bad_ep_ack},
+                        seeded.principal, selected_scope=scope,
+                    ),
+                    sc_dig,
+                    principal_id=seeded.principal.principal_id,
+                    resolve_send_attempt=send_store.read_attempt,
+                ) is False
+                bad_sk_ho: list[JsonValue] = [
+                    (
+                        {**it, "served_receipt_id": att_sk.served_receipt_id}
+                        if isinstance(it, dict) and it.get("artifact_kind") == "handoff"
+                        else it
+                    )
+                    for it in retry_acks_sc
+                ]
+                assert verify_request_hmac(
+                    key_bytes,
+                    normalize_call(
+                        sc_tool, {**sc_base, **sc_new_ex, "read_acks": bad_sk_ho},
+                        seeded.principal, selected_scope=scope,
+                    ),
+                    sc_dig,
+                    principal_id=seeded.principal.principal_id,
+                    resolve_send_attempt=send_store.read_attempt,
+                ) is False
+
+        # Cross-era 2-class group transform on 6 handoffs + skill ACK:
+        # stored=[4-key legacy (0,2,4), 6-key no_kind (1,3,5), skill];
+        # retry=[7-key has_kind (0,2,4), 6-key no_kind (1,3,5), skill] -> matches via (strip_legacy, orig)!
+        ce_stored: list[JsonValue] = []
+        ce_retry: list[JsonValue] = []
+        for idx_c in range(6):
+            att_c, rd_c, aid_c, rev_c = (
+                (att_h1, rd_h1, "task-i8-mix", 1) if idx_c % 2 == 0 else (att_h2, rd_h2, "task-i8-mix-2", 2)
+            )
+            full_c: dict[str, JsonValue] = {
+                "served_receipt_id": att_c.served_receipt_id,
+                "task_id": "task-i8-mix",
+                "artifact_id": aid_c,
+                "revision_epoch": 0,
+                "revision": rev_c,
+                "resource_digests": [rd_c.to_dict()],
+                "artifact_kind": "handoff",
+            }
+            if idx_c % 2 == 0:
+                ce_stored.append({
+                    k: v for k, v in full_c.items()
+                    if k not in {"artifact_id", "revision_epoch", "artifact_kind"}
+                })
+                ce_retry.append(full_c)
+            else:
+                no_k = {k: v for k, v in full_c.items() if k != "artifact_kind"}
+                ce_stored.append(no_k)
+                ce_retry.append(no_k)
+        ce_stored.append(sk_ack)
+        ce_retry.append(sk_ack)
+        ce_dig = compute_canonical_payload_hmac(
+            key_bytes,
+            canonical_json({
+                "tool": "submit_episode",
+                "selected_scope": scope.to_dict(),
+                "arguments": {**base_ep, "idempotency_key": "idem_cross_era_6ho_0001", "read_acks": ce_stored},
+            }),
+        )
+        ce_call = normalize_call(
+            "submit_episode",
+            {**base_ep, "idempotency_key": "idem_cross_era_6ho_0001", "read_acks": ce_retry},
+            seeded.principal,
+            selected_scope=scope,
+        )
+        assert verify_request_hmac(
+            key_bytes, ce_call, ce_dig,
+            principal_id=seeded.principal.principal_id, resolve_send_attempt=send_store.read_attempt,
+        ) is True
+
+        # Bidirectional mixed batches at 6 ACKs (5 handoffs + 1 skill, raw pre-upgrade) and
+        # 8 / 1,024 ACKs (7 / 1,023 handoffs + 1 skill, normalized canonical) across submit_episode & record_outcome
+        from superbrain.application.idempotency import compute_request_hmac as _compute_req_hmac_bd
+
+        for bidir_ho_count, is_raw_small in ((5, True), (7, False), (1023, False)):
+            bd_stored: list[JsonValue] = []
+            bd_retry: list[JsonValue] = []
+            for idx_bd in range(bidir_ho_count):
+                att_bd, rd_bd, aid_bd, rev_bd = (
+                    (att_h1, rd_h1, "task-i8-mix", 1) if idx_bd % 2 == 0 else (att_h2, rd_h2, "task-i8-mix-2", 2)
+                )
+                with_k: dict[str, JsonValue] = {
+                    "served_receipt_id": att_bd.served_receipt_id,
+                    "task_id": "task-i8-mix",
+                    "artifact_id": aid_bd,
+                    "revision_epoch": 0,
+                    "revision": rev_bd,
+                    "resource_digests": [rd_bd.to_dict()],
+                    "artifact_kind": "handoff",
+                }
+                without_k: dict[str, JsonValue] = {k: v for k, v in with_k.items() if k != "artifact_kind"}
+                if idx_bd % 2 == 0:
+                    bd_stored.append(with_k)
+                    bd_retry.append(without_k)
+                else:
+                    bd_stored.append(without_k)
+                    bd_retry.append(with_k)
+            bd_stored.append(sk_ack)
+            bd_retry.append(sk_ack)
+            bd_cases: tuple[tuple[str, dict[str, JsonValue], dict[str, JsonValue], dict[str, JsonValue]], ...] = (
+                ("submit_episode", {**base_ep, "idempotency_key": f"idem_bidir_sub_{bidir_ho_count:04d}"}, {}, {}),
+                (
+                    "record_outcome",
+                    {**base_out, "idempotency_key": f"idem_bidir_out_{bidir_ho_count:04d}"},
+                    {"applied_refs": [skill_app_no_ep if is_raw_small else skill_app_full]},
+                    {"applied_refs": [skill_app_full]},
+                ),
+            )
+            for bd_tool, bd_base, bd_old_ex, bd_new_ex in bd_cases:
+                if is_raw_small:
+                    bd_dig = compute_canonical_payload_hmac(
+                        key_bytes,
+                        canonical_json({
+                            "tool": bd_tool,
+                            "selected_scope": scope.to_dict(),
+                            "arguments": {**bd_base, **bd_old_ex, "read_acks": bd_stored},
+                        }),
+                    )
+                else:
+                    bd_stored_call = normalize_call(
+                        bd_tool, {**bd_base, **bd_old_ex, "read_acks": bd_stored},
+                        seeded.principal, selected_scope=scope,
+                    )
+                    bd_dig = _compute_req_hmac_bd(key_bytes, bd_stored_call)
+                bd_call = normalize_call(
+                    bd_tool,
+                    {**bd_base, **bd_new_ex, "read_acks": bd_retry},
+                    seeded.principal,
+                    selected_scope=scope,
+                )
+                assert verify_request_hmac(
+                    key_bytes, bd_call, bd_dig,
+                    principal_id=seeded.principal.principal_id, resolve_send_attempt=send_store.read_attempt,
+                ) is True, (bidir_ho_count, bd_tool)
+                if is_raw_small:
+                    assert verify_request_hmac(
+                        key_bytes, bd_call, bd_dig,
+                        principal_id="01999999-9999-7999-8999-999999999999",
+                        resolve_send_attempt=send_store.read_attempt,
+                    ) is False
+                bd_bad_ep: list[JsonValue] = [
+                    (
+                        {**it, "revision_epoch": 55}
+                        if isinstance(it, dict) and it.get("artifact_kind") != "skill"
+                        else it
+                    )
+                    for it in bd_retry
+                ]
+                assert verify_request_hmac(
+                    key_bytes,
+                    normalize_call(
+                        bd_tool, {**bd_base, **bd_new_ex, "read_acks": bd_bad_ep},
+                        seeded.principal, selected_scope=scope,
+                    ),
+                    bd_dig,
+                    principal_id=seeded.principal.principal_id,
+                    resolve_send_attempt=send_store.read_attempt,
+                ) is False
+
+        # Codex R6 probe: single-ACK encoding drift and arbitrary mixes across 7, 8, and 1,024 ACKs
+        # via BOTH normalize_call -> compute_request_hmac AND raw pre-upgrade k=1 outlier digests
+        from superbrain.application.idempotency import compute_request_hmac as _compute_req_hmac
+
+        for total_ho, drift_mode in (
+            (6, "one_omits"), (7, "one_omits"), (1023, "one_omits"),
+            (7, "one_keeps"), (1023, "one_keeps"), (1023, "multi_mix"),
+        ):
+            r6_first: list[JsonValue] = []
+            r6_retry: list[JsonValue] = []
+            for idx_r in range(total_ho):
+                att_r, rd_r, aid_r, rev_r = (
+                    (att_h1, rd_h1, "task-i8-mix", 1) if idx_r % 2 == 0 else (att_h2, rd_h2, "task-i8-mix-2", 2)
+                )
+                wk: dict[str, JsonValue] = {
+                    "served_receipt_id": att_r.served_receipt_id,
+                    "task_id": "task-i8-mix",
+                    "artifact_id": aid_r,
+                    "revision_epoch": 0,
+                    "revision": rev_r,
+                    "resource_digests": [rd_r.to_dict()],
+                    "artifact_kind": "handoff",
+                }
+                nok: dict[str, JsonValue] = {k: v for k, v in wk.items() if k != "artifact_kind"}
+                if drift_mode == "one_omits":
+                    r6_first.append(wk)
+                    r6_retry.append(nok if idx_r == 0 else wk)
+                elif drift_mode == "one_keeps":
+                    r6_first.append(nok)
+                    r6_retry.append(wk if idx_r == 0 else nok)
+                else:
+                    r6_first.append(wk if idx_r % 3 == 0 else nok)
+                    r6_retry.append(nok if idx_r % 2 == 0 else wk)
+            r6_first.append(sk_ack)
+            r6_retry.append(sk_ack)
+            r6_cases: tuple[tuple[str, dict[str, JsonValue], dict[str, JsonValue], dict[str, JsonValue]], ...] = (
+                ("submit_episode", {**base_ep, "idempotency_key": f"idem_r6_{total_ho}_{drift_mode}_sub"}, {}, {}),
+                (
+                    "record_outcome",
+                    {**base_out, "idempotency_key": f"idem_r6_{total_ho}_{drift_mode}_out"},
+                    {"applied_refs": [skill_app_full]},
+                    {"applied_refs": [skill_app_full]},
+                ),
+            )
+            for r6_tool, r6_base, r6_ex1, r6_ex2 in r6_cases:
+                c1 = normalize_call(
+                    r6_tool, {**r6_base, **r6_ex1, "read_acks": r6_first}, seeded.principal, selected_scope=scope
+                )
+                c2 = normalize_call(
+                    r6_tool, {**r6_base, **r6_ex2, "read_acks": r6_retry}, seeded.principal, selected_scope=scope
+                )
+                dig_norm = _compute_req_hmac(key_bytes, c1)
+                assert verify_request_hmac(
+                    key_bytes, c2, dig_norm,
+                    principal_id=seeded.principal.principal_id, resolve_send_attempt=send_store.read_attempt,
+                ) is True, (total_ho, drift_mode, r6_tool)
+
+        # Raw pre-upgrade 1,024-ACK k=1 outlier verification (stored raw 7-key uniform + 1 6-key outlier,
+        # and stored raw 6-key uniform + 1 7-key outlier, plus 4-key + 1 outlier, plus negative checks)
+        raw_1024_with_k: list[dict[str, JsonValue]] = []
+        raw_1024_no_k: list[dict[str, JsonValue]] = []
+        raw_1024_4k: list[dict[str, JsonValue]] = []
+        for idx_o in range(1023):
+            att_o, rd_o, aid_o, rev_o = (
+                (att_h1, rd_h1, "task-i8-mix", 1) if idx_o % 2 == 0 else (att_h2, rd_h2, "task-i8-mix-2", 2)
+            )
+            item_no_k: dict[str, JsonValue] = {
+                "served_receipt_id": att_o.served_receipt_id,
+                "task_id": "task-i8-mix",
+                "artifact_id": aid_o,
+                "revision_epoch": 0,
+                "revision": rev_o,
+                "resource_digests": [rd_o.to_dict()],
+            }
+            raw_1024_no_k.append(item_no_k)
+            raw_1024_with_k.append({**item_no_k, "artifact_kind": "handoff"})
+            raw_1024_4k.append({
+                "served_receipt_id": att_o.served_receipt_id,
+                "task_id": "task-i8-mix",
+                "revision": rev_o,
+                "resource_digests": [rd_o.to_dict()],
+            })
+        stored_k1_7with1_6: list[JsonValue] = [
+            *raw_1024_with_k[:500], raw_1024_no_k[500], *raw_1024_with_k[501:], sk_ack
+        ]
+        stored_k1_6with1_7: list[JsonValue] = [
+            *raw_1024_no_k[:700], raw_1024_with_k[700], *raw_1024_no_k[701:], sk_ack
+        ]
+        stored_k1_4with1_6: list[JsonValue] = [*raw_1024_4k[:10], raw_1024_no_k[10], *raw_1024_4k[11:], sk_ack]
+        retry_1024_canon: list[JsonValue] = [*raw_1024_no_k, sk_ack]
+        for k1_tag, k1_stored in (
+            ("7with1_6", stored_k1_7with1_6),
+            ("6with1_7", stored_k1_6with1_7),
+            ("4with1_6", stored_k1_4with1_6),
+        ):
+            k1_dig = compute_canonical_payload_hmac(
+                key_bytes,
+                canonical_json({
+                    "tool": "submit_episode",
+                    "selected_scope": scope.to_dict(),
+                    "arguments": {**base_ep, "idempotency_key": f"idem_k1_{k1_tag}_0001", "read_acks": k1_stored},
+                }),
+            )
+            k1_call = normalize_call(
+                "submit_episode",
+                {**base_ep, "idempotency_key": f"idem_k1_{k1_tag}_0001", "read_acks": retry_1024_canon},
+                seeded.principal, selected_scope=scope,
+            )
+            assert verify_request_hmac(
+                key_bytes, k1_call, k1_dig,
+                principal_id=seeded.principal.principal_id, resolve_send_attempt=send_store.read_attempt,
+            ) is True, k1_tag
+            assert verify_request_hmac(
+                key_bytes, k1_call, k1_dig,
+                principal_id="01999999-9999-7999-8999-999999999999", resolve_send_attempt=send_store.read_attempt,
+            ) is False
+        # Cross-kind negative check: skill receipt at outlier index 0 fails send-attempt verification
+        bad_sk_out: list[JsonValue] = [
+            {
+                "served_receipt_id": att_sk.served_receipt_id,
+                "task_id": "task-i8-mix",
+                "artifact_id": "sk-i8-01",
+                "revision_epoch": 0,
+                "revision": 1,
+                "resource_digests": [rd_sk.to_dict()],
+                "artifact_kind": "handoff",
+            },
+            *raw_1024_no_k[1:],
+            sk_ack,
+        ]
+        bad_sk_dig = compute_canonical_payload_hmac(
+            key_bytes,
+            canonical_json({
+                "tool": "submit_episode",
+                "selected_scope": scope.to_dict(),
+                "arguments": {**base_ep, "idempotency_key": "idem_k1_sk_bad_0001", "read_acks": bad_sk_out},
+            }),
+        )
+        bad_sk_call = normalize_call(
+            "submit_episode",
+            {
+                **base_ep,
+                "idempotency_key": "idem_k1_sk_bad_0001",
+                "read_acks": [
+                    {k: v for k, v in bad_sk_out[0].items() if k != "artifact_kind"},  # type: ignore[union-attr]
+                    *raw_1024_no_k[1:],
+                    sk_ack,
+                ],
+            },
+            seeded.principal, selected_scope=scope,
+        )
+        assert verify_request_hmac(
+            key_bytes, bad_sk_call, bad_sk_dig,
+            principal_id=seeded.principal.principal_id, resolve_send_attempt=send_store.read_attempt,
+        ) is False
+
+        # Codex R7 probe: exact pre-upgrade historical raw HMACs with >= 2 explicit "handoff" ACKs
+        # (2 explicit in 7 ACKs, 2 explicit in 1,024 ACKs, 500 explicit in 1,024 ACKs) retried verbatim via
+        # HEAD normalize_call AND admit_prequeue_request -> reconstruct_queued_call, plus exp_set + k=1
+        # toggled resends, legacy applied_refs, and negative send-attempt checks.
+        from superbrain.application._prequeue import AtomicRequestAuthState as _PQAuthState
+        from superbrain.application._prequeue import admit_prequeue_request as _pq_admit
+        from superbrain.application._prequeue import reconstruct_queued_call as _pq_reconstruct
+        from superbrain.core.kernel import RequestAuthView as _PQView
+        from superbrain.core.kernel import RequestDeadlines as _PQDeadlines
+
+        pq_auth_state = _PQAuthState(rt.store.store_id)
+        pq_auth_state.install(
+            _PQView(
+                version=1,
+                auth=rt.policy.snapshot(),
+                active_request_key_id="reqk-r7-1",
+                active_request_key_bytes=key_bytes,
+            )
+        )
+        for ho_cnt, exp_cnt in ((6, 2), (1023, 2), (1023, 500)):
+            r7_stored: list[JsonValue] = []
+            for idx_r7 in range(ho_cnt):
+                att_r7, rd_r7, aid_r7, rev_r7 = (
+                    (att_h1, rd_h1, "task-i8-mix", 1) if idx_r7 % 2 == 0 else (att_h2, rd_h2, "task-i8-mix-2", 2)
+                )
+                base_item: dict[str, JsonValue] = {
+                    "served_receipt_id": att_r7.served_receipt_id,
+                    "task_id": "task-i8-mix",
+                    "artifact_id": aid_r7,
+                    "revision_epoch": 0,
+                    "revision": rev_r7,
+                    "resource_digests": [rd_r7.to_dict()],
+                }
+                if idx_r7 < exp_cnt:
+                    base_item["artifact_kind"] = "handoff"
+                r7_stored.append(base_item)
+            r7_stored.append(sk_ack)
+
+            r7_cases: tuple[
+                tuple[str, dict[str, JsonValue], dict[str, JsonValue], dict[str, JsonValue]],
+                ...,
+            ] = (
+                ("submit_episode", {**base_ep, "idempotency_key": f"idem_r7_{ho_cnt}_{exp_cnt}_sub_001"}, {}, {}),
+                (
+                    "record_outcome",
+                    {**base_out, "idempotency_key": f"idem_r7_{ho_cnt}_{exp_cnt}_out_001"},
+                    {"applied_refs": [skill_app_no_ep]},
+                    {"applied_refs": [skill_app_full]},
+                ),
+            )
+            for r7_tool, r7_base, r7_old_ex, r7_new_ex in r7_cases:
+                r7_dig = compute_canonical_payload_hmac(
+                    key_bytes,
+                    canonical_json({
+                        "tool": r7_tool,
+                        "selected_scope": scope.to_dict(),
+                        "arguments": {**r7_base, **r7_old_ex, "read_acks": r7_stored},
+                    }),
+                )
+                r7_args: dict[str, JsonValue] = {**r7_base, **r7_new_ex, "read_acks": r7_stored}
+                r7_call = normalize_call(r7_tool, r7_args, seeded.principal, selected_scope=scope)
+                assert verify_request_hmac(
+                    key_bytes, r7_call, r7_dig,
+                    principal_id=seeded.principal.principal_id, resolve_send_attempt=send_store.read_attempt,
+                ) is True, (ho_cnt, exp_cnt, r7_tool)
+
+                queued_r7 = _pq_admit(
+                    expected_store_id=rt.store.store_id,
+                    writer_epoch=rt.lease.epoch,
+                    auth_state=pq_auth_state,
+                    tool=r7_tool,
+                    raw_arguments=r7_args,
+                    token=seeded.token,
+                    deadlines=_PQDeadlines.from_receive_ns(1_000_000_000),
+                    selected_scope=scope,
+                )
+                recon_r7 = _pq_reconstruct(queued_r7)
+                assert verify_request_hmac(
+                    key_bytes, recon_r7, r7_dig,
+                    principal_id=seeded.principal.principal_id, resolve_send_attempt=send_store.read_attempt,
+                ) is True, ("prequeue", ho_cnt, exp_cnt, r7_tool)
+
+                # Negative variants: wrong principal_id, wrong artifact_id, wrong revision_epoch -> False
+                assert verify_request_hmac(
+                    key_bytes, r7_call, r7_dig,
+                    principal_id="01999999-9999-7999-8999-999999999999",
+                    resolve_send_attempt=send_store.read_attempt,
+                ) is False
+                bad_ep_r7: list[JsonValue] = [
+                    ({**it, "revision_epoch": 99} if idx_i == 0 and isinstance(it, dict) else it)
+                    for idx_i, it in enumerate(r7_stored)
+                ]
+                assert verify_request_hmac(
+                    key_bytes,
+                    normalize_call(
+                        r7_tool, {**r7_base, **r7_new_ex, "read_acks": bad_ep_r7},
+                        seeded.principal, selected_scope=scope,
+                    ),
+                    r7_dig,
+                    principal_id=seeded.principal.principal_id, resolve_send_attempt=send_store.read_attempt,
+                ) is False
+                bad_aid_r7: list[JsonValue] = [
+                    ({**it, "artifact_id": "wrong-aid-r7"} if idx_i == 0 and isinstance(it, dict) else it)
+                    for idx_i, it in enumerate(r7_stored)
+                ]
+                assert verify_request_hmac(
+                    key_bytes,
+                    normalize_call(
+                        r7_tool, {**r7_base, **r7_new_ex, "read_acks": bad_aid_r7},
+                        seeded.principal, selected_scope=scope,
+                    ),
+                    r7_dig,
+                    principal_id=seeded.principal.principal_id, resolve_send_attempt=send_store.read_attempt,
+                ) is False
+
+        # exp_set + k=1 toggled resend (stored 501 explicit -> retry 500 explicit, and stored 499 -> retry 500)
+        # plus cross-kind negative (skill receipt carrying explicit "handoff" in exp_set)
+        base_500: list[JsonValue] = [
+            {
+                "served_receipt_id": (att_h1 if idx_t % 2 == 0 else att_h2).served_receipt_id,
+                "task_id": "task-i8-mix",
+                "artifact_id": "task-i8-mix" if idx_t % 2 == 0 else "task-i8-mix-2",
+                "revision_epoch": 0,
+                "revision": 1 if idx_t % 2 == 0 else 2,
+                "resource_digests": [(rd_h1 if idx_t % 2 == 0 else rd_h2).to_dict()],
+                **({"artifact_kind": "handoff"} if idx_t < 500 else {}),
+            }
+            for idx_t in range(1023)
+        ]
+        retry_500_acks: list[JsonValue] = [*base_500, sk_ack]
+        retry_500_call = normalize_call(
+            "submit_episode",
+            {**base_ep, "idempotency_key": "idem_r7_k1_exp_0001", "read_acks": retry_500_acks},
+            seeded.principal, selected_scope=scope,
+        )
+        b600 = base_500[600]
+        assert isinstance(b600, dict)
+        b10 = base_500[10]
+        assert isinstance(b10, dict)
+        stored_501: list[JsonValue] = [
+            *base_500[:600], {**b600, "artifact_kind": "handoff"}, *base_500[601:], sk_ack
+        ]
+        stored_499: list[JsonValue] = [
+            *base_500[:10], {k: v for k, v in b10.items() if k != "artifact_kind"}, *base_500[11:], sk_ack
+        ]
+        for tag_t, st_t in (("501_to_500", stored_501), ("499_to_500", stored_499)):
+            dig_t = compute_canonical_payload_hmac(
+                key_bytes,
+                canonical_json({
+                    "tool": "submit_episode",
+                    "selected_scope": scope.to_dict(),
+                    "arguments": {**base_ep, "idempotency_key": "idem_r7_k1_exp_0001", "read_acks": st_t},
+                }),
+            )
+            assert verify_request_hmac(
+                key_bytes, retry_500_call, dig_t,
+                principal_id=seeded.principal.principal_id, resolve_send_attempt=send_store.read_attempt,
+            ) is True, tag_t
+
+        bad_sk_exp_stored: list[JsonValue] = [
+            {
+                "served_receipt_id": att_sk.served_receipt_id,
+                "task_id": "task-i8-mix",
+                "artifact_id": "sk-i8-01",
+                "revision_epoch": 0,
+                "revision": 1,
+                "resource_digests": [rd_sk.to_dict()],
+                "artifact_kind": "handoff",
+            },
+            *base_500[1:],
+            sk_ack,
+        ]
+        bad_sk_exp_dig = compute_canonical_payload_hmac(
+            key_bytes,
+            canonical_json({
+                "tool": "submit_episode",
+                "selected_scope": scope.to_dict(),
+                "arguments": {**base_ep, "idempotency_key": "idem_r7_bad_sk_exp_1", "read_acks": bad_sk_exp_stored},
+            }),
+        )
+        assert verify_request_hmac(
+            key_bytes,
+            normalize_call(
+                "submit_episode",
+                {**base_ep, "idempotency_key": "idem_r7_bad_sk_exp_1", "read_acks": bad_sk_exp_stored},
+                seeded.principal, selected_scope=scope,
+            ),
+            bad_sk_exp_dig,
+            principal_id=seeded.principal.principal_id, resolve_send_attempt=send_store.read_attempt,
+        ) is False
     finally:
         rt.close()

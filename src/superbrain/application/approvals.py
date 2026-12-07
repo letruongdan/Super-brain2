@@ -30,6 +30,10 @@ from superbrain.application._approvals_types import (
     prepare_bootstrap_call,
     prepare_doctor_fix_call,
     prepare_doctor_report_call,
+    skill_proposal_json,
+)
+from superbrain.application._approvals_types import (
+    SkillActivationOperatorPort as SkillActivationOperatorPort,
 )
 from superbrain.application._approvals_types import (
     _b64 as _b64,
@@ -67,6 +71,7 @@ __all__ = [
     "PendingDoctorReportCall",
     "PreparedOperatorCall",
     "RestoreHandler",
+    "SkillActivationOperatorPort",
 ]
 
 _PROPOSAL_PATH_ACTIONS: dict[str, ApprovalAction] = {
@@ -105,6 +110,7 @@ class OperatorService:
         bootstrap_handler: BootstrapProposalHandler | None = None,
         live_layer2_check: Callable[[], None] | None = None,
         doctor_handler: DoctorOperatorHandler | None = None,
+        skill_activation: SkillActivationOperatorPort | None = None,
     ) -> None:
         self._policy = policy
         self._ssh_verifier = ssh_verifier
@@ -114,6 +120,7 @@ class OperatorService:
         self._bootstrap_handler = bootstrap_handler
         self._live_layer2_check = live_layer2_check
         self._doctor_handler = doctor_handler
+        self._skill_activation = skill_activation
 
     def rebind_authorities(
         self,
@@ -121,10 +128,12 @@ class OperatorService:
         review_apply: ReviewApplyService | None,
         *,
         live_layer2_check: Callable[[], None] | None = None,
+        skill_activation: SkillActivationOperatorPort | None = None,
     ) -> None:
         """Update the live policy authority and review-apply service after an online restore."""
         self._policy = policy
         self._review_apply = review_apply
+        self._skill_activation = skill_activation
         if live_layer2_check is not None:
             self._live_layer2_check = live_layer2_check
 
@@ -174,25 +183,44 @@ class OperatorService:
         if path == "/v2/operator/proposal/list":
             if body:
                 raise _invalid()
-            if self._review_apply is None:
+            if self._review_apply is None and self._skill_activation is None:
                 raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
-            owned = [p for p in self._review_apply.list_proposals() if p.owner_id == principal.owner_id]
-            return PreparedOperatorCall(immediate={"proposals": [_proposal_json(p) for p in owned]})
+            items: list[JsonValue] = (
+                [_proposal_json(p) for p in self._review_apply.list_proposals() if p.owner_id == principal.owner_id]
+                if self._review_apply is not None
+                else []
+            )
+            if self._skill_activation is not None:
+                items.extend(
+                    skill_proposal_json(r)
+                    for r in self._skill_activation.list_pending_proposals(owner_id=principal.owner_id)
+                )
+            return PreparedOperatorCall(immediate={"proposals": items})
         if path == "/v2/operator/proposal/show":
             if set(body) != {"proposal_id"} or not isinstance(body.get("proposal_id"), str) or not body["proposal_id"]:
                 raise _invalid()
+            pid = str(body["proposal_id"])
+            if pid.startswith("skill_activate."):
+                if self._skill_activation is None:
+                    raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+                rev = self._skill_activation.find_proposal_revision(pid, owner_id=principal.owner_id)
+                assert rev is not None
+                return PreparedOperatorCall(immediate={"proposal": skill_proposal_json(rev)})
             if self._review_apply is None:
                 raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
-            prop = self._review_apply.get_proposal(str(body["proposal_id"]))
+            prop = self._review_apply.get_proposal(pid)
             if prop.owner_id != principal.owner_id:
                 raise BrainError(ErrorCode.NOT_FOUND, "not found")
             return PreparedOperatorCall(immediate={"proposal": _proposal_json(prop)})
         if path == "/v2/operator/proposal/continue":
             if set(body) != {"proposal_id"} or not isinstance(body.get("proposal_id"), str) or not body["proposal_id"]:
                 raise _invalid()
+            pid = str(body["proposal_id"])
+            if pid.startswith("skill_activate."):
+                raise BrainError(ErrorCode.REVISION_CONFLICT, "skill proposals do not use ApplyJournal")
             if self._review_apply is None:
                 raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
-            prop = self._review_apply.get_proposal(str(body["proposal_id"]))
+            prop = self._review_apply.get_proposal(pid)
             if prop.owner_id != principal.owner_id:
                 raise BrainError(ErrorCode.NOT_FOUND, "not found")
             if prop.active_journal_id is None:

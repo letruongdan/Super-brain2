@@ -263,17 +263,20 @@
           {
             "kind": "skill",
             "id": "art-skill-tdd",
+            "revision_epoch": 0,
             "revision": 3,
             "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
           }
         ],
         "read_acks": [
           {
+            "artifact_kind": "skill",
             "served_receipt_id": "rcpt-019a5390-0010",
             "task_id": "task-019a5390-0001",
             "artifact_id": "art-skill-tdd",
             "revision_epoch": 0,
             "revision": 3,
+            "artifact_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
             "resource_digests": [
               {
                 "name": "L1.md",
@@ -293,17 +296,20 @@
           {
             "kind": "skill",
             "id": "art-skill-tdd",
+            "revision_epoch": 0,
             "revision": 3,
             "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
           }
         ],
         "read_acks": [
           {
+            "artifact_kind": "skill",
             "served_receipt_id": "rcpt-019a5390-0010",
             "task_id": "task-019a5390-0001",
             "artifact_id": "art-skill-tdd",
             "revision_epoch": 0,
             "revision": 3,
+            "artifact_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
             "resource_digests": [
               {
                 "name": "L1.md",
@@ -793,6 +799,89 @@
           "reason": "Take over lease after notifying user of previous active session."
         },
         "idempotency_key": "idem_submit_takeover_0012"
+      }
+    },
+    {
+      "name": "submit_episode_skill_draft",
+      "tool": "submit_episode",
+      "client_only": false,
+      "selected_scope": {
+        "repo_id": "repo-01",
+        "checkout_id": "chk-a"
+      },
+      "correlation_id": "req-ep-skill-01",
+      "client_args": {
+        "schema_version": "2.0",
+        "task_id": "task-019a5390-0001",
+        "session_id": "sess-019a5390-0011",
+        "workspace_id": "repo-01",
+        "checkout_id": "chk-a",
+        "evidence": [],
+        "skill_draft": {
+          "title": "Verify migrations on copy",
+          "when_to_use": "Before applying schema upgrades.",
+          "procedure": "Run upgrade on staged snapshot.",
+          "pitfalls": "Do not mutate live store.",
+          "verification": "Check schema_version == target."
+        },
+        "idempotency_key": "idem_submit_skill_draft_01"
+      },
+      "daemon_args": {
+        "schema_version": "2.0",
+        "task_id": "task-019a5390-0001",
+        "session_id": "sess-019a5390-0011",
+        "workspace_id": "repo-01",
+        "checkout_id": "chk-a",
+        "evidence": [],
+        "skill_draft": {
+          "title": "Verify migrations on copy",
+          "when_to_use": "Before applying schema upgrades.",
+          "procedure": "Run upgrade on staged snapshot.",
+          "pitfalls": "Do not mutate live store.",
+          "verification": "Check schema_version == target.",
+          "adopt": false
+        },
+        "idempotency_key": "idem_submit_skill_draft_01"
+      }
+    },
+    {
+      "name": "get_artifact_skill_delivery",
+      "tool": "get_artifact",
+      "client_only": false,
+      "selected_scope": {
+        "repo_id": "repo-01",
+        "checkout_id": "chk-a"
+      },
+      "correlation_id": "req-art-skill-01",
+      "client_args": {
+        "schema_version": "2.0",
+        "workspace_id": "repo-01",
+        "task_id": "task-019a5390-0001",
+        "kind": "skill",
+        "skill_ref": {
+          "skill_id": "skill-tdd-01",
+          "revision_epoch": 2,
+          "revision": 1,
+          "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+        },
+        "delivery_id": "deliv-019a5390-0020",
+        "level": "L1",
+        "idempotency_key": "idem_get_art_skill_0001"
+      },
+      "daemon_args": {
+        "schema_version": "2.0",
+        "workspace_id": "repo-01",
+        "task_id": "task-019a5390-0001",
+        "kind": "skill",
+        "skill_ref": {
+          "skill_id": "skill-tdd-01",
+          "revision_epoch": 2,
+          "revision": 1,
+          "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+        },
+        "delivery_id": "deliv-019a5390-0020",
+        "level": "L1",
+        "idempotency_key": "idem_get_art_skill_0001"
       }
     }
   ]
