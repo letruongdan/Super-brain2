@@ -1426,10 +1426,21 @@ def test_change_proposal_targeting_harness_skill_dir_rejected_pre_approval(trust
                 )
             assert path_err.value.code is ErrorCode.UNSAFE_PATH
 
-            with pytest.raises(BrainError) as svc_err:
+            with pytest.raises(BrainError) as skill_kind_err:
                 svc.create_proposal(
                     owner_id="owner-dan",
                     kind="skill_sync",
+                    reason="skill mutations must use skill_activate instead of workspace proposals",
+                    resources=(RiskResource("c1"),),
+                    targets=(TargetWriteInput(target_root, rel_path, b"# Forbidden\n", ManagedFormat.RAW, "q25"),),
+                )
+            assert skill_kind_err.value.code is ErrorCode.INVALID_INPUT
+            assert not (target_root / rel_path).exists()
+
+            with pytest.raises(BrainError) as svc_err:
+                svc.create_proposal(
+                    owner_id="owner-dan",
+                    kind="bootstrap",
                     reason="must never touch harness skill dir",
                     resources=(RiskResource("c1"),),
                     targets=(TargetWriteInput(target_root, rel_path, b"# Forbidden\n", ManagedFormat.RAW, "q25"),),
