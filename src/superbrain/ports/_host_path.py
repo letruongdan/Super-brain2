@@ -8,6 +8,10 @@ _USERINFO_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxy
 _HOST_LABEL_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
 _URL_TAIL_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~:/?#@!$&*+,;=%-")
 _AUTH_STOP_CHARS = frozenset("/?# \t\r\n<>\"'`{}|^\\()")
+_TOK_NONE = 0
+_TOK_WORD = 1
+_TOK_URL = 2
+_TOK_PUNCT = 3
 
 
 def _is_valid_port(port_str: str) -> bool:
@@ -62,10 +66,10 @@ def _is_valid_http_authority(auth: str) -> bool:
     return True
 
 
-def _strip_http_urls(value: str) -> str:
-    """Replace well-formed HTTP/HTTPS URLs with inert placeholders in strictly linear O(N) time."""
+def _strip_http_urls_to_stream(value: str) -> list[str]:
+    """Strip well-formed HTTP/HTTPS URLs into empty-string URL markers in strictly linear O(N) time."""
     n = len(value)
-    out: list[str] = []
+    stream: list[str] = []
     i = 0
     while i < n:
         ch = value[i]
@@ -113,43 +117,57 @@ def _strip_http_urls(value: str) -> str:
                                     break
                             else:
                                 break
-                    out.append("<url>")
+                    stream.append("")
                     if open_parens:
                         # Unclosed '(' mid-URL: preserve from first unclosed '(' onward without rewinding i.
-                        out.append(value[open_parens[0] : j])
+                        stream.extend(value[open_parens[0] : j])
                     i = j
                     continue
-        out.append(ch)
+        stream.append(ch)
         i += 1
-    return "".join(out)
+    return stream
 
 
 def contains_host_path(value: str) -> bool:
     """Return True when ``value`` contains a local OS path, UNC share, or ``file://`` URI."""
-    cleaned = _strip_http_urls(value)
-    if not cleaned:
+    stream = _strip_http_urls_to_stream(value)
+    if not stream:
         return False
-    if "file://" in cleaned.casefold() or "//" in cleaned:
+    lit_joined = "".join(tok if tok else "\n" for tok in stream)
+    if "file://" in lit_joined.casefold() or "//" in lit_joined:
         return True
-    m = len(cleaned)
-    last_non_ws = m - 1
-    while last_non_ws >= 0 and cleaned[last_non_ws].isspace():
-        last_non_ws -= 1
-    seen_non_ws = False
-    for i, ch in enumerate(cleaned):
-        if ch == "\\":
+    m = len(stream)
+    next_kind = [_TOK_NONE] * m
+    cur_next = _TOK_NONE
+    for k in range(m - 1, -1, -1):
+        next_kind[k] = cur_next
+        tok = stream[k]
+        if not tok:
+            cur_next = _TOK_URL
+        elif not tok.isspace():
+            cur_next = _TOK_WORD if (tok.isalnum() or tok == "+") else _TOK_PUNCT
+    prev_kind = _TOK_NONE
+    for k, tok in enumerate(stream):
+        if tok == "\\":
             return True
-        if ch == ":" and i >= 1 and cleaned[i - 1].isascii() and cleaned[i - 1].isalpha():
-            if (i == 1 or not cleaned[i - 2].isalnum()) and i + 1 < m and cleaned[i + 1] in ("/", "\\"):
+        if tok == ":" and k >= 1 and len(stream[k - 1]) == 1 and stream[k - 1].isascii() and stream[k - 1].isalpha():
+            prev_not_alnum = k == 1 or len(stream[k - 2]) != 1 or not stream[k - 2].isalnum()
+            if prev_not_alnum and k + 1 < m and stream[k + 1] in ("/", "\\"):
                 return True
-        if ch == "/":
-            if not (i > 0 and (cleaned[i - 1].isalnum() or cleaned[i - 1] in "_.+%-")):
-                prev_is_ws = i > 0 and cleaned[i - 1].isspace() and seen_non_ws
-                next_is_ws = i + 1 < m and cleaned[i + 1].isspace() and i < last_non_ws
-                if not (prev_is_ws and next_is_ws):
+        if tok == "/":
+            if not (k > 0 and len(stream[k - 1]) == 1 and (stream[k - 1].isalnum() or stream[k - 1] in "_.+%-")):
+                prev_ws = k > 0 and len(stream[k - 1]) == 1 and stream[k - 1].isspace()
+                next_ws = k + 1 < m and len(stream[k + 1]) == 1 and stream[k + 1].isspace()
+                valid_pair = (
+                    (prev_kind == _TOK_WORD and next_kind[k] == _TOK_WORD)
+                    or (prev_kind == _TOK_URL and next_kind[k] == _TOK_URL)
+                )
+                if not (prev_ws and next_ws and valid_pair):
                     return True
-        if not ch.isspace():
-            seen_non_ws = True
+        if not tok:
+            prev_kind = _TOK_URL
+        elif not tok.isspace():
+            prev_kind = _TOK_WORD if (tok.isalnum() or tok == "+") else _TOK_PUNCT
     return False
 
 

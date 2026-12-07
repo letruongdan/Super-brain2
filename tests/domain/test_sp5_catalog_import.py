@@ -15,6 +15,7 @@ import builtins
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -2873,6 +2874,17 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         "https://example.org:0/repo",
         "https://example.org:080/repo",
         "https://example.org:65536/repo",
+        "https://example.org / my folder/file",
+        "https://example.org / my folder",
+        "https://example.org:8443 / my folder/file",
+        "https://example.org:8443 / my folder",
+        "https://[2001:db8::1]/repo / my folder/file",
+        "https://[2001:db8::1]:8443/repo / my folder",
+        "https://example.org   /   my folder",
+        "See https://example.org / my folder/file",
+        "(https://example.org) / my folder/file",
+        "[https://example.org] / my folder",
+        "a / / b",
     ):
         _assert_host_paths_rejected(bad_path)
         for pv_args in (
@@ -2884,8 +2896,9 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
                 ProvenanceRecord(pv_args[0], pv_args[1], pv_args[2], True, "2026-12-06T22:50:00Z")
             assert exc_pv.value.code is ErrorCode.UNSAFE_PATH, bad_path
 
-    # Oversized decimal port (>4300 digits) also fails deterministically in O(1) without ValueError.
+    # Oversized decimal port (>4300 digits) and NUL-after-URL also reject deterministically without ValueError.
     assert contains_host_path("https://example.org:" + ("9" * 5000) + "/repo") is True
+    assert contains_host_path("https://example.org\x00/etc/passwd") is True
 
     # Bare "/", " / ", trailing-slash tokens, and bare space-prefixed POSIX roots fail closed cleanly.
     for bare_root in ("/", " / ", "https://example.org / ", "a / ", "a /", "/ my folder", "/ my folder/file"):
@@ -3050,11 +3063,22 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         assert exc_ser_nan.value.code is ErrorCode.INTEGRITY_FAILURE
         assert str(exc_ser_nan.value) == "integrity_failure: non-standard float prohibited in serialized report"
     ser_ok = _serialize_report_bytes(
-        cast(CatalogInventoryReport, _StubReport({"url": "https://example.org/docs/v1(beta(rc))/readme"}))
+        cast(
+            CatalogInventoryReport,
+            _StubReport(
+                {
+                    "url": "https://example.org/docs/v1(beta(rc))/readme",
+                    "pair": "https://example.org/a / https://example.org/b",
+                }
+            ),
+        )
     )
-    assert json.loads(ser_ok.decode("utf-8")) == {"url": "https://example.org/docs/v1(beta(rc))/readme"}
+    assert json.loads(ser_ok.decode("utf-8")) == {
+        "url": "https://example.org/docs/v1(beta(rc))/readme",
+        "pair": "https://example.org/a / https://example.org/b",
+    }
 
-    # Report write + reload positive twin with URLs/float & digest-synced tamper checks (R14-3/R15-4/R15-5).
+    # Report write + reload positive twin with URLs/float & digest-synced tamper checks (R14-3/R15-4/R15-5/R17-1).
     url_pack = tmp_path / "url_pack"
     url_pack.mkdir()
     (url_pack / "s_url").mkdir()
@@ -3068,6 +3092,8 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         "https://[2001:db8::1]:8443/org//repo",
         "https://example.org/docs/v1(beta(rc))/readme",
         "https://en.wikipedia.org/wiki/MIT_License_(software)",
+        "https://example.org/a / https://example.org/b",
+        "https://example.org / https://example.org/bar",
     ]
     caller_loc_meta: dict[str, Any] = {
         **dict(loc_u.scan_metadata),
@@ -3094,6 +3120,8 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         "https://[2001:db8::1]:8443/org//repo",
         "https://example.org/docs/v1(beta(rc))/readme",
         "https://en.wikipedia.org/wiki/MIT_License_(software)",
+        "https://example.org/a / https://example.org/b",
+        "https://example.org / https://example.org/bar",
     ]
     assert reloaded_meta["nested"] == {"note": "clean", "score": 1.25}
 
@@ -3180,6 +3208,15 @@ def test_r11_catalog_license_json_and_path_hardening(tmp_path: Path) -> None:
         load_verified_inventory_generation(url_out)
     assert exc_uport.value.code is ErrorCode.INTEGRITY_FAILURE
     assert str(exc_uport.value) == (
+        "integrity_failure: invalid or unsafe scan_metadata in inventory_local_skills_v1.json"
+    )
+    tamper_url_path = json.loads(json.dumps(orig_loc_doc))
+    tamper_url_path["scan_metadata"]["nested"] = {"leak": "https://example.org / my folder/file"}
+    _write_tampered_and_sync_digest(tamper_url_path)
+    with pytest.raises(BrainError) as exc_urlp:
+        load_verified_inventory_generation(url_out)
+    assert exc_urlp.value.code is ErrorCode.INTEGRITY_FAILURE
+    assert str(exc_urlp.value) == (
         "integrity_failure: invalid or unsafe scan_metadata in inventory_local_skills_v1.json"
     )
     assert extract_manifest_license_values(b'{"license": "MIT", "bad": NaN}') == (UNRECOGNIZED_LABEL,)
@@ -3289,19 +3326,31 @@ def test_r16_inventory_size_bounds_and_agency_entry_diagnostics(
     assert dec_len > len(e1_bytes["inventory_agency_agents_v1.json"])
     assert dec_len > len(e1_bytes["inventory_local_skills_v1.json"])
 
-    # Exact MAX_INVENTORY_REPORT_BYTES succeeds via single-handle read(limit + 1), never read_bytes().
+    # Exact MAX_INVENTORY_REPORT_BYTES succeeds via single atomic os.open + fstat + read(limit + 1).
     monkeypatch.setattr(inv_mod, "MAX_INVENTORY_REPORT_BYTES", dec_len)
+    open_flags_seen: list[tuple[str, int]] = []
     read_caps: list[tuple[str, int]] = []
-    orig_path_open = Path.open
+    target_fds: dict[int, str] = {}
+    orig_os_open = os.open
+    orig_os_fdopen = os.fdopen
 
-    def _spy_open(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
-        fh = orig_path_open(self, mode, *args, **kwargs)
-        if self.name.endswith("_v1.json") and "r" in mode:
+    def _spy_os_open(p: str | os.PathLike[str], flags: int, *args: Any, **kwargs: Any) -> int:
+        fd = orig_os_open(p, flags, *args, **kwargs)
+        p_name = Path(os.fspath(p)).name
+        if p_name.endswith("_v1.json"):
+            open_flags_seen.append((p_name, flags))
+            target_fds[fd] = p_name
+        return fd
+
+    def _spy_os_fdopen(fd: int, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        fh = orig_os_fdopen(fd, mode, *args, **kwargs)
+        fname = target_fds.pop(fd, None)
+        if fname is not None:
             orig_read = fh.read
 
             class _BoundReader:
-                def __init__(self, fname: str, inner: Any) -> None:
-                    self._fname = fname
+                def __init__(self, r_name: str, inner: Any) -> None:
+                    self._r_name = r_name
                     self._inner = inner
 
                 def __enter__(self) -> _BoundReader:
@@ -3312,19 +3361,36 @@ def test_r16_inventory_size_bounds_and_agency_entry_diagnostics(
                     return self._inner.__exit__(*exc_info)
 
                 def read(self, size: int = -1) -> bytes:
-                    read_caps.append((self._fname, size))
+                    read_caps.append((self._r_name, size))
                     return cast(bytes, orig_read(size))
 
-            return _BoundReader(self.name, fh)
+            return _BoundReader(fname, fh)
         return fh
+
+    def _forbid_is_file(self: Path) -> bool:
+        if self.name.endswith("_v1.json"):
+            raise AssertionError(f"load_verified_inventory_generation must not call Path.is_file(): {self}")
+        return True
+
+    def _forbid_path_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.name.endswith("_v1.json"):
+            raise AssertionError(f"load_verified_inventory_generation must not call Path.open(): {self}")
+        return Path.open(self, *args, **kwargs)
 
     def _forbid_read_bytes(self: Path) -> bytes:
         raise AssertionError(f"load_verified_inventory_generation must not call read_bytes(): {self}")
 
     with monkeypatch.context() as mp:
-        mp.setattr(Path, "open", _spy_open)
+        mp.setattr(os, "open", _spy_os_open)
+        mp.setattr(os, "fdopen", _spy_os_fdopen)
+        mp.setattr(Path, "is_file", _forbid_is_file)
+        mp.setattr(Path, "open", _forbid_path_open)
         mp.setattr(Path, "read_bytes", _forbid_read_bytes)
         load_verified_inventory_generation(dec_dir)
+    expected_flags = (
+        os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
+    assert open_flags_seen == [(fname, expected_flags) for fname in report_names]
     assert read_caps == [(fname, dec_len + 1) for fname in report_names]
 
     e_ag2_raw, e_loc2_raw, e_dec2_raw = scan_catalogs(empty_roots, generated_at="2026-12-06T22:56:00Z")
@@ -3367,7 +3433,7 @@ def test_r16_inventory_size_bounds_and_agency_entry_diagnostics(
         assert exc_wr_new.value.code is ErrorCode.INTEGRITY_FAILURE
         assert not untouched_dir.exists()
 
-    # Exact local & agency reader and writer boundaries (limit passes, limit - 1 fails closed).
+    # Exact agency & local writer and reader boundaries (exact limit PASS, limit - 1 FAIL preserving prior files).
     ag_pack = tmp_path / "ag_pack"
     loc_pack = tmp_path / "loc_pack"
     for idx in range(2):
@@ -3389,43 +3455,114 @@ def test_r16_inventory_size_bounds_and_agency_entry_diagnostics(
     )
     ag_1, loc_1, dec_1 = scan_catalogs(roots, generated_at="2026-12-06T22:55:00Z")
     monkeypatch.setattr(inv_mod, "MAX_INVENTORY_REPORT_BYTES", 1024 * 1024)
+
+    # Agency report as largest: exact limit succeeds for BOTH writer and reader; limit - 1 rejects both cleanly.
+    ag_max_rep = replace(ag_1, scan_metadata={**dict(ag_1.scan_metadata), "pad": "a" * 3000})
+    ag_max_dec = replace(dec_1, summary={k: v for k, v in dec_1.summary.items() if k != "source_report_digests"})
+    ag_max_len = len(_serialize_report_bytes(ag_max_rep))
+    assert ag_max_len > len(_serialize_report_bytes(loc_1))
+    ag_cap_out = tmp_path / "ag_exact_cap"
+    monkeypatch.setattr(inv_mod, "MAX_INVENTORY_REPORT_BYTES", ag_max_len)
+    write_inventory_reports(ag_cap_out, ag_max_rep, loc_1, ag_max_dec)
+    load_verified_inventory_generation(ag_cap_out)
+    ag_cap_bytes = {fname: (ag_cap_out / fname).read_bytes() for fname in report_names}
+    assert len(ag_cap_bytes["inventory_decisions_needed_v1.json"]) < ag_max_len
+    monkeypatch.setattr(inv_mod, "MAX_INVENTORY_REPORT_BYTES", ag_max_len - 1)
+    with pytest.raises(BrainError) as exc_rd_ag:
+        load_verified_inventory_generation(ag_cap_out)
+    assert exc_rd_ag.value.code is ErrorCode.INTEGRITY_FAILURE
+    assert str(exc_rd_ag.value) == "integrity_failure: oversized inventory report: inventory_agency_agents_v1.json"
+    with pytest.raises(BrainError) as exc_wr_ag:
+        write_inventory_reports(ag_cap_out, ag_max_rep, loc_1, ag_max_dec)
+    assert exc_wr_ag.value.code is ErrorCode.INTEGRITY_FAILURE
+    assert str(exc_wr_ag.value) == "integrity_failure: oversized inventory report: inventory_agency_agents_v1.json"
+    for fname in report_names:
+        assert (ag_cap_out / fname).read_bytes() == ag_cap_bytes[fname]
+
+    # Local report as largest: exact limit succeeds for BOTH writer and reader; limit - 1 rejects both cleanly.
+    monkeypatch.setattr(inv_mod, "MAX_INVENTORY_REPORT_BYTES", 1024 * 1024)
     padded_ag = replace(ag_1, scan_metadata={**dict(ag_1.scan_metadata), "pad": "a" * 2000})
     padded_loc = replace(loc_1, scan_metadata={**dict(loc_1.scan_metadata), "pad": "l" * 5000})
     pad_dec = replace(dec_1, summary={k: v for k, v in dec_1.summary.items() if k != "source_report_digests"})
     pad_out = tmp_path / "pad_reader"
-    write_inventory_reports(pad_out, padded_ag, padded_loc, pad_dec)
-    pad_loc_len = len((pad_out / "inventory_local_skills_v1.json").read_bytes())
-    pad_ag_len = len((pad_out / "inventory_agency_agents_v1.json").read_bytes())
-    pad_dec_len = len((pad_out / "inventory_decisions_needed_v1.json").read_bytes())
-    assert pad_loc_len > pad_ag_len > pad_dec_len
+    pad_loc_len = len(_serialize_report_bytes(padded_loc))
+    pad_ag_len = len(_serialize_report_bytes(padded_ag))
+    assert pad_loc_len > pad_ag_len
     monkeypatch.setattr(inv_mod, "MAX_INVENTORY_REPORT_BYTES", pad_loc_len)
+    write_inventory_reports(pad_out, padded_ag, padded_loc, pad_dec)
     load_verified_inventory_generation(pad_out)
+    pad_bytes = {fname: (pad_out / fname).read_bytes() for fname in report_names}
+    assert pad_loc_len > len(pad_bytes["inventory_decisions_needed_v1.json"])
     monkeypatch.setattr(inv_mod, "MAX_INVENTORY_REPORT_BYTES", pad_loc_len - 1)
     with pytest.raises(BrainError) as exc_rd_loc:
         load_verified_inventory_generation(pad_out)
     assert exc_rd_loc.value.code is ErrorCode.INTEGRITY_FAILURE
     assert str(exc_rd_loc.value) == "integrity_failure: oversized inventory report: inventory_local_skills_v1.json"
-    monkeypatch.setattr(inv_mod, "MAX_INVENTORY_REPORT_BYTES", pad_ag_len - 1)
-    with pytest.raises(BrainError) as exc_rd_ag:
-        load_verified_inventory_generation(pad_out)
-    assert exc_rd_ag.value.code is ErrorCode.INTEGRITY_FAILURE
-    assert str(exc_rd_ag.value) == "integrity_failure: oversized inventory report: inventory_agency_agents_v1.json"
+    with pytest.raises(BrainError) as exc_wr_loc:
+        write_inventory_reports(pad_out, padded_ag, padded_loc, pad_dec)
+    assert exc_wr_loc.value.code is ErrorCode.INTEGRITY_FAILURE
+    assert str(exc_wr_loc.value) == "integrity_failure: oversized inventory report: inventory_local_skills_v1.json"
+    for fname in report_names:
+        assert (pad_out / fname).read_bytes() == pad_bytes[fname]
 
-    # Tampered agency inventory entries report exact filename in diagnostics (R16-6).
+    # Simulated non-regular fd (S_IFIFO) closes fd cleanly, fails closed, and releases publish lock (R17-2).
+    monkeypatch.setattr(inv_mod, "MAX_INVENTORY_REPORT_BYTES", 1024 * 1024)
+    closed_fds: list[int] = []
+    orig_fstat = os.fstat
+    orig_close = os.close
+
+    def _fifo_fstat(fd: int) -> os.stat_result:
+        st = orig_fstat(fd)
+        return os.stat_result((stat.S_IFIFO | 0o600, *list(st)[1:]))
+
+    def _spy_close(fd: int) -> None:
+        closed_fds.append(fd)
+        orig_close(fd)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "fstat", _fifo_fstat)
+        mp.setattr(os, "close", _spy_close)
+        with pytest.raises(BrainError) as exc_fifo:
+            load_verified_inventory_generation(pad_out)
+    assert exc_fifo.value.code is ErrorCode.INTEGRITY_FAILURE
+    assert str(exc_fifo.value) == (
+        "integrity_failure: corrupt or truncated inventory report: inventory_agency_agents_v1.json"
+    )
+    assert len(closed_fds) == 1
+    assert not (pad_out / ".inventory_sp5_catalog.lock").exists()
+    load_verified_inventory_generation(pad_out)
+
+    # Tampered entries, non-list containers, summary mismatches, and static sentinels (R16-6/R17-4/R17-5).
     monkeypatch.setattr(inv_mod, "MAX_INVENTORY_REPORT_BYTES", 1024 * 1024)
     ag_dir = tmp_path / "r16_ag_tamper"
     write_inventory_reports(ag_dir, ag_1, loc_1, dec_1)
     ag_path = ag_dir / "inventory_agency_agents_v1.json"
+    loc_out_path = ag_dir / "inventory_local_skills_v1.json"
     dec_out_path = ag_dir / "inventory_decisions_needed_v1.json"
-    clean_ag_doc = json.loads(ag_path.read_text(encoding="utf-8"))
-    clean_dec_doc = json.loads(dec_out_path.read_text(encoding="utf-8"))
+    clean_ag_raw = ag_path.read_bytes()
+    clean_loc_raw = loc_out_path.read_bytes()
+    clean_dec_raw = dec_out_path.read_bytes()
+    clean_ag_doc = json.loads(clean_ag_raw.decode("utf-8"))
+    clean_loc_doc = json.loads(clean_loc_raw.decode("utf-8"))
+    clean_dec_doc = json.loads(clean_dec_raw.decode("utf-8"))
+
+    def _restore_ag_dir() -> None:
+        ag_path.write_bytes(clean_ag_raw)
+        loc_out_path.write_bytes(clean_loc_raw)
+        dec_out_path.write_bytes(clean_dec_raw)
+
+    def _sync_report_tamper(target_key: str, raw_bad: bytes) -> None:
+        target_path = ag_dir / target_key
+        target_path.write_bytes(raw_bad)
+        dec_copy = json.loads(json.dumps(clean_dec_doc))
+        dec_copy["summary"]["source_report_digests"][target_key] = digest_bytes(raw_bad)
+        dec_out_path.write_text(json.dumps(dec_copy, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     def _sync_ag_tamper(bad_ag_doc: dict[str, Any]) -> None:
-        raw_bad = (json.dumps(bad_ag_doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
-        ag_path.write_bytes(raw_bad)
-        dec_copy = json.loads(json.dumps(clean_dec_doc))
-        dec_copy["summary"]["source_report_digests"]["inventory_agency_agents_v1.json"] = digest_bytes(raw_bad)
-        dec_out_path.write_text(json.dumps(dec_copy, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        _sync_report_tamper(
+            "inventory_agency_agents_v1.json",
+            (json.dumps(bad_ag_doc, indent=2, sort_keys=True) + "\n").encode("utf-8"),
+        )
 
     bad_ag_entry = json.loads(json.dumps(clean_ag_doc))
     bad_ag_entry["entries"][0]["source_origin"] = "/資料/技能"
@@ -3448,6 +3585,64 @@ def test_r16_inventory_size_bounds_and_agency_entry_diagnostics(
         "integrity_failure: invalid inventory entry object in inventory_agency_agents_v1.json"
     )
 
+    # Enum/field error and duplicate JSON key diagnostics stay static with no untrusted input echo (R17-5).
+    enum_tamper_cases: tuple[tuple[str, bool, str], ...] = (
+        ("catalog_kind", False, "invalid entry field"),
+        ("internal_import_right", False, "invalid entry field"),
+        ("status", True, "invalid_input: invalid input"),
+    )
+    for target_key, in_license, exp_suffix in enum_tamper_cases:
+        bad_enum_doc = json.loads(json.dumps(clean_ag_doc))
+        if in_license:
+            bad_enum_doc["entries"][0]["skill_license"][target_key] = "SENTINEL_SECRET_ENUM_99"
+        else:
+            bad_enum_doc["entries"][0][target_key] = "SENTINEL_SECRET_ENUM_99"
+        _sync_ag_tamper(bad_enum_doc)
+        with pytest.raises(BrainError) as exc_enum:
+            load_verified_inventory_generation(ag_dir)
+        assert exc_enum.value.code is ErrorCode.INTEGRITY_FAILURE
+        assert str(exc_enum.value) == (
+            f"integrity_failure: malformed inventory entry payload in inventory_agency_agents_v1.json: {exp_suffix}"
+        )
+        assert "SENTINEL_SECRET_ENUM_99" not in str(exc_enum.value)
+
+    dup_raw = clean_ag_raw.decode("utf-8").replace(
+        '"schema_version": 1,',
+        '"schema_version": 1,\n  "SENTINEL_SECRET_DUP_KEY": 1,\n  "SENTINEL_SECRET_DUP_KEY": 2,',
+        1,
+    ).encode("utf-8")
+    _sync_report_tamper("inventory_agency_agents_v1.json", dup_raw)
+    with pytest.raises(BrainError) as exc_dup_static:
+        load_verified_inventory_generation(ag_dir)
+    assert exc_dup_static.value.code is ErrorCode.INTEGRITY_FAILURE
+    assert str(exc_dup_static.value) == "integrity_failure: duplicate JSON key in inventory_agency_agents_v1.json"
+    assert "SENTINEL_SECRET_DUP_KEY" not in str(exc_dup_static.value)
+
+    # Non-list entries containers & summary divergence report exact report filenames (R17-4).
+    bad_containers: tuple[object, ...] = (None, {}, "not-a-list")
+    for r_key, base_doc in (
+        ("inventory_agency_agents_v1.json", clean_ag_doc),
+        ("inventory_local_skills_v1.json", clean_loc_doc),
+    ):
+        for bad_container in bad_containers:
+            _restore_ag_dir()
+            bad_c_doc = json.loads(json.dumps(base_doc))
+            bad_c_doc["entries"] = bad_container
+            _sync_report_tamper(r_key, (json.dumps(bad_c_doc, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+            with pytest.raises(BrainError) as exc_c:
+                load_verified_inventory_generation(ag_dir)
+            assert exc_c.value.code is ErrorCode.INTEGRITY_FAILURE
+            assert str(exc_c.value) == f"integrity_failure: invalid inventory entries list in {r_key}"
+        _restore_ag_dir()
+        bad_s_doc = json.loads(json.dumps(base_doc))
+        bad_s_doc["summary"]["total_entries"] = 999
+        _sync_report_tamper(r_key, (json.dumps(bad_s_doc, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+        with pytest.raises(BrainError) as exc_s:
+            load_verified_inventory_generation(ag_dir)
+        assert exc_s.value.code is ErrorCode.INTEGRITY_FAILURE
+        assert str(exc_s.value) == f"integrity_failure: summary diverges from entries in {r_key}"
+
+    _restore_ag_dir()
     # Restore directory instead of file at report path fails closed cleanly.
     ag_path.unlink()
     ag_path.mkdir()

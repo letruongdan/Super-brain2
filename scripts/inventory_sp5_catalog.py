@@ -10,12 +10,13 @@ import argparse
 import hashlib
 import json
 import os
+import stat
 import sys
 import tempfile
 import threading
 import time
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -1460,11 +1461,15 @@ def _parse_inventory_entry_from_dict(
             sp6_public_export_eligible=cast(bool, row["sp6_public_export_eligible"]),
         )
         if entry.catalog_kind is not expected_catalog_kind:
-            raise ValueError(f"entry catalog_kind {entry.catalog_kind.value} != {expected_catalog_kind.value}")
+            raise BrainError(ErrorCode.INVALID_INPUT, "entry catalog_kind mismatch")
         return entry
-    except (KeyError, TypeError, ValueError, BrainError) as exc:
+    except BrainError as exc:
         raise BrainError(
             ErrorCode.INTEGRITY_FAILURE, f"malformed inventory entry payload in {report_name}: {exc}"
+        ) from exc
+    except (KeyError, TypeError, ValueError) as exc:
+        raise BrainError(
+            ErrorCode.INTEGRITY_FAILURE, f"malformed inventory entry payload in {report_name}: invalid entry field"
         ) from exc
 
 
@@ -1477,13 +1482,54 @@ def _reject_json_constant(token: str) -> object:
     raise ValueError(f"non-standard JSON constant: {token}")
 
 
-def _no_duplicate_pairs_hook(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    out: dict[str, object] = {}
-    for k, v in pairs:
-        if k in out:
-            raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"duplicate JSON key: {k!r}")
-        out[k] = v
-    return out
+def _make_no_duplicate_pairs_hook(report_name: str) -> Callable[[list[tuple[str, object]]], dict[str, object]]:
+    def _hook(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        out: dict[str, object] = {}
+        for k, v in pairs:
+            if k in out:
+                raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"duplicate JSON key in {report_name}")
+            out[k] = v
+        return out
+
+    return _hook
+
+
+def _read_bounded_regular_file(path: Path, *, max_bytes: int, report_name: str) -> bytes:
+    """Open ``path`` once without blocking on FIFOs, verify regular file via fstat(fd), and read <= max_bytes + 1."""
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except (FileNotFoundError, IsADirectoryError) as exc:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"missing inventory report: {report_name}") from exc
+    except OSError as exc:
+        if sys.platform == "win32" and isinstance(exc, PermissionError):
+            try:
+                is_dir = path.is_dir()
+            except OSError:
+                is_dir = False
+            if is_dir:
+                raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"missing inventory report: {report_name}") from exc
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"corrupt or truncated inventory report: {report_name}") from exc
+    try:
+        st = os.fstat(fd)
+        if stat.S_ISDIR(st.st_mode):
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"missing inventory report: {report_name}")
+        if not stat.S_ISREG(st.st_mode):
+            raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"corrupt or truncated inventory report: {report_name}")
+        handle = os.fdopen(fd, "rb")
+        fd = -1
+        with handle:
+            raw = handle.read(max_bytes + 1)
+    except BrainError:
+        raise
+    except OSError as exc:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"corrupt or truncated inventory report: {report_name}") from exc
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(raw) > max_bytes:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"oversized inventory report: {report_name}")
+    return raw
 
 
 def load_verified_inventory_generation(
@@ -1508,25 +1554,11 @@ def load_verified_inventory_generation(
     with _inventory_publish_lock(resolved_dir):
         for name in names:
             path = resolved_dir / name
-            try:
-                is_reg = path.is_file()
-            except OSError as exc:
-                raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"corrupt or truncated inventory report: {name}") from exc
-            if not is_reg:
-                raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"missing inventory report: {name}")
-            try:
-                with path.open("rb") as handle:
-                    raw = handle.read(MAX_INVENTORY_REPORT_BYTES + 1)
-            except FileNotFoundError as exc:
-                raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"missing inventory report: {name}") from exc
-            except OSError as exc:
-                raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"corrupt or truncated inventory report: {name}") from exc
-            if len(raw) > MAX_INVENTORY_REPORT_BYTES:
-                raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"oversized inventory report: {name}")
+            raw = _read_bounded_regular_file(path, max_bytes=MAX_INVENTORY_REPORT_BYTES, report_name=name)
             try:
                 doc = json.loads(
                     raw.decode("utf-8"),
-                    object_pairs_hook=_no_duplicate_pairs_hook,
+                    object_pairs_hook=_make_no_duplicate_pairs_hook(name),
                     parse_constant=_reject_json_constant,
                 )
             except (UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError) as exc:
@@ -1567,9 +1599,16 @@ def load_verified_inventory_generation(
         "inventory_agency_agents_v1.json": digests["inventory_agency_agents_v1.json"],
         "inventory_local_skills_v1.json": digests["inventory_local_skills_v1.json"],
     }
-    raw_ag_entries, raw_loc_entries = agency_doc.get("entries"), local_doc.get("entries")
-    if not isinstance(raw_ag_entries, list) or not isinstance(raw_loc_entries, list):
-        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "invalid inventory entries list")
+    raw_ag_entries = agency_doc.get("entries")
+    if not isinstance(raw_ag_entries, list):
+        raise BrainError(
+            ErrorCode.INTEGRITY_FAILURE, "invalid inventory entries list in inventory_agency_agents_v1.json"
+        )
+    raw_loc_entries = local_doc.get("entries")
+    if not isinstance(raw_loc_entries, list):
+        raise BrainError(
+            ErrorCode.INTEGRITY_FAILURE, "invalid inventory entries list in inventory_local_skills_v1.json"
+        )
     agency_entries = [
         _parse_inventory_entry_from_dict(
             item,
@@ -1587,9 +1626,11 @@ def load_verified_inventory_generation(
         for item in raw_loc_entries
     ]
     if not _strict_json_equal(agency_doc.get("summary"), _summarize_entries(agency_entries)):
-        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "agency summary diverges from entries")
+        raise BrainError(
+            ErrorCode.INTEGRITY_FAILURE, "summary diverges from entries in inventory_agency_agents_v1.json"
+        )
     if not _strict_json_equal(local_doc.get("summary"), _summarize_entries(local_entries)):
-        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "local summary diverges from entries")
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "summary diverges from entries in inventory_local_skills_v1.json")
     expected_dec = _build_decisions_report(agency_entries, local_entries, gen_timestamps[0]).to_dict()
     cast(dict[str, JsonValue], expected_dec["summary"])["source_report_digests"] = expected_linked
     if not _strict_json_equal(dec_doc, expected_dec):
