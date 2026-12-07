@@ -15,7 +15,9 @@ from superbrain.ports._skill_review_store import (
 )
 from superbrain.storage._policy_skill_review_restore import (
     _INV_COLS,
+    _RESTORE_CONFLICTS_TABLE,
     SkillReviewPolicyRestoreStageHook,
+    _ensure_restore_conflicts_table,
     _table_set,
     with_default_policy_restore_hooks,
 )
@@ -178,6 +180,7 @@ def apply_policy_v11(db: sqlite3.Connection) -> None:
             "unlocked_by TEXT, "
             "PRIMARY KEY (owner_id, repo_id, utc_day))"
         )
+    _ensure_restore_conflicts_table(db)
 
 
 def _query_quota_status_conn(
@@ -195,6 +198,14 @@ def _query_quota_status_conn(
         (owner_id, repo_id, utc_day),
     ).fetchone()
     used_today = int(str(used_row[0])) if used_row is not None else 0
+    if _RESTORE_CONFLICTS_TABLE in _table_set(db):
+        conf_row = db.execute(
+            f"SELECT COUNT(*) FROM {_RESTORE_CONFLICTS_TABLE} "
+            "WHERE owner_id = ? AND repo_id = ? AND utc_day = ? AND counted = 1",
+            (owner_id, repo_id, utc_day),
+        ).fetchone()
+        if conf_row is not None:
+            used_today += int(str(conf_row[0]))
     lock_row = db.execute(
         "SELECT lock_state, reason FROM skill_review_accounting_locks "
         "WHERE owner_id = ? AND repo_id = ? AND utc_day = ?",
@@ -335,7 +346,15 @@ class PolicySkillReviewMixin:
                         return _decode_invocation(tuple(refreshed))
                     return rec
                 old_status = _query_quota_status_conn(db, owner_id=owner_id, repo_id=repo_id, utc_day=rec.utc_day)
-                if old_status.locked or rec.spawned or rec.cost_usd != "unknown":
+                acct_started = (
+                    rec.attempt == 1
+                    and "accounting_invocations" in _table_set(db)
+                    and db.execute(
+                        "SELECT 1 FROM accounting_invocations WHERE job_id = ? LIMIT 1", (job_id,)
+                    ).fetchone()
+                    is not None
+                )
+                if old_status.locked or rec.spawned or rec.cost_usd != "unknown" or acct_started:
                     raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "skill review quota rollover unavailable")
                 if status.remaining <= 0:
                     raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "skill review quota exhausted")
@@ -392,9 +411,18 @@ class PolicySkillReviewMixin:
             if row is None:
                 raise BrainError(ErrorCode.NOT_FOUND, "skill review invocation not found")
             prev = _decode_invocation(tuple(row))
+            already_settled_concrete = prev.state == "settled" and prev.cost_usd != "unknown"
             eff_spawned = prev.spawned or spawned
-            eff_unknown = outcome_unknown or (prev.state == "outcome_unknown" and cost_usd == "unknown")
-            eff_cost = cost_usd if cost_usd != "unknown" else prev.cost_usd
+            eff_unknown = (
+                False
+                if prev.state == "settled"
+                else (outcome_unknown or (prev.state == "outcome_unknown" and cost_usd == "unknown"))
+            )
+            eff_cost = (
+                prev.cost_usd
+                if already_settled_concrete
+                else (cost_usd if cost_usd != "unknown" else prev.cost_usd)
+            )
             was_committed_count = prev.state != "reserved" and prev.counted
             eff_counted = (
                 True
@@ -414,6 +442,27 @@ class PolicySkillReviewMixin:
             ).fetchone()
             assert updated is not None
             return _decode_invocation(tuple(updated))
+
+    def rollback_skill_review_rollover(
+        self,
+        *,
+        invocation_id: str,
+        prev_utc_day: str,
+        prev_writer_epoch: int,
+    ) -> bool:
+        """Roll back an unspawned UTC-day rollover in ``policy.db`` when paired ``store.db`` reservation fails."""
+        self._require_v11_review_tables()
+        require_opaque_id(invocation_id, label="invocation_id")
+        day = _require_utc_day(prev_utc_day)
+        if not is_strict_int(prev_writer_epoch) or prev_writer_epoch < 1:
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid prev_writer_epoch")
+        with self._immediate() as db:
+            cur = db.execute(
+                "UPDATE skill_review_invocations SET utc_day = ?, writer_epoch = ? "
+                "WHERE invocation_id = ? AND state = 'reserved' AND spawned = 0 AND cost_usd = 'unknown'",
+                (day, prev_writer_epoch, invocation_id),
+            )
+            return cur.rowcount == 1
 
     def read_skill_review_invocation_id(self, job_id: str, attempt: int | None = None) -> str | None:
         """Look up latest ``skill_review_invocations.invocation_id`` for ``job_id`` (optionally scoped by attempt)."""

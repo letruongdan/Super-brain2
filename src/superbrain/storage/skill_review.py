@@ -96,6 +96,11 @@ class SkillReviewStoreAdapter(SkillReviewStorePort):
     def read_open_provider_invocation_ids(self, job_id: str) -> tuple[tuple[str, int, InvocationState], ...]:
         return sstore.read_open_provider_invocation_ids(self._store, job_id)
 
+    def read_provider_invocations_for_job(
+        self, job_id: str
+    ) -> tuple[tuple[str, int, InvocationState, str | None], ...]:
+        return sstore.read_provider_invocations_for_job(self._store, job_id)
+
     def list_terminal_windows_with_settlement(self) -> tuple[SkillReviewWindowRow, ...]:
         return sstore.list_terminal_windows_with_settlement(self._store)
 
@@ -104,6 +109,12 @@ class SkillReviewStoreAdapter(SkillReviewStorePort):
 
     def tx_read_slot_for_reuse(self, tx: KernelTx, task_id: str) -> SkillReviewSlotRow | None:
         return stx.tx_read_slot_for_reuse(tx, task_id)
+
+    def tx_read_window_by_job(self, tx: KernelTx, job_id: str) -> SkillReviewWindowRow | None:
+        return stx.tx_read_window_by_job(tx, job_id)
+
+    def tx_read_marker(self, tx: KernelTx, task_id: str) -> SkillReviewMarkerRow | None:
+        return stx.tx_read_marker(tx, task_id)
 
     def tx_admit_review_window(
         self,

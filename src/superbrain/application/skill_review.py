@@ -269,45 +269,21 @@ class SkillReviewService:
         except BrainError as exc:
             slife.release_unused_quota_reservation(self._policy, invocation_id=inv_id, now=now)
             if exc.code is ErrorCode.REVISION_CONFLICT:
-                slot = self._review_store.read_slot(task_id)
-                expected_binding = (
-                    binding.owner_id,
-                    binding.repo_id,
-                    binding.checkout_id,
-                    binding.session_ref,
-                    binding.principal_id,
+                resolved = ks.transact(
+                    lambda tx: spreflight.resolve_admission_revision_conflict(
+                        self._review_store,
+                        tx,
+                        trigger_source=trigger_source,
+                        owner_id=owner_id,
+                        repo_id=repo_id,
+                        checkout_id=checkout_id,
+                        task_id=task_id,
+                        binding=binding,
+                        win_digest=win_digest,
+                    )
                 )
-                if (
-                    slot is not None
-                    and slot.active_job_id is not None
-                    and (slot.owner_id, slot.repo_id, slot.checkout_id, slot.session_ref, slot.principal_id)
-                    == expected_binding
-                ):
-                    active_job = ks.transact(lambda tx: tx.read_job(slot.active_job_id or ""))
-                    if active_job is not None and active_job.state in (
-                        JobState.QUEUED,
-                        JobState.LEASED,
-                        JobState.RUNNING,
-                    ):
-                        if trigger_source == "manual" or slot.active_window_digest == win_digest:
-                            return SkillReviewAdmissionResult(
-                                admitted=False,
-                                status="reused_active",
-                                reason_code="active_slot_reused",
-                                job_id=slot.active_job_id,
-                                job_state=active_job.state,
-                                window_no=slot.active_window_no,
-                                window_digest=slot.active_window_digest,
-                            )
-                        return SkillReviewAdmissionResult(
-                            admitted=False,
-                            status="slot_busy",
-                            reason_code="active_slot_occupied",
-                            job_id=slot.active_job_id,
-                            job_state=active_job.state,
-                            window_no=slot.active_window_no,
-                            window_digest=slot.active_window_digest,
-                        )
+                if resolved is not None:
+                    return resolved
             raise
         except BaseException:
             slife.release_unused_quota_reservation(self._policy, invocation_id=inv_id, now=now)
@@ -367,7 +343,7 @@ class SkillReviewService:
 
     def reserve_provider_invocation(self, lease: JobLease, max_amount: str = "0") -> str:
         """Create a ``ProviderInvocation`` reservation synced with ``policy.db`` review quota."""
-        _, job_svc = self._ensure_kernel()
+        ks, job_svc = self._ensure_kernel()
         return slife.reserve_provider_invocation_and_quota(
             review_store=self._review_store,
             policy=self._policy,
@@ -375,6 +351,7 @@ class SkillReviewService:
             lease=lease,
             max_amount=max_amount,
             now=self._clock.now(),
+            kernel_store=ks,
         )
 
     def record_late_usage(

@@ -192,11 +192,19 @@ class SkillReviewStorePort(Protocol):
 
     def read_open_provider_invocation_ids(self, job_id: str) -> tuple[tuple[str, int, InvocationState], ...]: ...
 
+    def read_provider_invocations_for_job(
+        self, job_id: str
+    ) -> tuple[tuple[str, int, InvocationState, str | None], ...]: ...
+
     def list_terminal_windows_with_settlement(self) -> tuple[SkillReviewWindowRow, ...]: ...
 
     def tx_read_slot_job_and_digest(self, tx: KernelTx, task_id: str) -> tuple[str | None, str | None]: ...
 
     def tx_read_slot_for_reuse(self, tx: KernelTx, task_id: str) -> SkillReviewSlotRow | None: ...
+
+    def tx_read_window_by_job(self, tx: KernelTx, job_id: str) -> SkillReviewWindowRow | None: ...
+
+    def tx_read_marker(self, tx: KernelTx, task_id: str) -> SkillReviewMarkerRow | None: ...
 
     def tx_admit_review_window(
         self,
@@ -292,6 +300,14 @@ class SkillReviewPolicyPort(Protocol):
         outcome_unknown: bool = False,
         now: datetime,
     ) -> SkillReviewInvocationRecord: ...
+
+    def rollback_skill_review_rollover(
+        self,
+        *,
+        invocation_id: str,
+        prev_utc_day: str,
+        prev_writer_epoch: int,
+    ) -> bool: ...
 
     def read_skill_review_invocation_id(self, job_id: str, attempt: int | None = None) -> str | None: ...
 

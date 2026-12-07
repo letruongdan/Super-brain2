@@ -30,7 +30,7 @@ from superbrain.domain.improvement.admission import (
     utc_day_for,
 )
 from superbrain.ports._skill_review_store import SkillReviewPolicyPort, SkillReviewStorePort
-from superbrain.ports.kernel import KernelBlobStagePort, KernelStorePort
+from superbrain.ports.kernel import KernelBlobStagePort, KernelStorePort, KernelTx
 from superbrain.ports.skill_review import ReviewHostReceipt, ReviewProfileFingerprint
 
 
@@ -153,12 +153,30 @@ def reserve_provider_invocation_and_quota(
     lease: JobLease,
     max_amount: str,
     now: datetime,
+    kernel_store: KernelStorePort | None = None,
 ) -> str:
     req_amount = require_decimal(max_amount)
     win = review_store.read_window_by_job(lease.job_id)
     if win is None:
         raise BrainError(ErrorCode.NOT_FOUND, "skill review window not found")
+    ks: KernelStorePort | None = kernel_store if kernel_store is not None else getattr(job_svc, "_store", None)
+    if ks is not None:
+        def _require_running_lease(tx: KernelTx) -> None:
+            jrow = tx.read_job(lease.job_id)
+            if jrow is None or not jrow.matches(lease, JobState.RUNNING):
+                raise BrainError(ErrorCode.REVISION_CONFLICT, "job lease is not running")
+
+        ks.transact(_require_running_lease)
+
+    today_utc = utc_day_for(now)
     existing = policy.read_skill_review_invocation(lease.job_id, lease.attempt)
+    rolled_from: tuple[str, str, int] | None = None
+    if existing is not None and existing.utc_day != today_utc:
+        prov_invs = review_store.read_provider_invocations_for_job(lease.job_id)
+        if any(att == lease.attempt for _pid, att, _st, _ud in prov_invs):
+            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "skill review quota rollover unavailable")
+        rolled_from = (existing.invocation_id, existing.utc_day, existing.writer_epoch)
+
     created_new_inv: str | None = None
     rec = policy.reserve_skill_review_invocation(
         invocation_id=new_id(),
@@ -167,7 +185,7 @@ def reserve_provider_invocation_and_quota(
         task_id=win.task_id,
         owner_id=win.owner_id,
         repo_id=win.repo_id,
-        utc_day=utc_day_for(now),
+        utc_day=today_utc,
         writer_epoch=lease.writer_epoch,
         now=now,
     )
@@ -176,8 +194,18 @@ def reserve_provider_invocation_and_quota(
     try:
         return job_svc.reserve_invocation(lease, UsageReservation(max_amount=req_amount))
     except BaseException:
-        if created_new_inv is not None:
-            release_unused_quota_reservation(policy, invocation_id=created_new_inv, now=now)
+        has_store_inv = any(
+            att == lease.attempt for _pid, att, _st, _ud in review_store.read_provider_invocations_for_job(lease.job_id)
+        )
+        if not has_store_inv:
+            if created_new_inv is not None:
+                release_unused_quota_reservation(policy, invocation_id=created_new_inv, now=now)
+            elif rolled_from is not None:
+                policy.rollback_skill_review_rollover(
+                    invocation_id=rolled_from[0],
+                    prev_utc_day=rolled_from[1],
+                    prev_writer_epoch=rolled_from[2],
+                )
         raise
 
 
@@ -213,6 +241,34 @@ def record_late_invocation_usage(
         )
 
 
+def _read_blob_bytes(ks: KernelStorePort, digest: str, holder_id: str) -> bytes | None:
+    def _op(tx: KernelTx) -> bytes | None:
+        return tx.read_held_blob(digest, holder_id=holder_id)
+
+    return ks.transact(_op)
+
+
+def _read_settled_provider_cost(
+    ks: KernelStorePort | None,
+    all_invs: tuple[tuple[str, int, InvocationState, str | None], ...],
+    *,
+    target_attempt: int,
+) -> str | None:
+    if ks is None:
+        return None
+    for prov_inv_id, inv_attempt, inv_state, usage_digest in all_invs:
+        if inv_attempt == target_attempt and inv_state is InvocationState.SETTLED and usage_digest is not None:
+            raw = _read_blob_bytes(ks, usage_digest, prov_inv_id)
+            if raw is None:
+                continue
+            parsed = json.loads(raw.decode("utf-8"))
+            if isinstance(parsed, dict):
+                amt = parsed.get("amount")
+                if isinstance(amt, str) and amt != "unknown":
+                    return require_decimal(amt)
+    return None
+
+
 def _settle_provider_and_policy_attempt(
     *,
     review_store: SkillReviewStorePort,
@@ -224,10 +280,14 @@ def _settle_provider_and_policy_attempt(
     counted: bool,
     cost_usd: str,
     now: datetime,
+    kernel_store: KernelStorePort | None = None,
 ) -> None:
+    ks: KernelStorePort | None = kernel_store if kernel_store is not None else getattr(job_svc, "_store", None)
+    all_invs = review_store.read_provider_invocations_for_job(job_id)
     if job_svc is not None:
-        open_invs = review_store.read_open_provider_invocation_ids(job_id)
-        for prov_inv_id, inv_attempt, inv_state in open_invs:
+        for prov_inv_id, inv_attempt, inv_state, _ud in all_invs:
+            if inv_state not in (InvocationState.RESERVED, InvocationState.OUTCOME_UNKNOWN):
+                continue
             if inv_attempt == target_attempt:
                 if cost_usd != "unknown":
                     job_svc.settle_usage(
@@ -239,6 +299,12 @@ def _settle_provider_and_policy_attempt(
                     job_svc.settle_usage(prov_inv_id, UsageRecord(amount=None, complete=False))
             elif inv_attempt < target_attempt and inv_state is InvocationState.RESERVED:
                 job_svc.settle_usage(prov_inv_id, UsageRecord(amount=None, complete=False))
+        all_invs = review_store.read_provider_invocations_for_job(job_id)
+
+    settled_prov_cost = _read_settled_provider_cost(ks, all_invs, target_attempt=target_attempt)
+    eff_cost = settled_prov_cost if settled_prov_cost is not None else cost_usd
+    eff_spawned = spawned or (settled_prov_cost is not None)
+    eff_counted = counted or (settled_prov_cost is not None)
 
     for prec in policy.list_skill_review_invocation_attempts(job_id):
         if prec.attempt < target_attempt and prec.state == "reserved":
@@ -253,9 +319,9 @@ def _settle_provider_and_policy_attempt(
         elif prec.attempt == target_attempt:
             policy.settle_skill_review_invocation(
                 invocation_id=prec.invocation_id,
-                spawned=spawned,
-                counted=counted,
-                cost_usd=cost_usd,
+                spawned=eff_spawned,
+                counted=eff_counted,
+                cost_usd=eff_cost,
                 now=now,
             )
 
@@ -351,6 +417,7 @@ def finish_review_window_and_settle(
         counted=t_counted,
         cost_usd=t_cost,
         now=now,
+        kernel_store=kernel_store,
     )
 
 
@@ -369,15 +436,19 @@ def reconcile_pending_review_settlements(
         t_attempt, t_spawned, t_counted, t_cost = _decode_settlement(
             win.settlement_json, fallback_attempt=1, spawned=False, counted=False, cost_usd="unknown"
         )
-        open_prov = review_store.read_open_provider_invocation_ids(win.job_id)
+        all_prov = review_store.read_provider_invocations_for_job(win.job_id)
         needs_prov = any(
             (att == t_attempt and (st is InvocationState.RESERVED or t_cost != "unknown"))
             or (att < t_attempt and st is InvocationState.RESERVED)
-            for _pid, att, st in open_prov
+            for _pid, att, st, _ud in all_prov
+        )
+        has_settled_prov = any(
+            att == t_attempt and st is InvocationState.SETTLED for _pid, att, st, _ud in all_prov
         )
         pol_rec = policy.read_skill_review_invocation(win.job_id, t_attempt)
         needs_pol = pol_rec is not None and (
             pol_rec.state == "reserved"
+            or (has_settled_prov and (pol_rec.state != "settled" or pol_rec.cost_usd == "unknown"))
             or any(
                 r.attempt < t_attempt and r.state == "reserved"
                 for r in policy.list_skill_review_invocation_attempts(win.job_id)

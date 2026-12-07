@@ -3354,3 +3354,539 @@ def test_c2_f9_mcp_result_lost_and_history_unknown_diagnostics(trusted_tmp: Path
         assert cast(dict[str, Any], make_error_envelope(exc_unk.value))["error"]["message"] == "capability unavailable"
     finally:
         rt.close()
+
+
+def test_c2r2_f1_midnight_rollover_rolls_back_on_failure_and_blocks_crashed_spawn(trusted_tmp: Path) -> None:
+    """Stage-2 R2 #1: failed reserve_invocation rolls back UTC rollover; existing ProviderInvocation blocks rollover."""
+    from superbrain.application.jobs import JobService
+    from superbrain.storage.idempotency import StagedKernelStore
+
+    clock = FakeClock(dt.datetime(2026, 12, 7, 23, 55, 0, tzinfo=dt.UTC))
+    os_ = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp4-c2r2-f1"
+    rt = open_kernel_job_runtime(root_path, os_, role="sp4-c2r2-f1")
+    try:
+        cred, ws, sref1, task1, seg1, rcpt = _seed_review_workspace(
+            rt, clock, trusted_tmp / "sp4-c2r2-f1-chk", cap=1
+        )
+        _record_exposed_event(
+            rt, clock, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            principal_id=cred.principal.principal_id, session_ref=sref1,
+            task_id=task1, segment_id=seg1, stream="s-f1", seq=1,
+            payload={"tool": "Edit", "signal": "error_fixed"},
+        )
+        fp = _make_live_fingerprint(rcpt)
+        svc = _build_skill_review_service(rt, clock, rcpt=rcpt, fp=fp)
+        adm1 = svc.trigger_post_session_review(
+            owner_id=cred.principal.owner_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=task1, session_ref=sref1, principal=cred.principal,
+        )
+        assert adm1.admitted and adm1.job_id is not None
+
+        # Cross UTC midnight to 2026-12-08 (Day 2 has fresh cap=1)
+        clock.advance(dt.timedelta(minutes=15))
+        svc = _build_skill_review_service(
+            rt, clock, rcpt=_load_receipt(_OPENROUTER_RECEIPT_PATH, observed_at=clock.now()), fp=fp
+        )
+        ks = StagedKernelStore(rt.store, rt.policy, writer_epoch=rt.lease.epoch)
+        jsvc = JobService(ks, ks, rt.policy, clock, writer_epoch=rt.lease.epoch, accounting=rt.policy)
+
+        # Lease without calling jsvc.start() so pre-flight lease check fails without mutating policy.db
+        leased_only = jsvc.lease_next_for_kinds(rt.lease.epoch, clock.now(), ("skill_review",))
+        assert leased_only is not None and leased_only.job_id == adm1.job_id
+        with pytest.raises(BrainError) as exc_fail:
+            svc.reserve_provider_invocation(leased_only, max_amount="0.5")
+        assert exc_fail.value.code is ErrorCode.REVISION_CONFLICT
+
+        # policy.db MUST NOT keep utc_day='2026-12-08' after reserve_invocation failed!
+        inv_after_fail = rt.policy.read_skill_review_invocation(adm1.job_id, 1)
+        assert inv_after_fail is not None and inv_after_fail.utc_day == "2026-12-07"
+        assert rt.policy.read_skill_review_quota_status(
+            owner_id=cred.principal.owner_id, repo_id=ws.repo_id, utc_day="2026-12-08"
+        ).used_today == 0
+
+        # Now start cleanly, but fail INSIDE job_svc.reserve_invocation via period cap -> MUST roll back D2 -> D1!
+        jsvc.start(leased_only)
+        rt.policy.set_period_cap(cred.principal.owner_id, "0.1")
+        with pytest.raises(BrainError) as exc_cap:
+            svc.reserve_provider_invocation(leased_only, max_amount="0.5")
+        assert exc_cap.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
+        inv_after_cap = rt.policy.read_skill_review_invocation(adm1.job_id, 1)
+        assert inv_after_cap is not None and inv_after_cap.utc_day == "2026-12-07"
+        assert rt.policy.read_skill_review_quota_status(
+            owner_id=cred.principal.owner_id, repo_id=ws.repo_id, utc_day="2026-12-08"
+        ).used_today == 0
+
+        # Clear period cap -> valid rollover + ProviderInvocation created on attempt 1
+        rt.policy.set_period_cap(cred.principal.owner_id, None)
+        _prov_id = svc.reserve_provider_invocation(leased_only, max_amount="0.5")
+        inv_rolled = rt.policy.read_skill_review_invocation(adm1.job_id, 1)
+        assert inv_rolled is not None and inv_rolled.utc_day == "2026-12-08" and inv_rolled.spawned is False
+
+        # Advance to 2026-12-09 (Day 3): attempt 1 already has a ProviderInvocation row (even with spawned=False,
+        # cost_usd='unknown'), so rollover to Day 3 MUST be refused fail-closed!
+        clock.advance(dt.timedelta(days=1))
+        svc_d3 = _build_skill_review_service(
+            rt, clock, rcpt=_load_receipt(_OPENROUTER_RECEIPT_PATH, observed_at=clock.now()), fp=fp
+        )
+        with pytest.raises(BrainError) as exc_spawned:
+            svc_d3.reserve_provider_invocation(leased_only, max_amount="0.5")
+        assert exc_spawned.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
+        inv_d3 = rt.policy.read_skill_review_invocation(adm1.job_id, 1)
+        assert inv_d3 is not None and inv_d3.utc_day == "2026-12-08"
+
+        # Retry as attempt=2 on Day 3 -> reserve ProviderInvocation -> advance to Day 4:
+        # attempt=2 has NO attempt==1 accounting guard, so store.db ProviderInvocation check MUST block rollover!
+        rt.policy.set_skill_review_quota_config(
+            owner_id=cred.principal.owner_id, repo_id=ws.repo_id, enabled=True, max_reviews_per_day=5
+        )
+        assert jsvc.retry_attempt(leased_only) is True
+        clock.advance(dt.timedelta(hours=1))
+        l_att2 = jsvc.lease_next_for_kinds(rt.lease.epoch, clock.now(), ("skill_review",))
+        assert l_att2 is not None and l_att2.attempt == 2
+        jsvc.start(l_att2)
+        svc_d3_att2 = _build_skill_review_service(
+            rt, clock, rcpt=_load_receipt(_OPENROUTER_RECEIPT_PATH, observed_at=clock.now()), fp=fp
+        )
+        _prov2 = svc_d3_att2.reserve_provider_invocation(l_att2, max_amount="0.5")
+        clock.advance(dt.timedelta(days=1))
+        svc_d4 = _build_skill_review_service(
+            rt, clock, rcpt=_load_receipt(_OPENROUTER_RECEIPT_PATH, observed_at=clock.now()), fp=fp
+        )
+        with pytest.raises(BrainError) as exc_att2_roll:
+            svc_d4.reserve_provider_invocation(l_att2, max_amount="0.5")
+        assert exc_att2_roll.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
+        inv_att2 = rt.policy.read_skill_review_invocation(adm1.job_id, 2)
+        assert inv_att2 is not None and inv_att2.utc_day == "2026-12-09"
+    finally:
+        rt.close()
+
+
+def test_c2r2_f2_restore_binding_rejects_null_to_empty_and_slot_window_overwrite(trusted_tmp: Path) -> None:
+    """Stage-2 R2 #2: restore binding verification ignores slots/windows overwrite & never coerces NULL to ''."""
+    import shutil
+
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_b = trusted_tmp / "sp4-c2r2-f2-b"
+    root_a = trusted_tmp / "sp4-c2r2-f2-a"
+
+    rt_init = open_kernel_job_runtime(root_b, os_, role="sp4-c2r2-f2")
+    try:
+        store_id = rt_init.store.store_id
+        chk = trusted_tmp / "sp4-c2r2-f2-chk"
+        chk.mkdir(parents=True, exist_ok=True)
+        cred = seed_principal_and_credential(
+            rt_init.policy, owner_id="dan", harness_id="claude-code", machine_id="mach-1"
+        )
+        ws = register_workspace_direct(
+            rt_init, clock, cred.principal, alias="repo-sp4", checkout_dir=chk,
+            remote="https://github.example/dan/repo-sp4.git",
+        )
+        rt_init.policy.set_repo_policy(
+            ws.repo_id, provider_egress_enabled=True, automatic_capture_enabled=True,
+            manual_submission_enabled=True, post_session_review_enabled=True,
+        )
+        rt_init.policy.set_skill_review_quota_config(
+            owner_id="dan", repo_id=ws.repo_id, enabled=True, max_reviews_per_day=20
+        )
+        rt_init.store.reconcile_policy()
+        sessions = SessionStore(rt_init.store, rt_init.policy)
+        s1 = sessions.bind_session(
+            principal_id=cred.principal.principal_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            harness_id="claude-code", raw_session_id="RAW-F2-1", now=clock.now(),
+        )
+        s2 = sessions.bind_session(
+            principal_id=cred.principal.principal_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            harness_id="claude-code", raw_session_id="RAW-F2-2", now=clock.now(),
+        )
+
+        # 1) task_null: NULL vs '' difference; 2) task_mask: tasks differs (S1 vs S2) while slots match (S1);
+        # 3) task_no_task: row in skill_review_slots with no tasks row
+        t_null = f"task-f2-null-{new_id()[:6]}"
+        t_mask = f"task-f2-mask-{new_id()[:6]}"
+        t_no_task = f"task-f2-missing-{new_id()[:6]}"
+        ts = "2026-12-07T10:00:00Z"
+        rt_init.store._db.execute(
+            "INSERT INTO tasks (task_id, owner_id, repo_id, checkout_id, task_state, task_state_source, "
+            "holder_session_ref, holder_principal, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, 'open', 'local', NULL, NULL, ?, ?)",
+            (t_null, cred.principal.owner_id, ws.repo_id, ws.checkout_id, ts, ts),
+        )
+        rt_init.store._db.execute(
+            "INSERT INTO tasks (task_id, owner_id, repo_id, checkout_id, task_state, task_state_source, "
+            "holder_session_ref, holder_principal, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, 'open', 'local', ?, ?, ?, ?)",
+            (
+                t_mask, cred.principal.owner_id, ws.repo_id, ws.checkout_id,
+                s1.session_ref, cred.principal.principal_id, ts, ts,
+            ),
+        )
+        for t_slot in (t_mask, t_no_task):
+            rt_init.store._db.execute(
+                "INSERT INTO skill_review_slots (task_id, owner_id, repo_id, checkout_id, session_ref, principal_id, "
+                "last_window_no, last_window_event_refs_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, '[]', ?)",
+                (
+                    t_slot, cred.principal.owner_id, ws.repo_id, ws.checkout_id,
+                    s1.session_ref, cred.principal.principal_id, ts,
+                ),
+            )
+        rt_init.store._db.commit()
+    finally:
+        rt_init.close()
+    shutil.copytree(root_b, root_a)
+
+    # Mutate backup snapshot root_b: t_null uses '' instead of NULL; t_mask uses s2 in tasks while slot stays s1
+    rt_b = reopen_kernel_job_runtime(root_b, store_id, os_)
+    try:
+        rt_b.store._db.execute(
+            "UPDATE tasks SET holder_session_ref = '', holder_principal = '' WHERE task_id = ?", (t_null,)
+        )
+        rt_b.store._db.execute("UPDATE tasks SET holder_session_ref = ? WHERE task_id = ?", (s2.session_ref, t_mask))
+        rt_b.store._db.commit()
+        bkp_b = create_store_backup(rt_b.store, os_, clock.now())
+    finally:
+        rt_b.close()
+
+    clock.advance(dt.timedelta(seconds=5))
+    with maintenance_lease(root_a, os_) as (root, lease):
+        pol = PolicyStore.open(root, lease, os_, migrations=KERNEL_POLICY_MIGRATIONS)
+        try:
+            restore_store(root, lease, os_, bkp_b, pol, clock.now(), migrations=KERNEL_STORE_MIGRATIONS)
+        finally:
+            pol.close()
+
+    rt_after = reopen_kernel_job_runtime(root_a, store_id, os_)
+    try:
+        for tid in (t_null, t_mask, t_no_task):
+            m = rt_after.store._db.execute(
+                "SELECT marker_kind FROM skill_review_markers WHERE task_id = ?", (tid,)
+            ).fetchone()
+            assert m is not None and m[0] == "history_unknown", f"expected history_unknown for {tid}, got {m}"
+    finally:
+        rt_after.close()
+
+
+def test_c2r2_f3_policy_restore_collision_never_invents_synthetic_attempt_or_id(trusted_tmp: Path) -> None:
+    """Stage-2 R2 #3: policy restore preserves (job_id, attempt) identity cleanly without synthetic attempts/IDs."""
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp4-c2r2-f3"
+    rt = open_kernel_job_runtime(root_path, os_, role="sp4-c2r2-f3")
+    try:
+        store_id = rt.policy.store_id
+        for r in ("repo-1", "repo-2"):
+            rt.policy.set_skill_review_quota_config(owner_id="dan", repo_id=r, enabled=True, max_reviews_per_day=10)
+        j_col = new_id()
+        inv_col = new_id()
+        j_roll = new_id()
+        inv_roll = new_id()
+        rt.policy.reserve_skill_review_invocation(
+            invocation_id=inv_col, job_id=j_col, attempt=1, task_id="t-col1",
+            owner_id="dan", repo_id="repo-1", utc_day="2026-12-07", writer_epoch=1, now=clock.now(),
+        )
+        rt.policy.settle_skill_review_invocation(
+            invocation_id=inv_col, spawned=True, counted=True, cost_usd="0.04", now=clock.now(),
+        )
+        rt.policy.reserve_skill_review_invocation(
+            invocation_id=inv_roll, job_id=j_roll, attempt=1, task_id="t-roll",
+            owner_id="dan", repo_id="repo-1", utc_day="2026-12-07", writer_epoch=1, now=clock.now(),
+        )
+        bkp_pol = create_policy_backup(rt.policy, os_, clock.now())
+
+        # Live diverged j_col -> repo-2/2026-12-08; live rolled over j_roll -> 2026-12-08 settled
+        rt.policy._db.execute(
+            "UPDATE skill_review_invocations SET repo_id = 'repo-2', utc_day = '2026-12-08', "
+            "task_id = 't-col2', cost_usd = '0.12' WHERE invocation_id = ?",
+            (inv_col,),
+        )
+        rt.policy._db.execute(
+            "UPDATE skill_review_invocations SET utc_day = '2026-12-08', state = 'settled', "
+            "spawned = 1, counted = 1, cost_usd = '0.15' WHERE invocation_id = ?",
+            (inv_roll,),
+        )
+        rt.policy._db.commit()
+    finally:
+        rt.close()
+
+    clock.advance(dt.timedelta(seconds=5))
+    with maintenance_lease(root_path, os_) as (root, lease):
+        restore_policy(
+            root, lease, os_, bkp_pol, store_id=store_id, now=clock.now(), migrations=KERNEL_POLICY_MIGRATIONS
+        )
+
+    rt2 = reopen_kernel_job_runtime(root_path, store_id, os_)
+    try:
+        # Must NEVER invent synthetic attempt=2 rows in skill_review_invocations!
+        assert rt2.policy._db.execute(
+            "SELECT COUNT(*) FROM skill_review_invocations WHERE attempt > 1"
+        ).fetchone()[0] == 0
+        assert [r.attempt for r in rt2.policy.list_skill_review_invocation_attempts(j_col)] == [1]
+        assert [r.attempt for r in rt2.policy.list_skill_review_invocation_attempts(j_roll)] == [1]
+        r_roll = rt2.policy.read_skill_review_invocation(j_roll, 1)
+        assert r_roll is not None and r_roll.invocation_id == inv_roll and r_roll.utc_day == "2026-12-08"
+        assert r_roll.cost_usd == "0.15"
+        q_r1 = rt2.policy.read_skill_review_quota_status(owner_id="dan", repo_id="repo-1", utc_day="2026-12-07")
+        q_r2 = rt2.policy.read_skill_review_quota_status(owner_id="dan", repo_id="repo-2", utc_day="2026-12-08")
+        assert q_r1.used_today == 1 and q_r1.locked is True
+        assert q_r2.used_today == 1 and q_r2.locked is True
+    finally:
+        rt2.close()
+
+
+def test_c2r2_f4_terminal_retry_checks_settlement_json_and_rejects_succeeded_on_cancelled(trusted_tmp: Path) -> None:
+    """Stage-2 R2 #4: terminal retry checks settlement_json & never matches SUCCEEDED onto plain cancelled/discarded."""
+    from superbrain.application.jobs import JobService
+    from superbrain.storage.idempotency import StagedKernelStore
+
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp4-c2r2-f4"
+    rt = open_kernel_job_runtime(root_path, os_, role="sp4-c2r2-f4")
+    try:
+        cred, ws, s1, t1, seg1, rcpt = _seed_review_workspace(rt, clock, trusted_tmp / "sp4-c2r2-f4-chk1")
+        _record_exposed_event(
+            rt, clock, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            principal_id=cred.principal.principal_id, session_ref=s1,
+            task_id=t1, segment_id=seg1, stream="s-f4", seq=1,
+            payload={"tool": "Edit", "signal": "error_fixed"},
+        )
+        fp = _make_live_fingerprint(rcpt)
+        svc = _build_skill_review_service(rt, clock, rcpt=rcpt, fp=fp)
+        adm1 = svc.trigger_post_session_review(
+            owner_id=cred.principal.owner_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=t1, session_ref=s1, principal=cred.principal,
+        )
+        assert adm1.admitted and adm1.job_id is not None
+        ks = StagedKernelStore(rt.store, rt.policy, writer_epoch=rt.lease.epoch)
+        jsvc = JobService(ks, ks, rt.policy, clock, writer_epoch=rt.lease.epoch, accounting=rt.policy)
+        lease1 = jsvc.lease_next_for_kinds(rt.lease.epoch, clock.now(), ("skill_review",))
+        assert lease1 is not None and lease1.job_id == adm1.job_id
+        jsvc.start(lease1)
+        svc.finish_discarded(
+            job_id=adm1.job_id, reason="parse_error", invocation_spawned=True, lease=lease1, cost_usd="0.11"
+        )
+
+        # 1) Normal retry with DIFFERENT settlement_json cost MUST raise REVISION_CONFLICT
+        with pytest.raises(BrainError) as exc_diff_cost:
+            ks.transact(
+                lambda tx: svc._review_store.tx_finish_review_window(
+                    tx,
+                    job_id=adm1.job_id,
+                    window_status="discarded",
+                    job_state=JobState.CANCELLED,
+                    terminal_reason="parse_error",
+                    expected_writer_epoch=rt.lease.epoch,
+                    expected_lease=lease1,
+                    spawned=True,
+                    counted=True,
+                    cost_usd="0.99",
+                    now=clock.now(),
+                )
+            )
+        assert exc_diff_cost.value.code is ErrorCode.REVISION_CONFLICT
+
+        # 2) SUCCEEDED replayed on an independently discarded window with identical attempt/spawned/counted/cost
+        #    MUST raise REVISION_CONFLICT!
+        with pytest.raises(BrainError) as exc_wrong_succ:
+            ks.transact(
+                lambda tx: svc._review_store.tx_finish_review_window(
+                    tx,
+                    job_id=adm1.job_id,
+                    window_status="succeeded_no_candidate",
+                    job_state=JobState.SUCCEEDED,
+                    expected_writer_epoch=rt.lease.epoch,
+                    expected_lease=lease1,
+                    spawned=True,
+                    counted=True,
+                    cost_usd="0.11",
+                    now=clock.now(),
+                )
+            )
+        assert exc_wrong_succ.value.code is ErrorCode.REVISION_CONFLICT
+    finally:
+        rt.close()
+
+
+def test_c2r2_f5_completion_retry_does_not_regress_late_usage_policy_cost(trusted_tmp: Path) -> None:
+    """Stage-2 R2 #5: completion retry / reconcile must never downgrade concrete late-usage policy cost."""
+    from superbrain.application.jobs import JobService
+    from superbrain.storage.idempotency import StagedKernelStore
+
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp4-c2r2-f5"
+    rt = open_kernel_job_runtime(root_path, os_, role="sp4-c2r2-f5")
+    try:
+        cred, ws, s1, t1, seg1, rcpt = _seed_review_workspace(rt, clock, trusted_tmp / "sp4-c2r2-f5-chk")
+        _record_exposed_event(
+            rt, clock, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            principal_id=cred.principal.principal_id, session_ref=s1,
+            task_id=t1, segment_id=seg1, stream="s-f5", seq=1,
+            payload={"tool": "Edit", "signal": "error_fixed"},
+        )
+        fp = _make_live_fingerprint(rcpt)
+        svc = _build_skill_review_service(rt, clock, rcpt=rcpt, fp=fp)
+        adm = svc.trigger_post_session_review(
+            owner_id=cred.principal.owner_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=t1, session_ref=s1, principal=cred.principal,
+        )
+        assert adm.admitted and adm.job_id is not None
+        ks = StagedKernelStore(rt.store, rt.policy, writer_epoch=rt.lease.epoch)
+        jsvc = JobService(ks, ks, rt.policy, clock, writer_epoch=rt.lease.epoch, accounting=rt.policy)
+        lease = jsvc.lease_next_for_kinds(rt.lease.epoch, clock.now(), ("skill_review",))
+        assert lease is not None
+        jsvc.start(lease)
+        prov_id = svc.reserve_provider_invocation(lease, max_amount="0.5")
+
+        # Finish with unknown cost, then record concrete late usage 0.42
+        svc.finish_discarded(
+            job_id=adm.job_id, reason="timeout", invocation_spawned=True, lease=lease, cost_usd="unknown"
+        )
+        rev_inv_id = rt.policy.read_skill_review_invocation_id(adm.job_id, 1)
+        assert rev_inv_id is not None
+        svc.record_late_usage(provider_invocation_id=prov_id, review_invocation_id=rev_inv_id, cost_usd="0.42")
+
+        # Simulate stale older completion retry / settle attempt with older cost 0.12
+        from superbrain.application import _skill_review_lifecycle as slife
+
+        slife._settle_provider_and_policy_attempt(
+            review_store=svc._review_store,
+            policy=rt.policy,
+            job_svc=jsvc,
+            job_id=adm.job_id,
+            target_attempt=1,
+            spawned=True,
+            counted=True,
+            cost_usd="0.12",
+            now=clock.now(),
+        )
+        rec = rt.policy.read_skill_review_invocation(adm.job_id, 1)
+        assert rec is not None and rec.state == "settled" and rec.cost_usd == "0.42"
+
+        # Direct PolicyStore settlement with older cost MUST also preserve settled concrete cost
+        rt.policy.settle_skill_review_invocation(
+            invocation_id=rev_inv_id, spawned=True, counted=True, cost_usd="0.12", now=clock.now()
+        )
+        rec_dir = rt.policy.read_skill_review_invocation(adm.job_id, 1)
+        assert rec_dir is not None and rec_dir.state == "settled" and rec_dir.cost_usd == "0.42"
+
+        # Crash between store.db late usage ('0.42') and policy.db settlement -> _settle restores '0.42' over '0.12'
+        rt.policy._db.execute(
+            "UPDATE skill_review_invocations SET state = 'outcome_unknown', cost_usd = 'unknown' "
+            "WHERE invocation_id = ?",
+            (rev_inv_id,),
+        )
+        rt.policy._db.commit()
+        slife._settle_provider_and_policy_attempt(
+            review_store=svc._review_store,
+            policy=rt.policy,
+            job_svc=jsvc,
+            job_id=adm.job_id,
+            target_attempt=1,
+            spawned=True,
+            counted=True,
+            cost_usd="0.12",
+            now=clock.now(),
+        )
+        rec_sync = rt.policy.read_skill_review_invocation(adm.job_id, 1)
+        assert rec_sync is not None and rec_sync.state == "settled" and rec_sync.cost_usd == "0.42"
+    finally:
+        rt.close()
+
+
+def test_c2r2_f6_direct_service_conflict_enforces_kind_scope_digest_and_reused_terminal(trusted_tmp: Path) -> None:
+    """Stage-2 R2 #6: direct REVISION_CONFLICT enforces kind/scope/digest & handles reused_terminal."""
+    from superbrain.core.kernel import JobSpec
+    from superbrain.storage.idempotency import StagedKernelStore
+
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp4-c2r2-f6"
+    rt = open_kernel_job_runtime(root_path, os_, role="sp4-c2r2-f6")
+    try:
+        cred, ws, s1, t1, seg1, rcpt = _seed_review_workspace(rt, clock, trusted_tmp / "sp4-c2r2-f6-chk")
+        _record_exposed_event(
+            rt, clock, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            principal_id=cred.principal.principal_id, session_ref=s1,
+            task_id=t1, segment_id=seg1, stream="s-f6-1", seq=1,
+            payload={"tool": "Edit", "signal": "error_fixed"},
+        )
+        fp = _make_live_fingerprint(rcpt)
+
+        # Case A: Concurrent close into discarded same-window between pre-flight and tx_admit_review_window
+        svc_race_term = _build_skill_review_service(rt, clock, rcpt=rcpt, fp=fp)
+        orig_stage = svc_race_term._blob_stager.stage_blob
+        raced_job_id: list[str] = []
+
+        def _stage_then_close_concurrently(data: bytes) -> None:
+            orig_stage(data)
+            if not raced_job_id and b"skill_review_job_v1" in data:
+                conc_svc = _build_skill_review_service(rt, clock, rcpt=rcpt, fp=fp)
+                adm_c = conc_svc.trigger_post_session_review(
+                    owner_id=cred.principal.owner_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+                    task_id=t1, session_ref=s1, principal=cred.principal,
+                )
+                assert adm_c.admitted and adm_c.job_id is not None
+                raced_job_id.append(adm_c.job_id)
+                conc_svc.finish_discarded(job_id=adm_c.job_id, reason="parse_error", invocation_spawned=False)
+                orig_stage(data)
+
+        svc_race_term._blob_stager.stage_blob = _stage_then_close_concurrently
+        res_term = svc_race_term.admit_manual_review(
+            owner_id=cred.principal.owner_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=t1, session_ref=s1, principal=cred.principal,
+        )
+        assert res_term.admitted is False and res_term.status == "reused_terminal"
+        assert res_term.job_id == raced_job_id[0]
+
+        # Case B: Concurrent wrong-kind job injected into active slot before tx_admit_review_window -> MUST fail closed!
+        cred2, ws2, s2, t2, seg2, _ = _seed_review_workspace(
+            rt, clock, trusted_tmp / "sp4-c2r2-f6-chk2", alias="repo-sp4-b", raw_sid="RAW-F6-2"
+        )
+        _record_exposed_event(
+            rt, clock, repo_id=ws2.repo_id, checkout_id=ws2.checkout_id,
+            principal_id=cred2.principal.principal_id, session_ref=s2,
+            task_id=t2, segment_id=seg2, stream="s-f6-2", seq=1,
+            payload={"tool": "Edit", "signal": "error_fixed"},
+        )
+        svc_bad = _build_skill_review_service(rt, clock, rcpt=rcpt, fp=fp)
+        orig_stage2 = svc_bad._blob_stager.stage_blob
+        bad_injected: list[bool] = []
+
+        def _stage_then_inject_wrong_kind(data: bytes) -> None:
+            orig_stage2(data)
+            if not bad_injected and b"skill_review_job_v1" in data:
+                bad_injected.append(True)
+                other_spec = JobSpec(
+                    kind="skill_submit", owner_id=cred2.principal.owner_id, payload=b"{}",
+                    repo_id=ws2.repo_id, checkout_id=ws2.checkout_id,
+                )
+                ks_other = StagedKernelStore(rt.store, rt.policy, writer_epoch=rt.lease.epoch)
+                ks_other.stage_blob(other_spec.payload)
+                from superbrain.application.jobs import JobService
+
+                j_other = JobService(ks_other, ks_other, rt.policy, clock, writer_epoch=rt.lease.epoch)
+                jref = ks_other.transact(lambda tx: j_other.enqueue(tx, other_spec))
+                rt.store._db.execute(
+                    "INSERT INTO skill_review_slots (task_id, owner_id, repo_id, checkout_id, session_ref, "
+                    "principal_id, active_job_id, active_window_no, active_window_digest, last_window_no, "
+                    "last_window_event_refs_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'd', 0, '[]', ?)",
+                    (
+                        t2, cred2.principal.owner_id, ws2.repo_id, ws2.checkout_id,
+                        s2, cred2.principal.principal_id, jref.job_id, "2026-12-07T10:00:00Z",
+                    ),
+                )
+                rt.store._db.commit()
+                orig_stage2(data)
+
+        svc_bad._blob_stager.stage_blob = _stage_then_inject_wrong_kind
+        with pytest.raises(BrainError) as exc_bad:
+            svc_bad.admit_manual_review(
+                owner_id=cred2.principal.owner_id, repo_id=ws2.repo_id, checkout_id=ws2.checkout_id,
+                task_id=t2, session_ref=s2, principal=cred2.principal,
+            )
+        assert exc_bad.value.code is ErrorCode.REVISION_CONFLICT
+    finally:
+        rt.close()
+

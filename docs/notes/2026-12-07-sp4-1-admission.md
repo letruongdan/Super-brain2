@@ -371,3 +371,145 @@
 | 9. The world outside the daemon | `holds` | Runs real `create_store_backup` + `restore_store` archive round-trips on physical filesystem directories via `maintenance_lease`. |
 | 10. Evidence and oracles | `fixed here` | `test_c2_f2` passes all reverse/forward/missing/diff-binding assertions; isolated mutants `M_R3_F2_live_unknown_beats_staged_succeeded`, `M_R3_F2b_drop_srow_none_live_history_unk`, and `M_R3_F2c_drop_cancel_pending_on_restore` all killed (`rc=1`). |
 | 11. The document agrees with itself | `fixed here` | `test_c2_f2` docstring, `§3 Stage-2 #2` note, and this Round-3 fix note now accurately match actual bidirectional `restore_store` test coverage. |
+
+---
+
+## 5. Stage-2 Codex Review `#325` 3-Part Fix Notes (`#1`–`#6` + Minors)
+
+### Stage-2 R2 `#1` [Critical] — Atomic Rollover Preconditions & Rollback on `reserve_invocation` Failure
+
+1. **Invariant:** A quota-day rollover must never move an invocation's `utc_day` in `policy.db` unless the invocation is proven unspawned and the paired `store.db` reservation commits atomically (or rolls back on failure).
+2. **Sibling sweep:** Checked `reserve_provider_invocation_and_quota`, `reserve_quota_for_window`, and `release_unused_quota_reservation` (`src/superbrain/application/_skill_review_lifecycle.py`), `reserve_skill_review_invocation` and `rollback_skill_review_rollover` (`src/superbrain/storage/_policy_skill_review.py`), `SkillReviewPolicyPort` (`src/superbrain/ports/_skill_review_store.py`), `SkillReviewStoreAdapter.read_provider_invocations_for_job` (`src/superbrain/storage/_skill_review_store.py`), `_jobs_settlement.reserve_invocation` (`src/superbrain/application/_jobs_settlement.py`), and `SkillReviewService._admit_review` / `prepare_mcp_request_improvement`. Checked `reserve_quota_for_window` / `_finalize`: admission already releases unused holds on pre-commit abort and leaves committed holds intact when a transaction commits.
+3. **Lens table:**
+
+| Lens | Status | Reason / Verification |
+|---|---|---|
+| 1. Crash between two durable steps | `fixed here` | `reserve_provider_invocation_and_quota` now checks `kernel_store` (`JobState.RUNNING` + lease match) and `read_provider_invocations_for_job` before mutating `policy.db`; on any exception in `job_svc.reserve_invocation`, `rollback_skill_review_rollover` restores `(prev_utc_day, prev_writer_epoch)` iff `p_provider_invocations_state` was not committed (while preserving `D2` if `store.db` already committed `provider.reserved`). |
+| 2. Restore, rollback and migration rewind state | `fixed here` | Failed `job_svc.reserve_invocation` on Day 2 (`REVISION_CONFLICT` lease or `CAPABILITY_UNAVAILABLE` accounting cap) rolls `skill_review_invocations` back cleanly to `utc_day=D1` with zero phantom Day-2 consumption; restored `outcome_unknown` rows stay rejected on rollover/rollback (`state = 'reserved' AND spawned = 0 AND cost_usd = 'unknown'`). |
+| 3. Old binaries, old data, version fences | `holds` | Uses existing `policy v11` `skill_review_invocations` columns and adds `rollback_skill_review_rollover` on `SkillReviewPolicyPort` without breaking `v1..v10` upgrades. |
+| 4. Every path to the same invariant | `fixed here` | Guarded both in application (`read_provider_invocations_for_job` covering all attempts `1..N`, stopping crashed spawns with `spawned=False, cost_usd='unknown'`) and in `PolicyStore.reserve_skill_review_invocation` (checking `accounting_invocations` on `attempt == 1`). |
+| 5. Concurrency, shutdown and cutoffs | `holds` | `reserve_skill_review_invocation` and `rollback_skill_review_rollover` run under `with self._immediate()` (`BEGIN IMMEDIATE`), preserving Day-2 cap enforcement under concurrent workers. |
+| 6. Authority, identity and scope | `holds` | Stale/non-running `JobLease` fails before any `policy.db` mutation, and `rollback_skill_review_rollover` updates only the exact unspawned `invocation_id`. |
+| 7. Fail closed at limits and on the unknown | `fixed here` | Any existing `p_provider_invocations_state` row for `(job_id, attempt)` (including `RESERVED` after a crashed spawn with `spawned=False, cost_usd='unknown'`) or `accounting_invocations` row for `attempt == 1` refuses UTC rollover fail-closed (`CAPABILITY_UNAVAILABLE`). |
+| 8. What actually left, and to whom | `not applicable` | Reason: reservation and rollover guard `policy.db` / `store.db` quota bookkeeping prior to provider launch without emitting prompts or capture data. |
+| 9. The world outside the daemon | `holds` | Evaluated deterministically against local durable `store.db`/`policy.db` state and injected UTC `Clock`. |
+| 10. Evidence and oracles | `fixed here` | RED -> GREEN via `test_c2r2_f1_midnight_rollover_rolls_back_on_failure_and_blocks_crashed_spawn`; mutants `MC2R2_1a_rollover_no_rollback` and `MC2R2_1b_rollover_allow_existing_prov` killed (`rc=1`). |
+| 11. The document agrees with itself | `holds` | Matches §19 #4 (pre-send reservation, UTC-day accounting, fail closed on unknown/spawned ambiguity). |
+
+---
+
+### Stage-2 R2 `#2` [Important] — Authoritative Nullable `tasks` Binding Verification on Store Restore
+
+1. **Invariant:** Restore `history_unknown` verification must compare authoritative `tasks` bindings without coercing `NULL` to `""` or letting `skill_review_slots`/`skill_review_windows` overwrite or fabricate `tasks` bindings.
+2. **Sibling sweep:** Checked `_collect_task_bindings`, `_collect_slot_window_task_meta`, `_read_live_review_state`, and `SkillReviewRestoreStageHook.on_stage_store` (`src/superbrain/storage/_skill_review_restore.py`), and swept all `is None else` expressions across `src/superbrain/storage/*restore*.py` and `src/superbrain/storage/_skill_review_*.py` (`_skill_review_tx.py`, `_skill_review_store.py`, `_skill_restore.py`, `_policy_restore.py`). All sibling restore decoders preserve `None` until NOT-NULL marker insertion after verification fails.
+3. **Lens table:**
+
+| Lens | Status | Reason / Verification |
+|---|---|---|
+| 1. Crash between two durable steps | `holds` | All `history_unknown` marker writes run inside `restore_store`'s atomic staged SQLite transaction. |
+| 2. Restore, rollback and migration rewind state | `fixed here` | `_collect_task_bindings` now reads only authoritative `tasks` rows (plus unique `session_task_events`/`sessions` fallback when `NULL`) as nullable 7-tuples `(owner_id, repo_id, checkout_id, raw_sref, raw_prin, eff_sref, eff_prin)` with zero `NULL -> ""` coercion and zero overwrite/fabrication from slots/windows. |
+| 3. Old binaries, old data, version fences | `holds` | Cleanly compares nullable columns across `tasks` in both `live_db` (including older schemas missing `v14` slot/window tables) and `staged_db`. |
+| 4. Every path to the same invariant | `fixed here` | Both `live_bindings` and staged `bindings` go through the same `_collect_task_bindings`, while orphan tasks present in `skill_review_slots` / `skill_review_windows` / `skill_review_task_epochs` without a `tasks` row enter `all_staged_tasks` with `staged_b = None` -> `history_unknown`. |
+| 5. Concurrency, shutdown and cutoffs | `holds` | Runs exclusively inside `restore_store` under `WriterLease` maintenance fencing. |
+| 6. Authority, identity and scope | `fixed here` | Prevents empty-string vs `NULL` (`'' != None`) confusion and prevents stale `skill_review_slots` / `skill_review_windows` rows from masking a diverged `tasks` session/principal binding. |
+| 7. Fail closed at limits and on the unknown | `fixed here` | Missing `tasks` rows, ambiguous multi-session `session_task_events` fallbacks, or `NULL` vs `""` mismatches fail closed to `history_unknown` (with `""` fallback serialized only into NOT-NULL marker display columns). |
+| 8. What actually left, and to whom | `not applicable` | Reason: restore stage hook writes local restore markers without disclosing prompts or skill payloads. |
+| 9. The world outside the daemon | `holds` | Rejects corrupt/missing live stores cleanly via `open_readonly(live_db_path)` -> `live_lost=True`. |
+| 10. Evidence and oracles | `fixed here` | RED -> GREEN via `test_c2r2_f2_restore_binding_rejects_null_to_empty_and_slot_window_overwrite`; mutant `MC2R2_2_restore_coerce_empty` killed (`rc=1`). |
+| 11. The document agrees with itself | `holds` | Aligns with `§8.10:903-906` strict live-store verification. |
+
+---
+
+### Stage-2 R2 `#3` [Important] — Policy Restore Identity Fidelity Without Synthetic Attempts/IDs
+
+1. **Invariant:** Policy restore must preserve `(job_id, attempt)` / `invocation_id` identity with `store.db` `provider_invocations` instead of inventing unlinked synthetic attempts.
+2. **Sibling sweep:** Checked `_merge_live_invocation_row`, `_lock_staged_scopes`, `SkillReviewPolicyRestoreStageHook.on_stage_policy`, `_ensure_restore_conflicts_table` (`src/superbrain/storage/_policy_skill_review_restore.py`), `apply_policy_v11`, `_query_quota_status_conn`, `list_skill_review_invocation_attempts`, and `read_skill_review_invocation` (`src/superbrain/storage/_policy_skill_review.py`), plus `_settle_provider_and_policy_attempt` / `reconcile_pending_review_settlements`.
+3. **Lens table:**
+
+| Lens | Status | Reason / Verification |
+|---|---|---|
+| 1. Crash between two durable steps | `holds` | All invocation merges, conflict inserts, and DR locks execute atomically inside `_policy_restore.py` (`BEGIN IMMEDIATE`). |
+| 2. Restore, rollback and migration rewind state | `fixed here` | Eliminated `target_inv_id = new_id()` and `target_attempt += 1` from `skill_review_invocations`; clean live-only rows keep exact `(invocation_id, job_id, attempt)`, valid unspawned midnight rollovers (`D1 -> D2`) update the existing row in place while locking both days, and true key/ID collisions move to `skill_review_restore_conflicts` preserving original `orig_invocation_id, job_id, attempt` and original scope usage. |
+| 3. Old binaries, old data, version fences | `fixed here` | `apply_policy_v11` creates `skill_review_restore_conflicts` (`CREATE TABLE IF NOT EXISTS`), `on_stage_policy` ensures it on restored snapshots, and `_query_quota_status_conn` checks `_table_set(db)` so pre-table DBs remain compatible. |
+| 4. Every path to the same invariant | `fixed here` | `list_skill_review_invocation_attempts`, `read_skill_review_invocation`, and `_settle_provider_and_policy_attempt` see only true `(job_id, attempt)` records while `_query_quota_status_conn` sums both `skill_review_invocations` and carried-forward `skill_review_restore_conflicts`. |
+| 5. Concurrency, shutdown and cutoffs | `holds` | Runs inside single-writer maintenance `WriterLease` during `restore_policy`. |
+| 6. Authority, identity and scope | `fixed here` | Preserves original `(owner_id, repo_id, utc_day)` counts for both sides of a collision without conflating scopes or forging synthetic attempt numbers. |
+| 7. Fail closed at limits and on the unknown | `holds` | Both snapshot and live scopes involved in any collision or divergence lock (`skill_review_accounting_locks`) until explicit unlock, and chained restores carry `skill_review_restore_conflicts` forward cleanly. |
+| 8. What actually left, and to whom | `not applicable` | Reason: policy restore reconciles local quota/cost tables only. |
+| 9. The world outside the daemon | `holds` | Unreadable or missing `live_policy_db` fails closed by locking all staged scopes including any staged conflict scopes. |
+| 10. Evidence and oracles | `fixed here` | RED -> GREEN via `test_c2r2_f3_policy_restore_collision_never_invents_synthetic_attempt_or_id` and `test_c2_f3`; mutant `MC2R2_3_policy_restore_synthetic_attempt` killed (`rc=1`). |
+| 11. The document agrees with itself | `holds` | Satisfies §19 #4 fail-closed restore carry-forward while keeping 1:1 `ProviderInvocation` `(job_id, attempt)` identity. |
+
+---
+
+### Stage-2 R2 `#4` [Important] — Exact `settlement_json` & Coercion-Origin Validation in `_matches_terminal_retry`
+
+1. **Invariant:** Terminal retry idempotency must require matching terminal state/outcome and matching settlement payload without conflating `SUCCEEDED` with `cancelled`/`discarded`.
+2. **Sibling sweep:** Checked `_matches_terminal_retry` and `tx_finish_review_window` (`src/superbrain/storage/_skill_review_tx.py`), `_decode_settlement`, `finish_review_window_and_settle`, and `reconcile_pending_review_settlements` (`src/superbrain/application/_skill_review_lifecycle.py`), `SkillReviewService._finish_common` (`src/superbrain/application/skill_review.py`), and `list_terminal_windows_with_settlement` (`_skill_review_store.py`).
+3. **Lens table:**
+
+| Lens | Status | Reason / Verification |
+|---|---|---|
+| 1. Crash between two durable steps | `fixed here` | `tx_finish_review_window` persists canonical requested parameters (`req_status`, `req_job_state`, `req_reason`, `req_result`, plus `attempt`, `spawned`, `counted`, `cost_usd`) into `settlement_json` atomically with `job.terminal`, so crash retries verify the exact original call and `reconcile_pending_review_settlements` continues reading `_decode_settlement` fields seamlessly. |
+| 2. Restore, rollback and migration rewind state | `holds` | Preserved windows keep `settlement_json` intact across snapshot/restore (`v14` schema). |
+| 3. Old binaries, old data, version fences | `fixed here` | Adding canonical `req_*` keys inside JSON keeps `_decode_settlement` backwards-compatible for existing readers (`attempt`, `spawned`, `counted`, `cost_usd`). |
+| 4. Every path to the same invariant | `fixed here` | Enforces `win.settlement_json == settlement_payload` unconditionally before any normal or coerced branch returns `True` (covering `finish_discarded`, `finish_parse_error`, `finish_no_candidate`, `finish_candidate`, and `cancel`). |
+| 5. Concurrency, shutdown and cutoffs | `fixed here` | Rejects conflicting concurrent/replayed finish calls (`cost_usd` drift, `counted` drift, or `SUCCEEDED` replayed on an independently `discarded`/`cancelled` window) with `REVISION_CONFLICT`. |
+| 6. Authority, identity and scope | `fixed here` | Restricts `JobState.SUCCEEDED -> CANCELLED` retry matching strictly to exact in-TX coercion outcomes (`marker_superseded` or `_COERCED_DISCARD_REASONS`) AND identical original `req_result`/`req_status` in `settlement_json`. |
+| 7. Fail closed at limits and on the unknown | `holds` | Missing or mismatched `settlement_json` fails closed (`False -> REVISION_CONFLICT`). |
+| 8. What actually left, and to whom | `not applicable` | Reason: terminal state machine fence operates strictly on local kernel/window ledger rows. |
+| 9. The world outside the daemon | `not applicable` | Reason: pure SQLite transaction idempotency check over local `skill_review_windows` rows. |
+| 10. Evidence and oracles | `fixed here` | RED -> GREEN via `test_c2r2_f4_terminal_retry_checks_settlement_json_and_rejects_succeeded_on_cancelled` (while existing `test_f4` coerced-retry tests continue passing); mutant `MC2R2_4_terminal_retry_skip_settlement_check` killed (`rc=1`). |
+| 11. The document agrees with itself | `holds` | Matches `§8.10:899-900` terminal completion vs precondition-discarded semantics. |
+
+---
+
+### Stage-2 R2 `#5` [Important] — Monotonic Concrete Late-Usage Cost Preservation Across Retries & Reconcile
+
+1. **Invariant:** Settling a terminal review window on retry must never regress `policy.db` `cost_usd` below already-recorded late usage in `provider_invocations`.
+2. **Sibling sweep:** Checked `_settle_provider_and_policy_attempt`, `_read_settled_provider_cost`, `record_late_invocation_usage`, `finish_review_window_and_settle`, and `reconcile_pending_review_settlements` (`src/superbrain/application/_skill_review_lifecycle.py`), `settle_skill_review_invocation` (`src/superbrain/storage/_policy_skill_review.py`), and `read_provider_invocations_for_job` (`_skill_review_store.py`).
+3. **Lens table:**
+
+| Lens | Status | Reason / Verification |
+|---|---|---|
+| 1. Crash between two durable steps | `fixed here` | If `record_late_invocation_usage` settles `p_provider_invocations_state` (`0.42`) in `store.db` and crashes before settling `policy.db`, `_settle_provider_and_policy_attempt` & `reconcile_pending_review_settlements` now inspect `p_provider_invocations_state` (`SETTLED` + CAS usage blob via `_read_settled_provider_cost`) and sync `0.42` into `policy.db`. |
+| 2. Restore, rollback and migration rewind state | `holds` | Restored concrete costs stay immutable against post-restore replay/reconcile passes. |
+| 3. Old binaries, old data, version fences | `holds` | Reads existing `provider-usage-v1` CAS descriptors via `tx.read_held_blob` with `p_provider_invocations_state.usage_digest`. |
+| 4. Every path to the same invariant | `fixed here` | Both `_settle_provider_and_policy_attempt` (authoritative CAS settled cost > stale `settlement_json` cost) AND `PolicyStore.settle_skill_review_invocation` (`already_settled_concrete` guard preserving `prev.cost_usd` and `state == 'settled'`) independently enforce monotonicity. |
+| 5. Concurrency, shutdown and cutoffs | `holds` | `settle_skill_review_invocation` checks `prev.state` and `prev.cost_usd` atomically inside `with self._immediate()`. |
+| 6. Authority, identity and scope | `holds` | Reads CAS `usage_digest` strictly scoped under `holder_id=prov_inv_id` for `(job_id, target_attempt)`. |
+| 7. Fail closed at limits and on the unknown | `holds` | Never regresses `settled` -> `outcome_unknown` or lowers `counted` once concrete usage or spawn occurred. |
+| 8. What actually left, and to whom | `not applicable` | Reason: local usage accounting settlement between `store.db` CAS and `policy.db`. |
+| 9. The world outside the daemon | `holds` | Uses CAS-verified usage descriptors rather than trusting stale replay cost strings. |
+| 10. Evidence and oracles | `fixed here` | RED -> GREEN via `test_c2r2_f5_completion_retry_does_not_regress_late_usage_policy_cost`; both layer mutants `MC2R2_5a_settle_overwrite_concrete_cost` and `MC2R2_5b_lifecycle_ignore_settled_provider_cost` killed (`rc=1`). |
+| 11. The document agrees with itself | `holds` | Aligns with §19 #4 (every actual invocation settled, concrete late usage preserved monotonically). |
+
+---
+
+### Stage-2 R2 `#6` [Important] — Unified Concurrent `REVISION_CONFLICT` Resolution Across Direct & MCP Admission
+
+1. **Invariant:** Every admission entry point handling `REVISION_CONFLICT` must enforce the same job kind, scope, window digest, and terminal-retry checks.
+2. **Sibling sweep:** Checked `SkillReviewService._admit_review` (`src/superbrain/application/skill_review.py`), `prepare_mcp_request_improvement` (`src/superbrain/application/_skill_review_mcp.py`), and `preflight_review` / `resolve_admission_revision_conflict` / `_match_active_slot_outcome` (`src/superbrain/application/_skill_review_preflight.py`), plus `tx_read_window_by_job` & `tx_read_marker` (`_skill_review_tx.py`). Checked `trigger_post_session_review`, `admit_manual_review`, `run_automatic_review_scan`, and `query_prepare_task_seam`: all auto/manual admission entrypoints now route `REVISION_CONFLICT` through the single shared `resolve_admission_revision_conflict` helper inside `tx`.
+3. **Lens table:**
+
+| Lens | Status | Reason / Verification |
+|---|---|---|
+| 1. Crash between two durable steps | `fixed here` | Both conflict resolvers run inside `KernelTx` (`tx_read_marker`, `tx_read_slot_for_reuse`, `tx.read_job`, `tx_read_window_by_job`), avoiding stale read-only snapshots and releasing any unused pre-admit reservation cleanly. |
+| 2. Restore, rollback and migration rewind state | `fixed here` | Concurrent arrival of a `history_unknown` or `succeeded_*` (`result_lost` / `already_succeeded`) marker during the admission race maps identically across direct service and MCP paths. |
+| 3. Old binaries, old data, version fences | `holds` | Added transactional `tx_read_window_by_job` / `tx_read_marker` cleanly on `SkillReviewStorePort` without altering wire schemas. |
+| 4. Every path to the same invariant | `fixed here` | Extracted `_match_active_slot_outcome` and `resolve_admission_revision_conflict` in `_skill_review_preflight.py`, eliminating divergent inline conflict handlers in `skill_review.py` and `_skill_review_mcp.py`. |
+| 5. Concurrency, shutdown and cutoffs | `fixed here` | Concurrent window close into `discarded`/`cancelled` during admission race now returns `reused_terminal` on direct `admit_manual_review` as well as MCP `_apply`; manual reuse reuses matching active slot while mismatched auto returns `slot_busy`. |
+| 6. Authority, identity and scope | `fixed here` | Enforces full 5-tuple slot & window binding, `active_job.kind == SKILL_REVIEW_JOB_KIND`, `active_job` `(owner_id, repo_id, checkout_id)` parity, and `active_win.source_window_digest == slot.active_window_digest`; any mismatch fails closed (`REVISION_CONFLICT`). |
+| 7. Fail closed at limits and on the unknown | `holds` | Wrong-kind, wrong-scope, or mismatched-digest concurrent jobs re-raise `BrainError(ErrorCode.REVISION_CONFLICT)` on both direct service and MCP paths. |
+| 8. What actually left, and to whom | `holds` | MCP path continues emitting allowlisted wire errors (`revision conflict` / `capability unavailable`) while returning pinned `job_id` only for verified active/terminal/succeeded reuses. |
+| 9. The world outside the daemon | `not applicable` | Reason: resolves concurrent local database transactions only without external host calls. |
+| 10. Evidence and oracles | `fixed here` | RED -> GREEN via `test_c2r2_f6_direct_service_conflict_enforces_kind_scope_digest_and_reused_terminal`; mutant `MC2R2_6_direct_conflict_skip_reused_terminal` killed (`rc=1`). |
+| 11. The document agrees with itself | `holds` | Matches `§8.10:895,901` unified admission parity across automatic and manual triggers. |
+
+---
+
+### Stage-2 R2 Minors A & B (`Fixed Here`)
+
+- **Minor A (`_skill_review_schema.py` `settlement_json`):** Added defensive `PRAGMA table_info(skill_review_windows)` -> `ALTER TABLE skill_review_windows ADD COLUMN settlement_json TEXT` migration guard in `apply_store_v14` for any pre-existing unmerged `v14` dev DBs.
+- **Minor B (`_skill_review_tx.py` `_tx_check_succeed_preconditions`):** When `tasks.holder_session_ref IS NULL`, added `session_task_events` link verification requiring `(win.task_id, win.session_ref)` presence (matching `resolve_task_session_binding`) so null-holder tasks without a matching session binding fail closed with `"binding_mismatch"`.
+

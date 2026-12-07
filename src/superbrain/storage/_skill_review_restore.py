@@ -36,9 +36,12 @@ _SUCCEEDED_MARKER_KINDS: frozenset[str] = frozenset(
 )
 
 
-def _collect_task_bindings(db: sqlite3.Connection) -> dict[str, tuple[str, str, str, str, str]]:
-    """Collect ``task_id -> (owner_id, repo_id, checkout_id, session_ref, principal_id)`` from ``db``."""
-    bindings: dict[str, tuple[str, str, str, str, str]] = {}
+TaskBindingTuple = tuple[str, str, str, str | None, str | None, str | None, str | None]
+
+
+def _collect_task_bindings(db: sqlite3.Connection) -> dict[str, TaskBindingTuple]:
+    """Collect authoritative ``tasks`` bindings without ``slots``/``windows`` overwrite or ``NULL -> ''`` coercion."""
+    bindings: dict[str, TaskBindingTuple] = {}
     has_ste = has_table(db, "session_task_events")
     has_sess = has_table(db, "sessions")
     if has_table(db, "tasks"):
@@ -46,37 +49,39 @@ def _collect_task_bindings(db: sqlite3.Connection) -> dict[str, tuple[str, str, 
             "SELECT task_id, owner_id, repo_id, checkout_id, holder_session_ref, holder_principal FROM tasks"
         ).fetchall():
             tid = str(r[0])
-            sref = None if r[4] is None else str(r[4])
-            if sref is None and has_ste:
-                erow = db.execute(
-                    "SELECT session_ref FROM session_task_events WHERE task_id = ? LIMIT 1", (tid,)
-                ).fetchone()
-                if erow is not None:
-                    sref = str(erow[0])
-            prin = None if r[5] is None else str(r[5])
-            if prin is None and sref is not None and has_sess:
-                srow = db.execute("SELECT principal_id FROM sessions WHERE session_ref = ?", (sref,)).fetchone()
+            raw_sref = None if r[4] is None else str(r[4])
+            eff_sref = raw_sref
+            if eff_sref is None and has_ste:
+                erows = db.execute(
+                    "SELECT DISTINCT session_ref FROM session_task_events WHERE task_id = ? LIMIT 2", (tid,)
+                ).fetchall()
+                if len(erows) == 1:
+                    eff_sref = str(erows[0][0])
+            raw_prin = None if r[5] is None else str(r[5])
+            eff_prin = raw_prin
+            if eff_prin is None and eff_sref is not None and has_sess:
+                srow = db.execute("SELECT principal_id FROM sessions WHERE session_ref = ?", (eff_sref,)).fetchone()
                 if srow is not None:
-                    prin = str(srow[0])
-            bindings[tid] = (
-                str(r[1]),
-                str(r[2]),
-                str(r[3]),
-                "" if sref is None else sref,
-                "" if prin is None else prin,
-            )
+                    eff_prin = str(srow[0])
+            bindings[tid] = (str(r[1]), str(r[2]), str(r[3]), raw_sref, raw_prin, eff_sref, eff_prin)
+    return bindings
+
+
+def _collect_slot_window_task_meta(db: sqlite3.Connection) -> dict[str, tuple[str, str, str, str, str]]:
+    """Collect fallback display metadata for orphan slot/window rows absent from ``tasks``."""
+    meta: dict[str, tuple[str, str, str, str, str]] = {}
     if has_table(db, _SLOTS_TABLE):
         for r in db.execute(
             f"SELECT task_id, owner_id, repo_id, checkout_id, session_ref, principal_id FROM {_SLOTS_TABLE}"
         ).fetchall():
-            bindings[str(r[0])] = (str(r[1]), str(r[2]), str(r[3]), str(r[4]), str(r[5]))
+            meta[str(r[0])] = (str(r[1]), str(r[2]), str(r[3]), str(r[4]), str(r[5]))
     if has_table(db, _WINDOWS_TABLE):
         for r in db.execute(
             f"SELECT task_id, owner_id, repo_id, checkout_id, session_ref, principal_id "
             f"FROM {_WINDOWS_TABLE} ORDER BY window_no DESC"
         ).fetchall():
-            bindings.setdefault(str(r[0]), (str(r[1]), str(r[2]), str(r[3]), str(r[4]), str(r[5])))
-    return bindings
+            meta.setdefault(str(r[0]), (str(r[1]), str(r[2]), str(r[3]), str(r[4]), str(r[5])))
+    return meta
 
 
 def _read_live_review_state(
@@ -86,7 +91,7 @@ def _read_live_review_state(
     dict[str, tuple[object, ...]],
     dict[str, int],
     int,
-    dict[str, tuple[str, str, str, str, str]],
+    dict[str, TaskBindingTuple],
 ]:
     """Return ``(live_lost, markers_by_task, task_born_epochs, max_live_loss_epoch, live_bindings)``."""
     if live_db_path is None or not os.path.lexists(live_db_path):
@@ -292,7 +297,8 @@ class SkillReviewRestoreStageHook:
 
             # Mark history_unknown whenever unmarked snapshot task (tid, binding) is unverified in live DB (§8.10:905)
             bindings = _collect_task_bindings(staged_db)
-            all_staged_tasks = sorted(set(bindings) | set(staged_epochs))
+            extra_meta = _collect_slot_window_task_meta(staged_db)
+            all_staged_tasks = sorted(set(bindings) | set(staged_epochs) | set(extra_meta))
             for tid in all_staged_tasks:
                 cur_m = merged_markers.get(tid)
                 if cur_m is not None and str(cur_m[6]) in (
@@ -311,9 +317,14 @@ class SkillReviewRestoreStageHook:
                 born_epoch = live_epochs.get(tid, staged_epochs.get(tid, 0))
                 need_unknown = (not verified_in_live) or (new_max_loss > 0 and born_epoch < new_max_loss)
                 if need_unknown:
-                    owner_id, repo_id, checkout_id, session_ref, principal_id = bindings.get(
-                        tid, ("unknown", "unknown", "unknown", "", "")
-                    )
+                    if staged_b is not None:
+                        owner_id, repo_id, checkout_id = staged_b[0], staged_b[1], staged_b[2]
+                        session_ref = "" if staged_b[5] is None else staged_b[5]
+                        principal_id = "" if staged_b[6] is None else staged_b[6]
+                    else:
+                        owner_id, repo_id, checkout_id, session_ref, principal_id = extra_meta.get(
+                            tid, ("unknown", "unknown", "unknown", "", "")
+                        )
                     row_unk = (
                         tid,
                         owner_id,

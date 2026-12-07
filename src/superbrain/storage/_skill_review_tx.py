@@ -23,6 +23,7 @@ from superbrain.core.kernel import (
 )
 from superbrain.ports._skill_review_store import (
     MAX_REVIEW_WINDOWS_PER_TASK,
+    SkillReviewMarkerRow,
     SkillReviewSlotRow,
     SkillReviewWindowRow,
 )
@@ -31,7 +32,7 @@ from superbrain.storage._restore_epoch import read_restore_epoch
 from superbrain.storage._skill_models import db_of
 from superbrain.storage._skill_restore import has_table
 from superbrain.storage._skill_review_restore import MARKER_COLS
-from superbrain.storage._skill_review_store import _decode_slot, _ro_conn, decode_window
+from superbrain.storage._skill_review_store import _decode_slot, _ro_conn, decode_marker, decode_window
 from superbrain.storage.kinds import RetentionClass
 from superbrain.storage.ledger import utc_timestamp
 from superbrain.storage.policy_store import PolicyStore
@@ -57,6 +58,25 @@ def tx_read_slot_for_reuse(tx: KernelTx, task_id: str) -> SkillReviewSlotRow | N
         (task_id,),
     ).fetchone()
     return None if row is None else _decode_slot(tuple(row))
+
+
+def tx_read_window_by_job(tx: KernelTx, job_id: str) -> SkillReviewWindowRow | None:
+    row = db_of(tx).execute(
+        "SELECT job_id, task_id, window_no, owner_id, repo_id, checkout_id, session_ref, principal_id, "
+        "trigger_source, source_window_digest, event_refs_json, request_payload_digest, status, "
+        "terminal_reason, result_skill_id, result_revision_epoch, result_revision, result_digest, "
+        "settlement_json FROM skill_review_windows WHERE job_id = ?",
+        (job_id,),
+    ).fetchone()
+    return None if row is None else decode_window(tuple(row))
+
+
+def tx_read_marker(tx: KernelTx, task_id: str) -> SkillReviewMarkerRow | None:
+    db = db_of(tx)
+    if not has_table(db, "skill_review_markers"):
+        return None
+    row = db.execute(f"SELECT {MARKER_COLS} FROM skill_review_markers WHERE task_id = ?", (task_id,)).fetchone()
+    return None if row is None else decode_marker(tuple(row))
 
 
 def tx_admit_review_window(
@@ -191,8 +211,16 @@ def _tx_check_succeed_preconditions(
         ).fetchone()
         if trow is None or (str(trow[0]), str(trow[1]), str(trow[2])) != (win.owner_id, win.repo_id, win.checkout_id):
             return "binding_mismatch"
-        if trow[3] is not None and str(trow[3]) != win.session_ref:
-            return "binding_mismatch"
+        if trow[3] is not None:
+            if str(trow[3]) != win.session_ref:
+                return "binding_mismatch"
+        elif has_table(db, "session_task_events"):
+            ste = db.execute(
+                "SELECT 1 FROM session_task_events WHERE task_id = ? AND session_ref = ? LIMIT 1",
+                (win.task_id, win.session_ref),
+            ).fetchone()
+            if ste is None:
+                return "binding_mismatch"
         if trow[4] is not None and str(trow[4]) != win.principal_id:
             return "binding_mismatch"
     if has_table(db, "sessions"):
@@ -228,6 +256,17 @@ def _tx_check_succeed_preconditions(
     return None
 
 
+_COERCED_DISCARD_REASONS: frozenset[str] = frozenset(
+    {
+        "binding_mismatch",
+        "session_reopened",
+        "agent_already_submitted_skill",
+        "blocked_by_policy",
+        "flag_disabled",
+    }
+)
+
+
 def _matches_terminal_retry(
     win: SkillReviewWindowRow,
     *,
@@ -238,14 +277,18 @@ def _matches_terminal_retry(
     result_ref: SkillRef | None,
     settlement_payload: str,
 ) -> bool:
+    if win.settlement_json != settlement_payload:
+        return False
     if win.status == window_status and win.terminal_reason == terminal_reason and jstate == job_state:
         if win.result_ref == result_ref:
             return True
     if (
         job_state is JobState.SUCCEEDED
         and jstate is JobState.CANCELLED
-        and win.status in ("cancelled", "discarded")
-        and win.settlement_json == settlement_payload
+        and (
+            (win.status == "cancelled" and win.terminal_reason == "marker_superseded")
+            or (win.status == "discarded" and win.terminal_reason in _COERCED_DISCARD_REASONS)
+        )
     ):
         return True
     return False
@@ -304,7 +347,23 @@ def tx_finish_review_window(
             raise BrainError(ErrorCode.REVISION_CONFLICT, "lease writer_epoch mismatch")
 
     settlement_payload = json.dumps(
-        {"attempt": jrow.attempt, "spawned": spawned, "counted": counted, "cost_usd": cost_usd},
+        {
+            "attempt": jrow.attempt,
+            "spawned": spawned,
+            "counted": counted,
+            "cost_usd": cost_usd,
+            "req_status": window_status,
+            "req_job_state": job_state.value,
+            "req_reason": terminal_reason,
+            "req_result": None
+            if result_ref is None
+            else {
+                "skill_id": result_ref.skill_id,
+                "revision_epoch": result_ref.revision_epoch,
+                "revision": result_ref.revision,
+                "digest": result_ref.digest,
+            },
+        },
         sort_keys=True,
     )
     if win.status not in ("queued", "leased", "running"):

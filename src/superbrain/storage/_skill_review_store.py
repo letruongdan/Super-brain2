@@ -50,7 +50,7 @@ def _decode_slot(r: tuple[object, ...]) -> SkillReviewSlotRow:
     )
 
 
-def _decode_marker(r: tuple[object, ...]) -> SkillReviewMarkerRow:
+def decode_marker(r: tuple[object, ...]) -> SkillReviewMarkerRow:
     res_ref: SkillRef | None = None
     if r[8] is not None and r[9] is not None and r[10] is not None and r[11] is not None:
         res_ref = SkillRef(
@@ -147,7 +147,7 @@ def read_marker(store: Store, task_id: str) -> SkillReviewMarkerRow | None:
         if not has_table(conn, "skill_review_markers"):
             return None
         row = conn.execute(f"SELECT {MARKER_COLS} FROM skill_review_markers WHERE task_id = ?", (task_id,)).fetchone()
-        return None if row is None else _decode_marker(tuple(row))
+        return None if row is None else decode_marker(tuple(row))
 
 
 def verify_marker_intact(store: Store, marker: SkillReviewMarkerRow) -> tuple[bool, JobState | None]:
@@ -248,18 +248,31 @@ def has_agent_submitted_skill(store: Store, *, task_id: str, owner_id: str) -> b
         return False
 
 
-def read_open_provider_invocation_ids(
+def read_provider_invocations_for_job(
     store: Store, job_id: str
-) -> tuple[tuple[str, int, InvocationState], ...]:
+) -> tuple[tuple[str, int, InvocationState, str | None], ...]:
     with contextlib.closing(_ro_conn(store)) as conn:
         if not has_table(conn, "p_provider_invocations_state"):
             return ()
         rows = conn.execute(
-            "SELECT invocation_id, attempt, state FROM p_provider_invocations_state "
-            "WHERE job_id = ? AND state IN ('reserved', 'outcome_unknown') ORDER BY attempt ASC, invocation_id ASC",
+            "SELECT invocation_id, attempt, state, usage_digest FROM p_provider_invocations_state "
+            "WHERE job_id = ? ORDER BY attempt ASC, invocation_id ASC",
             (job_id,),
         ).fetchall()
-        return tuple((str(r[0]), int(str(r[1])), InvocationState(str(r[2]))) for r in rows)
+        return tuple(
+            (str(r[0]), int(str(r[1])), InvocationState(str(r[2])), None if r[3] is None else str(r[3]))
+            for r in rows
+        )
+
+
+def read_open_provider_invocation_ids(
+    store: Store, job_id: str
+) -> tuple[tuple[str, int, InvocationState], ...]:
+    return tuple(
+        (inv_id, att, st)
+        for inv_id, att, st, _ud in read_provider_invocations_for_job(store, job_id)
+        if st in (InvocationState.RESERVED, InvocationState.OUTCOME_UNKNOWN)
+    )
 
 
 def list_terminal_windows_with_settlement(store: Store) -> tuple[SkillReviewWindowRow, ...]:

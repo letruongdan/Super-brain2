@@ -85,6 +85,12 @@ def _apply_sp4_review_tables(db: sqlite3.Connection, existing: set[str]) -> None
         db.execute(
             "CREATE INDEX idx_srw_task_status ON skill_review_windows (task_id, status)"
         )
+    else:
+        win_cols = {
+            str(r[1]) for r in db.execute("PRAGMA table_info(skill_review_windows)").fetchall()
+        }
+        if "settlement_json" not in win_cols:
+            db.execute("ALTER TABLE skill_review_windows ADD COLUMN settlement_json TEXT")
 
     if "skill_review_markers" not in existing:
         db.execute(

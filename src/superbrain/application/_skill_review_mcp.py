@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from superbrain.application import _skill_review_lifecycle as slife
+from superbrain.application import _skill_review_preflight as spreflight
 from superbrain.application.dispatch import PreparedEffect
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
@@ -14,7 +15,6 @@ from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     Call,
     CallContext,
-    JobState,
     ObjectRef,
     Principal,
     Scope,
@@ -23,7 +23,6 @@ from superbrain.core.kernel import (
 )
 from superbrain.domain.improvement.admission import (
     MAX_REVIEW_WINDOWS_PER_TASK,
-    SKILL_REVIEW_JOB_KIND,
     has_w2_qualifying_signal,
 )
 from superbrain.domain.improvement.review_input import compute_review_window_digest
@@ -168,46 +167,33 @@ def prepare_mcp_request_improvement(
         except BrainError as exc:
             if exc.code is not ErrorCode.REVISION_CONFLICT:
                 raise
-            r_slot = svc._review_store.tx_read_slot_for_reuse(tx, task_id)
-            if r_slot is None or r_slot.active_job_id is None:
-                raise
-            expected_binding = (
-                ctx.principal.owner_id,
-                workspace_id,
-                target_checkout_id,
-                binding.session_ref,
-                binding.principal_id,
+            resolved = spreflight.resolve_admission_revision_conflict(
+                svc._review_store,
+                tx,
+                trigger_source="manual",
+                owner_id=ctx.principal.owner_id,
+                repo_id=workspace_id,
+                checkout_id=target_checkout_id,
+                task_id=task_id,
+                binding=binding,
+                win_digest=win_digest,
             )
-            if (
-                r_slot.owner_id,
-                r_slot.repo_id,
-                r_slot.checkout_id,
-                r_slot.session_ref,
-                r_slot.principal_id,
-            ) != expected_binding:
+            if resolved is None:
                 raise
-            active_job = tx.read_job(r_slot.active_job_id)
-            active_win = svc._review_store.read_window_by_job(r_slot.active_job_id)
+            if resolved.status == "result_lost":
+                raise BrainError(
+                    ErrorCode.REVISION_CONFLICT,
+                    f"skill_review_result_lost: job_id={resolved.job_id or 'unknown'}",
+                ) from exc
+            if resolved.status == "blocked_history_unknown":
+                raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "skill_review_history_unknown") from exc
             if (
-                active_job is None
-                or active_job.state not in (JobState.QUEUED, JobState.LEASED, JobState.RUNNING)
-                or active_job.kind != SKILL_REVIEW_JOB_KIND
-                or (active_job.owner_id, active_job.repo_id, active_job.checkout_id)
-                != (ctx.principal.owner_id, workspace_id, target_checkout_id)
-                or active_win is None
-                or (
-                    active_win.owner_id,
-                    active_win.repo_id,
-                    active_win.checkout_id,
-                    active_win.session_ref,
-                    active_win.principal_id,
-                )
-                != expected_binding
-                or active_win.source_window_digest != r_slot.active_window_digest
+                resolved.status not in ("reused_active", "already_succeeded", "reused_terminal")
+                or resolved.job_id is None
             ):
                 raise
             committed_own = False
-            result_job_id = r_slot.active_job_id
+            result_job_id = resolved.job_id
         obj_ref = ObjectRef(
             kind="improvement_result",
             id=result_job_id,
