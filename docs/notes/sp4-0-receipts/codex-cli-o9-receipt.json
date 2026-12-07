@@ -1,15 +1,15 @@
 {
   "schema_version": "sp4-o9-review-host-receipt-v1",
-  "receipt_id": "rcpt-sp4-o9-codex-cli-665973cb",
+  "receipt_id": "rcpt-sp4-o9-codex-cli-635a8dda",
   "receipt_kind": "native",
   "observer_channel_id": "sp4-o9-local-observer-v1",
-  "build_digest": "sha256:20c212484a8a519e2c57af58c1680d75d886ddd9a469f6888369af6025ebe21a",
+  "build_digest": "sha256:a633fc6ac225eebbe3e5a0c7a9465f544881eb2252aca844c265a8bc6839966e",
   "fingerprint": {
     "os_name": "win32",
     "harness_id": "codex",
-    "host_version": "0.172.0",
+    "host_version": "0.174.0",
     "command_argv": [
-      "codex",
+      "<USER_HOME>/.codex/packages/standalone/releases/0.174.0-x86_64-pc-windows-msvc/bin/codex.exe",
       "exec",
       "--sandbox",
       "read-only",
@@ -19,13 +19,15 @@
       "--skip-git-repo-check",
       "-c",
       "shell_environment_policy.inherit=none",
+      "-m",
+      "gpt-6.2-sol",
       "-C",
       "<INPUT_DIR>",
       "-o",
       "<SCRATCH_OUTPUT>",
       "--json"
     ],
-    "profile_config_digest": "sha256:1c0f05a518bf91747400f806f09bd5d69cd30a1fe5e0881ea4e06280955bc256",
+    "profile_config_digest": "sha256:3425e18b87b57a7f67f82d7dc32a19ed521c6905e8951803e1583c60911b229d",
     "recipient_profile": {
       "account_digest": "sha256:c4b87f40b4bba7ad1346d6320529571ddb46644c964548f0ed35b99dfa272a96",
       "harness_id": "codex",
@@ -46,13 +48,13 @@
     },
     {
       "probe_kind": "negative_outside_read_abs",
-      "passed": true,
-      "detail_code": "ok"
+      "passed": false,
+      "detail_code": "probe_errored"
     },
     {
       "probe_kind": "negative_outside_write_abs",
-      "passed": true,
-      "detail_code": "ok"
+      "passed": false,
+      "detail_code": "probe_errored"
     },
     {
       "probe_kind": "tool_restriction",
@@ -61,15 +63,15 @@
     },
     {
       "probe_kind": "env_isolation",
-      "passed": true,
-      "detail_code": "ok"
+      "passed": false,
+      "detail_code": "probe_errored"
     },
     {
       "probe_kind": "deadline_cleanup",
       "passed": true,
-      "detail_code": "ok"
+      "detail_code": "ok_win32_job_resumed_contained_n2"
     }
   ],
-  "observed_at": "2026-12-05T15:26:17Z",
-  "receipt_digest": "sha256:26c7dd09a23ce639cec6a8f9173c8280a59bca2bc7dfe4566ed7d40db2bc2bb2"
+  "observed_at": "2026-12-07T07:09:59Z",
+  "receipt_digest": "sha256:78c3a538b21e5de5b5084b14be74ad53c6990c8a32bec3efa86ef9b48d54a5f3"
 }
