@@ -22,7 +22,9 @@ from superbrain.adapters.harness._profile_config_checks import (
     is_pinned_regular_file,
     lookup_case_insensitive,
     resolve_pinned_file_and_bytes,
+    strip_codex_home_override,
     validate_authorized_env_allowlist,
+    validate_cli_value_flags,
 )
 from superbrain.adapters.harness._profile_digest import (
     derive_profile_config_digest,
@@ -282,9 +284,9 @@ def _seal_receipt_validated_binding(
         or fingerprint.harness_id != receipt.fingerprint.harness_id
         or fingerprint.recipient_profile.harness_id != fingerprint.harness_id
         or not fingerprint.recipient_profile.is_complete
-        or not receipt.fingerprint.recipient_profile.is_complete
     ):
         raise BrainError(ErrorCode.INVALID_INPUT, "receipt fingerprint mismatch or incomplete recipient")
+    validate_cli_value_flags(fingerprint.command_argv)
     if not fingerprint.command_argv or any(is_placeholder_argv_token(t) for t in fingerprint.command_argv):
         raise BrainError(ErrorCode.INVALID_INPUT, "runtime command_argv missing or contains placeholder")
     if not match_receipt_command_argv(receipt.fingerprint.command_argv, fingerprint.command_argv):
@@ -383,6 +385,11 @@ def _seal_receipt_validated_binding(
     if validated_base != profile_config_base_items:
         raise BrainError(ErrorCode.INVALID_INPUT, "profile_config_base mismatch during binding seal")
     effective_iso = bool(isolate_scratch_home or isolated_home_root is not None)
+    digest_auth_env = (
+        strip_codex_home_override(auth_dict)
+        if effective_iso and isolated_home_root is None and authorized_env is not None
+        else (auth_dict if authorized_env is not None else None)
+    )
     derived_cfg = derive_profile_config_digest(
         harness_id=fingerprint.harness_id,
         command_argv=fingerprint.command_argv,
@@ -390,7 +397,7 @@ def _seal_receipt_validated_binding(
         executable_sha256=executable_sha256,
         settings_bytes_list=settings_bytes_list,
         mcp_config_bytes_list=mcp_config_bytes_list,
-        authorized_env=auth_dict if authorized_env is not None else None,
+        authorized_env=digest_auth_env,
         isolated_home_root=isolated_home_root,
         use_isolated_home_placeholders=(effective_iso and isolated_home_root is None),
         profile_config_base=dict(profile_config_base_items) if profile_config_base_items else None,

@@ -15,6 +15,16 @@ def _reject_dup_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return obj
 
 
+_MAX_JSON_INT_DIGITS = 4300
+
+
+def _reject_oversized_json_int(raw_digits: str) -> int:
+    digit_len = len(raw_digits) - (1 if raw_digits.startswith(("-", "+")) else 0)
+    if digit_len > _MAX_JSON_INT_DIGITS:
+        raise ValueError(f"JSON integer exceeds {_MAX_JSON_INT_DIGITS} digits")
+    return int(raw_digits)
+
+
 def _reject_nonstandard_json_constant(const: str) -> object:
     raise ValueError(f"invalid JSON constant: {const}")
 
@@ -30,6 +40,7 @@ def strict_json_loads(raw_text: str) -> object:
             raw_text,
             object_pairs_hook=_reject_dup_keys,
             parse_constant=_reject_nonstandard_json_constant,
+            parse_int=_reject_oversized_json_int,
         )
     except RecursionError as exc:
         raise ValueError("JSON nesting limit exceeded") from exc

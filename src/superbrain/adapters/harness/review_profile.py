@@ -317,6 +317,7 @@ class GuardedReviewRunner:
                         owned_iso.root_path,
                         expected_root_phys=owned_iso.root_physical_id,
                         expected_dir_phys=dict(owned_iso.dir_physical_ids),
+                        expected_file_phys=(dict(owned_iso.file_physical_ids) if owned_iso.file_physical_ids else None),
                     )
 
     def _run_inside_pinned_scratch(
@@ -352,6 +353,8 @@ class GuardedReviewRunner:
                             output_path=None,
                             fallback_reason="recipient_env_mismatch",
                         )
+                    if scratch_iso_env is not None and upper == "CODEX_HOME":
+                        continue
                     if sys.platform == "win32":
                         for existing in [k for k in isolated_env if k.upper() == upper and k != auth_key]:
                             del isolated_env[existing]
@@ -496,8 +499,6 @@ class GuardedReviewRunner:
                 )
                 persisted_out = None
                 if is_claude_stream_json and child_state != "missing":
-                    if child_state == "valid" and child_phys is not None:
-                        scratch_pin.delete_regular_child("review_output.json", expected_physical_id=child_phys)
                     fallback_reason = "unsafe_output_path" if child_state == "unsafe" else "unexpected_child_output"
                     child_state = "missing"
                 elif (

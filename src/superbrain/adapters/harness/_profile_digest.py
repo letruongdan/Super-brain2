@@ -10,12 +10,12 @@ from superbrain.adapters.harness._profile_config_checks import (
     _ALLOWED_PROFILE_CONFIG_BASE_KEYS,
     _ARGV_PATH_PLACEHOLDERS,
     _DIR_ENV_BIND_KEYS,
-    _DISALLOWED_AUTH_HOME_KEYS,
     _HARNESS_PRIMARY_MODEL_KEYS,
     _SECRET_ENV_KEYS,
     cli_flag_values,
     lookup_case_insensitive,
     validate_authorized_env_allowlist,
+    validate_cli_value_flags,
 )
 from superbrain.adapters.harness._scratch_pin import is_valid_non_symlink_dir
 from superbrain.adapters.harness._strict_json import strict_json_loads
@@ -25,6 +25,7 @@ from superbrain.core.jsonvalue import JsonValue
 
 
 def _normalize_argv_for_config_digest(command_argv: tuple[str, ...]) -> list[str]:
+    validate_cli_value_flags(command_argv)
     out: list[str] = []
     idx = 1
     while idx < len(command_argv):
@@ -118,6 +119,7 @@ def derive_profile_config_digest(
     profile_config_base: Mapping[str, JsonValue] | None = None,
 ) -> str:
     """Derive canonical ``profile_config_digest`` over exe, flags, non-secret settings/budgets, dirs, and MCP SHAs."""
+    validate_cli_value_flags(command_argv)
     try:
         resolved_exe = executable_path.resolve(strict=True)
     except OSError as exc:
@@ -171,7 +173,9 @@ def derive_profile_config_digest(
                 if not raw_v:
                     raise BrainError(ErrorCode.INVALID_INPUT, "invalid isolated directory in authorized_env")
                 dir_id = normalize_bound_dir_identity(Path(raw_v), resolved_iso_root=resolved_iso_root)
-                if upper_k in _DISALLOWED_AUTH_HOME_KEYS and not dir_id.startswith("<ISOLATED_HOME>"):
+                if (resolved_iso_root is not None or use_isolated_home_placeholders) and not dir_id.startswith(
+                    "<ISOLATED_HOME>"
+                ):
                     raise BrainError(ErrorCode.INVALID_INPUT, "invalid isolated directory in authorized_env")
                 auth_dir_sha256s[upper_k] = digest_bytes(dir_id.encode("utf-8"))
             elif upper_k not in _SECRET_ENV_KEYS:

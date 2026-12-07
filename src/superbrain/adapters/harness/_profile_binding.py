@@ -17,7 +17,6 @@ from superbrain.adapters.harness._isolated_home_pin import (
     codex_allows_auth_json,
     pin_codex_home_for_spawn,
     pin_isolated_home_tree_for_launch,
-    resolve_effective_codex_home,
     verify_codex_home_preflight,
 )
 from superbrain.adapters.harness._profile_config_checks import (
@@ -39,7 +38,13 @@ from superbrain.adapters.harness._profile_config_checks import (
     resolve_pinned_file_and_bytes as _resolve_pinned_file_and_bytes,
 )
 from superbrain.adapters.harness._profile_config_checks import (
+    strip_codex_home_override as _strip_codex_home_override,
+)
+from superbrain.adapters.harness._profile_config_checks import (
     validate_authorized_env_allowlist as _validate_authorized_env_allowlist,
+)
+from superbrain.adapters.harness._profile_config_checks import (
+    validate_cli_value_flags as _validate_cli_value_flags,
 )
 from superbrain.adapters.harness._profile_digest import (
     derive_profile_config_digest as derive_profile_config_digest,
@@ -114,9 +119,10 @@ def _validate_iso_home_usage(
         expected_keys = set(isolated_home_placeholder_mapping(current_fingerprint.harness_id))
         if {k.upper() for k in isolated_home_env} != expected_keys:
             return "profile_binding_mismatch"
-        return True, _merge_isolated_home_env(isolated_home_env, authorized_env), isolated_home_root, False
+        merged_iso = _merge_isolated_home_env(isolated_home_env, _strip_codex_home_override(authorized_env))
+        return True, merged_iso, isolated_home_root, False
     if use_isolated_home_placeholders:
-        return True, (dict(authorized_env) if authorized_env else None), None, True
+        return True, _strip_codex_home_override(authorized_env), None, True
     return "profile_binding_mismatch"
 
 
@@ -152,14 +158,11 @@ def _verify_bound_config_digest(
         return usage
     use_iso, effective_auth, effective_iso_root, effective_placeholders = usage
     if effective_iso_root is not None:
-        explicit_codex, _, _ = resolve_effective_codex_home(authorized_env, isolated_home_env)
         try:
             validate_clean_isolated_home_tree(
                 effective_iso_root,
                 harness_id=current_fingerprint.harness_id,
-                allow_codex_auth_json=(
-                    explicit_codex is None and _codex_allows_auth_json(current_fingerprint, authorized_env)
-                ),
+                allow_codex_auth_json=_codex_allows_auth_json(current_fingerprint, authorized_env),
             )
         except BrainError:
             return "pinned_config_drifted"
@@ -341,6 +344,10 @@ def verify_runtime_executable_and_binding(
         is_placeholder_argv_token(t) for t in current_fingerprint.command_argv
     ):
         return "unpinned_executable"
+    try:
+        _validate_cli_value_flags(current_fingerprint.command_argv)
+    except BrainError:
+        return "pinned_config_drifted"
 
     if profile_binding is not None or not is_custom_spawn:
         argv0_path = Path(current_fingerprint.command_argv[0])
@@ -521,6 +528,7 @@ def pin_and_verify_profile_for_spawn(
             return cfg_res, cfg_bytes
 
         try:
+            _validate_cli_value_flags(current_fingerprint.command_argv)
             settings_flags = _cli_flag_values(current_fingerprint.command_argv, ("--settings",))
             mcp_flags = _cli_flag_values(current_fingerprint.command_argv, ("--mcp-config",))
         except BrainError as exc:
@@ -550,15 +558,12 @@ def pin_and_verify_profile_for_spawn(
             if env_err is not None:
                 raise BrainError(ErrorCode.INVALID_INPUT, env_err)
         iso_recheck: Callable[[], None] | None = None
-        explicit_codex, _, _ = resolve_effective_codex_home(authorized_env, isolated_home_env)
         if isolated_home_root is not None:
             iso_recheck = pin_isolated_home_tree_for_launch(
                 isolated_home_root,
                 stack,
                 harness_id=current_fingerprint.harness_id,
-                allow_codex_auth_json=(
-                    explicit_codex is None and _codex_allows_auth_json(current_fingerprint, authorized_env)
-                ),
+                allow_codex_auth_json=_codex_allows_auth_json(current_fingerprint, authorized_env),
                 expected_root_phys=expected_iso_root_phys,
                 expected_dir_phys=expected_iso_dir_phys,
             )

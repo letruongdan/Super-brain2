@@ -92,6 +92,7 @@ _ALLOWED_PROFILE_CONFIG_BASE_KEYS = frozenset(
         "shell_environment_policy_inherit",
     }
 )
+_NON_EMPTY_VALUE_CLI_FLAGS = frozenset({"--settings", "--mcp-config", "-m", "--model", "--output-format", "-C", "-o"})
 _ARGV_PATH_PLACEHOLDERS = {
     "--settings": "<ISOLATED_SETTINGS_JSON>",
     "--mcp-config": "<EMPTY_MCP_JSON>",
@@ -150,19 +151,37 @@ def _extract_codex_account_digest(auth_file: Path) -> str:
 
 
 def cli_flag_values(argv: tuple[str, ...], flags: tuple[str, ...]) -> tuple[str, ...]:
-    """Return all values attached to ``flags`` (``--flag val`` or ``--flag=val``), failing closed on dangling flags."""
+    """Return all values attached to ``flags`` (``--flag val`` or ``--flag=val``), failing closed on malformed flags."""
     values: list[str] = []
     for idx, tok in enumerate(argv):
         if tok in flags:
             if idx + 1 >= len(argv):
                 raise BrainError(ErrorCode.INVALID_INPUT, f"dangling CLI flag without value: {tok}")
-            values.append(argv[idx + 1])
+            val = argv[idx + 1]
+            if tok in _NON_EMPTY_VALUE_CLI_FLAGS and (not val.strip() or val.startswith("-")):
+                raise BrainError(ErrorCode.INVALID_INPUT, f"invalid or empty CLI flag value: {tok}")
+            values.append(val)
             continue
         for flag in flags:
             if tok.startswith(f"{flag}="):
-                values.append(tok.split("=", 1)[1])
+                val = tok.split("=", 1)[1]
+                if flag in _NON_EMPTY_VALUE_CLI_FLAGS and (not val.strip() or val.startswith("-")):
+                    raise BrainError(ErrorCode.INVALID_INPUT, f"empty or invalid CLI flag value: {flag}")
+                values.append(val)
                 break
     return tuple(values)
+
+
+def validate_cli_value_flags(argv: tuple[str, ...]) -> None:
+    """Validate all non-empty option flags across ``argv`` without rejecting ``--tools ''``."""
+    cli_flag_values(argv, tuple(sorted(_NON_EMPTY_VALUE_CLI_FLAGS)))
+
+
+def strip_codex_home_override(env_map: Mapping[str, str] | None) -> dict[str, str] | None:
+    """Return copy of ``env_map`` without external ``CODEX_HOME`` keys (for isolated-home staging)."""
+    if env_map is None:
+        return None
+    return {k: v for k, v in env_map.items() if k.upper() != "CODEX_HOME"}
 
 
 def check_mcp_config_bytes_and_path(
@@ -446,5 +465,7 @@ __all__ = [
     "lookup_case_insensitive",
     "parse_positive_budget_tokens",
     "resolve_pinned_file_and_bytes",
+    "strip_codex_home_override",
     "validate_authorized_env_allowlist",
+    "validate_cli_value_flags",
 ]

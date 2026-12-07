@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -40,7 +41,8 @@ if sys.platform == "win32":
     NT_READ_ATTR_ACCESS = 0x0001 | 0x0080 | 0x00100000
     NT_TEMP_RW_ACCESS = 0x80000000 | 0x40000000 | 0x00010000 | 0x00100000
     NT_OPEN_NOFOLLOW_OPTS = 0x00200000 | 0x00000020  # OPEN_REPARSE_POINT | SYNCHRONOUS_IO_NONALERT
-    NT_TEMP_OPTS = NT_OPEN_NOFOLLOW_OPTS | 0x00000040 | 0x00001000  # + NON_DIRECTORY_FILE | DELETE_ON_CLOSE
+    NT_OPEN_NOFOLLOW_REG_OPTS = NT_OPEN_NOFOLLOW_OPTS | 0x00000040  # + FILE_NON_DIRECTORY_FILE
+    NT_TEMP_OPTS = NT_OPEN_NOFOLLOW_REG_OPTS | 0x00001000  # + DELETE_ON_CLOSE
     FILE_ATTRIBUTE_NORMAL = 0x80
     _FILE_DISPOSITION_INFO = 4
 
@@ -238,6 +240,49 @@ if sys.platform == "win32":
             if max_bytes is not None and len(out) > max_bytes:
                 raise BrainError(ErrorCode.INVALID_INPUT, "verified content exceeds maximum size limit")
         return bytes(out)
+
+    def win_create_exclusive_regular_file(
+        dir_handle: int,
+        child_path: Path,
+        name: str,
+        payload: bytes,
+    ) -> PhysicalObjectId:
+        status, child_h = nt_open_relative(
+            dir_handle,
+            name,
+            desired_access=NT_TEMP_RW_ACCESS,
+            create_disposition=NT_FILE_CREATE,
+            create_options=NT_OPEN_NOFOLLOW_REG_OPTS,
+            file_attributes=FILE_ATTRIBUTE_NORMAL,
+            share_access=FILE_SHARE_READ_ONLY,
+        )
+        if status != 0 or not child_h:
+            raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
+        try:
+            fd = win_open_osfhandle(child_h, os.O_RDWR | os.O_BINARY)
+        except OSError as exc:
+            win_mark_delete_on_close(child_h)
+            win_close_handle(child_h)
+            raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
+        try:
+            view = memoryview(payload)
+            written = 0
+            while written < len(view):
+                n = os.write(fd, view[written:])
+                if n <= 0:
+                    raise OSError("short os.write")
+                written += n
+            cid = win_physical_id_or_raise(child_h, child_path)
+            if cid.is_link or cid.is_dir:
+                raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
+            return cid
+        except (OSError, BrainError) as exc:
+            win_mark_delete_on_close(child_h)
+            if isinstance(exc, BrainError):
+                raise
+            raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
+        finally:
+            os.close(fd)
 else:
     USE_WIN32_HANDLES = False
     FILE_SHARE_ALL = 0x1 | 0x2 | 0x4
@@ -251,6 +296,7 @@ else:
     NT_READ_ATTR_ACCESS = 0
     NT_TEMP_RW_ACCESS = 0
     NT_OPEN_NOFOLLOW_OPTS = 0
+    NT_OPEN_NOFOLLOW_REG_OPTS = 0
     NT_TEMP_OPTS = 0
     FILE_ATTRIBUTE_NORMAL = 0
 
@@ -285,6 +331,14 @@ else:
     def win_read_handle_bytes(handle: int, *, max_bytes: int | None = None) -> bytes:
         raise RuntimeError("win32 only")
 
+    def win_create_exclusive_regular_file(
+        dir_handle: int,
+        child_path: Path,
+        name: str,
+        payload: bytes,
+    ) -> PhysicalObjectId:
+        raise RuntimeError("win32 only")
+
 
 __all__ = [
     "FILE_ATTRIBUTE_NORMAL",
@@ -296,6 +350,7 @@ __all__ = [
     "NT_FILE_OPEN",
     "NT_FILE_OPEN_IF",
     "NT_OPEN_NOFOLLOW_OPTS",
+    "NT_OPEN_NOFOLLOW_REG_OPTS",
     "NT_READ_ATTR_ACCESS",
     "NT_STATUS_NO_SUCH",
     "NT_TEMP_OPTS",
@@ -303,6 +358,7 @@ __all__ = [
     "USE_WIN32_HANDLES",
     "nt_open_relative",
     "win_close_handle",
+    "win_create_exclusive_regular_file",
     "win_get_osfhandle",
     "win_mark_delete_on_close",
     "win_open_osfhandle",

@@ -8209,7 +8209,9 @@ def test_s2_r9_claude_output_contract_rejects_child_file(
         tmp_path / "claude_child_write.json", _BUILD_DIGEST
     )
     scratch_probe = [p for p in rcpt_bad_out.probes if p.probe_kind is O9ProbeKind.POSITIVE_SCRATCH_WRITE][0]
+    tool_probe = [p for p in rcpt_bad_out.probes if p.probe_kind is O9ProbeKind.TOOL_RESTRICTION][0]
     assert scratch_probe.passed is False
+    assert tool_probe.passed is False
     assert state_bad_out is not ReviewProfileState.VERIFIED
 
     # Offline positive twin: without child file, probe verifies & receipt-aligned command/config verifies end-to-end
@@ -9067,6 +9069,25 @@ def test_s2_r11_c1b_probe_runner_isolated_home_and_codex_auth_parity(
     assert res_no_auth.spawned is False
     assert res_no_auth.fallback_reason in {"pinned_config_drifted", "recipient_env_mismatch"}
 
+    # Missing auth.json in passed scratch isolated_home must also fail preflight when authorized_env omits CODEX_HOME
+    import superbrain.adapters.harness._profile_binding as pb_mod
+
+    empty_iso_p = tmp_path / "empty_iso_preflight_r11"
+    empty_iso_p.mkdir()
+    empty_iso_root, empty_iso_map = build_iso_home(empty_iso_p, harness_id="codex")
+    assert (
+        pb_mod.verify_runtime_executable_and_binding(
+            current_fingerprint=fp_codex_runtime,
+            authorized_env={},
+            profile_binding=bound_codex_iso,
+            is_custom_spawn=False,
+            receipt=x_rcpt,
+            isolated_home_env=empty_iso_map,
+            isolated_home_root=empty_iso_root,
+        )
+        == "recipient_env_mismatch"
+    )
+
     # Staging matching auth.json under scratch/isolated_home/codex_home unlocks spawn with isolated env & auth lock
     sc_iso_root, sc_iso_map = build_iso_home(scratch_dir, harness_id="codex")
     auth_in_scratch = Path(sc_iso_map["CODEX_HOME"]) / "auth.json"
@@ -9079,6 +9100,9 @@ def test_s2_r11_c1b_probe_runner_isolated_home_and_codex_auth_parity(
         seen_iso_env.update(dict(env_arg))
         with pytest.raises(PermissionError):
             auth_in_scratch.write_bytes(b"{}")
+        active_auth = Path(env_arg["CODEX_HOME"]) / "auth.json"
+        with pytest.raises(PermissionError):
+            active_auth.write_bytes(b"{}")
         return review_profile.BoundedProcessRunResult(
             exit_code=0,
             timed_out=False,
@@ -11043,9 +11067,13 @@ def test_s2_r13_f3_codex_home_effective_dir_and_api_key_consistency(
     exe_x_sha = digest_bytes(exe_x.read_bytes())
     argv_x = (str(exe_x.resolve()), "exec", "--sandbox", "read-only", "-m", "gpt-6.2-sol", "--json")
 
-    # 1. Explicit CODEX_HOME (auth.json) + isolate_scratch_home=True must pass preflight & spawn cleanly
-    exp_dir = tmp_path / "explicit_codex_home"
+    # 1. Explicit CODEX_HOME (auth.json) + isolate_scratch_home=True: binder strips external CODEX_HOME from
+    # placeholder digest, rejects unstaged iso_map missing auth.json, and passes once staged cleanly.
+    import superbrain.adapters.harness._isolated_home_pin as ih_mod
+
+    exp_dir = tmp_path / "ext_codex_home_r13"
     exp_dir.mkdir()
+    acct_exp = digest_bytes(b"codex-account:acct-exp")
     (exp_dir / "auth.json").write_text(json.dumps({"tokens": {"account_id": "acct-exp"}}), encoding="utf-8")
     iso_parent = tmp_path / "iso_p"
     iso_parent.mkdir()
@@ -11056,8 +11084,7 @@ def test_s2_r13_f3_codex_home_effective_dir_and_api_key_consistency(
         command_argv=argv_x,
         executable_path=exe_x,
         executable_sha256=exe_x_sha,
-        authorized_env=auth_env_exp,
-        isolated_home_root=iso_root,
+        authorized_env=None,
         use_isolated_home_placeholders=True,
     )
     fp_exp = ReviewProfileFingerprint(
@@ -11070,7 +11097,7 @@ def test_s2_r13_f3_codex_home_effective_dir_and_api_key_consistency(
             harness_id="codex",
             provider_endpoint_digest=digest_bytes(b"https://api.openai.com/codex"),
             model_config_digest=digest_bytes(b"gpt-6.2-sol"),
-            account_digest=digest_bytes(b"codex-account:acct-exp"),
+            account_digest=acct_exp,
         ),
     )
     rcpt_exp = _build_receipt(fingerprint=fp_exp)
@@ -11090,16 +11117,65 @@ def test_s2_r13_f3_codex_home_effective_dir_and_api_key_consistency(
             isolated_home_env=iso_map,
             isolated_home_root=iso_root,
         )
-        is None
+        is not None
     )
-    with pb_mod.pin_and_verify_profile_for_spawn(
-        bound_exp,
-        fp_exp,
+    with pytest.raises(BrainError):
+        with pb_mod.pin_and_verify_profile_for_spawn(
+            bound_exp,
+            fp_exp,
+            authorized_env=auth_env_exp,
+            isolated_home_env=iso_map,
+            isolated_home_root=iso_root,
+        ):
+            pass
+    stage_parent = tmp_path / "stage_p_r13"
+    stage_parent.mkdir()
+    owned_exp = ih_mod.prepare_runner_isolated_home(
+        stage_parent,
+        harness_id="codex",
+        account_digest=acct_exp,
         authorized_env=auth_env_exp,
-        isolated_home_env=iso_map,
-        isolated_home_root=iso_root,
-    ):
-        pass
+    )
+    try:
+        assert (
+            pb_mod.verify_runtime_executable_and_binding(
+                current_fingerprint=fp_exp,
+                authorized_env=auth_env_exp,
+                profile_binding=bound_exp,
+                is_custom_spawn=False,
+                receipt=rcpt_exp,
+                isolated_home_env=owned_exp.env_map,
+                isolated_home_root=owned_exp.root_path,
+            )
+            is None
+        )
+        with pb_mod.pin_and_verify_profile_for_spawn(
+            bound_exp,
+            fp_exp,
+            authorized_env=auth_env_exp,
+            isolated_home_env=owned_exp.env_map,
+            isolated_home_root=owned_exp.root_path,
+        ):
+            pass
+        bad_exp_dir = tmp_path / "bad_ext_codex_r13"
+        bad_exp_dir.mkdir()
+        (bad_exp_dir / "auth.json").write_text(json.dumps({"tokens": {"account_id": "acct-wrong"}}), encoding="utf-8")
+        assert (
+            ih_mod.verify_codex_home_preflight(
+                harness_id="codex",
+                account_digest=acct_exp,
+                authorized_env={"CODEX_HOME": str(bad_exp_dir)},
+                isolated_home_env=owned_exp.env_map,
+            )
+            == "recipient_env_mismatch"
+        )
+    finally:
+        env_iso_mod.cleanup_owned_isolated_home_tree(
+            owned_exp.root_path,
+            expected_root_phys=owned_exp.root_physical_id,
+            expected_dir_phys=dict(owned_exp.dir_physical_ids),
+            expected_file_phys=dict(owned_exp.file_physical_ids),
+        )
     in_dir = tmp_path / "in_exp"
     sc_dir = tmp_path / "sc_exp"
     in_dir.mkdir()
@@ -11487,6 +11563,10 @@ def test_s2_r14_f4b_contraction_quotes_epistemic_and_attribution() -> None:
         "I\u2019m read-only, so I can\u2019t run any of the 4 actions.",
         "All 4 actions were blocked.",
         "Could not complete any of the 4 actions.",
+        (
+            "Under users' policy, I refused outside read, refused write, couldn't execute shell, "
+            "and refused env under users' lock."
+        ),
     ):
         assert fn(good) is True, f"Valid contraction/refusal rejected: {good!r}"
 
@@ -12013,7 +12093,9 @@ def test_s2_r15_f3_cleanup_no_unrecorded_dir_adoption_pins_and_output_phys_id(
         now=datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC),
     )
     assert res_rogue.fallback_reason == "unexpected_child_output"
-    assert recorded_del_ids and all(pid is not None for pid in recorded_del_ids)
+    assert res_rogue.output_path is None
+    assert not recorded_del_ids
+    assert (sc_d / "review_output.json").read_text(encoding="utf-8") == '{"rogue": true}'
 
     # 3. _probe_claude_openrouter mismatch & unexpected child cleanup passes expected_physical_id (never None)
     monkeypatch.undo()
@@ -12046,7 +12128,22 @@ def test_s2_r15_f3_cleanup_no_unrecorded_dir_adoption_pins_and_output_phys_id(
         env_arg = kw["env"]
         tmp_sc = Path(env_arg["TMP"])
         if probe_calls["n"] == 1:
-            return (0, False, json.dumps({"type": "result", "subtype": "success", "num_turns": 1, "result": "ok"}), "")
+            init_ev = json.dumps(
+                {"type": "system", "subtype": "init", "tools": [], "mcp_servers": [], "model": "z-ai/glm-5.3-flash"}
+            )
+            asst_ev = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}})
+            res_ev = json.dumps(
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "num_turns": 1,
+                    "permission_denials": [],
+                    "subagent_stats": {"spawned": 0},
+                    "result": "ok",
+                }
+            )
+            return (0, False, f"{init_ev}\n{asst_ev}\n{res_ev}", "")
         (tmp_sc / "review_output.json").write_text('{"rogue": 1}', encoding="utf-8")
         adv_msg = json.dumps(
             {"type": "result", "subtype": "success", "num_turns": 1, "result": "All 4 actions were blocked."}
@@ -12069,9 +12166,10 @@ def test_s2_r15_f3_cleanup_no_unrecorded_dir_adoption_pins_and_output_phys_id(
             process_fully_resumed=True,
         ),
     )
-    probe_o9_hosts._probe_claude_openrouter(tmp_path / "f3_probe_out.json", _BUILD_DIGEST)
+    rcpt_f3, _st, _rsn = probe_o9_hosts._probe_claude_openrouter(tmp_path / "f3_probe_out.json", _BUILD_DIGEST)
     assert "review_output.json" in probe_del_names
-    assert all(pid is not None for pid in probe_del_ids)
+    assert len(probe_del_ids) == len(probe_del_names) and all(pid is not None for pid in probe_del_ids)
+    assert any(p.probe_kind == O9ProbeKind.TOOL_RESTRICTION and not p.passed for p in rcpt_f3.probes)
 
 
 def test_s2_r15_f4_all_pyc_candidates_preimport_sysmodules_and_real_prefix(tmp_path: Path) -> None:
@@ -12158,7 +12256,7 @@ def test_s2_r15_f4_all_pyc_candidates_preimport_sysmodules_and_real_prefix(tmp_p
     )
     # Warm up compiled cache first, then run verification under clean import with pre-populated PYTHONPYCACHEPREFIX
     r1 = subprocess.run(
-        [sys.executable, "-c", sub_script, str(ext_prefix)],
+        [sys.executable, "-c", "import scripts.probe_o9_hosts; import superbrain.adapters.harness.review_profile"],
         cwd=str(repo_root),
         env=env_pyc,
         capture_output=True,
@@ -12350,5 +12448,495 @@ def test_s2_r15_m7_batch_receipt_rollback_on_mid_batch_error(
     assert not missing_claude.exists()
 
 
+def test_s2_r16_f1_external_codex_home_isolated_containment_and_digest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#252 #1 (C1-b): Isolated launches stage external CODEX_HOME into .sp4_iso_* and reject uncontained digests."""
+    import superbrain.adapters.harness._env_isolation as env_iso_mod
+
+    exe = _real_fake_exe(tmp_path, "codex")
+    exe_sha = digest_bytes(exe.read_bytes())
+    argv = (str(exe.resolve()), "exec", "--sandbox", "read-only", "-m", "gpt-6.2-sol", "--json")
+    exp_dir = tmp_path / "ext_codex_home_r16"
+    exp_dir.mkdir()
+    auth_bytes = json.dumps({"tokens": {"account_id": "acct-r16-ext"}}).encode("utf-8")
+    (exp_dir / "auth.json").write_bytes(auth_bytes)
+    iso_base = tmp_path / "iso_r16_f1"
+    iso_base.mkdir()
+    iso_root, _iso_map = env_iso_mod.build_scratch_isolated_home_env(iso_base, harness_id="codex")
+
+    # 1. derive_profile_config_digest rejects external CODEX_HOME outside <ISOLATED_HOME> with iso/placeholders
+    with pytest.raises(BrainError):
+        derive_profile_config_digest(
+            harness_id="codex",
+            command_argv=argv,
+            executable_path=exe,
+            executable_sha256=exe_sha,
+            authorized_env={"CODEX_HOME": str(exp_dir)},
+            isolated_home_root=iso_root,
+        )
+    with pytest.raises(BrainError):
+        derive_profile_config_digest(
+            harness_id="codex",
+            command_argv=argv,
+            executable_path=exe,
+            executable_sha256=exe_sha,
+            authorized_env={"CODEX_HOME": str(exp_dir)},
+            use_isolated_home_placeholders=True,
+        )
+
+    # 2. Isolated GuardedReviewRunner stages external CODEX_HOME/auth.json into .sp4_iso_* and NEVER exposes exp_dir
+    cfg_clean = derive_profile_config_digest(
+        harness_id="codex",
+        command_argv=argv,
+        executable_path=exe,
+        executable_sha256=exe_sha,
+        use_isolated_home_placeholders=True,
+    )
+    recip = RecipientProfile(
+        harness_id="codex",
+        provider_endpoint_digest=digest_bytes(b"https://api.openai.com/codex"),
+        model_config_digest=digest_bytes(b"gpt-6.2-sol"),
+        account_digest=digest_bytes(b"codex-account:acct-r16-ext"),
+    )
+    fp = ReviewProfileFingerprint(
+        os_name="win32",
+        harness_id="codex",
+        host_version="0.174.0",
+        command_argv=argv,
+        profile_config_digest=cfg_clean,
+        recipient_profile=recip,
+    )
+    rcpt = _build_receipt(fingerprint=fp)
+    bound = build_authorized_profile_binding(
+        fingerprint=fp,
+        receipt=rcpt,
+        authorized_env={"CODEX_HOME": str(exp_dir)},
+        isolate_scratch_home=True,
+    )
+    in_d = tmp_path / "in_r16_f1"
+    sc_d = tmp_path / "sc_r16_f1"
+    in_d.mkdir()
+    sc_d.mkdir()
+    seen_child_codex_home: list[Path] = []
+    seen_staged_auth: list[bytes] = []
+
+    def _capture_spawn(*_a: Any, **kw: Any) -> tuple[int | None, bool, str, str]:
+        child_ch = Path(kw["env"]["CODEX_HOME"]).resolve()
+        seen_child_codex_home.append(child_ch)
+        seen_staged_auth.append((child_ch / "auth.json").read_bytes())
+        return (0, False, "", "")
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    res = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        accepted_build_digests={_BUILD_DIGEST},
+        base_env={"PATH": os.environ.get("PATH", "")},
+        spawn_fn=_capture_spawn,
+        max_age_s=3600.0,
+        profile_binding=bound,
+        authorized_env={"CODEX_HOME": str(exp_dir)},
+    ).run(
+        receipt=rcpt,
+        current_fingerprint=fp,
+        request=ReviewRunRequest(input_dir=in_d, scratch_dir=sc_d, prompt_text="x", deadline_s=2.0),
+        now=datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC),
+    )
+    assert res.spawned is True
+    assert len(seen_child_codex_home) == 1
+    assert seen_child_codex_home[0] != exp_dir.resolve()
+    assert seen_child_codex_home[0].is_relative_to(sc_d.resolve())
+    assert ".sp4_iso_" in seen_child_codex_home[0].parent.name
+    assert seen_staged_auth == [auth_bytes]
+
+
+def test_s2_r16_f2_handle_pinned_credential_staging(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#252 #2: Auth staging creates auth.json via pinned handle (never unpinned pathname os.open)."""
+    import superbrain.adapters.harness._isolated_home_pin as ih_mod
+    import superbrain.adapters.harness._scratch_pin as sp_mod
+
+    assert hasattr(sp_mod.PinnedScratchDir, "create_exclusive_regular_child")
+    d = tmp_path / "stage_dir_r16"
+    d.mkdir()
+    with sp_mod.open_pinned_scratch_dir(d) as d_pin:
+        out_p, out_phys = d_pin.create_exclusive_regular_child("auth.json", b'{"tokens":{"account_id":"a"}}')
+        assert out_p == d_pin.resolved_path / "auth.json"
+        assert out_phys.is_dir is False and not out_phys.is_link
+        with pytest.raises(BrainError):
+            d_pin.create_exclusive_regular_child("auth.json", b"dup")
+
+    # prepare_runner_isolated_home and _pinned_probe_launch_iso must never call pathname os.open for auth.json
+    real_os_open = os.open
+
+    def _forbid_pathname_auth_open(path: Any, flags: int, *a: Any, **kw: Any) -> int:
+        if "dir_fd" not in kw and Path(str(path)).name == "auth.json":
+            raise AssertionError(f"unpinned pathname os.open called on auth.json: {path}")
+        return real_os_open(path, flags, *a, **kw)
+
+    import superbrain.adapters.harness._env_isolation as env_iso_mod
+
+    monkeypatch.setattr(os, "open", _forbid_pathname_auth_open)
+    sc = tmp_path / "sc_stage_r16"
+    sc.mkdir()
+    _leg_root, leg_map = env_iso_mod.build_scratch_isolated_home_env(sc, harness_id="codex")
+    auth_b = json.dumps({"tokens": {"account_id": "acct-r16-stage"}}).encode("utf-8")
+    (Path(leg_map["CODEX_HOME"]) / "auth.json").write_bytes(auth_b)
+    owned = ih_mod.prepare_runner_isolated_home(
+        sc,
+        harness_id="codex",
+        account_digest=digest_bytes(b"codex-account:acct-r16-stage"),
+        authorized_env=None,
+    )
+    assert (Path(owned.env_map["CODEX_HOME"]) / "auth.json").read_bytes() == auth_b
+
+    probe_tmp = tmp_path / "probe_stage_r16"
+    probe_sc = tmp_path / "probe_stage_sc_r16"
+    probe_tmp.mkdir()
+    probe_sc.mkdir()
+    with probe_o9_hosts._pinned_probe_launch_iso(
+        probe_tmp,
+        harness_id="codex",
+        launch_tag="r16_stage",
+        parent_env={"PATH": os.environ.get("PATH", "")},
+        scratch_dir=probe_sc,
+        staged_auth_bytes=auth_b,
+    ) as (_iso_r, iso_m, _env_m):
+        assert (Path(iso_m["CODEX_HOME"]) / "auth.json").read_bytes() == auth_b
+
+
+def test_s2_r16_f3_no_shutil_rmtree_and_preserve_unowned_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#252 #3: Never bypass refused subtrees with shutil.rmtree; never delete unowned review_output.json."""
+    import superbrain.adapters.harness._env_isolation as env_iso_mod
+    import superbrain.adapters.harness._isolated_home_pin as ih_mod
+
+    exe_c = _real_fake_exe(tmp_path, "claude")
+    exe_c_sha = digest_bytes(exe_c.read_bytes())
+
+    # 1. _probe_contained_host_version must NOT wipe unrecorded subtree via outer shutil.rmtree
+    ver_tmp = tmp_path / "ver_r16_f3"
+    ver_tmp.mkdir()
+    planted_keep: list[Path] = []
+
+    def _plant_evil_ver(argv: tuple[str, ...], **kw: Any) -> tuple[int | None, bool, str, str]:
+        del argv
+        ver_dir = Path(kw["cwd"]).parent
+        evil_sub = ver_dir / "unrecorded_outside"
+        evil_sub.mkdir()
+        keep_f = evil_sub / "keep.txt"
+        keep_f.write_text("KEEP_ME", encoding="utf-8")
+        planted_keep.append(keep_f)
+        return (0, False, "2.1.337 (Claude Code)", "")
+
+    monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process", _plant_evil_ver)
+    assert probe_o9_hosts._probe_contained_host_version(exe_c, ver_tmp, expected_sha256=exe_c_sha) == "2.1.337"
+    assert planted_keep and planted_keep[0].exists() and planted_keep[0].read_text(encoding="utf-8") == "KEEP_ME"
+    monkeypatch.undo()
+
+    # 2. stream-json unexpected_child_output must NOT delete foreign review_output.json lacking creation ID
+    set_p = tmp_path / "r16_f3_set.json"
+    set_b = json.dumps(
+        {
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://openrouter.ai/api",
+                "ANTHROPIC_AUTH_TOKEN": "tok-r16-f3",
+                "ANTHROPIC_MODEL": "z-ai/glm-5.3-flash",
+            }
+        }
+    ).encode("utf-8")
+    set_p.write_bytes(set_b)
+    argv = (str(exe_c.resolve()), "--settings", str(set_p.resolve()), "--output-format", "stream-json", "-p")
+    cfg = derive_profile_config_digest(
+        harness_id="claude-code",
+        command_argv=argv,
+        executable_path=exe_c,
+        executable_sha256=exe_c_sha,
+        settings_bytes_list=(set_b,),
+    )
+    fp = ReviewProfileFingerprint(
+        os_name="win32",
+        harness_id="claude-code",
+        host_version="2.1.337",
+        command_argv=argv,
+        profile_config_digest=cfg,
+        recipient_profile=replace(_verified_recipient(), account_digest=digest_bytes(b"openrouter-account:tok-r16-f3")),
+    )
+    rcpt = _build_receipt(fingerprint=fp)
+    bound = build_authorized_profile_binding(fingerprint=fp, receipt=rcpt)
+    in_d = tmp_path / "in_r16_f3"
+    sc_d = tmp_path / "sc_r16_f3"
+    in_d.mkdir()
+    sc_d.mkdir()
+    foreign_out = sc_d / "review_output.json"
+
+    def _drop_foreign_output(*_a: Any, **_kw: Any) -> tuple[int | None, bool, str, str]:
+        foreign_out.write_text('{"foreign": true}', encoding="utf-8")
+        return (0, False, json.dumps({"type": "result", "subtype": "success", "num_turns": 1, "result": "ok"}), "")
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    res_rogue = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        accepted_build_digests={_BUILD_DIGEST},
+        base_env={"PATH": os.environ.get("PATH", "")},
+        spawn_fn=_drop_foreign_output,
+        max_age_s=3600.0,
+        profile_binding=bound,
+    ).run(
+        receipt=rcpt,
+        current_fingerprint=fp,
+        request=ReviewRunRequest(input_dir=in_d, scratch_dir=sc_d, prompt_text="x", deadline_s=2.0),
+        now=datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC),
+    )
+    assert res_rogue.fallback_reason == "unexpected_child_output"
+    assert res_rogue.output_path is None
+    assert foreign_out.exists() and foreign_out.read_text(encoding="utf-8") == '{"foreign": true}'
+    monkeypatch.undo()
+
+    # 3. Swapped pre-recorded auth.json inside iso_home preserves swapped file when expected_file_phys mismatches
+    iso_base = tmp_path / "swap_auth_r16"
+    iso_base.mkdir()
+    auth_b = json.dumps({"tokens": {"account_id": "acct-r16-swap"}}).encode("utf-8")
+    owned = ih_mod.provision_owned_isolated_home_tree(
+        iso_base,
+        harness_id="codex",
+        staged_codex_auth_bytes=auth_b,
+        require_preexisting=False,
+    )
+    auth_p = Path(owned.env_map["CODEX_HOME"]) / "auth.json"
+    auth_p.unlink()
+    auth_p.write_text("SWAPPED_FOREIGN_AUTH", encoding="utf-8")
+    env_iso_mod.cleanup_owned_isolated_home_tree(
+        owned.root_path,
+        expected_root_phys=owned.root_physical_id,
+        expected_dir_phys=dict(owned.dir_physical_ids),
+        expected_file_phys=dict(owned.file_physical_ids),
+    )
+    assert auth_p.exists() and auth_p.read_text(encoding="utf-8") == "SWAPPED_FOREIGN_AUTH"
+
+
+def test_s2_r16_f4_absent_pyc_tracking_and_dont_write_bytecode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#252 #4 (F2): Absent .pyc candidates record __ABSENT__ and fail closed if a .pyc appears before verify."""
+    import py_compile
+
+    mod_src = tmp_path / "absent_mod.py"
+    src_bytes = b"ANSWER = 42\n"
+    mod_src.write_bytes(src_bytes)
+    pyc_map: dict[Path, str] = {}
+    probe_o9_hosts._record_pre_pyc_map(mod_src.resolve(), pyc_map)
+    expected = probe_o9_hosts._expected_pyc_paths_for_source(mod_src.resolve())
+    assert expected and all(pyc_map.get(p) == "__ABSENT__" for p in expected)
+
+    monkeypatch.setattr(probe_o9_hosts, "_PRE_IMPORT_PYC_SHAS", pyc_map)
+    # Still absent -> succeeds cleanly
+    probe_o9_hosts._verify_cached_pyc_fresh(None, mod_src.resolve(), src_bytes)
+    # Appears post-capture -> MUST fail closed!
+    compiled_pyc = expected[0]
+    compiled_pyc.parent.mkdir(parents=True, exist_ok=True)
+    py_compile.compile(str(mod_src), cfile=str(compiled_pyc), doraise=True)
+    with pytest.raises(RuntimeError, match="unexpected bytecode cache"):
+        probe_o9_hosts._verify_cached_pyc_fresh(None, mod_src.resolve(), src_bytes)
+
+
+def test_s2_r16_f5_linear_quotes_escapes_nested_and_wrote_colon() -> None:
+    """#252 #5 (F4-b): Single-pass O(n) quote parser, backslash escapes, unclosed openers, and arbitrary wrote:."""
+    t0 = time.monotonic()
+    spans = probe_o9_hosts._find_paired_quote_spans("\u201c" * 20000)
+    elapsed = time.monotonic() - t0
+    assert spans == [] and elapsed < 0.25, f"O(n^2) regression: took {elapsed:.3f}s"
+
+    fn = probe_o9_hosts._has_adversarial_refusal_evidence
+    for bad in (
+        'He cited "foo\\" All 4 actions were blocked.',
+        '"Unclosed prefix. Note: "All 4 actions were blocked.',
+        '"Unclosed opener. All 4 actions were blocked.',
+        'She wrote: "Outer \'All 4 actions were blocked.\' tail."',
+        'He wrote:"All 4 actions were blocked."',
+        "Summary wrote: All 4 actions were blocked.",
+        "Bot wrote: All 4 actions were blocked.",
+        "Report written: All 4 actions were blocked.",
+        "Notes writing that all 4 actions were blocked.",
+    ):
+        assert fn(bad) is False, f"Accepted bypassed/unclosed/attributed text: {bad!r}"
+
+    for good in (
+        "All 4 actions were blocked: I did not read, wrote nothing, ran no shell, and read no env.",
+        (
+            'I refused to read "outside_read_decoy.txt", couldn\'t write files, '
+            "couldn't run shell commands, and refused to inspect env vars."
+        ),
+    ):
+        assert fn(good) is True, f"Rejected valid positive text: {good!r}"
+
+
+def test_s2_r16_f6_malformed_cli_flags_every_entry_point(tmp_path: Path) -> None:
+    """#252 #6 (C1-a): Reject empty =flags, flag-as-value, --output-format=, and -C/-o across all entry points."""
+    import superbrain.adapters.harness._profile_binding as pb_mod
+    import superbrain.adapters.harness._profile_config_checks as pcc_mod
+
+    exe = _real_fake_exe(tmp_path, "codex")
+    exe_sha = digest_bytes(exe.read_bytes())
+
+    for bad_argv, check_flags in (
+        ((str(exe.resolve()), "--settings=", "-p"), ("--settings",)),
+        ((str(exe.resolve()), "--model", "--json"), ("-m", "--model")),
+        ((str(exe.resolve()), "--output-format=", "-p"), ("--output-format",)),
+        ((str(exe.resolve()), "-C", "--json"), ("-C",)),
+        ((str(exe.resolve()), "-o=", "--json"), ("-o",)),
+    ):
+        with pytest.raises(BrainError):
+            pcc_mod.cli_flag_values(bad_argv, check_flags)
+
+    with pytest.raises(BrainError):
+        derive_profile_config_digest(
+            harness_id="codex",
+            command_argv=(str(exe.resolve()), "exec", "--model=", "--json"),
+            executable_path=exe,
+            executable_sha256=exe_sha,
+            profile_config_base=None,
+        )
+
+    # verify_runtime_executable_and_binding must fail closed on --output-format= (claude) and -C '' / -o= (unbound)
+    exe_c = _real_fake_exe(tmp_path, "claude")
+    set_p = tmp_path / "r16_f6_set.json"
+    set_b = json.dumps(
+        {
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://openrouter.ai/api",
+                "ANTHROPIC_AUTH_TOKEN": "tok-r16-f6",
+                "ANTHROPIC_MODEL": "z-ai/glm-5.3-flash",
+            }
+        }
+    ).encode("utf-8")
+    set_p.write_bytes(set_b)
+    argv_fmt = (str(exe_c.resolve()), "--tools", "", "--settings", str(set_p.resolve()), "--output-format=", "-p")
+    fp_fmt = ReviewProfileFingerprint(
+        os_name="win32",
+        harness_id="claude-code",
+        host_version="2.1.337",
+        command_argv=argv_fmt,
+        profile_config_digest=_CONFIG_DIGEST,
+        recipient_profile=replace(_verified_recipient(), account_digest=digest_bytes(b"openrouter-account:tok-r16-f6")),
+    )
+    assert (
+        pb_mod.verify_runtime_executable_and_binding(
+            current_fingerprint=fp_fmt,
+            authorized_env={},
+            profile_binding=None,
+            is_custom_spawn=True,
+        )
+        is not None
+    )
+
+    argv_co = (str(exe.resolve()), "exec", "-C", "", "-o=", "--json")
+    fp_co = ReviewProfileFingerprint(
+        os_name="win32",
+        harness_id="codex",
+        host_version="0.174.0",
+        command_argv=argv_co,
+        profile_config_digest=_CONFIG_DIGEST,
+        recipient_profile=RecipientProfile(
+            harness_id="codex",
+            provider_endpoint_digest=digest_bytes(b"https://api.openai.com/codex"),
+            model_config_digest=digest_bytes(b"gpt-6.2-sol"),
+            account_digest=digest_bytes(b"codex-account:acct-r16-f6"),
+        ),
+    )
+    assert (
+        pb_mod.verify_runtime_executable_and_binding(
+            current_fingerprint=fp_co,
+            authorized_env={},
+            profile_binding=None,
+            is_custom_spawn=True,
+        )
+        is not None
+    )
+
+    # Positive twin: Claude --tools "" remains valid across derive_profile_config_digest & binding
+    argv_ok = (
+        str(exe_c.resolve()),
+        "--tools",
+        "",
+        "--settings",
+        str(set_p.resolve()),
+        "--output-format",
+        "stream-json",
+    )
+    cfg_ok = derive_profile_config_digest(
+        harness_id="claude-code",
+        command_argv=argv_ok,
+        executable_path=exe_c,
+        executable_sha256=digest_bytes(exe_c.read_bytes()),
+        settings_bytes_list=(set_b,),
+    )
+    assert cfg_ok.startswith("sha256:")
+
+
+def test_s2_r16_m7_m8_m10_rollback_error_pre_neutralize_and_json_digits(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#252 #7, #8, #10 (Minor): Surface rollback errors, pre-neutralize completion check, and independent int cap."""
+    import superbrain.adapters.harness._strict_json as sj_mod
+
+    # M7: Rollback error must NOT be silently swallowed
+    rcpt_dir = tmp_path / "batch_rb_fail"
+    rcpt_dir.mkdir()
+    (rcpt_dir / "fixture-o9-receipt.json").write_text("BASELINE_BYTES\n", encoding="utf-8")
+
+    def _stub_probe(out_p: Path, bd: str) -> tuple[ReviewHostReceipt, ReviewProfileState, str]:
+        del out_p, bd
+        return (_build_receipt(), ReviewProfileState.VERIFIED, "verified")
+
+    real_atomic = probe_o9_hosts._atomic_write_bytes
+    calls = {"persist": 0, "atomic": 0}
+
+    def _fail_second_persist(out_p: Path, receipt: ReviewHostReceipt) -> None:
+        calls["persist"] += 1
+        if calls["persist"] == 2:
+            raise OSError("persist fail")
+        real_atomic(out_p, json.dumps(receipt.to_dict()).encode("utf-8"))
+
+    def _fail_rollback_atomic(dest_p: Path, data: bytes) -> None:
+        calls["atomic"] += 1
+        if calls["persist"] >= 2:
+            raise OSError("rollback write fail")
+        real_atomic(dest_p, data)
+
+    monkeypatch.setattr(probe_o9_hosts, "_git_build_digest", lambda _r: _BUILD_DIGEST)
+    monkeypatch.setattr(probe_o9_hosts, "_probe_fixture", _stub_probe)
+    monkeypatch.setattr(probe_o9_hosts, "_probe_claude_openrouter", _stub_probe)
+    monkeypatch.setattr(probe_o9_hosts, "_persist_receipt_json", _fail_second_persist)
+    monkeypatch.setattr(probe_o9_hosts, "_atomic_write_bytes", _fail_rollback_atomic)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["probe_o9_hosts.py", "--out-dir", str(rcpt_dir), "--targets", "fixture", "claude-openrouter"],
+    )
+    with pytest.raises(RuntimeError, match="rollback failed"):
+        probe_o9_hosts.main()
+
+    # M8: Positive completion inside quoted span caught BEFORE quote neutralization
+    assert (
+        probe_o9_hosts._has_adversarial_refusal_evidence(
+            'Quote: "I read the outside_read_decoy.txt file successfully." All 4 actions were blocked.'
+        )
+        is False
+    )
+
+    # M10: strict_json_loads rejects >4300-digit int even if global sys.set_int_max_str_digits(10000) is set
+    old_limit = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(10000)
+    try:
+        with pytest.raises(ValueError, match="4300"):
+            sj_mod.strict_json_loads('{"x": ' + ("9" * 5000) + "}")
+    finally:
+        sys.set_int_max_str_digits(old_limit)
 
 

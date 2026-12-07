@@ -48,6 +48,7 @@ class OwnedIsolatedHomeTree:
     env_map: dict[str, str]
     pre_existing: bool
     source_pinned_file: tuple[Path, str] | None = None
+    file_physical_ids: tuple[tuple[Path, PhysicalObjectId], ...] = ()
 
 
 def _lookup_ci(env_map: Mapping[str, str] | None, key: str) -> str | None:
@@ -177,8 +178,10 @@ def provision_owned_isolated_home_tree(
     root_name: str | None = None,
     allow_codex_auth_json: bool = False,
     require_preexisting: bool = False,
+    staged_codex_auth_bytes: bytes | None = None,
+    pin_stack: contextlib.ExitStack | None = None,
 ) -> OwnedIsolatedHomeTree:
-    """Create fresh per-launch private isolated home tree (or validate explicit pre-staged codex auth tree)."""
+    """Create fresh per-launch private isolated home tree, staging Codex ``auth.json`` under pinned dir handle."""
     if not is_valid_non_symlink_dir(base_dir):
         raise BrainError(ErrorCode.INVALID_INPUT, "isolated home base_dir must be an existing non-symlink directory")
     actual_name = root_name if root_name is not None else f".sp4_iso_{uuid.uuid4().hex[:12]}"
@@ -224,8 +227,11 @@ def provision_owned_isolated_home_tree(
 
     created_root_phys: PhysicalObjectId | None = None
     created_sub_phys: list[tuple[Path, PhysicalObjectId]] = []
+    created_file_phys: list[tuple[Path, PhysicalObjectId]] = []
     try:
-        with open_pinned_scratch_dir(iso_root) as root_pin:
+        with contextlib.ExitStack() as local_stack:
+            active_stack = pin_stack if pin_stack is not None else local_stack
+            root_pin = active_stack.enter_context(open_pinned_scratch_dir(iso_root))
             resolved_root = root_pin.resolved_path
             created_root_phys = root_pin.physical_id
             env_map = {}
@@ -235,13 +241,17 @@ def provision_owned_isolated_home_tree(
                     continue
                 sub_dir = resolved_root / rel
                 sub_dir.mkdir(parents=False, exist_ok=False)
-                with open_pinned_scratch_dir(sub_dir) as sub_pin:
-                    created_sub_phys.append((sub_pin.resolved_path, sub_pin.physical_id))
-                    env_map[env_key] = str(sub_pin.resolved_path)
+                sub_pin = active_stack.enter_context(open_pinned_scratch_dir(sub_dir))
+                created_sub_phys.append((sub_pin.resolved_path, sub_pin.physical_id))
+                env_map[env_key] = str(sub_pin.resolved_path)
+                if env_key == "CODEX_HOME" and staged_codex_auth_bytes is not None:
+                    auth_p, auth_cid = sub_pin.create_exclusive_regular_child("auth.json", staged_codex_auth_bytes)
+                    created_file_phys.append((auth_p, auth_cid))
+            eff_allow_auth = allow_codex_auth_json or (harness_id == "codex" and staged_codex_auth_bytes is not None)
             validate_clean_isolated_home_tree(
                 resolved_root,
                 harness_id=harness_id,
-                allow_codex_auth_json=allow_codex_auth_json,
+                allow_codex_auth_json=eff_allow_auth,
             )
             return OwnedIsolatedHomeTree(
                 root_path=resolved_root,
@@ -249,6 +259,7 @@ def provision_owned_isolated_home_tree(
                 dir_physical_ids=tuple(created_sub_phys),
                 env_map=env_map,
                 pre_existing=False,
+                file_physical_ids=tuple(created_file_phys),
             )
     except BaseException as exc:
         if created_root_phys is not None:
@@ -256,6 +267,7 @@ def provision_owned_isolated_home_tree(
                 iso_root,
                 expected_root_phys=created_root_phys,
                 expected_dir_phys=dict(created_sub_phys),
+                expected_file_phys=dict(created_file_phys),
             )
         if isinstance(exc, BrainError):
             raise
@@ -278,6 +290,43 @@ def validate_codex_dir_pin(
     return resolved, _recheck
 
 
+def _stage_verified_codex_auth_into_fresh(
+    pinned_scratch: Path,
+    source_dir: Path,
+    *,
+    account_digest: str,
+    allow_auth: bool,
+) -> OwnedIsolatedHomeTree:
+    source_pin_file: tuple[Path, str] | None = None
+    staged_bytes: bytes | None = None
+    with open_pinned_scratch_dir(source_dir) as src_pin:
+        validate_clean_codex_home_dir(src_pin.resolved_path, allow_auth_json=allow_auth)
+        if allow_auth:
+            auth_candidate = src_pin.resolved_path / "auth.json"
+            _auth_cid, auth_bytes = src_pin.read_regular_child_verified("auth.json", auth_candidate)
+            if extract_codex_account_digest_bytes(auth_bytes) != account_digest:
+                raise BrainError(ErrorCode.INVALID_INPUT, "recipient_env_mismatch")
+            staged_bytes = auth_bytes
+            source_pin_file = (auth_candidate, digest_bytes(auth_bytes))
+    fresh = provision_owned_isolated_home_tree(
+        pinned_scratch,
+        harness_id="codex",
+        root_name=None,
+        allow_codex_auth_json=allow_auth,
+        require_preexisting=False,
+        staged_codex_auth_bytes=staged_bytes,
+    )
+    return OwnedIsolatedHomeTree(
+        root_path=fresh.root_path,
+        root_physical_id=fresh.root_physical_id,
+        dir_physical_ids=fresh.dir_physical_ids,
+        env_map=fresh.env_map,
+        pre_existing=False,
+        source_pinned_file=source_pin_file,
+        file_physical_ids=fresh.file_physical_ids,
+    )
+
+
 def prepare_runner_isolated_home(
     pinned_scratch: Path,
     *,
@@ -285,63 +334,39 @@ def prepare_runner_isolated_home(
     account_digest: str,
     authorized_env: Mapping[str, str] | None,
 ) -> OwnedIsolatedHomeTree:
-    """Provision unshared per-launch isolated home tree, staging legacy Codex auth.json into a fresh tree."""
+    """Provision unshared per-launch isolated home tree, staging legacy/explicit Codex auth.json under handle pins."""
     explicit_codex = _lookup_ci(authorized_env, "CODEX_HOME")
-    allow_auth = codex_allows_auth_json(harness_id, account_digest, authorized_env) and explicit_codex is None
+    allow_auth = codex_allows_auth_json(harness_id, account_digest, authorized_env)
     legacy_iso = pinned_scratch / "isolated_home"
     legacy_exists = legacy_iso.exists() or is_reparse_or_symlink(legacy_iso)
+    if explicit_codex is not None:
+        if legacy_exists:
+            with contextlib.ExitStack() as leg_chk_stack:
+                pin_isolated_home_tree_for_launch(
+                    legacy_iso,
+                    leg_chk_stack,
+                    harness_id=harness_id,
+                    allow_codex_auth_json=False,
+                )
+        if harness_id != "codex":
+            raise BrainError(ErrorCode.INVALID_INPUT, "recipient_env_mismatch")
+        return _stage_verified_codex_auth_into_fresh(
+            pinned_scratch,
+            Path(explicit_codex),
+            account_digest=account_digest,
+            allow_auth=allow_auth,
+        )
     if legacy_exists:
         if not allow_auth:
             raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
         with contextlib.ExitStack() as leg_stack:
-            pin_isolated_home_tree_for_launch(
-                legacy_iso,
-                leg_stack,
-                harness_id="codex",
-                allow_codex_auth_json=True,
+            pin_isolated_home_tree_for_launch(legacy_iso, leg_stack, harness_id="codex", allow_codex_auth_json=True)
+            return _stage_verified_codex_auth_into_fresh(
+                pinned_scratch,
+                legacy_iso / "codex_home",
+                account_digest=account_digest,
+                allow_auth=True,
             )
-            legacy_auth_res, legacy_auth_bytes = resolve_pinned_file_and_bytes(
-                legacy_iso / "codex_home" / "auth.json",
-                error_msg="pinned_config_drifted",
-            )
-            if extract_codex_account_digest_bytes(legacy_auth_bytes) != account_digest:
-                raise BrainError(ErrorCode.INVALID_INPUT, "recipient_env_mismatch")
-            legacy_auth_sha = digest_bytes(legacy_auth_bytes)
-        fresh = provision_owned_isolated_home_tree(
-            pinned_scratch,
-            harness_id="codex",
-            root_name=None,
-            allow_codex_auth_json=False,
-            require_preexisting=False,
-        )
-        try:
-            fresh_auth = Path(fresh.env_map["CODEX_HOME"]) / "auth.json"
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-            if hasattr(os, "O_BINARY"):
-                flags |= os.O_BINARY
-            fd = os.open(fresh_auth, flags, 0o600)
-            try:
-                os.write(fd, legacy_auth_bytes)
-            finally:
-                os.close(fd)
-            validate_clean_isolated_home_tree(fresh.root_path, harness_id="codex", allow_codex_auth_json=True)
-            return OwnedIsolatedHomeTree(
-                root_path=fresh.root_path,
-                root_physical_id=fresh.root_physical_id,
-                dir_physical_ids=fresh.dir_physical_ids,
-                env_map=fresh.env_map,
-                pre_existing=False,
-                source_pinned_file=(legacy_auth_res, legacy_auth_sha),
-            )
-        except BaseException as exc:
-            cleanup_owned_isolated_home_tree(
-                fresh.root_path,
-                expected_root_phys=fresh.root_physical_id,
-                expected_dir_phys=dict(fresh.dir_physical_ids),
-            )
-            if isinstance(exc, BrainError):
-                raise
-            raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
     return provision_owned_isolated_home_tree(
         pinned_scratch,
         harness_id=harness_id,
@@ -358,18 +383,28 @@ def verify_codex_home_preflight(
     authorized_env: Mapping[str, str] | None,
     isolated_home_env: Mapping[str, str] | None,
 ) -> str | None:
-    """Validate effective ``CODEX_HOME`` (explicit vs isolated) and ``auth.json`` parity consistently."""
+    """Validate effective ``CODEX_HOME`` (staged isolated vs explicit) and ``auth.json`` parity consistently."""
     if harness_id != "codex":
         return None
     explicit_codex, iso_codex, effective_codex = resolve_effective_codex_home(authorized_env, isolated_home_env)
+    allow_auth = codex_allows_auth_json(harness_id, account_digest, authorized_env)
     if explicit_codex is not None and iso_codex is not None:
-        try:
-            validate_clean_codex_home_dir(Path(iso_codex), allow_auth_json=False)
-        except BrainError:
-            return "pinned_config_drifted"
+        # When both exist, validate source explicit_codex AND staged iso_codex (which holds staged auth.json)
+        for src_p in (Path(explicit_codex), Path(iso_codex)):
+            try:
+                validate_clean_codex_home_dir(src_p, allow_auth_json=allow_auth)
+            except BrainError:
+                return "pinned_config_drifted"
+            if allow_auth:
+                try:
+                    _, b = resolve_pinned_file_and_bytes(src_p / "auth.json", error_msg="recipient_env_mismatch")
+                except BrainError:
+                    return "recipient_env_mismatch"
+                if extract_codex_account_digest_bytes(b) != account_digest:
+                    return "recipient_env_mismatch"
+        return None
     if effective_codex is None:
         return None
-    allow_auth = codex_allows_auth_json(harness_id, account_digest, authorized_env)
     try:
         validate_clean_codex_home_dir(Path(effective_codex), allow_auth_json=allow_auth)
     except BrainError:
@@ -394,26 +429,34 @@ def pin_codex_home_for_spawn(
     stack: contextlib.ExitStack,
     get_locked_fn: Callable[[Path], tuple[Path, bytes]],
 ) -> Callable[[], None] | None:
-    """Pin ``CODEX_HOME`` dir handle + optional ``auth.json`` lock in ``stack`` and return re-check callback."""
-    explicit_codex, _, effective_codex = resolve_effective_codex_home(authorized_env, isolated_home_env)
-    if harness_id != "codex" or effective_codex is None:
+    """Pin active ``CODEX_HOME`` (staged isolated when present, else explicit) + ``auth.json`` lock in ``stack``."""
+    explicit_codex, iso_codex, _ = resolve_effective_codex_home(authorized_env, isolated_home_env)
+    active_codex = iso_codex if iso_codex is not None else explicit_codex
+    if harness_id != "codex" or active_codex is None:
         return None
     allow_auth = codex_allows_auth_json(harness_id, account_digest, authorized_env)
-    codex_resolved, codex_recheck = validate_codex_dir_pin(
-        Path(effective_codex),
-        stack,
-        allow_auth_json=allow_auth,
-    )
-    codex_auth = codex_resolved / "auth.json"
-    if is_reparse_or_symlink(codex_auth) or explicit_codex is not None or codex_auth.exists() or allow_auth:
-        if account_digest == "unknown":
-            raise BrainError(ErrorCode.INVALID_INPUT, "recipient_env_mismatch")
-        if allow_auth:
-            _, auth_bytes = get_locked_fn(codex_auth)
-            if extract_codex_account_digest_bytes(auth_bytes) != account_digest:
+    recheck_fns: list[Callable[[], None]] = []
+    targets = [Path(active_codex)]
+    if iso_codex is not None and explicit_codex is not None and Path(explicit_codex) != Path(iso_codex):
+        targets.append(Path(explicit_codex))
+    for tgt_dir in targets:
+        codex_resolved, tgt_recheck = validate_codex_dir_pin(tgt_dir, stack, allow_auth_json=allow_auth)
+        codex_auth = codex_resolved / "auth.json"
+        if is_reparse_or_symlink(codex_auth) or explicit_codex is not None or codex_auth.exists() or allow_auth:
+            if account_digest == "unknown":
                 raise BrainError(ErrorCode.INVALID_INPUT, "recipient_env_mismatch")
-        codex_recheck()
-    return codex_recheck
+            if allow_auth:
+                _, auth_bytes = get_locked_fn(codex_auth)
+                if extract_codex_account_digest_bytes(auth_bytes) != account_digest:
+                    raise BrainError(ErrorCode.INVALID_INPUT, "recipient_env_mismatch")
+            tgt_recheck()
+        recheck_fns.append(tgt_recheck)
+
+    def _recheck_all() -> None:
+        for fn in recheck_fns:
+            fn()
+
+    return _recheck_all
 
 
 __all__ = [
