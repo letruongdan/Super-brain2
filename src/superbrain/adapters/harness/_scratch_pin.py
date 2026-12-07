@@ -304,7 +304,7 @@ class PinnedScratchDir:
                 if cid.is_link or cid.is_dir or not _has_valid_object_id(cid):
                     return "unsafe", None
                 if child_path is not None and (
-                    stat_physical_identity(child_path) != cid
+                    win_stat_physical_id(child_path) != cid
                     or child_path.resolve(strict=True) != self.resolved_path / name
                 ):
                     return "unsafe", None
@@ -413,7 +413,7 @@ class PinnedScratchDir:
                     cid.is_link
                     or cid.is_dir
                     or not _has_valid_object_id(cid)
-                    or stat_physical_identity(child_path) != cid
+                    or win_stat_physical_id(child_path) != cid
                     or child_path.resolve(strict=True) != self.resolved_path / name
                 ):
                     raise BrainError(ErrorCode.INVALID_INPUT, "verified output physical identity mismatch")

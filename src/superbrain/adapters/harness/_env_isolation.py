@@ -519,11 +519,15 @@ def cleanup_owned_isolated_home_tree(
     expected_dir_phys: Mapping[Path, PhysicalObjectId] | None = None,
     expected_file_phys: Mapping[Path, PhysicalObjectId] | None = None,
     allow_unrecorded_files: bool = True,
-) -> None:
+) -> bool:
     """Safely remove run-owned isolated home directory without traversing symlinks/reparses."""
-    if expected_root_phys is None or is_reparse_or_symlink(iso_root) or not is_valid_non_symlink_dir(iso_root):
-        return
-    _safe_clean_pinned_dir(
+    if expected_root_phys is None:
+        return False
+    if not iso_root.exists() and not is_reparse_or_symlink(iso_root):
+        return True
+    if is_reparse_or_symlink(iso_root) or not is_valid_non_symlink_dir(iso_root):
+        return False
+    return _safe_clean_pinned_dir(
         iso_root,
         expected_root_phys,
         expected_dir_phys if expected_dir_phys is not None else {},

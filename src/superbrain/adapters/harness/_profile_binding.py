@@ -574,6 +574,7 @@ def pin_and_verify_profile_for_spawn(
             isolated_home_env=isolated_home_env,
             stack=stack,
             get_locked_fn=_get_locked,
+            expected_auth_shas=dict((*profile_binding.pinned_files, *extra_pinned_files)),
         )
 
         cfg_err = _verify_bound_config_digest(

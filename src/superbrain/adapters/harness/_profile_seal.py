@@ -10,7 +10,10 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from superbrain.adapters.harness._env_isolation import validate_clean_codex_home_dir
+from superbrain.adapters.harness._env_isolation import (
+    isolated_home_placeholder_mapping,
+    validate_clean_codex_home_dir,
+)
 from superbrain.adapters.harness._isolated_home_pin import codex_allows_auth_json
 from superbrain.adapters.harness._profile_config_checks import (
     canonical_env_digest,
@@ -385,11 +388,21 @@ def _seal_receipt_validated_binding(
     if validated_base != profile_config_base_items:
         raise BrainError(ErrorCode.INVALID_INPUT, "profile_config_base mismatch during binding seal")
     effective_iso = bool(isolate_scratch_home or isolated_home_root is not None)
-    digest_auth_env = (
-        strip_codex_home_override(auth_dict)
-        if effective_iso and isolated_home_root is None and authorized_env is not None
-        else (auth_dict if authorized_env is not None else None)
-    )
+    stripped_auth = strip_codex_home_override(auth_dict) if (effective_iso and authorized_env is not None) else None
+    if effective_iso and isolated_home_root is not None and authorized_env is not None:
+        concrete_iso = {
+            k: str(
+                isolated_home_root
+                if tok == "<ISOLATED_HOME>"
+                else isolated_home_root / tok.removeprefix("<ISOLATED_HOME>/")
+            )
+            for k, tok in isolated_home_placeholder_mapping(fingerprint.harness_id).items()
+        }
+        digest_auth_env: dict[str, str] | None = {**concrete_iso, **(stripped_auth or {})}
+    else:
+        digest_auth_env = stripped_auth if (effective_iso and authorized_env is not None) else (
+            auth_dict if authorized_env is not None else None
+        )
     derived_cfg = derive_profile_config_digest(
         harness_id=fingerprint.harness_id,
         command_argv=fingerprint.command_argv,

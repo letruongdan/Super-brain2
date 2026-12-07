@@ -19,10 +19,18 @@ _MAX_JSON_INT_DIGITS = 4300
 
 
 def _reject_oversized_json_int(raw_digits: str) -> int:
-    digit_len = len(raw_digits) - (1 if raw_digits.startswith(("-", "+")) else 0)
-    if digit_len > _MAX_JSON_INT_DIGITS:
+    neg = raw_digits.startswith("-")
+    digits = raw_digits[1:] if raw_digits.startswith(("-", "+")) else raw_digits
+    if len(digits) > _MAX_JSON_INT_DIGITS:
         raise ValueError(f"JSON integer exceeds {_MAX_JSON_INT_DIGITS} digits")
-    return int(raw_digits)
+    if len(digits) <= 500:
+        return int(raw_digits)
+    # Chunked decimal parse avoids dependency on lowered sys.set_int_max_str_digits (min 640).
+    val = 0
+    for pos in range(0, len(digits), 500):
+        chunk = digits[pos : pos + 500]
+        val = (val * (10 ** len(chunk))) + int(chunk)
+    return -val if neg else val
 
 
 def _reject_nonstandard_json_constant(const: str) -> object:

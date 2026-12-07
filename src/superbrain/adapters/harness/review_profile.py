@@ -439,10 +439,13 @@ class GuardedReviewRunner:
 
             if self._profile_binding is not None:
                 spawn_entered = False
-                extra_pins = (
-                    (owned_iso.source_pinned_file,)
-                    if owned_iso is not None and owned_iso.source_pinned_file is not None
-                    else ()
+                extra_pins = tuple(
+                    p
+                    for p in (
+                        owned_iso.source_pinned_file if owned_iso is not None else None,
+                        owned_iso.staged_pinned_file if owned_iso is not None else None,
+                    )
+                    if p is not None
                 )
                 try:
                     with pin_and_verify_profile_for_spawn(
