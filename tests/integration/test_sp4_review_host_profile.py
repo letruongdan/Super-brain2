@@ -60,6 +60,69 @@ _MODEL_DIGEST = digest_bytes(b"z-ai/glm-5.3-flash")
 _ACCOUNT_DIGEST = digest_bytes(b"openrouter-account-1")
 
 
+def _admit_collected_sibling_superbrain_modules() -> tuple[dict[Path, str], dict[Path, str]]:
+    """Temporarily admit pre-run sibling superbrain modules imported after probe_o9_hosts collection."""
+    from superbrain.adapters.harness._profile_config_checks import is_pinned_regular_file
+    from superbrain.adapters.harness._scratch_pin import is_reparse_or_symlink
+
+    saved_imported = dict(probe_o9_hosts._IMPORTED_CODE_SHAS)
+    saved_pre_pyc = dict(probe_o9_hosts._PRE_IMPORT_PYC_SHAS)
+    try:
+        for mod_name, mod_obj in list(sys.modules.items()):
+            if (mod_name != "superbrain" and not mod_name.startswith("superbrain.")) or mod_obj is None:
+                continue
+            raw_mod_file = getattr(mod_obj, "__file__", None)
+            if not isinstance(raw_mod_file, str) or not raw_mod_file:
+                continue
+            mod_path = Path(raw_mod_file).resolve(strict=True)
+            if mod_path in probe_o9_hosts._IMPORTED_CODE_SHAS:
+                continue
+            assert mod_path in probe_o9_hosts._PRE_IMPORT_SHAS, f"sibling module unrecorded: {mod_name}"
+            pre_sha = probe_o9_hosts._PRE_IMPORT_SHAS[mod_path]
+            mod_bytes = mod_path.read_bytes()
+            assert digest_bytes(mod_bytes) == pre_sha, f"sibling module source drifted: {mod_name}"
+            probe_o9_hosts._IMPORTED_CODE_SHAS[mod_path] = pre_sha
+            verified_candidates: list[Path] = []
+            for pyc_cand in probe_o9_hosts._candidate_pyc_paths(mod_obj, mod_path):
+                pre_pyc = probe_o9_hosts._PRE_IMPORT_PYC_SHAS.get(pyc_cand)
+                if pre_pyc is None:
+                    try:
+                        pre_pyc = probe_o9_hosts._PRE_IMPORT_PYC_SHAS.get(pyc_cand.resolve(strict=False))
+                    except OSError:
+                        pre_pyc = None
+                if (
+                    pre_pyc == "__ABSENT__"
+                    and not is_reparse_or_symlink(pyc_cand)
+                    and is_pinned_regular_file(pyc_cand)
+                ):
+                    pyc_sha = digest_bytes(pyc_cand.read_bytes())
+                    probe_o9_hosts._PRE_IMPORT_PYC_SHAS[pyc_cand] = pyc_sha
+                    probe_o9_hosts._PRE_IMPORT_PYC_SHAS[pyc_cand.resolve(strict=True)] = pyc_sha
+                    verified_candidates.append(pyc_cand)
+            if verified_candidates:
+                probe_o9_hosts._verify_cached_pyc_fresh(mod_obj, mod_path, mod_bytes)
+    except BaseException:
+        probe_o9_hosts._IMPORTED_CODE_SHAS.clear()
+        probe_o9_hosts._IMPORTED_CODE_SHAS.update(saved_imported)
+        probe_o9_hosts._PRE_IMPORT_PYC_SHAS.clear()
+        probe_o9_hosts._PRE_IMPORT_PYC_SHAS.update(saved_pre_pyc)
+        raise
+    return saved_imported, saved_pre_pyc
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _admit_sibling_superbrain_modules_collected_with_o9() -> Any:
+    """Admit valid sibling superbrain modules imported during shared pytest collection."""
+    saved_imported, saved_pre_pyc = _admit_collected_sibling_superbrain_modules()
+    try:
+        yield
+    finally:
+        probe_o9_hosts._IMPORTED_CODE_SHAS.clear()
+        probe_o9_hosts._IMPORTED_CODE_SHAS.update(saved_imported)
+        probe_o9_hosts._PRE_IMPORT_PYC_SHAS.clear()
+        probe_o9_hosts._PRE_IMPORT_PYC_SHAS.update(saved_pre_pyc)
+
+
 def _verified_recipient() -> RecipientProfile:
     return RecipientProfile(
         harness_id="claude-code",
@@ -12256,7 +12319,7 @@ def test_s2_r15_f4_all_pyc_candidates_preimport_sysmodules_and_real_prefix(tmp_p
     )
     # Warm up compiled cache first, then run verification under clean import with pre-populated PYTHONPYCACHEPREFIX
     r1 = subprocess.run(
-        [sys.executable, "-c", "import scripts.probe_o9_hosts; import superbrain.adapters.harness.review_profile"],
+        [sys.executable, "-c", "import superbrain.adapters.harness.review_profile; import scripts.probe_o9_hosts"],
         cwd=str(repo_root),
         env=env_pyc,
         capture_output=True,
@@ -14158,6 +14221,110 @@ def test_s2_r20_f1_backup_ro_handle_closed_at_most_once(
         probe_o9_hosts.main()
     assert len(opened_4) == 1
     assert [closed_4.count(h) for h in opened_4] == [1]
+
+
+def test_s2_r21_f1_clean_import_no_pyc_self_sabotage_and_fixture_guard(tmp_path: Path) -> None:
+    """#295: Importing scripts.probe_o9_hosts on a fresh checkout / PYTHONPYCACHEPREFIX must not self-sabotage."""
+    import shutil
+
+    src_repo = Path(probe_o9_hosts.__file__).resolve().parents[1]
+    clean_repo = tmp_path / "r21_clean_repo"
+    shutil.copytree(
+        src_repo / "src" / "superbrain",
+        clean_repo / "src" / "superbrain",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
+    )
+    (clean_repo / "scripts").mkdir(parents=True)
+    for script_name in ("__init__.py", "probe_o9_hosts.py"):
+        src_script = src_repo / "scripts" / script_name
+        if src_script.exists():
+            shutil.copy2(src_script, clean_repo / "scripts" / script_name)
+
+    clean_pycache = tmp_path / "r21_clean_pycache"
+    clean_pycache.mkdir()
+    sub_env = dict(os.environ)
+    sub_env["PYTHONPATH"] = f"{clean_repo / 'src'}{os.pathsep}{clean_repo}"
+    sub_env["PYTHONPYCACHEPREFIX"] = str(clean_pycache)
+    sub_script = "\n".join(
+        [
+            "import pathlib, sys",
+            "from scripts import probe_o9_hosts as p",
+            "assert sys.dont_write_bytecode is False, 'probe_o9_hosts leaked sys.dont_write_bytecode=True'",
+            "repo = pathlib.Path(p.__file__).resolve().parents[1]",
+            "pins = p._collect_loaded_code_pin_items(repo)",
+            "assert pins",
+            "for mod_obj, disk_path in p._collect_loaded_code_entries(repo):",
+            "    p._verify_cached_pyc_fresh(mod_obj, disk_path, disk_path.read_bytes())",
+        ]
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", sub_script],
+        cwd=str(clean_repo),
+        env=sub_env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, f"clean import self-sabotaged:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+
+    # Verify sibling module admission succeeds for valid fresh .pyc and fails closed on tampered .pyc or .py
+    import py_compile
+
+    sib_dir = tmp_path / "r21_sib"
+    sib_dir.mkdir()
+    sib_py = sib_dir / "sib_mod.py"
+    sib_bytes = b"VALUE = 123\n"
+    sib_py.write_bytes(sib_bytes)
+    sib_pyc = sib_dir / "__pycache__" / f"sib_mod.{sys.implementation.cache_tag}.pyc"
+    sib_pyc.parent.mkdir(parents=True, exist_ok=True)
+    py_compile.compile(str(sib_py), cfile=str(sib_pyc), doraise=True)
+    sib_res = sib_py.resolve(strict=True)
+    fake_sib = SimpleNamespace(
+        __file__=str(sib_res),
+        __spec__=SimpleNamespace(cached=str(sib_pyc.resolve(strict=True)), origin=str(sib_res)),
+    )
+    snap_imported = dict(probe_o9_hosts._IMPORTED_CODE_SHAS)
+    snap_pre_shas = dict(probe_o9_hosts._PRE_IMPORT_SHAS)
+    snap_pre_pyc = dict(probe_o9_hosts._PRE_IMPORT_PYC_SHAS)
+    try:
+        probe_o9_hosts._IMPORTED_CODE_SHAS.pop(sib_res, None)
+        probe_o9_hosts._PRE_IMPORT_SHAS[sib_res] = digest_bytes(sib_bytes)
+        probe_o9_hosts._PRE_IMPORT_PYC_SHAS[sib_pyc] = "__ABSENT__"
+        probe_o9_hosts._PRE_IMPORT_PYC_SHAS[sib_pyc.resolve(strict=False)] = "__ABSENT__"
+        sys.modules["superbrain._synthetic_r21_sib"] = fake_sib  # type: ignore[assignment]
+        saved_i, saved_p = _admit_collected_sibling_superbrain_modules()
+        try:
+            assert sib_res in probe_o9_hosts._IMPORTED_CODE_SHAS
+            assert probe_o9_hosts._PRE_IMPORT_PYC_SHAS[sib_pyc] == digest_bytes(sib_pyc.read_bytes())
+        finally:
+            probe_o9_hosts._IMPORTED_CODE_SHAS.clear()
+            probe_o9_hosts._IMPORTED_CODE_SHAS.update(saved_i)
+            probe_o9_hosts._PRE_IMPORT_PYC_SHAS.clear()
+            probe_o9_hosts._PRE_IMPORT_PYC_SHAS.update(saved_p)
+
+        # Negative control 1: tampered/stale sibling .pyc must fail closed and leave snapshots clean
+        sib_pyc.write_bytes(b"NOT_A_VALID_PYC")
+        with pytest.raises(RuntimeError, match="stale bytecode magic"):
+            _admit_collected_sibling_superbrain_modules()
+        assert sib_res not in probe_o9_hosts._IMPORTED_CODE_SHAS
+        assert probe_o9_hosts._PRE_IMPORT_PYC_SHAS[sib_pyc] == "__ABSENT__"
+
+        # Negative control 2: drifted sibling .py bytes must fail closed
+        py_compile.compile(str(sib_py), cfile=str(sib_pyc), doraise=True)
+        sib_py.write_bytes(b"VALUE = 999\n")
+        with pytest.raises(AssertionError, match="sibling module source drifted"):
+            _admit_collected_sibling_superbrain_modules()
+        assert sib_res not in probe_o9_hosts._IMPORTED_CODE_SHAS
+    finally:
+        sys.modules.pop("superbrain._synthetic_r21_sib", None)
+        probe_o9_hosts._IMPORTED_CODE_SHAS.clear()
+        probe_o9_hosts._IMPORTED_CODE_SHAS.update(snap_imported)
+        probe_o9_hosts._PRE_IMPORT_SHAS.clear()
+        probe_o9_hosts._PRE_IMPORT_SHAS.update(snap_pre_shas)
+        probe_o9_hosts._PRE_IMPORT_PYC_SHAS.clear()
+        probe_o9_hosts._PRE_IMPORT_PYC_SHAS.update(snap_pre_pyc)
+
 
 
 

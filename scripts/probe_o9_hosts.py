@@ -120,98 +120,106 @@ def _capture_pre_import_shas(*, allow_preexisting: bool = False) -> tuple[dict[P
     return snaps, pyc_snaps
 
 
-_PRE_IMPORT_SHAS, _PRE_IMPORT_PYC_SHAS = _capture_pre_import_shas(allow_preexisting=(__name__ != "__main__"))
+_PREV_DONT_WRITE_BYTECODE = sys.dont_write_bytecode
+sys.dont_write_bytecode = True
+try:
+    _PRE_IMPORT_SHAS, _PRE_IMPORT_PYC_SHAS = _capture_pre_import_shas(
+        allow_preexisting=(__name__ != "__main__")
+    )
 
-from superbrain.adapters.harness._claude_stream import (  # noqa: E402
-    parse_claude_stream_json_response,
-    persist_claude_stream_output_under_pin,
-)
-from superbrain.adapters.harness._env_isolation import (  # noqa: E402
-    cleanup_owned_isolated_home_tree,
-    reject_case_variant_duplicates,
-    validate_clean_isolated_home_tree,
-)
-from superbrain.adapters.harness._isolated_home_pin import (  # noqa: E402
-    OwnedIsolatedHomeTree,
-    pin_isolated_home_tree_for_launch,
-    provision_owned_isolated_home_tree,
-    verify_cleaned_owned_tree_or_raise,
-)
-from superbrain.adapters.harness._profile_config_checks import (  # noqa: E402
-    extract_codex_account_digest_bytes,
-    is_pinned_regular_file,
-    parse_positive_budget_tokens,
-)
-from superbrain.adapters.harness._scratch_pin import (  # noqa: E402
-    MAX_REVIEW_OUTPUT_BYTES,
-    PinnedScratchDir,
-    is_reparse_or_symlink,
-    is_valid_non_symlink_dir,
-    open_pinned_scratch_dir,
-    strict_json_loads,
-)
-from superbrain.adapters.harness._scratch_win32 import (  # noqa: E402
-    USE_WIN32_HANDLES,
-    win_close_handle,
-    win_open_readonly_no_write_in_dir,
-    win_physical_id_or_raise,
-    win_read_handle_bytes,
-)
-from superbrain.adapters.harness.review_profile import (  # noqa: E402
-    BoundedProcessRunResult,
-    ProcessIdentity,
-    build_isolated_review_env,
-    derive_profile_config_digest,
-    observe_process_tree_exit,
-    pin_readonly_files_for_launch,
-    spawn_bounded_process,
-    spawn_bounded_process_observed,
-    verify_review_host_receipt,
-)
-from superbrain.adapters.os.host_probe import find_host_executable  # noqa: E402
-from superbrain.core._kernel_base import OPAQUE_ID_RE  # noqa: E402
-from superbrain.core.canonical import canonical_json, digest_bytes  # noqa: E402
-from superbrain.core.errors import BrainError, ErrorCode  # noqa: E402
-from superbrain.core.jsonvalue import JsonValue  # noqa: E402
-from superbrain.ports.continuity import RecipientProfile  # noqa: E402
-from superbrain.ports.os import PhysicalObjectId  # noqa: E402
-from superbrain.ports.skill_review import (  # noqa: E402
-    O9ProbeKind,
-    O9ProbeObservation,
-    ReviewHostReceipt,
-    ReviewProfileFingerprint,
-    ReviewProfileState,
-    ReviewReceiptKind,
-)
+    from superbrain.adapters.harness._claude_stream import (  # noqa: E402
+        parse_claude_stream_json_response,
+        persist_claude_stream_output_under_pin,
+    )
+    from superbrain.adapters.harness._env_isolation import (  # noqa: E402
+        cleanup_owned_isolated_home_tree,
+        reject_case_variant_duplicates,
+        validate_clean_isolated_home_tree,
+    )
+    from superbrain.adapters.harness._isolated_home_pin import (  # noqa: E402
+        OwnedIsolatedHomeTree,
+        pin_isolated_home_tree_for_launch,
+        provision_owned_isolated_home_tree,
+        verify_cleaned_owned_tree_or_raise,
+    )
+    from superbrain.adapters.harness._profile_config_checks import (  # noqa: E402
+        extract_codex_account_digest_bytes,
+        is_pinned_regular_file,
+        parse_positive_budget_tokens,
+    )
+    from superbrain.adapters.harness._scratch_pin import (  # noqa: E402
+        MAX_REVIEW_OUTPUT_BYTES,
+        PinnedScratchDir,
+        is_reparse_or_symlink,
+        is_valid_non_symlink_dir,
+        open_pinned_scratch_dir,
+        strict_json_loads,
+    )
+    from superbrain.adapters.harness._scratch_win32 import (  # noqa: E402
+        USE_WIN32_HANDLES,
+        win_close_handle,
+        win_open_readonly_no_write_in_dir,
+        win_physical_id_or_raise,
+        win_read_handle_bytes,
+    )
+    from superbrain.adapters.harness.review_profile import (  # noqa: E402
+        BoundedProcessRunResult,
+        ProcessIdentity,
+        build_isolated_review_env,
+        derive_profile_config_digest,
+        observe_process_tree_exit,
+        pin_readonly_files_for_launch,
+        spawn_bounded_process,
+        spawn_bounded_process_observed,
+        verify_review_host_receipt,
+    )
+    from superbrain.adapters.os.host_probe import find_host_executable  # noqa: E402
+    from superbrain.core._kernel_base import OPAQUE_ID_RE  # noqa: E402
+    from superbrain.core.canonical import canonical_json, digest_bytes  # noqa: E402
+    from superbrain.core.errors import BrainError, ErrorCode  # noqa: E402
+    from superbrain.core.jsonvalue import JsonValue  # noqa: E402
+    from superbrain.ports.continuity import RecipientProfile  # noqa: E402
+    from superbrain.ports.os import PhysicalObjectId  # noqa: E402
+    from superbrain.ports.skill_review import (  # noqa: E402
+        O9ProbeKind,
+        O9ProbeObservation,
+        ReviewHostReceipt,
+        ReviewProfileFingerprint,
+        ReviewProfileState,
+        ReviewReceiptKind,
+    )
 
 
-def _snapshot_loaded_code_digests() -> dict[Path, str]:
-    snaps: dict[Path, str] = {}
-    raw_self = globals().get("__file__")
-    if isinstance(raw_self, str) and raw_self:
-        try:
-            p_self = Path(raw_self).resolve(strict=True)
-            pre_sha = _PRE_IMPORT_SHAS.get(p_self)
-            if pre_sha is not None and digest_bytes(p_self.read_bytes()) == pre_sha:
-                snaps[p_self] = pre_sha
-        except OSError:
-            pass
-    for mod_name, mod_obj in list(sys.modules.items()):
-        if mod_name != "superbrain" and not mod_name.startswith("superbrain."):
-            continue
-        raw_mod_file = getattr(mod_obj, "__file__", None)
-        if isinstance(raw_mod_file, str) and raw_mod_file:
+    def _snapshot_loaded_code_digests() -> dict[Path, str]:
+        snaps: dict[Path, str] = {}
+        raw_self = globals().get("__file__")
+        if isinstance(raw_self, str) and raw_self:
             try:
-                p_mod = Path(raw_mod_file).resolve(strict=True)
-                pre_sha = _PRE_IMPORT_SHAS.get(p_mod)
-                if pre_sha is not None and digest_bytes(p_mod.read_bytes()) == pre_sha:
-                    snaps[p_mod] = pre_sha
+                p_self = Path(raw_self).resolve(strict=True)
+                pre_sha = _PRE_IMPORT_SHAS.get(p_self)
+                if pre_sha is not None and digest_bytes(p_self.read_bytes()) == pre_sha:
+                    snaps[p_self] = pre_sha
             except OSError:
                 pass
-    return snaps
+        for mod_name, mod_obj in list(sys.modules.items()):
+            if mod_name != "superbrain" and not mod_name.startswith("superbrain."):
+                continue
+            raw_mod_file = getattr(mod_obj, "__file__", None)
+            if isinstance(raw_mod_file, str) and raw_mod_file:
+                try:
+                    p_mod = Path(raw_mod_file).resolve(strict=True)
+                    pre_sha = _PRE_IMPORT_SHAS.get(p_mod)
+                    if pre_sha is not None and digest_bytes(p_mod.read_bytes()) == pre_sha:
+                        snaps[p_mod] = pre_sha
+                except OSError:
+                    pass
+        return snaps
 
 
-_IMPORTED_CODE_SHAS: dict[Path, str] = _snapshot_loaded_code_digests()
+    _IMPORTED_CODE_SHAS: dict[Path, str] = _snapshot_loaded_code_digests()
+finally:
+    if __name__ != "__main__":
+        sys.dont_write_bytecode = _PREV_DONT_WRITE_BYTECODE
 
 OBSERVER_CHANNEL_ID = "sp4-o9-local-observer-v1"
 _parse_claude_stream_json_response = parse_claude_stream_json_response
