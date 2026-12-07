@@ -109,8 +109,10 @@ _PAIRED_INLINE_SPECS: tuple[tuple[str, re.Pattern[str], re.Pattern[str], re.Patt
 _ATX_BODY_RE = re.compile(r"#{1,6}(?:[ \t]|$)")
 _ORD_MARKER_RE = re.compile(r"[0-9]{1,9}[.)]")
 _FENCE_BODY_RE = re.compile(r"(`{3,}|~{3,})(.*)$")
-_HTML_BLOCK_TYPE1_OPEN_RE = re.compile(r"<(?:script|pre|style|textarea)(?:[ \t]|>|(?=$))", re.IGNORECASE)
-_HTML_BLOCK_TYPE1_CLOSE_RE = re.compile(r"</(?:script|pre|style|textarea)>", re.IGNORECASE)
+_HTML_BLOCK_TYPE1_OPEN_RE = re.compile(
+    r"<(?:script|pre|style|textarea)(?:[ \t]|>|(?=$))", re.IGNORECASE | re.ASCII
+)
+_HTML_BLOCK_TYPE1_CLOSE_RE = re.compile(r"</(?:script|pre|style|textarea)>", re.IGNORECASE | re.ASCII)
 _HTML_BLOCK_TYPE2_CLOSE_RE = re.compile(r"-->")
 _HTML_BLOCK_TYPE3_CLOSE_RE = re.compile(r"\?>")
 _HTML_BLOCK_TYPE4_OPEN_RE = re.compile(r"<![A-Z]")
@@ -122,7 +124,7 @@ _HTML_BLOCK_TYPE6_OPEN_RE = re.compile(
     r"h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|"
     r"optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|"
     r"track|ul)(?:[ \t]|/?>|$)",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
 _HTML_VOID_TAGS = frozenset({
     "area",
@@ -240,7 +242,9 @@ _HTML_INLINE_CLOSE_TAGS = frozenset({
     "u",
 })
 _HTML_SAFE_UNMATCHED_CLOSE_TAGS = _HTML_BLOCK_OR_VOID_TAGS | _HTML_INLINE_CLOSE_TAGS
-_HTML_TAG_START_RE = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9-]*)(?=[\s/>])")
+_ASCII_HTML_WS = frozenset(" \t\n\f\r")
+_COMMONMARK_LINE_SPLIT_RE = re.compile(r"\r\n|\n|\r")
+_HTML_TAG_START_RE = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9-]*)(?=[ \t\n\f\r/>])", re.ASCII)
 _HTML_TAG_DELIM_RE = re.compile(r"""[<>"']""")
 _ABS_POSIX_AT_START_MULTI_RE = re.compile(
     rf"/(?!/)(?:{_POSIX_SEG_CHARS}/)+{_POSIX_SEG_CHARS}/?(?=$|[\s)\]}}\"'.,;!?`:<])"
@@ -432,6 +436,16 @@ def _match_html_block_open(line: str, start: int) -> tuple[re.Pattern[str] | Non
     return None
 
 
+def _split_commonmark_lines(text: str) -> list[str]:
+    """Split Markdown text strictly on CommonMark §2.1 ASCII line endings (\\r\\n, \\n, \\r)."""
+    if not text:
+        return []
+    lines = _COMMONMARK_LINE_SPLIT_RE.split(text)
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def _iter_inline_blocks(text: str) -> list[str]:
     """Split Markdown text into blocks using a visual-column CommonMark container stack."""
     blocks: list[str] = []
@@ -452,7 +466,7 @@ def _iter_inline_blocks(text: str) -> list[str]:
         while quote_indices and quote_indices[-1] >= depth:
             quote_indices.pop()
 
-    for raw_line in text.splitlines():
+    for raw_line in _split_commonmark_lines(text):
         n = len(raw_line)
         idx, col, virt_sp = 0, 0, 0
         active_depth = (
@@ -739,19 +753,19 @@ def _extract_html_attr_values(attrs: str) -> list[str]:
     idx = 0
     length = len(attrs)
     while idx < length:
-        while idx < length and attrs[idx].isspace():
+        while idx < length and attrs[idx] in _ASCII_HTML_WS:
             idx += 1
         if idx >= length:
             break
         tok_start = idx
-        while idx < length and not attrs[idx].isspace() and attrs[idx] not in ("=", '"', "'"):
+        while idx < length and attrs[idx] not in _ASCII_HTML_WS and attrs[idx] not in ("=", '"', "'"):
             idx += 1
         token = attrs[tok_start:idx]
-        while idx < length and attrs[idx].isspace():
+        while idx < length and attrs[idx] in _ASCII_HTML_WS:
             idx += 1
         if idx < length and attrs[idx] == "=":
             idx += 1
-            while idx < length and attrs[idx].isspace():
+            while idx < length and attrs[idx] in _ASCII_HTML_WS:
                 idx += 1
             if idx < length and attrs[idx] in ('"', "'"):
                 q = attrs[idx]
@@ -764,7 +778,7 @@ def _extract_html_attr_values(attrs: str) -> list[str]:
                 idx = close_q + 1
             else:
                 val_start = idx
-                while idx < length and not attrs[idx].isspace():
+                while idx < length and attrs[idx] not in _ASCII_HTML_WS:
                     idx += 1
                 if val_start < idx:
                     values.append(attrs[val_start:idx])
@@ -869,11 +883,20 @@ def _strip_tags_and_scan_attrs(
                 continue
         hdr = _HTML_TAG_START_RE.match(block, lt)
         if hdr is not None:
-            gt = _find_html_tag_end(block, hdr.end(), last_gt, unclosed_quotes)
+            is_close = bool(hdr.group(1))
+            if is_close:
+                gt_idx = block.find(">", hdr.end(), min(text_len, last_gt + 1))
+                gt = None if gt_idx == -1 else gt_idx
+            else:
+                gt = _find_html_tag_end(block, hdr.end(), last_gt, unclosed_quotes)
             if gt is not None:
                 raw_rest = block[hdr.end() : gt]
-                if raw_rest == "" or raw_rest == "/" or raw_rest[0].isspace():
-                    is_close = bool(hdr.group(1))
+                valid_tag_rest = (
+                    raw_rest.strip(" \t\n\f\r") == ""
+                    if is_close
+                    else (raw_rest == "" or raw_rest == "/" or raw_rest[0] in _ASCII_HTML_WS)
+                )
+                if valid_tag_rest:
                     raw_name = hdr.group(2)
                     tag = raw_name.lower()
                     self_close = (
@@ -881,7 +904,7 @@ def _strip_tags_and_scan_attrs(
                         and raw_rest.endswith("/")
                         and (
                             len(raw_rest) == 1
-                            or raw_rest[-2].isspace()
+                            or raw_rest[-2] in _ASCII_HTML_WS
                             or raw_rest[-2] in ('"', "'")
                         )
                     )
@@ -935,7 +958,7 @@ def _strip_tags_and_scan_attrs(
                         if tag in _HTML_SAFE_UNMATCHED_CLOSE_TAGS:
                             chunks.append(" ")
                         else:
-                            chunks.append(f" /{raw_name}{attrs} ")
+                            chunks.append(f" /{raw_name} ")
                     cursor = gt + 1
                     html_changed = True
                     continue

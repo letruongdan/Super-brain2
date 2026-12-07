@@ -39,6 +39,7 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.kernel import Principal, RepoPolicy
 from superbrain.core.proposals import ManagedFormat, assert_not_skill_or_internal_target
 from superbrain.storage.proposals import PolicyApplyAuthority, StoreProposalAdapter
+from tests.support import sp4_promotion_fixtures as _sp4_fixtures
 from tests.support.clock import FakeClock
 from tests.support.inc2_fixture import open_kernel_job_runtime
 from tests.support.sp4_promotion_fixtures import (
@@ -2679,6 +2680,23 @@ def test_default_switch_isolates_acks_and_rates_to_exact_head_ref() -> None:
         (b"\nSee **/file.md\n<div>\n**/builds/cache/**\n</div>\n", "absolute_path"),
         (b"\n> <!--\n> > **Read\n> /builds/cache/**\n> -->\n", "absolute_path"),
         (b"\n<script>\n**Read\n\n/2026**\n</script>\n", "absolute_path"),
+        (b"See </span/> here.\n", "absolute_path"),
+        (b"See </DIV/> here.\n", "absolute_path"),
+        (b"See </script /> here.\n", "absolute_path"),
+        (b"See </span x=1> here.\n", "absolute_path"),
+        ("See </span\u00a0> here.\n".encode("utf-8"), "absolute_path"),
+        (b"See <span>a</span/> here.\n", "absolute_path"),
+        (b"See <span>a</span x=1> here.\n", "absolute_path"),
+        (b"See </span>/builds/cache/ here.\n", "absolute_path"),
+        (b"See </span >/2026 here.\n", "absolute_path"),
+        ("\nSee **Read\n\u2028\n/builds/cache/**\n".encode("utf-8"), "absolute_path"),
+        ("\nSee **Read\n\u2029\n/builds/cache/**\n".encode("utf-8"), "absolute_path"),
+        (b"\nSee **Read\n\x0b\n/builds/cache/**\n", "absolute_path"),
+        (b"\nSee **Read\n\x0c\n/builds/cache/**\n", "absolute_path"),
+        ("\nSee **Read\n\x85\n/builds/cache/**\n".encode(), "absolute_path"),
+        ("\n<div>\n\u2028\nSee **Read\n\u2028\n/builds/cache/**\n</div>\n".encode("utf-8"), "absolute_path"),
+        ("\nSee **Read\n<\u017fcript>\n/builds/cache/**\n".encode("utf-8"), "absolute_path"),
+        ("\nSee **Read\n<\u017fection>\n/builds/cache/**\n".encode("utf-8"), "absolute_path"),
     ],
 )
 def test_project_content_gate_covers_all_identifiers_paths_and_accompanying_resources(
@@ -2867,6 +2885,9 @@ def test_project_content_gate_allows_clean_relative_paths() -> None:
         ("Check */rel/path _rel/path ~rel/path " * 400).encode("ascii"),
     ):
         assert check_project_content((SkillResource("SKILL.md", clean_block),)) == ()
+    assert _sp4_fixtures._iter_inline_blocks("<script>\na\n</\u017fcript>\n\nb\n</script>\n") == [
+        "<script>\na\n</\u017fcript>\n\nb\n</script>"
+    ]
 
 
 @pytest.mark.parametrize("gate", ("batch", "merge", "default_switch"))
@@ -3096,7 +3117,14 @@ def test_project_content_gate_allows_clean_relative_paths() -> None:
                 b"See **/file.md\n<STYLE>\na {}\n</STYLE>\ndocs/**\n\n"
                 b"See **/file.md\n<textarea>x</textarea>\ndocs/**\n\n"
                 b"<div>\n**/file.md\n\ndocs/**\n\n"
-                b"<span>\n**/file.md\n\n</span>\ndocs/**\n"
+                b"<span>\n**/file.md\n\n</span>\ndocs/**\n\n"
+                b"See </span > here.\n\n"
+                b"See </span\t> here.\n\n"
+                b"See </span\n> here.\n\n"
+                b"See </span\x0c> here.\n\n"
+                b"See **/file.md\r\rdocs/**\r\r"
+                b"See **/file.md\r\n\r\ndocs/**\r\n\r\n"
+                + "<div>\n\u2028\nSee **/file.md\n\ndocs/**\n</div>\n".encode("utf-8")
             ),
             id="html_block_interrupts_paragraph_clean",
         ),
@@ -3380,6 +3408,10 @@ def test_project_content_gate_linear_scaling_ratio_on_large_html_inputs(
             "\u0662. item\n\n    ```\n    **Read\n    ```\n    /builds/cache/**\n".encode("utf-8"),
         ),
         ("wrap_type7_span_in_paragraph", b"See **Read\n<span>\n/builds/cache/**\n</span>\n"),
+        ("wrap_malformed_close_slash", b"See </span/> here.\n"),
+        ("wrap_malformed_close_attr", b"See </span x=1> here.\n"),
+        ("wrap_unicode_line_sep_para", "See **Read\n\u2028\n/builds/cache/**\n".encode("utf-8")),
+        ("wrap_unicode_long_s_script", "See **Read\n<\u017fcript>\n/builds/cache/**\n".encode("utf-8")),
     ],
 )
 def test_approve_merge_and_default_switch_block_numeric_and_backtick_paths(
